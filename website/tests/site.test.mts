@@ -73,8 +73,7 @@ ${run}
 };
 let report;
 try {
-  await run();
-  report = { ok: true };
+  report = { ok: true, text: await run() };
 } catch (error) {
   report = { error: String(error) };
 }
@@ -192,14 +191,19 @@ it("the tool page shows the version reported by the WebAssembly module", { timeo
   const version = await workspaceVersion();
   const { report, served } = await browse(
     `const frame = await open("/");
-await until("the version ${version} in the page text", () => frame.contentDocument?.body?.innerText.includes(${JSON.stringify(version)}));`,
+return until("a version number in the page text", () => {
+  const text = frame.contentDocument?.body?.innerText ?? "";
+  return /\\d+\\.\\d+\\.\\d+/u.test(text) && text;
+});`,
     async (origin) => {
       const html = await (await fetch(`${origin}/`)).text();
       assert.ok(html.length > 0, "index.html is empty");
       assert.ok(!html.includes(version), `the prerendered index.html holds ${version}`);
     },
   );
-  assert.deepEqual(report, { ok: true });
+  const { text, ...rest } = report as { text?: string };
+  assert.deepEqual(rest, { ok: true });
+  assert.ok(text?.includes(version), `expected version ${version} in the page text; found ${JSON.stringify(text)}`);
   assert.ok(
     served.some(({ path, status }) => path.endsWith(".wasm") && status === OK),
     `no .wasm answered ${OK}; requested: ${served.map(({ path, status }) => `${status} ${path}`).join(", ")}`,
