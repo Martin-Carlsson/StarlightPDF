@@ -4,3 +4,7 @@
 /target
 __pycache__/
 /fuzz/artifacts
+/website/.svelte-kit
+/website/.wrangler
+/website/build
+/website/node_modules

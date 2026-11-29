@@ -61,7 +61,7 @@ for area; do
     fuzz | fuzz-files)
       cargo install --locked cargo-fuzz@0.13.2
       ;;
-    javascript)
+    javascript | website)
       rustup target add wasm32-unknown-unknown
       fetch wasm-bindgen-cli@0.2.130 \
         'wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz 9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f' \

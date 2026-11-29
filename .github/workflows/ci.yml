@@ -78,6 +78,12 @@ jobs:
             area: ruff
           - { os: macos-latest, area: shell }
           - { os: windows-latest, area: shell }
+          - { os: macos-latest, area: website }
+          - { os: windows-latest, area: website }
+          - { os: macos-latest, area: website-advisories }
+          - { os: windows-latest, area: website-advisories }
+          - { os: macos-latest, area: website-dependencies }
+          - { os: windows-latest, area: website-dependencies }
     runs-on: ${{ matrix.os }}
     env:
       AREA: ${{ matrix.area }}
@@ -91,7 +97,7 @@ jobs:
           git fetch -q --depth=2 "${URL}" "${GITHUB_SHA}"
           git checkout -q --detach FETCH_HEAD
       - name: Install Rust
-        if: contains(fromJSON('["core","python","javascript","advisories","audits","dependency-licenses","dependencies","fuzz","fuzz-files"]'), matrix.area)
+        if: contains(fromJSON('["core","python","javascript","advisories","audits","dependency-licenses","dependencies","fuzz","fuzz-files","website"]'), matrix.area)
         run: rustup toolchain install --no-self-update
       - name: Install the area's tools
         run: sh ci/setup.sh "${AREA}"
@@ -117,6 +123,8 @@ jobs:
     needs: [changes, check]
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    outputs:
+      tagged: ${{ steps.tag.outputs.tagged }}
     permissions:
       contents: write
     env:
@@ -124,16 +132,46 @@ jobs:
       DATE: ${{ needs.changes.outputs.date }}
     steps:
       - name: Tag this commit unless it or the date is tagged
+        id: tag
         run: |
           tags=$(git ls-remote --tags "${URL}" 'refs/tags/nightly-*')
           case ${tags} in
-            *"${GITHUB_SHA}"* | *"refs/tags/nightly-${DATE}"*) exit 0 ;;
+            *"${GITHUB_SHA}"*)
+              echo tagged=true >>"${GITHUB_OUTPUT}"
+              exit 0
+              ;;
+            *"refs/tags/nightly-${DATE}"*) exit 0 ;;
             *) ;;
           esac
           gh api "repos/${GITHUB_REPOSITORY}/git/refs" -f ref="refs/tags/nightly-${DATE}" -f sha="${GITHUB_SHA}"
+          echo tagged=true >>"${GITHUB_OUTPUT}"
+  deploy:
+    name: Deploy the website
+    needs: [check, tag]
+    if: needs.tag.outputs.tagged == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        run: |
+          git init -q .
+          git config core.autocrlf false
+          git fetch -q --depth=2 "${URL}" "${GITHUB_SHA}"
+          git checkout -q --detach FETCH_HEAD
+      - name: Install Rust
+        run: rustup toolchain install --no-self-update
+      - name: Install the website's tools
+        run: sh ci/setup.sh website
+      - name: Build the website
+        run: sh ci/check.sh website
+      - name: Deploy the website
+        working-directory: website
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node_modules/.bin/wrangler deploy
   issue:
     name: Report a failed nightly
-    needs: [changes, check]
+    needs: [changes, check, deploy]
     if: failure() && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
