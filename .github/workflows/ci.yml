@@ -53,6 +53,12 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
         area: ${{ fromJSON(needs.changes.outputs.areas) }}
         exclude:
+          - { os: macos-latest, area: advisories }
+          - { os: windows-latest, area: advisories }
+          - { os: macos-latest, area: audits }
+          - { os: windows-latest, area: audits }
+          - { os: macos-latest, area: dependency-licenses }
+          - { os: windows-latest, area: dependency-licenses }
           - { os: macos-latest, area: licenses }
           - { os: windows-latest, area: licenses }
           - { os: macos-latest, area: dependencies }
@@ -85,7 +91,7 @@ jobs:
           git fetch -q --depth=2 "${URL}" "${GITHUB_SHA}"
           git checkout -q --detach FETCH_HEAD
       - name: Install Rust
-        if: contains(fromJSON('["core","python","javascript","advisories","dependencies","fuzz","fuzz-files"]'), matrix.area)
+        if: contains(fromJSON('["core","python","javascript","advisories","audits","dependency-licenses","dependencies","fuzz","fuzz-files"]'), matrix.area)
         run: rustup toolchain install --no-self-update
       - name: Install the area's tools
         run: sh ci/setup.sh "${AREA}"
