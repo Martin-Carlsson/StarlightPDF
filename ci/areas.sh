@@ -2,117 +2,66 @@
 # Changed paths on stdin, one per line; prints the areas to run, sorted.
 set -eu
 
-advisories=0
-core=0
-dependencies=0
-fuzz=0
-fuzz_files=0
-hook=0
-javascript=0
-licenses=0
-mods=0
-python=0
-ruff=0
-shell=0
-workflows=0
+nl='
+'
+selected=
+areas='advisories audits core dependencies dependency-licenses fuzz fuzz-files hook javascript licenses mods python ruff shell workflows'
+# Selects the areas $1 and on.
+select_areas() {
+  for a; do selected=${selected}${a}${nl}; done
+}
 while IFS= read -r path || [ -n "${path}" ]; do
-  licenses=1
+  select_areas licenses
   case ${path} in
-    .github/workflows/*) workflows=1 ;;
-    .claude/skills/build/*) hook=1 ;;
-    .claude/mods/*) mods=1 ;;
-    Cargo.toml | */Cargo.toml) dependencies=1 ;;
+    .github/workflows/*) select_areas workflows ;;
+    .claude/skills/build/hook.sh | .claude/skills/build/hook.test.sh) select_areas hook ;;
+    .claude/mods/*) select_areas mods ;;
+    Cargo.toml | */Cargo.toml) select_areas audits dependencies dependency-licenses ;;
     *) ;;
   esac
   case ${path} in
-    *.py | *.pyi | ci/licenses.sh | ruff.toml) ruff=1 ;;
+    *.py | *.pyi | ci/licenses.sh | ruff.toml) select_areas ruff ;;
     *) ;;
   esac
   case ${path} in
-    *.sh) shell=1 ;;
+    *.sh) select_areas shell ;;
     *) ;;
   esac
   case ${path} in
-    README.md) dependencies=1 ;;
-    *.md | REUSE.toml | ci/licenses.sh | ruff.toml) ;;
-    ci/dependencies.sh) dependencies=1 ;;
-    ci/workflows.sh) workflows=1 ;;
+    README.md) select_areas dependencies ;;
+    *.md | REUSE.toml | ci/licenses.sh | ci/areas.sh | ruff.toml) ;;
+    ci/dependencies.sh) select_areas dependencies ;;
+    ci/workflows.sh) select_areas workflows ;;
+    ci/shellcheck.sh) select_areas shell workflows ;;
+    ci/fuzz.sh) select_areas fuzz fuzz-files ;;
+    ci/lints.sh) select_areas core javascript python ;;
     ci/check.sh | .github/workflows/ci.yml)
-      advisories=1 core=1 dependencies=1 fuzz=1 fuzz_files=1 hook=1 javascript=1 mods=1 python=1
-      ruff=1 shell=1 workflows=1
+      for a in ${areas}; do select_areas "${a}"; done
       ;;
-    Cargo.lock | ci/setup.sh)
-      advisories=1
-      core=1
-      dependencies=1
-      fuzz=1
-      fuzz_files=1
-      javascript=1
-      python=1
+    ci/check/*.sh)
+      path=${path#ci/check/}
+      for a in ${areas}; do
+        if [ "${a}" = "${path%.sh}" ]; then select_areas "${a}"; fi
+      done
       ;;
-    deny.toml)
-      advisories=1
-      core=1
-      javascript=1
-      python=1
-      ;;
-    bindings/javascript/*) javascript=1 ;;
-    bindings/python/*) python=1 ;;
-    LICENSE)
-      javascript=1
-      python=1
-      ;;
+    Cargo.lock) select_areas advisories audits core dependencies dependency-licenses fuzz fuzz-files javascript python ;;
+    ci/setup.sh) select_areas advisories audits dependencies dependency-licenses fuzz fuzz-files javascript ;;
+    deny.toml) select_areas advisories dependency-licenses ;;
+    supply-chain/*) select_areas audits ;;
+    bindings/javascript/*) select_areas javascript ;;
+    bindings/python/*) select_areas python ;;
+    LICENSE) select_areas javascript python ;;
     tests/ci/*) ;;
-    tests/corpus/render/*.png | tests/corpus/render/*.jpg)
-      core=1
-      fuzz=1
-      fuzz_files=1
-      javascript=1
-      python=1
-      ;;
-    tests/corpus/render/*)
-      core=1
-      fuzz=1
-      javascript=1
-      python=1
-      ;;
-    core/* | tests/corpus/* | .cargo/*)
-      core=1
-      fuzz=1
-      fuzz_files=1
-      javascript=1
-      python=1
-      ;;
-    tests/* | ci/* | supply-chain/*)
-      core=1
-      javascript=1
-      python=1
-      ;;
-    fuzz/*)
-      fuzz=1
-      fuzz_files=1
-      ;;
+    tests/corpus/render/*.png | tests/corpus/render/*.jpg) select_areas core fuzz fuzz-files javascript python ;;
+    tests/corpus/render/*) select_areas core fuzz javascript python ;;
+    core/tests/* | tests/memory/*) select_areas core ;;
+    core/* | tests/corpus/*) select_areas core fuzz fuzz-files javascript python ;;
+    .cargo/*) select_areas audits core dependency-licenses fuzz fuzz-files javascript python ;;
+    tests/* | ci/*) select_areas core javascript python ;;
+    fuzz/*) select_areas fuzz fuzz-files ;;
     */*) ;;
-    *.toml)
-      core=1
-      fuzz=1
-      fuzz_files=1
-      javascript=1
-      python=1
-      ;;
+    *.toml) select_areas core fuzz fuzz-files javascript python ;;
     *) ;;
   esac
 done
-if [ "${advisories}" = 1 ]; then echo advisories; fi
-if [ "${core}" = 1 ]; then echo core; fi
-if [ "${dependencies}" = 1 ]; then echo dependencies; fi
-if [ "${fuzz}" = 1 ]; then echo fuzz; fi
-if [ "${fuzz_files}" = 1 ]; then echo fuzz-files; fi
-if [ "${hook}" = 1 ]; then echo hook; fi
-if [ "${javascript}" = 1 ]; then echo javascript; fi
-if [ "${licenses}" = 1 ]; then echo licenses; fi
-if [ "${mods}" = 1 ]; then echo mods; fi
-if [ "${python}" = 1 ]; then echo python; fi
-if [ "${ruff}" = 1 ]; then echo ruff; fi
-if [ "${shell}" = 1 ]; then echo shell; fi
-if [ "${workflows}" = 1 ]; then echo workflows; fi
+printf '%s' "${selected}" | LC_ALL=C sort -u
