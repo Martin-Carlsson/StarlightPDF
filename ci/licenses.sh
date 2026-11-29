@@ -13,7 +13,7 @@ import sys
 import tomllib
 
 KEYS = {"path", "precedence", "SPDX-FileCopyrightText", "SPDX-License-Identifier"}
-ALLOWED = {"Apache-2.0", "BSD-3-Clause", "MPL-2.0", "LLVM-exception"}
+ALLOWED = {"Apache-2.0", "BSD-3-Clause", "MIT", "MPL-2.0", "LLVM-exception"}
 errors = []
 
 

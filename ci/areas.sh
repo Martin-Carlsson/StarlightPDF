@@ -5,7 +5,7 @@ set -eu
 nl='
 '
 selected=
-areas='advisories audits core dependencies dependency-licenses fuzz fuzz-files hook javascript licenses mods python ruff shell workflows'
+areas='advisories audits core dependencies dependency-licenses fuzz fuzz-files hook javascript licenses mods python ruff shell website website-advisories website-dependencies workflows'
 # Selects the areas $1 and on.
 select_areas() {
   for a; do selected=${selected}${a}${nl}; done
@@ -16,7 +16,8 @@ while IFS= read -r path || [ -n "${path}" ]; do
     .github/workflows/*) select_areas workflows ;;
     .claude/skills/build/hook.sh | .claude/skills/build/hook.test.sh) select_areas hook ;;
     .claude/mods/*) select_areas mods ;;
-    Cargo.toml | */Cargo.toml) select_areas audits dependencies dependency-licenses ;;
+    Cargo.toml | core/Cargo.toml | bindings/javascript/Cargo.toml) select_areas audits dependencies dependency-licenses website ;;
+    */Cargo.toml) select_areas audits dependencies dependency-licenses ;;
     *) ;;
   esac
   case ${path} in
@@ -28,9 +29,14 @@ while IFS= read -r path || [ -n "${path}" ]; do
     *) ;;
   esac
   case ${path} in
-    README.md) select_areas dependencies ;;
+    README.md) select_areas dependencies website-dependencies ;;
+    website/package.json) select_areas website website-dependencies ;;
+    website/pnpm-lock.yaml) select_areas website website-advisories website-dependencies ;;
+    website/*) select_areas website ;;
     *.md | REUSE.toml | ci/licenses.sh | ci/areas.sh | ruff.toml) ;;
     ci/dependencies.sh) select_areas dependencies ;;
+    ci/website-dependencies.py) select_areas website-dependencies ;;
+    ci/wasm-package.sh) select_areas javascript website ;;
     ci/workflows.sh) select_areas workflows ;;
     ci/shellcheck.sh) select_areas shell workflows ;;
     ci/fuzz.sh) select_areas fuzz fuzz-files ;;
@@ -44,23 +50,25 @@ while IFS= read -r path || [ -n "${path}" ]; do
         if [ "${a}" = "${path%.sh}" ]; then select_areas "${a}"; fi
       done
       ;;
-    Cargo.lock) select_areas advisories audits core dependencies dependency-licenses fuzz fuzz-files javascript python ;;
-    ci/setup.sh) select_areas advisories audits dependencies dependency-licenses fuzz fuzz-files javascript ;;
-    deny.toml) select_areas advisories dependency-licenses ;;
+    Cargo.lock) select_areas advisories audits core dependencies dependency-licenses fuzz fuzz-files javascript python website ;;
+    ci/setup.sh) select_areas advisories audits dependencies dependency-licenses fuzz fuzz-files javascript website ;;
+    deny.toml) select_areas advisories dependency-licenses website-dependencies ;;
     supply-chain/*) select_areas audits ;;
+    bindings/javascript/Cargo.toml | bindings/javascript/package.json | bindings/javascript/tsconfig.json | bindings/javascript/lib/* | bindings/javascript/node.d.ts | bindings/javascript/src/* | bindings/javascript/tests/api.mts | bindings/javascript/tests/harness.mts) select_areas javascript website ;;
     bindings/javascript/*) select_areas javascript ;;
     bindings/python/*) select_areas python ;;
-    LICENSE) select_areas javascript python ;;
+    LICENSE) select_areas javascript python website ;;
     tests/ci/*) ;;
     tests/corpus/render/*.png | tests/corpus/render/*.jpg) select_areas core fuzz fuzz-files javascript python ;;
     tests/corpus/render/*) select_areas core fuzz javascript python ;;
     core/tests/* | tests/memory/*) select_areas core ;;
-    core/* | tests/corpus/*) select_areas core fuzz fuzz-files javascript python ;;
-    .cargo/*) select_areas audits core dependency-licenses fuzz fuzz-files javascript python ;;
+    core/*) select_areas core fuzz fuzz-files javascript python website ;;
+    tests/corpus/*) select_areas core fuzz fuzz-files javascript python ;;
+    .cargo/*) select_areas audits core dependency-licenses fuzz fuzz-files javascript python website ;;
     tests/* | ci/*) select_areas core javascript python ;;
     fuzz/*) select_areas fuzz fuzz-files ;;
     */*) ;;
-    *.toml) select_areas core fuzz fuzz-files javascript python ;;
+    *.toml) select_areas core fuzz fuzz-files javascript python website ;;
     *) ;;
   esac
 done

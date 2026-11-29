@@ -38,10 +38,12 @@ def append(path: pathlib.Path, text: str) -> None:
 def disallowed(root: pathlib.Path) -> None:
     """Add a file under a license outside the allow list."""
     (root / "x.txt").write_text("x\n")
-    (root / "LICENSES/MIT.txt").write_text("MIT License\n")
+    (root / "LICENSES/GPL-3.0-only.txt").write_text("GNU GPL\n")
     append(
         root / "REUSE.toml",
-        ANNOTATION.replace("README.md", "x.txt").replace('"Apache-2.0"', '"MIT"'),
+        ANNOTATION.replace("README.md", "x.txt").replace(
+            '"Apache-2.0"', '"GPL-3.0-only"'
+        ),
     )
 
 

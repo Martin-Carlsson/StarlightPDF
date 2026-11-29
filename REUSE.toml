@@ -25,3 +25,13 @@ SPDX-License-Identifier = "Apache-2.0"
 path = "supply-chain/imports.lock"
 SPDX-FileCopyrightText = ["Copyright 2015 The Chromium Authors", "Copyright The Glean Team", "Copyright The Wasmtime Project Developers", "Copyright 2026 Martin Carlsson"]
 SPDX-License-Identifier = "Apache-2.0 AND BSD-3-Clause AND MPL-2.0 AND Apache-2.0 WITH LLVM-exception"
+
+[[annotations]]
+path = ["website/CLAUDE.md", "website/.claude/skills/svelte-**"]
+SPDX-FileCopyrightText = "Copyright (c) 2026 Svelte Contributors"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = "website/.claude/skills/ui-sdk/**"
+SPDX-FileCopyrightText = "Copyright 2026 Vercel, Inc."
+SPDX-License-Identifier = "Apache-2.0"

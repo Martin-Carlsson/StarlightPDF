@@ -45,6 +45,7 @@ declare module "node:fs" {
 }
 
 declare module "node:fs/promises" {
+  export function access(path: string): Promise<void>;
   export function mkdtemp(prefix: string): Promise<string>;
   export function readdir(path: string, options?: { recursive: boolean }): Promise<string[]>;
   export function readFile(path: string | URL): Promise<Uint8Array>;
@@ -59,7 +60,7 @@ declare module "node:http" {
     readonly url: string | undefined;
   }
   export interface ServerResponse {
-    end(body?: Uint8Array): this;
+    end(body?: string | Uint8Array): this;
     writeHead(status: number, headers?: Record<string, string>): this;
   }
   export interface Server {
@@ -91,6 +92,7 @@ declare module "node:test" {
     test(name: string, fn: () => Promise<void>): Promise<void>;
   }
   export function after(fn: () => Promise<void>): void;
+  export function it(name: string, options: { readonly timeout: number }, fn: () => Promise<void>): Promise<void>;
   export function test(name: string, fn: (context: TestContext) => Promise<void>): Promise<void>;
 }
 
