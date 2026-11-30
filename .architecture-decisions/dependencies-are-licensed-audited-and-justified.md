@@ -1,6 +1,12 @@
 # Dependencies are licensed, audited and justified
 
-Only permissive licenses are allowed, so StarlightPDF stays usable under Apache-2.0 in closed-source products. The one exception is shellcheck (GPL-3.0), which CI only runs: nothing links, vendors or ships it. cargo-deny checks licenses and advisories. cargo-vet requires a source audit of every package version, recorded here or imported from Mozilla, Google, Bytecode Alliance or ISRG, and no exemptions. Each direct dependency's reason is a `#` comment on its manifest line.
+Only permissive licenses are allowed, so StarlightPDF stays usable under Apache-2.0 in closed-source products. The one exception outside the website is shellcheck (GPL-3.0), which CI only runs: nothing links, vendors or ships it. cargo-deny checks licenses and advisories. cargo-vet requires a source audit of every Rust package version, recorded here or imported from Mozilla, Google, Bytecode Alliance or ISRG, and no exemptions. Each direct dependency's reason is a `#` comment on its manifest line.
+
+## The website has a rule of its own
+
+Its npm packages cannot be audited by hand, and none is in the library. So `website/` needs only exact versions in `package.json`, a lockfile, `deny.toml`'s license allow list, an advisory check of the lockfile, and a README row with the reason for each direct dependency; no source audit per version.
+
+Four exceptions, by package name and license, as shellcheck is one: `lightningcss` and its platform packages (MPL-2.0), `@img/sharp-*` with libvips (LGPL-3.0-or-later), `graceful-fs` (BlueOak-1.0.0) and `@speed-highlight/core` (CC0-1.0). They only run at build or deploy and nothing of them is in the site. By name, so a later package under these licenses fails CI.
 
 ## Cryptography is written in the core
 

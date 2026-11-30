@@ -37,26 +37,61 @@ class AreasTest(unittest.TestCase):
         cases = {
             "Cargo.lock": {
                 "advisories",
+                "audits",
                 "core",
+                "dependency-licenses",
                 "dependencies",
                 "javascript",
                 "licenses",
                 "python",
+                "website",
             },
-            "README.md": {"dependencies", "licenses"},
-            "Cargo.toml": {"dependencies", "licenses"},
-            "core/Cargo.toml": {"dependencies", "licenses"},
-            "bindings/python/Cargo.toml": {"dependencies", "licenses"},
-            "ci/dependencies.sh": {"dependencies", "licenses"},
-            "ci/workflows.sh": {"licenses", "workflows"},
-            "core/src/lib.rs": {
-                "core",
-                "fuzz",
-                "fuzz-files",
-                "javascript",
-                "python",
+            "README.md": {"dependencies", "licenses", "website-dependencies"},
+            "Cargo.toml": {
+                "audits",
+                "dependencies",
+                "dependency-licenses",
+                "licenses",
+                "website",
+            },
+            "core/Cargo.toml": {
+                "audits",
+                "dependencies",
+                "dependency-licenses",
+                "licenses",
+                "website",
+            },
+            "bindings/javascript/Cargo.toml": {
+                "audits",
+                "dependencies",
+                "dependency-licenses",
+                "licenses",
+                "website",
+            },
+            "rust-toolchain.toml": {"website"},
+            ".cargo/config.toml": {"website"},
+            "website/src/routes/+page.svelte": {"website"},
+            "website/CLAUDE.md": {"website"},
+            "website/package.json": {"website", "website-dependencies"},
+            "website/pnpm-lock.yaml": {
+                "website",
+                "website-advisories",
+                "website-dependencies",
+            },
+            "bindings/python/Cargo.toml": {
+                "audits",
+                "dependencies",
+                "dependency-licenses",
                 "licenses",
             },
+            "tests/memory/Cargo.toml": {
+                "audits",
+                "dependencies",
+                "dependency-licenses",
+                "licenses",
+            },
+            "ci/dependencies.sh": {"dependencies", "licenses"},
+            "ci/workflows.sh": {"licenses", "workflows"},
             "tests/corpus/header/empty.pdf": {
                 "core",
                 "fuzz",
@@ -69,8 +104,11 @@ class AreasTest(unittest.TestCase):
             "tests/conformance/open.tsv": {"core", "javascript", "python", "licenses"},
             "fuzz/fuzz_targets/page_count.rs": {"fuzz", "fuzz-files", "licenses"},
             "bindings/python/src/lib.rs": {"python", "licenses"},
-            "bindings/javascript/src/lib.rs": {"javascript", "licenses"},
-            "bindings/javascript/package.json": {"javascript", "licenses"},
+            "bindings/javascript/src/lib.rs": {"javascript", "licenses", "website"},
+            "bindings/javascript/package.json": {"javascript", "licenses", "website"},
+            "bindings/javascript/node.d.ts": {"javascript", "licenses", "website"},
+            "bindings/javascript/tests/api.mts": {"javascript", "licenses", "website"},
+            "ci/wasm-package.sh": {"javascript", "licenses", "shell", "website"},
             "ci/licenses.sh": {"licenses", "ruff", "shell"},
             "tests/ci/test_areas.py": {"licenses", "ruff"},
             "bindings/python/starlightpdf/__init__.pyi": {"licenses", "python", "ruff"},
@@ -78,6 +116,57 @@ class AreasTest(unittest.TestCase):
         for path, expected in cases.items():
             with self.subTest(path=path):
                 self.assertLessEqual(expected, areas(path))
+
+    def test_exact(self) -> None:
+        """Each path selects exactly its areas."""
+        cases = {
+            "ci/areas.sh": {"licenses", "shell"},
+            "core/tests/open.rs": {"core", "licenses"},
+            "tests/memory/src/lib.rs": {"core", "licenses"},
+            "supply-chain/audits.toml": {"audits", "licenses"},
+            "deny.toml": {
+                "advisories",
+                "dependency-licenses",
+                "licenses",
+                "website-dependencies",
+            },
+            "website/src/app.css": {"licenses", "website"},
+            "bindings/javascript/README.md": {"licenses"},
+            "bindings/javascript/tests/api.test.mts": {"javascript", "licenses"},
+            ".claude/skills/build/SKILL.md": {"licenses"},
+            ".claude/skills/build/hook.sh": {"hook", "licenses", "shell"},
+            "core/src/lib.rs": {
+                "core",
+                "fuzz",
+                "fuzz-files",
+                "javascript",
+                "licenses",
+                "python",
+                "website",
+            },
+            "ci/shellcheck.sh": {"licenses", "shell", "workflows"},
+            "ci/fuzz.sh": {"fuzz", "fuzz-files", "licenses", "shell"},
+            "ci/lints.sh": {"core", "javascript", "licenses", "python", "shell"},
+            "ci/setup.sh": {
+                "advisories",
+                "audits",
+                "dependencies",
+                "dependency-licenses",
+                "fuzz",
+                "fuzz-files",
+                "javascript",
+                "licenses",
+                "shell",
+                "website",
+            },
+            "ci/new.sh": {"core", "javascript", "licenses", "python", "shell"},
+            "ci/check/removed.sh": {"licenses", "shell"},
+        }
+        for area in self.accepted():
+            cases[f"ci/check/{area}.sh"] = {area, "licenses", "shell"}
+        for path, expected in cases.items():
+            with self.subTest(path=path):
+                self.assertEqual(expected, areas(path))
 
     def test_all(self) -> None:
         """CI's own files select every accepted area."""
@@ -91,7 +180,8 @@ class AreasTest(unittest.TestCase):
             ["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True
         ).stdout.split("\n")
         own = {"", "ci/check.sh", ".github/workflows/ci.yml"}
-        self.assertEqual(self.accepted(), areas(*(p for p in paths if p not in own)))
+        others = (p for p in paths if p not in own and not p.startswith("ci/check/"))
+        self.assertEqual(self.accepted(), areas(*others))
 
     def test_render_corpus_skips_file_fuzzing(self) -> None:
         """A render PDF skips the file targets, which are not seeded from it."""

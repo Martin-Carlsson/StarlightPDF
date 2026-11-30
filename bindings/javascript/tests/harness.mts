@@ -32,7 +32,7 @@ const TYPES = new Map([
 ]);
 
 /** Chrome's switches: headless, and no network or prompts of its own. */
-const SWITCHES = [
+export const SWITCHES = [
   "--headless=new",
   "--no-first-run",
   "--no-default-browser-check",
@@ -174,7 +174,7 @@ export async function corpus(path: string): Promise<Uint8Array> {
 }
 
 /** Google Chrome: `CHROME`, else where it installs on Linux, macOS or Windows. */
-function chrome(): string {
+export function chrome(): string {
   const env = process.env;
   const found = [
     env["CHROME"],
