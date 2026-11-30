@@ -91,10 +91,12 @@ pub(crate) trait View: Debug + Send + Sync {
     /// The generation of object `number` when not changed; `None` when free or missing.
     fn generation(&self, objects: Objects<'_>, number: u32) -> Result<Option<u16>, PdfError>;
 
-    /// Object `number` and its generation, given `edited`, the overlay's own change of it, members
-    /// of an object stream read on in `sequence`; `None` when free or missing.
+    /// Object `number` read from `objects` and its generation, given `edited`, the overlay's own
+    /// change of it, members of an object stream read on in `sequence`; `None` when free or
+    /// missing.
     fn object<'view>(
         &'view self,
+        objects: Objects<'view>,
         number: u32,
         edited: Option<(u16, Object)>,
         sequence: &mut Sequences<'view>,
@@ -240,7 +242,7 @@ impl Overlay {
             let Object::Reference(id) = found else {
                 return Ok(found);
             };
-            found = match self.get(id.number)? {
+            found = match self.get(objects, id.number)? {
                 Some((generation, object)) => {
                     if generation == id.generation {
                         object
@@ -257,6 +259,11 @@ impl Overlay {
     /// The changed or added object `number` and its generation, not through the view.
     fn edited(&self, number: u32) -> Option<(u16, Object)> {
         self.edits().objects.get(&number).cloned()
+    }
+
+    /// The trailer's `Root` and `Info` when changed here.
+    pub(crate) fn edited_trailer(&self) -> Option<Dictionary> {
+        self.edits().trailer.clone()
     }
 
     /// The state, locked.
@@ -311,20 +318,26 @@ impl Overlay {
         })
     }
 
-    /// Object `number` and its generation when changed, added or given by the view.
-    pub(crate) fn get(&self, number: u32) -> Result<Option<(u16, Object)>, PdfError> {
-        self.get_in(number, &mut Sequences::default())
+    /// Object `number` and its generation when changed, added or given by the view, which reads
+    /// `objects`.
+    pub(crate) fn get(
+        &self,
+        objects: Objects<'_>,
+        number: u32,
+    ) -> Result<Option<(u16, Object)>, PdfError> {
+        self.get_in(objects, number, &mut Sequences::default())
     }
 
     /// [`Self::get`], members of an object stream the view reads read on in `sequence`.
     pub(crate) fn get_in<'view>(
         &'view self,
+        objects: Objects<'view>,
         number: u32,
         sequence: &mut Sequences<'view>,
     ) -> Result<Option<(u16, Object)>, PdfError> {
         let edited = self.edited(number);
         match self.view.as_deref() {
-            Some(view) => view.object(number, edited, sequence),
+            Some(view) => view.object(objects, number, edited, sequence),
             None => Ok(edited),
         }
     }
@@ -374,7 +387,7 @@ impl Overlay {
     /// Object `id`: changed or added here, else read from `objects`; null when missing or
     /// another generation.
     pub(crate) fn resolve(&self, objects: Objects<'_>, id: ObjectId) -> Result<Object, PdfError> {
-        match self.get(id.number)? {
+        match self.get(objects, id.number)? {
             Some((generation, object)) => Ok(if generation == id.generation {
                 object
             } else {
@@ -400,8 +413,7 @@ impl Overlay {
     /// The trailer's `Root` and `Info`, changed here or read from `objects`; none without a
     /// source (ISO 32000-2:2020, 7.5.5).
     pub(crate) fn trailer(&self, objects: Objects<'_>) -> Result<Dictionary, PdfError> {
-        let changed = self.edits().trailer.clone();
-        if let Some(trailer) = changed {
+        if let Some(trailer) = self.edited_trailer() {
             return Ok(trailer);
         }
         let Object::Dictionary(entries) = objects.owned_trailer()? else {

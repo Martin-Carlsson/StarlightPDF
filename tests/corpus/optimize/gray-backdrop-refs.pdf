@@ -1,0 +1,86 @@
+%PDF-1.7
+%âãÏÓ
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [9 0 R 16 0 R] /Count 2 >>
+endobj
+3 0 obj
+0
+endobj
+4 0 obj
+0
+endobj
+5 0 obj
+1
+endobj
+6 0 obj
+<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [40 0 60 0] /Background [3 0 R 4 0 R 5 0 R] /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 1 0] /N 1 >> >>
+endobj
+7 0 obj
+<< /PatternType 2 /Shading 6 0 R >>
+endobj
+8 0 obj
+<< /Length 36 >>
+stream
+/Pattern cs /P0 scn 0 0 100 100 re f
+endstream
+endobj
+9 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /Pattern << /P0 7 0 R >> >> /Contents 8 0 R >>
+endobj
+10 0 obj
+1
+endobj
+11 0 obj
+1
+endobj
+12 0 obj
+1
+endobj
+13 0 obj
+<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 /Matte [10 0 R 11 0 R 12 0 R] /Length 4 >>
+stream
+€€€€
+endstream
+endobj
+14 0 obj
+<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 /SMask 13 0 R /Length 12 >>
+stream
+€€ÿ€€ÿ€€ÿ€€ÿ
+endstream
+endobj
+15 0 obj
+<< /Length 56 >>
+stream
+0 0 0 rg 0 0 100 100 re f q 100 0 0 100 0 0 cm /Im0 Do Q
+endstream
+endobj
+16 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /XObject << /Im0 14 0 R >> >> /Contents 15 0 R >>
+endobj
+xref
+0 17
+0000000000 65535 f
+0000000015 00000 n
+0000000064 00000 n
+0000000128 00000 n
+0000000145 00000 n
+0000000162 00000 n
+0000000179 00000 n
+0000000365 00000 n
+0000000416 00000 n
+0000000502 00000 n
+0000000631 00000 n
+0000000649 00000 n
+0000000667 00000 n
+0000000685 00000 n
+0000000863 00000 n
+0000001033 00000 n
+0000001140 00000 n
+trailer
+<< /Size 17 /Root 1 0 R >>
+startxref
+1273
+%%EOF

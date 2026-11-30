@@ -387,7 +387,7 @@ pub(crate) fn rectangle(
 }
 
 /// Sets the colours content begins with.
-fn retint(run: &mut Run<'_, '_>) -> Result<(), PdfError> {
+pub(crate) fn retint(run: &mut Run<'_, '_>) -> Result<(), PdfError> {
     let job = run.job;
     let (fill, stroke) = (&run.state.fill_space, &run.state.stroke_space);
     if !matches!(fill, state::Selected::Initial) && !matches!(stroke, state::Selected::Initial) {

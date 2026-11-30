@@ -2,15 +2,20 @@
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use starlightpdf::document::PageOptions;
+use starlightpdf::document::{Document, PageOptions};
 use starlightpdf::images::RasterFormat;
 use starlightpdf::output::{MemorySinkOptions, Sink};
+use starlightpdf::page::Page;
 use starlightpdf::progress::Progress;
 use starlightpdf::rendering::{ColorSpace, RenderOptions, RenderUsage};
 use starlightpdf::{ErrorCode, PdfError};
 
 use crate::decode::Image;
-use crate::{Failure, OPEN, lookup, open, parse, source, warnings};
+use crate::optimize;
+use crate::{
+    COLOR_SPACES, Case, Failure, OPEN, SAVE, SPLIT, combine, has, lookup, open, parse, picked,
+    reopen, source, twice, warnings,
+};
 
 /// The keys of a render besides those of open.
 const KEYS: [&str; 9] = [
@@ -33,12 +38,8 @@ const RASTERS: [(RasterFormat, &str); 4] = [
     (RasterFormat::Tiff, "Tiff"),
 ];
 
-/// Each `color_space=` value.
-const SPACES: [(ColorSpace, &str); 3] = [
-    (ColorSpace::Cmyk, "Cmyk"),
-    (ColorSpace::Gray, "Gray"),
-    (ColorSpace::Rgb, "Rgb"),
-];
+/// The keys of a render after a save, besides those of open and of the save.
+const SAVED: [&str; 3] = ["resolution", "saved", "usage"];
 
 /// Each `usage=` value.
 const USAGES: [(RenderUsage, &str); 2] = [
@@ -103,13 +104,14 @@ impl<'case> Request<'case> {
             ("cancel", Some(text)) if text.bytes().all(|byte| byte.is_ascii_digit()) => {
                 self.cancel = Some(text.parse().ok()?);
             }
-            ("color_space", Some(text)) => options.color_space = lookup(&SPACES, text)?,
+            ("color_space", Some(text)) => options.color_space = lookup(&COLOR_SPACES, text)?,
             ("fit", Some(text)) => options.fit = Some(text.parse().ok()?),
             ("format", Some(text)) => options.format = lookup(&RASTERS, text)?,
             ("index", Some(text)) => self.index = text.parse().ok()?,
             ("quality", Some(text)) => options.quality = Some(text.parse().ok()?),
             ("read", Some("warnings")) => self.warnings = true,
             ("resolution", Some(text)) => options.resolution = Some(text.parse().ok()?),
+            ("saved", None) => {}
             ("usage", Some(text)) => options.usage = lookup(&USAGES, text)?,
             _ => return None,
         }
@@ -128,11 +130,13 @@ pub(crate) fn call(
 ) -> Result<String, String> {
     let mut request = Request::default();
     let mut others = Vec::new();
+    let saved = args.contains(&"saved");
+    let own = if saved { SAVED.as_slice() } else { &KEYS };
     for &arg in args {
         let (key, value) = arg
             .split_once('=')
             .map_or((arg, None), |(name, text)| (name, Some(text)));
-        if KEYS.contains(&key) {
+        if own.contains(&key) {
             request
                 .set(key, value)
                 .ok_or_else(|| format!("{operation}: bad argument '{arg}'"))?;
@@ -140,7 +144,33 @@ pub(crate) fn call(
             others.push(arg);
         }
     }
-    let case = parse(operation, &OPEN, &others)?;
+    if saved {
+        let case = parse(
+            operation,
+            &[OPEN.as_slice(), &SAVE, &["set_title"]].concat(),
+            &others,
+        )?;
+        let result = source(relative, file)?
+            .map_err(Failure::Pdf)
+            .and_then(|found| {
+                let document = open(&found, &case)?;
+                if has(&case, "set_title") {
+                    document.set_info_dictionary(&case.info)?;
+                }
+                compared(&document, &case, &request, expected)
+            });
+        return match result {
+            Ok(value) => Ok(value),
+            Err(Failure::Pdf(error)) => Ok(String::from(error.code().name())),
+            Err(Failure::Case(why)) => Err(format!("{operation}: {why}")),
+        };
+    }
+    let case = parse(
+        operation,
+        &[OPEN.as_slice(), &["part"], &SPLIT].concat(),
+        &others,
+    )?;
+    combine(operation, "render", &case)?;
     let named = if request.warnings || is_code(expected) {
         Vec::new()
     } else {
@@ -149,17 +179,16 @@ pub(crate) fn call(
     let made = source(relative, file)?;
     let opened = made
         .and_then(|found| open(&found, &case))
-        .and_then(|document| {
-            let mut options = PageOptions::default();
-            options.index = request.index;
-            let page = document.page(&options)?;
-            Ok((document, page))
-        });
+        .map_err(Failure::Pdf)
+        .and_then(|document| shown(document, &case, request.index));
     let (document, page) = match opened {
         Ok(found) => found,
+        Err(Failure::Case(why)) => return Err(format!("{operation}: {why}")),
         // The render never ran: without rendering the case cannot pass.
-        Err(error) if cfg!(feature = "rendering") => return Ok(String::from(error.code().name())),
-        Err(error) => {
+        Err(Failure::Pdf(error)) if cfg!(feature = "rendering") => {
+            return Ok(String::from(error.code().name()));
+        }
+        Err(Failure::Pdf(error)) => {
             return Err(format!(
                 "{operation}: {} before the render",
                 error.code().name()
@@ -196,6 +225,121 @@ pub(crate) fn call(
     let mut parts = vec![format!("{}x{}", image.width, image.height)];
     parts.extend(named.iter().map(|pixel| matched(&image, pixel)));
     Ok(parts.join(" "))
+}
+
+/// `document`, or with `part=` that part of it, and its page `index`.
+fn shown(document: Document, case: &Case, index: u32) -> Result<(Document, Page), Failure> {
+    let chosen = match case.part {
+        Some(part) => picked(&document, case, part)?,
+        None => document,
+    };
+    let mut options = PageOptions::default();
+    options.index = index;
+    let page = chosen.page(&options)?;
+    Ok((chosen, page))
+}
+
+/// `document`'s every page rendered as `request` says, before and after a save with `case`'s options, compared as
+/// `expected` says: `same` or `same~T`, every channel of every pixel within T (default 0) of the source's; `grey~T`, every
+/// pixel grey and within T of the source's rendered grey (ISO 32000-2:2020, 10.4.2.2). Gives `expected` when it holds,
+/// else what differs.
+fn compared(
+    document: &Document,
+    case: &Case,
+    request: &Request<'_>,
+    expected: &str,
+) -> Result<String, Failure> {
+    let (mode, allowed) = expected.split_once('~').unwrap_or((expected, "0"));
+    let tolerance: u8 = allowed
+        .parse()
+        .map_err(|_err| Failure::Case(format!("bad expected value '{expected}'")))?;
+    let grey = mode == "grey";
+    if !cfg!(feature = "rendering") {
+        if optimize::needs_rendering(&case.save) {
+            return optimize::without_rendering(document, &case.save, expected);
+        }
+        let saved = reopen(twice(document, &case.save, None)?, case)?;
+        return match rendered(&saved, &request.options) {
+            Err(Failure::Pdf(error)) if error.code() == ErrorCode::CapabilityMissing => {
+                Ok(String::from(expected))
+            }
+            Err(failure) => Err(failure),
+            Ok(_) => Err(Failure::Case(String::from("rendered without rendering"))),
+        };
+    }
+    let mut options = request.options.clone();
+    options.color_space = if grey {
+        ColorSpace::Gray
+    } else {
+        ColorSpace::Rgb
+    };
+    let before = rendered(document, &options)?;
+    let saved = reopen(twice(document, &case.save, None)?, case)?;
+    options.color_space = ColorSpace::Rgb;
+    let after = rendered(&saved, &options)?;
+    if before.len() != after.len() {
+        return Ok(format!("{} pages, not {}", after.len(), before.len()));
+    }
+    let mut faults = Vec::new();
+    for (index, (earlier, later)) in before.iter().zip(&after).enumerate() {
+        if (earlier.width, earlier.height) != (later.width, later.height) {
+            faults.push(format!(
+                "page {index}: {}x{}, not {}x{}",
+                later.width, later.height, earlier.width, earlier.height
+            ));
+            continue;
+        }
+        let (mut coloured, mut differ, mut most) = (0_u64, 0_u64, 0_u8);
+        for row in 0..later.height {
+            for column in 0..later.width {
+                let (Some(was), Some(now)) = (earlier.pixel(column, row), later.pixel(column, row))
+                else {
+                    return Err(Failure::Case(String::from("a pixel missing")));
+                };
+                let first = now.first().copied().unwrap_or(0);
+                if grey && now.iter().any(|&channel| channel != first) {
+                    coloured = coloured.saturating_add(1);
+                    continue;
+                }
+                let worst = was
+                    .iter()
+                    .zip(now)
+                    .map(|(&old, &new)| old.abs_diff(new))
+                    .max()
+                    .unwrap_or(0);
+                if worst > tolerance {
+                    differ = differ.saturating_add(1);
+                    most = most.max(worst);
+                }
+            }
+        }
+        if coloured > 0 {
+            faults.push(format!("page {index}: {coloured} not grey"));
+        }
+        if differ > 0 {
+            faults.push(format!("page {index}: {differ} differ by up to {most}"));
+        }
+    }
+    Ok(if faults.is_empty() {
+        String::from(expected)
+    } else {
+        faults.join("; ")
+    })
+}
+
+/// Each page of `document` rendered with `options` and read back.
+fn rendered(document: &Document, options: &RenderOptions) -> Result<Vec<Image>, Failure> {
+    let mut images = Vec::new();
+    for index in 0..document.page_count()? {
+        let mut at = PageOptions::default();
+        at.index = index;
+        let sink = Sink::in_memory(&MemorySinkOptions::default())?;
+        document.page(&at)?.render(&sink, None, options)?;
+        images.push(
+            Image::read(&sink.take_bytes()?).map_err(|why| Failure::Case(String::from(why)))?,
+        );
+    }
+    Ok(images)
 }
 
 /// Whether `expected` is an error code's name rather than pixels.

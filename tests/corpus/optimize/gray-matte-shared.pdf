@@ -1,0 +1,57 @@
+%PDF-2.0
+%âãÏÓ
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /XObject << /Im1 5 0 R /Im2 6 0 R >> >> /Contents 4 0 R >>
+endobj
+4 0 obj
+<< /Length 60 >>
+stream
+q 40 0 0 40 5 30 cm /Im1 Do Q q 40 0 0 40 55 30 cm /Im2 Do Q
+endstream
+endobj
+5 0 obj
+<< /Type /XObject /Subtype /Image /Width 4 /Height 4 /ColorSpace /DeviceGray /BitsPerComponent 8 /SMask 7 0 R /Length 16 >>
+stream
+ffffffffffffffff
+endstream
+endobj
+6 0 obj
+<< /Type /XObject /Subtype /Image /Width 4 /Height 4 /ColorSpace [/Separation /Spot /DeviceRGB << /FunctionType 2 /Domain [0 1] /C0 [1 1 1] /C1 [0 0 1] /N 1 >>] /BitsPerComponent 8 /SMask 8 0 R /Length 16 >>
+stream
+ffffffffffffffff
+endstream
+endobj
+7 0 obj
+<< /Type /XObject /Subtype /Image /Width 4 /Height 4 /ColorSpace /DeviceGray /BitsPerComponent 8 /Matte [0.2] /Length 16 >>
+stream
+€€€€€€€€€€€€€€€€
+endstream
+endobj
+8 0 obj
+<< /Type /XObject /Subtype /Image /Width 4 /Height 4 /ColorSpace /DeviceGray /BitsPerComponent 8 /Matte [0.2] /Length 16 >>
+stream
+€€€€€€€€€€€€€€€€
+endstream
+endobj
+xref
+0 9
+0000000000 65535 f
+0000000015 00000 n
+0000000064 00000 n
+0000000121 00000 n
+0000000262 00000 n
+0000000372 00000 n
+0000000545 00000 n
+0000000802 00000 n
+0000000975 00000 n
+trailer
+<< /Size 9 /Root 1 0 R /ID [<000102030405060708090a0b0c0d0e0f> <000102030405060708090a0b0c0d0e0f>] >>
+startxref
+1148
+%%EOF

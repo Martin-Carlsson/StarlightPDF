@@ -621,6 +621,12 @@ impl Space {
         self.ranges.get(component).copied().unwrap_or_default()
     }
 
+    /// Of an Indexed space, its highest index, to which a higher one clamps (8.6.6.3); else none.
+    pub(crate) fn highest(&self) -> Option<i64> {
+        let &[_, high] = self.ranges.first().filter(|_range| self.indexed)?;
+        Some(high.floor())
+    }
+
     /// The initial colour, into `out` (8.6.8).
     pub(crate) fn initial(&self, out: &mut [Fixed]) {
         out.fill(Fixed::default());

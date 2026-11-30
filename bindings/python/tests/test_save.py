@@ -48,3 +48,16 @@ class Save(unittest.TestCase):
         with self.assertRaises(ValueError) as caught:
             document.save(starlightpdf.Sink.in_memory(), progress)
         self.assertIs(caught.exception, raised)
+
+    def test_image_quality_out_of_range(self) -> None:
+        """An `image_quality` out of 1 to 100, 256 or -1, fails `InvalidArgument`."""
+        document = starlightpdf.Document.open(
+            starlightpdf.Source.from_bytes(bytes=NESTED.read_bytes())
+        )
+        codes: list[str] = []
+        for quality in (256, -1):
+            with self.assertRaises(starlightpdf.PdfError) as caught:
+                document.save(starlightpdf.Sink.in_memory(), image_quality=quality)
+            codes.append(caught.exception.code)
+        expected = ["InvalidArgument", "InvalidArgument"]
+        self.assertEqual(codes, expected)

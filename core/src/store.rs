@@ -16,7 +16,7 @@ use crate::limits::ResourcePolicy;
 use crate::object_stream::{self, Sequences};
 use crate::objects::{ObjectId, XrefEntry, XrefKind};
 use crate::overlay::{Data, Object};
-use crate::pull::{Held, Pull};
+use crate::pull::Pull;
 use crate::repair;
 use crate::security::{Cipher, Encryption};
 use crate::stream::{Feeder, decoder};
@@ -27,6 +27,12 @@ use crate::{ErrorCode, PdfError, Version, parse_header};
 /// The most bytes of one object stream a render keeps decoded.
 const CONTAINER: usize = 0x10_0000;
 
+/// Bytes of each piece of an object stream kept decoded but the last.
+const PIECE: usize = 0x1_0000;
+
+/// Bytes charged for a slot holding bytes: the 64-bit size.
+pub(crate) const SLOT: usize = 24;
+
 /// The most bytes of the newest cross-reference stream kept decoded.
 pub(crate) const SECTION: usize = 0x1_0000;
 
@@ -35,6 +41,12 @@ const LAZY: usize = 4096;
 
 /// The most bytes of object streams a render keeps decoded.
 const CONTAINERS: usize = 0x40_0000;
+
+/// Bytes caches may hold beyond the decoded limit, so that small entries do not count.
+pub(crate) const CACHES: u64 = 0x20_0000;
+
+/// Bytes charged for an object read, beside its parts: the 64-bit size, in every language.
+pub(crate) const OBJECT: u64 = 48;
 
 /// The keyword after a stream's data (ISO 32000-2:2020, 7.3.8.1).
 const ENDSTREAM: &[u8] = b"endstream";
@@ -60,7 +72,7 @@ const RECENT: usize = 4096;
 /// Work of a token of an object read while work is bounded, beside its bytes'.
 const TOKEN_WORK: u64 = 10;
 
-/// What bounds one operation, a render: its work, and each deviation recorded once.
+/// What bounds one operation: its work, and each deviation recorded once.
 #[derive(Default)]
 pub(crate) struct Bounds {
     /// Object streams and the newest cross-reference stream kept decoded: each read would decode
@@ -71,6 +83,13 @@ pub(crate) struct Bounds {
     pub entries: RefCell<Vec<Recent>>,
     /// The bytes the object being read may still take.
     pub held: Cell<u64>,
+    /// In a save, the bytes its changes hold from their walk to its end, beside what reads hold:
+    /// the object streams kept and a job's room leave them.
+    pub holding: Cell<u64>,
+    /// In a save, the most bytes of object streams kept decoded, each as far as read; while a job
+    /// counts its room, [`CACHES`] more in all, as a render's job keeps. A render's are
+    /// [`CONTAINER`] and [`CONTAINERS`].
+    pub kept: Option<usize>,
     /// The bytes free beside what the operation holds, where it counts them; see
     /// [`Objects::allow`].
     pub room: Cell<Option<u64>>,
@@ -80,12 +99,87 @@ pub(crate) struct Bounds {
     pub work: Cell<u64>,
 }
 
-/// An object stream a render keeps decoded.
+impl Bounds {
+    /// What the object being read under a decoded limit of `limit` may take more once the object
+    /// and cross-reference streams kept give way, with the room then free; none where they free
+    /// nothing it may take.
+    fn freeable(&self, limit: u64) -> Option<(u64, u64)> {
+        let room = self.room.get()?;
+        let kept = self.containers.try_borrow().ok()?;
+        let freed = kept.bytes.saturating_add(kept.section_bytes);
+        drop(kept);
+        let grown = room.saturating_add(u64::try_from(freed).unwrap_or(u64::MAX));
+        let more = share(limit, Some(grown)).saturating_sub(share(limit, Some(room)));
+        (more > 0).then_some((more, grown))
+    }
+
+    /// The most bytes of object streams kept decoded in all: in a save, beside what its changes
+    /// hold.
+    fn most_kept(&self) -> usize {
+        self.kept.map_or(CONTAINERS, |most| {
+            let free =
+                most.saturating_sub(usize::try_from(self.holding.get()).unwrap_or(usize::MAX));
+            if self.room.get().is_some() {
+                free.saturating_add(usize::try_from(CACHES).unwrap_or(usize::MAX))
+            } else {
+                free
+            }
+        })
+    }
+
+    /// Keeps the room, and what the object being read under a decoded limit of `limit` may still
+    /// take, in step with the object streams kept, which went from `before` to `after` bytes.
+    fn moved(&self, (before, after): (usize, usize), limit: u64) {
+        let Some(room) = self.room.get() else {
+            return;
+        };
+        let bytes = |count: usize| u64::try_from(count).unwrap_or(u64::MAX);
+        let now = room
+            .saturating_add(bytes(before))
+            .saturating_sub(bytes(after));
+        let (was, is) = (share(limit, Some(room)), share(limit, Some(now)));
+        self.held
+            .set(self.held.get().saturating_add(is).saturating_sub(was));
+        self.room.set(Some(now));
+    }
+
+    /// Counts `bytes` as what the save's changes hold from now on: the room follows, and the
+    /// object streams kept give way beyond what may then be kept.
+    #[cfg(feature = "rendering")]
+    pub(crate) fn set_holding(&self, bytes: u64) {
+        let before = self.holding.replace(bytes);
+        if let Some(room) = self.room.get() {
+            self.room
+                .set(Some(room.saturating_add(before).saturating_sub(bytes)));
+        }
+        self.settle();
+    }
+
+    /// Has the object streams kept give way beyond what may be kept now, the room gaining what
+    /// they free.
+    #[cfg(feature = "rendering")]
+    fn settle(&self) {
+        let Ok(mut kept) = self.containers.try_borrow_mut() else {
+            return;
+        };
+        let before = kept.bytes;
+        kept.evict(None, self.most_kept());
+        let freed = before.saturating_sub(kept.bytes);
+        drop(kept);
+        if let Some(room) = self.room.get() {
+            self.room.set(Some(
+                room.saturating_add(u64::try_from(freed).unwrap_or(u64::MAX)),
+            ));
+        }
+    }
+}
+
+/// An object stream kept decoded.
 struct Container {
-    /// Its data decoded.
-    data: Rc<[u8]>,
-    /// Where its dictionary is.
-    dictionary: At,
+    /// Its data decoded, in a save only as far as read.
+    data: Rc<RefCell<Pieces>>,
+    /// Where it is.
+    extent: Extent,
     /// Its members' numbers and where their objects start, after `First`, once one was read.
     members: Option<Listing>,
 }
@@ -98,23 +192,28 @@ impl Container {
             Some(Listing::Unlisted) | None => 0,
         };
         self.data
-            .len()
+            .borrow()
+            .bytes()
             .saturating_add(members.saturating_mul(size_of::<(u32, u64)>()))
     }
 }
 
-/// What a render keeps decoded.
+/// What an operation keeps decoded.
 #[derive(Default)]
 pub(crate) struct Decoded {
     /// The bytes of `streams`.
     bytes: usize,
     /// Whether an object stream was refused for room since last asked.
     crowded: bool,
+    /// The object streams evicted, at most [`LAZY`]: a save does not keep them again.
+    evicted: BTreeSet<u32>,
     /// The object streams not kept, too long or damaged, whose members are read as outside
     /// renders; at most [`LAZY`].
     lazy: BTreeSet<u32>,
     /// The numbers of `streams`, the first kept first.
     order: VecDeque<u32>,
+    /// Whether the store was rebuilt when `streams` and `lazy` were read.
+    rebuilt: bool,
     /// The bytes of `sections`.
     section_bytes: usize,
     /// The offsets of `sections`, the first kept first.
@@ -128,21 +227,48 @@ pub(crate) struct Decoded {
 }
 
 impl Decoded {
-    /// Drops the first kept but `keep` until all fit in [`CONTAINERS`].
-    fn evict(&mut self, keep: u32) {
+    /// Gives up the object and cross-reference streams kept.
+    fn clear(&mut self) {
+        self.streams.clear();
+        self.order.clear();
+        self.bytes = 0;
+        self.sections.clear();
+        self.section_order.clear();
+        self.section_bytes = 0;
+    }
+
+    /// Drops the first kept but `keep` until all fit in `most` bytes, recording each dropped.
+    fn evict(&mut self, keep: Option<u32>, most: usize) {
         let mut turns = self.order.len();
-        while self.bytes > CONTAINERS && turns > 0 {
+        while self.bytes > most && turns > 0 {
             turns = turns.saturating_sub(1);
             let Some(number) = self.order.pop_front() else {
                 break;
             };
-            if number == keep {
+            if Some(number) == keep {
                 self.order.push_back(number);
                 continue;
             }
             if let Some(gone) = self.streams.remove(&number) {
                 self.bytes = self.bytes.saturating_sub(gone.bytes());
+                if self.evicted.len() >= LAZY {
+                    self.evicted.clear();
+                }
+                let _new = self.evicted.insert(number);
             }
+        }
+    }
+
+    /// Drops object stream `number` where `data` is what is kept of it.
+    fn forget(&mut self, number: u32, data: &Rc<RefCell<Pieces>>) {
+        if self
+            .streams
+            .get(&number)
+            .is_some_and(|found| Rc::ptr_eq(&found.data, data))
+            && let Some(gone) = self.streams.remove(&number)
+        {
+            self.bytes = self.bytes.saturating_sub(gone.bytes());
+            self.order.retain(|&kept| kept != number);
         }
     }
 
@@ -153,6 +279,70 @@ impl Decoded {
         }
         let _new = self.lazy.insert(number);
     }
+
+    /// Gives up the object streams kept and those read as outside renders, when the store was
+    /// rebuilt since: they were read at old places.
+    fn renew(&mut self, rebuilt: bool) {
+        if rebuilt != self.rebuilt {
+            self.streams.clear();
+            self.order.clear();
+            self.bytes = 0;
+            self.evicted.clear();
+            self.lazy.clear();
+            self.starved.clear();
+            self.rebuilt = rebuilt;
+        }
+    }
+}
+
+/// Where an object stream is.
+#[derive(Clone, Copy)]
+struct Extent {
+    /// Where its dictionary is.
+    dictionary: At,
+    /// Its id.
+    id: ObjectId,
+    /// The bytes of its data as stored.
+    length: u64,
+    /// Where its data starts.
+    start: u64,
+}
+
+/// An object stream's data decoded, in pieces of [`PIECE`] bytes but the last, so that none is
+/// copied as it grows.
+#[derive(Default)]
+struct Pieces {
+    /// Whether it is all the data.
+    complete: bool,
+    /// Its bytes.
+    length: usize,
+    /// The pieces.
+    parts: Vec<Vec<u8>>,
+}
+
+/// Reads [`Pieces`] from a byte on; in a save, it decodes more of an object stream kept in part
+/// as it reads past what is kept.
+struct Piecewise<'store> {
+    /// Whether `decoder` reads on alone: the object stream is no longer kept.
+    alone: bool,
+    /// What it reads.
+    data: Rc<RefCell<Pieces>>,
+    /// A decoder of the object stream and the bytes it decoded, kept to resume.
+    decoder: Option<(Box<dyn Pull + 'store>, usize)>,
+    /// In a save, the objects that decode more, the object stream's number and where it is.
+    more: Option<(Objects<'store>, u32, Extent)>,
+    /// The next unread byte.
+    position: usize,
+}
+
+/// An object stream read whole, or why not.
+enum Whole {
+    /// Past the room free beside what the operation holds.
+    Crowded,
+    /// Its data.
+    Held(Pieces),
+    /// Longer than one is kept.
+    Long,
 }
 
 /// An object stream's members' numbers and offsets, or that they are read as outside renders.
@@ -163,8 +353,110 @@ enum Listing {
     Unlisted,
 }
 
-/// A kept object stream's data and where a member's object starts in it.
-type Member = (Rc<[u8]>, u64);
+impl Pieces {
+    /// The bytes it takes.
+    fn bytes(&self) -> usize {
+        self.parts
+            .iter()
+            .fold(self.parts.capacity().saturating_mul(SLOT), |sum, piece| {
+                sum.saturating_add(piece.capacity())
+            })
+    }
+
+    /// Appends `bytes`; [`ErrorCode::BudgetExceeded`] where it cannot grow.
+    fn extend(&mut self, mut bytes: &[u8], operation: &'static str) -> Result<(), PdfError> {
+        let failed = || PdfError::new(ErrorCode::BudgetExceeded, operation);
+        while !bytes.is_empty() {
+            if self.parts.last().is_none_or(|last| last.len() >= PIECE) {
+                // Each after the first is made whole at once.
+                let mut piece = Vec::new();
+                if !self.parts.is_empty() {
+                    piece.try_reserve_exact(PIECE).map_err(|_error| failed())?;
+                }
+                self.parts.try_reserve(1).map_err(|_error| failed())?;
+                self.parts.push(piece);
+            }
+            let Some(last) = self.parts.last_mut() else {
+                break;
+            };
+            let (now, rest) = bytes
+                .split_at_checked(PIECE.saturating_sub(last.len()).min(bytes.len()))
+                .unwrap_or((bytes, &[]));
+            // The first grows as it fills, to a piece at most.
+            let wanted = last
+                .len()
+                .saturating_add(now.len())
+                .max(last.capacity().saturating_mul(2))
+                .min(PIECE);
+            last.try_reserve_exact(wanted.saturating_sub(last.len()))
+                .map_err(|_error| failed())?;
+            last.extend_from_slice(now);
+            self.length = self.length.saturating_add(now.len());
+            bytes = rest;
+        }
+        Ok(())
+    }
+}
+
+impl Piecewise<'_> {
+    /// Fills `buf` from what is kept; returns the count.
+    fn copy(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
+        let data = self.data.borrow();
+        let mut count = 0_usize;
+        while let Some(rest) = buf.get_mut(count..).filter(|rest| !rest.is_empty()) {
+            let piece = self
+                .position
+                .checked_div(PIECE)
+                .and_then(|at| data.parts.get(at));
+            let from = self.position.checked_rem(PIECE).unwrap_or_default();
+            let Some(mut held) = piece
+                .and_then(|found| found.get(from..))
+                .filter(|held| !held.is_empty())
+            else {
+                break;
+            };
+            let pulled = held.pull(rest)?;
+            count = count.saturating_add(pulled);
+            self.position = self.position.saturating_add(pulled);
+        }
+        Ok(count)
+    }
+}
+
+impl Pull for Piecewise<'_> {
+    fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
+        if !self.alone {
+            match self.more {
+                // Given way while read: read on alone, so that what was kept is freed.
+                Some((objects, number, extent)) if !objects.still_kept(number, &self.data) => {
+                    objects.alone(self, extent)?;
+                }
+                more => {
+                    let count = self.copy(buf)?;
+                    if count > 0 || buf.is_empty() || self.data.borrow().complete {
+                        return Ok(count);
+                    }
+                    let Some((objects, number, extent)) = more else {
+                        return Ok(0);
+                    };
+                    objects.grow(self, number, extent, buf.len())?;
+                    if !self.alone {
+                        return self.copy(buf);
+                    }
+                }
+            }
+        }
+        let count = self
+            .decoder
+            .as_mut()
+            .map_or(Ok(0), |found| found.0.pull(buf))?;
+        self.position = self.position.saturating_add(count);
+        Ok(count)
+    }
+}
+
+/// A reader of a kept object stream's data at where a member's object starts, and that place.
+type Member<'store> = (Piecewise<'store>, u64);
 
 /// An entry looked up: its number and what was found.
 type Recent = Option<(u32, Option<XrefEntry>)>;
@@ -246,6 +538,8 @@ impl Debug for Meter<'_> {
 pub(crate) struct Objects<'store> {
     /// What bounds the operation, where something does.
     bounds: Option<&'store Bounds>,
+    /// Whether each object read is held to what one may take, under bounds.
+    checked: bool,
     /// The operation errors name.
     operation: &'static str,
     /// Its pace, where reads report progress.
@@ -357,10 +651,38 @@ impl<'store> Objects<'store> {
     /// what the operation holds, under bounds: growing its lists and strings may take three times
     /// what they hold.
     fn allow(self) {
-        if let Some(bounds) = self.bounds {
-            let free = bounds.room.get().map_or(u64::MAX, |room| room >> 2_u32);
-            bounds.held.set((self.decoded_limit() >> 2_u32).min(free));
+        if let Some(bounds) = self.holds() {
+            bounds
+                .held
+                .set(share(self.decoded_limit(), bounds.room.get()));
         }
+    }
+
+    /// Has `reader`, of the object stream at `extent`, read on alone from where it is, decoding
+    /// that stream again from its start: it is no longer kept as `reader` reads it.
+    fn alone(self, reader: &mut Piecewise<'store>, extent: Extent) -> Result<(), PdfError> {
+        let mut data = decoder(
+            self,
+            Some(extent.id),
+            extent.start,
+            extent.length,
+            extent.dictionary,
+            false,
+        )?;
+        let mut scratch = [0_u8; 4096];
+        let mut at = 0_usize;
+        while at < reader.position {
+            let wanted = reader.position.saturating_sub(at).min(scratch.len());
+            let count = data.pull(scratch.get_mut(..wanted).unwrap_or_default())?;
+            if count == 0 {
+                break;
+            }
+            at = at.saturating_add(count);
+        }
+        reader.decoder = Some((data, at));
+        reader.alone = true;
+        reader.data = Rc::default();
+        Ok(())
     }
 
     /// Keeps a reader's strings and names within what an object may take, under bounds, so that
@@ -369,10 +691,16 @@ impl<'store> Objects<'store> {
     where
         I: Input,
     {
-        if self.bounds.is_some() {
+        if self.holds().is_some() {
             let most = self.decoded_limit() >> 2_u32;
             reader.set_keep_limit(usize::try_from(most).unwrap_or(usize::MAX));
         }
+    }
+
+    /// What bounds the operation, where something does.
+    #[cfg(feature = "rendering")]
+    pub(crate) const fn bounds(self) -> Option<&'store Bounds> {
+        self.bounds
     }
 
     /// The catalog's id, the trailer's `Root` (ISO 32000-2:2020, 7.5.5 and 7.7.2).
@@ -399,10 +727,19 @@ impl<'store> Objects<'store> {
 
     /// The data of object stream `number` and its dictionary (ISO 32000-2:2020, 7.5.7).
     fn container(self, number: u32) -> Result<(Box<dyn Pull + 'store>, At), PdfError> {
-        if let Some(bounds) = self.bounds
-            && let Some(kept) = bounds.containers.borrow().streams.get(&number)
-        {
-            return Ok((Box::new(Held::new(Rc::clone(&kept.data))), kept.dictionary));
+        if let Some(bounds) = self.bounds {
+            let mut kept = bounds.containers.borrow_mut();
+            kept.renew(self.store.is_rebuilt());
+            if let Some(found) = kept.streams.get(&number) {
+                let data: Box<dyn Pull + 'store> = Box::new(Piecewise {
+                    alone: false,
+                    data: Rc::clone(&found.data),
+                    decoder: None,
+                    more: bounds.kept.map(|_| (self, number, found.extent)),
+                    position: 0,
+                });
+                return Ok((data, found.extent.dictionary));
+            }
         }
         let generation = self
             .entry(number)?
@@ -415,6 +752,12 @@ impl<'store> Objects<'store> {
             .dictionary()
             .ok_or_else(|| self.malformed())?;
         let (start, length) = self.extent(&mut reader, dictionary, true)?;
+        let extent = Extent {
+            dictionary,
+            id,
+            length,
+            start,
+        };
         let mut data = decoder(self, Some(id), start, length, dictionary, false)?;
         // A render keeps what fits, beside what it holds, for the members read after.
         let Some(bounds) = self.bounds else {
@@ -423,12 +766,11 @@ impl<'store> Objects<'store> {
         if bounds.containers.borrow().lazy.contains(&number) {
             return Ok((data, dictionary));
         }
-        match self.whole(&mut *data, CONTAINER) {
-            Ok(Some(bytes))
-                if self
-                    .fits_room(u64::try_from(bytes.len()).unwrap_or(u64::MAX))
-                    .is_err() =>
-            {
+        if bounds.kept.is_some() {
+            return Ok((self.partly(bounds, number, extent, data), dictionary));
+        }
+        match self.whole(bounds, &mut *data, number) {
+            Ok(Whole::Crowded) => {
                 // No room: the caches give way first, and it is refused only when that was
                 // not enough.
                 let mut kept = bounds.containers.borrow_mut();
@@ -438,28 +780,37 @@ impl<'store> Objects<'store> {
                     kept.not_kept(number);
                 }
                 drop(kept);
-                drop(bytes);
                 data = decoder(self, Some(id), start, length, dictionary, false)?;
                 return Ok((data, dictionary));
             }
-            Ok(Some(bytes)) => {
-                let held: Rc<[u8]> = Rc::from(bytes);
+            Ok(Whole::Held(pieces)) => {
+                let bytes = pieces.bytes();
+                let held = Rc::new(RefCell::new(pieces));
                 let mut kept = bounds.containers.borrow_mut();
-                kept.bytes = kept.bytes.saturating_add(held.len());
+                kept.bytes = kept.bytes.saturating_add(bytes);
                 kept.order.push_back(number);
                 let _replaced = kept.streams.insert(
                     number,
                     Container {
                         data: Rc::clone(&held),
-                        dictionary,
+                        extent,
                         members: None,
                     },
                 );
-                kept.evict(number);
-                return Ok((Box::new(Held::new(held)), dictionary));
+                kept.evict(Some(number), CONTAINERS);
+                return Ok((
+                    Box::new(Piecewise {
+                        alone: false,
+                        data: held,
+                        decoder: None,
+                        more: None,
+                        position: 0,
+                    }),
+                    dictionary,
+                ));
             }
+            Ok(Whole::Long) => {}
             // Damaged: its members before the damage are read as outside renders.
-            Ok(None) => {}
             Err(error) if error.code() == ErrorCode::Malformed => {}
             Err(error) => return Err(error),
         }
@@ -571,13 +922,7 @@ impl<'store> Objects<'store> {
     #[cfg(feature = "rendering")]
     pub(crate) fn drop_containers(self) {
         if let Some(bounds) = self.bounds {
-            let mut kept = bounds.containers.borrow_mut();
-            kept.streams.clear();
-            kept.order.clear();
-            kept.bytes = 0;
-            kept.sections.clear();
-            kept.section_order.clear();
-            kept.section_bytes = 0;
+            bounds.containers.borrow_mut().clear();
         }
     }
 
@@ -783,19 +1128,137 @@ impl<'store> Objects<'store> {
         self.index(dictionary, key)
     }
 
+    /// Decodes more of object stream `number` at `extent` for `reader`, which reads `wanted`
+    /// bytes past what is kept of it: on to twice what is kept, at least [`PIECE`] bytes, as far
+    /// as one is kept and the room allows. Where it is no longer kept, does not fit, or is damaged
+    /// or past the decoded limit, `reader` reads on alone (ISO 32000-2:2020, 7.5.7).
+    fn grow(
+        self,
+        reader: &mut Piecewise<'store>,
+        number: u32,
+        extent: Extent,
+        wanted: usize,
+    ) -> Result<(), PdfError> {
+        let Some(bounds) = self
+            .bounds
+            .filter(|_| self.still_kept(number, &reader.data))
+        else {
+            return self.alone(reader, extent);
+        };
+        let all = bounds.most_kept();
+        let one = bounds.kept.map_or(CONTAINER, |most| most.min(all));
+        let needed = reader.position.saturating_add(wanted);
+        let ahead = reader.data.borrow().length.saturating_mul(2).max(PIECE);
+        let target = needed.max(ahead.min(one));
+        let (mut data, mut at) = match reader.decoder.take() {
+            Some(found) => found,
+            None => (
+                decoder(
+                    self,
+                    Some(extent.id),
+                    extent.start,
+                    extent.length,
+                    extent.dictionary,
+                    false,
+                )?,
+                0,
+            ),
+        };
+        let mut buffer = [0_u8; 4096];
+        let bytes = |count: usize| u64::try_from(count).unwrap_or(u64::MAX);
+        loop {
+            let length = reader.data.borrow().length;
+            if length >= target
+                || (length >= needed
+                    && self
+                        .fits_room(bytes(length.saturating_add(buffer.len())))
+                        .is_err())
+            {
+                break;
+            }
+            let count = match data.pull(&mut buffer) {
+                Ok(count) => count,
+                // Damaged, or past the decoded limit: read anew, as each time after.
+                Err(error)
+                    if error.code() == ErrorCode::Malformed
+                        || (error.code() == ErrorCode::LimitExceeded
+                            && !self.work().is_some_and(Meter::exhausted)) =>
+                {
+                    return self.unkept((bounds, reader), (number, extent), false);
+                }
+                Err(error) => return Err(error),
+            };
+            if count == 0 {
+                reader.data.borrow_mut().complete = true;
+                break;
+            }
+            // Decoded again as far as is kept.
+            let skip = length.saturating_sub(at).min(count);
+            at = at.saturating_add(count);
+            let Some(new) = buffer.get(skip..count).filter(|new| !new.is_empty()) else {
+                continue;
+            };
+            let grown = length.saturating_add(new.len());
+            // The room leaves out all kept.
+            let crowded = self.fits_room(bytes(new.len())).is_err();
+            if crowded || grown > one {
+                return self.unkept((bounds, reader), (number, extent), crowded);
+            }
+            let mut kept = bounds.containers.borrow_mut();
+            let before = kept.bytes;
+            kept.evict(Some(number), all.saturating_sub(new.len()));
+            let mut held = reader.data.borrow_mut();
+            let start = held.bytes();
+            held.extend(new, self.operation)?;
+            let added = held.bytes().saturating_sub(start);
+            drop(held);
+            kept.bytes = kept.bytes.saturating_add(added);
+            let after = kept.bytes;
+            drop(kept);
+            bounds.moved((before, after), self.decoded_limit());
+        }
+        if !reader.data.borrow().complete {
+            reader.decoder = Some((data, at));
+        }
+        Ok(())
+    }
+
     /// Counts an object and `payload` more bytes of the object being read, under bounds.
     fn hold(self, payload: usize) -> Result<(), PdfError> {
-        let Some(bounds) = self.bounds else {
+        let Some(bounds) = self.holds() else {
             return Ok(());
         };
-        let bytes = size_of::<Object>().saturating_add(payload);
-        let left = bounds
-            .held
-            .get()
-            .checked_sub(u64::try_from(bytes).unwrap_or(u64::MAX))
+        let bytes = u64::try_from(payload)
+            .unwrap_or(u64::MAX)
+            .saturating_add(OBJECT);
+        let mut held = bounds.held.get();
+        // Short only for the object streams kept: they give way (7.5.7).
+        if held < bytes
+            && let Some((more, grown)) = bounds.freeable(self.decoded_limit())
+            && held.saturating_add(more) >= bytes
+            && let Ok(mut kept) = bounds.containers.try_borrow_mut()
+        {
+            kept.clear();
+            drop(kept);
+            bounds.room.set(Some(grown));
+            held = held.saturating_add(more);
+        }
+        let left = held
+            .checked_sub(bytes)
             .ok_or_else(|| PdfError::new(ErrorCode::LimitExceeded, self.operation))?;
         bounds.held.set(left);
         Ok(())
+    }
+
+    /// The bytes the save's changes hold beside reads, where it counts them.
+    #[cfg(feature = "rendering")]
+    pub(crate) fn holding(self) -> u64 {
+        self.bounds.map_or(0, |bounds| bounds.holding.get())
+    }
+
+    /// What bounds each object read, where something does and it is checked.
+    const fn holds(self) -> Option<&'store Bounds> {
+        if self.checked { self.bounds } else { None }
     }
 
     /// The value of key `key` of the dictionary at `dictionary`, reading it whole and keeping its
@@ -894,6 +1357,16 @@ impl<'store> Objects<'store> {
         }
     }
 
+    /// Whether reads keep object stream `number` decoded, or may: its members are then read there,
+    /// not on in a sequence, which would hold it past its eviction.
+    fn keeps(self, number: u32) -> bool {
+        self.bounds.is_some_and(|bounds| {
+            let mut kept = bounds.containers.borrow_mut();
+            kept.renew(self.store.is_rebuilt());
+            !kept.lazy.contains(&number)
+        })
+    }
+
     /// The data of the cross-reference stream at `offset` decoded, where kept.
     pub(crate) fn kept_section(self, offset: u64) -> Option<Arc<[u8]>> {
         let shared = (offset == self.store.newest)
@@ -924,6 +1397,53 @@ impl<'store> Objects<'store> {
             Err(error) if error.code() == ErrorCode::Malformed => Ok(None),
             Err(error) => Err(error),
         }
+    }
+
+    /// The members' places of the object stream at `extent` that `data` reads from its start,
+    /// decoded as far as `First` first where kept in part; unlisted where too many or damaged
+    /// (ISO 32000-2:2020, 7.5.7).
+    fn listing(self, mut data: Piecewise<'store>, extent: Extent) -> Result<Listing, PdfError> {
+        if data.more.is_some() {
+            // Its pairs end before `First`.
+            let first = self
+                .get(extent.dictionary, b"First")?
+                .as_ref()
+                .and_then(Value::integer)
+                .and_then(|value| usize::try_from(value).ok())
+                .unwrap_or_default();
+            let mut scratch = [0_u8; 4096];
+            while data.position < first && !data.alone {
+                let wanted = first.saturating_sub(data.position).min(scratch.len());
+                match data.pull(scratch.get_mut(..wanted).unwrap_or_default()) {
+                    Ok(0) => break,
+                    Ok(_) => {}
+                    Err(error) if error.code() == ErrorCode::Malformed => {
+                        return Ok(Listing::Unlisted);
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            if data.alone {
+                return Ok(Listing::Unlisted);
+            }
+        }
+        let bytes = data.data.borrow().length;
+        let kept = Box::new(Piecewise {
+            alone: false,
+            data: Rc::clone(&data.data),
+            decoder: None,
+            more: None,
+            position: 0,
+        });
+        Ok(
+            match object_stream::members(self, kept, extent.dictionary, bytes) {
+                Ok(Some((first, members))) => Listing::Listed(first, members),
+                // Too many, or damaged: read as outside renders.
+                Ok(None) => Listing::Unlisted,
+                Err(error) if error.code() == ErrorCode::Malformed => Listing::Unlisted,
+                Err(error) => return Err(error),
+            },
+        )
     }
 
     /// A reader after the header of object `id`, in use in the file body; `None` when it is not.
@@ -974,35 +1494,54 @@ impl<'store> Objects<'store> {
         PdfError::new(ErrorCode::Malformed, self.operation)
     }
 
-    /// Where object `number`, at the entry's index in a kept object stream, starts in its data,
-    /// its members' places read once; none where it is not kept.
-    fn member_start(self, entry: XrefEntry, number: u32) -> Result<Option<Member>, PdfError> {
+    /// A reader at object `number`, at the entry's index in a kept object stream, and where it
+    /// starts in its data, its members' places read once; none where it is not kept.
+    fn member_start(
+        self,
+        entry: XrefEntry,
+        number: u32,
+    ) -> Result<Option<Member<'store>>, PdfError> {
         let Some(bounds) = self.bounds else {
             return Ok(None);
         };
-        let mut kept = bounds.containers.borrow_mut();
-        let Some(container) = kept.streams.get_mut(&entry.stream) else {
+        let reader = |found: &Container, position| Piecewise {
+            alone: false,
+            data: Rc::clone(&found.data),
+            decoder: None,
+            more: bounds.kept.map(|_| (self, entry.stream, found.extent)),
+            position,
+        };
+        let held = bounds
+            .containers
+            .borrow()
+            .streams
+            .get(&entry.stream)
+            .map(|found| (found.members.is_none(), reader(found, 0), found.extent));
+        let Some((unlisted, data, extent)) = held else {
             return Ok(None);
         };
-        if container.members.is_none() {
-            let data: Box<dyn Pull + '_> = Box::new(Held::new(Rc::clone(&container.data)));
-            let listed = match object_stream::members(
-                self,
-                data,
-                container.dictionary,
-                container.data.len(),
-            ) {
-                Ok(Some((first, members))) => Listing::Listed(first, members),
-                // Too many, or damaged: read as outside renders.
-                Ok(None) => Listing::Unlisted,
-                Err(error) if error.code() == ErrorCode::Malformed => Listing::Unlisted,
-                Err(error) => return Err(error),
+        if unlisted {
+            let same = Rc::clone(&data.data);
+            let listed = self.listing(data, extent)?;
+            let mut kept = bounds.containers.borrow_mut();
+            let Some(container) = kept
+                .streams
+                .get_mut(&entry.stream)
+                .filter(|found| Rc::ptr_eq(&found.data, &same) && found.members.is_none())
+            else {
+                return Ok(None);
             };
+            let before = container.bytes();
             container.members = Some(listed);
-            let grown = container.bytes().saturating_sub(container.data.len());
+            let grown = container.bytes().saturating_sub(before);
+            let was = kept.bytes;
             kept.bytes = kept.bytes.saturating_add(grown);
-            kept.evict(entry.stream);
+            kept.evict(Some(entry.stream), bounds.most_kept());
+            let now = kept.bytes;
+            drop(kept);
+            bounds.moved((was, now), self.decoded_limit());
         }
+        let kept = bounds.containers.borrow();
         let Some(listed) = kept.streams.get(&entry.stream) else {
             return Ok(None);
         };
@@ -1011,10 +1550,11 @@ impl<'store> Objects<'store> {
         };
         let index = usize::try_from(entry.index).unwrap_or(usize::MAX);
         match members.get(index) {
-            Some(&(found, offset)) if found == number => Ok(Some((
-                Rc::clone(&listed.data),
-                first.checked_add(offset).ok_or_else(|| self.malformed())?,
-            ))),
+            Some(&(found, offset)) if found == number => {
+                let start = first.checked_add(offset).ok_or_else(|| self.malformed())?;
+                let at = usize::try_from(start).unwrap_or(usize::MAX);
+                Ok(Some((reader(listed, at), start)))
+            }
             Some(_) | None => Err(self.malformed()),
         }
     }
@@ -1113,6 +1653,24 @@ impl<'store> Objects<'store> {
         }
     }
 
+    /// The entries `keys` of the dictionary at `dictionary` in object `id`, each as
+    /// [`Objects::owned_entry`] reads it, those missing left out.
+    #[cfg(feature = "rendering")]
+    pub(crate) fn owned_entries(
+        self,
+        id: ObjectId,
+        dictionary: At,
+        keys: &[&[u8]],
+    ) -> Result<Vec<(Vec<u8>, Object)>, PdfError> {
+        let mut entries = Vec::new();
+        for &key in keys {
+            if let Some(found) = self.owned_entry(id, dictionary, key)? {
+                entries.push((key.to_vec(), found));
+            }
+        }
+        Ok(entries)
+    }
+
     /// The value of `key` of the dictionary at `dictionary` in object `id`, read into memory as
     /// [`Objects::owned`] reads it; the other entries are passed over unread, so a large one takes no
     /// memory (ISO 32000-2:2020, 7.3.7).
@@ -1164,6 +1722,7 @@ impl<'store> Objects<'store> {
             && entry.kind == XrefKind::Compressed
             && id.generation == 0
             && !sequences.refuses(entry.stream)
+            && !self.keeps(entry.stream)
         {
             match self.sequenced(id, entry, sequences) {
                 Ok(Some(object)) => return Ok(object),
@@ -1197,6 +1756,7 @@ impl<'store> Objects<'store> {
     {
         Objects {
             bounds: self.bounds,
+            checked: self.checked,
             operation: self.operation,
             pace: Some(pace),
             scanned: self.scanned,
@@ -1208,12 +1768,10 @@ impl<'store> Objects<'store> {
     /// (ISO 32000-2:2020, 7.5.7).
     fn packed(self, entry: XrefEntry, number: u32) -> Result<Reader<Feeder<'store>>, PdfError> {
         let (data, dictionary) = self.container(entry.stream)?;
-        if let Some((bytes, start)) = self.member_start(entry, number)? {
+        if let Some((held, start)) = self.member_start(entry, number)? {
             // Its members' places are known: only its own object is read.
             drop(data);
-            let at = usize::try_from(start).unwrap_or(usize::MAX);
-            let held: Box<dyn Pull + 'store> = Box::new(Held::at(bytes, at));
-            let mut reader = Reader::new(Feeder::at(held, start), start, self.operation);
+            let mut reader = Reader::new(Feeder::at(Box::new(held), start), start, self.operation);
             reader.set_place(Some(entry.stream));
             self.bound(&mut reader);
             return Ok(reader);
@@ -1222,6 +1780,40 @@ impl<'store> Objects<'store> {
         reader.set_place(Some(entry.stream));
         self.bound(&mut reader);
         Ok(reader)
+    }
+
+    /// `data`, decoded from the start of object stream `number` at `extent`, as a save reads it:
+    /// kept as far as read, unless evicted before, so that each is decoded at most twice.
+    fn partly(
+        self,
+        bounds: &Bounds,
+        number: u32,
+        extent: Extent,
+        data: Box<dyn Pull + 'store>,
+    ) -> Box<dyn Pull + 'store> {
+        let mut kept = bounds.containers.borrow_mut();
+        if kept.evicted.contains(&number) {
+            kept.not_kept(number);
+            return data;
+        }
+        let held = Rc::new(RefCell::new(Pieces::default()));
+        kept.order.push_back(number);
+        let _replaced = kept.streams.insert(
+            number,
+            Container {
+                data: Rc::clone(&held),
+                extent,
+                members: None,
+            },
+        );
+        drop(kept);
+        Box::new(Piecewise {
+            alone: false,
+            data: held,
+            decoder: Some((data, 0)),
+            more: Some((self, number, extent)),
+            position: 0,
+        })
     }
 
     /// Whether the stream whose dictionary is at `dictionary` has only Flate filters and no
@@ -1423,11 +2015,16 @@ impl<'store> Objects<'store> {
     where
         I: Input,
     {
-        if let Some(bounds) = self.bounds {
+        if let Some(bounds) = self.holds() {
+            // Counting what the object streams kept would free: `hold` has them give way.
+            let more = bounds
+                .freeable(self.decoded_limit())
+                .map_or(0, |found| found.0);
             let left = bounds
                 .held
                 .get()
-                .saturating_sub(u64::try_from(size_of::<Object>()).unwrap_or(u64::MAX));
+                .saturating_add(more)
+                .saturating_sub(OBJECT);
             reader.set_keep_limit(usize::try_from(left).unwrap_or(usize::MAX));
         }
     }
@@ -1546,6 +2143,17 @@ impl<'store> Objects<'store> {
         Reads::new(&self.store.source, self.work())
     }
 
+    /// Whether `data` is what is kept of object stream `number`, or that cannot be told now.
+    fn still_kept(self, number: u32, data: &Rc<RefCell<Pieces>>) -> bool {
+        self.bounds.is_none_or(|bounds| {
+            bounds.containers.try_borrow().map_or(true, |kept| {
+                kept.streams
+                    .get(&number)
+                    .is_some_and(|found| Rc::ptr_eq(&found.data, data))
+            })
+        })
+    }
+
     /// Whether the first deviation fails.
     #[cfg(feature = "rendering")]
     pub(crate) const fn strict(self) -> bool {
@@ -1582,6 +2190,7 @@ impl<'store> Objects<'store> {
     {
         Objects {
             bounds: self.bounds,
+            checked: self.checked,
             operation: self.operation,
             pace: self.pace,
             scanned: Some(entries),
@@ -1592,6 +2201,38 @@ impl<'store> Objects<'store> {
     /// The newest trailer dictionary; none is [`ErrorCode::Malformed`].
     pub(crate) fn trailer(self) -> Result<At, PdfError> {
         self.store.trailer.ok_or_else(|| self.malformed())
+    }
+
+    /// These objects, each object read not held to what one may take, as a split part rebuilds its
+    /// pages.
+    pub(crate) const fn unchecked(self) -> Self {
+        Self {
+            checked: false,
+            ..self
+        }
+    }
+
+    /// Has `reader` of object stream `number` at `extent`, kept in `bounds`, read on alone, the
+    /// stream no longer kept: refused once for room where `crowded`, else read as outside renders.
+    fn unkept(
+        self,
+        (bounds, reader): (&Bounds, &mut Piecewise<'store>),
+        (number, extent): (u32, Extent),
+        crowded: bool,
+    ) -> Result<(), PdfError> {
+        let mut kept = bounds.containers.borrow_mut();
+        let before = kept.bytes;
+        kept.forget(number, &reader.data);
+        // No room: the caches give way first, and it is refused only when that was not enough.
+        if crowded && kept.starved.insert(number) {
+            kept.crowded = true;
+        } else {
+            kept.not_kept(number);
+        }
+        let after = kept.bytes;
+        drop(kept);
+        bounds.moved((before, after), self.decoded_limit());
+        self.alone(reader, extent)
     }
 
     /// The header's version (ISO 32000-2:2020, 7.5.2).
@@ -1611,24 +2252,33 @@ impl<'store> Objects<'store> {
         })
     }
 
-    /// All of `data`, where at most `most` bytes.
-    fn whole(self, data: &mut dyn Pull, most: usize) -> Result<Option<Vec<u8>>, PdfError> {
-        let mut bytes = Vec::new();
+    /// All of `data`, of object stream `number`, to be kept in a render's `bounds`, those kept
+    /// first giving way as it grows, so that they and it fit.
+    fn whole(self, bounds: &Bounds, data: &mut dyn Pull, number: u32) -> Result<Whole, PdfError> {
+        let mut held = Pieces::default();
         let mut buffer = [0_u8; 4096];
         loop {
             let count = data.pull(&mut buffer)?;
             if count == 0 {
-                break;
+                held.complete = true;
+                return Ok(Whole::Held(held));
             }
-            if bytes.len().saturating_add(count) > most {
-                return Ok(None);
+            let grown = held.length.saturating_add(count);
+            if grown > CONTAINER {
+                return Ok(Whole::Long);
             }
-            bytes
-                .try_reserve(count)
-                .map_err(|_error| PdfError::new(ErrorCode::BudgetExceeded, self.operation))?;
-            bytes.extend_from_slice(buffer.get(..count).unwrap_or_default());
+            if self
+                .fits_room(u64::try_from(grown).unwrap_or(u64::MAX))
+                .is_err()
+            {
+                return Ok(Whole::Crowded);
+            }
+            bounds
+                .containers
+                .borrow_mut()
+                .evict(Some(number), CONTAINERS.saturating_sub(grown));
+            held.extend(buffer.get(..count).unwrap_or_default(), self.operation)?;
         }
-        Ok(Some(bytes))
     }
 
     /// `entries`, sorted by number, with the objects of those object streams `streams` that
@@ -1665,13 +2315,13 @@ impl<'store> Objects<'store> {
     }
 
     /// These objects, read and decoded within `bounds`.
-    #[cfg(feature = "rendering")]
     pub(crate) const fn within<'view>(self, bounds: &'view Bounds) -> Objects<'view>
     where
         'store: 'view,
     {
         Objects {
             bounds: Some(bounds),
+            checked: self.checked,
             operation: self.operation,
             pace: self.pace,
             scanned: self.scanned,
@@ -1815,6 +2465,7 @@ impl Store {
     pub(crate) const fn objects(&self, operation: &'static str) -> Objects<'_> {
         Objects {
             bounds: None,
+            checked: true,
             operation,
             pace: None,
             scanned: None,
@@ -1968,6 +2619,13 @@ fn last_values(entries: Vec<(Vec<u8>, Object)>) -> Vec<(Vec<u8>, Object)> {
         .filter_map(|(entry, keep)| keep.then_some(entry))
         .collect()
 }
+
+/// The bytes an object read may take under a decoded limit of `limit` where `room` is free beside
+/// what the operation holds: a quarter of each.
+fn share(limit: u64, room: Option<u64>) -> u64 {
+    (limit >> 2_u32).min(room.map_or(u64::MAX, |free| free >> 2_u32))
+}
+
 /// The slot of object `number` among `slots`, a power of two.
 fn slot(number: u32, slots: usize) -> usize {
     usize::try_from(number).unwrap_or(0) & slots.wrapping_sub(1)

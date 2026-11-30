@@ -1,6 +1,8 @@
 //! Stream data: reading it raw, undoing its filters and consuming it in constant memory
 //! (ISO 32000-2:2020, 7.3.8 and 7.4).
 
+use alloc::sync::Arc;
+
 use crate::ascii_hex::AsciiHex;
 use crate::ascii85::Ascii85;
 use crate::inflate::Inflate;
@@ -10,9 +12,7 @@ use crate::objects::{ObjectId, XrefKind};
 use crate::output::Sink;
 use crate::overlay::{Data, Dictionary, Object, Overlay};
 use crate::predictor::Predictor;
-#[cfg(feature = "rendering")]
-use crate::pull::Held;
-use crate::pull::Pull;
+use crate::pull::{Held, Pull};
 use crate::run_length::RunLength;
 use crate::store::{Meter, Objects};
 use crate::syntax::{At, Input, Keyword, Token, Value};
@@ -312,7 +312,7 @@ fn entries(
 
 /// The filters of the stream whose dictionary is `entries` and their parameters, resolved
 /// through `overlay`; more than [`FILTERS`] is too many (ISO 32000-2:2020, 7.3.8, 7.4).
-fn filters(
+pub(crate) fn filters(
     store: Objects<'_>,
     overlay: &Overlay,
     entries: Dictionary,
@@ -448,15 +448,11 @@ pub(crate) fn opened<'store>(
     overlay: &Overlay,
     (entries, data): (Dictionary, Data),
 ) -> Result<Opened<'store>, PdfError> {
-    let mut held = 0;
-    let stored: Box<dyn Pull + 'store> = match data {
-        Data::Bytes(bytes) => Box::new(Held::new(bytes)),
-        Data::Produced(producer) => {
-            held = producer.held();
-            producer.reader()
-        }
-        Data::Stored(id) => stored_data(store, id)?.ok_or_else(|| store.malformed())?.0,
+    let held = match data {
+        Data::Produced(ref producer) => producer.held(),
+        Data::Bytes(_) | Data::Stored(_) => 0,
     };
+    let stored = as_stored(store, &data)?;
     let mut found = undone(store, overlay, entries, stored)?;
     found.held = found.held.saturating_add(held);
     Ok(found)
@@ -553,7 +549,7 @@ fn stage<'store>(
 
 /// `first` with `filters` and their parameters undone, each stage at most the policy's decoded
 /// limit (ISO 32000-2:2020, 7.4).
-fn staged<'data>(
+pub(crate) fn staged<'data>(
     store: Objects<'data>,
     overlay: &Overlay,
     first: Box<dyn Pull + 'data>,
@@ -621,6 +617,18 @@ fn stored<'store>(
         None
     };
     handler.stream(store, object, dictionary, crypt.as_deref(), raw)
+}
+
+/// Stream data `data` as stored, read from the start (ISO 32000-2:2020, 7.3.8).
+pub(crate) fn as_stored<'store>(
+    store: Objects<'store>,
+    data: &Data,
+) -> Result<Box<dyn Pull + 'store>, PdfError> {
+    Ok(match *data {
+        Data::Bytes(ref bytes) => Box::new(Held::new(Arc::clone(bytes))),
+        Data::Produced(ref producer) => producer.reader(),
+        Data::Stored(id) => stored_data(store, id)?.ok_or_else(|| store.malformed())?.0,
+    })
 }
 
 /// The stored bytes of stream `id`, decrypted, and their count when known without reading them:

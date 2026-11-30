@@ -3,7 +3,6 @@
 use crate::overlay::Object;
 use crate::pull::Pull;
 use crate::render::data::{self, Category};
-use crate::render::fixed::Fixed;
 use crate::render::interpret::{Run, content};
 use crate::render::job::Job;
 use crate::render::{colour, image};
@@ -149,6 +148,12 @@ fn closes(ahead: &[u8]) -> bool {
     ahead.starts_with(b"EI") && ahead.get(2).is_none_or(|byte| !is_regular(*byte))
 }
 
+/// Whether a reader that scans an inline image's data for `EI` ends it at `ahead`, after
+/// `before`: white space or `>`, then `EI` as a word (8.9.7).
+pub(crate) fn scanned_end(before: u8, ahead: &[u8]) -> bool {
+    (is_white_space(before) || before == b'>') && closes(ahead)
+}
+
 /// Draws the image after `BI` and leaves the content after its `EI`.
 pub(crate) fn draw(
     run: &mut Run<'_, '_>,
@@ -276,7 +281,7 @@ fn read(
 /// not more binary data, follows. Otherwise where in `ahead` the next end may be: past the byte
 /// that failed the content, which fails every `EI` before it too.
 fn ends(last: u8, ahead: &[u8]) -> Option<usize> {
-    if !(is_white_space(last) || last == b'>') || !closes(ahead) {
+    if !scanned_end(last, ahead) {
         return Some(1);
     }
     let after = ahead.get(2..).unwrap_or_default();
@@ -330,10 +335,7 @@ fn full_key(short: Vec<u8>) -> Vec<u8> {
 fn length(run: &mut Run<'_, '_>, dictionary: &Object) -> Result<End, PdfError> {
     let job = run.job;
     let value = |key: &[u8]| data::entry(job, dictionary, key);
-    let count = |found: &Object| {
-        let number = Fixed::from_object(found)?;
-        u64::try_from(number.floor()).ok()
-    };
+    let count = |found: &Object| image::floored(found).map(u64::from);
     if let Some(declared) = count(value(b"Length")?.value()) {
         return Ok(End::Count(declared));
     }

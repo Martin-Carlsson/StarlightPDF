@@ -1,9 +1,11 @@
-"""Reads the PNG and JPEG files a render writes, sharing no code with the library.
+"""Reads the PNG and JPEG files a render writes, and zlib and LZW streams a save writes.
 
-Only what the writers make, so that a change to them fails here: PNG (W3C, third
-edition) of 8-bit grey or RGB without alpha; baseline JPEG (ITU-T T.81) of 1x1
-sampling without restarts, by its DC terms alone, which are each block's mean
-(A.3.3): right where a block is flat.
+It shares no code with the library. Only what the writers make, so that a change
+to them fails here: PNG (W3C, third edition) of 8-bit grey or RGB without alpha,
+zlib data by the standard library (RFC 1950), LZW data of `EarlyChange` 1 (ISO
+32000-2:2020, 7.4.4.2); baseline JPEG (ITU-T T.81) of 1x1 sampling without
+restarts, by its DC terms alone, which are each block's mean (A.3.3): right where
+a block is flat.
 """
 
 from __future__ import annotations
@@ -29,32 +31,9 @@ TABLES = (0x00, 0x01, 0x10, 0x11)
 QUANTISERS = 3
 MOST_DC, MOST_AC = 11, 10
 RUN_OF_ZEROS = 0xF0
-ADLER = 65521
 LENGTH = 2  # A JPEG segment's length counts its own 2 bytes.
-END_OF_BLOCK = 256
-
-
-def runs(count: int, first: int, step: int) -> tuple[tuple[int, int], ...]:
-    """Return `count` codes' base and extra bits from `first` (RFC 1951, 3.2.5)."""
-    pairs, base = [], first
-    for code in range(count):
-        extra = max(code // step - 1, 0)
-        pairs.append((base, extra))
-        base += 1 << extra
-    return tuple(pairs)
-
-
-LENGTHS = (*runs(28, 3, 4), (258, 0))
-DISTANCES = runs(30, 1, 2)
-# RFC 1951, 3.2.6: the fixed codes: each run's bits, first code, end and first symbol.
-FIXED = (
-    (7, 0x00, 0x18, 256),
-    (8, 0x30, 0xC0, 0),
-    (8, 0xC0, 0xC8, 280),
-    (9, 0x190, 0x200, 144),
-)
-# RFC 1950, 2.2: the method, the preset dictionary flag and the check's divisor.
-DEFLATE, PRESET, FCHECK = 8, 0x20, 31
+CLEAR, EOD, FIRST = 256, 257, 258  # LZW's codes (ISO 32000-2:2020, 7.4.4.2).
+NARROWEST, WIDEST, TABLE = 9, 12, 4096
 
 
 class Image(NamedTuple):
@@ -132,77 +111,55 @@ def png(data: bytes, rows: int | None = None) -> Image:
     return Image(width, height, channels, jpeg=False, samples=samples)
 
 
-class Bits:
-    """The bits of a deflate stream, each byte's lowest first (RFC 1951, 3.1.1)."""
-
-    def __init__(self, data: bytes) -> None:
-        """Read `data` from its first bit."""
-        self.data = data
-        self.at = 0
-
-    def take(self, count: int) -> int:
-        """Return the next `count` bits as a number, the first lowest."""
-        value = 0
-        for place in range(count):
-            require(self.at >> 3 < len(self.data), "a short deflate stream")
-            value |= (self.data[self.at >> 3] >> (self.at & 7) & 1) << place
-            self.at += 1
-        return value
-
-    def code(self, count: int, value: int = 0) -> int:
-        """Return `value` then the next `count` bits of a code, the first highest."""
-        for _ in range(count):
-            value = value << 1 | self.take(1)
-        return value
-
-    def symbol(self) -> int:
-        """Return the next literal or length of the fixed codes (RFC 1951, 3.2.6)."""
-        code, length = 0, 0
-        for bits, first, end, symbol in FIXED:
-            code, length = self.code(bits - length, code), bits
-            if first <= code < end:
-                return code - first + symbol
-        msg = "a code past the fixed ones"
-        raise ValueError(msg)
-
-
 def inflate(packed: bytes) -> bytes:
-    """Decode the one zlib stream `packed` is, of fixed codes (RFC 1950, 1951)."""
-    method, flags = packed[:1], packed[1:2]
-    require(
-        method and flags and method[0] & 15 == DEFLATE and not flags[0] & PRESET,
-        "not a zlib stream",
-    )
-    require(int.from_bytes(packed[:2], "big") % FCHECK == 0, "not a zlib stream")
-    bits, out = Bits(packed[2:]), bytearray()
-    last = False
-    while not last:
-        last = bits.take(1) == 1
-        require(bits.take(2) == 1, "a block not of fixed codes")
-        while (symbol := bits.symbol()) != END_OF_BLOCK:
-            if symbol < END_OF_BLOCK:
-                out.append(symbol)
-                continue
-            require(symbol - END_OF_BLOCK - 1 < len(LENGTHS), "a wrong length")
-            base, extra = LENGTHS[symbol - END_OF_BLOCK - 1]
-            length = base + bits.take(extra)
-            code = bits.code(5)
-            require(code < len(DISTANCES), "a wrong distance")
-            start, extra = DISTANCES[code]
-            distance = start + bits.take(extra)
-            require(distance <= len(out), "a distance before the start")
-            for _ in range(length):
-                out.append(out[-distance])
-    end = len(method + flags) + (bits.at + 7 >> 3)
-    low, high = 1, 0
-    for byte in out:
-        low = (low + byte) % ADLER
-        high = (high + low) % ADLER
-    require(
-        packed[end:] == (high << 16 | low).to_bytes(4, "big"),
-        "a wrong Adler-32 or bytes after the stream",
-    )
+    """Decode the one zlib stream `packed` is (RFC 1950), by the standard library."""
+    stream = zlib.decompressobj()
+    try:
+        out = stream.decompress(packed)
+    except zlib.error as error:
+        raise ValueError(str(error)) from error
+    require(stream.eof and not stream.unused_data, "a short stream or bytes after it")
+    return out
+
+
+def unlzw(data: bytes) -> bytes:
+    """Decode `LZWDecode` data of `EarlyChange` 1 (ISO 32000-2:2020, 7.4.4.2).
+
+    Codes are 9 to 12 bits; 256 clears the table and 257 ends the data.
+    """
+    bits = int.from_bytes(data, "big")
+    left = 8 * len(data)
+    table: list[bytes] = []
+    before: bytes | None = None
+    out = bytearray()
+    code = CLEAR
+    while code != EOD:
+        # One code early, as the decoder makes each entry a code after the encoder.
+        width = min(WIDEST, max(NARROWEST, (FIRST + len(table) + 1).bit_length()))
+        require(left >= width, "LZW data without EOD")
+        left -= width
+        code = (bits >> left) & ((1 << width) - 1)
+        if code == CLEAR:
+            table, before = [], None
+        elif code != EOD:
+            string = lzw_string(table, before, code)
+            if before is not None and FIRST + len(table) < TABLE:
+                table.append(before + string[:1])
+            out += string
+            before = string
     return bytes(out)
+
+
+def lzw_string(table: list[bytes], before: bytes | None, code: int) -> bytes:
+    """Return the string of LZW `code`, given entries from 258 and the last string."""
+    if code < CLEAR:
+        return bytes([code])
+    if code - FIRST < len(table):
+        return table[code - FIRST]
+    if code == FIRST + len(table) and before is not None:
+        return before + before[:1]
+    msg = "an LZW code past the table"
+    raise ValueError(msg)
 
 
 def unfilter(raw: bytes, stride: int, step: int, rows: int) -> bytes:

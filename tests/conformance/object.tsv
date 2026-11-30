@@ -49,6 +49,9 @@ object_bytes	tests/corpus/objects/objects.pdf	id=99 0	null
 object_file	tests/corpus/objects/objects.pdf	id=99 0	null
 object_bytes	tests/corpus/objects/objects.pdf	id=4 1	null
 object_file	tests/corpus/objects/objects.pdf	id=4 1	null
+# 7.3.10: a save writes references to no object as null, two of generation 65535 past the Size among them
+object_bytes	tests/corpus/optimize/references-past-size.pdf	saved	path=Junk	[null null null]
+object_file	tests/corpus/optimize/references-past-size.pdf	saved	path=Junk	[null null null]
 # 7.5.7: an object in an object stream
 object_bytes	tests/corpus/objects/object-stream.pdf	id=5 0	[1 (two) /Three]
 object_file	tests/corpus/objects/object-stream.pdf	id=5 0	[1 (two) /Three]
@@ -153,3 +156,106 @@ object_file	tests/corpus/encryption/r4-aes-128-crypt-filter.pdf	password=user	sa
 # 7.3.10, 7.4.10, 7.6: so does one whose Filter and DecodeParms are indirect
 object_bytes	tests/corpus/encryption/r4-aes-128-crypt-filter-indirect.pdf	password=user	saved	cipher=Unencrypted	path=Pages/Kids/0/Contents/1	<< /Length 44 >>
 object_file	tests/corpus/encryption/r4-aes-128-crypt-filter-indirect.pdf	password=user	saved	cipher=Unencrypted	path=Pages/Kids/0/Contents/1	<< /Length 44 >>
+# ISO 32000-2:2020, 7.5.7, 7.5.8: ObjectStreams packs the objects into object streams behind a cross-reference stream; each reads back as
+#   written, opened strict: the first and the last packed and a stream; numbers are kept
+object_bytes	tests/corpus/optimize/objects.pdf	strict	saved	optimizations=ObjectStreams	id=1 0	<< /Type /Catalog /Pages 3 0 R >>
+object_file	tests/corpus/optimize/objects.pdf	strict	saved	optimizations=ObjectStreams	id=1 0	<< /Type /Catalog /Pages 3 0 R >>
+object_bytes	tests/corpus/optimize/objects.pdf	strict	saved	optimizations=ObjectStreams	id=7 0	<< /Length 85 >>
+object_file	tests/corpus/optimize/objects.pdf	strict	saved	optimizations=ObjectStreams	id=7 0	<< /Length 85 >>
+object_bytes	tests/corpus/optimize/objects.pdf	strict	saved	optimizations=ObjectStreams	id=32 0	<< /Type /FontDescriptor /FontName /SLObjects /Flags 32 /FontBBox [0 0 1000 1000] /ItalicAngle 0 /Ascent 800 /Descent 0 /CapHeight 800 /StemV 80 /FontFile2 33 0 R >>
+object_file	tests/corpus/optimize/objects.pdf	strict	saved	optimizations=ObjectStreams	id=32 0	<< /Type /FontDescriptor /FontName /SLObjects /Flags 32 /FontBBox [0 0 1000 1000] /ItalicAngle 0 /Ascent 800 /Descent 0 /CapHeight 800 /StemV 80 /FontFile2 33 0 R >>
+# 7.3.10: Deduplicate stores the image and the font embedded twice once, each name referring to it; identical pages
+#   stay two
+object_bytes	tests/corpus/optimize/duplicates.pdf	saved	optimizations=Deduplicate	path=Pages/Kids/0/Resources	<< /XObject << /Im1 7 0 R /Im2 7 0 R >> /Font << /F1 8 0 R /F2 8 0 R >> >>
+object_file	tests/corpus/optimize/duplicates.pdf	saved	optimizations=Deduplicate	path=Pages/Kids/0/Resources	<< /XObject << /Im1 7 0 R /Im2 7 0 R >> /Font << /F1 8 0 R /F2 8 0 R >> >>
+object_bytes	tests/corpus/optimize/duplicates.pdf	saved	optimizations=Deduplicate	path=Pages	<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>
+object_file	tests/corpus/optimize/duplicates.pdf	saved	optimizations=Deduplicate	path=Pages	<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>
+# 9.6.2.1, 9.6.5.1, 9.7.4.3, 9.7.6.1: so is each of a TrueType and a Type 0 font embedded twice whose Widths, Differences,
+#   DescendantFonts and W arrays are objects of their own
+object_bytes	tests/corpus/optimize/duplicates-parts.pdf	saved	optimizations=Deduplicate	path=Pages/Kids/0/Resources	<< /Font << /F1 6 0 R /F2 6 0 R /F3 7 0 R /F4 7 0 R >> >>
+object_file	tests/corpus/optimize/duplicates-parts.pdf	saved	optimizations=Deduplicate	path=Pages/Kids/0/Resources	<< /Font << /F1 6 0 R /F2 6 0 R /F3 7 0 R /F4 7 0 R >> >>
+# 9.9.2, 9.8.1: SubsetFonts names a subset by six capital letters and a plus sign before its name, AAAAAI for its
+#   program 8 in base 26, in the BaseFont of each font dictionary given directly, in the page's resources and in a
+#   form's, as in the FontName of its descriptor
+object_bytes	tests/corpus/optimize/subset-direct.pdf	saved	optimizations=SubsetFonts	path=Pages/Kids/0/Resources	<< /Font << /F1 << /Type /Font /Subtype /TrueType /FirstChar 65 /LastChar 69 /Widths [1000 1000 1000 1000 1000] /FontDescriptor 6 0 R /Encoding /WinAnsiEncoding /BaseFont /AAAAAI+SLSubset >> >> /XObject << /Fm 7 0 R >> >>
+object_file	tests/corpus/optimize/subset-direct.pdf	saved	optimizations=SubsetFonts	path=Pages/Kids/0/Resources	<< /Font << /F1 << /Type /Font /Subtype /TrueType /FirstChar 65 /LastChar 69 /Widths [1000 1000 1000 1000 1000] /FontDescriptor 6 0 R /Encoding /WinAnsiEncoding /BaseFont /AAAAAI+SLSubset >> >> /XObject << /Fm 7 0 R >> >>
+object_bytes	tests/corpus/optimize/subset-direct.pdf	saved	optimizations=SubsetFonts	path=Pages/Kids/0/Resources/XObject/Fm	<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << /Font << /F2 << /Type /Font /Subtype /TrueType /FirstChar 65 /LastChar 69 /Widths [1000 1000 1000 1000 1000] /FontDescriptor 6 0 R /Encoding /WinAnsiEncoding /BaseFont /AAAAAI+SLSubset >> >> >> /Length 30 >>
+object_file	tests/corpus/optimize/subset-direct.pdf	saved	optimizations=SubsetFonts	path=Pages/Kids/0/Resources/XObject/Fm	<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << /Font << /F2 << /Type /Font /Subtype /TrueType /FirstChar 65 /LastChar 69 /Widths [1000 1000 1000 1000 1000] /FontDescriptor 6 0 R /Encoding /WinAnsiEncoding /BaseFont /AAAAAI+SLSubset >> >> >> /Length 30 >>
+object_bytes	tests/corpus/optimize/subset-direct.pdf	saved	optimizations=SubsetFonts	path=Pages/Kids/0/Resources/Font/F1/FontDescriptor	<< /Type /FontDescriptor /Flags 32 /FontBBox [0 0 1000 1000] /ItalicAngle 0 /Ascent 800 /Descent 0 /CapHeight 800 /StemV 80 /FontFile2 8 0 R /FontName /AAAAAI+SLSubset >>
+object_file	tests/corpus/optimize/subset-direct.pdf	saved	optimizations=SubsetFonts	path=Pages/Kids/0/Resources/Font/F1/FontDescriptor	<< /Type /FontDescriptor /Flags 32 /FontBBox [0 0 1000 1000] /ItalicAngle 0 /Ascent 800 /Descent 0 /CapHeight 800 /StemV 80 /FontFile2 8 0 R /FontName /AAAAAI+SLSubset >>
+# 7.5.7, 7.5.8: ObjectStreams packs 304 objects that are not streams: the catalog, the pages, the page and an annotation
+#   of a 66,000-byte string fill one object stream past 64 KiB; the 300 short annotations after them, more than the 256
+#   a byte tells apart, fill three of 100, the most this library packs in one; each on either side of each split reads
+#   back as written, opened strict
+object_bytes	tests/corpus/optimize/objects-members.pdf	strict	saved	optimizations=ObjectStreams	path=Pages	<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+object_file	tests/corpus/optimize/objects-members.pdf	strict	saved	optimizations=ObjectStreams	path=Pages	<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+object_bytes	tests/corpus/optimize/objects-members.pdf	strict	saved	optimizations=ObjectStreams	path=Pages/Kids/0/Annots/1	<< /Type /Annot /Subtype /Link /Rect [0 0 1 1] /Border [0 0 0] /NM (M1) >>
+object_file	tests/corpus/optimize/objects-members.pdf	strict	saved	optimizations=ObjectStreams	path=Pages/Kids/0/Annots/1	<< /Type /Annot /Subtype /Link /Rect [0 0 1 1] /Border [0 0 0] /NM (M1) >>
+object_bytes	tests/corpus/optimize/objects-members.pdf	strict	saved	optimizations=ObjectStreams	path=Pages/Kids/0/Annots/100	<< /Type /Annot /Subtype /Link /Rect [0 0 1 1] /Border [0 0 0] /NM (M100) >>
+object_file	tests/corpus/optimize/objects-members.pdf	strict	saved	optimizations=ObjectStreams	path=Pages/Kids/0/Annots/100	<< /Type /Annot /Subtype /Link /Rect [0 0 1 1] /Border [0 0 0] /NM (M100) >>
+object_bytes	tests/corpus/optimize/objects-members.pdf	strict	saved	optimizations=ObjectStreams	path=Pages/Kids/0/Annots/101	<< /Type /Annot /Subtype /Link /Rect [0 0 1 1] /Border [0 0 0] /NM (M101) >>
+object_file	tests/corpus/optimize/objects-members.pdf	strict	saved	optimizations=ObjectStreams	path=Pages/Kids/0/Annots/101	<< /Type /Annot /Subtype /Link /Rect [0 0 1 1] /Border [0 0 0] /NM (M101) >>
+object_bytes	tests/corpus/optimize/objects-members.pdf	strict	saved	optimizations=ObjectStreams	path=Pages/Kids/0/Annots/200	<< /Type /Annot /Subtype /Link /Rect [0 0 1 1] /Border [0 0 0] /NM (M200) >>
+object_file	tests/corpus/optimize/objects-members.pdf	strict	saved	optimizations=ObjectStreams	path=Pages/Kids/0/Annots/200	<< /Type /Annot /Subtype /Link /Rect [0 0 1 1] /Border [0 0 0] /NM (M200) >>
+object_bytes	tests/corpus/optimize/objects-members.pdf	strict	saved	optimizations=ObjectStreams	path=Pages/Kids/0/Annots/201	<< /Type /Annot /Subtype /Link /Rect [0 0 1 1] /Border [0 0 0] /NM (M201) >>
+object_file	tests/corpus/optimize/objects-members.pdf	strict	saved	optimizations=ObjectStreams	path=Pages/Kids/0/Annots/201	<< /Type /Annot /Subtype /Link /Rect [0 0 1 1] /Border [0 0 0] /NM (M201) >>
+object_bytes	tests/corpus/optimize/objects-members.pdf	strict	saved	optimizations=ObjectStreams	path=Pages/Kids/0/Annots/300	<< /Type /Annot /Subtype /Link /Rect [0 0 1 1] /Border [0 0 0] /NM (M300) >>
+object_file	tests/corpus/optimize/objects-members.pdf	strict	saved	optimizations=ObjectStreams	path=Pages/Kids/0/Annots/300	<< /Type /Annot /Subtype /Link /Rect [0 0 1 1] /Border [0 0 0] /NM (M300) >>
+# 7.5.8.3: behind an image of 65,536 bytes of noise, past 65,535 bytes, the offsets of the content stream and of the
+#   object stream take 3 bytes in the cross-reference stream; what each holds reads back, opened strict
+object_bytes	tests/corpus/optimize/objects-offsets.pdf	strict	saved	optimizations=ObjectStreams	path=Pages/Kids/0/Contents	<< /Length 29 >>
+object_file	tests/corpus/optimize/objects-offsets.pdf	strict	saved	optimizations=ObjectStreams	path=Pages/Kids/0/Contents	<< /Length 29 >>
+object_bytes	tests/corpus/optimize/objects-offsets.pdf	strict	saved	optimizations=ObjectStreams	path=Pages/Kids/0/Annots/39	<< /Type /Annot /Subtype /Link /Rect [0 0 1 1] /Border [0 0 0] /NM (W39) >>
+object_file	tests/corpus/optimize/objects-offsets.pdf	strict	saved	optimizations=ObjectStreams	path=Pages/Kids/0/Annots/39	<< /Type /Annot /Subtype /Link /Rect [0 0 1 1] /Border [0 0 0] /NM (W39) >>
+# 7.3.10: Deduplicate on a part of one of duplicates-sparse-parts.pdf's nine pages, each holding two identical images,
+#   stores them once, both names referring to it
+object_bytes	tests/corpus/optimize/duplicates-sparse-parts.pdf	by=Pages	count=1	part=0	optimizations=Deduplicate	path=Pages/Kids/0/Resources	<< /XObject << /Im1 5 0 R /Im2 5 0 R >> >>
+object_file	tests/corpus/optimize/duplicates-sparse-parts.pdf	by=Pages	count=1	part=0	optimizations=Deduplicate	path=Pages/Kids/0/Resources	<< /XObject << /Im1 5 0 R /Im2 5 0 R >> >>
+# 7.10.2, 8.7.4.5.3, 10.4.2.2: color_space=Gray gives gray-shared-function.pdf's four axial shadings, which share one
+#   sampled RGB function, object 9, one grey function between them, numbered 9 where the writer reaches it first
+object_bytes	tests/corpus/optimize/gray-shared-function.pdf	saved	color_space=Gray	path=Pages/Kids/0/Resources/Shading/S0	<< /ShadingType 2 /Coords [0 0 100 0] /ColorSpace /DeviceGray /Function 9 0 R >>
+object_file	tests/corpus/optimize/gray-shared-function.pdf	saved	color_space=Gray	path=Pages/Kids/0/Resources/Shading/S0	<< /ShadingType 2 /Coords [0 0 100 0] /ColorSpace /DeviceGray /Function 9 0 R >>
+object_bytes	tests/corpus/optimize/gray-shared-function.pdf	saved	color_space=Gray	path=Pages/Kids/0/Resources/Shading/S1	<< /ShadingType 2 /Coords [1 0 99 0] /ColorSpace /DeviceGray /Function 9 0 R >>
+object_file	tests/corpus/optimize/gray-shared-function.pdf	saved	color_space=Gray	path=Pages/Kids/0/Resources/Shading/S1	<< /ShadingType 2 /Coords [1 0 99 0] /ColorSpace /DeviceGray /Function 9 0 R >>
+# 9.9.2: different subsets shall have different tags. SubsetFonts tags the subset of subset-tag-taken.pdf's program 9
+#   AAAAAK, as AAAAAJ, its tag by number, names F1, an earlier subset showing all its glyphs: a subset takes the first
+#   tag counting up from its program's number in base 26 that no name in the file has and no other subset takes
+object_bytes	tests/corpus/optimize/subset-tag-taken.pdf	saved	optimizations=SubsetFonts	path=Pages/Kids/0/Resources	<< /Font << /F1 << /Type /Font /Subtype /TrueType /BaseFont /AAAAAJ+SLKept /FirstChar 65 /LastChar 69 /Widths [1000 1000 1000 1000 1000] /FontDescriptor 6 0 R /Encoding /WinAnsiEncoding >> /F2 << /Type /Font /Subtype /TrueType /BaseFont /AAAAAK+SLSubset /FirstChar 65 /LastChar 69 /Widths [1000 1000 1000 1000 1000] /FontDescriptor 7 0 R /Encoding /WinAnsiEncoding >> >> >>
+object_file	tests/corpus/optimize/subset-tag-taken.pdf	saved	optimizations=SubsetFonts	path=Pages/Kids/0/Resources	<< /Font << /F1 << /Type /Font /Subtype /TrueType /BaseFont /AAAAAJ+SLKept /FirstChar 65 /LastChar 69 /Widths [1000 1000 1000 1000 1000] /FontDescriptor 6 0 R /Encoding /WinAnsiEncoding >> /F2 << /Type /Font /Subtype /TrueType /BaseFont /AAAAAK+SLSubset /FirstChar 65 /LastChar 69 /Widths [1000 1000 1000 1000 1000] /FontDescriptor 7 0 R /Encoding /WinAnsiEncoding >> >> >>
+# 7.3.7, 7.3.10: Deduplicate stores once dedup-order.pdf's image embedded twice, its dictionary's entries in another
+#   order: both names refer to it
+object_bytes	tests/corpus/optimize/dedup-order.pdf	saved	optimizations=Deduplicate	path=Pages/Kids/0/Resources	<< /XObject << /Im1 6 0 R /Im2 6 0 R >> >>
+object_file	tests/corpus/optimize/dedup-order.pdf	saved	optimizations=Deduplicate	path=Pages/Kids/0/Resources	<< /XObject << /Im1 6 0 R /Im2 6 0 R >> >>
+# 9.9.2, 7.3.10: SubsetFonts tags the subset F1 of subset-indirect-names.pdf, whose BaseFont and FontName are given by
+#   reference, in both: AAAAAM, as AAAAAL, its program 11's tag by number, is in the names F2 gives by reference
+object_bytes	tests/corpus/optimize/subset-indirect-names.pdf	saved	optimizations=SubsetFonts	path=Pages/Kids/0/Resources/Font/F1	<< /Type /Font /Subtype /TrueType /FirstChar 65 /LastChar 69 /Widths [1000 1000 1000 1000 1000] /FontDescriptor 7 0 R /Encoding /WinAnsiEncoding /BaseFont /AAAAAM+SLSubset >>
+object_file	tests/corpus/optimize/subset-indirect-names.pdf	saved	optimizations=SubsetFonts	path=Pages/Kids/0/Resources/Font/F1	<< /Type /Font /Subtype /TrueType /FirstChar 65 /LastChar 69 /Widths [1000 1000 1000 1000 1000] /FontDescriptor 7 0 R /Encoding /WinAnsiEncoding /BaseFont /AAAAAM+SLSubset >>
+object_bytes	tests/corpus/optimize/subset-indirect-names.pdf	saved	optimizations=SubsetFonts	path=Pages/Kids/0/Resources/Font/F1/FontDescriptor	<< /Type /FontDescriptor /Flags 32 /FontBBox [0 0 1000 1000] /ItalicAngle 0 /Ascent 800 /Descent 0 /CapHeight 800 /StemV 80 /FontFile2 10 0 R /FontName /AAAAAM+SLSubset >>
+object_file	tests/corpus/optimize/subset-indirect-names.pdf	saved	optimizations=SubsetFonts	path=Pages/Kids/0/Resources/Font/F1/FontDescriptor	<< /Type /FontDescriptor /Flags 32 /FontBBox [0 0 1000 1000] /ItalicAngle 0 /Ascent 800 /Descent 0 /CapHeight 800 /StemV 80 /FontFile2 10 0 R /FontName /AAAAAM+SLSubset >>
+# 7.3.10, 12.5.2: Deduplicate keeps apart dedup-annots-page-key.pdf's two annotations, alike, without Type and
+#   holding ShadingType, on a page that also holds it
+object_bytes	tests/corpus/optimize/dedup-annots-page-key.pdf	saved	optimizations=Deduplicate	path=Pages/Kids/0	<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Annots [5 0 R 6 0 R] /ShadingType 2 >>
+object_file	tests/corpus/optimize/dedup-annots-page-key.pdf	saved	optimizations=Deduplicate	path=Pages/Kids/0	<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Annots [5 0 R 6 0 R] /ShadingType 2 >>
+# 7.3.10, 8.6.6.3: color_space=Gray leaves gray-shared-indexed.pdf's two images, their indices kept, referring to one
+#   Indexed space, object 7
+object_bytes	tests/corpus/optimize/gray-shared-indexed.pdf	saved	color_space=Gray	path=Pages/Kids/0/Resources/XObject/Im0	<< /Type /XObject /Subtype /Image /Width 4 /Height 4 /BitsPerComponent 8 /ColorSpace 7 0 R /Length 16 >>
+object_file	tests/corpus/optimize/gray-shared-indexed.pdf	saved	color_space=Gray	path=Pages/Kids/0/Resources/XObject/Im0	<< /Type /XObject /Subtype /Image /Width 4 /Height 4 /BitsPerComponent 8 /ColorSpace 7 0 R /Length 16 >>
+object_bytes	tests/corpus/optimize/gray-shared-indexed.pdf	saved	color_space=Gray	path=Pages/Kids/0/Resources/XObject/Im1	<< /Type /XObject /Subtype /Image /Width 4 /Height 4 /BitsPerComponent 8 /ColorSpace 7 0 R /Length 16 >>
+object_file	tests/corpus/optimize/gray-shared-indexed.pdf	saved	color_space=Gray	path=Pages/Kids/0/Resources/XObject/Im1	<< /Type /XObject /Subtype /Image /Width 4 /Height 4 /BitsPerComponent 8 /ColorSpace 7 0 R /Length 16 >>
+# 7.3.10, 7.6.2: Deduplicate on dedup-encrypted.pdf, under RC4 and saved decrypted, compares objects as they decrypt:
+#   ImC, ImA's data encrypted under its own key, is stored once with ImA; ImB, ImA's stored bytes, which decrypt to
+#   others, stays apart
+object_bytes	tests/corpus/optimize/dedup-encrypted.pdf	password=user	saved	cipher=Unencrypted	optimizations=Deduplicate	path=Pages/Kids/0/Resources	<< /XObject << /ImA 6 0 R /ImB 7 0 R /ImC 6 0 R >> >>
+object_file	tests/corpus/optimize/dedup-encrypted.pdf	password=user	saved	cipher=Unencrypted	optimizations=Deduplicate	path=Pages/Kids/0/Resources	<< /XObject << /ImA 6 0 R /ImB 7 0 R /ImC 6 0 R >> >>
+# 12.3.4, 8.9.5.1: color_space=Gray gives gray-thumb.pdf's RGB thumbnail, an image without Subtype, DeviceGray, a byte
+#   a sample
+object_bytes	tests/corpus/optimize/gray-thumb.pdf	saved	color_space=Gray	path=Pages/Kids/0/Thumb	<< /Width 2 /Height 2 /BitsPerComponent 8 /ColorSpace /DeviceGray /Length 4 >>
+object_file	tests/corpus/optimize/gray-thumb.pdf	saved	color_space=Gray	path=Pages/Kids/0/Thumb	<< /Width 2 /Height 2 /BitsPerComponent 8 /ColorSpace /DeviceGray /Length 4 >>
+# 14.11.4: color_space=Gray keeps the Separation space gray-separation-info.pdf's SeparationInfo names, which its page
+#   also fills in
+object_bytes	tests/corpus/optimize/gray-separation-info.pdf	saved	color_space=Gray	path=Pages/Kids/0/SeparationInfo/ColorSpace	[/Separation /Spot /DeviceRGB << /FunctionType 2 /Domain [0 1] /C0 [1 1 1] /C1 [1 0 0] /N 1 >>]
+object_file	tests/corpus/optimize/gray-separation-info.pdf	saved	color_space=Gray	path=Pages/Kids/0/SeparationInfo/ColorSpace	[/Separation /Spot /DeviceRGB << /FunctionType 2 /Domain [0 1] /C0 [1 1 1] /C1 [1 0 0] /N 1 >>]
+# 7.5.7: optimizations=Deduplicate reads back as written objects-members.pdf's annotation M200, which its one object
+#   stream holds past the 66,000-byte string before it, opened strict
+object_bytes	tests/corpus/optimize/objects-members.pdf	strict	saved	optimizations=Deduplicate	path=Pages/Kids/0/Annots/200	<< /Type /Annot /Subtype /Link /Rect [0 0 1 1] /Border [0 0 0] /NM (M200) >>
+object_file	tests/corpus/optimize/objects-members.pdf	strict	saved	optimizations=Deduplicate	path=Pages/Kids/0/Annots/200	<< /Type /Annot /Subtype /Link /Rect [0 0 1 1] /Border [0 0 0] /NM (M200) >>

@@ -14,6 +14,7 @@ mod interpret;
 mod job;
 mod lent;
 mod math;
+pub(crate) mod optimize;
 mod output;
 mod path;
 mod plane;
@@ -211,12 +212,8 @@ fn frame(shown: &Display, asked: &Asked) -> Option<Frame> {
 /// nearest ancestor that has them (ISO 32000-2:2020, 7.7.3.4); others are not read.
 fn stored(objects: Objects<'_>, id: ObjectId) -> Result<Object, PdfError> {
     let page = objects.dictionary(Some(Value::Reference(id)))?;
-    let mut entries = Vec::new();
-    for key in [&b"Annots"[..], b"Contents", b"Group", b"UserUnit"] {
-        if let Some(found) = objects.owned_entry(id, page, key)? {
-            entries.push((key.to_vec(), found));
-        }
-    }
+    let own = [&b"Annots"[..], b"Contents", b"Group", b"UserUnit"];
+    let mut entries = objects.owned_entries(id, page, &own)?;
     for key in [&b"CropBox"[..], b"MediaBox", b"Resources", b"Rotate"] {
         let (mut node, mut at) = (id, page);
         let mut visited = BTreeSet::from([(id.number, id.generation)]);

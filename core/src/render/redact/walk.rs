@@ -7,6 +7,7 @@ use alloc::sync::Arc;
 use core::mem;
 
 use crate::PdfError;
+use crate::deflate::Deflate;
 use crate::objects::ObjectId;
 use crate::overlay::{Data, Object};
 use crate::pull::Pull;
@@ -16,7 +17,6 @@ use crate::render::geometry::{Matrix, Point};
 use crate::render::interpret::state::State;
 use crate::render::interpret::{self, Run, content, inline, name_operand, numbers, paint, state};
 use crate::render::job;
-use crate::render::output::deflate::Deflate;
 use crate::render::redact::cut::{self, Outline};
 use crate::render::redact::marks::{self, Marks};
 use crate::render::redact::shared;

@@ -1,5 +1,5 @@
 // Runs the conformance suite (tests/conformance/*.tsv) through the package, in Node.js or a browser.
-import { decode, inflate, pixel } from "./decode.mjs";
+import { decode, inflate, pixel, unlzw } from "./decode.mjs";
 
 /**
  * @import { Api, Boundary, Document, DrawImageOptions, InfoDictionary, ObjectId, Page, RenderOptions, ResourcePolicy, SaveOptions, SaveReport, Sink, Source, SplitOptions } from "./api.mts"
@@ -20,7 +20,20 @@ const LIMITS = [
 /** The keys every operation that opens a file takes. */
 const OPEN = new Set(["password", "strict", ...LIMITS.map(([key]) => key)]);
 /** The keys without a value. */
-const FLAGS = new Set(["allow_loss", "break_signatures", "cancel", "decode", "ignore_orientation", "saved", "strict"]);
+const FLAGS = new Set([
+  "allow_loss",
+  "break_signatures",
+  "cancel",
+  "decode",
+  "filter",
+  "ignore_orientation",
+  "inflate",
+  "saved",
+  "sfnt_checksums",
+  "sha256",
+  "strict",
+  "unlzw",
+]);
 /** Each `box=` value. */
 const BOXES = new Set(["Art", "Bleed", "Crop", "Media", "Trim"]);
 /** The save options' keys. */
@@ -69,14 +82,16 @@ const RENDER = ["cancel", "color_space", "fit", "format", "index", "quality", "r
 const PIXELS = /^\d+x\d+(?: \d+,\d+=(?:[0-9a-f]{2}|[0-9a-f]{6})(?:~\d+)?)+$/u;
 /** Each `key=` of `info`. @type {(keyof InfoDictionary)[]} */
 const INFO = ["author", "created", "creator", "keywords", "modified", "producer", "subject", "title"];
-/** Each `read=` of `draw_image`. */
+/** Each `read=` of `draw_image` and `image`. */
 const IMAGE_READS = new Set([
   "bits",
   "color_space",
   "decode",
   "filter",
   "icc_sha256",
+  "mask_raw_sha256",
   "mask_samples_sha256",
+  "mask_size",
   "matrix",
   "raw_sha256",
   "samples_sha256",
@@ -188,6 +203,133 @@ function rect(rect) {
   return [rect.x, rect.y, rect.width, rect.height].map(decimal).join(" ");
 }
 
+/** The sum of `data` as big-endian 32-bit words, zero-padded to a multiple of 4 bytes. @type {(data: Uint8Array) => number} */
+function wordSum(data) {
+  let total = 0;
+  for (let at = 0; at < data.length; at += 4) {
+    const word = [0, 1, 2, 3].reduce((value, place) => value * 256 + (data[at + place] ?? 0), 0);
+    total = (total + word) % 0x100000000;
+  }
+  return total;
+}
+
+/**
+ * Whether the checksums of the sfnt `font` balance (ISO/IEC 14496-22, the table directory and head): `balanced` when
+ * each table's recorded checksum is its data's, head's counted with checkSumAdjustment 0, and the whole font adds to
+ * 0xB1B0AFBA; else `unbalanced` and the tags that do not, `whole` for the font; `malformed` where the directory does
+ * not fit.
+ * @type {(font: Uint8Array) => string}
+ */
+function sfntChecksums(font) {
+  const view = new DataView(font.buffer, font.byteOffset, font.byteLength);
+  /** @type {string[]} */
+  const wrong = [];
+  let head = false;
+  try {
+    for (let index = 0, count = view.getUint16(4); index < count; index++) {
+      const record = 12 + 16 * index;
+      const [recorded, offset, length] = [
+        view.getUint32(record + 4),
+        view.getUint32(record + 8),
+        view.getUint32(record + 12),
+      ];
+      const tag = String.fromCharCode(...font.subarray(record, record + 4));
+      const data = font.slice(offset, offset + length);
+      if (data.length !== length) {
+        throw new RangeError("a table past the end");
+      }
+      if (tag === "head") {
+        head = true;
+        new DataView(data.buffer).setUint32(8, 0);
+      }
+      if (wordSum(data) !== recorded) {
+        wrong.push(tag);
+      }
+    }
+  } catch (error) {
+    if (error instanceof RangeError) {
+      return "malformed";
+    }
+    throw error;
+  }
+  if (!head || wordSum(font) !== 0xb1b0afba) {
+    wrong.push("whole");
+  }
+  return wrong.length === 0 ? "balanced" : `unbalanced ${wrong.join(" ")}`;
+}
+
+/**
+ * What `stream_data` gives of the stream `id=` names or `path=` reaches: its `Filter` names with `filter`; else its
+ * stored data, decoded by the library with `decode`, inflated by the runner with `inflate` (RFC 1950, RFC 1951) or
+ * LZW-decoded by it with `unlzw` (ISO 32000-2:2020, 7.4.4.2), as hex, with `sha256` its SHA-256 as hex, with
+ * `sfnt_checksums` whether its checksums balance, or with `find=` `present` or `absent` as it holds those bytes or not,
+ * with `prefix=` as it begins with them.
+ * @type {(api: Api, document: Document, given: Map<string, string>) => Promise<string>}
+ */
+async function streamed(api, document, given) {
+  const path = given.get("path");
+  if (given.has("id") === (path !== undefined)) {
+    throw new Error("stream_data takes id= or path=");
+  }
+  const id = path === undefined ? objectId(given) : await reached(document, path);
+  const [decoding, inflating] = [given.has("decode"), given.has("inflate")];
+  const ways = ["decode", "inflate", "unlzw"].filter((way) => given.has(way)).length;
+  const reads = ["find", "prefix", "sha256"].filter((read) => given.has(read));
+  if (given.has("filter")) {
+    if (ways > 0 || reads.length > 0 || given.has("sfnt_checksums")) {
+      throw new Error("filter reads no data");
+    }
+    return filters(entry(await objectAt(document, id), "Filter"));
+  }
+  if (ways > 1) {
+    throw new Error("one of decode, inflate and unlzw");
+  }
+  const stored = await streamBytes(api, document, id, decoding);
+  const data = inflating ? inflate([stored]) : given.has("unlzw") ? unlzw(stored) : stored;
+  if (given.has("sfnt_checksums")) {
+    if (reads.length > 0) {
+      throw new Error("sfnt_checksums reads no other way");
+    }
+    return sfntChecksums(data);
+  }
+  if (reads.length > 1) {
+    throw new Error("one of find, prefix and sha256");
+  }
+  if (given.has("sha256")) {
+    return sha256(data);
+  }
+  const [read] = reads;
+  if (read !== undefined) {
+    const needle = given.get(read) ?? "";
+    if (!HEX.test(needle)) {
+      throw new Error(`bad ${read} '${needle}'`);
+    }
+    const bytes = stringBytes(`<${needle}>`);
+    const found =
+      read === "find"
+        ? find(data, bytes, 0) >= 0
+        : data.length >= bytes.length && bytes.every((byte, index) => data[index] === byte);
+    return found ? "present" : "absent";
+  }
+  return data.length === 0 ? "empty" : hex(data);
+}
+
+/** What `read=` gives of the image `name=` names on kid `index=` or `path=` reaches. @type {(api: Api, document: Document, given: Map<string, string>) => Promise<string>} */
+async function image(api, document, given) {
+  const [read = "", name, path] = [given.get("read"), given.get("name"), given.get("path")];
+  if (!IMAGE_READS.has(read)) {
+    throw new Error(`image cannot read ${read}`);
+  }
+  if ((name === undefined) === (path === undefined)) {
+    throw new Error("image takes name= or path=");
+  }
+  const id =
+    path === undefined
+      ? await xobject(document, await kid(document, integer(given.get("index") ?? "0")), name ?? "")
+      : await reached(document, path);
+  return imageValue(api, document, id, read, undefined);
+}
+
 /** Counts the pages and, with `id=`, reads that object and any stored stream data. @type {(api: Api, document: Document, given: Map<string, string>) => Promise<void>} */
 async function touch(api, document, given) {
   await document.pageCount();
@@ -223,14 +365,12 @@ const FAMILIES = new Map(
     [
       "stream_data",
       {
-        needs: ["id"],
-        read: async (api, document, given) => {
-          const bytes = await streamData(api, document, given, given.has("decode"));
-          return bytes.length === 0 ? "empty" : hex(bytes);
-        },
-        takes: ["decode", "id"],
+        needs: [],
+        read: streamed,
+        takes: ["decode", "filter", "find", "id", "inflate", "path", "prefix", "sfnt_checksums", "sha256", "unlzw"],
       },
     ],
+    ["image", { needs: ["read"], read: image, takes: ["index", "name", "path", "read"] }],
     [
       "page",
       {
@@ -331,7 +471,9 @@ function parse(options, takes, needs) {
   for (const arg of options) {
     const equals = arg.indexOf("=");
     const key = equals < 0 ? arg : arg.slice(0, equals);
-    if (!takes.has(key) || FLAGS.has(key) !== equals < 0 || given.has(key)) {
+    // `cancel=N` is `cancel` letting N progress calls through.
+    const counted = key === "cancel" && equals >= 0 && /^[0-9]+$/u.test(arg.slice(equals + 1));
+    if (!takes.has(key) || (FLAGS.has(key) && !counted) !== equals < 0 || given.has(key)) {
       throw new Error(`bad argument '${arg}'`);
     }
     given.set(key, arg.slice(equals + 1));
@@ -343,7 +485,7 @@ function parse(options, takes, needs) {
   return given;
 }
 
-/** Fails unless save options come with `saved`, split options with `part=`, not both. @type {(given: Map<string, string>) => void} */
+/** Fails unless save options come with `saved` or `part=`, split options with `part=`, not both. @type {(given: Map<string, string>) => void} */
 function combine(given) {
   const saved = given.has("saved");
   const part = given.has("part");
@@ -351,17 +493,37 @@ function combine(given) {
   const lone = (keys) => keys.some((key) => key !== "allow_loss" && given.has(key));
   if (
     (saved && part) ||
-    (lone(SAVE) && !saved) ||
+    (lone(SAVE) && !saved && !part) ||
     (lone(SPLIT) && !part) ||
     (given.has("allow_loss") && !saved && !part)
   ) {
-    throw new Error("save options need saved, split options part=, and not both");
+    throw new Error("save options need saved or part=, split options part=, and not both");
   }
 }
 
 /** The comma-separated names of `text`; none for empty text. @type {(text: string | undefined) => string[]} */
 function names(text) {
   return text === undefined || text === "" ? [] : text.split(",");
+}
+
+/** A progress callback that returns false after `allowed` calls, or on more done than a known total. @type {(allowed: number) => (done: number, total: number) => boolean} */
+function bounded(allowed) {
+  let calls = 0;
+  return (done, total) => {
+    calls += 1;
+    return calls <= allowed && (total === 0 || done <= total);
+  };
+}
+
+/** `bounded(allowed)` that also returns false on less done than a call before. @type {(allowed: number) => (done: number, total: number) => boolean} */
+function onward(allowed) {
+  const calls = bounded(allowed);
+  let most = 0;
+  return (done, total) => {
+    const fell = done < most;
+    most = Math.max(most, done);
+    return calls(done, total) && !fell;
+  };
 }
 
 /** Saves `document` to `sink` with the save options `given`. @type {(document: Document, sink: Sink, given: Map<string, string>) => Promise<SaveReport>} */
@@ -391,7 +553,8 @@ async function save(document, sink, given) {
   option("standards", "standards", names);
   option("user_password", "userPassword", String);
   option("version", "version", (text) => text.split(".").map(integer));
-  const progress = given.has("cancel") ? () => false : null;
+  const count = given.get("cancel");
+  const progress = count === undefined ? null : onward(count === "cancel" ? 0 : integer(count));
   return document.save(sink, progress, /** @type {SaveOptions} */ (Object.fromEntries(entries)));
 }
 
@@ -448,6 +611,16 @@ async function split(document, given) {
   return parts;
 }
 
+/** Part `part=` of `document` split as `given` says. @type {(document: Document, given: Map<string, string>) => Promise<Document>} */
+async function picked(document, given) {
+  const index = integer(given.get("part"));
+  const part = (await split(document, given))[index];
+  if (part === undefined) {
+    throw new Error(`no part ${index}`);
+  }
+  return part;
+}
+
 /**
  * Opens the file at the first of `args` with the options after it, then performs `name`.
  * @param {Api} api
@@ -455,9 +628,10 @@ async function split(document, given) {
  * @param {boolean} file
  * @param {string} name
  * @param {string[]} args
+ * @param {string} expected
  * @returns {Promise<string>}
  */
-async function perform(api, environment, file, name, args) {
+async function perform(api, environment, file, name, args, expected) {
   const [path, ...options] = args;
   if (path === undefined) {
     throw new Error("takes a path");
@@ -466,7 +640,7 @@ async function perform(api, environment, file, name, args) {
   /** @type {Map<string, string>} */
   let given;
   if (name === "save") {
-    given = parse(options, new Set([...OPEN, ...SAVE]), []);
+    given = parse(options, new Set([...OPEN, ...SAVE, "read"]), []);
   } else if (name === "split") {
     given = parse(options, new Set([...OPEN, ...SPLIT]), []);
   } else if (family === undefined) {
@@ -487,6 +661,19 @@ async function perform(api, environment, file, name, args) {
       ),
     );
   }
+  if ((name === "save" || given.has("saved") || given.has("part")) && (await needsRendering(api, given))) {
+    return withoutRendering(api, document, given, expected);
+  }
+  if (name === "save" && given.has("read")) {
+    const read = given.get("read");
+    if (read === "size") {
+      return size(api, document, given);
+    }
+    if (read === "layout") {
+      return layout(await twice(api, document, given));
+    }
+    throw new Error(`save cannot read ${read}`);
+  }
   if (name === "save") {
     const report = await save(document, await api.Sink.inMemory(), given);
     return report.brokenSignatures.join(",") || "ok";
@@ -500,17 +687,221 @@ async function perform(api, environment, file, name, args) {
   if (given.has("saved")) {
     document = await reopen(api, await twice(api, document, given), given);
   } else if (given.has("part")) {
-    const index = integer(given.get("part"));
-    const part = (await split(document, given))[index];
-    if (part === undefined) {
-      throw new Error(`no part ${index}`);
-    }
-    document = await reopen(api, await twice(api, part, new Map()), given);
+    // There allow_loss is the split's.
+    const saving = new Map([...given].filter(([key]) => key !== "allow_loss"));
+    document = await reopen(api, await twice(api, await picked(document, given), saving), given);
   }
   if (family === undefined) {
     throw new Error(`unknown family '${name}'`);
   }
   return family.read(api, document, given);
+}
+
+/** Whether the module lacks rendering and `given` save options need it: subsetting fonts, or changing images or colours. @type {(api: Api, given: Map<string, string>) => Promise<boolean>} */
+async function needsRendering(api, given) {
+  const needs =
+    names(given.get("optimizations")).includes("SubsetFonts") ||
+    ["color_space", "image_quality", "image_resolution"].some((key) => given.has(key));
+  return needs && !(await api.capabilities()).includes("Rendering");
+}
+
+/**
+ * A save with `given` options, which need rendering, in a module without it: `expected` when it fails
+ * `CapabilityMissing` and leaves `document` as before, the code when it fails otherwise.
+ * @type {(api: Api, document: Document, given: Map<string, string>, expected: string) => Promise<string>}
+ */
+async function withoutRendering(api, document, given, expected) {
+  // One that no signature or encryption of the source stops, as neither comes before `CapabilityMissing`.
+  const plain = new Map([
+    ["break_signatures", ""],
+    ["cipher", "Unencrypted"],
+  ]);
+  const before = await snapshot(api, document, plain);
+  try {
+    await save(document, await api.Sink.inMemory(), given);
+  } catch (error) {
+    if (!(error instanceof api.PdfError)) {
+      throw error;
+    }
+    if (error.code !== "CapabilityMissing") {
+      return error.code;
+    }
+    const after = await snapshot(api, document, plain);
+    if (after.length !== before.length || after.some((byte, at) => byte !== before[at])) {
+      throw new Error("CapabilityMissing with the document changed");
+    }
+    return expected;
+  }
+  throw new Error("saved without rendering");
+}
+
+/** How many bytes a save with `given` options writes; fails unless its report counts them. @type {(api: Api, document: Document, given: Map<string, string>) => Promise<number>} */
+async function written(api, document, given) {
+  const sink = await api.Sink.inMemory();
+  const report = await save(document, sink, given);
+  const count = (await sink.takeBytes()).length;
+  if (report.length !== count) {
+    throw new Error(`a report of ${report.length} bytes for ${count} written`);
+  }
+  return count;
+}
+
+/** `no-larger` when a save with `given` options writes no more bytes than one with the defaults, else `larger by N`. @type {(api: Api, document: Document, given: Map<string, string>) => Promise<string>} */
+async function size(api, document, given) {
+  const more = (await written(api, document, given)) - (await written(api, document, new Map()));
+  return more > 0 ? `larger by ${more}` : "no-larger";
+}
+
+/** Whether `byte` is white space (ISO 32000-2:2020, 7.2.3), or with `ascii` the white space Rust trims. @type {(byte: number | undefined, ascii?: boolean) => boolean} */
+function white(byte, ascii = false) {
+  return byte !== undefined && (ascii ? " \t\n\f\r" : WHITE).includes(String.fromCharCode(byte));
+}
+
+/** Whether `byte` is a decimal digit. @type {(byte: number | undefined) => boolean} */
+function digit(byte) {
+  return byte !== undefined && byte >= 0x30 && byte <= 0x39;
+}
+
+/** Where the next `N G obj` at or after `from` starts, and where its body starts after `obj` (ISO 32000-2:2020, 7.3.10). @type {(saved: Uint8Array, from: number) => [number, number] | undefined} */
+function header(saved, from) {
+  for (let search = from; ;) {
+    const at = find(saved, latin1("obj"), search);
+    if (at < 0) {
+      return undefined;
+    }
+    search = at + "obj".length;
+    const after = saved[search];
+    if (after !== undefined && !white(after) && !"<[(/".includes(String.fromCharCode(after))) {
+      continue;
+    }
+    /** The index after the run of bytes before `end` that `kind` holds. @type {(end: number, kind: (byte: number | undefined) => boolean) => number} */
+    const back = (end, kind) => {
+      let start = end;
+      while (start > 0 && kind(saved[start - 1])) {
+        start -= 1;
+      }
+      return start;
+    };
+    const generation = back(at, (byte) => white(byte, true));
+    const spaced = back(generation, digit);
+    const number = back(spaced, (byte) => white(byte, true));
+    const start = back(number, digit);
+    if (spaced < generation && number < spaced && start < number && (start === 0 || white(saved[start - 1]))) {
+      return [start, search];
+    }
+  }
+}
+
+/**
+ * The object whose body starts at `body`, after its `obj`, and where the bytes after its `endobj` start; a stream's data
+ * ends where its direct `Length` says (ISO 32000-2:2020, 7.3.8.1, 7.3.10).
+ * @type {(saved: Uint8Array, body: number) => [number, { data: Uint8Array | undefined, value: Obj }]}
+ */
+function topObject(saved, body) {
+  const where = `an object at ${body}`;
+  const end = find(saved, latin1("endobj"), body);
+  if (end < 0) {
+    throw new Error(`${where}: no endobj`);
+  }
+  const keyword = find(saved, latin1("stream"), body);
+  /** @type {(until: number) => Obj} */
+  const parsed = (until) => parseObject(tokens(new TextDecoder("latin1").decode(saved.subarray(body, until))), 0)[0];
+  if (keyword < 0 || keyword >= end) {
+    return [end + "endobj".length, { data: undefined, value: parsed(end) }];
+  }
+  const value = parsed(keyword);
+  const after = keyword + "stream".length;
+  const eol = saved[after] === 13 && saved[after + 1] === 10 ? 2 : saved[after] === 10 ? 1 : 0;
+  const length = entry(value, "Length");
+  if (eol === 0 || length === undefined || !("other" in length) || !/^\d+$/u.test(length.other)) {
+    throw new Error(`${where}: no end of line after stream, or no direct Length`);
+  }
+  const begin = after + eol;
+  const stop = begin + Number(length.other);
+  let rest = stop;
+  while (white(saved[rest])) {
+    rest += 1;
+  }
+  if (stop > saved.length || find(saved.subarray(rest, rest + "endstream".length), latin1("endstream"), 0) !== 0) {
+    throw new Error(`${where}: no endstream where Length ends`);
+  }
+  const close = find(saved, latin1("endobj"), stop);
+  if (close < 0) {
+    throw new Error(`${where}: no endobj`);
+  }
+  return [close + "endobj".length, { data: saved.subarray(begin, stop), value }];
+}
+
+/** The objects the object stream `top` holds: its `N`, once its data, inflated by the runner, starts with `N` pairs of numbers before `First` (ISO 32000-2:2020, 7.5.7). @type {(top: { data: Uint8Array | undefined, value: Obj }) => number} */
+function members(top) {
+  /** @type {(key: string) => number | undefined} */
+  const whole = (key) => {
+    const found = entry(top.value, key);
+    return found !== undefined && "other" in found && /^\d+$/u.test(found.other) ? Number(found.other) : undefined;
+  };
+  const [count, first] = [whole("N"), whole("First")];
+  if (count === undefined || first === undefined) {
+    throw new Error("an object stream without a direct N and First");
+  }
+  if (entry(top.value, "DecodeParms") !== undefined) {
+    throw new Error("an object stream with DecodeParms");
+  }
+  const stored = top.data ?? new Uint8Array();
+  const filter = filters(entry(top.value, "Filter"));
+  if (filter !== "none" && filter !== "FlateDecode") {
+    throw new Error(`an object stream filtered by ${filter}`);
+  }
+  const data = filter === "none" ? stored : inflate([stored]);
+  if (first > data.length) {
+    throw new Error("an object stream shorter than First");
+  }
+  const pairs = tokens(new TextDecoder("latin1").decode(data.subarray(0, first)));
+  if (pairs.length !== 2 * count || !pairs.every((word) => /^\d+$/u.test(word))) {
+    throw new Error("an object stream whose pairs before First are not N");
+  }
+  return count;
+}
+
+/** `table` or `stream`: what the cross-reference section `startxref` names is (ISO 32000-2:2020, 7.5.4, 7.5.5, 7.5.8). @type {(saved: Uint8Array) => string} */
+function crossReference(saved) {
+  const bad = "no cross-reference section at startxref";
+  const text = new TextDecoder("latin1").decode(saved);
+  const digits = /^[\0\t\n\f\r ]*([0-9]+)/u.exec(text.slice(text.lastIndexOf("startxref") + "startxref".length));
+  if (!text.includes("startxref") || digits?.[1] === undefined || Number(digits[1]) > saved.length) {
+    throw new Error(bad);
+  }
+  const offset = Number(digits[1]);
+  if (text.startsWith("xref", offset)) {
+    return "table";
+  }
+  const found = header(saved, offset);
+  if (found === undefined || found[0] !== offset) {
+    throw new Error(bad);
+  }
+  const { data, value } = topObject(saved, found[1])[1];
+  const kind = entry(value, "Type");
+  if (kind === undefined || !("name" in kind) || kind.name !== "XRef" || data === undefined) {
+    throw new Error(bad);
+  }
+  return "stream";
+}
+
+/** `top=K packed=M xref=table|stream`: the objects `saved` holds at its top level, those its object streams hold, inflated by the runner, and the kind of its last cross-reference section (ISO 32000-2:2020, 7.5.7, 7.5.8). @type {(saved: Uint8Array) => string} */
+function layout(saved) {
+  const objects = [];
+  for (let found = header(saved, 0); found !== undefined;) {
+    const [next, top] = topObject(saved, found[1]);
+    objects.push(top);
+    found = header(saved, next);
+  }
+  let packed = 0;
+  for (const top of objects) {
+    const kind = entry(top.value, "Type");
+    if (kind !== undefined && "name" in kind && kind.name === "ObjStm") {
+      packed += members(top);
+    }
+  }
+  return `top=${objects.length} packed=${packed} xref=${crossReference(saved)}`;
 }
 
 /** `token` where `image` has its colour within its tolerance, else the colour it has. @type {(image: import("./decode.mjs").Image, token: string) => string} */
@@ -546,6 +937,9 @@ async function rendered(api, environment, file, args, expected) {
   if (path === undefined) {
     throw new Error("takes a path");
   }
+  if (options.includes("saved")) {
+    return compared(api, environment, file, path, options, expected);
+  }
   // `cancel=N` is `cancel` letting N progress calls through.
   const counts = options.filter((arg) => arg.startsWith("cancel=")).map((arg) => arg.slice("cancel=".length));
   if (!counts.every((count) => /^[0-9]+$/u.test(count))) {
@@ -553,7 +947,10 @@ async function rendered(api, environment, file, args, expected) {
   }
   const allowed = counts.map(integer);
   const named = options.map((arg) => (arg.startsWith("cancel=") ? "cancel" : arg));
-  const given = parse(named, new Set([...OPEN, ...RENDER]), []);
+  const given = parse(named, new Set([...OPEN, ...RENDER, "part", ...SPLIT]), []);
+  if (!given.has("part") && SPLIT.some((key) => given.has(key))) {
+    throw new Error("split options need part=");
+  }
   const reads = given.get("read");
   if (reads !== undefined && reads !== "warnings") {
     throw new Error(`bad read '${reads}'`);
@@ -575,7 +972,8 @@ async function rendered(api, environment, file, args, expected) {
   if (typeof made === "string") {
     return made;
   }
-  const document = await open(api, made, given);
+  const opened = await open(api, made, given);
+  const document = given.has("part") ? await picked(opened, given) : opened;
   const shown = await document.page({ index: integer(given.get("index") ?? "0") });
   const sink = await api.Sink.inMemory();
   let calls = 0;
@@ -597,6 +995,111 @@ async function rendered(api, environment, file, args, expected) {
   }
   const tokens = code ? [] : expected.split(" ").slice(1);
   return [`${image.width}x${image.height}`, ...tokens.map((token) => matched(image, token))].join(" ");
+}
+
+/**
+ * Every page rendered as `options` say, before and after a save with the save options among them, compared as `expected`
+ * says: `same` or `same~T`, every channel of every pixel within T (default 0) of the source's; `grey~T`, every pixel grey
+ * and within T of the source's rendered grey (ISO 32000-2:2020, 10.4.2.2). Gives `expected` when it holds, else what
+ * differs.
+ * @param {Api} api
+ * @param {Environment} environment
+ * @param {boolean} file
+ * @param {string} path
+ * @param {string[]} options
+ * @param {string} expected
+ * @returns {Promise<string>}
+ */
+async function compared(api, environment, file, path, options, expected) {
+  const own = new Set(["resolution", "saved", "usage"]);
+  /** @type {(arg: string) => boolean} */
+  const ours = (arg) => own.has(arg.split("=")[0] ?? "");
+  const chosen = parse(options.filter(ours), own, []);
+  const given = parse(
+    options.filter((arg) => !ours(arg)),
+    new Set([...OPEN, ...SAVE, "set_title"]),
+    [],
+  );
+  const tilde = expected.indexOf("~");
+  const tolerance = tilde < 0 ? 0 : integer(expected.slice(tilde + 1));
+  if (tolerance < 0 || tolerance > 255) {
+    throw new Error(`bad expected value '${expected}'`);
+  }
+  const grey = (tilde < 0 ? expected : expected.slice(0, tilde)) === "grey";
+  /** @type {RenderOptions} */
+  const rendering = {
+    ...(chosen.has("resolution") ? { resolution: integer(chosen.get("resolution")) } : {}),
+    ...(chosen.has("usage") ? { usage: chosen.get("usage") ?? "" } : {}),
+  };
+  const made = await sourceOf(api, environment, file, path);
+  if (typeof made === "string") {
+    return made;
+  }
+  const document = await open(api, made, given);
+  if (given.has("set_title")) {
+    await document.setInfoDictionary({ title: given.get("set_title") ?? "" });
+  }
+  if (!(await api.capabilities()).includes("Rendering")) {
+    if (await needsRendering(api, given)) {
+      return withoutRendering(api, document, given, expected);
+    }
+    const saved = await reopen(api, await twice(api, document, given), given);
+    try {
+      await everyPage(api, saved, rendering);
+    } catch (error) {
+      if (error instanceof api.PdfError && error.code === "CapabilityMissing") {
+        return expected;
+      }
+      throw error;
+    }
+    throw new Error("rendered without rendering");
+  }
+  const before = await everyPage(api, document, { ...rendering, colorSpace: grey ? "Gray" : "Rgb" });
+  const saved = await reopen(api, await twice(api, document, given), given);
+  const after = await everyPage(api, saved, { ...rendering, colorSpace: "Rgb" });
+  if (before.length !== after.length) {
+    return `${after.length} pages, not ${before.length}`;
+  }
+  const faults = [];
+  for (const [index, earlier] of before.entries()) {
+    const later = after[index] ?? earlier;
+    if (earlier.width !== later.width || earlier.height !== later.height) {
+      faults.push(`page ${index}: ${later.width}x${later.height}, not ${earlier.width}x${earlier.height}`);
+      continue;
+    }
+    let [coloured, differ, most] = [0, 0, 0];
+    for (let at = 0; at < later.width * later.height; at += 1) {
+      const was = earlier.samples.subarray(at * earlier.channels, (at + 1) * earlier.channels);
+      const now = later.samples.subarray(at * later.channels, (at + 1) * later.channels);
+      if (grey && now.some((channel) => channel !== now[0])) {
+        coloured += 1;
+        continue;
+      }
+      const worst = Math.max(...Array.from(was, (old, channel) => Math.abs(old - (now[channel] ?? old))));
+      if (worst > tolerance) {
+        differ += 1;
+        most = Math.max(most, worst);
+      }
+    }
+    if (coloured > 0) {
+      faults.push(`page ${index}: ${coloured} not grey`);
+    }
+    if (differ > 0) {
+      faults.push(`page ${index}: ${differ} differ by up to ${most}`);
+    }
+  }
+  return faults.join("; ") || expected;
+}
+
+/** Each page of `document` rendered with `options` and read back. @type {(api: Api, document: Document, options: RenderOptions) => Promise<import("./decode.mjs").Image[]>} */
+async function everyPage(api, document, options) {
+  const images = [];
+  for (let index = 0; index < (await document.pageCount()); index += 1) {
+    const sink = await api.Sink.inMemory();
+    await (await document.page({ index })).render(sink, null, options);
+    images.push(await decode(await sink.takeBytes()));
+  }
+  return images;
 }
 
 /** Creates a document, inserts each `page=[WxH][@I]`, saves, reopens: each MediaBox. @type {(api: Api, args: string[]) => Promise<string>} */
@@ -868,27 +1371,40 @@ function filters(value) {
 
 /** What `read` gives of the image the last `Do` paints on kid `index` of the root page tree node. @type {(api: Api, document: Document, index: number, read: string) => Promise<string>} */
 async function imageRead(api, document, index, read) {
-  const root = await objectAt(document, await document.catalog());
-  const kids = await resolve(document, entry(await resolve(document, entry(root, "Pages")), "Kids"));
-  const pageObject = await resolve(document, "array" in kids ? kids.array[index] : undefined);
+  const pageObject = await kid(document, index);
   const [label, ctm] = await painted(api, document, pageObject);
+  return imageValue(api, document, await xobject(document, pageObject, label), read, ctm);
+}
+
+/** The `XObject` `label` names in `pageObject`'s resources. @type {(document: Document, pageObject: Obj, label: string) => Promise<ObjectId>} */
+async function xobject(document, pageObject, label) {
   const resources = await resolve(document, entry(pageObject, "Resources"));
   const found = entry(await resolve(document, entry(resources, "XObject")), label);
   if (found === undefined || !("ref" in found)) {
     throw new Error(`no XObject /${label} on the page`);
   }
-  const image = await objectAt(document, found.ref);
+  return found.ref;
+}
+
+/** What `read` gives of the image `id`; `matrix` is `ctm`, which only a drawn image has. @type {(api: Api, document: Document, id: ObjectId, read: string, ctm: string | undefined) => Promise<string>} */
+async function imageValue(api, document, id, read, ctm) {
+  const image = await objectAt(document, id);
   const subtype = entry(image, "Subtype");
   if (subtype === undefined || !("name" in subtype) || subtype.name !== "Image") {
-    throw new Error(`/${label} is not an image XObject`);
+    throw new Error(`${id.number} ${id.generation} is not an image XObject`);
   }
-  /** @type {(id: ObjectId | undefined) => Promise<string>} */
-  const digest = async (id) => (id === undefined ? "none" : sha256(await streamBytes(api, document, id, true)));
-  /** @type {(key: string) => string} */
-  const number = (key) => decimal(Number(text(entry(image, key))));
-  const mask = entry(image, "SMask");
+  /** @type {(found: ObjectId | undefined, decode?: boolean) => Promise<string>} */
+  const digest = async (found, decode = true) =>
+    found === undefined ? "none" : sha256(await streamBytes(api, document, found, decode));
+  /** @type {(key: string, of?: Obj) => string} */
+  const number = (key, of = image) => decimal(Number(text(entry(of, key))));
+  const smask = entry(image, "SMask");
+  const mask = smask !== undefined && "ref" in smask ? smask.ref : undefined;
   switch (read) {
     case "matrix":
+      if (ctm === undefined) {
+        throw new Error("only a drawn image reads matrix");
+      }
       return ctm;
     case "decode":
       return decodeArray(entry(image, "Decode"));
@@ -901,11 +1417,20 @@ async function imageRead(api, document, index, read) {
     case "filter":
       return filters(entry(image, "Filter"));
     case "raw_sha256":
-      return sha256(await streamBytes(api, document, found.ref, false));
+      return digest(id, false);
     case "samples_sha256":
-      return digest(found.ref);
+      return digest(id);
     case "mask_samples_sha256":
-      return digest(mask !== undefined && "ref" in mask ? mask.ref : undefined);
+      return digest(mask);
+    case "mask_raw_sha256":
+      return digest(mask, false);
+    case "mask_size": {
+      if (mask === undefined) {
+        return "none";
+      }
+      const found = await objectAt(document, mask);
+      return `${number("Width", found)} ${number("Height", found)}`;
+    }
     default:
       return digest(await icc(document, entry(image, "ColorSpace")));
   }
@@ -1543,10 +2068,10 @@ async function same(api, applied, index, excluded) {
   return differ === 0 ? "same" : `${differ} differ`;
 }
 
-/** The bytes `document` saves to. @type {(api: Api, document: Document) => Promise<Uint8Array>} */
-async function snapshot(api, document) {
+/** The bytes `document` saves to with `given` options. @type {(api: Api, document: Document, given?: Map<string, string>) => Promise<Uint8Array>} */
+async function snapshot(api, document, given = new Map()) {
   const sink = await api.Sink.inMemory();
-  await save(document, sink, new Map());
+  await save(document, sink, given);
   return sink.takeBytes();
 }
 
@@ -1638,15 +2163,9 @@ async function redact(api, environment, file, args, expected) {
   const before = await snapshot(api, document);
   const shown = given.get("read") === "pixels" ? await renderedImage(api, document, index) : undefined;
   const pages = given.get("pages");
-  let calls = 0;
-  /** @type {(done: number, total: number) => boolean} */
-  const stop = (done, total) => {
-    calls += 1;
-    return calls <= allowed && (total === 0 || done <= total);
-  };
   try {
     await document.applyRedactions(
-      given.has("cancel") ? stop : null,
+      given.has("cancel") ? bounded(allowed) : null,
       pages === undefined
         ? {}
         : {
@@ -1698,7 +2217,7 @@ async function check(api, environment, operation, args, expected) {
     } else if (known && name === "annotate") {
       actual = await annotate(api, environment, kind === "file", args);
     } else if (known) {
-      actual = await perform(api, environment, kind === "file", name, args);
+      actual = await perform(api, environment, kind === "file", name, args, expected);
     } else if (operation === "insert_blank_page") {
       actual = await inserted(api, args);
     } else if (operation === "draw_image") {

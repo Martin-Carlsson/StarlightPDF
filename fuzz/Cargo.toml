@@ -79,6 +79,11 @@ path = "fuzz_targets/font_truetype.rs"
 test = false
 
 [[bin]]
+name = "font-subset"
+path = "fuzz_targets/font_subset.rs"
+test = false
+
+[[bin]]
 name = "font-opentype"
 path = "fuzz_targets/font_opentype.rs"
 test = false

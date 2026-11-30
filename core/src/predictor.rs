@@ -9,7 +9,7 @@ use crate::{ErrorCode, PdfError};
 const OPERATION: &str = "predictor";
 
 /// The most pixels a row may hold.
-const MAX_COLUMNS: u64 = 0x1_0000;
+pub(crate) const MAX_COLUMNS: u64 = 0x1_0000;
 
 /// The most components a pixel may hold: a `DeviceN` space's most (ISO 32000-2:2020, Annex C).
 const MAX_COLORS: u64 = 32;

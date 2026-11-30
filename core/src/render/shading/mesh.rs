@@ -337,29 +337,10 @@ impl Layout {
                 .filter(|found| matches!(*found, 2 | 4 | 8))
                 .ok_or_else(broken)?;
         }
-        let listed = data::entry(job, owner, b"Decode")?;
-        let wanted = values.saturating_add(2);
-        let items = data::items(listed.value()).ok_or_else(broken)?;
-        let (pairs, odd) = items.as_chunks::<2>();
-        if pairs.len() < wanted {
-            return Err(broken());
-        }
-        if pairs.len() > wanted || !odd.is_empty() {
-            job.warn("8.7.4.5", "a mesh's Decode has numbers past those needed")?;
-        }
-        let mut decode = Vec::with_capacity(wanted);
-        for pair in pairs.iter().take(wanted) {
-            let number = |item: &Object| {
-                let found = data::resolve(job, item)?;
-                Fixed::from_object(found.value()).ok_or_else(broken)
-            };
-            let [low, high] = pair.each_ref();
-            decode.push([number(low)?, number(high)?]);
-        }
         Ok(Self {
             component,
             coordinate,
-            decode,
+            decode: decode(job, owner, values.saturating_add(2))?,
             flag,
             matrix: common.matrix,
             per_row,
@@ -871,6 +852,35 @@ pub(super) fn read(
     Ok(Box::new(Picture {
         pixels: canvas.pixels,
     }))
+}
+
+/// The first `wanted` pairs of the `Decode` of the mesh `owner`, their numbers resolved
+/// (8.7.4.5.5).
+pub(crate) fn decode(
+    job: &Job<'_>,
+    owner: &Object,
+    wanted: usize,
+) -> Result<Vec<[Fixed; 2]>, PdfError> {
+    let broken = || job.objects.malformed();
+    let listed = data::entry(job, owner, b"Decode")?;
+    let items = data::items(listed.value()).ok_or_else(broken)?;
+    let (pairs, odd) = items.as_chunks::<2>();
+    if pairs.len() < wanted {
+        return Err(broken());
+    }
+    if pairs.len() > wanted || !odd.is_empty() {
+        job.warn("8.7.4.5", "a mesh's Decode has numbers past those needed")?;
+    }
+    let mut found = Vec::with_capacity(wanted);
+    for pair in pairs.iter().take(wanted) {
+        let number = |item: &Object| {
+            let value = data::resolve(job, item)?;
+            Fixed::from_object(value.value()).ok_or_else(broken)
+        };
+        let [low, high] = pair.each_ref();
+        found.push([number(low)?, number(high)?]);
+    }
+    Ok(found)
 }
 
 /// Where `vertex` is.

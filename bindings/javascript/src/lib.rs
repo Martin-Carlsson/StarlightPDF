@@ -1210,6 +1210,16 @@ where
         .ok_or_else(|| TypeError::new(&format!("no {kind} '{name}'")).into())
 }
 
+/// Option `imageQuality` of `options`; 0, which the core refuses, for an integer a `u8` can't hold.
+fn quality(options: &JsValue) -> Result<Option<u8>, JsValue> {
+    field(options, "imageQuality")?
+        .map(|value| {
+            integer(&value, "imageQuality")
+                .or_else(|error| Number::is_integer(&value).then_some(0).ok_or(error))
+        })
+        .transpose()
+}
+
 /// Number `key` of `options`; `None` when undefined.
 fn real(options: &JsValue, key: &str) -> Result<Option<f64>, JsValue> {
     field(options, key)?
@@ -1267,7 +1277,7 @@ fn save_options(options: &JsValue) -> Result<SaveOptions, JsValue> {
     made.break_signatures = flag(options, "breakSignatures", false)?;
     made.cipher = choice(options, "cipher", &CIPHERS, "cipher")?;
     made.color_space = choice(options, "colorSpace", &COLOR_SPACES, "color space")?;
-    made.image_quality = whole(options, "imageQuality")?;
+    made.image_quality = quality(options)?;
     made.image_resolution = whole(options, "imageResolution")?;
     made.mode = choice(options, "mode", &MODES, "mode")?.unwrap_or_default();
     made.optimizations = names(options, "optimizations", &OPTIMIZATIONS, "optimization")?;

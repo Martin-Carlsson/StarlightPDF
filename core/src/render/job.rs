@@ -11,11 +11,8 @@ use crate::render::geometry::{Area, Matrix};
 use crate::render::lent::Lent;
 use crate::render::plane::Planes;
 use crate::rendering::RenderUsage;
-use crate::store::{Objects, Pacing};
+use crate::store::{CACHES, Objects, Pacing};
 use crate::{ErrorCode, PdfError};
-
-/// Bytes caches may hold beyond the decoded limit, so that small entries do not count.
-const CACHES: u64 = 0x20_0000;
 
 /// Bytes the planes of a band take.
 pub(crate) const BAND: u64 = 0x50_0000;
@@ -216,12 +213,13 @@ impl Job<'_> {
     }
 
     /// The bytes all held may take: the decoded limit and the caches, less the object streams
-    /// reads keep.
+    /// reads keep and what the save's changes hold.
     fn limit_bytes(&self) -> u64 {
         self.objects
             .decoded_limit()
             .saturating_add(CACHES)
             .saturating_sub(self.objects.containers())
+            .saturating_sub(self.objects.holding())
     }
 
     /// Recounts what is held, as something held was given up, and tells reads the room.

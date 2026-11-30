@@ -1,11 +1,12 @@
-//! Reads the PNG and the JPEG files a render writes, sharing no code with the library.
+//! Reads the PNG and the JPEG files a render writes, and the zlib streams a save writes, sharing no code with the
+//! library.
 //!
 //! Only what the writers make, so that a change to them fails here: PNG (W3C, third edition) of 8-bit grey or RGB
-//! without alpha, deflated in fixed-code blocks (RFC 1950, RFC 1951, 3.2.6); baseline JPEG (ITU-T T.81) of 1x1
-//! sampling without restarts, read by its DC terms alone, which are each block's mean (A.3.3): right where a block
-//! is flat.
+//! without alpha, zlib data of any block type (RFC 1950; RFC 1951, 3.2.3); baseline JPEG (ITU-T T.81) of 1x1 sampling
+//! without restarts, read by its DC terms alone, which are each block's mean (A.3.3): right where a block is flat.
 
 use alloc::collections::BTreeMap;
+use core::iter::repeat_n;
 
 /// Each length code's shortest length (RFC 1951, 3.2.5).
 const LENGTHS: [u16; 29] = [
@@ -17,6 +18,11 @@ const LENGTHS: [u16; 29] = [
 const DISTANCES: [u16; 30] = [
     1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537,
     2049, 3073, 4097, 6145, 8193, 0x3001, 0x4001, 0x6001,
+];
+
+/// The order of the code length code lengths (RFC 1951, 3.2.7).
+const ORDER: [usize; 19] = [
+    16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
 ];
 
 /// The modulus of Adler-32 (RFC 1950, 8.2).
@@ -120,8 +126,10 @@ impl Code {
         Ok(Self { counts, symbols })
     }
 
-    /// The code of each symbol's length in `lengths`; 0 gives it none.
-    fn of_lengths(lengths: &[u8]) -> Result<Self, Fault> {
+    /// The code of each symbol's length in `lengths`, 0 giving it none; fails, as zlib does, when
+    /// incomplete, but for an empty code and, unless `code_lengths`, one of a single 1-bit code
+    /// (RFC 1951, 3.2.2, 3.2.7).
+    fn of_lengths(lengths: &[u8], code_lengths: bool) -> Result<Self, Fault> {
         let mut counts = Vec::new();
         let mut symbols = Vec::new();
         for length in 1..=15_u8 {
@@ -133,7 +141,15 @@ impl Code {
             }
             counts.push(symbols.len().saturating_sub(before));
         }
-        Self::checked(counts, symbols)
+        let code = Self::checked(counts, symbols)?;
+        let room = code.counts.iter().fold(1_usize, |left, &count| {
+            left.saturating_mul(2).saturating_sub(count)
+        });
+        let longest = code.counts.iter().rposition(|&count| count > 0);
+        if room > 0 && longest.is_some_and(|at| at > 0 || code_lengths) {
+            return Err("an incomplete Huffman code");
+        }
+        Ok(code)
     }
 
     /// The next symbol of the bits `next` gives.
@@ -388,6 +404,79 @@ impl Inflate<'_> {
         }
     }
 
+    /// The literal and distance codes of a dynamic block's header (RFC 1951, 3.2.7).
+    fn dynamic(&mut self) -> Result<(Code, Code), Fault> {
+        let literals = self.bits(5)?.saturating_add(257);
+        let distances = self.bits(5)?.saturating_add(1);
+        let count = self.bits(4)?.saturating_add(4);
+        // RFC 1951, 3.2.5 has no codes past these; zlib rejects them.
+        if literals > 286 || distances > 30 {
+            return Err("more codes than RFC 1951 defines");
+        }
+        let mut sizes = [0_u8; 19];
+        for &at in ORDER.iter().take(count) {
+            let size = u8::try_from(self.bits(3)?).map_err(|_error| "a code length")?;
+            *sizes.get_mut(at).ok_or("a code length")? = size;
+        }
+        let lengths = Code::of_lengths(&sizes, true)?;
+        let total = literals.saturating_add(distances);
+        let mut all: Vec<u8> = Vec::new();
+        while all.len() < total {
+            let symbol = self.symbol(&lengths)?;
+            let (value, repeat) = match symbol {
+                0..=15 => (u8::try_from(symbol).map_err(|_error| "a code length")?, 1),
+                16 => (
+                    *all.last().ok_or("a repeat with no length before")?,
+                    self.bits(2)?.saturating_add(3),
+                ),
+                17 => (0, self.bits(3)?.saturating_add(3)),
+                _ => (0, self.bits(7)?.saturating_add(11)),
+            };
+            all.extend(repeat_n(value, repeat));
+        }
+        if all.len() != total {
+            return Err("code lengths past the codes");
+        }
+        let (literal, distance) = all.split_at(literals);
+        Ok((
+            Code::of_lengths(literal, false)?,
+            Code::of_lengths(distance, false)?,
+        ))
+    }
+
+    /// Copies a stored block (RFC 1951, 3.2.4).
+    fn stored(&mut self) -> Result<(), Fault> {
+        let start = self.at.saturating_add(7).wrapping_shr(3);
+        let header = self
+            .data
+            .get(start..start.saturating_add(4))
+            .ok_or("the compressed data ends early")?;
+        let (length, complement) = (
+            number(&[
+                header.get(1).copied().unwrap_or(0),
+                header.first().copied().unwrap_or(0),
+            ]),
+            number(&[
+                header.get(3).copied().unwrap_or(0),
+                header.get(2).copied().unwrap_or(0),
+            ]),
+        );
+        if length ^ complement != 0xFFFF {
+            return Err("a stored block's LEN and NLEN disagree");
+        }
+        let from = start.saturating_add(4);
+        let bytes = self
+            .data
+            .get(from..from.saturating_add(length))
+            .ok_or("the compressed data ends early")?;
+        self.out.extend_from_slice(bytes);
+        if self.out.len() > MOST {
+            return Err("too much data");
+        }
+        self.at = from.saturating_add(length).saturating_mul(8);
+        Ok(())
+    }
+
     /// The next symbol of `code`.
     fn symbol(&mut self, code: &Code) -> Result<u16, Fault> {
         code.read(|| self.bit())
@@ -401,7 +490,7 @@ fn number(bytes: &[u8]) -> usize {
     })
 }
 
-/// The zlib stream `data`, decoded and checked (RFC 1950, 2.2).
+/// The zlib stream `data`, decoded and checked (RFC 1950, 2.2; RFC 1951, 3.2.3).
 pub(crate) fn inflate(data: &[u8]) -> Result<Vec<u8>, Fault> {
     let (&[method, flags], body) = data.split_first_chunk().ok_or("a short zlib stream")?;
     if method & 15 != 8 || flags & 0x20 != 0 || number(&[method, flags]).checked_rem(31) != Some(0)
@@ -415,11 +504,20 @@ pub(crate) fn inflate(data: &[u8]) -> Result<Vec<u8>, Fault> {
     };
     loop {
         let last = state.bit()? == 1;
-        if state.bits(2)? != 1 {
-            return Err("a block not of fixed codes");
+        match state.bits(2)? {
+            1 => {
+                let literal = [[8_u8; 144].as_slice(), &[9; 112], &[7; 24], &[8; 8]].concat();
+                // Distance codes 30 and 31 complete the code but never occur (3.2.6).
+                let distance = Code::of_lengths(&[5; 32], false)?;
+                state.block(&Code::of_lengths(&literal, false)?, &distance)?;
+            }
+            0 => state.stored()?,
+            2 => {
+                let (literal, distance) = state.dynamic()?;
+                state.block(&literal, &distance)?;
+            }
+            _ => return Err("a reserved block type"),
         }
-        let literal = [[8_u8; 144].as_slice(), &[9; 112], &[7; 24], &[8; 8]].concat();
-        state.block(&Code::of_lengths(&literal)?, &Code::of_lengths(&[5; 30])?)?;
         if last {
             break;
         }

@@ -168,8 +168,8 @@ Design decisions are recorded in [`.architecture-decisions/`](.architecture-deci
 
 ### Optimization
 
-- 💤 **Compress:** streams, object streams, image downsampling and recompression
-- 💤 **Clean up:** remove unused objects, duplicate fonts and images, subset fonts
+- 👨‍💻 **Compress:** streams, object streams, image downsampling and recompression
+- 👨‍💻 **Clean up:** remove unused objects, duplicate fonts and images, subset fonts
 - 💤 **Linearize:** fast web view
 - 💤 **Convert:** color spaces (RGB, CMYK, grayscale), PDF version
 

@@ -35,3 +35,18 @@ test("save and streamData rethrow what a callback throws", async () => {
   equal(await reason(pages.save(failing)), thrown);
   equal(await reason(streams.streamData(failing, { id: { generation: 0, number: 3 } })), thrown);
 });
+
+test("an imageQuality out of 1 to 100, 256 or -1, fails InvalidArgument", async () => {
+  const { api } = await installed();
+  const document = await api.Document.open(await api.Source.fromBytes(await corpus(NESTED)));
+  const codes: unknown[] = [];
+  for (const imageQuality of [256, -1]) {
+    codes.push(
+      await document.save(await api.Sink.inMemory(), null, { imageQuality }).then(
+        () => "saved",
+        (reason: unknown) => (reason instanceof api.PdfError ? reason.code : String(reason)),
+      ),
+    );
+  }
+  deepEqual(codes, ["InvalidArgument", "InvalidArgument"]);
+});

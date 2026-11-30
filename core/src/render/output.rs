@@ -1,11 +1,10 @@
 //! The image written, a row at a time over white.
 
 mod baseline;
-pub(crate) mod deflate;
 mod png;
 
 use crate::output::Sink;
-use crate::render::output::baseline::Baseline;
+pub(crate) use crate::render::output::baseline::{Baseline, quality};
 use crate::render::output::png::Png;
 use crate::render::{OPERATION, fixed};
 use crate::{ErrorCode, PdfError};
@@ -26,6 +25,9 @@ pub(crate) struct Encoder<'sink> {
     samples: Vec<u8>,
 }
 
+/// Where bytes written go.
+pub(crate) type Out<'out> = Box<dyn FnMut(&[u8]) -> Result<(), PdfError> + 'out>;
+
 /// What to write.
 #[derive(Clone, Copy)]
 pub(crate) struct Settings {
@@ -42,7 +44,7 @@ pub(crate) struct Settings {
 }
 
 /// A file format being written.
-trait Format {
+pub(crate) trait Format {
     /// Ends the file.
     fn finish(&mut self) -> Result<(), PdfError>;
 
@@ -59,7 +61,12 @@ impl<'sink> Encoder<'sink> {
     /// Starts the image `settings` in `sink`.
     pub(crate) fn new(sink: &'sink Sink, settings: Settings) -> Result<Self, PdfError> {
         let format: Box<dyn Format + 'sink> = if settings.jpeg {
-            Box::new(Baseline::new(sink, settings)?)
+            Box::new(Baseline::new(
+                Box::new(move |bytes: &[u8]| sink.write(bytes, OPERATION)),
+                (settings.width, settings.height),
+                channels(settings.gray),
+                settings.quality,
+            )?)
         } else {
             Box::new(Png::new(sink, settings)?)
         };
@@ -118,18 +125,8 @@ fn low(value: u32) -> u8 {
     u8::try_from(value & 0xFF).unwrap_or_default()
 }
 
-/// The `width` lowest bits of `value`.
-const fn lowest(value: u32, width: u32) -> u32 {
-    value & 1_u32.wrapping_shl(width).saturating_sub(1)
-}
-
 /// A premultiplied pixel over opaque white (ISO 32000-2:2020, 11.4.7).
 fn over_white([red, green, blue, alpha]: [u16; 4]) -> [u16; 3] {
     let white = u16::MAX.saturating_sub(alpha);
     [red, green, blue].map(|part| part.saturating_add(white))
-}
-
-/// The bytes of `value`, highest first.
-fn word(value: u32) -> [u8; 4] {
-    [24_u32, 16, 8, 0].map(|shift| low(value.wrapping_shr(shift)))
 }

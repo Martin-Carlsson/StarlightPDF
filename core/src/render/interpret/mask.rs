@@ -13,7 +13,7 @@ use crate::render::surface::{Clip, Soft, Surface};
 use crate::render::{blend, colour};
 
 /// The colour `BC` gives the backdrop, in the colour space of `group`; `None`: black.
-fn backdrop(
+pub(crate) fn backdrop(
     run: &mut Run<'_, '_>,
     owner: &Object,
     group: &Resolved,

@@ -1,5 +1,7 @@
 //! TrueType and OpenType programs (ISO/IEC 14496-22).
 
+pub(super) mod subset;
+
 use core::iter::repeat_n;
 
 use crate::font_program::encoding::{self, Label, Names};
@@ -97,6 +99,31 @@ struct Walk<'font> {
 }
 
 impl Font {
+    /// Each glyph a viewer may choose for `code`, named `name`: by the code through each `cmap`,
+    /// and by the name through each `cmap` and `post` (ISO 32000-2:2020, 9.6.5.4).
+    pub(crate) fn choices(&self, bytes: &[u8], name: Option<&[u8]>, code: u8) -> Vec<u32> {
+        let plain = u32::from(code);
+        let mut found: Vec<u32> = [0, 0xF000, 0xF100, 0xF200]
+            .into_iter()
+            .filter_map(|high: u32| self.mapped(bytes, Table::Symbol, high | plain))
+            .collect();
+        found.extend(self.mapped(bytes, Table::MacRoman, plain));
+        found.extend(self.mapped(bytes, Table::Unicode, plain));
+        if let Some(given) = name {
+            found.extend(
+                encoding::characters(given)
+                    .into_iter()
+                    .filter_map(|character| self.mapped(bytes, Table::Unicode, character)),
+            );
+            found.extend(
+                encoding::roman_code(given)
+                    .and_then(|roman| self.mapped(bytes, Table::MacRoman, u32::from(roman))),
+            );
+            found.extend(self.names.find(bytes, given));
+        }
+        found
+    }
+
     /// The glyph of `code` in a symbolic font (9.6.5.4).
     pub(crate) fn coded(&self, bytes: &[u8], code: u8) -> Option<u32> {
         let plain = u32::from(code);

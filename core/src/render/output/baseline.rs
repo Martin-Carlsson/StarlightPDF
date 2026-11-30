@@ -1,9 +1,9 @@
 //! Baseline JPEG output (ITU-T T.81, F.1.2 and Annex K) in a JFIF file (ITU-T T.871).
 
 use crate::dct::ZIGZAG;
-use crate::output::Sink;
+use crate::deflate::lowest;
 use crate::render::OPERATION;
-use crate::render::output::{BLOCK, Format, Settings, buffer, channels, low, lowest};
+use crate::render::output::{BLOCK, Format, Out, buffer, low};
 use crate::{ErrorCode, PdfError};
 
 /// The BITS of luminance's AC codes (Table K.5).
@@ -26,6 +26,10 @@ const AC_VALUES: [u8; 162] = [
 
 /// The JFIF segment: version 1.02, square pixels, no thumbnail (T.871, 10.1).
 const APP0: &[u8] = b"JFIF\0\x01\x02\0\0\x01\0\x01\0\0";
+
+/// The Adobe segment: version 100, no flags, transform 0: CMYK as given (Adobe Technical Note
+/// 5116).
+const APP14: &[u8] = b"Adobe\0\x64\0\0\0\0\0";
 
 /// The BITS of chrominance's AC codes (Table K.6).
 const CHROMA_AC_COUNTS: [u8; 16] = [0, 2, 1, 2, 4, 4, 3, 4, 7, 5, 4, 4, 0, 1, 2, 119];
@@ -95,15 +99,17 @@ const YCC: [[i32; 4]; 3] = [
 ];
 
 /// A JPEG being written.
-pub(super) struct Baseline<'sink> {
+pub(crate) struct Baseline<'sink> {
     /// Samples a pixel.
     channels: usize,
     /// Each component's last DC term.
-    previous: [i32; 3],
+    previous: [i32; 4],
     /// Up to 8 rows, interleaved.
     rows: Vec<u8>,
+    /// Each component's table.
+    selectors: &'static [u8],
     /// Where to.
-    sink: &'sink Sink,
+    sink: Out<'sink>,
     /// The bytes of a row.
     stride: usize,
     /// Luminance's tables, then chrominance's.
@@ -156,7 +162,7 @@ impl Format for Baseline<'_> {
         let padding = self.writer.count.wrapping_neg() & 7;
         self.writer.push(lowest(u32::MAX, padding), padding);
         self.writer.out.extend_from_slice(&[0xFF, 0xD9]);
-        self.sink.write(&self.writer.out, OPERATION)
+        (self.sink)(&self.writer.out)
     }
 
     fn row(&mut self, samples: &mut [u8]) -> Result<(), PdfError> {
@@ -180,8 +186,10 @@ impl<'sink> Baseline<'sink> {
         let step = self.channels.saturating_mul(8);
         let mut left = 0_usize;
         while left < self.stride {
-            for (component, previous) in self.previous.iter_mut().take(self.channels).enumerate() {
-                let Some(table) = self.tables.get(component.min(1)) else {
+            for ((component, previous), &selector) in
+                self.previous.iter_mut().enumerate().zip(self.selectors)
+            {
+                let Some(table) = self.tables.get(usize::from(selector)) else {
                     continue;
                 };
                 let mut block = [0_i32; 64];
@@ -203,7 +211,7 @@ impl<'sink> Baseline<'sink> {
                 *previous = self.writer.block(table, *previous, &terms);
             }
             if self.writer.out.len() >= BLOCK {
-                self.sink.write(&self.writer.out, OPERATION)?;
+                (self.sink)(&self.writer.out)?;
                 self.writer.out.clear();
             }
             left = left.saturating_add(step);
@@ -212,12 +220,17 @@ impl<'sink> Baseline<'sink> {
         Ok(())
     }
 
-    /// Writes the segments before the scan (B.2).
-    pub(super) fn new(sink: &'sink Sink, settings: Settings) -> Result<Self, PdfError> {
+    /// Writes to `sink` the segments before the scan of `width` by `height` pixels of 1, 3 or 4
+    /// `samples`, grey, RGB or CMYK, at `quality` (B.2).
+    pub(crate) fn new(
+        sink: Out<'sink>,
+        (width, height): (u32, u32),
+        samples: usize,
+        quality: u8,
+    ) -> Result<Self, PdfError> {
         let limit = |_error| PdfError::new(ErrorCode::LimitExceeded, OPERATION);
-        let height = u16::try_from(settings.height).map_err(limit)?;
-        let width = u16::try_from(settings.width).map_err(limit)?;
-        let samples = channels(settings.gray);
+        let high = u16::try_from(height).map_err(limit)?;
+        let wide = u16::try_from(width).map_err(limit)?;
         let luminance = Printed {
             ac_counts: &AC_COUNTS,
             ac_values: &AC_VALUES,
@@ -231,15 +244,25 @@ impl<'sink> Baseline<'sink> {
             steps: &CHROMA_STEPS,
         };
         let mut out = vec![0xFF, 0xD8];
-        segment(&mut out, 0xE0, APP0);
-        let mut frame = vec![8];
-        frame.extend([height, width].map(pair).as_flattened());
-        let mut scan = Vec::new();
-        let (count, selectors): (u8, &[u8]) = if settings.gray {
-            (1, &[0])
-        } else {
-            (3, &[0, 1, 1])
+        // JFIF holds grey or YCbCr alone (T.871, 6.1).
+        let selectors: &[u8] = match samples {
+            1 => {
+                segment(&mut out, 0xE0, APP0);
+                &[0]
+            }
+            3 => {
+                segment(&mut out, 0xE0, APP0);
+                &[0, 1, 1]
+            }
+            _ => {
+                segment(&mut out, 0xEE, APP14);
+                &[0; 4]
+            }
         };
+        let mut frame = vec![8];
+        frame.extend([high, wide].map(pair).as_flattened());
+        let mut scan = Vec::new();
+        let count = u8::try_from(selectors.len()).unwrap_or_default();
         frame.push(count);
         scan.push(count);
         for (id, &selector) in (1_u8..).zip(selectors) {
@@ -251,9 +274,9 @@ impl<'sink> Baseline<'sink> {
         let mut tables = Vec::new();
         let mut codes = Vec::new();
         let kinds = [luminance, chrominance];
-        let used = if settings.gray { 1 } else { 2 };
+        let used = if selectors.contains(&1) { 2 } else { 1 };
         for (id, printed) in (0_u8..).zip(kinds.iter().take(used)) {
-            let steps = scaled(printed.steps, settings.quality);
+            let steps = scaled(printed.steps, quality);
             segment(&mut out, 0xDB, &[&[id][..], &steps].concat());
             let dc = [&[id][..], printed.dc_counts, &DC_VALUES].concat();
             let ac = [&[id | 0x10][..], printed.ac_counts, printed.ac_values].concat();
@@ -269,14 +292,15 @@ impl<'sink> Baseline<'sink> {
             segment(&mut out, 0xC4, body);
         }
         segment(&mut out, 0xDA, &scan);
-        let mut rows = buffer(settings.width, samples.saturating_mul(8))?;
+        let mut rows = buffer(width, selectors.len().saturating_mul(8))?;
         rows.clear();
         Ok(Self {
-            channels: samples,
-            previous: [0; 3],
+            channels: selectors.len(),
+            previous: [0; 4],
             rows,
+            selectors,
             sink,
-            stride: usize::from(width).saturating_mul(samples),
+            stride: usize::from(wide).saturating_mul(selectors.len()),
             tables,
             writer: Writer {
                 bits: 0,
@@ -405,6 +429,24 @@ fn quantised(transform: &[i32; 64], steps: &[u8; 64]) -> [i32; 64] {
         *term = signed.clamp(least, 1023_i32);
     }
     terms
+}
+
+/// The quality whose luminance quantisation by [`scaled`] is nearest the zig-zag `steps` of a
+/// JPEG, the higher of two as near (ITU-T T.81, B.2.4.1, K.1).
+pub(crate) fn quality(steps: &[u16; 64]) -> u8 {
+    let mut best = (u32::MAX, 100);
+    for level in (1..=100).rev() {
+        let off = scaled(&STEPS, level)
+            .iter()
+            .zip(steps)
+            .fold(0_u32, |sum, (&made, &given)| {
+                sum.saturating_add(u32::from(given.abs_diff(u16::from(made))))
+            });
+        if off < best.0 {
+            best = (off, level);
+        }
+    }
+    best.1
 }
 
 /// The quantisation at `quality`, 50 being Annex K's, by the Independent JPEG Group's scale.

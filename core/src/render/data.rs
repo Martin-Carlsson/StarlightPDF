@@ -14,6 +14,7 @@ use crate::render::job::{self, Job, Pace};
 use crate::render::lent::Yielding;
 use crate::render::text::Font;
 use crate::render::{OPERATION, function};
+use crate::store::OBJECT;
 use crate::stream::{self, Opened};
 use crate::{ErrorCode, PdfError};
 
@@ -336,9 +337,8 @@ impl Weight {
     }
 
     /// Counts one part.
-    fn part(&mut self) {
-        let own = u64::try_from(size_of::<Object>()).unwrap_or(u64::MAX);
-        self.bytes = self.bytes.saturating_add(own);
+    const fn part(&mut self) {
+        self.bytes = self.bytes.saturating_add(OBJECT);
         self.work = self.work.saturating_add(PART_WORK);
     }
 }
@@ -651,7 +651,7 @@ pub(crate) fn followed(job: &Job<'_>, found: &Resolved) -> Result<Resolved, PdfE
 /// What refers to `id`.
 pub(crate) fn reference(id: ObjectId) -> Resolved {
     Resolved {
-        bytes: wide(size_of::<Object>()),
+        bytes: OBJECT,
         id: Some(id),
         value: Rc::new(Object::Reference(id)),
     }
@@ -862,7 +862,7 @@ pub(crate) fn size(value: &Object) -> u64 {
     let mut pending = vec![value];
     let mut total = 0_u64;
     while let Some(item) = pending.pop() {
-        total = total.saturating_add(wide(size_of::<Object>()));
+        total = total.saturating_add(OBJECT);
         if let Some(parts) = items(item) {
             pending.extend(parts);
         } else if let Some(listed) = pairs(item) {

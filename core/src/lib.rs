@@ -144,6 +144,7 @@ mod crypto;
 #[cfg(feature = "rendering")]
 mod dct;
 mod decryption;
+mod deflate;
 pub mod document;
 pub mod drawing;
 pub mod edit;
