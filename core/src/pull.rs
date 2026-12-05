@@ -70,6 +70,11 @@ impl<B> Held<B>
 where
     B: Deref<Target: AsRef<[u8]>>,
 {
+    /// Reads `bytes` from the one at `position`.
+    pub(crate) const fn at(bytes: B, position: usize) -> Self {
+        Self { bytes, position }
+    }
+
     /// Reads `bytes` from the first.
     pub(crate) const fn new(bytes: B) -> Self {
         Self { bytes, position: 0 }

@@ -11,6 +11,7 @@ mod image;
 
 use alloc::collections::BTreeSet;
 use alloc::sync::Arc;
+use core::cell::Cell;
 
 use crate::annotations::{self, AddAnnotationOptions, Annotation, Annotations};
 use crate::drawing::{
@@ -29,7 +30,7 @@ use crate::progress::Progress;
 use crate::render::{self, Subject};
 use crate::rendering::{ExportVectorOptions, RenderOptions};
 use crate::shapes::Shapes;
-use crate::store::{Objects, Store};
+use crate::store::{Bounds, Objects, Store};
 use crate::syntax::{At, Token, Value};
 use crate::{ErrorCode, PdfError};
 
@@ -784,75 +785,21 @@ pub(crate) fn find(
     overlay: &Arc<Overlay>,
     index: u32,
 ) -> Result<Page, PdfError> {
-    let objects = store.objects("Document::page");
-    if overlay.is_changed() {
-        return find_held(objects, (store, overlay), index);
-    }
-    let catalog = objects.dictionary(objects.get(objects.trailer()?, b"Root")?)?;
-    let root = objects.get(catalog, b"Pages")?;
-    // The nodes descended through, by id; the root, when direct, has none.
-    let mut path: Vec<ObjectId> = root
-        .as_ref()
-        .and_then(Value::reference)
-        .into_iter()
-        .collect();
-    let mut dictionary = objects.dictionary(root)?;
-    let mut depth: u32 = 0;
-    let mut left = u64::from(index);
-    loop {
-        if depth >= objects.depth_limit() {
-            return Err(PdfError::new(ErrorCode::LimitExceeded, objects.operation()));
-        }
-        depth = depth.saturating_add(1);
-        let kids = objects
-            .get(dictionary, b"Kids")?
-            .as_ref()
-            .and_then(Value::array)
-            .ok_or_else(|| objects.malformed())?;
-        let mut reader = objects.reader(kids)?;
-        drop(reader.token()?);
-        loop {
-            let kid = match reader.item()? {
-                Token::Reference(kid) => kid,
-                Token::ArrayEnd if depth == 1 => {
-                    return Err(PdfError::new(
-                        ErrorCode::InvalidArgument,
-                        objects.operation(),
-                    ));
-                }
-                Token::ArrayEnd
-                | Token::ArrayStart
-                | Token::DictionaryEnd
-                | Token::DictionaryStart
-                | Token::Integer(_)
-                | Token::Keyword(_)
-                | Token::Name(_)
-                | Token::Real(_)
-                | Token::String(_) => return Err(objects.malformed()),
-            };
-            let child = objects.dictionary(Some(Value::Reference(kid)))?;
-            let pages = if objects.get(child, b"Kids")?.is_some() {
-                match own(objects, child, b"Count")? {
-                    Some(Value::Integer(count)) => u64::try_from(count).ok(),
-                    Some(_) | None => None,
-                }
-                .ok_or_else(|| objects.malformed())?
-            } else if left == 0 {
-                return Ok(Page::new(kid, store, overlay));
-            } else {
-                1
-            };
-            if left < pages {
-                if path.contains(&kid) {
-                    return Err(objects.malformed());
-                }
-                path.push(kid);
-                dictionary = child;
-                break;
-            }
-            left = left.saturating_sub(pages);
-        }
-    }
+    // Object streams kept decoded while kids are read, the last in the store for later lookups:
+    // each would be decoded again (7.5.7).
+    let bounds = Bounds {
+        unpacking: true,
+        work: Cell::new(u64::MAX),
+        ..Bounds::default()
+    };
+    let objects = store.objects("Document::page").unchecked().within(&bounds);
+    let found = if overlay.is_changed() {
+        find_held(objects, (store, overlay), index)
+    } else {
+        find_stored(objects, (store, overlay), index)
+    };
+    objects.keep_unpacked();
+    found
 }
 
 /// The digits of `text`, a shortest decimal, with `scale` fraction digits, as `width` digits
@@ -951,6 +898,79 @@ fn find_held(
         };
     }
     Err(PdfError::new(ErrorCode::LimitExceeded, objects.operation()))
+}
+
+/// [`find`] in the stored document's tree (ISO 32000-2:2020, 7.7.3).
+fn find_stored(
+    objects: Objects<'_>,
+    (store, overlay): (&Arc<Store>, &Arc<Overlay>),
+    index: u32,
+) -> Result<Page, PdfError> {
+    let catalog = objects.dictionary(objects.get(objects.trailer()?, b"Root")?)?;
+    let root = objects.get(catalog, b"Pages")?;
+    // The nodes descended through, by id; the root, when direct, has none.
+    let mut path: Vec<ObjectId> = root
+        .as_ref()
+        .and_then(Value::reference)
+        .into_iter()
+        .collect();
+    let mut dictionary = objects.dictionary(root)?;
+    let mut depth: u32 = 0;
+    let mut left = u64::from(index);
+    loop {
+        if depth >= objects.depth_limit() {
+            return Err(PdfError::new(ErrorCode::LimitExceeded, objects.operation()));
+        }
+        depth = depth.saturating_add(1);
+        let kids = objects
+            .get(dictionary, b"Kids")?
+            .as_ref()
+            .and_then(Value::array)
+            .ok_or_else(|| objects.malformed())?;
+        let mut reader = objects.reader(kids)?;
+        drop(reader.token()?);
+        loop {
+            let kid = match reader.item()? {
+                Token::Reference(kid) => kid,
+                Token::ArrayEnd if depth == 1 => {
+                    return Err(PdfError::new(
+                        ErrorCode::InvalidArgument,
+                        objects.operation(),
+                    ));
+                }
+                Token::ArrayEnd
+                | Token::ArrayStart
+                | Token::DictionaryEnd
+                | Token::DictionaryStart
+                | Token::Integer(_)
+                | Token::Keyword(_)
+                | Token::Name(_)
+                | Token::Real(_)
+                | Token::String(_) => return Err(objects.malformed()),
+            };
+            let child = objects.dictionary(Some(Value::Reference(kid)))?;
+            let pages = if objects.get(child, b"Kids")?.is_some() {
+                match own(objects, child, b"Count")? {
+                    Some(Value::Integer(count)) => u64::try_from(count).ok(),
+                    Some(_) | None => None,
+                }
+                .ok_or_else(|| objects.malformed())?
+            } else if left == 0 {
+                return Ok(Page::new(kid, store, overlay));
+            } else {
+                1
+            };
+            if left < pages {
+                if path.contains(&kid) {
+                    return Err(objects.malformed());
+                }
+                path.push(kid);
+                dictionary = child;
+                break;
+            }
+            left = left.saturating_sub(pages);
+        }
+    }
 }
 
 /// The value of `key` in page `id`, or with `inherit` in the nearest ancestor that has it,

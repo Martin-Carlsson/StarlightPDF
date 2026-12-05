@@ -1291,7 +1291,7 @@ render_file	tests/corpus/optimize/gray-backdrop-short.pdf	saved	color_space=Gray
 render_bytes	tests/corpus/optimize/gray-decode-short.pdf	saved	color_space=Gray	grey~2
 render_file	tests/corpus/optimize/gray-decode-short.pdf	saved	color_space=Gray	grey~2
 # 8.6.6.3, 10.4.2.2: color_space=Gray turns grey the Indexed image of gray-indexed-short.pdf, of hival 255 and a lookup
-#   of 2 entries, its samples 0, 1 and 200, past them; and its pages 2 and 3
+#   of 2 entries, its samples 0, 1 and 200, past them; and its pages 2 to 4
 render_bytes	tests/corpus/optimize/gray-indexed-short.pdf	saved	color_space=Gray	grey~2
 render_file	tests/corpus/optimize/gray-indexed-short.pdf	saved	color_space=Gray	grey~2
 # 8.6.6.3, 10.4.2.2: color_space=Gray turns grey the Indexed image of gray-indexed-short-cmyk.pdf, of a DeviceCMYK
@@ -1690,3 +1690,11 @@ render_file	tests/corpus/optimize/gray-mesh-split-limit.pdf	decoded_limit=262144
 #   right, whose tint transform, a PostScript function, gives t to the 16th as red, green and blue after 3,600 times 0 pop
 render_bytes	tests/corpus/optimize/gray-mesh-line-limit.pdf	decoded_limit=262144	saved	color_space=Gray	grey~2
 render_file	tests/corpus/optimize/gray-mesh-line-limit.pdf	decoded_limit=262144	saved	color_space=Gray	grey~2
+# 7.3.10, 8.6.6.3, 10.4.2.2: color_space=Gray turns grey the four images of gray-direct-indexed.pdf, each giving
+#   directly an Indexed RGB space of 256 colours, all with one 768-byte lookup
+render_bytes	tests/corpus/optimize/gray-direct-indexed.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-direct-indexed.pdf	saved	color_space=Gray	grey~2
+# 7.3.10, 8.6.6.3, 8.6.6.4, 10.4.2.2: color_space=Gray turns grey the pages of gray-equal-greys.pdf, page 2 filling by
+#   each of four Indexed spaces over Separation spaces whose grey lookups are equal
+render_bytes	tests/corpus/optimize/gray-equal-greys.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-equal-greys.pdf	saved	color_space=Gray	grey~2

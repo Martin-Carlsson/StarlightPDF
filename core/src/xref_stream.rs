@@ -13,6 +13,19 @@ const ENTRY_MAX: usize = 24;
 /// The widest field in bytes.
 const FIELD_MAX: i64 = 8;
 
+/// The most subsections a [`Layout`] holds.
+const SUBSECTIONS: usize = 64;
+
+/// Where the entries of a cross-reference stream's decoded data lie, as its `W` and `Index` say
+/// (ISO 32000-2:2020, 7.5.8.2).
+#[derive(Debug)]
+pub(crate) struct Layout {
+    /// The widths of the entries' three fields.
+    fields: [usize; 3],
+    /// Each subsection's first object number and count.
+    subsections: Vec<(u64, u64)>,
+}
+
 /// The subsections of a cross-reference stream, read from its `Index` on demand.
 struct Subsections<'store> {
     /// `0 Size` when there is no `Index`.
@@ -224,6 +237,57 @@ pub(crate) fn lookup_in(
     }
     if start > u64::try_from(data.len()).unwrap_or(u64::MAX) {
         return Err(PdfError::new(ErrorCode::Malformed, operation));
+    }
+    Ok(found)
+}
+
+/// Where the entries of the stream whose dictionary is at `dictionary` lie in its decoded `data`,
+/// as [`lookup_in`] reads them; none past [`SUBSECTIONS`] subsections or the data's end.
+pub(crate) fn layout(
+    objects: Objects<'_>,
+    dictionary: At,
+    data: &[u8],
+) -> Result<Option<Layout>, PdfError> {
+    let fields = widths(objects, dictionary)?;
+    let bytes = u64::try_from(fields.iter().sum::<usize>()).unwrap_or_default();
+    let mut subsections = Subsections::of(objects, dictionary)?;
+    let (mut held, mut end) = (Vec::new(), 0_u64);
+    while let Some((first, count)) = subsections.next()? {
+        if held.len() >= SUBSECTIONS {
+            return Ok(None);
+        }
+        held.push((first, count));
+        end = end.saturating_add(count.saturating_mul(bytes));
+    }
+    Ok(
+        (end <= u64::try_from(data.len()).unwrap_or(u64::MAX)).then_some(Layout {
+            fields,
+            subsections: held,
+        }),
+    )
+}
+
+/// The entry for object `number` in a cross-reference stream's decoded `data`, laid out as
+/// `layout`, as [`lookup_in`] finds it.
+pub(crate) fn entry_in(
+    data: &[u8],
+    layout: &Layout,
+    number: u32,
+    operation: &'static str,
+) -> Result<Option<XrefEntry>, PdfError> {
+    let bytes = u64::try_from(layout.fields.iter().sum::<usize>()).unwrap_or_default();
+    let (mut start, mut found) = (0_u64, None);
+    for &(first, count) in &layout.subsections {
+        if let Some(at) = u64::from(number)
+            .checked_sub(first)
+            .filter(|at| *at < count)
+        {
+            let from = usize::try_from(start.saturating_add(at.saturating_mul(bytes)))
+                .unwrap_or(usize::MAX);
+            let mut rest = data.get(from..).unwrap_or_default();
+            found = Some(entry(&mut rest, layout.fields, number, operation)?);
+        }
+        start = start.saturating_add(count.saturating_mul(bytes));
     }
     Ok(found)
 }

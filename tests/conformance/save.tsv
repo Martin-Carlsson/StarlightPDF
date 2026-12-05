@@ -362,9 +362,9 @@ save_file	tests/corpus/optimize/gray-direct-indexed.pdf	color_space=Gray	optimiz
 #   directly, name one indirect ColorSpace dictionary of a CalRGB space and 30 DeviceGray ones
 save_bytes	tests/corpus/optimize/gray-shared-spaces.pdf	color_space=Gray	read=size	no-larger
 save_file	tests/corpus/optimize/gray-shared-spaces.pdf	color_space=Gray	read=size	no-larger
-# 7.3.8, 7.3.10, 8.6.6.3, 8.6.6.4: color_space=Gray grows no gray-equal-greys.pdf, whose page fills by 0 g beside an
+# 7.3.8, 7.3.10, 8.6.6.3, 8.6.6.4: color_space=Gray grows no gray-equal-greys.pdf, whose page 1 fills by 0 g beside an
 #   indirect ColorSpace dictionary of four Indexed spaces, each over its own Separation space, all with one Type 4 tint
-#   transform and one 256-byte lookup, so that their grey lookups are equal
+#   transform and one 256-byte lookup, so that their grey lookups are equal; page 2 fills by each
 save_bytes	tests/corpus/optimize/gray-equal-greys.pdf	color_space=Gray	read=size	no-larger
 save_file	tests/corpus/optimize/gray-equal-greys.pdf	color_space=Gray	read=size	no-larger
 # 8.9.7, 8.6.6.3: color_space=Gray grows no gray-inline-named.pdf, whose pages' inline images name an Indexed space
@@ -558,7 +558,12 @@ save_file	tests/corpus/optimize/gray-shared-tail.pdf	decoded_limit=1048576	color
 save_bytes	tests/corpus/optimize/gray-cyclic-entries.pdf	decoded_limit=262144	color_space=Gray	ok
 save_file	tests/corpus/optimize/gray-cyclic-entries.pdf	decoded_limit=262144	color_space=Gray	ok
 # 7.10.5, 8.7.4.5.3: color_space=Gray saves gray-drawn-functions.pdf at a decoded limit of 2,621,440, as rendering
-#   (from 2,515,106) and a plain save do: its page draws by sh four axial shadings given directly in its Shading
-#   dictionary, each its own Type 4 function of 1,500 sqrt steps, Flate-coded
+#   (from 2,584,172) and a plain save do: its page draws by sh four axial shadings given directly in its Shading
+#   dictionary, each its own Type 4 function of 1,500 sqrt steps, Flate-coded; its content, Flate-coded, first holds
+#   1,100,000 bytes of comments, so that the fuzz target's 1 MiB limit stops its Gray saves at once
 save_bytes	tests/corpus/optimize/gray-drawn-functions.pdf	decoded_limit=2621440	color_space=Gray	ok
 save_file	tests/corpus/optimize/gray-drawn-functions.pdf	decoded_limit=2621440	color_space=Gray	ok
+# 7.3.10, 8.6.6.3: color_space=Gray grows no gray-indexed-dicts.pdf, whose four pages each name in their own indirect
+#   ColorSpace dictionary one indirect Indexed RGB space of 256 colours with a 768-byte lookup
+save_bytes	tests/corpus/optimize/gray-indexed-dicts.pdf	color_space=Gray	read=size	no-larger
+save_file	tests/corpus/optimize/gray-indexed-dicts.pdf	color_space=Gray	read=size	no-larger

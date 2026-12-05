@@ -268,3 +268,8 @@ object_file	tests/corpus/optimize/objects-members.pdf	strict	saved	optimizations
 #   is 0.11 x 0.00005, of 7 decimals
 object_bytes	tests/corpus/optimize/gray-function.pdf	saved	color_space=Gray	path=Pages/Kids/1/Resources/Shading/S0	<< /ShadingType 2 /Coords [0 0 100 0] /Domain [0 10000] /Extend [true true] /ColorSpace /DeviceGray /Function << /FunctionType 2 /Domain [0 10000] /C0 [0] /C1 [0.0000055] /N 1 >> >>
 object_file	tests/corpus/optimize/gray-function.pdf	saved	color_space=Gray	path=Pages/Kids/1/Resources/Shading/S0	<< /ShadingType 2 /Coords [0 0 100 0] /Domain [0 10000] /Extend [true true] /ColorSpace /DeviceGray /Function << /FunctionType 2 /Domain [0 10000] /C0 [0] /C1 [0.0000055] /N 1 >> >>
+# 7.3.10, 7.5.4, 8.6.6.3: color_space=Gray turns grey the black and white Indexed space of the ColorSpace dictionary
+#   the two pages of gray-free-generation.pdf share, and keeps null its J and K, references of generation 65535 to
+#   objects past the file's Size, as the objects it adds are numbered
+object_bytes	tests/corpus/optimize/gray-free-generation.pdf	saved	color_space=Gray	path=Pages/Kids/0/Resources/ColorSpace	<< /IX [/Indexed /DeviceGray 1 <00ff>] /J null /K null >>
+object_file	tests/corpus/optimize/gray-free-generation.pdf	saved	color_space=Gray	path=Pages/Kids/0/Resources/ColorSpace	<< /IX [/Indexed /DeviceGray 1 <00ff>] /J null /K null >>

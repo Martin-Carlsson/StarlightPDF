@@ -18,7 +18,7 @@ use crate::limits::ResourcePolicy;
 use crate::object_stream::{self, Sequences};
 use crate::objects::{ObjectId, XrefEntry, XrefKind};
 use crate::overlay::{Data, Object};
-use crate::pull::Pull;
+use crate::pull::{Held, Pull};
 #[cfg(feature = "rendering")]
 use crate::render::lent::Yield;
 use crate::repair;
@@ -26,6 +26,7 @@ use crate::security::{Cipher, Encryption};
 use crate::stream::{Feeder, decoder};
 use crate::syntax::{At, Input, Keyword, Located, Reader, Token, Value};
 use crate::xref;
+use crate::xref_stream::Layout;
 use crate::{ErrorCode, PdfError, Version, parse_header};
 
 /// The most bytes of one object stream a render keeps decoded.
@@ -81,6 +82,9 @@ const RECENT: usize = 4096;
 /// Work of a token of an object read while work is bounded, beside its bytes'.
 const TOKEN_WORK: u64 = 10;
 
+/// The most bytes of the object stream the store keeps decoded, with its members' places.
+const UNPACKED: usize = 0x1_0000;
+
 /// What bounds one operation: its work, and each deviation recorded once.
 #[derive(Default)]
 pub(crate) struct Bounds {
@@ -113,6 +117,10 @@ pub(crate) struct Bounds {
     /// The bytes free beside what the operation holds, where it counts them; see
     /// [`Objects::allow`].
     pub room: Cell<Option<u64>>,
+    /// Whether reads are page lookups: they use where the entries of the newest cross-reference
+    /// stream lie and the object stream the store keeps decoded, and keep there the last one read
+    /// whole, as each would read them again.
+    pub unpacking: bool,
     /// The deviations recorded, by clause and message.
     pub warned: RefCell<HashSet<(&'static str, &'static str)>>,
     /// The work left, which reads and decoding take from.
@@ -364,6 +372,24 @@ struct Piecewise<'store> {
     position: usize,
 }
 
+/// An object stream the store keeps decoded whole, with its members' places
+/// (ISO 32000-2:2020, 7.5.7).
+#[derive(Debug)]
+struct Unpacked {
+    /// Its data decoded.
+    data: Arc<[u8]>,
+    /// Where its dictionary is.
+    dictionary: At,
+    /// `First`.
+    first: u64,
+    /// Each member's number and offset after `First`.
+    members: Vec<(u32, u64)>,
+    /// Its object number.
+    number: u32,
+    /// Whether the store was rebuilt when it was read.
+    rebuilt: bool,
+}
+
 /// An object stream read whole, or why not.
 enum Whole {
     /// Past the room free beside what the operation holds.
@@ -484,6 +510,9 @@ impl Pull for Piecewise<'_> {
     }
 }
 
+/// Where the entries of a cross-reference stream lie, with its dictionary (ISO 32000-2:2020, 7.5.8).
+pub(crate) type Laid = Arc<(At, Layout)>;
+
 /// Where references lead from an id: an id they reach, how many lead there and whether they end
 /// there (ISO 32000-2:2020, 7.3.10).
 #[cfg(feature = "rendering")]
@@ -597,6 +626,9 @@ pub(crate) struct Store {
     dictionary: Mutex<Option<Indexed>>,
     /// The last search for `endstream`: where it started and where it found the keyword.
     endstream: Mutex<Option<(u64, Option<u64>)>>,
+    /// Where the entries of the newest cross-reference stream, kept in `section`, lie, and its
+    /// dictionary, for page lookups: each would read its dictionary again.
+    layout: Mutex<Option<Laid>>,
     /// The offset of the newest cross-reference section, read on demand unless `rebuilt`.
     newest: u64,
     /// Objects allowed.
@@ -618,6 +650,9 @@ pub(crate) struct Store {
     strict: bool,
     /// The newest trailer dictionary, when found.
     trailer: Option<At>,
+    /// The object stream page lookups read last, where at most [`UNPACKED`] bytes: each would
+    /// decode it again.
+    unpacked: Mutex<Option<Arc<Unpacked>>>,
     /// The header's version.
     version: Version,
     /// Warnings kept.
@@ -761,6 +796,12 @@ impl<'store> Objects<'store> {
 
     /// The data of object stream `number` and its dictionary (ISO 32000-2:2020, 7.5.7).
     fn container(self, number: u32) -> Result<(Box<dyn Pull + 'store>, At), PdfError> {
+        if let Some(found) = self.unpacked(number) {
+            return Ok((
+                Box::new(Held::new(Arc::clone(&found.data))),
+                found.dictionary,
+            ));
+        }
         if let Some(bounds) = self.bounds {
             let mut kept = bounds.containers.borrow_mut();
             kept.renew(self.store.is_rebuilt());
@@ -1411,6 +1452,16 @@ impl<'store> Objects<'store> {
         }
     }
 
+    /// Keeps `layout`, where the entries of the newest cross-reference stream, its dictionary at
+    /// `dictionary`, lie.
+    pub(crate) fn keep_layout(self, dictionary: At, layout: Layout) {
+        *self
+            .store
+            .layout
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new((dictionary, layout)));
+    }
+
     /// Keeps `data`, the cross-reference stream at `offset` decoded: the newest in the store
     /// where small, else in a render.
     pub(crate) fn keep_section(self, offset: u64, data: Arc<[u8]>) {
@@ -1443,6 +1494,53 @@ impl<'store> Objects<'store> {
         }
     }
 
+    /// Keeps in the store the object stream these reads' bounds kept decoded last, whole and listed,
+    /// where they keep there what they read and it takes at most [`UNPACKED`] bytes and the decoded
+    /// limit (ISO 32000-2:2020, 7.5.7).
+    pub(crate) fn keep_unpacked(self) {
+        let Some(bounds) = self.bounds.filter(|found| found.unpacking) else {
+            return;
+        };
+        let kept = bounds.containers.borrow();
+        let Some(found) = kept
+            .order
+            .back()
+            .and_then(|number| kept.streams.get(number))
+        else {
+            return;
+        };
+        let Some(Listing::Listed(first, ref members)) = found.members else {
+            return;
+        };
+        let number = found.extent.id.number;
+        let pieces = found.data.borrow();
+        let bytes = pieces
+            .length
+            .saturating_add(members.len().saturating_mul(size_of::<(u32, u64)>()));
+        let most = usize::try_from(self.decoded_limit())
+            .unwrap_or(usize::MAX)
+            .min(UNPACKED);
+        if !pieces.complete || bytes > most || self.unpacked(number).is_some() {
+            return;
+        }
+        let data: Arc<[u8]> = pieces.parts.concat().into();
+        let unpacked = Unpacked {
+            data,
+            dictionary: found.extent.dictionary,
+            first,
+            members: members.clone(),
+            number,
+            rebuilt: kept.rebuilt,
+        };
+        drop(pieces);
+        drop(kept);
+        *self
+            .store
+            .unpacked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(unpacked));
+    }
+
     /// Whether reads keep object stream `number` decoded, or may: its members are then read there,
     /// not on in a sequence, which would hold it past its eviction.
     fn keeps(self, number: u32) -> bool {
@@ -1468,6 +1566,34 @@ impl<'store> Objects<'store> {
             let bounds = self.bounds?;
             bounds.containers.borrow().sections.get(&offset).cloned()
         })
+    }
+
+    /// Where the entries of the cross-reference stream at `offset` lie, with its dictionary, and its
+    /// data decoded, where the store keeps them, for page lookups.
+    pub(crate) fn laid(self, offset: u64) -> Option<(Laid, Arc<[u8]>)> {
+        if offset != self.store.newest || !self.bounds.is_some_and(|bounds| bounds.unpacking) {
+            return None;
+        }
+        let laid = self
+            .store
+            .layout
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()?;
+        Some((laid, self.kept_section(offset)?))
+    }
+
+    /// Whether the newest cross-reference stream is at `offset` and where its entries lie is yet to
+    /// be kept, by page lookups (ISO 32000-2:2020, 7.5.8).
+    pub(crate) fn lays_out(self, offset: u64) -> bool {
+        offset == self.store.newest
+            && self.bounds.is_some_and(|bounds| bounds.unpacking)
+            && self
+                .store
+                .layout
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_none()
     }
 
     /// The integer `Length` of a stream in object `id`, in use and not in an object stream;
@@ -1853,6 +1979,22 @@ impl<'store> Objects<'store> {
     /// A reader at object `number` in the object stream `entry` names, at the entry's index
     /// (ISO 32000-2:2020, 7.5.7).
     fn packed(self, entry: XrefEntry, number: u32) -> Result<Reader<Feeder<'store>>, PdfError> {
+        if let Some(found) = self.unpacked(entry.stream) {
+            let index = usize::try_from(entry.index).unwrap_or(usize::MAX);
+            let start = match found.members.get(index) {
+                Some(&(member, offset)) if member == number => found
+                    .first
+                    .checked_add(offset)
+                    .ok_or_else(|| self.malformed())?,
+                Some(_) | None => return Err(self.malformed()),
+            };
+            let place = usize::try_from(start).unwrap_or(usize::MAX);
+            let data = Held::at(Arc::clone(&found.data), place);
+            let mut reader = Reader::new(Feeder::at(Box::new(data), start), start, self.operation);
+            reader.set_place(Some(entry.stream));
+            self.bound(&mut reader);
+            return Ok(reader);
+        }
         let (data, dictionary) = self.container(entry.stream)?;
         if let Some((held, start)) = self.member_start(entry, number)? {
             // Its members' places are known: only its own object is read.
@@ -2029,7 +2171,17 @@ impl<'store> Objects<'store> {
     pub(crate) fn reader(self, at: At) -> Result<Reader<Located<'store>>, PdfError> {
         let packed = at
             .packed()
-            .map(|number| self.container(number).map(|(data, _)| Feeder::new(data)))
+            .map(|number| {
+                self.unpacked(number).map_or_else(
+                    || self.container(number).map(|(data, _)| Feeder::new(data)),
+                    // Read from `at` on.
+                    |found| {
+                        let place = usize::try_from(at.offset()).unwrap_or(usize::MAX);
+                        let data = Held::at(Arc::clone(&found.data), place);
+                        Ok(Feeder::at(Box::new(data), at.offset()))
+                    },
+                )
+            })
             .transpose()?;
         let input = Located::new(self.source(), packed);
         let mut reader = Reader::new(input, at.offset(), self.operation);
@@ -2333,6 +2485,20 @@ impl<'store> Objects<'store> {
         self.alone(reader, extent)
     }
 
+    /// Object stream `number` as the store keeps it decoded, for page lookups.
+    fn unpacked(self, number: u32) -> Option<Arc<Unpacked>> {
+        if !self.bounds.is_some_and(|bounds| bounds.unpacking) {
+            return None;
+        }
+        let kept = self
+            .store
+            .unpacked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()?;
+        (kept.number == number && kept.rebuilt == self.store.is_rebuilt()).then_some(kept)
+    }
+
     /// The header's version (ISO 32000-2:2020, 7.5.2).
     pub(crate) const fn version(self) -> Version {
         self.store.version
@@ -2490,6 +2656,7 @@ impl Store {
             depth_limit: limits.depth_limit(),
             dictionary: Mutex::default(),
             endstream: Mutex::default(),
+            layout: Mutex::default(),
             newest: 0,
             object_limit: limits.object_limit(),
             rebuilt: RwLock::new(Some(Vec::new())),
@@ -2502,6 +2669,7 @@ impl Store {
             })?,
             strict: false,
             trailer: None,
+            unpacked: Mutex::default(),
             version,
             warning_limit: limits.warning_limit(),
             warnings: Mutex::default(),
@@ -2586,6 +2754,7 @@ impl Store {
             depth_limit: limits.depth_limit(),
             dictionary: Mutex::default(),
             endstream: Mutex::default(),
+            layout: Mutex::default(),
             newest: 0,
             object_limit: limits.object_limit(),
             rebuilt: RwLock::default(),
@@ -2596,6 +2765,7 @@ impl Store {
             source: source.clone(),
             strict,
             trailer: None,
+            unpacked: Mutex::default(),
             version: Version::default(),
             warning_limit: limits.warning_limit(),
             warnings: Mutex::default(),

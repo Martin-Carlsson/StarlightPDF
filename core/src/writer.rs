@@ -88,8 +88,8 @@ pub(crate) trait Change {
     }
 
     /// Object `old`, no stream, changed; none: as it is. Past [`Rewrite::past`], `object`
-    /// null: the one it makes for references of generation [`ADDED`], those it holds then
-    /// nulled; none: those are null.
+    /// null: the one it makes for references of generation [`ADDED`], with no such reference
+    /// from there on but to one it makes, as [`unmade`] leaves it; none: those are null.
     fn object(
         &self,
         run: &Rewrite<'_>,
@@ -723,13 +723,8 @@ fn fetched<'run>(
     unmade(run, &mut object, past);
     match run.changes {
         Some(changes) if !matches!(object, Object::Stream(..)) => {
-            let Some(mut made) = changes.object(&run.bounded(), old, &object)? else {
-                return Ok(object);
-            };
-            if old >= past {
-                unmade(run, &mut made, past);
-            }
-            Ok(made)
+            let made = changes.object(&run.bounded(), old, &object)?;
+            Ok(made.unwrap_or(object))
         }
         Some(_) | None => Ok(object),
     }
@@ -752,7 +747,7 @@ pub(crate) fn source<'store>(
 
 /// Nulls in `object`, where `run` has changes, each reference of generation [`ADDED`] from
 /// `past` on: none of the source or the overlay is to what those make (ISO 32000-2:2020, 7.3.10).
-fn unmade(run: &Rewrite<'_>, object: &mut Object, past: u32) {
+pub(crate) fn unmade(run: &Rewrite<'_>, object: &mut Object, past: u32) {
     if run.changes.is_none() {
         return;
     }
@@ -798,16 +793,44 @@ fn same(one: &Object, other: &Object) -> bool {
             .all(|(left, right)| left.0 == right.0 && annotations::same(&left.1, &right.1))
 }
 
-/// The digest of the stream a change adds `stream`: of its dictionary and data; none for another.
-fn digest(stream: &Object) -> Option<[u8; 32]> {
-    let &Object::Stream(ref entries, Data::Bytes(ref data)) = stream else {
-        return None;
-    };
+/// The digest of `value` as written, then of the data of each stream in it held in memory (7.3).
+pub(crate) fn digest(value: &Object) -> [u8; 32] {
     let mut text = String::new();
-    Object::Dictionary(entries.clone()).syntax(&mut text);
+    value.clone().syntax(&mut text);
     let mut joined = text.into_bytes();
-    joined.extend_from_slice(&sha256(data));
-    Some(sha256(&joined))
+    data_digests(value, &mut joined);
+    sha256(&joined)
+}
+
+/// Appends to `bytes` the digest of the data of each stream in `object` held in memory.
+fn data_digests(object: &Object, bytes: &mut Vec<u8>) {
+    match *object {
+        Object::Array(ref items) => {
+            for item in items {
+                data_digests(item, bytes);
+            }
+        }
+        Object::Dictionary(ref entries) => {
+            for pair in entries {
+                data_digests(&pair.1, bytes);
+            }
+        }
+        Object::Stream(ref entries, ref found) => {
+            if let Data::Bytes(ref shared) = *found {
+                bytes.extend_from_slice(&sha256(shared));
+            }
+            for pair in entries {
+                data_digests(&pair.1, bytes);
+            }
+        }
+        Object::Boolean(_)
+        | Object::Integer(_)
+        | Object::Name(_)
+        | Object::Null
+        | Object::Real(_)
+        | Object::Reference(_)
+        | Object::String(_) => {}
+    }
 }
 
 /// `value`'s 40 bits.
@@ -850,7 +873,8 @@ fn value(text: &mut Vec<u8>, object: Object, numbers: &mut Numbers<'_>) -> Resul
         // A stream a change adds where its reference goes: a new object, the one written for it
         // where the object holds it again (7.3.8, 7.3.10).
         stream @ Object::Stream(..) => {
-            let key = digest(&stream);
+            // Of one held in memory only.
+            let key = matches!(stream, Object::Stream(_, Data::Bytes(_))).then(|| digest(&stream));
             let again = key
                 .and_then(|found| numbers.digests.get(&found))
                 .and_then(|&at| numbers.added.get(at))

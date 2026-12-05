@@ -229,6 +229,12 @@ const DISTINCT_BOUND: usize = 0xA0_0000;
 /// Pages of the larger [`flat_tree_file`] of [`subset_flat_tree_is_bounded`] and [`gray_flat_tree_is_bounded`].
 const FLAT_PAGES: usize = 2_000;
 
+/// Pages of the larger [`flat_tree_file`] of [`packed_lookups_are_bounded`].
+const LOOKUP_PAGES: usize = 100;
+
+/// Bytes looking up the pages of [`LOOKUP_PAGES`] may allocate past four times what those of a quarter as many do.
+const LOOKUP_SLACK: usize = 0x10_0000;
+
 /// Content streams of [`contents_file`] in [`gray_distinct_streams_reads_are_near_plain`].
 const SCALED_STREAMS: usize = 2_000;
 
@@ -2753,6 +2759,56 @@ fn gray_flat_tree_is_bounded() {
     let mut options = SaveOptions::default();
     options.color_space = Some(ColorSpace::Gray);
     scaled_within(flat_tree_file, FLAT_PAGES, &options);
+}
+
+/// Saves `file` with its streams compressed and its objects in object streams, then looks up each page of what that
+/// wrote: the bytes the lookups allocated.
+fn packed_lookups(file: Vec<u8>) -> Made<usize> {
+    let mut options = SaveOptions::default();
+    options.optimizations = vec![Optimization::CompressStreams, Optimization::ObjectStreams];
+    let mut source = BytesSourceOptions::default();
+    source.bytes = Arc::new(file);
+    let sink = kept()?;
+    drop(
+        Document::open(&Source::from_bytes(&source)?, None, &OpenOptions::default())?
+            .save(&sink, None, &options)?,
+    );
+    source.bytes = Arc::new(sink.take_bytes()?);
+    let saved = Document::open(&Source::from_bytes(&source)?, None, &OpenOptions::default())?;
+    let pages = saved.page_count()?;
+    let (found, bytes) = allocated(|| -> Result<(), PdfError> {
+        for index in 0..pages {
+            let mut at = PageOptions::default();
+            at.index = index;
+            drop(saved.page(&at)?);
+        }
+        Ok(())
+    });
+    found?;
+    Ok(bytes)
+}
+
+/// Looking up each page of [`flat_tree_file`] of [`LOOKUP_PAGES`] pages saved with its objects in object streams
+/// allocates at most four times what those of one of a quarter as many pages do, and [`LOOKUP_SLACK`] more: an object
+/// stream is not decoded again for each member read (ISO 32000-2:2020, 7.5.7, 7.7.3.2).
+#[test]
+fn packed_lookups_are_bounded() {
+    let found = [
+        LOOKUP_PAGES.checked_div(4).unwrap_or_default(),
+        LOOKUP_PAGES,
+    ]
+    .map(|pages| {
+        flat_tree_file(pages)
+            .and_then(packed_lookups)
+            .map_err(|error| error.to_string())
+    });
+    assert!(
+        matches!(
+            &found,
+            [Ok(few), Ok(many)] if *many <= few.saturating_mul(4).saturating_add(LOOKUP_SLACK)
+        ),
+        "bytes allocated looking up the pages of a quarter as many, then of all {found:?}"
+    );
 }
 
 /// A file of [`ORDERED_PAGES`] pages, each filling a square in RGB by its own content stream, whose page tree node and

@@ -19,14 +19,14 @@ use crate::render::function::calculator::token;
 use crate::render::function::{self, Function, VALUES, elementary};
 use crate::render::job::{Job, work_limit};
 use crate::render::optimize::gray::{
-    Behind, GRAY, Resources, background, chain_end, defaulted, digest, drawn_on, grey, rank,
+    Behind, GRAY, Resources, background, chain_end, content_bytes, defaulted, drawn_on, grey, rank,
     readable, real, standing,
 };
 use crate::render::optimize::resample::deflated;
 use crate::render::optimize::{counted, kept};
 use crate::render::shading::{RAMP_LAST, fits, mesh_decode, ramp_input, widths};
 use crate::store::CACHES;
-use crate::writer::{ADDED, OBJECT, Rewrite, digits, highest_first, since, size};
+use crate::writer::{ADDED, OBJECT, Rewrite, digest, digits, highest_first, since, size, unmade};
 use crate::{ErrorCode, PdfError};
 
 /// The bytes an object written once is charged in the table of places: its digest and place, in
@@ -60,10 +60,16 @@ const SLOT: u64 = 32;
 /// The fewest steps of the last place written a domain takes (7.3.3).
 const STEPS: i128 = 10_000;
 
+/// Work entries of one dictionary share per byte of content of the objects they draw on first: of a
+/// calculator function, the most an operator, two bytes at least, takes, at each of a ramp's 4,096
+/// points (7.10.5, 8.7.4.5.3).
+const BYTE_WORK: u64 = 196_608;
+
 /// How far, in 16-bit units, a grey may miss the source's: a quarter of an 8-bit step.
 pub(super) const TOLERANCE: i64 = 64;
 
-/// Work entries of one dictionary share, a render's most for each object they draw on first.
+/// Work entries of one dictionary share: a render's most, and [`BYTE_WORK`] for each byte of
+/// content of the objects they draw on first.
 pub(super) struct Share {
     /// What is left of it.
     left: Cell<u64>,
@@ -197,34 +203,31 @@ impl Share {
         found
     }
 
-    /// Adds to the work left in `job` a render's most for each object `value` draws on first, or,
-    /// given directly and drawing on none, for it; one whose references end where those of one
-    /// before did draws on nothing new.
+    /// Adds to the work left in `job` [`BYTE_WORK`] for each byte of content of the objects `value`
+    /// draws on first, and of it where given directly; one whose references end where those of one before
+    /// did draws on nothing new.
     fn widen(&self, job: &Job<'_>, value: &Object) -> Result<(), PdfError> {
         let end = chain_end(job, value)?;
-        let ended = end.map(|id| digest(&Object::Reference(id)));
-        if ended.is_some_and(|found| self.seen.borrow().contains(&found)) {
+        if end.is_some_and(|id| self.seen.borrow().contains(&digest(&Object::Reference(id)))) {
             return Ok(());
         }
-        let grant = work_limit(job.objects.decoded_limit(), u64::MAX);
-        let keys = drawn_on(job, value, end)?;
-        if keys.is_empty() && !matches!(*value, Object::Reference(_)) {
-            Self::grant(job, grant);
-        }
-        for key in keys {
+        let mut bytes = if end.is_none() && !matches!(*value, Object::Reference(_)) {
+            data::size(value)
+        } else {
+            0
+        };
+        for id in drawn_on(job, value, end)? {
+            let key = digest(&Object::Reference(id));
             let mut seen = self.seen.borrow_mut();
             if seen.contains(&key) {
                 continue;
             }
             counted(job.objects, seen.len())?;
             let _new: bool = seen.insert(key);
-            Self::grant(job, grant);
+            drop(seen);
+            bytes = bytes.saturating_add(content_bytes(job, id)?);
         }
-        if let Some(found) = ended {
-            let mut seen = self.seen.borrow_mut();
-            counted(job.objects, seen.len())?;
-            let _new: bool = seen.insert(found);
-        }
+        Self::grant(job, bytes.saturating_mul(BYTE_WORK));
         Ok(())
     }
 }
@@ -256,7 +259,7 @@ impl Written {
     /// for those alike, numbered from `first` by place (7.3.10, 7.10.1).
     pub(super) fn function(&self, run: &Rewrite<'_>, first: u32, made: &mut Dictionary) {
         for pair in made.iter_mut().filter(|pair| pair.0 == b"Function") {
-            if let Some(found) = self.refer(run, first, &pair.1) {
+            if let Some(found) = self.refer(run, (first, false), &pair.1) {
                 pair.1 = found;
             }
         }
@@ -295,11 +298,12 @@ impl Written {
         Ok(())
     }
 
-    /// The place of `made`, written by `run`, noted where new: a sampled function, or an array,
-    /// dictionary or name; none for another or past the decoded limit, where it stays. What it
-    /// holds counts with all the save holds.
-    fn place(&self, run: &Rewrite<'_>, made: &Object) -> Option<u32> {
-        let bytes = match *made {
+    /// The place of `given`, written by `run`, noted where new: a sampled function, or an array,
+    /// dictionary or name; none for another or past the decoded limit, where it stays. Its
+    /// references of generation [`ADDED`] past the source's are nulled, but where `vouched` for as
+    /// only to those written. What it holds counts with all the save holds (7.3.10).
+    fn place(&self, run: &Rewrite<'_>, given: &Object, vouched: bool) -> Option<u32> {
+        let bytes = match *given {
             Object::Stream(_, Data::Bytes(ref bytes)) => Some(bytes),
             Object::Array(_) | Object::Dictionary(_) | Object::Name(_) => None,
             Object::Boolean(_)
@@ -310,12 +314,16 @@ impl Written {
             | Object::Stream(..)
             | Object::String(_) => return None,
         };
-        let mut text = String::new();
-        made.clone().syntax(&mut text);
-        let mut joined = text.into_bytes();
-        // The data of each stream in it, which its syntax leaves out.
-        datum(made, &mut joined);
-        let digest = sha256(&joined);
+        let cleaned;
+        let made = if vouched {
+            given
+        } else {
+            let mut found = given.clone();
+            unmade(run, &mut found, run.past());
+            cleaned = found;
+            &cleaned
+        };
+        let digest = digest(made);
         let mut held = self.0.borrow_mut();
         if let Some(&found) = held.places.get(&digest) {
             return Some(found);
@@ -368,9 +376,15 @@ impl Written {
     }
 
     /// A reference to `made`, written by `run` once for those alike, numbered from `first` by
-    /// place; none where it has no place.
-    pub(super) fn refer(&self, run: &Rewrite<'_>, first: u32, made: &Object) -> Option<Object> {
-        let number = first.checked_add(self.place(run, made)?)?;
+    /// place, where `vouched` for its references as [`Self::place`] tells; none where it has no
+    /// place.
+    pub(super) fn refer(
+        &self,
+        run: &Rewrite<'_>,
+        (first, vouched): (u32, bool),
+        made: &Object,
+    ) -> Option<Object> {
+        let number = first.checked_add(self.place(run, made, vouched)?)?;
         Some(Object::Reference(ObjectId {
             generation: ADDED,
             number,
@@ -403,7 +417,9 @@ impl Written {
     pub(super) fn shared(&self, run: &Rewrite<'_>, first: u32, entries: &mut Dictionary) {
         for pair in entries {
             let sampled = pair.0 == b"Function" && matches!(pair.1, Object::Stream(..));
-            let referred = sampled.then(|| self.refer(run, first, &pair.1)).flatten();
+            let referred = sampled
+                .then(|| self.refer(run, (first, false), &pair.1))
+                .flatten();
             if let Some(found) = referred {
                 pair.1 = found;
             } else {
@@ -1778,39 +1794,6 @@ fn between(rising: &[u16], index: i64, pieces: i64) -> u16 {
     let rise = next.saturating_sub(first).saturating_mul(i128::from(part));
     let found = first.saturating_add(quotient(rise, i128::from(pieces)).unwrap_or(0));
     u16::try_from(found).unwrap_or_default()
-}
-
-/// Appends the data of each stream in `object`, its length first, to `bytes`.
-pub(super) fn datum(object: &Object, bytes: &mut Vec<u8>) {
-    match *object {
-        Object::Array(ref items) => {
-            for item in items {
-                datum(item, bytes);
-            }
-        }
-        Object::Dictionary(ref entries) => {
-            for pair in entries {
-                datum(&pair.1, bytes);
-            }
-        }
-        Object::Stream(ref entries, ref found) => {
-            if let Data::Bytes(ref shared) = *found {
-                bytes.extend_from_slice(shared.len().to_string().as_bytes());
-                bytes.push(b' ');
-                bytes.extend_from_slice(shared);
-            }
-            for pair in entries {
-                datum(&pair.1, bytes);
-            }
-        }
-        Object::Boolean(_)
-        | Object::Integer(_)
-        | Object::Name(_)
-        | Object::Null
-        | Object::Real(_)
-        | Object::Reference(_)
-        | Object::String(_) => {}
-    }
 }
 
 /// Appends `object` packed to `bytes`, a tag and its parts, and its streams' data to `data` (7.3).

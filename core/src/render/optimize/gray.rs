@@ -44,7 +44,9 @@ use crate::render::text::font::Code;
 use crate::store::{Bounds, Objects, Store};
 use crate::stream::as_stored;
 use crate::syntax::Value;
-use crate::writer::{ADDED, Body, CHUNK, OPERATION, Rewrite, digits, report, since, size};
+use crate::writer::{
+    ADDED, Body, CHUNK, OPERATION, Rewrite, digest, digits, report, since, size, unmade,
+};
 use crate::{ErrorCode, PdfError};
 
 /// The device spaces of 1, 3 and 4 components, as bits (8.6.4).
@@ -1260,7 +1262,7 @@ impl Gray {
             && let Some(slot @ &mut Object::Stream(..)) = items.get_mut(3)
             && let Some(found) = self
                 .made(run)
-                .and_then(|first| self.written.refer(run, first, slot))
+                .and_then(|first| self.written.refer(run, (first, false), slot))
         {
             *slot = found;
         }
@@ -1370,7 +1372,10 @@ impl Gray {
             .and_then(|&(number, _)| self.drawn.get(&number))
         {
             return Ok(match readable(self.overlay.resolve(objects, found.id))? {
-                Some(stream @ Object::Stream(..)) => Some(stream),
+                Some(mut stream @ Object::Stream(..)) => {
+                    unmade(run, &mut stream, run.past());
+                    Some(stream)
+                }
                 Some(_) | None => None,
             });
         }
@@ -1766,7 +1771,7 @@ impl Gray {
             && matches!(*space, Object::Array(_))
             && let Some(slot) = made.0.iter_mut().find(|pair| pair.0 == b"ColorSpace")
             && digest(&slot.1) == digest(space)
-            && let Some(reference) = self.written.refer(run, first, space)
+            && let Some(reference) = self.written.refer(run, (first, false), space)
         {
             slot.1 = reference;
         }
@@ -1957,11 +1962,12 @@ impl Holder<'_, '_> {
     }
 
     /// What the space or `ColorSpace` dictionary `id` turns to where drawn as `context` digests,
-    /// `made` where not yet known: for an array or dictionary, or a name where no larger so, a
-    /// reference to it, written once for those alike (7.3.10).
+    /// `made` where not yet known, its references of generation [`ADDED`] past the source's nulled
+    /// but where `vouched` for as only to those written: for an array or dictionary, or a name where
+    /// no larger so, a reference to it, written once for those alike (7.3.10).
     fn shared<F>(
         &self,
-        (id, context): (ObjectId, [u8; 32]),
+        (id, context, vouched): (ObjectId, [u8; 32], bool),
         made: F,
     ) -> Result<Option<Object>, PdfError>
     where
@@ -1972,7 +1978,10 @@ impl Holder<'_, '_> {
         if let Some(known) = gray.spaces.borrow().get(&key) {
             return Ok(known.clone());
         }
-        let found = made()?;
+        let mut found = made()?;
+        if let Some(turned) = found.as_mut().filter(|_| !vouched) {
+            unmade(run, turned, run.past());
+        }
         let alone = match found {
             Some(Object::Array(_) | Object::Dictionary(_)) => true,
             Some(ref turned @ Object::Name(_)) => gray.alone(run, id, turned),
@@ -1982,7 +1991,7 @@ impl Holder<'_, '_> {
             Some(ref turned) if alone => {
                 let referred = gray
                     .made(run)
-                    .and_then(|first| gray.written.refer(run, first, turned));
+                    .and_then(|first| gray.written.refer(run, (first, vouched), turned));
                 // Past the decoded limit, given directly.
                 let Some(reference) = referred else {
                     return Ok(found);
@@ -3597,8 +3606,9 @@ fn named_spaces(
         Kept::Nothing => '-',
     };
     let context = sha256(format!("{} {mark}", rank(intent)).as_bytes());
-    holder.shared((id, context), || {
-        names(job, drawn, (listed, kept, streams), (holder, false))
+    // Its entries refer to the spaces written once.
+    holder.shared((id, context, true), || {
+        names(job, drawn, (listed, kept, streams), (holder, true))
     })
 }
 
@@ -3627,7 +3637,7 @@ fn names(
         let key = pair.0.as_slice();
         if DEFAULTS.contains(&key) {
             if matches!(kept, Kept::Defaults | Kept::Named) && COLOURED.contains(&key) {
-                made.push(pair.clone());
+                made.push((pair.0.clone(), cleaned(holder.run, &pair.1)));
             } else {
                 changed = true;
             }
@@ -3666,7 +3676,7 @@ fn names(
                 made.len().checked_sub(1)
             }
             Some(_) | None => {
-                made.push(pair.clone());
+                made.push((pair.0.clone(), cleaned(holder.run, &pair.1)));
                 None
             }
         };
@@ -3676,15 +3686,6 @@ fn names(
         }
     }
     Ok(changed.then_some(Object::Dictionary(made)))
-}
-
-/// The digest of `value` as written, the data of each stream in it too (7.3).
-fn digest(value: &Object) -> [u8; 32] {
-    let mut text = String::new();
-    value.clone().syntax(&mut text);
-    let mut joined = text.into_bytes();
-    shade::datum(value, &mut joined);
-    sha256(&joined)
 }
 
 /// The colour space `value` grey, as [`space`] gives it, with `resources`' default spaces and
@@ -3702,14 +3703,12 @@ fn shared_space(
     let ended = end.map_or_else(|| value.clone(), Object::Reference);
     let Some(id) = end.filter(|_found| shared) else {
         // Given directly with its lookup by reference: that lookup written once for those alike.
+        let made = streamed(space(job, (spaces, resources, intent), &ended)?, streams);
+        let mut turned = made.map(|grey| cleaned(found.run, &grey));
         if shared && end.is_none() && shared_lookup(value) {
-            let made = streamed(space(job, (spaces, resources, intent), &ended)?, streams);
-            return Ok(made.map(|turned| found.gray.lookup_once(found.run, turned)));
+            turned = turned.map(|space| found.gray.lookup_once(found.run, space));
         }
-        return Ok(streamed(
-            space(job, (spaces, resources, intent), &ended)?,
-            streams,
-        ));
+        return Ok(turned);
     };
     let context = match *beside {
         Some(known) => known,
@@ -3717,12 +3716,20 @@ fn shared_space(
     };
     // Written once: packed where objects are.
     let packed = lookups(found.run, false);
-    found.shared((id, context), || {
+    found.shared((id, context, false), || {
         Ok(streamed(
             space(job, (spaces, resources, intent), &ended)?,
             packed,
         ))
     })
+}
+
+/// `value` with its references of generation [`ADDED`] past the source's nulled, as `run` writes
+/// them (7.3.10).
+fn cleaned(run: &Rewrite<'_>, value: &Object) -> Object {
+    let mut found = value.clone();
+    unmade(run, &mut found, run.past());
+    found
 }
 
 /// What the grey of a space with `scope` depends on beside it, digested: the default spaces and
@@ -3759,33 +3766,46 @@ pub(super) fn chain_end(job: &Job<'_>, value: &Object) -> Result<Option<ObjectId
     Ok(readable(ending(job, value))?.flatten())
 }
 
-/// The digests of the objects `value`, an entry of a dictionary whose references end at `end`,
-/// draws on: where each reference in it, or in what `end` is, ends; else `end`; none for one given
-/// directly whose references, if any, end nowhere (7.3.10).
+/// The objects `value`, an entry of a dictionary whose references end at `end`, draws on: `end`,
+/// then where each reference in it, or in what `end` is, ends (7.3.10).
 pub(super) fn drawn_on(
     job: &Job<'_>,
     value: &Object,
     end: Option<ObjectId>,
-) -> Result<Vec<[u8; 32]>, PdfError> {
+) -> Result<Vec<ObjectId>, PdfError> {
     let read = match end {
         Some(id) => readable(data::resolve(job, &Object::Reference(id)))?,
         None => None,
     };
     let mut held = Vec::new();
     references(read.as_ref().map_or(value, Resolved::value), &mut held);
-    let mut found = Vec::new();
+    let mut found: Vec<ObjectId> = end.into_iter().collect();
     for id in held {
         if let Some(ended) = chain_end(job, &Object::Reference(id))? {
             counted(job.objects, found.len())?;
-            found.push(digest(&Object::Reference(ended)));
+            found.push(ended);
         }
     }
-    if found.is_empty()
-        && let Some(id) = end
-    {
-        found.push(digest(&Object::Reference(id)));
-    }
     Ok(found)
+}
+
+/// About the bytes of content object `id` holds: its stream's data decoded too, as far as it can
+/// be read (7.3.8).
+pub(super) fn content_bytes(job: &Job<'_>, id: ObjectId) -> Result<u64, PdfError> {
+    let Some(read) = readable(data::resolve(job, &Object::Reference(id)))? else {
+        return Ok(0);
+    };
+    let mut bytes = data::size(read.value());
+    if matches!(*read.value(), Object::Stream(..))
+        && let Some(mut opened) = readable(data::coded(job, &read))?
+    {
+        let mut scratch = [0_u8; 4096];
+        while let Some(count) = readable(opened.data.pull(&mut scratch))?.filter(|count| *count > 0)
+        {
+            bytes = bytes.saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
+        }
+    }
+    Ok(bytes)
 }
 
 /// Appends to `found` each reference `value` holds, itself where it is one.
