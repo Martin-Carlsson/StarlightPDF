@@ -788,7 +788,7 @@ where
     let unbounded = store.objects(OPERATION);
     let restored = Restored::new(bounds);
     let most = work(unbounded);
-    let pace = pace(bounds, overlay, progress, most);
+    let pace = Pace::new(bounds, overlay, progress, most);
     pace.height.set(u64::from(overlay.next().saturating_sub(1)));
     let objects = unbounded.within(bounds).paced(&pace);
     let mut leaves = match Leaves::new(objects, overlay) {
@@ -1025,6 +1025,7 @@ pub(super) fn job<'job>(
         page: Area::default(),
         planes: Planes::new(true),
         refused: Cell::new(false),
+        sharing: Cell::new(false),
         usage: RenderUsage::Display,
         work: pace.work,
     }
@@ -1072,25 +1073,6 @@ fn opened(
     }
     let at = objects.dictionary(Some(Value::Reference(id)))?;
     Ok(Object::Dictionary(objects.owned_entries(id, at, keys)?))
-}
-
-/// The pace of a walk of `overlay`'s objects doing at most `work` in `bounds`, told to
-/// `progress`.
-pub(super) fn pace<'run>(
-    bounds: &'run Bounds,
-    overlay: &Arc<Overlay>,
-    progress: Option<&'run dyn Progress>,
-    work: u64,
-) -> Pace<'run> {
-    bounds.work.set(work);
-    Pace {
-        checkpoint: Cell::new(work.saturating_sub(WORK_STEP)),
-        done: Cell::new(0),
-        height: Cell::new(0),
-        overlay: Reading::new(overlay),
-        progress,
-        work: &bounds.work,
-    }
 }
 
 /// Walks the page `id` with the resources it inherits, what page tree nodes give kept in `nodes`
@@ -1665,7 +1647,7 @@ where
     let own = Bounds::default();
     let bounds = objects.bounds().unwrap_or(&own);
     let restored = Restored::new(bounds);
-    let pace = pace(bounds, overlay, progress, work(objects));
+    let pace = Pace::new(bounds, overlay, progress, work(objects));
     let paced = objects.within(bounds).paced(&pace);
     if let Some(found) = bounds.room.get() {
         // Within a job, what it and those around it hold: all but the room it found.

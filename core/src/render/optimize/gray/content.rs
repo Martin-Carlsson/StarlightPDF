@@ -2465,7 +2465,9 @@ fn operate(
         operations,
         (name, operands),
     );
-    let ran = stepped.is_ok();
+    // As the renderer takes it: one short of operands it passes over (7.8.2).
+    let ran =
+        stepped.is_ok() && interpret::arity(name).is_some_and(|count| operands.len() >= count);
     let tolerated = job.tolerate(stepped, "7.8.2", message)?.flatten();
     let after = operations.input().position();
     let [start, end, next] = span();

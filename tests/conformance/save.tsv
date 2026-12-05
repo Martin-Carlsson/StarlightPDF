@@ -300,7 +300,8 @@ save_file	tests/corpus/optimize/gray-long-kept.pdf	color_space=Gray	read=size	no
 save_bytes	tests/corpus/optimize/gray-long-kept-form.pdf	color_space=Gray	read=size	no-larger
 save_file	tests/corpus/optimize/gray-long-kept-form.pdf	color_space=Gray	read=size	no-larger
 # 8.6.6.3, 10.4.2.2: color_space=Gray grows no gray-indexed-short.pdf, whose Indexed image of hival 255 has a lookup
-#   of 2 entries, 6 bytes
+#   of 2 entries, 6 bytes, and whose pages 2 and 3 draw, by sc and as an 8-bit image, two Indexed RGB spaces of 256
+#   colours, each lookup a Flate stream (7.3.4.3) of 16 or 8 colours repeated, 65 or 40 bytes
 save_bytes	tests/corpus/optimize/gray-indexed-short.pdf	color_space=Gray	read=size	no-larger
 save_file	tests/corpus/optimize/gray-indexed-short.pdf	color_space=Gray	read=size	no-larger
 # 8.6.6.3, 10.4.2.2: color_space=Gray grows no gray-indexed-short-cmyk.pdf, whose Indexed image of a DeviceCMYK base and
@@ -354,16 +355,20 @@ save_file	tests/corpus/optimize/gray-shared-spaces.pdf	color_space=Gray	read=siz
 #   their shared ColorSpace dictionary holds
 save_bytes	tests/corpus/optimize/gray-inline-named.pdf	color_space=Gray	read=size	no-larger
 save_file	tests/corpus/optimize/gray-inline-named.pdf	color_space=Gray	read=size	no-larger
-# 7.3.10, 8.6.6.3: color_space=Gray writes each grey Indexed space of 256 colours of gray-shared-limit.pdf's 32 images,
-#   16 a page, 30 in one of their own, then two sharing one, once, 69 objects in all. decoded_limit=13531 leaves 8,219
-#   bytes beside the walk's 2,656 a page (its content's use, 1,024; its own resources and its list of contents, 48 each;
-#   each image drawn, 96); each space is held packed, a tag and a length a part, in 285 bytes, beside its digest and
-#   place, 84: 369, and their list 32 bytes a slot, doubling, 1,024 for 17 to 32: room for 19 (8,035), not 20 (8,404),
-#   so the last 13 images keep theirs: 57. 13,531 is mid-way between the least limits for 19 and 20, 13,347 and 13,716
-save_bytes	tests/corpus/optimize/gray-shared-limit.pdf	decoded_limit=100000	color_space=Gray	read=layout	top=69 packed=0 xref=table
-save_file	tests/corpus/optimize/gray-shared-limit.pdf	decoded_limit=100000	color_space=Gray	read=layout	top=69 packed=0 xref=table
-save_bytes	tests/corpus/optimize/gray-shared-limit.pdf	decoded_limit=13531	color_space=Gray	read=layout	top=57 packed=0 xref=table
-save_file	tests/corpus/optimize/gray-shared-limit.pdf	decoded_limit=13531	color_space=Gray	read=layout	top=57 packed=0 xref=table
+# 7.3.8, 7.3.10, 8.6.6.3: color_space=Gray writes each grey Indexed space of 256 colours of gray-shared-limit.pdf's 32
+#   images, 16 a page, 30 in one of their own, then two sharing one, once, its lookup a stream Flate-coded (7.4.4) in
+#   164 to 191 bytes, shorter than its 514-byte hex string: beside the file's 38 other objects, 100 in all.
+#   decoded_limit=13596 leaves 8,284 bytes beside the walk's 2,656 a page (its content's use, 1,024; its own resources
+#   and its list of contents, 48 each; each image drawn, 96); each space is held packed, a tag and a length a part, in
+#   48 bytes, its lookup's data beside a slot of 24, and its digest and place, 84: 156 and the data; their list 32 bytes
+#   a slot, doubling, 1,024 for 17 to 32. The first 21, data 3,821 bytes (zlib -9: 3,826), take 8,121, leaving 163, too
+#   few for any other (the least, the last two images', 326): the last 11 images keep theirs, each lookup an object of
+#   its own, 38 + 2 x 21 + 11 = 91. 13,596 is mid-way between the least limits for those 21 and one more, 13,433 and
+#   13,759
+save_bytes	tests/corpus/optimize/gray-shared-limit.pdf	decoded_limit=100000	color_space=Gray	read=layout	top=100 packed=0 xref=table
+save_file	tests/corpus/optimize/gray-shared-limit.pdf	decoded_limit=100000	color_space=Gray	read=layout	top=100 packed=0 xref=table
+save_bytes	tests/corpus/optimize/gray-shared-limit.pdf	decoded_limit=13596	color_space=Gray	read=layout	top=91 packed=0 xref=table
+save_file	tests/corpus/optimize/gray-shared-limit.pdf	decoded_limit=13596	color_space=Gray	read=layout	top=91 packed=0 xref=table
 # 7.5.7: dedup-padded.pdf's one object stream holds its two members first and decodes to 100,000 bytes, past
 #   decoded_limit=65536: a plain save reads the members without decoding past them, and so does Deduplicate
 save_bytes	tests/corpus/optimize/dedup-padded.pdf	decoded_limit=65536	ok

@@ -15,6 +15,7 @@ use core::{mem, slice};
 
 use crate::annotations::same;
 use crate::crypto::sha2::sha256;
+use crate::document::Optimization;
 use crate::objects::ObjectId;
 use crate::overlay::{Data, Dictionary, Object, Overlay};
 use crate::progress::Progress;
@@ -30,7 +31,8 @@ use crate::render::lent::Yield;
 use crate::render::optimize::gray::content::{
     Colours, Context, Face, Fate, Glyphs, Listing, Origins, Recalled, Saved, Start,
 };
-use crate::render::optimize::gray::shade::{Packing, Written, granted};
+use crate::render::optimize::gray::shade::{Fit, Packing, Share, Written, granted};
+use crate::render::optimize::resample::deflated;
 use crate::render::optimize::walk::{
     self, Begun, Inheritance, Inherited, Keys, Memo, Spanned, Via, Visit, painting,
 };
@@ -42,11 +44,16 @@ use crate::render::text::font::Code;
 use crate::store::{Bounds, Objects, Store};
 use crate::stream::as_stored;
 use crate::syntax::Value;
-use crate::writer::{ADDED, Body, CHUNK, OPERATION, Rewrite, digits, report, size};
+use crate::writer::{ADDED, Body, CHUNK, OPERATION, Rewrite, digits, report, since, size};
 use crate::{ErrorCode, PdfError};
 
 /// The device spaces of 1, 3 and 4 components, as bits (8.6.4).
 const ALL: u8 = 7;
+
+/// What a stream written apart adds beside its data, at most: `4294967295 0 obj`, its dictionary
+/// of `Filter` and `Length`, `stream`, `endstream`, `endobj`, the line ends about them, its
+/// cross-reference entry and a reference to it (7.3.8, 7.3.10, 7.5.4).
+const APART: usize = 112;
 
 /// The default colour spaces that may stand for what stays in colour (8.6.5.6).
 const COLOURED: [&[u8]; 2] = [b"DefaultCMYK", b"DefaultRGB"];
@@ -330,9 +337,14 @@ pub(super) struct Lazy<'res> {
     scope: OnceCell<Rc<Scope>>,
 }
 
+/// A shading's grey function, by the digest of what it depends on.
+type Last = Option<([u8; 32], Fit)>;
+
 /// Resources drawn with, shared, and what keeps their scope from one job to the next (7.8.3).
 #[derive(Clone)]
 struct Resources {
+    /// The grey function of the shading read last with them, by the digest of what it depends on.
+    fit: Rc<RefCell<Last>>,
     /// They.
     object: Rc<Object>,
     /// Their scope, where given.
@@ -512,8 +524,9 @@ impl Gray {
     }
 
     /// What `task` gives in a job of its own with `resources` and its own work, as a shading's
-    /// function may take a render's, with caches of colour spaces that read those kept first;
-    /// `job`, around it, first reads what their scope keeps and counts again what it holds (7.10).
+    /// function may take a render's, but the work `job` shares where it does, with caches of colour
+    /// spaces that read those kept first; `job`, around it, first reads what their scope keeps and
+    /// counts again what it holds (7.10).
     fn apart<T, F>(
         &self,
         (run, job): (&Rewrite<'_>, &Job<'_>),
@@ -528,9 +541,21 @@ impl Gray {
                 readable(data::listed(job, scope, Category::ColorSpace))?;
         }
         job.recount()?;
-        resources.within((run.objects, &self.overlay, run.progress), |inner| {
-            self.recalled.spaced(|spaces| task(inner, spaces))
-        })
+        let shared = job.sharing.get().then(|| job.work.get());
+        let left = Cell::new(None);
+        let made = resources.within((run.objects, &self.overlay, run.progress), |inner| {
+            if let Some(given) = shared {
+                inner.work.set(given);
+                inner.sharing.set(true);
+            }
+            let made = self.recalled.spaced(|spaces| task(inner, spaces));
+            left.set(Some(inner.work.get()));
+            made
+        });
+        if let (Some(_), Some(found)) = (shared, left.get()) {
+            job.work.set(found);
+        }
+        made
     }
 
     /// Notes in `found` each reference in `object` to a reference, by number, with the number its
@@ -1704,7 +1729,7 @@ impl Gray {
             && let Some(space) = greyed
             && matches!(*space, Object::Array(_))
             && let Some(slot) = made.0.iter_mut().find(|pair| pair.0 == b"ColorSpace")
-            && same(&slot.1, space)
+            && digest(&slot.1) == digest(space)
             && let Some(reference) = self.written.refer(run, first, space)
         {
             slot.1 = reference;
@@ -1739,6 +1764,7 @@ impl Gray {
             return Ok((self.none(), intent));
         };
         let resources = Resources {
+            fit: Rc::default(),
             object: self.resources(objects, found)?,
             own: None,
             recalled: Rc::clone(&self.recalled),
@@ -1821,6 +1847,7 @@ impl Holder<'_, '_> {
         }
         let made = match recalled.kept(job, (self.old, self.at))? {
             Some(scope) => Resources {
+                fit: Rc::default(),
                 object: scope.resources.shared(),
                 own: Some(scope),
                 recalled: Rc::clone(recalled),
@@ -1973,6 +2000,7 @@ impl Resources {
     ) -> Result<Self, PdfError> {
         let read = data::copy(job, entries)?;
         Ok(Self {
+            fit: Rc::default(),
             object: read.shared(),
             own: Some(Rc::new(Scope::new(read))),
             recalled: Rc::clone(recalled),
@@ -1982,6 +2010,7 @@ impl Resources {
     /// `object`, which none keeps the scope of.
     fn new(object: Object, recalled: &Rc<Recalled>) -> Self {
         Self {
+            fit: Rc::default(),
             object: Rc::new(object),
             own: None,
             recalled: Rc::clone(recalled),
@@ -3502,8 +3531,9 @@ fn named_spaces(
         Kept::Nothing
     };
     let drawn = (spaces, resources, intent);
+    let streams = lookups(holder.run);
     let Object::Reference(id) = *value else {
-        return names(job, drawn, (listed, kept), Some(holder));
+        return names(job, drawn, (listed, kept, streams), Some(holder));
     };
     let mark = match kept {
         Kept::Defaults => 'd',
@@ -3511,16 +3541,19 @@ fn named_spaces(
         Kept::Nothing => '-',
     };
     let context = sha256(format!("{} {mark}", rank(intent)).as_bytes());
-    holder.shared((id, context), || names(job, drawn, (listed, kept), None))
+    holder.shared((id, context), || {
+        names(job, drawn, (listed, kept, streams), None)
+    })
 }
 
 /// The named spaces `listed` of `resources` grey, with their default spaces and `intent`, but
-/// device spaces and those `kept` says they keep; what they refer to turned grey once where drawn
-/// alike, where `holder` holds them; none where none changes (7.3.10, 8.6.4, 8.6.5.6, 8.7.3.3).
+/// device spaces and those `kept` says they keep, `Indexed` lookups written as `streams` tells;
+/// what they refer to turned grey once where drawn alike, where `holder` holds them; none where
+/// none changes (7.3.10, 8.6.4, 8.6.5.6, 8.7.3.3).
 fn names(
     job: &Job<'_>,
     (spaces, resources, intent): (&mut Spaces, &Resources, Intent),
-    (listed, kept): (&Dictionary, Kept),
+    (listed, kept, streams): (&Dictionary, Kept, Option<bool>),
     holder: Option<Holder<'_, '_>>,
 ) -> Result<Option<Object>, PdfError> {
     // What they turn to fits beside all held.
@@ -3530,7 +3563,10 @@ fn names(
     // Their scope, and what the grey of those referred to depends on beside them, read once.
     let (read, mut beside) = (Lazy::new(resources), None);
     let mut changed = false;
-    let mut made = Vec::new();
+    let mut made: Dictionary = Vec::new();
+    // Work they share; where each grey alike lies in `made`, by the digest of the object their
+    // references end at, else of their own; none for one that stays.
+    let (share, mut seen) = (Share::new(job), BTreeMap::<[u8; 32], Option<usize>>::new());
     for pair in listed {
         let key = pair.0.as_slice();
         if DEFAULTS.contains(&key) {
@@ -3541,17 +3577,25 @@ fn names(
             }
             continue;
         }
-        // Each with work of its own, as one may refer on without end.
-        let found = granted(job, || {
+        let (sought, found) = share.taken(job, || {
             let end = match ending(job, &pair.1) {
-                Err(error) if error.is_unended() => return Ok(None),
+                Err(error) if error.is_unended() => return Ok((None, None)),
                 found => found?,
             };
+            let sought = digest(&end.map_or_else(|| pair.1.clone(), Object::Reference));
+            if let Some(&at) = seen.get(&sought) {
+                let known = at
+                    .and_then(|place| made.get(place))
+                    .map(|found| found.1.clone());
+                return Ok((None, known));
+            }
             if device(job, &pair.1, end)? {
-                return Ok(None);
+                return Ok((Some(sought), None));
             }
             let drawn = (&mut *spaces, &read, intent);
-            shared_space(job, drawn, (&pair.1, end), (sharing, &mut beside))
+            let given = (&pair.1, end, streams);
+            let found = shared_space(job, drawn, given, (sharing, &mut beside))?;
+            Ok((Some(sought), found))
         })?;
         // Content selects a pattern space by name, its colour grey (8.7.3.3).
         let first = found
@@ -3559,37 +3603,61 @@ fn names(
             .and_then(data::items)
             .and_then(|items| items.first());
         let patterned = first.and_then(data::name) == Some(b"Pattern".as_slice());
-        match found {
+        let place = match found {
             Some(greyed) if patterned || !matches!(kept, Kept::Named) => {
                 changed = true;
                 made.push((pair.0.clone(), greyed));
+                made.len().checked_sub(1)
             }
-            Some(_) | None => made.push(pair.clone()),
+            Some(_) | None => {
+                made.push(pair.clone());
+                None
+            }
+        };
+        if let Some(new) = sought {
+            counted(job.objects, seen.len())?;
+            let _before: Option<Option<usize>> = seen.insert(new, place);
         }
     }
     Ok(changed.then_some(Object::Dictionary(made)))
 }
 
+/// The digest of `value` as written, the data of each stream in it too (7.3).
+fn digest(value: &Object) -> [u8; 32] {
+    let mut text = String::new();
+    value.clone().syntax(&mut text);
+    let mut joined = text.into_bytes();
+    shade::datum(value, &mut joined);
+    sha256(&joined)
+}
+
 /// The colour space `value` grey, as [`space`] gives it, with `resources`' default spaces and
-/// `intent`; where it refers to one, turned grey once where drawn alike, where `holder` holds it,
-/// what else the grey depends on read into `beside` once (7.3.10).
+/// `intent`, an `Indexed` lookup written as `streams` tells; where it refers to one, turned grey
+/// once where drawn alike, where `holder` holds it, what else the grey depends on read into
+/// `beside` once (7.3.10).
 fn shared_space(
     job: &Job<'_>,
     (spaces, resources, intent): (&mut Spaces, &Lazy<'_>, Intent),
-    (value, end): (&Object, Option<ObjectId>),
+    (value, end, streams): (&Object, Option<ObjectId>, Option<bool>),
     (holder, beside): (Option<Holder<'_, '_>>, &mut Option<[u8; 32]>),
 ) -> Result<Option<Object>, PdfError> {
     // By the object its references end at, `end`, as [`Walk::tally`] counts them, read from there.
     let ended = end.map_or_else(|| value.clone(), Object::Reference);
     let (Some(found), Some(id)) = (holder, end) else {
-        return space(job, (spaces, resources, intent), &ended);
+        return Ok(streamed(
+            space(job, (spaces, resources, intent), &ended)?,
+            streams,
+        ));
     };
     let context = match *beside {
         Some(known) => known,
         None => *beside.insert(depends(job, resources.scope(job)?, intent)?),
     };
     found.shared((id, context), || {
-        space(job, (spaces, resources, intent), &ended)
+        Ok(streamed(
+            space(job, (spaces, resources, intent), &ended)?,
+            streams,
+        ))
     })
 }
 
@@ -3768,6 +3836,8 @@ fn recoloured(
         resources
     };
     let mut turned = Vec::new();
+    // The entries of a category dictionary share work.
+    let share = Share::new(job);
     for (at, pair) in entries.iter().enumerate() {
         let drawn = (&mut *spaces, inner, intent);
         let made = match (role, pair.0.as_slice()) {
@@ -3775,7 +3845,8 @@ fn recoloured(
                 Err(error) if error.is_unended() => None,
                 end => {
                     let read = (&mut *spaces, &Lazy::new(inner), intent);
-                    shared_space(job, read, (&pair.1, end?), (Some(holder), &mut None))?
+                    let given = (&pair.1, end?, lookups(holder.run));
+                    shared_space(job, read, given, (Some(holder), &mut None))?
                 }
             },
             (Role::Mask, b"BC") => backdrop.map(|tone| Object::Array(vec![real(grey(tone))])),
@@ -3792,7 +3863,7 @@ fn recoloured(
                     at: At::Deeper,
                     ..holder
                 };
-                granted_item(job, drawn, &pair.1, within)?
+                share.taken(job, || item(job, drawn, &pair.1, within))?
             }
             (found, key) => match found.within(key) {
                 Some(inside) => {
@@ -3850,27 +3921,20 @@ fn listed_items(
         .iter()
         .filter(|known| known.0 == category)
         .peekable();
+    // Those not painted share work.
+    let share = Share::new(job);
     for pair in listed {
         let told = ordered.next_if(|known| known.1 == pair.0);
         let found = if let Some(known) = told {
             known.2.clone()
         } else {
-            granted_item(job, (&mut *spaces, resources, intent), &pair.1, holder)?
+            let drawn = (&mut *spaces, resources, intent);
+            share.taken(job, || item(job, drawn, &pair.1, holder))?
         };
         changed |= found.is_some();
         made.push(found.map_or_else(|| pair.clone(), |grey| (pair.0.clone(), grey)));
     }
     Ok(changed.then_some(Object::Dictionary(made)))
-}
-
-/// [`item`] with work of its own, as one may refer on without end.
-fn granted_item(
-    job: &Job<'_>,
-    drawn: (&mut Spaces, &Resources, Intent),
-    value: &Object,
-    holder: Holder<'_, '_>,
-) -> Result<Option<Object>, PdfError> {
-    granted(job, || item(job, drawn, value, holder))
 }
 
 /// `value`, given directly in a category dictionary, grey as [`recolour`] makes one of its own
@@ -4087,6 +4151,52 @@ pub(super) fn space(
         gray(),
         tint,
     ])))
+}
+
+/// How `run` writes the lookup of a grey `Indexed` space: none, a string, where objects are packed
+/// in object streams, which deflate it with them; else a stream where shorter, deflated where
+/// smaller and PDF 1.2 allows it (7.4.4, 7.5.7).
+pub(super) fn lookups(run: &Rewrite<'_>) -> Option<bool> {
+    let objects = run.optimizations.contains(&Optimization::ObjectStreams) && since(run.version, 5);
+    (!objects).then(|| since(run.version, 2))
+}
+
+/// `made`, a grey `Indexed` space, its lookup a stream where `streams` is given, deflated where
+/// smaller and it is true, where that is shorter written than the string (7.3.4, 7.3.8, 8.6.6.3).
+pub(super) fn streamed(made: Option<Object>, streams: Option<bool>) -> Option<Object> {
+    let Some(flate) = streams else {
+        return made;
+    };
+    let Some(Object::Array(mut items)) = made else {
+        return made;
+    };
+    if let Some(slot) = items.get_mut(3)
+        && let Object::String(ref table) = *slot
+    {
+        // As the writer writes it: literal, `\`, `(` and `)` escaped, else hexadecimal (7.3.4).
+        let plain = table.iter().all(|byte| (0x20..=0x7E).contains(byte));
+        let escaped = table
+            .iter()
+            .filter(|byte| matches!(**byte, b'\\' | b'(' | b')'))
+            .count();
+        let string = if plain {
+            table.len().saturating_add(escaped)
+        } else {
+            table.len().saturating_mul(2)
+        }
+        .saturating_add(2);
+        let packed = flate.then(|| deflated(table)).flatten();
+        let entries = if packed.is_some() {
+            vec![(b"Filter".to_vec(), Object::Name(b"FlateDecode".to_vec()))]
+        } else {
+            Vec::new()
+        };
+        let data = packed.unwrap_or_else(|| table.clone());
+        if data.len().saturating_add(APART) < string {
+            *slot = Object::Stream(entries, Data::Bytes(Arc::from(data)));
+        }
+    }
+    Some(Object::Array(items))
 }
 
 /// The colour `values` in `space` grey with `intent`, a number in an array; none where it cannot

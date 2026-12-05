@@ -1,9 +1,10 @@
 //! What one render shares: its limits, work, warnings and cancellation.
 
 use alloc::rc::Rc;
+use alloc::sync::Arc;
 use core::cell::{Cell, RefCell};
 
-use crate::overlay::Reading;
+use crate::overlay::{Overlay, Reading};
 use crate::progress::Progress;
 use crate::render::OPERATION;
 use crate::render::data::Known;
@@ -11,7 +12,7 @@ use crate::render::geometry::{Area, Matrix};
 use crate::render::lent::Lent;
 use crate::render::plane::Planes;
 use crate::rendering::RenderUsage;
-use crate::store::{CACHES, Objects, Pacing};
+use crate::store::{Bounds, CACHES, Objects, Pacing};
 use crate::{ErrorCode, PdfError};
 
 /// Bytes the planes of a band take.
@@ -119,13 +120,15 @@ pub(crate) struct Job<'doc> {
     pub planes: Planes,
     /// A warning failed the render, under strict; nothing tolerates that.
     pub refused: Cell<bool>,
+    /// Work entries share is being taken, which no grant adds to.
+    pub sharing: Cell<bool>,
     /// What the rendering is for.
     pub usage: RenderUsage,
     /// The work left, which the reads and decoding of objects and streams take from too.
     pub work: &'doc Cell<u64>,
 }
 
-impl Pace<'_> {
+impl<'run> Pace<'run> {
     /// Reports when the work left passed the checkpoint.
     pub(crate) fn check(&self) -> Result<(), PdfError> {
         let left = self.work.get();
@@ -134,6 +137,25 @@ impl Pace<'_> {
             self.report()?;
         }
         Ok(())
+    }
+
+    /// The pace of reading `overlay`'s objects doing at most `work` in `bounds`, told to
+    /// `progress`.
+    pub(crate) fn new(
+        bounds: &'run Bounds,
+        overlay: &Arc<Overlay>,
+        progress: Option<&'run dyn Progress>,
+        work: u64,
+    ) -> Self {
+        bounds.work.set(work);
+        Self {
+            checkpoint: Cell::new(work.saturating_sub(WORK_STEP)),
+            done: Cell::new(0),
+            height: Cell::new(0),
+            overlay: Reading::new(overlay),
+            progress,
+            work: &bounds.work,
+        }
     }
 
     /// Reports the rows finished, then checks that the document is unchanged.

@@ -4,7 +4,7 @@
 
 use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 use core::mem::take;
 use core::slice::Iter;
 
@@ -19,7 +19,7 @@ use crate::render::function::calculator::token;
 use crate::render::function::{self, Function, VALUES, elementary};
 use crate::render::job::{Job, work_limit};
 use crate::render::optimize::gray::{
-    Behind, GRAY, Resources, background, defaulted, grey, readable, real, standing,
+    Behind, GRAY, Resources, background, defaulted, grey, rank, readable, real, standing,
 };
 use crate::render::optimize::kept;
 use crate::render::optimize::resample::deflated;
@@ -62,6 +62,9 @@ const STEPS: i128 = 10_000;
 /// How far, in 16-bit units, a grey may miss the source's: a quarter of an 8-bit step.
 pub(super) const TOLERANCE: i64 = 64;
 
+/// Work entries of one dictionary share: what is left of it.
+pub(super) struct Share(Cell<u64>);
+
 /// The objects turning grey adds, each written once: the functions shadings take and the spaces
 /// references stood for (7.3.10, 7.10.1).
 #[derive(Default)]
@@ -96,7 +99,8 @@ type Sides = [Option<(u64, Vec<u16>)>; 2];
 type Tones = ([u32; 2], Vec<u16>);
 
 /// A grey function of one shading.
-struct Fit {
+#[derive(Clone)]
+pub(super) struct Fit {
     /// Alike for each shading sharing its function.
     alike: bool,
     /// The function.
@@ -135,6 +139,45 @@ impl Fit {
             made: Object::Null,
             unit: false,
         }
+    }
+}
+
+impl Share {
+    /// A render's most work, as [`granted`] gives one task, in `job`.
+    pub(super) fn new(job: &Job<'_>) -> Self {
+        Self(Cell::new(work_limit(job.objects.decoded_limit(), u64::MAX)))
+    }
+
+    /// What `task` gives with the work left beside `job`'s; past it, [`ErrorCode::LimitExceeded`].
+    pub(super) fn taken<T, F>(&self, job: &Job<'_>, task: F) -> Result<T, PdfError>
+    where
+        F: FnOnce() -> Result<T, PdfError>,
+    {
+        if job.sharing.get() {
+            return task();
+        }
+        let (before, checkpoint) = (job.work.get(), &job.pace.checkpoint);
+        let given = self.0.get();
+        job.work.set(given);
+        checkpoint.set(
+            checkpoint
+                .get()
+                .saturating_add(given)
+                .saturating_sub(before),
+        );
+        job.sharing.set(true);
+        let found = task();
+        job.sharing.set(false);
+        let after = job.work.get();
+        self.0.set(after);
+        job.work.set(before);
+        checkpoint.set(
+            checkpoint
+                .get()
+                .saturating_add(before)
+                .saturating_sub(after),
+        );
+        found
     }
 }
 
@@ -208,9 +251,9 @@ impl Written {
     /// dictionary or name; none for another or past the decoded limit, where it stays. What it
     /// holds counts with all the save holds.
     fn place(&self, run: &Rewrite<'_>, made: &Object) -> Option<u32> {
-        let (mut text, bytes) = match *made {
-            Object::Stream(_, Data::Bytes(ref bytes)) => (bytes.len().to_string(), Some(bytes)),
-            Object::Array(_) | Object::Dictionary(_) | Object::Name(_) => (String::new(), None),
+        let bytes = match *made {
+            Object::Stream(_, Data::Bytes(ref bytes)) => Some(bytes),
+            Object::Array(_) | Object::Dictionary(_) | Object::Name(_) => None,
             Object::Boolean(_)
             | Object::Integer(_)
             | Object::Null
@@ -219,9 +262,11 @@ impl Written {
             | Object::Stream(..)
             | Object::String(_) => return None,
         };
+        let mut text = String::new();
         made.clone().syntax(&mut text);
         let mut joined = text.into_bytes();
-        joined.extend_from_slice(bytes.map_or(&[][..], |found| found));
+        // The data of each stream in it, which its syntax leaves out.
+        datum(made, &mut joined);
         let digest = sha256(&joined);
         let mut held = self.0.borrow_mut();
         if let Some(&found) = held.places.get(&digest) {
@@ -451,8 +496,18 @@ fn shaded(
         Behind::Grey(found) => Some(found),
         Behind::Refused => return Ok(None),
     };
-    let ranges = kept(programmable(job, (&function, &family, &*scope)))?.flatten();
-    let tried = if kind == 1 {
+    // Of one function, space, `Domain` and `Decode` with these resources, read once.
+    let key = alike(entries, (kind, intent), (packing, shared, judged));
+    let known = resources
+        .fit
+        .borrow()
+        .as_ref()
+        .filter(|pair| pair.0 == key)
+        .map(|pair| pair.1.clone());
+    let tried = if known.is_some() {
+        known
+    } else if kind == 1 {
+        let ranges = kept(programmable(job, (&function, &family, &*scope)))?.flatten();
         readable(gridded(
             job,
             (&function, &space, intent),
@@ -461,13 +516,18 @@ fn shaded(
         ))?
         .flatten()
     } else {
-        readable(single(
+        let ranges = kept(programmable(job, (&function, &family, &*scope)))?.flatten();
+        let found = readable(single(
             job,
             (&function, &space, intent),
             &owner,
             (kind, packing, ranges, (shared, judged)),
         ))?
-        .flatten()
+        .flatten();
+        if let Some(ref made) = found {
+            *resources.fit.borrow_mut() = Some((key, made.clone()));
+        }
+        found
     };
     let Some(fit) = tried else {
         return Ok(None);
@@ -490,6 +550,29 @@ fn shaded(
         changed.push((b"Background".to_vec(), found));
     }
     Ok(Some((changed, fit.alike)))
+}
+
+/// The digest of what the grey function of the shading `entries` of `kind` drawn with `intent`
+/// depends on beside its resources, written as `packing` tells, alike where `shared`, only judged
+/// where `judged`: its space, function, `Domain` and `Decode` (8.7.4.5).
+fn alike(
+    entries: &Dictionary,
+    (kind, intent): (i64, Intent),
+    (packing, shared, judged): (Packing, bool, bool),
+) -> [u8; 32] {
+    let (flate, objects) = (packing.flate, packing.objects);
+    let mut text = format!(
+        "{kind} {} {flate} {objects} {shared} {judged}",
+        rank(intent)
+    );
+    for key in [b"ColorSpace".as_slice(), b"Decode", b"Domain", b"Function"] {
+        text.push(' ');
+        let found = entries.iter().find(|pair| pair.0 == key);
+        found
+            .map_or(Object::Null, |pair| pair.1.clone())
+            .syntax(&mut text);
+    }
+    sha256(text.as_bytes())
 }
 
 /// An exponential function over `over` of exponent `power` from grey `tones`' first at its start
@@ -677,11 +760,14 @@ fn eights(domain: Object, tones: &[u16]) -> Object {
 }
 
 /// What `task` gives, the work it takes in `job` beside the job's, up to the most a render gets, as
-/// a render reading a whole ramp may take it (8.7.4.5.3).
+/// a render reading a whole ramp may take it; within work entries share, from that (8.7.4.5.3).
 pub(super) fn granted<T, F>(job: &Job<'_>, task: F) -> Result<T, PdfError>
 where
     F: FnOnce() -> Result<T, PdfError>,
 {
+    if job.sharing.get() {
+        return task();
+    }
     let grant = work_limit(job.objects.decoded_limit(), u64::MAX);
     let (before, checkpoint) = (job.work.get(), &job.pace.checkpoint);
     job.work.set(before.saturating_add(grant));
@@ -1642,6 +1728,39 @@ fn between(rising: &[u16], index: i64, pieces: i64) -> u16 {
     let rise = next.saturating_sub(first).saturating_mul(i128::from(part));
     let found = first.saturating_add(quotient(rise, i128::from(pieces)).unwrap_or(0));
     u16::try_from(found).unwrap_or_default()
+}
+
+/// Appends the data of each stream in `object`, its length first, to `bytes`.
+pub(super) fn datum(object: &Object, bytes: &mut Vec<u8>) {
+    match *object {
+        Object::Array(ref items) => {
+            for item in items {
+                datum(item, bytes);
+            }
+        }
+        Object::Dictionary(ref entries) => {
+            for pair in entries {
+                datum(&pair.1, bytes);
+            }
+        }
+        Object::Stream(ref entries, ref found) => {
+            if let Data::Bytes(ref shared) = *found {
+                bytes.extend_from_slice(shared.len().to_string().as_bytes());
+                bytes.push(b' ');
+                bytes.extend_from_slice(shared);
+            }
+            for pair in entries {
+                datum(&pair.1, bytes);
+            }
+        }
+        Object::Boolean(_)
+        | Object::Integer(_)
+        | Object::Name(_)
+        | Object::Null
+        | Object::Real(_)
+        | Object::Reference(_)
+        | Object::String(_) => {}
+    }
 }
 
 /// Appends `object` packed to `bytes`, a tag and its parts, and its streams' data to `data` (7.3).

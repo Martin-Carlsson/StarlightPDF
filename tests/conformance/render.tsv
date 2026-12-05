@@ -1266,7 +1266,9 @@ render_bytes	tests/corpus/optimize/gray-key-jpx.pdf	saved	color_space=Gray	grey~
 render_file	tests/corpus/optimize/gray-key-jpx.pdf	saved	color_space=Gray	grey~2
 # 8.6.8, 10.4.2.2: color_space=Gray keeps, as the renderer does, the red 1 0 0 that a colour operator of one operand,
 #   0.5, after it leaves set on each page of gray-few-operands.pdf: sc in a CalRGB space and in DeviceRGB, scn as the
-#   colour of an uncoloured pattern in [/Pattern /DeviceRGB], SC in a CalRGB space, SCN in DeviceRGB
+#   colour of an uncoloured pattern in [/Pattern /DeviceRGB], SC in a CalRGB space, SCN in DeviceRGB; and on page 6
+#   (8.6.8 Table 73, 7.8.2) the 0.5 grey that g or G of no operand, or g of a string, leaves set after 0.5 g or 0.5 G,
+#   and the black that /DeviceRGB cs sets before a g of no operand, each after red
 render_bytes	tests/corpus/optimize/gray-few-operands.pdf	saved	color_space=Gray	grey~2
 render_file	tests/corpus/optimize/gray-few-operands.pdf	saved	color_space=Gray	grey~2
 # 8.7.4.5.3, 7.10.1, 7.10.5, 10.4.2.2: color_space=Gray paints nothing, as the renderer does, for each RGB shading of
@@ -1289,7 +1291,7 @@ render_file	tests/corpus/optimize/gray-backdrop-short.pdf	saved	color_space=Gray
 render_bytes	tests/corpus/optimize/gray-decode-short.pdf	saved	color_space=Gray	grey~2
 render_file	tests/corpus/optimize/gray-decode-short.pdf	saved	color_space=Gray	grey~2
 # 8.6.6.3, 10.4.2.2: color_space=Gray turns grey the Indexed image of gray-indexed-short.pdf, of hival 255 and a lookup
-#   of 2 entries, its samples 0, 1 and 200, past them
+#   of 2 entries, its samples 0, 1 and 200, past them; and its pages 2 and 3
 render_bytes	tests/corpus/optimize/gray-indexed-short.pdf	saved	color_space=Gray	grey~2
 render_file	tests/corpus/optimize/gray-indexed-short.pdf	saved	color_space=Gray	grey~2
 # 8.6.6.3, 10.4.2.2: color_space=Gray turns grey the Indexed image of gray-indexed-short-cmyk.pdf, of a DeviceCMYK
@@ -1459,10 +1461,10 @@ render_file	tests/corpus/optimize/gray-inline-named.pdf	saved	color_space=Gray	g
 #   space, on a page with a CalRGB DefaultRGB and on one without, each as the source drawn grey
 render_bytes	tests/corpus/optimize/gray-shared-indexed-defaults.pdf	saved	color_space=Gray	grey~2
 render_file	tests/corpus/optimize/gray-shared-indexed-defaults.pdf	saved	color_space=Gray	grey~2
-# 7.3.10, 8.6.6.3: within decoded_limit=13531 color_space=Gray turns grey gray-shared-limit.pdf's 32 images in Indexed
-#   spaces of 256 colours, the last 13 keeping theirs, as the source drawn grey
-render_bytes	tests/corpus/optimize/gray-shared-limit.pdf	decoded_limit=13531	saved	color_space=Gray	grey~2
-render_file	tests/corpus/optimize/gray-shared-limit.pdf	decoded_limit=13531	saved	color_space=Gray	grey~2
+# 7.3.10, 8.6.6.3: within decoded_limit=13596 color_space=Gray turns grey gray-shared-limit.pdf's 32 images in Indexed
+#   spaces of 256 colours, the last 11 keeping theirs, as the source drawn grey
+render_bytes	tests/corpus/optimize/gray-shared-limit.pdf	decoded_limit=13596	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-shared-limit.pdf	decoded_limit=13596	saved	color_space=Gray	grey~2
 # 7.8.2, 8.4.2, 8.6.8, 8.10.1: color_space=Gray turns grey gray-colour-repeated.pdf's pages, each drawing one stream
 #   after the grey it sets, then after red: page 1's contents list it twice, page 2's form sets the grey, page 3's form
 #   sets it in q and Q, then again; as the source drawn grey

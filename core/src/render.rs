@@ -291,15 +291,7 @@ pub(crate) fn page(
     let bounds = Bounds::default();
     // Paced and charged from the first read, the page's preparation too.
     let start = work_limit(unbounded.decoded_limit(), 0);
-    bounds.work.set(start);
-    let pace = Pace {
-        checkpoint: Cell::new(start.saturating_sub(WORK_STEP)),
-        done: Cell::new(0),
-        height: Cell::new(0),
-        overlay: Reading::new(target.overlay),
-        progress,
-        work: &bounds.work,
-    };
+    let pace = Pace::new(&bounds, target.overlay, progress, start);
     let objects = unbounded.within(&bounds).paced(&pace);
     let reading = Reading::new(target.overlay);
     let value = if reading.is_changed() {
@@ -342,6 +334,7 @@ pub(crate) fn page(
         page: image,
         planes: Planes::new(true),
         refused: Cell::new(false),
+        sharing: Cell::new(false),
         usage: options.usage,
         work: &bounds.work,
     };

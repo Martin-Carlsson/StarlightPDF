@@ -195,6 +195,7 @@ fn job<'job>(
         page: Area::default(),
         planes: Planes::new(true),
         refused: Cell::new(false),
+        sharing: Cell::new(false),
         usage: RenderUsage::Display,
         work: pace.work,
     }

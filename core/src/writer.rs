@@ -775,7 +775,8 @@ fn unmade(run: &Rewrite<'_>, object: &mut Object, past: u32) {
     }
 }
 
-/// Whether `one` and `other` are one stream a change holds twice: its data and dictionary alike.
+/// Whether `one` and `other` are streams a change adds alike: their data and dictionary, so that
+/// one is written for both.
 fn same(one: &Object, other: &Object) -> bool {
     let (
         &Object::Stream(ref first, Data::Bytes(ref data)),
@@ -784,7 +785,7 @@ fn same(one: &Object, other: &Object) -> bool {
     else {
         return false;
     };
-    Arc::ptr_eq(data, again)
+    (Arc::ptr_eq(data, again) || data == again)
         && first.len() == second.len()
         && first
             .iter()

@@ -19,7 +19,8 @@ use crate::render::interpret::content::Operations;
 use crate::render::interpret::{Run, inline};
 use crate::render::job::Job;
 use crate::render::optimize::gray::{
-    GRAY, Lazy, Resources, defaulted, grey, rank, readable, space, standing, toned,
+    GRAY, Lazy, Resources, defaulted, grey, lookups, rank, readable, space, standing, streamed,
+    toned,
 };
 use crate::render::optimize::resample::{
     Coding, JPEG_SIDE, Resampled, Shrink, Source, cheapest, coder, jpeg_quality, sample, soft,
@@ -797,7 +798,10 @@ fn planned(
     let (combined, values) = match decided {
         Step::Keep => return Ok(None),
         Step::Matte(found) => return alone(replaced(entries, (b"Matte", found), false)),
-        Step::Table(found) => return alone(replaced(entries, (b"ColorSpace", Some(found)), false)),
+        Step::Table(found) => {
+            let space = streamed(Some(found), lookups(run));
+            return alone(replaced(entries, (b"ColorSpace", space), false));
+        }
         // Its samples of 8 bits may take fewer bytes (8.9.5.2).
         Step::Values(found) => (
             None,
