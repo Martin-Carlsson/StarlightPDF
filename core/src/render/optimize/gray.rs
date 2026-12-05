@@ -3541,12 +3541,18 @@ fn names(
             }
             continue;
         }
-        if device(job, &pair.1)? {
-            made.push(pair.clone());
-            continue;
-        }
-        let drawn = (&mut *spaces, &read, intent);
-        let found = shared_space(job, drawn, &pair.1, (sharing, &mut beside))?;
+        // Each with work of its own, as one may refer on without end.
+        let found = granted(job, || {
+            let end = match ending(job, &pair.1) {
+                Err(error) if error.is_unended() => return Ok(None),
+                found => found?,
+            };
+            if device(job, &pair.1, end)? {
+                return Ok(None);
+            }
+            let drawn = (&mut *spaces, &read, intent);
+            shared_space(job, drawn, (&pair.1, end), (sharing, &mut beside))
+        })?;
         // Content selects a pattern space by name, its colour grey (8.7.3.3).
         let first = found
             .as_ref()
@@ -3570,15 +3576,10 @@ fn names(
 fn shared_space(
     job: &Job<'_>,
     (spaces, resources, intent): (&mut Spaces, &Lazy<'_>, Intent),
-    value: &Object,
+    (value, end): (&Object, Option<ObjectId>),
     (holder, beside): (Option<Holder<'_, '_>>, &mut Option<[u8; 32]>),
 ) -> Result<Option<Object>, PdfError> {
-    // By the object its references end at, as [`Walk::tally`] counts them, read from there; one
-    // that never ends stays.
-    let end = match granted(job, || job.overlay.end(job.objects, value)) {
-        Err(error) if error.is_unended() => return Ok(None),
-        found => readable(found)?.flatten(),
-    };
+    // By the object its references end at, `end`, as [`Walk::tally`] counts them, read from there.
     let ended = end.map_or_else(|| value.clone(), Object::Reference);
     let (Some(found), Some(id)) = (holder, end) else {
         return space(job, (spaces, resources, intent), &ended);
@@ -3610,14 +3611,11 @@ fn depends(job: &Job<'_>, scope: &Scope, intent: Intent) -> Result<[u8; 32], Pdf
     Ok(sha256(text.as_bytes()))
 }
 
-/// Whether `value` is a device space but `DeviceGray`, or refers to one (8.6.4).
-fn device(job: &Job<'_>, value: &Object) -> Result<bool, PdfError> {
+/// Whether `value` is a device space but `DeviceGray`, or refers to one, ending at `end` (8.6.4).
+fn device(job: &Job<'_>, value: &Object, end: Option<ObjectId>) -> Result<bool, PdfError> {
     let named = |found: &Object| matches!(data::name(found), Some(b"DeviceCMYK" | b"DeviceRGB"));
-    if !matches!(*value, Object::Reference(_)) {
+    let Some(id) = end else {
         return Ok(named(value));
-    }
-    let Some(id) = chain_end(job, value)? else {
-        return Ok(false);
     };
     let read = readable(data::resolve(job, &Object::Reference(id)))?;
     Ok(read.is_some_and(|found| named(found.value())))
@@ -3626,7 +3624,15 @@ fn device(job: &Job<'_>, value: &Object) -> Result<bool, PdfError> {
 /// The id the references of `value` end at, found with work of its own beside `job`'s; none when
 /// direct or where they never end (7.3.10).
 pub(super) fn chain_end(job: &Job<'_>, value: &Object) -> Result<Option<ObjectId>, PdfError> {
-    Ok(readable(granted(job, || job.overlay.end(job.objects, value)))?.flatten())
+    Ok(readable(ending(job, value))?.flatten())
+}
+
+/// [`chain_end`], but an error where they never end (7.3.10).
+fn ending(job: &Job<'_>, value: &Object) -> Result<Option<ObjectId>, PdfError> {
+    match granted(job, || job.overlay.end(job.objects, value)) {
+        Err(error) if error.is_unended() => Err(error),
+        found => Ok(readable(found)?.flatten()),
+    }
 }
 
 /// The resources of `source` in `objects` and `overlay`; none where they cannot be read.
@@ -3765,10 +3771,13 @@ fn recoloured(
     for (at, pair) in entries.iter().enumerate() {
         let drawn = (&mut *spaces, inner, intent);
         let made = match (role, pair.0.as_slice()) {
-            (Role::Group, b"CS") => {
-                let read = (&mut *spaces, &Lazy::new(inner), intent);
-                shared_space(job, read, &pair.1, (Some(holder), &mut None))?
-            }
+            (Role::Group, b"CS") => match ending(job, &pair.1) {
+                Err(error) if error.is_unended() => None,
+                end => {
+                    let read = (&mut *spaces, &Lazy::new(inner), intent);
+                    shared_space(job, read, (&pair.1, end?), (Some(holder), &mut None))?
+                }
+            },
             (Role::Mask, b"BC") => backdrop.map(|tone| Object::Array(vec![real(grey(tone))])),
             (Role::Resources, b"ColorSpace") if own => named_spaces(job, drawn, &pair.1, holder)?,
             (Role::Resources, key) if painted.iter().any(|found| found.0 == key) => {
@@ -3783,7 +3792,7 @@ fn recoloured(
                     at: At::Deeper,
                     ..holder
                 };
-                item(job, drawn, &pair.1, within)?
+                granted_item(job, drawn, &pair.1, within)?
             }
             (found, key) => match found.within(key) {
                 Some(inside) => {
@@ -3846,12 +3855,22 @@ fn listed_items(
         let found = if let Some(known) = told {
             known.2.clone()
         } else {
-            item(job, (&mut *spaces, resources, intent), &pair.1, holder)?
+            granted_item(job, (&mut *spaces, resources, intent), &pair.1, holder)?
         };
         changed |= found.is_some();
         made.push(found.map_or_else(|| pair.clone(), |grey| (pair.0.clone(), grey)));
     }
     Ok(changed.then_some(Object::Dictionary(made)))
+}
+
+/// [`item`] with work of its own, as one may refer on without end.
+fn granted_item(
+    job: &Job<'_>,
+    drawn: (&mut Spaces, &Resources, Intent),
+    value: &Object,
+    holder: Holder<'_, '_>,
+) -> Result<Option<Object>, PdfError> {
+    granted(job, || item(job, drawn, value, holder))
 }
 
 /// `value`, given directly in a category dictionary, grey as [`recolour`] makes one of its own

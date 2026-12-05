@@ -687,9 +687,10 @@ where
     job.work.set(before.saturating_add(grant));
     checkpoint.set(checkpoint.get().saturating_add(grant));
     let found = task();
-    // Past the grant, the job's.
-    job.work.set(job.work.get().min(before));
-    checkpoint.set(checkpoint.get().saturating_sub(grant));
+    // Past the grant, the job's; all it took counts toward progress.
+    let left = job.work.get();
+    job.work.set(left.min(before));
+    checkpoint.set(checkpoint.get().saturating_sub(left.saturating_sub(before)));
     found
 }
 

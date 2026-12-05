@@ -284,7 +284,7 @@ impl Overlay {
     }
 
     /// The id the references of `value` end at; none when direct. Each reference is followed
-    /// once a save, as far as it keeps them, ended or not (ISO 32000-2:2020, 7.3.10).
+    /// once a save while the memo has room, ended or not (ISO 32000-2:2020, 7.3.10).
     #[cfg(feature = "rendering")]
     pub(crate) fn end(
         &self,
@@ -308,13 +308,14 @@ impl Overlay {
                 }
                 continue;
             }
+            let Some(next) = self.referred(objects, id)? else {
+                break (id, count, true);
+            };
+            // The end itself is not kept: reading it tells as much.
             if links.len() < most {
                 links.push((id, count));
             }
-            match self.referred(objects, id)? {
-                Some(next) => (id, count) = (next, count.saturating_add(1)),
-                None => break (id, count, true),
-            }
+            (id, count) = (next, count.saturating_add(1));
         };
         // Each link, with the steps left from it; a link met twice keeps the most.
         for (link, at) in links.into_iter().rev() {

@@ -521,7 +521,7 @@ pub(crate) fn coded<'doc>(job: &Job<'doc>, stream: &Resolved) -> Result<Opened<'
     };
     let mut opened = match open() {
         // The room reads were told may be taken by what is kept for reuse: it gives way, once.
-        Err(error) if error.code() == ErrorCode::LimitExceeded => {
+        Err(error) if error.code() == ErrorCode::LimitExceeded && !error.is_unended() => {
             job.give_way()?;
             open()?
         }
@@ -971,7 +971,7 @@ pub(crate) fn resolved(job: &Job<'_>, value: Object) -> Result<Resolved, PdfErro
     job.spend(job::RESOLVE_WORK)?;
     let (object, id) = match job.overlay.ended(job.objects, Object::Reference(first)) {
         // Past the room that what caches keep for reuse took: they give way, and it is read again.
-        Err(error) if error.code() == ErrorCode::LimitExceeded => {
+        Err(error) if error.code() == ErrorCode::LimitExceeded && !error.is_unended() => {
             job.give_way()?;
             job.overlay.ended(job.objects, Object::Reference(first))?
         }

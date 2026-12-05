@@ -36,7 +36,7 @@ use crate::render::optimize::walk::{
 use crate::render::text::{self, Font};
 use crate::store::{CACHES, Objects};
 use crate::stream::{self, as_stored, staged};
-use crate::syntax::{is_regular, write_name};
+use crate::syntax::{is_regular, is_white_space, write_name};
 use crate::writer::{Body, CHUNK, Make, Rewrite, external, since, size};
 
 /// The bytes read and not let go past which the oldest are, given or not: an operation of
@@ -45,6 +45,11 @@ const HELD: usize = 0x1_0400;
 
 /// The bytes of the window kept before what was given is let go.
 const KEPT: usize = 0x1_0000;
+
+/// The colour operators (8.6.8).
+const COLOURING: [&[u8]; 12] = [
+    b"cs", b"CS", b"g", b"G", b"k", b"K", b"rg", b"RG", b"sc", b"SC", b"scn", b"SCN",
+];
 
 /// The bytes a part of what uses hold of their colours is charged beside its name and values: more
 /// than the 64-bit size of each.
@@ -344,6 +349,9 @@ type Again<T, U> = (T, Option<Rc<U>>, u64);
 /// resources turn their named spaces grey with, where they do.
 type Codings = (bool, Option<u8>, Option<Intent>);
 
+/// Where what is written goes.
+type Out<'out> = &'out mut dyn FnMut(&[u8]) -> Result<(), PdfError>;
+
 /// Glyph procedures by number: whether each begins with `d1`, once read (9.6.4).
 pub(super) type Glyphs = BTreeMap<u32, bool>;
 
@@ -388,6 +396,17 @@ pub(super) struct Saved {
     counted: Cell<bool>,
     /// The states saved, it the last.
     depth: usize,
+}
+
+/// What is written, a grey set held back with the white space after it until what follows tells
+/// whether it is set again at once, and so dropped (8.6.8).
+struct Greys<'out> {
+    /// The grey held, stroking where so, and one white-space byte after it where any.
+    held: RefCell<Option<(bool, Vec<u8>)>>,
+    /// What is written next sets a grey, stroking where so.
+    next: Cell<Option<bool>>,
+    /// Where it goes.
+    out: RefCell<Out<'out>>,
 }
 
 /// A [`Tee`] shared, so that its data can be read on past the operations.
@@ -1782,6 +1801,52 @@ impl Pull for Tee<'_, '_, '_> {
     }
 }
 
+impl<'out> Greys<'out> {
+    /// Writes what is held.
+    fn flush(&self) -> Result<(), PdfError> {
+        match self.held.borrow_mut().take() {
+            Some((_, kept)) => (*self.out.borrow_mut())(&kept),
+            None => Ok(()),
+        }
+    }
+
+    /// Writing to `out`.
+    fn new(out: Out<'out>) -> Self {
+        Self {
+            held: RefCell::new(None),
+            next: Cell::new(None),
+            out: RefCell::new(out),
+        }
+    }
+
+    /// Writes `bytes`, a grey set where [`Self::next`] tells.
+    fn put(&self, bytes: &[u8]) -> Result<(), PdfError> {
+        let grey = self.next.take();
+        let mut held = self.held.borrow_mut();
+        if grey.is_none()
+            && bytes.iter().copied().all(is_white_space)
+            && let Some(&mut (_, ref mut kept)) = held.as_mut()
+        {
+            // One parts it as well as more (7.2.3).
+            if !kept.last().copied().is_some_and(is_white_space) {
+                kept.extend(bytes.first());
+            }
+            return Ok(());
+        }
+        let mut out = self.out.borrow_mut();
+        match held.take() {
+            Some((stroking, _)) if grey == Some(stroking) => {}
+            Some((_, kept)) => (*out)(&kept)?,
+            None => {}
+        }
+        match grey {
+            Some(stroking) => *held = Some((stroking, bytes.to_vec())),
+            None => (*out)(bytes)?,
+        }
+        Ok(())
+    }
+}
+
 impl Window {
     /// Whether no byte was read.
     const fn empty(&self) -> bool {
@@ -2266,17 +2331,19 @@ fn joined(
     let (mut operands, mut outcome) = (Vec::new(), Outcome::Same);
     let mut first = begun.initial;
     let (mut glyphs, mut own) = (Glyphs::new(), Own::default());
+    let greys = Greys::new(out);
+    let mut put = |bytes: &[u8]| greys.put(bytes);
     loop {
         let read = operations.next(job, &mut operands);
         let Some(next) = job.tolerate(read, "7.8.2", "a content stream is damaged")? else {
             let [start, end, _] = span();
             window
                 .borrow_mut()
-                .stop(operations.begun(), [start, end], out)?;
+                .stop(operations.begun(), [start, end], &mut put)?;
             let mut buffer = [0; 0x400];
             while span().get(1) == Some(&u64::MAX) && tee.borrow_mut().pull(&mut buffer)? > 0 {
                 let [low, high, _] = span();
-                window.borrow_mut().give(u64::MAX, [low, high], out)?;
+                window.borrow_mut().give(u64::MAX, [low, high], &mut put)?;
             }
             break;
         };
@@ -2289,7 +2356,7 @@ fn joined(
             break;
         }
         let given = (name.bytes(), operands.as_slice(), from);
-        let reading = (&mut *operations, &*window);
+        let reading = (&mut *operations, &*window, &greys);
         let state = (
             &mut *saved,
             &mut glyphs,
@@ -2297,7 +2364,7 @@ fn joined(
             codings,
             mem::take(&mut first),
         );
-        if operate(run, state, reading, given, &span, &mut *out)? {
+        if operate(run, state, reading, given, &span, &mut put)? {
             outcome = Outcome::Changed;
         }
         let [_, ended, _] = span();
@@ -2306,7 +2373,8 @@ fn joined(
         }
     }
     let [start, end, _] = span();
-    window.borrow_mut().give(u64::MAX, [start, end], out)?;
+    window.borrow_mut().give(u64::MAX, [start, end], &mut put)?;
+    greys.flush()?;
     Ok(outcome)
 }
 
@@ -2373,7 +2441,7 @@ pub(super) fn opening(run: &mut Run<'_, '_>) -> Result<Option<Vec<u8>>, PdfError
 fn operate(
     run: &mut Run<'_, '_>,
     (saved, glyphs, own, codings, first): (&mut Stack<'_>, &mut Glyphs, &mut Own, Codings, bool),
-    (operations, window): (&mut Operations<'_>, &RefCell<Window>),
+    (operations, window, greys): (&mut Operations<'_>, &RefCell<Window>, &Greys<'_>),
     (name, operands, from): (&[u8], &[Object], u64),
     span: &dyn Fn() -> [u64; 3],
     out: &mut dyn FnMut(&[u8]) -> Result<(), PdfError>,
@@ -2418,7 +2486,12 @@ fn operate(
     let made = replaced.filter(|found| within || !matches!(*found, Replaced::Image(_)));
     let short = after.saturating_sub(from) <= LONGEST;
     if made.is_none() && (inline || short) {
+        // A grey it sets, copied.
+        let sets = mine && ran && after <= end && !run.locked_color;
+        let grey = sets && name.eq_ignore_ascii_case(b"g");
+        greys.next.set(grey.then_some(name == b"G"));
         held.give(after, [start, end], out)?;
+        greys.next.set(None);
         return Ok(mine && set.is_some());
     }
     if let Some(Replaced::Around(before, behind)) = made {
@@ -2450,7 +2523,13 @@ fn operate(
         }
         match made {
             Some(Replaced::Image(image)) => held.replace(out, |put| image.write(run, put))?,
-            Some(Replaced::Text(text)) => held.replace(out, |put| put(&text))?,
+            Some(Replaced::Text(text)) => {
+                let last = text.last().copied();
+                let sets = COLOURING.contains(&name) && matches!(last, Some(b'g' | b'G'));
+                greys.next.set(sets.then_some(last == Some(b'G')));
+                held.replace(out, |put| put(&text))?;
+                greys.next.set(None);
+            }
             Some(Replaced::Around(..)) | None => {
                 held.replace(out, |put| anew(operands, name, put))?;
             }
@@ -2517,6 +2596,8 @@ fn rewrite(
     let mut operations = Box::new(Operations::new(Box::new(tee)));
     let mut operands = Vec::new();
     let whole = || [0, u64::MAX, u64::MAX];
+    let greys = Greys::new(out);
+    let mut put = |bytes: &[u8]| greys.put(bytes);
     // A form's caller sets the colours it begins with, which are converted here unwritten.
     let (mut outcome, mut cut, mut first, mut unwritten) = (Outcome::Same, false, !form, form);
     let (mut glyphs, mut own) = (Glyphs::new(), Own::default());
@@ -2542,12 +2623,13 @@ fn rewrite(
         }
         let opens = !metrics && mem::take(&mut first);
         let given = (name.bytes(), operands.as_slice(), from);
-        let reading = (&mut *operations, &*window);
+        let reading = (&mut *operations, &*window, &greys);
         let state = (&mut *saved, &mut glyphs, &mut own, codings, opens);
-        if operate(run, state, reading, given, &whole, &mut *out)? {
+        if operate(run, state, reading, given, &whole, &mut put)? {
             outcome = Outcome::Changed;
         }
     }
+    greys.flush()?;
     let mut held = window.borrow_mut();
     if job.damaged.replace(earlier) && held.empty() {
         return Ok(Outcome::Broken);
@@ -2555,7 +2637,7 @@ fn rewrite(
     if cut {
         return Ok(Outcome::Changed);
     }
-    held.give(u64::MAX, [0, u64::MAX], out)?;
+    held.give(u64::MAX, [0, u64::MAX], &mut put)?;
     Ok(outcome)
 }
 

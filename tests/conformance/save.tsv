@@ -530,3 +530,9 @@ open_file	tests/corpus/optimize/gray-kept-shading-unused-patterns.pdf	decoded_li
 #   pattern it fills with
 save_bytes	tests/corpus/optimize/gray-shared-tail.pdf	decoded_limit=1048576	color_space=Gray	ok
 save_file	tests/corpus/optimize/gray-shared-tail.pdf	decoded_limit=1048576	color_space=Gray	ok
+# 7.3.10, 8.6.5.5, 8.6.6.3, 8.6.6.4, 11.6.5.2: color_space=Gray saves gray-cyclic-entries.pdf at a decoded limit of
+#   262,144, as rendering and a plain save do, though no content uses its 100 ColorSpace entries, Indexed spaces whose base
+#   or lookup, ICCBased spaces whose stream and Separation spaces whose alternate is a pair of objects referring to each
+#   other, nor its 200 ExtGState entries whose soft mask's group is such a pair
+save_bytes	tests/corpus/optimize/gray-cyclic-entries.pdf	decoded_limit=262144	color_space=Gray	ok
+save_file	tests/corpus/optimize/gray-cyclic-entries.pdf	decoded_limit=262144	color_space=Gray	ok

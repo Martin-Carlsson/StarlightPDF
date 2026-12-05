@@ -1387,8 +1387,7 @@ impl<'store> Objects<'store> {
     }
 
     /// Keeps `found`, where the references of `id` lead, in a save, as what its changes hold,
-    /// within the room; all kept is given up first where it would pass a quarter of the decoded
-    /// limit (7.3.10).
+    /// within the room and a quarter of the decoded limit (7.3.10).
     #[cfg(feature = "rendering")]
     pub(crate) fn keep_end(self, id: ObjectId, found: Lead) {
         let Some(bounds) = self.bounds else {
@@ -1403,21 +1402,12 @@ impl<'store> Objects<'store> {
             return;
         };
         let key = (id.number, id.generation);
-        let freed = if !ends.contains_key(&key) && held.saturating_add(FOLLOWED) > most {
-            ends.clear();
-            held
-        } else {
-            0
-        };
+        if !ends.contains_key(&key) && held.saturating_add(FOLLOWED) > most {
+            return;
+        }
         if ends.insert(key, found).is_none() {
             drop(ends);
-            bounds.set_holding(
-                bounds
-                    .holding
-                    .get()
-                    .saturating_sub(freed)
-                    .saturating_add(FOLLOWED),
-            );
+            bounds.set_holding(bounds.holding.get().saturating_add(FOLLOWED));
         }
     }
 

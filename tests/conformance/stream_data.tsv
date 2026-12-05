@@ -535,3 +535,7 @@ stream_data_file	tests/corpus/optimize/gray-function-outputs.pdf	saved	color_spa
 #   0.3 r + 0.59 g + 0.11 b of the first two, (128 235 243) and (132 237 241), as 16-bit samples
 stream_data_bytes	tests/corpus/optimize/gray-sampled.pdf	saved	color_space=Gray	path=Pages/Kids/5/Resources/Shading/S0/Function	decode	prefix=cc93cebf	present
 stream_data_file	tests/corpus/optimize/gray-sampled.pdf	saved	color_space=Gray	path=Pages/Kids/5/Resources/Shading/S0/Function	decode	prefix=cc93cebf	present
+# 8.6.8, 10.4.2.2: color_space=Gray writes gray-token-apart.pdf's /DeviceRGB cs 1 0 0 sc as one grey operator, the
+#   grey 0.3 of red, with no 0 g for cs's initial black before it
+stream_data_bytes	tests/corpus/optimize/gray-token-apart.pdf	saved	color_space=Gray	path=Pages/Kids/0/Contents	decode	find=302067	absent
+stream_data_file	tests/corpus/optimize/gray-token-apart.pdf	saved	color_space=Gray	path=Pages/Kids/0/Contents	decode	find=302067	absent
