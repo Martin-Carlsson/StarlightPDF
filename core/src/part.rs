@@ -1279,7 +1279,7 @@ impl Part {
         };
         Ok(Some((
             generation,
-            objects.owned_in(ObjectId { generation, number }, sequence)?,
+            objects.owned_in(ObjectId { generation, number }, sequence, None)?,
         )))
     }
 

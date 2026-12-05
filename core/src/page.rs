@@ -30,7 +30,7 @@ use crate::progress::Progress;
 use crate::render::{self, Subject};
 use crate::rendering::{ExportVectorOptions, RenderOptions};
 use crate::shapes::Shapes;
-use crate::store::{Bounds, Objects, Store};
+use crate::store::{Bounds, Descent, Objects, Store};
 use crate::syntax::{At, Token, Value};
 use crate::{ErrorCode, PdfError};
 
@@ -796,7 +796,10 @@ pub(crate) fn find(
     let found = if overlay.is_changed() {
         find_held(objects, (store, overlay), index)
     } else {
-        find_stored(objects, (store, overlay), index)
+        find_stored(objects, (store, overlay), index).map(|(page, descent)| {
+            objects.keep_descent(descent);
+            page
+        })
     };
     objects.keep_unpacked();
     found
@@ -900,12 +903,14 @@ fn find_held(
     Err(PdfError::new(ErrorCode::LimitExceeded, objects.operation()))
 }
 
-/// [`find`] in the stored document's tree (ISO 32000-2:2020, 7.7.3).
+/// [`find`] in the stored document's tree, and where it stopped in each `Kids` array; kids before
+/// where the last lookup kept stopped are not read again, as they give what they gave then
+/// (ISO 32000-2:2020, 7.7.3).
 fn find_stored(
     objects: Objects<'_>,
     (store, overlay): (&Arc<Store>, &Arc<Overlay>),
     index: u32,
-) -> Result<Page, PdfError> {
+) -> Result<(Page, Descent), PdfError> {
     let catalog = objects.dictionary(objects.get(objects.trailer()?, b"Root")?)?;
     let root = objects.get(catalog, b"Pages")?;
     // The nodes descended through, by id; the root, when direct, has none.
@@ -917,19 +922,38 @@ fn find_stored(
     let mut dictionary = objects.dictionary(root)?;
     let mut depth: u32 = 0;
     let mut left = u64::from(index);
+    let last = objects.descent().unwrap_or_default();
+    let mut descent = Descent::new();
     loop {
         if depth >= objects.depth_limit() {
             return Err(PdfError::new(ErrorCode::LimitExceeded, objects.operation()));
         }
+        let kept = usize::try_from(depth)
+            .ok()
+            .and_then(|level| last.get(level))
+            .copied();
         depth = depth.saturating_add(1);
-        let kids = objects
-            .get(dictionary, b"Kids")?
-            .as_ref()
-            .and_then(Value::array)
-            .ok_or_else(|| objects.malformed())?;
-        let mut reader = objects.reader(kids)?;
-        drop(reader.token()?);
+        let kids = match kept {
+            Some((node, array, ..)) if node == dictionary => array,
+            Some(_) | None => objects
+                .get(dictionary, b"Kids")?
+                .as_ref()
+                .and_then(Value::array)
+                .ok_or_else(|| objects.malformed())?,
+        };
+        let (mut reader, mut before) = match kept {
+            Some((node, _, place, pages)) if node == dictionary && left >= pages => {
+                left = left.saturating_sub(pages);
+                (objects.reader(At::new(place, kids.packed()))?, pages)
+            }
+            Some(_) | None => {
+                let mut reader = objects.reader(kids)?;
+                drop(reader.token()?);
+                (reader, 0)
+            }
+        };
         loop {
+            let place = reader.position();
             let kid = match reader.item()? {
                 Token::Reference(kid) => kid,
                 Token::ArrayEnd if depth == 1 => {
@@ -956,7 +980,8 @@ fn find_stored(
                 }
                 .ok_or_else(|| objects.malformed())?
             } else if left == 0 {
-                return Ok(Page::new(kid, store, overlay));
+                descent.push((dictionary, kids, place, before));
+                return Ok((Page::new(kid, store, overlay), descent));
             } else {
                 1
             };
@@ -965,10 +990,12 @@ fn find_stored(
                     return Err(objects.malformed());
                 }
                 path.push(kid);
+                descent.push((dictionary, kids, place, before));
                 dictionary = child;
                 break;
             }
             left = left.saturating_sub(pages);
+            before = before.saturating_add(pages);
         }
     }
 }

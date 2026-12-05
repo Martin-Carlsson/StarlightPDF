@@ -229,11 +229,14 @@ const DISTINCT_BOUND: usize = 0xA0_0000;
 /// Pages of the larger [`flat_tree_file`] of [`subset_flat_tree_is_bounded`] and [`gray_flat_tree_is_bounded`].
 const FLAT_PAGES: usize = 2_000;
 
-/// Pages of the larger [`flat_tree_file`] of [`packed_lookups_are_bounded`].
+/// Pages of the larger [`flat_tree_file`] of [`page_lookups_are_bounded`].
 const LOOKUP_PAGES: usize = 100;
 
 /// Bytes looking up the pages of [`LOOKUP_PAGES`] may allocate past four times what those of a quarter as many do.
 const LOOKUP_SLACK: usize = 0x10_0000;
+
+/// Members of the larger [`members_file`] of [`object_stream_members_reads_are_bounded`].
+const STREAM_MEMBERS: usize = 40_000;
 
 /// Content streams of [`contents_file`] in [`gray_distinct_streams_reads_are_near_plain`].
 const SCALED_STREAMS: usize = 2_000;
@@ -2761,9 +2764,8 @@ fn gray_flat_tree_is_bounded() {
     scaled_within(flat_tree_file, FLAT_PAGES, &options);
 }
 
-/// Saves `file` with its streams compressed and its objects in object streams, then looks up each page of what that
-/// wrote: the bytes the lookups allocated.
-fn packed_lookups(file: Vec<u8>) -> Made<usize> {
+/// `file` saved with its streams compressed and its objects in object streams.
+fn packed(file: Vec<u8>) -> Made<Vec<u8>> {
     let mut options = SaveOptions::default();
     options.optimizations = vec![Optimization::CompressStreams, Optimization::ObjectStreams];
     let mut source = BytesSourceOptions::default();
@@ -2773,41 +2775,119 @@ fn packed_lookups(file: Vec<u8>) -> Made<usize> {
         Document::open(&Source::from_bytes(&source)?, None, &OpenOptions::default())?
             .save(&sink, None, &options)?,
     );
-    source.bytes = Arc::new(sink.take_bytes()?);
-    let saved = Document::open(&Source::from_bytes(&source)?, None, &OpenOptions::default())?;
-    let pages = saved.page_count()?;
-    let (found, bytes) = allocated(|| -> Result<(), PdfError> {
+    Ok(sink.take_bytes()?)
+}
+
+/// Looks up each page of `file`, packed by [`packed`] where `pack`: the file's size, then the bytes the lookups
+/// allocated and read.
+fn lookups(file: Vec<u8>, pack: bool) -> Made<(u64, usize, u64)> {
+    let bytes = if pack { packed(file)? } else { file };
+    let size = u64::try_from(bytes.len())?;
+    let read = Arc::new(AtomicU64::new(0));
+    let read_at: Arc<dyn ReadAt> = Arc::new(Counting {
+        bytes,
+        read: Arc::clone(&read),
+    });
+    let document = Document::open(
+        &Source::from_read_at(&read_at, &ReadAtSourceOptions::default())?,
+        None,
+        &OpenOptions::default(),
+    )?;
+    let pages = document.page_count()?;
+    read.store(0, Ordering::Relaxed);
+    let (found, allocated_bytes) = allocated(|| -> Result<(), PdfError> {
         for index in 0..pages {
             let mut at = PageOptions::default();
             at.index = index;
-            drop(saved.page(&at)?);
+            drop(document.page(&at)?);
         }
         Ok(())
     });
     found?;
-    Ok(bytes)
+    Ok((size, allocated_bytes, read.load(Ordering::Relaxed)))
 }
 
-/// Looking up each page of [`flat_tree_file`] of [`LOOKUP_PAGES`] pages saved with its objects in object streams
-/// allocates at most four times what those of one of a quarter as many pages do, and [`LOOKUP_SLACK`] more: an object
-/// stream is not decoded again for each member read (ISO 32000-2:2020, 7.5.7, 7.7.3.2).
+/// Looking up each page of [`flat_tree_file`] of [`LOOKUP_PAGES`] pages, as it is and saved with its objects in object
+/// streams, allocates at most four times what those of one of a quarter as many pages do, and [`LOOKUP_SLACK`] more,
+/// and reads at most four times their bytes, and the file once more: a lookup does not read every earlier kid again,
+/// nor decode an object stream again for each member (ISO 32000-2:2020, 7.5.7, 7.7.3.2).
 #[test]
-fn packed_lookups_are_bounded() {
-    let found = [
-        LOOKUP_PAGES.checked_div(4).unwrap_or_default(),
-        LOOKUP_PAGES,
-    ]
-    .map(|pages| {
-        flat_tree_file(pages)
-            .and_then(packed_lookups)
-            .map_err(|error| error.to_string())
-    });
-    assert!(
-        matches!(
-            &found,
-            [Ok(few), Ok(many)] if *many <= few.saturating_mul(4).saturating_add(LOOKUP_SLACK)
+fn page_lookups_are_bounded() {
+    for pack in [false, true] {
+        let found = [
+            LOOKUP_PAGES.checked_div(4).unwrap_or_default(),
+            LOOKUP_PAGES,
+        ]
+        .map(|pages| {
+            flat_tree_file(pages)
+                .and_then(|file| lookups(file, pack))
+                .map_err(|error| error.to_string())
+        });
+        assert!(
+            matches!(
+                &found,
+                [Ok((_, few, few_read)), Ok((size, many, many_read))]
+                    if *many <= few.saturating_mul(4).saturating_add(LOOKUP_SLACK)
+                        && *many_read <= few_read.saturating_mul(4).saturating_add(*size)
+            ),
+            "packed {pack}: size, bytes allocated and read looking up the pages of a quarter as many, then of all \
+             {found:?}"
+        );
+    }
+}
+
+/// A file of one page whose catalog lists, by an array, `members` distinct strings of 40 digits, objects 5 on, in one
+/// Flate object stream behind a cross-reference stream (ISO 32000-2:2020, 7.5.7, 7.5.8).
+fn members_file(members: usize) -> Made<Vec<u8>> {
+    let container = members.saturating_add(5);
+    let (mut offsets, mut texts, mut listed, mut packed_members) =
+        (String::new(), String::new(), String::new(), Vec::new());
+    for (index, number) in (0_u16..).zip(5..container) {
+        write!(offsets, "{number} {} ", texts.len())?;
+        writeln!(texts, "({index:040})")?;
+        write!(listed, " {number} 0 R")?;
+        packed_members.push((number, container, index));
+    }
+    let data = zlib(format!("{offsets}{texts}").as_bytes())?;
+    let plain = vec![
+        (
+            1_u32,
+            b"<< /Type /Catalog /Pages 2 0 R /List 4 0 R >>".to_vec(),
         ),
-        "bytes allocated looking up the pages of a quarter as many, then of all {found:?}"
+        (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
+        (
+            3,
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>".to_vec(),
+        ),
+        (4, format!("[{listed} ]").into_bytes()),
+        (
+            u32::try_from(container)?,
+            [
+                format!(
+                    "<< /Type /ObjStm /N {members} /First {} /Filter /FlateDecode /Length {} >>\nstream\n",
+                    offsets.len(),
+                    data.len()
+                )
+                .as_bytes(),
+                &data,
+                b"\nendstream",
+            ]
+            .concat(),
+        ),
+    ];
+    cross_referenced(plain, &packed_members, container.saturating_add(2))
+}
+
+/// Saving [`members_file`] of [`STREAM_MEMBERS`] members reads at most four times the bytes saving one of a quarter as
+/// many reads, and that file once more: neither its object stream nor its cross-reference stream is read again for each
+/// member (ISO 32000-2:2020, 7.5.7, 7.5.8).
+#[test]
+fn object_stream_members_reads_are_bounded() {
+    let found = scaled_reads(members_file, STREAM_MEMBERS, None, &SaveOptions::default())
+        .map_err(|error| error.to_string());
+    assert!(
+        matches!(found, Ok((most, (read, _, _))) if read <= most),
+        "the most bytes to read, then bytes read, the most between reports and the reports {found:?}"
     );
 }
 

@@ -419,7 +419,7 @@ impl Reader<'_, '_> {
     fn valid(&self, id: ObjectId) -> Result<bool, PdfError> {
         Ok(id.number != 0
             && id.number < self.size
-            && self.run.overlay.generation(self.run.objects, id.number)? == Some(id.generation))
+            && self.run.generation(id.number)? == Some(id.generation))
     }
 
     /// Appends `object`'s text, telling apart what the writer writes apart: a reference to a

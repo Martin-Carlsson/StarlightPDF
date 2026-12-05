@@ -262,7 +262,7 @@ impl Overlay {
                         Object::Null
                     }
                 }
-                None => objects.owned_in(id, sequence)?,
+                None => objects.owned_in(id, sequence, None)?,
             };
         }
         Err(PdfError::unended(objects.operation()))

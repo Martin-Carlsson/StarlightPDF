@@ -510,6 +510,11 @@ impl Pull for Piecewise<'_> {
     }
 }
 
+/// Where a page lookup stopped in each node it read, from the root: the node, its `Kids` array,
+/// where the kid it stopped at starts and the pages of the kids before it
+/// (ISO 32000-2:2020, 7.7.3.2).
+pub(crate) type Descent = Vec<(At, At, u64, u64)>;
+
 /// Where the entries of a cross-reference stream lie, with its dictionary (ISO 32000-2:2020, 7.5.8).
 pub(crate) type Laid = Arc<(At, Layout)>;
 
@@ -622,6 +627,9 @@ pub(crate) struct Store {
     decoded_limit: u64,
     /// Nesting depth of arrays and dictionaries.
     depth_limit: u32,
+    /// Where the last page lookup kept stopped, and whether the store was rebuilt then: each
+    /// lookup would read every kid before again.
+    descent: Mutex<Option<(bool, Descent)>>,
     /// The small dictionary read last, by key, so reading another key of it needs no new parse.
     dictionary: Mutex<Option<Indexed>>,
     /// The last search for `endstream`: where it started and where it found the keyword.
@@ -922,6 +930,18 @@ impl<'store> Objects<'store> {
     /// Nesting depth of arrays and dictionaries.
     pub(crate) const fn depth_limit(self) -> u32 {
         self.store.depth_limit
+    }
+
+    /// Where the last page lookup kept stopped, unless the store was rebuilt since.
+    pub(crate) fn descent(self) -> Option<Descent> {
+        let rebuilt = self.store.is_rebuilt();
+        self.store
+            .descent
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .filter(|kept| kept.0 == rebuilt)
+            .map(|kept| kept.1.clone())
     }
 
     /// Records a deviation from `clause` of ISO 32000-2:2020, or fails with
@@ -1427,6 +1447,21 @@ impl<'store> Objects<'store> {
         self.depth_limit().saturating_sub(1).max(1)
     }
 
+    /// Keeps where a page lookup stopped, unless these reads recorded a deviation: reading the kids
+    /// before again would record it again.
+    pub(crate) fn keep_descent(self, descent: Descent) {
+        if self
+            .bounds
+            .is_some_and(|bounds| bounds.warned.borrow().is_empty())
+        {
+            *self
+                .store
+                .descent
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some((self.store.is_rebuilt(), descent));
+        }
+    }
+
     /// Keeps `found`, where the references of `id` lead, in a save, as what its changes hold,
     /// within the room and a quarter of the decoded limit (7.3.10).
     #[cfg(feature = "rendering")]
@@ -1923,24 +1958,31 @@ impl<'store> Objects<'store> {
     }
 
     /// Object `id`, as [`Objects::owned`] reads it; a member of an object stream is read on in
-    /// `sequences` from the member read before, where that gives what reading it alone gives.
+    /// `sequences` from the member read before, where that gives what reading it alone gives, else,
+    /// unless that failed, under `kept` where given, which keeps its object stream decoded as far as
+    /// read.
     pub(crate) fn owned_in(
         self,
         id: ObjectId,
         sequences: &mut Sequences<'store>,
+        kept: Option<&'store Bounds>,
     ) -> Result<Object, PdfError> {
         sequences.renew(self.store.is_rebuilt());
         if let Some(entry) = self.entry(id.number)?
             && entry.kind == XrefKind::Compressed
             && id.generation == 0
-            && !sequences.refuses(entry.stream)
-            && !self.keeps(entry.stream)
         {
-            match self.sequenced(id, entry, sequences) {
-                Ok(Some(object)) => return Ok(object),
-                Ok(None) => {}
-                // Read alone, so that it fails or not as it would alone.
-                Err(_) => sequences.refuse(entry.stream),
+            if !sequences.refuses(entry.stream) && !self.keeps(entry.stream) {
+                match self.sequenced(id, entry, sequences) {
+                    Ok(Some(object)) => return Ok(object),
+                    Ok(None) => {}
+                    // Read alone, so that it fails or not as it would alone.
+                    Err(_) => sequences.fail(entry.stream),
+                }
+            }
+            // Passed or given way to others: decoded again from its start, unless kept.
+            if let Some(bounds) = kept.filter(|_| !sequences.fails(entry.stream)) {
+                return self.within(bounds).owned(id);
             }
         }
         self.owned(id)
@@ -2654,6 +2696,7 @@ impl Store {
             declared: 0,
             decoded_limit: limits.decoded_limit(),
             depth_limit: limits.depth_limit(),
+            descent: Mutex::default(),
             dictionary: Mutex::default(),
             endstream: Mutex::default(),
             layout: Mutex::default(),
@@ -2752,6 +2795,7 @@ impl Store {
             declared: 0,
             decoded_limit: limits.decoded_limit(),
             depth_limit: limits.depth_limit(),
+            descent: Mutex::default(),
             dictionary: Mutex::default(),
             endstream: Mutex::default(),
             layout: Mutex::default(),

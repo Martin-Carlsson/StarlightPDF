@@ -200,7 +200,7 @@ impl Numbers<'_> {
     /// 7.3.10).
     fn number(&mut self, id: ObjectId) -> Result<Option<u32>, PdfError> {
         let run = self.run;
-        let current = || run.overlay.generation(run.objects, id.number);
+        let current = || run.generation(id.number);
         if id.number == 0 {
             return Ok(None);
         }
@@ -239,7 +239,7 @@ impl Numbers<'_> {
             return Ok(None);
         }
         let kept = match self.merged.kept(id.number) {
-            Some(first) => match run.overlay.generation(run.objects, first)? {
+            Some(first) => match run.generation(first)? {
                 Some(kept) => self.number(ObjectId {
                     generation: kept,
                     number: first,
@@ -323,6 +323,13 @@ impl Rewrite<'_> {
         }
     }
 
+    /// The generation of object `number`, as [`Overlay::generation`] gives it, entries looked up
+    /// under [`Self::bounds`], which keep a cross-reference stream decoded (ISO 32000-2:2020, 7.5.8).
+    pub(crate) fn generation(&self, number: u32) -> Result<Option<u16>, PdfError> {
+        self.overlay
+            .generation(self.objects.within(self.bounds), number)
+    }
+
     /// The first old number of the objects changes make: past every source and overlay object.
     pub(crate) fn past(&self) -> u32 {
         self.overlay.next().max(self.objects.size())
@@ -401,7 +408,7 @@ impl<'run> Written<'run> {
     fn get(&mut self, run: &Rewrite<'run>, number: u32) -> Result<Object, PdfError> {
         match run.overlay.get_in(run.objects, number, &mut self.viewed)? {
             Some((_, found)) => Ok(found),
-            None => source(run.objects, number, &mut self.sequence),
+            None => source(run, number, &mut self.sequence),
         }
     }
 
@@ -730,19 +737,21 @@ fn fetched<'run>(
     }
 }
 
-/// Object `number` of the source, the generation its entry gives; null when free or missing. A
-/// member of an object stream is read on in `sequence`.
-pub(crate) fn source<'store>(
-    objects: Objects<'store>,
+/// Object `number` of `run`'s source, the generation its entry gives, looked up as
+/// [`Rewrite::generation`] does; null when free or missing. A member of an object stream is read
+/// on in `sequence`.
+fn source<'store>(
+    run: &Rewrite<'store>,
     number: u32,
     sequence: &mut Sequences<'store>,
 ) -> Result<Object, PdfError> {
-    let generation = match objects.entry(number)? {
+    let generation = match run.objects.within(run.bounds).entry(number)? {
         Some(entry) if entry.kind == XrefKind::InUse => entry.generation,
         Some(entry) if entry.kind == XrefKind::Compressed => 0,
         Some(_) | None => return Ok(Object::Null),
     };
-    objects.owned_in(ObjectId { generation, number }, sequence)
+    run.objects
+        .owned_in(ObjectId { generation, number }, sequence, Some(run.bounds))
 }
 
 /// Nulls in `object`, where `run` has changes, each reference of generation [`ADDED`] from

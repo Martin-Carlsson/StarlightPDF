@@ -55,6 +55,8 @@ pub(crate) struct Sequence<'data> {
 /// recently opened gives way to the next.
 #[derive(Default)]
 pub(crate) struct Sequences<'data> {
+    /// The object streams that failed read in order, at most [`REFUSED`].
+    failed: BTreeSet<u32>,
     /// Those open, the least recently opened first.
     open: Vec<Sequence<'data>>,
     /// Whether the store was rebuilt when they were opened.
@@ -64,6 +66,20 @@ pub(crate) struct Sequences<'data> {
 }
 
 impl<'data> Sequences<'data> {
+    /// Reads object stream `number`'s members alone from now on, as reading them in order failed.
+    pub(crate) fn fail(&mut self, number: u32) {
+        self.refuse(number);
+        if self.failed.len() >= REFUSED {
+            self.failed.clear();
+        }
+        let _new = self.failed.insert(number);
+    }
+
+    /// Whether reading object stream `number`'s members in order failed.
+    pub(crate) fn fails(&self, number: u32) -> bool {
+        self.failed.contains(&number)
+    }
+
     /// The one reading object stream `number`, opened with `open` where none is.
     pub(crate) fn of(
         &mut self,
@@ -104,6 +120,7 @@ impl<'data> Sequences<'data> {
     /// Gives up all, when the store was rebuilt since they were opened: they read old data.
     pub(crate) fn renew(&mut self, rebuilt: bool) {
         if rebuilt != self.rebuilt {
+            self.failed.clear();
             self.open.clear();
             self.refused.clear();
             self.rebuilt = rebuilt;
