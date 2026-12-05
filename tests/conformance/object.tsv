@@ -251,6 +251,10 @@ object_file	tests/corpus/optimize/dedup-encrypted.pdf	password=user	saved	cipher
 #   a sample
 object_bytes	tests/corpus/optimize/gray-thumb.pdf	saved	color_space=Gray	path=Pages/Kids/0/Thumb	<< /Width 2 /Height 2 /BitsPerComponent 8 /ColorSpace /DeviceGray /Length 4 >>
 object_file	tests/corpus/optimize/gray-thumb.pdf	saved	color_space=Gray	path=Pages/Kids/0/Thumb	<< /Width 2 /Height 2 /BitsPerComponent 8 /ColorSpace /DeviceGray /Length 4 >>
+# 12.3.4, 7.3.10: color_space=Gray gives gray-chains.pdf's 2 x 2 RGB thumbnail, which page 1 names through a reference
+#   to a reference, DeviceGray, a byte a sample
+object_bytes	tests/corpus/optimize/gray-chains.pdf	saved	color_space=Gray	path=Pages/Kids/0/Thumb	<< /Width 2 /Height 2 /BitsPerComponent 8 /ColorSpace /DeviceGray /Length 4 >>
+object_file	tests/corpus/optimize/gray-chains.pdf	saved	color_space=Gray	path=Pages/Kids/0/Thumb	<< /Width 2 /Height 2 /BitsPerComponent 8 /ColorSpace /DeviceGray /Length 4 >>
 # 14.11.4: color_space=Gray keeps the Separation space gray-separation-info.pdf's SeparationInfo names, which its page
 #   also fills in
 object_bytes	tests/corpus/optimize/gray-separation-info.pdf	saved	color_space=Gray	path=Pages/Kids/0/SeparationInfo/ColorSpace	[/Separation /Spot /DeviceRGB << /FunctionType 2 /Domain [0 1] /C0 [1 1 1] /C1 [1 0 0] /N 1 >>]
@@ -259,3 +263,8 @@ object_file	tests/corpus/optimize/gray-separation-info.pdf	saved	color_space=Gra
 #   stream holds past the 66,000-byte string before it, opened strict
 object_bytes	tests/corpus/optimize/objects-members.pdf	strict	saved	optimizations=Deduplicate	path=Pages/Kids/0/Annots/200	<< /Type /Annot /Subtype /Link /Rect [0 0 1 1] /Border [0 0 0] /NM (M200) >>
 object_file	tests/corpus/optimize/objects-members.pdf	strict	saved	optimizations=Deduplicate	path=Pages/Kids/0/Annots/200	<< /Type /Annot /Subtype /Link /Rect [0 0 1 1] /Border [0 0 0] /NM (M200) >>
+# 7.10.3, 8.7.4.5.3, 10.4.2.2: color_space=Gray keeps the first of page 2's axial shadings in gray-function.pdf, through
+#   an exponential function of N 1 over the Domain [0 10000] from black to C1 [0 0 0.00005], an exponential: its grey C1
+#   is 0.11 x 0.00005, of 7 decimals
+object_bytes	tests/corpus/optimize/gray-function.pdf	saved	color_space=Gray	path=Pages/Kids/1/Resources/Shading/S0	<< /ShadingType 2 /Coords [0 0 100 0] /Domain [0 10000] /Extend [true true] /ColorSpace /DeviceGray /Function << /FunctionType 2 /Domain [0 10000] /C0 [0] /C1 [0.0000055] /N 1 >> >>
+object_file	tests/corpus/optimize/gray-function.pdf	saved	color_space=Gray	path=Pages/Kids/1/Resources/Shading/S0	<< /ShadingType 2 /Coords [0 0 100 0] /Domain [0 10000] /Extend [true true] /ColorSpace /DeviceGray /Function << /FunctionType 2 /Domain [0 10000] /C0 [0] /C1 [0.0000055] /N 1 >> >>

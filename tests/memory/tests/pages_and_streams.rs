@@ -29,38 +29,40 @@ const BOUNDARY_BOUND: usize = 2_048;
 const STREAM_BOUND: usize = 49_152;
 
 /// Most bytes opening the file of large streams, splitting it and saving its part to a sink may
-/// hold allocated at once; measured 266,227.
+/// hold allocated at once; measured 267,157.
 const LARGE_SPLIT_BOUND: usize = 294_912;
 
 /// Most bytes opening the file of small objects, splitting it and saving each part to a sink may
-/// hold allocated at once; measured 98,456,531.
+/// hold allocated at once; measured 98,462,875.
 const SMALL_SPLIT_BOUND: usize = 104_857_600;
 
 /// Most bytes opening split/packed-kids.pdf and splitting it may hold allocated at once; measured
-/// 78,936.
+/// 79,400.
 const PACKED_KIDS_BOUND: usize = 98_304;
 
 /// Most bytes opening each file, drawing an image on a page, marking it and applying the mark,
-/// which rewrites its content and reads every page, may hold allocated at once; measured 160,817.
+/// which rewrites its content and reads every page, may hold allocated at once; measured 149,585.
 const REDACT_BOUND: usize = 196_608;
 
 /// Most bytes opening the file of large streams whose first is an image drawn on the whole page,
 /// and saving it with images downsampled to 72 pixels an inch, may hold allocated at once;
-/// measured 310,493.
+/// measured 294,629.
 const DOWNSAMPLE_BOUND: usize = 393_216;
 
 /// Most bytes opening the file of small objects and saving it with identical objects stored once
 /// may hold allocated at once; measured 67,856,473.
 const DEDUP_BOUND: usize = 75_497_472;
 
-/// Most bytes opening the file of plain large streams and saving it with streams compressed and identical objects
-/// stored once may hold allocated at once; measured 845,822.
+/// Most bytes opening the file of plain large streams and saving it with streams compressed and
+/// identical objects stored once may hold allocated at once; measured 845,830.
 const COMPRESS_DEDUP_BOUND: usize = 1_015_808;
 
-/// Zeros each run of the run-length stream of the file of plain large streams repeats (ISO 32000-2:2020, 7.4.5).
+/// Zeros each run of the run-length stream of the file of plain large streams repeats
+/// (ISO 32000-2:2020, 7.4.5).
 const RUN: u64 = 128;
 
-/// The length byte of a run of [`RUN`] copies of the byte after it: 257 - 128 (ISO 32000-2:2020, 7.4.5).
+/// The length byte of a run of [`RUN`] copies of the byte after it: 257 - 128 (ISO 32000-2:2020,
+/// 7.4.5).
 const REPEAT: u8 = 129;
 
 /// The end of run-length data (ISO 32000-2:2020, 7.4.5).
@@ -602,8 +604,8 @@ fn few_large_streams_and_image(pad: u64, last: u64) -> Option<Case> {
     large_streams(pad, last, Firsts::Image)
 }
 
-/// The file of [`few_large_streams`] whose first two streams hold their zeros without a filter and whose third holds
-/// them in runs of [`RUN`] (ISO 32000-2:2020, 7.3.8.2, 7.4.5).
+/// The file of [`few_large_streams`] whose first two streams hold their zeros without a filter and
+/// whose third holds them in runs of [`RUN`] (ISO 32000-2:2020, 7.3.8.2, 7.4.5).
 fn few_plain_large_streams(pad: u64, last: u64) -> Option<Case> {
     large_streams(pad, last, Firsts::Plain)
 }
@@ -1052,9 +1054,9 @@ fn deduplicating_is_bounded() {
     bounded(measured.map(|found| found.2), DEDUP_BOUND);
 }
 
-/// The file of large streams whose first two hold their zeros without a filter and whose third holds them run-length
-/// coded, saved with streams compressed and identical objects stored once, takes far fewer bytes (ISO 32000-2:2020,
-/// 7.3.10, 7.4.4, 7.4.5).
+/// The file of large streams whose first two hold their zeros without a filter and whose third
+/// holds them run-length coded, saved with streams compressed and identical objects stored once,
+/// takes far fewer bytes (ISO 32000-2:2020, 7.3.10, 7.4.4, 7.4.5).
 #[test]
 fn compressing_and_deduplicating_is_bounded() {
     let mut options = SaveOptions::default();

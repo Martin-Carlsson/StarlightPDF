@@ -1405,6 +1405,33 @@ impl View for Part {
         };
         Ok(Some((generation, self.clean(rebuilding, object)?)))
     }
+
+    #[cfg(feature = "rendering")]
+    fn referred(
+        &self,
+        objects: Objects<'_>,
+        id: ObjectId,
+        edited: Option<(u16, Object)>,
+    ) -> Result<Option<ObjectId>, PdfError> {
+        let number = id.number;
+        // The source's, as it is but where it refers to a page outside.
+        if edited.is_none()
+            && self.locate(number).is_none()
+            && self.position(number).is_none()
+            && !self.outside(number)
+        {
+            self.source.fresh(objects.operation())?;
+            let next = self.source.referred(objects, id)?;
+            return Ok(next.filter(|found| !self.outside(found.number)));
+        }
+        let found = self.object(objects, number, edited, &mut Sequences::default())?;
+        Ok(match found {
+            Some((generation, Object::Reference(next))) if generation == id.generation => {
+                Some(next)
+            }
+            Some(_) | None => None,
+        })
+    }
 }
 
 /// The destination of `object` of the document of `objects` and `overlay` when it is a `GoTo`

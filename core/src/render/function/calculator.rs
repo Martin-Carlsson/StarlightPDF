@@ -638,7 +638,7 @@ fn step(word: &[u8]) -> Option<Step> {
 }
 
 /// The first token of `source` and what follows it; `None` at the end.
-fn token(source: &[u8]) -> Option<(&[u8], &[u8])> {
+pub(crate) fn token(source: &[u8]) -> Option<(&[u8], &[u8])> {
     let mut rest = source;
     loop {
         let start = rest.iter().position(|byte| !is_white_space(*byte))?;

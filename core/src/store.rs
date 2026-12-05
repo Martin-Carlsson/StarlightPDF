@@ -3,6 +3,8 @@
 
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::rc::Rc;
+#[cfg(feature = "rendering")]
+use alloc::rc::Weak;
 use alloc::sync::Arc;
 use core::cell::{Cell, RefCell};
 use core::fmt::{self, Debug, Formatter};
@@ -17,6 +19,8 @@ use crate::object_stream::{self, Sequences};
 use crate::objects::{ObjectId, XrefEntry, XrefKind};
 use crate::overlay::{Data, Object};
 use crate::pull::Pull;
+#[cfg(feature = "rendering")]
+use crate::render::lent::Yield;
 use crate::repair;
 use crate::security::{Cipher, Encryption};
 use crate::stream::{Feeder, decoder};
@@ -48,6 +52,11 @@ pub(crate) const CACHES: u64 = 0x20_0000;
 /// Bytes charged for an object read, beside its parts: the 64-bit size, in every language.
 pub(crate) const OBJECT: u64 = 48;
 
+/// Bytes charged for an entry of [`Bounds::ends`]: more than the 64-bit size of its key and value
+/// in tree nodes partly full.
+#[cfg(feature = "rendering")]
+const FOLLOWED: u64 = 96;
+
 /// The keyword after a stream's data (ISO 32000-2:2020, 7.3.8.1).
 const ENDSTREAM: &[u8] = b"endstream";
 
@@ -78,6 +87,13 @@ pub(crate) struct Bounds {
     /// Object streams and the newest cross-reference stream kept decoded: each read would decode
     /// them again from their start.
     pub containers: RefCell<Decoded>,
+    /// In a save, the bytes the jobs around the one running hold, which its room leaves.
+    #[cfg(feature = "rendering")]
+    pub enclosing: Cell<u64>,
+    /// In a save, where each reference followed leads; given up with the object streams kept
+    /// (7.3.10).
+    #[cfg(feature = "rendering")]
+    pub ends: RefCell<BTreeMap<(u32, u16), Lead>>,
     /// The entries looked up, absent ones too, one a slot by number, where a lookup walked more
     /// than one section or decoded one: bands look them up again.
     pub entries: RefCell<Vec<Recent>>,
@@ -90,6 +106,10 @@ pub(crate) struct Bounds {
     /// counts its room, [`CACHES`] more in all, as a render's job keeps. A render's are
     /// [`CONTAINER`] and [`CONTAINERS`].
     pub kept: Option<usize>,
+    /// In a save, what its changes keep for reuse, which gives way to any of its jobs short of
+    /// room.
+    #[cfg(feature = "rendering")]
+    pub reused: RefCell<Option<Weak<dyn Yield>>>,
     /// The bytes free beside what the operation holds, where it counts them; see
     /// [`Objects::allow`].
     pub room: Cell<Option<u64>>,
@@ -100,6 +120,15 @@ pub(crate) struct Bounds {
 }
 
 impl Bounds {
+    /// The bytes [`Self::ends`] is charged as what the save's changes hold.
+    #[cfg(feature = "rendering")]
+    pub(crate) fn ends_bytes(&self) -> u64 {
+        let count = self.ends.try_borrow().map_or(0, |ends| ends.len());
+        u64::try_from(count)
+            .unwrap_or(u64::MAX)
+            .saturating_mul(FOLLOWED)
+    }
+
     /// What the object being read under a decoded limit of `limit` may take more once the object
     /// and cross-reference streams kept give way, with the room then free; none where they free
     /// nothing it may take.
@@ -454,6 +483,11 @@ impl Pull for Piecewise<'_> {
         Ok(count)
     }
 }
+
+/// Where references lead from an id: an id they reach, how many lead there and whether they end
+/// there (ISO 32000-2:2020, 7.3.10).
+#[cfg(feature = "rendering")]
+pub(crate) type Lead = (ObjectId, u32, bool);
 
 /// A reader of a kept object stream's data at where a member's object starts, and that place.
 type Member<'store> = (Piecewise<'store>, u64);
@@ -923,7 +957,26 @@ impl<'store> Objects<'store> {
     pub(crate) fn drop_containers(self) {
         if let Some(bounds) = self.bounds {
             bounds.containers.borrow_mut().clear();
+            let freed = bounds.ends_bytes();
+            if let Ok(mut ends) = bounds.ends.try_borrow_mut() {
+                ends.clear();
+                drop(ends);
+                bounds.set_holding(bounds.holding.get().saturating_sub(freed));
+            }
         }
+    }
+
+    /// The bytes the jobs around the one running hold, where it counts them.
+    #[cfg(feature = "rendering")]
+    pub(crate) fn enclosing(self) -> u64 {
+        self.bounds.map_or(0, |bounds| bounds.enclosing.get())
+    }
+
+    /// Where the references of `id` lead, as a save keeps it (7.3.10).
+    #[cfg(feature = "rendering")]
+    pub(crate) fn ended(self, id: ObjectId) -> Option<Lead> {
+        let ends = self.bounds?.ends.try_borrow().ok()?;
+        ends.get(&(id.number, id.generation)).copied()
     }
 
     /// Whether `endstream` follows `offset`, after white-space.
@@ -935,6 +988,17 @@ impl<'store> Objects<'store> {
             Err(error) if error.code() == ErrorCode::Malformed => Ok(false),
             Err(error) => Err(error),
         }
+    }
+
+    /// How many ends [`Self::keep_end`] keeps, at most.
+    #[cfg(feature = "rendering")]
+    pub(crate) fn ends_most(self) -> usize {
+        let most = self.bounds.map_or(0, |_| {
+            (self.decoded_limit() >> 2_u32)
+                .checked_div(FOLLOWED)
+                .unwrap_or_default()
+        });
+        usize::try_from(most).unwrap_or(usize::MAX)
     }
 
     /// The entry of object `number`, the newest; a malformed table rebuilds it
@@ -1169,10 +1233,7 @@ impl<'store> Objects<'store> {
         loop {
             let length = reader.data.borrow().length;
             if length >= target
-                || (length >= needed
-                    && self
-                        .fits_room(bytes(length.saturating_add(buffer.len())))
-                        .is_err())
+                || (length >= needed && self.fits_room(bytes(buffer.len())).is_err())
             {
                 break;
             }
@@ -1323,6 +1384,41 @@ impl<'store> Objects<'store> {
     /// Nesting depth of a dictionary's values.
     fn inner_depth(self) -> u32 {
         self.depth_limit().saturating_sub(1).max(1)
+    }
+
+    /// Keeps `found`, where the references of `id` lead, in a save, as what its changes hold,
+    /// within the room; all kept is given up first where it would pass a quarter of the decoded
+    /// limit (7.3.10).
+    #[cfg(feature = "rendering")]
+    pub(crate) fn keep_end(self, id: ObjectId, found: Lead) {
+        let Some(bounds) = self.bounds else {
+            return;
+        };
+        let most = self.decoded_limit() >> 2_u32;
+        if FOLLOWED > most || bounds.room.get().is_some_and(|room| room < FOLLOWED) {
+            return;
+        }
+        let held = bounds.ends_bytes();
+        let Ok(mut ends) = bounds.ends.try_borrow_mut() else {
+            return;
+        };
+        let key = (id.number, id.generation);
+        let freed = if !ends.contains_key(&key) && held.saturating_add(FOLLOWED) > most {
+            ends.clear();
+            held
+        } else {
+            0
+        };
+        if ends.insert(key, found).is_none() {
+            drop(ends);
+            bounds.set_holding(
+                bounds
+                    .holding
+                    .get()
+                    .saturating_sub(freed)
+                    .saturating_add(FOLLOWED),
+            );
+        }
     }
 
     /// Keeps `data`, the cross-reference stream at `offset` decoded: the newest in the store
@@ -2141,6 +2237,18 @@ impl<'store> Objects<'store> {
     /// The source.
     pub(crate) const fn source(self) -> Reads<'store> {
         Reads::new(&self.store.source, self.work())
+    }
+
+    /// The room a job begins with, as it counts it: the decoded limit and the caches less the
+    /// object streams kept, which give way as it fills, what the save's changes hold and what
+    /// enclosing jobs hold.
+    #[cfg(feature = "rendering")]
+    pub(crate) fn spare(self) -> u64 {
+        self.decoded_limit()
+            .saturating_add(CACHES)
+            .saturating_sub(self.containers())
+            .saturating_sub(self.holding())
+            .saturating_sub(self.enclosing())
     }
 
     /// Whether `data` is what is kept of object stream `number`, or that cannot be told now.

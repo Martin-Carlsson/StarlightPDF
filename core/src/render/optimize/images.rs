@@ -9,15 +9,15 @@ use crate::render::data;
 use crate::render::fixed::Fixed;
 use crate::render::image::{floored, unpacked};
 use crate::render::optimize::gray::run_on;
-use crate::render::optimize::kept;
 use crate::render::optimize::resample::{
     Coding, JPEG_SIDE, Resampled, Sampled, Whole, deflated, jpeg_quality, soft,
 };
 use crate::render::optimize::survey::{self, Survey, Use};
 use crate::render::optimize::walk::within;
+use crate::render::optimize::{kept, readable};
 use crate::store::{Bounds, Objects, Store};
 use crate::stream;
-use crate::writer::{Body, OBJECT, Rewrite, digits, since, size};
+use crate::writer::{Body, OBJECT, Rewrite, digits, external, since, size};
 use crate::{ErrorCode, PdfError};
 
 /// `[/ICCBased ` and `]` around a profile's reference.
@@ -313,7 +313,7 @@ impl Images {
             overlay: Arc::clone(overlay),
             quality,
             resolution,
-            survey: survey::survey((store, bounds), overlay, progress)?,
+            survey: survey::survey((store, bounds), overlay, progress, quality.is_some())?,
         }))
     }
 
@@ -338,7 +338,8 @@ impl Images {
         else {
             return Ok(None);
         };
-        let Some(found) = image(run.objects, run.overlay, entries)? else {
+        // One whose entries cannot be read stays as it is.
+        let Some(found) = readable(image(run.objects, run.overlay, entries))?.flatten() else {
             return Ok(None);
         };
         let size = match self.resolution {
@@ -417,7 +418,7 @@ fn image(
     let entry = |key: &[u8]| overlay.entry(objects, &dictionary, key);
     // External data is not this stream's to change (7.3.8.2).
     if !matches!(entry(b"Subtype")?, Object::Name(ref name) if name == b"Image")
-        || !matches!(entry(b"F")?, Object::Null)
+        || external(objects, overlay, entries)?
     {
         return Ok(None);
     }

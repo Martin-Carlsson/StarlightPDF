@@ -5,7 +5,9 @@ use crate::overlay::{Data, Dictionary, Object, Overlay};
 use crate::progress::Progress;
 use crate::store::Objects;
 use crate::stream::{self, as_stored, staged};
-use crate::writer::{Body, CHUNK, FLATE, Make, OPERATION, Rewrite, digits, doubtful, report, size};
+use crate::writer::{
+    Body, CHUNK, FLATE, Make, OPERATION, Rewrite, digits, doubtful, external, report, size,
+};
 use crate::{ErrorCode, PdfError};
 
 /// Decoded bytes between progress reports: a small stream may decode to much.
@@ -85,15 +87,18 @@ pub(super) fn compress<'run>(
 ) -> Result<(Dictionary, Body<'run>), PdfError> {
     let objects = run.objects;
     let kept = |unchanged, stored| Ok((unchanged, Body::Kept(stored)));
-    // External data is not this stream's to change (7.3.8.2); XMP stays readable without PDF
-    // (14.3.2).
-    let metadata = |value: &Object| match run.overlay.direct(objects, value.clone()) {
-        Err(error) if doubtful(&error) => Ok(true),
-        found => found.map(|name| matches!(name, Object::Name(ref bytes) if bytes == b"Metadata")),
+    // XMP stays readable without PDF (14.3.2).
+    let typed = match entries.iter().find(|entry| entry.0 == b"Type") {
+        Some(entry) => match run.overlay.direct(objects, entry.1.clone()) {
+            Err(error) if doubtful(&error) => None,
+            found => Some(found?),
+        },
+        None => Some(Object::Null),
     };
-    if entries.iter().try_fold(false, |left, entry| {
-        Ok::<_, PdfError>(left || entry.0 == b"F" || (entry.0 == b"Type" && metadata(&entry.1)?))
-    })? {
+    if external(objects, run.overlay, &entries)?
+        || typed
+            .is_none_or(|found| matches!(found, Object::Name(ref bytes) if bytes == b"Metadata"))
+    {
         return kept(entries, data);
     }
     let filters = match stream::filters(objects, run.overlay, entries.clone()) {

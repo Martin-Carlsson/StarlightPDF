@@ -3,7 +3,7 @@
 mod gradient;
 mod mesh;
 
-pub(crate) use mesh::decode as mesh_decode;
+pub(crate) use mesh::{NET, decode as mesh_decode, widths};
 
 use alloc::rc::Rc;
 
@@ -27,7 +27,7 @@ const HALF: Fixed = Fixed::from_bits(0x8000_0000);
 const RAMP: usize = 4096;
 
 /// The last entry of a ramp.
-const RAMP_LAST: i64 = 4095;
+pub(crate) const RAMP_LAST: i64 = 4095;
 
 /// Work of a ramp made.
 const RAMP_WORK: u64 = 256;
@@ -155,10 +155,7 @@ impl Ramp {
         if let Some(found) = self.colours.get(index).copied().flatten() {
             return Ok(found);
         }
-        let [from, to] = self.ends.map(|end| i128::from(end.bits()));
-        let way = to.saturating_sub(from).saturating_mul(i128::from(step));
-        let moved = quotient(way, i128::from(RAMP_LAST)).unwrap_or_default();
-        let input = Fixed::from_bits(saturated(from.saturating_add(moved)));
+        let input = ramp_input(self.ends, step);
         self.function.evaluate(job, &[input], &mut self.values)?;
         let found = self.space.rgb(job, &self.values, self.intent)?;
         if let Some(slot) = self.colours.get_mut(index) {
@@ -218,6 +215,14 @@ fn background(job: &Job<'_>, common: &Common<'_>) -> Result<Option<[u16; 3]>, Pd
         return Ok(None);
     };
     common.space.rgb(job, &values, common.intent).map(Some)
+}
+
+/// The input at entry `step` of a ramp from one of `ends` to the other, where it takes its colour.
+pub(crate) fn ramp_input(ends: [Fixed; 2], step: i64) -> Fixed {
+    let [from, to] = ends.map(|end| i128::from(end.bits()));
+    let way = to.saturating_sub(from).saturating_mul(i128::from(step));
+    let moved = quotient(way, i128::from(RAMP_LAST)).unwrap_or_default();
+    Fixed::from_bits(saturated(from.saturating_add(moved)))
 }
 
 /// The values of the `Background` of the shading `owner` in `space` (8.7.4.3); none without one.

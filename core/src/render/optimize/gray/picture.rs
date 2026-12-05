@@ -8,11 +8,10 @@ use alloc::sync::Arc;
 use core::cell::Cell;
 
 use crate::PdfError;
-use crate::annotations::same;
 use crate::overlay::{Data, Dictionary, Object, Overlay};
 use crate::progress::Progress;
 use crate::render::colour::{self, Converter, Intent, Space, Spaces};
-use crate::render::data::{self, Resolved};
+use crate::render::data::{self, Resolved, Scope};
 use crate::render::fixed::{self, Fixed, quotient, saturated};
 use crate::render::function::{self, VALUES};
 use crate::render::image::{self, Unpacked};
@@ -20,16 +19,15 @@ use crate::render::interpret::content::Operations;
 use crate::render::interpret::{Run, inline};
 use crate::render::job::Job;
 use crate::render::optimize::gray::{
-    GRAY, defaulted, grey, rank, readable, run_on, scoped, space, standing, toned,
+    GRAY, Lazy, Resources, defaulted, grey, rank, readable, space, standing, toned,
 };
 use crate::render::optimize::resample::{
     Coding, JPEG_SIDE, Resampled, Shrink, Source, cheapest, coder, jpeg_quality, sample, soft,
     stride, zeroed,
 };
-use crate::render::optimize::walk::within;
 use crate::store::Objects;
 use crate::stream;
-use crate::writer::{Body, Make, Rewrite, digits, hex_digits, since, size};
+use crate::writer::{Body, Make, Rewrite, digits, external, hex_digits, since, size};
 
 /// The entries of an image that its samples coded again replace.
 const REPLACED: [&[u8]; 8] = [
@@ -165,7 +163,7 @@ struct Picture<'run> {
     /// Told of progress, and may cancel.
     progress: Option<&'run dyn Progress>,
     /// The resources that draw it.
-    resources: Object,
+    resources: Resources,
     /// How its samples are given.
     shape: Shape,
 }
@@ -598,12 +596,12 @@ fn appended(text: &mut String, key: &[u8], value: Object) {
 pub(super) fn change<'run>(
     run: &Rewrite<'run>,
     asked: (&Arc<Overlay>, Option<u8>, Option<[u32; 2]>),
-    (resources, intent, entries): (&Object, Intent, &Dictionary),
+    (resources, intent, entries): (&Resources, Intent, &Dictionary),
     data: &Data,
-    parent: Option<(&Object, &Object, Intent)>,
+    parent: Option<(&Object, &Resources, Intent)>,
 ) -> Result<Option<(Dictionary, Body<'run>)>, PdfError> {
     let made = converted(run, asked, (resources, intent, entries), data, parent)?;
-    if made.is_some() || parent.is_some() || matches!(*resources, Object::Null) {
+    if made.is_some() || parent.is_some() || matches!(*resources.object, Object::Null) {
         return Ok(made);
     }
     let image = Object::Stream(entries.clone(), data.clone());
@@ -624,7 +622,7 @@ pub(super) fn change<'run>(
 pub(super) fn colourful(
     run: &Rewrite<'_>,
     overlay: &Arc<Overlay>,
-    drawing: (&Object, Intent, &Dictionary),
+    drawing: (&Resources, Intent, &Dictionary),
     data: &Data,
 ) -> Result<bool, PdfError> {
     let image = Object::Stream(drawing.2.clone(), data.clone());
@@ -649,9 +647,9 @@ pub(super) fn colourful(
 fn converted<'run>(
     run: &Rewrite<'run>,
     asked: (&Arc<Overlay>, Option<u8>, Option<[u32; 2]>),
-    drawing: (&Object, Intent, &Dictionary),
+    drawing: (&Resources, Intent, &Dictionary),
     data: &Data,
-    parent: Option<(&Object, &Object, Intent)>,
+    parent: Option<(&Object, &Resources, Intent)>,
 ) -> Result<Option<(Dictionary, Body<'run>)>, PdfError> {
     let Some((made, body)) = turned(run, asked, drawing, data, parent)? else {
         return Ok(None);
@@ -683,9 +681,9 @@ fn converted<'run>(
 fn turned<'run>(
     run: &Rewrite<'run>,
     (overlay, quality, toward): (&Arc<Overlay>, Option<u8>, Option<[u32; 2]>),
-    drawing: (&Object, Intent, &Dictionary),
+    drawing: (&Resources, Intent, &Dictionary),
     data: &Data,
-    parent: Option<(&Object, &Object, Intent)>,
+    parent: Option<(&Object, &Resources, Intent)>,
 ) -> Result<Option<(Dictionary, Body<'run>)>, PdfError> {
     let kept = |made: Dictionary| (made, Body::Kept(data.clone()));
     let (mut recoding, values) = match planned(run, (overlay, toward), drawing, data, parent)? {
@@ -731,7 +729,7 @@ fn turned<'run>(
 fn turns(
     run: &Rewrite<'_>,
     overlay: &Arc<Overlay>,
-    drawing: (&Object, Intent, &Dictionary),
+    drawing: (&Resources, Intent, &Dictionary),
     data: &Data,
 ) -> Result<bool, PdfError> {
     let (recoding, values) = match planned(run, (overlay, None), drawing, data, None)? {
@@ -757,18 +755,19 @@ fn turns(
 fn planned(
     run: &Rewrite<'_>,
     (overlay, toward): (&Arc<Overlay>, Option<[u32; 2]>),
-    (resources, intent, entries): (&Object, Intent, &Dictionary),
+    (resources, intent, entries): (&Resources, Intent, &Dictionary),
     data: &Data,
-    parent: Option<(&Object, &Object, Intent)>,
+    parent: Option<(&Object, &Resources, Intent)>,
 ) -> Result<Option<Plan>, PdfError> {
     let objects = run.objects;
     let image = Object::Stream(entries.clone(), data.clone());
     let read = |key: &[u8]| run.overlay.entry(objects, &image, key);
-    let Some((own, masked, eight, sides)) = readable(described(&read))? else {
+    let Some((stencil, masked, eight, sides)) = readable(described(&read))? else {
         return Ok(None);
     };
     let listed = matches!(masked, Object::Array(_));
-    if !own {
+    // External data is not this stream's to change (7.3.8.2).
+    if stencil || external(objects, run.overlay, entries)? {
         return Ok(None);
     }
     let progress = run.progress;
@@ -791,7 +790,7 @@ fn planned(
     let (decided, keyed) = drawn(given, drawing, |inside| {
         let bare = listed && !veiled && matches!(channel, Some(None));
         let keyed = bare && readable(accepted(inside, &image))? == Some(true);
-        let decided = step(inside, (resources, &image), (jpx, keyed), parent)?;
+        let decided = step(inside, &image, (jpx, keyed), parent)?;
         Ok((decided, keyed))
     })?;
     let alone = |made: Dictionary| Ok(Some(Plan::Entries(made)));
@@ -845,7 +844,7 @@ fn planned(
 fn recoded<'run>(
     run: &Rewrite<'run>,
     asked: (&Arc<Overlay>, Option<u8>, Option<[u32; 2]>),
-    drawing: (&Object, Intent, &Dictionary),
+    drawing: (&Resources, Intent, &Dictionary),
     data: &Data,
     recoding: Recoding,
 ) -> Result<Option<Recoded<'run>>, PdfError> {
@@ -991,7 +990,7 @@ fn coded(
 /// read (7.4.9, 8.9.5). `progress` may cancel.
 fn extent(
     (objects, overlay, progress): (Objects<'_>, &Arc<Overlay>, Option<&dyn Progress>),
-    (resources, intent): (&Object, Intent),
+    (resources, intent): (&Resources, Intent),
     image: &Object,
 ) -> Result<Option<Extent>, PdfError> {
     let found = drawn((objects, overlay, progress), (resources, intent), |run| {
@@ -1005,7 +1004,7 @@ fn extent(
 /// and `intent`; none where it cannot be read (7.4.9, 8.9.5). `progress` may cancel.
 fn dimensions(
     given: (Objects<'_>, &Arc<Overlay>, Option<&dyn Progress>),
-    drawing: (&Object, Intent),
+    drawing: (&Resources, Intent),
     image: &Object,
 ) -> Result<Option<[u32; 2]>, PdfError> {
     let found = drawn(given, drawing, |run| {
@@ -1020,42 +1019,41 @@ fn dimensions(
 /// and `overlay` that paints nothing. `progress` may cancel.
 fn drawn<T, F>(
     (objects, overlay, progress): (Objects<'_>, &Arc<Overlay>, Option<&dyn Progress>),
-    (resources, intent): (&Object, Intent),
+    (resources, intent): (&Resources, Intent),
     task: F,
 ) -> Result<T, PdfError>
 where
     F: FnOnce(&mut Run<'_, '_>) -> Result<T, PdfError>,
 {
-    within(objects, overlay, progress, |job| {
-        run_on(job, resources, |run| {
+    resources.within((objects, overlay, progress), |job| {
+        resources.run(job, |run| {
             run.state.intent = intent;
             task(run)
         })
     })
 }
 
-/// Of the image whose entries `read` gives, references resolved: whether its data is its own
-/// and it no stencil mask, its `Mask`, whether its samples are of 8 bits, and its columns and
-/// rows, 0 for a side that cannot be read, which the renderer draws only JPEG and JPX data of,
-/// at its own size (7.3.8.2, 7.3.10, 7.4.9, 8.9.5, 8.9.6).
+/// Of the image whose entries `read` gives, references resolved: whether it is a stencil mask,
+/// its `Mask`, whether its samples are of 8 bits, and its columns and rows, 0 for a side that
+/// cannot be read, which the renderer draws only JPEG and JPX data of, at its own size (7.3.10,
+/// 7.4.9, 8.9.5, 8.9.6).
 fn described(
     read: &dyn Fn(&[u8]) -> Result<Object, PdfError>,
 ) -> Result<(bool, Object, bool, [u64; 2]), PdfError> {
-    let own = matches!(read(b"F")?, Object::Null)
-        && !matches!(read(b"ImageMask")?, Object::Boolean(true));
+    let stencil = matches!(read(b"ImageMask")?, Object::Boolean(true));
     let mask = read(b"Mask")?;
     let eight = matches!(read(b"BitsPerComponent")?, Object::Integer(8));
     let side = |key: &[u8]| -> Result<u64, PdfError> {
         Ok(image::floored(&read(key)?).map_or(0, u64::from))
     };
-    Ok((own, mask, eight, [side(b"Width")?, side(b"Height")?]))
+    Ok((stencil, mask, eight, [side(b"Width")?, side(b"Height")?]))
 }
 
 /// Whether the data of `image` of `objects` and `overlay`, drawn with `resources` and `intent`,
 /// is of `sides`, its dictionary's (7.4.9, 8.9.5). `progress` may cancel.
 fn matching(
     given: (Objects<'_>, &Arc<Overlay>, Option<&dyn Progress>),
-    drawing: (&Object, Intent),
+    drawing: (&Resources, Intent),
     image: &Object,
     sides: [u64; 2],
 ) -> Result<bool, PdfError> {
@@ -1218,7 +1216,7 @@ pub(super) fn inline(
     operations: &mut Operations<'_>,
     (deflates, quality, named): (bool, Option<u8>, Option<Intent>),
 ) -> Result<Option<Inline>, PdfError> {
-    let (dictionary, stored) = inline::taken(run, operations)?;
+    let (dictionary, stored, own) = inline::taken(run, operations)?;
     let job = run.job;
     let Some(entries) = data::pairs(&dictionary).cloned() else {
         return Ok(None);
@@ -1234,14 +1232,13 @@ pub(super) fn inline(
         .cloned()
         .collect();
     let image = Object::Stream(listed.clone(), Data::Bytes(Arc::clone(&held)));
-    let resources = run.scope.resources.value().clone();
     // Its colour key stays as an image `XObject`'s does (8.9.6.4).
     let keyed =
         data::items(given(b"Mask")).is_some() && readable(accepted(run, &image))? == Some(true);
     let source = (&held, &image);
-    let (stepped, values) = match step(run, (&resources, &image), (false, keyed), None)? {
+    let (stepped, values) = match step(run, &image, (false, keyed), None)? {
         Step::Keep | Step::Matte(_) => return Ok(None),
-        Step::Table(found) => return renamed(run, (&resources, named), entries, (found, source)),
+        Step::Table(found) => return renamed(run, (named, own), entries, (found, source)),
         // Its samples of 8 bits may take fewer bytes (8.9.5.2).
         Step::Values(found) => (None, Some(restated(entries, (&found, true), source))),
         Step::Combined(space, depth) => (Some((space, depth)), None),
@@ -1379,7 +1376,7 @@ fn free(run: &mut Run<'_, '_>, image: &Resolved, shown: bool) -> Result<Option<u
 /// mask the renderer reads (11.6.5.3). `progress` may cancel.
 fn softened(
     (objects, overlay, progress): (Objects<'_>, &Arc<Overlay>, Option<&dyn Progress>),
-    (resources, intent): (&Object, Intent),
+    (resources, intent): (&Resources, Intent),
     image: &Object,
 ) -> Result<bool, PdfError> {
     let found = drawn((objects, overlay, progress), (resources, intent), |run| {
@@ -1432,31 +1429,30 @@ fn keying(key: Key) -> Option<(Object, Object)> {
     Some((space, Object::Array(vec![value.clone(), value])))
 }
 
-/// What turning the soft mask `mask`, drawn with `resources` and `intent`, grey changes: its
-/// `Matte` grey, in the space of `parent`, its image, whose samples turn grey, the resources and
-/// intent that draw it, as the renderer reads its samples, or gone where the renderer ignores it
-/// there; the image not known, in the device space of as many components, of more than one
-/// (11.6.5.3).
+/// What turning the soft mask `mask`, drawn with the resources of `scope` and `intent`, grey
+/// changes: its `Matte` grey, in the space of `parent`, its image, whose samples turn grey, the
+/// resources and intent that draw it, as the renderer reads its samples, or gone where the
+/// renderer ignores it there; the image not known, in the device space of as many components, of
+/// more than one (11.6.5.3).
 fn matted(
     job: &Job<'_>,
-    (spaces, resources, intent): (&mut Spaces, &Object, Intent),
+    (spaces, scope, intent): (&mut Spaces, &Scope, Intent),
     mask: &Object,
-    parent: Option<(&Object, &Object, Intent)>,
+    parent: Option<(&Object, &Resources, Intent)>,
 ) -> Result<Step, PdfError> {
     let read = readable(function::numbers(job, mask, b"Matte"))?;
     let Some(values) = read.filter(|found| !found.is_empty()) else {
         return Ok(Step::Keep);
     };
     let Some((image, drawn, given)) = parent else {
-        let scope = scoped(job, resources)?;
-        let found = readable(colour::device(job, spaces, &scope, values.len()))?;
+        let found = readable(colour::device(job, spaces, scope, values.len()))?;
         let Some(space) = found.filter(|_space| values.len() > 1) else {
             return Ok(Step::Keep);
         };
         return Ok(toned(job, (&space, intent), &values)?
             .map_or(Step::Keep, |made| Step::Matte(Some(made))));
     };
-    let found = run_on(job, drawn, |run| {
+    let found = drawn.run(job, |run| {
         let made = data::made(run.job, image.clone(), None)?;
         let unpacked = image::unpacked(run, &made, false)?;
         // Of the sizes of their data, as the renderer reads them.
@@ -1523,44 +1519,27 @@ fn replaced(
 }
 
 /// The inline image of `entries`, `data` and `image`, drawn in `run`, its data staying, in
-/// `found`, its `Indexed` space grey, or by the name `resources` give that space where they turn
-/// their named spaces grey with `named`, its rendering intent: no default space, nor a name it
-/// would read as a device space (8.6.5.6, 8.9.7).
+/// `found`, its `Indexed` space grey, or by `own`, the name it gives that space, where the
+/// resources of `run` turn their named spaces grey with `named`, its rendering intent, and it names
+/// no default space (8.6.5.6, 8.9.7).
 fn renamed(
     run: &Run<'_, '_>,
-    (resources, named): (&Object, Option<Intent>),
+    (named, own): (Option<Intent>, Option<Vec<u8>>),
     entries: Dictionary,
     (found, (data, image)): (Object, (&Arc<[u8]>, &Object)),
 ) -> Result<Option<Inline>, PdfError> {
-    let job = run.job;
     let drawn = intent(run, image)?;
-    let mut space = found;
-    if named.is_some_and(|turned| rank(turned) == rank(drawn)) {
-        let given = data::stored(image, b"ColorSpace");
-        let listed = data::entry(job, resources, b"ColorSpace")?;
-        for pair in data::pairs(listed.value()).map_or(&[][..], Vec::as_slice) {
-            let spelled = matches!(
-                pair.0.as_slice(),
-                b"CMYK"
-                    | b"DefaultCMYK"
-                    | b"DefaultGray"
-                    | b"DefaultRGB"
-                    | b"DeviceCMYK"
-                    | b"DeviceGray"
-                    | b"DeviceRGB"
-                    | b"G"
-                    | b"I"
-                    | b"RGB"
-            );
-            if !spelled
-                && readable(data::resolve(job, &pair.1))?
-                    .is_some_and(|read| same(read.value(), given))
-            {
-                space = Object::Name(pair.0.clone());
-                break;
-            }
-        }
-    }
+    let spelled = |name: &Vec<u8>| {
+        matches!(
+            name.as_slice(),
+            b"DefaultCMYK" | b"DefaultGray" | b"DefaultRGB"
+        )
+    };
+    let usable = named.is_some_and(|turned| rank(turned) == rank(drawn));
+    let space = match own {
+        Some(name) if usable && !spelled(&name) => Object::Name(name),
+        Some(_) | None => found,
+    };
     Ok(Some(restated(entries, (&space, false), (data, image))))
 }
 
@@ -1633,7 +1612,7 @@ fn short(value: Object) -> Object {
 /// else none (8.9.6.4). `progress` may cancel.
 fn stays(
     (objects, overlay, progress): (Objects<'_>, &Arc<Overlay>, Option<&dyn Progress>),
-    (resources, intent): (&Object, Intent),
+    (resources, intent): (&Resources, Intent),
     image: &Object,
     keyed: bool,
 ) -> Result<Key, PdfError> {
@@ -1667,21 +1646,21 @@ fn sized(
     })
 }
 
-/// What turning `image`, drawn in `run` with `resources`, grey changes, as its colour space says,
-/// JPX data when `jpx`, a colour key masking it when `keyed`; of a soft mask of `parent`, its
-/// image, the resources and intent that draw it, where given, its matte alone, as the renderer
-/// reads its samples whatever its space (11.6.5.3).
+/// What turning `image`, drawn in `run`, grey changes, as its colour space says, JPX data when
+/// `jpx`, a colour key masking it when `keyed`; of a soft mask of `parent`, its image, the
+/// resources and intent that draw it, where given, its matte alone, as the renderer reads its
+/// samples whatever its space (11.6.5.3).
 fn step(
     run: &mut Run<'_, '_>,
-    (resources, image): (&Object, &Object),
+    image: &Object,
     (jpx, keyed): (bool, bool),
-    parent: Option<(&Object, &Object, Intent)>,
+    parent: Option<(&Object, &Resources, Intent)>,
 ) -> Result<Step, PdfError> {
     let job = run.job;
     let intent = intent(run, image)?;
-    let mut spaces = Spaces::default();
+    let scope = Rc::clone(&run.scope);
     if parent.is_some() {
-        return matted(job, (&mut spaces, resources, intent), image, parent);
+        return matted(job, (&mut run.caches.spaces, &scope, intent), image, parent);
     }
     let (found, name) = family(run, image)?;
     match name.as_deref() {
@@ -1689,14 +1668,17 @@ fn step(
         None if jpx && matches!(*found.value(), Object::Null) => Ok(Step::Samples),
         None => Ok(Step::Keep),
         // Unless a default space stands for it (8.6.5.6).
-        Some(b"DeviceGray") if !defaulted(job, &scoped(job, resources)?, &GRAY)? => {
-            matted(job, (&mut spaces, resources, intent), image, parent)
+        Some(b"DeviceGray") if !defaulted(job, &scope, &GRAY)? => {
+            matted(job, (&mut run.caches.spaces, &scope, intent), image, parent)
         }
-        Some(b"Indexed") => Ok(space(job, (&mut spaces, resources, intent), found.value())?
-            .map_or(Step::Keep, Step::Table)),
+        Some(b"Indexed") => {
+            let drawn = (&mut run.caches.spaces, &Lazy::read(scope), intent);
+            Ok(space(job, drawn, found.value())?.map_or(Step::Keep, Step::Table))
+        }
         Some(_) => {
             // Of a space that marks nothing, the renderer paints nothing: it stays (8.6.6.4).
-            let read = readable(colour::resolve(job, &mut spaces, &run.scope, &found))?;
+            let spaces = &mut run.caches.spaces;
+            let read = readable(colour::resolve(job, spaces, &run.scope, &found))?;
             if read.is_some_and(|given| !given.marks()) {
                 return Ok(Step::Keep);
             }

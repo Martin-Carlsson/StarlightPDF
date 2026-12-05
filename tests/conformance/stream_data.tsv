@@ -213,6 +213,10 @@ stream_data_bytes	tests/corpus/optimize/streams.pdf	saved	optimizations=Compress
 stream_data_file	tests/corpus/optimize/streams.pdf	saved	optimizations=CompressStreams	id=15 0	filter	ASCII85Decode FlateDecode
 stream_data_bytes	tests/corpus/optimize/streams.pdf	saved	optimizations=CompressStreams	id=15 0	47684f74235a5657402631426835344b7160596d365a573e353650713a463c436c2e2a28666038512745412d25456264727e3e
 stream_data_file	tests/corpus/optimize/streams.pdf	saved	optimizations=CompressStreams	id=15 0	47684f74235a5657402631426835344b7160596d365a573e353650713a463c436c2e2a28666038512745412d25456264727e3e
+# 7.3.7, 7.3.8.2: a stream whose F is null holds its data, as one without F: CompressStreams stores streams.pdf's last
+#   content stream, of no filter and F null, as FlateDecode
+stream_data_bytes	tests/corpus/optimize/streams.pdf	saved	optimizations=CompressStreams	id=16 0	filter	FlateDecode
+stream_data_file	tests/corpus/optimize/streams.pdf	saved	optimizations=CompressStreams	id=16 0	filter	FlateDecode
 # ISO 32000-2:2020, 14.3.2: CompressStreams leaves a metadata stream unfiltered, so that tools that do not read PDF
 #   still find its XMP
 stream_data_bytes	tests/corpus/optimize/metadata.pdf	saved	optimizations=CompressStreams	path=Metadata	filter	none
@@ -235,6 +239,30 @@ stream_data_bytes	tests/corpus/optimize/subset-truetype.pdf	saved	optimizations=
 stream_data_file	tests/corpus/optimize/subset-truetype.pdf	saved	optimizations=SubsetFonts	path=Pages/Kids/0/Resources/Font/F2/DescendantFonts/0/FontDescriptor/FontFile2	decode	find=534c5349472d4221	present
 stream_data_bytes	tests/corpus/optimize/subset-truetype.pdf	saved	optimizations=SubsetFonts	path=Pages/Kids/0/Resources/Font/F2/DescendantFonts/0/FontDescriptor/FontFile2	decode	find=534c5349472d4521	absent
 stream_data_file	tests/corpus/optimize/subset-truetype.pdf	saved	optimizations=SubsetFonts	path=Pages/Kids/0/Resources/Font/F2/DescendantFonts/0/FontDescriptor/FontFile2	decode	find=534c5349472d4521	absent
+# 7.3.7, 7.3.8.2, 9.9: so does a program whose F is null, which holds its data: F3 on page 2, a copy of F1 whose
+#   program's F is null, shows A
+stream_data_bytes	tests/corpus/optimize/subset-truetype.pdf	saved	optimizations=SubsetFonts	path=Pages/Kids/1/Resources/Font/F3/FontDescriptor/FontFile2	decode	find=534c5349472d4221	absent
+stream_data_file	tests/corpus/optimize/subset-truetype.pdf	saved	optimizations=SubsetFonts	path=Pages/Kids/1/Resources/Font/F3/FontDescriptor/FontFile2	decode	find=534c5349472d4221	absent
+# 7.3.10, 7.3.8.2, 9.9, 8.9.5, 8.7.4.5.3, 8.7.4.5.5: SubsetFonts, color_space=Gray and image_resolution=72 each save
+#   f-cycle.pdf, as a plain save does, keeping as they are its TrueType font program, its 16 x 16 RGB image drawn 4 pt
+#   square and its second content stream, whose F is 10 0 R, an object that is a reference to itself, so whose data may
+#   be external, and a type 4 mesh (page 2) and an axial shading (page 3) whose Function is 10 0 R: the program still
+#   holds glyph B, which no page shows; the content stream still paints blue; the image still holds its 768 bytes, whose
+#   SHA-256 (FIPS 180-4) is that of (16 i, 16 j, 128) for pixel i, j
+stream_data_bytes	tests/corpus/optimize/f-cycle.pdf	saved	optimizations=SubsetFonts	path=Pages/Kids/0/Resources/Font/F1/FontDescriptor/FontFile2	find=534c5349472d4221	present
+stream_data_file	tests/corpus/optimize/f-cycle.pdf	saved	optimizations=SubsetFonts	path=Pages/Kids/0/Resources/Font/F1/FontDescriptor/FontFile2	find=534c5349472d4221	present
+stream_data_bytes	tests/corpus/optimize/f-cycle.pdf	saved	color_space=Gray	path=Pages/Kids/0/Contents/1	30203020312072672031302037302032302032302072652066
+stream_data_file	tests/corpus/optimize/f-cycle.pdf	saved	color_space=Gray	path=Pages/Kids/0/Contents/1	30203020312072672031302037302032302032302072652066
+stream_data_bytes	tests/corpus/optimize/f-cycle.pdf	saved	color_space=Gray	path=Pages/Kids/0/Resources/XObject/Im0	sha256	bfcb11756a2aa4d7c155846681fe364d942f9e737991a1990981e7c2e331d71e
+stream_data_file	tests/corpus/optimize/f-cycle.pdf	saved	color_space=Gray	path=Pages/Kids/0/Resources/XObject/Im0	sha256	bfcb11756a2aa4d7c155846681fe364d942f9e737991a1990981e7c2e331d71e
+stream_data_bytes	tests/corpus/optimize/f-cycle.pdf	saved	image_resolution=72	path=Pages/Kids/0/Resources/XObject/Im0	sha256	bfcb11756a2aa4d7c155846681fe364d942f9e737991a1990981e7c2e331d71e
+stream_data_file	tests/corpus/optimize/f-cycle.pdf	saved	image_resolution=72	path=Pages/Kids/0/Resources/XObject/Im0	sha256	bfcb11756a2aa4d7c155846681fe364d942f9e737991a1990981e7c2e331d71e
+# 7.3.10, 11.6.5.3, 8.9.5: color_space=Gray and image_resolution=72 each keep as it is the soft mask of entry-cycle.pdf's
+#   image, whose ColorSpace is 8 0 R: its 256 bytes, each row 0 to 240 by 16, whose SHA-256 (FIPS 180-4) is this
+stream_data_bytes	tests/corpus/optimize/entry-cycle.pdf	saved	color_space=Gray	path=Pages/Kids/0/Resources/XObject/Im0/SMask	sha256	ad1d46a4353c2412493e184074c3dfb2e7407c6a93899ff8acee9d946c96048a
+stream_data_file	tests/corpus/optimize/entry-cycle.pdf	saved	color_space=Gray	path=Pages/Kids/0/Resources/XObject/Im0/SMask	sha256	ad1d46a4353c2412493e184074c3dfb2e7407c6a93899ff8acee9d946c96048a
+stream_data_bytes	tests/corpus/optimize/entry-cycle.pdf	saved	image_resolution=72	path=Pages/Kids/0/Resources/XObject/Im0/SMask	sha256	ad1d46a4353c2412493e184074c3dfb2e7407c6a93899ff8acee9d946c96048a
+stream_data_file	tests/corpus/optimize/entry-cycle.pdf	saved	image_resolution=72	path=Pages/Kids/0/Resources/XObject/Im0/SMask	sha256	ad1d46a4353c2412493e184074c3dfb2e7407c6a93899ff8acee9d946c96048a
 # 9.9: the same of CFF: a Type1C font showing A and C; a CIDFontType0C font whose charset gives CIDs 10 to 14 to glyphs
 #   A to E, showing CIDs 11 and 13 (Adobe Technical Note 5176, 13)
 stream_data_bytes	tests/corpus/optimize/subset-cff.pdf	saved	optimizations=SubsetFonts	path=Pages/Kids/0/Resources/Font/F1/FontDescriptor/FontFile3	decode	find=1c01411c00001c00001c0241	present
@@ -494,3 +522,16 @@ stream_data_file	tests/corpus/optimize/room-pages.pdf	decoded_limit=262144	saved
 #   first pixel's 32 inks, the bytes 1 to 32
 stream_data_bytes	tests/corpus/optimize/gray-short-tall.pdf	saved	color_space=Gray	path=Pages/Kids/0/Contents	decode	find=0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20	absent
 stream_data_file	tests/corpus/optimize/gray-short-tall.pdf	saved	color_space=Gray	path=Pages/Kids/0/Contents	decode	find=0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20	absent
+# 7.7.3.4, 7.8.3, 9.9: SubsetFonts keeps no glyph of subset-resources-page-object.pdf's F2, which page 2's resources,
+#   page 1's object, holding page 1's own resources, list but no text shows: no glyph signature SLHID- is left
+stream_data_bytes	tests/corpus/optimize/subset-resources-page-object.pdf	saved	optimizations=SubsetFonts	path=Pages/Kids/1/Resources/Font/F2/FontDescriptor/FontFile2	decode	find=534c4849442d	absent
+stream_data_file	tests/corpus/optimize/subset-resources-page-object.pdf	saved	optimizations=SubsetFonts	path=Pages/Kids/1/Resources/Font/F2/FontDescriptor/FontFile2	decode	find=534c4849442d	absent
+# 7.10.5.1, 8.7.4.5.3: color_space=Gray turns the PostScript function of the axial shading in DeviceRGB of page 7 of
+#   gray-function-outputs.pdf, a grey wave of 5 periods, into a PostScript one
+stream_data_bytes	tests/corpus/optimize/gray-function-outputs.pdf	saved	color_space=Gray	path=Pages/Kids/6/Resources/Shading/S/Function	decode	prefix=7b	present
+stream_data_file	tests/corpus/optimize/gray-function-outputs.pdf	saved	color_space=Gray	path=Pages/Kids/6/Resources/Shading/S/Function	decode	prefix=7b	present
+# 7.10.2, 8.7.4.5.3, 10.4.2.2: color_space=Gray samples the grey of the first of page 6's axial shadings in
+#   gray-sampled.pdf, through 256 RGB samples over the Domain [0 0.00001], at those samples: its function begins with
+#   0.3 r + 0.59 g + 0.11 b of the first two, (128 235 243) and (132 237 241), as 16-bit samples
+stream_data_bytes	tests/corpus/optimize/gray-sampled.pdf	saved	color_space=Gray	path=Pages/Kids/5/Resources/Shading/S0/Function	decode	prefix=cc93cebf	present
+stream_data_file	tests/corpus/optimize/gray-sampled.pdf	saved	color_space=Gray	path=Pages/Kids/5/Resources/Shading/S0/Function	decode	prefix=cc93cebf	present

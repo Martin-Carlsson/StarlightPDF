@@ -14,6 +14,8 @@ static COUNTING: Counting = Counting;
 thread_local! {
     /// The thread's bytes allocated since [`peak`] started and their peak.
     static HELD: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+    /// The thread's bytes allocated since [`allocated`] started.
+    static TOTAL: Cell<usize> = const { Cell::new(0) };
 }
 
 /// [`System`], counting allocations on the allocating thread.
@@ -73,6 +75,7 @@ fn grow(size: usize) {
         let now = current.saturating_add(size);
         held.set((now, top.max(now)));
     });
+    let _counted = TOTAL.try_with(|total| total.set(total.get().saturating_add(size)));
 }
 
 /// Removes `size` bytes from the thread's count.
@@ -93,6 +96,17 @@ where
     let result = work();
     let (_, top) = HELD.get();
     (result, top)
+}
+
+/// Runs `work` and returns its result and the bytes it allocated on this thread in all, each
+/// reallocation counting its new size.
+pub fn allocated<F, T>(work: F) -> (T, usize)
+where
+    F: FnOnce() -> T,
+{
+    TOTAL.set(0);
+    let result = work();
+    (result, TOTAL.get())
 }
 
 /// Adler-32 sums `(A, B)` after `count` copies of `byte` follow sums `state` (RFC 1950, 8.2):

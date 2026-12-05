@@ -141,7 +141,10 @@ def read_object(document: starlightpdf.Document, given: dict[str, str]) -> str:
 
 
 def reached(document: starlightpdf.Document, path: str) -> Ref:
-    """Return the reference `path`, keys and indices from the catalog, reaches."""
+    """Return the reference `path`, keys and indices from the catalog, reaches.
+
+    A reference to a reference at its end is followed (7.3.10), eight at most.
+    """
     catalog = document.catalog
     value: Obj | None = Ref(catalog.number, catalog.generation)
     for step in path.split("/"):
@@ -157,6 +160,11 @@ def reached(document: starlightpdf.Document, path: str) -> Ref:
     if not isinstance(value, Ref):
         msg = f"path {path}: no reference at its end"
         raise TypeError(msg)
+    for _ in range(8):
+        held = object_at(document, value)
+        if not isinstance(held, Ref):
+            break
+        value = held
     return value
 
 
@@ -905,16 +913,22 @@ def compared(made: starlightpdf.Source, options: list[str], expected: str) -> st
 
     `same` or `same~T`: every channel of every pixel within T (default 0) of the
     source's; `grey~T`: every pixel grey and within T of the source's rendered grey
-    (10.4.2.2). Gives `expected` when it holds, else what differs.
+    (10.4.2.2); an error code's name: as `same`. Gives `expected`, `same` for a code,
+    when it holds, else what differs.
     """
+    code = re.fullmatch("[A-Z][A-Za-z]*", expected) is not None
+    if not code and not re.fullmatch("same(?:~[0-9]+)?|grey~[0-9]+", expected):
+        msg = f"bad expected value {expected!r}"
+        raise ValueError(msg)
+    holds = "same" if code else expected
     own = {"resolution", "saved", "usage"}
     ours = [arg for arg in options if arg.partition("=")[0] in own]
     chosen = render_options(parse(ours, own, set()))
     others = [arg for arg in options if arg.partition("=")[0] not in own]
     given = parse(others, OPEN | SAVE | {"set_title"}, set())
-    mode, _, allowed = expected.partition("~")
-    tolerance = int(allowed) if "~" in expected else 0
-    if not 0 <= tolerance <= MOST_TOLERANCE:
+    mode, _, allowed = holds.partition("~")
+    tolerance = int(allowed) if allowed else 0
+    if tolerance > MOST_TOLERANCE:
         msg = f"bad expected value {expected!r}"
         raise ValueError(msg)
     grey = mode == "grey"
@@ -951,7 +965,7 @@ def compared(made: starlightpdf.Source, options: list[str], expected: str) -> st
             faults.append(f"page {index}: {coloured} not grey")
         if differ:
             faults.append(f"page {index}: {differ} differ by up to {most}")
-    return "; ".join(faults) or expected
+    return "; ".join(faults) or holds
 
 
 def every_page(
@@ -2052,6 +2066,13 @@ def failures(suites: list[tuple[str, str]]) -> set[str]:
     raise AssertionError(msg)
 
 
+# A saved render case, passing when it expects `same`.
+SAVED_RENDER = (
+    "render_bytes\ttests/corpus/optimize/objects.pdf\tsaved\t"
+    "optimizations=ObjectStreams"
+)
+
+
 class Conformance(unittest.TestCase):
     """The suite and the runner."""
 
@@ -2117,3 +2138,15 @@ class Conformance(unittest.TestCase):
         """A CR LF suite passes as its LF form does."""
         text = "# c\r\nheader_version\ttests/corpus/header/version-1.7.pdf\t1.7\r\n"
         run([("s.tsv", text)])
+
+    def test_saved_render_expecting_a_code_fails(self) -> None:
+        """A saved render case expecting a code fails where expecting same passes."""
+        run([("s.tsv", f"{SAVED_RENDER}\tsame\n")])
+        with self.assertRaises(SuiteError):
+            run([("s.tsv", f"{SAVED_RENDER}\tLimitExceeded\n")])
+
+    def test_saved_render_with_a_bad_expected_value_fails(self) -> None:
+        """A saved render case with a bad expected value fails where same passes."""
+        run([("s.tsv", f"{SAVED_RENDER}\tsame\n")])
+        with self.assertRaises(SuiteError):
+            run([("s.tsv", f"{SAVED_RENDER}\tsmae\n")])

@@ -12,7 +12,7 @@ mod geometry;
 mod image;
 mod interpret;
 mod job;
-mod lent;
+pub(crate) mod lent;
 mod math;
 pub(crate) mod optimize;
 mod output;

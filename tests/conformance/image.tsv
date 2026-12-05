@@ -292,3 +292,7 @@ image_file	tests/corpus/optimize/room-resources.pdf	decoded_limit=4194304	saved	
 #   object stream decoding to 101,808 bytes, and page 2's indirect Resources list 600 font names
 image_bytes	tests/corpus/optimize/room-pages.pdf	decoded_limit=262144	saved	image_resolution=72	name=Im1	index=1	read=size	10 10
 image_file	tests/corpus/optimize/room-pages.pdf	decoded_limit=262144	saved	image_resolution=72	name=Im1	index=1	read=size	10 10
+# 8.7.3.1 (Table 75), 7.4.8: image_quality=50 re-encodes as JPEG the 64 x 64 8-bit RGB image on page 2 of
+#   images-quality-doubt.pdf, though page 1 fills with a tiling pattern lacking the Resources it requires
+image_bytes	tests/corpus/optimize/images-quality-doubt.pdf	saved	image_quality=50	name=Im1	index=1	read=filter	DCTDecode
+image_file	tests/corpus/optimize/images-quality-doubt.pdf	saved	image_quality=50	name=Im1	index=1	read=filter	DCTDecode

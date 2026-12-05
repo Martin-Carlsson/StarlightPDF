@@ -5,7 +5,7 @@ use alloc::rc::Rc;
 use std::sync::OnceLock;
 
 use crate::PdfError;
-use crate::render::colour::{Convert, Intent};
+use crate::render::colour::{Convert, Intent, SPACE_SIZE, Spaces};
 use crate::render::fixed::{Fixed, quotient, saturated};
 use crate::render::function::{elementary, room};
 use crate::render::job::Job;
@@ -82,6 +82,22 @@ pub(super) struct Linear {
 }
 
 impl Convert for Calibrated {
+    fn bytes(&self, beside: &Spaces) -> u64 {
+        self.curves.iter().fold(0, |sum, curve| {
+            if beside.keeps(|spaces| {
+                spaces
+                    .curves
+                    .entries()
+                    .values()
+                    .any(|found| Rc::ptr_eq(found, curve))
+            }) {
+                sum
+            } else {
+                sum.saturating_add(curve.bytes()).saturating_add(SPACE_SIZE)
+            }
+        })
+    }
+
     fn rgb(&self, _job: &Job<'_>, values: &[Fixed], _intent: Intent) -> Result<[u16; 3], PdfError> {
         let mut held = [0_i64; 3];
         for ((slot, &value), curve) in held.iter_mut().zip(values).zip(&self.curves) {
@@ -92,6 +108,10 @@ impl Convert for Calibrated {
 }
 
 impl Convert for Lab {
+    fn bytes(&self, _beside: &Spaces) -> u64 {
+        0
+    }
+
     fn rgb(&self, job: &Job<'_>, values: &[Fixed], _intent: Intent) -> Result<[u16; 3], PdfError> {
         job.spend(LAB_WORK)?;
         let mut held = [0_i64; 3];

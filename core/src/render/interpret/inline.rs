@@ -22,10 +22,12 @@ const PLAUSIBLE: usize = 64;
 /// The bytes looked ahead.
 const WINDOW: usize = 256;
 
-/// What reading an inline image gives its dictionary, its data as stored and whether its colour
-/// space is known.
-type Take<'take> =
-    dyn FnMut(&mut Run<'_, '_>, &Object, &mut dyn Pull, bool) -> Result<(), PdfError> + 'take;
+/// What [`taken`] gives.
+type Taken = (Object, Vec<u8>, Option<Vec<u8>>);
+
+/// What [`read`] gives an inline image.
+type Take<'take> = dyn FnMut(&mut Run<'_, '_>, &Object, &mut dyn Pull, bool, Option<&[u8]>) -> Result<(), PdfError>
+    + 'take;
 
 /// An inline image's data as stored, pulled from the content.
 struct Data<'reader, 'data> {
@@ -159,13 +161,17 @@ pub(crate) fn draw(
     run: &mut Run<'_, '_>,
     operations: &mut content::Operations<'_>,
 ) -> Result<(), PdfError> {
-    read(run, operations, &mut |drawn, dictionary, data, known| {
-        if known && drawn.hidden == 0 {
-            image::draw_inline(drawn, dictionary, data)
-        } else {
-            Ok(())
-        }
-    })
+    read(
+        run,
+        operations,
+        &mut |drawn, dictionary, data, known, _named| {
+            if known && drawn.hidden == 0 {
+                image::draw_inline(drawn, dictionary, data)
+            } else {
+                Ok(())
+            }
+        },
+    )
 }
 
 /// Passes over the image after `BI`, drawing nothing, and leaves the content after its `EI`.
@@ -173,37 +179,44 @@ pub(crate) fn pass(
     run: &mut Run<'_, '_>,
     operations: &mut content::Operations<'_>,
 ) -> Result<(), PdfError> {
-    read(run, operations, &mut |_run, _dictionary, _data, _known| {
-        Ok(())
-    })
+    read(
+        run,
+        operations,
+        &mut |_run, _dictionary, _data, _known, _named| Ok(()),
+    )
 }
 
-/// Takes the image after `BI`: its dictionary, without a colour space that cannot be read, and
-/// its data as stored; leaves the content after its `EI`.
+/// Takes the image after `BI` as [`read`] does, its data whole, without a colour space that
+/// cannot be read.
 pub(crate) fn taken(
     run: &mut Run<'_, '_>,
     operations: &mut content::Operations<'_>,
-) -> Result<(Object, Vec<u8>), PdfError> {
+) -> Result<Taken, PdfError> {
     let mut found = None;
-    read(run, operations, &mut |reading, dictionary, data, _known| {
-        let job = reading.job;
-        let (mut held, mut buffer) = (Vec::new(), [0; WINDOW]);
-        loop {
-            let count = data.pull(&mut buffer)?;
-            if count == 0 {
-                break;
+    read(
+        run,
+        operations,
+        &mut |reading, dictionary, data, _known, named| {
+            let job = reading.job;
+            let (mut held, mut buffer) = (Vec::new(), [0; WINDOW]);
+            loop {
+                let count = data.pull(&mut buffer)?;
+                if count == 0 {
+                    break;
+                }
+                job.reserve(u64::try_from(held.len().saturating_add(count)).unwrap_or(u64::MAX))?;
+                held.extend_from_slice(buffer.get(..count).unwrap_or_default());
             }
-            job.reserve(u64::try_from(held.len().saturating_add(count)).unwrap_or(u64::MAX))?;
-            held.extend_from_slice(buffer.get(..count).unwrap_or_default());
-        }
-        found = Some((dictionary.clone(), held));
-        Ok(())
-    })?;
+            found = Some((dictionary.clone(), held, named.map(<[u8]>::to_vec)));
+            Ok(())
+        },
+    )?;
     found.ok_or_else(|| run.job.objects.malformed())
 }
 
-/// Reads the image after `BI`, giving `with` its dictionary, its data as stored and whether its
-/// colour space is known, and leaves the content after its `EI`.
+/// Reads the image after `BI`, giving `with` its dictionary, its data as stored, whether its
+/// colour space is known and the name of the resource it is, where one, and leaves the content
+/// after its `EI`.
 fn read(
     run: &mut Run<'_, '_>,
     operations: &mut content::Operations<'_>,
@@ -232,7 +245,7 @@ fn read(
         let _space: usize = reader.take(&mut [0])?;
     }
     let mut dictionary = Object::Dictionary(entries);
-    let mut known = true;
+    let (mut known, mut resource) = (true, None);
     if let Some(Object::Name(name)) = dictionary.get(b"ColorSpace")
         && !matches!(
             name.as_slice(),
@@ -243,7 +256,10 @@ fn read(
             .and_then(|named| named.map(|space| space.small(job)).transpose());
         let message = "an inline image's colour space cannot be read";
         match job.tolerate(found, "8.9.7", message)? {
-            Some(Some(space)) => dictionary.set(b"ColorSpace", Some(space)),
+            Some(Some(space)) => {
+                dictionary.set(b"ColorSpace", Some(space));
+                resource = Some(name);
+            }
             Some(None) => {
                 job.warn("7.8.3", "a colour space is missing")?;
                 known = false;
@@ -266,7 +282,7 @@ fn read(
         reader,
         spend: &spend,
     };
-    let drawn = with(run, &dictionary, &mut data, known);
+    let drawn = with(run, &dictionary, &mut data, known, resource.as_deref());
     // Whatever became of the image, content starts after it.
     if let Err(error) = drawn.as_ref()
         && error.code() != ErrorCode::Malformed

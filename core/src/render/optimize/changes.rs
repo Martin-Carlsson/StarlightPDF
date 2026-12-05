@@ -85,7 +85,12 @@ impl Changes {
                 Some(images) => images.size(run, olds, entries)?,
                 None => None,
             };
-            if let Some((greyed, body)) = found.change(run, olds, (entries, data), to)? {
+            let changed = match found.change(run, olds, (entries, data), to) {
+                // One whose entries refer on without end stays as it is (7.3.10).
+                Err(error) if error.is_unended() => None,
+                other => other?,
+            };
+            if let Some((greyed, body)) = changed {
                 let space = greyed
                     .iter()
                     .find(|pair| pair.0 == b"ColorSpace")

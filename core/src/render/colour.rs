@@ -5,7 +5,7 @@ mod icc;
 
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
-use core::slice;
+use core::{mem, slice};
 
 use crate::overlay::Object;
 use crate::render::data::{self, Category, Resolved, Scope};
@@ -13,7 +13,7 @@ use crate::render::fixed::{Fixed, quotient, saturated};
 use crate::render::function::{self, Function, VALUES, room};
 use crate::render::job::Job;
 use crate::render::lent::{Clear, Yielding};
-use crate::{PdfError, pull};
+use crate::{ErrorCode, PdfError, pull};
 
 /// The bytes the caches hold.
 const CACHE: u64 = 0x10_0000;
@@ -122,7 +122,12 @@ pub(crate) struct Space {
 
 /// A count of bytes held.
 #[derive(Default)]
-struct Held(u64);
+struct Held {
+    /// All.
+    bytes: u64,
+    /// Of entries larger than [`CACHE`] alone, where those stay as smaller ones go.
+    large: u64,
+}
 
 /// Profiles by number and components; `None` when unusable.
 type Profiles = BTreeMap<(u32, usize), Option<Rc<icc::Profile>>>;
@@ -136,6 +141,12 @@ pub(crate) struct Spaces {
     functions: Yielding<BTreeMap<u32, Rc<Function>>>,
     /// The bytes the caches hold, reset as they give way.
     held: Yielding<Held>,
+    /// Keeping as Gray's caches do: an entry larger than [`CACHE`] alone stays as smaller ones
+    /// go, and what is held elsewhere stays, as dropping it frees nothing.
+    keeping: bool,
+    /// The caches kept from one job to the next, read first, which keep what these read as their
+    /// job ends.
+    kept: Option<Rc<Self>>,
     /// Profiles by number and components; `None` when unusable.
     profiles: Yielding<Profiles>,
 }
@@ -153,11 +164,29 @@ struct Whole;
 
 /// What turns a colour within its ranges into RGB.
 trait Convert {
+    /// The bytes it holds beside its space but what `beside`, keeping, holds, as counted while
+    /// alive.
+    fn bytes(&self, beside: &Spaces) -> u64;
+
     /// The colour `values` in RGB with `intent`.
     fn rgb(&self, job: &Job<'_>, values: &[Fixed], intent: Intent) -> Result<[u16; 3], PdfError>;
 }
 
 impl Convert for Based {
+    fn bytes(&self, beside: &Spaces) -> u64 {
+        if beside.keeps(|spaces| {
+            spaces.profiles.entries().values().any(|found| {
+                found
+                    .as_ref()
+                    .is_some_and(|kept| Rc::ptr_eq(kept, &self.profile))
+            })
+        }) {
+            0
+        } else {
+            self.profile.bytes().saturating_add(SPACE_SIZE)
+        }
+    }
+
     fn rgb(&self, job: &Job<'_>, values: &[Fixed], intent: Intent) -> Result<[u16; 3], PdfError> {
         job.spend(self.profile.work())?;
         let plain = [Fixed::default(), Fixed::from_i64(1)];
@@ -175,6 +204,10 @@ impl Convert for Based {
 }
 
 impl Convert for Cmyk {
+    fn bytes(&self, _beside: &Spaces) -> u64 {
+        0
+    }
+
     fn rgb(&self, job: &Job<'_>, values: &[Fixed], _intent: Intent) -> Result<[u16; 3], PdfError> {
         let Some(&[cyan, magenta, yellow, black]) = values.first_chunk::<4>() else {
             return Err(job.objects.malformed());
@@ -185,12 +218,22 @@ impl Convert for Cmyk {
 }
 
 impl Convert for Gray {
+    fn bytes(&self, _beside: &Spaces) -> u64 {
+        0
+    }
+
     fn rgb(&self, _job: &Job<'_>, values: &[Fixed], _intent: Intent) -> Result<[u16; 3], PdfError> {
         Ok([values.first().copied().unwrap_or_default().unit(); 3])
     }
 }
 
 impl Convert for Indexed {
+    fn bytes(&self, beside: &Spaces) -> u64 {
+        u64::try_from(self.table.len())
+            .unwrap_or(u64::MAX)
+            .saturating_add(self.base.bytes(beside))
+    }
+
     fn rgb(&self, job: &Job<'_>, values: &[Fixed], intent: Intent) -> Result<[u16; 3], PdfError> {
         let half = Fixed::from_bits(0x8000_0000);
         let index = values
@@ -219,6 +262,10 @@ impl Convert for Indexed {
 }
 
 impl Convert for Rgb {
+    fn bytes(&self, _beside: &Spaces) -> u64 {
+        0
+    }
+
     fn rgb(&self, job: &Job<'_>, values: &[Fixed], _intent: Intent) -> Result<[u16; 3], PdfError> {
         let found = values
             .first_chunk::<3>()
@@ -228,6 +275,21 @@ impl Convert for Rgb {
 }
 
 impl Convert for Tinted {
+    fn bytes(&self, beside: &Spaces) -> u64 {
+        let tint = if beside.keeps(|spaces| {
+            spaces
+                .functions
+                .entries()
+                .values()
+                .any(|found| Rc::ptr_eq(found, &self.tint))
+        }) {
+            0
+        } else {
+            self.tint.bytes()
+        };
+        self.alternate.bytes(beside).saturating_add(tint)
+    }
+
     fn rgb(&self, job: &Job<'_>, values: &[Fixed], intent: Intent) -> Result<[u16; 3], PdfError> {
         let mut held = [Fixed::default(); VALUES];
         self.tint.evaluate(job, values, &mut held)?;
@@ -236,6 +298,10 @@ impl Convert for Tinted {
 }
 
 impl Convert for Whole {
+    fn bytes(&self, _beside: &Spaces) -> u64 {
+        0
+    }
+
     fn rgb(&self, _job: &Job<'_>, values: &[Fixed], _intent: Intent) -> Result<[u16; 3], PdfError> {
         let tint = values.first().copied().unwrap_or_default();
         Ok([Fixed::from_i64(1).minus(tint).unit(); 3])
@@ -528,11 +594,7 @@ impl Resolver<'_, '_> {
     /// Counts `space`, whose table has `bytes`.
     fn kept(&self, space: Space, bytes: u64) -> Result<Rc<Space>, PdfError> {
         let shared = Rc::new(space);
-        let size = SPACE_SIZE.saturating_add(bytes).saturating_add(
-            u64::try_from(shared.ranges.len())
-                .unwrap_or(0)
-                .saturating_mul(24),
-        );
+        let size = shared.own().saturating_add(bytes);
         self.job.lend(&shared, size)?;
         Ok(shared)
     }
@@ -608,6 +670,12 @@ impl Resolver<'_, '_> {
 }
 
 impl Space {
+    /// The bytes it holds, with what it converts through but what `beside`, keeping, holds, as
+    /// counted while alive.
+    pub(crate) fn bytes(&self, beside: &Spaces) -> u64 {
+        self.own().saturating_add(self.kind.bytes(beside))
+    }
+
     /// Its components.
     pub(crate) const fn components(&self) -> usize {
         self.ranges.len()
@@ -652,6 +720,14 @@ impl Space {
         }
     }
 
+    /// The bytes it holds beside what it converts through: its ranges and the rest.
+    fn own(&self) -> u64 {
+        u64::try_from(self.ranges.len())
+            .unwrap_or(0)
+            .saturating_mul(24)
+            .saturating_add(SPACE_SIZE)
+    }
+
     /// The colour `values` in RGB with `intent`.
     pub(crate) fn rgb(
         &self,
@@ -674,15 +750,30 @@ impl Space {
 
 impl Clear for Held {
     fn clear(&mut self) {
-        self.0 = 0;
+        *self = Self::default();
     }
 }
 
 impl Spaces {
+    /// Caches keeping as Gray's do, reading those `kept` first.
+    pub(crate) fn beside(kept: &Rc<Self>) -> Self {
+        Self {
+            kept: Some(Rc::clone(kept)),
+            ..Self::keeping()
+        }
+    }
+
+    /// The bytes its caches hold.
+    pub(crate) fn bytes(&self) -> u64 {
+        self.held.entries().bytes
+    }
+
     /// The curve of `gamma`.
     fn curve(&mut self, job: &Job<'_>, gamma: Fixed) -> Result<Rc<cie::Curve>, PdfError> {
-        if let Some(found) = self.curves.entries().get(&gamma.bits()) {
-            return Ok(Rc::clone(found));
+        if let Some(found) =
+            self.found(|spaces| spaces.curves.entries().get(&gamma.bits()).cloned())
+        {
+            return Ok(found);
         }
         let made = Rc::new(cie::Curve::power(job, gamma)?);
         let size = made.bytes().saturating_add(SPACE_SIZE);
@@ -696,10 +787,43 @@ impl Spaces {
         Ok(made)
     }
 
+    /// Drops the entries larger than [`CACHE`] where `large`, else the others, that nothing else
+    /// holds.
+    fn evict(&self, large: bool) {
+        let curves = unheld(&mut self.curves.entries_mut(), large, |curve| {
+            (curve_size(curve), Rc::strong_count(curve))
+        });
+        let tints = unheld(&mut self.functions.entries_mut(), large, |tint| {
+            (tint.bytes(), Rc::strong_count(tint))
+        });
+        let profiles = unheld(&mut self.profiles.entries_mut(), large, |found| {
+            (
+                profile_size(found.as_ref()),
+                found.as_ref().map_or(1, Rc::strong_count),
+            )
+        });
+        let freed = curves.saturating_add(tints).saturating_add(profiles);
+        let mut held = self.held.entries_mut();
+        held.bytes = held.bytes.saturating_sub(freed);
+        if large {
+            held.large = held.large.saturating_sub(freed);
+        }
+    }
+
+    /// What `get` finds in the caches kept, else in these.
+    fn found<T, F>(&self, get: F) -> Option<T>
+    where
+        F: Fn(&Self) -> Option<T>,
+    {
+        self.kept.as_deref().and_then(&get).or_else(|| get(self))
+    }
+
     /// The tint transformation `value`.
     fn function(&mut self, job: &Job<'_>, value: &Resolved) -> Result<Rc<Function>, PdfError> {
         let key = value.id().map(|id| id.number);
-        if let Some(found) = key.and_then(|number| self.functions.entries().get(&number).cloned()) {
+        if let Some(found) = key.and_then(|number| {
+            self.found(|spaces| spaces.functions.entries().get(&number).cloned())
+        }) {
             return Ok(found);
         }
         let made = Function::read(job, value)?;
@@ -715,17 +839,74 @@ impl Spaces {
         Ok(made)
     }
 
+    /// Has the caches kept keep what these read but they hold, as their job ends: they count it
+    /// from then.
+    pub(crate) fn join(&mut self) {
+        let Some(kept) = self.kept.take() else {
+            return;
+        };
+        for (key, curve) in mem::take(&mut *self.curves.entries_mut()) {
+            kept.take_in(&kept.curves, key, curve_size(&curve), curve);
+        }
+        for (key, tint) in mem::take(&mut *self.functions.entries_mut()) {
+            kept.take_in(&kept.functions, key, tint.bytes(), tint);
+        }
+        for (key, found) in mem::take(&mut *self.profiles.entries_mut()) {
+            kept.take_in(&kept.profiles, key, profile_size(found.as_ref()), found);
+        }
+    }
+
+    /// Makes room for `size` as Gray's caches do: an entry larger than [`CACHE`] alone in place
+    /// of the larger ones before, a smaller one in place of the smaller ones where they would pass
+    /// it; what is held elsewhere stays.
+    fn keep_room(&self, size: u64) {
+        let large = size > CACHE;
+        let (all, larger) = {
+            let held = self.held.entries();
+            (held.bytes, held.large)
+        };
+        let full = all.saturating_sub(larger).saturating_add(size) > CACHE;
+        if (large && larger > 0) || (!large && full) {
+            self.evict(large);
+        }
+        let mut held = self.held.entries_mut();
+        held.bytes = held.bytes.saturating_add(size);
+        if large {
+            held.large = held.large.saturating_add(size);
+        }
+    }
+
+    /// Caches keeping as Gray's do.
+    pub(crate) fn keeping() -> Self {
+        Self {
+            keeping: true,
+            ..Self::default()
+        }
+    }
+
+    /// Whether, keeping, it or the caches kept hold what `found` finds.
+    fn keeps<F>(&self, found: F) -> bool
+    where
+        F: Fn(&Self) -> bool,
+    {
+        self.keeping && self.found(|spaces| found(spaces).then_some(())).is_some()
+    }
+
     /// Makes room in the caches for `size`; one item alone may be larger.
     fn make_room(&mut self, job: &Job<'_>, size: u64) {
         self.held.offer(job);
+        if self.keeping {
+            self.keep_room(size);
+            return;
+        }
         let mut held = self.held.entries_mut();
-        if held.0.saturating_add(size) > CACHE {
+        if held.bytes.saturating_add(size) > CACHE {
             self.curves.entries_mut().clear();
             self.functions.entries_mut().clear();
             self.profiles.entries_mut().clear();
-            held.0 = 0;
+            held.bytes = 0;
         }
-        held.0 = held.0.saturating_add(size);
+        held.bytes = held.bytes.saturating_add(size);
     }
 
     /// The profile of `components` in `stream`; `None` when unusable, which is warned.
@@ -736,7 +917,9 @@ impl Spaces {
         components: usize,
     ) -> Result<Option<Rc<icc::Profile>>, PdfError> {
         let key = stream.id().map(|id| (id.number, components));
-        if let Some(found) = key.and_then(|known| self.profiles.entries().get(&known).cloned()) {
+        if let Some(found) = key
+            .and_then(|known| self.found(|spaces| spaces.profiles.entries().get(&known).cloned()))
+        {
             return Ok(found);
         }
         let read = data::start(job, stream, PROFILE).and_then(|(bytes, ended)| {
@@ -762,6 +945,55 @@ impl Spaces {
         }
         Ok(made)
     }
+
+    /// Drops the entries nothing else holds.
+    pub(crate) fn release(&self) {
+        self.evict(true);
+        self.evict(false);
+    }
+
+    /// Keeps `value` of `size` bytes as `key` of `entries`, of its caches, where they hold none.
+    fn take_in<K, V>(&self, entries: &Yielding<BTreeMap<K, V>>, key: K, size: u64, value: V)
+    where
+        K: Ord,
+    {
+        if entries.entries().contains_key(&key) {
+            return;
+        }
+        self.keep_room(size);
+        let _none: Option<V> = entries.entries_mut().insert(key, value);
+    }
+}
+
+/// The bytes a cache counts of `curve`.
+fn curve_size(curve: &cie::Curve) -> u64 {
+    curve.bytes().saturating_add(SPACE_SIZE)
+}
+
+/// The bytes a cache counts of a profile `found`, none where unusable.
+fn profile_size(found: Option<&Rc<icc::Profile>>) -> u64 {
+    found
+        .map_or(0, |profile| profile.bytes())
+        .saturating_add(SPACE_SIZE)
+}
+
+/// Drops from `entries` those larger than [`CACHE`] where `large`, else the others, that nothing
+/// else holds, as `weigh` gives their bytes and holders; the bytes they held.
+fn unheld<K, V, F>(entries: &mut BTreeMap<K, V>, large: bool, weigh: F) -> u64
+where
+    K: Ord,
+    F: Fn(&V) -> (u64, usize),
+{
+    let mut freed = 0_u64;
+    entries.retain(|_key, found| {
+        let (bytes, holders) = weigh(found);
+        let goes = holders == 1 && (bytes > CACHE) == large;
+        if goes {
+            freed = freed.saturating_add(bytes);
+        }
+        !goes
+    });
+    freed
 }
 
 /// The device space of `components`.
@@ -793,6 +1025,34 @@ pub(crate) fn device(
     components: usize,
 ) -> Result<Rc<Space>, PdfError> {
     Resolver { job, scope, spaces }.device(components, 0, true)
+}
+
+/// Fails where [`device`] with `scope` fails for `components`, without warning (8.6.5.6).
+pub(crate) fn default_read(
+    job: &Job<'_>,
+    spaces: &mut Spaces,
+    scope: &Scope,
+    components: usize,
+) -> Result<(), PdfError> {
+    let key: &[u8] = match components {
+        1 => b"DefaultGray",
+        3 => b"DefaultRGB",
+        4 => b"DefaultCMYK",
+        _ => return Err(job.objects.malformed()),
+    };
+    let Some(value) = data::named(job, scope, Category::ColorSpace, key)? else {
+        return Ok(());
+    };
+    let found = Resolver { job, scope, spaces }.space(&value, 1, false);
+    // Else warned, the device space taken.
+    let strict = job.objects.strict();
+    match found {
+        Ok(space) if strict && (space.components() != components || space.indexed) => {
+            Err(job.objects.malformed())
+        }
+        Err(error) if error.code() == ErrorCode::Malformed && !strict => Ok(()),
+        other => other.map(drop),
+    }
 }
 
 /// The space of the ICC profile `bytes` of `components`, counted while alive, and the bytes it

@@ -96,13 +96,26 @@ class AreasTest(unittest.TestCase):
                 "core",
                 "fuzz",
                 "fuzz-files",
+                "fuzz-render",
+                "fuzz-save",
                 "javascript",
                 "python",
                 "licenses",
             },
-            "tests/corpus/render/dct-baseline.jpg": {"fuzz", "fuzz-files", "licenses"},
+            "tests/corpus/render/dct-baseline.jpg": {
+                "fuzz",
+                "fuzz-files",
+                "fuzz-render",
+                "licenses",
+            },
             "tests/conformance/open.tsv": {"core", "javascript", "python", "licenses"},
-            "fuzz/fuzz_targets/page_count.rs": {"fuzz", "fuzz-files", "licenses"},
+            "fuzz/fuzz_targets/page_count.rs": {
+                "fuzz",
+                "fuzz-files",
+                "fuzz-render",
+                "fuzz-save",
+                "licenses",
+            },
             "bindings/python/src/lib.rs": {"python", "licenses"},
             "bindings/javascript/src/lib.rs": {"javascript", "licenses", "website"},
             "bindings/javascript/package.json": {"javascript", "licenses", "website"},
@@ -139,13 +152,22 @@ class AreasTest(unittest.TestCase):
                 "core",
                 "fuzz",
                 "fuzz-files",
+                "fuzz-render",
+                "fuzz-save",
                 "javascript",
                 "licenses",
                 "python",
                 "website",
             },
             "ci/shellcheck.sh": {"licenses", "shell", "workflows"},
-            "ci/fuzz.sh": {"fuzz", "fuzz-files", "licenses", "shell"},
+            "ci/fuzz.sh": {
+                "fuzz",
+                "fuzz-files",
+                "fuzz-render",
+                "fuzz-save",
+                "licenses",
+                "shell",
+            },
             "ci/lints.sh": {"core", "javascript", "licenses", "python", "shell"},
             "ci/setup.sh": {
                 "advisories",
@@ -154,6 +176,8 @@ class AreasTest(unittest.TestCase):
                 "dependency-licenses",
                 "fuzz",
                 "fuzz-files",
+                "fuzz-render",
+                "fuzz-save",
                 "javascript",
                 "licenses",
                 "shell",
@@ -184,8 +208,10 @@ class AreasTest(unittest.TestCase):
         self.assertEqual(self.accepted(), areas(*others))
 
     def test_render_corpus_skips_file_fuzzing(self) -> None:
-        """A render PDF skips the file targets, which are not seeded from it."""
-        self.assertNotIn("fuzz-files", areas("tests/corpus/render/text-cff.pdf"))
+        """A render PDF selects fuzz-render, not the file targets it does not seed."""
+        render = areas("tests/corpus/render/text-cff.pdf")
+        self.assertLessEqual({"fuzz", "fuzz-render", "licenses"}, render)
+        self.assertEqual(set(), {"fuzz-files", "fuzz-save"} & render)
 
     def test_licenses_alone(self) -> None:
         """Prose selects only licenses."""
@@ -195,7 +221,15 @@ class AreasTest(unittest.TestCase):
         """A binding alone skips core, fuzz and the other binding."""
         for binding in ("javascript", "python"):
             with self.subTest(binding=binding):
-                every = {"core", "fuzz", "fuzz-files", "javascript", "python"}
+                every = {
+                    "core",
+                    "fuzz",
+                    "fuzz-files",
+                    "fuzz-render",
+                    "fuzz-save",
+                    "javascript",
+                    "python",
+                }
                 skipped = every - {binding}
                 path = f"bindings/{binding}/src/lib.rs"
                 self.assertEqual(set(), skipped & areas(path))

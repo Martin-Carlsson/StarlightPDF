@@ -19,10 +19,10 @@ use crate::render::function::room;
 use crate::render::job::Job;
 use crate::render::optimize::resample::{Coding, Packed};
 use crate::render::optimize::walk::within;
-use crate::render::optimize::{counted, kept};
+use crate::render::optimize::{counted, kept, readable};
 use crate::store::{Bounds, Objects, Store};
 use crate::stream::{self, as_stored, staged};
-use crate::writer::{Body, CHUNK, Change, Rewrite, Written, digits, since, size};
+use crate::writer::{Body, CHUNK, Change, Rewrite, Written, digits, external, since, size};
 
 /// The letters of a subset's tag (9.9.2).
 const TAG: usize = 6;
@@ -190,7 +190,8 @@ impl Subset {
         entries: &Dictionary,
     ) -> Result<Option<Dictionary>, PdfError> {
         let mut changed: Option<Dictionary> = None;
-        if let Some((at, name)) = self.named(run, entries)?
+        // A name that cannot be read stays.
+        if let Some((at, name)) = readable(self.named(run, entries))?.flatten()
             && let Some(slot) = changed.get_or_insert_with(|| entries.clone()).get_mut(at)
         {
             slot.1 = Object::Name(name);
@@ -308,7 +309,7 @@ impl Subset {
         first: u32,
     ) -> Result<Option<(Dictionary, Vec<u8>)>, PdfError> {
         // External data is not this stream's to change (7.3.8.2).
-        if entries.iter().any(|entry| entry.0 == b"F") {
+        if external(run.objects, run.overlay, entries)? {
             return Ok(None);
         }
         let used: BTreeSet<u32> = self

@@ -244,6 +244,10 @@ const SAVE: [&str; 15] = [
     "version",
 ];
 
+/// A saved render case, passing when it expects `same`.
+const SAVED_RENDER: &str =
+    "render_bytes\ttests/corpus/optimize/objects.pdf\tsaved\toptimizations=ObjectStreams";
+
 /// The split options' keys.
 const SPLIT: [&str; 4] = ["allow_loss", "by", "count", "starts"];
 
@@ -933,7 +937,8 @@ fn object_at(document: &Document, id: ObjectId) -> Result<Object, Failure> {
 }
 
 /// The object `path`, `/`-separated keys and array indices, reaches from the catalog through
-/// the references on the way; its last step must be a reference.
+/// the references on the way; its last step must be a reference, followed through references to
+/// references (7.3.10) eight at most.
 fn reached(document: &Document, path: &str) -> Result<ObjectId, Failure> {
     let missing = |step: &str| Failure::Case(format!("path {path}: no {step}"));
     let mut value = Object::Reference(document.catalog()?);
@@ -948,12 +953,16 @@ fn reached(document: &Document, path: &str) -> Result<ObjectId, Failure> {
         }
         .ok_or_else(|| missing(step))?;
     }
-    match value {
-        Object::Reference(id) => Ok(id),
-        Object::Array(_) | Object::Dictionary(_) | Object::Name(_) | Object::Other(_) => {
-            Err(missing("reference at its end"))
-        }
+    let Object::Reference(mut id) = value else {
+        return Err(missing("reference at its end"));
+    };
+    for _hop in 0_u8..8_u8 {
+        let Object::Reference(next) = object_at(document, id)? else {
+            break;
+        };
+        id = next;
     }
+    Ok(id)
 }
 
 /// Opens `source` with `case`'s options.
@@ -1968,4 +1977,20 @@ fn crlf_suite_matches_lf() -> Result<(), String> {
         "s.tsv",
         "# c\r\nheader_version\ttests/corpus/header/version-1.7.pdf\t1.7\r\n",
     )])
+}
+
+/// A saved render case expecting an error code fails when the save succeeds, as the same case expecting `same` shows;
+/// without rendering every render case passes on `CapabilityMissing`.
+#[cfg(feature = "rendering")]
+#[test]
+fn saved_render_expecting_a_code_fails() -> Result<(), String> {
+    run(&[("s.tsv", &format!("{SAVED_RENDER}\tsame\n"))])?;
+    rejects(&format!("{SAVED_RENDER}\tLimitExceeded\n"))
+}
+
+/// A saved render case with a malformed expected value fails, as the same case expecting `same` shows.
+#[test]
+fn saved_render_with_a_bad_expected_value_fails() -> Result<(), String> {
+    run(&[("s.tsv", &format!("{SAVED_RENDER}\tsame\n"))])?;
+    rejects(&format!("{SAVED_RENDER}\tsmae\n"))
 }

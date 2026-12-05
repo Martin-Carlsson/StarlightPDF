@@ -169,18 +169,20 @@ impl Job<'_> {
     /// allocating what is held whole.
     pub(crate) fn fits(&self, bytes: u64) -> Result<(), PdfError> {
         self.reserve(bytes)?;
-        let limit = self.limit_bytes();
-        let fitted = self.lent.borrow_mut().within(self, bytes, limit);
-        self.free(limit)?;
+        let before = self.room_bytes();
+        let fitted = self.lent.borrow_mut().within(self, bytes, before.0);
+        self.free(before)?;
         fitted
     }
 
-    /// Tells reads the bytes free beside all that is held, so that an object read fits there.
-    fn free(&self, limit: u64) -> Result<(), PdfError> {
+    /// Tells reads the room beside all held: `most`, less what is alive, plus what the save's
+    /// changes let go of since they held `held`.
+    fn free(&self, (most, held): (u64, u64)) -> Result<(), PdfError> {
         if self.objects.wants_room() {
             // An object stream was refused for room: what is kept for reuse gives way.
             self.lent.borrow_mut().give_way(self)?;
         }
+        let limit = most.saturating_add(held.saturating_sub(self.objects.holding()));
         // Recounted when little seems free, so that what was given up is free again.
         let room = self.lent.borrow_mut().room(self, (CACHES, limit))?;
         self.objects.set_room(room);
@@ -190,9 +192,9 @@ impl Job<'_> {
     /// Has every cache kept for reuse give way, so that a read the free room stopped may be tried
     /// again.
     pub(crate) fn give_way(&self) -> Result<(), PdfError> {
-        let limit = self.limit_bytes();
+        let before = self.room_bytes();
         self.lent.borrow_mut().give_way(self)?;
-        self.free(limit)
+        self.free(before)
     }
 
     /// Counts `item` of `size` bytes as alive, with all else held, within the decoded limit and
@@ -201,9 +203,9 @@ impl Job<'_> {
     where
         T: ?Sized + 'static,
     {
-        let limit = self.limit_bytes();
-        let added = self.lent.borrow_mut().add(self, item, (size, limit));
-        self.free(limit)?;
+        let before = self.room_bytes();
+        let added = self.lent.borrow_mut().add(self, item, (size, before.0));
+        self.free(before)?;
         added
     }
 
@@ -212,21 +214,11 @@ impl Job<'_> {
         PdfError::new(ErrorCode::LimitExceeded, self.objects.operation())
     }
 
-    /// The bytes all held may take: the decoded limit and the caches, less the object streams
-    /// reads keep and what the save's changes hold.
-    fn limit_bytes(&self) -> u64 {
-        self.objects
-            .decoded_limit()
-            .saturating_add(CACHES)
-            .saturating_sub(self.objects.containers())
-            .saturating_sub(self.objects.holding())
-    }
-
     /// Recounts what is held, as something held was given up, and tells reads the room.
     pub(crate) fn recount(&self) -> Result<(), PdfError> {
-        let limit = self.limit_bytes();
+        let before = self.room_bytes();
         self.lent.borrow_mut().recount(self)?;
-        self.free(limit)
+        self.free(before)
     }
 
     /// Reports the rows finished, then checks that the document is unchanged.
@@ -242,6 +234,11 @@ impl Job<'_> {
         } else {
             Ok(())
         }
+    }
+
+    /// What all held may take, as [`Objects::spare`] tells, and the save's holdings.
+    fn room_bytes(&self) -> (u64, u64) {
+        (self.objects.spare(), self.objects.holding())
     }
 
     /// Takes `units` of work, at intervals reporting progress and checking staleness.

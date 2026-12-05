@@ -164,7 +164,7 @@ async function readObject(_api, document, given) {
   return document.object({ id: path === undefined ? objectId(given) : await reached(document, path) });
 }
 
-/** The reference `path`, keys and indices from the catalog, reaches. @type {(document: Document, path: string) => Promise<ObjectId>} */
+/** The reference `path`, keys and indices from the catalog, reaches, through references to references (7.3.10) eight at most. @type {(document: Document, path: string) => Promise<ObjectId>} */
 async function reached(document, path) {
   /** @type {Obj | undefined} */
   let value = { ref: await document.catalog() };
@@ -178,7 +178,15 @@ async function reached(document, path) {
   if (!("ref" in value)) {
     throw new Error(`path ${path}: no reference at its end`);
   }
-  return value.ref;
+  let { ref } = value;
+  for (let hop = 0; hop < 8; hop += 1) {
+    const held = await objectAt(document, ref);
+    if (!("ref" in held)) {
+      break;
+    }
+    ref = held.ref;
+  }
+  return ref;
 }
 
 /** @type {(document: Document, given: Map<string, string>) => Promise<Page>} */
@@ -1000,8 +1008,8 @@ async function rendered(api, environment, file, args, expected) {
 /**
  * Every page rendered as `options` say, before and after a save with the save options among them, compared as `expected`
  * says: `same` or `same~T`, every channel of every pixel within T (default 0) of the source's; `grey~T`, every pixel grey
- * and within T of the source's rendered grey (ISO 32000-2:2020, 10.4.2.2). Gives `expected` when it holds, else what
- * differs.
+ * and within T of the source's rendered grey (ISO 32000-2:2020, 10.4.2.2); an error code's name, as `same`. Gives
+ * `expected`, `same` for a code, when it holds, else what differs.
  * @param {Api} api
  * @param {Environment} environment
  * @param {boolean} file
@@ -1011,6 +1019,11 @@ async function rendered(api, environment, file, args, expected) {
  * @returns {Promise<string>}
  */
 async function compared(api, environment, file, path, options, expected) {
+  const code = /^[A-Z][A-Za-z]*$/u.test(expected);
+  if (!code && !/^(?:same(?:~[0-9]+)?|grey~[0-9]+)$/u.test(expected)) {
+    throw new Error(`bad expected value '${expected}'`);
+  }
+  const holds = code ? "same" : expected;
   const own = new Set(["resolution", "saved", "usage"]);
   /** @type {(arg: string) => boolean} */
   const ours = (arg) => own.has(arg.split("=")[0] ?? "");
@@ -1020,12 +1033,12 @@ async function compared(api, environment, file, path, options, expected) {
     new Set([...OPEN, ...SAVE, "set_title"]),
     [],
   );
-  const tilde = expected.indexOf("~");
-  const tolerance = tilde < 0 ? 0 : integer(expected.slice(tilde + 1));
-  if (tolerance < 0 || tolerance > 255) {
+  const tilde = holds.indexOf("~");
+  const tolerance = tilde < 0 ? 0 : integer(holds.slice(tilde + 1));
+  if (tolerance > 255) {
     throw new Error(`bad expected value '${expected}'`);
   }
-  const grey = (tilde < 0 ? expected : expected.slice(0, tilde)) === "grey";
+  const grey = holds.startsWith("grey");
   /** @type {RenderOptions} */
   const rendering = {
     ...(chosen.has("resolution") ? { resolution: integer(chosen.get("resolution")) } : {}),
@@ -1088,7 +1101,7 @@ async function compared(api, environment, file, path, options, expected) {
       faults.push(`page ${index}: ${differ} differ by up to ${most}`);
     }
   }
-  return faults.join("; ") || expected;
+  return faults.join("; ") || holds;
 }
 
 /** Each page of `document` rendered with `options` and read back. @type {(api: Api, document: Document, options: RenderOptions) => Promise<import("./decode.mjs").Image[]>} */

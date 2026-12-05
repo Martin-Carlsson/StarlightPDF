@@ -489,6 +489,25 @@ impl Font {
         embedded.program.choices(name, byte)
     }
 
+    /// The bytes it holds, as counted while alive: what its dictionary gives, its program and a
+    /// Type 3 font's resources (9.6.4).
+    pub(crate) fn bytes(&self) -> u64 {
+        let program = self
+            .program
+            .as_ref()
+            .map_or(0, |embedded| embedded.program.held());
+        let resources = self
+            .tables
+            .procedures
+            .as_ref()
+            .and_then(Procedures::resources)
+            .map_or(0, |found| data::size(found.value()));
+        self.tables
+            .bytes()
+            .saturating_add(program)
+            .saturating_add(resources)
+    }
+
     /// The glyph of `program` that `code` selects; none is blank or cannot be resolved.
     fn chosen(&self, program: &Program, code: &Code) -> Option<u32> {
         self.tables.composite.as_ref().map_or_else(

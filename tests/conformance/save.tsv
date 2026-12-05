@@ -105,6 +105,9 @@ save_bytes	tests/corpus/optimize/images-quality.pdf	image_quality=100	read=size	
 save_file	tests/corpus/optimize/images-quality.pdf	image_quality=100	read=size	no-larger
 save_bytes	tests/corpus/optimize/gray.pdf	color_space=Gray	read=size	no-larger
 save_file	tests/corpus/optimize/gray.pdf	color_space=Gray	read=size	no-larger
+# 7.10.3, 8.7.4.5.2, 8.7.4.5.3, 10.4.2.2: color_space=Gray grows no larger gray-function.pdf, whose page 1 paints Type 1
+#   shadings and page 2 ten axial ones in DeviceRGB, each of its own exponential function of N 1 over the Domain
+#   [0 10000] from black to a colour whose grey ends in 5 at the third decimal: a grey exponential of 7 decimals holds
 save_bytes	tests/corpus/optimize/gray-function.pdf	color_space=Gray	read=size	no-larger
 save_file	tests/corpus/optimize/gray-function.pdf	color_space=Gray	read=size	no-larger
 save_bytes	tests/corpus/optimize/images-resolution.pdf	color_space=Gray	image_resolution=64	read=size	no-larger
@@ -166,8 +169,12 @@ save_bytes	tests/corpus/save/object-stream-adler-damaged.pdf	ok
 save_file	tests/corpus/save/object-stream-adler-damaged.pdf	ok
 save_bytes	tests/corpus/save/object-stream-adler-damaged-late.pdf	Malformed
 save_file	tests/corpus/save/object-stream-adler-damaged-late.pdf	Malformed
-# 10.4.2.2: color_space=Gray grows neither an RGB JPEG of quality 10 nor axial shadings through 256 RGB samples and
-#   through 32 stitched exponential functions of N 2 (7.10.2 to 7.10.4)
+# 8.7.4.5.3, 10.4.2.2: color_space=Gray grows neither an RGB JPEG of quality 10 nor axial shadings through 256 RGB
+#   samples, through 32 stitched exponential functions of N 2, through 20 RGB samples in a random order and, in a
+#   Separation space over DeviceGray, through 30 such tints (7.10.2 to 7.10.4, 8.6.6.4), the last two in spaces whose
+#   grey is linear, so a grey of as many samples holds, nor a function-based shading through 8 by 5 RGB samples in a
+#   random order, whose grey at those samples, interpolated, holds (8.7.4.5.2), nor axial shadings, each through its own
+#   256 RGB samples of a wave inverted every 32, over the Domain [0 0.00001], whose grey of as many samples holds
 save_bytes	tests/corpus/optimize/gray-jpeg-low.pdf	color_space=Gray	read=size	no-larger
 save_file	tests/corpus/optimize/gray-jpeg-low.pdf	color_space=Gray	read=size	no-larger
 save_bytes	tests/corpus/optimize/gray-sampled.pdf	color_space=Gray	read=size	no-larger
@@ -348,13 +355,15 @@ save_file	tests/corpus/optimize/gray-shared-spaces.pdf	color_space=Gray	read=siz
 save_bytes	tests/corpus/optimize/gray-inline-named.pdf	color_space=Gray	read=size	no-larger
 save_file	tests/corpus/optimize/gray-inline-named.pdf	color_space=Gray	read=size	no-larger
 # 7.3.10, 8.6.6.3: color_space=Gray writes each grey Indexed space of 256 colours of gray-shared-limit.pdf's 32 images,
-#   30 in one of their own, then two sharing one, once, 67 objects in all; within decoded_limit=19000, room for 30 of
-#   these spaces, each held as its 541 bytes of text, its digest and its place, 625 bytes, but not 31, each of the two
-#   gives the space they share itself: 66
-save_bytes	tests/corpus/optimize/gray-shared-limit.pdf	decoded_limit=100000	color_space=Gray	read=layout	top=67 packed=0 xref=table
-save_file	tests/corpus/optimize/gray-shared-limit.pdf	decoded_limit=100000	color_space=Gray	read=layout	top=67 packed=0 xref=table
-save_bytes	tests/corpus/optimize/gray-shared-limit.pdf	decoded_limit=19000	color_space=Gray	read=layout	top=66 packed=0 xref=table
-save_file	tests/corpus/optimize/gray-shared-limit.pdf	decoded_limit=19000	color_space=Gray	read=layout	top=66 packed=0 xref=table
+#   16 a page, 30 in one of their own, then two sharing one, once, 69 objects in all. decoded_limit=13531 leaves 8,219
+#   bytes beside the walk's 2,656 a page (its content's use, 1,024; its own resources and its list of contents, 48 each;
+#   each image drawn, 96); each space is held packed, a tag and a length a part, in 285 bytes, beside its digest and
+#   place, 84: 369, and their list 32 bytes a slot, doubling, 1,024 for 17 to 32: room for 19 (8,035), not 20 (8,404),
+#   so the last 13 images keep theirs: 57. 13,531 is mid-way between the least limits for 19 and 20, 13,347 and 13,716
+save_bytes	tests/corpus/optimize/gray-shared-limit.pdf	decoded_limit=100000	color_space=Gray	read=layout	top=69 packed=0 xref=table
+save_file	tests/corpus/optimize/gray-shared-limit.pdf	decoded_limit=100000	color_space=Gray	read=layout	top=69 packed=0 xref=table
+save_bytes	tests/corpus/optimize/gray-shared-limit.pdf	decoded_limit=13531	color_space=Gray	read=layout	top=57 packed=0 xref=table
+save_file	tests/corpus/optimize/gray-shared-limit.pdf	decoded_limit=13531	color_space=Gray	read=layout	top=57 packed=0 xref=table
 # 7.5.7: dedup-padded.pdf's one object stream holds its two members first and decodes to 100,000 bytes, past
 #   decoded_limit=65536: a plain save reads the members without decoding past them, and so does Deduplicate
 save_bytes	tests/corpus/optimize/dedup-padded.pdf	decoded_limit=65536	ok
@@ -400,13 +409,124 @@ save_file	tests/corpus/render/render-annotations-packed.pdf	decoded_limit=524288
 # 7.5.7, 8.9.5: so does color_space=Gray with image_resolution=72 at a decoded limit of 1,048,576
 save_bytes	tests/corpus/render/render-annotations-packed.pdf	decoded_limit=1048576	color_space=Gray	image_resolution=72	ok
 save_file	tests/corpus/render/render-annotations-packed.pdf	decoded_limit=1048576	color_space=Gray	image_resolution=72	ok
-# 7.5.7, 7.7.3.4, 10.4.2.2: color_space=Gray saves room-resources.pdf at a decoded limit of 4,194,304: its one object
-#   stream, decoding to 4,113,237 bytes, holds page 2's indirect Resources of 1,001 entries and, at its end, page 1's
-#   empty ones
-save_bytes	tests/corpus/optimize/room-resources.pdf	decoded_limit=4194304	color_space=Gray	ok
-save_file	tests/corpus/optimize/room-resources.pdf	decoded_limit=4194304	color_space=Gray	ok
-# 7.5.7, 7.8.2, 10.4.2.2: color_space=Gray saves room-contents-string.pdf at a decoded limit of 4,194,304: page 2's
-#   indirect Contents array, in a second object stream, holds a string of 700,000 bytes, which 7.8.2 does not allow,
-#   then 800 references, read while the first, of 4,100,283 bytes decoded, is kept: it fits once that gives way
-save_bytes	tests/corpus/optimize/room-contents-string.pdf	decoded_limit=4194304	color_space=Gray	ok
-save_file	tests/corpus/optimize/room-contents-string.pdf	decoded_limit=4194304	color_space=Gray	ok
+# 7.7.3.4: strict, color_space=Gray fails gray-deep-shared-chain.pdf LimitExceeded, as rendering its page 2 does: the
+#   root's Resources lie 257 levels above it, past the depth limit of 256
+save_bytes	tests/corpus/optimize/gray-deep-shared-chain.pdf	strict	color_space=Gray	LimitExceeded
+save_file	tests/corpus/optimize/gray-deep-shared-chain.pdf	strict	color_space=Gray	LimitExceeded
+# 7.5.7: image_resolution=72 at a decoded limit of 65,536 fails images-resolution-doubt.pdf LimitExceeded, as a plain
+#   save does, before a progress callback cancels after 2 calls: each of its 4 pages' ExtGState lies past 70,000 bytes
+#   of the object stream holding them, and without image_quality nothing found past the first such page changes the save
+save_bytes	tests/corpus/optimize/images-resolution-doubt.pdf	decoded_limit=65536	image_resolution=72	cancel=2	LimitExceeded
+save_file	tests/corpus/optimize/images-resolution-doubt.pdf	decoded_limit=65536	image_resolution=72	cancel=2	LimitExceeded
+# 7.7.3.4: strict, color_space=Gray saves gray-deep-shared-chain-256.pdf, whose root's Resources lie 256 levels above
+#   page 2, within the depth limit, as rendering it does
+save_bytes	tests/corpus/optimize/gray-deep-shared-chain-256.pdf	strict	color_space=Gray	ok
+save_file	tests/corpus/optimize/gray-deep-shared-chain-256.pdf	strict	color_space=Gray	ok
+# 7.8.3, 8.6.4.3: color_space=Gray grows no gray-unselected-device-spaces.pdf, whose page's resources name 8 DeviceRGB
+#   spaces no content selects
+save_bytes	tests/corpus/optimize/gray-unselected-device-spaces.pdf	color_space=Gray	read=size	no-larger
+save_file	tests/corpus/optimize/gray-unselected-device-spaces.pdf	color_space=Gray	read=size	no-larger
+# 7.3.10, 7.10.1, 7.10.3, 7.10.5, 8.6.4.4, 8.7.2, 8.7.4.2, 8.7.4.5.3, 10.4.2.2: color_space=Gray, alone and with
+#   Deduplicate, grows no gray-shared-exponential-function.pdf, whose pages paint axial shadings, most sharing a
+#   function, which one grey function can replace for them all, in DeviceRGB: page 1 three, each its own object;
+#   page 2 two, each its own object referring to its own of two identical type 4 functions of a ramp with four kinks;
+#   page 3 three, each its own object, over the Domains [0 1], [0 0.75] and [0 0.5]; pages 4 to 9 one each, given
+#   directly in the Shading dictionary given directly in their resources; page 10 six, given directly in its Shading
+#   dictionary, given directly; page 11 six so given, sharing a type 4 function of a grey ramp over [0 1], over the
+#   Domains [0 1] to [0 6], past 1 clipped to it; page 12 sixteen as shading patterns given directly in its Pattern
+#   dictionary, given directly, each filling a strip; in DeviceCMYK, page 13 two, each its own object, sharing a
+#   type 4 function over [0 100], the second over [0.15 0.3]; in DeviceRGB again, page 14 six, each its own object,
+#   sharing an exponential function over the Domains [0 1] to [0 6], past 1 clipped to it; page 15 one of a stitching
+#   of four exponential functions of N 2, each jumping from the last; page 16 one of an array of three stitchings, one
+#   per component, of exponential functions rising from 0 to 1 and falling back in turn at bounds of their own
+#   (7.10.4); in DeviceCMYK, page 17 twenty-five, each its own object of its own Coords, sharing an exponential
+#   function whose cyan plus black passes 1 past 0.77, each over the Domain [0.1 0.6], below it, where one grey
+#   exponential holds for them all; in DeviceRGB, page 18 one of page 15's four functions as two stitchings of two in
+#   a stitching
+save_bytes	tests/corpus/optimize/gray-shared-exponential-function.pdf	color_space=Gray	read=size	no-larger
+save_file	tests/corpus/optimize/gray-shared-exponential-function.pdf	color_space=Gray	read=size	no-larger
+save_bytes	tests/corpus/optimize/gray-shared-exponential-function.pdf	optimizations=Deduplicate	color_space=Gray	read=size	no-larger
+save_file	tests/corpus/optimize/gray-shared-exponential-function.pdf	optimizations=Deduplicate	color_space=Gray	read=size	no-larger
+# 7.3.10, 8.4.4, 8.6.5.8, 8.7.4.5.3, 8.9.5: Deduplicate with color_space=Gray stores once each of
+#   gray-intent-duplicates.pdf's two identical RGB images and two identical axial shadings in DeviceRGB, one of each
+#   first painted after /Perceptual ri, which greying DeviceRGB ignores: its 8 objects become 6
+save_bytes	tests/corpus/optimize/gray-intent-duplicates.pdf	optimizations=Deduplicate	color_space=Gray	read=layout	top=6 packed=0 xref=table
+save_file	tests/corpus/optimize/gray-intent-duplicates.pdf	optimizations=Deduplicate	color_space=Gray	read=layout	top=6 packed=0 xref=table
+# 8.7.4.5.6, 8.6.6.5, 7.10.5: color_space=Gray saves, at a decoded limit of 262,144, within which the renderer draws it,
+#   gray-mesh-limit.pdf, whose 20 by 20 page paints a type 5 mesh of 5 x 5 vertices in a DeviceN space of three
+#   colorants whose tint transform, a PostScript function, squares each after 1,300 times 0 pop, of (0.75 0.35 0.35) and
+#   (0.35 0.35 0.75) in turn, each raised by (7 i + 13 j) mod 97 / 65535
+save_bytes	tests/corpus/optimize/gray-mesh-limit.pdf	decoded_limit=262144	color_space=Gray	ok
+save_file	tests/corpus/optimize/gray-mesh-limit.pdf	decoded_limit=262144	color_space=Gray	ok
+# 8.7.4.5.6, 8.6.6.5, 7.10.5: color_space=Gray saves, at a decoded limit of 28,672, the least multiple of 4,096 within
+#   which the renderer draws it, gray-mesh-vertex-limit.pdf, whose 20 by 20 page paints a type 5 mesh of 64 x 64
+#   vertices in a DeviceN space of three colorants whose tint transform to DeviceCMYK, a PostScript function, squares
+#   each after 200 times 0 sin pop, of colours 4 i, 4 j and 128 of 255 at column i, row j, no two alike
+save_bytes	tests/corpus/optimize/gray-mesh-vertex-limit.pdf	decoded_limit=28672	color_space=Gray	ok
+save_file	tests/corpus/optimize/gray-mesh-vertex-limit.pdf	decoded_limit=28672	color_space=Gray	ok
+# 8.7.4.5.5, 8.6.6.5, 7.10.5: so it does, at 12,288, the least such multiple, gray-mesh-junk-limit.pdf, whose page
+#   paints a type 4 mesh in that space of 4,000 vertices, no two alike, the first of flag 3, so the renderer draws none
+save_bytes	tests/corpus/optimize/gray-mesh-junk-limit.pdf	decoded_limit=12288	color_space=Gray	ok
+save_file	tests/corpus/optimize/gray-mesh-junk-limit.pdf	decoded_limit=12288	color_space=Gray	ok
+# 8.7.4.5.5 (Table 84): strict, color_space=Gray fails gray-mesh-strict-flag.pdf Malformed, as rendering it does: its
+#   type 4 mesh in DeviceRGB has flag 3, which no vertex may have, on its fourth vertex, after a triangle
+save_bytes	tests/corpus/optimize/gray-mesh-strict-flag.pdf	strict	color_space=Gray	Malformed
+save_file	tests/corpus/optimize/gray-mesh-strict-flag.pdf	strict	color_space=Gray	Malformed
+# 8.7.4.5.6, 8.6.6.5, 7.10.1: so it does gray-mesh-strict-tint.pdf, whose type 5 mesh of 2 x 2 vertices is in a DeviceN
+#   space of three colorants whose tint transform, a PostScript function, gives 3 of DeviceCMYK's 4 components
+save_bytes	tests/corpus/optimize/gray-mesh-strict-tint.pdf	strict	color_space=Gray	Malformed
+save_file	tests/corpus/optimize/gray-mesh-strict-tint.pdf	strict	color_space=Gray	Malformed
+# 8.7.4.5.6, 8.6.4.4, 10.4.2.3: color_space=Gray grows no gray-mesh-line-fit.pdf, whose type 5 mesh in DeviceCMYK of 8
+#   rows of 10 vertices has C = M = Y = K = 40 + 37 k mod 176 of 255 at vertex k, decoded over [-1 2], so colours on a
+#   line whose grey, 1 - min(1, 2 t) of t clipped to [0 1], bends at t 0, 0.5 and 1
+save_bytes	tests/corpus/optimize/gray-mesh-line-fit.pdf	color_space=Gray	read=size	no-larger
+save_file	tests/corpus/optimize/gray-mesh-line-fit.pdf	color_space=Gray	read=size	no-larger
+# 7.3.10, 7.7.2, 8.6.6.4, 11.6.5.3, 8.9.5, 9.9: SubsetFonts, color_space=Gray and image_resolution=72 each save
+#   entry-cycle.pdf, as a plain save does, whose catalog's Type, undrawn Separation's colourant name and the ColorSpace of
+#   the soft mask of its 16 x 16 image drawn 4 pt square are 8 0 R, an object that is a reference to itself
+save_bytes	tests/corpus/optimize/entry-cycle.pdf	optimizations=SubsetFonts	ok
+save_file	tests/corpus/optimize/entry-cycle.pdf	optimizations=SubsetFonts	ok
+save_bytes	tests/corpus/optimize/entry-cycle.pdf	color_space=Gray	ok
+save_file	tests/corpus/optimize/entry-cycle.pdf	color_space=Gray	ok
+save_bytes	tests/corpus/optimize/entry-cycle.pdf	image_resolution=72	ok
+save_file	tests/corpus/optimize/entry-cycle.pdf	image_resolution=72	ok
+# 7.3.10, 9.6.4, 8.11.3.2, 8.9.5, 8.7.4.5.3: so color_space=Gray does entry-cycle-type3.pdf, whose Type 3
+#   font, shown in a form drawn only in content an optional content group that is off hides, has a FontMatrix that is
+#   9 0 R, a reference to itself, and whose page 2 draws an image and an axial shading whose ColorSpace is 9 0 R
+save_bytes	tests/corpus/optimize/entry-cycle-type3.pdf	color_space=Gray	ok
+save_file	tests/corpus/optimize/entry-cycle-type3.pdf	color_space=Gray	ok
+# 7.3.10, 8.6.5.8, 8.7.3.3: color_space=Gray saves gray-intent-patterns.pdf at the default limits: its page fills with
+#   Q, an uncoloured tiling pattern in an ICCBased base given by a reference to a reference, last of 40 entries of its
+#   Pattern dictionary, the 39 others each a chain of 251 references to an empty dictionary, after changing the rendering
+#   intent 2,000 times
+save_bytes	tests/corpus/optimize/gray-intent-patterns.pdf	color_space=Gray	ok
+save_file	tests/corpus/optimize/gray-intent-patterns.pdf	color_space=Gray	ok
+# 7.3.10, 8.6.6.4: color_space=Gray grows no gray-named-chain.pdf, whose 100 pages each fill in CS0, a reference to a
+#   reference to one Separation
+save_bytes	tests/corpus/optimize/gray-named-chain.pdf	color_space=Gray	read=size	no-larger
+save_file	tests/corpus/optimize/gray-named-chain.pdf	color_space=Gray	read=size	no-larger
+# 7.3.10, 8.4.5, 8.6.5.8, 8.7.3.3: color_space=Gray saves gray-intent-entries.pdf at the default limits: its page 1
+#   fills with Q, an uncoloured tiling pattern in an ICCBased base, after 8,000 entries of the Pattern dictionary given
+#   directly in its indirect Resources naming one empty dictionary, having changed the rendering intent 30,000 times by
+#   ri; page 2 likewise, its Pattern dictionary indirect, 5,000 entries before Q, by gs 16,000 times
+save_bytes	tests/corpus/optimize/gray-intent-entries.pdf	color_space=Gray	ok
+save_file	tests/corpus/optimize/gray-intent-entries.pdf	color_space=Gray	ok
+# 7.3.10, 8.6.6.3, 8.9.7: so it does gray-inline-indexed.pdf, whose 5,000 inline images are in X, a two-colour Indexed
+#   space, last of 6,001 entries of the ColorSpace dictionary in the page's indirect Resources, the others naming one
+#   Indexed space
+save_bytes	tests/corpus/optimize/gray-inline-indexed.pdf	color_space=Gray	ok
+save_file	tests/corpus/optimize/gray-inline-indexed.pdf	color_space=Gray	ok
+# 9.6.4, 8.6.5.6: so it does gray-glyph-defaults.pdf, whose Type 3 glyph's d0 procedure draws a form without resources
+#   of 1,000 fills by rg, under the DefaultRGB of its font's direct Resources, ICCBased with a profile of 3 MB
+save_bytes	tests/corpus/optimize/gray-glyph-defaults.pdf	color_space=Gray	ok
+save_file	tests/corpus/optimize/gray-glyph-defaults.pdf	color_space=Gray	ok
+# 7.3.10, 7.8.3: color_space=Gray saves the part of gray-kept-shading-unused-patterns.pdf split a page a part at a
+#   decoded limit of 65,536, as a plain save does, though no content uses the 300 references of its Pattern dictionary
+open_bytes	tests/corpus/optimize/gray-kept-shading-unused-patterns.pdf	decoded_limit=65536	by=Pages	count=1	part=0	color_space=Gray	ok
+open_file	tests/corpus/optimize/gray-kept-shading-unused-patterns.pdf	decoded_limit=65536	by=Pages	count=1	part=0	color_space=Gray	ok
+# 7.3.10, 7.8.3, 8.7.3.3: color_space=Gray saves gray-shared-tail.pdf at a decoded limit of 1,048,576, as rendering and
+#   a plain save do: its page's indirect ColorSpace dictionary has 450 entries and its indirect Pattern dictionary 600, each a
+#   reference to the shared chain of 254 references of its dictionary, ending at DeviceRGB and at the uncoloured tiling
+#   pattern it fills with
+save_bytes	tests/corpus/optimize/gray-shared-tail.pdf	decoded_limit=1048576	color_space=Gray	ok
+save_file	tests/corpus/optimize/gray-shared-tail.pdf	decoded_limit=1048576	color_space=Gray	ok

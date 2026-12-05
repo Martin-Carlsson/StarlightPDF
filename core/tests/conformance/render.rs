@@ -61,6 +61,18 @@ pub(crate) struct Expected<'case> {
     tolerance: u8,
 }
 
+/// How a render after a save is compared.
+struct Comparison<'case> {
+    /// The case's expected value.
+    expected: &'case str,
+    /// `grey~T`.
+    grey: bool,
+    /// What a comparison that holds gives.
+    holds: &'case str,
+    /// The most each channel may differ.
+    tolerance: u8,
+}
+
 /// A progress callback that returns false after `allowed` calls.
 struct After {
     /// The calls let through.
@@ -82,6 +94,36 @@ struct Request<'case> {
     seen: Vec<&'case str>,
     /// `read=warnings`.
     warnings: bool,
+}
+
+impl<'case> Comparison<'case> {
+    /// `same`, `same~T` or `grey~T`; an error code's name compares as `same` and gives `same` when it holds, so a save
+    /// that succeeds fails the case; `None` for anything else.
+    fn of(expected: &'case str) -> Option<Self> {
+        if expected.starts_with(|first: char| first.is_ascii_uppercase()) && is_code(expected) {
+            return Some(Self {
+                expected,
+                grey: false,
+                holds: "same",
+                tolerance: 0,
+            });
+        }
+        let (grey, allowed) = match expected.split_once('~') {
+            None if expected == "same" => (false, "0"),
+            Some(("same", allowed)) => (false, allowed),
+            Some(("grey", allowed)) => (true, allowed),
+            _ => return None,
+        };
+        if !allowed.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        Some(Self {
+            expected,
+            grey,
+            holds: expected,
+            tolerance: allowed.parse().ok()?,
+        })
+    }
 }
 
 impl Progress for After {
@@ -145,6 +187,8 @@ pub(crate) fn call(
         }
     }
     if saved {
+        let comparison = Comparison::of(expected)
+            .ok_or_else(|| format!("{operation}: bad expected value '{expected}'"))?;
         let case = parse(
             operation,
             &[OPEN.as_slice(), &SAVE, &["set_title"]].concat(),
@@ -157,7 +201,7 @@ pub(crate) fn call(
                 if has(&case, "set_title") {
                     document.set_info_dictionary(&case.info)?;
                 }
-                compared(&document, &case, &request, expected)
+                compared(&document, &case, &request, &comparison)
             });
         return match result {
             Ok(value) => Ok(value),
@@ -240,20 +284,21 @@ fn shown(document: Document, case: &Case, index: u32) -> Result<(Document, Page)
 }
 
 /// `document`'s every page rendered as `request` says, before and after a save with `case`'s options, compared as
-/// `expected` says: `same` or `same~T`, every channel of every pixel within T (default 0) of the source's; `grey~T`, every
-/// pixel grey and within T of the source's rendered grey (ISO 32000-2:2020, 10.4.2.2). Gives `expected` when it holds,
+/// `comparison` says: `same` or `same~T`, every channel of every pixel within T (default 0) of the source's; `grey~T`, every
+/// pixel grey and within T of the source's rendered grey (ISO 32000-2:2020, 10.4.2.2). Gives its `holds` when it holds,
 /// else what differs.
 fn compared(
     document: &Document,
     case: &Case,
     request: &Request<'_>,
-    expected: &str,
+    comparison: &Comparison<'_>,
 ) -> Result<String, Failure> {
-    let (mode, allowed) = expected.split_once('~').unwrap_or((expected, "0"));
-    let tolerance: u8 = allowed
-        .parse()
-        .map_err(|_err| Failure::Case(format!("bad expected value '{expected}'")))?;
-    let grey = mode == "grey";
+    let Comparison {
+        expected,
+        grey,
+        holds,
+        tolerance,
+    } = *comparison;
     if !cfg!(feature = "rendering") {
         if optimize::needs_rendering(&case.save) {
             return optimize::without_rendering(document, &case.save, expected);
@@ -321,7 +366,7 @@ fn compared(
         }
     }
     Ok(if faults.is_empty() {
-        String::from(expected)
+        String::from(holds)
     } else {
         faults.join("; ")
     })

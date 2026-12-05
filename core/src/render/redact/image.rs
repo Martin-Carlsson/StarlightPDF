@@ -197,7 +197,7 @@ pub(super) fn inline(
     (marks, stage): (&[Mark], &mut Stage),
     operations: &mut content::Operations<'_>,
 ) -> Result<Option<ObjectId>, PdfError> {
-    let (dictionary, stored) = inline::taken(run, operations)?;
+    let (dictionary, stored, _named) = inline::taken(run, operations)?;
     let entries = data::pairs(&dictionary).cloned().unwrap_or_default();
     let mut image = Object::Stream(entries, Data::Bytes(Arc::from(stored)));
     image.set(b"Type", Some(name(b"XObject")));

@@ -11,6 +11,8 @@ use crate::object_stream::Sequences;
 use crate::objects::{ObjectId, XrefKind};
 use crate::pull::Pull;
 use crate::store::Objects;
+#[cfg(feature = "rendering")]
+use crate::syntax::Value;
 use crate::syntax::{write_name, write_real, write_string};
 use crate::{ErrorCode, PdfError};
 
@@ -101,6 +103,16 @@ pub(crate) trait View: Debug + Send + Sync {
         edited: Option<(u16, Object)>,
         sequence: &mut Sequences<'view>,
     ) -> Result<Option<(u16, Object)>, PdfError>;
+
+    /// The id object `id` refers to, as [`Self::object`] gives it, read no further than that
+    /// tells; none when it is no reference.
+    #[cfg(feature = "rendering")]
+    fn referred(
+        &self,
+        objects: Objects<'_>,
+        id: ObjectId,
+        edited: Option<(u16, Object)>,
+    ) -> Result<Option<ObjectId>, PdfError>;
 }
 
 /// Stream data written at save time.
@@ -253,7 +265,7 @@ impl Overlay {
                 None => objects.owned_in(id, sequence)?,
             };
         }
-        Err(PdfError::new(ErrorCode::LimitExceeded, objects.operation()))
+        Err(PdfError::unended(objects.operation()))
     }
 
     /// The changed or added object `number` and its generation, not through the view.
@@ -271,6 +283,49 @@ impl Overlay {
         self.edits.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The id the references of `value` end at; none when direct. Each reference is followed
+    /// once a save, as far as it keeps them, ended or not (ISO 32000-2:2020, 7.3.10).
+    #[cfg(feature = "rendering")]
+    pub(crate) fn end(
+        &self,
+        objects: Objects<'_>,
+        value: &Object,
+    ) -> Result<Option<ObjectId>, PdfError> {
+        let Object::Reference(first) = *value else {
+            return Ok(None);
+        };
+        let (limit, most) = (objects.depth_limit(), objects.ends_most());
+        let (mut id, mut count, mut links) = (first, 0_u32, Vec::new());
+        // Where the walk stops, the steps there and whether the chain ends there.
+        let (to, steps, ended) = loop {
+            if count >= limit {
+                break (id, count, false);
+            }
+            if let Some((to, more, ended)) = objects.ended(id) {
+                (id, count) = (to, count.saturating_add(more));
+                if ended {
+                    break (id, count, true);
+                }
+                continue;
+            }
+            if links.len() < most {
+                links.push((id, count));
+            }
+            match self.referred(objects, id)? {
+                Some(next) => (id, count) = (next, count.saturating_add(1)),
+                None => break (id, count, true),
+            }
+        };
+        // Each link, with the steps left from it; a link met twice keeps the most.
+        for (link, at) in links.into_iter().rev() {
+            objects.keep_end(link, (to, steps.saturating_sub(at), ended));
+        }
+        if !ended || steps >= limit {
+            return Err(PdfError::unended(objects.operation()));
+        }
+        Ok(Some(to))
+    }
+
     /// [`Self::direct`] and the id the chain ends at, `None` when `value` is direct.
     pub(crate) fn ended(
         &self,
@@ -285,7 +340,7 @@ impl Overlay {
             found = self.resolve(objects, id)?;
             last = Some(id);
         }
-        Err(PdfError::new(ErrorCode::LimitExceeded, objects.operation()))
+        Err(PdfError::unended(objects.operation()))
     }
 
     /// The value of `key` of `object`, resolved; null when missing.
@@ -367,6 +422,36 @@ impl Overlay {
     /// Whether content was redacted, so that the source's bytes must not be kept.
     pub(crate) fn redacted(&self) -> bool {
         self.edits().redacted
+    }
+
+    /// The id object `id` refers to; none when it is no reference (ISO 32000-2:2020, 7.3.10).
+    #[cfg(feature = "rendering")]
+    pub(crate) fn referred(
+        &self,
+        objects: Objects<'_>,
+        id: ObjectId,
+    ) -> Result<Option<ObjectId>, PdfError> {
+        let edited = self.edited(id.number);
+        if let Some(view) = self.view.as_deref() {
+            return view.referred(objects, id, edited);
+        }
+        Ok(match edited {
+            Some((generation, Object::Reference(next))) if generation == id.generation => {
+                Some(next)
+            }
+            Some(_) => None,
+            None => match objects.resolve(id)? {
+                Value::Reference(next) => Some(next),
+                Value::Array(_)
+                | Value::Boolean(_)
+                | Value::Dictionary(_)
+                | Value::Integer(_)
+                | Value::Name(_)
+                | Value::Null
+                | Value::Real(_)
+                | Value::String(_) => None,
+            },
+        })
     }
 
     /// A new number, generation 0, for an object [`Reading::commit`] adds; no change.

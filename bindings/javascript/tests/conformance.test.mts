@@ -93,4 +93,13 @@ test("the conformance runner reports as the other runners do", async (context) =
   await context.test("a CR LF suite passes as its LF form does", async () => {
     deepEqual(await check(["s.tsv", "# c\r\nheader_version\ttests/corpus/header/version-1.7.pdf\t1.7\r\n"]), []);
   });
+  const saved = "render_bytes\ttests/corpus/optimize/objects.pdf\tsaved\toptimizations=ObjectStreams";
+  await context.test("a saved render case expecting an error code fails when the save succeeds", async () => {
+    deepEqual(await check(["s.tsv", `${saved}\tLimitExceeded\n`]), [
+      "s.tsv:1: render_bytes: expected 'LimitExceeded', got 'same'",
+    ]);
+  });
+  await context.test("a saved render case with a malformed expected value fails", async () => {
+    deepEqual(await check(["s.tsv", `${saved}\tsmae\n`]), ["s.tsv:1: render_bytes: bad expected value 'smae'"]);
+  });
 });

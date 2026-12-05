@@ -8,9 +8,9 @@ mod subset;
 mod survey;
 mod walk;
 
-use crate::PdfError;
 use crate::store::Objects;
 use crate::writer::doubtful;
+use crate::{ErrorCode, PdfError};
 
 /// Fails with [`crate::ErrorCode::LimitExceeded`] once `count` passes the policy's objects: what is
 /// noted of each object, or of each way content is drawn, grows no further.
@@ -26,5 +26,14 @@ fn kept<T>(result: Result<T, PdfError>) -> Result<Option<T>, PdfError> {
         Ok(value) => Ok(Some(value)),
         Err(error) if doubtful(&error) => Ok(None),
         Err(error) => Err(error),
+    }
+}
+
+/// `result`'s value; none for a part that cannot be read, references that do not end included,
+/// which stays as it is. Past a limit it fails rather than leave the part as it is.
+fn readable<T>(result: Result<T, PdfError>) -> Result<Option<T>, PdfError> {
+    match result {
+        Err(error) if error.code() == ErrorCode::LimitExceeded && !error.is_unended() => Err(error),
+        other => kept(other),
     }
 }

@@ -22,6 +22,7 @@ use crate::render::interpret::content::{Ending, Joined, Operations, Track};
 use crate::render::interpret::state::{Fill, Patterned, Selected, State};
 use crate::render::interpret::{self, Caches, Run, inline, name_operand, state};
 use crate::render::job::{self, Job, Pace, WORK_STEP, work_limit};
+use crate::render::lent;
 use crate::render::optimize::{counted, doubtful};
 use crate::render::plane::Planes;
 use crate::render::surface::Surface;
@@ -29,7 +30,7 @@ use crate::render::text::font::Code;
 use crate::render::text::{self, Block, Font};
 use crate::render::{DEEP, tiling};
 use crate::rendering::RenderUsage;
-use crate::store::{Bounds, CACHES, Objects, Store};
+use crate::store::{Bounds, Objects, Store};
 use crate::syntax::Value;
 use crate::writer::OPERATION;
 use crate::{ErrorCode, PdfError};
@@ -49,7 +50,7 @@ pub(super) const LONGEST: u64 = 0x1_0000;
 const MEMO_ENTRY: u64 = 32;
 
 /// The entries of a page tree node the resources of its pages are inherited through (7.7.3.4).
-pub(super) const NODE: [&[u8]; 2] = [b"Parent", b"Resources"];
+const NODE: [&[u8]; 2] = [b"Parent", b"Resources"];
 
 /// The entries of a page the walks read (7.7.3.3, 7.7.3.4, 12.3.4).
 const PAGE: [&[u8]; 6] = [
@@ -84,6 +85,8 @@ pub(super) struct Begun {
     pub items: Rc<[Object]>,
     /// The bytes of the stream the operation begins in before it.
     pub skip: u64,
+    /// The last stream the operations read for it reach; all where unknown.
+    pub through: Option<usize>,
 }
 
 /// What lasts as long as a stream, or a page's streams.
@@ -101,6 +104,18 @@ struct Frame {
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) struct Given(u64);
 
+/// The resources a page inherits, as the renderer reads them (7.7.3.4).
+pub(super) struct Inheritance {
+    /// The number of the object holding their entries.
+    pub holder: u32,
+    /// They are the page's own.
+    pub own: bool,
+    /// What the `Resources` entry giving them refers to; none where they are given directly.
+    pub referred: Option<ObjectId>,
+    /// The resources.
+    pub resources: Object,
+}
+
 /// Patterns and fonts given directly that content set, each as memo keys tell it; those let go
 /// stay until there is no room.
 #[derive(Default)]
@@ -109,6 +124,9 @@ pub(super) struct Keys {
     digests: BTreeMap<u128, u32>,
     /// The fonts.
     fonts: Vec<(Weak<Font>, Given)>,
+    /// Of the fonts content set by a name, the resources and a digest of the name, which stand for
+    /// one font (7.8.3).
+    names: Vec<(Weak<Scope>, u128, Given)>,
     /// The patterns.
     patterns: Vec<(Weak<Patterned>, Given)>,
 }
@@ -132,10 +150,21 @@ struct Listed<'page> {
 #[derive(Default)]
 pub(super) struct Memo(BTreeSet<u128>);
 
-/// A save's work and room, as they were before a walk or job, given back once it ends.
+/// The page tree nodes a walk descended through to the page walked, the root's first: each with
+/// what its pages inherit, the levels from it up to the node that gives that or has no parent,
+/// and the bytes it is charged against the decoded limit (7.7.3.4).
+#[derive(Default)]
+struct Nodes(Vec<(u32, Rc<Inheritance>, u32, u64)>);
+
+/// A save's work, room and what enclosing jobs hold, as they were before a walk or job, given
+/// back once it ends: the room less what the save's changes came to hold meanwhile.
 struct Restored<'run> {
     /// What holds them.
     bounds: &'run Bounds,
+    /// What enclosing jobs held.
+    enclosing: u64,
+    /// What the save's changes held.
+    holding: u64,
     /// The room.
     room: Option<u64>,
     /// The work.
@@ -173,7 +202,7 @@ pub(super) enum Via {
     /// As a soft mask's group (11.6.5.2).
     Mask,
     /// As a resource of this category (7.8.3).
-    Resource(&'static [u8]),
+    Resource(Category),
 }
 
 /// What a walk does with what it meets.
@@ -232,9 +261,14 @@ pub(super) trait Visit {
         operands: Option<&[Object]>,
     ) -> Result<(), PdfError>;
 
-    /// The page `id`, `page` as [`opened`] reads it, is walked: its content streams, then its
-    /// annotations' appearances.
-    fn page(&mut self, job: &Job<'_>, id: ObjectId, page: &Object) -> Result<(), PdfError>;
+    /// The page `placed`, its id and dictionary as [`opened`] reads it, inheriting `inherited`,
+    /// is walked: its content streams, then its annotations' appearances.
+    fn page(
+        &mut self,
+        job: &Job<'_>,
+        placed: (ObjectId, &Object),
+        inherited: &Rc<Inheritance>,
+    ) -> Result<(), PdfError>;
 
     /// Text is shown in `font`, no Type 3 font where `code` is given: then its glyph of `code`.
     fn shown(&mut self, job: &Job<'_>, font: &Font, code: Option<&Code>) -> Result<(), PdfError>;
@@ -327,6 +361,42 @@ impl Keys {
         Ok(Some((font, patterns)))
     }
 
+    /// Notes `font`, which content set by `name` in `scope`, given directly as `read` reads it: as
+    /// the one that name set there before, else by its dictionary (9.3.1).
+    fn named<F>(
+        &mut self,
+        job: &Job<'_>,
+        font: &Rc<Font>,
+        (scope, name): (&Rc<Scope>, &[u8]),
+        read: F,
+    ) -> Result<(), PdfError>
+    where
+        F: FnOnce() -> Result<Option<Resolved>, PdfError>,
+    {
+        job.spend(u64::try_from(name.len()).unwrap_or(u64::MAX))?;
+        let key = digest(name);
+        let known = self
+            .names
+            .iter()
+            .find(|entry| ptr::eq(entry.0.as_ptr(), Rc::as_ptr(scope)) && entry.1 == key)
+            .map(|entry| entry.2);
+        let made = if let Some(found) = known {
+            found
+        } else {
+            let Some(found) = read()? else {
+                return Ok(());
+            };
+            let made = self.direct(job, found.value())?;
+            if self.names.len() == self.names.capacity() {
+                self.names.retain(|entry| entry.0.strong_count() > 0);
+            }
+            counted(job.objects, self.names.len())?;
+            self.names.push((Rc::downgrade(scope), key, made));
+            made
+        };
+        keep(job, &mut self.fonts, font, made)
+    }
+
     /// Notes `font`, which content set, given directly as `dictionary`.
     fn note(
         &mut self,
@@ -356,11 +426,70 @@ impl Keys {
     }
 }
 
+impl Inheritance {
+    /// None.
+    const fn none() -> Self {
+        Self {
+            holder: 0,
+            own: false,
+            referred: None,
+            resources: Object::Null,
+        }
+    }
+}
+
+impl Nodes {
+    /// Notes that the nodes `read`, the nearest first, the last a kid of the node at `at` where
+    /// given, else of none kept, give what their pages inherit, `inherited`:
+    /// [`ErrorCode::LimitExceeded`] past the policy's objects or, at [`MEMO_ENTRY`] bytes each and
+    /// what it holds once, the decoded limit.
+    fn descend(
+        &mut self,
+        objects: Objects<'_>,
+        (at, read): (Option<usize>, &[u32]),
+        inherited: &Rc<Inheritance>,
+    ) -> Result<(), PdfError> {
+        if at.is_none() && read.is_empty() {
+            return Ok(());
+        }
+        let mut levels = at
+            .and_then(|found| self.0.get(found))
+            .map_or(0, |entry| entry.2.saturating_add(1));
+        self.0
+            .truncate(at.map_or(0, |found| found.saturating_add(1)));
+        // The node read that holds them, or the root, is charged for them.
+        let mut held = if at.is_none() {
+            data::size(&inherited.resources)
+        } else {
+            0
+        };
+        for &number in read.iter().rev() {
+            counted(objects, self.0.len())?;
+            let charge = MEMO_ENTRY.saturating_add(mem::take(&mut held));
+            self.0.push((number, Rc::clone(inherited), levels, charge));
+            levels = levels.saturating_add(1);
+        }
+        let total = self
+            .0
+            .iter()
+            .fold(0_u64, |sum, entry| sum.saturating_add(entry.3));
+        if total > objects.decoded_limit() {
+            return Err(PdfError::new(ErrorCode::LimitExceeded, OPERATION));
+        }
+        Ok(())
+    }
+
+    /// The place of node `number` among those kept.
+    fn find(&self, number: u32) -> Option<usize> {
+        self.0.iter().rposition(|entry| entry.0 == number)
+    }
+}
+
 impl Via {
     /// How much deeper what is reached so nests, as the renderer counts.
     pub(super) const fn cost(self) -> u8 {
         match self {
-            Self::Glyph | Self::Mask | Self::Resource(b"Pattern") => 2,
+            Self::Glyph | Self::Mask | Self::Resource(Category::Pattern) => 2,
             Self::Appearance | Self::Field | Self::Resource(_) => 1,
         }
     }
@@ -462,15 +591,22 @@ impl Memo {
 impl Drop for Restored<'_> {
     fn drop(&mut self) {
         self.bounds.work.set(self.work);
-        self.bounds.room.set(self.room);
+        self.bounds.enclosing.set(self.enclosing);
+        let holding = self.bounds.holding.get();
+        let room = self
+            .room
+            .map(|free| free.saturating_add(self.holding).saturating_sub(holding));
+        self.bounds.room.set(room);
     }
 }
 
 impl<'run> Restored<'run> {
-    /// The work and room of `bounds` now.
+    /// The work, room, holdings and enclosing bytes of `bounds` now.
     const fn new(bounds: &'run Bounds) -> Self {
         Self {
             bounds,
+            enclosing: bounds.enclosing.get(),
+            holding: bounds.holding.get(),
             room: bounds.room.get(),
             work: bounds.work.get(),
         }
@@ -555,6 +691,7 @@ impl Listed<'_> {
                 initial: at <= opening,
                 items: Rc::clone(self.items),
                 skip,
+                through: None,
             };
             visit.contents(run, &stream, (saved, &told))?;
         }
@@ -661,6 +798,7 @@ where
         }
         other => other?,
     };
+    let (mut nodes, mut first) = (Nodes::default(), true);
     while !visit.stopped() {
         let next = match leaves.next(objects, overlay) {
             Err(error) if doubted(&error) => {
@@ -672,10 +810,14 @@ where
         let Some(id) = next else {
             break;
         };
+        // Between pages, however little each holds.
+        if !mem::take(&mut first) {
+            pace.report()?;
+        }
         bounds.work.set(most);
         pace.checkpoint.set(most.saturating_sub(WORK_STEP));
-        bounds.room.set(Some(spare(objects)));
-        match page(&job(objects, overlay, &pace), visit, id) {
+        bounds.room.set(Some(objects.spare()));
+        match page(&job(objects, overlay, &pace), visit, id, &mut nodes) {
             Err(error) if doubted(&error) => visit.doubt(),
             other => other?,
         }
@@ -703,14 +845,10 @@ where
     let job = run.job;
     if let Some(set) = run.state.text.font.as_ref()
         && visit.keys().font(Some(set)).is_none()
-        && let Some(found) = data::named(
-            job,
-            &run.scope,
-            Category::Font,
-            name_operand(job, operands, 0)?,
-        )?
     {
-        visit.keys().note(job, set, found.value())?;
+        let (scope, key) = (&run.scope, name_operand(job, operands, 0)?);
+        let read = || data::named(job, scope, Category::Font, key);
+        visit.keys().named(job, set, (scope, key), read)?;
     }
     Ok(())
 }
@@ -923,7 +1061,7 @@ where
 /// The entries `keys` of the page or page tree node `id` of `objects` and `overlay`, as the
 /// renderer reads a page: where `overlay` holds no change, in place, the others passed over
 /// unread, so a large one takes no memory; else the whole node (7.3.7, 7.7.3.4).
-pub(super) fn opened(
+fn opened(
     objects: Objects<'_>,
     overlay: &Overlay,
     id: ObjectId,
@@ -955,16 +1093,21 @@ pub(super) fn pace<'run>(
     }
 }
 
-/// Walks the page `id` with the resources it inherits (7.7.3.4).
-fn page<V>(job: &Job<'_>, visit: &mut V, id: ObjectId) -> Result<(), PdfError>
+/// Walks the page `id` with the resources it inherits, what page tree nodes give kept in `nodes`
+/// (7.7.3.4).
+fn page<V>(job: &Job<'_>, visit: &mut V, id: ObjectId, nodes: &mut Nodes) -> Result<(), PdfError>
 where
     V: Visit,
 {
     let (objects, reading) = (job.objects, &*job.overlay);
     let found = data::made(job, opened(objects, reading, id, &PAGE)?, Some(id))?;
     let dictionary = found.value();
-    visit.page(job, id, dictionary)?;
-    let resources = data::made(job, resources(objects, reading, (id, dictionary))?.0, None)?;
+    let inherited = resources(objects, reading, (id, dictionary), nodes)?;
+    visit.page(job, (id, dictionary), &inherited)?;
+    // Moved where nothing else holds them.
+    let given = Rc::try_unwrap(inherited)
+        .map_or_else(|shared| shared.resources.clone(), |owned| owned.resources);
+    let resources = data::made(job, given, None)?;
     let items: Rc<[Object]> = Rc::from(display::streams(
         objects,
         reading,
@@ -986,42 +1129,90 @@ where
     read(&mut run, visit, dictionary, &items)
 }
 
-/// The resources the page `id`, `page`, as [`opened`] reads it with [`NODE`], inherits, as the
-/// renderer reads them, and the number of the object holding their entries, theirs where referred
-/// to, else the page's or the ancestor's; none and 0 past the depth it reads, a deviation
-/// (7.7.3.4).
-pub(super) fn resources(
+/// The resources `node` gives itself, as the renderer reads them, and what its `Resources` entry
+/// refers to, none where it gives them directly; none where it gives none (7.7.3.4).
+fn given(
+    objects: Objects<'_>,
+    overlay: &Overlay,
+    node: &Object,
+) -> Result<Option<(Object, Option<ObjectId>)>, PdfError> {
+    let (found, referred) =
+        overlay.ended(objects, node.get(b"Resources").unwrap_or(Object::Null))?;
+    if matches!(found, Object::Null) {
+        return Ok(None);
+    }
+    Ok(Some((found, referred)))
+}
+
+/// The resources the page `id` of `objects` and `overlay` gives itself, read in place as the
+/// renderer reads them; null for none (7.7.3.4).
+pub(super) fn own(
+    objects: Objects<'_>,
+    overlay: &Overlay,
+    id: ObjectId,
+) -> Result<Object, PdfError> {
+    let page = opened(objects, overlay, id, &NODE)?;
+    Ok(given(objects, overlay, &page)?.map_or(Object::Null, |found| found.0))
+}
+
+/// What the page `id`, `page`, as [`opened`] reads it with [`NODE`], inherits, as the renderer
+/// reads it; none past the depth it reads, a deviation. What page tree nodes give is kept in
+/// `nodes`, each node read once (7.7.3.4).
+fn resources(
     objects: Objects<'_>,
     overlay: &Overlay,
     (id, page): (ObjectId, &Object),
-) -> Result<(Object, u32), PdfError> {
-    let (mut number, mut node) = (id.number, page.clone());
+    nodes: &mut Nodes,
+) -> Result<Rc<Inheritance>, PdfError> {
+    let (mut number, mut node) = (id.number, None);
     let mut visited = BTreeSet::from([id.number]);
-    for _ in 0..=objects.depth_limit() {
-        let found = overlay.entry(objects, &node, b"Resources")?;
-        if !matches!(found, Object::Null) {
-            let holder = if let Object::Reference(listed) = *data::stored(&node, b"Resources") {
-                listed.number
-            } else {
-                number
-            };
-            return Ok((found, holder));
+    // The nodes read, the nearest first.
+    let mut read = Vec::new();
+    for level in 0..=objects.depth_limit() {
+        let current = node.as_ref().unwrap_or(page);
+        if let Some((resources, referred)) = given(objects, overlay, current)? {
+            // The object holding their entries: theirs where referred to, else the node's.
+            let made = Rc::new(Inheritance {
+                holder: referred.map_or(number, |found| found.number),
+                own: read.is_empty(),
+                referred,
+                resources,
+            });
+            nodes.descend(objects, (None, &read), &made)?;
+            return Ok(made);
         }
-        let Object::Reference(parent) = *data::stored(&node, b"Parent") else {
-            return Ok((Object::Null, 0));
+        let Object::Reference(parent) = *data::stored(current, b"Parent") else {
+            let made = Rc::new(Inheritance::none());
+            nodes.descend(objects, (None, &read), &made)?;
+            return Ok(made);
         };
         // A tree has no cycle: an ancestor met again ends the walk.
         if !visited.insert(parent.number) {
             objects.deviation("7.7.3.4", display::CYCLE, None)?;
-            return Ok((Object::Null, 0));
+            return Ok(Rc::new(Inheritance::none()));
         }
-        (number, node) = (parent.number, opened(objects, overlay, parent, &NODE)?);
+        if let Some(at) = nodes.find(parent.number)
+            && let Some(&(_, ref found, levels, _)) = nodes.0.get(at)
+        {
+            // What gives them lies deeper than the renderer reads.
+            if level.saturating_add(levels) >= objects.depth_limit() {
+                break;
+            }
+            let known = Rc::clone(found);
+            nodes.descend(objects, (Some(at), &read), &known)?;
+            return Ok(known);
+        }
+        read.push(parent.number);
+        (number, node) = (
+            parent.number,
+            Some(opened(objects, overlay, parent, &NODE)?),
+        );
     }
     if objects.strict() {
         return Err(PdfError::new(ErrorCode::LimitExceeded, OPERATION));
     }
     objects.deviation("7.7.3.4", DEEP, None)?;
-    Ok((Object::Null, 0))
+    Ok(Rc::new(Inheritance::none()))
 }
 
 /// `scn` or `SCN` of the pattern `found`, the stroke's where `stroking`: a tiling pattern's
@@ -1065,7 +1256,7 @@ where
     let caller = mem::replace(&mut run.state, cell);
     // An uncoloured one's colours stay (8.7.3.3).
     let locked = mem::replace(&mut run.locked_color, uncoloured);
-    let via = Via::Resource(b"Pattern");
+    let via = Via::Resource(Category::Pattern);
     let result = nested(run, visit, (found, matrix, resources), via);
     (run.state, run.locked_color) = (caller, locked);
     result
@@ -1380,7 +1571,8 @@ fn type3(job: &Job<'_>, font: &Resolved) -> Result<bool, PdfError> {
     Ok(data::name(kind.value()) == Some(b"Type3".as_slice()))
 }
 
-/// The value of `result` as [`Job::tolerate`] gives it; one tolerated is doubt.
+/// The value of `result` as [`Job::tolerate`] gives it, references that do not end tolerated too;
+/// one tolerated is doubt.
 fn tolerated<T, V>(
     job: &Job<'_>,
     visit: &mut V,
@@ -1391,7 +1583,10 @@ fn tolerated<T, V>(
 where
     V: Visit,
 {
-    let kept = job.tolerate(result, clause, message)?;
+    let kept = match result {
+        Err(error) if error.is_unended() => None,
+        other => job.tolerate(other, clause, message)?,
+    };
     if kept.is_none() {
         visit.doubt();
     }
@@ -1472,20 +1667,21 @@ where
     let restored = Restored::new(bounds);
     let pace = pace(bounds, overlay, progress, work(objects));
     let paced = objects.within(bounds).paced(&pace);
-    bounds.room.set(Some(spare(paced)));
-    let result = task(&job(paced, overlay, &pace));
+    if let Some(found) = bounds.room.get() {
+        // Within a job, what it and those around it hold: all but the room it found.
+        let around = paced.spare().saturating_add(bounds.enclosing.get());
+        bounds.enclosing.set(around.saturating_sub(found));
+    }
+    bounds.room.set(Some(paced.spare()));
+    let made = job(paced, overlay, &pace);
+    // What the save's changes keep for reuse gives way to it.
+    if let Some(reused) = bounds.reused.borrow().as_ref().and_then(Weak::upgrade) {
+        lent::offer(&made, &reused);
+    }
+    let result = task(&made);
+    drop(made);
     drop(restored);
     result
-}
-
-/// The room a job of `objects` begins with, as it counts it: the decoded limit and the caches less
-/// the object streams kept, which give way as it fills, and what the save's changes hold.
-fn spare(objects: Objects<'_>) -> u64 {
-    objects
-        .decoded_limit()
-        .saturating_add(CACHES)
-        .saturating_sub(objects.containers())
-        .saturating_sub(objects.holding())
 }
 
 /// A render's work for a stream of `objects`.
@@ -1519,7 +1715,7 @@ where
         Some(name) if name == b"Form" => {
             let matrix = data::matrix(job, found.value(), b"Matrix")?.then(&run.state.matrix);
             let resources = data::entry(job, found.value(), b"Resources")?;
-            let via = Via::Resource(b"XObject");
+            let via = Via::Resource(Category::XObject);
             nested(run, visit, (&found, matrix, resources), via)
         }
         Some(_) | None => Ok(()),

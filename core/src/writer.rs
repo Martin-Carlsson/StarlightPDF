@@ -7,9 +7,11 @@ mod objstm;
 mod xref_stream;
 
 use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::sync::Arc;
 use core::cell::Cell;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+use crate::annotations;
 use crate::crypto::md5::Md5;
 use crate::document::Optimization;
 use crate::metadata::text;
@@ -773,6 +775,23 @@ fn unmade(run: &Rewrite<'_>, object: &mut Object, past: u32) {
     }
 }
 
+/// Whether `one` and `other` are one stream a change holds twice: its data and dictionary alike.
+fn same(one: &Object, other: &Object) -> bool {
+    let (
+        &Object::Stream(ref first, Data::Bytes(ref data)),
+        &Object::Stream(ref second, Data::Bytes(ref again)),
+    ) = (one, other)
+    else {
+        return false;
+    };
+    Arc::ptr_eq(data, again)
+        && first.len() == second.len()
+        && first
+            .iter()
+            .zip(second)
+            .all(|(left, right)| left.0 == right.0 && annotations::same(&left.1, &right.1))
+}
+
 /// `value`'s 40 bits.
 fn unpack(slot: [u8; 5]) -> u64 {
     slot.iter()
@@ -810,10 +829,17 @@ fn value(text: &mut Vec<u8>, object: Object, numbers: &mut Numbers<'_>) -> Resul
             name(text, &bytes);
         }
         Object::Null => text.extend_from_slice(b"null"),
-        // A stream a change adds where its reference goes: a new object (7.3.8).
+        // A stream a change adds where its reference goes: a new object, the one written for it
+        // where the object holds it again (7.3.8, 7.3.10).
         stream @ Object::Stream(..) => {
-            let number = numbers.reserve(DONE)?;
-            numbers.added.push((number, stream));
+            let again = numbers.added.iter().find(|pair| same(&pair.1, &stream));
+            let number = if let Some(&(found, _)) = again {
+                found
+            } else {
+                let number = numbers.reserve(DONE)?;
+                numbers.added.push((number, stream));
+                number
+            };
             text.extend_from_slice(format!("{number} 0 R").as_bytes());
         }
         Object::Real(number) => {
@@ -1032,6 +1058,22 @@ pub(crate) const fn doubtful(error: &PdfError) -> bool {
         error.code(),
         ErrorCode::LimitExceeded | ErrorCode::Malformed | ErrorCode::Unsupported
     )
+}
+
+/// Whether the stream `entries` of `objects` and `overlay` has its data elsewhere: an `F` not null,
+/// or one that cannot be read, so that it stays as it is (7.3.7, 7.3.8.2).
+pub(crate) fn external(
+    objects: Objects<'_>,
+    overlay: &Overlay,
+    entries: &Dictionary,
+) -> Result<bool, PdfError> {
+    let Some(found) = entries.iter().find(|pair| pair.0 == b"F") else {
+        return Ok(false);
+    };
+    match overlay.direct(objects, found.1.clone()) {
+        Err(error) if doubtful(&error) => Ok(true),
+        read => Ok(!matches!(read?, Object::Null)),
+    }
 }
 
 /// Whether `version` is PDF 1.`minor` or later.

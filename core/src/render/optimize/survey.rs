@@ -2,6 +2,7 @@
 //! keeps (ISO 32000-2:2020, 7.7.3.3, 8.9.5.1, 12.5.5).
 
 use alloc::collections::BTreeMap;
+use alloc::rc::Rc;
 use alloc::sync::Arc;
 use core::iter;
 
@@ -18,7 +19,7 @@ use crate::render::job::Job;
 use crate::render::math::hypotenuse;
 use crate::render::optimize::counted;
 use crate::render::optimize::walk::{
-    self, Begun, Inherited, Keys, Memo, Scopes, Spanned, Via, Visit,
+    self, Begun, Inheritance, Inherited, Keys, Memo, Scopes, Spanned, Via, Visit,
 };
 use crate::render::text::Font;
 use crate::render::text::font::Code;
@@ -31,6 +32,8 @@ pub(crate) struct Survey {
     doubt: bool,
     /// The patterns and fonts given directly.
     keys: Keys,
+    /// JPEG is asked, so images drawn past doubt may still be coded again.
+    quality: bool,
     /// The resources of the content walked.
     scopes: Scopes,
     /// The size of a user space unit in points of the page walked (7.7.3.3).
@@ -184,7 +187,12 @@ impl Visit for Survey {
         Ok(())
     }
 
-    fn page(&mut self, job: &Job<'_>, id: ObjectId, page: &Object) -> Result<(), PdfError> {
+    fn page(
+        &mut self,
+        job: &Job<'_>,
+        (id, page): (ObjectId, &Object),
+        _inherited: &Rc<Inheritance>,
+    ) -> Result<(), PdfError> {
         self.scopes.page(id);
         let unit = data::entry(job, page, b"UserUnit")?;
         self.unit = Fixed::from_object(unit.value())
@@ -205,18 +213,22 @@ impl Visit for Survey {
     fn spanned(&mut self, _spanned: Option<Spanned>) {}
 
     fn stopped(&self) -> bool {
-        false
+        self.doubt && !self.quality
     }
 }
 
-/// Where each image of the document of `store` and `overlay` is drawn, walked in `bounds`;
-/// `progress` may cancel.
+/// Where each image of the document of `store` and `overlay` is drawn, walked in `bounds` up
+/// to doubt unless `quality`; `progress` may cancel.
 pub(crate) fn survey(
     (store, bounds): (&Arc<Store>, &Bounds),
     overlay: &Arc<Overlay>,
     progress: Option<&dyn Progress>,
+    quality: bool,
 ) -> Result<Survey, PdfError> {
-    let mut found = Survey::default();
+    let mut found = Survey {
+        quality,
+        ..Survey::default()
+    };
     walk::document((store, bounds), overlay, progress, &mut found)?;
     // What only the walk needs goes before the file is written.
     (found.keys, found.walked) = (Keys::default(), Memo::default());

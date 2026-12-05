@@ -10,13 +10,14 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use std::io;
 
 use starlightpdf::arrange::{SplitBy, SplitOptions};
-use starlightpdf::document::{Document, OpenOptions, Optimization, SaveOptions};
+use starlightpdf::document::{Document, OpenOptions, Optimization, PageOptions, SaveOptions};
 use starlightpdf::input::{BytesSourceOptions, ReadAt, ReadAtSourceOptions, Source};
 use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
 use starlightpdf::output::{Append, AppendSinkOptions, MemorySinkOptions, Sink};
-use starlightpdf::rendering::ColorSpace;
+use starlightpdf::progress::Progress;
+use starlightpdf::rendering::{ColorSpace, RenderOptions};
 use starlightpdf::{ErrorCode, PdfError};
-use starlightpdf_memory::{adler_run, adler_value, peak};
+use starlightpdf_memory::{adler_run, adler_value, allocated, peak};
 
 /// Most bytes saving the file of four object streams, each two 4 MiB predictor rows, may hold at once: the 10,592,644
 /// main holds, one stream's rows at a time, and 1,990,268 bytes more.
@@ -31,16 +32,16 @@ const DEPTH: usize = 2_000;
 /// Small content streams of [`deep_states_file`] after its first.
 const STREAMS: usize = 500;
 
-/// Most bytes saving the file of [`deep_states_file`] with every colour grey may hold at once; measured 1,636,104.
+/// Most bytes saving the file of [`deep_states_file`] with every colour grey may hold at once; measured 1,691,150.
 const GRAY_BOUND: usize = 1_703_936;
 
-/// Most bytes saving the file of [`inline_image_file`] with every colour grey may hold at once; measured 339,695.
+/// Most bytes saving the file of [`inline_image_file`] with every colour grey may hold at once; measured 340,825.
 const GRAY_INLINE_BOUND: usize = 0x6_0000;
 
 /// Samples a side of the inline image of [`inline_image_file`].
 const SIDE: usize = 0x1000;
 
-/// Most bytes saving the file of [`operands_file`] with every colour grey may hold at once; measured 624,875.
+/// Most bytes saving the file of [`operands_file`] with every colour grey may hold at once; measured 626,311.
 const GRAY_OPERANDS_BOUND: usize = 0xB_0000;
 
 /// Bytes of the comment of [`operands_file`], and empty names before its `RG`'s own operands.
@@ -69,7 +70,7 @@ const SHORT_LINKS: usize = 20_000;
 const PATH_LIMIT: u64 = 0x1_0000;
 
 /// Most bytes saving [`chain_file`] with identical objects stored once may hold at once beyond a plain save's peak;
-/// measured 564,503.
+/// measured 561,039.
 const CHAIN_BOUND: usize = 0xA_0000;
 
 /// Bytes of the charstring data of [`overlap_file`]'s font program.
@@ -88,11 +89,11 @@ const TREES: usize = 192;
 const CHAIN: usize = 12;
 
 /// Most bytes subsetting the fonts of [`hidden_tree_file`] may hold at once beyond a plain save's peak; measured
-/// 144,210.
+/// 147,520.
 const TREE_SUBSET_BOUND: usize = 0x2_B000;
 
 /// Most bytes downsampling the images of [`hidden_tree_file`] may hold at once beyond a plain save's peak; measured
-/// 141,714.
+/// 141,216.
 const TREE_RESOLUTION_BOUND: usize = 0x2_A000;
 
 /// Bytes of zeros the first Private DICT of [`privates_file`]'s font program spans.
@@ -109,7 +110,7 @@ const SHEAR_PAGES: usize = 4;
 const SHEAR_LEVELS: u32 = 15;
 
 /// Most bytes downsampling the image of [`shear_tree_file`] may hold at once beyond a plain save's peak; measured
-/// 3,511,805.
+/// 3,511,307.
 const SHEAR_BOUND: usize = 0x40_0000;
 
 /// Fonts of [`font_grid_file`].
@@ -119,7 +120,7 @@ const GRID_FONTS: usize = 400;
 const GRID_FORMS: usize = 400;
 
 /// Most bytes subsetting the font of [`font_grid_file`] may hold at once beyond a plain save's peak; measured
-/// 6,080,297.
+/// 6,079,903.
 const GRID_BOUND: usize = 0x70_0000;
 
 /// Most bytes saving [`chain_file`] with its objects in object streams may hold at once beyond a plain save's peak;
@@ -139,8 +140,8 @@ const NEAR_LIMIT: u64 = 0x40_0000;
 const NEAR_STREAMS: usize = 6;
 
 /// Most bytes storing identical objects of [`near_limit_file`] once under a decoded limit of [`NEAR_LIMIT`] may hold at
-/// once beyond a plain save's peak; measured 4,327,664.
-const NEAR_BOUND: usize = 0x48_0000;
+/// once beyond a plain save's peak; measured 526,312.
+const NEAR_BOUND: usize = 0x9_0000;
 
 /// Pages of [`page_members_file`].
 const MEMBER_PAGES: usize = 20;
@@ -162,9 +163,12 @@ const COMPETING_LIMIT: u64 = 0x20_0000;
 /// The decoded limit of saving [`padded_members_file`], 4 KiB past what its object stream decodes to.
 const PADDED_LIMIT: u64 = 0x100_0000;
 
-/// Most bytes saving [`padded_members_file`] under a decoded limit of [`PADDED_LIMIT`] may hold at once beyond a plain
-/// save's peak; measured 260,401.
-const PADDED_BOUND: usize = 0x4_8000;
+/// Most bytes turning grey or downsampling [`padded_members_file`] under a decoded limit of [`PADDED_LIMIT`] may hold
+/// at once beyond a plain save's peak; measured 296,479 and 292,673.
+const PADDED_BOUND: usize = 0x5_0000;
+
+/// The same subsetting its font; measured 253,710.
+const PADDED_SUBSET_BOUND: usize = 0x4_8000;
 
 /// The decoded limit of saving [`padded_font_file`], past what its font program decodes to by under 4 KiB.
 const FONT_LIMIT: u64 = 0x40_0000;
@@ -199,8 +203,341 @@ const KEPT_PAD: usize = 0x3E_0000;
 /// Most bytes turning grey [`kept_contents_file`] under [`KEPT_LIMIT`] may hold at once: the limit and its caches.
 const KEPT_BOUND: usize = 0x60_0000;
 
+/// Pages of the file of [`gray_shared_contents_is_bounded`], sharing one Contents array.
+const SHARED_PAGES: usize = 100;
+
+/// Content streams of the Contents array the pages of [`gray_shared_contents_is_bounded`] share.
+const SHARED_STREAMS: usize = 200;
+
+/// The decoded limit of [`gray_shared_contents_is_bounded`]: 1 MiB.
+const SHARED_LIMIT: u64 = 0x10_0000;
+
+/// Most bytes turning grey under [`SHARED_LIMIT`] may hold at once beyond a plain save's peak: the limit and its
+/// caches of 2 MiB.
+const SHARED_BOUND: usize = 0x30_0000;
+
+/// Content streams of the one page of [`gray_distinct_streams_are_bounded`].
+const DISTINCT_STREAMS: usize = 20_000;
+
+/// The decoded limit of [`gray_distinct_streams_are_bounded`]: 8 MiB.
+const DISTINCT_LIMIT: u64 = 0x80_0000;
+
+/// Most bytes turning grey under [`DISTINCT_LIMIT`] may hold at once beyond a plain save's peak: the limit and its
+/// caches of 2 MiB.
+const DISTINCT_BOUND: usize = 0xA0_0000;
+
+/// Pages of the larger [`flat_tree_file`] of [`subset_flat_tree_is_bounded`] and [`gray_flat_tree_is_bounded`].
+const FLAT_PAGES: usize = 2_000;
+
+/// Content streams of [`contents_file`] in [`gray_distinct_streams_reads_are_near_plain`].
+const SCALED_STREAMS: usize = 2_000;
+
+/// Pages of [`ordered_pages_file`].
+const ORDERED_PAGES: usize = 240;
+
+/// Bytes between the starts of members of [`ordered_pages_file`]'s object stream.
+const ORDERED_SPACING: usize = 0x4000;
+
+/// The decoded limit [`ordered_pages_file`]'s object stream decodes to just under: 4 MiB.
+const ORDERED_LIMIT: u64 = 0x40_0000;
+
+/// Pages of [`held_tints_file`].
+const HELD_PAGES: usize = 40;
+
+/// RGB samples of the tint function of each page of [`held_tints_file`]: 300,000 bytes decoded.
+const HELD_SAMPLES: usize = 100_000;
+
+/// The decoded limit of [`gray_held_tints_within`]: 2 MiB.
+const HELD_LIMIT: u64 = 0x20_0000;
+
+/// Most bytes turning grey [`held_tints_file`] under [`HELD_LIMIT`] may hold at once beyond a plain save's peak: the
+/// limit and its caches of 2 MiB.
+const HELD_BOUND: usize = 0x40_0000;
+
+/// Forms of the smaller [`tinted_forms_file`] of [`tinted_forms_within`].
+const TINTED_FORMS: usize = 100;
+
+/// RGB samples of the tint function of [`tinted_forms_file`] in [`gray_tinted_forms_reads_are_bounded`]: 30,000
+/// bytes stored.
+const TINT_SAMPLES: usize = 10_000;
+
+/// RGB samples of the tint function of [`tinted_forms_file`] in [`gray_tinted_forms_spaces_reads_are_bounded`] and
+/// [`gray_tinted_forms_tints_reads_are_bounded`]: 1,200,000 bytes stored, more than 1 MiB.
+const LARGE_TINT_SAMPLES: usize = 400_000;
+
+/// Most times turning grey [`tinted_forms_file`] may read its tint function.
+const TINT_READS: usize = 8;
+
+/// The decoded limit of [`gray_tinted_forms_near_limit_reads_are_bounded`]: 1.25 MiB, which the tint of
+/// [`LARGE_TINT_SAMPLES`] fits alone but not beside the 1 KiB charged for each use of four times [`TINTED_FORMS`]
+/// forms.
+const TINTED_LIMIT: u64 = 0x14_0000;
+
+/// Glyphs of the Type 3 font of [`glyph_resources_file`].
+const TYPE3_GLYPHS: u8 = 100;
+
+/// Forms of [`long_font_name_file`].
+const TYPE3_FORMS: usize = 100;
+
+/// Bytes of the name [`long_font_name_file`] gives its font.
+const LONG_NAME: usize = 128;
+
+/// Bytes of the string of [`padded_resources`].
+const TYPE3_PAD: usize = 0x4_0000;
+
+/// The decoded limit of turning grey [`glyph_resources_file`] and [`long_font_name_file`]: 2 MiB.
+const TYPE3_LIMIT: u64 = 0x20_0000;
+
+/// Most bytes turning grey [`glyph_resources_file`] or [`long_font_name_file`] under [`TYPE3_LIMIT`] may hold at once
+/// beyond a plain save's peak: the limit and its caches of 2 MiB.
+const TYPE3_BOUND: usize = 0x40_0000;
+
+/// Pages of [`held_spaces_file`].
+const SPACE_PAGES: usize = 20;
+
+/// Numbers of the array each colour space dictionary of [`held_spaces_file`] holds beside its space.
+const SPACE_NUMBERS: usize = 30_000;
+
+/// The decoded limit of [`gray_held_spaces_are_bounded`]: 8 MiB.
+const SPACE_LIMIT: u64 = 0x80_0000;
+
+/// Most bytes turning grey [`held_spaces_file`] under [`SPACE_LIMIT`] may hold at once beyond a plain save's peak: the
+/// limit and its caches of 2 MiB.
+const SPACE_BOUND: usize = 0xA0_0000;
+
+/// Separation spaces of [`twice_named_file`], each named twice.
+const NAMED_SPACES: usize = 20;
+
+/// RGB samples of the tint function of each space of [`twice_named_file`]: 3,000,000 bytes decoded.
+const NAMED_SAMPLES: usize = 1_000_000;
+
+/// Type 3 fonts of [`shared_glyph_resources_file`].
+const SHARING_FONTS: usize = 60;
+
+/// Numbers of the array in the resources the fonts of [`shared_glyph_resources_file`] share.
+const SHARED_NUMBERS: usize = 20_000;
+
+/// The decoded limit of [`gray_twice_named_spaces_are_bounded`] and [`gray_shared_glyph_resources_are_bounded`]:
+/// 8 MiB.
+const CACHE_LIMIT: u64 = 0x80_0000;
+
+/// Most bytes turning grey under [`CACHE_LIMIT`] may hold at once beyond a plain save's peak: the limit and its caches
+/// of 2 MiB.
+const CACHE_BOUND: usize = 0xA0_0000;
+
+/// Content streams of the larger [`resources_file`] of [`gray_own_resources_reads_are_bounded`] and
+/// [`gray_resources_allocations_are_bounded`].
+const OWN_STREAMS: usize = 400;
+
+/// Bytes [`gray_resources_allocations_are_bounded`] allows beyond four times what the smaller file allocates: room for
+/// buffers growing by doubling with the larger file's 1,600 spaces, which a plain save of it reads and writes allocating
+/// about 420,000 bytes.
+const RESOURCES_SLACK: usize = 0x10_0000;
+
+/// Images, shadings or forms of the larger [`own_images_file`] or [`named_forms_file`] of
+/// [`gray_parts_allocations_are_bounded`] and [`gray_own_images_report_progress`].
+const OWN_PARTS: usize = 400;
+
+/// Bytes [`gray_parts_allocations_are_bounded`] allows beyond four times what the smaller file allocates: room for the
+/// larger file's object numbers, at most a digit longer each, and buffers growing by doubling, which for four times the
+/// parts allocate four times as much and at most three times their first capacity more.
+const PARTS_SLACK: usize = 0x10_0000;
+
+/// Colour spaces, graphics state parameter dictionaries, forms and patterns the resources of each page of
+/// [`listed_file`] name.
+const LISTED: usize = 5_000;
+
+/// The decoded limit of [`gray_listed_resources_are_bounded`]: 4 MiB.
+const LISTED_LIMIT: u64 = 0x40_0000;
+
+/// Most bytes turning grey [`listed_file`] under [`LISTED_LIMIT`] may hold at once beyond a plain save's peak: the
+/// limit and its caches of 2 MiB.
+const LISTED_BOUND: usize = 0x60_0000;
+
+/// Shadings of the smaller [`listed_shadings_file`] of [`gray_listed_shadings_reads_are_bounded`].
+const LISTED_SHADINGS: usize = 4;
+
+/// RGB samples of the tint function of [`listed_shadings_file`]: 1,200,000 bytes stored, more than 1 MiB.
+const SHADING_TINT_SAMPLES: usize = 400_000;
+
+/// Bytes [`gray_listed_shadings_reads_are_bounded`] allows the larger file to read beyond the smaller: under a fourth
+/// of the tint function, room for the larger file's longer resources read a few times.
+const SHADINGS_SLACK: u64 = 0x4_0000;
+
+/// Forms of [`scopes_file`].
+const SCOPE_FORMS: usize = 100;
+
+/// Spaces of the colour space dictionary the forms of [`scopes_file`] share beside its `DefaultRGB`.
+const SCOPE_SPACES: usize = 2_000;
+
+/// The decoded limit of [`gray_form_scopes_are_bounded`]: 2 MiB.
+const SCOPES_LIMIT: u64 = 0x20_0000;
+
+/// Most bytes turning grey [`scopes_file`] under [`SCOPES_LIMIT`] may hold at once beyond a plain save's peak: the
+/// limit and its caches of 2 MiB.
+const SCOPES_BOUND: usize = 0x40_0000;
+
+/// RGB samples of the tint function of each Separation space of [`shaded_tints_file`] and [`nested_tints_file`]:
+/// 3,900,000 bytes decoded.
+const SHADED_SAMPLES: usize = 1_300_000;
+
+/// The decoded limit of [`gray_shaded_tints_are_bounded`] and [`gray_nested_tints_are_bounded`]: 4,000,000 bytes, which
+/// either tint of [`shaded_tints_file`] or [`nested_tints_file`] fits alone but not both.
+const SHADED_LIMIT: u64 = 4_000_000;
+
+/// Most bytes turning grey [`shaded_tints_file`] or [`nested_tints_file`] under [`SHADED_LIMIT`] may hold at once
+/// beyond a plain save's peak: the limit and its caches of 2 MiB.
+const SHADED_BOUND: usize = 6_097_152;
+
+/// Pairs of forms of [`shared_category_file`].
+const CATEGORY_FORMS: usize = 40;
+
+/// Spaces of the colour space dictionary all resources of [`shared_category_file`] name beside its two Separation
+/// spaces.
+const CATEGORY_SPACES: usize = 5_000;
+
+/// The decoded limit of [`gray_shared_category_is_bounded`]: 4 MiB.
+const CATEGORY_LIMIT: u64 = 0x40_0000;
+
+/// Most bytes turning grey [`shared_category_file`] under [`CATEGORY_LIMIT`] may hold at once beyond a plain save's
+/// peak: the limit and its caches of 2 MiB.
+const CATEGORY_BOUND: usize = 0x60_0000;
+
+/// Arrays the colour space dictionary of [`direct_spaces_file`] names beside its `DefaultRGB`.
+const DIRECT_ARRAYS: usize = 40;
+
+/// Numbers of each array of [`direct_spaces_file`].
+const DIRECT_NUMBERS: usize = 1_000;
+
+/// The decoded limit of [`gray_direct_spaces_are_bounded`]: 10 MiB.
+const DIRECT_LIMIT: u64 = 0xA0_0000;
+
+/// Most bytes turning grey [`direct_spaces_file`] under [`DIRECT_LIMIT`] may hold at once beyond a plain save's peak:
+/// the limit and its caches of 2 MiB.
+const DIRECT_BOUND: usize = 0xC0_0000;
+
+/// Strings the colour space dictionary of each form of [`two_forms_file`] names beside its `DefaultRGB`.
+const TWO_STRINGS: usize = 200;
+
+/// Bytes of each string of [`two_forms_file`].
+const TWO_STRING: usize = 8_000;
+
+/// The decoded limit of [`gray_two_forms_are_bounded`]: 6.75 MiB, at which [`two_forms_file`] renders.
+const TWO_LIMIT: u64 = 0x6C_0000;
+
+/// Most bytes turning grey [`two_forms_file`] under [`TWO_LIMIT`] may hold at once beyond a plain save's peak: the
+/// limit and its caches of 2 MiB.
+const TWO_BOUND: usize = 0x8C_0000;
+
+/// Forms of [`category_holders_file`] sharing references, and the entries they share.
+const HOLDERS: usize = 1_000;
+
+/// Forms of [`category_holders_file`] sharing shadings given directly, and the entries they share.
+const DIRECT_HOLDERS: usize = 64;
+
+/// Shadings of [`intent_shadings_file`].
+const INTENT_SHADINGS: usize = 20_000;
+
+/// The decoded limit of [`gray_intent_shadings_are_bounded`]: the lowest 4 KiB multiple at which
+/// [`intent_shadings_file`] renders, of a form and of a glyph, but not with its shadings' resources read twice.
+const INTENT_LIMIT: u64 = 0x3AB_7000;
+
+/// Most bytes turning grey [`intent_shadings_file`] under [`INTENT_LIMIT`] may hold at once beyond a plain save's peak:
+/// the limit and its caches of 2 MiB.
+const INTENT_BOUND: usize = 0x3CB_7000;
+
+/// Shadings of [`own_functions_file`] by reference.
+const OWN_SHADINGS: usize = 2_000;
+
+/// The decoded limit of [`gray_own_functions_are_bounded`]: 4 MiB.
+const OWN_LIMIT: u64 = 0x40_0000;
+
+/// Most bytes turning grey [`own_functions_file`] of [`OWN_SHADINGS`] under [`OWN_LIMIT`] may hold at once beyond a
+/// plain save's peak: the limit and its caches of 2 MiB.
+const OWN_BOUND: usize = 0x60_0000;
+
+/// Shadings of [`own_functions_file`] given directly.
+const LISTED_OWN_SHADINGS: usize = 2_000;
+
+/// The decoded limit of [`gray_listed_own_functions_are_bounded`]: the lowest 4 KiB multiple at which
+/// [`own_functions_file`] of [`LISTED_OWN_SHADINGS`] given directly renders.
+const LISTED_OWN_LIMIT: u64 = 0xCA_2000;
+
+/// Most bytes turning grey [`own_functions_file`] of [`LISTED_OWN_SHADINGS`] given directly under
+/// [`LISTED_OWN_LIMIT`] may hold at once beyond a plain save's peak: the limit and its caches of 2 MiB.
+const LISTED_OWN_BOUND: usize = 0xEA_2000;
+
+/// Shadings of the first page of [`inline_functions_file`].
+const FILL_SHADINGS: usize = 1_200;
+
+/// Shadings of the larger [`inline_functions_file`] of [`gray_inline_functions_allocations_are_bounded`]: few enough
+/// that their greys, held in the dictionary listing them, fit in [`INLINE_LIMIT`].
+const INLINE_HOLDERS: usize = 200;
+
+/// The decoded limit of [`gray_inline_functions_allocations_are_bounded`] and [`gray_sampled_functions_are_bounded`]:
+/// 256 KiB, under what the greys of [`inline_functions_file`]'s first page take.
+const INLINE_LIMIT: u64 = 0x4_0000;
+
+/// Bytes [`gray_inline_functions_allocations_are_bounded`] allows beyond four times what the smaller file allocates
+/// beyond the file of none: room for buffers growing by doubling with the larger file's shadings.
+const INLINE_SLACK: usize = 0x10_0000;
+
+/// Shadings of the second page of [`inline_functions_file`] in [`gray_sampled_functions_are_bounded`].
+const SAMPLED_SHADINGS: usize = 1_000;
+
+/// Most bytes turning grey [`inline_functions_file`] of [`SAMPLED_SHADINGS`] under [`INLINE_LIMIT`] may hold at once
+/// beyond a plain save's peak: the limit and its caches of 2 MiB.
+const SAMPLED_BOUND: usize = 0x24_0000;
+
+/// Axial shadings each page of [`drawn_shadings_file`] paints.
+const DRAWN_SHADINGS: usize = 1_000;
+
+/// Pages of [`drawn_shadings_file`] in `DeviceGray` of [`gray_drawn_shadings_are_bounded`].
+const DRAWN_PAGES: usize = 40;
+
+/// The decoded limit of [`gray_drawn_shadings_are_bounded`]: 1 MiB.
+const DRAWN_LIMIT: u64 = 0x10_0000;
+
+/// Most bytes turning grey [`drawn_shadings_file`] of [`DRAWN_PAGES`] under [`DRAWN_LIMIT`] may hold at once beyond a
+/// plain save's peak: the limit and its caches of 2 MiB.
+const DRAWN_BOUND: usize = 0x30_0000;
+
+/// Pages of [`drawn_shadings_file`] under a `DefaultRGB` of [`gray_drawn_own_functions_are_bounded`].
+const DRAWN_OWN_PAGES: usize = 20;
+
+/// The decoded limit of [`gray_drawn_own_functions_are_bounded`]: 4 MiB.
+const DRAWN_OWN_LIMIT: u64 = 0x40_0000;
+
+/// Most bytes turning grey [`drawn_shadings_file`] of [`DRAWN_OWN_PAGES`] under [`DRAWN_OWN_LIMIT`] may hold at once
+/// beyond a plain save's peak: the limit and its caches of 2 MiB.
+const DRAWN_OWN_BOUND: usize = 0x60_0000;
+
 /// What the steps of the test return.
 type Made<T> = Result<T, Box<dyn Error>>;
+
+/// Where [`tinted_forms_file`] chooses the colour its forms fill in.
+#[derive(Clone, Copy)]
+enum Colouring {
+    /// Its space and tint once, before the forms.
+    Once,
+    /// Its space and tint before each form.
+    Space,
+    /// Its space once, then a tint before each form.
+    Tint,
+}
+
+/// What the forms of [`category_holders_file`] share.
+#[derive(Clone, Copy)]
+enum Shared {
+    /// A `Pattern` dictionary of references, after a `Shading` dictionary whose one shading stays in colour.
+    Behind,
+    /// As [`Self::Behind`], that `Shading` dictionary and its shading given directly in each form's resources.
+    BehindOwn,
+    /// A `Shading` dictionary of axial shadings given directly.
+    Direct,
+    /// An `XObject` dictionary of references, their `DefaultRGB` a null object.
+    Unset,
+}
 
 /// Bits gathered into bytes.
 #[derive(Default)]
@@ -240,11 +577,24 @@ struct Counting {
     /// The file.
     bytes: Vec<u8>,
     /// Bytes read.
-    read: AtomicU64,
+    read: Arc<AtomicU64>,
 }
 
 /// Output dropped as written.
 struct Dropped;
+
+/// Progress noting the bytes a [`Counting`] source read between reports.
+#[derive(Default)]
+struct Gaps {
+    /// Bytes read at the last report.
+    last: AtomicU64,
+    /// The most bytes read between two reports, or before the first.
+    most: AtomicU64,
+    /// Bytes the source read.
+    read: Arc<AtomicU64>,
+    /// Reports.
+    reports: AtomicU64,
+}
 
 impl ReadAt for Counting {
     fn read_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<usize> {
@@ -273,6 +623,18 @@ impl ReadAt for Counting {
 impl Append for Dropped {
     fn append(&self, _bytes: &[u8]) -> io::Result<()> {
         Ok(())
+    }
+}
+
+impl Progress for Gaps {
+    fn update(&self, _done: u64, _total: u64) -> bool {
+        let now = self.read.load(Ordering::Relaxed);
+        let before = self.last.swap(now, Ordering::Relaxed);
+        let _most = self
+            .most
+            .fetch_max(now.saturating_sub(before), Ordering::Relaxed);
+        let _reports = self.reports.fetch_add(1, Ordering::Relaxed);
+        true
     }
 }
 
@@ -1037,20 +1399,21 @@ fn saved_peak(
 /// Opens `file`, with a decoded limit of `limit` where given, and saves it to memory with `options`: the bytes the save
 /// read.
 fn save_reads(file: &[u8], limit: Option<u64>, options: &SaveOptions) -> Made<u64> {
-    reads_of(file, limit, options, |document| Ok(document.clone()))
+    reads_of(file, limit, options, |document| Ok(document.clone()), None)
 }
 
 /// Opens `file`, with a decoded limit of `limit` where given, and saves to memory with `options` what `chosen` makes of
-/// it: the bytes the save read.
+/// it, telling `gaps` where given: the bytes the save read.
 fn reads_of(
     file: &[u8],
     limit: Option<u64>,
     options: &SaveOptions,
     chosen: fn(&Document) -> Made<Document>,
+    gaps: Option<&Gaps>,
 ) -> Made<u64> {
     let counting = Arc::new(Counting {
         bytes: file.to_vec(),
-        read: AtomicU64::new(0),
+        read: gaps.map_or_else(Arc::default, |found| Arc::clone(&found.read)),
     });
     let read_at: Arc<dyn ReadAt> = Arc::<Counting>::clone(&counting);
     let policy = limit
@@ -1067,7 +1430,7 @@ fn reads_of(
     )?)?;
     counting.read.store(0, Ordering::Relaxed);
     let sink = Sink::in_memory(&MemorySinkOptions::default())?;
-    drop(document.save(&sink, None, options)?);
+    drop(document.save(&sink, gaps.map::<&dyn Progress, _>(|found| found), options)?);
     Ok(counting.read.load(Ordering::Relaxed))
 }
 
@@ -1380,9 +1743,16 @@ fn limited_peak(
     })
 }
 
-/// Asserts that saving the file `made` with `options` under a decoded limit of `limit` succeeds holding no more than
-/// `bound` bytes at once beyond what a plain save under it holds, both dropping their output.
-fn limited_within(made: Made<Vec<u8>>, limit: u64, options: &SaveOptions, bound: usize) {
+/// Asserts that saving the file `made` with `options` under a decoded limit of `limit` ends in `outcome` holding
+/// no more than `bound` bytes at once beyond what a plain save under it, which succeeds, holds, both dropping their
+/// output.
+fn limited_within(
+    made: Made<Vec<u8>>,
+    limit: u64,
+    options: &SaveOptions,
+    bound: usize,
+    outcome: Result<(), ErrorCode>,
+) {
     let found = made.map_err(|error| error.to_string()).map(|file| {
         (
             limited_peak(file.clone(), limit, &SaveOptions::default()),
@@ -1390,7 +1760,7 @@ fn limited_within(made: Made<Vec<u8>>, limit: u64, options: &SaveOptions, bound:
         )
     });
     assert!(
-        matches!(&found, Ok(((Ok(()), _), (Ok(()), _)))),
+        matches!(&found, Ok(((Ok(()), _), (ended, _))) if *ended == outcome),
         "outcome {found:?}"
     );
     let (plain, optimized) = found.map_or((0, 0), |((_, before), (_, after))| (before, after));
@@ -1410,6 +1780,7 @@ fn deduplicate_near_limit_is_bounded() {
         NEAR_LIMIT,
         &optimized(Optimization::Deduplicate),
         NEAR_BOUND,
+        Ok(()),
     );
 }
 
@@ -1793,18 +2164,25 @@ fn padded_members_file() -> Made<Vec<u8>> {
 fn gray_padded_members_are_bounded() {
     let mut options = SaveOptions::default();
     options.color_space = Some(ColorSpace::Gray);
-    limited_within(padded_members_file(), PADDED_LIMIT, &options, PADDED_BOUND);
+    limited_within(
+        padded_members_file(),
+        PADDED_LIMIT,
+        &options,
+        PADDED_BOUND,
+        Ok(()),
+    );
 }
 
 /// Subsetting the font of [`padded_members_file`], whose object stream decodes past its members to near its decoded
-/// limit, holds no more than [`PADDED_BOUND`] beyond what a plain save holds (ISO 32000-2:2020, 7.5.7, 9.9).
+/// limit, holds no more than [`PADDED_SUBSET_BOUND`] beyond what a plain save holds (ISO 32000-2:2020, 7.5.7, 9.9).
 #[test]
 fn subset_padded_members_are_bounded() {
     limited_within(
         padded_members_file(),
         PADDED_LIMIT,
         &optimized(Optimization::SubsetFonts),
-        PADDED_BOUND,
+        PADDED_SUBSET_BOUND,
+        Ok(()),
     );
 }
 
@@ -1814,7 +2192,13 @@ fn subset_padded_members_are_bounded() {
 fn downsample_padded_members_are_bounded() {
     let mut options = SaveOptions::default();
     options.image_resolution = Some(72);
-    limited_within(padded_members_file(), PADDED_LIMIT, &options, PADDED_BOUND);
+    limited_within(
+        padded_members_file(),
+        PADDED_LIMIT,
+        &options,
+        PADDED_BOUND,
+        Ok(()),
+    );
 }
 
 /// A file of one page showing a glyph of a TrueType font whose program, with a table of zeros, decodes to under
@@ -1849,6 +2233,7 @@ fn subset_font_near_limit_is_bounded() {
         FONT_LIMIT,
         &optimized(Optimization::SubsetFonts),
         FONT_BOUND,
+        Ok(()),
     );
 }
 
@@ -1882,6 +2267,7 @@ fn subset_incompressible_font_is_bounded() {
         FONT_LIMIT,
         &optimized(Optimization::SubsetFonts),
         NOISE_BOUND,
+        Ok(()),
     );
 }
 
@@ -2033,8 +2419,8 @@ fn part_reads_within(options: &SaveOptions) {
     let found = annotated_file()
         .and_then(|file| {
             Ok((
-                reads_of(&file, None, &SaveOptions::default(), first_part)?,
-                reads_of(&file, None, options, first_part)?,
+                reads_of(&file, None, &SaveOptions::default(), first_part, None)?,
+                reads_of(&file, None, options, first_part, None)?,
             ))
         })
         .map_err(|error| error.to_string());
@@ -2135,4 +2521,1970 @@ fn gray_kept_contents_is_bounded() {
     assert!(matches!(&found, Ok((Ok(()), _))), "outcome {found:?}");
     let top = found.map_or(0, |(_, bytes)| bytes);
     assert!((1..=KEPT_BOUND).contains(&top), "peak {top} bytes");
+}
+
+/// A file of `pages` pages sharing one indirect Contents array of `streams` distinct content streams, each filling a
+/// square in RGB (ISO 32000-2:2020, 7.7.3.3, 7.8.2).
+fn contents_file(pages: usize, streams: usize) -> Made<Vec<u8>> {
+    let first = pages.saturating_add(4);
+    let mut kids = String::new();
+    for page in 4..first {
+        write!(kids, " {page} 0 R")?;
+    }
+    let mut references = String::new();
+    for stream in (first..).take(streams) {
+        write!(references, " {stream} 0 R")?;
+    }
+    let mut bodies = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        format!(
+            "<< /Type /Pages /Kids [{kids} ] /Count {pages} /MediaBox [0 0 100 100] /Resources << >> >>"
+        )
+        .into_bytes(),
+        format!("[{references} ]").into_bytes(),
+    ];
+    bodies.extend(iter::repeat_n(
+        b"<< /Type /Page /Parent 2 0 R /Contents 3 0 R >>".to_vec(),
+        pages,
+    ));
+    for index in 0..streams {
+        let content = format!("1 0 0 rg {index} 0 1 1 re f");
+        bodies.push(
+            format!(
+                "<< /Length {} >>\nstream\n{content}\nendstream",
+                content.len()
+            )
+            .into_bytes(),
+        );
+    }
+    assembled(&bodies)
+}
+
+/// Opens `file`, with a decoded limit of `limit` where given, and saves it to memory with `options`, telling progress:
+/// the bytes the save read, the most it read before a report, between two or after the last, and the reports.
+fn save_progress(file: &[u8], limit: Option<u64>, options: &SaveOptions) -> Made<(u64, u64, u64)> {
+    let gaps = Gaps::default();
+    let read = reads_of(
+        file,
+        limit,
+        options,
+        |document| Ok(document.clone()),
+        Some(&gaps),
+    )?;
+    let after = read.saturating_sub(gaps.last.load(Ordering::Relaxed));
+    Ok((
+        read,
+        gaps.most.load(Ordering::Relaxed).max(after),
+        gaps.reports.load(Ordering::Relaxed),
+    ))
+}
+
+/// Turning grey [`contents_file`] of [`SHARED_PAGES`] pages sharing one Contents array of [`SHARED_STREAMS`] streams
+/// under a decoded limit of [`SHARED_LIMIT`] succeeds holding no more than [`SHARED_BOUND`] beyond what a plain save
+/// holds: each stream is drawn alike on every page (ISO 32000-2:2020, 7.7.3.3, 7.8.2, 10.4.2.2).
+#[test]
+fn gray_shared_contents_is_bounded() {
+    let mut options = SaveOptions::default();
+    options.color_space = Some(ColorSpace::Gray);
+    limited_within(
+        contents_file(SHARED_PAGES, SHARED_STREAMS),
+        SHARED_LIMIT,
+        &options,
+        SHARED_BOUND,
+        Ok(()),
+    );
+}
+
+/// Turning grey [`contents_file`] of one page drawing [`DISTINCT_STREAMS`] streams under a decoded limit of
+/// [`DISTINCT_LIMIT`] fails [`ErrorCode::LimitExceeded`], as what it keeps of each, about 1 KiB, passes the limit,
+/// holding no more than [`DISTINCT_BOUND`] beyond what a plain save holds (ISO 32000-2:2020, 7.8.2, 10.4.2.2).
+#[test]
+fn gray_distinct_streams_are_bounded() {
+    let mut options = SaveOptions::default();
+    options.color_space = Some(ColorSpace::Gray);
+    limited_within(
+        contents_file(1, DISTINCT_STREAMS),
+        DISTINCT_LIMIT,
+        &options,
+        DISTINCT_BOUND,
+        Err(ErrorCode::LimitExceeded),
+    );
+}
+
+/// Turning grey [`contents_file`] of one page drawing [`SCALED_STREAMS`] streams reads at most four times the bytes a
+/// plain save reads and reports progress between each two: beyond those, each use reads its stream and the reader's
+/// window once to measure and once to write, not the page's other streams (ISO 32000-2:2020, 7.8.2, 10.4.2.2).
+#[test]
+fn gray_distinct_streams_reads_are_near_plain() {
+    let mut options = SaveOptions::default();
+    options.color_space = Some(ColorSpace::Gray);
+    let between = u64::try_from(SCALED_STREAMS.saturating_sub(1)).unwrap_or(u64::MAX);
+    let found = contents_file(1, SCALED_STREAMS)
+        .and_then(|file| {
+            Ok((
+                save_reads(&file, None, &SaveOptions::default())?,
+                save_progress(&file, None, &options)?,
+            ))
+        })
+        .map_err(|error| error.to_string());
+    assert!(
+        matches!(
+            found,
+            Ok((plain, (grey, _, reports)))
+                if (1..=plain.saturating_mul(4)).contains(&grey) && reports >= between
+        ),
+        "bytes read plain, then grey, the most between reports and the reports {found:?}"
+    );
+}
+
+/// Turning grey [`contents_file`] of [`SHARED_PAGES`] pages sharing [`SHARED_STREAMS`] streams reports progress as
+/// it changes them: between two reports it reads at most twice what a plain save reads in all (ISO 32000-2:2020,
+/// 7.7.3.3, 7.8.2, 10.4.2.2).
+#[test]
+fn gray_shared_contents_reports_progress() {
+    let mut options = SaveOptions::default();
+    options.color_space = Some(ColorSpace::Gray);
+    let found = contents_file(SHARED_PAGES, SHARED_STREAMS)
+        .and_then(|file| {
+            Ok((
+                save_reads(&file, None, &SaveOptions::default())?,
+                save_progress(&file, None, &options)?,
+            ))
+        })
+        .map_err(|error| error.to_string());
+    assert!(
+        matches!(found, Ok((plain, (_, most, _))) if most <= plain.saturating_mul(2)),
+        "bytes read plain, then grey, the most between reports and the reports {found:?}"
+    );
+}
+
+/// A file of `pages` pages, all kids of its one page tree node, whose media box and resources they inherit, each
+/// filling a square in RGB and showing A in an embedded TrueType font by its own content stream (ISO 32000-2:2020,
+/// 7.7.3.4, 9.6.3).
+fn flat_tree_file(pages: usize) -> Made<Vec<u8>> {
+    let font = pages.saturating_mul(2).saturating_add(3);
+    let mut kids = String::new();
+    let mut leaves = Vec::new();
+    for (index, (page, content)) in (3_usize..)
+        .step_by(2)
+        .zip((4_usize..).step_by(2))
+        .take(pages)
+        .enumerate()
+    {
+        write!(kids, " {page} 0 R")?;
+        leaves
+            .push(format!("<< /Type /Page /Parent 2 0 R /Contents {content} 0 R >>").into_bytes());
+        let text = format!("1 0 0 rg {index} 0 1 1 re f BT /F1 1 Tf (A) Tj ET");
+        leaves
+            .push(format!("<< /Length {} >>\nstream\n{text}\nendstream", text.len()).into_bytes());
+    }
+    let mut bodies = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        format!(
+            "<< /Type /Pages /Kids [{kids} ] /Count {pages} /MediaBox [0 0 100 100] /Resources << /ExtGState \
+             << /G0 << /LW 1 >> >> /Font << /F1 {font} 0 R >> >> >>"
+        )
+        .into_bytes(),
+    ];
+    bodies.extend(leaves);
+    bodies.extend(truetype_objects(
+        font.saturating_add(1),
+        font.saturating_add(2),
+    ));
+    bodies.push(program_stream(&truetype(Vec::new())?)?);
+    assembled(&bodies)
+}
+
+/// Saves with `options`, under a decoded limit of `limit` where given, the files `made` makes of a quarter of `many`
+/// parts and of `many`: the most bytes the larger may read, four times what the smaller read and the larger file once
+/// more, then what the larger read, the most before a report, between two or after the last, and the reports.
+fn scaled_reads<F>(
+    made: F,
+    many: usize,
+    limit: Option<u64>,
+    options: &SaveOptions,
+) -> Made<(u64, (u64, u64, u64))>
+where
+    F: Fn(usize) -> Made<Vec<u8>>,
+{
+    let few = made(many.checked_div(4).unwrap_or_default())?;
+    let larger = made(many)?;
+    Ok((
+        save_reads(&few, limit, options)?
+            .saturating_mul(4)
+            .saturating_add(u64::try_from(larger.len())?),
+        save_progress(&larger, limit, options)?,
+    ))
+}
+
+/// Asserts that saving with `options` the file `made` makes of `many` parts reads at most four times the bytes saving
+/// one of a quarter as many reads, and that file once more, and reports progress between each two of its parts: the
+/// work of a part does not grow with the others.
+fn scaled_within<F>(made: F, many: usize, options: &SaveOptions)
+where
+    F: Fn(usize) -> Made<Vec<u8>>,
+{
+    let between = u64::try_from(many.saturating_sub(1)).unwrap_or(u64::MAX);
+    let found = scaled_reads(made, many, None, options).map_err(|error| error.to_string());
+    assert!(
+        matches!(
+            found,
+            Ok((most, (read, _, reports))) if (1..=most).contains(&read) && reports >= between
+        ),
+        "the most bytes to read, then bytes read, the most between reports and the reports {found:?}"
+    );
+}
+
+/// Subsetting the fonts of [`flat_tree_file`] reads in proportion to its pages and reports progress between them
+/// (ISO 32000-2:2020, 7.7.3.4, 9.9).
+#[test]
+fn subset_flat_tree_is_bounded() {
+    scaled_within(
+        flat_tree_file,
+        FLAT_PAGES,
+        &optimized(Optimization::SubsetFonts),
+    );
+}
+
+/// Turning grey [`flat_tree_file`] reads in proportion to its pages and reports progress between them
+/// (ISO 32000-2:2020, 7.7.3.4, 10.4.2.2).
+#[test]
+fn gray_flat_tree_is_bounded() {
+    let mut options = SaveOptions::default();
+    options.color_space = Some(ColorSpace::Gray);
+    scaled_within(flat_tree_file, FLAT_PAGES, &options);
+}
+
+/// A file of [`ORDERED_PAGES`] pages, each filling a square in RGB by its own content stream, whose page tree node and
+/// pages are members of one Flate object stream in that order, each [`ORDERED_SPACING`] bytes after the one before
+/// past a comment, behind a cross-reference stream: the stream decodes to just under [`ORDERED_LIMIT`]
+/// (ISO 32000-2:2020, 7.2.4, 7.5.7, 7.5.8).
+fn ordered_pages_file() -> Made<Vec<u8>> {
+    let contents = ORDERED_PAGES.saturating_add(3);
+    let container = contents.saturating_add(ORDERED_PAGES);
+    let mut kids = String::new();
+    let mut members = Vec::new();
+    let mut plain = vec![(1_u32, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec())];
+    for (index, (page, content)) in (3..contents).zip(contents..).enumerate() {
+        write!(kids, " {page} 0 R")?;
+        members.push((
+            page,
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents {content} 0 R >>"
+            ),
+        ));
+        let text = format!("1 0 0 rg {index} 0 1 1 re f");
+        plain.push((
+            u32::try_from(content)?,
+            format!("<< /Length {} >>\nstream\n{text}\nendstream", text.len()).into_bytes(),
+        ));
+    }
+    members.insert(
+        0,
+        (
+            2,
+            format!("<< /Type /Pages /Kids [{kids} ] /Count {ORDERED_PAGES} >>"),
+        ),
+    );
+    let (mut offsets, mut texts, mut packed) = (String::new(), String::new(), Vec::new());
+    for (index, &(number, ref member)) in (0_u16..).zip(&members) {
+        let gap = usize::from(index)
+            .saturating_mul(ORDERED_SPACING)
+            .saturating_sub(texts.len());
+        if gap > 1 {
+            // A comment of letters, no two alike in turn, which the zlib stream keeps as literals.
+            texts.push('%');
+            texts.extend(('a'..='z').cycle().take(gap.saturating_sub(2)));
+            texts.push('\n');
+        }
+        write!(offsets, "{number} {} ", texts.len())?;
+        writeln!(texts, "{member}")?;
+        packed.push((number, container, index));
+    }
+    let text = format!("{offsets}{texts}");
+    if u64::try_from(text.len())? >= ORDERED_LIMIT {
+        return Err("an object stream past the limit".into());
+    }
+    let data = zlib(text.as_bytes())?;
+    plain.push((
+        u32::try_from(container)?,
+        [
+            format!(
+                "<< /Type /ObjStm /N {} /First {} /Filter /FlateDecode /Length {} >>\nstream\n",
+                members.len(),
+                offsets.len(),
+                data.len()
+            )
+            .as_bytes(),
+            &data,
+            b"\nendstream",
+        ]
+        .concat(),
+    ));
+    cross_referenced(plain, &packed, container.saturating_add(2))
+}
+
+/// Turning grey [`ordered_pages_file`] under a decoded limit of [`ORDERED_LIMIT`] reads at most twice the bytes it
+/// reads under the default limit: either way its object stream, read in order, is decoded at most twice
+/// (ISO 32000-2:2020, 7.5.7, 10.4.2.2).
+#[test]
+fn gray_ordered_pages_reads_are_bounded() {
+    let mut options = SaveOptions::default();
+    options.color_space = Some(ColorSpace::Gray);
+    let found = ordered_pages_file()
+        .and_then(|file| {
+            Ok((
+                save_reads(&file, None, &options)?,
+                save_reads(&file, Some(ORDERED_LIMIT), &options)?,
+            ))
+        })
+        .map_err(|error| error.to_string());
+    assert!(
+        matches!(found, Ok((free, limited)) if (1..=free.saturating_mul(2)).contains(&limited)),
+        "bytes read under the default limit, then under the limit {found:?}"
+    );
+}
+
+/// A file of [`HELD_PAGES`] pages, each filling in a Separation space its own resources name, whose tint is a sampled
+/// function of [`HELD_SAMPLES`] RGB samples, by a form they share where `form`, else by a content stream they share
+/// after their own (ISO 32000-2:2020, 7.8.2, 7.10.2, 8.6.6.4, 8.10.1).
+fn held_tints_file(form: bool) -> Made<Vec<u8>> {
+    let shared = "0 0 10 10 re f";
+    let head = if form {
+        "/Type /XObject /Subtype /Form /BBox [0 0 20 20] /Resources << >> "
+    } else {
+        ""
+    };
+    let (drawn, forms) = if form {
+        ("/CS0 cs 0.5 sc /Fm Do", " /XObject << /Fm 3 0 R >>")
+    } else {
+        ("/CS0 cs 0.5 sc", "")
+    };
+    let mut kids = String::new();
+    let mut leaves = Vec::new();
+    for (index, page) in (4_usize..).step_by(3).take(HELD_PAGES).enumerate() {
+        let (content, function) = (page.saturating_add(1), page.saturating_add(2));
+        write!(kids, " {page} 0 R")?;
+        let contents = if form {
+            format!("{content} 0 R")
+        } else {
+            format!("[{content} 0 R 3 0 R]")
+        };
+        leaves.push(
+            format!(
+                "<< /Type /Page /Parent 2 0 R /Contents {contents} /Resources << /ColorSpace << /CS0 [/Separation \
+                 /S{index} /DeviceRGB {function} 0 R] >>{forms} >> >>"
+            )
+            .into_bytes(),
+        );
+        leaves.push(
+            format!("<< /Length {} >>\nstream\n{drawn}\nendstream", drawn.len()).into_bytes(),
+        );
+        let samples = zlib(&vec![u8::try_from(index)?; HELD_SAMPLES.saturating_mul(3)])?;
+        leaves.push(
+            [
+                format!(
+                    "<< /FunctionType 0 /Domain [0 1] /Range [0 1 0 1 0 1] /Size [{HELD_SAMPLES}] /BitsPerSample 8 \
+                     /Filter /FlateDecode /Length {} >>\nstream\n",
+                    samples.len()
+                )
+                .as_bytes(),
+                &samples,
+                b"\nendstream",
+            ]
+            .concat(),
+        );
+    }
+    let mut bodies = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        format!("<< /Type /Pages /Kids [{kids} ] /Count {HELD_PAGES} /MediaBox [0 0 20 20] >>")
+            .into_bytes(),
+        format!(
+            "<< {head}/Length {} >>\nstream\n{shared}\nendstream",
+            shared.len()
+        )
+        .into_bytes(),
+    ];
+    bodies.extend(leaves);
+    assembled(&bodies)
+}
+
+/// Asserts that turning grey [`held_tints_file`] of `form` under a decoded limit of [`HELD_LIMIT`] succeeds holding no
+/// more than [`HELD_BOUND`] beyond what a plain save holds: what a page's colours need is held for its work alone.
+fn gray_held_tints_within(form: bool) {
+    let mut options = SaveOptions::default();
+    options.color_space = Some(ColorSpace::Gray);
+    limited_within(
+        held_tints_file(form),
+        HELD_LIMIT,
+        &options,
+        HELD_BOUND,
+        Ok(()),
+    );
+}
+
+/// Turning grey [`held_tints_file`] whose pages draw by a form they share is bounded (ISO 32000-2:2020, 7.10.2, 8.6.6.4,
+/// 8.10.1, 10.4.2.2).
+#[test]
+fn gray_held_tints_are_bounded() {
+    gray_held_tints_within(true);
+}
+
+/// Turning grey [`held_tints_file`] whose pages draw by a content stream they share after their own is bounded
+/// (ISO 32000-2:2020, 7.8.2, 7.10.2, 8.6.6.4, 10.4.2.2).
+#[test]
+fn gray_held_tints_shared_stream_is_bounded() {
+    gray_held_tints_within(false);
+}
+
+/// A file of one page that draws `forms` forms, each with empty resources of its own filling a square, in a Separation
+/// space whose tint is a sampled function of `samples` RGB samples stored without a filter, chosen as `colouring`
+/// tells (ISO 32000-2:2020, 7.10.2, 8.6.6.4, 8.6.8, 8.10.1).
+fn tinted_forms_file(forms: usize, samples: usize, colouring: Colouring) -> Made<Vec<u8>> {
+    let mut content = String::from(match colouring {
+        Colouring::Once => "/CS0 cs 0.5 sc",
+        Colouring::Space => "",
+        Colouring::Tint => "/CS0 cs",
+    });
+    let (mut names, mut drawn) = (String::new(), Vec::new());
+    for ((index, form), tint) in (6_usize..).take(forms).enumerate().zip((1_u8..=9).cycle()) {
+        write!(names, " /Fm{index} {form} 0 R")?;
+        match colouring {
+            Colouring::Once => {}
+            Colouring::Space => content.push_str(" /CS0 cs 0.5 sc"),
+            Colouring::Tint => write!(content, " 0.{tint} sc")?,
+        }
+        write!(content, " /Fm{index} Do")?;
+        let square = format!("{index} 0 1 1 re f");
+        drawn.push(
+            format!(
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << >> /Length {} >>\nstream\n\
+                 {square}\nendstream",
+                square.len()
+            )
+            .into_bytes(),
+        );
+    }
+    let data = vec![0x80; samples.saturating_mul(3)];
+    let mut bodies = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /ColorSpace << /CS0 [/Separation /Tint \
+             /DeviceRGB 5 0 R] >> /XObject <<{names} >> >> /Contents 4 0 R >>"
+        )
+        .into_bytes(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
+        [
+            format!(
+                "<< /FunctionType 0 /Domain [0 1] /Range [0 1 0 1 0 1] /Size [{samples}] /BitsPerSample 8 /Length {} \
+                 >>\nstream\n",
+                data.len()
+            )
+            .as_bytes(),
+            &data,
+            b"\nendstream",
+        ]
+        .concat(),
+    ];
+    bodies.extend(drawn);
+    assembled(&bodies)
+}
+
+/// Asserts that turning grey [`tinted_forms_file`] of four times [`TINTED_FORMS`] forms coloured as `colouring` tells
+/// in a tint of `samples` samples, under a decoded limit of `limit` where given, reads at most four times the bytes one
+/// of [`TINTED_FORMS`] reads, and the larger file once more, and beyond what one in a tint of one sample reads, at most
+/// [`TINT_READS`] times its tint function: that function is not read again for each form drawn in its space.
+fn tinted_forms_within(samples: usize, colouring: Colouring, limit: Option<u64>) {
+    let mut options = SaveOptions::default();
+    options.color_space = Some(ColorSpace::Gray);
+    let many = TINTED_FORMS.saturating_mul(4);
+    let tint = samples.saturating_sub(1).saturating_mul(3);
+    let found = scaled_reads(
+        |forms| tinted_forms_file(forms, samples, colouring),
+        many,
+        limit,
+        &options,
+    )
+    .and_then(|(most, (read, _, _))| {
+        Ok((
+            most,
+            save_reads(&tinted_forms_file(many, 1, colouring)?, limit, &options)?
+                .saturating_add(u64::try_from(tint.saturating_mul(TINT_READS))?),
+            read,
+        ))
+    })
+    .map_err(|error| error.to_string());
+    assert!(
+        matches!(found, Ok((most, tinted, read)) if (1..=most.min(tinted)).contains(&read)),
+        "the most bytes to read by the forms, then by the tint, and bytes read {found:?}"
+    );
+}
+
+/// Turning grey [`tinted_forms_file`] whose colour is chosen once, in a tint of [`TINT_SAMPLES`] samples, is bounded
+/// (ISO 32000-2:2020, 7.10.2, 8.6.6.4, 8.10.1, 10.4.2.2).
+#[test]
+fn gray_tinted_forms_reads_are_bounded() {
+    tinted_forms_within(TINT_SAMPLES, Colouring::Once, None);
+}
+
+/// Turning grey [`tinted_forms_file`] whose space and tint are chosen before each form, in a tint of
+/// [`LARGE_TINT_SAMPLES`] samples, is bounded (ISO 32000-2:2020, 7.10.2, 8.6.6.4, 8.6.8, 8.10.1, 10.4.2.2).
+#[test]
+fn gray_tinted_forms_spaces_reads_are_bounded() {
+    tinted_forms_within(LARGE_TINT_SAMPLES, Colouring::Space, None);
+}
+
+/// Turning grey [`tinted_forms_file`] whose space is chosen once and a tint before each form, in a tint of
+/// [`LARGE_TINT_SAMPLES`] samples, is bounded (ISO 32000-2:2020, 7.10.2, 8.6.6.4, 8.6.8, 8.10.1, 10.4.2.2).
+#[test]
+fn gray_tinted_forms_tints_reads_are_bounded() {
+    tinted_forms_within(LARGE_TINT_SAMPLES, Colouring::Tint, None);
+}
+
+/// Turning grey [`tinted_forms_file`] whose colour is chosen once, in a tint of [`LARGE_TINT_SAMPLES`] samples, under
+/// [`TINTED_LIMIT`] is bounded: the tint is kept within the limit and its caches (ISO 32000-2:2020, 7.10.2, 8.6.6.4,
+/// 8.10.1, 10.4.2.2).
+#[test]
+fn gray_tinted_forms_near_limit_reads_are_bounded() {
+    tinted_forms_within(LARGE_TINT_SAMPLES, Colouring::Once, Some(TINTED_LIMIT));
+}
+
+/// Resources of a Type 3 font: a Separation space, red at tint 1, and a property list of a string of [`TYPE3_PAD`]
+/// bytes (ISO 32000-2:2020, 8.6.6.4, 9.6.4, 14.6.2).
+fn padded_resources() -> String {
+    format!(
+        "<< /ColorSpace << /CS0 [/Separation /Red /DeviceRGB << /FunctionType 2 /Domain [0 1] /C0 [1 1 1] /C1 [1 0 0] \
+         /N 1 >>] >> /Properties << /P0 << /Pad ({}) >> >> >>",
+        "a".repeat(TYPE3_PAD)
+    )
+}
+
+/// A file of one page showing in turn the [`TYPE3_GLYPHS`] glyphs of a Type 3 font whose [`padded_resources`] are
+/// given directly, each glyph filling a square in its Separation space (ISO 32000-2:2020, 7.8.3, 9.6.4).
+fn glyph_resources_file() -> Made<Vec<u8>> {
+    let (mut procedures, mut names, mut codes) = (String::new(), String::new(), String::new());
+    let mut glyphs = Vec::new();
+    for (code, glyph) in (0..TYPE3_GLYPHS).zip(6_usize..) {
+        write!(procedures, " /g{code} {glyph} 0 R")?;
+        write!(names, " /g{code}")?;
+        write!(codes, "{code:02X}")?;
+        let text = format!("100 0 d0 /CS0 cs 1 sc {code} 0 1 1 re f");
+        glyphs
+            .push(format!("<< /Length {} >>\nstream\n{text}\nendstream", text.len()).into_bytes());
+    }
+    let content = format!("BT /F1 1 Tf <{codes}> Tj ET");
+    let widths = vec!["100"; usize::from(TYPE3_GLYPHS)].join(" ");
+    let mut bodies = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>"
+            .to_vec(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
+        format!(
+            "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 100 100] /FontMatrix [0.01 0 0 0.01 0 0] /CharProcs \
+             <<{procedures} >> /Encoding << /Type /Encoding /Differences [0{names}] >> /FirstChar 0 /LastChar {} \
+             /Widths [{widths}] /Resources {} >>",
+            TYPE3_GLYPHS.saturating_sub(1),
+            padded_resources()
+        )
+        .into_bytes(),
+    ];
+    bodies.extend(glyphs);
+    assembled(&bodies)
+}
+
+/// Turning grey [`glyph_resources_file`] under a decoded limit of [`TYPE3_LIMIT`] succeeds holding no more than
+/// [`TYPE3_BOUND`] beyond what a plain save holds: its glyphs share the resources of their font (ISO 32000-2:2020,
+/// 7.8.3, 9.6.4, 10.4.2.2).
+#[test]
+fn gray_glyph_resources_are_bounded() {
+    let mut options = SaveOptions::default();
+    options.color_space = Some(ColorSpace::Gray);
+    limited_within(
+        glyph_resources_file(),
+        TYPE3_LIMIT,
+        &options,
+        TYPE3_BOUND,
+        Ok(()),
+    );
+}
+
+/// A file of one page that sets by `Tf` a Type 3 font given directly under a name of [`LONG_NAME`] bytes before
+/// drawing each of its [`TYPE3_FORMS`] forms, each with empty resources of its own showing the font's one glyph, which
+/// fills a square in the Separation space of the font's [`padded_resources`], given directly (ISO 32000-2:2020,
+/// 7.8.3, 9.3.1, 9.6.4).
+fn long_font_name_file() -> Made<Vec<u8>> {
+    let name = "F".repeat(LONG_NAME);
+    let (mut names, mut content) = (String::new(), String::new());
+    let mut forms = Vec::new();
+    for (index, form) in (6_usize..).take(TYPE3_FORMS).enumerate() {
+        write!(names, " /Fm{index} {form} 0 R")?;
+        write!(content, "BT /{name} 10 Tf ET /Fm{index} Do ")?;
+        let text = format!("BT {index} 0 Td (A) Tj ET");
+        forms.push(
+            format!(
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << >> /Length {} >>\nstream\n\
+                 {text}\nendstream",
+                text.len()
+            )
+            .into_bytes(),
+        );
+    }
+    let glyph = "10 0 d0 /CS0 cs 1 sc 0 0 10 10 re f";
+    let mut bodies = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /Font << /{name} << /Type /Font \
+             /Subtype /Type3 /FontBBox [0 0 10 10] /FontMatrix [0.1 0 0 0.1 0 0] /CharProcs << /a 4 0 R >> /Encoding \
+             << /Type /Encoding /Differences [65 /a] >> /FirstChar 65 /LastChar 65 /Widths [10] /Resources {} >> >> \
+             /XObject <<{names} >> >> /Contents 5 0 R >>",
+            padded_resources()
+        )
+        .into_bytes(),
+        format!("<< /Length {} >>\nstream\n{glyph}\nendstream", glyph.len()).into_bytes(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
+    ];
+    bodies.extend(forms);
+    assembled(&bodies)
+}
+
+/// Turning grey [`long_font_name_file`] under a decoded limit of [`TYPE3_LIMIT`] succeeds holding no more than
+/// [`TYPE3_BOUND`] beyond what a plain save holds: each form shows the glyph of the font its caller set, known by
+/// its name (ISO 32000-2:2020, 7.8.3, 9.3.1, 9.6.4, 10.4.2.2).
+#[test]
+fn gray_long_font_name_is_bounded() {
+    let mut options = SaveOptions::default();
+    options.color_space = Some(ColorSpace::Gray);
+    limited_within(
+        long_font_name_file(),
+        TYPE3_LIMIT,
+        &options,
+        TYPE3_BOUND,
+        Ok(()),
+    );
+}
+
+/// A file of [`SPACE_PAGES`] pages, each choosing by one content stream they share the `DeviceRGB` space its own colour
+/// space dictionary names beside an array of [`SPACE_NUMBERS`] numbers, then drawing one form they share that fills in
+/// it (ISO 32000-2:2020, 7.8.3, 8.6.8, 8.10.1).
+fn held_spaces_file() -> Made<Vec<u8>> {
+    let (content, form) = ("/CS0 cs /Fm Do", "1 0 0 sc 0 0 10 10 re f");
+    let numbers = vec!["0"; SPACE_NUMBERS].join(" ");
+    let mut kids = String::new();
+    let mut leaves = Vec::new();
+    for page in (5_usize..).step_by(2).take(SPACE_PAGES) {
+        write!(kids, " {page} 0 R")?;
+        leaves.push(
+            format!(
+                "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /ColorSpace {} 0 R /XObject << /Fm 3 0 R \
+                 >> >> >>",
+                page.saturating_add(1)
+            )
+            .into_bytes(),
+        );
+        leaves.push(format!("<< /CS0 /DeviceRGB /Numbers [{numbers}] >>").into_bytes());
+    }
+    let mut bodies = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        format!("<< /Type /Pages /Kids [{kids} ] /Count {SPACE_PAGES} /MediaBox [0 0 20 20] >>").into_bytes(),
+        format!(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 20 20] /Resources << >> /Length {} >>\nstream\n\
+             {form}\nendstream",
+            form.len()
+        )
+        .into_bytes(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
+    ];
+    bodies.extend(leaves);
+    assembled(&bodies)
+}
+
+/// Turning grey [`held_spaces_file`] under a decoded limit of [`SPACE_LIMIT`] succeeds holding no more than
+/// [`SPACE_BOUND`] beyond what a plain save holds: what a page's colour spaces hold is held for its work alone
+/// (ISO 32000-2:2020, 7.8.3, 8.6.8, 8.10.1).
+#[test]
+fn gray_held_spaces_are_bounded() {
+    let mut options = SaveOptions::default();
+    options.color_space = Some(ColorSpace::Gray);
+    limited_within(
+        held_spaces_file(),
+        SPACE_LIMIT,
+        &options,
+        SPACE_BOUND,
+        Ok(()),
+    );
+}
+
+/// A file of one page whose resources name each of [`NAMED_SPACES`] Separation spaces twice, its tint a sampled
+/// function of [`NAMED_SAMPLES`] RGB samples, and that chooses each space by one name for filling and by the other for
+/// stroking before drawing a form of its own that paints in both (ISO 32000-2:2020, 7.10.2, 8.6.6.4, 8.10.1).
+fn twice_named_file() -> Made<Vec<u8>> {
+    let paint = "1 sc 1 SC 0 0 10 10 re B";
+    let (mut spaces, mut names, mut content) = (String::new(), String::new(), String::new());
+    let mut held = Vec::new();
+    for (index, space) in (5_usize..).step_by(3).take(NAMED_SPACES).enumerate() {
+        let (function, form) = (space.saturating_add(1), space.saturating_add(2));
+        write!(spaces, " /A{index} {space} 0 R /B{index} {space} 0 R")?;
+        write!(names, " /Fm{index} {form} 0 R")?;
+        write!(content, "/A{index} cs /B{index} CS /Fm{index} Do ")?;
+        held.push(format!("[/Separation /S{index} /DeviceRGB {function} 0 R]").into_bytes());
+        let samples = zlib(&vec![u8::try_from(index)?; NAMED_SAMPLES.saturating_mul(3)])?;
+        held.push(
+            [
+                format!(
+                    "<< /FunctionType 0 /Domain [0 1] /Range [0 1 0 1 0 1] /Size [{NAMED_SAMPLES}] /BitsPerSample 8 \
+                     /Filter /FlateDecode /Length {} >>\nstream\n",
+                    samples.len()
+                )
+                .as_bytes(),
+                &samples,
+                b"\nendstream",
+            ]
+            .concat(),
+        );
+        held.push(
+            format!(
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << >> /Length {} >>\nstream\n\
+                 {paint}\nendstream",
+                paint.len()
+            )
+            .into_bytes(),
+        );
+    }
+    let mut bodies = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /ColorSpace <<{spaces} >> /XObject \
+             <<{names} >> >> /Contents 4 0 R >>"
+        )
+        .into_bytes(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
+    ];
+    bodies.extend(held);
+    assembled(&bodies)
+}
+
+/// Turning grey [`twice_named_file`] under a decoded limit of [`CACHE_LIMIT`] succeeds holding no more than
+/// [`CACHE_BOUND`] beyond what a plain save holds: what it keeps of a space read by its second name holds the tint
+/// function read by its first, so it costs what that function holds (ISO 32000-2:2020, 7.10.2, 8.6.6.4, 8.10.1).
+#[test]
+fn gray_twice_named_spaces_are_bounded() {
+    let mut options = SaveOptions::default();
+    options.color_space = Some(ColorSpace::Gray);
+    limited_within(
+        twice_named_file(),
+        CACHE_LIMIT,
+        &options,
+        CACHE_BOUND,
+        Ok(()),
+    );
+}
+
+/// A file of one page showing a glyph of each of [`SHARING_FONTS`] Type 3 fonts, which share one indirect resource
+/// dictionary of a Separation space, red at tint 1, and a property list of an array of [`SHARED_NUMBERS`] numbers, each
+/// glyph filling a square in that space (ISO 32000-2:2020, 7.8.3, 8.6.6.4, 9.6.4, 14.6.2).
+fn shared_glyph_resources_file() -> Made<Vec<u8>> {
+    let glyph = "100 0 d0 /CS0 cs 1 sc 0 0 100 100 re f";
+    let numbers = vec!["0"; SHARED_NUMBERS].join(" ");
+    let (mut fonts, mut content) = (String::new(), String::from("BT"));
+    let mut held = Vec::new();
+    for (index, font) in (6_usize..).step_by(2).take(SHARING_FONTS).enumerate() {
+        let procedure = font.saturating_add(1);
+        write!(fonts, " /F{index} {font} 0 R")?;
+        write!(content, " /F{index} 10 Tf (a) Tj")?;
+        held.push(
+            format!(
+                "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 100 100] /FontMatrix [0.01 0 0 0.01 0 0] /CharProcs \
+                 << /a {procedure} 0 R >> /Encoding << /Type /Encoding /Differences [97 /a] >> /FirstChar 97 \
+                 /LastChar 97 /Widths [100] /Resources 5 0 R >>"
+            )
+            .into_bytes(),
+        );
+        held.push(
+            format!("<< /Length {} >>\nstream\n{glyph}\nendstream", glyph.len()).into_bytes(),
+        );
+    }
+    content.push_str(" ET");
+    let mut bodies = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /Font <<{fonts} >> >> /Contents 4 0 R \
+             >>"
+        )
+        .into_bytes(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
+        format!(
+            "<< /ColorSpace << /CS0 [/Separation /Red /DeviceRGB << /FunctionType 2 /Domain [0 1] /C0 [1 1 1] /C1 \
+             [1 0 0] /N 1 >>] >> /Properties << /P0 << /Numbers [{numbers}] >> >> >>"
+        )
+        .into_bytes(),
+    ];
+    bodies.extend(held);
+    assembled(&bodies)
+}
+
+/// Turning grey [`shared_glyph_resources_file`] under a decoded limit of [`CACHE_LIMIT`] succeeds holding no more than
+/// [`CACHE_BOUND`] beyond what a plain save holds: what it keeps of each font holds the resources its glyph read, so it
+/// costs what they hold (ISO 32000-2:2020, 7.8.3, 8.6.6.4, 9.6.4).
+#[test]
+fn gray_shared_glyph_resources_are_bounded() {
+    let mut options = SaveOptions::default();
+    options.color_space = Some(ColorSpace::Gray);
+    limited_within(
+        shared_glyph_resources_file(),
+        CACHE_LIMIT,
+        &options,
+        CACHE_BOUND,
+        Ok(()),
+    );
+}
+
+/// A file of one page whose resources, its own or where `inherited` its parent's, name a Separation space, red at tint
+/// 1, and four times `streams` `DeviceRGB` spaces, and whose `streams` content streams each fill a square in that
+/// Separation space (ISO 32000-2:2020, 7.7.3.4, 7.8.2, 7.8.3, 8.6.6.4).
+fn resources_file(streams: usize, inherited: bool) -> Made<Vec<u8>> {
+    let mut spaces = String::new();
+    for index in 0..streams.saturating_mul(4) {
+        write!(spaces, " /C{index:06} /DeviceRGB")?;
+    }
+    let mut references = String::new();
+    for stream in (4_usize..).take(streams) {
+        write!(references, " {stream} 0 R")?;
+    }
+    let resources = format!(
+        " /Resources << /ColorSpace << /CS0 [/Separation /Red /DeviceRGB << /FunctionType 2 /Domain [0 1] /C0 [1 1 1] \
+         /C1 [1 0 0] /N 1 >>]{spaces} >> >>"
+    );
+    let (parent, own) = if inherited {
+        (resources.as_str(), "")
+    } else {
+        ("", resources.as_str())
+    };
+    let mut bodies = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        format!("<< /Type /Pages /Kids [3 0 R] /Count 1{parent} >>").into_bytes(),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100]{own} /Contents [{references} ] >>"
+        )
+        .into_bytes(),
+    ];
+    for index in 0..streams {
+        let content = format!("/CS0 cs 0.5 sc {index} 0 1 1 re f");
+        bodies.push(
+            format!(
+                "<< /Length {} >>\nstream\n{content}\nendstream",
+                content.len()
+            )
+            .into_bytes(),
+        );
+    }
+    assembled(&bodies)
+}
+
+/// Turning grey [`resources_file`] under its page's own resources reads in proportion to its streams and reports
+/// progress between them: those resources, which grow with them, are not read again for each (ISO 32000-2:2020, 7.8.2,
+/// 7.8.3, 10.4.2.2).
+#[test]
+fn gray_own_resources_reads_are_bounded() {
+    let mut options = SaveOptions::default();
+    options.color_space = Some(ColorSpace::Gray);
+    scaled_within(
+        |streams| resources_file(streams, false),
+        OWN_STREAMS,
+        &options,
+    );
+}
+
+/// Opens `file`, with a decoded limit of `limit` where given, and turns it grey, the output dropped: the bytes
+/// allocated.
+fn grey_allocations(file: Vec<u8>, limit: Option<u64>) -> Made<usize> {
+    let mut source = BytesSourceOptions::default();
+    source.bytes = Arc::new(file);
+    let policy = limit
+        .map(|bytes| {
+            let mut limits = ResourcePolicyOptions::default();
+            limits.decoded_limit = Some(bytes);
+            ResourcePolicy::new(&limits)
+        })
+        .transpose()?;
+    let mut options = SaveOptions::default();
+    options.color_space = Some(ColorSpace::Gray);
+    let (saved, bytes) = allocated(|| -> Result<(), PdfError> {
+        let document = Document::open(
+            &Source::from_bytes(&source)?,
+            policy.as_ref(),
+            &OpenOptions::default(),
+        )?;
+        drop(document.save(&dropped()?, None, &options)?);
+        Ok(())
+    });
+    saved?;
+    Ok(bytes)
+}
+
+/// The bytes turning grey the files `made` makes of a quarter of `many` parts and of `many` allocates, with a
+/// decoded limit of `limit` where given.
+fn grey_scaled<F>(made: F, many: usize, limit: Option<u64>) -> Made<(usize, usize)>
+where
+    F: Fn(usize) -> Made<Vec<u8>>,
+{
+    Ok((
+        grey_allocations(made(many.checked_div(4).unwrap_or_default())?, limit)?,
+        grey_allocations(made(many)?, limit)?,
+    ))
+}
+
+/// Turning grey [`resources_file`] of [`OWN_STREAMS`] streams, under its page's own resources and under inherited ones,
+/// allocates at most four times what one of a quarter as many does, and [`RESOURCES_SLACK`] more: the resources are
+/// not copied for each stream drawn with them (ISO 32000-2:2020, 7.7.3.4, 7.8.3, 10.4.2.2).
+#[test]
+fn gray_resources_allocations_are_bounded() {
+    let found = [false, true].map(|inherited| {
+        grey_scaled(
+            |streams| resources_file(streams, inherited),
+            OWN_STREAMS,
+            None,
+        )
+        .map_err(|error| error.to_string())
+    });
+    assert!(
+        found.iter().all(|scaled| matches!(
+            *scaled,
+            Ok((few, many)) if many <= few.saturating_mul(4).saturating_add(RESOURCES_SLACK)
+        )),
+        "bytes allocated with a quarter of the streams, then with all, under own resources, then inherited {found:?}"
+    );
+}
+
+/// A file of one page whose own resources list `count` images of one RGB pixel, or axial shadings in RGB where
+/// `shaded`, beside a `DefaultRGB` of a `CalRGB` space, and whose content draws each once (ISO 32000-2:2020,
+/// 8.6.5.6, 8.7.4.5.3, 8.9.5).
+fn own_images_file(count: usize, shaded: bool) -> Made<Vec<u8>> {
+    let (mut listed, mut content, mut parts) = (String::new(), String::new(), Vec::new());
+    for (index, number) in (0..count).zip(5_usize..) {
+        write!(listed, " /P{index:06} {number} 0 R")?;
+        if shaded {
+            writeln!(content, "q 0 0 1 1 re W n /P{index:06} sh Q")?;
+            parts.push(
+                format!(
+                    "<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 1 0] /Function << /FunctionType 2 /Domain \
+                     [0 1] /C0 [{} 0 0] /C1 [0 0 1] /N 1 >> >>",
+                    index & 1
+                )
+                .into_bytes(),
+            );
+        } else {
+            writeln!(content, "q /P{index:06} Do Q")?;
+            let sample = |factor: usize| u8::try_from(index.wrapping_mul(factor) & 0xFF);
+            let mut image =
+                b"<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB \
+                /BitsPerComponent 8 /Length 3 >>\nstream\n"
+                    .to_vec();
+            image.extend_from_slice(&[sample(7)?, sample(13)?, sample(29)?]);
+            image.extend_from_slice(b"\nendstream");
+            parts.push(image);
+        }
+    }
+    let category = if shaded { "Shading" } else { "XObject" };
+    let mut bodies = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Resources << /ColorSpace << /DefaultRGB [/CalRGB << \
+             /WhitePoint [0.9505 1 1.089] >>] >> /{category} <<{listed} >> >> /Contents 4 0 R >>"
+        )
+        .into_bytes(),
+        format!("<< /Length {} >>\nstream\n{content}endstream", content.len()).into_bytes(),
+    ];
+    bodies.extend(parts);
+    assembled(&bodies)
+}
+
+/// A file of one page whose own resources name `count` `DeviceRGB` spaces and list `count` forms, each with
+/// resources of its own, empty, filling a square in the colour space it is drawn in, and whose content selects each
+/// space by its name before drawing a form (ISO 32000-2:2020, 7.8.3, 8.6.8, 8.10.1).
+fn named_forms_file(count: usize) -> Made<Vec<u8>> {
+    let (mut spaces, mut forms, mut content) = (String::new(), String::new(), String::new());
+    for (index, number) in (0..count).zip(5_usize..) {
+        write!(spaces, " /C{index:06} /DeviceRGB")?;
+        write!(forms, " /F{index:06} {number} 0 R")?;
+        writeln!(content, "/C{index:06} cs q /F{index:06} Do Q")?;
+    }
+    let fill = "0.5 0 0 sc 0 0 1 1 re f";
+    let mut bodies = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Resources << /ColorSpace <<{spaces} >> /XObject \
+             <<{forms} >> >> /Contents 4 0 R >>"
+        )
+        .into_bytes(),
+        format!("<< /Length {} >>\nstream\n{content}endstream", content.len()).into_bytes(),
+    ];
+    bodies.extend(iter::repeat_n(
+        format!(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << >> /Length {} >>\nstream\n{fill}\n\
+             endstream",
+            fill.len()
+        )
+        .into_bytes(),
+        count,
+    ));
+    assembled(&bodies)
+}
+
+/// Turning grey [`own_images_file`] of [`OWN_PARTS`] images, then of as many shadings, and [`named_forms_file`] of as
+/// many forms allocates at most four times what one of a quarter as many does, and [`PARTS_SLACK`] more: the page's
+/// resources, which grow with them, are not read again for each (ISO 32000-2:2020, 7.8.3, 8.6.5.6, 8.6.8, 8.7.4.5.3,
+/// 8.9.5, 8.10.1).
+#[test]
+fn gray_parts_allocations_are_bounded() {
+    let found = [
+        grey_scaled(|count| own_images_file(count, false), OWN_PARTS, None),
+        grey_scaled(|count| own_images_file(count, true), OWN_PARTS, None),
+        grey_scaled(named_forms_file, OWN_PARTS, None),
+    ]
+    .map(|scaled| scaled.map_err(|error| error.to_string()));
+    assert!(
+        found.iter().all(|scaled| matches!(
+            *scaled,
+            Ok((few, many)) if many <= few.saturating_mul(4).saturating_add(PARTS_SLACK)
+        )),
+        "bytes allocated with a quarter of the parts, then with all, for images, shadings and forms {found:?}"
+    );
+}
+
+/// Turning grey [`own_images_file`] of images, then of shadings, reads in proportion to them and reports progress
+/// between each two (ISO 32000-2:2020, 8.6.5.6, 8.7.4.5.3, 8.9.5).
+#[test]
+fn gray_own_images_report_progress() {
+    let mut options = SaveOptions::default();
+    options.color_space = Some(ColorSpace::Gray);
+    for shaded in [false, true] {
+        scaled_within(|count| own_images_file(count, shaded), OWN_PARTS, &options);
+    }
+}
+
+/// A file of two pages, each filling in one of the [`LISTED`] `DeviceRGB` spaces, graphics state parameter
+/// dictionaries, forms and shading patterns its own resources name, each category one object, its forms one form and
+/// its patterns one pattern (ISO 32000-2:2020, 7.8.3, 8.4.5, 8.7.4.2, 8.10.1).
+fn listed_file() -> Made<Vec<u8>> {
+    let fill = "0 0 5 5 re f";
+    let content =
+        "/C0 cs 0.5 0.2 0.1 sc /G0 gs /X0 Do 0 0 10 10 re f /Pattern cs /P0 scn 20 20 10 10 re f";
+    let mut bodies = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [5 0 R 12 0 R] /Count 2 >>".to_vec(),
+        format!(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length {} >>\nstream\n{fill}\nendstream",
+            fill.len()
+        )
+        .into_bytes(),
+        b"<< /PatternType 2 /Shading << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 10 0] /Function << \
+          /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >> >>"
+            .to_vec(),
+    ];
+    for (page, first) in [(5_usize, 0), (12, 1)] {
+        let (mut spaces, mut states, mut forms, mut patterns) =
+            (String::new(), String::new(), String::new(), String::new());
+        for (index, width) in (0..LISTED).zip((0_u8..7).cycle().skip(first)) {
+            write!(spaces, " /C{index} /DeviceRGB")?;
+            write!(states, " /G{index} << /LW {width} >>")?;
+            write!(forms, " /X{index} 3 0 R")?;
+            write!(patterns, " /P{index} 4 0 R")?;
+        }
+        let at = |offset: usize| page.saturating_add(offset);
+        bodies.extend([
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents {} 0 R /Resources {} 0 R >>",
+                at(1),
+                at(2)
+            )
+            .into_bytes(),
+            format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
+            format!(
+                "<< /ColorSpace {} 0 R /ExtGState {} 0 R /XObject {} 0 R /Pattern {} 0 R >>",
+                at(3),
+                at(4),
+                at(5),
+                at(6)
+            )
+            .into_bytes(),
+            format!("<<{spaces} >>").into_bytes(),
+            format!("<<{states} >>").into_bytes(),
+            format!("<<{forms} >>").into_bytes(),
+            format!("<<{patterns} >>").into_bytes(),
+        ]);
+    }
+    assembled(&bodies)
+}
+
+/// Turning grey [`listed_file`] under [`LISTED_LIMIT`] succeeds holding no more than [`LISTED_BOUND`] beyond what a
+/// plain save holds: what it keeps of the pages' resources between jobs counts while jobs that do not use it run
+/// (ISO 32000-2:2020, 7.8.3, 8.4.5, 8.7.4.2, 8.10.1, 10.4.2.2).
+#[test]
+fn gray_listed_resources_are_bounded() {
+    let mut options = SaveOptions::default();
+    options.color_space = Some(ColorSpace::Gray);
+    limited_within(listed_file(), LISTED_LIMIT, &options, LISTED_BOUND, Ok(()));
+}
+
+/// A file of one page whose resources name a `DefaultRGB` of a `CalRGB` space and a Separation space over `DeviceRGB`
+/// whose tint is a sampled function of [`SHADING_TINT_SAMPLES`] RGB samples stored without a filter, and list `count`
+/// axial shadings given directly in that space, and that fills in that space and paints the first shading
+/// (ISO 32000-2:2020, 8.6.5.6, 8.6.6.4, 8.7.4.5.3).
+fn listed_shadings_file(count: usize) -> Made<Vec<u8>> {
+    let mut listed = String::new();
+    for (index, end) in (0..count).zip((10_u8..60).cycle()) {
+        write!(
+            listed,
+            " /Sh{index:04} << /ShadingType 2 /ColorSpace 6 0 R /Coords [0 0 {end} 0] /Function << /FunctionType 2 \
+             /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> >>"
+        )?;
+    }
+    let content = "/CS0 cs 1 sc 0 0 10 10 re f q 0 20 50 50 re W n /Sh0000 sh Q";
+    let data = vec![0x80; SHADING_TINT_SAMPLES.saturating_mul(3)];
+    assembled(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources 5 0 R >>".to_vec(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
+        format!(
+            "<< /ColorSpace << /DefaultRGB [/CalRGB << /WhitePoint [0.9505 1 1.089] >>] /CS0 6 0 R >> /Shading \
+             <<{listed} >> >>"
+        )
+        .into_bytes(),
+        b"[/Separation /Tint /DeviceRGB 7 0 R]".to_vec(),
+        [
+            format!(
+                "<< /FunctionType 0 /Domain [0 1] /Range [0 1 0 1 0 1] /Size [{SHADING_TINT_SAMPLES}] /BitsPerSample 8 \
+                 /Length {} >>\nstream\n",
+                data.len()
+            )
+            .as_bytes(),
+            &data,
+            b"\nendstream",
+        ]
+        .concat(),
+    ])
+}
+
+/// Turning grey [`listed_shadings_file`] of four times [`LISTED_SHADINGS`] shadings reads at most [`SHADINGS_SLACK`]
+/// more than one of [`LISTED_SHADINGS`]: the tint function of the space they share is not read again for each, nor
+/// dropped for the `DefaultRGB` read beside it (ISO 32000-2:2020, 8.6.5.6, 8.6.6.4, 8.7.4.5.3, 10.4.2.2).
+#[test]
+fn gray_listed_shadings_reads_are_bounded() {
+    let mut options = SaveOptions::default();
+    options.color_space = Some(ColorSpace::Gray);
+    let found = listed_shadings_file(LISTED_SHADINGS)
+        .and_then(|few| save_reads(&few, None, &options))
+        .and_then(|few| {
+            let many = listed_shadings_file(LISTED_SHADINGS.saturating_mul(4))?;
+            Ok((few, save_reads(&many, None, &options)?))
+        })
+        .map_err(|error| error.to_string());
+    assert!(
+        matches!(found, Ok((few, many)) if (1..=few.saturating_add(SHADINGS_SLACK)).contains(&many)),
+        "bytes read with a quarter of the shadings, then with all {found:?}"
+    );
+}
+
+/// A file of one page whose resources name a `DefaultRGB` of a `CalRGB` space and list [`SCOPE_FORMS`] forms and their
+/// images, and that draws each form, which draws its own 1 x 1 `DeviceRGB` image by resources of its own naming one
+/// colour space dictionary they share, of that `DefaultRGB` and [`SCOPE_SPACES`] `DeviceRGB` spaces (ISO 32000-2:2020,
+/// 7.8.3, 8.6.5.6, 8.9.5, 8.10.1).
+fn scopes_file() -> Made<Vec<u8>> {
+    let calibrated = "[/CalRGB << /WhitePoint [0.9505 1 1.089] /Gamma [2.2 2.2 2.2] >>]";
+    let mut spaces = format!("<< /DefaultRGB {calibrated}");
+    for index in 0..SCOPE_SPACES {
+        write!(spaces, " /X{index} /DeviceRGB")?;
+    }
+    spaces.push_str(" >>");
+    let drawn = "q 10 0 0 10 0 0 cm /Im Do Q";
+    let (mut content, mut listed, mut parts) = (String::new(), String::new(), Vec::new());
+    for (index, form) in (0..SCOPE_FORMS).zip((7_usize..).step_by(3)) {
+        let (resources, image) = (form.saturating_add(1), form.saturating_add(2));
+        write!(content, "/F{index} Do ")?;
+        write!(listed, " /Im{index} {image} 0 R /F{index} {form} 0 R")?;
+        parts.extend([
+            format!(
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources {resources} 0 R /Length {} >>\nstream\n\
+                 {drawn}\nendstream",
+                drawn.len()
+            )
+            .into_bytes(),
+            format!("<< /ColorSpace 6 0 R /XObject << /Im {image} 0 R >> >>").into_bytes(),
+            [
+                b"<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length 3 \
+                  >>\nstream\n"
+                    .as_slice(),
+                &[u8::try_from(index)?, 0x40, 0xC0],
+                b"\nendstream",
+            ]
+            .concat(),
+        ]);
+    }
+    let mut bodies = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources 5 0 R >>"
+            .to_vec(),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        )
+        .into_bytes(),
+        format!("<< /ColorSpace << /DefaultRGB {calibrated} >> /XObject <<{listed} >> >>")
+            .into_bytes(),
+        spaces.into_bytes(),
+    ];
+    bodies.extend(parts);
+    assembled(&bodies)
+}
+
+/// Turning grey [`scopes_file`] under [`SCOPES_LIMIT`] succeeds holding no more than [`SCOPES_BOUND`] beyond what a
+/// plain save holds: what it keeps of the forms' resources while it turns their images grey counts within the limit and
+/// its caches (ISO 32000-2:2020, 7.8.3, 8.6.5.6, 8.9.5, 8.10.1, 10.4.2.2).
+#[test]
+fn gray_form_scopes_are_bounded() {
+    let mut options = SaveOptions::default();
+    options.color_space = Some(ColorSpace::Gray);
+    limited_within(scopes_file(), SCOPES_LIMIT, &options, SCOPES_BOUND, Ok(()));
+}
+
+/// A Flate stream of a sampled function of [`SHADED_SAMPLES`] RGB samples, each byte `byte` (ISO 32000-2:2020, 7.4.4,
+/// 7.10.2).
+fn sampled_tint(byte: u8) -> Made<Vec<u8>> {
+    let samples = zlib(&vec![byte; SHADED_SAMPLES.saturating_mul(3)])?;
+    Ok([
+        format!(
+            "<< /FunctionType 0 /Domain [0 1] /Range [0 1 0 1 0 1] /Size [{SHADED_SAMPLES}] /BitsPerSample 8 /Filter \
+             /FlateDecode /Length {} >>\nstream\n",
+            samples.len()
+        )
+        .as_bytes(),
+        &samples,
+        b"\nendstream",
+    ]
+    .concat())
+}
+
+/// An axial shading in the colour space of object `space`, from tint 0 to 1 (ISO 32000-2:2020, 8.7.4.5.3).
+fn axial(space: usize) -> String {
+    format!(
+        "<< /ShadingType 2 /ColorSpace {space} 0 R /Coords [0 0 50 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [0] \
+         /C1 [1] /N 1 >> >>"
+    )
+}
+
+/// A file of one page whose resources name a `DefaultRGB` of a `CalRGB` space and list two axial shadings, the first by
+/// reference, the second given directly, each in a Separation space over `DeviceRGB` of its own whose tint is a sampled
+/// function of [`SHADED_SAMPLES`] RGB samples, and that paints each in half of it (ISO 32000-2:2020, 7.10.2, 8.6.5.6,
+/// 8.6.6.4, 8.7.4.5.3).
+fn shaded_tints_file() -> Made<Vec<u8>> {
+    let content = "q 0 0 50 50 re W n /ShA sh Q q 0 50 50 50 re W n /ShB sh Q";
+    assembled(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources 5 0 R >>".to_vec(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
+        format!(
+            "<< /ColorSpace << /DefaultRGB [/CalRGB << /WhitePoint [0.9505 1 1.089] >>] >> /Shading << /ShA 6 0 R /ShB {} \
+             >> >>",
+            axial(9)
+        )
+        .into_bytes(),
+        axial(7).into_bytes(),
+        b"[/Separation /A /DeviceRGB 8 0 R]".to_vec(),
+        sampled_tint(0x80)?,
+        b"[/Separation /B /DeviceRGB 10 0 R]".to_vec(),
+        sampled_tint(0x40)?,
+    ])
+}
+
+/// Turning grey [`shaded_tints_file`] under [`SHADED_LIMIT`] succeeds holding no more than [`SHADED_BOUND`] beyond what
+/// a plain save holds: what it keeps of one shading's space while it turns the other grey counts within the limit and
+/// its caches (ISO 32000-2:2020, 7.10.2, 8.6.5.6, 8.6.6.4, 8.7.4.5.3, 10.4.2.2).
+#[test]
+fn gray_shaded_tints_are_bounded() {
+    let mut options = SaveOptions::default();
+    options.color_space = Some(ColorSpace::Gray);
+    limited_within(
+        shaded_tints_file(),
+        SHADED_LIMIT,
+        &options,
+        SHADED_BOUND,
+        Ok(()),
+    );
+}
+
+/// A file of one page whose resources list an axial shading given directly in a Separation space, then a `DefaultRGB`
+/// of a `CalRGB` space, then a 1 x 1 image in another Separation space, each over `DeviceRGB` with a [`sampled_tint`]
+/// of its own, and that paints the shading in half of it and the image in the other (ISO 32000-2:2020, 7.8.3, 8.6.5.6,
+/// 8.6.6.4, 8.7.4.5.3, 8.9.5).
+fn nested_tints_file() -> Made<Vec<u8>> {
+    let content = "q 0 0 50 50 re W n /Sh sh Q q 50 0 0 50 50 0 cm /Im Do Q";
+    assembled(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources 5 0 R >>".to_vec(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
+        format!(
+            "<< /Shading << /Sh {} >> /ColorSpace << /DefaultRGB [/CalRGB << /WhitePoint [0.9505 1 1.089] >>] >> \
+             /XObject << /Im 10 0 R >> >>",
+            axial(8)
+        )
+        .into_bytes(),
+        b"[/Separation /A /DeviceRGB 7 0 R]".to_vec(),
+        sampled_tint(0x80)?,
+        b"[/Separation /B /DeviceRGB 9 0 R]".to_vec(),
+        sampled_tint(0x40)?,
+        b"<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace 6 0 R /BitsPerComponent 8 /Length 1 >>\nstream\n\
+          \x80\nendstream"
+            .to_vec(),
+    ])
+}
+
+/// Turning grey [`nested_tints_file`] under [`SHADED_LIMIT`] succeeds holding no more than [`SHADED_BOUND`] beyond what
+/// a plain save holds: turning the image grey within turning the resources grey leaves room for the shading's tint they
+/// keep (ISO 32000-2:2020, 7.8.3, 7.10.2, 8.6.5.6, 8.6.6.4, 8.9.5, 10.4.2.2).
+#[test]
+fn gray_nested_tints_are_bounded() {
+    let mut options = SaveOptions::default();
+    options.color_space = Some(ColorSpace::Gray);
+    limited_within(
+        nested_tints_file(),
+        SHADED_LIMIT,
+        &options,
+        SHADED_BOUND,
+        Ok(()),
+    );
+}
+
+/// A file of one page that draws [`CATEGORY_FORMS`] forms, each by resources of its own choosing Separation space A,
+/// then drawing a form of its own, which fills in that colour, then chooses Separation space B by resources of its own:
+/// all resources name one colour space dictionary of A, B and [`CATEGORY_SPACES`] `DeviceRGB` spaces
+/// (ISO 32000-2:2020, 7.8.3, 8.6.6.4, 8.6.8, 8.10.1).
+fn shared_category_file() -> Made<Vec<u8>> {
+    let separation = |name: &str, last: &str| {
+        format!(
+            "[/Separation /{name} /DeviceRGB << /FunctionType 2 /Domain [0 1] /C0 [1 1 1] /C1 [{last}] /N 1 >>]"
+        )
+    };
+    let mut spaces = format!(
+        "<< /CS0 {} /CS1 {}",
+        separation("A", "1 0 0"),
+        separation("B", "0 0 1")
+    );
+    for index in 0..CATEGORY_SPACES {
+        write!(spaces, " /X{index} /DeviceRGB")?;
+    }
+    spaces.push_str(" >>");
+    let form = |content: &str, resources: usize| {
+        format!(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources {resources} 0 R /Length {} >>\nstream\n\
+             {content}\nendstream",
+            content.len()
+        )
+        .into_bytes()
+    };
+    let (mut content, mut listed, mut parts) = (String::new(), String::new(), Vec::new());
+    for (index, inner) in (0..CATEGORY_FORMS).zip((7_usize..).step_by(4)) {
+        let (inner_resources, outer, outer_resources) = (
+            inner.saturating_add(1),
+            inner.saturating_add(2),
+            inner.saturating_add(3),
+        );
+        write!(content, "/G{index} Do ")?;
+        write!(listed, " /G{index} {outer} 0 R")?;
+        parts.extend([
+            form("0 0 1 1 re f /CS1 cs 0.3 sc 0 0 2 2 re f", inner_resources),
+            b"<< /ColorSpace 6 0 R >>".to_vec(),
+            form("/CS0 cs 0.5 sc /F Do", outer_resources),
+            format!("<< /ColorSpace 6 0 R /XObject << /F {inner} 0 R >> >>").into_bytes(),
+        ]);
+    }
+    let mut bodies = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources 5 0 R >>"
+            .to_vec(),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        )
+        .into_bytes(),
+        format!("<< /XObject <<{listed} >> >>").into_bytes(),
+        spaces.into_bytes(),
+    ];
+    bodies.extend(parts);
+    assembled(&bodies)
+}
+
+/// Turning grey [`shared_category_file`] under [`CATEGORY_LIMIT`] succeeds holding no more than [`CATEGORY_BOUND`]
+/// beyond what a plain save holds: what it keeps of the colour space dictionary each form's resources share counts
+/// within the limit and its caches (ISO 32000-2:2020, 7.8.3, 8.6.6.4, 8.6.8, 8.10.1, 10.4.2.2).
+#[test]
+fn gray_shared_category_is_bounded() {
+    let mut options = SaveOptions::default();
+    options.color_space = Some(ColorSpace::Gray);
+    limited_within(
+        shared_category_file(),
+        CATEGORY_LIMIT,
+        &options,
+        CATEGORY_BOUND,
+        Ok(()),
+    );
+}
+
+/// A file of one page whose resources name directly a colour space dictionary of a `DefaultRGB` of a `CalRGB` space and
+/// [`DIRECT_ARRAYS`] arrays of [`DIRECT_NUMBERS`] numbers, and list an image of one RGB pixel, which it draws
+/// (ISO 32000-2:2020, 7.8.3, 8.6.5.6, 8.9.5).
+fn direct_spaces_file() -> Made<Vec<u8>> {
+    let numbers = vec!["1"; DIRECT_NUMBERS].join(" ");
+    let mut spaces = String::from("<< /DefaultRGB [/CalRGB << /WhitePoint [0.9505 1 1.089] >>]");
+    for index in 0..DIRECT_ARRAYS {
+        write!(spaces, " /X{index} [{numbers}]")?;
+    }
+    let content = "q 50 0 0 50 50 0 cm /Im Do Q";
+    assembled(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources 5 0 R >>".to_vec(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
+        format!("<< /ColorSpace {spaces} >> /XObject << /Im 6 0 R >> >>").into_bytes(),
+        b"<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length 3 >>\n\
+          stream\n\x80\x40\xC0\nendstream"
+            .to_vec(),
+    ])
+}
+
+/// Turning grey [`direct_spaces_file`] under [`DIRECT_LIMIT`] succeeds holding no more than [`DIRECT_BOUND`] beyond
+/// what a plain save holds: what it keeps of the resources' colour space dictionary while it turns the image grey counts
+/// within the limit and its caches (ISO 32000-2:2020, 7.8.3, 8.6.5.6, 8.9.5, 10.4.2.2).
+#[test]
+fn gray_direct_spaces_are_bounded() {
+    let mut options = SaveOptions::default();
+    options.color_space = Some(ColorSpace::Gray);
+    limited_within(
+        direct_spaces_file(),
+        DIRECT_LIMIT,
+        &options,
+        DIRECT_BOUND,
+        Ok(()),
+    );
+}
+
+/// A file of one page that draws two forms, the second first, each by resources of its own that name directly a colour
+/// space dictionary of a `DefaultRGB` of a `CalRGB` space and [`TWO_STRINGS`] strings of [`TWO_STRING`] bytes, and
+/// list an image of one RGB pixel, which only the second draws (ISO 32000-2:2020, 7.8.3, 8.6.5.6, 8.9.5, 8.10.1).
+fn two_forms_file() -> Made<Vec<u8>> {
+    let text = "a".repeat(TWO_STRING);
+    let form = |content: &str, tag: char| -> Made<Vec<u8>> {
+        let mut spaces = String::from(
+            "<< /DefaultRGB [/CalRGB << /WhitePoint [0.9505 1 1.089] /Gamma [2.2 2.2 2.2] >>]",
+        );
+        for index in 0..TWO_STRINGS {
+            write!(spaces, " /{tag}{index} ({text})")?;
+        }
+        Ok(format!(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << /ColorSpace {spaces} >> \
+             /XObject << /Im 7 0 R >> >> /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        )
+        .into_bytes())
+    };
+    let content = "/F2 Do /F1 Do";
+    assembled(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R \
+          /Resources << /XObject << /F1 5 0 R /F2 6 0 R >> >> >>"
+            .to_vec(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
+        form("0 0 1 1 re f", 'Y')?,
+        form("q 50 0 0 50 0 0 cm /Im Do Q", 'X')?,
+        b"<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length 3 >>\n\
+          stream\n\x80\x40\xC0\nendstream"
+            .to_vec(),
+    ])
+}
+
+/// Opens `file` with a decoded limit of `limit` and renders its page: the outcome.
+fn rendered(file: Vec<u8>, limit: u64) -> Result<(), ErrorCode> {
+    let mut source = BytesSourceOptions::default();
+    source.bytes = Arc::new(file);
+    let mut limits = ResourcePolicyOptions::default();
+    limits.decoded_limit = Some(limit);
+    let attempt = || -> Result<(), PdfError> {
+        let document = Document::open(
+            &Source::from_bytes(&source)?,
+            Some(&ResourcePolicy::new(&limits)?),
+            &OpenOptions::default(),
+        )?;
+        document
+            .page(&PageOptions::default())?
+            .render(&dropped()?, None, &RenderOptions::default())
+    };
+    attempt().map_err(|error| error.code())
+}
+
+/// Turning grey [`two_forms_file`] under [`TWO_LIMIT`], at which its page renders, succeeds holding no more than
+/// [`TWO_BOUND`] beyond what a plain save holds: like the render, it holds one form's resources at a time, though both
+/// list the image (ISO 32000-2:2020, 7.8.3, 8.6.5.6, 8.9.5, 8.10.1, 10.4.2.2).
+#[test]
+fn gray_two_forms_are_bounded() {
+    let file = two_forms_file().map_err(|error| error.to_string());
+    let drawn = file.clone().map(|bytes| rendered(bytes, TWO_LIMIT));
+    assert_eq!(drawn, Ok(Ok(())), "render");
+    let mut options = SaveOptions::default();
+    options.color_space = Some(ColorSpace::Gray);
+    limited_within(
+        file.map_err(Into::into),
+        TWO_LIMIT,
+        &options,
+        TWO_BOUND,
+        Ok(()),
+    );
+}
+
+/// A file of one page that draws an image of one RGB pixel and lists `holders` forms it never draws, each with
+/// resources of its own naming a `DefaultRGB`, of a `CalRGB` space or a null object, and sharing one indirect
+/// dictionary of `holders` entries, as `shared` tells (ISO 32000-2:2020, 7.3.9, 7.3.10, 7.8.3, 8.6.5.6, 8.7.4.3,
+/// 8.10.1).
+fn category_holders_file(holders: usize, shared: Shared) -> Made<Vec<u8>> {
+    let (mut forms, mut listed) = (String::new(), String::new());
+    for (index, number) in (0..holders).zip(11_usize..) {
+        write!(forms, " /F{index} {number} 0 R")?;
+        match shared {
+            Shared::Behind | Shared::BehindOwn | Shared::Unset => {
+                write!(listed, " /A{index} 7 0 R")?;
+            }
+            Shared::Direct => write!(
+                listed,
+                " /A{index} << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 1 0] /Function 10 0 R >>"
+            )?,
+        }
+    }
+    let calibrated = "[/CalRGB << /WhitePoint [0.9505 1 1.089] /Gamma [2.2 2.2 2.2] >>]";
+    let coloured = "<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 1 0] /Function 10 0 R /Background [0.5] >>";
+    let own = format!("/Shading << /S0 {coloured} >> /Pattern 5 0 R");
+    let (space, category) = match shared {
+        Shared::Behind => (calibrated, "/Shading 8 0 R /Pattern 5 0 R"),
+        Shared::BehindOwn => (calibrated, own.as_str()),
+        Shared::Direct => (calibrated, "/Shading 5 0 R"),
+        Shared::Unset => ("null", "/XObject 5 0 R"),
+    };
+    let content = "q 50 0 0 50 0 0 cm /Im Do Q";
+    let mut bodies = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << /XObject << /Im 7 0 R\
+             {forms} >> >> >>"
+        )
+        .into_bytes(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
+        format!("<<{listed} >>").into_bytes(),
+        space.as_bytes().to_vec(),
+        b"<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length 3 >>\n\
+          stream\n\x80\x40\xC0\nendstream"
+            .to_vec(),
+        b"<< /S0 9 0 R >>".to_vec(),
+        coloured.as_bytes().to_vec(),
+        b"<< /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >>".to_vec(),
+    ];
+    bodies.extend(iter::repeat_n(
+        format!(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << /ColorSpace << /DefaultRGB 6 0 R >> \
+             {category} >> /Length 0 >>\nstream\n\nendstream"
+        )
+        .into_bytes(),
+        holders,
+    ));
+    assembled(&bodies)
+}
+
+/// Turning grey [`category_holders_file`] of [`HOLDERS`] forms sharing references, beside a null `DefaultRGB` or
+/// behind a dictionary that stays in colour, shared or each form's own, and of [`DIRECT_HOLDERS`] sharing shadings
+/// given directly, reads at most four times what one of a quarter as many forms reads, and the larger file once more:
+/// the dictionary they share is not read again for each (ISO 32000-2:2020, 7.3.9, 7.3.10, 7.8.3, 8.6.5.6, 8.7.4.3,
+/// 8.10.1, 10.4.2.2).
+#[test]
+fn gray_shared_category_reads_are_bounded() {
+    let mut options = SaveOptions::default();
+    options.color_space = Some(ColorSpace::Gray);
+    let found = [
+        (Shared::Unset, HOLDERS),
+        (Shared::Behind, HOLDERS),
+        (Shared::BehindOwn, HOLDERS),
+        (Shared::Direct, DIRECT_HOLDERS),
+    ]
+    .map(|(shared, holders)| {
+        scaled_reads(
+            |count| category_holders_file(count, shared),
+            holders,
+            None,
+            &options,
+        )
+        .map(|(most, (read, _, _))| (most, read))
+        .map_err(|error| error.to_string())
+    });
+    assert!(
+        found
+            .iter()
+            .all(|scaled| matches!(*scaled, Ok((most, read)) if (1..=most).contains(&read))),
+        "the most bytes to read, then bytes read, beside a null DefaultRGB, behind a dictionary in colour, behind \
+         each form's own, then of shadings given directly {found:?}"
+    );
+}
+
+/// A file of one page that draws a form, or with `glyph` shows the glyph of a Type 3 font, whose own resources give
+/// directly a `Shading` dictionary of [`INTENT_SHADINGS`] axial shadings in `DeviceRGB` given directly, sharing one
+/// function, each of which the form or glyph paints after setting the rendering intent `Perceptual` (ISO 32000-2:2020,
+/// 7.8.3, 8.6.5.8, 8.7.4.5.3, 8.10.1, 9.6.4).
+fn intent_shadings_file(glyph: bool) -> Made<Vec<u8>> {
+    let mut listed = String::new();
+    let mut content = String::from(if glyph { "1 0 d0 " } else { "" });
+    content.push_str("/Perceptual ri 0 0 1 1 re W n");
+    for index in 0..INTENT_SHADINGS {
+        write!(
+            listed,
+            "/a{index}<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 1 0]/Function 6 0 R>>"
+        )?;
+        write!(content, " /a{index} sh")?;
+    }
+    let resources = format!("/Resources << /Shading <<{listed}>> >>");
+    let painting = |entries: &str| {
+        format!(
+            "<< {entries}/Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        )
+        .into_bytes()
+    };
+    let (listing, shown, holder) = if glyph {
+        (
+            "/Font << /F 5 0 R >>",
+            "BT /F 1 Tf <00> Tj ET",
+            format!(
+                "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] /CharProcs << /g 7 0 R >> \
+                 /Encoding << /Type /Encoding /Differences [0 /g] >> /FirstChar 0 /LastChar 0 /Widths [1] {resources} >>"
+            )
+            .into_bytes(),
+        )
+    } else {
+        (
+            "/XObject << /F 5 0 R >>",
+            "/F Do",
+            painting(&format!(
+                "/Type /XObject /Subtype /Form /BBox [0 0 1 1] {resources} "
+            )),
+        )
+    };
+    let mut bodies = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Contents 4 0 R /Resources << {listing} >> >>")
+            .into_bytes(),
+        format!("<< /Length {} >>\nstream\n{shown}\nendstream", shown.len()).into_bytes(),
+        holder,
+        b"<< /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >>".to_vec(),
+    ];
+    if glyph {
+        bodies.push(painting(""));
+    }
+    assembled(&bodies)
+}
+
+/// Turning grey [`intent_shadings_file`], of a form, then of a glyph, under [`INTENT_LIMIT`], at which its page renders,
+/// succeeds holding no more than [`INTENT_BOUND`] beyond what a plain save holds: the shadings painted under the intent
+/// turn grey with the form's or font's resources at hand, not read again (ISO 32000-2:2020, 7.8.3, 8.6.5.8, 8.7.4.5.3,
+/// 8.10.1, 9.6.4, 10.4.2.2).
+#[test]
+fn gray_intent_shadings_are_bounded() {
+    let mut options = SaveOptions::default();
+    options.color_space = Some(ColorSpace::Gray);
+    for glyph in [false, true] {
+        let file = intent_shadings_file(glyph).map_err(|error| error.to_string());
+        let drawn = file.clone().map(|bytes| rendered(bytes, INTENT_LIMIT));
+        assert_eq!(drawn, Ok(Ok(())), "render, of a glyph: {glyph}");
+        limited_within(
+            file.map_err(Into::into),
+            INTENT_LIMIT,
+            &options,
+            INTENT_BOUND,
+            Ok(()),
+        );
+    }
+}
+
+/// A file of one page whose resources name a `DefaultRGB` of a `CalRGB` space and a `Shading` dictionary of `count`
+/// axial shadings in `DeviceRGB`, by reference or, with `direct`, given directly, each of an exponential function of
+/// its own, which the page paints one after another (ISO 32000-2:2020, 7.10.3, 8.6.5.6, 8.7.4.5.3).
+fn own_functions_file(count: usize, direct: bool) -> Made<Vec<u8>> {
+    let mut listed = String::new();
+    let mut content = String::from("0 0 1 1 re W n");
+    let mut shadings = Vec::new();
+    for index in 0..count {
+        let wide = u16::try_from(index)?;
+        let shading = format!(
+            "<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 1 0]/Function<</FunctionType 2/Domain[0 1]/C0[1 0 0]\
+             /C1[0.{:05} 0.{:05} 0.5]/N 1>>>>",
+            wide.wrapping_mul(0x9E37),
+            wide.wrapping_mul(0x61C9)
+        );
+        if direct {
+            write!(listed, "/S{index}{shading}")?;
+        } else {
+            write!(listed, "/S{index} {} 0 R", index.saturating_add(6))?;
+            shadings.push(shading.into_bytes());
+        }
+        write!(content, " /S{index} sh")?;
+    }
+    let mut bodies = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Contents 4 0 R /Resources << /ColorSpace << /DefaultRGB \
+          [/CalRGB << /WhitePoint [0.9505 1 1.089] /Gamma [2.2 2.2 2.2] >>] >> /Shading 5 0 R >> >>"
+            .to_vec(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
+        format!("<<{listed}>>").into_bytes(),
+    ];
+    bodies.extend(shadings);
+    assembled(&bodies)
+}
+
+/// Asserts that turning grey [`own_functions_file`] of `count` shadings, with `direct` given directly, under a decoded
+/// limit of `limit`, at which its page renders, succeeds holding no more than `bound` beyond what a plain save holds.
+fn own_functions_within(count: usize, direct: bool, limit: u64, bound: usize) {
+    let mut options = SaveOptions::default();
+    options.color_space = Some(ColorSpace::Gray);
+    let file = own_functions_file(count, direct).map_err(|error| error.to_string());
+    let drawn = file.clone().map(|bytes| rendered(bytes, limit));
+    assert_eq!(drawn, Ok(Ok(())), "render");
+    limited_within(file.map_err(Into::into), limit, &options, bound, Ok(()));
+}
+
+/// Turning grey [`own_functions_file`] of [`OWN_SHADINGS`] by reference under [`OWN_LIMIT`] succeeds holding no more
+/// than [`OWN_BOUND`] beyond what a plain save holds: the grey functions it makes count at the size they take
+/// (ISO 32000-2:2020, 7.10.3, 7.10.4, 8.6.5.6, 8.7.4.5.3, 10.4.2.2).
+#[test]
+fn gray_own_functions_are_bounded() {
+    own_functions_within(OWN_SHADINGS, false, OWN_LIMIT, OWN_BOUND);
+}
+
+/// Turning grey [`own_functions_file`] of [`LISTED_OWN_SHADINGS`] given directly under [`LISTED_OWN_LIMIT`] succeeds
+/// holding no more than [`LISTED_OWN_BOUND`] beyond what a plain save holds: the grey functions it makes for the
+/// dictionary that lists them count while it makes the next (ISO 32000-2:2020, 7.10.3, 7.10.4, 8.6.5.6, 8.7.4.5.3,
+/// 10.4.2.2).
+#[test]
+fn gray_listed_own_functions_are_bounded() {
+    own_functions_within(
+        LISTED_OWN_SHADINGS,
+        true,
+        LISTED_OWN_LIMIT,
+        LISTED_OWN_BOUND,
+    );
+}
+
+/// A file of two pages, each listing in resources of its own axial shadings, each of a calculator function of its own,
+/// a sine of at least 100 periods: on the first, [`FILL_SHADINGS`] given indirectly in `DeviceRGB`, whose greys are
+/// programs together over what [`INLINE_LIMIT`] lets turning grey hold to write once; on the second, under two more
+/// page tree nodes so that it is reached after them, `count` given directly in `DeviceRGB`, or where `sampled` in a
+/// `CalRGB` space, whose greys are samples (ISO 32000-2:2020, 7.7.3, 7.10.5, 8.6.5.3, 8.7.4.5.3).
+fn inline_functions_file(count: usize, sampled: bool) -> Made<Vec<u8>> {
+    let shading = |space: &str, function: usize| {
+        format!("<</ShadingType 2/ColorSpace {space}/Coords[0 0 1 0]/Function {function} 0 R>>")
+    };
+    let listed_first = FILL_SHADINGS.saturating_mul(2).saturating_add(10);
+    let mut filled = String::new();
+    let mut bodies = Vec::new();
+    for index in 0..FILL_SHADINGS {
+        let number = index.saturating_mul(2).saturating_add(10);
+        write!(filled, "/F{index} {number} 0 R")?;
+        bodies.push(shading("/DeviceRGB", number.saturating_add(1)).into_bytes());
+        bodies.push(program(index));
+    }
+    let space = if sampled { "9 0 R" } else { "/DeviceRGB" };
+    let mut listed = String::new();
+    for index in 0..count {
+        write!(
+            listed,
+            "/S{index}{}",
+            shading(space, listed_first.saturating_add(index))
+        )?;
+        bodies.push(program(FILL_SHADINGS.saturating_add(index)));
+    }
+    let first = [
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Resources << /Shading 4 0 R >> >>"
+            .to_vec(),
+        format!("<<{filled}>>").into_bytes(),
+        b"<< /Type /Pages /Parent 2 0 R /Kids [6 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Pages /Parent 5 0 R /Kids [7 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 6 0 R /MediaBox [0 0 1 1] /Resources << /Shading 8 0 R >> >>"
+            .to_vec(),
+        format!("<<{listed}>>").into_bytes(),
+        b"[/CalRGB << /WhitePoint [0.9505 1 1.089] /Gamma [2.2 2.2 2.2] >>]".to_vec(),
+    ];
+    assembled(&[first.to_vec(), bodies].concat())
+}
+
+/// A calculator function of the sine of `36000 + index` times its input, in degrees: at least 100 periods, in
+/// `DeviceRGB` grey (ISO 32000-2:2020, 7.10.5).
+fn program(index: usize) -> Vec<u8> {
+    let text = format!(
+        "{{{} mul sin 1 add 2 div dup dup}}",
+        36_000_usize.saturating_add(index)
+    );
+    format!(
+        "<< /FunctionType 4 /Domain [0 1] /Range [0 1 0 1 0 1] /Length {} >>\nstream\n{text}\nendstream",
+        text.len()
+    )
+    .into_bytes()
+}
+
+/// Turning grey [`inline_functions_file`] of [`INLINE_HOLDERS`] shadings under [`INLINE_LIMIT`] allocates beyond the
+/// file of none at most four times what one of a quarter as many does, and [`INLINE_SLACK`] more: once the first
+/// page's grey functions fill what the limit lets turning grey hold to write once, the second page's, each then written
+/// as a stream where the dictionary listing it holds it, are compared with those before without writing them out
+/// (ISO 32000-2:2020, 7.3.8, 7.10.5, 8.7.4.5.3, 10.4.2.2).
+#[test]
+fn gray_inline_functions_allocations_are_bounded() {
+    let found = inline_functions_file(0, false)
+        .and_then(|file| grey_allocations(file, Some(INLINE_LIMIT)))
+        .and_then(|none| {
+            grey_scaled(
+                |count| inline_functions_file(count, false),
+                INLINE_HOLDERS,
+                Some(INLINE_LIMIT),
+            )
+            .map(|(few, many)| (none, few, many))
+        })
+        .map_err(|error| error.to_string());
+    assert!(
+        matches!(found, Ok((none, few, many)) if many.saturating_sub(none)
+            <= few.saturating_sub(none).saturating_mul(4).saturating_add(INLINE_SLACK)),
+        "bytes allocated with none of the shadings, a quarter, then all {found:?}"
+    );
+}
+
+/// Turning grey [`inline_functions_file`] of [`SAMPLED_SHADINGS`] shadings in a `CalRGB` space under [`INLINE_LIMIT`]
+/// fails `LimitExceeded`, holding no more than [`SAMPLED_BOUND`] beyond what a plain save holds: once the first page's
+/// grey functions fill what the limit lets turning grey hold to write once, the second page's grey samples, each held
+/// in the dictionary listing it, count (ISO 32000-2:2020, 7.10.5, 8.6.5.3, 8.7.4.5.3).
+#[test]
+fn gray_sampled_functions_are_bounded() {
+    let mut options = SaveOptions::default();
+    options.color_space = Some(ColorSpace::Gray);
+    limited_within(
+        inline_functions_file(SAMPLED_SHADINGS, true),
+        INLINE_LIMIT,
+        &options,
+        SAMPLED_BOUND,
+        Err(ErrorCode::LimitExceeded),
+    );
+}
+
+/// A file of `pages` pages, each painting in one 1 x 1 clip [`DRAWN_SHADINGS`] axial shadings its resources name by
+/// reference, each of an exponential function of its own given directly: in `DeviceGray` or, with `calibrated`, in
+/// `DeviceRGB` under a `DefaultRGB` of a `CalRGB` space (ISO 32000-2:2020, 7.10.3, 8.6.5.6, 8.7.4.5.3).
+fn drawn_shadings_file(pages: usize, calibrated: bool) -> Made<Vec<u8>> {
+    let calibration = if calibrated {
+        "/ColorSpace << /DefaultRGB [/CalRGB << /WhitePoint [0.9505 1 1.089] /Gamma [2.2 2.2 2.2] >>] >> "
+    } else {
+        ""
+    };
+    let stride = DRAWN_SHADINGS.saturating_add(2);
+    let kids: Vec<String> = (0..pages)
+        .map(|page| format!("{} 0 R", page.saturating_mul(stride).saturating_add(3)))
+        .collect();
+    let mut bodies = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        format!(
+            "<< /Type /Pages /Kids [{}] /Count {pages} >>",
+            kids.join(" ")
+        )
+        .into_bytes(),
+    ];
+    for page in 0..pages {
+        let number = bodies.len().saturating_add(1);
+        let (mut listed, mut content) = (String::new(), String::from("0 0 1 1 re W n"));
+        let mut shadings = Vec::new();
+        for (index, own) in (0..DRAWN_SHADINGS).zip(number.saturating_add(2)..) {
+            write!(listed, "/S{index} {own} 0 R")?;
+            write!(content, " /S{index} sh")?;
+            let wide = u16::try_from(page.saturating_mul(DRAWN_SHADINGS).saturating_add(index))?;
+            let (first, second) = (wide.wrapping_mul(0x9E37), wide.wrapping_mul(0x61C9));
+            shadings.push(
+                if calibrated {
+                    format!(
+                        "<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 1 0]/Function<</FunctionType 2/Domain[0 1]\
+                         /C0[1 0 0]/C1[0.{first:05} 0.{second:05} 0.5]/N 1>>>>"
+                    )
+                } else {
+                    format!(
+                        "<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 1 0]/Function<</FunctionType 2/Domain[0 1]\
+                         /C0[1]/C1[0.{first:05}]/N 1>>>>"
+                    )
+                }
+                .into_bytes(),
+            );
+        }
+        bodies.push(
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Contents {} 0 R /Resources << {calibration}/Shading \
+                 <<{listed}>> >> >>",
+                number.saturating_add(1)
+            )
+            .into_bytes(),
+        );
+        bodies.push(
+            format!(
+                "<< /Length {} >>\nstream\n{content}\nendstream",
+                content.len()
+            )
+            .into_bytes(),
+        );
+        bodies.extend(shadings);
+    }
+    assembled(&bodies)
+}
+
+/// Turning grey [`drawn_shadings_file`] of [`DRAWN_PAGES`] pages in `DeviceGray` under [`DRAWN_LIMIT`] fails
+/// `LimitExceeded`, holding no more than [`DRAWN_BOUND`] beyond what a plain save holds: what it notes of each shading
+/// drawn counts (ISO 32000-2:2020, 7.3.10, 8.7.4.5.3).
+#[test]
+fn gray_drawn_shadings_are_bounded() {
+    let mut options = SaveOptions::default();
+    options.color_space = Some(ColorSpace::Gray);
+    limited_within(
+        drawn_shadings_file(DRAWN_PAGES, false),
+        DRAWN_LIMIT,
+        &options,
+        DRAWN_BOUND,
+        Err(ErrorCode::LimitExceeded),
+    );
+}
+
+/// Turning grey [`drawn_shadings_file`] of [`DRAWN_OWN_PAGES`] pages under its `DefaultRGB` under [`DRAWN_OWN_LIMIT`]
+/// succeeds, holding no more than [`DRAWN_OWN_BOUND`] beyond what a plain save holds: the grey functions it holds to
+/// write count at the size they take beside what it notes of each shading drawn (ISO 32000-2:2020, 7.3.10, 7.10.3,
+/// 8.6.5.6, 8.7.4.5.3, 10.4.2.2).
+#[test]
+fn gray_drawn_own_functions_are_bounded() {
+    let mut options = SaveOptions::default();
+    options.color_space = Some(ColorSpace::Gray);
+    limited_within(
+        drawn_shadings_file(DRAWN_OWN_PAGES, true),
+        DRAWN_OWN_LIMIT,
+        &options,
+        DRAWN_OWN_BOUND,
+        Ok(()),
+    );
 }

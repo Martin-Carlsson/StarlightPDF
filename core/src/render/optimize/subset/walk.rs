@@ -2,6 +2,7 @@
 //! (ISO 32000-2:2020, 9.4.3, 9.6.5.4, 12.5.5, 12.7.4.3).
 
 use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::rc::Rc;
 use alloc::sync::Arc;
 use core::iter;
 
@@ -16,7 +17,7 @@ use crate::render::interpret::state::State;
 use crate::render::job::Job;
 use crate::render::optimize::subset::program;
 use crate::render::optimize::walk::{
-    self, Begun, Inherited, Keys, Memo, Scopes, Spanned, Via, Visit,
+    self, Begun, Inheritance, Inherited, Keys, Memo, Scopes, Spanned, Via, Visit,
 };
 use crate::render::optimize::{counted, kept};
 use crate::render::text::Font;
@@ -36,8 +37,9 @@ struct Found {
     field: bool,
     /// The patterns and fonts given directly.
     keys: Keys,
-    /// The resources whose fonts were listed, by the number of the object holding them.
-    listed: BTreeSet<u32>,
+    /// The resources whose fonts were listed, by the number of the object holding them and the
+    /// generation they are referred to by, none where given directly (7.7.3.4).
+    listed: BTreeSet<(u32, Option<u16>)>,
     /// The resources of the content walked.
     scopes: Scopes,
     /// The glyphs shown of each program the content walked shows or its resources list.
@@ -96,7 +98,9 @@ impl Visit for Found {
             .enter(job.objects, given, inherited, (&mut self.walked, rest))?;
         // A field's fonts stay whole (12.7.4.3).
         if fresh && !self.field {
-            let holder = resources.id().map(|found| found.number);
+            let holder = resources
+                .id()
+                .map(|found| (found.number, Some(found.generation)));
             self.list(job.objects, &job.overlay, (resources.value(), holder))?;
         }
         Ok(fresh)
@@ -128,13 +132,17 @@ impl Visit for Found {
         Ok(())
     }
 
-    fn page(&mut self, job: &Job<'_>, id: ObjectId, page: &Object) -> Result<(), PdfError> {
+    fn page(
+        &mut self,
+        job: &Job<'_>,
+        (id, _page): (ObjectId, &Object),
+        inherited: &Rc<Inheritance>,
+    ) -> Result<(), PdfError> {
         self.field = false;
         self.scopes.page(id);
-        let (objects, overlay) = (job.objects, &*job.overlay);
-        let (resources, holder) = walk::resources(objects, overlay, (id, page))?;
-        let held = Some(holder).filter(|found| *found != 0);
-        self.list(objects, overlay, (&resources, held))
+        let referred = inherited.referred.map(|found| found.generation);
+        let held = Some((inherited.holder, referred)).filter(|found| found.0 != 0);
+        self.list(job.objects, &job.overlay, (&inherited.resources, held))
     }
 
     fn shown(&mut self, job: &Job<'_>, font: &Font, code: Option<&Code>) -> Result<(), PdfError> {
@@ -201,17 +209,17 @@ impl Found {
         Ok(())
     }
 
-    /// Notes the programs of the fonts of `resources`, held in object `holder` where given, once
-    /// per holder; one that cannot be read stays whole.
+    /// Notes the programs of the fonts of `resources`, held as `holder` keys them in
+    /// [`Self::listed`] where given, once per holder; one that cannot be read stays whole.
     fn list(
         &mut self,
         objects: Objects<'_>,
         overlay: &Overlay,
-        (resources, holder): (&Object, Option<u32>),
+        (resources, holder): (&Object, Option<(u32, Option<u16>)>),
     ) -> Result<(), PdfError> {
-        if let Some(number) = holder {
+        if let Some(key) = holder {
             counted(objects, self.listed.len())?;
-            if !self.listed.insert(number) {
+            if !self.listed.insert(key) {
                 return Ok(());
             }
         }

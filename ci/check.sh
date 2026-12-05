@@ -2,7 +2,7 @@
 # Runs every check of an area: ci/check/AREA.sh.
 set -eu
 
-areas='core python javascript website advisories audits dependency-licenses licenses dependencies fuzz fuzz-files workflows hook mods ruff shell website-dependencies website-advisories'
+areas='core python javascript website advisories audits dependency-licenses licenses dependencies fuzz fuzz-files fuzz-render fuzz-save workflows hook mods ruff shell website-dependencies website-advisories'
 ok=
 for a in ${areas}; do
   case ${a} in
