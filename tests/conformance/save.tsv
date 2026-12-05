@@ -300,10 +300,15 @@ save_file	tests/corpus/optimize/gray-long-kept.pdf	color_space=Gray	read=size	no
 save_bytes	tests/corpus/optimize/gray-long-kept-form.pdf	color_space=Gray	read=size	no-larger
 save_file	tests/corpus/optimize/gray-long-kept-form.pdf	color_space=Gray	read=size	no-larger
 # 8.6.6.3, 10.4.2.2: color_space=Gray grows no gray-indexed-short.pdf, whose Indexed image of hival 255 has a lookup
-#   of 2 entries, 6 bytes, and whose pages 2 and 3 draw, by sc and as an 8-bit image, two Indexed RGB spaces of 256
-#   colours, each lookup a Flate stream (7.3.4.3) of 16 or 8 colours repeated, 65 or 40 bytes
+#   of 2 entries, 6 bytes, whose pages 2 and 3 draw, by sc and as an 8-bit image, two Indexed RGB spaces of 256
+#   colours, each lookup a Flate stream (7.3.8, 7.4.4) of 16 or 8 colours repeated, 65 or 40 bytes, and whose page 4
+#   draws four 8-bit images, each its ColorSpace such a space given directly, of 8 to 5 colours; nor does it with
+#   CompressStreams and ObjectStreams, under which an image's dictionary, a stream's, is never packed (7.5.7), so its
+#   grey lookup need not be a hex string (7.3.4.3)
 save_bytes	tests/corpus/optimize/gray-indexed-short.pdf	color_space=Gray	read=size	no-larger
 save_file	tests/corpus/optimize/gray-indexed-short.pdf	color_space=Gray	read=size	no-larger
+save_bytes	tests/corpus/optimize/gray-indexed-short.pdf	color_space=Gray	optimizations=CompressStreams,ObjectStreams	read=size	no-larger
+save_file	tests/corpus/optimize/gray-indexed-short.pdf	color_space=Gray	optimizations=CompressStreams,ObjectStreams	read=size	no-larger
 # 8.6.6.3, 10.4.2.2: color_space=Gray grows no gray-indexed-short-cmyk.pdf, whose Indexed image of a DeviceCMYK base and
 #   hival 255 has a lookup of 2 entries, 8 bytes
 save_bytes	tests/corpus/optimize/gray-indexed-short-cmyk.pdf	color_space=Gray	read=size	no-larger
@@ -347,10 +352,21 @@ save_file	tests/corpus/optimize/gray-sub-rgb.pdf	color_space=Gray	read=size	no-l
 #   Indexed RGB space of 256 colours, its table Flate-coded
 save_bytes	tests/corpus/optimize/gray-shared-indexed.pdf	color_space=Gray	read=size	no-larger
 save_file	tests/corpus/optimize/gray-shared-indexed.pdf	color_space=Gray	read=size	no-larger
+# 7.3.10, 8.6.6.3: color_space=Gray, alone and with CompressStreams and ObjectStreams, grows no gray-direct-indexed.pdf,
+#   whose four 4 x 4 images each give directly an Indexed RGB space of 256 colours, all with one 768-byte lookup
+save_bytes	tests/corpus/optimize/gray-direct-indexed.pdf	color_space=Gray	read=size	no-larger
+save_file	tests/corpus/optimize/gray-direct-indexed.pdf	color_space=Gray	read=size	no-larger
+save_bytes	tests/corpus/optimize/gray-direct-indexed.pdf	color_space=Gray	optimizations=CompressStreams,ObjectStreams	read=size	no-larger
+save_file	tests/corpus/optimize/gray-direct-indexed.pdf	color_space=Gray	optimizations=CompressStreams,ObjectStreams	read=size	no-larger
 # 7.3.10, 7.8.3, 10.4.2.2: color_space=Gray grows no gray-shared-spaces.pdf, whose two pages' resources, given
 #   directly, name one indirect ColorSpace dictionary of a CalRGB space and 30 DeviceGray ones
 save_bytes	tests/corpus/optimize/gray-shared-spaces.pdf	color_space=Gray	read=size	no-larger
 save_file	tests/corpus/optimize/gray-shared-spaces.pdf	color_space=Gray	read=size	no-larger
+# 7.3.8, 7.3.10, 8.6.6.3, 8.6.6.4: color_space=Gray grows no gray-equal-greys.pdf, whose page fills by 0 g beside an
+#   indirect ColorSpace dictionary of four Indexed spaces, each over its own Separation space, all with one Type 4 tint
+#   transform and one 256-byte lookup, so that their grey lookups are equal
+save_bytes	tests/corpus/optimize/gray-equal-greys.pdf	color_space=Gray	read=size	no-larger
+save_file	tests/corpus/optimize/gray-equal-greys.pdf	color_space=Gray	read=size	no-larger
 # 8.9.7, 8.6.6.3: color_space=Gray grows no gray-inline-named.pdf, whose pages' inline images name an Indexed space
 #   their shared ColorSpace dictionary holds
 save_bytes	tests/corpus/optimize/gray-inline-named.pdf	color_space=Gray	read=size	no-larger
@@ -363,8 +379,8 @@ save_file	tests/corpus/optimize/gray-inline-named.pdf	color_space=Gray	read=size
 #   48 bytes, its lookup's data beside a slot of 24, and its digest and place, 84: 156 and the data; their list 32 bytes
 #   a slot, doubling, 1,024 for 17 to 32. The first 21, data 3,821 bytes (zlib -9: 3,826), take 8,121, leaving 163, too
 #   few for any other (the least, the last two images', 326): the last 11 images keep theirs, each lookup an object of
-#   its own, 38 + 2 x 21 + 11 = 91. 13,596 is mid-way between the least limits for those 21 and one more, 13,433 and
-#   13,759
+#   its own, 38 + 2 x 21 + 11 = 91, as at every limit from 13,430 to 13,770, other images grey at its ends; 13,596 is
+#   near its middle
 save_bytes	tests/corpus/optimize/gray-shared-limit.pdf	decoded_limit=100000	color_space=Gray	read=layout	top=100 packed=0 xref=table
 save_file	tests/corpus/optimize/gray-shared-limit.pdf	decoded_limit=100000	color_space=Gray	read=layout	top=100 packed=0 xref=table
 save_bytes	tests/corpus/optimize/gray-shared-limit.pdf	decoded_limit=13596	color_space=Gray	read=layout	top=91 packed=0 xref=table
@@ -541,3 +557,8 @@ save_file	tests/corpus/optimize/gray-shared-tail.pdf	decoded_limit=1048576	color
 #   other, nor its 200 ExtGState entries whose soft mask's group is such a pair
 save_bytes	tests/corpus/optimize/gray-cyclic-entries.pdf	decoded_limit=262144	color_space=Gray	ok
 save_file	tests/corpus/optimize/gray-cyclic-entries.pdf	decoded_limit=262144	color_space=Gray	ok
+# 7.10.5, 8.7.4.5.3: color_space=Gray saves gray-drawn-functions.pdf at a decoded limit of 2,621,440, as rendering
+#   (from 2,515,106) and a plain save do: its page draws by sh four axial shadings given directly in its Shading
+#   dictionary, each its own Type 4 function of 1,500 sqrt steps, Flate-coded
+save_bytes	tests/corpus/optimize/gray-drawn-functions.pdf	decoded_limit=2621440	color_space=Gray	ok
+save_file	tests/corpus/optimize/gray-drawn-functions.pdf	decoded_limit=2621440	color_space=Gray	ok

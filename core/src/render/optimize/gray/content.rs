@@ -62,6 +62,10 @@ const ENTRY: u64 = 192;
 /// The most bytes [`Recalled`] keeps of entries, or of resources, beside one larger alone: 1 MiB.
 const RECALLED: u64 = 0x10_0000;
 
+/// The most bytes [`Recalled`] keeps of the greys of spaces, beside the decoded limit as the
+/// caches are, past which it lets them all go.
+const GREYS: u64 = 0x1_0000;
+
 /// The bytes an id references end at and the place of what refers to it are charged: the 64-bit
 /// size of each.
 const ENDED: u64 = 16;
@@ -272,6 +276,8 @@ struct Recall<'job> {
 pub(super) struct Recalled {
     /// The bytes it counts as what the save's changes hold.
     counted: Cell<u64>,
+    /// The greys of spaces by the digest of what they depend on, and the bytes they are charged.
+    greys: RefCell<GreySpaces>,
     /// What is kept of what uses hold.
     kept: RefCell<Kept>,
     /// Resources read lately, the last last, and their scopes (7.8.3).
@@ -279,6 +285,9 @@ pub(super) struct Recalled {
     /// The caches of colour spaces (8.6).
     spaces: Rc<Spaces>,
 }
+
+/// The greys of spaces by the digest of what they depend on, and the bytes they are charged.
+type GreySpaces = (BTreeMap<[u8; 32], Option<Object>>, u64);
 
 /// Resources [`Recalled`] keeps.
 struct Recent {
@@ -1250,6 +1259,28 @@ impl Recalled {
         }
     }
 
+    /// The grey of a space, by `key`, the digest of what it depends on: kept, else as `made`
+    /// gives it, kept within [`GREYS`] bytes (8.6).
+    pub(super) fn greyed<F>(&self, key: [u8; 32], made: F) -> Result<Option<Object>, PdfError>
+    where
+        F: FnOnce() -> Result<Option<Object>, PdfError>,
+    {
+        if let Some(known) = self.greys.borrow().0.get(&key) {
+            return Ok(known.clone());
+        }
+        let found = made()?;
+        let bytes = found.as_ref().map_or(0, data::size).saturating_add(ENTRY);
+        let mut greys = self.greys.borrow_mut();
+        if greys.1.saturating_add(bytes) > GREYS {
+            *greys = (BTreeMap::new(), 0);
+        }
+        if bytes <= GREYS {
+            greys.1 = greys.1.saturating_add(bytes);
+            let _before: Option<Option<Object>> = greys.0.insert(key, found.clone());
+        }
+        Ok(found)
+    }
+
     /// The scope of the resources kept that object `old` holds `at` its place, given directly,
     /// its colour spaces read in `job` and counted as kept, not by `job` (7.8.3).
     pub(super) fn kept(
@@ -1438,6 +1469,7 @@ impl Default for Recalled {
     fn default() -> Self {
         Self {
             counted: Cell::new(0),
+            greys: RefCell::default(),
             kept: RefCell::default(),
             recent: RefCell::default(),
             spaces: Rc::new(Spaces::keeping()),

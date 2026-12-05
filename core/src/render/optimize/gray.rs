@@ -299,6 +299,8 @@ struct Holder<'hold, 'run> {
     old: u32,
     /// What is written.
     run: &'hold Rewrite<'run>,
+    /// The object is a stream, which is never packed in an object stream (7.5.7).
+    stream: bool,
 }
 
 /// One of a page's content streams, as turning the page grey finds it (7.8.2).
@@ -331,6 +333,11 @@ enum Source {
 
 /// Resources whose scope is read once, where first needed.
 pub(super) struct Lazy<'res> {
+    /// What the grey of a space depends on beside it, as [`depends`] digests it, by the rank of the
+    /// intent, once read.
+    context: Cell<Option<(u64, [u8; 32])>>,
+    /// What keeps the greys of spaces for the save, where any does.
+    recalled: Option<&'res Recalled>,
     /// The resources, where their scope is yet to be read; none where it is given.
     resources: Option<&'res Resources>,
     /// Their scope, once read.
@@ -645,6 +652,7 @@ impl Gray {
                         gray: self,
                         old: first,
                         run,
+                        stream: true,
                     };
                     let drawn = (spaces, &resources, intent);
                     recoloured(job, drawn, (entries, backdrop), (role, holder))
@@ -838,6 +846,7 @@ impl Gray {
                     gray: self,
                     old: number,
                     run,
+                    stream: true,
                 };
                 none.recalled.spaced(|spaces| {
                     let drawn = (spaces, &none, Intent::default());
@@ -1244,6 +1253,20 @@ impl Gray {
         Ok(false)
     }
 
+    /// `turned`, a grey `Indexed` space, its lookup, where a stream, written by `run` once for
+    /// those alike, referred to (7.3.10, 8.6.6.3).
+    fn lookup_once(&self, run: &Rewrite<'_>, mut turned: Object) -> Object {
+        if let Object::Array(ref mut items) = turned
+            && let Some(slot @ &mut Object::Stream(..)) = items.get_mut(3)
+            && let Some(found) = self
+                .made(run)
+                .and_then(|first| self.written.refer(run, first, slot))
+        {
+            *slot = found;
+        }
+        turned
+    }
+
     /// The number of the first object [`Self::written`] holds: past the copies.
     fn made(&self, run: &Rewrite<'_>) -> Option<u32> {
         run.past()
@@ -1380,6 +1403,7 @@ impl Gray {
                     gray: self,
                     old,
                     run,
+                    stream: false,
                 };
                 self.recalled.spaced(|spaces| {
                     recolour(job, (spaces, &resources, intent), (object, role), holder)
@@ -1712,17 +1736,29 @@ impl Gray {
 
     /// `made`, what the image `entries`, of objects `olds`, of `run` turns to, its `ColorSpace`,
     /// where `entries` refers to one and it is still `greyed`, an array, a reference to that,
-    /// written once for those alike (7.3.10).
+    /// written once for those alike; where `entries` gives directly an `Indexed` one whose lookup is
+    /// by reference, its grey lookup so (7.3.10, 8.6.6.3).
     pub(crate) fn referred<'run>(
         &self,
         run: &Rewrite<'run>,
         (olds, entries, greyed): (&[u32], &Dictionary, Option<&Object>),
         mut made: (Dictionary, Body<'run>),
     ) -> Result<(Dictionary, Body<'run>), PdfError> {
-        let referring = entries
-            .iter()
-            .any(|pair| pair.0 == b"ColorSpace" && matches!(pair.1, Object::Reference(_)));
-        if !referring || !self.pictured(run.objects, olds, entries)? {
+        let (referring, lookup) = match entries.iter().find(|pair| pair.0 == b"ColorSpace") {
+            Some(&(_, Object::Reference(_))) => (true, false),
+            Some(pair) => (false, shared_lookup(&pair.1)),
+            None => (false, false),
+        };
+        if !(referring || lookup) || !self.pictured(run.objects, olds, entries)? {
+            return Ok(made);
+        }
+        if lookup {
+            if let Some(space) = greyed
+                && let Some(slot) = made.0.iter_mut().find(|pair| pair.0 == b"ColorSpace")
+                && digest(&slot.1) == digest(space)
+            {
+                slot.1 = self.lookup_once(run, mem::replace(&mut slot.1, Object::Null));
+            }
             return Ok(made);
         }
         if let Some(first) = self.made(run)
@@ -1962,17 +1998,35 @@ impl Holder<'_, '_> {
 }
 
 impl<'res> Lazy<'res> {
+    /// What the grey of a space with them depends on beside it, read in `job` where not yet with
+    /// `intent`, as [`depends`] digests it.
+    fn context(&self, job: &Job<'_>, intent: Intent) -> Result<[u8; 32], PdfError> {
+        let ranked = rank(intent);
+        if let Some((known, found)) = self.context.get()
+            && known == ranked
+        {
+            return Ok(found);
+        }
+        let found = depends(job, self.scope(job)?, intent)?;
+        self.context.set(Some((ranked, found)));
+        Ok(found)
+    }
+
     /// `resources`, their scope not yet read.
-    const fn new(resources: &'res Resources) -> Self {
+    fn new(resources: &'res Resources) -> Self {
         Self {
+            context: Cell::new(None),
+            recalled: Some(&resources.recalled),
             resources: Some(resources),
             scope: OnceCell::new(),
         }
     }
 
-    /// The resources of `scope`, given.
-    pub(super) fn read(scope: Rc<Scope>) -> Self {
+    /// The resources of `scope`, given, the greys of spaces kept by `recalled` where given.
+    fn read(scope: Rc<Scope>, recalled: Option<&'res Recalled>) -> Self {
         Self {
+            context: Cell::new(None),
+            recalled,
             resources: None,
             scope: OnceCell::from(scope),
         }
@@ -3531,9 +3585,11 @@ fn named_spaces(
         Kept::Nothing
     };
     let drawn = (spaces, resources, intent);
-    let streams = lookups(holder.run);
+    // Given directly, in the object; else in the dictionary written once.
+    let direct = holder.stream && !matches!(*value, Object::Reference(_));
+    let streams = lookups(holder.run, direct);
     let Object::Reference(id) = *value else {
-        return names(job, drawn, (listed, kept, streams), Some(holder));
+        return names(job, drawn, (listed, kept, streams), (holder, true));
     };
     let mark = match kept {
         Kept::Defaults => 'd',
@@ -3542,24 +3598,24 @@ fn named_spaces(
     };
     let context = sha256(format!("{} {mark}", rank(intent)).as_bytes());
     holder.shared((id, context), || {
-        names(job, drawn, (listed, kept, streams), None)
+        names(job, drawn, (listed, kept, streams), (holder, false))
     })
 }
 
 /// The named spaces `listed` of `resources` grey, with their default spaces and `intent`, but
 /// device spaces and those `kept` says they keep, `Indexed` lookups written as `streams` tells;
-/// what they refer to turned grey once where drawn alike, where `holder` holds them; none where
-/// none changes (7.3.10, 8.6.4, 8.6.5.6, 8.7.3.3).
+/// what they refer to turned grey once where drawn alike, where `holder` holds them and `shares`;
+/// none where none changes (7.3.10, 8.6.4, 8.6.5.6, 8.7.3.3).
 fn names(
     job: &Job<'_>,
     (spaces, resources, intent): (&mut Spaces, &Resources, Intent),
     (listed, kept, streams): (&Dictionary, Kept, Option<bool>),
-    holder: Option<Holder<'_, '_>>,
+    (holder, shares): (Holder<'_, '_>, bool),
 ) -> Result<Option<Object>, PdfError> {
     // What they turn to fits beside all held.
     job.fits(data::sized(listed))?;
     // Where kept, pattern spaces still turn grey, told by their grey: given directly.
-    let sharing = holder.filter(|_found| !matches!(kept, Kept::Named));
+    let once = !matches!(kept, Kept::Named);
     // Their scope, and what the grey of those referred to depends on beside them, read once.
     let (read, mut beside) = (Lazy::new(resources), None);
     let mut changed = false;
@@ -3577,7 +3633,7 @@ fn names(
             }
             continue;
         }
-        let (sought, found) = share.taken(job, || {
+        let (sought, found) = share.taken(job, &pair.1, || {
             let end = match ending(job, &pair.1) {
                 Err(error) if error.is_unended() => return Ok((None, None)),
                 found => found?,
@@ -3594,7 +3650,7 @@ fn names(
             }
             let drawn = (&mut *spaces, &read, intent);
             let given = (&pair.1, end, streams);
-            let found = shared_space(job, drawn, given, (sharing, &mut beside))?;
+            let found = shared_space(job, drawn, given, (holder, shares && once, &mut beside))?;
             Ok((Some(sought), found))
         })?;
         // Content selects a pattern space by name, its colour grey (8.7.3.3).
@@ -3632,18 +3688,24 @@ fn digest(value: &Object) -> [u8; 32] {
 }
 
 /// The colour space `value` grey, as [`space`] gives it, with `resources`' default spaces and
-/// `intent`, an `Indexed` lookup written as `streams` tells; where it refers to one, turned grey
-/// once where drawn alike, where `holder` holds it, what else the grey depends on read into
-/// `beside` once (7.3.10).
+/// `intent`, an `Indexed` lookup written as `streams` tells, or as packed where written once;
+/// where `holder` holds it and `shared`, where it refers to one, turned grey once where drawn
+/// alike, and where given directly with its lookup by reference, that grey lookup, where a stream,
+/// written once for those alike, what else the grey depends on read into `beside` once (7.3.10).
 fn shared_space(
     job: &Job<'_>,
     (spaces, resources, intent): (&mut Spaces, &Lazy<'_>, Intent),
     (value, end, streams): (&Object, Option<ObjectId>, Option<bool>),
-    (holder, beside): (Option<Holder<'_, '_>>, &mut Option<[u8; 32]>),
+    (found, shared, beside): (Holder<'_, '_>, bool, &mut Option<[u8; 32]>),
 ) -> Result<Option<Object>, PdfError> {
     // By the object its references end at, `end`, as [`Walk::tally`] counts them, read from there.
     let ended = end.map_or_else(|| value.clone(), Object::Reference);
-    let (Some(found), Some(id)) = (holder, end) else {
+    let Some(id) = end.filter(|_found| shared) else {
+        // Given directly with its lookup by reference: that lookup written once for those alike.
+        if shared && end.is_none() && shared_lookup(value) {
+            let made = streamed(space(job, (spaces, resources, intent), &ended)?, streams);
+            return Ok(made.map(|turned| found.gray.lookup_once(found.run, turned)));
+        }
         return Ok(streamed(
             space(job, (spaces, resources, intent), &ended)?,
             streams,
@@ -3653,10 +3715,12 @@ fn shared_space(
         Some(known) => known,
         None => *beside.insert(depends(job, resources.scope(job)?, intent)?),
     };
+    // Written once: packed where objects are.
+    let packed = lookups(found.run, false);
     found.shared((id, context), || {
         Ok(streamed(
             space(job, (spaces, resources, intent), &ended)?,
-            streams,
+            packed,
         ))
     })
 }
@@ -3693,6 +3757,58 @@ fn device(job: &Job<'_>, value: &Object, end: Option<ObjectId>) -> Result<bool, 
 /// direct or where they never end (7.3.10).
 pub(super) fn chain_end(job: &Job<'_>, value: &Object) -> Result<Option<ObjectId>, PdfError> {
     Ok(readable(ending(job, value))?.flatten())
+}
+
+/// The digests of the objects `value`, an entry of a dictionary whose references end at `end`,
+/// draws on: where each reference in it, or in what `end` is, ends; else `end`; none for one given
+/// directly whose references, if any, end nowhere (7.3.10).
+pub(super) fn drawn_on(
+    job: &Job<'_>,
+    value: &Object,
+    end: Option<ObjectId>,
+) -> Result<Vec<[u8; 32]>, PdfError> {
+    let read = match end {
+        Some(id) => readable(data::resolve(job, &Object::Reference(id)))?,
+        None => None,
+    };
+    let mut held = Vec::new();
+    references(read.as_ref().map_or(value, Resolved::value), &mut held);
+    let mut found = Vec::new();
+    for id in held {
+        if let Some(ended) = chain_end(job, &Object::Reference(id))? {
+            counted(job.objects, found.len())?;
+            found.push(digest(&Object::Reference(ended)));
+        }
+    }
+    if found.is_empty()
+        && let Some(id) = end
+    {
+        found.push(digest(&Object::Reference(id)));
+    }
+    Ok(found)
+}
+
+/// Appends to `found` each reference `value` holds, itself where it is one.
+fn references(value: &Object, found: &mut Vec<ObjectId>) {
+    match *value {
+        Object::Reference(id) => found.push(id),
+        Object::Array(ref items) => {
+            for item in items {
+                references(item, found);
+            }
+        }
+        Object::Dictionary(ref entries) | Object::Stream(ref entries, _) => {
+            for pair in entries {
+                references(&pair.1, found);
+            }
+        }
+        Object::Boolean(_)
+        | Object::Integer(_)
+        | Object::Name(_)
+        | Object::Null
+        | Object::Real(_)
+        | Object::String(_) => {}
+    }
 }
 
 /// [`chain_end`], but an error where they never end (7.3.10).
@@ -3845,8 +3961,8 @@ fn recoloured(
                 Err(error) if error.is_unended() => None,
                 end => {
                     let read = (&mut *spaces, &Lazy::new(inner), intent);
-                    let given = (&pair.1, end?, lookups(holder.run));
-                    shared_space(job, read, given, (Some(holder), &mut None))?
+                    let given = (&pair.1, end?, lookups(holder.run, holder.stream));
+                    shared_space(job, read, given, (holder, true, &mut None))?
                 }
             },
             (Role::Mask, b"BC") => backdrop.map(|tone| Object::Array(vec![real(grey(tone))])),
@@ -3863,7 +3979,7 @@ fn recoloured(
                     at: At::Deeper,
                     ..holder
                 };
-                share.taken(job, || item(job, drawn, &pair.1, within))?
+                share.taken(job, &pair.1, || item(job, drawn, &pair.1, within))?
             }
             (found, key) => match found.within(key) {
                 Some(inside) => {
@@ -3929,7 +4045,7 @@ fn listed_items(
             known.2.clone()
         } else {
             let drawn = (&mut *spaces, resources, intent);
-            share.taken(job, || item(job, drawn, &pair.1, holder))?
+            share.taken(job, &pair.1, || item(job, drawn, &pair.1, holder))?
         };
         changed |= found.is_some();
         made.push(found.map_or_else(|| pair.clone(), |grey| (pair.0.clone(), grey)));
@@ -4082,6 +4198,29 @@ pub(super) fn space(
     let Some(read) = readable(data::space(job, value))? else {
         return Ok(None);
     };
+    let items = data::items(read.value()).unwrap_or_default();
+    let indexed = items.first().and_then(data::name) == Some(b"Indexed".as_slice());
+    // One referring to none is quick to turn grey again.
+    let referring = items
+        .iter()
+        .any(|item| matches!(*item, Object::Reference(_)));
+    let Some(recalled) = resources.recalled.filter(|_found| indexed && referring) else {
+        return space_read(job, (spaces, resources, intent), &read);
+    };
+    // Alike where its syntax, default spaces and intent are: turned grey once a save.
+    let mut text = digest(read.value()).to_vec();
+    text.extend_from_slice(&resources.context(job, intent)?);
+    recalled.greyed(sha256(&text), || {
+        space_read(job, (spaces, resources, intent), &read)
+    })
+}
+
+/// [`space`] of `read`.
+fn space_read(
+    job: &Job<'_>,
+    (spaces, resources, intent): (&mut Spaces, &Lazy<'_>, Intent),
+    read: &Resolved,
+) -> Result<Option<Object>, PdfError> {
     let parts = data::items(read.value()).unwrap_or_else(|| slice::from_ref(read.value()));
     let Some(first) = parts.first() else {
         return Ok(None);
@@ -4105,7 +4244,7 @@ pub(super) fn space(
         Some(_) => {}
     }
     let scope = resources.scope(job)?;
-    let Some(found) = readable(colour::resolve(job, spaces, scope, &read))? else {
+    let Some(found) = readable(colour::resolve(job, spaces, scope, read))? else {
         return Ok(None);
     };
     if data::name(family.value()) == Some(b"Indexed".as_slice()) {
@@ -4153,12 +4292,21 @@ pub(super) fn space(
     ])))
 }
 
-/// How `run` writes the lookup of a grey `Indexed` space: none, a string, where objects are packed
-/// in object streams, which deflate it with them; else a stream where shorter, deflated where
-/// smaller and PDF 1.2 allows it (7.4.4, 7.5.7).
-pub(super) fn lookups(run: &Rewrite<'_>) -> Option<bool> {
+/// How `run` writes the lookup of a grey `Indexed` space, in a stream's dictionary where `stream`:
+/// none, a string, where objects are packed in object streams, which deflate it with them, and it
+/// may lie in one; else a stream where shorter, deflated where smaller and PDF 1.2 allows it
+/// (7.4.4, 7.5.7).
+pub(super) fn lookups(run: &Rewrite<'_>, stream: bool) -> Option<bool> {
     let objects = run.optimizations.contains(&Optimization::ObjectStreams) && since(run.version, 5);
-    (!objects).then(|| since(run.version, 2))
+    (stream || !objects).then(|| since(run.version, 2))
+}
+
+/// Whether `value` is an `Indexed` space given directly whose lookup is by reference, which others
+/// may share (7.3.10, 8.6.6.3).
+pub(super) fn shared_lookup(value: &Object) -> bool {
+    let items = data::items(value).unwrap_or_default();
+    items.first().and_then(data::name) == Some(b"Indexed".as_slice())
+        && matches!(items.get(3), Some(&Object::Reference(_)))
 }
 
 /// `made`, a grey `Indexed` space, its lookup a stream where `streams` is given, deflated where

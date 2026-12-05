@@ -13,6 +13,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::annotations;
 use crate::crypto::md5::Md5;
+use crate::crypto::sha2::sha256;
 use crate::document::Optimization;
 use crate::metadata::text;
 use crate::object_stream::Sequences;
@@ -108,6 +109,8 @@ pub(crate) trait Make {
 struct Numbers<'run> {
     /// Streams a change adds, by new number, until written after the object that holds them.
     added: Vec<(u32, Object)>,
+    /// Of those in [`Self::added`], the place by the digest of their dictionary and data.
+    digests: BTreeMap<[u8; 32], usize>,
     /// New numbers of the objects changes make, by old number.
     made: BTreeMap<u32, u32>,
     /// The objects written as others.
@@ -415,6 +418,7 @@ impl<'run> Written<'run> {
 
 /// Writes the streams changes added, each after the object that holds it (7.3.8).
 fn added(out: &mut Out<'_>, run: &Rewrite<'_>, numbers: &mut Numbers<'_>) -> Result<(), PdfError> {
+    numbers.digests.clear();
     while let Some((number, object)) = numbers.added.pop() {
         numbers.set(number, out.at()? | DONE);
         let index = usize::try_from(number).unwrap_or_default();
@@ -550,6 +554,7 @@ pub(crate) fn rewrite(run: &Rewrite<'_>, sink: &Sink) -> Result<u64, PdfError> {
     }
     let mut numbers = Numbers {
         added: Vec::new(),
+        digests: BTreeMap::new(),
         made: BTreeMap::new(),
         merged,
         new: Table {
@@ -793,6 +798,18 @@ fn same(one: &Object, other: &Object) -> bool {
             .all(|(left, right)| left.0 == right.0 && annotations::same(&left.1, &right.1))
 }
 
+/// The digest of the stream a change adds `stream`: of its dictionary and data; none for another.
+fn digest(stream: &Object) -> Option<[u8; 32]> {
+    let &Object::Stream(ref entries, Data::Bytes(ref data)) = stream else {
+        return None;
+    };
+    let mut text = String::new();
+    Object::Dictionary(entries.clone()).syntax(&mut text);
+    let mut joined = text.into_bytes();
+    joined.extend_from_slice(&sha256(data));
+    Some(sha256(&joined))
+}
+
 /// `value`'s 40 bits.
 fn unpack(slot: [u8; 5]) -> u64 {
     slot.iter()
@@ -833,11 +850,18 @@ fn value(text: &mut Vec<u8>, object: Object, numbers: &mut Numbers<'_>) -> Resul
         // A stream a change adds where its reference goes: a new object, the one written for it
         // where the object holds it again (7.3.8, 7.3.10).
         stream @ Object::Stream(..) => {
-            let again = numbers.added.iter().find(|pair| same(&pair.1, &stream));
+            let key = digest(&stream);
+            let again = key
+                .and_then(|found| numbers.digests.get(&found))
+                .and_then(|&at| numbers.added.get(at))
+                .filter(|pair| same(&pair.1, &stream));
             let number = if let Some(&(found, _)) = again {
                 found
             } else {
                 let number = numbers.reserve(DONE)?;
+                if let Some(found) = key {
+                    let _before: Option<usize> = numbers.digests.insert(found, numbers.added.len());
+                }
                 numbers.added.push((number, stream));
                 number
             };

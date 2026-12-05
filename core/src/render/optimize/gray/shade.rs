@@ -2,7 +2,7 @@
 //! reads them, and fitted, or for a function of two inputs by a grid (ISO 32000-2:2020, 7.10.2,
 //! 7.10.4, 8.7.4.5).
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::sync::Arc;
 use core::cell::{Cell, RefCell};
 use core::mem::take;
@@ -19,10 +19,11 @@ use crate::render::function::calculator::token;
 use crate::render::function::{self, Function, VALUES, elementary};
 use crate::render::job::{Job, work_limit};
 use crate::render::optimize::gray::{
-    Behind, GRAY, Resources, background, defaulted, grey, rank, readable, real, standing,
+    Behind, GRAY, Resources, background, chain_end, defaulted, digest, drawn_on, grey, rank,
+    readable, real, standing,
 };
-use crate::render::optimize::kept;
 use crate::render::optimize::resample::deflated;
+use crate::render::optimize::{counted, kept};
 use crate::render::shading::{RAMP_LAST, fits, mesh_decode, ramp_input, widths};
 use crate::store::CACHES;
 use crate::writer::{ADDED, OBJECT, Rewrite, digits, highest_first, since, size};
@@ -62,8 +63,13 @@ const STEPS: i128 = 10_000;
 /// How far, in 16-bit units, a grey may miss the source's: a quarter of an 8-bit step.
 pub(super) const TOLERANCE: i64 = 64;
 
-/// Work entries of one dictionary share: what is left of it.
-pub(super) struct Share(Cell<u64>);
+/// Work entries of one dictionary share, a render's most for each object they draw on first.
+pub(super) struct Share {
+    /// What is left of it.
+    left: Cell<u64>,
+    /// The digests of the objects they draw on, as [`drawn_on`] tells.
+    seen: RefCell<BTreeSet<[u8; 32]>>,
+}
 
 /// The objects turning grey adds, each written once: the functions shadings take and the spaces
 /// references stood for (7.3.10, 7.10.1).
@@ -143,13 +149,24 @@ impl Fit {
 }
 
 impl Share {
-    /// A render's most work, as [`granted`] gives one task, in `job`.
-    pub(super) fn new(job: &Job<'_>) -> Self {
-        Self(Cell::new(work_limit(job.objects.decoded_limit(), u64::MAX)))
+    /// Adds `units` to the work left in `job`.
+    fn grant(job: &Job<'_>, units: u64) {
+        job.work.set(job.work.get().saturating_add(units));
+        let checkpoint = &job.pace.checkpoint;
+        checkpoint.set(checkpoint.get().saturating_add(units));
     }
 
-    /// What `task` gives with the work left beside `job`'s; past it, [`ErrorCode::LimitExceeded`].
-    pub(super) fn taken<T, F>(&self, job: &Job<'_>, task: F) -> Result<T, PdfError>
+    /// A render's most work, as [`granted`] gives one task, in `job`.
+    pub(super) fn new(job: &Job<'_>) -> Self {
+        Self {
+            left: Cell::new(work_limit(job.objects.decoded_limit(), u64::MAX)),
+            seen: RefCell::default(),
+        }
+    }
+
+    /// What `task` gives for the entry `value` with the work left beside `job`'s, a render's most
+    /// more for each object it draws on first; past it, [`ErrorCode::LimitExceeded`].
+    pub(super) fn taken<T, F>(&self, job: &Job<'_>, value: &Object, task: F) -> Result<T, PdfError>
     where
         F: FnOnce() -> Result<T, PdfError>,
     {
@@ -157,7 +174,7 @@ impl Share {
             return task();
         }
         let (before, checkpoint) = (job.work.get(), &job.pace.checkpoint);
-        let given = self.0.get();
+        let given = self.left.get();
         job.work.set(given);
         checkpoint.set(
             checkpoint
@@ -166,10 +183,10 @@ impl Share {
                 .saturating_sub(before),
         );
         job.sharing.set(true);
-        let found = task();
+        let found = self.widen(job, value).and_then(|()| task());
         job.sharing.set(false);
         let after = job.work.get();
-        self.0.set(after);
+        self.left.set(after);
         job.work.set(before);
         checkpoint.set(
             checkpoint
@@ -178,6 +195,37 @@ impl Share {
                 .saturating_sub(after),
         );
         found
+    }
+
+    /// Adds to the work left in `job` a render's most for each object `value` draws on first, or,
+    /// given directly and drawing on none, for it; one whose references end where those of one
+    /// before did draws on nothing new.
+    fn widen(&self, job: &Job<'_>, value: &Object) -> Result<(), PdfError> {
+        let end = chain_end(job, value)?;
+        let ended = end.map(|id| digest(&Object::Reference(id)));
+        if ended.is_some_and(|found| self.seen.borrow().contains(&found)) {
+            return Ok(());
+        }
+        let grant = work_limit(job.objects.decoded_limit(), u64::MAX);
+        let keys = drawn_on(job, value, end)?;
+        if keys.is_empty() && !matches!(*value, Object::Reference(_)) {
+            Self::grant(job, grant);
+        }
+        for key in keys {
+            let mut seen = self.seen.borrow_mut();
+            if seen.contains(&key) {
+                continue;
+            }
+            counted(job.objects, seen.len())?;
+            let _new: bool = seen.insert(key);
+            Self::grant(job, grant);
+        }
+        if let Some(found) = ended {
+            let mut seen = self.seen.borrow_mut();
+            counted(job.objects, seen.len())?;
+            let _new: bool = seen.insert(found);
+        }
+        Ok(())
     }
 }
 
@@ -279,8 +327,10 @@ impl Written {
         if used.saturating_add(ENTRY) > most {
             return None;
         }
+        // One coded already stays so.
         let written = if let Object::Stream(ref entries, _) = *made
             && let Some(found) = bytes
+            && !entries.iter().any(|pair| pair.0 == b"Filter")
         {
             flated(since(run.version, 2), entries.clone(), found)
         } else {

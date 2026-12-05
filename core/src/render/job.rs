@@ -120,7 +120,7 @@ pub(crate) struct Job<'doc> {
     pub planes: Planes,
     /// A warning failed the render, under strict; nothing tolerates that.
     pub refused: Cell<bool>,
-    /// Work entries share is being taken, which no grant adds to.
+    /// Whether work comes from a dictionary's shared pool, which no grant adds to.
     pub sharing: Cell<bool>,
     /// What the rendering is for.
     pub usage: RenderUsage,

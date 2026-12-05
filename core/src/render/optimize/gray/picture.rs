@@ -18,6 +18,7 @@ use crate::render::image::{self, Unpacked};
 use crate::render::interpret::content::Operations;
 use crate::render::interpret::{Run, inline};
 use crate::render::job::Job;
+use crate::render::optimize::gray::content::Recalled;
 use crate::render::optimize::gray::{
     GRAY, Lazy, Resources, defaulted, grey, lookups, rank, readable, space, standing, streamed,
     toned,
@@ -791,7 +792,12 @@ fn planned(
     let (decided, keyed) = drawn(given, drawing, |inside| {
         let bare = listed && !veiled && matches!(channel, Some(None));
         let keyed = bare && readable(accepted(inside, &image))? == Some(true);
-        let decided = step(inside, &image, (jpx, keyed), parent)?;
+        let decided = step(
+            inside,
+            &image,
+            (jpx, keyed),
+            (parent, Some(&resources.recalled)),
+        )?;
         Ok((decided, keyed))
     })?;
     let alone = |made: Dictionary| Ok(Some(Plan::Entries(made)));
@@ -799,7 +805,11 @@ fn planned(
         Step::Keep => return Ok(None),
         Step::Matte(found) => return alone(replaced(entries, (b"Matte", found), false)),
         Step::Table(found) => {
-            let space = streamed(Some(found), lookups(run));
+            // Written once for those alike where referred to, else in the image's dictionary.
+            let shared = entries
+                .iter()
+                .any(|pair| pair.0 == b"ColorSpace" && matches!(pair.1, Object::Reference(_)));
+            let space = streamed(Some(found), lookups(run, !shared));
             return alone(replaced(entries, (b"ColorSpace", space), false));
         }
         // Its samples of 8 bits may take fewer bytes (8.9.5.2).
@@ -1240,7 +1250,7 @@ pub(super) fn inline(
     let keyed =
         data::items(given(b"Mask")).is_some() && readable(accepted(run, &image))? == Some(true);
     let source = (&held, &image);
-    let (stepped, values) = match step(run, &image, (false, keyed), None)? {
+    let (stepped, values) = match step(run, &image, (false, keyed), (None, None))? {
         Step::Keep | Step::Matte(_) => return Ok(None),
         Step::Table(found) => return renamed(run, (named, own), entries, (found, source)),
         // Its samples of 8 bits may take fewer bytes (8.9.5.2).
@@ -1653,12 +1663,12 @@ fn sized(
 /// What turning `image`, drawn in `run`, grey changes, as its colour space says, JPX data when
 /// `jpx`, a colour key masking it when `keyed`; of a soft mask of `parent`, its image, the
 /// resources and intent that draw it, where given, its matte alone, as the renderer reads its
-/// samples whatever its space (11.6.5.3).
+/// samples whatever its space, the greys of spaces kept by `recalled` where given (11.6.5.3).
 fn step(
     run: &mut Run<'_, '_>,
     image: &Object,
     (jpx, keyed): (bool, bool),
-    parent: Option<(&Object, &Resources, Intent)>,
+    (parent, recalled): (Option<(&Object, &Resources, Intent)>, Option<&Recalled>),
 ) -> Result<Step, PdfError> {
     let job = run.job;
     let intent = intent(run, image)?;
@@ -1676,7 +1686,7 @@ fn step(
             matted(job, (&mut run.caches.spaces, &scope, intent), image, parent)
         }
         Some(b"Indexed") => {
-            let drawn = (&mut run.caches.spaces, &Lazy::read(scope), intent);
+            let drawn = (&mut run.caches.spaces, &Lazy::read(scope, recalled), intent);
             Ok(space(job, drawn, found.value())?.map_or(Step::Keep, Step::Table))
         }
         Some(_) => {
