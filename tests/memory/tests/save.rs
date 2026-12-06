@@ -235,6 +235,13 @@ const LOOKUP_PAGES: usize = 100;
 /// Bytes looking up the pages of [`LOOKUP_PAGES`] may allocate past four times what those of a quarter as many do.
 const LOOKUP_SLACK: usize = 0x10_0000;
 
+/// Entries of the cross-reference stream of the larger [`sectioned_file`] of
+/// [`page_lookups_behind_long_xref_streams_are_bounded`]: 140,000 bytes decoded.
+const SECTION_ENTRIES: usize = 20_000;
+
+/// Pages of [`sectioned_file`].
+const SECTION_PAGES: usize = 100;
+
 /// Members of the larger [`members_file`] of [`object_stream_members_reads_are_bounded`].
 const STREAM_MEMBERS: usize = 40_000;
 
@@ -2834,6 +2841,84 @@ fn page_lookups_are_bounded() {
              {found:?}"
         );
     }
+}
+
+/// A file of [`SECTION_PAGES`] pages, kids of its one page tree node, numbered last before its Flate cross-reference
+/// stream of `size` entries, the others free (ISO 32000-2:2020, 7.5.8.3, 7.7.3.2).
+fn sectioned_file(size: usize) -> Made<Vec<u8>> {
+    let xref = size.saturating_sub(1);
+    let pages = xref.saturating_sub(SECTION_PAGES)..xref;
+    let mut kids = String::new();
+    for number in pages.clone() {
+        write!(kids, " {number} 0 R")?;
+    }
+    let mut objects = vec![
+        (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+        (
+            2,
+            format!(
+                "<< /Type /Pages /Kids [{kids} ] /Count {SECTION_PAGES} /MediaBox [0 0 10 10] >>"
+            )
+            .into_bytes(),
+        ),
+    ];
+    objects.extend(pages.map(|number| (number, b"<< /Type /Page /Parent 2 0 R >>".to_vec())));
+    let mut file = b"%PDF-1.7\n".to_vec();
+    let mut offsets = vec![None; size];
+    for (number, body) in objects {
+        *offsets.get_mut(number).ok_or("an entry")? = Some(file.len());
+        file.extend_from_slice(format!("{number} 0 obj\n").as_bytes());
+        file.extend(body);
+        file.extend_from_slice(b"\nendobj\n");
+    }
+    let start = file.len();
+    *offsets.get_mut(xref).ok_or("an entry")? = Some(start);
+    let mut table = Vec::new();
+    for offset in offsets {
+        // Type 1 at its offset, else free (7.5.8.3).
+        let (kind, field) = offset.map_or((0, 0), |at| (1, at));
+        let value = u32::try_from(field)?;
+        table.push(kind);
+        for shift in [24_u32, 16, 8, 0] {
+            table.push(u8::try_from(value.wrapping_shr(shift) & 0xFF)?);
+        }
+        table.extend_from_slice(&[0, 0]);
+    }
+    let data = zlib(&table)?;
+    file.extend_from_slice(
+        format!(
+            "{xref} 0 obj\n<< /Type /XRef /Size {size} /W [1 4 2] /Root 1 0 R /Filter /FlateDecode /Length {} >>\nstream\n",
+            data.len()
+        )
+        .as_bytes(),
+    );
+    file.extend(data);
+    file.extend_from_slice(format!("\nendstream\nendobj\nstartxref\n{start}\n%%EOF\n").as_bytes());
+    Ok(file)
+}
+
+/// Looking up each page of [`sectioned_file`] of [`SECTION_ENTRIES`] entries allocates at most [`LOOKUP_SLACK`] more
+/// and reads at most the file once more than of one of a tenth as many: a lookup does not decode the cross-reference
+/// stream again (ISO 32000-2:2020, 7.5.8, 7.7.3.2).
+#[test]
+fn page_lookups_behind_long_xref_streams_are_bounded() {
+    let found = [
+        SECTION_ENTRIES.checked_div(10).unwrap_or_default(),
+        SECTION_ENTRIES,
+    ]
+    .map(|size| {
+        sectioned_file(size)
+            .and_then(|file| lookups(file, false))
+            .map_err(|error| error.to_string())
+    });
+    assert!(
+        matches!(
+            &found,
+            [Ok((_, few, few_read)), Ok((size, many, many_read))]
+                if *many <= few.saturating_add(LOOKUP_SLACK) && *many_read <= few_read.saturating_add(*size)
+        ),
+        "size, bytes allocated and read looking up the pages behind a tenth as many entries, then all {found:?}"
+    );
 }
 
 /// A file of one page whose catalog lists, by an array, `members` distinct strings of 40 digits, objects 5 on, in one

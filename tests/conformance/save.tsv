@@ -567,3 +567,7 @@ save_file	tests/corpus/optimize/gray-drawn-functions.pdf	decoded_limit=2621440	c
 #   ColorSpace dictionary one indirect Indexed RGB space of 256 colours with a 768-byte lookup
 save_bytes	tests/corpus/optimize/gray-indexed-dicts.pdf	color_space=Gray	read=size	no-larger
 save_file	tests/corpus/optimize/gray-indexed-dicts.pdf	color_space=Gray	read=size	no-larger
+# 7.5.7: a plain save under decoded_limit=65536 of a page whose resources dictionary, a member of an object stream
+#   decoding to 12,146 bytes, names one Indexed space 1,000 times
+save_bytes	tests/corpus/save/packed-resources-past-limit.pdf	decoded_limit=65536	ok
+save_file	tests/corpus/save/packed-resources-past-limit.pdf	decoded_limit=65536	ok

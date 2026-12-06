@@ -82,8 +82,8 @@ const RECENT: usize = 4096;
 /// Work of a token of an object read while work is bounded, beside its bytes'.
 const TOKEN_WORK: u64 = 10;
 
-/// The most bytes of the object stream the store keeps decoded, with its members' places.
-const UNPACKED: usize = 0x1_0000;
+/// The most object streams the store keeps decoded for page lookups.
+const UNPACKED_STREAMS: usize = 16;
 
 /// What bounds one operation: its work, and each deviation recorded once.
 #[derive(Default)]
@@ -658,9 +658,9 @@ pub(crate) struct Store {
     strict: bool,
     /// The newest trailer dictionary, when found.
     trailer: Option<At>,
-    /// The object stream page lookups read last, where at most [`UNPACKED`] bytes: each would
-    /// decode it again.
-    unpacked: Mutex<Option<Arc<Unpacked>>>,
+    /// The object streams page lookups read, the last used last, as [`Objects::keep_unpacked`]
+    /// keeps them: each would decode them again.
+    unpacked: Mutex<VecDeque<Arc<Unpacked>>>,
     /// The header's version.
     version: Version,
     /// Warnings kept.
@@ -895,6 +895,8 @@ impl<'store> Objects<'store> {
             Ok(Whole::Long) => {}
             // Damaged: its members before the damage are read as outside renders.
             Err(error) if error.code() == ErrorCode::Malformed => {}
+            // Past the decoded limit: a page lookup reads as far as its member.
+            Err(error) if bounds.unpacking && error.code() == ErrorCode::LimitExceeded => {}
             Err(error) => return Err(error),
         }
         // Longer than is kept, no room, or damaged: read anew, as each time after.
@@ -932,16 +934,19 @@ impl<'store> Objects<'store> {
         self.store.depth_limit
     }
 
-    /// Where the last page lookup kept stopped, unless the store was rebuilt since.
-    pub(crate) fn descent(self) -> Option<Descent> {
+    /// Whether the store is rebuilt, and where the last page lookup kept stopped, unless the store
+    /// was rebuilt since.
+    pub(crate) fn descent(self) -> (bool, Descent) {
         let rebuilt = self.store.is_rebuilt();
-        self.store
+        let kept = self
+            .store
             .descent
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
             .filter(|kept| kept.0 == rebuilt)
-            .map(|kept| kept.1.clone())
+            .map(|kept| kept.1.clone());
+        (rebuilt, kept.unwrap_or_default())
     }
 
     /// Records a deviation from `clause` of ISO 32000-2:2020, or fails with
@@ -1447,18 +1452,28 @@ impl<'store> Objects<'store> {
         self.depth_limit().saturating_sub(1).max(1)
     }
 
-    /// Keeps where a page lookup stopped, unless these reads recorded a deviation: reading the kids
-    /// before again would record it again.
-    pub(crate) fn keep_descent(self, descent: Descent) {
+    /// Keeps where a page lookup stopped, begun when [`Self::rebuilt`] was `rebuilt`, unless these
+    /// reads recorded a deviation, as reading the kids before again would record it again, or the
+    /// store was rebuilt since, as it may then lead elsewhere.
+    pub(crate) fn keep_descent(self, rebuilt: bool, descent: Descent) {
         if self
             .bounds
             .is_some_and(|bounds| bounds.warned.borrow().is_empty())
         {
-            *self
+            // Locks taken in `set_rebuilt`'s order.
+            let current = self
                 .store
-                .descent
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = Some((self.store.is_rebuilt(), descent));
+                .rebuilt
+                .read()
+                .unwrap_or_else(PoisonError::into_inner);
+            if current.is_some() == rebuilt {
+                *self
+                    .store
+                    .descent
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = Some((rebuilt, descent));
+            }
+            drop(current);
         }
     }
 
@@ -1498,9 +1513,14 @@ impl<'store> Objects<'store> {
     }
 
     /// Keeps `data`, the cross-reference stream at `offset` decoded: the newest in the store
-    /// where small, else in a render.
+    /// where small, or for page lookups within [`Self::sections_most`], else in a render.
     pub(crate) fn keep_section(self, offset: u64, data: Arc<[u8]>) {
-        if offset == self.store.newest && data.len() <= SECTION {
+        let shared = if self.bounds.is_some_and(|bounds| bounds.unpacking) {
+            self.sections_most()
+        } else {
+            SECTION
+        };
+        if offset == self.store.newest && data.len() <= shared {
             *self
                 .store
                 .section
@@ -1529,51 +1549,57 @@ impl<'store> Objects<'store> {
         }
     }
 
-    /// Keeps in the store the object stream these reads' bounds kept decoded last, whole and listed,
-    /// where they keep there what they read and it takes at most [`UNPACKED`] bytes and the decoded
-    /// limit (ISO 32000-2:2020, 7.5.7).
+    /// Keeps in the store the object streams these reads' bounds kept decoded, whole and listed,
+    /// where they keep there what they read, the last last, within [`Self::sections_most`],
+    /// [`CONTAINERS`], the decoded limit and [`UNPACKED_STREAMS`] streams, the first used giving way
+    /// (ISO 32000-2:2020, 7.5.7).
     pub(crate) fn keep_unpacked(self) {
         let Some(bounds) = self.bounds.filter(|found| found.unpacking) else {
             return;
         };
-        let kept = bounds.containers.borrow();
-        let Some(found) = kept
-            .order
-            .back()
-            .and_then(|number| kept.streams.get(number))
-        else {
-            return;
-        };
-        let Some(Listing::Listed(first, ref members)) = found.members else {
-            return;
-        };
-        let number = found.extent.id.number;
-        let pieces = found.data.borrow();
-        let bytes = pieces
-            .length
-            .saturating_add(members.len().saturating_mul(size_of::<(u32, u64)>()));
         let most = usize::try_from(self.decoded_limit())
             .unwrap_or(usize::MAX)
-            .min(UNPACKED);
-        if !pieces.complete || bytes > most || self.unpacked(number).is_some() {
-            return;
+            .min(self.sections_most())
+            .min(CONTAINERS);
+        let kept = bounds.containers.borrow();
+        for number in &kept.order {
+            let Some(found) = kept.streams.get(number) else {
+                continue;
+            };
+            let Some(Listing::Listed(first, ref members)) = found.members else {
+                continue;
+            };
+            let pieces = found.data.borrow();
+            let bytes = unpacked_bytes(pieces.length, members.len());
+            if !pieces.complete || bytes > most || self.unpacked(*number).is_some() {
+                continue;
+            }
+            let unpacked = Arc::new(Unpacked {
+                data: pieces.parts.concat().into(),
+                dictionary: found.extent.dictionary,
+                first,
+                members: members.clone(),
+                number: *number,
+                rebuilt: kept.rebuilt,
+            });
+            drop(pieces);
+            let mut store = self
+                .store
+                .unpacked
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            store.push_back(unpacked);
+            let mut total = store.iter().fold(0_usize, |sum, held| {
+                sum.saturating_add(unpacked_bytes(held.data.len(), held.members.len()))
+            });
+            while total > most || store.len() > UNPACKED_STREAMS {
+                let Some(gone) = store.pop_front() else {
+                    break;
+                };
+                total = total.saturating_sub(unpacked_bytes(gone.data.len(), gone.members.len()));
+            }
+            drop(store);
         }
-        let data: Arc<[u8]> = pieces.parts.concat().into();
-        let unpacked = Unpacked {
-            data,
-            dictionary: found.extent.dictionary,
-            first,
-            members: members.clone(),
-            number,
-            rebuilt: kept.rebuilt,
-        };
-        drop(pieces);
-        drop(kept);
-        *self
-            .store
-            .unpacked
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(unpacked));
     }
 
     /// Whether reads keep object stream `number` decoded, or may: its members are then read there,
@@ -1980,9 +2006,13 @@ impl<'store> Objects<'store> {
                     Err(_) => sequences.fail(entry.stream),
                 }
             }
-            // Passed or given way to others: decoded again from its start, unless kept.
+            // Passed or given way to others: decoded again from its start, unless kept; past a
+            // limit there, read alone.
             if let Some(bounds) = kept.filter(|_| !sequences.fails(entry.stream)) {
-                return self.within(bounds).owned(id);
+                match self.within(bounds).owned(id) {
+                    Err(error) if error.code() == ErrorCode::LimitExceeded => {}
+                    found => return found,
+                }
             }
         }
         self.owned(id)
@@ -2230,6 +2260,11 @@ impl<'store> Objects<'store> {
         reader.set_place(at.packed());
         self.bound(&mut reader);
         Ok(reader)
+    }
+
+    /// Whether the entries were rebuilt.
+    pub(crate) fn rebuilt(self) -> bool {
+        self.store.is_rebuilt()
     }
 
     /// Keeps what a lookup of object `number` found, where an operation keeps it, so that it is
@@ -2527,18 +2562,24 @@ impl<'store> Objects<'store> {
         self.alone(reader, extent)
     }
 
-    /// Object stream `number` as the store keeps it decoded, for page lookups.
+    /// Object stream `number` as the store keeps it decoded, for page lookups, now the last used.
     fn unpacked(self, number: u32) -> Option<Arc<Unpacked>> {
         if !self.bounds.is_some_and(|bounds| bounds.unpacking) {
             return None;
         }
-        let kept = self
+        let rebuilt = self.store.is_rebuilt();
+        let mut kept = self
             .store
             .unpacked
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()?;
-        (kept.number == number && kept.rebuilt == self.store.is_rebuilt()).then_some(kept)
+            .unwrap_or_else(PoisonError::into_inner);
+        let at = kept
+            .iter()
+            .position(|found| found.number == number && found.rebuilt == rebuilt)?;
+        let found = kept.remove(at)?;
+        kept.push_back(Arc::clone(&found));
+        drop(kept);
+        Some(found)
     }
 
     /// The header's version (ISO 32000-2:2020, 7.5.2).
@@ -2941,6 +2982,12 @@ fn share(limit: u64, room: Option<u64>) -> u64 {
 /// The slot of object `number` among `slots`, a power of two.
 fn slot(number: u32, slots: usize) -> usize {
     usize::try_from(number).unwrap_or(0) & slots.wrapping_sub(1)
+}
+
+/// The bytes an object stream of `length` bytes decoded and `members` members takes kept with its
+/// members' places.
+const fn unpacked_bytes(length: usize, members: usize) -> usize {
+    length.saturating_add(members.saturating_mul(size_of::<(u32, u64)>()))
 }
 
 /// A stream's `entries` without a leading `Crypt` filter and its parameters (ISO 32000-2:2020,

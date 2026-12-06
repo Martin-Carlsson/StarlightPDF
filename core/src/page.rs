@@ -796,8 +796,8 @@ pub(crate) fn find(
     let found = if overlay.is_changed() {
         find_held(objects, (store, overlay), index)
     } else {
-        find_stored(objects, (store, overlay), index).map(|(page, descent)| {
-            objects.keep_descent(descent);
+        find_stored(objects, (store, overlay), index).map(|(page, rebuilt, descent)| {
+            objects.keep_descent(rebuilt, descent);
             page
         })
     };
@@ -903,14 +903,14 @@ fn find_held(
     Err(PdfError::new(ErrorCode::LimitExceeded, objects.operation()))
 }
 
-/// [`find`] in the stored document's tree, and where it stopped in each `Kids` array; kids before
-/// where the last lookup kept stopped are not read again, as they give what they gave then
-/// (ISO 32000-2:2020, 7.7.3).
+/// [`find`] in the stored document's tree, whether the store was rebuilt when it began, and where
+/// it stopped in each `Kids` array; kids before where the last lookup kept stopped are not read
+/// again while the store is not rebuilt, as they give what they gave then (ISO 32000-2:2020, 7.7.3).
 fn find_stored(
     objects: Objects<'_>,
     (store, overlay): (&Arc<Store>, &Arc<Overlay>),
     index: u32,
-) -> Result<(Page, Descent), PdfError> {
+) -> Result<(Page, bool, Descent), PdfError> {
     let catalog = objects.dictionary(objects.get(objects.trailer()?, b"Root")?)?;
     let root = objects.get(catalog, b"Pages")?;
     // The nodes descended through, by id; the root, when direct, has none.
@@ -922,7 +922,7 @@ fn find_stored(
     let mut dictionary = objects.dictionary(root)?;
     let mut depth: u32 = 0;
     let mut left = u64::from(index);
-    let last = objects.descent().unwrap_or_default();
+    let (rebuilt, last) = objects.descent();
     let mut descent = Descent::new();
     loop {
         if depth >= objects.depth_limit() {
@@ -930,6 +930,7 @@ fn find_stored(
         }
         let kept = usize::try_from(depth)
             .ok()
+            .filter(|_| objects.rebuilt() == rebuilt)
             .and_then(|level| last.get(level))
             .copied();
         depth = depth.saturating_add(1);
@@ -981,7 +982,7 @@ fn find_stored(
                 .ok_or_else(|| objects.malformed())?
             } else if left == 0 {
                 descent.push((dictionary, kids, place, before));
-                return Ok((Page::new(kid, store, overlay), descent));
+                return Ok((Page::new(kid, store, overlay), rebuilt, descent));
             } else {
                 1
             };

@@ -31,7 +31,7 @@ use crate::render::lent::Yield;
 use crate::render::optimize::gray::content::{
     Colours, Context, Face, Fate, Glyphs, Listing, Origins, Recalled, Saved, Start,
 };
-use crate::render::optimize::gray::shade::{Fit, Packing, Share, Written, granted};
+use crate::render::optimize::gray::shade::{Fit, Packing, Share, Sizes, Written, granted};
 use crate::render::optimize::resample::deflated;
 use crate::render::optimize::walk::{
     self, Begun, Inheritance, Inherited, Keys, Memo, Spanned, Via, Visit, painting,
@@ -274,6 +274,8 @@ pub(crate) struct Gray {
     /// where those have default spaces, else none (8.6.5.6), and the rendering intent then
     /// (8.6.5.8).
     scopes: BTreeMap<u32, (Option<Source>, Intent)>,
+    /// The bytes of content of objects entries draw on, once counted.
+    sizes: Sizes,
     /// What each space or `ColorSpace` dictionary a reference stands for turns to, by its number
     /// and the digest of where drawn, once known.
     spaces: RefCell<Turns>,
@@ -1340,6 +1342,7 @@ impl Gray {
             recoded: RefCell::default(),
             rewritten: Cell::new(false),
             scopes: walked.scopes,
+            sizes: RefCell::default(),
             spaces: RefCell::default(),
             spans: walked.spans,
             store: Arc::clone(store),
@@ -3632,7 +3635,8 @@ fn names(
     let mut made: Dictionary = Vec::new();
     // Work they share; where each grey alike lies in `made`, by the digest of the object their
     // references end at, else of their own; none for one that stays.
-    let (share, mut seen) = (Share::new(job), BTreeMap::<[u8; 32], Option<usize>>::new());
+    let share = Share::new(job, &holder.gray.sizes);
+    let mut seen = BTreeMap::<[u8; 32], Option<usize>>::new();
     for pair in listed {
         let key = pair.0.as_slice();
         if DEFAULTS.contains(&key) {
@@ -3802,7 +3806,12 @@ pub(super) fn content_bytes(job: &Job<'_>, id: ObjectId) -> Result<u64, PdfError
         let mut scratch = [0_u8; 4096];
         while let Some(count) = readable(opened.data.pull(&mut scratch))?.filter(|count| *count > 0)
         {
+            let before = bytes;
             bytes = bytes.saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
+            // Progress each MiB.
+            if before >> 20_u32 != bytes >> 20_u32 {
+                job.pace.report()?;
+            }
         }
     }
     Ok(bytes)
@@ -3973,7 +3982,7 @@ fn recoloured(
     };
     let mut turned = Vec::new();
     // The entries of a category dictionary share work.
-    let share = Share::new(job);
+    let share = Share::new(job, &holder.gray.sizes);
     for (at, pair) in entries.iter().enumerate() {
         let drawn = (&mut *spaces, inner, intent);
         let made = match (role, pair.0.as_slice()) {
@@ -4058,7 +4067,7 @@ fn listed_items(
         .filter(|known| known.0 == category)
         .peekable();
     // Those not painted share work.
-    let share = Share::new(job);
+    let share = Share::new(job, &holder.gray.sizes);
     for pair in listed {
         let told = ordered.next_if(|known| known.1 == pair.0);
         let found = if let Some(known) = told {

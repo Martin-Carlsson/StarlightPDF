@@ -65,17 +65,26 @@ const STEPS: i128 = 10_000;
 /// points (7.10.5, 8.7.4.5.3).
 const BYTE_WORK: u64 = 196_608;
 
+/// The most objects a save keeps [`content_bytes`] of.
+const SIZES: usize = 1024;
+
 /// How far, in 16-bit units, a grey may miss the source's: a quarter of an 8-bit step.
 pub(super) const TOLERANCE: i64 = 64;
 
 /// Work entries of one dictionary share: a render's most, and [`BYTE_WORK`] for each byte of
 /// content of the objects they draw on first.
-pub(super) struct Share {
+pub(super) struct Share<'save> {
     /// What is left of it.
     left: Cell<u64>,
     /// The digests of the objects they draw on, as [`drawn_on`] tells.
     seen: RefCell<BTreeSet<[u8; 32]>>,
+    /// The save's [`Sizes`].
+    sizes: &'save Sizes,
 }
+
+/// [`content_bytes`] of objects by number and generation, counted once a save, of up to [`SIZES`]
+/// objects.
+pub(super) type Sizes = RefCell<BTreeMap<(u32, u16), u64>>;
 
 /// The objects turning grey adds, each written once: the functions shadings take and the spaces
 /// references stood for (7.3.10, 7.10.1).
@@ -154,7 +163,7 @@ impl Fit {
     }
 }
 
-impl Share {
+impl<'save> Share<'save> {
     /// Adds `units` to the work left in `job`.
     fn grant(job: &Job<'_>, units: u64) {
         job.work.set(job.work.get().saturating_add(units));
@@ -162,16 +171,31 @@ impl Share {
         checkpoint.set(checkpoint.get().saturating_add(units));
     }
 
-    /// A render's most work, as [`granted`] gives one task, in `job`.
-    pub(super) fn new(job: &Job<'_>) -> Self {
+    /// A render's most work, as [`granted`] gives one task, in `job`, counting bytes in `sizes`.
+    pub(super) fn new(job: &Job<'_>, sizes: &'save Sizes) -> Self {
         Self {
             left: Cell::new(work_limit(job.objects.decoded_limit(), u64::MAX)),
             seen: RefCell::default(),
+            sizes,
         }
     }
 
-    /// What `task` gives for the entry `value` with the work left beside `job`'s, a render's most
-    /// more for each object it draws on first; past it, [`ErrorCode::LimitExceeded`].
+    /// [`content_bytes`] of `id` in `job`, as counted before where kept.
+    fn size(&self, job: &Job<'_>, id: ObjectId) -> Result<u64, PdfError> {
+        let key = (id.number, id.generation);
+        if let Some(&bytes) = self.sizes.borrow().get(&key) {
+            return Ok(bytes);
+        }
+        let bytes = content_bytes(job, id)?;
+        let mut sizes = self.sizes.borrow_mut();
+        if sizes.len() < SIZES {
+            let _new = sizes.insert(key, bytes);
+        }
+        Ok(bytes)
+    }
+
+    /// What `task` gives for the entry `value` with the work entries share left, grown first by
+    /// [`BYTE_WORK`] for each byte `value` draws on first; past it, [`ErrorCode::LimitExceeded`].
     pub(super) fn taken<T, F>(&self, job: &Job<'_>, value: &Object, task: F) -> Result<T, PdfError>
     where
         F: FnOnce() -> Result<T, PdfError>,
@@ -203,9 +227,9 @@ impl Share {
         found
     }
 
-    /// Adds to the work left in `job` [`BYTE_WORK`] for each byte of content of the objects `value`
-    /// draws on first, and of it where given directly; one whose references end where those of one before
-    /// did draws on nothing new.
+    /// Adds to the work left in `job` [`BYTE_WORK`] for each byte of content of the objects
+    /// `value` draws on first, and of it where given directly; one whose references end where those
+    /// of one before did draws on nothing new.
     fn widen(&self, job: &Job<'_>, value: &Object) -> Result<(), PdfError> {
         let end = chain_end(job, value)?;
         if end.is_some_and(|id| self.seen.borrow().contains(&digest(&Object::Reference(id)))) {
@@ -225,7 +249,7 @@ impl Share {
             counted(job.objects, seen.len())?;
             let _new: bool = seen.insert(key);
             drop(seen);
-            bytes = bytes.saturating_add(content_bytes(job, id)?);
+            bytes = bytes.saturating_add(self.size(job, id)?);
         }
         Self::grant(job, bytes.saturating_mul(BYTE_WORK));
         Ok(())

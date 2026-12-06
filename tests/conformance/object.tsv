@@ -273,3 +273,8 @@ object_file	tests/corpus/optimize/gray-function.pdf	saved	color_space=Gray	path=
 #   objects past the file's Size, as the objects it adds are numbered
 object_bytes	tests/corpus/optimize/gray-free-generation.pdf	saved	color_space=Gray	path=Pages/Kids/0/Resources/ColorSpace	<< /IX [/Indexed /DeviceGray 1 <00ff>] /J null /K null >>
 object_file	tests/corpus/optimize/gray-free-generation.pdf	saved	color_space=Gray	path=Pages/Kids/0/Resources/ColorSpace	<< /IX [/Indexed /DeviceGray 1 <00ff>] /J null /K null >>
+# 7.3.10, 7.5.4, 10.4.2.2: color_space=Gray copies the form both pages of gray-copy-free-generation.pdf draw, page 1
+#   under a CalRGB DefaultRGB, and keeps null in the copy page 2 draws its J and K, references of generation 65535; its
+#   content, 0.3 g 0 0 50 50 re f (red as 0.3 R + 0.59 G + 0.11 B), is 20 bytes
+object_bytes	tests/corpus/optimize/gray-copy-free-generation.pdf	saved	color_space=Gray	path=Pages/Kids/1/Resources/XObject/F	<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /J null /K null /Length 20 >>
+object_file	tests/corpus/optimize/gray-copy-free-generation.pdf	saved	color_space=Gray	path=Pages/Kids/1/Resources/XObject/F	<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /J null /K null /Length 20 >>
