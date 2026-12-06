@@ -1,49 +1,13 @@
-// The conformance suite in Node.js, a browser worker and a page's main thread, and its runner.
+// The conformance suite in Node.js, and its runner.
 import { deepEqual } from "node:assert/strict";
-import { readdir, readFile } from "node:fs/promises";
-import { join } from "node:path";
 import { test } from "node:test";
-import type { Api } from "./api.mts";
-import { browse, corpus, installed, ROOT, scenario } from "./harness.mts";
-import { run, type Environment } from "./runner.mjs";
-
-const DIR = join(ROOT, "tests", "conformance");
-
-/** Every suite file's name. */
-async function names(): Promise<string[]> {
-  return (await readdir(DIR)).filter((name) => name.endsWith(".tsv")).sort();
-}
-
-/** Every suite, named. */
-async function suites(): Promise<(readonly [string, string])[]> {
-  return Promise.all((await names()).map(async (name) => [name, await readFile(join(DIR, name), "utf8")] as const));
-}
-
-/** Case files from disk; `*_file` takes their bytes, standing in for a path source, so an unreadable file is `Io`. */
-function node(api: Api): Environment {
-  return {
-    bytes: corpus,
-    file: async (path) => {
-      const bytes = await corpus(path).catch(() => undefined);
-      return bytes === undefined ? "Io" : api.Source.fromBytes(bytes);
-    },
-  };
-}
+import { node, suites } from "./conformance.mts";
+import { installed } from "./harness.mts";
+import { run } from "./runner.mjs";
 
 test("conformance passes in Node.js", async () => {
   const { api } = await installed();
   deepEqual(await run(api, node(api), await suites()), []);
-});
-
-test("conformance passes inside a browser worker", async () => {
-  const browsed = await browse(await installed(), scenario("worker", ["conformance", await names()]));
-  deepEqual(browsed.result, { failures: [], instances: 1 });
-});
-
-test("conformance passes on a browser main thread", async () => {
-  const browsed = await browse(await installed(), scenario("conformance", await names()));
-  // No instance on the main thread: the core runs in a worker the package starts.
-  deepEqual(browsed.result, { failures: [], instances: 0 });
 });
 
 test("the conformance runner reports as the other runners do", async (context) => {
