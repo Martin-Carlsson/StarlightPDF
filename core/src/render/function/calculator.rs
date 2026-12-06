@@ -1,6 +1,7 @@
 //! PostScript calculator functions (ISO 32000-2:2020, 7.10.5), compiled to steps that only jump
 //! forward.
 
+use alloc::collections::BTreeSet;
 use core::mem::take;
 
 use crate::PdfError;
@@ -30,6 +31,12 @@ const RUN_WORK: u64 = 8;
 
 /// The stack's size (Annex C).
 const STACK: usize = 100;
+
+/// Slots of a stack for programs that cannot fill more.
+const SMALL: usize = 8;
+
+/// Slots of a stack for programs that cannot fill more, short of [`STACK`].
+const MIDDLE: usize = 32;
 
 /// Operators of one number.
 #[derive(Clone, Copy)]
@@ -170,16 +177,18 @@ struct Compiling {
 
 /// A compiled program.
 pub(super) struct Program {
+    /// The most a run deepens the stack beside its inputs, as [`growth`] counts it.
+    growth: usize,
     /// Its steps.
     steps: Vec<Step>,
 }
 
-/// The operand stack.
-struct Stack {
+/// The operand stack, of `N` slots.
+struct Stack<const N: usize> {
     /// The values held.
     count: usize,
     /// The slots.
-    values: [Value; STACK],
+    values: [Value; N],
 }
 
 impl Compiling {
@@ -254,7 +263,10 @@ impl Program {
             .filter(|_front| whole)
             .ok_or_else(|| job.objects.malformed())?;
         *front = Step::Jump(1);
-        Ok(Self { steps })
+        Ok(Self {
+            growth: growth(&steps),
+            steps,
+        })
     }
 
     /// Runs it on `input`; false when it fails or leaves other than `out` numbers.
@@ -264,9 +276,27 @@ impl Program {
         input: &[Fixed],
         out: &mut [Fixed],
     ) -> Result<bool, PdfError> {
+        // A stack it cannot fill runs as the full one, filling fewer slots first.
+        let deepest = input.len().saturating_add(self.growth);
+        if deepest <= SMALL {
+            self.run_in::<SMALL>(job, input, out)
+        } else if deepest <= MIDDLE {
+            self.run_in::<MIDDLE>(job, input, out)
+        } else {
+            self.run_in::<STACK>(job, input, out)
+        }
+    }
+
+    /// Runs it on `input` on a stack of `N` slots, as [`Self::run`].
+    fn run_in<const N: usize>(
+        &self,
+        job: &Job<'_>,
+        input: &[Fixed],
+        out: &mut [Fixed],
+    ) -> Result<bool, PdfError> {
         let mut stack = Stack {
             count: 0,
-            values: [Value::Boolean(false); STACK],
+            values: [Value::Boolean(false); N],
         };
         for &value in input {
             if stack.push(Value::Real(value)).is_none() {
@@ -274,7 +304,7 @@ impl Program {
             }
         }
         let (mut at, mut work) = (0_usize, RUN_WORK);
-        while let Some(&next) = self.steps.get(at) {
+        while let Some(next) = self.steps.get(at) {
             at = at.saturating_add(1);
             work = work
                 .saturating_add(cost(next))
@@ -291,7 +321,7 @@ impl Program {
     }
 }
 
-impl Stack {
+impl<const N: usize> Stack<N> {
     /// Runs an operator of one number.
     fn alone(&mut self, operator: Alone) -> Option<()> {
         let value = self.pop()?;
@@ -346,8 +376,8 @@ impl Stack {
 
     /// The values `step` moves beside its own work: those `copy` copies, and those `roll`
     /// turns with its division.
-    fn moved(&self, step: Step) -> u64 {
-        let (back, turning) = match step {
+    fn moved(&self, step: &Step) -> u64 {
+        let (back, turning) = match *step {
             Step::Shuffle(Shuffle::Copy) => (1, 0),
             Step::Shuffle(Shuffle::Roll) => (2, ROLL_WORK),
             Step::Alone(_)
@@ -426,7 +456,7 @@ impl Stack {
             Shuffle::Copy => {
                 let count = usize::try_from(self.pop()?.integer()?).ok()?;
                 let from = self.count.checked_sub(count)?;
-                let end = self.count.checked_add(count).filter(|end| *end <= STACK)?;
+                let end = self.count.checked_add(count).filter(|end| *end <= N)?;
                 self.values.copy_within(from..self.count, self.count);
                 self.count = end;
             }
@@ -466,8 +496,8 @@ impl Stack {
     }
 
     /// Runs `step`; where to go on, `after` unless it jumps.
-    fn step(&mut self, step: Step, after: usize) -> Option<usize> {
-        match step {
+    fn step(&mut self, step: &Step, after: usize) -> Option<usize> {
+        match *step {
             Step::Alone(operator) => self.alone(operator)?,
             Step::Jump(target) => return Some(target),
             Step::Logic(operator) => self.logic(operator)?,
@@ -541,8 +571,8 @@ fn bitwise(left: Value, right: Value, apply: fn(i32, i32) -> i32) -> Option<Valu
 }
 
 /// The work of `step`.
-const fn cost(step: Step) -> u64 {
-    match step {
+const fn cost(step: &Step) -> u64 {
+    match *step {
         Step::Alone(Alone::Cos | Alone::Ln | Alone::Log | Alone::Sin | Alone::Sqrt)
         | Step::Paired(Paired::Atan | Paired::Exp) => FUNCTION_WORK,
         Step::Alone(_)
@@ -555,6 +585,47 @@ const fn cost(step: Step) -> u64 {
     }
 }
 
+/// The most a run of `steps` deepens the stack beside its inputs, each step running at most once:
+/// its operands and `dup`s, and the values a `copy` of a count pushed just before adds, where no
+/// jump goes past the count; [`STACK`] for another `copy`.
+fn growth(steps: &[Step]) -> usize {
+    let targets: BTreeSet<usize> = steps
+        .iter()
+        .filter_map(|step| match *step {
+            Step::Jump(at) | Step::Unless(at) => Some(at),
+            Step::Alone(_)
+            | Step::Logic(_)
+            | Step::Paired(_)
+            | Step::Push(_)
+            | Step::Shuffle(_) => None,
+        })
+        .collect();
+    let mut sum = 0_usize;
+    let mut before = None;
+    for (at, &step) in steps.iter().enumerate() {
+        let more = match step {
+            Step::Push(_) | Step::Shuffle(Shuffle::Dup) => 1,
+            Step::Shuffle(Shuffle::Copy) => match before {
+                Some(Step::Push(Value::Integer(pushed))) if !targets.contains(&at) => {
+                    let Ok(count) = usize::try_from(pushed) else {
+                        return STACK;
+                    };
+                    count.saturating_sub(1)
+                }
+                _ => return STACK,
+            },
+            Step::Alone(_)
+            | Step::Jump(_)
+            | Step::Logic(_)
+            | Step::Paired(_)
+            | Step::Shuffle(_)
+            | Step::Unless(_) => 0,
+        };
+        sum = sum.saturating_add(more);
+        before = Some(step);
+    }
+    sum.min(STACK)
+}
 /// The number or boolean `word`.
 fn operand(word: &[u8]) -> Option<Value> {
     match word {

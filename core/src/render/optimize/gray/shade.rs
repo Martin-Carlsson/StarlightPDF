@@ -116,6 +116,9 @@ type Ranges = Option<Vec<[Fixed; 2]>>;
 /// summed, and that grid.
 type Sides = [Option<(u64, Vec<u16>)>; 2];
 
+/// A grid of greys half as fine as another along a side, and that side.
+type Halved<'grid> = (&'grid [u16], usize);
+
 /// A grid of greys: its pieces along each side, and its greys row by row.
 type Tones = ([u32; 2], Vec<u16>);
 
@@ -977,10 +980,10 @@ fn lattice(
         return Ok(None);
     };
     let (domain, pieces) = ([[left, right], [bottom, top]], [across, down]);
-    let Some((found, each)) = tones(job, drawn, domain, (pieces, 0, 0), None)? else {
+    let Some((found, each)) = tones(job, drawn, domain, (pieces, 0, 0), [None, None])? else {
         return Ok(None);
     };
-    let (misses, _) = missed(job, drawn, domain, (pieces, &found, each))?;
+    let (misses, _) = missed(job, drawn, domain, (pieces, &found, each), None)?;
     if !misses
         .iter()
         .all(|side| side.as_ref().is_some_and(|miss| miss.0 == 0))
@@ -1101,19 +1104,23 @@ fn lines(knots: &[(u64, i64)], start: usize, end: usize) -> Vec<usize> {
 /// Along each side of the grid `coarse` of `pieces` along each over `domain` of the greys of
 /// `drawn`, a function of two inputs, its space and intent, how far mixing it there misses the grid
 /// twice as fine along that side, as [`excess`] tells, and that grid, none where [`tones`] allows
-/// none; and the most work a grey took, at least `each` (7.10.2).
+/// none; and the most work a grey took, at least `each`. The greys of `spare`, the grid twice as
+/// fine along the other side that the step before made along a side and left, are copied too (7.10.2).
 fn missed(
     job: &Job<'_>,
     drawn: (&Function, &Space, Intent),
     domain: [[Fixed; 2]; 2],
     (pieces, coarse, each): ([u32; 2], &[u16], u64),
+    spare: Option<Halved<'_>>,
 ) -> Result<(Sides, u64), PdfError> {
     let mut most = each;
-    let held = size(coarse.len()).saturating_mul(2);
+    let held = size(coarse.len())
+        .saturating_add(spare.map_or(0, |found| size(found.0.len())))
+        .saturating_mul(2);
     let mut found = [None, None];
     for (axis, slot) in found.iter_mut().enumerate() {
         let more = doubled(pieces, axis);
-        let known = Some((coarse, axis));
+        let known = [Some((coarse, axis)), spare.filter(|left| left.1 != axis)];
         if let Some((fine, took)) = tones(job, drawn, domain, (more, most, held), known)? {
             most = took;
             *slot = Some((excess(coarse, &fine, pieces, axis), fine));
@@ -1359,9 +1366,14 @@ fn refined(
 ) -> Result<Tones, PdfError> {
     let mut pieces = [1_u32; 2];
     let (mut coarse, mut each) =
-        tones(job, drawn, domain, (pieces, 0, 0), None)?.ok_or_else(|| job.limit())?;
+        tones(job, drawn, domain, (pieces, 0, 0), [None, None])?.ok_or_else(|| job.limit())?;
+    // The grid twice as fine along the side not doubled, and the side doubled.
+    let mut spare: Option<(Vec<u16>, usize)> = None;
     loop {
-        let (sides, most) = missed(job, drawn, domain, (pieces, &coarse, each))?;
+        let left = spare
+            .as_ref()
+            .map(|&(ref grid, axis)| (grid.as_slice(), axis));
+        let (sides, most) = missed(job, drawn, domain, (pieces, &coarse, each), left)?;
         each = most;
         // Each side's miss for each sample, as a fraction: its sum over its samples.
         let shares = sides.each_ref().map(|side| {
@@ -1379,9 +1391,15 @@ fn refined(
         };
         let axis = usize::from(down);
         let [across, along] = sides;
-        let Some((_, fine)) = (if down { along } else { across }) else {
+        let (chosen, other) = if down {
+            (along, across)
+        } else {
+            (across, along)
+        };
+        let Some((_, fine)) = chosen else {
             return Ok((pieces, coarse));
         };
+        spare = other.map(|(_, grid)| (grid, axis));
         (pieces, coarse) = (doubled(pieces, axis), fine);
     }
 }
@@ -1641,7 +1659,7 @@ fn tone(
 }
 
 /// The greys of `drawn`, a function of two inputs, its space and intent, on a grid of `pieces`
-/// along each side over `domain`, row by row, those of `known`, a grid half as fine along a side,
+/// along each side over `domain`, row by row, those of `known`, grids each half as fine along a side,
 /// copied, and the most work one took, at least `each`; none past [`GRID`] samples, half the work
 /// left at `each` a grey, or the room beside `held` bytes.
 fn tones(
@@ -1649,7 +1667,7 @@ fn tones(
     drawn: (&Function, &Space, Intent),
     [across, down]: [[Fixed; 2]; 2],
     (pieces, each, held): ([u32; 2], u64, u64),
-    known: Option<(&[u16], usize)>,
+    known: [Option<Halved<'_>>; 2],
 ) -> Result<Option<(Vec<u16>, u64)>, PdfError> {
     let [columns, rows] = pieces.map(u64::from);
     let count = columns
@@ -1666,24 +1684,25 @@ fn tones(
     }
     // The grey at a sample the grid half as fine has, the same input.
     let copied = |column: u64, row: u64| {
-        let (coarse, axis) = known?;
-        let (place, other, wide) = if axis == 0 {
-            (column, row, columns >> 1_u32)
-        } else {
-            (row, column, columns)
-        };
-        if place & 1 != 0 {
-            return None;
-        }
-        let (left, line) = if axis == 0 {
-            (place >> 1_u32, other)
-        } else {
-            (other, place >> 1_u32)
-        };
-        let index = line
-            .saturating_mul(wide.saturating_add(1))
-            .saturating_add(left);
-        coarse.get(usize::try_from(index).ok()?).copied()
+        known.iter().flatten().find_map(|&(coarse, axis)| {
+            let (place, other, wide) = if axis == 0 {
+                (column, row, columns >> 1_u32)
+            } else {
+                (row, column, columns)
+            };
+            if place & 1 != 0 {
+                return None;
+            }
+            let (left, line) = if axis == 0 {
+                (place >> 1_u32, other)
+            } else {
+                (other, place >> 1_u32)
+            };
+            let index = line
+                .saturating_mul(wide.saturating_add(1))
+                .saturating_add(left);
+            coarse.get(usize::try_from(index).ok()?).copied()
+        })
     };
     let before = job.work.get();
     let mut found = Vec::with_capacity(usize::try_from(count).unwrap_or_default());
