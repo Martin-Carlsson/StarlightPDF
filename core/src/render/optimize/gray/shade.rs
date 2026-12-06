@@ -119,6 +119,9 @@ type Sides = [Option<(u64, Vec<u16>)>; 2];
 /// A grid of greys half as fine as another along a side, and that side.
 type Halved<'grid> = (&'grid [u16], usize);
 
+/// A grid of greys kept for the next step, as [`Halved`] tells it, where one is.
+type Spare = Option<(Vec<u16>, usize)>;
+
 /// A grid of greys: its pieces along each side, and its greys row by row.
 type Tones = ([u32; 2], Vec<u16>);
 
@@ -983,7 +986,7 @@ fn lattice(
     let Some((found, each)) = tones(job, drawn, domain, (pieces, 0, 0), [None, None])? else {
         return Ok(None);
     };
-    let (misses, _) = missed(job, drawn, domain, (pieces, &found, each), None)?;
+    let (misses, _) = missed(job, drawn, domain, (pieces, &found, each), &mut None)?;
     if !misses
         .iter()
         .all(|side| side.as_ref().is_some_and(|miss| miss.0 == 0))
@@ -1105,23 +1108,38 @@ fn lines(knots: &[(u64, i64)], start: usize, end: usize) -> Vec<usize> {
 /// `drawn`, a function of two inputs, its space and intent, how far mixing it there misses the grid
 /// twice as fine along that side, as [`excess`] tells, and that grid, none where [`tones`] allows
 /// none; and the most work a grey took, at least `each`. The greys of `spare`, the grid twice as
-/// fine along the other side that the step before made along a side and left, are copied too (7.10.2).
+/// fine along the other side that the step before made along a side and left, are copied too; held,
+/// it gives way where a grid does not fit beside it, so that none fits less than without it (7.10.2).
 fn missed(
     job: &Job<'_>,
     drawn: (&Function, &Space, Intent),
     domain: [[Fixed; 2]; 2],
     (pieces, coarse, each): ([u32; 2], &[u16], u64),
-    spare: Option<Halved<'_>>,
+    spare: &mut Spare,
 ) -> Result<(Sides, u64), PdfError> {
     let mut most = each;
-    let held = size(coarse.len())
-        .saturating_add(spare.map_or(0, |found| size(found.0.len())))
-        .saturating_mul(2);
     let mut found = [None, None];
     for (axis, slot) in found.iter_mut().enumerate() {
         let more = doubled(pieces, axis);
-        let known = [Some((coarse, axis)), spare.filter(|left| left.1 != axis)];
-        if let Some((fine, took)) = tones(job, drawn, domain, (more, most, held), known)? {
+        let mut made = None;
+        for kept in [true, false] {
+            // Refused beside the spare: freed, and tried again without it.
+            if !kept && spare.take().is_none() {
+                break;
+            }
+            let left = spare
+                .as_ref()
+                .map(|&(ref grid, side)| (grid.as_slice(), side));
+            let held = size(coarse.len())
+                .saturating_add(left.map_or(0, |other| size(other.0.len())))
+                .saturating_mul(2);
+            let known = [Some((coarse, axis)), left.filter(|other| other.1 != axis)];
+            made = tones(job, drawn, domain, (more, most, held), known)?;
+            if made.is_some() {
+                break;
+            }
+        }
+        if let Some((fine, took)) = made {
             most = took;
             *slot = Some((excess(coarse, &fine, pieces, axis), fine));
         }
@@ -1368,12 +1386,9 @@ fn refined(
     let (mut coarse, mut each) =
         tones(job, drawn, domain, (pieces, 0, 0), [None, None])?.ok_or_else(|| job.limit())?;
     // The grid twice as fine along the side not doubled, and the side doubled.
-    let mut spare: Option<(Vec<u16>, usize)> = None;
+    let mut spare: Spare = None;
     loop {
-        let left = spare
-            .as_ref()
-            .map(|&(ref grid, axis)| (grid.as_slice(), axis));
-        let (sides, most) = missed(job, drawn, domain, (pieces, &coarse, each), left)?;
+        let (sides, most) = missed(job, drawn, domain, (pieces, &coarse, each), &mut spare)?;
         each = most;
         // Each side's miss for each sample, as a fraction: its sum over its samples.
         let shares = sides.each_ref().map(|side| {

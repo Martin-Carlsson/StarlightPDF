@@ -1470,6 +1470,11 @@ render_file	tests/corpus/optimize/gray-shared-limit.pdf	decoded_limit=13596	save
 #   sets it in q and Q, then again; as the source drawn grey
 render_bytes	tests/corpus/optimize/gray-colour-repeated.pdf	saved	color_space=Gray	grey~2
 render_file	tests/corpus/optimize/gray-colour-repeated.pdf	saved	color_space=Gray	grey~2
+# 7.10.5, 8.6.5.3, 8.7.4.5.2: within decoded_limit=16384 color_space=Gray turns grey gray-refine-limit.pdf's
+#   function-based shading in CalRGB, its calculator function sampled on a grid refined as far as the limit allows, as
+#   the source drawn grey
+render_bytes	tests/corpus/optimize/gray-refine-limit.pdf	decoded_limit=16384	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-refine-limit.pdf	decoded_limit=16384	saved	color_space=Gray	grey~2
 # 7.5.7: dedup-padded.pdf's one object stream, holding the page's graphics states, decodes to 100,000 bytes, past
 #   decoded_limit=65536: its render is LimitExceeded
 render_bytes	tests/corpus/optimize/dedup-padded.pdf	decoded_limit=65536	LimitExceeded
