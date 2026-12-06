@@ -1609,6 +1609,12 @@ impl<'store> Objects<'store> {
         if let Some(old) = kept.sections.insert(offset, data) {
             kept.section_bytes = kept.section_bytes.saturating_sub(old.len());
         }
+        // A start kept gives way first.
+        if kept.section_bytes > most
+            && let Some(gone) = kept.start.take()
+        {
+            kept.section_bytes = kept.section_bytes.saturating_sub(gone.1.len());
+        }
         // The first kept give way to the last.
         while kept.section_bytes > most && kept.section_order.len() > 1 {
             let Some(first) = kept.section_order.pop_front() else {
@@ -2585,7 +2591,13 @@ impl<'store> Objects<'store> {
     /// The most bytes of the start of the cross-reference stream at `offset` kept where it is too
     /// long to keep whole: as [`Self::section_most`] in a render, none outside.
     pub(crate) fn start_most(self, offset: u64) -> usize {
-        self.bounds.map_or(0, |_| self.section_most(offset))
+        self.bounds.map_or(0, |bounds| {
+            let kept = bounds.containers.borrow();
+            let start = kept.start.as_ref().map_or(0, |found| found.1.len());
+            let others = kept.section_bytes.saturating_sub(start);
+            drop(kept);
+            self.section_most(offset).saturating_sub(others)
+        })
     }
 
     /// Whether `data` is what is kept of object stream `number`, or that cannot be told now.

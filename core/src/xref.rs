@@ -3,6 +3,7 @@
 use crate::objects::{XrefEntry, XrefKind};
 use crate::pull::{self, Pull};
 use alloc::sync::Arc;
+use core::iter;
 
 use crate::store::{Meter, Objects};
 use crate::stream::decoder;
@@ -32,27 +33,27 @@ struct Chain {
     steps: u64,
 }
 
-/// Data read on, its first `most` bytes kept.
+/// Data read on, its first bytes kept in `start`, made whole at once.
 struct Kept<'data> {
     /// The data.
     data: &'data mut dyn Pull,
-    /// The most kept.
-    most: usize,
-    /// The operation errors name.
-    operation: &'static str,
+    /// The bytes of `start` filled.
+    filled: usize,
     /// The bytes kept.
-    start: Vec<u8>,
+    start: Arc<[u8]>,
 }
 
 impl Pull for Kept<'_> {
     fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
         let count = self.data.pull(buf)?;
-        let wanted = count.min(self.most.saturating_sub(self.start.len()));
-        let new = buf.get(..wanted).unwrap_or_default();
-        self.start
-            .try_reserve(new.len())
-            .map_err(|_error| PdfError::new(ErrorCode::BudgetExceeded, self.operation))?;
-        self.start.extend_from_slice(new);
+        if let Some(rest) =
+            Arc::get_mut(&mut self.start).and_then(|slots| slots.get_mut(self.filled..))
+        {
+            for (slot, byte) in rest.iter_mut().zip(buf.get(..count).unwrap_or_default()) {
+                *slot = *byte;
+                self.filled = self.filled.saturating_add(1);
+            }
+        }
         Ok(count)
     }
 }
@@ -469,12 +470,11 @@ fn stream_section(objects: Objects<'_>, offset: u64, want: Want) -> Result<Looku
             if head > 0 && objects.fits_section(u64::try_from(head).unwrap_or(u64::MAX)) {
                 let mut kept = Kept {
                     data: &mut *data,
-                    most: head,
-                    operation: objects.operation(),
-                    start: Vec::new(),
+                    filled: 0,
+                    start: iter::repeat_n(0, head).collect(),
                 };
                 let entry = xref_stream::lookup(objects, dictionary, &mut kept, number)?;
-                objects.keep_start(offset, kept.start.into());
+                objects.keep_start(offset, kept.start);
                 return Ok(found(entry));
             }
             Ok(found(xref_stream::lookup(
