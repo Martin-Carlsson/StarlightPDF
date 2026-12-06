@@ -4,6 +4,7 @@
 use alloc::sync::Arc;
 
 use crate::PdfError;
+use crate::deflate::Deflate;
 use crate::objects::ObjectId;
 use crate::overlay::{Data, Object};
 use crate::render::data::{self, Resolved};
@@ -12,7 +13,6 @@ use crate::render::geometry::{Matrix, Point};
 use crate::render::image::{self as images, Unpacked};
 use crate::render::interpret::{Run, content, inline};
 use crate::render::job::Job;
-use crate::render::output::deflate::Deflate;
 use crate::render::redact::cut;
 use crate::render::redact::marks::{self, Mark};
 use crate::render::redact::stage::Stage;
@@ -197,7 +197,7 @@ pub(super) fn inline(
     (marks, stage): (&[Mark], &mut Stage),
     operations: &mut content::Operations<'_>,
 ) -> Result<Option<ObjectId>, PdfError> {
-    let (dictionary, stored) = inline::taken(run, operations)?;
+    let (dictionary, stored, _named) = inline::taken(run, operations)?;
     let entries = data::pairs(&dictionary).cloned().unwrap_or_default();
     let mut image = Object::Stream(entries, Data::Bytes(Arc::from(stored)));
     image.set(b"Type", Some(name(b"XObject")));

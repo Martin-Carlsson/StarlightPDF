@@ -17,45 +17,45 @@ use starlightpdf::output::{Append, AppendSinkOptions, MemorySinkOptions, Sink};
 use starlightpdf::rendering::RenderOptions;
 use starlightpdf_memory::{adler_run, adler_value, peak};
 
-/// Most bytes opening and rendering a page may hold allocated at once, just above the 12,730,409 measured for the
-/// turned scan (5,735,312 for the other): below a quarter of the page's 5000 x 5000 x 3 bytes of pixels, 18,750,000.
+/// Most bytes opening and rendering a page may hold allocated at once, just above the 12,720,932 measured for the
+/// turned scan (4,631,526 for the other): below a quarter of the page's 5000 x 5000 x 3 bytes of pixels, 18,750,000.
 const BOUND: usize = 13_000_000;
 
 /// The scan page's contents: the RGB image turned a quarter, which bands decode again.
 const TURNED: &str = "q 0 5000 -5000 0 5000 0 cm /Flate Do Q\n";
 
 /// Most bytes rendering the page of a `CMap` cut into 262,144 ranges may hold at once under [`CMAP_LIMIT`], just
-/// above the 16,816,819 measured.
+/// above the 16,752,907 measured.
 const CMAP_BOUND: usize = 17_301_504;
 
 /// The decoded limit of the page of a `CMap` cut into 262,144 ranges.
 const CMAP_LIMIT: u64 = 0x100_0000;
 
-/// Most bytes rendering a page of a 40 MB font may hold at once under [`FONT_LIMIT`], just above the 40,229,047
+/// Most bytes rendering a page of a 40 MB font may hold at once under [`FONT_LIMIT`], just above the 40,221,374
 /// measured.
 const FONT_BOUND: usize = 41_943_040;
 
 /// Most bytes rendering a held image and then a JBIG2 region may hold at once under [`HELD_LIMIT`], just above the
-/// 8,265,377 measured.
+/// 8,256,112 measured.
 const HELD_BOUND: usize = 8_650_752;
 
 /// The decoded limit of the page of a held image and a JBIG2 region: 12 MiB.
 const HELD_LIMIT: u64 = 0xC0_0000;
 
 /// Most bytes rendering a page of 30 MB of inline or JPX data may hold at once under [`TWICE_LIMIT`], just above
-/// the 30,635,554 and 30,225,916 measured: below the 33,554,432 a buffer grown by doubling reaches.
+/// the 30,626,254 and 30,216,627 measured: below the 33,554,432 a buffer grown by doubling reaches.
 const ONCE_BOUND: usize = 31_457_280;
 
 /// Most bytes rendering a page of 40 inline images of 1 MiB and a byte may hold at once at the default limits, just
-/// above the 2,329,827 measured.
+/// above the 2,319,535 measured.
 const MANY_BOUND: usize = 2_490_368;
 
 /// Most bytes rendering the page of 256 fonts of many glyph names may hold at once under [`POST_LIMIT`], just above
-/// the 17,805,445 measured.
+/// the 17,861,643 measured.
 const POST_BOUND: usize = 0x114_0000;
 
 /// Most bytes rendering the page of 8 Type 1 fonts of 65,000 subroutines may hold at once under [`SUBRS_LIMIT`]: the
-/// limit and its caches (6,133,835 measured).
+/// limit and its caches (6,124,929 measured).
 const SUBRS_BOUND: usize = 0x60_0000;
 
 /// The decoded limit of the page of 8 Type 1 fonts of 65,000 subroutines: 4 MiB.
@@ -65,45 +65,45 @@ const SUBRS_LIMIT: u64 = 0x40_0000;
 const POST_LIMIT: u64 = 0x100_0000;
 
 /// Most bytes rendering a page under [`COPIES_LIMIT`] may hold at once, just above what was measured: an `Extend` of
-/// 100 references to one large string, 234,090.
+/// 100 references to one large string, 224,365.
 const EXTEND_BOUND: usize = 0x3_C000;
 
-/// The same of a large direct pattern saved 300 times, 18,138,360.
+/// The same of a large direct pattern saved 300 times, 18,139,463.
 const PATTERN_BOUND: usize = 0x118_0000;
 
-/// The same of an `Intent` of 3,000 references to one long name, 591,112.
+/// The same of an `Intent` of 3,000 references to one long name, 592,184.
 const INTENT_BOUND: usize = 0x9_8000;
 
-/// The same of 16 nested forms sharing one large category dictionary, 3,925,989.
+/// The same of 16 nested forms sharing one large category dictionary, 3,916,188.
 const CATEGORY_BOUND: usize = 0x3F_0000;
 
 /// The decoded limit of the pages that copy one large object many times: 16 MiB.
 const COPIES_LIMIT: u64 = 0x100_0000;
 
 /// Most bytes rendering 20 nested knockout groups of text, each widened by a clip inside `BT`, may hold at once at
-/// 10,000 pixels wide, just above the 5,254,193 measured.
-const KNOCKOUT_BOUND: usize = 0x54_0000;
+/// 10,000 pixels wide, just above the 3,944,670 measured.
+const KNOCKOUT_BOUND: usize = 0x3F_0000;
 
 /// Most bytes rendering the page of 100 JPX images, each with an ICC profile, may hold at once under [`ICC_LIMIT`],
-/// just above the 7,124,260 measured.
+/// just above the 7,113,937 measured.
 const ICC_BOUND: usize = 0x70_0000;
 
 /// The decoded limit of the page of 100 JPX images, each with an ICC profile: 16 MiB.
 const ICC_LIMIT: u64 = 0x100_0000;
 
 /// Most bytes rendering the page of a held ON set and a JPX image may hold at once under a limit of 62,000,000, just
-/// above the 37,757,805 measured.
+/// above the 37,758,845 measured.
 const LAYERS_BOUND: usize = 0x250_0000;
 
 /// Most bytes rendering a page whose resources or group hold one token of 16 MiB may hold at once under a limit of
-/// 1 MiB, just above the 775,986 measured.
+/// 1 MiB, just above the 776,602 measured.
 const TOKEN_BOUND: usize = 0xC_8000;
 
-/// Most bytes rendering 15 nested Type 3 fonts at 25 megapixels may hold at once, just above the 5,005,495 measured.
-const NESTED_TEXT_BOUND: usize = 0x50_0000;
+/// Most bytes rendering 15 nested Type 3 fonts at 25 megapixels may hold at once, just above the 4,564,605 measured.
+const NESTED_TEXT_BOUND: usize = 0x49_0000;
 
 /// Most bytes rendering 200,000 distinct mesh shadings in forms, empty or damaged, may hold at once at fit 64: just above the
-/// 1,271,372 measured for the same page of plain shading dictionaries (1,107,029 measured for the meshes).
+/// 1,262,873 measured for the same page of plain shading dictionaries (1,108,387 and 1,125,752 for the meshes).
 const MESHES_BOUND: usize = 0x14_0000;
 
 /// The head of a type 4 shading of 8-bit flags, coordinates and grey.
@@ -111,11 +111,11 @@ const MESH_HEAD: &str = "/ShadingType 4 /ColorSpace /DeviceGray /BitsPerCoordina
                          /Decode [0 100 0 100 0 1]";
 
 /// Most bytes rendering a progressive JPEG of 64 scans behind 15 Flate stages may hold at once under a decoded limit of
-/// 4,000,000: the limit and its caches, about 6 MB (2,326,371 measured).
+/// 4,000,000: the limit and its caches, about 6 MB (2,332,234 measured).
 const SCANS_BOUND: usize = 0x60_0000;
 
 /// Most bytes rendering the page of a progressive JPEG behind 15 Flate stages with a soft mask of the same may hold at once
-/// under [`TWO_SCANS_LIMIT`]: the limit and its caches (39,952,159 measured).
+/// under [`TWO_SCANS_LIMIT`]: the limit and its caches (40,036,022 measured).
 const TWO_SCANS_BOUND: usize = 70_254_592;
 
 /// A decoded limit that one such JPEG decoder fits within and two do not.
@@ -129,21 +129,21 @@ const FONT_NAMES_BOUND: usize = 0x2C0_0000;
 const FONT_NAMES_LIMIT: u64 = 0x280_0000;
 
 /// Most bytes rendering 30 nested forms reached by names of 500,000 bytes may hold at once under
-/// [`DO_NAMES_LIMIT`]: the limit, its caches and room for what is read before it is counted (35,501,660 measured).
+/// [`DO_NAMES_LIMIT`]: the limit, its caches and room for what is read before it is counted (35,503,388 measured).
 const DO_NAMES_BOUND: usize = 0x240_0000;
 
 /// The decoded limit of the page of 30 nested forms reached by long names: 32 MiB.
 const DO_NAMES_LIMIT: u64 = 0x200_0000;
 
 /// Most bytes rendering 30 nested forms, each with a string of 900,000 bytes left among its operands, may hold at once
-/// under [`STRINGS_LIMIT`]: the limit, its caches and room for what is read before it is counted (20,190,749 measured).
+/// under [`STRINGS_LIMIT`]: the limit, its caches and room for what is read before it is counted (20,192,957 measured).
 const STRINGS_BOUND: usize = 0x140_0000;
 
 /// The decoded limit of the page of 30 nested forms each with a long string left: 16 MiB.
 const STRINGS_LIMIT: u64 = 0x100_0000;
 
 /// Most bytes rendering 31 nested forms each behind 16 Flate stages may hold at once under [`STAGES_LIMIT`]: the limit
-/// and its caches (2,813,237 measured, 2,583,857 damaged).
+/// and its caches (2,818,645 measured, 2,589,265 damaged).
 const STAGES_BOUND: usize = 0x30_0000;
 
 /// The decoded limit of the page of 31 nested forms behind 16 Flate stages each: 1 MiB.
@@ -151,22 +151,22 @@ const STAGES_LIMIT: u64 = 0x10_0000;
 
 /// Most bytes rendering 31 nested forms each behind a predictor of 4 MiB rows may hold at once under
 /// [`PREDICTORS_LIMIT`], or the same of an object stream or an inline image behind 16 or 15 such stages, or of an inline
-/// image's DCT data behind one: the limit and its caches (6,344,470 and 13,970,219 measured; 216,984, 103,271 and
-/// 15,782,156).
+/// image's DCT data behind one: the limit and its caches (6,344,718 and 13,970,747 measured; 217,384, 103,599 and
+/// 15,782,308).
 const PREDICTORS_BOUND: usize = 0x120_0000;
 
 /// The decoded limit of the page of 31 nested forms behind a predictor each: 16 MiB.
 const PREDICTORS_LIMIT: u64 = 0x100_0000;
 
 /// Most bytes rendering a page of an object stream of 131,073 members may hold at once under [`MEMBERS_LIMIT`]: the
-/// limit and its caches (2,976,162 measured).
+/// limit and its caches (3,032,466 measured).
 const MEMBERS_BOUND: usize = 0x30_0000;
 
 /// The decoded limit of the page of an object stream of 131,073 members: 1 MiB.
 const MEMBERS_LIMIT: u64 = 0x10_0000;
 
 /// Most bytes rendering a page whose cross-reference stream declares 36 bytes but decodes to 100 MB may hold at once at the
-/// default limits: about the 373,721 of the same page without the excess, as main reads it by streaming (375,169
+/// default limits: about the 365,409 of the same page without the excess, as main reads it by streaming (365,361
 /// measured).
 const LONG_SECTION_BOUND: usize = 0x10_0000;
 
@@ -182,13 +182,13 @@ const FONT_LIMIT: u64 = 0x400_0000;
 /// The one-code ranges that cut the `CMap`'s range of every code, 262,143.
 const CUTS: u32 = 0x0003_FFFF;
 
-/// Most bytes rendering a page of one large object may hold at once at the default limits, just above the 218,610
-/// and 221,404 measured.
+/// Most bytes rendering a page of one large object may hold at once at the default limits, just above the 209,290
+/// and 213,776 measured.
 const OBJECT_BOUND: usize = 229_376;
 
 /// Most bytes rendering a page of 4,096 saved graphics states may hold at once at the default limits, just above the
-/// 4,161,261 and 3,246,139 measured.
-const STATE_BOUND: usize = 4_325_376;
+/// 3,983,066 and 2,843,705 measured.
+const STATE_BOUND: usize = 0x40_0000;
 
 /// The page's side in points, and in pixels at the default resolution.
 const SIDE: u16 = 5_000;

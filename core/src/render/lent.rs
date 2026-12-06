@@ -4,6 +4,7 @@
 use alloc::collections::BTreeMap;
 use alloc::rc::{Rc, Weak};
 use core::cell::{Ref, RefCell, RefMut};
+use core::ptr;
 
 use crate::PdfError;
 use crate::render::job::Job;
@@ -37,15 +38,18 @@ pub(crate) trait Clear {
 }
 
 /// Entries that give way.
-trait Yield {
-    /// Drops them, unless they are in use this moment.
-    fn give_way(&self);
+pub(crate) trait Yield {
+    /// Drops them, unless they are in use this moment, in `job`.
+    fn give_way(&self, job: &Job<'_>);
 }
 
 /// What is lent, seen without holding it.
 trait Alive {
     /// Whether it is still held.
     fn alive(&self) -> bool;
+
+    /// Where it is.
+    fn at(&self) -> *const ();
 }
 
 impl<T> Alive for Weak<T>
@@ -54,6 +58,10 @@ where
 {
     fn alive(&self) -> bool {
         self.strong_count() > 0
+    }
+
+    fn at(&self) -> *const () {
+        self.as_ptr().cast()
     }
 }
 
@@ -85,7 +93,7 @@ impl<T> Yield for RefCell<T>
 where
     T: Clear,
 {
-    fn give_way(&self) {
+    fn give_way(&self, _job: &Job<'_>) {
         if let Ok(mut entries) = self.try_borrow_mut() {
             entries.clear();
         }
@@ -117,9 +125,25 @@ impl Lent<'_> {
         job.objects.drop_containers();
         self.yielding.retain(|entries| entries.strong_count() > 0);
         for entries in self.yielding.iter().filter_map(Weak::upgrade) {
-            entries.give_way();
+            entries.give_way(job);
         }
         self.swept(job)
+    }
+
+    /// Counts `item` no longer, as what holds it now counts it.
+    pub(crate) fn hand_over<T>(&mut self, item: &T)
+    where
+        T: ?Sized,
+    {
+        let at = ptr::from_ref(item).cast::<()>();
+        if let Some(place) = self
+            .items
+            .iter()
+            .position(|known| ptr::eq(known.0.at(), at))
+        {
+            let (_, bytes) = self.items.swap_remove(place);
+            self.alive = self.alive.saturating_sub(bytes);
+        }
     }
 
     /// Recounts what is alive, now, as something held was given up.
@@ -159,14 +183,17 @@ impl Lent<'_> {
             self.swept(job)?;
             self.yielding.retain(|entries| entries.strong_count() > 0);
             if self.alive.saturating_add(bytes) > limit {
-                // What is kept for reuse is made again instead; the object streams kept leave
-                // their room.
-                let before = job.objects.containers();
+                // What is kept for reuse is made again instead; the object streams kept and what
+                // the save's changes hold leave their room.
+                let (before, held) = (job.objects.containers(), job.objects.holding());
                 job.objects.drop_containers();
-                limit = limit.saturating_add(before.saturating_sub(job.objects.containers()));
                 for entries in self.yielding.iter().filter_map(Weak::upgrade) {
-                    entries.give_way();
+                    entries.give_way(job);
                 }
+                let freed = before.saturating_sub(job.objects.containers());
+                limit = limit
+                    .saturating_add(freed)
+                    .saturating_add(held.saturating_sub(job.objects.holding()));
                 self.swept(job)?;
             }
             if self.alive.saturating_add(bytes) > limit {
@@ -195,8 +222,13 @@ where
     pub(crate) fn offer(&mut self, job: &Job<'doc>) {
         if !self.offered {
             let entries: Rc<dyn Yield + 'doc> = Rc::<RefCell<T>>::clone(&self.entries);
-            job.lent.borrow_mut().yielding.push(Rc::downgrade(&entries));
+            offer(job, &entries);
             self.offered = true;
         }
     }
+}
+
+/// Offers `entries` to `job`, so that they give way when room is needed.
+pub(crate) fn offer<'doc>(job: &Job<'doc>, entries: &Rc<dyn Yield + 'doc>) {
+    job.lent.borrow_mut().yielding.push(Rc::downgrade(entries));
 }

@@ -4,15 +4,22 @@ extern crate alloc;
 
 #[path = "conformance/decode.rs"]
 mod decode;
+#[path = "conformance/lzw.rs"]
+mod lzw;
+#[path = "conformance/optimize.rs"]
+mod optimize;
 #[path = "conformance/redact.rs"]
 mod redact;
 #[path = "conformance/render.rs"]
 mod render;
+#[path = "conformance/sfnt.rs"]
+mod sfnt;
 
 use alloc::collections::BTreeSet;
 use alloc::sync::Arc;
 use core::fmt::Write as _;
 use core::mem;
+use core::sync::atomic::{AtomicU64, Ordering};
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs;
@@ -54,17 +61,26 @@ const CIPHERS: [(Cipher, &str); 4] = [
 ];
 
 /// Each `color_space=` value.
-const COLOR_SPACES: [(ColorSpace, &str); 1] = [(ColorSpace::Gray, "Gray")];
+const COLOR_SPACES: [(ColorSpace, &str); 3] = [
+    (ColorSpace::Cmyk, "Cmyk"),
+    (ColorSpace::Gray, "Gray"),
+    (ColorSpace::Rgb, "Rgb"),
+];
 
 /// The keys without a value.
-const FLAGS: [&str; 7] = [
+const FLAGS: [&str; 12] = [
     "allow_loss",
     "break_signatures",
     "cancel",
     "decode",
+    "filter",
     "ignore_orientation",
+    "inflate",
     "saved",
+    "sfnt_checksums",
+    "sha256",
     "strict",
+    "unlzw",
 ];
 
 /// Each `format=` value.
@@ -103,8 +119,13 @@ const OPEN: [&str; 5] = [
 ];
 
 /// Each `optimizations=` value.
-const OPTIMIZATIONS: [(Optimization, &str); 1] =
-    [(Optimization::CompressStreams, "CompressStreams")];
+const OPTIMIZATIONS: [(Optimization, &str); 5] = [
+    (Optimization::CompressStreams, "CompressStreams"),
+    (Optimization::Deduplicate, "Deduplicate"),
+    (Optimization::Linearize, "Linearize"),
+    (Optimization::ObjectStreams, "ObjectStreams"),
+    (Optimization::SubsetFonts, "SubsetFonts"),
+];
 
 /// Each permission's name.
 const PERMISSIONS: [(Permission, &str); 7] = [
@@ -117,14 +138,16 @@ const PERMISSIONS: [(Permission, &str); 7] = [
     (Permission::PrintHighQuality, "PrintHighQuality"),
 ];
 
-/// Each `read=` value of `draw_image`.
-const READS: [&str; 10] = [
+/// Each `read=` value of `draw_image` and `image`.
+const READS: [&str; 12] = [
     "bits",
     "color_space",
     "decode",
     "filter",
     "icc_sha256",
+    "mask_raw_sha256",
     "mask_samples_sha256",
+    "mask_size",
     "matrix",
     "raw_sha256",
     "samples_sha256",
@@ -221,6 +244,10 @@ const SAVE: [&str; 15] = [
     "version",
 ];
 
+/// A saved render case, passing when it expects `same`.
+const SAVED_RENDER: &str =
+    "render_bytes\ttests/corpus/optimize/objects.pdf\tsaved\toptimizations=ObjectStreams";
+
 /// The split options' keys.
 const SPLIT: [&str; 4] = ["allow_loss", "by", "count", "starts"];
 
@@ -238,12 +265,16 @@ const STANDARDS: [(Standard, &str); 1] = [(Standard::PdfA2B, "PdfA2B")];
 /// A case's arguments after its path.
 #[derive(Debug, Default)]
 struct Case {
+    /// `cancel` (0) or `cancel=N`: the progress calls let through.
+    cancel: Option<u64>,
     /// `decode`.
     decode: bool,
     /// `x=`, `y=`, `width=`, `height=`, `ignore_orientation`, `format=`, `frame=`, `opacity=`.
     draw: DrawImageOptions,
     /// `draws=`: how many times to draw; 0 means 1.
     draws: u32,
+    /// `find=`.
+    find: Vec<u8>,
     /// `id=`.
     id: ObjectId,
     /// `index=`.
@@ -256,6 +287,8 @@ struct Case {
     kind: Boundary,
     /// `mask=`.
     mask: Option<String>,
+    /// `name=`.
+    name: String,
     /// `on=`.
     on: Option<String>,
     /// `page_width=`, `page_height=`.
@@ -270,6 +303,8 @@ struct Case {
     path: String,
     /// The limits, when any is given.
     policy: Option<ResourcePolicyOptions>,
+    /// `prefix=`.
+    prefix: Vec<u8>,
     /// `read=`.
     read: String,
     /// The save options.
@@ -282,8 +317,16 @@ struct Case {
     strict: bool,
 }
 
-/// A progress callback that cancels at its first call.
-struct Cancel;
+/// A progress callback that returns false after `allowed` calls, on more done than a known total, or, when it
+/// keeps the most done, on less.
+struct After {
+    /// The calls let through.
+    allowed: u64,
+    /// The calls so far.
+    calls: AtomicU64,
+    /// The most done so far, kept for a save.
+    most: Option<AtomicU64>,
+}
 
 /// Why a case gives no value: a library error, whose code is the value, or a fault of the case.
 #[derive(Debug)]
@@ -309,21 +352,46 @@ enum Object {
     Reference(ObjectId),
 }
 
+impl After {
+    /// A callback letting `allowed` calls through.
+    const fn new(allowed: u64) -> Self {
+        Self {
+            allowed,
+            calls: AtomicU64::new(0),
+            most: None,
+        }
+    }
+
+    /// A callback for a save letting `allowed` calls through, none with less done than one before.
+    const fn onward(allowed: u64) -> Self {
+        Self {
+            allowed,
+            calls: AtomicU64::new(0),
+            most: Some(AtomicU64::new(0)),
+        }
+    }
+}
+
 impl From<PdfError> for Failure {
     fn from(error: PdfError) -> Self {
         Self::Pdf(error)
     }
 }
 
-impl Progress for Cancel {
+impl Progress for After {
     fn update(&self, done: u64, total: u64) -> bool {
-        let _: (u64, u64) = (done, total);
-        false
+        let fell = self
+            .most
+            .as_ref()
+            .is_some_and(|most| most.fetch_max(done, Ordering::Relaxed) > done);
+        self.calls.fetch_add(1, Ordering::Relaxed) < self.allowed
+            && (total == 0 || done <= total)
+            && !fell
     }
 }
 
-/// Fails unless `case` combines its keys as `family` allows: save options only with `saved`, split options only
-/// with `part=`, and not both.
+/// Fails unless `case` combines its keys as `family` allows: save options only with `saved` or `part=`, split
+/// options only with `part=`, and not `saved` and `part=`.
 fn combine(operation: &str, family: &str, case: &Case) -> Result<(), String> {
     let has = |key: &str| case.seen.iter().any(|seen| seen == key);
     if !matches!(
@@ -334,12 +402,12 @@ fn combine(operation: &str, family: &str, case: &Case) -> Result<(), String> {
         let part = has("part");
         let lone = |keys: &[&str]| keys.iter().any(|&key| key != "allow_loss" && has(key));
         if saved && part
-            || lone(&SAVE) && !saved
+            || lone(&SAVE) && !saved && !part
             || lone(&SPLIT) && !part
             || has("allow_loss") && !saved && !part
         {
             return Err(format!(
-                "{operation}: save options need saved, split options part=, and not both"
+                "{operation}: save options need saved or part=, split options part=, and not both"
             ));
         }
     }
@@ -399,7 +467,7 @@ fn call(operation: &str, args: &[&str], expected: &str) -> Result<String, String
         "insert_blank_page" if relative == "-" => inserted(&case),
         "insert_blank_page" => return Err(format!("{operation} takes the path -")),
         "draw_image" => drawn(relative, &case),
-        _ => perform(family, &case, source(relative, file)?),
+        _ => perform(family, &case, source(relative, file)?, expected),
     };
     match result {
         Ok(value) => Ok(value),
@@ -461,12 +529,18 @@ fn drawn(path: &str, case: &Case) -> Result<String, Failure> {
         let page = document.insert_blank_page(&case.page)?;
         (document, page)
     };
+    if !READS.contains(&case.read.as_str()) {
+        return Err(Failure::Case(format!(
+            "draw_image cannot read {}",
+            case.read
+        )));
+    }
     let image = from_bytes(path)?;
     let mask = case.mask.as_deref().map(from_bytes).transpose()?;
     for _ in 0..case.draws.max(1) {
         page.draw_image(&image, mask.as_ref(), None, &case.draw)?;
     }
-    let saved = reopen(twice(&document, &SaveOptions::default(), false)?, case)?;
+    let saved = reopen(twice(&document, &SaveOptions::default(), None)?, case)?;
     image_read(&saved, case.index, &case.read)
 }
 
@@ -539,38 +613,39 @@ fn icc(document: &Document, value: Option<Object>) -> Result<Option<ObjectId>, F
 
 /// What `read` gives of the image the last `Do` paints on kid `index` of `document`'s root page tree node.
 fn image_read(document: &Document, index: u32, read: &str) -> Result<String, Failure> {
-    let catalog = object_at(document, document.catalog()?)?;
-    let pages = resolve(document, entry(catalog, "Pages"))?;
-    let kid = match resolve(document, entry(pages, "Kids"))? {
-        Object::Array(items) => items
-            .into_iter()
-            .nth(usize::try_from(index).unwrap_or(usize::MAX)),
-        Object::Dictionary(_) | Object::Name(_) | Object::Other(_) | Object::Reference(_) => None,
-    };
-    let page = resolve(document, kid)?;
+    let page = kid(document, index)?;
     let (label, ctm) = painted(document, page.clone())?;
-    let resources = resolve(document, entry(page, "Resources"))?;
-    let id = match entry(resolve(document, entry(resources, "XObject"))?, &label) {
-        Some(Object::Reference(id)) => Some(id),
-        Some(Object::Array(_) | Object::Dictionary(_) | Object::Name(_) | Object::Other(_))
-        | None => None,
-    }
-    .ok_or_else(|| Failure::Case(format!("no XObject /{label} on the page")))?;
+    let id = xobject(document, page, &label)?;
+    image_value(document, id, read, Some(&ctm))
+}
+
+/// What `read` gives of the image `id`; `matrix` is `ctm`, which only a drawn image has.
+fn image_value(
+    document: &Document,
+    id: ObjectId,
+    read: &str,
+    ctm: Option<&str>,
+) -> Result<String, Failure> {
     let image = object_at(document, id)?;
     if !matches!(entry(image.clone(), "Subtype"), Some(Object::Name(subtype)) if subtype == "Image")
     {
-        return Err(Failure::Case(format!("/{label} is not an image XObject")));
+        return Err(Failure::Case(format!(
+            "{} {} is not an image XObject",
+            id.number, id.generation
+        )));
     }
     let field = |key: &str| entry(image.clone(), key);
-    let digest = |found: Option<Object>| -> Result<String, Failure> {
+    let digest = |found: Option<Object>, decode: bool| -> Result<String, Failure> {
         match found {
-            Some(Object::Reference(at)) => Ok(sha256(&stream_bytes(document, at, true)?)),
+            Some(Object::Reference(at)) => Ok(sha256(&stream_bytes(document, at, decode)?)),
             Some(Object::Array(_) | Object::Dictionary(_) | Object::Name(_) | Object::Other(_))
             | None => Ok(String::from("none")),
         }
     };
     match read {
-        "matrix" => Ok(ctm),
+        "matrix" => ctm
+            .map(String::from)
+            .ok_or_else(|| Failure::Case(String::from("only a drawn image reads matrix"))),
         "decode" => match field("Decode") {
             Some(Object::Array(items)) => Ok(items
                 .into_iter()
@@ -592,8 +667,47 @@ fn image_read(document: &Document, index: u32, read: &str) -> Result<String, Fai
         "filter" => filter(field("Filter")),
         "raw_sha256" => Ok(sha256(&stream_bytes(document, id, false)?)),
         "samples_sha256" => Ok(sha256(&stream_bytes(document, id, true)?)),
-        "mask_samples_sha256" => digest(field("SMask")),
-        _ => digest(icc(document, field("ColorSpace"))?.map(Object::Reference)),
+        "mask_samples_sha256" => digest(field("SMask"), true),
+        "mask_raw_sha256" => digest(field("SMask"), false),
+        "mask_size" => match field("SMask") {
+            Some(Object::Reference(at)) => {
+                let mask = object_at(document, at)?;
+                Ok(format!(
+                    "{} {}",
+                    number(entry(mask.clone(), "Width"))?,
+                    number(entry(mask, "Height"))?
+                ))
+            }
+            Some(Object::Array(_) | Object::Dictionary(_) | Object::Name(_) | Object::Other(_))
+            | None => Ok(String::from("none")),
+        },
+        _ => digest(
+            icc(document, field("ColorSpace"))?.map(Object::Reference),
+            true,
+        ),
+    }
+}
+
+/// Kid `index` of `document`'s root page tree node.
+fn kid(document: &Document, index: u32) -> Result<Object, Failure> {
+    let catalog = object_at(document, document.catalog()?)?;
+    let pages = resolve(document, entry(catalog, "Pages"))?;
+    let kid = match resolve(document, entry(pages, "Kids"))? {
+        Object::Array(items) => items
+            .into_iter()
+            .nth(usize::try_from(index).unwrap_or(usize::MAX)),
+        Object::Dictionary(_) | Object::Name(_) | Object::Other(_) | Object::Reference(_) => None,
+    };
+    resolve(document, kid)
+}
+
+/// The `XObject` `label` names in `page`'s resources.
+fn xobject(document: &Document, page: Object, label: &str) -> Result<ObjectId, Failure> {
+    let resources = resolve(document, entry(page, "Resources"))?;
+    match entry(resolve(document, entry(resources, "XObject"))?, label) {
+        Some(Object::Reference(id)) => Ok(id),
+        Some(Object::Array(_) | Object::Dictionary(_) | Object::Name(_) | Object::Other(_))
+        | None => Err(Failure::Case(format!("no XObject /{label} on the page"))),
     }
 }
 
@@ -603,7 +717,7 @@ fn inserted(case: &Case) -> Result<String, Failure> {
     for options in &case.pages {
         drop(document.insert_blank_page(options)?);
     }
-    let saved = reopen(twice(&document, &SaveOptions::default(), false)?, case)?;
+    let saved = reopen(twice(&document, &SaveOptions::default(), None)?, case)?;
     let mut boundary = BoundaryOptions::default();
     boundary.kind = Boundary::Media;
     let mut boxes = Vec::new();
@@ -620,7 +734,22 @@ fn keys(family: &str) -> Option<(Vec<&'static str>, &'static [&'static str])> {
     let (own, needs): (&[&str], &[&str]) = match family {
         "open" | "page_count" | "catalog" | "encryption" => (&[], &[]),
         "object" => (&["id", "path"], &[]),
-        "stream_data" => (&["id", "decode"], &["id"]),
+        "stream_data" => (
+            &[
+                "id",
+                "decode",
+                "filter",
+                "find",
+                "inflate",
+                "path",
+                "prefix",
+                "sfnt_checksums",
+                "sha256",
+                "unlzw",
+            ],
+            &[],
+        ),
+        "image" => (&["index", "name", "path", "read"], &["read"]),
         "page" | "rotation" => (&["index"], &["index"]),
         "boundary" => (&["index", "box"], &["index", "box"]),
         "warnings" | "dropped_warnings" => (&["id"], &[]),
@@ -638,7 +767,7 @@ fn keys(family: &str) -> Option<(Vec<&'static str>, &'static [&'static str])> {
             ],
             &["key"],
         ),
-        "save" => return Some(([OPEN.as_slice(), &SAVE].concat(), &[])),
+        "save" => return Some(([OPEN.as_slice(), &SAVE, &["read"]].concat(), &[])),
         "split" => return Some(([OPEN.as_slice(), &SPLIT].concat(), &[])),
         "insert_blank_page" => return Some((vec!["page"], &[])),
         "draw_image" => {
@@ -808,7 +937,8 @@ fn object_at(document: &Document, id: ObjectId) -> Result<Object, Failure> {
 }
 
 /// The object `path`, `/`-separated keys and array indices, reaches from the catalog through
-/// the references on the way; its last step must be a reference.
+/// the references on the way; its last step must be a reference, followed through references to
+/// references (7.3.10) eight at most.
 fn reached(document: &Document, path: &str) -> Result<ObjectId, Failure> {
     let missing = |step: &str| Failure::Case(format!("path {path}: no {step}"));
     let mut value = Object::Reference(document.catalog()?);
@@ -823,12 +953,16 @@ fn reached(document: &Document, path: &str) -> Result<ObjectId, Failure> {
         }
         .ok_or_else(|| missing(step))?;
     }
-    match value {
-        Object::Reference(id) => Ok(id),
-        Object::Array(_) | Object::Dictionary(_) | Object::Name(_) | Object::Other(_) => {
-            Err(missing("reference at its end"))
-        }
+    let Object::Reference(mut id) = value else {
+        return Err(missing("reference at its end"));
+    };
+    for _hop in 0_u8..8_u8 {
+        let Object::Reference(next) = object_at(document, id)? else {
+            break;
+        };
+        id = next;
     }
+    Ok(id)
 }
 
 /// Opens `source` with `case`'s options.
@@ -846,8 +980,11 @@ fn parse(operation: &str, takes: &[&str], args: &[&str]) -> Result<Case, String>
     for &arg in args {
         let (key, value) = arg.split_once('=').unwrap_or((arg, ""));
         let bad = || format!("{operation}: bad argument '{arg}'");
+        // `cancel=N` is `cancel` letting N progress calls through.
+        let counted =
+            key == "cancel" && !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit());
         if !takes.contains(&key)
-            || FLAGS.contains(&key) == arg.contains('=')
+            || FLAGS.contains(&key) == arg.contains('=') && !counted
             || key != "page" && case.seen.iter().any(|seen| seen == key)
         {
             return Err(bad());
@@ -905,17 +1042,36 @@ fn parse_object<'tokens>(
     }
 }
 
-/// Opens `source` with `case`'s options, performs `family`, after `saved` or `part=` on the saved document.
-fn perform(family: &str, case: &Case, source: Result<Source, PdfError>) -> Result<String, Failure> {
+/// Opens `source` with `case`'s options, performs `family`, after `saved` or `part=` on the document saved with its
+/// save options. Without rendering, a save that needs it must fail `CapabilityMissing` with the document unchanged,
+/// and gives `expected`.
+fn perform(
+    family: &str,
+    case: &Case,
+    source: Result<Source, PdfError>,
+    expected: &str,
+) -> Result<String, Failure> {
     let document = open(&source?, case)?;
     if case.seen.iter().any(|key| key.starts_with("set_")) {
         document.set_info_dictionary(&case.info)?;
     }
+    let saving = family == "save" || has(case, "saved") || has(case, "part");
+    if saving && !cfg!(feature = "rendering") && optimize::needs_rendering(&case.save) {
+        return optimize::without_rendering(&document, &case.save, expected);
+    }
     match family {
+        "save" if has(case, "read") => {
+            return match case.read.as_str() {
+                "size" => optimize::size(&document, &case.save),
+                "layout" => optimize::layout(&twice(&document, &case.save, None)?),
+                other => Err(Failure::Case(format!("save cannot read {other}"))),
+            };
+        }
         "save" => {
             let sink = Sink::in_memory(&MemorySinkOptions::default())?;
-            let stop: &dyn Progress = &Cancel;
-            let report = document.save(&sink, has(case, "cancel").then_some(stop), &case.save)?;
+            let counted = case.cancel.map(After::onward);
+            let stop = counted.as_ref().map(|after| -> &dyn Progress { after });
+            let report = document.save(&sink, stop, &case.save)?;
             return Ok(if report.broken_signatures.is_empty() {
                 String::from("ok")
             } else {
@@ -937,20 +1093,28 @@ fn perform(family: &str, case: &Case, source: Result<Source, PdfError>) -> Resul
         _ => {}
     }
     if has(case, "saved") {
-        let bytes = twice(&document, &case.save, has(case, "cancel"))?;
+        let bytes = twice(&document, &case.save, case.cancel)?;
         return inspect(family, case, &reopen(bytes, case)?);
     }
     if let Some(index) = case.part {
-        let parts = document.split(&case.split)?;
-        let missing = || Failure::Case(format!("no part {index}"));
-        for _ in 0..index {
-            drop(parts.next()?.ok_or_else(missing)?);
-        }
-        let part = parts.next()?.ok_or_else(missing)?;
-        let bytes = twice(&part, &SaveOptions::default(), false)?;
+        let part = picked(&document, case, index)?;
+        let mut options = case.save.clone();
+        // There it is the split's.
+        options.allow_loss = false;
+        let bytes = twice(&part, &options, None)?;
         return inspect(family, case, &reopen(bytes, case)?);
     }
     inspect(family, case, &document)
+}
+
+/// Part `index` of `document` split as `case` says.
+fn picked(document: &Document, case: &Case, index: u32) -> Result<Document, Failure> {
+    let parts = document.split(&case.split)?;
+    let missing = || Failure::Case(format!("no part {index}"));
+    for _ in 0..index {
+        drop(parts.next()?.ok_or_else(missing)?);
+    }
+    parts.next()?.ok_or_else(missing)
 }
 
 /// Reads `family`'s value of `document`.
@@ -974,13 +1138,19 @@ fn inspect(family: &str, case: &Case, document: &Document) -> Result<String, Fai
             }
             Ok(document.object(&options)?)
         }
-        "stream_data" => {
-            let bytes = stream_data(document, case, case.decode)?;
-            Ok(if bytes.is_empty() {
-                String::from("empty")
-            } else {
-                hex(&bytes)
-            })
+        "stream_data" => streamed(document, case),
+        "image" => {
+            if !READS.contains(&case.read.as_str()) {
+                return Err(Failure::Case(format!("image cannot read {}", case.read)));
+            }
+            let id = match (has(case, "name"), has(case, "path")) {
+                (true, false) => xobject(document, kid(document, case.index)?, &case.name)?,
+                (false, true) => reached(document, &case.path)?,
+                (true, true) | (false, false) => {
+                    return Err(Failure::Case(String::from("image takes name= or path=")));
+                }
+            };
+            image_value(document, id, &case.read, None)
         }
         "page" => document
             .page(&page)
@@ -1082,15 +1252,16 @@ fn round(value: f64) -> String {
     }
 }
 
-/// Saves `document` to memory with `options`, cancelling at the first progress when `cancel`.
+/// Saves `document` to memory with `options`, letting `cancel` progress calls through when given.
 fn save_bytes(
     document: &Document,
     options: &SaveOptions,
-    cancel: bool,
+    cancel: Option<u64>,
 ) -> Result<Vec<u8>, PdfError> {
     let sink = Sink::in_memory(&MemorySinkOptions::default())?;
-    let stop: &dyn Progress = &Cancel;
-    drop(document.save(&sink, cancel.then_some(stop), options)?);
+    let counted = cancel.map(After::onward);
+    let stop = counted.as_ref().map(|after| -> &dyn Progress { after });
+    drop(document.save(&sink, stop, options)?);
     sink.take_bytes()
 }
 
@@ -1168,11 +1339,24 @@ fn set(case: &mut Case, key: &str, value: &str) -> Option<()> {
         "mask" => case.mask = text(),
         "on" => case.on = text(),
         "read" => {
-            READS.contains(&value).then_some(())?;
+            (READS.contains(&value) || matches!(value, "layout" | "size")).then_some(())?;
             case.read = String::from(value);
         }
-        // `saved`, `cancel`: their presence in `seen`.
-        "saved" | "cancel" => {}
+        "name" => case.name = String::from(value),
+        "find" | "prefix" => {
+            let pairs = !value.is_empty() && value.len().is_multiple_of(2);
+            let bytes = unhex(value)
+                .filter(|_found| pairs && value.bytes().all(|byte| byte.is_ascii_hexdigit()))?;
+            if key == "find" {
+                case.find = bytes;
+            } else {
+                case.prefix = bytes;
+            }
+        }
+        "cancel" if value.is_empty() => case.cancel = Some(0),
+        "cancel" => case.cancel = Some(value.parse().ok()?),
+        // Their presence in `seen`.
+        "saved" | "filter" | "inflate" | "sfnt_checksums" | "sha256" | "unlzw" => {}
         _ => set_save(&mut case.save, key, value)?,
     }
     Some(())
@@ -1324,6 +1508,95 @@ fn stream_bytes(document: &Document, id: ObjectId, decode: bool) -> Result<Vec<u
 /// The data of `case`'s stream, decoded when `decode`, through an in-memory sink.
 fn stream_data(document: &Document, case: &Case, decode: bool) -> Result<Vec<u8>, PdfError> {
     stream_bytes(document, case.id, decode)
+}
+
+/// What `stream_data` gives of the stream `id=` or `path=` reaches: its `Filter` names with `filter`; else its stored
+/// data, decoded by the library with `decode`, inflated by the runner with `inflate` (RFC 1950, RFC 1951) or
+/// LZW-decoded by it with `unlzw` (ISO 32000-2:2020, 7.4.4.2), as hex, with `sha256` its SHA-256 as hex, with
+/// `sfnt_checksums` whether its checksums balance, or with `find=` `present` or `absent` as it holds those bytes or
+/// not, with `prefix=` as it begins with them.
+fn streamed(document: &Document, case: &Case) -> Result<String, Failure> {
+    let id = match (has(case, "id"), has(case, "path")) {
+        (true, false) => case.id,
+        (false, true) => reached(document, &case.path)?,
+        (true, true) | (false, false) => {
+            return Err(Failure::Case(String::from(
+                "stream_data takes id= or path=",
+            )));
+        }
+    };
+    let inflate = has(case, "inflate");
+    let unlzw = has(case, "unlzw");
+    if has(case, "filter") {
+        if case.decode
+            || inflate
+            || unlzw
+            || has(case, "find")
+            || has(case, "prefix")
+            || has(case, "sfnt_checksums")
+            || has(case, "sha256")
+        {
+            return Err(Failure::Case(String::from("filter reads no data")));
+        }
+        return filter(entry(object_at(document, id)?, "Filter"));
+    }
+    if [case.decode, inflate, unlzw]
+        .iter()
+        .filter(|&&given| given)
+        .count()
+        > 1
+    {
+        return Err(Failure::Case(String::from(
+            "one of decode, inflate and unlzw",
+        )));
+    }
+    let stored = stream_bytes(document, id, case.decode)?;
+    let bytes = if inflate {
+        decode::inflate(&stored).map_err(|why| Failure::Case(format!("inflate: {why}")))?
+    } else if unlzw {
+        lzw::unlzw(&stored).map_err(|why| Failure::Case(format!("unlzw: {why}")))?
+    } else {
+        stored
+    };
+    let ways = ["find", "prefix", "sha256"]
+        .iter()
+        .filter(|&&way| has(case, way))
+        .count();
+    if has(case, "sfnt_checksums") {
+        if ways > 0 {
+            return Err(Failure::Case(String::from(
+                "sfnt_checksums reads no other way",
+            )));
+        }
+        return Ok(sfnt::checksums(&bytes));
+    }
+    if ways > 1 {
+        return Err(Failure::Case(String::from(
+            "one of find, prefix and sha256",
+        )));
+    }
+    if has(case, "sha256") {
+        return Ok(sha256(&bytes));
+    }
+    let found = if has(case, "find") {
+        Some(
+            bytes
+                .windows(case.find.len())
+                .any(|window| window == case.find.as_slice()),
+        )
+    } else if has(case, "prefix") {
+        Some(bytes.starts_with(&case.prefix))
+    } else {
+        None
+    };
+    if let Some(present) = found {
+        return Ok(String::from(if present { "present" } else { "absent" }));
+    }
+    Ok(if bytes.is_empty() {
+        String::from("empty")
+    } else {
+        hex(&bytes)
+    })
 }
 
 /// The bytes of a string token: hexadecimal or literal (ISO 32000-2:2020, 7.3.4).
@@ -1479,7 +1752,11 @@ fn tokens(syntax: &str) -> Vec<String> {
 }
 
 /// Saves `document` twice to memory; the bytes, or a failure unless both saves give the same.
-fn twice(document: &Document, options: &SaveOptions, cancel: bool) -> Result<Vec<u8>, Failure> {
+fn twice(
+    document: &Document,
+    options: &SaveOptions,
+    cancel: Option<u64>,
+) -> Result<Vec<u8>, Failure> {
     let first = save_bytes(document, options, cancel)?;
     if save_bytes(document, options, cancel)? == first {
         Ok(first)
@@ -1700,4 +1977,20 @@ fn crlf_suite_matches_lf() -> Result<(), String> {
         "s.tsv",
         "# c\r\nheader_version\ttests/corpus/header/version-1.7.pdf\t1.7\r\n",
     )])
+}
+
+/// A saved render case expecting an error code fails when the save succeeds, as the same case expecting `same` shows;
+/// without rendering every render case passes on `CapabilityMissing`.
+#[cfg(feature = "rendering")]
+#[test]
+fn saved_render_expecting_a_code_fails() -> Result<(), String> {
+    run(&[("s.tsv", &format!("{SAVED_RENDER}\tsame\n"))])?;
+    rejects(&format!("{SAVED_RENDER}\tLimitExceeded\n"))
+}
+
+/// A saved render case with a malformed expected value fails, as the same case expecting `same` shows.
+#[test]
+fn saved_render_with_a_bad_expected_value_fails() -> Result<(), String> {
+    run(&[("s.tsv", &format!("{SAVED_RENDER}\tsame\n"))])?;
+    rejects(&format!("{SAVED_RENDER}\tsmae\n"))
 }

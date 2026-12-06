@@ -24,7 +24,7 @@ use crate::{ErrorCode, PdfError};
 const EDGES: [[usize; 4]; 4] = [[0, 11, 10, 9], [3, 4, 5, 6], [0, 1, 2, 3], [9, 8, 7, 6]];
 
 /// Where each point of a patch is in its net, across u and across v, in the stream's order.
-const NET: [(usize, usize); 16] = [
+pub(crate) const NET: [(usize, usize); 16] = [
     (0, 0),
     (0, 1),
     (0, 2),
@@ -147,6 +147,20 @@ struct Place {
     above: i64,
     /// The denominator.
     below: i64,
+}
+
+/// The bits of each number of a mesh's data, and the vertices of a row in type 5, as the renderer
+/// reads them (8.7.4.5.5 to 8.7.4.5.8).
+#[derive(Clone, Copy)]
+pub(crate) struct Widths {
+    /// The bits of a component.
+    pub component: u32,
+    /// The bits of a coordinate.
+    pub coordinate: u32,
+    /// The bits of a flag; none in type 5.
+    pub flag: u32,
+    /// The vertices of a row in type 5.
+    pub row: usize,
 }
 
 /// The reading of one mesh.
@@ -308,61 +322,17 @@ impl Layout {
         if !matches!(*owner, Object::Stream(..)) || values > VALUES {
             return Err(broken());
         }
-        let whole = |key: &[u8]| -> Result<i64, PdfError> {
-            Fixed::from_object(data::entry(job, owner, key)?.value())
-                .map(Fixed::floor)
-                .ok_or_else(broken)
-        };
-        let coordinate = u32::try_from(whole(b"BitsPerCoordinate")?)
-            .ok()
-            .filter(|found| matches!(*found, 1 | 2 | 4 | 8 | 12 | 16 | 24 | 32))
-            .ok_or_else(broken)?;
-        let component = u32::try_from(whole(b"BitsPerComponent")?)
-            .ok()
-            .filter(|found| matches!(*found, 1 | 2 | 4 | 8 | 12 | 16))
-            .ok_or_else(broken)?;
-        let (mut flag, mut per_row) = (0, 0);
-        if kind == 5 {
-            per_row = usize::try_from(whole(b"VerticesPerRow")?)
-                .ok()
-                .filter(|found| *found >= 2)
-                .ok_or_else(broken)?;
-            let held = per_row.saturating_mul(values.saturating_add(2));
-            if held > ROW {
-                return Err(job.capped());
-            }
-        } else {
-            flag = u32::try_from(whole(b"BitsPerFlag")?)
-                .ok()
-                .filter(|found| matches!(*found, 2 | 4 | 8))
-                .ok_or_else(broken)?;
-        }
-        let listed = data::entry(job, owner, b"Decode")?;
-        let wanted = values.saturating_add(2);
-        let items = data::items(listed.value()).ok_or_else(broken)?;
-        let (pairs, odd) = items.as_chunks::<2>();
-        if pairs.len() < wanted {
-            return Err(broken());
-        }
-        if pairs.len() > wanted || !odd.is_empty() {
-            job.warn("8.7.4.5", "a mesh's Decode has numbers past those needed")?;
-        }
-        let mut decode = Vec::with_capacity(wanted);
-        for pair in pairs.iter().take(wanted) {
-            let number = |item: &Object| {
-                let found = data::resolve(job, item)?;
-                Fixed::from_object(found.value()).ok_or_else(broken)
-            };
-            let [low, high] = pair.each_ref();
-            decode.push([number(low)?, number(high)?]);
+        let found = widths(job, owner, kind)?.ok_or_else(broken)?;
+        if !found.holds(values) {
+            return Err(job.capped());
         }
         Ok(Self {
-            component,
-            coordinate,
-            decode,
-            flag,
+            component: found.component,
+            coordinate: found.coordinate,
+            decode: decode(job, owner, values.saturating_add(2))?,
+            flag: found.flag,
             matrix: common.matrix,
-            per_row,
+            per_row: found.row,
         })
     }
 }
@@ -501,6 +471,13 @@ impl Patch {
             }
             out.push(saturated(quotient(sum, total).unwrap_or_default()));
         }
+    }
+}
+
+impl Widths {
+    /// Whether the renderer holds vertices of `values` each, and a row of them (8.7.4.5.6).
+    pub(crate) const fn holds(&self, values: usize) -> bool {
+        values <= VALUES && self.row.saturating_mul(values.saturating_add(2)) <= ROW
     }
 }
 
@@ -870,6 +847,71 @@ pub(super) fn read(
     let _kept: Option<()> = job.tolerate(result, "8.7.4.5", DAMAGED)?;
     Ok(Box::new(Picture {
         pixels: canvas.pixels,
+    }))
+}
+
+/// The first `wanted` pairs of the `Decode` of the mesh `owner`, their numbers resolved
+/// (8.7.4.5.5).
+pub(crate) fn decode(
+    job: &Job<'_>,
+    owner: &Object,
+    wanted: usize,
+) -> Result<Vec<[Fixed; 2]>, PdfError> {
+    let broken = || job.objects.malformed();
+    let listed = data::entry(job, owner, b"Decode")?;
+    let items = data::items(listed.value()).ok_or_else(broken)?;
+    let (pairs, odd) = items.as_chunks::<2>();
+    if pairs.len() < wanted {
+        return Err(broken());
+    }
+    if pairs.len() > wanted || !odd.is_empty() {
+        job.warn("8.7.4.5", "a mesh's Decode has numbers past those needed")?;
+    }
+    let mut found = Vec::with_capacity(wanted);
+    for pair in pairs.iter().take(wanted) {
+        let number = |item: &Object| {
+            let value = data::resolve(job, item)?;
+            Fixed::from_object(value.value()).ok_or_else(broken)
+        };
+        let [low, high] = pair.each_ref();
+        found.push([number(low)?, number(high)?]);
+    }
+    Ok(found)
+}
+
+/// The widths the dictionary `owner` of a mesh of type `kind` gives; none where the renderer
+/// refuses them (8.7.4.5.5 to 8.7.4.5.8).
+pub(crate) fn widths(job: &Job<'_>, owner: &Object, kind: i64) -> Result<Option<Widths>, PdfError> {
+    let bits = |key: &[u8], allowed: &[u32]| -> Result<Option<u32>, PdfError> {
+        let found = Fixed::from_object(data::entry(job, owner, key)?.value()).map(Fixed::floor);
+        Ok(found
+            .and_then(|whole| u32::try_from(whole).ok())
+            .filter(|width| allowed.contains(width)))
+    };
+    let Some(coordinate) = bits(b"BitsPerCoordinate", &[1, 2, 4, 8, 12, 16, 24, 32])? else {
+        return Ok(None);
+    };
+    let Some(component) = bits(b"BitsPerComponent", &[1, 2, 4, 8, 12, 16])? else {
+        return Ok(None);
+    };
+    let (flag, row) = if kind == 5 {
+        let found = Fixed::from_object(data::entry(job, owner, b"VerticesPerRow")?.value());
+        let count = found.and_then(|vertices| usize::try_from(vertices.floor()).ok());
+        let Some(vertices) = count.filter(|vertices| *vertices >= 2) else {
+            return Ok(None);
+        };
+        (0, vertices)
+    } else {
+        let Some(flag) = bits(b"BitsPerFlag", &[2, 4, 8])? else {
+            return Ok(None);
+        };
+        (flag, 0)
+    };
+    Ok(Some(Widths {
+        component,
+        coordinate,
+        flag,
+        row,
     }))
 }
 

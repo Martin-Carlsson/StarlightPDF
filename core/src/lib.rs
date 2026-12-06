@@ -144,6 +144,7 @@ mod crypto;
 #[cfg(feature = "rendering")]
 mod dct;
 mod decryption;
+mod deflate;
 pub mod document;
 pub mod drawing;
 pub mod edit;
@@ -338,6 +339,9 @@ pub struct PdfError {
     offset: Option<u64>,
     /// The operation that failed.
     operation: &'static str,
+    /// Made by [`Self::unended`].
+    #[cfg(feature = "rendering")]
+    unended: bool,
 }
 
 impl Display for PdfError {
@@ -382,6 +386,12 @@ impl PdfError {
         self.io_cause
     }
 
+    /// Whether [`Self::unended`] made it.
+    #[cfg(feature = "rendering")]
+    pub(crate) const fn is_unended(&self) -> bool {
+        self.unended
+    }
+
     /// What went wrong, for people.
     #[must_use]
     pub const fn message(&self) -> &str {
@@ -397,6 +407,8 @@ impl PdfError {
             object_number: None,
             offset: None,
             operation,
+            #[cfg(feature = "rendering")]
+            unended: false,
         }
     }
 
@@ -416,6 +428,23 @@ impl PdfError {
     #[must_use]
     pub const fn operation(&self) -> &'static str {
         self.operation
+    }
+
+    /// An [`ErrorCode::LimitExceeded`] error for references that do not end within the depth
+    /// limit, as in a cycle, which a save keeps as they are (ISO 32000-2:2020, 7.3.10).
+    #[cfg(feature = "rendering")]
+    pub(crate) fn unended(operation: &'static str) -> Self {
+        Self {
+            unended: true,
+            ..Self::new(ErrorCode::LimitExceeded, operation)
+        }
+    }
+
+    /// An [`ErrorCode::LimitExceeded`] error for references that do not end within the depth
+    /// limit, as in a cycle (ISO 32000-2:2020, 7.3.10).
+    #[cfg(not(feature = "rendering"))]
+    pub(crate) fn unended(operation: &'static str) -> Self {
+        Self::new(ErrorCode::LimitExceeded, operation)
     }
 }
 

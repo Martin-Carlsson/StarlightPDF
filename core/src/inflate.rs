@@ -47,6 +47,10 @@ const WINDOW: usize = 0x8000;
 /// The Adler-32 modulus (RFC 1950, 8.2).
 const ADLER_MOD: u32 = 0xFFF1;
 
+/// Bytes summed before the Adler-32 sums are reduced: the most that cannot overflow 32 bits
+/// (RFC 1950, 9).
+const ADLER_RUN: usize = 5552;
+
 /// Reads bits and bytes from the input.
 #[derive(Debug)]
 struct Bits<P> {
@@ -264,6 +268,52 @@ impl<'work, P: Pull> Inflate<'work, P> {
         Ok(())
     }
 
+    /// Copies the match `distance` back of `length` bytes into `out` as far as it holds them, a run
+    /// of bytes already written at a time; the count (RFC 1951, 3.2.3).
+    fn copy(&mut self, out: &mut [u8], distance: u16, length: u16) -> Result<usize, PdfError> {
+        let count = usize::from(length).min(out.len());
+        let back = usize::from(distance);
+        let mut done = 0_usize;
+        while done < count {
+            let to = usize::try_from(self.written & 0x7FFF)
+                .ok()
+                .ok_or_else(malformed)?;
+            let from = to.wrapping_sub(back) & 0x7FFF;
+            let run = count
+                .wrapping_sub(done)
+                .min(back)
+                .min(WINDOW.wrapping_sub(from))
+                .min(WINDOW.wrapping_sub(to));
+            let end = from.wrapping_add(run);
+            if end > WINDOW || to.wrapping_add(run) > WINDOW || run == 0 {
+                return Err(malformed());
+            }
+            self.window.copy_within(from..end, to);
+            let made = self
+                .window
+                .get(to..to.wrapping_add(run))
+                .ok_or_else(malformed)?;
+            out.get_mut(done..done.wrapping_add(run))
+                .ok_or_else(malformed)?
+                .copy_from_slice(made);
+            self.written = self
+                .written
+                .saturating_add(u64::try_from(run).unwrap_or(u64::MAX));
+            done = done.wrapping_add(run);
+        }
+        self.sum(out.get(..count).unwrap_or_default());
+        let left = length.wrapping_sub(u16::try_from(count).unwrap_or(u16::MAX));
+        self.state = if left == 0 {
+            State::Codes
+        } else {
+            State::Match {
+                distance,
+                length: left,
+            }
+        };
+        Ok(count)
+    }
+
     /// Reads the codes of a dynamic block (RFC 1951, 3.2.7).
     fn dynamic(&mut self) -> Result<(), PdfError> {
         let literals = usize::from(self.bits.bits(5)?).wrapping_add(257);
@@ -430,6 +480,18 @@ impl<'work, P: Pull> Inflate<'work, P> {
         }
     }
 
+    /// Adds `bytes` to the Adler-32 sums, reduced once a run (RFC 1950, 9).
+    fn sum(&mut self, bytes: &[u8]) {
+        for run in bytes.chunks(ADLER_RUN) {
+            for &byte in run {
+                self.adler_low = self.adler_low.wrapping_add(u32::from(byte));
+                self.adler_high = self.adler_high.wrapping_add(self.adler_low);
+            }
+            self.adler_low = self.adler_low.wrapping_rem(ADLER_MOD);
+            self.adler_high = self.adler_high.wrapping_rem(ADLER_MOD);
+        }
+    }
+
     /// Decodes one literal/length symbol.
     fn symbol(&mut self) -> Result<Option<u8>, PdfError> {
         let symbol = self.bits.decode(&self.literal)?;
@@ -486,10 +548,16 @@ impl<P: Pull> Pull for Inflate<'_, P> {
                 .unwrap_or_else(|| PdfError::new(code, OPERATION)));
         }
         let mut filled = 0_usize;
-        for slot in buf.iter_mut() {
+        while let Some(rest) = buf.get_mut(filled..).filter(|rest| !rest.is_empty()) {
+            if let State::Match { distance, length } = self.state {
+                filled = filled.wrapping_add(self.copy(rest, distance, length)?);
+                continue;
+            }
             match self.next_byte() {
                 Ok(Some(byte)) => {
-                    *slot = byte;
+                    if let Some(slot) = rest.first_mut() {
+                        *slot = byte;
+                    }
                     filled = filled.wrapping_add(1);
                 }
                 Ok(None) => break,

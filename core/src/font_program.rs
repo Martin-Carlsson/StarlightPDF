@@ -3,11 +3,13 @@
 mod cff;
 mod charstring;
 pub(crate) mod encoding;
+pub(crate) mod subset;
 mod truetype;
 mod type1;
 
 use crate::pull::number;
 use crate::render::fixed::{quotient, saturated};
+use crate::writer::highest_first;
 
 /// Work of a glyph a program's reading lists.
 const GLYPH_WORK: u64 = 16;
@@ -91,6 +93,17 @@ impl Program {
             sfnt.coded(&self.bytes, code)
         });
         self.glyph(found?)
+    }
+
+    /// Each glyph a viewer may choose for `code`, named `name`, of an sfnt program; none for
+    /// another (9.6.5.4).
+    pub(crate) fn choices(&self, name: Option<&[u8]>, code: u8) -> Vec<u32> {
+        let Some(sfnt) = self.sfnt.as_ref() else {
+            return Vec::new();
+        };
+        let mut found = sfnt.choices(&self.bytes, name, code);
+        found.retain(|glyph| *glyph < self.glyphs());
+        found
     }
 
     /// The glyph of `cid`: through a CID-keyed charset, else the same number (9.7.4.2).
@@ -324,6 +337,17 @@ fn encoded(first: u8, rest: &[u8]) -> Option<(i64, &[u8])> {
 /// The big-endian number of `width` bytes at `at`.
 fn field(bytes: &[u8], at: usize, width: usize) -> Option<u32> {
     bytes.get(at..at.checked_add(width)?).map(number)
+}
+
+/// Appends `value` in `width` bytes, highest first; none when it does not fit.
+fn put(out: &mut Vec<u8>, value: usize, width: usize) -> Option<()> {
+    let wide = u64::try_from(value).ok()?;
+    let bits = u32::try_from(width).ok()?.checked_mul(8)?;
+    if wide.checked_shr(bits).unwrap_or_default() != 0 {
+        return None;
+    }
+    highest_first(out, wide, width);
+    Some(())
 }
 
 /// The 16-bit number at `at`.

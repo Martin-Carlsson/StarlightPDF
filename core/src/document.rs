@@ -176,15 +176,21 @@ impl Debug for OpenOptions {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum Optimization {
-    /// Compress uncompressed streams.
+    /// Store each stream with no filters, or only ASCII, LZW or run-length ones, with
+    /// `FlateDecode` where smaller, but metadata, in PDF 1.2 and later (ISO 32000-2:2020, 7.4.4,
+    /// 14.3.2).
     CompressStreams,
-    /// Merge duplicate fonts and images.
+    /// Store identical streams and identical fonts, font descriptors, encodings, graphics states,
+    /// functions, shadings and colour spaces once.
     Deduplicate,
     /// Fast web view.
     Linearize,
-    /// Pack objects into object streams.
+    /// Pack objects that are not streams into object streams behind a cross-reference stream
+    /// where smaller, in PDF 1.5 and later (ISO 32000-2:2020, 7.5.7, 7.5.8).
     ObjectStreams,
-    /// Keep only the glyphs used.
+    /// Empty the glyphs no content shows from embedded TrueType and CFF programs, each glyph
+    /// keeping its number, and name their fonts as subsets; the fonts of form fields stay whole
+    /// (ISO 32000-2:2020, 9.9, 9.9.2, 12.7.4.3).
     SubsetFonts,
 }
 
@@ -243,11 +249,14 @@ pub struct SaveOptions {
     pub break_signatures: bool,
     /// The encryption; `None`: keep the current protection; [`Cipher::Unencrypted`] removes it.
     pub cipher: Option<Cipher>,
-    /// Convert every color to this space.
+    /// Convert every colour of content, images, shadings, appearance streams and annotation,
+    /// outline and form dictionaries to this space (ISO 32000-2:2020, 10.4.2.2).
     pub color_space: Option<ColorSpace>,
-    /// Recompress images as JPEG at this quality, 1 to 100.
+    /// Code 8-bit grey and colour images as JPEG at this quality, 1 to 100; an image that would
+    /// not shrink keeps its bytes (ISO 32000-2:2020, 7.4.8).
     pub image_quality: Option<u8>,
-    /// Downsample images above this many pixels per inch.
+    /// Downsample each image drawn above this many pixels per inch at its largest use, its masks
+    /// with it; an image that would not shrink keeps its bytes (ISO 32000-2:2020, 8.9.5).
     pub image_resolution: Option<u32>,
     /// How to write.
     pub mode: SaveMode,
@@ -1085,7 +1094,7 @@ impl Document {
     pub fn object(&self, options: &ObjectOptions) -> Result<String, PdfError> {
         let objects = self.store.objects("Document::object");
         let id = options.id;
-        let Some((generation, found)) = self.overlay.get(id.number)? else {
+        let Some((generation, found)) = self.overlay.get(objects, id.number)? else {
             return objects.object(id);
         };
         if generation != id.generation {
@@ -1318,14 +1327,19 @@ impl Document {
     /// Writes the document; the session stays open. [`SaveMode::Rewrite`] writes only the objects
     /// reachable from the trailer, renumbered, unchanged streams byte for byte, with a file
     /// identifier from the content (ISO 32000-2:2020, 7.5, 14.4); an encrypted source is written
-    /// decrypted with [`Cipher::Unencrypted`]. Other modes and options not at their defaults fail
-    /// with [`ErrorCode::NotImplemented`], no pages with [`ErrorCode::InvalidArgument`].
+    /// decrypted with [`Cipher::Unencrypted`]. An `image_quality` outside 1 to 100, an
+    /// `image_resolution` of 0 or no pages fail with [`ErrorCode::InvalidArgument`]; other modes,
+    /// [`Optimization::Linearize`], a `color_space` but [`ColorSpace::Gray`], `allow_loss`,
+    /// `standards`, `version`, passwords, `recipients`, `restrictions`, a `cipher` but
+    /// [`Cipher::Unencrypted`] and an encrypted source kept encrypted with
+    /// [`ErrorCode::NotImplemented`]; colour, image and font work without the rendering feature
+    /// with [`ErrorCode::CapabilityMissing`].
     ///
     /// A failed save to a file leaves the previous file intact.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`], [`ErrorCode::DocumentClosed`], [`ErrorCode::IncrementalRefused`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::LossRefused`], [`ErrorCode::Malformed`], [`ErrorCode::NotSeekable`], [`ErrorCode::SignaturesWouldBreak`], [`ErrorCode::StaleHandle`].
+    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`], [`ErrorCode::CapabilityMissing`], [`ErrorCode::DocumentClosed`], [`ErrorCode::IncrementalRefused`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::LossRefused`], [`ErrorCode::Malformed`], [`ErrorCode::NotSeekable`], [`ErrorCode::SignaturesWouldBreak`], [`ErrorCode::StaleHandle`].
     pub fn save(
         &self,
         sink: &Sink,
@@ -1336,12 +1350,20 @@ impl Document {
         const SAVE: &str = "Document::save";
         let objects = self.store.objects(SAVE);
         let encrypted = objects.security().is_some() && !self.part;
-        let defaults = !options.allow_loss
-            && options.color_space.is_none()
-            && options.image_quality.is_none()
-            && options.image_resolution.is_none()
+        let implemented = !options.allow_loss
+            && options
+                .color_space
+                .is_none_or(|space| space == ColorSpace::Gray)
             && options.mode == SaveMode::Rewrite
-            && options.optimizations.is_empty()
+            && options.optimizations.iter().all(|optimization| {
+                matches!(
+                    optimization,
+                    Optimization::CompressStreams
+                        | Optimization::Deduplicate
+                        | Optimization::ObjectStreams
+                        | Optimization::SubsetFonts
+                )
+            })
             && options.owner_password.is_empty()
             && options.recipients.is_empty()
             && options.restrictions.is_empty()
@@ -1351,26 +1373,71 @@ impl Document {
             && options
                 .cipher
                 .map_or(!encrypted, |cipher| cipher == Cipher::Unencrypted);
-        let result = if options.mode != SaveMode::Rewrite && self.overlay.redacted() {
+        // Image and colour work and subsetting need the renderer's decoders.
+        let rendered = options.color_space.is_some()
+            || options.image_quality.is_some()
+            || options.image_resolution.is_some()
+            || options.optimizations.contains(&Optimization::SubsetFonts);
+        // Told no less done than before, by the passes before the rewrite too.
+        let onward = progress.map(writer::Onward::new);
+        let told = onward.as_ref().map(|found| -> &dyn Progress { found });
+        let result = if options
+            .image_quality
+            .is_some_and(|quality| !(1..=100).contains(&quality))
+            || options.image_resolution == Some(0)
+        {
+            Err(PdfError::new(ErrorCode::InvalidArgument, SAVE))
+        } else if options.mode != SaveMode::Rewrite && self.overlay.redacted() {
             // The source's bytes still hold what was redacted (7.5.6).
             Err(PdfError::new(ErrorCode::IncrementalRefused, SAVE))
-        } else if defaults {
+        } else if !implemented {
+            Err(PdfError::new(ErrorCode::NotImplemented, SAVE))
+        } else if rendered && !cfg!(feature = "rendering") {
+            Err(PdfError::new(ErrorCode::CapabilityMissing, SAVE))
+        } else {
             self.version().and_then(|version| {
+                // Before any optimization's walk.
+                let broken = writer::check(objects, &self.overlay, options.break_signatures)?;
+                // One for the walks, the changes and finding duplicates.
+                let bounds = writer::bounds(objects);
+                #[cfg(feature = "rendering")]
+                let made = render::optimize::changes::Changes::new(
+                    &self.store,
+                    &bounds,
+                    &self.overlay,
+                    told,
+                    (
+                        options.color_space.is_some(),
+                        options.image_quality,
+                        options.image_resolution,
+                        options.optimizations.contains(&Optimization::SubsetFonts),
+                    ),
+                )?;
+                #[cfg(feature = "rendering")]
+                let changes = made.as_ref().map(|found| -> &dyn writer::Change { found });
+                #[cfg(feature = "rendering")]
+                let lookup = |old: u32| made.as_ref()?.owner(&bounds, old);
+                #[cfg(feature = "rendering")]
+                let owner: Option<&dyn Fn(u32) -> Option<u64>> = Some(&lookup);
+                #[cfg(not(feature = "rendering"))]
+                let (changes, owner) = (None, None);
                 writer::rewrite(
                     &Rewrite {
-                        break_signatures: options.break_signatures,
+                        bounds: &bounds,
+                        changes,
                         objects,
+                        optimizations: &options.optimizations,
                         overlay: &self.overlay,
+                        owner,
                         part: self.part,
-                        progress,
+                        progress: told,
                         sparse: self.sparse,
                         version,
                     },
                     sink,
                 )
+                .map(|length| (broken, length))
             })
-        } else {
-            Err(PdfError::new(ErrorCode::NotImplemented, SAVE))
         };
         let (broken_signatures, length) = sink.finish(result, SAVE)?;
         Ok(SaveReport {
@@ -1752,7 +1819,7 @@ impl Document {
         const STREAM_DATA: &str = "Document::stream_data";
         let objects = self.store.objects(STREAM_DATA);
         let id = options.id;
-        let written = match self.overlay.get(id.number) {
+        let written = match self.overlay.get(objects, id.number) {
             Err(error) => Err(error),
             Ok(None) => stream::write(objects, id, options.decode, sink),
             Ok(Some((generation, Object::Stream(entries, data))))

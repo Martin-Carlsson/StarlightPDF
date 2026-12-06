@@ -685,7 +685,7 @@ impl Unpacked<'_> {
             alpha = extra.then(|| count.saturating_sub(1));
         }
         let colours = count.saturating_sub(usize::from(alpha.is_some()));
-        let fitting = given.filter(|space| space.components() == colours);
+        let fitting = fitted(given, colours);
         let implied = made
             .space
             .as_ref()
@@ -811,7 +811,7 @@ fn coloured(
         alpha = extra.then(|| count.saturating_sub(1));
     }
     let colours = count.saturating_sub(usize::from(alpha.is_some()));
-    let fitting = given.as_ref().filter(|space| space.components() == colours);
+    let fitting = fitted(given.as_ref(), colours);
     let implied = fitting.is_none();
     if implied && given.is_some() {
         job.warn("8.9.5", "an image's colour space is not of its data")?;
@@ -859,22 +859,29 @@ fn decoding(
     if header.coding == Coding::Jpx && header.role != Role::Cutout {
         return Decode::new(bits, usual);
     }
+    Decode::new(bits, decode_pairs(job, owner, usual)?)
+}
+
+/// What `Decode` of `owner` maps each component to, else `usual`, one pair a component: of
+/// fewer pairs, none counts (8.9.5.2).
+pub(crate) fn decode_pairs(
+    job: &Job<'_>,
+    owner: &Object,
+    usual: Vec<[Fixed; 2]>,
+) -> Result<Vec<[Fixed; 2]>, PdfError> {
     let read = function::numbers(job, owner, b"Decode");
     let given = job
         .tolerate(read, "8.9.5.2", "an image's Decode cannot be used")?
         .unwrap_or_default();
     if given.is_empty() {
-        return Decode::new(bits, usual);
+        return Ok(usual);
     }
     let (pairs, odd) = given.as_chunks::<2>();
     let count = usual.len();
     if pairs.len() != count || !odd.is_empty() {
         job.warn("8.9.5.2", "an image's Decode is not of its components")?;
     }
-    Decode::new(
-        bits,
-        pairs.get(..count).map_or(usual, <[[Fixed; 2]]>::to_vec),
-    )
+    Ok(pairs.get(..count).map_or(usual, <[[Fixed; 2]]>::to_vec))
 }
 
 /// The bits per sample of `owner`, which are its own.
@@ -1015,7 +1022,7 @@ where
 }
 
 /// The rendering intent `value` names, else `current` (8.6.5.8).
-fn intended(value: &Object, current: Intent) -> Intent {
+pub(crate) fn intended(value: &Object, current: Intent) -> Intent {
     data::name(value).map_or(current, state::intent)
 }
 
@@ -1093,6 +1100,18 @@ fn masking<'doc>(
     Ok(found)
 }
 
+/// The space `given` an image's dictionary names where it has its data's `colours`, which they
+/// are drawn in; none: they are drawn in their own (7.4.9, 8.9.5).
+pub(crate) fn fitted(given: Option<&Rc<Space>>, colours: usize) -> Option<&Rc<Space>> {
+    given.filter(|space| space.components() == colours)
+}
+
+/// Whether a soft mask's `Matte` of `values` counts for an image of `components`, the mask
+/// `beside` it, of its size (11.6.5.3).
+pub(crate) const fn matte_used(values: usize, components: usize, beside: bool) -> bool {
+    beside && values == components
+}
+
 /// Closes what the bands from row `top` on do not need.
 pub(crate) fn next_band(images: &mut Images<'_>, top: i32) {
     images.cursors.close(top);
@@ -1157,7 +1176,7 @@ fn prepared<'data>(
         if !masks.matte.is_empty() {
             let size = [layout.columns, layout.height];
             let beside = drawn.veil.as_ref().map(Part::size) == Some(size);
-            if beside && masks.matte.len() == count {
+            if matte_used(masks.matte.len(), count, beside) {
                 how.matte = masks.matte;
             } else {
                 job.warn(
@@ -1296,9 +1315,12 @@ fn shared(
 
 /// The side `key` of `owner`.
 fn side(job: &Job<'_>, owner: &Object, key: &[u8]) -> Result<u32, PdfError> {
-    Fixed::from_object(data::entry(job, owner, key)?.value())
-        .and_then(|value| u32::try_from(value.floor()).ok())
-        .ok_or_else(|| job.objects.malformed())
+    floored(data::entry(job, owner, key)?.value()).ok_or_else(|| job.objects.malformed())
+}
+
+/// A side or count `value`, floored; none for one that is no number or below 0 (8.9.5).
+pub(crate) fn floored(value: &Object) -> Option<u32> {
+    u32::try_from(Fixed::from_object(value)?.floor()).ok()
 }
 
 /// The windows the stages that decode `owner`'s data hold, at least one; their predictors' rows

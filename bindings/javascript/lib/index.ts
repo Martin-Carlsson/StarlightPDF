@@ -391,15 +391,15 @@ export interface SaveOptions {
   readonly breakSignatures?: boolean;
   /** A `Cipher` name; unset keeps the protection, `Unencrypted` removes it. */
   readonly cipher?: string;
-  /** Convert every color to this `ColorSpace`. */
+  /** A `ColorSpace` name to convert every colour to; all but `Gray` fail with `NotImplemented`. */
   readonly colorSpace?: string;
-  /** Recompress images as JPEG at this quality, 1 to 100. */
+  /** The JPEG quality of 8-bit images, 1 to 100. */
   readonly imageQuality?: number;
-  /** Downsample images above this many pixels per inch. */
+  /** The pixels per inch images are downsampled to, from 1. */
   readonly imageResolution?: number;
   /** A `SaveMode` name; unset is `Rewrite`. */
   readonly mode?: string;
-  /** `Optimization` names. */
+  /** `Optimization` names; `Linearize` fails with `NotImplemented`. */
   readonly optimizations?: readonly string[];
   readonly ownerPassword?: string;
   /** Certificates to encrypt for, instead of passwords. */

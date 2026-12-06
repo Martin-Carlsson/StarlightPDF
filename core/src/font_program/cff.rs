@@ -1,5 +1,7 @@
 //! CFF programs (Adobe Technical Note 5176).
 
+pub(super) mod subset;
+
 use crate::font_program::charstring::{self, Dialect, Source};
 use crate::font_program::encoding::{
     self, EXPERT_CHARSET, EXPERT_ENCODING, EXPERT_SUBSET, ISO_ADOBE, Label, Names,
@@ -14,7 +16,11 @@ const DICTS: usize = 0x4_0000;
 /// Operands a DICT holds.
 const OPERANDS: usize = 48;
 
-/// What the library needs of a DICT.
+/// Local subroutines and where they start, when given.
+type Routines = (Index, Option<usize>);
+
+/// What the library needs of a DICT: of each operator its last entry, of each entry its first
+/// [`OPERANDS`] operands.
 #[derive(Default)]
 struct Dict {
     /// `CharStrings`.
@@ -59,6 +65,8 @@ pub(crate) struct Font {
     select: Option<usize>,
     /// Where it lies in the program.
     span: Span,
+    /// The Top DICT.
+    top: Dict,
 }
 
 /// What a glyph takes from its font DICT.
@@ -66,8 +74,12 @@ pub(crate) struct Font {
 struct Group {
     /// The whole `FontMatrix`, when one is given.
     matrix: Option<[i64; 6]>,
+    /// The Private DICT read: its length and position.
+    private: Option<[usize; 2]>,
     /// The local subroutines.
     routines: Index,
+    /// Where they start, when the Private DICT gives them.
+    subrs: Option<usize>,
 }
 
 /// An INDEX (TN 5176, 5).
@@ -98,30 +110,9 @@ impl Dict {
     fn read(data: &[u8], left: &mut usize) -> Result<Self, Fault> {
         *left = left.checked_sub(data.len()).ok_or(Fault::Limit)?;
         let mut dict = Self::default();
-        let mut operands = Vec::with_capacity(OPERANDS);
-        let mut rest = data;
-        while let Some((first, tail)) = rest.split_first() {
-            rest = tail;
-            let operator = match *first {
-                12 => {
-                    let (second, after) = rest.split_first().ok_or(Fault::Broken)?;
-                    rest = after;
-                    0x0C00 | u16::from(*second)
-                }
-                // Reserved ones too (TN 5176, Table 3), which are then ignored.
-                plain @ (0..=27 | 31 | 255) => u16::from(plain),
-                lead => {
-                    let (value, after) = operand(lead, rest).ok_or(Fault::Broken)?;
-                    rest = after;
-                    if operands.len() < OPERANDS {
-                        operands.push(value);
-                    }
-                    continue;
-                }
-            };
-            dict.set(operator, &operands);
-            operands.clear();
-        }
+        walk(data, |operator, _written, operands| {
+            dict.set(operator, operands);
+        })?;
         Ok(dict)
     }
 
@@ -288,6 +279,7 @@ impl Font {
             select: top.select.filter(|_at| top.keyed),
             span,
             names,
+            top,
         })
     }
 }
@@ -474,14 +466,17 @@ fn find(charset: &[[u16; 2]], id: u16) -> Option<u16> {
 /// What each font DICT gives its glyphs.
 fn groups(data: &[u8], top: &Dict, left: &mut usize) -> Result<Vec<Group>, Fault> {
     let Some(at) = top.fonts.filter(|_at| top.keyed) else {
+        let (routines, subrs) = routines(data, top, left)?;
         return Ok(vec![Group {
             matrix: top.matrix,
-            routines: routines(data, top, left)?,
+            private: private(top),
+            routines,
+            subrs,
         }]);
     };
     let (fonts, _) = Index::read(data, at)?;
     // Font DICTs may share a Private DICT: each is read once.
-    let mut read: Vec<([usize; 2], Index)> = Vec::new();
+    let mut read: Vec<([usize; 2], Routines)> = Vec::new();
     // FDSelect counts in a byte.
     (0..usize::from(fonts.count).min(256))
         .map(|index| {
@@ -495,7 +490,7 @@ fn groups(data: &[u8], top: &Dict, left: &mut usize) -> Result<Vec<Group>, Fault
                 .iter()
                 .find(|known| known.0 == key)
                 .map(|known| known.1);
-            let local = if let Some(known) = found {
+            let (routines, subrs) = if let Some(known) = found {
                 known
             } else {
                 let made = routines(data, &dict, left)?;
@@ -504,7 +499,9 @@ fn groups(data: &[u8], top: &Dict, left: &mut usize) -> Result<Vec<Group>, Fault
             };
             Ok(Group {
                 matrix,
-                routines: local,
+                private: private(&dict),
+                routines,
+                subrs,
             })
         })
         .collect()
@@ -577,6 +574,11 @@ fn packed(rest: &[u8]) -> Option<(i64, &[u8])> {
     None
 }
 
+/// The Private DICT of `dict` read: its length and position.
+fn private(dict: &Dict) -> Option<[usize; 2]> {
+    dict.private.filter(|entry| *entry != [0; 2])
+}
+
 /// The matrix of `first` and then `after`.
 fn product(first: [i64; 6], after: [i64; 6]) -> [i64; 6] {
     let ([a1, b1, c1, d1, e1, f1], [a2, b2, c2, d2, e2, f2]) = (first, after);
@@ -597,19 +599,20 @@ fn product(first: [i64; 6], after: [i64; 6]) -> [i64; 6] {
     ]
 }
 
-/// The local subroutines of `dict`.
-fn routines(data: &[u8], dict: &Dict, left: &mut usize) -> Result<Index, Fault> {
-    let Some([length, at]) = dict.private.filter(|entry| *entry != [0; 2]) else {
-        return Ok(Index::default());
+/// The local subroutines of `dict` and where they start, when its Private DICT gives them.
+fn routines(data: &[u8], dict: &Dict, left: &mut usize) -> Result<Routines, Fault> {
+    let Some([length, at]) = private(dict) else {
+        return Ok((Index::default(), None));
     };
     let private = at
         .checked_add(length)
         .and_then(|end| data.get(at..end))
         .ok_or(Fault::Broken)?;
     let Some(offset) = Dict::read(private, left)?.routines else {
-        return Ok(Index::default());
+        return Ok((Index::default(), None));
     };
-    Ok(Index::read(data, at.saturating_add(offset))?.0)
+    let first = at.saturating_add(offset);
+    Ok((Index::read(data, first)?.0, Some(first)))
 }
 
 /// The font DICT of `glyph` (TN 5176, 19).
@@ -638,4 +641,41 @@ fn selected(data: &[u8], at: usize, glyph: u32) -> Option<usize> {
         }
         _ => None,
     }
+}
+
+/// Passes `each` every entry of the DICT `data`: its operator, an escaped one from `0x0C00`, its
+/// operands as written and the values of the first [`OPERANDS`] (TN 5176, 4).
+fn walk<'data, F>(data: &'data [u8], mut each: F) -> Result<(), Fault>
+where
+    F: FnMut(u16, &'data [u8], &[i64]),
+{
+    let mut operands = Vec::with_capacity(OPERANDS);
+    let (mut rest, mut begun) = (data, data);
+    while let Some((first, tail)) = rest.split_first() {
+        let (operator, after) = match *first {
+            12 => {
+                let (second, after) = tail.split_first().ok_or(Fault::Broken)?;
+                (0x0C00 | u16::from(*second), after)
+            }
+            // Reserved ones too (TN 5176, Table 3), which are then ignored.
+            plain @ (0..=27 | 31 | 255) => (u16::from(plain), tail),
+            lead => {
+                let (value, after) = operand(lead, tail).ok_or(Fault::Broken)?;
+                rest = after;
+                if operands.len() < OPERANDS {
+                    operands.push(value);
+                }
+                continue;
+            }
+        };
+        let written = begun.len().saturating_sub(rest.len());
+        each(
+            operator,
+            begun.get(..written).unwrap_or_default(),
+            &operands,
+        );
+        operands.clear();
+        (rest, begun) = (after, after);
+    }
+    Ok(())
 }

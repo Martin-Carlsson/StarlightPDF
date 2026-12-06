@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use starlightpdf::annotations::{AddAnnotationOptions, AnnotationKind};
 use starlightpdf::arrange::{SplitBy, SplitOptions};
-use starlightpdf::document::{Document, OpenOptions, PageOptions, SaveOptions};
+use starlightpdf::document::{Document, OpenOptions, Optimization, PageOptions, SaveOptions};
 use starlightpdf::drawing::DrawImageOptions;
 use starlightpdf::edit::ApplyRedactionsOptions;
 use starlightpdf::input::{FileSourceOptions, ReadAt, ReadAtSourceOptions, Source};
@@ -29,20 +29,47 @@ const BOUNDARY_BOUND: usize = 2_048;
 const STREAM_BOUND: usize = 49_152;
 
 /// Most bytes opening the file of large streams, splitting it and saving its part to a sink may
-/// hold allocated at once; measured 266,227.
+/// hold allocated at once; measured 267,157.
 const LARGE_SPLIT_BOUND: usize = 294_912;
 
 /// Most bytes opening the file of small objects, splitting it and saving each part to a sink may
-/// hold allocated at once; measured 98,456,531.
+/// hold allocated at once; measured 98,462,875.
 const SMALL_SPLIT_BOUND: usize = 104_857_600;
 
 /// Most bytes opening split/packed-kids.pdf and splitting it may hold allocated at once; measured
-/// 78,936.
+/// 79,400.
 const PACKED_KIDS_BOUND: usize = 98_304;
 
 /// Most bytes opening each file, drawing an image on a page, marking it and applying the mark,
-/// which rewrites its content and reads every page, may hold allocated at once; measured 160,817.
+/// which rewrites its content and reads every page, may hold allocated at once; measured 149,585.
 const REDACT_BOUND: usize = 196_608;
+
+/// Most bytes opening the file of large streams whose first is an image drawn on the whole page,
+/// and saving it with images downsampled to 72 pixels an inch, may hold allocated at once;
+/// measured 294,629.
+const DOWNSAMPLE_BOUND: usize = 393_216;
+
+/// Most bytes opening the file of [`DEDUP_LEAVES`] small objects and saving it with identical
+/// objects stored once may hold allocated at once; measured 8,656,600.
+const DEDUP_BOUND: usize = 9_699_328;
+
+/// Most bytes opening the file of plain large streams and saving it with streams compressed and
+/// identical objects stored once may hold allocated at once; measured 845,830.
+const COMPRESS_DEDUP_BOUND: usize = 1_015_808;
+
+/// Zeros each run of the run-length stream of the file of plain large streams repeats
+/// (ISO 32000-2:2020, 7.4.5).
+const RUN: u64 = 128;
+
+/// The length byte of a run of [`RUN`] copies of the byte after it: 257 - 128 (ISO 32000-2:2020,
+/// 7.4.5).
+const REPEAT: u8 = 129;
+
+/// The end of run-length data (ISO 32000-2:2020, 7.4.5).
+const EOD: u8 = 128;
+
+/// Samples of each side of the image of the file of large streams: `LARGE` 8-bit samples.
+const IMAGE_SIDE: u64 = 1 << 14;
 
 /// The shortest page object a saved part can hold: a page needs its type, its parent and here its
 /// contents (ISO 32000-2:2020, 7.3.10, 7.7.3.3).
@@ -69,6 +96,9 @@ const FANOUT: u64 = 64;
 
 /// Pages of the file of small objects: about 136 bytes each, leaving at least 64 MiB.
 const LEAVES: u64 = 7_400_000;
+
+/// Pages of the file of small objects deduplicated: an eighth of [`LEAVES`], its bound in step.
+const DEDUP_LEAVES: u64 = 925_000;
 
 /// Bytes of a page object, padded with spaces.
 const LEAF: u64 = 96;
@@ -120,6 +150,17 @@ struct Counted {
     only_zeros: AtomicBool,
 }
 
+/// What the streams of the file of large streams before its last are.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Firsts {
+    /// [`Flate`] zeros.
+    Flate,
+    /// [`Flate`] zeros, the first an image drawn on the page.
+    Image,
+    /// Zeros, the first two without a filter, the third in [`RunLength`].
+    Plain,
+}
+
 /// `FlateDecode` data of zeros in stored blocks (RFC 1950; RFC 1951, 3.2.4).
 #[derive(Clone, Copy)]
 struct Flate {
@@ -135,6 +176,12 @@ struct Records {
     render: Render,
     /// Bytes of each.
     width: u64,
+}
+
+/// `RunLengthDecode` data of runs of [`RUN`] zeros, then its EOD (ISO 32000-2:2020, 7.4.5).
+struct RunLength {
+    /// Runs.
+    runs: u64,
 }
 
 /// Where the objects of the file of small objects start.
@@ -167,6 +214,9 @@ struct Virtual {
     /// Bytes in all.
     size: u64,
 }
+
+/// Bytes of zeros.
+struct Zeros(u64);
 
 impl Append for Counted {
     fn append(&self, bytes: &[u8]) -> io::Result<()> {
@@ -265,6 +315,27 @@ impl Part for Records {
 
     fn length(&self) -> Option<u64> {
         self.count.checked_mul(self.width)
+    }
+}
+
+impl Part for RunLength {
+    fn fill(&self, at: u64, out: &mut [u8]) -> Option<usize> {
+        let runs_end = self.runs.checked_mul(2)?;
+        if at >= runs_end {
+            return one(out, EOD);
+        }
+        let count = usize::try_from(runs_end.checked_sub(at)?)
+            .map_or(out.len(), |left| left.min(out.len()));
+        let mut length = at.checked_rem(2)? == 0;
+        for byte in out.get_mut(..count)? {
+            *byte = if length { REPEAT } else { 0 };
+            length = !length;
+        }
+        Some(count)
+    }
+
+    fn length(&self) -> Option<u64> {
+        self.runs.checked_mul(2)?.checked_add(1)
     }
 }
 
@@ -449,6 +520,16 @@ impl ReadAt for Virtual {
     }
 }
 
+impl Part for Zeros {
+    fn fill(&self, at: u64, out: &mut [u8]) -> Option<usize> {
+        zeros(out, self.0.checked_sub(at)?)
+    }
+
+    fn length(&self) -> Option<u64> {
+        Some(self.0)
+    }
+}
+
 /// A stored block's header byte, `LEN` and `NLEN` (RFC 1951, 3.2.4).
 fn block_header(last: bool, length: u64) -> Option<[u8; 5]> {
     let [low, high, complement_low, complement_high] = stored_lengths(u16::try_from(length).ok()?)?;
@@ -516,6 +597,25 @@ fn entry(tree: &Tree, starts: Starts, number: u64, line: &mut Cursor<&mut [u8]>)
 /// Four `FlateDecode` streams of about 256 MiB each, the last of `last` decoded bytes, then the
 /// catalog, the page tree root and its one page whose contents they are, after `pad` spaces.
 fn few_large_streams(pad: u64, last: u64) -> Option<Case> {
+    large_streams(pad, last, Firsts::Flate)
+}
+
+/// The file of [`few_large_streams`] whose first stream is instead a [`IMAGE_SIDE`] square 8-bit
+/// grey image that a fifth, small, content stream draws on the whole page (ISO 32000-2:2020,
+/// 8.9.5).
+fn few_large_streams_and_image(pad: u64, last: u64) -> Option<Case> {
+    large_streams(pad, last, Firsts::Image)
+}
+
+/// The file of [`few_large_streams`] whose first two streams hold their zeros without a filter and
+/// whose third holds them in runs of [`RUN`] (ISO 32000-2:2020, 7.3.8.2, 7.4.5).
+fn few_plain_large_streams(pad: u64, last: u64) -> Option<Case> {
+    large_streams(pad, last, Firsts::Plain)
+}
+
+/// The file of [`few_large_streams`], its streams before the last `firsts`.
+fn large_streams(pad: u64, last: u64, firsts: Firsts) -> Option<Case> {
+    let image = firsts == Firsts::Image;
     let mut file = Virtual::default();
     let _: u64 = file.text(format!(
         "%PDF-2.0\n{}",
@@ -523,28 +623,62 @@ fn few_large_streams(pad: u64, last: u64) -> Option<Case> {
     ))?;
     let mut offsets = Vec::new();
     for (number, decoded) in [(1_u8, LARGE), (2, LARGE), (3, LARGE), (4, last)] {
-        let data = Flate { decoded };
+        let (filter, data): (&str, Box<dyn Part>) = match (firsts, number) {
+            (Firsts::Plain, 1 | 2) => ("", Box::new(Zeros(decoded))),
+            (Firsts::Plain, 3) => (
+                "/Filter /RunLengthDecode ",
+                Box::new(RunLength {
+                    runs: decoded.checked_div(RUN)?,
+                }),
+            ),
+            _ => ("/Filter /FlateDecode ", Box::new(Flate { decoded })),
+        };
+        let kind = if image && number == 1 {
+            format!(
+                "/Type /XObject /Subtype /Image /Width {IMAGE_SIDE} /Height {IMAGE_SIDE} \
+                 /ColorSpace /DeviceGray /BitsPerComponent 8 "
+            )
+        } else {
+            String::new()
+        };
         offsets.push(file.text(format!(
-            "{number} 0 obj\n<< /Filter /FlateDecode /Length {} >>\nstream\n",
+            "{number} 0 obj\n<< {kind}{filter}/Length {} >>\nstream\n",
             data.length()?
         ))?);
-        let _: u64 = file.push(Box::new(data))?;
+        let _: u64 = file.push(data)?;
         let _: u64 = file.text("\nendstream\nendobj\n".to_owned())?;
     }
+    let (page, count) = if image {
+        (
+            "7 0 obj\n<< /Type /Page /Parent 6 0 R /Resources << /XObject << /Im1 1 0 R >> >> \
+             /Contents [2 0 R 3 0 R 4 0 R 8 0 R] >>\nendobj\n",
+            9_u8,
+        )
+    } else {
+        (
+            "7 0 obj\n<< /Type /Page /Parent 6 0 R /Contents [1 0 R 2 0 R 3 0 R 4 0 R] >>\nendobj\n",
+            8_u8,
+        )
+    };
+    let draw =
+        "8 0 obj\n<< /Length 30 >>\nstream\nq 612 0 0 792 0 0 cm /Im1 Do Q\nendstream\nendobj\n";
     for object in [
         "5 0 obj\n<< /Type /Catalog /Pages 6 0 R >>\nendobj\n",
         "6 0 obj\n<< /Type /Pages /Kids [7 0 R] /Count 1 /MediaBox [0 0 612 792] >>\nendobj\n",
-        "7 0 obj\n<< /Type /Page /Parent 6 0 R /Contents [1 0 R 2 0 R 3 0 R 4 0 R] >>\nendobj\n",
-    ] {
+        page,
+    ]
+    .into_iter()
+    .chain(image.then_some(draw))
+    {
         offsets.push(file.text(object.to_owned())?);
     }
-    let mut table = String::from("xref\n0 8\n0000000000 65535 f\r\n");
+    let mut table = format!("xref\n0 {count}\n0000000000 65535 f\r\n");
     for offset in offsets {
         write!(table, "{offset:010} 00000 n\r\n").ok()?;
     }
     let xref = file.text(table)?;
     let _: u64 = file.text(format!(
-        "trailer\n<< /Root 5 0 R /Size 8 >>\nstartxref\n{xref}\n%%EOF\n"
+        "trailer\n<< /Root 5 0 R /Size {count} >>\nstartxref\n{xref}\n%%EOF\n"
     ))?;
     Some(Case {
         decoded: last,
@@ -577,7 +711,17 @@ fn fit(build: &dyn Fn(u64, u64) -> Option<Case>, decoded: u64) -> Option<Case> {
 /// [`LEAVES`] pages in a page tree, then one `FlateDecode` stream of `decoded` bytes that is
 /// every page's contents, after `pad` spaces.
 fn many_small_objects(pad: u64, decoded: u64) -> Option<Case> {
-    let tree = Arc::new(Tree::new(LEAVES)?);
+    small_objects(LEAVES, pad, decoded)
+}
+
+/// The file of [`many_small_objects`] with [`DEDUP_LEAVES`] pages.
+fn fewer_small_objects(pad: u64, decoded: u64) -> Option<Case> {
+    small_objects(DEDUP_LEAVES, pad, decoded)
+}
+
+/// The file of [`many_small_objects`] with `pages` pages.
+fn small_objects(pages: u64, pad: u64, decoded: u64) -> Option<Case> {
+    let tree = Arc::new(Tree::new(pages)?);
     let mut file = Virtual::default();
     let _: u64 = file.text(format!(
         "%PDF-2.0\n{}",
@@ -585,7 +729,7 @@ fn many_small_objects(pad: u64, decoded: u64) -> Option<Case> {
     ))?;
     let leaf_tree = Arc::clone(&tree);
     let leaves = file.push(Box::new(Records {
-        count: LEAVES,
+        count: pages,
         render: Box::new(move |index, line| leaf_tree.leaf(index, line)),
         width: LEAF,
     }))?;
@@ -628,7 +772,7 @@ fn many_small_objects(pad: u64, decoded: u64) -> Option<Case> {
     Some(Case {
         decoded,
         file,
-        page: u32::try_from(LEAVES.checked_sub(1)?).ok()?,
+        page: u32::try_from(pages.checked_sub(1)?).ok()?,
         stream: u32::try_from(stream_number).ok()?,
     })
 }
@@ -648,6 +792,27 @@ fn open(file: &Arc<dyn ReadAt>) -> Result<Document, PdfError> {
 /// The failure of an offset computation.
 fn overflow() -> io::Error {
     io::Error::other("offset overflow")
+}
+
+/// Opens `file` and saves it with `options` to a sink counting its appends: the outcome, the
+/// bytes saved and the most bytes held allocated at once.
+fn saved_counted(file: Virtual, options: &SaveOptions) -> (Result<(), ErrorCode>, u64, usize) {
+    let read_at: Arc<dyn ReadAt> = Arc::new(file);
+    let counted = Arc::new(Counted {
+        bytes: AtomicU64::new(0),
+        only_zeros: AtomicBool::new(true),
+    });
+    let append: Arc<dyn Append> = Arc::<Counted>::clone(&counted);
+    let (result, top) = peak(|| -> Result<(), PdfError> {
+        let sink = Sink::from_append(&append, &AppendSinkOptions::default())?;
+        drop(open(&read_at)?.save(&sink, None, options)?);
+        Ok(())
+    });
+    (
+        result.map_err(|error| error.code()),
+        counted.bytes.load(Ordering::Relaxed),
+        top,
+    )
 }
 
 /// Opens `file`, splits it by `options` and saves each part to a sink of its own; the bytes each
@@ -855,4 +1020,67 @@ fn redaction_is_bounded() {
         );
         bounded(measured.map(|(_, bytes)| bytes), REDACT_BOUND);
     }
+}
+
+/// The file of large streams whose first is an image of 16,384 samples a side drawn on the whole
+/// 8.5 by 11 in page, about 1,928 samples an inch, saved with images downsampled to 72 an inch,
+/// loses most of the image's 256 MiB (ISO 32000-2:2020, 8.9.5.1).
+#[test]
+fn downsampling_is_bounded() {
+    let mut options = SaveOptions::default();
+    options.image_resolution = Some(72);
+    let measured =
+        fit(&few_large_streams_and_image, 1 << 28).map(|found| saved_counted(found.file, &options));
+    assert_eq!(measured.as_ref().map(|found| found.0), Some(Ok(())), "save");
+    let saved = measured.as_ref().map_or(u64::MAX, |found| found.1);
+    assert!(
+        saved < SIZE.saturating_sub(LARGE),
+        "{saved} bytes saved, the image not downsampled"
+    );
+    bounded(measured.map(|found| found.2), DOWNSAMPLE_BOUND);
+}
+
+/// The file of almost a million small objects saved with identical objects stored once keeps
+/// every page an object of its own and the stream that is their contents (ISO 32000-2:2020,
+/// 7.3.10, 7.7.3.3).
+#[test]
+fn deduplicating_is_bounded() {
+    let case = fit(&fewer_small_objects, 1 << 26);
+    let floor = case.as_ref().and_then(|found| {
+        let stream = Flate {
+            decoded: found.decoded,
+        }
+        .length()?;
+        DEDUP_LEAVES
+            .checked_mul(u64::try_from(PAGE_OBJECT.len()).ok()?)?
+            .checked_add(stream)
+    });
+    let mut options = SaveOptions::default();
+    options.optimizations = vec![Optimization::Deduplicate];
+    let measured = case.map(|found| saved_counted(found.file, &options));
+    assert_eq!(measured.as_ref().map(|found| found.0), Some(Ok(())), "save");
+    let saved = measured.as_ref().map_or(0, |found| found.1);
+    assert!(
+        floor.is_some_and(|least| saved >= least),
+        "{saved} bytes saved, under {floor:?}"
+    );
+    bounded(measured.map(|found| found.2), DEDUP_BOUND);
+}
+
+/// The file of large streams whose first two hold their zeros without a filter and whose third
+/// holds them run-length coded, saved with streams compressed and identical objects stored once,
+/// takes far fewer bytes (ISO 32000-2:2020, 7.3.10, 7.4.4, 7.4.5).
+#[test]
+fn compressing_and_deduplicating_is_bounded() {
+    let mut options = SaveOptions::default();
+    options.optimizations = vec![Optimization::CompressStreams, Optimization::Deduplicate];
+    let measured =
+        fit(&few_plain_large_streams, 1 << 28).map(|found| saved_counted(found.file, &options));
+    assert_eq!(measured.as_ref().map(|found| found.0), Some(Ok(())), "save");
+    let saved = measured.as_ref().map_or(u64::MAX, |found| found.1);
+    assert!(
+        saved < SIZE.saturating_sub(LARGE.saturating_mul(2)),
+        "{saved} bytes saved, the plain streams kept"
+    );
+    bounded(measured.map(|found| found.2), COMPRESS_DEDUP_BOUND);
 }

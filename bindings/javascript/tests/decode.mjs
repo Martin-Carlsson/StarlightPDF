@@ -1,8 +1,10 @@
-// Reads the PNG and JPEG files a render writes, in Node.js or a browser, sharing no code with the library.
+// Reads the PNG and JPEG files a render writes, and zlib and LZW streams a save writes, in Node.js or a browser,
+// sharing no code with the library.
 //
 // Only what the writers make, so that a change to them fails here: PNG (W3C, third edition) of 8-bit grey or RGB
-// without alpha; baseline JPEG (ITU-T T.81) of 1x1 sampling without restarts, by its DC terms alone, which are each
-// block's mean (A.3.3): right where a block is flat.
+// without alpha, zlib data of any block type (RFC 1951, 3.2.3), LZW data of `EarlyChange` 1 (ISO 32000-2:2020,
+// 7.4.4.2); baseline JPEG (ITU-T T.81) of 1x1 sampling without restarts, by its DC terms alone, which are each block's
+// mean (A.3.3): right where a block is flat.
 
 /**
  * @typedef {{ channels: number, height: number, jpeg: boolean, samples: Uint8Array, width: number }} Image
@@ -75,7 +77,41 @@ const FIXED = [
   [9, 0x190, 0x200, 144],
 ];
 
-/** The one zlib stream `parts` hold, of fixed-code blocks (RFC 1950, 2.2; RFC 1951, 3.2.6). @type {(parts: Uint8Array[]) => Uint8Array} */
+/** The order of the code length code lengths (RFC 1951, 3.2.7). */
+const ORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+
+/**
+ * The canonical code of `lengths`; fails, as zlib does, when incomplete, but for an empty code and, unless
+ * `codeLengths`, one of a single 1-bit code (RFC 1951, 3.2.2, 3.2.7).
+ * @type {(lengths: number[], codeLengths?: boolean) => Table}
+ */
+function canonical(lengths, codeLengths = false) {
+  const starts = [0];
+  let code = 0;
+  for (let size = 1; size <= 15; size += 1) {
+    code = (code + (size > 1 ? lengths.filter((length) => length === size - 1).length : 0)) * 2;
+    starts.push(code);
+  }
+  /** @type {Table} */
+  const table = new Map();
+  for (const [symbol, size] of lengths.entries()) {
+    const next = starts[size] ?? 0;
+    if (size > 0) {
+      need(next < 2 ** size, "too many codes of a length");
+      table.set(2 ** size + next, symbol);
+      starts[size] = next + 1;
+    }
+  }
+  const room = lengths.reduce((left, size) => (size > 0 ? left - 2 ** (15 - size) : left), 2 ** 15);
+  const longest = Math.max(0, ...lengths);
+  need(room === 0 || longest === 0 || (longest === 1 && !codeLengths), "an incomplete Huffman code");
+  return table;
+}
+
+/**
+ * The one zlib stream `parts` hold (RFC 1950, 2.2; RFC 1951, 3.2.3).
+ * @type {(parts: Uint8Array[]) => Uint8Array}
+ */
 export function inflate(parts) {
   const packed = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
   let filled = 0;
@@ -113,13 +149,74 @@ export function inflate(parts) {
     }
     throw new Error("a code past the fixed ones");
   };
+  /** The next symbol of `table`. @type {(table: Table) => number} */
+  const huffman = (table) => {
+    let found = 1;
+    for (let length = 0; length < 15; length += 1) {
+      found = found * 2 + take(1);
+      const value = table.get(found);
+      if (value !== undefined) {
+        return value;
+      }
+    }
+    throw new Error("no such Huffman code");
+  };
   /** @type {number[]} */
   const out = [];
+  /** Copies a stored block (RFC 1951, 3.2.4). */
+  const stored = () => {
+    const start = (at + 7) >> 3;
+    const size = byte(packed, start) + 256 * byte(packed, start + 1);
+    const complement = byte(packed, start + 2) + 256 * byte(packed, start + 3);
+    need((size ^ complement) === 0xffff, "a stored block's LEN and NLEN disagree");
+    const end = start + 4 + size;
+    need(end <= packed.length, "the compressed data ends early");
+    for (const value of packed.subarray(start + 4, end)) {
+      out.push(value);
+    }
+    at = end * 8;
+  };
+  /** The literal and distance codes of a block's header (RFC 1951, 3.2.7). @type {() => [Table, Table]} */
+  const dynamic = () => {
+    const [literals, distances, count] = [take(5) + 257, take(5) + 1, take(4) + 4];
+    // RFC 1951, 3.2.5 has no codes past these; zlib rejects them.
+    need(literals <= 286 && distances <= 30, "more codes than RFC 1951 defines");
+    const sizes = ORDER.map(() => 0);
+    for (const place of ORDER.slice(0, count)) {
+      sizes[place] = take(3);
+    }
+    const lengths = canonical(sizes, true);
+    /** @type {number[]} */
+    const all = [];
+    while (all.length < literals + distances) {
+      const next = huffman(lengths);
+      const previous = all.at(-1);
+      need(next !== 16 || previous !== undefined, "a repeat with no length before");
+      const [value, repeat] =
+        next < 16
+          ? [next, 1]
+          : next === 16
+            ? [previous ?? 0, take(2) + 3]
+            : [0, next === 17 ? take(3) + 3 : take(7) + 11];
+      for (let copy = 0; copy < repeat; copy += 1) {
+        all.push(value);
+      }
+    }
+    need(all.length === literals + distances, "code lengths past the codes");
+    return [canonical(all.slice(0, literals)), canonical(all.slice(literals))];
+  };
   let last = false;
   while (!last) {
     last = take(1) === 1;
-    need(take(2) === 1, "a block not of fixed codes");
-    for (let next = symbol(); next !== 256; next = symbol()) {
+    const kind = take(2);
+    need(kind !== 3, "a reserved block type");
+    if (kind === 0) {
+      stored();
+      continue;
+    }
+    const [literal, far] = kind === 2 ? dynamic() : [];
+    const symbolOf = () => (literal === undefined ? symbol() : huffman(literal));
+    for (let next = symbolOf(); next !== 256; next = symbolOf()) {
       if (next < 256) {
         out.push(next);
         continue;
@@ -127,9 +224,9 @@ export function inflate(parts) {
       const [base = 0, extra = 0] = LENGTHS[next - 257] ?? [];
       need(base > 0, "a wrong length");
       const length = base + take(extra);
-      const [start = 0, far = 0] = DISTANCES[code(5, 0)] ?? [];
+      const [start = 0, extraBits = 0] = DISTANCES[far === undefined ? code(5, 0) : huffman(far)] ?? [];
       need(start > 0, "a wrong distance");
-      const distance = start + take(far);
+      const distance = start + take(extraBits);
       need(distance <= out.length, "a distance before the start");
       for (let copy = 0; copy < length; copy += 1) {
         out.push(out[out.length - distance] ?? 0);
@@ -147,6 +244,46 @@ export function inflate(parts) {
     "a wrong Adler-32 or bytes after the stream",
   );
   return Uint8Array.from(out);
+}
+
+/**
+ * The `LZWDecode` data `data` of `EarlyChange` 1, decoded: codes of 9 to 12 bits, 256 clearing the table, 257 ending
+ * the data (ISO 32000-2:2020, 7.4.4.2).
+ * @type {(data: Uint8Array) => Uint8Array}
+ */
+export function unlzw(data) {
+  /** The entries from 258. @type {number[][]} */
+  let table = [];
+  /** @type {number[] | undefined} */
+  let before;
+  /** @type {number[]} */
+  const out = [];
+  let at = 0;
+  for (;;) {
+    // One code early, as the decoder makes each entry a code after the encoder.
+    const width = Math.min(12, Math.max(9, (258 + table.length + 1).toString(2).length));
+    need(at + width <= data.length * 8, "LZW data without EOD");
+    let code = 0;
+    for (let step = 0; step < width; step += 1) {
+      code = code * 2 + ((byte(data, at >> 3) >> (7 - (at & 7))) & 1);
+      at += 1;
+    }
+    if (code === 256) {
+      [table, before] = [[], undefined];
+      continue;
+    }
+    if (code === 257) {
+      return Uint8Array.from(out);
+    }
+    const repeated = code === 258 + table.length && before !== undefined ? [...before, before[0] ?? 0] : undefined;
+    const string = (code < 256 ? [code] : table[code - 258]) ?? repeated;
+    need(string !== undefined, "an LZW code past the table");
+    if (before !== undefined && 258 + table.length < 4096) {
+      table.push([...before, string[0] ?? 0]);
+    }
+    out.push(...string);
+    before = string;
+  }
 }
 
 /** What filter `kind` predicts (PNG, 9.2, 9.4). @type {(kind: number, left: number, over: number, corner: number) => number} */

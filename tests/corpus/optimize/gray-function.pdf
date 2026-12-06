@@ -1,0 +1,170 @@
+%PDF-1.7
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R 12 0 R] /Count 2 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R /Resources << /Shading << /Sh1 5 0 R >> /Pattern << /P1 6 0 R >> >> >>
+endobj
+4 0 obj
+<< /Length 69 >>
+stream
+q 0 0 100 100 re W n /Sh1 sh Q /Pattern cs /P1 scn 100 0 100 100 re f
+endstream
+endobj
+5 0 obj
+<< /ShadingType 1 /ColorSpace /DeviceRGB /Domain [0 1 0 1] /Matrix [100 0 0 100 0 0] /Function 7 0 R >>
+endobj
+6 0 obj
+<< /Type /Pattern /PatternType 2 /Matrix [1 0 0 1 100 0] /Shading 8 0 R >>
+endobj
+7 0 obj
+<< /FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1] /Length 7 >>
+stream
+{ 0.5 }
+endstream
+endobj
+8 0 obj
+<< /ShadingType 1 /ColorSpace /DeviceRGB /Domain [0 1 0 1] /Matrix [100 0 0 100 0 0] /Function [9 0 R 10 0 R 11 0 R] >>
+endobj
+9 0 obj
+<< /FunctionType 4 /Domain [0 1 0 1] /Range [0 1] /Length 18 >>
+stream
+{ pop 1 exch sub }
+endstream
+endobj
+10 0 obj
+<< /FunctionType 4 /Domain [0 1 0 1] /Range [0 1] /Length 12 >>
+stream
+{ exch pop }
+endstream
+endobj
+11 0 obj
+<< /FunctionType 4 /Domain [0 1 0 1] /Range [0 1] /Length 15 >>
+stream
+{ pop pop 0.2 }
+endstream
+endobj
+12 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /Shading << /S0 14 0 R /S1 16 0 R /S2 18 0 R /S3 20 0 R /S4 22 0 R /S5 24 0 R /S6 26 0 R /S7 28 0 R /S8 30 0 R /S9 32 0 R >> >> /Contents 13 0 R >>
+endobj
+13 0 obj
+<< /Length 299 >>
+stream
+q 0 0 100 10 re W n /S0 sh Q
+q 0 10 100 10 re W n /S1 sh Q
+q 0 20 100 10 re W n /S2 sh Q
+q 0 30 100 10 re W n /S3 sh Q
+q 0 40 100 10 re W n /S4 sh Q
+q 0 50 100 10 re W n /S5 sh Q
+q 0 60 100 10 re W n /S6 sh Q
+q 0 70 100 10 re W n /S7 sh Q
+q 0 80 100 10 re W n /S8 sh Q
+q 0 90 100 10 re W n /S9 sh Q
+
+endstream
+endobj
+14 0 obj
+<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 100 0] /Domain [0 10000] /Function 15 0 R /Extend [true true] >>
+endobj
+15 0 obj
+<< /FunctionType 2 /Domain [0 10000] /C0 [0 0 0] /C1 [0 0 0.00005] /N 1 >>
+endobj
+16 0 obj
+<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 100 0] /Domain [0 10000] /Function 17 0 R /Extend [true true] >>
+endobj
+17 0 obj
+<< /FunctionType 2 /Domain [0 10000] /C0 [0 0 0] /C1 [0 0.00001 0.00006] /N 1 >>
+endobj
+18 0 obj
+<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 100 0] /Domain [0 10000] /Function 19 0 R /Extend [true true] >>
+endobj
+19 0 obj
+<< /FunctionType 2 /Domain [0 10000] /C0 [0 0 0] /C1 [0 0.00002 0.00007] /N 1 >>
+endobj
+20 0 obj
+<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 100 0] /Domain [0 10000] /Function 21 0 R /Extend [true true] >>
+endobj
+21 0 obj
+<< /FunctionType 2 /Domain [0 10000] /C0 [0 0 0] /C1 [0 0.00003 0.00008] /N 1 >>
+endobj
+22 0 obj
+<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 100 0] /Domain [0 10000] /Function 23 0 R /Extend [true true] >>
+endobj
+23 0 obj
+<< /FunctionType 2 /Domain [0 10000] /C0 [0 0 0] /C1 [0 0.00004 0.00009] /N 1 >>
+endobj
+24 0 obj
+<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 100 0] /Domain [0 10000] /Function 25 0 R /Extend [true true] >>
+endobj
+25 0 obj
+<< /FunctionType 2 /Domain [0 10000] /C0 [0 0 0] /C1 [0 0.00005 0] /N 1 >>
+endobj
+26 0 obj
+<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 100 0] /Domain [0 10000] /Function 27 0 R /Extend [true true] >>
+endobj
+27 0 obj
+<< /FunctionType 2 /Domain [0 10000] /C0 [0 0 0] /C1 [0 0.00006 0.00001] /N 1 >>
+endobj
+28 0 obj
+<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 100 0] /Domain [0 10000] /Function 29 0 R /Extend [true true] >>
+endobj
+29 0 obj
+<< /FunctionType 2 /Domain [0 10000] /C0 [0 0 0] /C1 [0 0.00007 0.00002] /N 1 >>
+endobj
+30 0 obj
+<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 100 0] /Domain [0 10000] /Function 31 0 R /Extend [true true] >>
+endobj
+31 0 obj
+<< /FunctionType 2 /Domain [0 10000] /C0 [0 0 0] /C1 [0 0.00008 0.00003] /N 1 >>
+endobj
+32 0 obj
+<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 100 0] /Domain [0 10000] /Function 33 0 R /Extend [true true] >>
+endobj
+33 0 obj
+<< /FunctionType 2 /Domain [0 10000] /C0 [0 0 0] /C1 [0 0.00009 0.00004] /N 1 >>
+endobj
+xref
+0 34
+0000000000 65535 f
+0000000015 00000 n
+0000000064 00000 n
+0000000128 00000 n
+0000000283 00000 n
+0000000402 00000 n
+0000000521 00000 n
+0000000611 00000 n
+0000000722 00000 n
+0000000857 00000 n
+0000000972 00000 n
+0000001082 00000 n
+0000001195 00000 n
+0000001426 00000 n
+0000001777 00000 n
+0000001912 00000 n
+0000002003 00000 n
+0000002138 00000 n
+0000002235 00000 n
+0000002370 00000 n
+0000002467 00000 n
+0000002602 00000 n
+0000002699 00000 n
+0000002834 00000 n
+0000002931 00000 n
+0000003066 00000 n
+0000003157 00000 n
+0000003292 00000 n
+0000003389 00000 n
+0000003524 00000 n
+0000003621 00000 n
+0000003756 00000 n
+0000003853 00000 n
+0000003988 00000 n
+trailer
+<< /Size 34 /Root 1 0 R >>
+startxref
+4085
+%%EOF

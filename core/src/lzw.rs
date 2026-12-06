@@ -1,4 +1,4 @@
-//! `LZWDecode` (ISO 32000-2:2020, 7.4.4.2 and 7.4.4.3).
+//! `LZWDecode` data read and written (ISO 32000-2:2020, 7.4.4.2 and 7.4.4.3).
 
 use core::cmp::Ordering;
 
@@ -19,6 +19,18 @@ const TABLE: usize = 0x1000;
 
 /// The error operation name.
 const OPERATION: &str = "LZWDecode";
+
+/// The code the encoder's table clears at: one short of what 12 bits hold, as other encoders keep.
+#[cfg(feature = "rendering")]
+const FULL: u16 = 4094;
+
+/// Spreads the encoder's strings over its slots (Knuth's multiplicative hash).
+#[cfg(feature = "rendering")]
+const SPREAD: u32 = 0x9E37_79B1;
+
+/// The slots of the encoder's table: a power of 2 over twice its codes.
+#[cfg(feature = "rendering")]
+const SLOTS: usize = 0x2000;
 
 /// Decodes `LZWDecode` data; the end of the data counts as the EOD code.
 #[derive(Debug)]
@@ -45,6 +57,111 @@ pub(crate) struct Lzw<P> {
     previous: Option<u16>,
     /// The current code's string, reversed; served from the end.
     string: Vec<u8>,
+}
+
+/// Bytes being coded as `LZWDecode` data, codes widened one code early as `EarlyChange` 1 reads
+/// them (7.4.4.2).
+#[cfg(feature = "rendering")]
+pub(crate) struct Encoder {
+    /// Bits not yet written, the last `count` of them.
+    bits: u32,
+    /// Each slot's code.
+    codes: Vec<u16>,
+    /// How many bits `bits` holds.
+    count: u32,
+    /// The code of the string read and not yet written; none before the first byte.
+    current: Option<u16>,
+    /// Each slot's string: its prefix's code over its last byte, plus 1; 0 for none.
+    keys: Vec<u32>,
+    /// The next code the table assigns.
+    next: u16,
+}
+
+#[cfg(feature = "rendering")]
+impl Encoder {
+    /// Ends the data: the string read, the EOD code, and the last byte filled with zeros.
+    pub(crate) fn finish(&mut self, out: &mut Vec<u8>) {
+        if let Some(code) = self.current.take() {
+            self.put(code, out);
+        }
+        // Reading that code, the decoder adds a string, and widens codes for it.
+        self.next = self.next.saturating_add(1);
+        self.put(EOD, out);
+        if self.count > 0 {
+            let left = self.bits.wrapping_shl(8_u32.wrapping_sub(self.count));
+            out.push(u8::try_from(left & 0xFF).unwrap_or_default());
+            self.count = 0;
+        }
+    }
+
+    /// An encoder whose data begins in `out` with the clear-table code.
+    pub(crate) fn new(out: &mut Vec<u8>) -> Self {
+        let mut made = Self {
+            bits: 0,
+            codes: vec![0; SLOTS],
+            count: 0,
+            current: None,
+            keys: vec![0; SLOTS],
+            next: FIRST,
+        };
+        made.put(CLEAR, out);
+        made
+    }
+
+    /// Writes `code` as wide as the decoder then reads it.
+    fn put(&mut self, code: u16, out: &mut Vec<u8>) {
+        let width = (u16::BITS.wrapping_sub(self.next.leading_zeros())).clamp(9, 12);
+        self.bits = self.bits.wrapping_shl(width) | u32::from(code);
+        self.count = self.count.wrapping_add(width);
+        while self.count >= 8 {
+            self.count = self.count.wrapping_sub(8);
+            out.push(u8::try_from(self.bits.wrapping_shr(self.count) & 0xFF).unwrap_or_default());
+        }
+        self.bits &= !u32::MAX.wrapping_shl(self.count);
+    }
+
+    /// The slot of the string `key`, and its code where the table holds it.
+    fn slot(&self, key: u32) -> (usize, Option<u16>) {
+        let mask = SLOTS.wrapping_sub(1);
+        let spread = key.wrapping_mul(SPREAD).wrapping_shr(19);
+        let mut at = usize::try_from(spread).unwrap_or_default() & mask;
+        for _ in 0..SLOTS {
+            match self.keys.get(at) {
+                Some(&held) if held == key => return (at, self.codes.get(at).copied()),
+                Some(&0) | None => break,
+                Some(_) => at = at.wrapping_add(1) & mask,
+            }
+        }
+        (at, None)
+    }
+
+    /// Takes `data`, writing a code each time the string read leaves the table.
+    pub(crate) fn write(&mut self, data: &[u8], out: &mut Vec<u8>) {
+        for &byte in data {
+            let Some(prefix) = self.current else {
+                self.current = Some(u16::from(byte));
+                continue;
+            };
+            let key = (u32::from(prefix).wrapping_shl(8) | u32::from(byte)).wrapping_add(1);
+            let (at, found) = self.slot(key);
+            if found.is_some() {
+                self.current = found;
+                continue;
+            }
+            self.put(prefix, out);
+            if let (Some(held), Some(code)) = (self.keys.get_mut(at), self.codes.get_mut(at)) {
+                *held = key;
+                *code = self.next;
+            }
+            self.next = self.next.saturating_add(1);
+            if self.next >= FULL {
+                self.put(CLEAR, out);
+                self.next = FIRST;
+                self.keys.fill(0);
+            }
+            self.current = Some(u16::from(byte));
+        }
+    }
 }
 
 impl<P: Pull> Lzw<P> {

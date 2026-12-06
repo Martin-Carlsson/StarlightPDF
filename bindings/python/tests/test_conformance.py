@@ -27,11 +27,18 @@ FLAGS = {
     "break_signatures",
     "cancel",
     "decode",
+    "filter",
     "ignore_orientation",
+    "inflate",
     "saved",
+    "sfnt_checksums",
+    "sha256",
     "strict",
+    "unlzw",
 }
 BOXES = {"Art", "Bleed", "Crop", "Media", "Trim"}
+# What a whole sfnt font adds to with head's checkSumAdjustment (ISO/IEC 14496-22).
+SFNT_WHOLE = 0xB1B0AFBA
 SAVE = {
     "allow_loss",
     "break_signatures",
@@ -134,7 +141,10 @@ def read_object(document: starlightpdf.Document, given: dict[str, str]) -> str:
 
 
 def reached(document: starlightpdf.Document, path: str) -> Ref:
-    """Return the reference `path`, keys and indices from the catalog, reaches."""
+    """Return the reference `path`, keys and indices from the catalog, reaches.
+
+    A reference to a reference at its end is followed (7.3.10), eight at most.
+    """
     catalog = document.catalog
     value: Obj | None = Ref(catalog.number, catalog.generation)
     for step in path.split("/"):
@@ -150,6 +160,11 @@ def reached(document: starlightpdf.Document, path: str) -> Ref:
     if not isinstance(value, Ref):
         msg = f"path {path}: no reference at its end"
         raise TypeError(msg)
+    for _ in range(8):
+        held = object_at(document, value)
+        if not isinstance(held, Ref):
+            break
+        value = held
     return value
 
 
@@ -252,6 +267,139 @@ def info(document: starlightpdf.Document, given: dict[str, str]) -> str:
     return INFO[given["key"]](document.info_dictionary) or "none"
 
 
+def sfnt_number(font: bytes, at: int, size: int) -> int:
+    """Give the big-endian number of `size` bytes at `at` in `font`."""
+    if at + size > len(font):
+        raise IndexError(at)
+    return int.from_bytes(font[at : at + size], "big")
+
+
+def word_sum(data: bytes) -> int:
+    """Sum `data` as big-endian 32-bit words, zero-padded to a multiple of 4 bytes."""
+    padded = data + bytes(-len(data) % 4)
+    words = (sfnt_number(padded, at, 4) for at in range(0, len(padded), 4))
+    return sum(words) & 0xFFFFFFFF
+
+
+def sfnt_unbalanced(font: bytes) -> list[str]:
+    """List the tables, and whole, that do not balance; see sfnt_checksums."""
+    wrong: list[str] = []
+    head = False
+    for index in range(sfnt_number(font, 4, 2)):
+        record = 12 + 16 * index
+        tag = font[record : record + 4].decode("latin-1")
+        recorded, offset, length = (
+            sfnt_number(font, record + at, 4) for at in (4, 8, 12)
+        )
+        data = bytearray(font[offset : offset + length])
+        if tag == "head":
+            head = True
+            data[8:12] = bytes(4)
+        if len(data) != length:
+            raise IndexError(offset)
+        if word_sum(bytes(data)) != recorded:
+            wrong.append(tag)
+    if not head or word_sum(font) != SFNT_WHOLE:
+        wrong.append("whole")
+    return wrong
+
+
+def sfnt_checksums(font: bytes) -> str:
+    """Tell whether the checksums of the sfnt `font` balance.
+
+    ISO/IEC 14496-22, the table directory and head: `balanced` when each table's
+    recorded checksum is its data's, head's counted with checkSumAdjustment 0, and the
+    whole font adds to 0xB1B0AFBA; else `unbalanced` and the tags that do not, `whole`
+    for the font; `malformed` where the directory does not fit.
+    """
+    try:
+        wrong = sfnt_unbalanced(font)
+    except IndexError:
+        return "malformed"
+    return f"unbalanced {' '.join(wrong)}" if wrong else "balanced"
+
+
+def streamed(document: starlightpdf.Document, given: dict[str, str]) -> str:
+    """Read the stream `id=` names or `path=` reaches.
+
+    Its `Filter` names with `filter`; else its stored data, decoded by the library
+    with `decode`, inflated by the runner with `inflate` (RFC 1950, RFC 1951) or
+    LZW-decoded by it with `unlzw` (ISO 32000-2:2020, 7.4.4.2), as hex, with
+    `sha256` its SHA-256 as hex, with `sfnt_checksums` whether its checksums
+    balance, or with `find=` `present` or `absent` as it holds those bytes or not,
+    with `prefix=` as it begins with them.
+    """
+    found = stream_target(document, given)
+    ways = {"decode", "inflate", "unlzw"} & given.keys()
+    if "filter" in given:
+        if ways or {"find", "prefix", "sfnt_checksums", "sha256"} & given.keys():
+            msg = "filter reads no data"
+            raise ValueError(msg)
+        return filters(entry(object_at(document, found), "Filter"))
+    if len(ways) > 1:
+        msg = "one of decode, inflate and unlzw"
+        raise ValueError(msg)
+    data = stream_bytes(document, as_id(found), decode="decode" in ways)
+    if "inflate" in ways:
+        data = decode.inflate(data)
+    if "unlzw" in ways:
+        data = decode.unlzw(data)
+    return stream_read(data, given)
+
+
+def stream_target(document: starlightpdf.Document, given: dict[str, str]) -> Ref:
+    """Return the stream `id=` names or `path=` reaches."""
+    if ("id" in given) == ("path" in given):
+        msg = "stream_data takes id= or path="
+        raise ValueError(msg)
+    named = object_id(given) if "id" in given else None
+    return (
+        reached(document, given["path"])
+        if named is None
+        else Ref(named.number, named.generation)
+    )
+
+
+def stream_read(data: bytes, given: dict[str, str]) -> str:
+    """Read the stream's `data` as `given` says; see `streamed`."""
+    reads = {"find", "prefix", "sha256"} & given.keys()
+    if "sfnt_checksums" in given:
+        if reads:
+            msg = "sfnt_checksums reads no other way"
+            raise ValueError(msg)
+        return sfnt_checksums(data)
+    if len(reads) > 1:
+        msg = "one of find, prefix and sha256"
+        raise ValueError(msg)
+    if "sha256" in given:
+        return hashlib.sha256(data).hexdigest()
+    if reads:
+        (key,) = reads
+        if not HEX.fullmatch(given[key]):
+            msg = f"bad {key} {given[key]!r}"
+            raise ValueError(msg)
+        needle = bytes.fromhex(given[key])
+        holds = needle in data if key == "find" else data.startswith(needle)
+        return "present" if holds else "absent"
+    return data.hex() or "empty"
+
+
+def read_image(document: starlightpdf.Document, given: dict[str, str]) -> str:
+    """Read `read=` of the image `name=` names on kid `index=` or `path=` reaches."""
+    if given["read"] not in IMAGE_READS:
+        msg = f"image cannot read {given['read']}"
+        raise ValueError(msg)
+    if ("name" in given) == ("path" in given):
+        msg = "image takes name= or path="
+        raise ValueError(msg)
+    if "path" in given:
+        found = reached(document, given["path"])
+    else:
+        page_object = kid(document, int(given.get("index", "0")))
+        found = xobject(document, page_object, given["name"])
+    return image_value(document, found, given["read"], None)
+
+
 # Per operation: the keys it takes, those it needs, and what it reads after open.
 READS: dict[
     str,
@@ -272,12 +420,22 @@ READS: dict[
         read_object,
     ),
     "stream_data": (
-        {"id", "decode"},
-        {"id"},
-        lambda document, given: (
-            stream_data(document, given, decode="decode" in given).hex() or "empty"
-        ),
+        {
+            "id",
+            "decode",
+            "filter",
+            "find",
+            "inflate",
+            "path",
+            "prefix",
+            "sfnt_checksums",
+            "sha256",
+            "unlzw",
+        },
+        set(),
+        streamed,
     ),
+    "image": ({"index", "name", "path", "read"}, {"read"}, read_image),
     "page": ({"index"}, {"index"}, read_page),
     "boundary": ({"index", "box"}, {"index", "box"}, boundary),
     "rotation": (
@@ -297,7 +455,10 @@ def parse(options: list[str], takes: set[str], needs: set[str]) -> dict[str, str
     given: dict[str, str] = {}
     for arg in options:
         key, equals, value = arg.partition("=")
-        if key not in takes or (key in FLAGS) == bool(equals) or key in given:
+        # `cancel=N` is `cancel` letting N progress calls through.
+        counted = key == "cancel" and re.fullmatch("[0-9]+", value) is not None
+        flag = key in FLAGS and not counted
+        if key not in takes or flag == bool(equals) or key in given:
             msg = f"bad argument {arg!r}"
             raise ValueError(msg)
         given[key] = value
@@ -308,7 +469,7 @@ def parse(options: list[str], takes: set[str], needs: set[str]) -> dict[str, str
 
 
 def combine(given: dict[str, str]) -> None:
-    """Fail unless save options come with `saved`, split ones with `part=`."""
+    """Fail unless save options have `saved` or `part=`, split ones `part=`."""
     saved = "saved" in given
     part = "part" in given
 
@@ -317,11 +478,11 @@ def combine(given: dict[str, str]) -> None:
 
     if (
         (saved and part)
-        or (lone(SAVE) and not saved)
+        or (lone(SAVE) and not saved and not part)
         or (lone(SPLIT) and not part)
         or ("allow_loss" in given and not saved and not part)
     ):
-        msg = "save options need saved, split options part=, and not both"
+        msg = "save options need saved or part=, split options part=, and not both"
         raise ValueError(msg)
 
 
@@ -346,6 +507,29 @@ def after(allowed: int) -> Callable[[int, int], bool]:
     return update
 
 
+def bounded(allowed: int) -> Callable[[int, int], bool]:
+    """Return a callback that stops after `allowed` calls or past a known total."""
+    calls = after(allowed)
+
+    def update(done: int, total: int) -> bool:
+        return calls(done, total) and (total == 0 or done <= total)
+
+    return update
+
+
+def onward(allowed: int) -> Callable[[int, int], bool]:
+    """Return `bounded(allowed)` that also stops on less done than a call before."""
+    calls = bounded(allowed)
+    most = [0]
+
+    def update(done: int, total: int) -> bool:
+        fell = done < most[0]
+        most[0] = max(most[0], done)
+        return calls(done, total) and not fell
+
+    return update
+
+
 def save(
     document: starlightpdf.Document, sink: starlightpdf.Sink, given: dict[str, str]
 ) -> starlightpdf.SaveReport:
@@ -356,7 +540,7 @@ def save(
     resolution = given.get("image_resolution")
     return document.save(
         sink,
-        after(0) if "cancel" in given else None,
+        onward(int(given["cancel"] or "0")) if "cancel" in given else None,
         allow_loss="allow_loss" in given,
         break_signatures="break_signatures" in given,
         cipher=given.get("cipher"),
@@ -418,11 +602,23 @@ def split(
     )
 
 
+def picked(
+    document: starlightpdf.Document, given: dict[str, str]
+) -> starlightpdf.Document:
+    """Return part `part=` of `document` split as `given` says."""
+    index = int(given["part"])
+    part = next(itertools.islice(split(document, given), index, None), None)
+    if part is None:
+        msg = f"no part {index}"
+        raise ValueError(msg)
+    return part
+
+
 def perform(family: str, kind: str, args: list[str]) -> str:
     """Open the path first in `args` with the options after it; read as `family`."""
     path, *options = args
     if family == "save":
-        given = parse(options, OPEN | SAVE, set())
+        given = parse(options, OPEN | SAVE | {"read"}, set())
     elif family == "split":
         given = parse(options, OPEN | SPLIT, set())
     else:
@@ -430,6 +626,26 @@ def perform(family: str, kind: str, args: list[str]) -> str:
         given = parse(options, OPEN | takes | {"saved", "part"} | SAVE | SPLIT, needs)
         combine(given)
     document = open_document(source(kind, path), given)
+    set_info(document, given)
+    if family == "save" and "read" in given:
+        return save_read(document, given)
+    if family == "save":
+        report = save(document, starlightpdf.Sink.in_memory(), given)
+        return ",".join(report.broken_signatures) or "ok"
+    if family == "split":
+        counts = [str(part.page_count) for part in split(document, given)]
+        return " ".join(counts) or "none"
+    if "saved" in given:
+        document = reopen(twice(document, given), given)
+    elif "part" in given:
+        # There allow_loss is the split's.
+        saving = {key: value for key, value in given.items() if key != "allow_loss"}
+        document = reopen(twice(picked(document, given), saving), given)
+    return READS[family][2](document, given)
+
+
+def set_info(document: starlightpdf.Document, given: dict[str, str]) -> None:
+    """Set the document information the `set_` options give, if any."""
     if any(key.startswith("set_") for key in given):
         document.set_info_dictionary(
             author=given.get("set_author"),
@@ -441,22 +657,179 @@ def perform(family: str, kind: str, args: list[str]) -> str:
             subject=given.get("set_subject"),
             title=given.get("set_title"),
         )
-    if family == "save":
-        report = save(document, starlightpdf.Sink.in_memory(), given)
-        return ",".join(report.broken_signatures) or "ok"
-    if family == "split":
-        counts = [str(part.page_count) for part in split(document, given)]
-        return " ".join(counts) or "none"
-    if "saved" in given:
-        document = reopen(twice(document, given), given)
-    elif "part" in given:
-        index = int(given["part"])
-        part = next(itertools.islice(split(document, given), index, None), None)
-        if part is None:
-            msg = f"no part {index}"
+
+
+def save_read(document: starlightpdf.Document, given: dict[str, str]) -> str:
+    """Read what a save with `given` does as `read=` says."""
+    if given["read"] == "size":
+        return size(document, given)
+    if given["read"] == "layout":
+        return layout(twice(document, given))
+    msg = f"save cannot read {given['read']}"
+    raise ValueError(msg)
+
+
+def written(document: starlightpdf.Document, given: dict[str, str]) -> int:
+    """Return how many bytes a save with `given` writes, failing unless reported."""
+    sink = starlightpdf.Sink.in_memory()
+    report = save(document, sink, given)
+    count = len(sink.take_bytes())
+    if report.length != count:
+        msg = f"a report of {report.length} bytes for {count} written"
+        raise ValueError(msg)
+    return count
+
+
+def size(document: starlightpdf.Document, given: dict[str, str]) -> str:
+    """`no-larger` when a save with `given` writes no more than a default one."""
+    more = written(document, given) - written(document, {})
+    return f"larger by {more}" if more > 0 else "no-larger"
+
+
+class Top(NamedTuple):
+    """An object written at the top level of a file."""
+
+    value: Obj
+    data: bytes | None  # A stream's stored data.
+
+
+def header(saved: bytes, start: int) -> tuple[int, int] | None:
+    """Return where the next `N G obj` from `start` starts and its body (7.3.10)."""
+    white, space = WHITE.encode(), b" \t\n\f\r"
+    search = start
+    while (at := saved.find(b"obj", search)) >= 0:
+        search = at + len(b"obj")
+        after = saved[search : search + 1]
+        if after and after not in white and after not in b"<[(/":
+            continue
+        generation = saved[:at].rstrip(space)
+        digits = len(generation) - len(generation.rstrip(b"0123456789"))
+        spaced = generation[: len(generation) - digits]
+        number_ = spaced.rstrip(space)
+        first = len(number_.rstrip(b"0123456789"))
+        lead = saved[first - 1 : first] if first else b""
+        if not digits or len(number_) == len(spaced) or first == len(number_):
+            continue
+        if lead and lead not in white:
+            continue
+        return first, search
+    return None
+
+
+def top(saved: bytes, body: int) -> tuple[int, Top]:
+    """Return the object whose body starts at `body` and the index after it.
+
+    A stream's data ends where its direct `Length` says (7.3.8.1, 7.3.10).
+    """
+    where = f"an object at {body}"
+    end = saved.find(b"endobj", body)
+    if end < 0:
+        msg = f"{where}: no endobj"
+        raise ValueError(msg)
+    keyword = saved.find(b"stream", body, end)
+
+    def parsed(until: int) -> Obj:
+        words = tokens(saved[body:until].decode("latin-1"))
+        if not words:
+            msg = f"{where}: cannot parse it"
             raise ValueError(msg)
-        document = reopen(twice(part, {}), given)
-    return READS[family][2](document, given)
+        return parse_object(words, 0)[0]
+
+    if keyword < 0:
+        return end + len(b"endobj"), Top(parsed(end), None)
+    value = parsed(keyword)
+    after = keyword + len(b"stream")
+    eol = 1 if saved.startswith(b"\n", after) else 0
+    eol = 2 if saved.startswith(b"\r\n", after) else eol
+    length = entry(value, "Length")
+    if not eol or not isinstance(length, str) or not length.isdigit():
+        msg = f"{where}: no end of line after stream, or no direct Length"
+        raise ValueError(msg)
+    begin = after + eol
+    stop = begin + int(length)
+    rest = saved[stop:].lstrip(WHITE.encode())
+    if stop > len(saved) or not rest.startswith(b"endstream"):
+        msg = f"{where}: no endstream where Length ends"
+        raise ValueError(msg)
+    close = saved.find(b"endobj", stop)
+    if close < 0:
+        msg = f"{where}: no endobj"
+        raise ValueError(msg)
+    return close + len(b"endobj"), Top(value, saved[begin:stop])
+
+
+def members(found: Top) -> int:
+    """Return `N` of the object stream `found`, inflated by the runner (7.5.7).
+
+    Its data must start with `N` pairs of numbers before `First`.
+    """
+    count, first = entry(found.value, "N"), entry(found.value, "First")
+    if not isinstance(count, str) or not isinstance(first, str):
+        msg = "an object stream without a direct N and First"
+        raise TypeError(msg)
+    if not count.isdigit() or not first.isdigit():
+        msg = "an object stream without a direct N and First"
+        raise ValueError(msg)
+    if entry(found.value, "DecodeParms") is not None:
+        msg = "an object stream with DecodeParms"
+        raise ValueError(msg)
+    stored = found.data or b""
+    names_ = filters(entry(found.value, "Filter"))
+    if names_ not in {"none", "FlateDecode"}:
+        msg = f"an object stream filtered by {names_}"
+        raise ValueError(msg)
+    data = stored if names_ == "none" else decode.inflate(stored)
+    if int(first) > len(data):
+        msg = "an object stream shorter than First"
+        raise ValueError(msg)
+    pairs = tokens(data[: int(first)].decode("latin-1"))
+    if len(pairs) != 2 * int(count) or not all(word.isdigit() for word in pairs):
+        msg = "an object stream whose pairs before First are not N"
+        raise ValueError(msg)
+    return int(count)
+
+
+def cross_reference(saved: bytes) -> str:
+    """`table` or `stream`: what the section `startxref` names is (7.5.4, 7.5.8)."""
+    msg = "no cross-reference section at startxref"
+    at = saved.rfind(b"startxref")
+    if at < 0:
+        raise ValueError(msg)
+    after = saved[at + len(b"startxref") :].lstrip(WHITE.encode())
+    digits = re.match(rb"[0-9]+", after)
+    if digits is None:
+        raise ValueError(msg)
+    offset = int(digits.group())
+    if offset > len(saved):
+        raise ValueError(msg)
+    if saved.startswith(b"xref", offset):
+        return "table"
+    found = header(saved, offset)
+    if found is None or found[0] != offset:
+        raise ValueError(msg)
+    value = top(saved, found[1])[1]
+    if entry(value.value, "Type") != Name("XRef") or value.data is None:
+        raise ValueError(msg)
+    return "stream"
+
+
+def layout(saved: bytes) -> str:
+    """`top=K packed=M xref=table|stream` of the file `saved` (7.5.7, 7.5.8).
+
+    The objects at its top level, those its object streams hold, inflated by the
+    runner, and the kind of its last cross-reference section.
+    """
+    objects = []
+    start = 0
+    while (found := header(saved, start)) is not None:
+        start, value = top(saved, found[1])
+        objects.append(value)
+    packed = sum(
+        members(found)
+        for found in objects
+        if entry(found.value, "Type") == Name("ObjStm")
+    )
+    return f"top={len(objects)} packed={packed} xref={cross_reference(saved)}"
 
 
 class RenderOptions(TypedDict, total=False):
@@ -510,6 +883,8 @@ def matched(image: decode.Image, token: str) -> str:
 def render(kind: str, args: list[str], expected: str) -> str:
     """Render the page as `args` say; its size and the pixels `expected` names."""
     path, *options = args
+    if "saved" in options:
+        return compared(source(kind, path), options, expected)
     # `cancel=N` is `cancel` letting N progress calls through.
     counts = [arg[len("cancel=") :] for arg in options if arg.startswith("cancel=")]
     if not all(re.fullmatch("[0-9]+", count) for count in counts):
@@ -517,7 +892,10 @@ def render(kind: str, args: list[str], expected: str) -> str:
         raise ValueError(msg)
     allowed = [int(count) for count in counts]
     named = ["cancel" if arg.startswith("cancel=") else arg for arg in options]
-    given = parse(named, OPEN | RENDER, set())
+    given = parse(named, OPEN | RENDER | {"part"} | SPLIT, set())
+    if given.keys() & SPLIT and "part" not in given:
+        msg = "split options need part="
+        raise ValueError(msg)
     reads = given.get("read")
     if reads not in {None, "warnings"}:
         msg = f"bad read {reads!r}"
@@ -528,6 +906,8 @@ def render(kind: str, args: list[str], expected: str) -> str:
         raise ValueError(msg)
     chosen = render_options(given)
     document = open_document(source(kind, path), given)
+    if "part" in given:
+        document = picked(document, given)
     shown = document.page(index=int(given.get("index", "0")))
     sink = starlightpdf.Sink.in_memory()
     stop = after(allowed[0] if allowed else 0) if "cancel" in given else None
@@ -546,6 +926,89 @@ def render(kind: str, args: list[str], expected: str) -> str:
         return warnings(document, given)
     size = f"{image.width}x{image.height}"
     return " ".join([size, *(matched(image, token) for token in tokens)])
+
+
+def compared(made: starlightpdf.Source, options: list[str], expected: str) -> str:
+    """Render every page before and after a save, compared as `expected` says.
+
+    `same` or `same~T`: every channel of every pixel within T (default 0) of the
+    source's; `grey~T`: every pixel grey and within T of the source's rendered grey
+    (10.4.2.2); an error code's name: as `same`. Gives `expected`, `same` for a code,
+    when it holds, else what differs.
+    """
+    code = re.fullmatch("[A-Z][A-Za-z]*", expected) is not None
+    if not code and not re.fullmatch("same(?:~[0-9]+)?|grey~[0-9]+", expected):
+        msg = f"bad expected value {expected!r}"
+        raise ValueError(msg)
+    holds = "same" if code else expected
+    own = {"resolution", "saved", "usage"}
+    ours = [arg for arg in options if arg.partition("=")[0] in own]
+    chosen = render_options(parse(ours, own, set()))
+    others = [arg for arg in options if arg.partition("=")[0] not in own]
+    given = parse(others, OPEN | SAVE | {"set_title"}, set())
+    mode, _, allowed = holds.partition("~")
+    tolerance = int(allowed) if allowed else 0
+    if tolerance > MOST_TOLERANCE:
+        msg = f"bad expected value {expected!r}"
+        raise ValueError(msg)
+    grey = mode == "grey"
+    document = open_document(made, given)
+    if "set_title" in given:
+        document.set_info_dictionary(title=given["set_title"])
+    chosen["color_space"] = "Gray" if grey else "Rgb"
+    before = every_page(document, chosen)
+    saved = reopen(twice(document, given), given)
+    chosen["color_space"] = "Rgb"
+    after = every_page(saved, chosen)
+    if len(before) != len(after):
+        return f"{len(after)} pages, not {len(before)}"
+    faults = []
+    for index, (earlier, later) in enumerate(zip(before, after, strict=True)):
+        faults += page_faults(f"page {index}", earlier, later, tolerance, grey=grey)
+    return "; ".join(faults) or holds
+
+
+def page_faults(
+    page: str,
+    earlier: decode.Image,
+    later: decode.Image,
+    tolerance: int,
+    *,
+    grey: bool,
+) -> list[str]:
+    """Return how `later` differs from `earlier` as `compared` judges it."""
+    if (earlier.width, earlier.height) != (later.width, later.height):
+        size = f"{earlier.width}x{earlier.height}"
+        return [f"{page}: {later.width}x{later.height}, not {size}"]
+    faults = []
+    coloured = differ = most = 0
+    for at in range(later.width * later.height):
+        was = earlier.samples[at * earlier.channels : (at + 1) * earlier.channels]
+        now = later.samples[at * later.channels : (at + 1) * later.channels]
+        if grey and now.count(now[0]) != len(now):
+            coloured += 1
+            continue
+        worst = max(abs(old - new) for old, new in zip(was, now, strict=False))
+        if worst > tolerance:
+            differ += 1
+            most = max(most, worst)
+    if coloured:
+        faults.append(f"{page}: {coloured} not grey")
+    if differ:
+        faults.append(f"{page}: {differ} differ by up to {most}")
+    return faults
+
+
+def every_page(
+    document: starlightpdf.Document, options: RenderOptions
+) -> list[decode.Image]:
+    """Return each page of `document` rendered with `options` and read back."""
+    images = []
+    for index in range(document.page_count):
+        sink = starlightpdf.Sink.in_memory()
+        document.page(index=index).render(sink, None, **options)
+        images.append(decode.read(sink.take_bytes()))
+    return images
 
 
 def inserted(args: list[str]) -> str:
@@ -787,43 +1250,65 @@ def painted(document: starlightpdf.Document, page_object: Obj) -> tuple[str, str
 
 def image_read(document: starlightpdf.Document, index: int, read: str) -> str:
     """Return what `read` gives of the image the last `Do` paints on kid `index`."""
-    catalog = document.catalog
-    root = object_at(document, Ref(catalog.number, catalog.generation))
-    kids = resolve(document, entry(resolve(document, entry(root, "Pages")), "Kids"))
-    page_object = resolve(document, kids[index] if isinstance(kids, list) else None)
+    page_object = kid(document, index)
     label, ctm = painted(document, page_object)
+    return image_value(document, xobject(document, page_object, label), read, ctm)
+
+
+def xobject(document: starlightpdf.Document, page_object: Obj, label: str) -> Ref:
+    """Return the XObject `label` names in `page_object`'s resources."""
     resources = resolve(document, entry(page_object, "Resources"))
     found = entry(resolve(document, entry(resources, "XObject")), label)
     if not isinstance(found, Ref):
         msg = f"no XObject /{label} on the page"
         raise TypeError(msg)
+    return found
+
+
+def image_value(
+    document: starlightpdf.Document, found: Ref, read: str, ctm: str | None
+) -> str:
+    """Return what `read` gives of the image `found`; `matrix`, a drawn one's `ctm`."""
     image = object_at(document, found)
     if entry(image, "Subtype") != Name("Image"):
-        msg = f"/{label} is not an image XObject"
+        msg = f"{found.number} {found.generation} is not an image XObject"
         raise TypeError(msg)
+    mask = entry(image, "SMask")
 
-    def digest(value: Obj | None) -> str:
+    def digest(value: Obj | None, *, decoding: bool = True) -> str:
         if not isinstance(value, Ref):
             return "none"
         return hashlib.sha256(
-            stream_bytes(document, as_id(value), decode=True)
+            stream_bytes(document, as_id(value), decode=decoding)
         ).hexdigest()
 
-    def integer(key: str) -> str:
-        return number(float(text(entry(image, key))))
+    def integer(key: str, of: Obj = image) -> str:
+        return number(float(text(entry(of, key))))
+
+    def matrix() -> str:
+        if ctm is None:
+            msg = "only a drawn image reads matrix"
+            raise ValueError(msg)
+        return ctm
+
+    def mask_size() -> str:
+        if not isinstance(mask, Ref):
+            return "none"
+        found_mask = object_at(document, mask)
+        return f"{integer('Width', found_mask)} {integer('Height', found_mask)}"
 
     reads: dict[str, Callable[[], str]] = {
-        "matrix": lambda: ctm,
+        "matrix": matrix,
         "decode": lambda: decode_array(entry(image, "Decode")),
         "size": lambda: f"{integer('Width')} {integer('Height')}",
         "bits": lambda: integer("BitsPerComponent"),
         "color_space": lambda: color_space(document, entry(image, "ColorSpace")),
         "filter": lambda: filters(entry(image, "Filter")),
-        "raw_sha256": lambda: hashlib.sha256(
-            stream_bytes(document, as_id(found), decode=False)
-        ).hexdigest(),
+        "raw_sha256": lambda: digest(found, decoding=False),
         "samples_sha256": lambda: digest(found),
-        "mask_samples_sha256": lambda: digest(entry(image, "SMask")),
+        "mask_samples_sha256": lambda: digest(mask),
+        "mask_raw_sha256": lambda: digest(mask, decoding=False),
+        "mask_size": mask_size,
         "icc_sha256": lambda: digest(icc(document, entry(image, "ColorSpace"))),
     }
     return reads[read]()
@@ -854,7 +1339,9 @@ IMAGE_READS = {
     "decode",
     "filter",
     "icc_sha256",
+    "mask_raw_sha256",
     "mask_samples_sha256",
+    "mask_size",
     "matrix",
     "raw_sha256",
     "samples_sha256",
@@ -1503,15 +1990,9 @@ def redact(kind: str, args: list[str], expected: str) -> str:
     before = snapshot(document)
     shown = rendered(document, index) if given["read"] == "pixels" else None
     pages = given.get("pages")
-    calls = after(allowed)
-
-    def stop(done: int, total: int) -> bool:
-        """Stop after the calls let through, or on more done than a known total."""
-        return calls(done, total) and (total == 0 or done <= total)
-
     try:
         document.apply_redactions(
-            stop if "cancel" in given else None,
+            bounded(allowed) if "cancel" in given else None,
             pages=None
             if pages is None
             else [int(item) for item in pages.split(",") if item],
@@ -1616,6 +2097,13 @@ def failures(suites: list[tuple[str, str]]) -> set[str]:
     raise AssertionError(msg)
 
 
+# A saved render case, passing when it expects `same`.
+SAVED_RENDER = (
+    "render_bytes\ttests/corpus/optimize/objects.pdf\tsaved\t"
+    "optimizations=ObjectStreams"
+)
+
+
 class Conformance(unittest.TestCase):
     """The suite and the runner."""
 
@@ -1681,3 +2169,15 @@ class Conformance(unittest.TestCase):
         """A CR LF suite passes as its LF form does."""
         text = "# c\r\nheader_version\ttests/corpus/header/version-1.7.pdf\t1.7\r\n"
         run([("s.tsv", text)])
+
+    def test_saved_render_expecting_a_code_fails(self) -> None:
+        """A saved render case expecting a code fails where expecting same passes."""
+        run([("s.tsv", f"{SAVED_RENDER}\tsame\n")])
+        with self.assertRaises(SuiteError):
+            run([("s.tsv", f"{SAVED_RENDER}\tLimitExceeded\n")])
+
+    def test_saved_render_with_a_bad_expected_value_fails(self) -> None:
+        """A saved render case with a bad expected value fails where same passes."""
+        run([("s.tsv", f"{SAVED_RENDER}\tsame\n")])
+        with self.assertRaises(SuiteError):
+            run([("s.tsv", f"{SAVED_RENDER}\tsmae\n")])

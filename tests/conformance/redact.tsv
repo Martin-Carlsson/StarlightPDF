@@ -446,3 +446,7 @@ redact_file	tests/corpus/redact/mark-rect.pdf	cancel	read=ok	Cancelled
 redact_bytes	tests/corpus/redact/pages.pdf	cancel=1	read=ok	Cancelled
 # An incremental save would keep the removed content in the old bytes (7.5.6).
 redact_bytes	tests/corpus/redact/mark-rect.pdf	mode=Incremental	read=ok	IncrementalRefused
+# 7.5.7: applying redactions to subset-progress.pdf, whose catalog, the first member of its object stream, lists 1,100
+#   objects, holds within decoded_limit=65536
+redact_bytes	tests/corpus/optimize/subset-progress.pdf	decoded_limit=65536	read=ok	ok
+redact_file	tests/corpus/optimize/subset-progress.pdf	decoded_limit=65536	read=ok	ok
