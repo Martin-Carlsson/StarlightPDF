@@ -2,6 +2,7 @@
 //! each colour as the renderer shows it with the resources that draw it, weighed; content drawn
 //! otherwise elsewhere is copied there (ISO 32000-2:2020, 8.6, 10.4.2.2).
 
+mod annotation;
 mod content;
 mod mesh;
 mod picture;
@@ -1422,6 +1423,10 @@ impl Gray {
         } else {
             None
         };
+        // The colours viewers take from annotation and form dictionaries.
+        if let Some(found) = annotation::greyed(grey.as_ref().unwrap_or(object)) {
+            grey = Some(found);
+        }
         if let (Some(found), Some(first)) = (grey.as_mut(), self.made(run)) {
             self.written.share(run, first, found);
         }

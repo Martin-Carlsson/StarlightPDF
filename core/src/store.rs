@@ -1799,7 +1799,7 @@ impl<'store> Objects<'store> {
     }
 
     /// The most bytes page lookups keep in the store: [`CONTAINERS`], a quarter of the decoded
-    /// limit and the decoded limit.
+    /// limit, at least [`SECTION`], and the decoded limit.
     fn lookups_most(self) -> usize {
         usize::try_from(self.decoded_limit())
             .unwrap_or(usize::MAX)
