@@ -262,6 +262,9 @@ pub(crate) struct Decoded {
     section_order: VecDeque<u64>,
     /// Cross-reference streams' data, by offset, but the newest where the store keeps it.
     sections: BTreeMap<u64, Arc<[u8]>>,
+    /// The offset and start of the data of a cross-reference stream too long to keep whole, read
+    /// whole once without failing; its bytes count in `section_bytes`.
+    start: Option<(u64, Arc<[u8]>)>,
     /// Object streams refused once for room; refused again, they are not kept.
     starved: BTreeSet<u32>,
     /// The object streams kept, by number.
@@ -277,6 +280,7 @@ impl Decoded {
         self.sections.clear();
         self.section_order.clear();
         self.section_bytes = 0;
+        self.start = None;
     }
 
     /// Drops the first kept but `keep` until all fit in `most` bytes, recording each dropped.
@@ -356,8 +360,8 @@ struct Extent {
 struct Pieces {
     /// Whether it is all the data.
     complete: bool,
-    /// Where a failure ends it, the operation that failed: a read past its end fails so.
-    failed: Option<&'static str>,
+    /// The failure that ends it, its code and operation: a read past its end fails so.
+    failed: Option<(ErrorCode, &'static str)>,
     /// Its bytes.
     length: usize,
     /// The pieces.
@@ -486,9 +490,12 @@ impl Piecewise<'_> {
 
     /// None at the end of what is kept, or the failure that ends it there.
     fn end(&self) -> Result<usize, PdfError> {
-        self.data.borrow().failed.map_or(Ok(0), |operation| {
-            Err(PdfError::new(ErrorCode::Malformed, operation))
-        })
+        self.data
+            .borrow()
+            .failed
+            .map_or(Ok(0), |(code, operation)| {
+                Err(PdfError::new(code, operation))
+            })
     }
 }
 
@@ -870,7 +877,7 @@ impl<'store> Objects<'store> {
         if bounds.kept.is_some() {
             return Ok((self.partly(bounds, number, extent, data), dictionary));
         }
-        match self.whole(bounds, &mut *data, (number, dictionary)) {
+        match self.whole(bounds, &mut *data, number) {
             Ok(Whole::Crowded) => {
                 // No room: the caches give way first, and it is refused only when that was
                 // not enough.
@@ -1361,7 +1368,7 @@ impl<'store> Objects<'store> {
                 Err(error)
                     if error.code() == ErrorCode::Malformed && self.plain(extent.dictionary)? =>
                 {
-                    reader.data.borrow_mut().failed = Some(self.operation);
+                    reader.data.borrow_mut().failed = Some((error.code(), error.operation()));
                     break;
                 }
                 // Damaged, or past the decoded limit: read anew, as each time after.
@@ -1613,6 +1620,21 @@ impl<'store> Objects<'store> {
         }
     }
 
+    /// Keeps `data`, the start of the data of the cross-reference stream at `offset`, read whole
+    /// without failing, in a render, in place of any other.
+    pub(crate) fn keep_start(self, offset: u64, data: Arc<[u8]>) {
+        let Some(bounds) = self.bounds else {
+            return;
+        };
+        let mut kept = bounds.containers.borrow_mut();
+        let old = kept.start.take().map_or(0, |found| found.1.len());
+        kept.section_bytes = kept
+            .section_bytes
+            .saturating_sub(old)
+            .saturating_add(data.len());
+        kept.start = Some((offset, data));
+    }
+
     /// Keeps in the store the object streams these reads' bounds kept decoded, whole and listed,
     /// where they keep there what they read, the last last, as [`Self::fit_unpacked`] fits them
     /// (ISO 32000-2:2020, 7.5.7).
@@ -1677,6 +1699,16 @@ impl<'store> Objects<'store> {
             let bounds = self.bounds?;
             bounds.containers.borrow().sections.get(&offset).cloned()
         })
+    }
+
+    /// The start of the data of the cross-reference stream at `offset`, as [`Self::keep_start`]
+    /// keeps it.
+    pub(crate) fn kept_start(self, offset: u64) -> Option<Arc<[u8]>> {
+        let kept = self.bounds?.containers.borrow();
+        kept.start
+            .as_ref()
+            .filter(|found| found.0 == offset)
+            .map(|found| Arc::clone(&found.1))
     }
 
     /// Where the entries of the cross-reference stream at `offset` lie, with its dictionary, and its
@@ -2550,6 +2582,12 @@ impl<'store> Objects<'store> {
             .saturating_sub(self.enclosing())
     }
 
+    /// The most bytes of the start of the cross-reference stream at `offset` kept where it is too
+    /// long to keep whole: as [`Self::section_most`] in a render, none outside.
+    pub(crate) fn start_most(self, offset: u64) -> usize {
+        self.bounds.map_or(0, |_| self.section_most(offset))
+    }
+
     /// Whether `data` is what is kept of object stream `number`, or that cannot be told now.
     fn still_kept(self, number: u32, data: &Rc<RefCell<Pieces>>) -> bool {
         self.bounds.is_none_or(|bounds| {
@@ -2690,27 +2728,13 @@ impl<'store> Objects<'store> {
         })
     }
 
-    /// All of `data`, of object stream `number` whose dictionary is at `dictionary`, to be kept in a
-    /// render's `bounds`, those kept first giving way as it grows, so that they and it fit; as far
-    /// as a failure where it falls at the same byte for any reads.
-    fn whole(
-        self,
-        bounds: &Bounds,
-        data: &mut dyn Pull,
-        (number, dictionary): (u32, At),
-    ) -> Result<Whole, PdfError> {
+    /// All of `data`, of object stream `number`, to be kept in a render's `bounds`, those kept
+    /// first giving way as it grows, so that they and it fit.
+    fn whole(self, bounds: &Bounds, data: &mut dyn Pull, number: u32) -> Result<Whole, PdfError> {
         let mut held = Pieces::default();
         let mut buffer = [0_u8; 4096];
         loop {
-            let count = match data.pull(&mut buffer) {
-                Ok(count) => count,
-                // Failing at the same byte for any reads: kept as far as that.
-                Err(error) if error.code() == ErrorCode::Malformed && self.plain(dictionary)? => {
-                    held.failed = Some(self.operation);
-                    return Ok(Whole::Held(held));
-                }
-                Err(error) => return Err(error),
-            };
+            let count = data.pull(&mut buffer)?;
             if count == 0 {
                 held.complete = true;
                 return Ok(Whole::Held(held));

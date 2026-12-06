@@ -9,8 +9,10 @@ use core::iter;
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::io;
 
+use starlightpdf::annotations::{AddAnnotationOptions, AnnotationKind};
 use starlightpdf::arrange::{SplitBy, SplitOptions};
 use starlightpdf::document::{Document, OpenOptions, Optimization, PageOptions, SaveOptions};
+use starlightpdf::edit::ApplyRedactionsOptions;
 use starlightpdf::input::{BytesSourceOptions, ReadAt, ReadAtSourceOptions, Source};
 use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
 use starlightpdf::output::{Append, AppendSinkOptions, MemorySinkOptions, Sink};
@@ -61,6 +63,13 @@ const COPIES: usize = 40;
 
 /// Page tree nodes of [`deep_tree_file`], within the default depth limit of 256.
 const LEVELS: usize = 200;
+
+/// Annotations of [`large_xref_file`].
+const LINKS_COUNT: usize = 100;
+
+/// Entries of the cross-reference stream of [`large_xref_file`], 7 bytes each, past what a render keeps of one under a
+/// decoded limit of 1 MiB, a quarter of it.
+const XREF_SIZE: usize = 100_001;
 
 /// Stitching functions of the chain of [`chain_file`].
 const LINKS: usize = 100_000;
@@ -4947,6 +4956,77 @@ fn damaged_object_stream_reads_are_bounded() {
         .map_err(|error| error.to_string());
     assert!(
         matches!(found, Ok((intact, damaged)) if (1..=intact.saturating_mul(2)).contains(&damaged)),
+        "bytes read {found:?}"
+    );
+}
+
+/// A file of one page listing [`LINKS_COUNT`] link annotations, behind an unfiltered cross-reference stream of
+/// [`XREF_SIZE`] entries (ISO 32000-2:2020, 7.5.8, 12.5.6.5).
+fn large_xref_file() -> Made<Vec<u8>> {
+    let mut annots = String::new();
+    let mut plain = vec![
+        (1_u32, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+        (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
+    ];
+    for (index, number) in (4_u32..).take(LINKS_COUNT).enumerate() {
+        write!(annots, " {number} 0 R")?;
+        plain.push((
+            number,
+            format!(
+                "<< /Type /Annot /Subtype /Link /Rect [{index} 0 {} 1] >>",
+                index.saturating_add(1)
+            )
+            .into_bytes(),
+        ));
+    }
+    plain.insert(
+        2,
+        (
+            3,
+            format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [{annots} ] >>")
+                .into_bytes(),
+        ),
+    );
+    cross_referenced(plain, &[], XREF_SIZE)
+}
+
+/// Applying a redaction to [`large_xref_file`] under a decoded limit of 1 MiB reads no more than four times the file:
+/// its cross-reference stream, too long to keep whole, keeps the entries at its start once read, not read again for
+/// each of the [`LINKS_COUNT`] annotations (ISO 32000-2:2020, 7.5.8, 12.5.6.23).
+#[test]
+fn redaction_reads_large_xref_once() {
+    let found = large_xref_file()
+        .and_then(|file| {
+            let counting = Arc::new(Counting {
+                bytes: file.clone(),
+                read: Arc::default(),
+            });
+            let read_at: Arc<dyn ReadAt> = Arc::<Counting>::clone(&counting);
+            let mut limits = ResourcePolicyOptions::default();
+            limits.decoded_limit = Some(1 << 20_u32);
+            let document = Document::open(
+                &Source::from_read_at(&read_at, &ReadAtSourceOptions::default())?,
+                Some(&ResourcePolicy::new(&limits)?),
+                &OpenOptions::default(),
+            )?;
+            let mut mark = AddAnnotationOptions::default();
+            mark.kind = AnnotationKind::Redact;
+            [mark.x, mark.y, mark.width, mark.height] = [0.0_f64, 0.0_f64, 50.0_f64, 50.0_f64];
+            drop(
+                document
+                    .page(&PageOptions::default())?
+                    .add_annotation(None, &mark)?,
+            );
+            counting.read.store(0, Ordering::Relaxed);
+            document.apply_redactions(None, &ApplyRedactionsOptions::default())?;
+            Ok((
+                counting.read.load(Ordering::Relaxed),
+                u64::try_from(file.len())?,
+            ))
+        })
+        .map_err(|error| error.to_string());
+    assert!(
+        matches!(found, Ok((read, length)) if read <= length.saturating_mul(4)),
         "bytes read {found:?}"
     );
 }

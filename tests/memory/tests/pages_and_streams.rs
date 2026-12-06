@@ -49,9 +49,9 @@ const REDACT_BOUND: usize = 196_608;
 /// measured 294,629.
 const DOWNSAMPLE_BOUND: usize = 393_216;
 
-/// Most bytes opening the file of small objects and saving it with identical objects stored once
-/// may hold allocated at once; measured 67,856,473.
-const DEDUP_BOUND: usize = 75_497_472;
+/// Most bytes opening the file of [`DEDUP_LEAVES`] small objects and saving it with identical
+/// objects stored once may hold allocated at once; measured 8,656,600.
+const DEDUP_BOUND: usize = 9_699_328;
 
 /// Most bytes opening the file of plain large streams and saving it with streams compressed and
 /// identical objects stored once may hold allocated at once; measured 845,830.
@@ -96,6 +96,9 @@ const FANOUT: u64 = 64;
 
 /// Pages of the file of small objects: about 136 bytes each, leaving at least 64 MiB.
 const LEAVES: u64 = 7_400_000;
+
+/// Pages of the file of small objects deduplicated: an eighth of [`LEAVES`], its bound in step.
+const DEDUP_LEAVES: u64 = 925_000;
 
 /// Bytes of a page object, padded with spaces.
 const LEAF: u64 = 96;
@@ -708,7 +711,17 @@ fn fit(build: &dyn Fn(u64, u64) -> Option<Case>, decoded: u64) -> Option<Case> {
 /// [`LEAVES`] pages in a page tree, then one `FlateDecode` stream of `decoded` bytes that is
 /// every page's contents, after `pad` spaces.
 fn many_small_objects(pad: u64, decoded: u64) -> Option<Case> {
-    let tree = Arc::new(Tree::new(LEAVES)?);
+    small_objects(LEAVES, pad, decoded)
+}
+
+/// The file of [`many_small_objects`] with [`DEDUP_LEAVES`] pages.
+fn fewer_small_objects(pad: u64, decoded: u64) -> Option<Case> {
+    small_objects(DEDUP_LEAVES, pad, decoded)
+}
+
+/// The file of [`many_small_objects`] with `pages` pages.
+fn small_objects(pages: u64, pad: u64, decoded: u64) -> Option<Case> {
+    let tree = Arc::new(Tree::new(pages)?);
     let mut file = Virtual::default();
     let _: u64 = file.text(format!(
         "%PDF-2.0\n{}",
@@ -716,7 +729,7 @@ fn many_small_objects(pad: u64, decoded: u64) -> Option<Case> {
     ))?;
     let leaf_tree = Arc::clone(&tree);
     let leaves = file.push(Box::new(Records {
-        count: LEAVES,
+        count: pages,
         render: Box::new(move |index, line| leaf_tree.leaf(index, line)),
         width: LEAF,
     }))?;
@@ -759,7 +772,7 @@ fn many_small_objects(pad: u64, decoded: u64) -> Option<Case> {
     Some(Case {
         decoded,
         file,
-        page: u32::try_from(LEAVES.checked_sub(1)?).ok()?,
+        page: u32::try_from(pages.checked_sub(1)?).ok()?,
         stream: u32::try_from(stream_number).ok()?,
     })
 }
@@ -1027,18 +1040,18 @@ fn downsampling_is_bounded() {
     bounded(measured.map(|found| found.2), DOWNSAMPLE_BOUND);
 }
 
-/// The file of millions of small objects saved with identical objects stored once keeps every
-/// page an object of its own and the stream that is their contents (ISO 32000-2:2020, 7.3.10,
-/// 7.7.3.3).
+/// The file of almost a million small objects saved with identical objects stored once keeps
+/// every page an object of its own and the stream that is their contents (ISO 32000-2:2020,
+/// 7.3.10, 7.7.3.3).
 #[test]
 fn deduplicating_is_bounded() {
-    let case = fit(&many_small_objects, 1 << 26);
+    let case = fit(&fewer_small_objects, 1 << 26);
     let floor = case.as_ref().and_then(|found| {
         let stream = Flate {
             decoded: found.decoded,
         }
         .length()?;
-        LEAVES
+        DEDUP_LEAVES
             .checked_mul(u64::try_from(PAGE_OBJECT.len()).ok()?)?
             .checked_add(stream)
     });

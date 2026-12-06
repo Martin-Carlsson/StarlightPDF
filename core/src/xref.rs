@@ -1,7 +1,7 @@
 //! Cross-reference tables and streams (ISO 32000-2:2020, 7.5.4 to 7.5.8).
 
 use crate::objects::{XrefEntry, XrefKind};
-use crate::pull;
+use crate::pull::{self, Pull};
 use alloc::sync::Arc;
 
 use crate::store::{Meter, Objects};
@@ -30,6 +30,31 @@ struct Chain {
     saved: u64,
     /// Steps since `saved` moved.
     steps: u64,
+}
+
+/// Data read on, its first `most` bytes kept.
+struct Kept<'data> {
+    /// The data.
+    data: &'data mut dyn Pull,
+    /// The most kept.
+    most: usize,
+    /// The operation errors name.
+    operation: &'static str,
+    /// The bytes kept.
+    start: Vec<u8>,
+}
+
+impl Pull for Kept<'_> {
+    fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
+        let count = self.data.pull(buf)?;
+        let wanted = count.min(self.most.saturating_sub(self.start.len()));
+        let new = buf.get(..wanted).unwrap_or_default();
+        self.start
+            .try_reserve(new.len())
+            .map_err(|_error| PdfError::new(ErrorCode::BudgetExceeded, self.operation))?;
+        self.start.extend_from_slice(new);
+        Ok(count)
+    }
 }
 
 /// What a section holds for a request.
@@ -407,6 +432,14 @@ fn stream_section(objects: Objects<'_>, offset: u64, want: Want) -> Result<Looku
             objects, dictionary, &kept, number,
         )?));
     }
+    // Too long to keep whole, its start is, once read whole without failing.
+    if let Want::Entry(number) = want
+        && let Some(kept) = objects.kept_start(offset)
+        && let xref_stream::Started::Known(entry) =
+            xref_stream::lookup_start(objects, dictionary, &kept, number)?
+    {
+        return Ok(found(entry));
+    }
     let mut data = decoder(objects, None, start, length, dictionary, true)?;
     match want {
         Want::Entry(number) if objects.section_most(offset) > 0 => {
@@ -429,6 +462,20 @@ fn stream_section(objects: Objects<'_>, offset: u64, want: Want) -> Result<Looku
                     &mut *again,
                     number,
                 )?));
+            }
+            let head = objects
+                .start_most(offset)
+                .min(usize::try_from(size).unwrap_or(usize::MAX));
+            if head > 0 && objects.fits_section(u64::try_from(head).unwrap_or(u64::MAX)) {
+                let mut kept = Kept {
+                    data: &mut *data,
+                    most: head,
+                    operation: objects.operation(),
+                    start: Vec::new(),
+                };
+                let entry = xref_stream::lookup(objects, dictionary, &mut kept, number)?;
+                objects.keep_start(offset, kept.start.into());
+                return Ok(found(entry));
             }
             Ok(found(xref_stream::lookup(
                 objects, dictionary, &mut *data, number,

@@ -26,6 +26,14 @@ pub(crate) struct Layout {
     subsections: Vec<(u64, u64)>,
 }
 
+/// An entry looked up in the start of a cross-reference stream's decoded data.
+pub(crate) enum Started {
+    /// The entry, or none.
+    Known(Option<XrefEntry>),
+    /// Past the start.
+    Past,
+}
+
 /// The subsections of a cross-reference stream, read from its `Index` on demand.
 struct Subsections<'store> {
     /// `0 Size` when there is no `Index`.
@@ -239,6 +247,39 @@ pub(crate) fn lookup_in(
         return Err(PdfError::new(ErrorCode::Malformed, operation));
     }
     Ok(found)
+}
+
+/// The entry for object `number` in `data`, the start of a cross-reference stream's decoded data
+/// read whole once without failing, as [`lookup`] finds it.
+pub(crate) fn lookup_start(
+    objects: Objects<'_>,
+    dictionary: At,
+    data: &[u8],
+    number: u32,
+) -> Result<Started, PdfError> {
+    let operation = objects.operation();
+    let fields = widths(objects, dictionary)?;
+    let bytes = u64::try_from(fields.iter().sum::<usize>()).unwrap_or_default();
+    let mut subsections = Subsections::of(objects, dictionary)?;
+    let (mut start, mut found) = (0_u64, None);
+    while let Some((first, count)) = subsections.next()? {
+        if let Some(at) = u64::from(number)
+            .checked_sub(first)
+            .filter(|at| *at < count)
+        {
+            let from = start.saturating_add(at.saturating_mul(bytes));
+            let Some(mut rest) = usize::try_from(from)
+                .ok()
+                .and_then(|place| data.get(place..))
+                .filter(|rest| u64::try_from(rest.len()).unwrap_or(u64::MAX) >= bytes)
+            else {
+                return Ok(Started::Past);
+            };
+            found = Some(entry(&mut rest, fields, number, operation)?);
+        }
+        start = start.saturating_add(count.saturating_mul(bytes));
+    }
+    Ok(Started::Known(found))
 }
 
 /// Where the entries of the stream whose dictionary is at `dictionary` lie in its decoded `data`,
