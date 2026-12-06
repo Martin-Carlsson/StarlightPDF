@@ -1123,8 +1123,8 @@ fn missed(
         let more = doubled(pieces, axis);
         let mut made = None;
         for kept in [true, false] {
-            // Refused beside the spare: freed, and tried again without it.
-            if !kept && spare.take().is_none() {
+            // Refused for room beside the spare: freed, and tried again without it.
+            if !kept && (!within(job, more, most) || spare.take().is_none()) {
                 break;
             }
             let left = spare
@@ -1673,6 +1673,16 @@ fn tone(
     Ok(grey(space.rgb(job, found, intent)?))
 }
 
+/// Whether a grid of `pieces` along each side is at most [`GRID`] samples, at `each` a grey within
+/// half the work left.
+fn within(job: &Job<'_>, pieces: [u32; 2], each: u64) -> bool {
+    let [columns, rows] = pieces.map(u64::from);
+    let count = columns
+        .saturating_add(1)
+        .saturating_mul(rows.saturating_add(1));
+    count <= GRID && count.saturating_mul(each) <= job.work.get() >> 1_u32
+}
+
 /// The greys of `drawn`, a function of two inputs, its space and intent, on a grid of `pieces`
 /// along each side over `domain`, row by row, those of `known`, grids each half as fine along a side,
 /// copied, and the most work one took, at least `each`; none past [`GRID`] samples, half the work
@@ -1688,7 +1698,7 @@ fn tones(
     let count = columns
         .saturating_add(1)
         .saturating_mul(rows.saturating_add(1));
-    if count > GRID || count.saturating_mul(each) > job.work.get() >> 1_u32 {
+    if !within(job, pieces, each) {
         return Ok(None);
     }
     if let Err(error) = job.fits(count.saturating_mul(2).saturating_add(held)) {
