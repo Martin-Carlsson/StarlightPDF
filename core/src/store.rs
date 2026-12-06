@@ -38,8 +38,8 @@ const PIECE: usize = 0x1_0000;
 /// Bytes charged for a slot holding bytes: the 64-bit size.
 pub(crate) const SLOT: usize = 24;
 
-/// The most bytes of the newest cross-reference stream the store keeps decoded but for page
-/// lookups, which never give way.
+/// The most bytes of the newest cross-reference stream the store keeps decoded that never give
+/// way; page lookups may keep more, within [`Objects::lookups_most`], which give way.
 pub(crate) const SECTION: usize = 0x1_0000;
 
 /// The most object streams a render reads as outside renders it records.

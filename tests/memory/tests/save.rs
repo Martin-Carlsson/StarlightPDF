@@ -256,6 +256,13 @@ const LOOKUPS_HELD_PAD: usize = 0xC_0000;
 /// kept for later operations and 1 MiB more.
 const LOOKUPS_HELD_BOUND: usize = 0x50_0000;
 
+/// Decoded limit under which [`page_lookups_keep_little`] also looks up the pages of [`held_streams_file`].
+const LOOKUPS_LIMIT: u64 = 0x40_0000;
+
+/// Most bytes looking up every page under [`LOOKUPS_LIMIT`] may leave a document holding: a quarter of the limit kept
+/// and half a MiB more.
+const LOOKUPS_LIMITED_BOUND: usize = 0x18_0000;
+
 /// Members of the larger [`members_file`] of [`object_stream_members_reads_are_bounded`].
 const STREAM_MEMBERS: usize = 40_000;
 
@@ -2987,16 +2994,40 @@ fn held_streams_file() -> Made<Vec<u8>> {
 }
 
 /// Looking up every page of [`sectioned_file`] of [`LOOKUPS_HELD_ENTRIES`] entries, and of [`held_streams_file`],
-/// leaves the document holding no more than [`LOOKUPS_HELD_BOUND`]: what it keeps for later operations is bounded by
-/// work, not by the cross-reference stream or the object streams read (ISO 32000-2:2020, 7.5.7, 7.5.8).
+/// leaves the document holding no more than [`LOOKUPS_HELD_BOUND`], and of [`held_streams_file`] under
+/// [`LOOKUPS_LIMIT`] no more than [`LOOKUPS_LIMITED_BOUND`]: what it keeps for later operations is bounded by work
+/// and the limit, not by the cross-reference stream or the object streams read (ISO 32000-2:2020, 7.5.7, 7.5.8).
 #[test]
 fn page_lookups_keep_little() {
-    let found = [sectioned_file(LOOKUPS_HELD_ENTRIES), held_streams_file()].map(|made| {
+    let found = [
+        (
+            sectioned_file(LOOKUPS_HELD_ENTRIES),
+            None,
+            LOOKUPS_HELD_BOUND,
+        ),
+        (held_streams_file(), None, LOOKUPS_HELD_BOUND),
+        (
+            held_streams_file(),
+            Some(LOOKUPS_LIMIT),
+            LOOKUPS_LIMITED_BOUND,
+        ),
+    ]
+    .map(|(made, limit, bound)| {
         let held = || -> Made<usize> {
             let mut source = BytesSourceOptions::default();
             source.bytes = Arc::new(made?);
-            let document =
-                Document::open(&Source::from_bytes(&source)?, None, &OpenOptions::default())?;
+            let policy = limit
+                .map(|bytes| {
+                    let mut limits = ResourcePolicyOptions::default();
+                    limits.decoded_limit = Some(bytes);
+                    ResourcePolicy::new(&limits)
+                })
+                .transpose()?;
+            let document = Document::open(
+                &Source::from_bytes(&source)?,
+                policy.as_ref(),
+                &OpenOptions::default(),
+            )?;
             let pages = document.page_count()?;
             let (looked, bytes) = retained(|| -> Result<(), PdfError> {
                 for index in 0..pages {
@@ -3009,13 +3040,16 @@ fn page_lookups_keep_little() {
             looked?;
             Ok(bytes)
         };
-        held().map_err(|error| error.to_string())
+        held()
+            .map(|bytes| (bytes, bound))
+            .map_err(|error| error.to_string())
     });
     assert!(
-        found.iter().all(|held| held
-            .as_ref()
-            .is_ok_and(|bytes| *bytes <= LOOKUPS_HELD_BOUND)),
-        "bytes held after looking up the pages behind a long cross-reference stream, then in object streams {found:?}"
+        found
+            .iter()
+            .all(|held| held.as_ref().is_ok_and(|&(bytes, bound)| bytes <= bound)),
+        "bytes held and bound after looking up the pages behind a long cross-reference stream, then in object streams, \
+         then those under a limit {found:?}"
     );
 }
 
