@@ -549,6 +549,15 @@ const DRAWN_OWN_LIMIT: u64 = 0x40_0000;
 /// beyond a plain save's peak: the limit and its caches of 2 MiB.
 const DRAWN_OWN_BOUND: usize = 0x60_0000;
 
+/// Numbers in each array of [`arrays_file`].
+const ARRAY_NUMBERS: usize = 200_000;
+
+/// The decoded limit [`gray_arrays_are_bounded`] saves under.
+const ARRAY_LIMIT: u64 = 0x400_0000;
+
+/// Most bytes turning grey [`arrays_file`] may hold at once beyond a plain save's peak; measured 584.
+const ARRAY_BOUND: usize = 0x1_0000;
+
 /// What the steps of the test return.
 type Made<T> = Result<T, Box<dyn Error>>;
 
@@ -4840,4 +4849,26 @@ fn gray_drawn_own_functions_are_bounded() {
         DRAWN_OWN_BOUND,
         Ok(()),
     );
+}
+
+/// A file of one empty page whose catalog names an array and a dictionary holding one directly, each of
+/// [`ARRAY_NUMBERS`] numbers (ISO 32000-2:2020, 7.3.6, 7.3.7).
+fn arrays_file() -> Made<Vec<u8>> {
+    let numbers = " 123".repeat(ARRAY_NUMBERS);
+    assembled(&[
+        b"<< /Type /Catalog /Pages 2 0 R /Big 4 0 R /Held 5 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>".to_vec(),
+        format!("[{numbers}]").into_bytes(),
+        format!("<< /Junk [{numbers}] >>").into_bytes(),
+    ])
+}
+
+/// Turning grey [`arrays_file`] holds no more than [`ARRAY_BOUND`] beyond what a plain save holds: objects with no
+/// colour to change are not copied (ISO 32000-2:2020, 10.4.2.2).
+#[test]
+fn gray_arrays_are_bounded() {
+    let mut options = SaveOptions::default();
+    options.color_space = Some(ColorSpace::Gray);
+    limited_within(arrays_file(), ARRAY_LIMIT, &options, ARRAY_BOUND, Ok(()));
 }

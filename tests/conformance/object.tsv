@@ -282,18 +282,20 @@ object_file	tests/corpus/optimize/gray-copy-free-generation.pdf	saved	color_spac
 #   annotation, which viewers draw its border in: red as 0.3 R + 0.59 G + 0.11 B is [0.3]
 object_bytes	tests/corpus/optimize/gray-annotation-colours.pdf	saved	color_space=Gray	path=Pages/Kids/0/Annots/0	<< /Type /Annot /Subtype /Link /Rect [10 100 110 120] /Border [0 0 3] /C [0.3] /A << /S /URI /URI (http://example.com) >> >>
 object_file	tests/corpus/optimize/gray-annotation-colours.pdf	saved	color_space=Gray	path=Pages/Kids/0/Annots/0	<< /Type /Annot /Subtype /Link /Rect [10 100 110 120] /Border [0 0 3] /C [0.3] /A << /S /URI /URI (http://example.com) >> >>
-# 12.7.4.3, 12.5.6.19, 10.4.2.2: color_space=Gray turns grey its text field's /DA, blue 0 0 1 rg as 0.11 g, and the
-#   /MK colours viewers rebuild its appearance from, /BG red as [0.3] and /BC green as [0.59]
-object_bytes	tests/corpus/optimize/gray-annotation-colours.pdf	saved	color_space=Gray	path=Pages/Kids/0/Annots/1	<< /Type /Annot /Subtype /Widget /FT /Tx /T (f) /V (Hi) /Rect [10 50 110 70] /DA (/Helv 12 Tf 0.11 g) /MK << /BG [0.3] /BC [0.59] >> >>
-object_file	tests/corpus/optimize/gray-annotation-colours.pdf	saved	color_space=Gray	path=Pages/Kids/0/Annots/1	<< /Type /Annot /Subtype /Widget /FT /Tx /T (f) /V (Hi) /Rect [10 50 110 70] /DA (/Helv 12 Tf 0.11 g) /MK << /BG [0.3] /BC [0.59] >> >>
+# 12.7.4.3, 12.5.6.19, 10.4.2.2, 10.4.2.3: color_space=Gray turns grey each colour its text field's /DA sets, blue
+#   0 0 1 RG as 0.11 G, black 0 0 0 1 K as 1 - 1 = 0 G and red +1 -0 .0 rg as 0.3 g, leaving its string and comment as
+#   they are (7.2.4, 7.3.4.2), and the /MK colours viewers rebuild its appearance from, /BG red as [0.3] and /BC green
+#   as [0.59]
+object_bytes	tests/corpus/optimize/gray-annotation-colours.pdf	saved	color_space=Gray	path=Pages/Kids/0/Annots/1	<< /Type /Annot /Subtype /Widget /FT /Tx /T (f) /V (Hi) /Rect [10 50 110 70] /DA (/Helv 12 Tf 0.11 G 0 G \(1 0 0 rg\) Tj 0.3 g % 0 0 1 rg) /MK << /BG [0.3] /BC [0.59] >> >>
+object_file	tests/corpus/optimize/gray-annotation-colours.pdf	saved	color_space=Gray	path=Pages/Kids/0/Annots/1	<< /Type /Annot /Subtype /Widget /FT /Tx /T (f) /V (Hi) /Rect [10 50 110 70] /DA (/Helv 12 Tf 0.11 G 0 G \(1 0 0 rg\) Tj 0.3 g % 0 0 1 rg) /MK << /BG [0.3] /BC [0.59] >> >>
 # 12.5.2, 12.5.6.8, 10.4.2.2: color_space=Gray turns grey its Square annotation without an appearance stream, /C red
 #   as [0.3] and /IC blue as [0.11]
 object_bytes	tests/corpus/optimize/gray-annotation-colours.pdf	saved	color_space=Gray	path=Pages/Kids/0/Annots/2	<< /Type /Annot /Subtype /Square /Rect [120 50 190 90] /C [0.3] /IC [0.11] >>
 object_file	tests/corpus/optimize/gray-annotation-colours.pdf	saved	color_space=Gray	path=Pages/Kids/0/Annots/2	<< /Type /Annot /Subtype /Square /Rect [120 50 190 90] /C [0.3] /IC [0.11] >>
-# 12.7.3, 12.7.4.3, 10.4.2.3: color_space=Gray turns grey its interactive form dictionary's /DA, magenta 0 1 0 0 k as
-#   1 - 0.59 = 0.41 g
-object_bytes	tests/corpus/optimize/gray-annotation-colours.pdf	saved	color_space=Gray	path=AcroForm	<< /Fields [5 0 R] /DR << /Font << /Helv 6 0 R >> >> /DA (/Helv 0 Tf 0.41 g) >>
-object_file	tests/corpus/optimize/gray-annotation-colours.pdf	saved	color_space=Gray	path=AcroForm	<< /Fields [5 0 R] /DR << /Font << /Helv 6 0 R >> >> /DA (/Helv 0 Tf 0.41 g) >>
+# 12.7.3, 12.7.4.3, 10.4.2.3: color_space=Gray turns grey the /DA of the interactive form dictionary its catalog holds
+#   directly, magenta 0 1 0 0 k as 1 - 0.59 = 0.41 g and yellow 0 0 1 0 K as 1 - 0.11 = 0.89 G
+object_bytes	tests/corpus/optimize/gray-annotation-colours.pdf	saved	color_space=Gray	id=1 0	<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [3 0 R] /DR << /Font << /Helv 4 0 R >> >> /DA (/Helv 0 Tf 0.41 g 0.89 G) >> >>
+object_file	tests/corpus/optimize/gray-annotation-colours.pdf	saved	color_space=Gray	id=1 0	<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [3 0 R] /DR << /Font << /Helv 4 0 R >> >> /DA (/Helv 0 Tf 0.41 g 0.89 G) >> >>
 # 12.5.2, 10.4.2.2: color_space=Gray turns grey the /C [1 0 0] of the Square annotation gray-outline-colours.pdf's
 #   page gives directly in its /Annots: red as 0.3 R + 0.59 G + 0.11 B is [0.3]
 object_bytes	tests/corpus/optimize/gray-outline-colours.pdf	saved	color_space=Gray	path=Pages/Kids/0	<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [<< /Type /Annot /Subtype /Square /Rect [20 20 180 180] /C [0.3] >>] >>

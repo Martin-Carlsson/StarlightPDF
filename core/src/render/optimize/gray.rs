@@ -1423,7 +1423,6 @@ impl Gray {
         } else {
             None
         };
-        // The colours viewers take from annotation and form dictionaries.
         if let Some(found) = annotation::greyed(grey.as_ref().unwrap_or(object)) {
             grey = Some(found);
         }
