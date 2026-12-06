@@ -356,6 +356,8 @@ struct Extent {
 struct Pieces {
     /// Whether it is all the data.
     complete: bool,
+    /// Where a failure ends it, the operation that failed: a read past its end fails so.
+    failed: Option<&'static str>,
     /// Its bytes.
     length: usize,
     /// The pieces.
@@ -481,6 +483,13 @@ impl Piecewise<'_> {
         }
         Ok(count)
     }
+
+    /// None at the end of what is kept, or the failure that ends it there.
+    fn end(&self) -> Result<usize, PdfError> {
+        self.data.borrow().failed.map_or(Ok(0), |operation| {
+            Err(PdfError::new(ErrorCode::Malformed, operation))
+        })
+    }
 }
 
 impl Pull for Piecewise<'_> {
@@ -496,12 +505,15 @@ impl Pull for Piecewise<'_> {
                     if count > 0 || buf.is_empty() || self.data.borrow().complete {
                         return Ok(count);
                     }
-                    let Some((objects, number, extent)) = more else {
-                        return Ok(0);
+                    let Some((objects, number, extent)) =
+                        more.filter(|_| self.data.borrow().failed.is_none())
+                    else {
+                        return self.end();
                     };
                     objects.grow(self, number, extent, buf.len())?;
                     if !self.alone {
-                        return self.copy(buf);
+                        let copied = self.copy(buf)?;
+                        return if copied > 0 { Ok(copied) } else { self.end() };
                     }
                 }
             }
@@ -858,7 +870,7 @@ impl<'store> Objects<'store> {
         if bounds.kept.is_some() {
             return Ok((self.partly(bounds, number, extent, data), dictionary));
         }
-        match self.whole(bounds, &mut *data, number) {
+        match self.whole(bounds, &mut *data, (number, dictionary)) {
             Ok(Whole::Crowded) => {
                 // No room: the caches give way first, and it is refused only when that was
                 // not enough.
@@ -1345,6 +1357,13 @@ impl<'store> Objects<'store> {
             }
             let count = match data.pull(&mut buffer) {
                 Ok(count) => count,
+                // Failing at the same byte for any reads: kept as far as that.
+                Err(error)
+                    if error.code() == ErrorCode::Malformed && self.plain(extent.dictionary)? =>
+                {
+                    reader.data.borrow_mut().failed = Some(self.operation);
+                    break;
+                }
                 // Damaged, or past the decoded limit: read anew, as each time after.
                 Err(error)
                     if error.code() == ErrorCode::Malformed
@@ -1384,7 +1403,10 @@ impl<'store> Objects<'store> {
             drop(kept);
             bounds.moved((before, after), self.decoded_limit());
         }
-        if !reader.data.borrow().complete {
+        let held = reader.data.borrow();
+        let more = !held.complete && held.failed.is_none();
+        drop(held);
+        if more {
             reader.decoder = Some((data, at));
         }
         Ok(())
@@ -1829,11 +1851,14 @@ impl<'store> Objects<'store> {
             more: bounds.kept.map(|_| (self, entry.stream, found.extent)),
             position,
         };
+        // Damaged, it is read from its start, as anew, so that it fails where that would.
+        let sound = |found: &&Container| found.data.borrow().failed.is_none();
         let held = bounds
             .containers
             .borrow()
             .streams
             .get(&entry.stream)
+            .filter(sound)
             .map(|found| (found.members.is_none(), reader(found, 0), found.extent));
         let Some((unlisted, data, extent)) = held else {
             return Ok(None);
@@ -1860,7 +1885,7 @@ impl<'store> Objects<'store> {
             bounds.moved((was, now), self.decoded_limit());
         }
         let kept = bounds.containers.borrow();
-        let Some(listed) = kept.streams.get(&entry.stream) else {
+        let Some(listed) = kept.streams.get(&entry.stream).filter(sound) else {
             return Ok(None);
         };
         let Some(Listing::Listed(first, ref members)) = listed.members else {
@@ -2665,13 +2690,27 @@ impl<'store> Objects<'store> {
         })
     }
 
-    /// All of `data`, of object stream `number`, to be kept in a render's `bounds`, those kept
-    /// first giving way as it grows, so that they and it fit.
-    fn whole(self, bounds: &Bounds, data: &mut dyn Pull, number: u32) -> Result<Whole, PdfError> {
+    /// All of `data`, of object stream `number` whose dictionary is at `dictionary`, to be kept in a
+    /// render's `bounds`, those kept first giving way as it grows, so that they and it fit; as far
+    /// as a failure where it falls at the same byte for any reads.
+    fn whole(
+        self,
+        bounds: &Bounds,
+        data: &mut dyn Pull,
+        (number, dictionary): (u32, At),
+    ) -> Result<Whole, PdfError> {
         let mut held = Pieces::default();
         let mut buffer = [0_u8; 4096];
         loop {
-            let count = data.pull(&mut buffer)?;
+            let count = match data.pull(&mut buffer) {
+                Ok(count) => count,
+                // Failing at the same byte for any reads: kept as far as that.
+                Err(error) if error.code() == ErrorCode::Malformed && self.plain(dictionary)? => {
+                    held.failed = Some(self.operation);
+                    return Ok(Whole::Held(held));
+                }
+                Err(error) => return Err(error),
+            };
             if count == 0 {
                 held.complete = true;
                 return Ok(Whole::Held(held));

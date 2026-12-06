@@ -120,3 +120,9 @@ test("a layer to hide fails NotImplemented, as none can be made yet", async () =
   ok(error instanceof api.PdfError, String(error));
   equal(error.code, "NotImplemented");
 });
+
+test("a Blob smaller than the binding's read window is read from JavaScript once", async () => {
+  // 13,199 bytes, under the 16 KiB window of src/lib.rs, often read up to its end.
+  const path = "tests/corpus/optimize/subset-progress.pdf";
+  equal((await browse(await installed(), scenario("worker", ["slices", path]))).result, 1);
+});

@@ -329,15 +329,7 @@ def streamed(document: starlightpdf.Document, given: dict[str, str]) -> str:
     balance, or with `find=` `present` or `absent` as it holds those bytes or not,
     with `prefix=` as it begins with them.
     """
-    if ("id" in given) == ("path" in given):
-        msg = "stream_data takes id= or path="
-        raise ValueError(msg)
-    named = object_id(given) if "id" in given else None
-    found = (
-        reached(document, given["path"])
-        if named is None
-        else Ref(named.number, named.generation)
-    )
+    found = stream_target(document, given)
     ways = {"decode", "inflate", "unlzw"} & given.keys()
     if "filter" in given:
         if ways or {"find", "prefix", "sfnt_checksums", "sha256"} & given.keys():
@@ -352,6 +344,24 @@ def streamed(document: starlightpdf.Document, given: dict[str, str]) -> str:
         data = decode.inflate(data)
     if "unlzw" in ways:
         data = decode.unlzw(data)
+    return stream_read(data, given)
+
+
+def stream_target(document: starlightpdf.Document, given: dict[str, str]) -> Ref:
+    """Return the stream `id=` names or `path=` reaches."""
+    if ("id" in given) == ("path" in given):
+        msg = "stream_data takes id= or path="
+        raise ValueError(msg)
+    named = object_id(given) if "id" in given else None
+    return (
+        reached(document, given["path"])
+        if named is None
+        else Ref(named.number, named.generation)
+    )
+
+
+def stream_read(data: bytes, given: dict[str, str]) -> str:
+    """Read the stream's `data` as `given` says; see `streamed`."""
     reads = {"find", "prefix", "sha256"} & given.keys()
     if "sfnt_checksums" in given:
         if reads:
@@ -616,24 +626,9 @@ def perform(family: str, kind: str, args: list[str]) -> str:
         given = parse(options, OPEN | takes | {"saved", "part"} | SAVE | SPLIT, needs)
         combine(given)
     document = open_document(source(kind, path), given)
-    if any(key.startswith("set_") for key in given):
-        document.set_info_dictionary(
-            author=given.get("set_author"),
-            created=given.get("set_created"),
-            creator=given.get("set_creator"),
-            keywords=given.get("set_keywords"),
-            modified=given.get("set_modified"),
-            producer=given.get("set_producer"),
-            subject=given.get("set_subject"),
-            title=given.get("set_title"),
-        )
+    set_info(document, given)
     if family == "save" and "read" in given:
-        if given["read"] == "size":
-            return size(document, given)
-        if given["read"] == "layout":
-            return layout(twice(document, given))
-        msg = f"save cannot read {given['read']}"
-        raise ValueError(msg)
+        return save_read(document, given)
     if family == "save":
         report = save(document, starlightpdf.Sink.in_memory(), given)
         return ",".join(report.broken_signatures) or "ok"
@@ -647,6 +642,31 @@ def perform(family: str, kind: str, args: list[str]) -> str:
         saving = {key: value for key, value in given.items() if key != "allow_loss"}
         document = reopen(twice(picked(document, given), saving), given)
     return READS[family][2](document, given)
+
+
+def set_info(document: starlightpdf.Document, given: dict[str, str]) -> None:
+    """Set the document information the `set_` options give, if any."""
+    if any(key.startswith("set_") for key in given):
+        document.set_info_dictionary(
+            author=given.get("set_author"),
+            created=given.get("set_created"),
+            creator=given.get("set_creator"),
+            keywords=given.get("set_keywords"),
+            modified=given.get("set_modified"),
+            producer=given.get("set_producer"),
+            subject=given.get("set_subject"),
+            title=given.get("set_title"),
+        )
+
+
+def save_read(document: starlightpdf.Document, given: dict[str, str]) -> str:
+    """Read what a save with `given` does as `read=` says."""
+    if given["read"] == "size":
+        return size(document, given)
+    if given["read"] == "layout":
+        return layout(twice(document, given))
+    msg = f"save cannot read {given['read']}"
+    raise ValueError(msg)
 
 
 def written(document: starlightpdf.Document, given: dict[str, str]) -> int:
@@ -944,28 +964,39 @@ def compared(made: starlightpdf.Source, options: list[str], expected: str) -> st
         return f"{len(after)} pages, not {len(before)}"
     faults = []
     for index, (earlier, later) in enumerate(zip(before, after, strict=True)):
-        if (earlier.width, earlier.height) != (later.width, later.height):
-            faults.append(
-                f"page {index}: {later.width}x{later.height}, "
-                f"not {earlier.width}x{earlier.height}"
-            )
-            continue
-        coloured = differ = most = 0
-        for at in range(later.width * later.height):
-            was = earlier.samples[at * earlier.channels : (at + 1) * earlier.channels]
-            now = later.samples[at * later.channels : (at + 1) * later.channels]
-            if grey and now.count(now[0]) != len(now):
-                coloured += 1
-                continue
-            worst = max(abs(old - new) for old, new in zip(was, now, strict=False))
-            if worst > tolerance:
-                differ += 1
-                most = max(most, worst)
-        if coloured:
-            faults.append(f"page {index}: {coloured} not grey")
-        if differ:
-            faults.append(f"page {index}: {differ} differ by up to {most}")
+        faults += page_faults(f"page {index}", earlier, later, tolerance, grey=grey)
     return "; ".join(faults) or holds
+
+
+def page_faults(
+    page: str,
+    earlier: decode.Image,
+    later: decode.Image,
+    tolerance: int,
+    *,
+    grey: bool,
+) -> list[str]:
+    """Return how `later` differs from `earlier` as `compared` judges it."""
+    if (earlier.width, earlier.height) != (later.width, later.height):
+        size = f"{earlier.width}x{earlier.height}"
+        return [f"{page}: {later.width}x{later.height}, not {size}"]
+    faults = []
+    coloured = differ = most = 0
+    for at in range(later.width * later.height):
+        was = earlier.samples[at * earlier.channels : (at + 1) * earlier.channels]
+        now = later.samples[at * later.channels : (at + 1) * later.channels]
+        if grey and now.count(now[0]) != len(now):
+            coloured += 1
+            continue
+        worst = max(abs(old - new) for old, new in zip(was, now, strict=False))
+        if worst > tolerance:
+            differ += 1
+            most = max(most, worst)
+    if coloured:
+        faults.append(f"{page}: {coloured} not grey")
+    if differ:
+        faults.append(f"{page}: {differ} differ by up to {most}")
+    return faults
 
 
 def every_page(

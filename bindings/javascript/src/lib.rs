@@ -264,6 +264,9 @@ impl Drop for Input {
 
 impl ReadAt for Input {
     fn read_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<usize> {
+        if offset >= self.size {
+            return Ok(0);
+        }
         if buffer.len() >= WINDOW {
             return read(self.id, offset, buffer).map_err(|error| io_error(&error));
         }

@@ -59,6 +59,9 @@ const PAD: usize = 4_096;
 /// Copies of one graphics state parameter dictionary [`deep_copies_file`] ends with.
 const COPIES: usize = 40;
 
+/// Page tree nodes of [`deep_tree_file`], within the default depth limit of 256.
+const LEVELS: usize = 200;
+
 /// Stitching functions of the chain of [`chain_file`].
 const LINKS: usize = 100_000;
 
@@ -4871,4 +4874,79 @@ fn gray_arrays_are_bounded() {
     let mut options = SaveOptions::default();
     options.color_space = Some(ColorSpace::Gray);
     limited_within(arrays_file(), ARRAY_LIMIT, &options, ARRAY_BOUND, Ok(()));
+}
+
+/// A file whose one page is under [`LEVELS`] page tree nodes, all members of one Flate object stream, its Adler-32
+/// after 16 KiB of spaces broken where `damaged` (ISO 32000-2:2020, 7.5.7, 7.7.3.2; RFC 1950, 2.2).
+fn deep_tree_file(damaged: bool) -> Made<Vec<u8>> {
+    let mut offsets = String::new();
+    let mut texts = String::new();
+    let mut packed = Vec::new();
+    for (index, number) in (5_usize..).take(LEVELS.saturating_add(1)).enumerate() {
+        write!(offsets, "{number} {} ", texts.len())?;
+        let parent = number.saturating_sub(1).max(2);
+        if index < LEVELS {
+            let kid = number.saturating_add(1);
+            writeln!(
+                texts,
+                "<< /Type /Pages /Parent {parent} 0 R /Kids [{kid} 0 R] /Count 1 >>"
+            )?;
+        } else {
+            writeln!(
+                texts,
+                "<< /Type /Page /Parent {parent} 0 R /MediaBox [0 0 10 10] >>"
+            )?;
+        }
+        packed.push((number, 4, u16::try_from(index)?));
+    }
+    // Spaces after the members, so that reading them stops short of the checksum.
+    let spaces = " ".repeat(0x4000);
+    let mut data = zlib(format!("{offsets}{texts}{spaces}").as_bytes())?;
+    if damaged {
+        let last = data.last_mut().ok_or("Adler-32")?;
+        *last ^= 1;
+    }
+    let container = [
+        format!(
+            "<< /Type /ObjStm /N {} /First {} /Filter /FlateDecode /Length {} >>\nstream\n",
+            packed.len(),
+            offsets.len(),
+            data.len()
+        )
+        .as_bytes(),
+        &data,
+        b"\nendstream",
+    ]
+    .concat();
+    cross_referenced(
+        vec![
+            (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+            (2, b"<< /Type /Pages /Kids [5 0 R] /Count 1 >>".to_vec()),
+            (4, container),
+        ],
+        &packed,
+        packed.len().saturating_add(6),
+    )
+}
+
+/// Turning grey [`deep_tree_file`] with its object stream's checksum broken reads at most twice the bytes it reads
+/// intact: the members before the damage are read from what was decoded, not decoded again for each
+/// (ISO 32000-2:2020, 7.5.7).
+#[test]
+fn damaged_object_stream_reads_are_bounded() {
+    let mut options = SaveOptions::default();
+    options.color_space = Some(ColorSpace::Gray);
+    let found = deep_tree_file(false)
+        .and_then(|intact| {
+            let damaged = deep_tree_file(true)?;
+            Ok((
+                save_reads(&intact, None, &options)?,
+                save_reads(&damaged, None, &options)?,
+            ))
+        })
+        .map_err(|error| error.to_string());
+    assert!(
+        matches!(found, Ok((intact, damaged)) if (1..=intact.saturating_mul(2)).contains(&damaged)),
+        "bytes read {found:?}"
+    );
 }
