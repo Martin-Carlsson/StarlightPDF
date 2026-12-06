@@ -65,7 +65,7 @@ const STEPS: i128 = 10_000;
 /// points (7.10.5, 8.7.4.5.3).
 const BYTE_WORK: u64 = 196_608;
 
-/// The most objects a save keeps [`content_bytes`] of.
+/// The most objects a save keeps [`content_bytes`] of: the largest counted.
 const SIZES: usize = 1024;
 
 /// How far, in 16-bit units, a grey may miss the source's: a quarter of an 8-bit step.
@@ -82,8 +82,8 @@ pub(super) struct Share<'save> {
     sizes: &'save Sizes,
 }
 
-/// [`content_bytes`] of objects by number and generation, counted once a save, of up to [`SIZES`]
-/// objects.
+/// [`content_bytes`] of objects by number and generation, counted once a save, of the [`SIZES`]
+/// largest objects.
 pub(super) type Sizes = RefCell<BTreeMap<(u32, u16), u64>>;
 
 /// The objects turning grey adds, each written once: the functions shadings take and the spaces
@@ -188,9 +188,19 @@ impl<'save> Share<'save> {
         }
         let bytes = content_bytes(job, id)?;
         let mut sizes = self.sizes.borrow_mut();
-        if sizes.len() < SIZES {
-            let _new = sizes.insert(key, bytes);
+        if sizes.len() >= SIZES {
+            // The smallest gives way to a larger one.
+            let smallest = sizes
+                .iter()
+                .filter(|entry| *entry.1 < bytes)
+                .min_by_key(|entry| *entry.1)
+                .map(|entry| *entry.0);
+            let Some(gone) = smallest else {
+                return Ok(bytes);
+            };
+            let _old = sizes.remove(&gone);
         }
+        let _new = sizes.insert(key, bytes);
         Ok(bytes)
     }
 

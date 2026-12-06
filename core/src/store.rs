@@ -38,13 +38,15 @@ const PIECE: usize = 0x1_0000;
 /// Bytes charged for a slot holding bytes: the 64-bit size.
 pub(crate) const SLOT: usize = 24;
 
-/// The most bytes of the newest cross-reference stream kept decoded.
+/// The most bytes of the newest cross-reference stream the store keeps decoded but for page
+/// lookups, which never give way.
 pub(crate) const SECTION: usize = 0x1_0000;
 
 /// The most object streams a render reads as outside renders it records.
 const LAZY: usize = 4096;
 
-/// The most bytes of object streams a render keeps decoded.
+/// The most bytes of object streams a render keeps decoded, and of what page lookups keep in the
+/// store.
 const CONTAINERS: usize = 0x40_0000;
 
 /// Bytes caches may hold beyond the decoded limit, so that small entries do not count.
@@ -118,7 +120,7 @@ pub(crate) struct Bounds {
     /// [`Objects::allow`].
     pub room: Cell<Option<u64>>,
     /// Whether reads are page lookups: they use where the entries of the newest cross-reference
-    /// stream lie and the object stream the store keeps decoded, and keep there the last one read
+    /// stream lie and what the store keeps decoded for them, and keep there the streams they read
     /// whole, as each would read them again.
     pub unpacking: bool,
     /// The deviations recorded, by clause and message.
@@ -138,12 +140,15 @@ impl Bounds {
     }
 
     /// What the object being read under a decoded limit of `limit` may take more once the object
-    /// and cross-reference streams kept give way, with the room then free; none where they free
-    /// nothing it may take.
-    fn freeable(&self, limit: u64) -> Option<(u64, u64)> {
+    /// and cross-reference streams kept, with the `lookups` bytes the store keeps, give way, with
+    /// the room then free; none where they free nothing it may take.
+    fn freeable(&self, limit: u64, lookups: impl FnOnce() -> usize) -> Option<(u64, u64)> {
         let room = self.room.get()?;
         let kept = self.containers.try_borrow().ok()?;
-        let freed = kept.bytes.saturating_add(kept.section_bytes);
+        let freed = kept
+            .bytes
+            .saturating_add(kept.section_bytes)
+            .saturating_add(lookups());
         drop(kept);
         let grown = room.saturating_add(u64::try_from(freed).unwrap_or(u64::MAX));
         let more = share(limit, Some(grown)).saturating_sub(share(limit, Some(room)));
@@ -647,8 +652,9 @@ pub(crate) struct Store {
     recent: Mutex<Option<XrefEntry>>,
     /// Held while [`Objects::repair`] runs; whether it recorded the table damaged.
     repairing: Mutex<bool>,
-    /// The newest cross-reference section's data decoded, where a stream's and at most
-    /// [`SECTION`] bytes: each lookup would decode it again.
+    /// The newest cross-reference section's data decoded, where a stream's: each lookup would
+    /// decode it again. At most [`SECTION`] bytes, or for page lookups as [`Objects::keep_section`]
+    /// keeps it.
     section: Mutex<Option<Arc<[u8]>>>,
     /// The security handler, when encrypted.
     security: Option<Handler>,
@@ -905,19 +911,14 @@ impl<'store> Objects<'store> {
         Ok((data, dictionary))
     }
 
-    /// The bytes of the object streams an operation keeps and of the cross-reference stream kept.
+    /// The bytes of the object streams an operation keeps and of the cross-reference and object
+    /// streams the store keeps.
     #[cfg(feature = "rendering")]
     pub(crate) fn containers(self) -> u64 {
-        let section = self
-            .store
-            .section
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .map_or(0, |kept| kept.len());
-        let total = self.bounds.map_or(section, |bounds| {
+        let store = self.section_bytes().saturating_add(self.unpacked_total());
+        let total = self.bounds.map_or(store, |bounds| {
             let kept = bounds.containers.borrow();
-            section
+            store
                 .saturating_add(kept.section_bytes)
                 .saturating_add(kept.bytes)
         });
@@ -1017,10 +1018,11 @@ impl<'store> Objects<'store> {
         Ok(reader)
     }
 
-    /// Gives up the object and cross-reference streams a render keeps, so that what needs the
-    /// room has it.
+    /// Gives up the object and cross-reference streams a render keeps, and those of
+    /// [`Self::lookups`], so that what needs the room has it.
     #[cfg(feature = "rendering")]
     pub(crate) fn drop_containers(self) {
+        self.drop_lookups();
         if let Some(bounds) = self.bounds {
             bounds.containers.borrow_mut().clear();
             let freed = bounds.ends_bytes();
@@ -1030,6 +1032,24 @@ impl<'store> Objects<'store> {
                 bounds.set_holding(bounds.holding.get().saturating_sub(freed));
             }
         }
+    }
+
+    /// Gives up what [`Self::lookups`] counts.
+    fn drop_lookups(self) {
+        let mut section = self
+            .store
+            .section
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if section.as_ref().is_some_and(|kept| kept.len() > SECTION) {
+            *section = None;
+        }
+        drop(section);
+        self.store
+            .unpacked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
     }
 
     /// The bytes the jobs around the one running hold, where it counts them.
@@ -1205,6 +1225,26 @@ impl<'store> Objects<'store> {
         Ok(at.saturating_sub(eol))
     }
 
+    /// Has the object streams the store keeps for page lookups give way, the first used first,
+    /// until they and the newest cross-reference stream kept fit in [`Self::lookups_most`] and
+    /// [`UNPACKED_STREAMS`] streams.
+    fn fit_unpacked(self) {
+        let most = self.lookups_most().saturating_sub(self.section_bytes());
+        let mut store = self
+            .store
+            .unpacked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut total = unpacked_sum(&store);
+        while total > most || store.len() > UNPACKED_STREAMS {
+            let Some(gone) = store.pop_front() else {
+                break;
+            };
+            total = total.saturating_sub(unpacked_bytes(gone.data.len(), gone.members.len()));
+        }
+        drop(store);
+    }
+
     /// Fails [`ErrorCode::LimitExceeded`] where `bytes` more are past the room free beside what
     /// the operation holds, where it counts it.
     pub(crate) fn fits_room(self, bytes: u64) -> Result<(), PdfError> {
@@ -1359,14 +1399,15 @@ impl<'store> Objects<'store> {
             .unwrap_or(u64::MAX)
             .saturating_add(OBJECT);
         let mut held = bounds.held.get();
-        // Short only for the object streams kept: they give way (7.5.7).
+        // Short only for the streams kept: they give way (7.5.7, 7.5.8).
         if held < bytes
-            && let Some((more, grown)) = bounds.freeable(self.decoded_limit())
+            && let Some((more, grown)) = bounds.freeable(self.decoded_limit(), || self.lookups())
             && held.saturating_add(more) >= bytes
             && let Ok(mut kept) = bounds.containers.try_borrow_mut()
         {
             kept.clear();
             drop(kept);
+            self.drop_lookups();
             bounds.room.set(Some(grown));
             held = held.saturating_add(more);
         }
@@ -1513,10 +1554,10 @@ impl<'store> Objects<'store> {
     }
 
     /// Keeps `data`, the cross-reference stream at `offset` decoded: the newest in the store
-    /// where small, or for page lookups within [`Self::sections_most`], else in a render.
+    /// where small, or for page lookups within [`Self::lookups_most`], else in a render.
     pub(crate) fn keep_section(self, offset: u64, data: Arc<[u8]>) {
         let shared = if self.bounds.is_some_and(|bounds| bounds.unpacking) {
-            self.sections_most()
+            self.lookups_most().max(SECTION)
         } else {
             SECTION
         };
@@ -1526,6 +1567,7 @@ impl<'store> Objects<'store> {
                 .section
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner) = Some(data);
+            self.fit_unpacked();
             return;
         }
         let Some(bounds) = self.bounds else {
@@ -1550,17 +1592,13 @@ impl<'store> Objects<'store> {
     }
 
     /// Keeps in the store the object streams these reads' bounds kept decoded, whole and listed,
-    /// where they keep there what they read, the last last, within [`Self::sections_most`],
-    /// [`CONTAINERS`], the decoded limit and [`UNPACKED_STREAMS`] streams, the first used giving way
+    /// where they keep there what they read, the last last, as [`Self::fit_unpacked`] fits them
     /// (ISO 32000-2:2020, 7.5.7).
     pub(crate) fn keep_unpacked(self) {
         let Some(bounds) = self.bounds.filter(|found| found.unpacking) else {
             return;
         };
-        let most = usize::try_from(self.decoded_limit())
-            .unwrap_or(usize::MAX)
-            .min(self.sections_most())
-            .min(CONTAINERS);
+        let most = self.lookups_most().saturating_sub(self.section_bytes());
         let kept = bounds.containers.borrow();
         for number in &kept.order {
             let Some(found) = kept.streams.get(number) else {
@@ -1583,22 +1621,12 @@ impl<'store> Objects<'store> {
                 rebuilt: kept.rebuilt,
             });
             drop(pieces);
-            let mut store = self
-                .store
+            self.store
                 .unpacked
                 .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            store.push_back(unpacked);
-            let mut total = store.iter().fold(0_usize, |sum, held| {
-                sum.saturating_add(unpacked_bytes(held.data.len(), held.members.len()))
-            });
-            while total > most || store.len() > UNPACKED_STREAMS {
-                let Some(gone) = store.pop_front() else {
-                    break;
-                };
-                total = total.saturating_sub(unpacked_bytes(gone.data.len(), gone.members.len()));
-            }
-            drop(store);
+                .unwrap_or_else(PoisonError::into_inner)
+                .push_back(unpacked);
+            self.fit_unpacked();
         }
     }
 
@@ -1760,6 +1788,23 @@ impl<'store> Objects<'store> {
             self.charge(&mut reader)?;
         }
         Ok(true)
+    }
+
+    /// The bytes page lookups keep in the store that give way when a job runs short: the newest
+    /// cross-reference stream where over [`SECTION`] bytes, and the object streams.
+    fn lookups(self) -> usize {
+        let section = self.section_bytes();
+        let shared = if section > SECTION { section } else { 0 };
+        shared.saturating_add(self.unpacked_total())
+    }
+
+    /// The most bytes page lookups keep in the store: [`CONTAINERS`], a quarter of the decoded
+    /// limit and the decoded limit.
+    fn lookups_most(self) -> usize {
+        usize::try_from(self.decoded_limit())
+            .unwrap_or(usize::MAX)
+            .min(self.sections_most())
+            .min(CONTAINERS)
     }
 
     /// A [`ErrorCode::Malformed`] error.
@@ -2333,7 +2378,7 @@ impl<'store> Objects<'store> {
         if let Some(bounds) = self.holds() {
             // Counting what the object streams kept would free: `hold` has them give way.
             let more = bounds
-                .freeable(self.decoded_limit())
+                .freeable(self.decoded_limit(), || self.lookups())
                 .map_or(0, |found| found.0);
             let left = bounds
                 .held
@@ -2366,15 +2411,25 @@ impl<'store> Objects<'store> {
         Ok(None)
     }
 
+    /// The bytes of the newest cross-reference stream the store keeps decoded.
+    fn section_bytes(self) -> usize {
+        self.store
+            .section
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map_or(0, |kept| kept.len())
+    }
+
     /// The most bytes of the cross-reference stream at `offset` kept decoded: the newest only,
-    /// and small, but in a render, which keeps any and gives them up when it needs the room.
+    /// and small, but in a render, which keeps any and gives them up when it needs the room, and in
+    /// page lookups, within [`Self::lookups_most`].
     pub(crate) fn section_most(self, offset: u64) -> usize {
-        if self.bounds.is_some() {
-            self.sections_most()
-        } else if offset == self.store.newest {
-            SECTION
-        } else {
-            0
+        match self.bounds {
+            Some(bounds) if bounds.unpacking => self.lookups_most().max(SECTION),
+            Some(_) => self.sections_most(),
+            None if offset == self.store.newest => SECTION,
+            None => 0,
         }
     }
 
@@ -2580,6 +2635,17 @@ impl<'store> Objects<'store> {
         kept.push_back(Arc::clone(&found));
         drop(kept);
         Some(found)
+    }
+
+    /// The bytes of the object streams the store keeps decoded for page lookups.
+    fn unpacked_total(self) -> usize {
+        unpacked_sum(
+            &self
+                .store
+                .unpacked
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        )
     }
 
     /// The header's version (ISO 32000-2:2020, 7.5.2).
@@ -2988,6 +3054,13 @@ fn slot(number: u32, slots: usize) -> usize {
 /// members' places.
 const fn unpacked_bytes(length: usize, members: usize) -> usize {
     length.saturating_add(members.saturating_mul(size_of::<(u32, u64)>()))
+}
+
+/// The bytes the object streams `held` take kept, as [`unpacked_bytes`] counts them.
+fn unpacked_sum(held: &VecDeque<Arc<Unpacked>>) -> usize {
+    held.iter().fold(0, |sum, found| {
+        sum.saturating_add(unpacked_bytes(found.data.len(), found.members.len()))
+    })
 }
 
 /// A stream's `entries` without a leading `Crypt` filter and its parameters (ISO 32000-2:2020,

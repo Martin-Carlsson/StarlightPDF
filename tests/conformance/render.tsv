@@ -1698,3 +1698,8 @@ render_file	tests/corpus/optimize/gray-direct-indexed.pdf	saved	color_space=Gray
 #   each of four Indexed spaces over Separation spaces whose grey lookups are equal
 render_bytes	tests/corpus/optimize/gray-equal-greys.pdf	saved	color_space=Gray	grey~2
 render_file	tests/corpus/optimize/gray-equal-greys.pdf	saved	color_space=Gray	grey~2
+# 7.4.6, 7.5.8: the page of room-long-xref-stream.pdf, behind a cross-reference stream of 800,000 entries (4,000,000 bytes
+#   decoded), draws on its left half an 8000 x 15000 1-bit image of 15,000,000 bytes decoded from CCITT Group 4 data, all
+#   white (V0 each row, ITU-T T.6, 2.2.4), black by Decode [1 0]; looked up, then rendered within decoded_limit=16777216
+render_bytes	tests/corpus/optimize/room-long-xref-stream.pdf	decoded_limit=16777216	200x200 50,100=000000 150,100=ffffff
+render_file	tests/corpus/optimize/room-long-xref-stream.pdf	decoded_limit=16777216	200x200 50,100=000000 150,100=ffffff

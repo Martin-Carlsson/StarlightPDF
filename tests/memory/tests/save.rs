@@ -17,7 +17,7 @@ use starlightpdf::output::{Append, AppendSinkOptions, MemorySinkOptions, Sink};
 use starlightpdf::progress::Progress;
 use starlightpdf::rendering::{ColorSpace, RenderOptions};
 use starlightpdf::{ErrorCode, PdfError};
-use starlightpdf_memory::{adler_run, adler_value, allocated, peak};
+use starlightpdf_memory::{adler_run, adler_value, allocated, peak, retained};
 
 /// Most bytes saving the file of four object streams, each two 4 MiB predictor rows, may hold at once: the 10,592,644
 /// main holds, one stream's rows at a time, and 1,990,268 bytes more.
@@ -241,6 +241,20 @@ const SECTION_ENTRIES: usize = 20_000;
 
 /// Pages of [`sectioned_file`].
 const SECTION_PAGES: usize = 100;
+
+/// Entries of the cross-reference stream of the [`sectioned_file`] whose pages [`page_lookups_keep_little`] looks up:
+/// 8,400,000 bytes decoded.
+const LOOKUPS_HELD_ENTRIES: usize = 1_200_000;
+
+/// Object streams of [`held_streams_file`], each holding one page.
+const LOOKUPS_HELD_STREAMS: usize = 8;
+
+/// Bytes of the string before the page in each object stream of [`held_streams_file`]: 6,291,456 in all.
+const LOOKUPS_HELD_PAD: usize = 0xC_0000;
+
+/// Most bytes looking up every page may leave a document holding: 4 MiB of decoded cross-reference and object streams
+/// kept for later operations and 1 MiB more.
+const LOOKUPS_HELD_BOUND: usize = 0x50_0000;
 
 /// Members of the larger [`members_file`] of [`object_stream_members_reads_are_bounded`].
 const STREAM_MEMBERS: usize = 40_000;
@@ -2918,6 +2932,90 @@ fn page_lookups_behind_long_xref_streams_are_bounded() {
                 if *many <= few.saturating_add(LOOKUP_SLACK) && *many_read <= few_read.saturating_add(*size)
         ),
         "size, bytes allocated and read looking up the pages behind a tenth as many entries, then all {found:?}"
+    );
+}
+
+/// A file of [`LOOKUPS_HELD_STREAMS`] pages, each the second member of its own Flate object stream after a string of
+/// [`LOOKUPS_HELD_PAD`] bytes, behind a cross-reference stream (ISO 32000-2:2020, 7.5.7, 7.5.8).
+fn held_streams_file() -> Made<Vec<u8>> {
+    let mut kids = String::new();
+    let mut plain = Vec::new();
+    let mut packed = Vec::new();
+    for (index, container) in (0..LOOKUPS_HELD_STREAMS).zip(10_usize..) {
+        let pad = index.saturating_mul(2).saturating_add(100);
+        let page = pad.saturating_add(1);
+        write!(kids, " {page} 0 R")?;
+        let string = [b"(".as_slice(), &vec![b'x'; LOOKUPS_HELD_PAD], b")\n"].concat();
+        let head = format!("{pad} 0 {page} {}\n", string.len());
+        let data = zlib(
+            &[
+                head.as_bytes(),
+                &string,
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>",
+            ]
+            .concat(),
+        )?;
+        plain.push((
+            u32::try_from(container)?,
+            [
+                format!(
+                    "<< /Type /ObjStm /N 2 /First {} /Filter /FlateDecode /Length {} >>\nstream\n",
+                    head.len(),
+                    data.len()
+                )
+                .as_bytes(),
+                &data,
+                b"\nendstream",
+            ]
+            .concat(),
+        ));
+        packed.extend([(pad, container, 0), (page, container, 1)]);
+    }
+    plain.extend([
+        (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+        (
+            2,
+            format!("<< /Type /Pages /Kids [{kids} ] /Count {LOOKUPS_HELD_STREAMS} >>")
+                .into_bytes(),
+        ),
+    ]);
+    cross_referenced(
+        plain,
+        &packed,
+        LOOKUPS_HELD_STREAMS.saturating_mul(2).saturating_add(101),
+    )
+}
+
+/// Looking up every page of [`sectioned_file`] of [`LOOKUPS_HELD_ENTRIES`] entries, and of [`held_streams_file`],
+/// leaves the document holding no more than [`LOOKUPS_HELD_BOUND`]: what it keeps for later operations is bounded by
+/// work, not by the cross-reference stream or the object streams read (ISO 32000-2:2020, 7.5.7, 7.5.8).
+#[test]
+fn page_lookups_keep_little() {
+    let found = [sectioned_file(LOOKUPS_HELD_ENTRIES), held_streams_file()].map(|made| {
+        let held = || -> Made<usize> {
+            let mut source = BytesSourceOptions::default();
+            source.bytes = Arc::new(made?);
+            let document =
+                Document::open(&Source::from_bytes(&source)?, None, &OpenOptions::default())?;
+            let pages = document.page_count()?;
+            let (looked, bytes) = retained(|| -> Result<(), PdfError> {
+                for index in 0..pages {
+                    let mut at = PageOptions::default();
+                    at.index = index;
+                    drop(document.page(&at)?);
+                }
+                Ok(())
+            });
+            looked?;
+            Ok(bytes)
+        };
+        held().map_err(|error| error.to_string())
+    });
+    assert!(
+        found.iter().all(|held| held
+            .as_ref()
+            .is_ok_and(|bytes| *bytes <= LOOKUPS_HELD_BOUND)),
+        "bytes held after looking up the pages behind a long cross-reference stream, then in object streams {found:?}"
     );
 }
 

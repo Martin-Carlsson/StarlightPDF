@@ -98,6 +98,18 @@ where
     (result, top)
 }
 
+/// Runs `work` and returns its result and the bytes it allocated on this thread still held after
+/// it; frees of earlier allocations count down to zero, never below.
+pub fn retained<F, T>(work: F) -> (T, usize)
+where
+    F: FnOnce() -> T,
+{
+    HELD.set((0, 0));
+    let result = work();
+    let (now, _) = HELD.get();
+    (result, now)
+}
+
 /// Runs `work` and returns its result and the bytes it allocated on this thread in all, each
 /// reallocation counting its new size.
 pub fn allocated<F, T>(work: F) -> (T, usize)
