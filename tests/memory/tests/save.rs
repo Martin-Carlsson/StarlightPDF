@@ -78,6 +78,9 @@ const MIDDLE: usize = 35_000;
 /// Most bytes applying a redaction to [`chained_xref_file`] may hold at once; measured 472,048.
 const CHAINED_XREF_BOUND: usize = 0x7_C000;
 
+/// Most bytes applying a redaction to [`newer_long_xref_file`] may hold at once; measured 507,688.
+const NEWER_LONG_XREF_BOUND: usize = 0x8_0000;
+
 /// Stitching functions of the chain of [`chain_file`].
 const LINKS: usize = 100_000;
 
@@ -579,6 +582,9 @@ const ARRAY_BOUND: usize = 0x1_0000;
 
 /// What the steps of the test return.
 type Made<T> = Result<T, Box<dyn Error>>;
+
+/// A file's bytes so far and each object's number and offset in them.
+type Placed = (Vec<u8>, Vec<(usize, usize)>);
 
 /// Where [`tinted_forms_file`] chooses the colour its forms fill in.
 #[derive(Clone, Copy)]
@@ -5072,12 +5078,9 @@ fn xref_section(
     Ok(start)
 }
 
-/// A file of one page listing [`LINKS_COUNT`] link annotations, objects 10 + [`MIDDLE`] on, behind three unfiltered
-/// cross-reference streams: the newest of objects 0 to 9, the one before of [`MIDDLE`] free ones, the first of
-/// [`XREF_SIZE`] holding the annotations (ISO 32000-2:2020, 7.5.8, 12.5.6.5).
-fn chained_xref_file() -> Made<Vec<u8>> {
-    let first = MIDDLE.saturating_add(10);
-    let size = first.saturating_add(XREF_SIZE);
+/// The start of a PDF 1.7 file of one page listing [`LINKS_COUNT`] link annotations, objects `first` on, and each
+/// object's number and offset (ISO 32000-2:2020, 12.5.6.5).
+fn linked_page(first: usize) -> Made<Placed> {
     let mut file = b"%PDF-1.7\n".to_vec();
     let mut used = Vec::new();
     let mut annots = String::new();
@@ -5103,6 +5106,16 @@ fn chained_xref_file() -> Made<Vec<u8>> {
         used.push((number, file.len()));
         file.extend_from_slice(format!("{number} 0 obj\n{body}\nendobj\n").as_bytes());
     }
+    Ok((file, used))
+}
+
+/// [`linked_page`] with its annotations from 10 + [`MIDDLE`] on, behind three unfiltered cross-reference streams: the
+/// newest of objects 0 to 9, the one before of [`MIDDLE`] free ones, the first of [`XREF_SIZE`] holding the
+/// annotations (ISO 32000-2:2020, 7.5.8).
+fn chained_xref_file() -> Made<Vec<u8>> {
+    let first = MIDDLE.saturating_add(10);
+    let size = first.saturating_add(XREF_SIZE);
+    let (mut file, used) = linked_page(first)?;
     let oldest = xref_section(&mut file, (4, first, XREF_SIZE, size), &used, None)?;
     let middle = xref_section(&mut file, (5, 10, MIDDLE, size), &used, Some(oldest))?;
     let newest = xref_section(&mut file, (6, 0, 10, size), &used, Some(middle))?;
@@ -5110,39 +5123,65 @@ fn chained_xref_file() -> Made<Vec<u8>> {
     Ok(file)
 }
 
+/// [`linked_page`] with its annotations from 10 on, behind two unfiltered cross-reference streams: the newest of
+/// [`XREF_SIZE`] free objects from 10 + [`MIDDLE`], the one before of every object below (ISO 32000-2:2020, 7.5.8).
+fn newer_long_xref_file() -> Made<Vec<u8>> {
+    let first = MIDDLE.saturating_add(10);
+    let size = first.saturating_add(XREF_SIZE);
+    let (mut file, used) = linked_page(10)?;
+    let older = xref_section(&mut file, (4, 0, first, size), &used, None)?;
+    let newest = xref_section(&mut file, (5, first, XREF_SIZE, size), &used, Some(older))?;
+    file.extend_from_slice(format!("startxref\n{newest}\n%%EOF\n").as_bytes());
+    Ok(file)
+}
+
+/// Opens `made` under a decoded limit of 1 MiB, marks part of its first page for redaction and applies the mark: the
+/// outcome and the most bytes the application held at once.
+fn redaction_peak(made: Made<Vec<u8>>) -> Made<(Result<(), ErrorCode>, usize)> {
+    let read_at: Arc<dyn ReadAt> = Arc::new(Counting {
+        bytes: made?,
+        read: Arc::default(),
+    });
+    let mut limits = ResourcePolicyOptions::default();
+    limits.decoded_limit = Some(1 << 20_u32);
+    let document = Document::open(
+        &Source::from_read_at(&read_at, &ReadAtSourceOptions::default())?,
+        Some(&ResourcePolicy::new(&limits)?),
+        &OpenOptions::default(),
+    )?;
+    let mut mark = AddAnnotationOptions::default();
+    mark.kind = AnnotationKind::Redact;
+    [mark.x, mark.y, mark.width, mark.height] = [0.0_f64, 0.0_f64, 50.0_f64, 50.0_f64];
+    drop(
+        document
+            .page(&PageOptions::default())?
+            .add_annotation(None, &mark)?,
+    );
+    let (result, top) =
+        peak(|| document.apply_redactions(None, &ApplyRedactionsOptions::default()));
+    Ok((result.map_err(|error| error.code()), top))
+}
+
 /// Applying a redaction to [`chained_xref_file`] under a decoded limit of 1 MiB holds no more than
 /// [`CHAINED_XREF_BOUND`]: the start of its first cross-reference stream and the whole one after it, kept for lookups,
 /// together stay within a quarter of the limit (ISO 32000-2:2020, 7.5.8, 12.5.6.23).
 #[test]
 fn redaction_chained_xref_is_bounded() {
-    let found = chained_xref_file()
-        .and_then(|file| {
-            let read_at: Arc<dyn ReadAt> = Arc::new(Counting {
-                bytes: file,
-                read: Arc::default(),
-            });
-            let mut limits = ResourcePolicyOptions::default();
-            limits.decoded_limit = Some(1 << 20_u32);
-            let document = Document::open(
-                &Source::from_read_at(&read_at, &ReadAtSourceOptions::default())?,
-                Some(&ResourcePolicy::new(&limits)?),
-                &OpenOptions::default(),
-            )?;
-            let mut mark = AddAnnotationOptions::default();
-            mark.kind = AnnotationKind::Redact;
-            [mark.x, mark.y, mark.width, mark.height] = [0.0_f64, 0.0_f64, 50.0_f64, 50.0_f64];
-            drop(
-                document
-                    .page(&PageOptions::default())?
-                    .add_annotation(None, &mark)?,
-            );
-            let (result, top) =
-                peak(|| document.apply_redactions(None, &ApplyRedactionsOptions::default()));
-            Ok((result.map_err(|error| error.code()), top))
-        })
-        .map_err(|error| error.to_string());
+    let found = redaction_peak(chained_xref_file()).map_err(|error| error.to_string());
     assert!(
         matches!(found, Ok((Ok(()), top)) if (1..=CHAINED_XREF_BOUND).contains(&top)),
+        "outcome and peak {found:?}"
+    );
+}
+
+/// Applying a redaction to [`newer_long_xref_file`] under a decoded limit of 1 MiB holds no more than
+/// [`NEWER_LONG_XREF_BOUND`]: the start kept of its newest cross-reference stream gives way to the whole one before it,
+/// so that both stay within a quarter of the limit (ISO 32000-2:2020, 7.5.8, 12.5.6.23).
+#[test]
+fn redaction_newer_long_xref_is_bounded() {
+    let found = redaction_peak(newer_long_xref_file()).map_err(|error| error.to_string());
+    assert!(
+        matches!(found, Ok((Ok(()), top)) if (1..=NEWER_LONG_XREF_BOUND).contains(&top)),
         "outcome and peak {found:?}"
     );
 }
