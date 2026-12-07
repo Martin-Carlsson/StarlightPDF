@@ -248,7 +248,7 @@ const SKETCH = [
   'Build #52                                       Working  0h 4m',
   'Keep files, diffs and logs out of the main session of `/build`',
   'Checks pass    ━━━━━━━━━━━━━─────────────────────────   1 of 3',
-  'Pauses in      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━  23h 56m',
+  'Pauses in      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━  71h 56m',
   'Stops refused  ━━━───────────────────────────────────  2 of 30',
 ] as const
 
@@ -1023,7 +1023,7 @@ test('checks, time left and refused stops are aligned rows of label, bar and val
     const parts = gauges(rows).map(one => /^(.{15})([━─]{16})  (.{7})$/.exec(one))
 
     expect(parts.map(one => one?.[1])).toEqual(['Checks pass    ', 'Pauses in      ', 'Stops refused  '])
-    expect(parts.map(one => one?.[3])).toEqual([' 1 of 3', '23h 56m', '2 of 30'])
+    expect(parts.map(one => one?.[3])).toEqual([' 1 of 3', '71h 56m', '2 of 30'])
     expect(gauges(rows).map(one => one.length)).toEqual([40, 40, 40])
   }
 })
@@ -1278,7 +1278,7 @@ test('the /voyage text answer gives the same facts in the same words without bar
     'Writing tests that fail until the issue is done.',
     'Pull request #12 https://example.test/pull/12',
     'Checks pass    1 of 2',
-    'Pauses in      23h 0m',
+    'Pauses in      71h 0m',
     'Stops refused  2 of 30',
     '✔ true',
     '✘ false',

@@ -7,7 +7,7 @@ export type Build = {
   /** The build finished: its checks passed and its pull request is open. */
   isDone: boolean
   checks: Check[]
-  /** Minutes left of the 24 hours, or null while the clock is stopped. */
+  /** Minutes left of the 72 hours, or null while the clock is stopped. */
   minutesLeft: number | null
   refusals: number
   pr: string
