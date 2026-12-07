@@ -701,7 +701,7 @@ fn product(left: i128, right: i128) -> Option<i128> {
 }
 
 /// Whether the direct objects `first` and `second` are equal; streams never are.
-fn same(first: &Object, second: &Object) -> bool {
+pub(crate) fn same(first: &Object, second: &Object) -> bool {
     match *first {
         Object::Array(ref left) => matches!(*second, Object::Array(ref right)
             if left.len() == right.len() && left.iter().zip(right).all(|(one, other)| same(one, other))),

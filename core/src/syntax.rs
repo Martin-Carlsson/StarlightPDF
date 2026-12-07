@@ -21,6 +21,10 @@ const NAME_LIMIT: usize = 127;
 /// Bytes of a number or keyword; longer ones are [`ErrorCode::Malformed`] outside content.
 const RUN_LIMIT: usize = 255;
 
+/// Bytes [`Reader::named`] keeps.
+#[cfg(feature = "rendering")]
+pub(crate) const NAMED: usize = 16;
+
 /// Bytes [`Reader::word`] keeps.
 #[cfg(feature = "rendering")]
 const WORD: usize = 8;
@@ -121,6 +125,10 @@ pub(crate) struct Reader<I> {
     /// What a string or name past the keep limit does.
     #[cfg(feature = "rendering")]
     long: Long,
+    /// The first bytes of the last name read and its length, where names are not kept, as
+    /// [`Self::set_names_cut`] has it.
+    #[cfg(feature = "rendering")]
+    named: Option<([u8; NAMED], usize)>,
     /// The operation errors name.
     operation: &'static str,
     /// What the objects read belong to, for [`At`].
@@ -577,6 +585,10 @@ where
 
     /// The rest of a name (ISO 32000-2:2020, 7.3.5).
     fn name(&mut self) -> Result<Token, PdfError> {
+        #[cfg(feature = "rendering")]
+        if self.named.is_some() {
+            return self.name_cut();
+        }
         let mut name = Vec::new();
         loop {
             let keep = self.keep;
@@ -611,6 +623,54 @@ where
         }
     }
 
+    /// The rest of a name, as [`Self::set_names_cut`] has it.
+    #[cfg(feature = "rendering")]
+    fn name_cut(&mut self) -> Result<Token, PdfError> {
+        let mut held = ([0_u8; NAMED], 0_usize);
+        let put = |name: &mut ([u8; NAMED], usize), bytes: &[u8]| {
+            let free = name.0.get_mut(name.1.min(NAMED)..).unwrap_or_default();
+            let kept = bytes.len().min(free.len());
+            if let (Some(to), Some(from)) = (free.get_mut(..kept), bytes.get(..kept)) {
+                to.copy_from_slice(from);
+            }
+            name.1 = name.1.saturating_add(bytes.len());
+        };
+        loop {
+            let rest = self.ahead()?;
+            let count = rest
+                .iter()
+                .position(|byte| !is_regular(*byte) || *byte == b'#')
+                .unwrap_or(rest.len());
+            put(&mut held, rest.get(..count).unwrap_or_default());
+            let next = rest.get(count).copied();
+            let more = count > 0 && count == rest.len();
+            self.advance(count);
+            if next == Some(b'#') {
+                self.bump();
+                put(&mut held, &[self.escape()?.unwrap_or(b'#')]);
+                continue;
+            }
+            if !more {
+                self.fits(held.1)?;
+                // A name dropped leaves the one before.
+                if self.long != Long::Dropped {
+                    self.named = Some(held);
+                }
+                return Ok(Token::Name(Vec::new()));
+            }
+        }
+    }
+
+    /// The first [`NAMED`] bytes of the last name read, as [`Self::set_names_cut`] has it: a
+    /// longer name's equal none of [`NAMED`] bytes or fewer.
+    #[cfg(feature = "rendering")]
+    pub(crate) fn named(&self) -> &[u8] {
+        self.named
+            .as_ref()
+            .and_then(|found| found.0.get(..found.1.min(NAMED)))
+            .unwrap_or_default()
+    }
+
     /// A reader of `input` at `position`, failing as `operation`.
     pub(crate) const fn new(input: I, position: u64, operation: &'static str) -> Self {
         Self {
@@ -620,6 +680,8 @@ where
             keep_limit: usize::MAX,
             #[cfg(feature = "rendering")]
             long: Long::Fails,
+            #[cfg(feature = "rendering")]
+            named: None,
             operation,
             place: At::new(0, None),
             position,
@@ -834,6 +896,13 @@ where
         self.keep_limit = bytes;
     }
 
+    /// Gives names empty from now on, their first [`NAMED`] bytes and length kept for
+    /// [`Self::named`], so that none is held.
+    #[cfg(feature = "rendering")]
+    pub(crate) const fn set_names_cut(&mut self) {
+        self.named = Some(([0; NAMED], 0));
+    }
+
     /// Sets the object stream whose data is read, by object number.
     pub(crate) const fn set_place(&mut self, packed: Option<u32>) {
         self.place = At::new(0, packed);
@@ -920,7 +989,10 @@ where
                     .iter()
                     .position(|byte| !is_white_space(*byte))
                     .unwrap_or(rest.len());
-                if count == 0 {
+                // A token next in the window ends it with no more look.
+                let ends = rest.get(count).is_some_and(|byte| *byte != b'%');
+                if count == 0 || ends {
+                    self.advance(count);
                     return Ok(());
                 }
                 count

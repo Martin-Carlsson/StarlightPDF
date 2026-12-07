@@ -12,8 +12,9 @@ mod geometry;
 mod image;
 mod interpret;
 mod job;
-mod lent;
+pub(crate) mod lent;
 mod math;
+pub(crate) mod optimize;
 mod output;
 mod path;
 mod plane;
@@ -211,12 +212,8 @@ fn frame(shown: &Display, asked: &Asked) -> Option<Frame> {
 /// nearest ancestor that has them (ISO 32000-2:2020, 7.7.3.4); others are not read.
 fn stored(objects: Objects<'_>, id: ObjectId) -> Result<Object, PdfError> {
     let page = objects.dictionary(Some(Value::Reference(id)))?;
-    let mut entries = Vec::new();
-    for key in [&b"Annots"[..], b"Contents", b"Group", b"UserUnit"] {
-        if let Some(found) = objects.owned_entry(id, page, key)? {
-            entries.push((key.to_vec(), found));
-        }
-    }
+    let own = [&b"Annots"[..], b"Contents", b"Group", b"UserUnit"];
+    let mut entries = objects.owned_entries(id, page, &own)?;
     for key in [&b"CropBox"[..], b"MediaBox", b"Resources", b"Rotate"] {
         let (mut node, mut at) = (id, page);
         let mut visited = BTreeSet::from([(id.number, id.generation)]);
@@ -294,15 +291,7 @@ pub(crate) fn page(
     let bounds = Bounds::default();
     // Paced and charged from the first read, the page's preparation too.
     let start = work_limit(unbounded.decoded_limit(), 0);
-    bounds.work.set(start);
-    let pace = Pace {
-        checkpoint: Cell::new(start.saturating_sub(WORK_STEP)),
-        done: Cell::new(0),
-        height: Cell::new(0),
-        overlay: Reading::new(target.overlay),
-        progress,
-        work: &bounds.work,
-    };
+    let pace = Pace::new(&bounds, target.overlay, progress, start);
     let objects = unbounded.within(&bounds).paced(&pace);
     let reading = Reading::new(target.overlay);
     let value = if reading.is_changed() {
@@ -345,6 +334,7 @@ pub(crate) fn page(
         page: image,
         planes: Planes::new(true),
         refused: Cell::new(false),
+        sharing: Cell::new(false),
         usage: options.usage,
         work: &bounds.work,
     };

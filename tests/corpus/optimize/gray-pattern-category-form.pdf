@@ -1,0 +1,66 @@
+%PDF-2.0
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R 8 0 R] /Count 2 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /ColorSpace << /DefaultRGB 7 0 R >> /Pattern 5 0 R /XObject << /F0 6 0 R >> >> /Contents 4 0 R >>
+endobj
+4 0 obj
+<< /Length 26 >>
+stream
+/Pattern cs /P0 scn /F0 Do
+endstream
+endobj
+5 0 obj
+<< /P0 << /PatternType 2 /Shading << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 100 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> /Extend [true true] >> >> >>
+endobj
+6 0 obj
+<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /Length 16 >>
+stream
+0 0 100 100 re f
+endstream
+endobj
+7 0 obj
+[/CalRGB << /WhitePoint [0.9505 1 1.089] /Gamma [2.2 2.2 2.2] >>]
+endobj
+8 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /ColorSpace << /DefaultRGB 7 0 R >> /Pattern 10 0 R /XObject << /F0 11 0 R >> >> /Contents 9 0 R >>
+endobj
+9 0 obj
+<< /Length 26 >>
+stream
+/Pattern cs /P0 scn /F0 Do
+endstream
+endobj
+10 0 obj
+<< /P0 << /PatternType 2 /Shading << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 100 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0.2 0] /C1 [0 0.3 1] /N 1 >> /Extend [true true] >> >> >>
+endobj
+11 0 obj
+<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << >> /Length 16 >>
+stream
+0 0 100 100 re f
+endstream
+endobj
+xref
+0 12
+0000000000 65535 f
+0000000015 00000 n
+0000000064 00000 n
+0000000127 00000 n
+0000000307 00000 n
+0000000383 00000 n
+0000000597 00000 n
+0000000713 00000 n
+0000000794 00000 n
+0000000976 00000 n
+0000001052 00000 n
+0000001271 00000 n
+trailer
+<< /Root 1 0 R /Size 12 >>
+startxref
+1405
+%%EOF

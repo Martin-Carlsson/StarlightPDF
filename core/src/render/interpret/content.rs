@@ -1,5 +1,7 @@
 //! Content streams as operations (ISO 32000-2:2020, 7.7.3.3, 7.8.2).
 
+use core::cell::RefCell;
+
 use crate::PdfError;
 use crate::overlay::{Dictionary, Object};
 use crate::pull::Pull;
@@ -8,6 +10,7 @@ use crate::render::data::{self, Resolved};
 use crate::render::job::{self, Job};
 use crate::stream::Feeder;
 use crate::syntax::{Keyword, Reader, Token};
+use crate::writer::size;
 
 /// The room past a string or name it may keep beside twice its bytes.
 const SPARE: usize = 0x1000;
@@ -18,16 +21,23 @@ const DEPTH: u32 = 64;
 /// Work of an operand, an item or a key: its token and holding it.
 const OPERAND_WORK: u64 = 5;
 
-/// A page's content streams as one, white space between them.
+/// A page's content streams as one, white space between them, from so many bytes into the first;
+/// where each one's data lies noted where tracked (7.8.2).
 pub(crate) struct Joined<'run, 'doc> {
     /// The stream being read.
     current: Option<Box<dyn Pull + 'doc>>,
     /// The streams.
-    items: Resolved,
+    items: Items<'run>,
     /// The render.
     job: &'run Job<'doc>,
     /// The stream after it.
     next: usize,
+    /// The bytes given.
+    read: u64,
+    /// The bytes of the first stream not given.
+    skip: u64,
+    /// Where each stream's data lies.
+    track: Option<&'run RefCell<Track>>,
 }
 
 /// A stream's data that ends at damage, warned, so that what comes before it runs (7.8.2).
@@ -38,6 +48,14 @@ pub(crate) struct Ending<'run, 'doc, 'data> {
     ended: bool,
     /// The render.
     job: &'run Job<'doc>,
+}
+
+/// The streams a [`Joined`] reads: its own, or its caller's.
+enum Items<'run> {
+    /// Its own.
+    Held(Resolved),
+    /// Its caller's.
+    Lent(&'run [Object]),
 }
 
 /// An operator's name, as much as tells it apart.
@@ -61,15 +79,48 @@ pub(crate) struct Operations<'data> {
     weights: Vec<usize>,
 }
 
+/// Where the data of each content stream a [`Joined`] read lies among the bytes it gave.
+#[derive(Default)]
+pub(crate) struct Track {
+    /// Per stream, the offsets of its first byte and of the one after its last; the most until
+    /// known.
+    pub spans: Vec<[u64; 2]>,
+    /// Some stream could not be opened.
+    pub unopened: bool,
+}
+
 impl<'run, 'doc> Joined<'run, 'doc> {
     /// The streams `items`, in order.
     pub(crate) const fn new(job: &'run Job<'doc>, items: Resolved) -> Self {
+        Self::of(job, Items::Held(items), 0, None)
+    }
+
+    /// The streams `items` of `job` from `skip` bytes into the first, noted in `track` where
+    /// given.
+    const fn of(
+        job: &'run Job<'doc>,
+        items: Items<'run>,
+        skip: u64,
+        track: Option<&'run RefCell<Track>>,
+    ) -> Self {
         Self {
             current: None,
             items,
             job,
             next: 0,
+            read: 0,
+            skip,
+            track,
         }
+    }
+
+    /// The streams `items` from `skip` bytes into the first, noted in `track`.
+    pub(crate) const fn tracked(
+        job: &'run Job<'doc>,
+        (items, skip): (&'run [Object], u64),
+        track: &'run RefCell<Track>,
+    ) -> Self {
+        Self::of(job, Items::Lent(items), skip, Some(track))
     }
 }
 
@@ -112,28 +163,62 @@ impl Pull for Joined<'_, '_> {
                 // Damage ends that stream, not those after it.
                 let read = job.tolerate(data.pull(buf), "7.8.2", damaged)?;
                 if let Some(count @ 1..) = read {
-                    return Ok(count);
+                    let dropped = usize::try_from(self.skip).unwrap_or(usize::MAX).min(count);
+                    self.skip = self.skip.saturating_sub(size(dropped));
+                    if dropped == count {
+                        continue;
+                    }
+                    if dropped > 0 {
+                        buf.copy_within(dropped..count, 0);
+                    }
+                    let given = count.saturating_sub(dropped);
+                    self.read = self.read.saturating_add(size(given));
+                    return Ok(given);
                 }
                 if read.is_none() {
                     job.damaged.set(true);
                 }
-                self.current = None;
+                (self.current, self.skip) = (None, 0);
+                if let Some(track) = self.track {
+                    let spans = &mut track.borrow_mut().spans;
+                    if let Some(end) = spans.last_mut().and_then(|span| span.get_mut(1)) {
+                        *end = self.read;
+                    }
+                }
                 if let Some(slot) = buf.first_mut() {
                     *slot = b'\n';
+                    self.read = self.read.saturating_add(1);
                     return Ok(1);
                 }
             }
-            let listed = data::items(self.items.value()).unwrap_or_default();
+            let listed = match self.items {
+                Items::Held(ref found) => data::items(found.value()).unwrap_or_default(),
+                Items::Lent(found) => found,
+            };
             let Some(item) = listed.get(self.next).cloned() else {
                 return Ok(0);
             };
             self.next = self.next.saturating_add(1);
             job.spend(1)?;
             let opened = job.tolerate(begun(job, item), "7.8.2", damaged)?;
-            if opened.is_none() {
+            let unopened = opened.is_none();
+            if unopened {
                 job.damaged.set(true);
             }
             self.current = opened.flatten();
+            if self.current.is_none() {
+                self.skip = 0;
+            }
+            if let Some(track) = self.track {
+                let mut noted = track.borrow_mut();
+                noted.unopened |= unopened;
+                let end = if self.current.is_some() {
+                    u64::MAX
+                } else {
+                    self.read
+                };
+                noted.spans.push([self.read, end]);
+            }
         }
     }
 }
@@ -368,6 +453,14 @@ impl<'data> Operations<'data> {
             )
             | Token::Reference(_) => return Err(job.objects.malformed()),
         })
+    }
+}
+
+impl Track {
+    /// Where the data of the stream at `place` lies; the most for an end not read, or for a stream
+    /// not reached.
+    pub(crate) fn span(&self, place: usize) -> [u64; 2] {
+        self.spans.get(place).copied().unwrap_or([u64::MAX; 2])
     }
 }
 

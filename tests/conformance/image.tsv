@@ -1,0 +1,298 @@
+# operation	arguments	expected
+# image: the image XObject that name= names in the resources of kid index= (default 0) of the root page tree node, or that
+#   path= reaches as object does; read= as in draw_image but matrix, and mask_size: the SMask's Width Height, or none;
+#   mask_raw_sha256: SHA-256 of the SMask's stored bytes, or none.
+# ISO 32000-2:2020, 7.4.8, 7.4.4: CompressStreams leaves a DCT image, alone or under ASCIIHex, and 8 bytes Flate cannot
+#   shrink as they were
+image_bytes	tests/corpus/optimize/streams.pdf	saved	optimizations=CompressStreams	name=Im1	read=filter	DCTDecode
+image_file	tests/corpus/optimize/streams.pdf	saved	optimizations=CompressStreams	name=Im1	read=filter	DCTDecode
+image_bytes	tests/corpus/optimize/streams.pdf	saved	optimizations=CompressStreams	name=Im1	read=raw_sha256	2d73078babeccb8fcb1153fd7212dbdf859e3ecfae42492b5c8984035f96843c
+image_file	tests/corpus/optimize/streams.pdf	saved	optimizations=CompressStreams	name=Im1	read=raw_sha256	2d73078babeccb8fcb1153fd7212dbdf859e3ecfae42492b5c8984035f96843c
+image_bytes	tests/corpus/optimize/streams.pdf	saved	optimizations=CompressStreams	name=Im2	read=filter	ASCIIHexDecode DCTDecode
+image_file	tests/corpus/optimize/streams.pdf	saved	optimizations=CompressStreams	name=Im2	read=filter	ASCIIHexDecode DCTDecode
+image_bytes	tests/corpus/optimize/streams.pdf	saved	optimizations=CompressStreams	name=Im2	read=raw_sha256	75d0ec63069f8ee639172a095b40da92bbc504ede728175c8d23cd91c8085014
+image_file	tests/corpus/optimize/streams.pdf	saved	optimizations=CompressStreams	name=Im2	read=raw_sha256	75d0ec63069f8ee639172a095b40da92bbc504ede728175c8d23cd91c8085014
+image_bytes	tests/corpus/optimize/streams.pdf	saved	optimizations=CompressStreams	name=Im3	read=filter	none
+image_file	tests/corpus/optimize/streams.pdf	saved	optimizations=CompressStreams	name=Im3	read=filter	none
+image_bytes	tests/corpus/optimize/streams.pdf	saved	optimizations=CompressStreams	name=Im3	read=raw_sha256	c1aa31560ca3f47106ec7f306796f2a572cd37c8b8192eefccaaa6f532176a3c
+image_file	tests/corpus/optimize/streams.pdf	saved	optimizations=CompressStreams	name=Im3	read=raw_sha256	c1aa31560ca3f47106ec7f306796f2a572cd37c8b8192eefccaaa6f532176a3c
+# 8.9.5.1, 8.3.4: an image drawn at 0.25 in on page 1 and 0.5 in on page 2, 64 x 64 samples: 128 per inch at its largest
+#   use, not above 128: kept, its soft mask too
+image_bytes	tests/corpus/optimize/images-resolution.pdf	saved	image_resolution=128	name=Im1	read=raw_sha256	29dd6f8e0e60448f381d8077b2b361f831a3e804558afc66cb23f092e57d9cda
+image_file	tests/corpus/optimize/images-resolution.pdf	saved	image_resolution=128	name=Im1	read=raw_sha256	29dd6f8e0e60448f381d8077b2b361f831a3e804558afc66cb23f092e57d9cda
+image_bytes	tests/corpus/optimize/images-resolution.pdf	saved	image_resolution=128	name=Im1	read=mask_raw_sha256	c7399fd050663205845b207b85dea41adcb9d08f135168455a0e8d9125309b47
+image_file	tests/corpus/optimize/images-resolution.pdf	saved	image_resolution=128	name=Im1	read=mask_raw_sha256	c7399fd050663205845b207b85dea41adcb9d08f135168455a0e8d9125309b47
+# 8.9.5.1: at 64, the image and its soft mask (11.6.5.2) halve; 8 samples over 0.5 in, 16 per inch, are kept
+image_bytes	tests/corpus/optimize/images-resolution.pdf	saved	image_resolution=64	name=Im1	read=size	32 32
+image_file	tests/corpus/optimize/images-resolution.pdf	saved	image_resolution=64	name=Im1	read=size	32 32
+image_bytes	tests/corpus/optimize/images-resolution.pdf	saved	image_resolution=64	name=Im1	read=mask_size	32 32
+image_file	tests/corpus/optimize/images-resolution.pdf	saved	image_resolution=64	name=Im1	read=mask_size	32 32
+image_bytes	tests/corpus/optimize/images-resolution.pdf	saved	image_resolution=64	name=Im2	read=raw_sha256	4a8a59e38eba74982b5faa3918feb260f08f6737cdfd79cf2cb6da2e0b79821a
+image_file	tests/corpus/optimize/images-resolution.pdf	saved	image_resolution=64	name=Im2	read=raw_sha256	4a8a59e38eba74982b5faa3918feb260f08f6737cdfd79cf2cb6da2e0b79821a
+# 8.10.1: 64 x 64 samples at 144 by 144 in a form whose Matrix and the cm before it each halve: 0.5 in
+image_bytes	tests/corpus/optimize/images-resolution.pdf	saved	image_resolution=64	path=Pages/Kids/0/Resources/XObject/Fm1/Resources/XObject/Im3	read=size	32 32
+image_file	tests/corpus/optimize/images-resolution.pdf	saved	image_resolution=64	path=Pages/Kids/0/Resources/XObject/Fm1/Resources/XObject/Im3	read=size	32 32
+# 8.3.4: 64 x 32 samples turned 90 degrees, its width along 0.5 in of the page's height, its height along 0.25 in
+image_bytes	tests/corpus/optimize/images-resolution.pdf	saved	image_resolution=64	name=Im4	read=size	32 16
+image_file	tests/corpus/optimize/images-resolution.pdf	saved	image_resolution=64	name=Im4	read=size	32 16
+# 8.9.6.2: a stencil mask of 16 x 16 at 0.125 in keeps its bytes
+image_bytes	tests/corpus/optimize/images-resolution.pdf	saved	image_resolution=64	name=Im5	read=raw_sha256	35686503dbc81cbf48c8bd653241f83874b06d9e4fc3f6d22424fe28354e607f
+image_file	tests/corpus/optimize/images-resolution.pdf	saved	image_resolution=64	name=Im5	read=raw_sha256	35686503dbc81cbf48c8bd653241f83874b06d9e4fc3f6d22424fe28354e607f
+# Deduplicate: one 64 x 64 image embedded twice, drawn at 0.25 in as Im1 and at 0.5 in as Im2, is stored once at 64 per inch
+#   of its largest use (8.9.5.1)
+image_bytes	tests/corpus/optimize/duplicates-drawn.pdf	saved	optimizations=Deduplicate	image_resolution=64	name=Im1	read=size	32 32
+image_bytes	tests/corpus/optimize/duplicates-drawn.pdf	saved	optimizations=Deduplicate	image_resolution=64	name=Im2	read=size	32 32
+image_file	tests/corpus/optimize/duplicates-drawn.pdf	saved	optimizations=Deduplicate	image_resolution=64	name=Im1	read=size	32 32
+image_file	tests/corpus/optimize/duplicates-drawn.pdf	saved	optimizations=Deduplicate	image_resolution=64	name=Im2	read=size	32 32
+# 7.4.8: image_quality re-encodes 8-bit RGB and grey as JPEG; a 1-bit, an indexed and a 4 x 4 flat image, which JPEG
+#   would not shrink, keep their bytes; a soft mask stays lossless
+image_bytes	tests/corpus/optimize/images-quality.pdf	saved	image_quality=75	name=Im1	read=filter	DCTDecode
+image_file	tests/corpus/optimize/images-quality.pdf	saved	image_quality=75	name=Im1	read=filter	DCTDecode
+image_bytes	tests/corpus/optimize/images-quality.pdf	saved	image_quality=75	name=Im2	read=filter	DCTDecode
+image_file	tests/corpus/optimize/images-quality.pdf	saved	image_quality=75	name=Im2	read=filter	DCTDecode
+image_bytes	tests/corpus/optimize/images-quality.pdf	saved	image_quality=75	name=Im3	read=raw_sha256	20796e9891395ab8751985c043b8efa427da4543305b41a38c3fe82082a32863
+image_file	tests/corpus/optimize/images-quality.pdf	saved	image_quality=75	name=Im3	read=raw_sha256	20796e9891395ab8751985c043b8efa427da4543305b41a38c3fe82082a32863
+image_bytes	tests/corpus/optimize/images-quality.pdf	saved	image_quality=75	name=Im4	read=raw_sha256	a44557faa0c0e3696ac591db2bf1c2c73b84167473e75110900babc9de953656
+image_file	tests/corpus/optimize/images-quality.pdf	saved	image_quality=75	name=Im4	read=raw_sha256	a44557faa0c0e3696ac591db2bf1c2c73b84167473e75110900babc9de953656
+image_bytes	tests/corpus/optimize/images-quality.pdf	saved	image_quality=75	name=Im5	read=raw_sha256	974accbd79df3e250b660f80389ba920b7ed7d6c3b7d662011ccbe2a7d878c17
+image_file	tests/corpus/optimize/images-quality.pdf	saved	image_quality=75	name=Im5	read=raw_sha256	974accbd79df3e250b660f80389ba920b7ed7d6c3b7d662011ccbe2a7d878c17
+image_bytes	tests/corpus/optimize/images-quality.pdf	saved	image_quality=75	name=Im1	read=mask_raw_sha256	e27e387e881458a41898a132dd277f3761086933750070cbc912ad9bec0fead2
+image_file	tests/corpus/optimize/images-quality.pdf	saved	image_quality=75	name=Im1	read=mask_raw_sha256	e27e387e881458a41898a132dd277f3761086933750070cbc912ad9bec0fead2
+# 10.4.2.2: color_space=Gray makes an RGB image grey, and an Indexed one's base: 0.30 R + 0.59 G + 0.11 B of
+#   100 0 0, 0 100 0 and 0 0 100 is 30, 59 and 11
+image_bytes	tests/corpus/optimize/gray.pdf	saved	color_space=Gray	name=Im1	read=color_space	DeviceGray
+image_file	tests/corpus/optimize/gray.pdf	saved	color_space=Gray	name=Im1	read=color_space	DeviceGray
+image_bytes	tests/corpus/optimize/gray.pdf	saved	color_space=Gray	name=Im2	read=color_space	Indexed DeviceGray 2 1e3b0b
+image_file	tests/corpus/optimize/gray.pdf	saved	color_space=Gray	name=Im2	read=color_space	Indexed DeviceGray 2 1e3b0b
+# 10.4.2.2, 7.4.9, 8.9.5.1: a JPXDecode image with SMaskInData 1 turns DeviceGray
+image_bytes	tests/corpus/render/image-mask-in-data.pdf	saved	color_space=Gray	name=I	read=color_space	DeviceGray
+image_file	tests/corpus/render/image-mask-in-data.pdf	saved	color_space=Gray	name=I	read=color_space	DeviceGray
+# 10.4.2.2, 8.9.5.1, 11.6.5.2: with color_space=Gray too, the RGB image drawn above 64 per inch turns grey and halves,
+#   its soft mask with it
+image_bytes	tests/corpus/optimize/images-resolution.pdf	saved	color_space=Gray	image_resolution=64	name=Im1	read=color_space	DeviceGray
+image_file	tests/corpus/optimize/images-resolution.pdf	saved	color_space=Gray	image_resolution=64	name=Im1	read=color_space	DeviceGray
+image_bytes	tests/corpus/optimize/images-resolution.pdf	saved	color_space=Gray	image_resolution=64	name=Im1	read=size	32 32
+image_file	tests/corpus/optimize/images-resolution.pdf	saved	color_space=Gray	image_resolution=64	name=Im1	read=size	32 32
+image_bytes	tests/corpus/optimize/images-resolution.pdf	saved	color_space=Gray	image_resolution=64	name=Im1	read=mask_size	32 32
+image_file	tests/corpus/optimize/images-resolution.pdf	saved	color_space=Gray	image_resolution=64	name=Im1	read=mask_size	32 32
+# ISO 32000-2:2020, 8.9.5.1, 8.7.3.1: 64 x 64 samples drawn over 0.25 in on the page, 256 per inch, and over 1 in only in
+#   a tiling pattern's cell, its Matrix mapping 72 units to 72 points: 64 per inch at its largest use, not above 128, so
+#   kept; the image beside it drawn over 0.25 in alone halves to 128 per inch
+image_bytes	tests/corpus/optimize/images-pattern.pdf	saved	image_resolution=128	name=Im1	read=size	64 64
+image_file	tests/corpus/optimize/images-pattern.pdf	saved	image_resolution=128	name=Im1	read=size	64 64
+image_bytes	tests/corpus/optimize/images-pattern.pdf	saved	image_resolution=128	name=ImC	read=size	32 32
+image_file	tests/corpus/optimize/images-pattern.pdf	saved	image_resolution=128	name=ImC	read=size	32 32
+# 12.5.5: the same, drawn over 1 in only by an appearance whose BBox of 10 x 10 is fitted to its annotation's Rect of
+#   72 x 72
+image_bytes	tests/corpus/optimize/images-annotation.pdf	saved	image_resolution=128	name=Im1	read=size	64 64
+image_file	tests/corpus/optimize/images-annotation.pdf	saved	image_resolution=128	name=Im1	read=size	64 64
+image_bytes	tests/corpus/optimize/images-annotation.pdf	saved	image_resolution=128	name=ImC	read=size	32 32
+image_file	tests/corpus/optimize/images-annotation.pdf	saved	image_resolution=128	name=ImC	read=size	32 32
+# 9.6.4: the same, drawn over 1 in only by a Type 3 glyph across its 1000 units, at a FontMatrix of 0.001 and 72 point text
+image_bytes	tests/corpus/optimize/images-type3.pdf	saved	image_resolution=128	name=Im1	read=size	64 64
+image_file	tests/corpus/optimize/images-type3.pdf	saved	image_resolution=128	name=Im1	read=size	64 64
+image_bytes	tests/corpus/optimize/images-type3.pdf	saved	image_resolution=128	name=ImC	read=size	32 32
+image_file	tests/corpus/optimize/images-type3.pdf	saved	image_resolution=128	name=ImC	read=size	32 32
+# 11.6.5.2: the same, drawn over 1 in only by the group of a luminosity soft mask set by gs where the matrix is identity
+image_bytes	tests/corpus/optimize/images-softmask.pdf	saved	image_resolution=128	name=Im1	read=size	64 64
+image_file	tests/corpus/optimize/images-softmask.pdf	saved	image_resolution=128	name=Im1	read=size	64 64
+image_bytes	tests/corpus/optimize/images-softmask.pdf	saved	image_resolution=128	name=ImC	read=size	32 32
+image_file	tests/corpus/optimize/images-softmask.pdf	saved	image_resolution=128	name=ImC	read=size	32 32
+# 7.7.3.3: the same, drawn over 18 units by one form from a page and, after it, from a page of UserUnit 4, where 18
+#   units are 1 in
+image_bytes	tests/corpus/optimize/images-user-unit.pdf	saved	image_resolution=128	name=Im1	read=size	64 64
+image_file	tests/corpus/optimize/images-user-unit.pdf	saved	image_resolution=128	name=Im1	read=size	64 64
+image_bytes	tests/corpus/optimize/images-user-unit.pdf	saved	image_resolution=128	name=ImC	read=size	32 32
+image_file	tests/corpus/optimize/images-user-unit.pdf	saved	image_resolution=128	name=ImC	read=size	32 32
+# 10.4.2.2: an RGB JPEG of quality 10, which this library rendered from gray.pdf, turns DeviceGray
+image_bytes	tests/corpus/optimize/gray-jpeg-low.pdf	saved	color_space=Gray	name=Im1	read=color_space	DeviceGray
+image_file	tests/corpus/optimize/gray-jpeg-low.pdf	saved	color_space=Gray	name=Im1	read=color_space	DeviceGray
+# 8.9.5.1, 7.8.3: a form without resources draws each page's Im over 200 pt; page 2 draws its own over 4 pt too: at its
+#   largest use 64 samples over 2.8 in, 23 an inch, not above 72: kept
+image_bytes	tests/corpus/optimize/images-inherited.pdf	saved	image_resolution=72	path=Pages/Kids/1/Resources/XObject/Im	read=size	64 64
+image_file	tests/corpus/optimize/images-inherited.pdf	saved	image_resolution=72	path=Pages/Kids/1/Resources/XObject/Im	read=size	64 64
+# ISO 32000-2:2020, 7.4.4.1, 7.4.4.2, 8.9.5.1: FlateDecode is PDF 1.2, LZWDecode 1.0: in a 1.1 file a 64 x 64 image
+#   of rows that repeat, over 1 in, at 32 per inch halves and is written with LZW, which codes repeats in fewer bytes
+image_bytes	tests/corpus/optimize/version-1.1-image.pdf	saved	image_resolution=32	name=Im1	read=size	32 32
+image_file	tests/corpus/optimize/version-1.1-image.pdf	saved	image_resolution=32	name=Im1	read=size	32 32
+image_bytes	tests/corpus/optimize/version-1.1-image.pdf	saved	image_resolution=32	name=Im1	read=filter	LZWDecode
+image_file	tests/corpus/optimize/version-1.1-image.pdf	saved	image_resolution=32	name=Im1	read=filter	LZWDecode
+# 10.4.2.2: an RGB JPEG of quality 1, which this library rendered from gray.pdf, turns DeviceGray
+image_bytes	tests/corpus/optimize/gray-jpeg-1.pdf	saved	color_space=Gray	name=Im1	read=color_space	DeviceGray
+image_file	tests/corpus/optimize/gray-jpeg-1.pdf	saved	color_space=Gray	name=Im1	read=color_space	DeviceGray
+# 8.9.5.1, 7.4.8: an RGB JPEG of quality 10 of noise, which this library rendered, 128 x 128 over 1 in, halves at 64 per
+#   inch
+image_bytes	tests/corpus/optimize/images-jpeg-noise.pdf	saved	image_resolution=64	name=Im1	read=size	64 64
+image_file	tests/corpus/optimize/images-jpeg-noise.pdf	saved	image_resolution=64	name=Im1	read=size	64 64
+# 8.9.5.1, 7.4.9, 7.4.6, 7.4.7: a JPX image of 32 x 32 and a CCITT and a JBIG2 one of 64 x 64, each over 100 points,
+#   halve at 11 and 23 per inch
+image_bytes	tests/corpus/render/image-filter-jpx.pdf	saved	image_resolution=11	name=I	read=size	16 16
+image_file	tests/corpus/render/image-filter-jpx.pdf	saved	image_resolution=11	name=I	read=size	16 16
+image_bytes	tests/corpus/render/image-filter-ccitt.pdf	saved	image_resolution=23	name=I	read=size	32 32
+image_file	tests/corpus/render/image-filter-ccitt.pdf	saved	image_resolution=23	name=I	read=size	32 32
+image_bytes	tests/corpus/render/image-filter-jbig2.pdf	saved	image_resolution=23	name=I	read=size	32 32
+image_file	tests/corpus/render/image-filter-jbig2.pdf	saved	image_resolution=23	name=I	read=size	32 32
+# 7.4.8, 8.6.4.4: image_quality re-encodes an 8-bit CMYK image as JPEG
+image_bytes	tests/corpus/optimize/images-cmyk.pdf	saved	image_quality=75	name=Im1	read=filter	DCTDecode
+image_file	tests/corpus/optimize/images-cmyk.pdf	saved	image_quality=75	name=Im1	read=filter	DCTDecode
+# 8.9.5.1, 7.4.9, 11.6.5.2: JPX images of 32 x 32 over 100 points whose opacity channel is their soft mask (SMaskInData
+#   1) and whose colour is premultiplied by it (2) halve at 11 per inch, their opacity a soft mask of their size
+image_bytes	tests/corpus/render/image-mask-in-data.pdf	saved	image_resolution=11	name=I	read=size	16 16
+image_file	tests/corpus/render/image-mask-in-data.pdf	saved	image_resolution=11	name=I	read=size	16 16
+image_bytes	tests/corpus/render/image-mask-in-data.pdf	saved	image_resolution=11	name=I	read=mask_size	16 16
+image_file	tests/corpus/render/image-mask-in-data.pdf	saved	image_resolution=11	name=I	read=mask_size	16 16
+image_bytes	tests/corpus/render/image-mask-in-data-premultiplied.pdf	saved	image_resolution=11	name=I	read=size	16 16
+image_file	tests/corpus/render/image-mask-in-data-premultiplied.pdf	saved	image_resolution=11	name=I	read=size	16 16
+image_bytes	tests/corpus/render/image-mask-in-data-premultiplied.pdf	saved	image_resolution=11	name=I	read=mask_size	16 16
+image_file	tests/corpus/render/image-mask-in-data-premultiplied.pdf	saved	image_resolution=11	name=I	read=mask_size	16 16
+# 8.9.5.1, 7.4.9, 8.6.5.5: the same in grey from the ICC profile its data holds, the dictionary naming no colour space,
+#   halves in an ICCBased space of that profile
+image_bytes	tests/corpus/optimize/images-jpx-icc.pdf	saved	image_resolution=11	name=I	read=size	16 16
+image_file	tests/corpus/optimize/images-jpx-icc.pdf	saved	image_resolution=11	name=I	read=size	16 16
+image_bytes	tests/corpus/optimize/images-jpx-icc.pdf	saved	image_resolution=11	name=I	read=color_space	ICCBased 1
+image_file	tests/corpus/optimize/images-jpx-icc.pdf	saved	image_resolution=11	name=I	read=color_space	ICCBased 1
+# 8.9.5.1, 11.6.5.2: an RGB image of 32 x 32 over 100 points and its JPX soft mask halve at 11 per inch
+image_bytes	tests/corpus/optimize/images-jpx-mask.pdf	saved	image_resolution=11	name=I	read=size	16 16
+image_file	tests/corpus/optimize/images-jpx-mask.pdf	saved	image_resolution=11	name=I	read=size	16 16
+image_bytes	tests/corpus/optimize/images-jpx-mask.pdf	saved	image_resolution=11	name=I	read=mask_size	16 16
+image_file	tests/corpus/optimize/images-jpx-mask.pdf	saved	image_resolution=11	name=I	read=mask_size	16 16
+# 10.4.2.2; ITU-T T.81, B.2.2: a JPEG frame is at most 65,535 samples wide: color_space=Gray with image_quality=75
+#   turns a 65,536 x 1 RGB image grey losslessly, and image_quality=75 alone keeps it lossless
+image_bytes	tests/corpus/optimize/images-wide.pdf	saved	color_space=Gray	image_quality=75	name=Im1	read=filter	FlateDecode
+image_file	tests/corpus/optimize/images-wide.pdf	saved	color_space=Gray	image_quality=75	name=Im1	read=filter	FlateDecode
+image_bytes	tests/corpus/optimize/images-wide.pdf	saved	image_quality=75	name=Im1	read=filter	FlateDecode
+image_file	tests/corpus/optimize/images-wide.pdf	saved	image_quality=75	name=Im1	read=filter	FlateDecode
+# 8.9.5.1; RFC 1951; ITU-T T.81, B.2.4.1: halved at 11 per inch, the JPX grey image of four flat quadrants is 16 x 16
+#   samples in two runs a row, which Flate codes in tens of bytes, fewer than the 69 of the quantisation table a JPEG
+#   of them holds
+image_bytes	tests/corpus/optimize/images-jpx-icc.pdf	saved	image_resolution=11	name=I	read=filter	FlateDecode
+image_file	tests/corpus/optimize/images-jpx-icc.pdf	saved	image_resolution=11	name=I	read=filter	FlateDecode
+# 8.9.5.1: image_resolution=36 downsamples to 8 x 8 pixels, 16 points at 36 an inch, an RGB image of noise drawn 16
+#   points wide and high whose Width and Height are 64.0, reals the renderer reads as 64; image_quality=50 codes it as
+#   JPEG (7.4.8)
+image_bytes	tests/corpus/optimize/images-real-sides.pdf	saved	image_resolution=36	name=Im	read=size	8 8
+image_file	tests/corpus/optimize/images-real-sides.pdf	saved	image_resolution=36	name=Im	read=size	8 8
+image_bytes	tests/corpus/optimize/images-real-sides.pdf	saved	image_quality=50	name=Im	read=filter	DCTDecode
+image_file	tests/corpus/optimize/images-real-sides.pdf	saved	image_quality=50	name=Im	read=filter	DCTDecode
+# 7.8.2, 8.9.5.1: a page's content streams are read as one, so a dash array split between two leaves its content
+#   readable, and image_resolution=8 downsamples to 8 x 8 the 16 x 16 image drawn an inch wide
+image_bytes	tests/corpus/optimize/images-joined-streams.pdf	saved	image_resolution=8	name=Im	read=size	8 8
+image_file	tests/corpus/optimize/images-joined-streams.pdf	saved	image_resolution=8	name=Im	read=size	8 8
+# 9.6.4, 8.9.5: image_resolution=72 measures images-glyph-d1.pdf's 64 x 64 image where the page draws it 16 pt wide,
+#   288 samples per inch, and not in the d1 glyph that names it 100 pt wide, which draws no image: 16 x 16
+image_bytes	tests/corpus/optimize/images-glyph-d1.pdf	saved	image_resolution=72	name=Im	read=size	16 16
+image_file	tests/corpus/optimize/images-glyph-d1.pdf	saved	image_resolution=72	name=Im	read=size	16 16
+# 9.6.4, 8.10.1, 8.9.5: image_resolution=72 measures images-glyph-form.pdf's 64 x 64 image where the form the page
+#   draws draws it 100 pt wide, 46 samples per inch, though a d1 glyph drew that form first, at the same matrix, drawing
+#   no image: kept
+image_bytes	tests/corpus/optimize/images-glyph-form.pdf	saved	image_resolution=72	name=Im	read=size	64 64
+image_file	tests/corpus/optimize/images-glyph-form.pdf	saved	image_resolution=72	name=Im	read=size	64 64
+# 8.7.3.3, 8.9.5: image_resolution=72 measures images-uncoloured.pdf's 64 x 64 image where the page draws it 16 pt
+#   wide, 288 samples per inch, and not in the cell of the uncoloured tiling pattern that names it 100 pt wide, which
+#   draws no image: 16 x 16
+image_bytes	tests/corpus/optimize/images-uncoloured.pdf	saved	image_resolution=72	name=Im	read=size	16 16
+image_file	tests/corpus/optimize/images-uncoloured.pdf	saved	image_resolution=72	name=Im	read=size	16 16
+# 9.4.4, 9.6.4, 8.10.1, 8.9.5: image_resolution=72 measures images-glyph-inherited.pdf's 64 x 64 image where the glyph
+#   of the second of two Type 3 fonts the page sets in turn draws it 80 pt wide, 57.6 samples per inch, through a form
+#   showing text in the font its caller sets, though the first font's glyph, drawing no image, drew that form first: kept
+image_bytes	tests/corpus/optimize/images-glyph-inherited.pdf	saved	image_resolution=72	name=Im1	read=size	64 64
+image_file	tests/corpus/optimize/images-glyph-inherited.pdf	saved	image_resolution=72	name=Im1	read=size	64 64
+# 8.7.4.2 (Table 76), 11.6.5.2, 8.10.1, 8.9.5: image_resolution=72 measures images-pattern-inherited.pdf's 64 x 64
+#   image where the soft mask of a shading pattern's ExtGState draws it 100 pt wide, 46 samples per inch, filled by a
+#   form in the pattern its caller selects, though the page drew that form first in grey and the image 16 pt wide: kept
+image_bytes	tests/corpus/optimize/images-pattern-inherited.pdf	saved	image_resolution=72	name=Im1	read=size	64 64
+image_file	tests/corpus/optimize/images-pattern-inherited.pdf	saved	image_resolution=72	name=Im1	read=size	64 64
+# 8.6.8, 8.7.3.1, 8.9.5: image_resolution=72 measures images-sc-pattern.pdf's 64 x 64 image where the cell of a tiling
+#   pattern the page selects by sc, which the renderer takes as scn, draws it 100 pt wide, 46 samples per inch, though
+#   the page draws it 16 pt wide: kept
+image_bytes	tests/corpus/optimize/images-sc-pattern.pdf	saved	image_resolution=72	name=Im1	read=size	64 64
+image_file	tests/corpus/optimize/images-sc-pattern.pdf	saved	image_resolution=72	name=Im1	read=size	64 64
+# 9.4.4, 9.6.4, 8.10.1, 8.9.5: image_resolution=72 measures images-glyph-size.pdf's 64 x 64 image where a Type 3
+#   glyph draws it 80 pt wide, 57.6 samples per inch, through a form showing text in the font its caller sets, which the
+#   page draws at size 10, then 80: kept
+image_bytes	tests/corpus/optimize/images-glyph-size.pdf	saved	image_resolution=72	name=Im1	read=size	64 64
+image_file	tests/corpus/optimize/images-glyph-size.pdf	saved	image_resolution=72	name=Im1	read=size	64 64
+# 8.9.5, 9.6.4, 8.10.1, 8.11.2: image_resolution=72 downsamples to 16 x 16 hidden-tree-type3-font.pdf's 64 x 64 image,
+#   drawn 16 pt wide, 288 samples per inch, by its page, which also draws, under an optional content group that is off,
+#   a chain of 20 forms, each but the last setting by Tf a Type 3 font given directly and drawing the next twice
+image_bytes	tests/corpus/optimize/hidden-tree-type3-font.pdf	saved	image_resolution=72	name=Im	read=size	16 16
+image_file	tests/corpus/optimize/hidden-tree-type3-font.pdf	saved	image_resolution=72	name=Im	read=size	16 16
+# 8.9.5, 8.4.5 (Table 57), 9.6.4, 8.11.2: the same for hidden-tree-state-font.pdf, whose forms set that font by an
+#   ExtGState's Font
+image_bytes	tests/corpus/optimize/hidden-tree-state-font.pdf	saved	image_resolution=72	name=Im	read=size	16 16
+image_file	tests/corpus/optimize/hidden-tree-state-font.pdf	saved	image_resolution=72	name=Im	read=size	16 16
+# 8.9.5, 9.6.4, 7.8.3, 8.10.1, 8.11.3.3: image_resolution=72 downsamples to 16 x 16 hidden-tree-glyph-resources.pdf's
+#   64 x 64 image, drawn 16 pt wide, 288 samples per inch, by its page, which also shows a Type 3 glyph drawing, under
+#   an optional content group that is off, a chain of 28 forms that take their resources from its font's, each but the
+#   last drawing the next twice
+image_bytes	tests/corpus/optimize/hidden-tree-glyph-resources.pdf	saved	image_resolution=72	name=Im	read=size	16 16
+image_file	tests/corpus/optimize/hidden-tree-glyph-resources.pdf	saved	image_resolution=72	name=Im	read=size	16 16
+# 8.9.6.4, 8.6.6.3, 10.4.2.2: color_space=Gray keys gray-key-all.pdf's image, whose unmasked pixels take every grey,
+#   by an Indexed space: index 0 for the key, then 255 greys from 0 to 255 evenly, j x 255 / 254 rounded
+image_bytes	tests/corpus/optimize/gray-key-all.pdf	saved	color_space=Gray	name=Im	read=color_space	Indexed DeviceGray 255 00000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff
+image_file	tests/corpus/optimize/gray-key-all.pdf	saved	color_space=Gray	name=Im	read=color_space	Indexed DeviceGray 255 00000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff
+# 8.9.5 (Table 87), 11.6.5.3, 8.6.6.3, 10.4.2.2: color_space=Gray gives gray-key-outranked.pdf's 1-bit RGB image, whose
+#   opaque soft mask outranks its colour key, an Indexed DeviceGray of its 8 sample combinations at 4 bits,
+#   each 0.3 R + 0.59 G + 0.11 B of Decode [0 0.5 0 0.8 0 0.5], rounded
+image_bytes	tests/corpus/optimize/gray-key-outranked.pdf	saved	color_space=Gray	name=Im	read=bits	4
+image_file	tests/corpus/optimize/gray-key-outranked.pdf	saved	color_space=Gray	name=Im	read=bits	4
+image_bytes	tests/corpus/optimize/gray-key-outranked.pdf	saved	color_space=Gray	name=Im	read=color_space	Indexed DeviceGray 7 000e788626349fad
+image_file	tests/corpus/optimize/gray-key-outranked.pdf	saved	color_space=Gray	name=Im	read=color_space	Indexed DeviceGray 7 000e788626349fad
+# 8.9.5.1: walk-ways.pdf's page draws a form under 32 shears, each with its own fill pattern, which draws a form under
+#   32 more, each with its own stroke pattern: 32 + 32 x 32 = 1,056 ways content is drawn, 32 bytes each. Within
+#   decoded_limit=33792 its 16 x 16 image, drawn at 72 per inch, halves for image_resolution=36; a byte below the walk
+#   is doubt and the image is kept
+image_bytes	tests/corpus/optimize/walk-ways.pdf	decoded_limit=33792	saved	image_resolution=36	name=Im	read=size	8 8
+image_file	tests/corpus/optimize/walk-ways.pdf	decoded_limit=33792	saved	image_resolution=36	name=Im	read=size	8 8
+image_bytes	tests/corpus/optimize/walk-ways.pdf	decoded_limit=33791	saved	image_resolution=36	name=Im	read=size	16 16
+image_file	tests/corpus/optimize/walk-ways.pdf	decoded_limit=33791	saved	image_resolution=36	name=Im	read=size	16 16
+# 7.4.4.4, 8.6.5.6: color_space=Gray keeps the stored bytes of gray-device-gray-defaults.pdf's DeviceGray images,
+#   Flate of PNG Sub rows, on a page with only a DefaultRGB and one with only a DefaultCMYK: neither applies to them
+image_bytes	tests/corpus/optimize/gray-device-gray-defaults.pdf	saved	color_space=Gray	name=Im	read=raw_sha256	3a4888264e268ea10e2a31064b13d558189db5843d1d5369e3f9200bf8e23650
+image_file	tests/corpus/optimize/gray-device-gray-defaults.pdf	saved	color_space=Gray	name=Im	read=raw_sha256	3a4888264e268ea10e2a31064b13d558189db5843d1d5369e3f9200bf8e23650
+image_bytes	tests/corpus/optimize/gray-device-gray-defaults.pdf	saved	color_space=Gray	name=Im	index=1	read=raw_sha256	f1ab373fee7b73b24068565935e957704e62dacc01aea18389079c79f45d1a84
+image_file	tests/corpus/optimize/gray-device-gray-defaults.pdf	saved	color_space=Gray	name=Im	index=1	read=raw_sha256	f1ab373fee7b73b24068565935e957704e62dacc01aea18389079c79f45d1a84
+# 8.9.5.1, 7.3.10, 8.6.6.3: color_space=Gray with image_resolution=72 quarters gray-resized-indexed.pdf's two 64 x 64
+#   Indexed images, drawn 16 pt wide, 288 samples per inch, which refer to one space: 16 x 16, its table of 2 colours
+#   grey, each 0.3 R + 0.59 G + 0.11 B of (210 30 40) (20 220 60), rounded (10.4.2.2)
+image_bytes	tests/corpus/optimize/gray-resized-indexed.pdf	saved	color_space=Gray	image_resolution=72	name=Im0	read=size	16 16
+image_file	tests/corpus/optimize/gray-resized-indexed.pdf	saved	color_space=Gray	image_resolution=72	name=Im0	read=size	16 16
+image_bytes	tests/corpus/optimize/gray-resized-indexed.pdf	saved	color_space=Gray	image_resolution=72	name=Im1	read=size	16 16
+image_file	tests/corpus/optimize/gray-resized-indexed.pdf	saved	color_space=Gray	image_resolution=72	name=Im1	read=size	16 16
+image_bytes	tests/corpus/optimize/gray-resized-indexed.pdf	saved	color_space=Gray	image_resolution=72	name=Im0	read=color_space	Indexed DeviceGray 1 558e
+image_file	tests/corpus/optimize/gray-resized-indexed.pdf	saved	color_space=Gray	image_resolution=72	name=Im0	read=color_space	Indexed DeviceGray 1 558e
+# 8.9.6.2: image_resolution=144 keeps the bytes of images-resolution-stencil.pdf's stencil mask of 64 x 64 samples at
+#   16 pt, painting a line of 1 sample every 4 in each axis, which no 1-bit mask of 32 x 32 draws
+image_bytes	tests/corpus/optimize/images-resolution-stencil.pdf	saved	image_resolution=144	name=Im1	read=raw_sha256	30a6d918e0aba59e92329cc8fd33c55ff3183fa7734ee294fc0d61775c94dd5b
+image_file	tests/corpus/optimize/images-resolution-stencil.pdf	saved	image_resolution=144	name=Im1	read=raw_sha256	30a6d918e0aba59e92329cc8fd33c55ff3183fa7734ee294fc0d61775c94dd5b
+# 8.9.5, 8.6.5.2, 8.6.6.3: color_space=Gray with image_resolution=80 resizes gray-resized-calgray.pdf's 100 x 100
+#   4-bit CalGray noise, drawn 72 pt wide, 100 samples per inch, to 80 x 80
+image_bytes	tests/corpus/optimize/gray-resized-calgray.pdf	saved	color_space=Gray	image_resolution=80	name=Im1	read=size	80 80
+image_file	tests/corpus/optimize/gray-resized-calgray.pdf	saved	color_space=Gray	image_resolution=80	name=Im1	read=size	80 80
+# 7.4.4.4, 8.9.5.1: image_resolution=1024 halves images-resolution-held.pdf's two 8-bit DeviceGray images of 780 x
+#   5,374 and 796 x 5,266 samples, Flate of PNG Up rows, drawn at 2,048 samples per inch, each 2 x 2 block of one value,
+#   block row y an xorshift row plus y: resized, those values; the first's rows resized deflate stored (RFC 1951,
+#   3.2.4) to 1 MiB, held to be coded again, the second's to 4 bytes past it, read again from its source
+image_bytes	tests/corpus/optimize/images-resolution-held.pdf	saved	image_resolution=1024	name=Im1	read=samples_sha256	d128e44bc301355e4bf89beaa71313ce7203917bce42399f7ba416ced33da122
+image_file	tests/corpus/optimize/images-resolution-held.pdf	saved	image_resolution=1024	name=Im1	read=samples_sha256	d128e44bc301355e4bf89beaa71313ce7203917bce42399f7ba416ced33da122
+image_bytes	tests/corpus/optimize/images-resolution-held.pdf	saved	image_resolution=1024	name=Im2	read=samples_sha256	8264e3c48bf1f64dee51ba2de12c17d93a9ef5ba27279de97bac960b85168368
+image_file	tests/corpus/optimize/images-resolution-held.pdf	saved	image_resolution=1024	name=Im2	read=samples_sha256	8264e3c48bf1f64dee51ba2de12c17d93a9ef5ba27279de97bac960b85168368
+# 7.4.4.4, 8.9.5.1: image_resolution=65537 halves images-resolution-wide.pdf's 131,074 x 64 8-bit DeviceGray image of
+#   identical rows, sample x of value floor(256 x / 131,074), drawn 72 pt wide, 131,074 samples per inch, to 65,537 x
+#   64, a column more than the reader predicts; its 92.16 rows per inch are kept
+image_bytes	tests/corpus/optimize/images-resolution-wide.pdf	saved	image_resolution=65537	name=Im1	read=size	65537 64
+image_file	tests/corpus/optimize/images-resolution-wide.pdf	saved	image_resolution=65537	name=Im1	read=size	65537 64
+# 7.5.7, 7.7.3.4, 8.9.5: image_resolution=72 quarters room-resources.pdf's 64 x 64 image, drawn 16 pt wide on page 2,
+#   288 samples per inch, at a decoded limit of 4,194,304: its one object stream, decoding to 4,113,237 bytes, holds
+#   page 2's indirect Resources of 1,001 entries and, at its end, page 1's
+image_bytes	tests/corpus/optimize/room-resources.pdf	decoded_limit=4194304	saved	image_resolution=72	name=Im	index=1	read=size	16 16
+image_file	tests/corpus/optimize/room-resources.pdf	decoded_limit=4194304	saved	image_resolution=72	name=Im	index=1	read=size	16 16
+# 7.5.7, 7.7.3.4, 8.9.5: image_resolution=72 resizes room-pages.pdf's 64 x 64 image, drawn 10 pt wide on page 2, 460.8
+#   samples per inch, to 10 x 10 at a decoded limit of 262,144: page 1 and its 100 annotations of 1,000 bytes lie in one
+#   object stream decoding to 101,808 bytes, and page 2's indirect Resources list 600 font names
+image_bytes	tests/corpus/optimize/room-pages.pdf	decoded_limit=262144	saved	image_resolution=72	name=Im1	index=1	read=size	10 10
+image_file	tests/corpus/optimize/room-pages.pdf	decoded_limit=262144	saved	image_resolution=72	name=Im1	index=1	read=size	10 10
+# 8.7.3.1 (Table 75), 7.4.8: image_quality=50 re-encodes as JPEG the 64 x 64 8-bit RGB image on page 2 of
+#   images-quality-doubt.pdf, though page 1 fills with a tiling pattern lacking the Resources it requires
+image_bytes	tests/corpus/optimize/images-quality-doubt.pdf	saved	image_quality=50	name=Im1	index=1	read=filter	DCTDecode
+image_file	tests/corpus/optimize/images-quality-doubt.pdf	saved	image_quality=50	name=Im1	index=1	read=filter	DCTDecode

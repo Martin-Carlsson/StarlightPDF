@@ -1,8 +1,9 @@
 //! Cross-reference tables and streams (ISO 32000-2:2020, 7.5.4 to 7.5.8).
 
 use crate::objects::{XrefEntry, XrefKind};
-use crate::pull;
+use crate::pull::{self, Pull};
 use alloc::sync::Arc;
+use core::iter;
 
 use crate::store::{Meter, Objects};
 use crate::stream::decoder;
@@ -30,6 +31,31 @@ struct Chain {
     saved: u64,
     /// Steps since `saved` moved.
     steps: u64,
+}
+
+/// Data read on, its first bytes kept in `start`, made whole at once.
+struct Kept<'data> {
+    /// The data.
+    data: &'data mut dyn Pull,
+    /// The bytes of `start` filled.
+    filled: usize,
+    /// The bytes kept.
+    start: Arc<[u8]>,
+}
+
+impl Pull for Kept<'_> {
+    fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
+        let count = self.data.pull(buf)?;
+        if let Some(rest) =
+            Arc::get_mut(&mut self.start).and_then(|slots| slots.get_mut(self.filled..))
+        {
+            for (slot, byte) in rest.iter_mut().zip(buf.get(..count).unwrap_or_default()) {
+                *slot = *byte;
+                self.filled = self.filled.saturating_add(1);
+            }
+        }
+        Ok(count)
+    }
 }
 
 /// What a section holds for a request.
@@ -101,7 +127,7 @@ pub(crate) fn entry(
     let mut further = false;
     loop {
         // A stream's section costs a decode unless kept: as walking further.
-        further |= !is_table(objects, offset)?;
+        further |= !is_table(objects, offset)? && objects.laid(offset).is_none();
         let trailer = match section(objects, offset, Want::Entry(number))? {
             Lookup::Entry(entry) => return Ok((Some(entry), further)),
             Lookup::Trailer(trailer, ..) => trailer,
@@ -249,6 +275,13 @@ fn read_entry(objects: Objects<'_>, offset: u64, number: u32) -> Result<XrefEntr
 /// Unless counting, reads only the subsection headers, the entry and the last entry of each
 /// other subsection.
 fn section(objects: Objects<'_>, offset: u64, want: Want) -> Result<Lookup, PdfError> {
+    // The newest stream's, where where its entries lie is kept: its dictionary not read again.
+    if let Want::Entry(number) = want
+        && let Some((laid, kept)) = objects.laid(offset)
+    {
+        let found = xref_stream::entry_in(&kept, &laid.1, number, objects.operation())?;
+        return Ok(found.map_or(Lookup::Trailer(laid.0, 0, 0), Lookup::Entry));
+    }
     let malformed = || objects.malformed();
     let entry_len = u64::try_from(ENTRY_LEN).ok().ok_or_else(malformed)?;
     let mut keyword = [0; XREF.len() + 1];
@@ -384,17 +417,33 @@ fn stream_section(objects: Objects<'_>, offset: u64, want: Want) -> Result<Looku
         return Ok(Lookup::Trailer(dictionary, declared, size));
     }
     let (start, length) = objects.extent(&mut reader, dictionary, false)?;
-    let mut data = decoder(objects, None, start, length, dictionary, true)?;
     let found =
         |entry: Option<XrefEntry>| entry.map_or(Lookup::Trailer(dictionary, 0, 0), Lookup::Entry);
+    // A section is looked in for every object: decoded once, where it fits.
+    if let Want::Entry(number) = want
+        && objects.section_most(offset) > 0
+        && let Some(kept) = objects.kept_section(offset)
+    {
+        if objects.lays_out(offset)
+            && let Ok(Some(layout)) = xref_stream::layout(objects, dictionary, &kept)
+        {
+            objects.keep_layout(dictionary, layout);
+        }
+        return Ok(found(xref_stream::lookup_in(
+            objects, dictionary, &kept, number,
+        )?));
+    }
+    // Too long to keep whole, its start is, once read whole without failing.
+    if let Want::Entry(number) = want
+        && let Some(kept) = objects.kept_start(offset)
+        && let xref_stream::Started::Known(entry) =
+            xref_stream::lookup_start(objects, dictionary, &kept, number)?
+    {
+        return Ok(found(entry));
+    }
+    let mut data = decoder(objects, None, start, length, dictionary, true)?;
     match want {
         Want::Entry(number) if objects.section_most(offset) > 0 => {
-            // A section is looked in for every object: decoded once, where it fits.
-            if let Some(kept) = objects.kept_section(offset) {
-                return Ok(found(xref_stream::lookup_in(
-                    objects, dictionary, &kept, number,
-                )?));
-            }
             let most = objects.section_most(offset);
             let size = xref_stream::size(objects, dictionary)?;
             if size <= u64::try_from(most).unwrap_or(0) && objects.fits_section(size) {
@@ -414,6 +463,19 @@ fn stream_section(objects: Objects<'_>, offset: u64, want: Want) -> Result<Looku
                     &mut *again,
                     number,
                 )?));
+            }
+            let head = objects
+                .start_most(offset)
+                .min(usize::try_from(size).unwrap_or(usize::MAX));
+            if head > 0 && objects.fits_section(u64::try_from(head).unwrap_or(u64::MAX)) {
+                let mut kept = Kept {
+                    data: &mut *data,
+                    filled: 0,
+                    start: iter::repeat_n(0, head).collect(),
+                };
+                let entry = xref_stream::lookup(objects, dictionary, &mut kept, number)?;
+                objects.keep_start(offset, kept.start);
+                return Ok(found(entry));
             }
             Ok(found(xref_stream::lookup(
                 objects, dictionary, &mut *data, number,

@@ -11,6 +11,8 @@ use crate::object_stream::Sequences;
 use crate::objects::{ObjectId, XrefKind};
 use crate::pull::Pull;
 use crate::store::Objects;
+#[cfg(feature = "rendering")]
+use crate::syntax::Value;
 use crate::syntax::{write_name, write_real, write_string};
 use crate::{ErrorCode, PdfError};
 
@@ -91,14 +93,26 @@ pub(crate) trait View: Debug + Send + Sync {
     /// The generation of object `number` when not changed; `None` when free or missing.
     fn generation(&self, objects: Objects<'_>, number: u32) -> Result<Option<u16>, PdfError>;
 
-    /// Object `number` and its generation, given `edited`, the overlay's own change of it, members
-    /// of an object stream read on in `sequence`; `None` when free or missing.
+    /// Object `number` read from `objects` and its generation, given `edited`, the overlay's own
+    /// change of it, members of an object stream read on in `sequence`; `None` when free or
+    /// missing.
     fn object<'view>(
         &'view self,
+        objects: Objects<'view>,
         number: u32,
         edited: Option<(u16, Object)>,
         sequence: &mut Sequences<'view>,
     ) -> Result<Option<(u16, Object)>, PdfError>;
+
+    /// The id object `id` refers to, as [`Self::object`] gives it, read no further than that
+    /// tells; none when it is no reference.
+    #[cfg(feature = "rendering")]
+    fn referred(
+        &self,
+        objects: Objects<'_>,
+        id: ObjectId,
+        edited: Option<(u16, Object)>,
+    ) -> Result<Option<ObjectId>, PdfError>;
 }
 
 /// Stream data written at save time.
@@ -240,7 +254,7 @@ impl Overlay {
             let Object::Reference(id) = found else {
                 return Ok(found);
             };
-            found = match self.get(id.number)? {
+            found = match self.get(objects, id.number)? {
                 Some((generation, object)) => {
                     if generation == id.generation {
                         object
@@ -248,10 +262,10 @@ impl Overlay {
                         Object::Null
                     }
                 }
-                None => objects.owned_in(id, sequence)?,
+                None => objects.owned_in(id, sequence, None)?,
             };
         }
-        Err(PdfError::new(ErrorCode::LimitExceeded, objects.operation()))
+        Err(PdfError::unended(objects.operation()))
     }
 
     /// The changed or added object `number` and its generation, not through the view.
@@ -259,9 +273,58 @@ impl Overlay {
         self.edits().objects.get(&number).cloned()
     }
 
+    /// The trailer's `Root` and `Info` when changed here.
+    pub(crate) fn edited_trailer(&self) -> Option<Dictionary> {
+        self.edits().trailer.clone()
+    }
+
     /// The state, locked.
     fn edits(&self) -> MutexGuard<'_, Edits> {
         self.edits.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The id the references of `value` end at; none when direct. Each reference is followed
+    /// once a save while the memo has room, ended or not (ISO 32000-2:2020, 7.3.10).
+    #[cfg(feature = "rendering")]
+    pub(crate) fn end(
+        &self,
+        objects: Objects<'_>,
+        value: &Object,
+    ) -> Result<Option<ObjectId>, PdfError> {
+        let Object::Reference(first) = *value else {
+            return Ok(None);
+        };
+        let (limit, most) = (objects.depth_limit(), objects.ends_most());
+        let (mut id, mut count, mut links) = (first, 0_u32, Vec::new());
+        // Where the walk stops, the steps there and whether the chain ends there.
+        let (to, steps, ended) = loop {
+            if count >= limit {
+                break (id, count, false);
+            }
+            if let Some((to, more, ended)) = objects.ended(id) {
+                (id, count) = (to, count.saturating_add(more));
+                if ended {
+                    break (id, count, true);
+                }
+                continue;
+            }
+            let Some(next) = self.referred(objects, id)? else {
+                break (id, count, true);
+            };
+            // The end itself is not kept: reading it tells as much.
+            if links.len() < most {
+                links.push((id, count));
+            }
+            (id, count) = (next, count.saturating_add(1));
+        };
+        // Each link, with the steps left from it; a link met twice keeps the most.
+        for (link, at) in links.into_iter().rev() {
+            objects.keep_end(link, (to, steps.saturating_sub(at), ended));
+        }
+        if !ended || steps >= limit {
+            return Err(PdfError::unended(objects.operation()));
+        }
+        Ok(Some(to))
     }
 
     /// [`Self::direct`] and the id the chain ends at, `None` when `value` is direct.
@@ -278,7 +341,7 @@ impl Overlay {
             found = self.resolve(objects, id)?;
             last = Some(id);
         }
-        Err(PdfError::new(ErrorCode::LimitExceeded, objects.operation()))
+        Err(PdfError::unended(objects.operation()))
     }
 
     /// The value of `key` of `object`, resolved; null when missing.
@@ -311,20 +374,26 @@ impl Overlay {
         })
     }
 
-    /// Object `number` and its generation when changed, added or given by the view.
-    pub(crate) fn get(&self, number: u32) -> Result<Option<(u16, Object)>, PdfError> {
-        self.get_in(number, &mut Sequences::default())
+    /// Object `number` and its generation when changed, added or given by the view, which reads
+    /// `objects`.
+    pub(crate) fn get(
+        &self,
+        objects: Objects<'_>,
+        number: u32,
+    ) -> Result<Option<(u16, Object)>, PdfError> {
+        self.get_in(objects, number, &mut Sequences::default())
     }
 
     /// [`Self::get`], members of an object stream the view reads read on in `sequence`.
     pub(crate) fn get_in<'view>(
         &'view self,
+        objects: Objects<'view>,
         number: u32,
         sequence: &mut Sequences<'view>,
     ) -> Result<Option<(u16, Object)>, PdfError> {
         let edited = self.edited(number);
         match self.view.as_deref() {
-            Some(view) => view.object(number, edited, sequence),
+            Some(view) => view.object(objects, number, edited, sequence),
             None => Ok(edited),
         }
     }
@@ -356,6 +425,36 @@ impl Overlay {
         self.edits().redacted
     }
 
+    /// The id object `id` refers to; none when it is no reference (ISO 32000-2:2020, 7.3.10).
+    #[cfg(feature = "rendering")]
+    pub(crate) fn referred(
+        &self,
+        objects: Objects<'_>,
+        id: ObjectId,
+    ) -> Result<Option<ObjectId>, PdfError> {
+        let edited = self.edited(id.number);
+        if let Some(view) = self.view.as_deref() {
+            return view.referred(objects, id, edited);
+        }
+        Ok(match edited {
+            Some((generation, Object::Reference(next))) if generation == id.generation => {
+                Some(next)
+            }
+            Some(_) => None,
+            None => match objects.resolve(id)? {
+                Value::Reference(next) => Some(next),
+                Value::Array(_)
+                | Value::Boolean(_)
+                | Value::Dictionary(_)
+                | Value::Integer(_)
+                | Value::Name(_)
+                | Value::Null
+                | Value::Real(_)
+                | Value::String(_) => None,
+            },
+        })
+    }
+
     /// A new number, generation 0, for an object [`Reading::commit`] adds; no change.
     #[cfg(feature = "rendering")]
     pub(crate) fn reserve(&self) -> Result<ObjectId, PdfError> {
@@ -374,7 +473,7 @@ impl Overlay {
     /// Object `id`: changed or added here, else read from `objects`; null when missing or
     /// another generation.
     pub(crate) fn resolve(&self, objects: Objects<'_>, id: ObjectId) -> Result<Object, PdfError> {
-        match self.get(id.number)? {
+        match self.get(objects, id.number)? {
             Some((generation, object)) => Ok(if generation == id.generation {
                 object
             } else {
@@ -400,8 +499,7 @@ impl Overlay {
     /// The trailer's `Root` and `Info`, changed here or read from `objects`; none without a
     /// source (ISO 32000-2:2020, 7.5.5).
     pub(crate) fn trailer(&self, objects: Objects<'_>) -> Result<Dictionary, PdfError> {
-        let changed = self.edits().trailer.clone();
-        if let Some(trailer) = changed {
+        if let Some(trailer) = self.edited_trailer() {
             return Ok(trailer);
         }
         let Object::Dictionary(entries) = objects.owned_trailer()? else {

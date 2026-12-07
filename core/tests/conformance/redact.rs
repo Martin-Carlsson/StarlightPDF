@@ -1,7 +1,5 @@
 //! The annotate and redact cases: redaction marks, and what applying them leaves (ISO 32000-2:2020, 12.5.6.23).
 
-use core::sync::atomic::{AtomicU64, Ordering};
-
 use starlightpdf::annotations::{AddAnnotationOptions, AnnotationKind, DeleteAnnotationOptions};
 use starlightpdf::document::{Document, PageOptions, SaveOptions};
 use starlightpdf::edit::ApplyRedactionsOptions;
@@ -15,8 +13,8 @@ use starlightpdf::{ErrorCode, PdfError};
 use crate::decode::{Image, inflate};
 use crate::render::{is_code, matched, pixels};
 use crate::{
-    Case, Failure, MODES, OPEN, Object, entry, filter, hex, lookup, name, number, object_at, open,
-    parse, parse_object, reopen, resolve, round, save_bytes, sha256, source, stream_bytes,
+    After, Case, Failure, MODES, OPEN, Object, entry, filter, hex, lookup, name, number, object_at,
+    open, parse, parse_object, reopen, resolve, round, save_bytes, sha256, source, stream_bytes,
     string_bytes, tokens, twice, unhex,
 };
 
@@ -79,14 +77,6 @@ const REDACT: [&str; 9] = [
 /// White-space bytes (ISO 32000-2:2020, 7.2.3).
 const WHITE: &[u8] = b"\0\t\n\x0C\r ";
 
-/// A progress callback that returns false after `allowed` calls, or on more done than a known total.
-struct After {
-    /// The calls let through.
-    allowed: u64,
-    /// The calls so far.
-    calls: AtomicU64,
-}
-
 /// An axis-aligned area between two x and two y.
 #[derive(Clone, Copy)]
 struct Area {
@@ -147,12 +137,6 @@ struct Walk<'doc> {
     inside: u64,
     /// The marks, in default user space.
     marks: Vec<Area>,
-}
-
-impl Progress for After {
-    fn update(&self, done: u64, total: u64) -> bool {
-        self.calls.fetch_add(1, Ordering::Relaxed) < self.allowed && (total == 0 || done <= total)
-    }
 }
 
 impl Area {
@@ -463,7 +447,7 @@ fn annotated(document: &Document, request: &Request, case: &Case) -> Result<Stri
             .delete(&DeleteAnnotationOptions::default())?;
     }
     if request.seen.iter().any(|key| key == "saved") {
-        let saved = reopen(twice(document, &SaveOptions::default(), false)?, case)?;
+        let saved = reopen(twice(document, &SaveOptions::default(), None)?, case)?;
         return Ok(listing(&saved, request.index)?.0);
     }
     Ok(listing(document, request.index)?.0)
@@ -946,22 +930,19 @@ fn redacted(
             .get(usize::try_from(page).unwrap_or(usize::MAX))
             .is_some_and(|found| !found.is_empty())
     });
-    let before = save_bytes(document, &SaveOptions::default(), false)?;
+    let before = save_bytes(document, &SaveOptions::default(), None)?;
     let rendering = cfg!(feature = "rendering");
     let shown_before = if request.read == "pixels" && rendering {
         Some(rendered(document, request.index)?)
     } else {
         None
     };
-    let counted = request.cancel.map(|allowed| After {
-        allowed,
-        calls: AtomicU64::new(0),
-    });
+    let counted = request.cancel.map(After::new);
     let stop = counted.as_ref().map(|after| -> &dyn Progress { after });
     let mut options = ApplyRedactionsOptions::default();
     options.pages.clone_from(&request.pages);
     if let Err(error) = document.apply_redactions(stop, &options) {
-        let kept = save_bytes(document, &SaveOptions::default(), false)? == before
+        let kept = save_bytes(document, &SaveOptions::default(), None)? == before
             && survey(document)?.0 == listed;
         let code = error.code();
         if !rendering && marked {
@@ -985,7 +966,7 @@ fn redacted(
             "marks applied without rendering",
         )));
     }
-    let saved = twice(document, &request.save, false)?;
+    let saved = twice(document, &request.save, None)?;
     let reopened = reopen(saved.clone(), case)?;
     read(&reopened, request, &saved, &marks, shown_before, expected)
 }

@@ -18,3 +18,9 @@ page_file	tests/corpus/pages/tree-faults.pdf	index=1	Malformed
 # 7.3.10, 7.7.3.2: the root's second kid is a free object, so null, not a page
 page_bytes	tests/corpus/pages/kid-missing.pdf	index=1	Malformed
 page_file	tests/corpus/pages/kid-missing.pdf	index=1	Malformed
+# 7.5.7, 7.7.3.2: both pages are members of an object stream that a string after them makes decode to 6,130 bytes,
+#   past decoded_limit=4096
+page_bytes	tests/corpus/pages/packed-pages-past-limit.pdf	decoded_limit=4096	index=0	ok
+page_file	tests/corpus/pages/packed-pages-past-limit.pdf	decoded_limit=4096	index=0	ok
+page_bytes	tests/corpus/pages/packed-pages-past-limit.pdf	decoded_limit=4096	index=1	ok
+page_file	tests/corpus/pages/packed-pages-past-limit.pdf	decoded_limit=4096	index=1	ok

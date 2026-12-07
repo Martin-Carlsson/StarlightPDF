@@ -550,3 +550,9 @@ page_count_file	tests/corpus/save/small-size.pdf	saved	1
 #   from the objects and the trailer after them, so the one page is found; strict rejects it
 page_count_bytes	tests/corpus/repair/xref-stream-deep.pdf	1
 page_count_bytes	tests/corpus/repair/xref-stream-deep.pdf	strict	Malformed
+# ISO 32000-2:2020, 7.5.7: ObjectStreams on a source whose objects are in an object stream reads back, opened strict;
+#   so does a file of a catalog Version 1.5 over a header 1.4 (7.5.2, 7.7.2)
+page_count_bytes	tests/corpus/page-count/object-stream-one.pdf	strict	saved	optimizations=ObjectStreams	2
+page_count_file	tests/corpus/page-count/object-stream-one.pdf	strict	saved	optimizations=ObjectStreams	2
+page_count_bytes	tests/corpus/optimize/version-catalog.pdf	strict	saved	optimizations=ObjectStreams	1
+page_count_file	tests/corpus/optimize/version-catalog.pdf	strict	saved	optimizations=ObjectStreams	1

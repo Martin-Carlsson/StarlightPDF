@@ -633,6 +633,26 @@ async function splitting(entry) {
 }
 
 /**
+ * In this worker, opens a Blob of `path`, counts its pages and saves it; how often the package sliced the Blob.
+ * @param {string} entry
+ * @param {string} path
+ */
+async function slices(entry, path) {
+  const api = await load(entry);
+  const blob = new Blob([await read(path)]);
+  let count = 0;
+  const { slice } = blob;
+  blob.slice = (...args) => {
+    count += 1;
+    return Reflect.apply(slice, blob, args);
+  };
+  const document = await api.Document.open(await api.Source.fromBlob(blob));
+  await document.pageCount();
+  await document.save(await api.Sink.inMemory());
+  return count;
+}
+
+/**
  * Runs `scenario` with `args` in a module worker this page starts.
  * @param {string} entry
  * @param {[string, unknown]} args
@@ -666,6 +686,7 @@ const NAMED = [
   ["lazy", lazy],
   ["memory", memory],
   ["missing", missing],
+  ["slices", slices],
   ["splitting", splitting],
   ["truthy", truthy],
   ["unisolated", unisolated],

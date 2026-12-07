@@ -1,6 +1,7 @@
 //! Embedded `CMaps` and maps of ranges (ISO 32000-2:2020, 9.7.5, 9.7.6).
 
 use alloc::collections::BTreeMap;
+use core::mem;
 
 use crate::PdfError;
 use crate::overlay::Object;
@@ -70,8 +71,8 @@ struct Reading {
     cmap: Cmap,
     /// The codes before a CID or in a codespace range.
     codes: Vec<(u32, usize)>,
-    /// The name just read.
-    name: Option<Vec<u8>>,
+    /// Whether the token just read is a name, which [`Reader::named`] gives.
+    named: bool,
     /// It uses a predefined `CMap` other than Identity.
     predefined: bool,
     /// The section.
@@ -228,7 +229,7 @@ impl Cmap {
             based,
             cmap,
             codes: Vec::new(),
-            name: None,
+            named: false,
             predefined: false,
             section: Section::Other,
         };
@@ -305,18 +306,19 @@ impl Reading {
         reader.set_keep(true);
         reader.set_keep_limit(job::OPERANDS_HELD);
         reader.set_dropping();
+        reader.set_names_cut();
         while let Some(token) = reader.next_token()? {
             job.spend(TOKEN_WORK)?;
             if reader.dropped() {
                 let _dropped: Option<()> = job.tolerate(Err(job.capped()), "7.8.2", job::LONG)?;
                 continue;
             }
-            let name = self.name.take();
+            let name = mem::replace(&mut self.named, false).then(|| reader.named());
             match token {
-                Token::Keyword(_) => self.keyword(job, reader.word(), name.as_deref())?,
-                Token::Name(found) => self.name = Some(found),
+                Token::Keyword(_) => self.keyword(job, reader.word(), name)?,
+                Token::Name(_) => self.named = true,
                 Token::Integer(value) => {
-                    if name.as_deref() == Some(b"WMode".as_slice()) {
+                    if name == Some(b"WMode".as_slice()) {
                         self.cmap.vertical = value == 1;
                     } else {
                         self.number(job, value)?;

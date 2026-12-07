@@ -1,9 +1,10 @@
 //! What one render shares: its limits, work, warnings and cancellation.
 
 use alloc::rc::Rc;
+use alloc::sync::Arc;
 use core::cell::{Cell, RefCell};
 
-use crate::overlay::Reading;
+use crate::overlay::{Overlay, Reading};
 use crate::progress::Progress;
 use crate::render::OPERATION;
 use crate::render::data::Known;
@@ -11,11 +12,8 @@ use crate::render::geometry::{Area, Matrix};
 use crate::render::lent::Lent;
 use crate::render::plane::Planes;
 use crate::rendering::RenderUsage;
-use crate::store::{Objects, Pacing};
+use crate::store::{Bounds, CACHES, Objects, Pacing};
 use crate::{ErrorCode, PdfError};
-
-/// Bytes caches may hold beyond the decoded limit, so that small entries do not count.
-const CACHES: u64 = 0x20_0000;
 
 /// Bytes the planes of a band take.
 pub(crate) const BAND: u64 = 0x50_0000;
@@ -122,13 +120,15 @@ pub(crate) struct Job<'doc> {
     pub planes: Planes,
     /// A warning failed the render, under strict; nothing tolerates that.
     pub refused: Cell<bool>,
+    /// Whether work comes from a dictionary's shared pool, which no grant adds to.
+    pub sharing: Cell<bool>,
     /// What the rendering is for.
     pub usage: RenderUsage,
     /// The work left, which the reads and decoding of objects and streams take from too.
     pub work: &'doc Cell<u64>,
 }
 
-impl Pace<'_> {
+impl<'run> Pace<'run> {
     /// Reports when the work left passed the checkpoint.
     pub(crate) fn check(&self) -> Result<(), PdfError> {
         let left = self.work.get();
@@ -137,6 +137,25 @@ impl Pace<'_> {
             self.report()?;
         }
         Ok(())
+    }
+
+    /// The pace of reading `overlay`'s objects doing at most `work` in `bounds`, told to
+    /// `progress`.
+    pub(crate) fn new(
+        bounds: &'run Bounds,
+        overlay: &Arc<Overlay>,
+        progress: Option<&'run dyn Progress>,
+        work: u64,
+    ) -> Self {
+        bounds.work.set(work);
+        Self {
+            checkpoint: Cell::new(work.saturating_sub(WORK_STEP)),
+            done: Cell::new(0),
+            height: Cell::new(0),
+            overlay: Reading::new(overlay),
+            progress,
+            work: &bounds.work,
+        }
     }
 
     /// Reports the rows finished, then checks that the document is unchanged.
@@ -172,18 +191,20 @@ impl Job<'_> {
     /// allocating what is held whole.
     pub(crate) fn fits(&self, bytes: u64) -> Result<(), PdfError> {
         self.reserve(bytes)?;
-        let limit = self.limit_bytes();
-        let fitted = self.lent.borrow_mut().within(self, bytes, limit);
-        self.free(limit)?;
+        let before = self.room_bytes();
+        let fitted = self.lent.borrow_mut().within(self, bytes, before.0);
+        self.free(before)?;
         fitted
     }
 
-    /// Tells reads the bytes free beside all that is held, so that an object read fits there.
-    fn free(&self, limit: u64) -> Result<(), PdfError> {
+    /// Tells reads the room beside all held: `most`, less what is alive, plus what the save's
+    /// changes let go of since they held `held`.
+    fn free(&self, (most, held): (u64, u64)) -> Result<(), PdfError> {
         if self.objects.wants_room() {
             // An object stream was refused for room: what is kept for reuse gives way.
             self.lent.borrow_mut().give_way(self)?;
         }
+        let limit = most.saturating_add(held.saturating_sub(self.objects.holding()));
         // Recounted when little seems free, so that what was given up is free again.
         let room = self.lent.borrow_mut().room(self, (CACHES, limit))?;
         self.objects.set_room(room);
@@ -193,9 +214,9 @@ impl Job<'_> {
     /// Has every cache kept for reuse give way, so that a read the free room stopped may be tried
     /// again.
     pub(crate) fn give_way(&self) -> Result<(), PdfError> {
-        let limit = self.limit_bytes();
+        let before = self.room_bytes();
         self.lent.borrow_mut().give_way(self)?;
-        self.free(limit)
+        self.free(before)
     }
 
     /// Counts `item` of `size` bytes as alive, with all else held, within the decoded limit and
@@ -204,9 +225,9 @@ impl Job<'_> {
     where
         T: ?Sized + 'static,
     {
-        let limit = self.limit_bytes();
-        let added = self.lent.borrow_mut().add(self, item, (size, limit));
-        self.free(limit)?;
+        let before = self.room_bytes();
+        let added = self.lent.borrow_mut().add(self, item, (size, before.0));
+        self.free(before)?;
         added
     }
 
@@ -215,20 +236,11 @@ impl Job<'_> {
         PdfError::new(ErrorCode::LimitExceeded, self.objects.operation())
     }
 
-    /// The bytes all held may take: the decoded limit and the caches, less the object streams
-    /// reads keep.
-    fn limit_bytes(&self) -> u64 {
-        self.objects
-            .decoded_limit()
-            .saturating_add(CACHES)
-            .saturating_sub(self.objects.containers())
-    }
-
     /// Recounts what is held, as something held was given up, and tells reads the room.
     pub(crate) fn recount(&self) -> Result<(), PdfError> {
-        let limit = self.limit_bytes();
+        let before = self.room_bytes();
         self.lent.borrow_mut().recount(self)?;
-        self.free(limit)
+        self.free(before)
     }
 
     /// Reports the rows finished, then checks that the document is unchanged.
@@ -244,6 +256,11 @@ impl Job<'_> {
         } else {
             Ok(())
         }
+    }
+
+    /// What all held may take, as [`Objects::spare`] tells, and the save's holdings.
+    fn room_bytes(&self) -> (u64, u64) {
+        (self.objects.spare(), self.objects.holding())
     }
 
     /// Takes `units` of work, at intervals reporting progress and checking staleness.

@@ -14,6 +14,7 @@ use crate::render::job::{self, Job, Pace};
 use crate::render::lent::Yielding;
 use crate::render::text::Font;
 use crate::render::{OPERATION, function};
+use crate::store::OBJECT;
 use crate::stream::{self, Opened};
 use crate::{ErrorCode, PdfError};
 
@@ -139,6 +140,9 @@ struct Resumed<'doc> {
 pub(crate) struct Scope {
     /// The categories read, in [`Category`]'s order.
     pub categories: [OnceCell<Resolved>; 7],
+    /// Of the `Pattern` entries that are references, the id each ends at and its place, by id,
+    /// those referring to it directly first, then in order; once read (7.3.10).
+    pub chained: OnceCell<Vec<(ObjectId, usize)>>,
     /// Fonts given directly, by name, so that each is read once.
     pub fonts: RefCell<Vec<(Vec<u8>, Rc<Font>)>>,
     /// The resource dictionary.
@@ -336,9 +340,8 @@ impl Weight {
     }
 
     /// Counts one part.
-    fn part(&mut self) {
-        let own = u64::try_from(size_of::<Object>()).unwrap_or(u64::MAX);
-        self.bytes = self.bytes.saturating_add(own);
+    const fn part(&mut self) {
+        self.bytes = self.bytes.saturating_add(OBJECT);
         self.work = self.work.saturating_add(PART_WORK);
     }
 }
@@ -349,9 +352,24 @@ impl Resolved {
         self.id
     }
 
+    /// Whether it is `value`.
+    pub(crate) fn is(&self, value: &Rc<Object>) -> bool {
+        Rc::ptr_eq(&self.value, value)
+    }
+
+    /// Whether the job that read it counts it while alive: one of more than [`LENT`] bytes.
+    pub(crate) const fn lent(&self) -> bool {
+        self.bytes > LENT
+    }
+
     /// Whether it is `other`: the same object read, or reached by the same reference.
     pub(crate) fn same(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.value, &other.value) || (self.id.is_some() && self.id == other.id)
+    }
+
+    /// The object, shared.
+    pub(crate) fn shared(&self) -> Rc<Object> {
+        Rc::clone(&self.value)
     }
 
     /// A copy of it, which counts nowhere: so only of one of at most [`LENT`] bytes; a larger one
@@ -374,6 +392,7 @@ impl Scope {
     pub(crate) fn new(resources: Resolved) -> Self {
         Self {
             categories: <[OnceCell<Resolved>; 7]>::default(),
+            chained: OnceCell::new(),
             fonts: RefCell::default(),
             resources,
         }
@@ -502,7 +521,7 @@ pub(crate) fn coded<'doc>(job: &Job<'doc>, stream: &Resolved) -> Result<Opened<'
     };
     let mut opened = match open() {
         // The room reads were told may be taken by what is kept for reuse: it gives way, once.
-        Err(error) if error.code() == ErrorCode::LimitExceeded => {
+        Err(error) if error.code() == ErrorCode::LimitExceeded && !error.is_unended() => {
             job.give_way()?;
             open()?
         }
@@ -533,6 +552,13 @@ fn copied(job: &Job<'_>, value: Object) -> Result<Object, PdfError> {
     job.spend(weight.work)?;
     job.fits(weight.bytes)?;
     Ok(same)
+}
+
+/// The dictionary `entries`, copied once it fits beside all held, shared and counted as what is
+/// resolved is.
+pub(crate) fn copy(job: &Job<'_>, entries: &Dictionary) -> Result<Resolved, PdfError> {
+    job.fits(sized(entries))?;
+    resolved(job, Object::Dictionary(entries.clone()))
 }
 
 /// The value of `key` of `owner`, resolved; null when missing.
@@ -581,18 +607,12 @@ fn gathered(
     }
 }
 
-/// The matrix `key` of `owner`; the identity when missing.
-pub(crate) fn matrix(job: &Job<'_>, owner: &Object, key: &[u8]) -> Result<Matrix, PdfError> {
-    Ok(numbers(job, owner, key)?.map_or_else(Matrix::identity, |terms| Matrix { terms }))
-}
-
-/// The resource `name` of `category`; `None` when missing.
-pub(crate) fn named(
+/// The category `category` of the resources of `scope`, read once there (7.8.3).
+pub(crate) fn listed<'scope>(
     job: &Job<'_>,
-    scope: &Scope,
+    scope: &'scope Scope,
     category: Category,
-    name: &[u8],
-) -> Result<Option<Resolved>, PdfError> {
+) -> Result<&'scope Resolved, PdfError> {
     let [
         spaces,
         states,
@@ -611,12 +631,26 @@ pub(crate) fn named(
         Category::Shading => (shadings, b"Shading"),
         Category::XObject => (xobjects, b"XObject"),
     };
-    let held = if let Some(found) = cell.get() {
-        found
-    } else {
-        let found = entry(job, &scope.resources.value, key)?;
-        cell.get_or_init(|| found)
-    };
+    if let Some(found) = cell.get() {
+        return Ok(found);
+    }
+    let found = entry(job, &scope.resources.value, key)?;
+    Ok(cell.get_or_init(|| found))
+}
+
+/// The matrix `key` of `owner`; the identity when missing.
+pub(crate) fn matrix(job: &Job<'_>, owner: &Object, key: &[u8]) -> Result<Matrix, PdfError> {
+    Ok(numbers(job, owner, key)?.map_or_else(Matrix::identity, |terms| Matrix { terms }))
+}
+
+/// The resource `name` of `category`; `None` when missing.
+pub(crate) fn named(
+    job: &Job<'_>,
+    scope: &Scope,
+    category: Category,
+    name: &[u8],
+) -> Result<Option<Resolved>, PdfError> {
+    let held = listed(job, scope, category)?;
     let entries = pairs(&held.value).map_or(&[][..], Vec::as_slice);
     job.spend(wide(entries.len()))?;
     let Some(listed) = entries.iter().find(|listed| listed.0 == name) else {
@@ -651,7 +685,7 @@ pub(crate) fn followed(job: &Job<'_>, found: &Resolved) -> Result<Resolved, PdfE
 /// What refers to `id`.
 pub(crate) fn reference(id: ObjectId) -> Resolved {
     Resolved {
-        bytes: wide(size_of::<Object>()),
+        bytes: OBJECT,
         id: Some(id),
         value: Rc::new(Object::Reference(id)),
     }
@@ -856,13 +890,56 @@ pub(crate) fn resolve(job: &Job<'_>, value: &Object) -> Result<Resolved, PdfErro
     resolved(job, value.clone())
 }
 
+/// `value` with the room of each of its parts cut to what it holds, as [`size`] counts it.
+pub(crate) fn compact(value: &mut Object) {
+    match *value {
+        Object::Array(ref mut items) => {
+            items.shrink_to_fit();
+            for item in items {
+                compact(item);
+            }
+        }
+        Object::Dictionary(ref mut entries) | Object::Stream(ref mut entries, _) => {
+            entries.shrink_to_fit();
+            for pair in entries {
+                pair.0.shrink_to_fit();
+                compact(&mut pair.1);
+            }
+        }
+        Object::Name(ref mut bytes) | Object::String(ref mut bytes) => bytes.shrink_to_fit(),
+        Object::Boolean(_)
+        | Object::Integer(_)
+        | Object::Null
+        | Object::Real(_)
+        | Object::Reference(_) => {}
+    }
+}
+
+/// `value`, given directly, shared with what holds and counts it.
+pub(crate) fn sharing(value: Rc<Object>) -> Resolved {
+    Resolved {
+        bytes: size(&value),
+        id: None,
+        value,
+    }
+}
+
+/// About the bytes the dictionary `entries` holds, as [`size`] counts them.
+pub(crate) fn sized(entries: &Dictionary) -> u64 {
+    entries.iter().fold(OBJECT, |total, pair| {
+        total
+            .saturating_add(wide(pair.0.len()))
+            .saturating_add(size(&pair.1))
+    })
+}
+
 /// About the bytes `value` holds, as copying it counts them; a stream's bytes are shared, not
 /// copied.
 pub(crate) fn size(value: &Object) -> u64 {
     let mut pending = vec![value];
     let mut total = 0_u64;
     while let Some(item) = pending.pop() {
-        total = total.saturating_add(wide(size_of::<Object>()));
+        total = total.saturating_add(OBJECT);
         if let Some(parts) = items(item) {
             pending.extend(parts);
         } else if let Some(listed) = pairs(item) {
@@ -894,7 +971,7 @@ pub(crate) fn resolved(job: &Job<'_>, value: Object) -> Result<Resolved, PdfErro
     job.spend(job::RESOLVE_WORK)?;
     let (object, id) = match job.overlay.ended(job.objects, Object::Reference(first)) {
         // Past the room that what caches keep for reuse took: they give way, and it is read again.
-        Err(error) if error.code() == ErrorCode::LimitExceeded => {
+        Err(error) if error.code() == ErrorCode::LimitExceeded && !error.is_unended() => {
             job.give_way()?;
             job.overlay.ended(job.objects, Object::Reference(first))?
         }

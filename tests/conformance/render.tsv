@@ -816,3 +816,900 @@ render_bytes	tests/corpus/render/form-nested.pdf	read=warnings	none
 render_bytes	tests/corpus/render/text-type1.pdf	read=warnings	none
 render_bytes	tests/corpus/render/image-inline.pdf	read=warnings	none
 render_bytes	tests/corpus/render/transparency-smask-luminosity.pdf	read=warnings	none
+# saved: every page rendered as PNG (resolution= and usage= alone apply), the document saved with the save options and
+#   reopened, every page rendered again: same~T (same: T=0) when every channel of every pixel is within T of the first
+#   render; grey~T when every pixel is grey and within T of the first render made with color_space=Gray (10.4.2.2);
+#   else what differs. After saved, color_space= is the save option.
+# ISO 32000-2:2020, 7.5.7, 7.5.8, 7.4.4, 9.9: the lossless options change no pixel
+render_bytes	tests/corpus/optimize/objects.pdf	saved	optimizations=ObjectStreams	same
+render_file	tests/corpus/optimize/objects.pdf	saved	optimizations=ObjectStreams	same
+render_bytes	tests/corpus/optimize/streams.pdf	saved	optimizations=CompressStreams	same
+render_file	tests/corpus/optimize/streams.pdf	saved	optimizations=CompressStreams	same
+render_bytes	tests/corpus/optimize/subset-truetype.pdf	saved	optimizations=SubsetFonts	same
+render_file	tests/corpus/optimize/subset-truetype.pdf	saved	optimizations=SubsetFonts	same
+render_bytes	tests/corpus/optimize/subset-cff.pdf	saved	optimizations=SubsetFonts	same
+render_file	tests/corpus/optimize/subset-cff.pdf	saved	optimizations=SubsetFonts	same
+render_bytes	tests/corpus/optimize/subset-form.pdf	saved	optimizations=SubsetFonts	same
+render_file	tests/corpus/optimize/subset-form.pdf	saved	optimizations=SubsetFonts	same
+# Adobe Technical Note 5176, 19: and with the font DICT FDSelect cannot name dropped
+render_bytes	tests/corpus/optimize/subset-many-fonts.pdf	saved	optimizations=SubsetFonts	same
+render_file	tests/corpus/optimize/subset-many-fonts.pdf	saved	optimizations=SubsetFonts	same
+# 7.3.10, 7.4.4, 7.5.7, 9.9: the lossless optimizations at once, at 4 times the resolution: the font merged is subset
+#   to the glyphs both names show
+render_bytes	tests/corpus/optimize/duplicates.pdf	saved	resolution=288	optimizations=CompressStreams,Deduplicate,ObjectStreams,SubsetFonts	same
+render_file	tests/corpus/optimize/duplicates.pdf	saved	resolution=288	optimizations=CompressStreams,Deduplicate,ObjectStreams,SubsetFonts	same
+# Downsampled by 2 in each axis, each image a gradient of at most 2 levels a sample; the stencil mask kept.
+#   At 144 dpi no image has 2 samples a pixel before or after, so a pixel takes one sample, and the pair averaged into
+#   it covers that sample: within 1 level an axis; composited over its soft mask, within 1.75 before rounding
+render_bytes	tests/corpus/optimize/images-resolution.pdf	saved	resolution=144	image_resolution=64	same~2
+render_file	tests/corpus/optimize/images-resolution.pdf	saved	resolution=144	image_resolution=64	same~2
+# ITU-T T.81 at quality 75 on gradients of at most 2 levels a sample
+render_bytes	tests/corpus/optimize/images-quality.pdf	saved	image_quality=75	same~8
+render_file	tests/corpus/optimize/images-quality.pdf	saved	image_quality=75	same~8
+# 10.4.2.2: every colour of content, inline and other images, shadings direct and as patterns, forms, tiling patterns and
+#   appearance streams turns grey; ICCBased, Lab, Separation and Indexed among them
+render_bytes	tests/corpus/optimize/gray.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray.pdf	saved	color_space=Gray	grey~2
+# 10.4.2.2, 7.8.2, 8.7.4.5.5, 8.7.4.5.7, 8.9.6.4, 9.6.4, 11.6.5.2: mesh vertices, a colour-keyed image, a Type 3 glyph, a
+#   luminosity mask's backdrop and a space set in one content stream and used in the next turn grey
+render_bytes	tests/corpus/optimize/gray-more.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-more.pdf	saved	color_space=Gray	grey~2
+# 10.4.2.2, 8.7.4.5.2, 8.7.3.3, 8.7.4.5.3, 7.10.3: Type 1 shadings, painted with sh and as a shading pattern, of one
+#   function and of an array of three, and axial ones of exponential functions over the Domain [0 10000] turn grey
+render_bytes	tests/corpus/optimize/gray-function.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-function.pdf	saved	color_space=Gray	grey~2
+# 10.4.2.2, 7.4.9, 8.9.5.1, 11.6.5.3: JPXDecode images whose opacity channel is their soft mask (SMaskInData 1), and
+#   whose colour is premultiplied by it (2), turn grey and stay as opaque as before
+render_bytes	tests/corpus/render/image-mask-in-data.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/render/image-mask-in-data.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/render/image-mask-in-data-premultiplied.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/render/image-mask-in-data-premultiplied.pdf	saved	color_space=Gray	grey~2
+# 10.4.2.2, 8.10.1: identical content streams on two pages whose CS0 are a red and a blue Separation, merged or not, and
+#   a form whose sc takes the space its caller set, turn grey as each page draws them
+render_bytes	tests/corpus/optimize/gray-shared.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-shared.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-shared.pdf	saved	optimizations=Deduplicate	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-shared.pdf	saved	optimizations=Deduplicate	color_space=Gray	grey~2
+# 8.6.5.6: DefaultRGB, a CalRGB, and DefaultCMYK, an ICCBased, stand in for the device spaces of RGB, CMYK and Indexed RGB
+#   images, of an RGB shading and of rg and k: they turn the grey of the spaces standing in
+render_bytes	tests/corpus/optimize/gray-default.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-default.pdf	saved	color_space=Gray	grey~2
+# 8.7.4.5.2, 8.7.4.5.3, 7.10.2, 7.10.3, 7.10.4, 8.6.6.4: axial shadings through 256 RGB samples of a sine, through
+#   32 stitched exponential functions of N 2, through 20 RGB samples in a random order and, in a Separation space over
+#   DeviceGray, through 30 such tints, and a function-based one through 8 by 5 RGB samples in a random order turn grey,
+#   as do axial ones through 256 RGB samples of a wave inverted every 32, over the Domain [0 0.00001]
+render_bytes	tests/corpus/optimize/gray-sampled.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-sampled.pdf	saved	color_space=Gray	grey~2
+# 7.8.2: operands in one content stream, their colour operator in the next, turn grey; strict, where a surplus operand
+#   fails
+render_bytes	tests/corpus/optimize/gray-split.pdf	strict	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-split.pdf	strict	saved	color_space=Gray	grey~2
+# 8.6.6.5: colours set in a DeviceN of None alone and in one of a colorant and None turn grey; strict, where a surplus
+#   operand fails
+render_bytes	tests/corpus/optimize/gray-none.pdf	strict	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-none.pdf	strict	saved	color_space=Gray	grey~2
+# 9.6.5.4, 9.9: a TrueType font of (3,1) and (1,0) cmaps that map the code shown to different glyphs, subset
+render_bytes	tests/corpus/optimize/subset-cmaps.pdf	saved	optimizations=SubsetFonts	same
+render_file	tests/corpus/optimize/subset-cmaps.pdf	saved	optimizations=SubsetFonts	same
+# 9.3.1, 8.10.1, 9.9: a form of empty resources shows A in the font its caller set, F1 and then F2; each program keeps A
+render_bytes	tests/corpus/optimize/subset-inherited.pdf	saved	optimizations=SubsetFonts	same
+render_file	tests/corpus/optimize/subset-inherited.pdf	saved	optimizations=SubsetFonts	same
+# 8.6.5.6, 8.9.7, 10.4.2.2: an inline DeviceGray image under a DefaultGray CalGray of gamma 1 turns the grey of the
+#   CalGray
+render_bytes	tests/corpus/optimize/gray-inline-default.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-inline-default.pdf	saved	color_space=Gray	grey~2
+# 7.4.4, 10.4.2.2: color_space=Gray turns a 1.1 file grey, its streams LZW-coded
+render_bytes	tests/corpus/optimize/version-1.1-changed.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/version-1.1-changed.pdf	saved	color_space=Gray	grey~2
+# 7.4.8, 10.4.2: image_quality=75 codes 64 x 64 CMYK samples in flat 8 x 8 blocks as JPEG: each ink is off by at most
+#   1, as each DC step of Annex K at quality 75 is at most 9, 9/16 of a level; red, green and blue, 1 - min(1, ink +
+#   black), by at most 2
+render_bytes	tests/corpus/optimize/images-cmyk.pdf	saved	image_quality=75	same~2
+render_file	tests/corpus/optimize/images-cmyk.pdf	saved	image_quality=75	same~2
+# 8.4.2, 7.8.2, 10.4.2.2: content streams each beginning under the 4,000 states the one before saved turn grey
+render_bytes	tests/corpus/optimize/gray-saved-past-limit.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-saved-past-limit.pdf	saved	color_space=Gray	grey~2
+# 8.10.1, 10.4.2.2: two identical forms, merged or not, each holding the reference to a form whose sc takes the space
+#   its caller set, a red Separation on page 1 and a blue one on page 2, turn grey as each page draws them
+render_bytes	tests/corpus/optimize/gray-held-copies.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-held-copies.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-held-copies.pdf	saved	optimizations=Deduplicate	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-held-copies.pdf	saved	optimizations=Deduplicate	color_space=Gray	grey~2
+# 8.9.5.1, 7.4.9, 11.6.5.2: the flat halves and quadrants of those JPX images' colour, opacity, ICC grey and soft mask
+#   average to themselves in 2 x 2; at 72 dpi a pixel takes one sample before and after, and their edges fall at pixel
+#   50 both times; opacity moved from the data to a soft mask allows one rounding (11.6.5.3)
+render_bytes	tests/corpus/render/image-mask-in-data.pdf	saved	image_resolution=11	same~1
+render_file	tests/corpus/render/image-mask-in-data.pdf	saved	image_resolution=11	same~1
+render_bytes	tests/corpus/render/image-mask-in-data-premultiplied.pdf	saved	image_resolution=11	same~1
+render_file	tests/corpus/render/image-mask-in-data-premultiplied.pdf	saved	image_resolution=11	same~1
+render_bytes	tests/corpus/optimize/images-jpx-icc.pdf	saved	image_resolution=11	same
+render_file	tests/corpus/optimize/images-jpx-icc.pdf	saved	image_resolution=11	same
+render_bytes	tests/corpus/optimize/images-jpx-mask.pdf	saved	image_resolution=11	same
+render_file	tests/corpus/optimize/images-jpx-mask.pdf	saved	image_resolution=11	same
+# ITU-T T.81, B.2.2; 10.4.2.2: so the 65,536 x 1 RGB image turns grey
+render_bytes	tests/corpus/optimize/images-wide.pdf	saved	color_space=Gray	image_quality=75	grey~2
+render_file	tests/corpus/optimize/images-wide.pdf	saved	color_space=Gray	image_quality=75	grey~2
+# 8.6.6.4, 8.6.5.2, 8.6.6.5, 8.6.5.6, 8.9.5.2, 10.4.2.2: color_space=Gray turns grey 1-, 2- and 4-bit images of sparse
+#   noise in a Separation, CalGray, a one-ink DeviceN with Decode [1 0] and DeviceGray under a CalGray DefaultGray
+render_bytes	tests/corpus/optimize/gray-bits.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-bits.pdf	saved	color_space=Gray	grey~2
+# 8.7.3.1, 8.6.5.6, 10.4.2.2: a tiling pattern draws with its own resources, so the red DeviceRGB shading they hold
+#   turns the grey of red, untouched by the page's DefaultRGB
+render_bytes	tests/corpus/optimize/gray-pattern-own.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-pattern-own.pdf	saved	color_space=Gray	grey~2
+# 8.4.2, 10.4.2.2: in a form drawn by the page, where this library saves at most 2,048 states, the q past them is
+#   skipped, so its Q restores the state before the red Separation and 1 sc fills white in DeviceGray: it stays white
+render_bytes	tests/corpus/optimize/gray-saved-deep.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-saved-deep.pdf	saved	color_space=Gray	grey~2
+# 7.3.10, 8.9.5.1, 10.4.2.2: an RGB image of noise whose Width and Height are indirect objects turns grey
+render_bytes	tests/corpus/optimize/gray-indirect-size.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-indirect-size.pdf	saved	color_space=Gray	grey~2
+# 7.3.10, 8.9.6.4, 10.4.2.2: an RGB checkerboard whose black squares an indirect colour key masks turns grey, the blue
+#   under them still showing
+render_bytes	tests/corpus/optimize/gray-indirect-mask.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-indirect-mask.pdf	saved	color_space=Gray	grey~2
+# 11.6.5.3, 8.6.6.4, 10.4.2.2: a Separation image premultiplied by its soft mask over Matte [0], its tint 0 white,
+#   turns grey with a white matte
+render_bytes	tests/corpus/optimize/gray-matte-separation.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-matte-separation.pdf	saved	color_space=Gray	grey~2
+# 8.9.5.2, 10.4.2.2: a 1-bit RGB image of noise turns grey
+render_bytes	tests/corpus/optimize/gray-rgb-1bit.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-rgb-1bit.pdf	saved	color_space=Gray	grey~2
+# 7.3.10, 8.10.1, 10.4.2.2: /Fm 99 65535 R on page 2 refers to no object, past the Size 99, so draws nothing, before
+#   color_space=Gray and after it, though Gray's copy of the form page 2 draws otherwise than page 1 comes first past the
+#   source's objects
+render_bytes	tests/corpus/optimize/gray-past-size.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-past-size.pdf	saved	color_space=Gray	grey~2
+# 7.4.4.1; RFC 1950, 2.2; RFC 1951, 3.2.3: color_space=Gray turns grey CalRGB and rg content whose Flate data
+#   inflates whole but for a wrong Adler-32 checksum, on page 1, or ends after a stored block not marked last, on page
+#   2, as the renderer draws it (7.8.2, 10.4.2.2); and rg and RG content whose stream's F is null, as if absent, on
+#   page 3 (7.3.7, 7.3.8.2)
+render_bytes	tests/corpus/optimize/gray-damaged.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-damaged.pdf	saved	color_space=Gray	grey~2
+# 8.9.5.1, 10.4.2.2: so RGB images whose Width and Height are reals, 16.0 x 16.0 and 65,536.0 x 1.0, turn grey; the
+#   wide one also with image_quality=75, a column more than a JPEG frame holds (ITU-T T.81, B.2.2)
+render_bytes	tests/corpus/optimize/gray-real-sides.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-real-sides.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-real-sides.pdf	saved	color_space=Gray	image_quality=75	grey~2
+render_file	tests/corpus/optimize/gray-real-sides.pdf	saved	color_space=Gray	image_quality=75	grey~2
+# 8.6.5.6, 10.4.2.2: an RGB image and an RGB shading drawn first on page 1, of no Default spaces, then on page 2
+#   under a DefaultRGB CalRGB whose Y is its green, covered there by white, take the grey of DeviceRGB, as first drawn
+render_bytes	tests/corpus/optimize/gray-default-first.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-default-first.pdf	saved	color_space=Gray	grey~2
+# 11.6.5.3, 8.6.6.4, 10.4.2.2: two identical soft masks of Matte [0.2], a DeviceGray image's and a Separation
+#   image's, merged or not, each unblend their own image by the matte colour in its space
+render_bytes	tests/corpus/optimize/gray-matte-shared.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-matte-shared.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-matte-shared.pdf	saved	optimizations=Deduplicate	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-matte-shared.pdf	saved	optimizations=Deduplicate	color_space=Gray	grey~2
+# 8.9.7, 10.4.2.2: an inline RGB image of neutral pixels in a 1.7 file turns grey
+render_bytes	tests/corpus/optimize/gray-inline-ei.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-inline-ei.pdf	saved	color_space=Gray	grey~2
+# 7.8.2, 10.4.2.2: color_space=Gray reads the content streams of a page as one, as the renderer does: a dash array
+#   split between two of them, on page 1, and a TJ array, on page 2; operands at the end of one whose Flate data has a
+#   wrong Adler-32 checksum (RFC 1950, 2.2), which rg takes in the next, on page 3; and an end at q inside an array,
+#   nothing after it drawn, on page 4
+render_bytes	tests/corpus/optimize/gray-joined-streams.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-joined-streams.pdf	saved	color_space=Gray	grey~2
+# 7.8.2, 10.4.2.2: color_space=Gray turns grey an rg whose operands lie in the three content streams before its own,
+#   one a comment, on page 1; that last stream also ends page 2, where its rg takes no operands and blue fills
+render_bytes	tests/corpus/optimize/gray-joined-spans.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-joined-spans.pdf	saved	color_space=Gray	grey~2
+# 8.9.7, 10.4.2.2: in a 1.1 file, which has no FlateDecode (7.4.4.1), color_space=Gray turns grey an inline RGB
+#   image of neutral pixels and a red one whose grey samples, plain and LZW-coded (7.4.4.2), hold white space, E, I
+#   and white space, where a reader that scans for EI ends them; ASCIIHexDecode data (7.4.2) holds no I
+render_bytes	tests/corpus/optimize/gray-inline-codings.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-inline-codings.pdf	saved	color_space=Gray	grey~2
+# 7.2.4, 7.8.2, 10.4.2.2: color_space=Gray turns grey a page whose comment of 200,000 bytes and RG of 200,003
+#   operands, the last three its own, the renderer passes over
+render_bytes	tests/corpus/optimize/gray-operands.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-operands.pdf	saved	color_space=Gray	grey~2
+# 8.6.5.8, 10.4.2.2: color_space=Gray keeps the rendering intent AbsoluteColorimetric of an ICCBased profile whose
+#   media white is D65 (8.6.5.5; ICC.1:2010, 8.3.3, mediaWhitePointTag), made by this project: RI by gs before a
+#   colour and after it (8.4.5), ri after it (8.4.4), an image's Intent (8.9.5.1), gs for an image, and ri for an
+#   inline image (8.9.7), an axial shading (8.7.4.5.3), an Indexed fill and image (8.6.6.3) and a free-form mesh
+#   (8.7.4.5.5), a page each; and ri before an axial shading in DeviceRGB under a DefaultRGB of that profile
+#   (8.6.5.6), given directly: by sh in the Shading dictionary given directly in the resources (7.8.3) of the page,
+#   then of a form begun after it (8.10.1), and as a shading pattern in such a form's Pattern dictionary (8.7.4.2), a
+#   page each
+render_bytes	tests/corpus/optimize/gray-intent.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-intent.pdf	saved	color_space=Gray	grey~2
+# 7.8.3, 8.4.4, 8.6.5.6, 8.6.5.8, 8.10.1, 10.4.2.2: color_space=Gray with Deduplicate turns grey, each as drawn, the
+#   two byte-identical forms of gray-intent.pdf's last page, which paint by sh an axial shading in DeviceRGB under a
+#   DefaultRGB of its ICCBased profile, given directly in their own resources, one after ri AbsoluteColorimetric, one
+#   with the default intent
+render_bytes	tests/corpus/optimize/gray-intent.pdf	saved	optimizations=Deduplicate	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-intent.pdf	saved	optimizations=Deduplicate	color_space=Gray	grey~2
+# 7.7.3.3, 10.4.2.2: color_space=Gray turns grey each of two pages sharing one Contents array in its own CS0, a
+#   Separation whose tint 1 is red (8.6.6.4) and an Indexed space whose entry 1 is green (8.6.6.3)
+render_bytes	tests/corpus/optimize/gray-shared-contents.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-shared-contents.pdf	saved	color_space=Gray	grey~2
+# 8.4.1, 8.6.5.6, 10.4.2.2: color_space=Gray turns grey fills and strokes in the initial colour, DeviceGray 0,
+#   under a DefaultGray Separation whose tint 0 is a green: the page's on page 1, a form's on page 2 (8.10.1)
+render_bytes	tests/corpus/optimize/gray-default-initial.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-default-initial.pdf	saved	color_space=Gray	grey~2
+# 7.8.2, 8.9.7, 10.4.2.2: color_space=Gray turns grey an inline red image whose BI follows three stray operands
+#   ending the content stream before, on page 1, and in its own stream, on page 2
+render_bytes	tests/corpus/optimize/gray-inline-stray.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-inline-stray.pdf	saved	color_space=Gray	grey~2
+# 8.7.3.1, 9.3.1, 9.9: SubsetFonts keeps the glyph A a tiling pattern's cell shows with no Tf in the font F1 the form it
+#   fills in began with, though the form set F2 before; the page shows B in F1
+render_bytes	tests/corpus/optimize/subset-pattern-state.pdf	saved	optimizations=SubsetFonts	same
+render_file	tests/corpus/optimize/subset-pattern-state.pdf	saved	optimizations=SubsetFonts	same
+# 8.7.3.1, 10.4.2.2: color_space=Gray turns grey a coloured tiling pattern's cell stroking with 0.5 SC in DeviceGray,
+#   the stroking space of the page's starting state, though the page set a red Separation before filling with it
+render_bytes	tests/corpus/optimize/gray-pattern-state.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-pattern-state.pdf	saved	color_space=Gray	grey~2
+# 8.6.5.6, 8.10.1, 10.4.2.2: color_space=Gray turns grey each use of a form filling in the colour it is drawn with, the
+#   initial one, then red on page 1, green on page 2, under a DefaultGray Separation whose tint 0 is white: of the page,
+#   not the form's own Resources, on page 1; of the form's on page 2
+render_bytes	tests/corpus/optimize/gray-form-initial.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-form-initial.pdf	saved	color_space=Gray	grey~2
+# 11.6.5.2, 8.6.5.6, 10.4.2.2: color_space=Gray turns grey a fill under an indirect ExtGState's luminosity soft mask
+#   whose DeviceRGB backdrop BC [0.5 0.5 0.5] the page's DefaultRGB, a CalRGB, remaps where gs runs, on page 1, and
+#   under one of BC [1 0 0] given directly in a graphics state given directly in an indirect ExtGState dictionary
+#   (7.8.3), under a CalRGB of gamma 2.2, on page 2
+render_bytes	tests/corpus/optimize/gray-mask-backdrop.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-mask-backdrop.pdf	saved	color_space=Gray	grey~2
+# 8.6.5.8, 8.7.3.3, 10.4.2.2: color_space=Gray keeps the rendering intent AbsoluteColorimetric set after an uncoloured
+#   pattern's colour, in gray-intent.pdf's ICCBased profile whose media white is D65: by ri for a fill (8.4.4), by gs
+#   for a fill (8.4.5) and by ri for a stroke, a page each
+render_bytes	tests/corpus/optimize/gray-pattern-intent.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-pattern-intent.pdf	saved	color_space=Gray	grey~2
+# 7.3.7, 7.8.2, 10.4.2.2: color_space=Gray stops the content where the renderer does: at a dictionary whose key is no
+#   name after 40,000 operands, 80,000 bytes, in one stream on page 1 and over two on page 2; a green fill in the stream
+#   after
+render_bytes	tests/corpus/optimize/gray-long-stop.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-long-stop.pdf	saved	color_space=Gray	grey~2
+# 7.8.2, 10.4.2.2: color_space=Gray turns grey a red re of 65,536 bytes and one of 65,537, its operands 1s and its own
+#   four, in one content stream on pages 1 and 2 and split over two after 30,000 bytes on pages 3 and 4, the end of the
+#   first read as one byte of white space; a blue fill after each
+render_bytes	tests/corpus/optimize/gray-longest.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-longest.pdf	saved	color_space=Gray	grey~2
+# 8.6.5.6, 8.7.3.1, 9.6.4, 10.4.2.2: color_space=Gray turns grey a coloured tiling pattern's cell, on page 1, and a
+#   Type 3 glyph, on page 2, filling in the initial colour, DeviceGray 0, in a form whose DefaultGray, a Separation
+#   whose tint 0 is a mid grey, their own Resources lack
+render_bytes	tests/corpus/optimize/gray-nested-initial.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-nested-initial.pdf	saved	color_space=Gray	grey~2
+# 8.7.4.2, 8.6.5.6, 8.6.5.8, 10.4.2.2: color_space=Gray turns grey shading patterns as painted: in gray-intent.pdf's
+#   ICCBased profile, whose media white is D65, with the intent the page began with though ri set AbsoluteColorimetric
+#   before scn, on page 1, and with the pattern's own ExtGState's RI AbsoluteColorimetric, on page 2; in DeviceRGB
+#   without the page's DefaultRGB, a CalRGB of gamma 2.2, filled in a form whose own Resources have none, on page 3
+render_bytes	tests/corpus/optimize/gray-shading-scope.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-shading-scope.pdf	saved	color_space=Gray	grey~2
+# 8.7.3.1, 9.9: SubsetFonts keeps the glyph A in F1 of a tiling pattern without Resources selected on the page and
+#   filled in a form whose F1 is another font; the page shows C in its F1, the form B in its
+render_bytes	tests/corpus/optimize/subset-pattern-resources.pdf	saved	optimizations=SubsetFonts	same
+render_file	tests/corpus/optimize/subset-pattern-resources.pdf	saved	optimizations=SubsetFonts	same
+# 8.4.5, 11.6.5.2, 9.9: SubsetFonts keeps the glyph A a luminosity soft mask's group shows with no Tf in F1, the font
+#   when gs reaches the ExtGState's SMask, before its Font sets F2
+render_bytes	tests/corpus/optimize/subset-mask-order.pdf	saved	optimizations=SubsetFonts	same
+render_file	tests/corpus/optimize/subset-mask-order.pdf	saved	optimizations=SubsetFonts	same
+# 8.4.5, 11.6.5.2, 8.6.5.8, 10.4.2.2: color_space=Gray turns grey a luminosity soft mask's group filling in
+#   gray-intent.pdf's ICCBased profile with the intent when gs reaches the ExtGState's SMask, before its RI
+#   AbsoluteColorimetric, on page 1; and with AbsoluteColorimetric set by ri (8.4.4) before gs sets a graphics state
+#   given directly in the page's ExtGState dictionary given directly (7.8.3), with such a mask given directly whose
+#   group and backdrop BC are in that profile, on page 2
+render_bytes	tests/corpus/optimize/gray-mask-intent.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-mask-intent.pdf	saved	color_space=Gray	grey~2
+# 7.10.2, 8.6.5.3, 8.7.4.5.3, 10.4.2.2: color_space=Gray turns grey an axial shading pattern in DeviceRGB under the
+#   page's DefaultRGB, a CalRGB of gamma 2.2, from grey 0.4 to 0.9 by an exponential function of N 2
+render_bytes	tests/corpus/optimize/gray-shading-samples.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-shading-samples.pdf	saved	color_space=Gray	grey~2
+# 7.10.3, 8.7.4.5.3, 10.4.2.2: color_space=Gray turns grey an axial shading whose Domain [0.5 1] starts half way its
+#   function of Domain [0 1], red to blue
+render_bytes	tests/corpus/optimize/gray-shading-domain.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-shading-domain.pdf	saved	color_space=Gray	grey~2
+# 8.7.4.5.3 (Table 80), 8.7.4.5.5, 7.10.1, 10.4.2.2: color_space=Gray turns grey shadings whose t runs from 1 down to
+#   0: axial of Domain [1 0] by an exponential function, on page 1, and by a stitching one, on page 2; a free-form mesh
+#   whose Decode maps t from 1 to 0, on page 3
+render_bytes	tests/corpus/optimize/gray-shading-reversed.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-shading-reversed.pdf	saved	color_space=Gray	grey~2
+# 9.6.4, 8.6.5.6, 10.4.2.2: color_space=Gray turns grey a Type 3 glyph beginning with d1, filling in the text colour, in
+#   a font whose Resources' DefaultGray is a Separation whose tint 0 is a mid grey
+render_bytes	tests/corpus/optimize/gray-glyph-d1.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-glyph-d1.pdf	saved	color_space=Gray	grey~2
+# 8.7.4.2, 8.6.5.8, 10.4.2.2: color_space=Gray turns grey a shading pattern in gray-intent.pdf's ICCBased profile, whose
+#   media white is D65, selected on the page, with the intent the page began with, though ri then set
+#   AbsoluteColorimetric before the form that fills with it
+render_bytes	tests/corpus/optimize/gray-shading-parent.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-shading-parent.pdf	saved	color_space=Gray	grey~2
+# 7.7.3.4, 10.4.2.2: color_space=Gray turns grey page-own-parent-packed.pdf, whose page renders under the default
+#   limits, as the renderer does
+render_bytes	tests/corpus/render/page-own-parent-packed.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/render/page-own-parent-packed.pdf	saved	color_space=Gray	grey~2
+# 7.2.3, 7.8.2, 10.4.2.2: color_space=Gray turns grey gray-token-apart.pdf, whose cs follows an f with no white space
+#   between, so that the grey written for it stays apart from the f
+render_bytes	tests/corpus/optimize/gray-token-apart.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-token-apart.pdf	saved	color_space=Gray	grey~2
+# 7.2.3, 7.8.2, 10.4.2.2: color_space=Gray keeps apart the greys it writes with no white space between them in
+#   gray-replacements-apart.pdf: for an rg then a CS and an SC on page 1, an RG then a form whose DefaultGray changes
+#   the fill still initial on page 2, and an operation over 64 KiB then a cs on page 3
+render_bytes	tests/corpus/optimize/gray-replacements-apart.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-replacements-apart.pdf	saved	color_space=Gray	grey~2
+# 8.7.4.2 (Table 76), 11.6.5.2, 9.9: SubsetFonts keeps the glyph B the soft mask of a shading pattern's ExtGState shows
+#   in subset-shading-mask.pdf, whose page shows only A in that font
+render_bytes	tests/corpus/optimize/subset-shading-mask.pdf	saved	optimizations=SubsetFonts	same
+render_file	tests/corpus/optimize/subset-shading-mask.pdf	saved	optimizations=SubsetFonts	same
+# 8.4.5 (Table 57), 9.6.4, 8.6.5.6, 10.4.2.2: color_space=Gray turns grey the d1 glyph of gray-glyph-state-font.pdf's
+#   Type 3 font, which gs sets, its colour, DeviceGray 0, painted through the DefaultGray of the font's resources
+render_bytes	tests/corpus/optimize/gray-glyph-state-font.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-glyph-state-font.pdf	saved	color_space=Gray	grey~2
+# 9.6.4, 8.10.1, 8.6.5.6, 10.4.2.2: color_space=Gray turns grey gray-glyph-form.pdf's image, which a form without
+#   resources of its own draws on the page through the page's DefaultRGB, a CalRGB of gamma 2.2, though a d1 glyph drew
+#   that form first, drawing no image
+render_bytes	tests/corpus/optimize/gray-glyph-form.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-glyph-form.pdf	saved	color_space=Gray	grey~2
+# 11.6.5.2, 8.7.4.2 (Table 76), 8.6.5.6, 7.3.10, 8.11.3.2, 10.4.2.2: color_space=Gray turns grey the backdrop of the
+#   soft mask of a shading pattern's ExtGState in gray-pattern-mask.pdf, of a DeviceRGB group under the page's
+#   DefaultRGB, a CalRGB of gamma 2.2: that ExtGState an indirect object on page 1, that soft mask one on page 2; on
+#   page 4 one whose group a form on page 3 used first, in content an optional content group that is off hides, under
+#   its DefaultRGB, a CalRGB space of a dictionary that is a reference to itself
+render_bytes	tests/corpus/optimize/gray-pattern-mask.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-pattern-mask.pdf	saved	color_space=Gray	grey~2
+# 7.3.10, 7.7.3.3, 7.8.3, 8.7.3.3, 9.6.4, 11.6.5.2, 8.6.5.6, 8.11.3.2, 10.4.2.2: color_space=Gray turns grey gray-chains.pdf, whose
+#   pages reach objects through references to references: page 2 the content array page 1 lists directly, under a
+#   Separation CS0 and an Indexed one; page 4 page 3's content stream, under red and blue; a form without resources
+#   filling in CS0 is drawn on a red page, on a blue page listing it directly and through a chain and drawing the
+#   chain, and on a green page listing only a chain; an uncoloured pattern in an ICCBased space under ri
+#   AbsoluteColorimetric, then listed directly; a Type 3 font's Shading entry, under a CalRGB DefaultRGB; a page's
+#   Resources, whose Separation locks the colour of a form an uncoloured pattern of those resources also draws. A soft
+#   mask's DeviceRGB group is used first on a page whose unused DefaultCMYK is a reference to itself, then, painting
+#   only off the page, under a CalRGB DefaultRGB. Another, showing a glyph of a Type 3 font whose direct Resources paint
+#   by rg, is used first by a form under its DefaultRGB, a reference to itself, drawn only in content an optional
+#   content group that is off hides, then under a CalRGB DefaultRGB
+render_bytes	tests/corpus/optimize/gray-chains.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-chains.pdf	saved	color_space=Gray	grey~2
+# 7.3.10, 8.6.6.3: color_space=Gray turns grey gray-named-spaces.pdf, whose page fills in each of the 50 entries of
+#   its indirect ColorSpace dictionary, all naming one Indexed space of 256 colours
+render_bytes	tests/corpus/optimize/gray-named-spaces.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-named-spaces.pdf	saved	color_space=Gray	grey~2
+# 8.6.8, 8.7.4.2 (Table 76), 11.6.5.2, 9.9: SubsetFonts keeps the glyph B the soft mask of a shading pattern's
+#   ExtGState shows in subset-pattern-sc.pdf, whose page selects that pattern, then gives sc a colour the Pattern space
+#   takes only by scn, and shows only A in that font
+render_bytes	tests/corpus/optimize/subset-pattern-sc.pdf	saved	optimizations=SubsetFonts	same
+render_file	tests/corpus/optimize/subset-pattern-sc.pdf	saved	optimizations=SubsetFonts	same
+# 8.7.3.3, 8.7.4.2 (Table 76), 11.6.5.2, 9.9: SubsetFonts keeps the glyph B the soft mask of a shading pattern's
+#   ExtGState shows in subset-uncoloured-form.pdf, whose form selects that pattern where the page draws it, though the
+#   cell of an uncoloured tiling pattern drew that form first, where colour may not be given and it selects none
+render_bytes	tests/corpus/optimize/subset-uncoloured-form.pdf	saved	optimizations=SubsetFonts	same
+render_file	tests/corpus/optimize/subset-uncoloured-form.pdf	saved	optimizations=SubsetFonts	same
+# 9.6.4, 8.10.1, 10.4.2.2: color_space=Gray turns grey both glyphs, blue and red, of gray-glyph-inherited.pdf's two
+#   Type 3 fonts, which the page sets in turn before drawing one form showing text in the font its caller sets
+render_bytes	tests/corpus/optimize/gray-glyph-inherited.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-glyph-inherited.pdf	saved	color_space=Gray	grey~2
+# 9.6.4, 8.10.1, 8.6.5.6, 10.4.2.2: color_space=Gray turns grey gray-glyph-d1-caller.pdf's d1 glyph, filling in the
+#   initial colour through the DefaultGray of its font's resources, a Separation whose tint 0 is a mid grey, shown by
+#   a form with resources of its own in the font its caller sets: by reference on page 1, given directly on page 2
+render_bytes	tests/corpus/optimize/gray-glyph-d1-caller.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-glyph-d1-caller.pdf	saved	color_space=Gray	grey~2
+# 8.7.4.2 (Table 76), 11.6.5.2, 8.10.1, 9.9: SubsetFonts keeps the glyph B the soft mask of a shading pattern's
+#   ExtGState shows in subset-pattern-inherited.pdf, filled by a form in the pattern its caller selects, though the page
+#   drew that form first in grey and shows only A in that font
+render_bytes	tests/corpus/optimize/subset-pattern-inherited.pdf	saved	optimizations=SubsetFonts	same
+render_file	tests/corpus/optimize/subset-pattern-inherited.pdf	saved	optimizations=SubsetFonts	same
+# 8.6.8, 8.7.3.1, 9.9: SubsetFonts keeps the glyph B the cell of a tiling pattern shows in subset-sc-pattern.pdf, whose
+#   page selects that pattern by sc, which the renderer takes as scn, and shows only A in that font
+render_bytes	tests/corpus/optimize/subset-sc-pattern.pdf	saved	optimizations=SubsetFonts	same
+render_file	tests/corpus/optimize/subset-sc-pattern.pdf	saved	optimizations=SubsetFonts	same
+# 8.7.4.2 (Table 76), 8.6.5.6, 8.10.1, 10.4.2.2: color_space=Gray turns grey the shading pattern of
+#   gray-pattern-inherited.pdf, filled by a form whose DefaultRGB is a CalRGB, in the pattern its caller selects, though
+#   the page drew that form first in grey
+render_bytes	tests/corpus/optimize/gray-pattern-inherited.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-pattern-inherited.pdf	saved	color_space=Gray	grey~2
+# 9.9; TN 5176, 4, 9, 15, 16: SubsetFonts keeps as drawn the glyph of subset-cff-privates.pdf, which calls subroutine
+#   0, though its Top DICT names two Private DICTs, whose subroutines 0 draw different squares
+render_bytes	tests/corpus/optimize/subset-cff-privates.pdf	saved	optimizations=SubsetFonts	same
+render_file	tests/corpus/optimize/subset-cff-privates.pdf	saved	optimizations=SubsetFonts	same
+# 9.6.4, 8.10.1, 8.11.2, 8.11.3.2, 10.4.2.2: color_space=Gray turns grey the red square of hidden-tree-type3-font.pdf,
+#   whose page also draws, under an optional content group that is off, a chain of 20 forms, each but the last setting
+#   by Tf a Type 3 font given directly and drawing the next twice: 2^19 draws of the last
+render_bytes	tests/corpus/optimize/hidden-tree-type3-font.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/hidden-tree-type3-font.pdf	saved	color_space=Gray	grey~2
+# 8.4.5 (Table 57), 9.6.4, 8.11.2, 10.4.2.2: the same for hidden-tree-state-font.pdf, whose forms set that font by an
+#   ExtGState's Font
+render_bytes	tests/corpus/optimize/hidden-tree-state-font.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/hidden-tree-state-font.pdf	saved	color_space=Gray	grey~2
+# 7.7.3.4, 7.8.3, 10.4.2.2: color_space=Gray saves page-parent-chain-deep.pdf, whose page's inherited Resources lie past
+#   the depth limit, where the renderer draws on without them, and the page renders grey
+render_bytes	tests/corpus/render/page-parent-chain-deep.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/render/page-parent-chain-deep.pdf	saved	color_space=Gray	grey~2
+# 8.7.3.3, 8.10.1, 10.4.2.2: color_space=Gray turns grey the red form of gray-locked-first.pdf, which the cell of an
+#   uncoloured tiling pattern, whose colour operators it ignores, draws first and the page then draws directly, both
+#   through one resource dictionary
+render_bytes	tests/corpus/optimize/gray-locked-first.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-locked-first.pdf	saved	color_space=Gray	grey~2
+# 9.6.4, 8.10.1, 10.4.2.2: the same for gray-locked-glyph.pdf, whose form a d1 glyph of a Type 3 font draws first
+render_bytes	tests/corpus/optimize/gray-locked-glyph.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-locked-glyph.pdf	saved	color_space=Gray	grey~2
+# 9.6.4, 8.7.3.3, 10.4.2.2: color_space=Gray turns grey the red d0 glyph of gray-locked-d0.pdf's Type 3 font, which
+#   the cell of an uncoloured tiling pattern shows first, ignoring its colour, and the page then shows directly
+render_bytes	tests/corpus/optimize/gray-locked-d0.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-locked-d0.pdf	saved	color_space=Gray	grey~2
+# 8.9.5 (Table 87), 8.9.6.4, 10.4.2.2: color_space=Gray turns grey the red pixel of gray-key-smask.pdf's RGB image,
+#   which its colour key would mask but its opaque soft mask, overriding the key, shows
+render_bytes	tests/corpus/optimize/gray-key-smask.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-key-smask.pdf	saved	color_space=Gray	grey~2
+# 8.9.6.4, 8.9.7, 10.4.2.2: color_space=Gray keeps gray-inline-key.pdf's inline RGB image's colour key, which the
+#   renderer applies though Table 92 does not list Mask, masking its red pixel: the blue under it still shows
+render_bytes	tests/corpus/optimize/gray-inline-key.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-inline-key.pdf	saved	color_space=Gray	grey~2
+# 8.9.6.4, 8.6.6.3, 10.4.2.2: color_space=Gray keeps the colour key of gray-key-all.pdf's 16 x 17 RGB image masking
+#   its red pixel, though its other pixels take every grey: the blue under it still shows
+render_bytes	tests/corpus/optimize/gray-key-all.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-key-all.pdf	saved	color_space=Gray	grey~2
+# 8.9.5, 10.4.2.2: color_space=Gray leaves unpainted, as the renderer does, the bottom 5 rows of gray-short-image.pdf's
+#   10 x 10 RGB image, whose data ends after 5: the red under them still shows
+render_bytes	tests/corpus/optimize/gray-short-image.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-short-image.pdf	saved	color_space=Gray	grey~2
+# 8.9.5, 7.4.8, 10.4.2.2: the same for gray-short-jpeg.pdf's 400 x 400 RGB JPEG, cut after half its bytes
+render_bytes	tests/corpus/optimize/gray-short-jpeg.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-short-jpeg.pdf	saved	color_space=Gray	grey~2
+# 8.6.8, 8.7.3.3, 8.10.1, 10.4.2.2: color_space=Gray turns grey, as the tint 0.5 of the Separation the page selects, the
+#   0.5 a form of gray-locked-separation.pdf gives by sc without cs, though the cell of an uncoloured tiling pattern,
+#   whose colour operators it ignores, drew that form first
+render_bytes	tests/corpus/optimize/gray-locked-separation.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-locked-separation.pdf	saved	color_space=Gray	grey~2
+# 8.9.6.4, 10.4.2.2: color_space=Gray paints, as the renderer does, the blue pixel of an RGB image whose colour key it
+#   refuses: of 2 pairs, 5 numbers or 1 pair for 3 components, and of 2 pairs on an inline image
+render_bytes	tests/corpus/optimize/gray-key-two.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-key-two.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-key-odd.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-key-odd.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-key-one.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-key-one.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-key-two-inline.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-key-two-inline.pdf	saved	color_space=Gray	grey~2
+# 8.9.5 (Table 87), 7.4.9, 8.9.6.4, 10.4.2.2: color_space=Gray turns grey the red half of gray-key-jpx.pdf's JPX image,
+#   which its colour key names but its opacity in its data (SMaskInData 1), overriding the key, shows
+render_bytes	tests/corpus/optimize/gray-key-jpx.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-key-jpx.pdf	saved	color_space=Gray	grey~2
+# 8.6.8, 10.4.2.2: color_space=Gray keeps, as the renderer does, the red 1 0 0 that a colour operator of one operand,
+#   0.5, after it leaves set on each page of gray-few-operands.pdf: sc in a CalRGB space and in DeviceRGB, scn as the
+#   colour of an uncoloured pattern in [/Pattern /DeviceRGB], SC in a CalRGB space, SCN in DeviceRGB; and on page 6
+#   (8.6.8 Table 73, 7.8.2) the 0.5 grey that g or G of no operand, or g of a string, leaves set after 0.5 g or 0.5 G,
+#   and the black that /DeviceRGB cs sets before a g of no operand, each after red
+render_bytes	tests/corpus/optimize/gray-few-operands.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-few-operands.pdf	saved	color_space=Gray	grey~2
+# 8.7.4.5.3, 7.10.1, 7.10.5, 10.4.2.2: color_space=Gray paints nothing, as the renderer does, for each RGB shading of
+#   gray-function-outputs.pdf whose function gives other than 3 outputs: axial ones of a function of 1, an array of 2
+#   and a function of 4, a free-form mesh's function of 1 and a function-based one's PostScript function of 1; and turns
+#   grey page 6's axial one of a PostScript function whose outputs, waves of 40, 20 and 30 periods from -0.1 to 1.1,
+#   pass 0 and the highs of its Range [0 0.5 0 0.8 0 0.3], which clips them, page 7's of a grey wave of 5 periods and
+#   page 8's of a grey wave of 60 periods, its program nested 33 deep
+render_bytes	tests/corpus/optimize/gray-function-outputs.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-function-outputs.pdf	saved	color_space=Gray	grey~2
+# 8.7.4.5.1 (Table 77), 11.6.5.3, 11.6.5.2, 10.4.2.2: color_space=Gray ignores, as the renderer does, each backdrop of
+#   one number for a space of more on the pages of gray-backdrop-short.pdf: the Background of an axial shading pattern
+#   in DeviceRGB and in DeviceCMYK and of a free-form mesh in DeviceRGB, the Matte of an RGB image's soft mask and the
+#   BC of a luminosity mask whose group is DeviceRGB; on page 6 that Matte of a copy whose SMask is a reference to an
+#   object that is a reference to the soft mask (7.3.10)
+render_bytes	tests/corpus/optimize/gray-backdrop-short.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-backdrop-short.pdf	saved	color_space=Gray	grey~2
+# 8.9.5.2, 8.9.7, 10.4.2.2: color_space=Gray ignores, as the renderer does, the Decode of one pair of an RGB image of
+#   gray-decode-short.pdf: an image XObject on page 1, an inline image on page 2
+render_bytes	tests/corpus/optimize/gray-decode-short.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-decode-short.pdf	saved	color_space=Gray	grey~2
+# 8.6.6.3, 10.4.2.2: color_space=Gray turns grey the Indexed image of gray-indexed-short.pdf, of hival 255 and a lookup
+#   of 2 entries, its samples 0, 1 and 200, past them; and its pages 2 to 4
+render_bytes	tests/corpus/optimize/gray-indexed-short.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-indexed-short.pdf	saved	color_space=Gray	grey~2
+# 8.6.6.3, 10.4.2.2: color_space=Gray turns grey the Indexed image of gray-indexed-short-cmyk.pdf, of a DeviceCMYK
+#   base, hival 255 and a lookup of 2 entries, its samples 0, 1 and 200, past them, which reads as white
+render_bytes	tests/corpus/optimize/gray-indexed-short-cmyk.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-indexed-short-cmyk.pdf	saved	color_space=Gray	grey~2
+# 8.6.6.4, 8.7.4.2, 8.7.4.3, 8.7.4.5.5, 8.9.5, 8.9.7, 10.4.2.2: color_space=Gray paints nothing, as the renderer does,
+#   for what gray-none-drawn.pdf draws over red in a Separation of None: an axial shading by sh and as a pattern, a type
+#   4 mesh without a function, an image XObject and an inline image
+render_bytes	tests/corpus/optimize/gray-none-drawn.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-none-drawn.pdf	saved	color_space=Gray	grey~2
+# 11.6.5.2, 10.4.2.2: color_space=Gray sets no mask, as the renderer does, for the luminosity masks of DeviceRGB groups
+#   of gray-backdrop-refused.pdf whose BC it refuses: one of 33 numbers, and one of 1 number in a mask of its own object
+render_bytes	tests/corpus/optimize/gray-backdrop-refused.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-backdrop-refused.pdf	saved	color_space=Gray	grey~2
+# 8.7.4.5.1 (Table 77), 11.6.5.3, 7.3.10, 10.4.2.2: color_space=Gray reads, as the renderer does, the backdrops of
+#   indirect numbers of gray-backdrop-refs.pdf: the Background 0 0 1 of an axial shading pattern in DeviceRGB, the Matte
+#   1 1 1 of an RGB image's soft mask of half opacity
+render_bytes	tests/corpus/optimize/gray-backdrop-refs.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-backdrop-refs.pdf	saved	color_space=Gray	grey~2
+# 11.6.5.3, 10.4.2.2: color_space=Gray keeps the samples of gray-smask-rgb.pdf's soft mask that names DeviceRGB, which
+#   the renderer reads as one component each
+render_bytes	tests/corpus/optimize/gray-smask-rgb.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-smask-rgb.pdf	saved	color_space=Gray	grey~2
+# 8.6.6.3, 7.3.10, 10.4.2.2: color_space=Gray turns grey the Indexed images of gray-indexed-real.pdf, which the renderer
+#   draws: of hival 1.0, an image XObject and an inline image, and of hival an indirect 1
+render_bytes	tests/corpus/optimize/gray-indexed-real.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-indexed-real.pdf	saved	color_space=Gray	grey~2
+# 8.7.4.5.5, 8.7.4.5.6, 7.3.10, 10.4.2.2: color_space=Gray turns grey the RGB meshes of gray-mesh-decode-refs.pdf whose
+#   Decode holds indirect numbers, which the renderer draws: one of type 4, one of type 5
+render_bytes	tests/corpus/optimize/gray-mesh-decode-refs.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-mesh-decode-refs.pdf	saved	color_space=Gray	grey~2
+# 8.7.4.5.2, 8.7.4.5.3, 8.7.4.5.5, 7.3.10, 10.4.2.2: color_space=Gray turns grey, as the renderer reads them, the RGB
+#   shadings of gray-domain-refs.pdf whose function domain is of indirect numbers: an axial shading's Domain 0 10 of a
+#   calculator function, green to red, a type 1 shading's Domain 0 10 0 10, a type 4 mesh's Decode t pair 0 10
+render_bytes	tests/corpus/optimize/gray-domain-refs.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-domain-refs.pdf	saved	color_space=Gray	grey~2
+# 11.6.5.3, 7.4.9, 10.4.2.2: color_space=Gray leaves unapplied, as the renderer does, the Matte of the half opacity soft
+#   masks of gray-matte-jpx.pdf's JPX images of 3 colours: of 1 number, and of 4
+render_bytes	tests/corpus/optimize/gray-matte-jpx.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-matte-jpx.pdf	saved	color_space=Gray	grey~2
+# 7.3.10, 8.9.5, 11.6.5.2, 10.4.2.2: color_space=Gray turns grey, as the renderer reads them, the colours of
+#   gray-indirect-names.pdf behind names given by reference: an RGB image's Subtype, a luminosity soft mask's S, a
+#   form's Subtype, a shading pattern's PatternType, a tiling pattern's PatternType and PaintType
+render_bytes	tests/corpus/optimize/gray-indirect-names.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-indirect-names.pdf	saved	color_space=Gray	grey~2
+# 8.9.5, 7.4.8, 7.4.9, ITU-T T.81 B.2.2, A.3.3, K.1, 10.4.2.2: color_space=Gray turns grey the images of
+#   gray-jpeg-sides.pdf, which the renderer draws at the size of their data: an RGB JPEG of 200x200 samples whose
+#   dictionary says 100x100, then 200x100; a JPX image of 32x32 whose dictionary says 16x64. The JPEG, at quality 75, is
+#   of flat 8 x 8 blocks, whose only term, 8 times the level, is a multiple of the DC step, 8: coded again grey at its
+#   own quality, each keeps its grey
+render_bytes	tests/corpus/optimize/gray-jpeg-sides.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-jpeg-sides.pdf	saved	color_space=Gray	grey~2
+# 8.9.5, 7.4.8, 7.4.9, ITU-T T.81 A.3.3, K.1, 10.4.2.2: color_space=Gray turns grey the images of gray-jpeg-spaces.pdf,
+#   whose data's colours the renderer draws where the ColorSpace does not fit them: an RGB JPEG labelled DeviceGray,
+#   without a ColorSpace, labelled Indexed; an RGB JPX image labelled DeviceGray. The JPEG, at quality 75, is of flat
+#   8 x 8 blocks, whose only term, 8 times the level, is a multiple of the DC step, 8: coded again grey at its own
+#   quality, each keeps its grey
+render_bytes	tests/corpus/optimize/gray-jpeg-spaces.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-jpeg-spaces.pdf	saved	color_space=Gray	grey~2
+# 11.6.5.3, 8.6.5.3, 8.9.5, 10.4.2.2: color_space=Gray turns grey gray-matte-calrgb.pdf's CalRGB image of gamma 2.2,
+#   premultiplied by its soft mask's alpha against a mid grey Matte, and on page 2 a DeviceRGB one premultiplied
+#   against the Matte (1 1 0) of a soft mask without Subtype
+render_bytes	tests/corpus/optimize/gray-matte-calrgb.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-matte-calrgb.pdf	saved	color_space=Gray	grey~2
+# 8.9.5, 10.4.2.2: color_space=Gray turns grey, as the renderer draws it, gray-short-down.pdf's 30x30 RGB image of data
+#   for 463 pixels and a byte, drawn 10 by 10
+render_bytes	tests/corpus/optimize/gray-short-down.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-short-down.pdf	saved	color_space=Gray	grey~2
+# 8.9.5 (Table 87), 7.4.8, ITU-T T.81 B.2.2: image_resolution=36 keeps, or downsamples at the 8 bits of its frame,
+#   images-jpeg-precision.pdf's 400 x 400 JPEG of one green, Y Cb Cr 150 44 21, whose dictionary says 16 bits, drawn
+#   50 pt square. Coded again at quality 50 or more, DC steps at most 17 (T.81 K.1), Y, Cb and Cr each move under
+#   0.5 + 17 / 16 + 0.5 < 2.1, so each channel under 0.5 + 2.772 x 2.1 < 7
+render_bytes	tests/corpus/optimize/images-jpeg-precision.pdf	saved	image_resolution=36	same~7
+render_file	tests/corpus/optimize/images-jpeg-precision.pdf	saved	image_resolution=36	same~7
+# 8.7.4.5.5 (Table 84), 8.7.4.5.6, 8.7.4.5.7, 8.6.4.4, 8.6.5.3, 8.6.5.4, 8.6.5.6, 8.6.6.4, 7.3.7, 7.10.3, 7.10.5, 10.4.2.2:
+#   color_space=Gray turns grey, as the renderer draws them, gray-mesh-bits.pdf's meshes: on pages 1 to 3 type 4 ones in
+#   DeviceRGB of red, green and blue vertices at 1, 2 and 4 bits a component, whose greys those bits cannot hold; then
+#   ones without a function, whose colours the renderer mixes before turning them grey, so whose grey bends between
+#   vertices: in DeviceCMYK, C = M = Y = K = 0.9 (230 of 255) at the left, white at the right, a type 4 mesh on page 4
+#   and a Coons patch on page 5; type 4 ones in Lab, of corners not on one line, on page 6, and in a Separation whose
+#   tint transform is an exponential function of N 3 on page 7; ones the renderer refuses, drawing nothing: on page 8 a
+#   type 4 one in DeviceRGB of 5 bits a component, on page 9 a type 5 one in DeviceCMYK whose rows of 87,382 vertices
+#   hold 524,292 numbers, past the 524,288 it holds; more whose grey bends: on page 10, under a DefaultRGB of a CalRGB
+#   space of gamma 2.2, a Coons patch in DeviceRGB, a crescent of corners at x 100 and edge control points at x 200, the
+#   top of its Decode, so that inside its edges reach past it; on page 11 a type 5 one in Lab of two rows of three
+#   vertices; on page 12, under that DefaultRGB, a type 4 one in DeviceRGB whose Function is null, so none (7.3.7), of
+#   corners on one line, (255 51 0) + s (-5 2 5) of 255 for s 0, 51, 25 and 13; on page 13, under that DefaultRGB, a
+#   type 5 one in DeviceRGB, 200 by 100, of two rows of six vertices of raw colours (2 v, v, v), v = 0, 10, ..., 110
+#   along the rows, whose R is decoded over [0 0.00000002], so that R moves most raw and least decoded; on page 14 a
+#   type 4 one in DeviceRGB of flags 0 3 3 1 2, red, green, blue, yellow and white at (0 0), (200 0), (0 100), (200 100)
+#   and (300 50), the flags 3 of a first triangle's second and third vertices ignored; on page 15 a type 6 strip in
+#   DeviceRGB of flags 0 1 2 3, the square of corners (100 100) and (200 200), then ones 50 deep on the edge each flag
+#   shares, away from the patch before; on page 16 a type 4 one in a Separation space over DeviceRGB, t 0 at the left to
+#   1 at the right of the page, 200 by 100, whose tint transform, a PostScript function, gives (t t t) but 0.2 grey over
+#   t 0.55 to 0.70, which none of the vertices holds
+render_bytes	tests/corpus/optimize/gray-mesh-bits.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-mesh-bits.pdf	saved	color_space=Gray	grey~2
+# 8.9.5 (Table 87), 7.4.8, ITU-T T.81 B.2.2, A.3.3, K.1, 10.4.2.2: color_space=Gray turns grey the 200 x 200 RGB JPEG
+#   of gray-jpeg-no-sides.pdf, which the renderer draws at the size of its frame, of no Width, of Width -1, of a name
+#   for Height. The JPEG, gray-jpeg-sides.pdf's of quality 75, is of flat 8 x 8 blocks, whose only term, 8 times the
+#   level, is a multiple of the DC step, 8: coded again grey at its own quality, each keeps its grey
+render_bytes	tests/corpus/optimize/gray-jpeg-no-sides.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-jpeg-no-sides.pdf	saved	color_space=Gray	grey~2
+# 8.6.5.6, 11.6.5.3, 7.3.10: color_space=Gray, keeping in colour gray-default-kept.pdf's 16 x 16 RGB image of an
+#   opaque soft mask and data for 8 rows, keeps it drawn through the page's DefaultRGB, a CalRGB of gamma 2.2; so on
+#   page 2 for a copy whose Subtype is an indirect object
+render_bytes	tests/corpus/optimize/gray-default-kept.pdf	saved	color_space=Gray	same~2
+render_file	tests/corpus/optimize/gray-default-kept.pdf	saved	color_space=Gray	same~2
+# 8.9.5: image_resolution=72 keeps image-row-over-cap.pdf's RGB image of 1,500,000 x 1 samples, which the renderer
+#   does not draw: the page stays blue
+render_bytes	tests/corpus/render/image-row-over-cap.pdf	saved	image_resolution=72	same
+render_file	tests/corpus/render/image-row-over-cap.pdf	saved	image_resolution=72	same
+# 7.3.10, 8.11.2.1, 8.11.4.3: Deduplicate keeps apart dedup-ocg-catalog-key.pdf's two optional content groups, alike
+#   but the second off, under a catalog without Type that holds FunctionType: red shows, blue does not
+render_bytes	tests/corpus/optimize/dedup-ocg-catalog-key.pdf	saved	optimizations=Deduplicate	same
+render_file	tests/corpus/optimize/dedup-ocg-catalog-key.pdf	saved	optimizations=Deduplicate	same
+# 8.6.5.5, 8.6.5.6, 8.6.6.4, 8.6.6.5, 11.6.5.3: color_space=Gray, keeping in colour gray-default-kept-alternates.pdf's
+#   16 x 16 images of an opaque soft mask and data for 8 rows, in a Separation, a DeviceN and an ICCBased space of a
+#   profile that cannot be used, each of DeviceRGB as alternate, keeps them drawn through the page's DefaultRGB, a
+#   CalRGB of gamma 2.2
+render_bytes	tests/corpus/optimize/gray-default-kept-alternates.pdf	saved	color_space=Gray	same~2
+render_file	tests/corpus/optimize/gray-default-kept-alternates.pdf	saved	color_space=Gray	same~2
+# 7.8.2, 8.6.5.6, 8.9.7: color_space=Gray, keeping in colour gray-split-default.pdf's inline RGB image whose data
+#   spans the page's two content streams, keeps it drawn through the page's DefaultRGB, a CalRGB of gamma 2.2
+render_bytes	tests/corpus/optimize/gray-split-default.pdf	saved	color_space=Gray	same~2
+render_file	tests/corpus/optimize/gray-split-default.pdf	saved	color_space=Gray	same~2
+# 8.6.6.5, 8.9.5, 8.9.6.4, 8.9.7, 10.4.2.2: color_space=Gray turns grey gray-short-tall.pdf's two images in a DeviceN
+#   space of 32 inks, its tint transform giving R, G and B the first ink, with data for 2 rows of 2 pixels, inline and
+#   2,000,000 rows high on page 1, an XObject with a colour key and 4,000,000 rows high on page 2, drawn as the source
+#   drawn grey: nothing past their data
+render_bytes	tests/corpus/optimize/gray-short-tall.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-short-tall.pdf	saved	color_space=Gray	grey~2
+# 8.9.5, 8.9.7, 10.4.2.2: color_space=Gray turns grey gray-short-inline.pdf's inline 30 x 1000 RGB image with data for
+#   2 rows, drawn 100 x 100, as the source drawn grey
+render_bytes	tests/corpus/optimize/gray-short-inline.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-short-inline.pdf	saved	color_space=Gray	grey~2
+# 7.8.2, 8.6.5.6, 8.9.7: color_space=Gray, keeping in colour gray-split-named.pdf's 2 x 2 inline images whose data spans
+#   each page's two content streams, keeps the named space each is in: Separation, Lab, CalRGB and DeviceRGB
+render_bytes	tests/corpus/optimize/gray-split-named.pdf	saved	color_space=Gray	same~2
+render_file	tests/corpus/optimize/gray-split-named.pdf	saved	color_space=Gray	same~2
+# 7.8.2, 8.7.3.3, 8.9.7: color_space=Gray turns grey gray-split-pattern.pdf's uncoloured tiling pattern filled through
+#   [/Pattern /DeviceRGB] on a page whose 2 x 2 inline image spans its two content streams: its scn takes one grey, so
+#   its pattern space turns [/Pattern /DeviceGray]
+render_bytes	tests/corpus/optimize/gray-split-pattern.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-split-pattern.pdf	saved	color_space=Gray	grey~2
+# 7.4.4.4; ISO/IEC 15948:2004, 9.2: color_space=Gray turns grey gray-sub-rgb.pdf's 200 x 200 RGB image of grey ramps,
+#   Flate of PNG Sub rows, as the source drawn grey
+render_bytes	tests/corpus/optimize/gray-sub-rgb.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-sub-rgb.pdf	saved	color_space=Gray	grey~2
+# 7.3.10, 8.6.6.3, 10.4.2.2: color_space=Gray turns grey gray-shared-indexed.pdf's two images sharing one Indexed
+#   space and gray-shared-spaces.pdf's two pages sharing one ColorSpace dictionary, as the sources drawn grey
+render_bytes	tests/corpus/optimize/gray-shared-indexed.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-shared-indexed.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-shared-spaces.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-shared-spaces.pdf	saved	color_space=Gray	grey~2
+# 14.11.4, 10.4.2.2: color_space=Gray turns grey gray-separation-info.pdf's page, which fills in the Separation space
+#   its SeparationInfo names, as the source drawn grey
+render_bytes	tests/corpus/optimize/gray-separation-info.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-separation-info.pdf	saved	color_space=Gray	grey~2
+# 8.9.7, 8.6.6.3, 8.6.5.6: color_space=Gray turns grey gray-inline-named.pdf's inline images in an Indexed space its
+#   pages' shared ColorSpace dictionary names beside a CalRGB DefaultRGB, page 2's under Perceptual, as the source drawn
+#   grey
+render_bytes	tests/corpus/optimize/gray-inline-named.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-inline-named.pdf	saved	color_space=Gray	grey~2
+# 8.6.5.6, 8.6.6.3: color_space=Gray turns grey gray-shared-indexed-defaults.pdf's two images sharing one Indexed RGB
+#   space, on a page with a CalRGB DefaultRGB and on one without, each as the source drawn grey
+render_bytes	tests/corpus/optimize/gray-shared-indexed-defaults.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-shared-indexed-defaults.pdf	saved	color_space=Gray	grey~2
+# 7.3.10, 8.6.6.3: within decoded_limit=13596 color_space=Gray turns grey gray-shared-limit.pdf's 32 images in Indexed
+#   spaces of 256 colours, the last 11 keeping theirs, as the source drawn grey
+render_bytes	tests/corpus/optimize/gray-shared-limit.pdf	decoded_limit=13596	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-shared-limit.pdf	decoded_limit=13596	saved	color_space=Gray	grey~2
+# 7.8.2, 8.4.2, 8.6.8, 8.10.1: color_space=Gray turns grey gray-colour-repeated.pdf's pages, each drawing one stream
+#   after the grey it sets, then after red: page 1's contents list it twice, page 2's form sets the grey, page 3's form
+#   sets it in q and Q, then again; as the source drawn grey
+render_bytes	tests/corpus/optimize/gray-colour-repeated.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-colour-repeated.pdf	saved	color_space=Gray	grey~2
+# 7.10.5, 8.6.5.3, 8.7.4.5.2: within decoded_limit=16384 color_space=Gray turns grey gray-refine-limit.pdf's
+#   function-based shading in CalRGB, its calculator function sampled on a grid refined as far as the limit allows, as
+#   the source drawn grey
+render_bytes	tests/corpus/optimize/gray-refine-limit.pdf	decoded_limit=16384	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-refine-limit.pdf	decoded_limit=16384	saved	color_space=Gray	grey~2
+# 7.5.7: dedup-padded.pdf's one object stream, holding the page's graphics states, decodes to 100,000 bytes, past
+#   decoded_limit=65536: its render is LimitExceeded
+render_bytes	tests/corpus/optimize/dedup-padded.pdf	decoded_limit=65536	LimitExceeded
+render_file	tests/corpus/optimize/dedup-padded.pdf	decoded_limit=65536	LimitExceeded
+# 8.9.5: image_resolution=144 halves images-resolution-lines.pdf's 1-bit image of 64 x 64 samples at 16 pt, white but
+#   for a black line of 1 sample every 4 in each axis; at 144 dpi each pixel averages 2 x 2 samples, 128 on a line and
+#   64 where two cross, which 8-bit averages of each 2 x 2 draw within 1
+render_bytes	tests/corpus/optimize/images-resolution-lines.pdf	saved	resolution=144	image_resolution=144	same~2
+render_file	tests/corpus/optimize/images-resolution-lines.pdf	saved	resolution=144	image_resolution=144	same~2
+# 7.5.7, 10.4.2.2: color_space=Gray turns grey subset-progress.pdf, whose catalog, the first member of its object
+#   stream, lists 1,100 objects, within decoded_limit=65536, under which its page renders
+render_bytes	tests/corpus/optimize/subset-progress.pdf	decoded_limit=65536	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/subset-progress.pdf	decoded_limit=65536	saved	color_space=Gray	grey~2
+# 7.5.7, 10.4.2.2, 14.3.3: color_space=Gray turns grey subset-progress.pdf within decoded_limit=65536 also once its
+#   Title is set, an edit that leaves its catalog, the first member of its object stream, as it was
+render_bytes	tests/corpus/optimize/subset-progress.pdf	decoded_limit=65536	set_title=x	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/subset-progress.pdf	decoded_limit=65536	set_title=x	saved	color_space=Gray	grey~2
+# 8.9.5, 10.4.2.2: color_space=Gray with image_resolution=144 halves gray-resized-rgb-lines.pdf's 1-bit RGB image of
+#   64 x 64 samples at 16 pt, white but for a blue line, of grey 0.11 x 255, of 1 sample every 4 in each axis; at 144 dpi
+#   each pixel averages 2 x 2 samples, 141.5 on a line and 84.8 where two cross
+render_bytes	tests/corpus/optimize/gray-resized-rgb-lines.pdf	saved	resolution=144	color_space=Gray	image_resolution=144	grey~2
+render_file	tests/corpus/optimize/gray-resized-rgb-lines.pdf	saved	resolution=144	color_space=Gray	image_resolution=144	grey~2
+# 11.6.5.3, 8.6.5.2: color_space=Gray draws as the source drawn grey gray-matte-calgray-kept.pdf's 64 x 64 4-bit CalGray
+#   noise of gamma 1, grey already, premultiplied by its soft mask's opacity 200/255 against Matte [0.5]
+render_bytes	tests/corpus/optimize/gray-matte-calgray-kept.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-matte-calgray-kept.pdf	saved	color_space=Gray	grey~2
+# 11.6.5.3, 8.9.5: color_space=Gray keeps in colour, as it was, gray-matte-short-rgb.pdf's 32 x 32 RGB image with data
+#   for 16 rows, premultiplied by its soft mask's opacity 128/255 against Matte [0.5 0.5 0.5], and that Matte
+render_bytes	tests/corpus/optimize/gray-matte-short-rgb.pdf	saved	color_space=Gray	same~2
+render_file	tests/corpus/optimize/gray-matte-short-rgb.pdf	saved	color_space=Gray	same~2
+# 11.6.5.3, 7.8.3, 10.4.2.2: color_space=Gray draws as the source drawn grey gray-matte-mask-first.pdf, whose pages'
+#   resources list each soft mask before its image: 32 x 32 RGB noise on page 1 and 4-bit CalGray noise of gamma 1 on
+#   page 2, premultiplied by their masks' opacity 160/255 against Matte [0.5 0.5 0.5] and [0.5]
+render_bytes	tests/corpus/optimize/gray-matte-mask-first.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-matte-mask-first.pdf	saved	color_space=Gray	grey~2
+# 7.4.4.4, 8.9.5.1: so resized, its rows of 65,537 columns, one past those the reader predicts, draw as before
+render_bytes	tests/corpus/optimize/images-resolution-wide.pdf	saved	image_resolution=65537	same~2
+render_file	tests/corpus/optimize/images-resolution-wide.pdf	saved	image_resolution=65537	same~2
+# 7.4.4.4, 10.4.2.2: color_space=Gray turns grey gray-wide-rgb.pdf's 65,537 x 64 8-bit DeviceRGB image of identical
+#   rows, its grey rows of 65,537 columns one past those the reader predicts
+render_bytes	tests/corpus/optimize/gray-wide-rgb.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-wide-rgb.pdf	saved	color_space=Gray	grey~2
+# 7.7.3.3, 7.7.3.4, 14.5: part=P with the split options renders page index= of part P as split. Part 0 of page-array.pdf,
+#   split a page a part, its page holding a PieceInfo array of 2,000 numbers, renders at a decoded limit of 131,072 as
+#   the whole file does: a blue lower half, A in red
+render_bytes	tests/corpus/optimize/page-array.pdf	decoded_limit=131072	by=Pages	count=1	part=0	100x100 50,75=0000ff 20,30=ff0000 50,10=ffffff
+render_file	tests/corpus/optimize/page-array.pdf	decoded_limit=131072	by=Pages	count=1	part=0	100x100 50,75=0000ff 20,30=ff0000 50,10=ffffff
+# 10.4.2.2: color_space=Gray turns grey page-array.pdf at a decoded limit of 65,536, at which its page holding an array
+#   of 2,000 numbers renders
+render_bytes	tests/corpus/optimize/page-array.pdf	decoded_limit=65536	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/page-array.pdf	decoded_limit=65536	saved	color_space=Gray	grey~2
+# 9.9: SubsetFonts draws as before subset-never-shown.pdf, whose page's resources list F2 but show no text in it
+render_bytes	tests/corpus/optimize/subset-never-shown.pdf	saved	optimizations=SubsetFonts	same
+render_file	tests/corpus/optimize/subset-never-shown.pdf	saved	optimizations=SubsetFonts	same
+# 7.5.7, 9.4, 12.5.5: room-pages.pdf renders at a decoded limit of 262,144: page 1, which with its 100 annotations of
+#   1,000 bytes lies in one object stream decoding to 101,808 bytes, a blue square and the annotations' green bottom
+#   row; page 2, whose indirect Resources list 600 font names and an image, a red square and A in red
+render_bytes	tests/corpus/optimize/room-pages.pdf	decoded_limit=262144	100x100 25,75=0000ff 50,99=00ff00 75,25=ffffff
+render_file	tests/corpus/optimize/room-pages.pdf	decoded_limit=262144	100x100 25,75=0000ff 50,99=00ff00 75,25=ffffff
+render_bytes	tests/corpus/optimize/room-pages.pdf	decoded_limit=262144	index=1	100x100 30,70=ff0000 20,25=ff0000 90,10=ffffff
+render_file	tests/corpus/optimize/room-pages.pdf	decoded_limit=262144	index=1	100x100 30,70=ff0000 20,25=ff0000 90,10=ffffff
+# 7.5.7, 10.4.2.2: color_space=Gray turns grey room-pages.pdf at a decoded limit of 262,144
+render_bytes	tests/corpus/optimize/room-pages.pdf	decoded_limit=262144	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/room-pages.pdf	decoded_limit=262144	saved	color_space=Gray	grey~2
+# 7.5.7, 7.8.2, 10.4.2.2: and room-contents.pdf, whose page 2's indirect Contents array holds 800 references
+render_bytes	tests/corpus/optimize/room-contents.pdf	decoded_limit=262144	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/room-contents.pdf	decoded_limit=262144	saved	color_space=Gray	grey~2
+# 7.5.7, 7.8.2, 10.4.2.2: and room-contents-string.pdf at a decoded limit of 4,194,304: page 2's indirect Contents
+#   array, in a second object stream, holds a string of 700,000 bytes, which 7.8.2 does not allow, then 800 references,
+#   read while the first, of 4,100,283 bytes decoded, is kept: it fits once that gives way
+render_bytes	tests/corpus/optimize/room-contents-string.pdf	decoded_limit=4194304	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/room-contents-string.pdf	decoded_limit=4194304	saved	color_space=Gray	grey~2
+# 7.5.7, 7.7.3.4, 10.4.2.2: and room-resources.pdf at a decoded limit of 4,194,304: its one object stream, decoding to
+#   4,113,237 bytes, holds page 2's indirect Resources of 1,001 entries and, at its end, page 1's empty ones
+render_bytes	tests/corpus/optimize/room-resources.pdf	decoded_limit=4194304	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/room-resources.pdf	decoded_limit=4194304	saved	color_space=Gray	grey~2
+# 7.7.3.3, 7.7.3.4, 8.6.6.4, 10.4.2.2: color_space=Gray turns grey gray-repeat-inherited.pdf, whose three pages draw one
+#   content stream: page 1 in the red Separation CS0 of its own resources, pages 2 and 3 in the blue one they inherit
+render_bytes	tests/corpus/optimize/gray-repeat-inherited.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-repeat-inherited.pdf	saved	color_space=Gray	grey~2
+# 7.7.3.3, 7.7.3.4, 7.8.2, 8.6.6.4, 10.4.2.2: the same for gray-repeat-inherited-array.pdf, whose pages share one
+#   indirect Contents array of that stream
+render_bytes	tests/corpus/optimize/gray-repeat-inherited-array.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-repeat-inherited-array.pdf	saved	color_space=Gray	grey~2
+# 7.7.3.4, 10.4.2.2: color_space=Gray turns grey gray-deep-shared-chain.pdf, whose page 2's Parent chain runs 156 nodes
+#   into page 1's, which runs 100 to the root, whose Resources name a red Separation CS0: 257 levels above page 2, past
+#   the depth limit of 256, so the renderer draws page 2 without them
+render_bytes	tests/corpus/optimize/gray-deep-shared-chain.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-deep-shared-chain.pdf	saved	color_space=Gray	grey~2
+# 7.7.3.4, 10.4.2.2: and gray-deep-shared-chain-256.pdf, whose page 2's chain runs 155 nodes: the root lies 256 levels
+#   above page 2, within the limit, so page 2 fills in red
+render_bytes	tests/corpus/optimize/gray-deep-shared-chain-256.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-deep-shared-chain-256.pdf	saved	color_space=Gray	grey~2
+# 9.6.4, 8.4.5 (Table 57), 8.6.5.6, 10.4.2.2: color_space=Gray turns grey gray-glyph-d1-state.pdf's d1 glyph, filling in
+#   the initial colour through the DefaultGray of its font's resources, a Separation whose tint 0 is red, shown by a
+#   form with resources of its own in the font given directly in the Font entry of the ExtGState its caller sets by gs
+render_bytes	tests/corpus/optimize/gray-glyph-d1-state.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-glyph-d1-state.pdf	saved	color_space=Gray	grey~2
+# 7.8.3, 7.10.3, 8.6.4.3, 8.6.6.4, 10.4.2.2: color_space=Gray turns grey gray-many-device-spaces.pdf at a decoded
+#   limit of 4,194,304, as rendering it does, filling red and blue in the first and last of the 620 Separation spaces
+#   over DeviceRGB its page's resources name in one dictionary
+render_bytes	tests/corpus/optimize/gray-many-device-spaces.pdf	decoded_limit=4194304	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-many-device-spaces.pdf	decoded_limit=4194304	saved	color_space=Gray	grey~2
+# 7.7.3.3, 7.8.3, 8.6.6.4, 10.4.2.2: color_space=Gray turns grey gray-resources-page-object.pdf, whose two pages fill by
+#   one content stream in the Separation CS0 of their resources: red in page 1's own, blue in page 1's object, which
+#   page 2's Resources entry refers to
+render_bytes	tests/corpus/optimize/gray-resources-page-object.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-resources-page-object.pdf	saved	color_space=Gray	grey~2
+# 7.7.3.3, 7.8.3, 8.6.6.4, 8.10.1, 10.4.2.2: the same for gray-resources-page-object-form.pdf, whose pages choose CS0,
+#   then each draw a form of their resources that fills in it
+render_bytes	tests/corpus/optimize/gray-resources-page-object-form.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-resources-page-object-form.pdf	saved	color_space=Gray	grey~2
+# 7.10.2, 8.6.6.4, 8.10.1, 10.4.2.2: gray-forms-large-tints.pdf renders at a decoded limit of 3,145,728, and
+#   color_space=Gray turns it grey there: its page draws two forms, each filling in a Separation space over DeviceRGB
+#   of its own resources whose sampled tint decodes to 2,400,000 bytes, red at tint 1, then 3,000,000, blue
+render_bytes	tests/corpus/optimize/gray-forms-large-tints.pdf	decoded_limit=3145728	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-forms-large-tints.pdf	decoded_limit=3145728	saved	color_space=Gray	grey~2
+# 7.3.10, 7.8.3, 8.7.4.3, 8.10.1, 10.4.2.2: color_space=Gray, alone as below and with Deduplicate, turns grey page 4 of
+#   gray-shading-category.pdf, which lists two forms, the first never drawn, each with resources whose Shading entry
+#   refers to its own of two identical dictionaries naming /ColorSpace an axial shading in DeviceRGB; the second paints
+#   it by sh
+render_bytes	tests/corpus/optimize/gray-shading-category.pdf	saved	optimizations=Deduplicate	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-shading-category.pdf	saved	optimizations=Deduplicate	color_space=Gray	grey~2
+# 7.8.3, 8.6.5.6, 8.7.2, 8.7.4.2, 8.7.4.5.3, 8.10.1, 10.4.2.2: the same for gray-pattern-category-form.pdf, whose pages
+#   each choose by scn an axial shading in DeviceRGB as a shading pattern given directly in an indirect Pattern
+#   dictionary of their own resources, then draw a form that fills with the colour it inherits: on page 1 without
+#   resources of its own; on page 2 with resources of its own naming no DefaultRGB, so DeviceRGB paints it
+render_bytes	tests/corpus/optimize/gray-pattern-category-form.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-pattern-category-form.pdf	saved	color_space=Gray	grey~2
+# 7.8.3, 8.6.5.6, 8.7.2, 8.7.4.2, 8.10.1, 10.4.2.2: the same for gray-pattern-direct-form.pdf, whose page chooses by
+#   scn such a pattern given directly in the Pattern dictionary given directly in its resources, then draws a form
+#   with resources of its own naming a DefaultRGB of a CalRGB space of gamma 0.5, which paints it, on page 1, and in a
+#   Type 3 glyph on page 2, its font's Resources given directly in place of the page's (9.6.4)
+render_bytes	tests/corpus/optimize/gray-pattern-direct-form.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-pattern-direct-form.pdf	saved	color_space=Gray	grey~2
+# 7.8.3, 8.6.5.6, 8.7.4.3, 8.7.4.5.1 (Table 77), 8.7.4.5.3: color_space=Gray saves gray-kept-shading-unused-patterns.pdf
+#   at a decoded limit of 65,536, as a plain save does, and keeps it as it was: its page paints by sh, under a
+#   DefaultRGB of a CalRGB space of gamma 2.2, an axial shading in DeviceRGB whose Background of one component the
+#   renderer refuses, so it stays in colour, given directly in the Shading dictionary given directly in its resources,
+#   which also list an indirect Pattern dictionary of 300 references no content uses
+render_bytes	tests/corpus/optimize/gray-kept-shading-unused-patterns.pdf	decoded_limit=65536	saved	color_space=Gray	same
+render_file	tests/corpus/optimize/gray-kept-shading-unused-patterns.pdf	decoded_limit=65536	saved	color_space=Gray	same
+# 7.8.3, 7.10.3, 8.6.5.6, 8.7.2, 8.7.4.2, 8.7.4.5.3, 8.10.1: strict, color_space=Gray keeps as it was
+#   gray-pattern-painter-default.pdf, whose axial shading in DeviceRGB, its function x to the power 0.5 over [-1 1], has
+#   no value below 0, where its axis lies left of the page, so it stays in colour: each page chooses by scn a shading
+#   pattern of it given directly in the Pattern dictionary given directly in its resources, on page 1 without
+#   DefaultRGB, on page 2 under one of a CalRGB space of gamma 2.2, then draws a form with resources of its own naming
+#   a DefaultRGB of a CalRGB space of gamma 0.5, which fills with it, so through that DefaultRGB; page 3 as page 2 in a
+#   Type 3 glyph, its font's Resources given directly in place of the page's (9.6.4)
+render_bytes	tests/corpus/optimize/gray-pattern-painter-default.pdf	strict	saved	color_space=Gray	same
+render_file	tests/corpus/optimize/gray-pattern-painter-default.pdf	strict	saved	color_space=Gray	same
+# 7.3.10, 7.10.1, 7.10.3, 7.10.4, 7.10.5, 8.6.4.4, 8.7.2, 8.7.4.2, 8.7.4.5.3, 10.4.2.2: color_space=Gray turns grey
+#   gray-shared-exponential-function.pdf, whose pages paint axial shadings, most sharing a function, in DeviceRGB of
+#   exponential ones, on pages 2 and 11 type 4 ones, on page 12 as shading patterns; on page 13 two in DeviceCMYK
+#   sharing a type 4 function over [0 100], black from 0.2 to 0.25, the second over the Domain [0.15 0.3]; on page 14
+#   six in DeviceRGB over the Domains [0 1] to [0 6]; on pages 15 and 16 one of a stitching of exponential functions
+#   and one of an array of them; on page 17 twenty-five in DeviceCMYK sharing an exponential function, each over the
+#   Domain [0.1 0.6]; on page 18 one of a stitching of two stitchings of exponential functions
+render_bytes	tests/corpus/optimize/gray-shared-exponential-function.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-shared-exponential-function.pdf	saved	color_space=Gray	grey~2
+# 7.8.3, 7.10.5, 8.4.4, 8.6.5.6, 8.6.5.8, 8.7.4.3, 8.7.4.5.3, 10.4.2.2: color_space=Gray turns grey
+#   gray-shading-category.pdf at a decoded limit of 163,840, the least multiple of 4 KiB at which it renders: its page 1
+#   paints by sh, under a DefaultRGB of a CalRGB space of gamma 2.2, an axial shading in DeviceRGB given directly in the
+#   indirect Shading dictionary of its resources, page 2, without DefaultRGB, one named /Type there, and a Type 3 glyph
+#   on page 3, under that DefaultRGB, one named /Type there, its font's Resources given directly (9.6.4); pages 5 and 6,
+#   1 by 1, paint 24 axial shadings in DeviceRGB given directly in a Shading dictionary given directly, each over its
+#   own Domain, sharing one type 4 function of 10,000 operators, page 5 from its own resources, page 6 in a form with
+#   resources of its own, after /Perceptual ri (8.10.1)
+render_bytes	tests/corpus/optimize/gray-shading-category.pdf	decoded_limit=163840	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-shading-category.pdf	decoded_limit=163840	saved	color_space=Gray	grey~2
+# 7.10.1, 7.10.2, 7.10.3, 7.10.4, 7.10.5, 8.6.4.4, 8.6.5.3, 8.6.5.6, 8.7.4.5.2, 8.7.4.5.3, 10.4.2.2: color_space=Gray
+#   turns grey, within 2 at 288 dpi, gray-hard-stops.pdf, whose pages each paint a shading whose colour jumps or bends
+#   between nearby points, axial ones on pages 1 to 13: in DeviceRGB, stitched of two exponential pieces, red to yellow,
+#   then blue to green from 0.5; stitched of six constant ones, red, white, blue, white, green and white, from 0.1, 0.3,
+#   0.5, 0.7 and 0.9; of a PostScript function, blue up to 0.3, yellow after; in a CalRGB space of gamma 1, red to blue
+#   over the Domain [0 2], whose colours lie outside sRGB, clipped, and past 1 outside its range, clamped; then in
+#   DeviceRGB, stitched of twelve constant pieces, black and white in turn, from k/12 + 0.001; of a sampled function of
+#   4,096 samples, black and white in turn every 37; stitched of white, black from 0.501 and white from 0.503, a stripe
+#   narrower than 1/256 of the Domain; stitched of black, mid grey from 0.5009 and white from 0.503; over the Domain
+#   [0 0.0000004], of a sampled function of red, green and blue; of a sampled function of 1,024 samples, red to green,
+#   but blue at sample 733; of a PostScript function, blue from 0.71 to 0.7104, yellow else; under a DefaultRGB of a
+#   CalRGB space of gamma 2.2, of a sampled function of 4,096 samples, red to green; under it, 800 wide, over the Domain
+#   [-0.25 2], of a PostScript function jumping at each seventh; then a function-based one in DeviceCMYK of a PostScript
+#   function, black from x = 0.501 to 0.503, a light cyan else; then axial ones: in DeviceCMYK, of a PostScript function
+#   of cyan rising and black from -1 to 0, within its Range [-1 1], below the space's 0; under the DefaultRGB, over the
+#   Domain [0.333333 0.333334], stitched of red to yellow, then blue to green from its middle; then a type 4 mesh in
+#   DeviceRGB of red, green, blue and yellow corners, of the x Decode [0 0.0000015], under a cm 266,666,667 wide
+#   (8.7.4.5.5); then a type 4 mesh, 400 wide, in an Indexed space of red, green, blue and white, of an index decoded
+#   over [1.5 4.5] from 2.45 at the left to 2.55 at the right, blue up to 2.5, white past it (8.6.6.3); then a type 4
+#   mesh, 200 wide, in a Separation whose tint transform is an exponential function of N 3 from white to
+#   (0.1 0.6 0.2), of 16-bit tints decoded over [-100 100], 1, 0, 0.5 and 0.2 at its corners, all within [0 1]
+#   (8.6.6.4); then page 14's again, its function's FunctionType and Domain indirect objects (7.3.10)
+render_bytes	tests/corpus/optimize/gray-hard-stops.pdf	saved	resolution=288	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-hard-stops.pdf	saved	resolution=288	color_space=Gray	grey~2
+# 7.10.1, 7.10.5, 8.6.5.3, 8.6.5.6, 8.7.4.5.2, 10.4.2.2: color_space=Gray turns grey, within 2 at 288 dpi, the page of
+#   each file, painting, under a DefaultRGB of a CalRGB space of gamma 2.2, a function-based shading in DeviceRGB of a
+#   PostScript function: gray-function-based-jump.pdf's along the page, red right of x = 0.5, blue to cyan up left of
+#   it; gray-function-based-narrow.pdf's over the Domain [0 0.0000015 0 1], scaled by its Matrix to the page, red x y,
+#   green x and blue y
+render_bytes	tests/corpus/optimize/gray-function-based-jump.pdf	saved	resolution=288	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-function-based-jump.pdf	saved	resolution=288	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-function-based-narrow.pdf	saved	resolution=288	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-function-based-narrow.pdf	saved	resolution=288	color_space=Gray	grey~2
+# 7.4.4, 7.10.5, 8.6.5.3, 8.6.5.6, 8.7.4.5.3, 10.4.2.2: color_space=Gray turns grey, at a decoded limit of 81,920,
+#   the least multiple of 4 KiB at which it renders, gray-long-program.pdf, whose page paints, under a DefaultRGB of a
+#   CalRGB space of gamma 2.2, an axial shading in DeviceRGB of a PostScript function, deflated, of a grey wave of 60
+#   periods padded with 2,500 times 1 mul
+render_bytes	tests/corpus/optimize/gray-long-program.pdf	decoded_limit=81920	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-long-program.pdf	decoded_limit=81920	saved	color_space=Gray	grey~2
+# 8.7.4.5.6, 8.6.6.5, 7.10.5, 10.4.2.2: color_space=Gray turns grey, at a decoded limit of 262,144,
+#   gray-mesh-split-limit.pdf, whose page paints a type 5 mesh of 30 x 30 vertices, 1,682 triangles, in a DeviceN space
+#   of three colorants whose tint transform, a PostScript function, squares each after 6 times 0 pop, of (0.75 0.35
+#   0.35) and (0.35 0.35 0.75) in turn, each raised by (7 i + 13 j) mod 97 / 65535, so whose grey bends between vertices
+render_bytes	tests/corpus/optimize/gray-mesh-split-limit.pdf	decoded_limit=262144	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-mesh-split-limit.pdf	decoded_limit=262144	saved	color_space=Gray	grey~2
+# 8.7.4.5.5, 8.6.6.4, 7.10.5, 10.4.2.2: color_space=Gray turns grey, at a decoded limit of 262,144, the 20 by 20 page
+#   of gray-mesh-line-limit.pdf, which paints a type 4 mesh of two triangles in a Separation, 0 at the left, 1 at the
+#   right, whose tint transform, a PostScript function, gives t to the 16th as red, green and blue after 3,600 times 0 pop
+render_bytes	tests/corpus/optimize/gray-mesh-line-limit.pdf	decoded_limit=262144	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-mesh-line-limit.pdf	decoded_limit=262144	saved	color_space=Gray	grey~2
+# 7.3.10, 8.6.6.3, 10.4.2.2: color_space=Gray turns grey the four images of gray-direct-indexed.pdf, each giving
+#   directly an Indexed RGB space of 256 colours, all with one 768-byte lookup
+render_bytes	tests/corpus/optimize/gray-direct-indexed.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-direct-indexed.pdf	saved	color_space=Gray	grey~2
+# 7.3.10, 8.6.6.3, 8.6.6.4, 10.4.2.2: color_space=Gray turns grey the pages of gray-equal-greys.pdf, page 2 filling by
+#   each of four Indexed spaces over Separation spaces whose grey lookups are equal
+render_bytes	tests/corpus/optimize/gray-equal-greys.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-equal-greys.pdf	saved	color_space=Gray	grey~2
+# 7.4.6, 7.5.8: page 1 of room-long-xref-stream.pdf, behind a cross-reference stream of 800,000 entries (4,000,000 bytes
+#   decoded), draws on its left half an 8000 x 15000 1-bit image of 15,000,000 bytes decoded from CCITT Group 4 data, all
+#   white (V0 each row, ITU-T T.6, 2.2.4), black by Decode [1 0]; looked up, then rendered within decoded_limit=16777216
+render_bytes	tests/corpus/optimize/room-long-xref-stream.pdf	decoded_limit=16777216	200x200 50,100=000000 150,100=ffffff
+render_file	tests/corpus/optimize/room-long-xref-stream.pdf	decoded_limit=16777216	200x200 50,100=000000 150,100=ffffff
+# 7.5.7, 7.5.8, 8.4.5: page 2 of room-long-xref-stream.pdf sets with gs an ExtGState whose /Junk is a 4,000,000-byte
+#   string, alone in a Flate object stream, then fills its left half blue; the cross-reference stream page lookups keep
+#   gives way to it within decoded_limit=16777216
+render_bytes	tests/corpus/optimize/room-long-xref-stream.pdf	decoded_limit=16777216	index=1	200x200 50,100=0000ff 150,100=ffffff
+render_file	tests/corpus/optimize/room-long-xref-stream.pdf	decoded_limit=16777216	index=1	200x200 50,100=0000ff 150,100=ffffff

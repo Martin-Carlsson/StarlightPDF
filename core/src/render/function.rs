@@ -1,6 +1,6 @@
 //! Functions of types 0, 2, 3 and 4 (ISO 32000-2:2020, 7.10).
 
-mod calculator;
+pub(crate) mod calculator;
 pub(crate) mod elementary;
 
 use alloc::rc::Rc;

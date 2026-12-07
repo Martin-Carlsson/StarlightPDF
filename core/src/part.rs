@@ -199,7 +199,7 @@ impl Level {
     fn new(objects: Objects<'_>, overlay: &Overlay, id: ObjectId) -> Result<Self, PdfError> {
         let malformed = || objects.malformed();
         let room = usize::try_from(overlay.next().max(objects.size())).unwrap_or(usize::MAX);
-        if let Some((generation, node)) = overlay.get(id.number)? {
+        if let Some((generation, node)) = overlay.get(objects, id.number)? {
             let kids = if generation == id.generation {
                 overlay.entry(objects, &node, b"Kids")?
             } else {
@@ -253,10 +253,43 @@ impl Level {
 impl Leaves {
     /// The pages of the document of `objects` and `overlay`.
     pub(crate) fn new(objects: Objects<'_>, overlay: &Overlay) -> Result<Self, PdfError> {
-        let trailer = Object::Dictionary(overlay.trailer(objects)?);
-        let catalog = overlay.entry(objects, &trailer, b"Root")?;
-        let Some(Object::Reference(top)) = catalog.get(b"Pages") else {
-            return Err(objects.malformed());
+        let held = |root: ObjectId| -> Result<Option<Object>, PdfError> {
+            Ok(overlay
+                .get(objects, root.number)?
+                .map(|(generation, catalog)| {
+                    if generation == root.generation {
+                        catalog
+                    } else {
+                        Object::Null
+                    }
+                }))
+        };
+        let (root, whole) = if let Some(edited) = overlay.edited_trailer() {
+            let trailer = Object::Dictionary(edited);
+            match trailer.get(b"Root") {
+                Some(Object::Reference(id)) => (Some(Value::Reference(id)), held(id)?),
+                _ => (None, Some(overlay.entry(objects, &trailer, b"Root")?)),
+            }
+        } else {
+            let found = objects.get(objects.trailer()?, b"Root")?;
+            let catalog = match found {
+                Some(Value::Reference(id)) => held(id)?,
+                _ => None,
+            };
+            (found, catalog)
+        };
+        let top = if let Some(catalog) = whole {
+            let Some(Object::Reference(top)) = catalog.get(b"Pages") else {
+                return Err(objects.malformed());
+            };
+            top
+        } else {
+            // Read in place, as a render reads it: a catalog can be too large to hold.
+            let catalog = objects.dictionary(root)?;
+            let Some(Value::Reference(top)) = objects.get(catalog, b"Pages")? else {
+                return Err(objects.malformed());
+            };
+            top
         };
         Ok(Self {
             left: overlay.next().max(objects.size()),
@@ -1233,7 +1266,7 @@ impl Part {
         number: u32,
         sequence: &mut Sequences<'view>,
     ) -> Result<Option<(u16, Object)>, PdfError> {
-        if let Some(found) = self.source.get(number)? {
+        if let Some(found) = self.source.get(objects, number)? {
             return Ok(Some(found));
         }
         if number >= self.stored {
@@ -1246,7 +1279,7 @@ impl Part {
         };
         Ok(Some((
             generation,
-            objects.owned_in(ObjectId { generation, number }, sequence)?,
+            objects.owned_in(ObjectId { generation, number }, sequence, None)?,
         )))
     }
 
@@ -1321,7 +1354,7 @@ impl Part {
 
 impl View for Part {
     fn generation(&self, objects: Objects<'_>, number: u32) -> Result<Option<u16>, PdfError> {
-        self.source.fresh(OPERATION)?;
+        self.source.fresh(objects.operation())?;
         if self.locate(number).is_some() {
             return Ok(Some(0));
         }
@@ -1330,12 +1363,14 @@ impl View for Part {
 
     fn object<'view>(
         &'view self,
+        objects: Objects<'view>,
         number: u32,
         edited: Option<(u16, Object)>,
         sequence: &mut Sequences<'view>,
     ) -> Result<Option<(u16, Object)>, PdfError> {
-        self.source.fresh(OPERATION)?;
-        let objects = self.store.objects(OPERATION);
+        self.source.fresh(objects.operation())?;
+        // Rebuilding its pages is not held to the per-object limit.
+        let rebuilding = objects.unchecked();
         let found = match edited {
             Some(own) => Some(own),
             None => match self.locate(number) {
@@ -1344,7 +1379,7 @@ impl View for Part {
                     let node = if let Some(last) = built.as_ref().filter(|last| last.0 == number) {
                         last.1.clone()
                     } else {
-                        let made = self.node(objects, level, index)?;
+                        let made = self.node(rebuilding, level, index)?;
                         *built = Some((number, made.clone()));
                         made
                     };
@@ -1355,6 +1390,9 @@ impl View for Part {
                     .source
                     .generation(objects, number)?
                     .map(|generation| (generation, Object::Null)),
+                None if self.position(number).is_some() => {
+                    self.raw(rebuilding, number, sequence)?
+                }
                 None => self.raw(objects, number, sequence)?,
             },
         };
@@ -1362,10 +1400,37 @@ impl View for Part {
             return Ok(None);
         };
         let object = match self.position(number) {
-            Some(at) => self.page(objects, read, at)?,
+            Some(at) => self.page(rebuilding, read, at)?,
             None => read,
         };
-        Ok(Some((generation, self.clean(objects, object)?)))
+        Ok(Some((generation, self.clean(rebuilding, object)?)))
+    }
+
+    #[cfg(feature = "rendering")]
+    fn referred(
+        &self,
+        objects: Objects<'_>,
+        id: ObjectId,
+        edited: Option<(u16, Object)>,
+    ) -> Result<Option<ObjectId>, PdfError> {
+        let number = id.number;
+        // The source's, as it is but where it refers to a page outside.
+        if edited.is_none()
+            && self.locate(number).is_none()
+            && self.position(number).is_none()
+            && !self.outside(number)
+        {
+            self.source.fresh(objects.operation())?;
+            let next = self.source.referred(objects, id)?;
+            return Ok(next.filter(|found| !self.outside(found.number)));
+        }
+        let found = self.object(objects, number, edited, &mut Sequences::default())?;
+        Ok(match found {
+            Some((generation, Object::Reference(next))) if generation == id.generation => {
+                Some(next)
+            }
+            Some(_) | None => None,
+        })
     }
 }
 
@@ -1515,7 +1580,7 @@ fn slot(index: &mut [u32], number: u32) -> Option<&mut u32> {
 /// Whether `id` of the document of `objects` and `overlay` is a page tree node, else a page, and
 /// whether a page has annotations or actions, read without its kids (ISO 32000-2:2020, 7.7.3).
 fn kind(objects: Objects<'_>, overlay: &Overlay, id: ObjectId) -> Result<(bool, bool), PdfError> {
-    if let Some((generation, object)) = overlay.get(id.number)? {
+    if let Some((generation, object)) = overlay.get(objects, id.number)? {
         if generation != id.generation || !matches!(object, Object::Dictionary(_)) {
             return Err(objects.malformed());
         }

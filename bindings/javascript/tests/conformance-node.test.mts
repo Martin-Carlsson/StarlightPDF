@@ -1,49 +1,13 @@
-// The conformance suite in Node.js, a browser worker and a page's main thread, and its runner.
+// The conformance suite in Node.js, and its runner.
 import { deepEqual } from "node:assert/strict";
-import { readdir, readFile } from "node:fs/promises";
-import { join } from "node:path";
 import { test } from "node:test";
-import type { Api } from "./api.mts";
-import { browse, corpus, installed, ROOT, scenario } from "./harness.mts";
-import { run, type Environment } from "./runner.mjs";
-
-const DIR = join(ROOT, "tests", "conformance");
-
-/** Every suite file's name. */
-async function names(): Promise<string[]> {
-  return (await readdir(DIR)).filter((name) => name.endsWith(".tsv")).sort();
-}
-
-/** Every suite, named. */
-async function suites(): Promise<(readonly [string, string])[]> {
-  return Promise.all((await names()).map(async (name) => [name, await readFile(join(DIR, name), "utf8")] as const));
-}
-
-/** Case files from disk; `*_file` takes their bytes, standing in for a path source, so an unreadable file is `Io`. */
-function node(api: Api): Environment {
-  return {
-    bytes: corpus,
-    file: async (path) => {
-      const bytes = await corpus(path).catch(() => undefined);
-      return bytes === undefined ? "Io" : api.Source.fromBytes(bytes);
-    },
-  };
-}
+import { node, suites } from "./conformance.mts";
+import { installed } from "./harness.mts";
+import { run } from "./runner.mjs";
 
 test("conformance passes in Node.js", async () => {
   const { api } = await installed();
   deepEqual(await run(api, node(api), await suites()), []);
-});
-
-test("conformance passes inside a browser worker", async () => {
-  const browsed = await browse(await installed(), scenario("worker", ["conformance", await names()]));
-  deepEqual(browsed.result, { failures: [], instances: 1 });
-});
-
-test("conformance passes on a browser main thread", async () => {
-  const browsed = await browse(await installed(), scenario("conformance", await names()));
-  // No instance on the main thread: the core runs in a worker the package starts.
-  deepEqual(browsed.result, { failures: [], instances: 0 });
 });
 
 test("the conformance runner reports as the other runners do", async (context) => {
@@ -92,5 +56,14 @@ test("the conformance runner reports as the other runners do", async (context) =
   });
   await context.test("a CR LF suite passes as its LF form does", async () => {
     deepEqual(await check(["s.tsv", "# c\r\nheader_version\ttests/corpus/header/version-1.7.pdf\t1.7\r\n"]), []);
+  });
+  const saved = "render_bytes\ttests/corpus/optimize/objects.pdf\tsaved\toptimizations=ObjectStreams";
+  await context.test("a saved render case expecting an error code fails when the save succeeds", async () => {
+    deepEqual(await check(["s.tsv", `${saved}\tLimitExceeded\n`]), [
+      "s.tsv:1: render_bytes: expected 'LimitExceeded', got 'same'",
+    ]);
+  });
+  await context.test("a saved render case with a malformed expected value fails", async () => {
+    deepEqual(await check(["s.tsv", `${saved}\tsmae\n`]), ["s.tsv:1: render_bytes: bad expected value 'smae'"]);
   });
 });

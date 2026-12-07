@@ -3,6 +3,8 @@
 mod gradient;
 mod mesh;
 
+pub(crate) use mesh::{NET, decode as mesh_decode, widths};
+
 use alloc::rc::Rc;
 
 use crate::PdfError;
@@ -25,7 +27,7 @@ const HALF: Fixed = Fixed::from_bits(0x8000_0000);
 const RAMP: usize = 4096;
 
 /// The last entry of a ramp.
-const RAMP_LAST: i64 = 4095;
+pub(crate) const RAMP_LAST: i64 = 4095;
 
 /// Work of a ramp made.
 const RAMP_WORK: u64 = 256;
@@ -89,7 +91,7 @@ impl Common<'_> {
             return Ok(None);
         }
         let function = Function::read(job, &value)?;
-        if function.inputs() != inputs || function.outputs() != self.space.components() {
+        if !fits(&function, inputs, &self.space) {
             return Err(job.objects.malformed());
         }
         // Counted while the shading draws.
@@ -153,10 +155,7 @@ impl Ramp {
         if let Some(found) = self.colours.get(index).copied().flatten() {
             return Ok(found);
         }
-        let [from, to] = self.ends.map(|end| i128::from(end.bits()));
-        let way = to.saturating_sub(from).saturating_mul(i128::from(step));
-        let moved = quotient(way, i128::from(RAMP_LAST)).unwrap_or_default();
-        let input = Fixed::from_bits(saturated(from.saturating_add(moved)));
+        let input = ramp_input(self.ends, step);
         self.function.evaluate(job, &[input], &mut self.values)?;
         let found = self.space.rgb(job, &self.values, self.intent)?;
         if let Some(slot) = self.colours.get_mut(index) {
@@ -212,23 +211,44 @@ impl Steps {
 
 /// The background of a shading in `common` (8.7.4.3); none without one.
 fn background(job: &Job<'_>, common: &Common<'_>) -> Result<Option<[u16; 3]>, PdfError> {
-    let items = data::array(
-        job,
-        common.owner.value(),
-        b"Background",
-        common.space.components(),
-    )?;
+    let Some(values) = background_values(job, common.owner.value(), &common.space)? else {
+        return Ok(None);
+    };
+    common.space.rgb(job, &values, common.intent).map(Some)
+}
+
+/// The input at entry `step` of a ramp from one of `ends` to the other, where it takes its colour.
+pub(crate) fn ramp_input(ends: [Fixed; 2], step: i64) -> Fixed {
+    let [from, to] = ends.map(|end| i128::from(end.bits()));
+    let way = to.saturating_sub(from).saturating_mul(i128::from(step));
+    let moved = quotient(way, i128::from(RAMP_LAST)).unwrap_or_default();
+    Fixed::from_bits(saturated(from.saturating_add(moved)))
+}
+
+/// The values of the `Background` of the shading `owner` in `space` (8.7.4.3); none without one.
+pub(crate) fn background_values(
+    job: &Job<'_>,
+    owner: &Object,
+    space: &Space,
+) -> Result<Option<Vec<Fixed>>, PdfError> {
+    let items = data::array(job, owner, b"Background", space.components())?;
     if items.is_empty() {
         return Ok(None);
     }
-    if items.len() != common.space.components() {
+    if items.len() != space.components() {
         return Err(job.objects.malformed());
     }
-    let values = items
+    items
         .iter()
         .map(|item| Fixed::from_object(item.value()).ok_or_else(|| job.objects.malformed()))
-        .collect::<Result<Vec<_>, _>>()?;
-    common.space.rgb(job, &values, common.intent).map(Some)
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
+}
+
+/// Whether `function` takes `inputs` and gives a value for each component of `space`, as a
+/// shading's must (8.7.4.5.1).
+pub(crate) const fn fits(function: &Function, inputs: usize, space: &Space) -> bool {
+    function.inputs() == inputs && function.outputs() == space.components()
 }
 
 /// Paints the clip with `shading`, for `sh`.

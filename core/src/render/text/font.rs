@@ -17,6 +17,7 @@ use crate::render::lent::{Clear, Yielding};
 use crate::render::path::Path;
 use crate::render::text::cmap::{Cmap, RANGE, Ranges};
 use crate::render::text::type3::Procedures;
+use crate::store::SLOT;
 use crate::{ErrorCode, PdfError};
 
 /// The most items of `Differences` that mean something: each code once, with a number before it.
@@ -112,6 +113,8 @@ pub(super) struct Encoding {
 
 /// A font as text uses it.
 pub(crate) struct Font {
+    /// The number of its dictionary; none for one given directly.
+    number: Option<u32>,
     /// Its program; none is embedded, or it cannot be used.
     program: Option<Rc<Embedded>>,
     /// What its dictionary gives.
@@ -137,6 +140,9 @@ struct Tables {
     descriptor: Option<Object>,
     /// A program is embedded.
     embedded: bool,
+    /// The encoding of a simple TrueType font with a program, read only for
+    /// `Font::alternates`.
+    encoding: Option<Encoding>,
     /// That program's stream.
     file: Option<ObjectId>,
     /// Each code's glyph; none is blank by its name, or a name that cannot be resolved (9.6.5.4).
@@ -380,6 +386,17 @@ impl Composite {
 }
 
 impl Encoding {
+    /// The bytes it holds.
+    fn bytes(&self) -> u64 {
+        let names = self
+            .changed
+            .iter()
+            .flatten()
+            .fold(0_usize, |sum, name| sum.saturating_add(name.capacity()));
+        let slots = self.changed.capacity().saturating_mul(SLOT);
+        u64::try_from(slots.saturating_add(names)).unwrap_or(u64::MAX)
+    }
+
     /// The name of `code`.
     pub(super) fn name(&self, code: u8) -> Option<&[u8]> {
         let changed = self
@@ -456,6 +473,52 @@ impl Encoding {
 }
 
 impl Font {
+    /// Beside the glyph of `code` that [`Font::glyph`] gives, those a viewer may choose for it in
+    /// a simple TrueType font (9.6.5.4).
+    pub(crate) fn alternates(&self, code: &Code) -> Vec<u32> {
+        let (Some(encoding), Some(embedded), Ok(byte)) = (
+            self.tables.encoding.as_ref(),
+            self.program.as_deref(),
+            u8::try_from(code.selector),
+        ) else {
+            return Vec::new();
+        };
+        let name = encoding
+            .name(byte)
+            .or_else(|| Base::Standard.glyph_name(byte));
+        embedded.program.choices(name, byte)
+    }
+
+    /// The bytes it holds, as counted while alive: what its dictionary gives, its program and a
+    /// Type 3 font's resources (9.6.4).
+    pub(crate) fn bytes(&self) -> u64 {
+        let program = self
+            .program
+            .as_ref()
+            .map_or(0, |embedded| embedded.program.held());
+        let resources = self
+            .tables
+            .procedures
+            .as_ref()
+            .and_then(Procedures::resources)
+            .map_or(0, |found| data::size(found.value()));
+        self.tables
+            .bytes()
+            .saturating_add(program)
+            .saturating_add(resources)
+    }
+
+    /// The glyph of `program` that `code` selects; none is blank or cannot be resolved.
+    fn chosen(&self, program: &Program, code: &Code) -> Option<u32> {
+        self.tables.composite.as_ref().map_or_else(
+            || {
+                let index = usize::try_from(code.selector).unwrap_or(usize::MAX);
+                self.tables.glyphs.get(index).copied().flatten()
+            },
+            |composite| Some(composite.glyph(program, code.selector)),
+        )
+    }
+
     /// The unit of advances, in text space: thousandths, or one for Type 3.
     pub(crate) fn divisor(&self) -> Fixed {
         if self.tables.procedures.is_some() {
@@ -479,6 +542,18 @@ impl Font {
         }
         let [_, bottom, _, top] = bounds(job, descriptor.value())?.unwrap_or_default();
         Ok([bottom, top].map(|value| value.over(THOUSAND).unwrap_or_default()))
+    }
+
+    /// The number of the stream of the program it lists.
+    pub(crate) fn file(&self) -> Option<u32> {
+        self.tables.file.map(|id| id.number)
+    }
+
+    /// The number of the stream of its program and the glyph `code` selects there, none being
+    /// blank; none when no program can be used.
+    pub(crate) fn glyph(&self, code: &Code) -> Option<(u32, Option<u32>)> {
+        let embedded = self.program.as_deref()?;
+        Some((embedded.number?, self.chosen(&embedded.program, code)))
     }
 
     /// Whether the glyph of `code` marks nothing by its name.
@@ -535,6 +610,11 @@ impl Font {
         }))
     }
 
+    /// The number of its dictionary; none for one given directly.
+    pub(crate) const fn number(&self) -> Option<u32> {
+        self.number
+    }
+
     /// The outline of the glyph `code` selects and its map to text space; none marks nothing.
     pub(crate) fn outline(
         &self,
@@ -546,14 +626,7 @@ impl Font {
             return Ok(None);
         };
         let program = &embedded.program;
-        let glyph = self.tables.composite.as_ref().map_or_else(
-            || {
-                let index = usize::try_from(code.selector).unwrap_or(usize::MAX);
-                self.tables.glyphs.get(index).copied().flatten()
-            },
-            |composite| Some(composite.glyph(program, code.selector)),
-        );
-        let Some(chosen) = glyph else {
+        let Some(chosen) = self.chosen(program, code) else {
             if !self.is_blank(code) {
                 job.warn("9.6.5.4", "a glyph name cannot be resolved")?;
             }
@@ -636,6 +709,7 @@ impl Tables {
             .saturating_add(composite)
             .saturating_add(procedures)
             .saturating_add(self.descriptor.as_ref().map_or(0, data::size))
+            .saturating_add(self.encoding.as_ref().map_or(0, Encoding::bytes))
     }
 }
 
@@ -802,7 +876,11 @@ pub(super) fn load(run: &mut Run<'_, '_>, font: &Resolved) -> Result<Rc<Font>, P
             }
             None => None,
         };
-        return Ok(Rc::new(Font { program, tables }));
+        return Ok(Rc::new(Font {
+            number: key,
+            program,
+            tables,
+        }));
     }
     let owner = font.value();
     if !matches!(owner, Object::Dictionary(_)) {
@@ -825,7 +903,11 @@ pub(super) fn load(run: &mut Run<'_, '_>, font: &Resolved) -> Result<Rc<Font>, P
             .entries_mut()
             .put(number, Rc::clone(&tables), size);
     }
-    Ok(Rc::new(Font { program, tables }))
+    Ok(Rc::new(Font {
+        number: key,
+        program,
+        tables,
+    }))
 }
 
 /// What the font `owner` gives, its program, and whether that can be found again.
@@ -976,6 +1058,7 @@ fn simple(
                 *slot = notdef;
             }
         }
+        tables.encoding = Some(encoding);
     }
     Ok(())
 }

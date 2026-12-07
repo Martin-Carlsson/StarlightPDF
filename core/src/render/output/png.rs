@@ -1,11 +1,11 @@
 //! PNG output (PNG, W3C, third edition).
 
 use crate::PdfError;
+use crate::deflate::{Deflate, word};
 use crate::output::Sink;
 use crate::raster::png::crc;
 use crate::render::OPERATION;
-use crate::render::output::deflate::Deflate;
-use crate::render::output::{BLOCK, Format, Settings, buffer, channels, word};
+use crate::render::output::{BLOCK, Format, Settings, buffer, channels};
 
 /// An IDAT chunk before its data, the length still to be set.
 const IDAT: [u8; 8] = *b"\0\0\0\0IDAT";

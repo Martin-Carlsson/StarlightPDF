@@ -484,11 +484,7 @@ fn replayed(
         return Ok(());
     }
     let parent = &*pattern.parent;
-    let mut state = State::new(matrix, area);
-    parent.hand_down(&mut state);
-    if let Some(color) = pattern.color {
-        (state.fill, state.stroke) = (Fill::Solid(color), Fill::Solid(color));
-    }
+    let state = starting(parent, pattern.color, (matrix, area));
     let mut inner = Run {
         // The parent's, as its colour may be a pattern that is also being painted further in.
         active: run.active.get(..parent.active).unwrap_or_default().to_vec(),
@@ -577,6 +573,21 @@ fn parted(
         top = bottom;
     }
     Ok(())
+}
+
+/// The state a cell begins with under `matrix`, clipped to `area`: the one the stream that
+/// selected its pattern began with, `color` filling and stroking where uncoloured (8.7.3.1).
+pub(crate) fn starting(
+    parent: &Parent,
+    color: Option<[u16; 3]>,
+    (matrix, area): (Matrix, Area),
+) -> State {
+    let mut state = State::new(matrix, area);
+    parent.hand_down(&mut state);
+    if let Some(found) = color {
+        (state.fill, state.stroke) = (Fill::Solid(found), Fill::Solid(found));
+    }
+    state
 }
 
 /// Paints `shape` with `pattern`, as one object.

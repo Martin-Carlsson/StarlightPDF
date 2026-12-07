@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 
 use pyo3::create_exception;
-use pyo3::exceptions::{PyException, PyRuntimeError, PyTypeError, PyValueError};
+use pyo3::exceptions::{PyException, PyOverflowError, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedBytes;
 use pyo3::types::{PyBytes, PyDict, PyList, PyNone, PyTuple};
@@ -1036,7 +1036,11 @@ impl Document {
             .get::<Option<String>>("color_space", None)?
             .map(|space| value(&COLOR_SPACES, &space))
             .transpose()?;
-        options.image_quality = given.get("image_quality", None)?;
+        options.image_quality = given
+            .get::<Option<Bound<'_, PyAny>>>("image_quality", None)?
+            .as_ref()
+            .map(quality)
+            .transpose()?;
         options.image_resolution = given.get("image_resolution", None)?;
         options.mode = value(&SAVE_MODES, &given.get("mode", String::from("Rewrite"))?)?;
         options.optimizations = values(&OPTIMIZATIONS, &given.get("optimizations", Vec::new())?)?;
@@ -1200,6 +1204,16 @@ fn pdf_error(
             .and_then(|()| value.setattr("object_number", object_number))
             .and_then(|()| value.setattr("io_cause", cause))
             .map_or_else(|failure| failure, |()| raised)
+    })
+}
+
+/// `given` as a `u8`; 0, which the core refuses, for an integer a `u8` can't hold.
+fn quality(given: &Bound<'_, PyAny>) -> PyResult<u8> {
+    given.extract::<u8>().or_else(|error| {
+        error
+            .is_instance_of::<PyOverflowError>(given.py())
+            .then_some(0)
+            .ok_or(error)
     })
 }
 
