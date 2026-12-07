@@ -60,9 +60,12 @@ save_bytes	tests/corpus/page-count/one-page.pdf	image_resolution=0	InvalidArgume
 save_file	tests/corpus/page-count/one-page.pdf	image_resolution=0	InvalidArgument
 save_bytes	tests/corpus/page-count/one-page.pdf	optimizations=Linearize	image_quality=0	InvalidArgument
 save_file	tests/corpus/page-count/one-page.pdf	optimizations=Linearize	image_quality=0	InvalidArgument
-# read=size: no-larger when the save writes no more bytes than one with the defaults, else larger by N. read=layout:
+# read=size: no-larger when the save writes no more bytes than one with the defaults, else larger by N; no-larger-than-plain
+#   when it writes no more than one with the same options but color_space, else larger than plain by N. read=layout:
 #   top=K packed=M xref=table|stream: the objects at the top level, those its object streams hold, inflated by the runner,
-#   and the kind of the cross-reference section startxref names (7.5.4, 7.5.7, 7.5.8).
+#   and the kind of the cross-reference section startxref names (7.5.4, 7.5.7, 7.5.8). read=warnings: within-render when
+#   each warning the save records, by clause and message, is one a render of every page of the file opened again records,
+#   else the clauses of those it does not.
 # Each option on a page with little to gain, where its own overhead could outweigh it, writes no more
 save_bytes	tests/corpus/page-count/one-page.pdf	optimizations=CompressStreams	read=size	no-larger
 save_file	tests/corpus/page-count/one-page.pdf	optimizations=CompressStreams	read=size	no-larger
@@ -110,6 +113,84 @@ save_file	tests/corpus/optimize/gray.pdf	color_space=Gray	read=size	no-larger
 #   [0 10000] from black to a colour whose grey ends in 5 at the third decimal: a grey exponential of 7 decimals holds
 save_bytes	tests/corpus/optimize/gray-function.pdf	color_space=Gray	read=size	no-larger
 save_file	tests/corpus/optimize/gray-function.pdf	color_space=Gray	read=size	no-larger
+# 7.10.5, 8.7.4.5.3, 10.4.2.2: color_space=Gray saves gray-fn-limits.pdf, whose 90 axial shadings, each drawn in a square
+#   of 1 point, share one Type 4 function of 15,800 sines in CalRGB over Domains of their own, which a render draws
+save_bytes	tests/corpus/optimize/gray-fn-limits.pdf	color_space=Gray	ok
+save_file	tests/corpus/optimize/gray-fn-limits.pdf	color_space=Gray	ok
+# 7.10.5, 8.7.4.5.3, 10.4.2.2: and gray-fn-limits-cmyk.pdf and gray-fn-limits-cmyk-sin.pdf, laid out alike in DeviceCMYK,
+#   sharing a program of 10,000 pushes and pops that cannot fail, and one of 16,000 sines copied by index
+save_bytes	tests/corpus/optimize/gray-fn-limits-cmyk.pdf	color_space=Gray	ok
+save_file	tests/corpus/optimize/gray-fn-limits-cmyk.pdf	color_space=Gray	ok
+save_bytes	tests/corpus/optimize/gray-fn-limits-cmyk-sin.pdf	color_space=Gray	ok
+save_file	tests/corpus/optimize/gray-fn-limits-cmyk-sin.pdf	color_space=Gray	ok
+# 7.10.5, 8.7.4.5.2, 8.7.4.5.3, 10.4.2.2: laid out alike, programs of 15,000 sines after a square root: of the input,
+#   which never fails, in gray-fn-limits-cmyk-sqrt.pdf; of 1.5 less it, failing past 1.5 where no shading is drawn, in
+#   gray-fn-limits-cmyk-fails.pdf; and that of the first input in gray-fn-limits-type1.pdf's 90 Type 1 shadings
+save_bytes	tests/corpus/optimize/gray-fn-limits-cmyk-sqrt.pdf	color_space=Gray	ok
+save_file	tests/corpus/optimize/gray-fn-limits-cmyk-sqrt.pdf	color_space=Gray	ok
+save_bytes	tests/corpus/optimize/gray-fn-limits-cmyk-fails.pdf	color_space=Gray	ok
+save_file	tests/corpus/optimize/gray-fn-limits-cmyk-fails.pdf	color_space=Gray	ok
+save_bytes	tests/corpus/optimize/gray-fn-limits-type1.pdf	color_space=Gray	ok
+save_file	tests/corpus/optimize/gray-fn-limits-type1.pdf	color_space=Gray	ok
+# 7.10.5, 8.7.4.5.3, 10.4.2.2: and gray-fn-limits-distinct.pdf, laid out alike, each axial shading of its own DeviceCMYK
+#   program of 1,000 sines after a square root failing past 1.5, where none is drawn
+save_bytes	tests/corpus/optimize/gray-fn-limits-distinct.pdf	color_space=Gray	ok
+save_file	tests/corpus/optimize/gray-fn-limits-distinct.pdf	color_space=Gray	ok
+# 7.10.5, 8.7.4.5.2, 10.4.2.2: under decoded_limit=8000, where it renders, gray-fn-program-band.pdf's Type 1 shading of a
+#   short DeviceCMYK program failing in a band saves, plain and with color_space=Gray
+save_bytes	tests/corpus/optimize/gray-fn-program-band.pdf	decoded_limit=8000	ok
+save_file	tests/corpus/optimize/gray-fn-program-band.pdf	decoded_limit=8000	ok
+save_bytes	tests/corpus/optimize/gray-fn-program-band.pdf	decoded_limit=8000	color_space=Gray	ok
+save_file	tests/corpus/optimize/gray-fn-program-band.pdf	decoded_limit=8000	color_space=Gray	ok
+# 7.10.2, 8.6.5.3, 8.6.5.6, 8.7.4.5.2, 8.7.4.5.3, 10.4.2.2: under a DefaultRGB CalRGB of sRGB's white point and matrix
+#   and gamma 2.2, color_space=Gray grows no larger than a plain save the axial shadings of dark 16-sample RGB functions of
+#   gray-fn-size-default.pdf, nor the four Type 1 shadings of slowly oscillating 64 x 64 ones of gray-fn-size-oscillating.pdf
+save_bytes	tests/corpus/optimize/gray-fn-size-default.pdf	color_space=Gray	read=size	no-larger-than-plain
+save_file	tests/corpus/optimize/gray-fn-size-default.pdf	color_space=Gray	read=size	no-larger-than-plain
+save_bytes	tests/corpus/optimize/gray-fn-size-oscillating.pdf	optimizations=CompressStreams,ObjectStreams	color_space=Gray	read=size	no-larger-than-plain
+save_file	tests/corpus/optimize/gray-fn-size-oscillating.pdf	optimizations=CompressStreams,ObjectStreams	color_space=Gray	read=size	no-larger-than-plain
+# 7.10.5, 8.7.4.5.3, 10.4.2.2: nor gray-fn-size-program.pdf's axial shadings of Type 4 functions in DeviceRGB whose grey
+#   is linear in the input
+save_bytes	tests/corpus/optimize/gray-fn-size-program.pdf	color_space=Gray	read=size	no-larger-than-plain
+save_file	tests/corpus/optimize/gray-fn-size-program.pdf	color_space=Gray	read=size	no-larger-than-plain
+# 7.10.2, 10.4.2.2: nor gray-fn-size-low-bits.pdf's of 1-, 2- and 4-bit sampled functions of neutral DeviceRGB colours
+save_bytes	tests/corpus/optimize/gray-fn-size-low-bits.pdf	color_space=Gray	read=size	no-larger-than-plain
+save_file	tests/corpus/optimize/gray-fn-size-low-bits.pdf	color_space=Gray	read=size	no-larger-than-plain
+# 7.10.2, 10.4.2.2: nor gray-fn-bits-partial.pdf's of neutral 1-bit sampled functions of 3, 5, 7 and 13 samples, filling no whole byte
+save_bytes	tests/corpus/optimize/gray-fn-bits-partial.pdf	color_space=Gray	read=size	no-larger-than-plain
+save_file	tests/corpus/optimize/gray-fn-bits-partial.pdf	color_space=Gray	read=size	no-larger-than-plain
+# 7.10.3, 8.6.4.3, 10.4.2.2: nor gray-fn-size-exponential.pdf's of exponentials of N 1 and 2 of neutral DeviceRGB
+#   colours whose components leave [0 1], which the colour space clips
+save_bytes	tests/corpus/optimize/gray-fn-size-exponential.pdf	color_space=Gray	read=size	no-larger-than-plain
+save_file	tests/corpus/optimize/gray-fn-size-exponential.pdf	color_space=Gray	read=size	no-larger-than-plain
+# 7.10.2, 8.6.4.4, 10.4.2.2: nor gray-fn-size-inks.pdf's of DeviceCMYK sampled functions whose ink and black pass 1
+#   halfway between samples, where their grey bends
+save_bytes	tests/corpus/optimize/gray-fn-size-inks.pdf	color_space=Gray	read=size	no-larger-than-plain
+save_file	tests/corpus/optimize/gray-fn-size-inks.pdf	color_space=Gray	read=size	no-larger-than-plain
+# 7.3.10, 7.10.3, 8.6.4.4, 10.4.2.2: nor, with object streams or identical objects stored once, gray-fn-size-shared.pdf's
+#   two axial shadings sharing one DeviceCMYK exponential whose grey is 0.5 - t clipped at 0
+save_bytes	tests/corpus/optimize/gray-fn-size-shared.pdf	optimizations=CompressStreams,ObjectStreams	color_space=Gray	read=size	no-larger-than-plain
+save_file	tests/corpus/optimize/gray-fn-size-shared.pdf	optimizations=CompressStreams,ObjectStreams	color_space=Gray	read=size	no-larger-than-plain
+save_bytes	tests/corpus/optimize/gray-fn-size-shared.pdf	optimizations=Deduplicate	color_space=Gray	read=size	no-larger-than-plain
+save_file	tests/corpus/optimize/gray-fn-size-shared.pdf	optimizations=Deduplicate	color_space=Gray	read=size	no-larger-than-plain
+# 7.10.3, 8.7.4.5.3: an exponential of N -1 over [0 1], undefined at 0, that gray-fn-domain-defect.pdf's axial shading
+#   draws over [0.5 1] only: color_space=Gray records no warning a render does not
+save_bytes	tests/corpus/optimize/gray-fn-domain-defect.pdf	color_space=Gray	read=warnings	within-render
+save_file	tests/corpus/optimize/gray-fn-domain-defect.pdf	color_space=Gray	read=warnings	within-render
+# 7.10.5, 8.7.4.5.3: nor of a DeviceRGB Type 4 function failing past 0.5 of its input, which gray-fn-program-clipped.pdf's
+#   axial shading draws clipped to where it is below 0.4
+save_bytes	tests/corpus/optimize/gray-fn-program-clipped.pdf	color_space=Gray	read=warnings	within-render
+save_file	tests/corpus/optimize/gray-fn-program-clipped.pdf	color_space=Gray	read=warnings	within-render
+# 7.10.5, 8.7.4.5.2, 8.7.4.5.3: nor of gray-fn-limits-type1.pdf's program, failing past 1.5 of its first input where no
+#   shading is drawn, nor of a DeviceCMYK one made costly by 60 pushes and pops, failing only for its input in
+#   (0.501, 0.505), which gray-fn-program-between-clipped.pdf's axial shading draws clipped to below 0.4
+save_bytes	tests/corpus/optimize/gray-fn-limits-type1.pdf	color_space=Gray	read=warnings	within-render
+save_file	tests/corpus/optimize/gray-fn-limits-type1.pdf	color_space=Gray	read=warnings	within-render
+save_bytes	tests/corpus/optimize/gray-fn-program-between-clipped.pdf	color_space=Gray	read=warnings	within-render
+save_file	tests/corpus/optimize/gray-fn-program-between-clipped.pdf	color_space=Gray	read=warnings	within-render
+# 7.10.5, 8.7.4.5.3: nor of gray-fn-limits-distinct.pdf's programs, failing past 1.5 where none is drawn
+save_bytes	tests/corpus/optimize/gray-fn-limits-distinct.pdf	color_space=Gray	read=warnings	within-render
+save_file	tests/corpus/optimize/gray-fn-limits-distinct.pdf	color_space=Gray	read=warnings	within-render
 save_bytes	tests/corpus/optimize/images-resolution.pdf	color_space=Gray	image_resolution=64	read=size	no-larger
 save_file	tests/corpus/optimize/images-resolution.pdf	color_space=Gray	image_resolution=64	read=size	no-larger
 # color_space=Gray on a long content stream and on meshes before a predicted stream, whose rewritten streams must not
@@ -588,12 +669,11 @@ save_file	tests/corpus/optimize/gray-indexed-base-reference.pdf	color_space=Gray
 #   that refers to itself, so that its render fails, on page 2 DeviceGray
 save_bytes	tests/corpus/optimize/gray-cycle-page.pdf	color_space=Gray	read=size	no-larger
 save_file	tests/corpus/optimize/gray-cycle-page.pdf	color_space=Gray	read=size	no-larger
-# 7.8.3: read=warnings gives the warning clauses after the save, or none. color_space=Gray records none for
-#   gray-undrawn-defect.pdf, as rendering its page does, which draws none of its resources: a tiling pattern whose sc
-#   has too few operands (8.6.8), a form naming a missing colour space, a 4 x 4 RGB image of 3 bytes (8.9.5) and an
-#   Indexed space of 4 colours with a 3-byte lookup (8.6.6.3)
-save_bytes	tests/corpus/optimize/gray-undrawn-defect.pdf	color_space=Gray	read=warnings	none
-save_file	tests/corpus/optimize/gray-undrawn-defect.pdf	color_space=Gray	read=warnings	none
+# 7.8.3: color_space=Gray records no warning for gray-undrawn-defect.pdf that rendering its page does not, which
+#   draws none of its resources: a tiling pattern whose sc has too few operands (8.6.8), a form naming a missing colour
+#   space, a 4 x 4 RGB image of 3 bytes (8.9.5) and an Indexed space of 4 colours with a 3-byte lookup (8.6.6.3)
+save_bytes	tests/corpus/optimize/gray-undrawn-defect.pdf	color_space=Gray	read=warnings	within-render
+save_file	tests/corpus/optimize/gray-undrawn-defect.pdf	color_space=Gray	read=warnings	within-render
 # 7.5.7: a plain save under decoded_limit=65536 of a page whose resources dictionary, a member of an object stream
 #   decoding to 12,146 bytes, names one Indexed space 1,000 times
 save_bytes	tests/corpus/save/packed-resources-past-limit.pdf	decoded_limit=65536	ok

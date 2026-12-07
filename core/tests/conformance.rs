@@ -1051,7 +1051,8 @@ fn perform(
     source: Result<Source, PdfError>,
     expected: &str,
 ) -> Result<String, Failure> {
-    let document = open(&source?, case)?;
+    let found = source?;
+    let document = open(&found, case)?;
     if case.seen.iter().any(|key| key.starts_with("set_")) {
         document.set_info_dictionary(&case.info)?;
     }
@@ -1062,11 +1063,10 @@ fn perform(
     match family {
         "save" if has(case, "read") => {
             return match case.read.as_str() {
-                "size" => optimize::size(&document, &case.save),
+                "size" => optimize::size(&document, &case.save, expected),
                 "layout" => optimize::layout(&twice(&document, &case.save, None)?),
                 "warnings" => {
-                    drop(save_bytes(&document, &case.save, None)?);
-                    warnings("warnings", case, &document)
+                    render::within_render(&document, &open(&found, case)?, case, expected)
                 }
                 other => Err(Failure::Case(format!("save cannot read {other}"))),
             };

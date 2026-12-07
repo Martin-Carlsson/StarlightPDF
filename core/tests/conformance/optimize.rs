@@ -9,6 +9,9 @@ use starlightpdf::security::Cipher;
 use crate::decode::inflate;
 use crate::{Failure, Object, entry, filter, parse_object, save_bytes, tokens};
 
+/// The expected value of a save no larger than one with the same options but `color_space`.
+const PLAIN: &str = "no-larger-than-plain";
+
 /// White-space bytes (ISO 32000-2:2020, 7.2.3).
 const WHITE: &[u8] = b"\0\t\n\x0C\r ";
 
@@ -221,9 +224,14 @@ fn object(saved: &[u8], body: usize) -> Result<(usize, Top), Failure> {
     ))
 }
 
-/// `no-larger` when a save with `options` writes no more bytes than one with the defaults, else `larger by N`; each
-/// save's report must count the bytes it wrote.
-pub(crate) fn size(document: &Document, options: &SaveOptions) -> Result<String, Failure> {
+/// `no-larger` when a save with `options` writes no more bytes than one with the defaults, else `larger by N`; where
+/// `expected` is `no-larger-than-plain`, that when it writes no more than one with `options` but `color_space`, else
+/// `larger than plain by N`. Each save's report must count the bytes it wrote.
+pub(crate) fn size(
+    document: &Document,
+    options: &SaveOptions,
+    expected: &str,
+) -> Result<String, Failure> {
     let written = |given: &SaveOptions| -> Result<u64, Failure> {
         let sink = Sink::in_memory(&MemorySinkOptions::default())?;
         let report = document.save(&sink, None, given)?;
@@ -238,6 +246,15 @@ pub(crate) fn size(document: &Document, options: &SaveOptions) -> Result<String,
         }
     };
     let shrunk = written(options)?;
+    if expected == PLAIN {
+        let mut plain = options.clone();
+        plain.color_space = None;
+        let other = written(&plain)?;
+        return Ok(match shrunk.checked_sub(other) {
+            Some(more) if more > 0 => format!("larger than plain by {more}"),
+            Some(_) | None => String::from(PLAIN),
+        });
+    }
     let plain = written(&SaveOptions::default())?;
     Ok(match shrunk.checked_sub(plain) {
         Some(more) if more > 0 => format!("larger by {more}"),

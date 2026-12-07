@@ -858,6 +858,68 @@ render_file	tests/corpus/optimize/gray-more.pdf	saved	color_space=Gray	grey~2
 #   function and of an array of three, and axial ones of exponential functions over the Domain [0 10000] turn grey
 render_bytes	tests/corpus/optimize/gray-function.pdf	saved	color_space=Gray	grey~2
 render_file	tests/corpus/optimize/gray-function.pdf	saved	color_space=Gray	grey~2
+# 10.4.2.2, 8.7.4.5.2, 7.10.2, 8.6.4.4: Type 1 shadings of sampled functions in DeviceCMYK whose ink and black pass 1 inside
+#   cells of their grid, one where the grey at its Domain's ends and middle lies on a line, turn grey
+render_bytes	tests/corpus/optimize/gray-fn-sampled-cmyk.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-fn-sampled-cmyk.pdf	saved	color_space=Gray	grey~2
+# 10.4.2.2, 8.6.5.3, 8.6.5.6, 8.7.4.5.2, 7.10.2: the same in DeviceRGB under a DefaultRGB CalRGB of sRGB's white point
+#   and matrix and gamma 2.2, which bends the grey between samples; and gray-fn-size-grid.pdf's Type 1 shading of a 100 x 3
+#   function under it, whose red runs three periods of a sine across, alike at both ends and, mixed, halfway
+render_bytes	tests/corpus/optimize/gray-fn-sampled-default.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-fn-sampled-default.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-fn-size-grid.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-fn-size-grid.pdf	saved	color_space=Gray	grey~2
+# 10.4.2.2, 7.10.5, 8.7.4.5.2, 8.7.4.5.3: an axial and a Type 1 shading of DeviceCMYK Type 4 functions failing past 0.5 of
+#   their first input, where the renderer paints their Range's low ends, white, turn grey
+render_bytes	tests/corpus/optimize/gray-fn-program-fails.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-fn-program-fails.pdf	saved	color_space=Gray	grey~2
+# 10.4.2.2, 7.10.5, 8.7.4.5.2, 8.7.4.5.3: the same of programs made costly by 800 pushes and pops
+render_bytes	tests/corpus/optimize/gray-fn-program-fails-costly.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-fn-program-fails-costly.pdf	saved	color_space=Gray	grey~2
+# 10.4.2.2, 7.10.5, 8.7.4.5.2: a Type 1 shading of a DeviceCMYK Type 4 function failing only for its first input in
+#   (0.503, 0.512), a column of pixels where the renderer paints its Range's low ends, white, turns grey
+render_bytes	tests/corpus/optimize/gray-fn-program-fails-between.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-fn-program-fails-between.pdf	saved	color_space=Gray	grey~2
+# 10.4.2.2, 7.10.5, 8.7.4.5.2: a Type 1 shading of a DeviceCMYK Type 4 function whose ifelse arms leave four values and
+#   three, failing up to 0.5 of its first input, where the renderer paints its Range's low ends, white, turns grey
+render_bytes	tests/corpus/optimize/gray-fn-program-arms.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-fn-program-arms.pdf	saved	color_space=Gray	grey~2
+# 10.4.2.2, 7.10.5, 8.7.4.5.3: axial shadings of DeviceCMYK Type 4 functions where the renderer paints their Range's low
+#   ends, white, turn grey: a short one failing between every 64th of the ramp's points, and one after 60 pushes and pops
+#   failing past 0.99, within its last 63 points
+render_bytes	tests/corpus/optimize/gray-fn-program-fails-comb.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-fn-program-fails-comb.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-fn-program-fails-tail.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-fn-program-fails-tail.pdf	saved	color_space=Gray	grey~2
+# 10.4.2.2, 7.10.5, 8.7.4.5.2: a Type 1 shading of a DeviceCMYK program of one colour but where its first input is in
+#   (0.35, 0.39), where it fails and the renderer paints its Range's low ends, white, turns grey
+render_bytes	tests/corpus/optimize/gray-fn-program-band.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-fn-program-band.pdf	saved	color_space=Gray	grey~2
+# 7.10.5, 8.7.4.5.2, 10.4.2.2: under decoded_limit=8000 it renders: black 0.5, the grey 0.5 of 1 - (k + c) each
+#   (10.4.2.4), and white where the function fails
+render_bytes	tests/corpus/optimize/gray-fn-program-band.pdf	decoded_limit=8000	200x100 20,50=808080~1 72,50=ffffff 150,50=808080~1
+render_file	tests/corpus/optimize/gray-fn-program-band.pdf	decoded_limit=8000	200x100 20,50=808080~1 72,50=ffffff 150,50=808080~1
+# 10.4.2.2, 7.10.5, 8.7.4.5.2: a Type 1 shading of a short DeviceCMYK program, which a square root may fail, of cyan
+#   rising and falling ten times across, alike at 0, 0.5 and 1, turns grey
+render_bytes	tests/corpus/optimize/gray-fn-program-type1-waves.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-fn-program-type1-waves.pdf	saved	color_space=Gray	grey~2
+# 10.4.2.2, 7.10.5, 8.6.5.3, 8.7.4.5.3: an axial shading in a CalRGB of gammas 1.8, 2.2 and 2.6 and a D50 matrix, of a Type 4
+#   function of 288 bytes, red rising, green falling, failing past 0.8 where the renderer paints its Range's low ends,
+#   turns grey
+render_bytes	tests/corpus/optimize/gray-fn-program-calrgb.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-fn-program-calrgb.pdf	saved	color_space=Gray	grey~2
+# 10.4.2.2, 7.10.5, 8.7.4.5.3: gray-fn-limits-cmyk-sin.pdf's 90 axial shadings sharing a DeviceCMYK program of 16,000 sines
+#   turn grey
+render_bytes	tests/corpus/optimize/gray-fn-limits-cmyk-sin.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-fn-limits-cmyk-sin.pdf	saved	color_space=Gray	grey~2
+# 10.4.2.2, 7.10.1, 7.10.5, 8.7.4.5.2, 8.7.4.5.3: an axial and a Type 1 shading of DeviceRGB Type 4 functions made costly
+#   by 800 pushes and pops, whose outputs the renderer clips to their Range's low ends of 0.5, turn grey
+render_bytes	tests/corpus/optimize/gray-fn-program-rgb-low.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-fn-program-rgb-low.pdf	saved	color_space=Gray	grey~2
+# 10.4.2.2, 7.4.4.4, 7.10.2, 8.7.4.5.2: a Type 1 shading of an RGB sampled function of 1,025 x 512 samples, stored with
+#   the PNG predictor, whose grey is linear in each input, turns grey
+render_bytes	tests/corpus/optimize/gray-fn-grid-large.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-fn-grid-large.pdf	saved	color_space=Gray	grey~2
 # 10.4.2.2, 7.4.9, 8.9.5.1, 11.6.5.3: JPXDecode images whose opacity channel is their soft mask (SMaskInData 1), and
 #   whose colour is premultiplied by it (2), turn grey and stay as opaque as before
 render_bytes	tests/corpus/render/image-mask-in-data.pdf	saved	color_space=Gray	grey~2

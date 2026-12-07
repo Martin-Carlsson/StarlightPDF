@@ -32,7 +32,7 @@ use crate::render::lent::Yield;
 use crate::render::optimize::gray::content::{
     Colours, Context, Face, Fate, Glyphs, Listing, Origins, Recalled, Saved, Start,
 };
-use crate::render::optimize::gray::shade::{Fit, Packing, Share, Sizes, Written, granted};
+use crate::render::optimize::gray::shade::{Checks, Fit, Packing, Share, Sizes, Written, granted};
 use crate::render::optimize::resample::deflated;
 use crate::render::optimize::walk::{
     self, Begun, Inheritance, Inherited, Keys, Memo, Spanned, Via, Visit, painting,
@@ -224,6 +224,8 @@ pub(crate) struct Gray {
     /// The `ExtGState`, `Font`, `Pattern` and `Shading` dictionaries the resources walked refer to,
     /// by number: resources by name (7.8.3).
     categories: BTreeSet<u32>,
+    /// The work left to check costly programs that may fail, as [`Checks`] tells.
+    checks: Checks,
     /// [`Self::colourful`] of each object by number, once known.
     colourful: RefCell<BTreeMap<u32, bool>>,
     /// Per object holding a reference to content drawn otherwise there than at its first use:
@@ -651,7 +653,8 @@ impl Gray {
                 resources.recalled.spaced(|spaces| {
                     if shaded {
                         let drawn = (spaces, &resources, intent);
-                        let made = shade::shading(job, drawn, entries, (Packing::of(run), common))?;
+                        let given = (Packing::of(run), common, &self.checks);
+                        let made = shade::shading(job, drawn, entries, given)?;
                         return Ok(made.map(|(found, same)| {
                             alike.set(same);
                             found
@@ -769,8 +772,9 @@ impl Gray {
         } else {
             let given = if pattern { shading } else { &found };
             let stays = resources.within((objects, &self.overlay, run.progress), |inner| {
-                self.recalled
-                    .spaced(|spaces| unshaded(inner, (spaces, &resources, intent), given))
+                self.recalled.spaced(|spaces| {
+                    unshaded(inner, (spaces, &resources, intent), (given, &self.checks))
+                })
             });
             readable(stays)? != Some(false)
         };
@@ -1343,6 +1347,7 @@ impl Gray {
             alike: RefCell::default(),
             arrays: walked.arrays,
             categories: walked.categories,
+            checks: Checks::default(),
             colourful: RefCell::default(),
             copies,
             digests: RefCell::default(),
@@ -1909,10 +1914,11 @@ impl Gray {
             .is_some_and(|entries| entries.iter().any(|pair| pair.0 == b"ShadingType"));
         if !shaded {
             let drawn = (&mut Spaces::default(), resources, intent);
-            return Ok(readable(unshaded(job, drawn, given))? != Some(false));
+            return Ok(readable(unshaded(job, drawn, (given, &self.checks)))? != Some(false));
         }
         self.apart((run, job), resources, |inner, spaces| {
-            Ok(readable(unshaded(inner, (spaces, resources, intent), given))? != Some(false))
+            let found = unshaded(inner, (spaces, resources, intent), (given, &self.checks));
+            Ok(readable(found)? != Some(false))
         })
     }
 
@@ -3576,12 +3582,12 @@ fn standing(
 }
 
 /// Whether `object`, a shading drawn with `resources` and `intent` in `job`, stays as it is in
-/// colour that a default space other than `DefaultGray` may stand for, and is painted (8.6.5.6,
-/// 8.7.4.5).
+/// colour that a default space other than `DefaultGray` may stand for, and is painted, its checks
+/// taken from `checks` (8.6.5.6, 8.7.4.5).
 fn unshaded(
     job: &Job<'_>,
     (spaces, resources, intent): (&mut Spaces, &Resources, Intent),
-    object: &Object,
+    (object, checks): (&Object, &Checks),
 ) -> Result<bool, PdfError> {
     let Some(entries) = data::pairs(object) else {
         return Ok(false);
@@ -3600,7 +3606,7 @@ fn unshaded(
     let stays = if matches!(*function.value(), Object::Null) {
         mesh::stays(job, (&mut *spaces, resources, intent), object)?
     } else {
-        shade::stays(job, (&mut *spaces, resources, intent), entries)?
+        shade::stays(job, (&mut *spaces, resources, intent), (entries, checks))?
     };
     Ok(stays && readable(shade::paints(job, (spaces, resources), object))? == Some(true))
 }
@@ -3969,7 +3975,8 @@ fn recolour(
         let (gray, run) = (holder.gray, holder.run);
         let drawn = (spaces, resources, intent);
         let (shared, together) = gray.sharing(entries);
-        let mut made = shade::shading(job, drawn, entries, (Packing::of(run), shared))?;
+        let given = (Packing::of(run), shared, &gray.checks);
+        let mut made = shade::shading(job, drawn, entries, given)?;
         if let (Some(&mut (ref mut turned, alike)), Some(first)) = (made.as_mut(), gray.made(run)) {
             if (alike && shared) || together {
                 gray.written.function(run, first, turned);

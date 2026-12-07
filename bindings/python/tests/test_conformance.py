@@ -88,6 +88,8 @@ RENDER = {
     "usage",
 }
 MOST_TOLERANCE = 255  # The most a channel of 8 bits may differ.
+PLAIN = "no-larger-than-plain"  # No larger than a save without color_space.
+WITHIN = "within-render"  # Each warning a save records, a render records too.
 PIXEL = r"\d+,\d+=(?:[0-9a-f]{2}|[0-9a-f]{6})(?:~\d+)?"
 PIXELS = rf"\d+x\d+(?: {PIXEL})+"
 WHITE = "\0\t\n\f\r "
@@ -614,8 +616,11 @@ def picked(
     return part
 
 
-def perform(family: str, kind: str, args: list[str]) -> str:
-    """Open the path first in `args` with the options after it; read as `family`."""
+def perform(family: str, kind: str, args: list[str], expected: str = "") -> str:
+    """Open the path first in `args` with the options after it; read as `family`.
+
+    A save's `read=size` and `read=warnings` compare as `expected` says.
+    """
     path, *options = args
     if family == "save":
         given = parse(options, OPEN | SAVE | {"read"}, set())
@@ -628,7 +633,7 @@ def perform(family: str, kind: str, args: list[str]) -> str:
     document = open_document(source(kind, path), given)
     set_info(document, given)
     if family == "save" and "read" in given:
-        return save_read(document, given)
+        return save_read(document, given, expected, source(kind, path))
     if family == "save":
         report = save(document, starlightpdf.Sink.in_memory(), given)
         return ",".join(report.broken_signatures) or "ok"
@@ -659,15 +664,19 @@ def set_info(document: starlightpdf.Document, given: dict[str, str]) -> None:
         )
 
 
-def save_read(document: starlightpdf.Document, given: dict[str, str]) -> str:
-    """Read what a save with `given` does as `read=` says."""
+def save_read(
+    document: starlightpdf.Document,
+    given: dict[str, str],
+    expected: str,
+    made: starlightpdf.Source,
+) -> str:
+    """Read what a save with `given` does as `read=` says, `made` the source again."""
     if given["read"] == "size":
-        return size(document, given)
+        return size(document, given, expected)
     if given["read"] == "layout":
         return layout(twice(document, given))
     if given["read"] == "warnings":
-        save(document, starlightpdf.Sink.in_memory(), given)
-        return warnings(document, given)
+        return within_render(document, open_document(made, given), given, expected)
     msg = f"save cannot read {given['read']}"
     raise ValueError(msg)
 
@@ -683,10 +692,40 @@ def written(document: starlightpdf.Document, given: dict[str, str]) -> int:
     return count
 
 
-def size(document: starlightpdf.Document, given: dict[str, str]) -> str:
-    """`no-larger` when a save with `given` writes no more than a default one."""
+def size(document: starlightpdf.Document, given: dict[str, str], expected: str) -> str:
+    """`no-larger` when a save with `given` writes no more than a default one.
+
+    Where `expected` is `no-larger-than-plain`, that when it writes no more than one
+    with `given` but `color_space`, else `larger than plain by N`.
+    """
+    if expected == PLAIN:
+        plain = {key: value for key, value in given.items() if key != "color_space"}
+        more = written(document, given) - written(document, plain)
+        return f"larger than plain by {more}" if more > 0 else PLAIN
     more = written(document, given) - written(document, {})
     return f"larger by {more}" if more > 0 else "no-larger"
+
+
+def within_render(
+    document: starlightpdf.Document,
+    fresh: starlightpdf.Document,
+    given: dict[str, str],
+    expected: str,
+) -> str:
+    """`within-render` when each warning a save with `given` records is a render's.
+
+    By clause and message, one a render of every page of `fresh`, the same file
+    opened again, records; else the clauses of those it does not.
+    """
+    if expected != WITHIN:
+        msg = f"bad expected value {expected!r}"
+        raise ValueError(msg)
+    save(document, starlightpdf.Sink.in_memory(), given)
+    saved = [(found.clause, found.message) for found in document.warnings]
+    every_page(fresh, {})
+    drawn = [(found.clause, found.message) for found in fresh.warnings]
+    missing = [clause for clause, message in saved if (clause, message) not in drawn]
+    return f"not in a render: {';'.join(missing)}" if missing else WITHIN
 
 
 class Top(NamedTuple):
@@ -2026,6 +2065,8 @@ OPERATIONS: dict[str, Callable[[list[str]], str]] = {
 
 # A render takes what it expects: the pixels to look at.
 RENDERS = {"render_bytes": "bytes", "render_file": "file"}
+# So does a save, whose read=size and read=warnings compare as it says.
+SAVES = {"save_bytes": "bytes", "save_file": "file"}
 # So does a redaction, whose read=render looks at pixels too.
 REDACTIONS = {"redact_bytes": "bytes", "redact_file": "file"}
 
@@ -2043,6 +2084,8 @@ def check(operation: str, args: list[str], expected: str) -> str | None:
             actual = render(RENDERS[operation], args, expected)
         elif operation in REDACTIONS:
             actual = redact(REDACTIONS[operation], args, expected)
+        elif operation in SAVES:
+            actual = perform("save", SAVES[operation], args, expected)
         else:
             actual = OPERATIONS[operation](args)
     except starlightpdf.PdfError as error:

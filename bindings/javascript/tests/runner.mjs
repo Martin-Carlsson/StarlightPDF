@@ -17,6 +17,10 @@ const LIMITS = [
   ["object_limit", "objectLimit"],
   ["warning_limit", "warningLimit"],
 ];
+/** The expected value of a save no larger than one with the same options but `color_space`. */
+const PLAIN = "no-larger-than-plain";
+/** The expected value of a save whose warnings a render records too. */
+const WITHIN = "within-render";
 /** The keys every operation that opens a file takes. */
 const OPEN = new Set(["password", "strict", ...LIMITS.map(([key]) => key)]);
 /** The keys without a value. */
@@ -675,15 +679,13 @@ async function perform(api, environment, file, name, args, expected) {
   if (name === "save" && given.has("read")) {
     const read = given.get("read");
     if (read === "size") {
-      return size(api, document, given);
+      return size(api, document, given, expected);
     }
     if (read === "layout") {
       return layout(await twice(api, document, given));
     }
-    const warnings = FAMILIES.get("warnings");
-    if (read === "warnings" && warnings !== undefined) {
-      await save(document, await api.Sink.inMemory(), given);
-      return warnings.read(api, document, given);
+    if (read === "warnings") {
+      return withinRender(api, document, await open(api, made, given), given, expected);
     }
     throw new Error(`save cannot read ${read}`);
   }
@@ -759,10 +761,53 @@ async function written(api, document, given) {
   return count;
 }
 
-/** `no-larger` when a save with `given` options writes no more bytes than one with the defaults, else `larger by N`. @type {(api: Api, document: Document, given: Map<string, string>) => Promise<string>} */
-async function size(api, document, given) {
+/**
+ * `no-larger` when a save with `given` options writes no more bytes than one with the defaults, else
+ * `larger by N`; where `expected` is `no-larger-than-plain`, that when it writes no more than one with `given` but
+ * `color_space`, else `larger than plain by N`.
+ * @type {(api: Api, document: Document, given: Map<string, string>, expected: string) => Promise<string>}
+ */
+async function size(api, document, given, expected) {
+  if (expected === PLAIN) {
+    const plain = new Map([...given].filter(([key]) => key !== "color_space"));
+    const more = (await written(api, document, given)) - (await written(api, document, plain));
+    return more > 0 ? `larger than plain by ${more}` : PLAIN;
+  }
   const more = (await written(api, document, given)) - (await written(api, document, new Map()));
   return more > 0 ? `larger by ${more}` : "no-larger";
+}
+
+/**
+ * The clause and message of each warning `document` holds.
+ * @type {(document: Document) => Promise<[string, string][]>}
+ */
+async function recorded(document) {
+  /** @type {[string, string][]} */
+  const found = [];
+  for await (const deviation of await document.warnings()) {
+    found.push([deviation.clause, deviation.message]);
+  }
+  return found;
+}
+
+/**
+ * `within-render` when each warning a save of `document` with `given` options records is one, of its clause and
+ * message, that a render of every page of `fresh`, the same file opened again, records; else the clauses of those it
+ * does not.
+ * @type {(api: Api, document: Document, fresh: Document, given: Map<string, string>, expected: string) => Promise<string>}
+ */
+async function withinRender(api, document, fresh, given, expected) {
+  if (expected !== WITHIN) {
+    throw new Error(`bad expected value '${expected}'`);
+  }
+  await save(document, await api.Sink.inMemory(), given);
+  const saved = await recorded(document);
+  await everyPage(api, fresh, {});
+  const drawn = await recorded(fresh);
+  const missing = saved
+    .filter(([clause, message]) => !drawn.some((other) => other[0] === clause && other[1] === message))
+    .map(([clause]) => clause);
+  return missing.length > 0 ? `not in a render: ${missing.join(";")}` : WITHIN;
 }
 
 /** Whether `byte` is white space (ISO 32000-2:2020, 7.2.3), or with `ascii` the white space Rust trims. @type {(byte: number | undefined, ascii?: boolean) => boolean} */

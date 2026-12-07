@@ -228,6 +228,12 @@ impl Linear {
             u16::try_from(mixed >> 4_u32).unwrap_or(u16::MAX)
         })
     }
+
+    /// The rows of the map, before the transfer function.
+    pub(super) fn rows(&self) -> [[Fixed; 3]; 3] {
+        self.rows
+            .map(|row| row.map(|value| Fixed::from_bits(value.saturating_mul(1 << 8_u32))))
+    }
 }
 
 /// The number of `held` with 32 fraction bits.
