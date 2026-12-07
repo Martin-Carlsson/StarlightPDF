@@ -19,11 +19,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use starlightpdf::arrange::{SplitBy, SplitOptions};
+#[cfg(feature = "rendering")]
+use starlightpdf::document::PageOptions;
 use starlightpdf::document::{Document, OpenOptions, SaveOptions};
 use starlightpdf::input::{BytesSourceOptions, FileSourceOptions, Source};
 use starlightpdf::metadata::SetInfoDictionaryOptions;
 use starlightpdf::output::{Append, AppendSinkOptions, FileSinkOptions, MemorySinkOptions, Sink};
 use starlightpdf::progress::Progress;
+#[cfg(feature = "rendering")]
+use starlightpdf::rendering::{ColorSpace, RenderOptions};
 use starlightpdf::{ErrorCode, PdfError};
 
 /// The corpus directory.
@@ -1617,6 +1621,47 @@ fn references_to_another_generation_are_null() -> Result<(), String> {
         holds(&bytes, "right-generation"),
         "a matching reference lost",
     )
+}
+
+/// A Gray save records no warning that rendering every page does not (ISO 32000-2:2020, 7.8.3:
+/// gray-undrawn-defect.pdf's page draws none of its malformed pattern, form, image and colour space).
+#[cfg(feature = "rendering")]
+#[test]
+fn gray_save_warns_only_as_render() -> Result<(), String> {
+    let path = corpus("optimize/gray-undrawn-defect.pdf");
+    let warned = |document: &Document| -> Result<Vec<(String, String)>, PdfError> {
+        let found = document.warnings()?;
+        let mut all = Vec::new();
+        while let Some(deviation) = found.next()? {
+            all.push((deviation.clause, deviation.message));
+        }
+        Ok(all)
+    };
+    let rendered = open(&path)?;
+    for index in 0..rendered.page_count().map_err(|error| failure(&error))? {
+        let mut page = PageOptions::default();
+        page.index = index;
+        Sink::in_memory(&MemorySinkOptions::default())
+            .and_then(|sink| {
+                rendered
+                    .page(&page)?
+                    .render(&sink, None, &RenderOptions::default())
+            })
+            .map_err(|error| failure(&error))?;
+    }
+    let saved = open(&path)?;
+    let mut options = SaveOptions::default();
+    options.color_space = Some(ColorSpace::Gray);
+    let _report = Sink::in_memory(&MemorySinkOptions::default())
+        .and_then(|sink| saved.save(&sink, None, &options))
+        .map_err(|error| failure(&error))?;
+    let render = warned(&rendered).map_err(|error| failure(&error))?;
+    let extra: Vec<_> = warned(&saved)
+        .map_err(|error| failure(&error))?
+        .into_iter()
+        .filter(|warning| !render.contains(warning))
+        .collect();
+    ensure(extra.is_empty(), &format!("not as render: {extra:?}"))
 }
 
 /// Whether `byte` is a regular character (7.2.3).

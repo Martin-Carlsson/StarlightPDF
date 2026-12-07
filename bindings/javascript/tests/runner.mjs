@@ -680,6 +680,11 @@ async function perform(api, environment, file, name, args, expected) {
     if (read === "layout") {
       return layout(await twice(api, document, given));
     }
+    const warnings = FAMILIES.get("warnings");
+    if (read === "warnings" && warnings !== undefined) {
+      await save(document, await api.Sink.inMemory(), given);
+      return warnings.read(api, document, given);
+    }
     throw new Error(`save cannot read ${read}`);
   }
   if (name === "save") {

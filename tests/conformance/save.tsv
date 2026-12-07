@@ -551,6 +551,15 @@ open_file	tests/corpus/optimize/gray-kept-shading-unused-patterns.pdf	decoded_li
 #   pattern it fills with
 save_bytes	tests/corpus/optimize/gray-shared-tail.pdf	decoded_limit=1048576	color_space=Gray	ok
 save_file	tests/corpus/optimize/gray-shared-tail.pdf	decoded_limit=1048576	color_space=Gray	ok
+# 7.8.3: color_space=Gray saves gray-huge-category.pdf at a decoded limit of 65,536, as rendering and a plain save do,
+#   though its 11 pages share an XObject dictionary of 16,000 entries no content names
+save_bytes	tests/corpus/optimize/gray-huge-category.pdf	decoded_limit=65536	color_space=Gray	ok
+save_file	tests/corpus/optimize/gray-huge-category.pdf	decoded_limit=65536	color_space=Gray	ok
+# 7.3.10, 7.8.3: color_space=Gray saves gray-reference-chains.pdf at a decoded limit of 1,048,576, as rendering and a
+#   plain save do: its 5 pages share a Pattern dictionary of 2,004 entries reaching patterns through chains of up to 254
+#   references or loops of them, of which content draws four
+save_bytes	tests/corpus/optimize/gray-reference-chains.pdf	decoded_limit=1048576	color_space=Gray	ok
+save_file	tests/corpus/optimize/gray-reference-chains.pdf	decoded_limit=1048576	color_space=Gray	ok
 # 7.3.10, 8.6.5.5, 8.6.6.3, 8.6.6.4, 11.6.5.2: color_space=Gray saves gray-cyclic-entries.pdf at a decoded limit of
 #   262,144, as rendering and a plain save do, though no content uses its 100 ColorSpace entries, Indexed spaces whose base
 #   or lookup, ICCBased spaces whose stream and Separation spaces whose alternate is a pair of objects referring to each
@@ -567,6 +576,24 @@ save_file	tests/corpus/optimize/gray-drawn-functions.pdf	decoded_limit=2621440	c
 #   ColorSpace dictionary one indirect Indexed RGB space of 256 colours with a 768-byte lookup
 save_bytes	tests/corpus/optimize/gray-indexed-dicts.pdf	color_space=Gray	read=size	no-larger
 save_file	tests/corpus/optimize/gray-indexed-dicts.pdf	color_space=Gray	read=size	no-larger
+# 7.3.10, 8.6.6.3: so it does gray-indexed-shared-lookup.pdf, whose page fills in an Indexed RGB space of 100 colours
+#   given directly and in an indirect one, both with one 300-byte lookup stream
+save_bytes	tests/corpus/optimize/gray-indexed-shared-lookup.pdf	color_space=Gray	read=size	no-larger
+save_file	tests/corpus/optimize/gray-indexed-shared-lookup.pdf	color_space=Gray	read=size	no-larger
+# 7.3.10, 8.6.6.3: so it does gray-indexed-base-reference.pdf, whose 250 pages each fill in an Indexed space of 256
+#   colours given directly, its base DeviceRGB and its lookup each by reference
+save_bytes	tests/corpus/optimize/gray-indexed-base-reference.pdf	color_space=Gray	read=size	no-larger
+save_file	tests/corpus/optimize/gray-indexed-base-reference.pdf	color_space=Gray	read=size	no-larger
+# 7.3.10: so it does gray-cycle-page.pdf, whose two pages fill from one content stream in CS0, on page 1 an object
+#   that refers to itself, so that its render fails, on page 2 DeviceGray
+save_bytes	tests/corpus/optimize/gray-cycle-page.pdf	color_space=Gray	read=size	no-larger
+save_file	tests/corpus/optimize/gray-cycle-page.pdf	color_space=Gray	read=size	no-larger
+# 7.8.3: read=warnings gives the warning clauses after the save, or none. color_space=Gray records none for
+#   gray-undrawn-defect.pdf, as rendering its page does, which draws none of its resources: a tiling pattern whose sc
+#   has too few operands (8.6.8), a form naming a missing colour space, a 4 x 4 RGB image of 3 bytes (8.9.5) and an
+#   Indexed space of 4 colours with a 3-byte lookup (8.6.6.3)
+save_bytes	tests/corpus/optimize/gray-undrawn-defect.pdf	color_space=Gray	read=warnings	none
+save_file	tests/corpus/optimize/gray-undrawn-defect.pdf	color_space=Gray	read=warnings	none
 # 7.5.7: a plain save under decoded_limit=65536 of a page whose resources dictionary, a member of an object stream
 #   decoding to 12,146 bytes, names one Indexed space 1,000 times
 save_bytes	tests/corpus/save/packed-resources-past-limit.pdf	decoded_limit=65536	ok

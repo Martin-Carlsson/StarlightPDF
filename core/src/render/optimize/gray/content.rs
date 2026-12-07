@@ -2119,8 +2119,8 @@ pub(super) fn change<'run>(
 }
 
 /// The digest of what the content stream `entries` and `data` of `objects` and `overlay`
-/// drawn in `context` becomes grey: of its data as stored where it stays. `progress` may
-/// cancel.
+/// drawn in `context` becomes grey: of its data as stored where it stays; failing where
+/// references it meets never end (7.3.10). `progress` may cancel.
 pub(super) fn digest(
     (objects, progress): (Objects<'_>, Option<&dyn Progress>),
     overlay: &Arc<Overlay>,
@@ -2145,13 +2145,17 @@ pub(super) fn digest(
         *state = sha256(&joined);
         gathered.clear();
     };
-    let outcome = readable(made.emit(&mut |bytes| {
+    let emitted = made.emit(&mut |bytes| {
         block.extend_from_slice(bytes);
         if block.len() >= CHUNK {
             fold(&mut block, &mut chained);
         }
         Ok(())
-    }))?;
+    });
+    let outcome = match emitted {
+        Err(error) if error.is_unended() => return Err(error),
+        other => readable(other)?,
+    };
     match outcome {
         None | Some(Outcome::Broken) => return Ok([0; 32]),
         // Alike wherever it stays.

@@ -111,9 +111,12 @@ const SCOPE: u64 = 96;
 /// The bytes a saved state is charged: the 64-bit size.
 const STATE: u64 = 104;
 
+/// The digest of a use whose references never end, which draws nothing (7.3.10).
+const UNENDED: [u8; 32] = [1; 32];
+
 /// The bytes a use is charged: more than the 64-bit sizes of it, twice as the list of a stream's
-/// uses grows, and of its entries in the tables of uses, copies, digests and those alike, in tree
-/// nodes partly full.
+/// uses grows, and of its entries in the tables of uses, copies, digests, those alike and
+/// [`Gray::standing`], in tree nodes partly full.
 const USE: u64 = 1024;
 
 /// Of each item given directly in a category dictionary given directly, by the object holding the
@@ -283,6 +286,8 @@ pub(crate) struct Gray {
     /// The objects holding the resources of pages that draw an inline image across their content
     /// streams, which stays as it is (7.8.2, 8.9.7).
     spans: BTreeSet<u32>,
+    /// The use each content stream drawn more than once is written as, by number, once known.
+    standing: RefCell<BTreeMap<u32, usize>>,
     /// The document.
     store: Arc<Store>,
     /// Pages' thumbnails by number: images without `Subtype` (12.3.4).
@@ -492,15 +497,19 @@ impl At {
 
 impl Gray {
     /// The use whose copy stands for content stream `number`'s use `index` of `objects`: the
-    /// first asked of those it becomes alike at; none where it becomes as at its first use or
-    /// cannot be read. `progress` may cancel.
+    /// first asked of those it becomes alike at; none where it becomes as at the use it is written
+    /// as or cannot be read. `progress` may cancel.
     fn alike(
         &self,
         (objects, progress): (Objects<'_>, Option<&dyn Progress>),
         (number, index): (u32, usize),
     ) -> Result<Option<usize>, PdfError> {
-        let digest = self.digest((objects, progress), (number, index))?;
-        if digest == [0; 32] || digest == self.digest((objects, progress), (number, 0))? {
+        let read = (objects, progress);
+        let digest = self.digest(read, (number, index))?;
+        if digest == [0; 32]
+            || digest == UNENDED
+            || digest == self.digest(read, (number, self.standing_use(read, number)?))?
+        {
             return Ok(None);
         }
         Ok(Some(
@@ -684,7 +693,8 @@ impl Gray {
                 |made| Ok(Some((made, Body::Kept(data.clone())))),
             );
         }
-        let made = match self.context(objects, (first, 0), entries)? {
+        let standing = self.standing_use((objects, run.progress), first)?;
+        let made = match self.context(objects, (first, standing), entries)? {
             Some(context) => {
                 self.paced(run.progress)?;
                 content::change(run, &self.overlay, (entries, changed), data, context)?
@@ -897,7 +907,7 @@ impl Gray {
     }
 
     /// The digest of what content stream `number` of `objects` becomes at its use `index`; zeros
-    /// where it cannot be read. `progress` may cancel.
+    /// where it cannot be read, [`UNENDED`] where references never end. `progress` may cancel.
     fn digest(
         &self,
         (objects, progress): (Objects<'_>, Option<&dyn Progress>),
@@ -911,12 +921,17 @@ impl Gray {
             && let Some(Object::Stream(entries, data)) =
                 readable(self.overlay.resolve(objects, drawn.id))?
             && let Some(context) = self.context(objects, (number, index), &entries)?
-            && let Some(made) = readable(content::digest(
-                (objects, progress),
-                &self.overlay,
-                (&entries, &data),
-                context,
-            ))? {
+            && let Some(made) = readable(
+                match content::digest(
+                    (objects, progress),
+                    &self.overlay,
+                    (&entries, &data),
+                    context,
+                ) {
+                    Err(error) if error.is_unended() => Ok(UNENDED),
+                    other => other,
+                },
+            )? {
             made
         } else {
             [0; 32]
@@ -1258,16 +1273,22 @@ impl Gray {
         Ok(false)
     }
 
-    /// `turned`, a grey `Indexed` space, its lookup, where a stream, written by `run` once for
-    /// those alike, referred to (7.3.10, 8.6.6.3).
-    fn lookup_once(&self, run: &Rewrite<'_>, mut turned: Object) -> Object {
-        if let Object::Array(ref mut items) = turned
-            && let Some(slot @ &mut Object::Stream(..)) = items.get_mut(3)
-            && let Some(found) = self
-                .made(run)
-                .and_then(|first| self.written.refer(run, (first, false), slot))
+    /// `turned`, the `Indexed` space `value` grey, its base and lookup, where `value` gives them
+    /// by reference, written by `run` once for those alike, referred to (7.3.10, 8.6.6.3).
+    fn lookup_once(&self, run: &Rewrite<'_>, value: &Object, mut turned: Object) -> Object {
+        let given = data::items(value).unwrap_or_default();
+        if shared_parts(value)
+            && let Object::Array(ref mut items) = turned
+            && let Some(first) = self.made(run)
         {
-            *slot = found;
+            for at in [1, 3] {
+                if let Some(&Object::Reference(_)) = given.get(at)
+                    && let Some(slot) = items.get_mut(at)
+                    && let Some(found) = self.written.refer(run, (first, false), slot)
+                {
+                    *slot = found;
+                }
+            }
         }
         turned
     }
@@ -1346,6 +1367,7 @@ impl Gray {
             sizes: RefCell::default(),
             spaces: RefCell::default(),
             spans: walked.spans,
+            standing: RefCell::default(),
             store: Arc::clone(store),
             thumbs: walked.thumbs,
             ticked: Cell::new(false),
@@ -1453,7 +1475,9 @@ impl Gray {
         };
         let objects = self.store.objects(OPERATION).within(bounds);
         let drawn = self.drawn.contains_key(&old).then(|| {
-            self.digest((objects, None), (old, 0))
+            let read = (objects, None);
+            self.standing_use(read, old)
+                .and_then(|at| self.digest(read, (old, at)))
                 .map_or(unique, |found| head(&found))
         });
         let read = |number: u32| {
@@ -1748,39 +1772,50 @@ impl Gray {
 
     /// `made`, what the image `entries`, of objects `olds`, of `run` turns to, its `ColorSpace`,
     /// where `entries` refers to one and it is still `greyed`, an array, a reference to that,
-    /// written once for those alike; where `entries` gives directly an `Indexed` one whose lookup is
-    /// by reference, its grey lookup so (7.3.10, 8.6.6.3).
+    /// written once for those alike; where an `Indexed` one gives its base or lookup by reference,
+    /// that grey part so (7.3.10, 8.6.6.3).
     pub(crate) fn referred<'run>(
         &self,
         run: &Rewrite<'run>,
         (olds, entries, greyed): (&[u32], &Dictionary, Option<&Object>),
         mut made: (Dictionary, Body<'run>),
     ) -> Result<(Dictionary, Body<'run>), PdfError> {
-        let (referring, lookup) = match entries.iter().find(|pair| pair.0 == b"ColorSpace") {
-            Some(&(_, Object::Reference(_))) => (true, false),
-            Some(pair) => (false, shared_lookup(&pair.1)),
-            None => (false, false),
+        let Some(given) = entries.iter().find(|pair| pair.0 == b"ColorSpace") else {
+            return Ok(made);
         };
-        if !(referring || lookup) || !self.pictured(run.objects, olds, entries)? {
-            return Ok(made);
-        }
-        if lookup {
-            if let Some(space) = greyed
-                && let Some(slot) = made.0.iter_mut().find(|pair| pair.0 == b"ColorSpace")
-                && digest(&slot.1) == digest(space)
-            {
-                slot.1 = self.lookup_once(run, mem::replace(&mut slot.1, Object::Null));
-            }
-            return Ok(made);
-        }
-        if let Some(first) = self.made(run)
-            && let Some(space) = greyed
-            && matches!(*space, Object::Array(_))
-            && let Some(slot) = made.0.iter_mut().find(|pair| pair.0 == b"ColorSpace")
-            && digest(&slot.1) == digest(space)
-            && let Some(reference) = self.written.refer(run, (first, false), space)
+        let referring = if let Object::Reference(id) = given.1 {
+            Some(id)
+        } else {
+            None
+        };
+        if !(referring.is_some() || shared_parts(&given.1))
+            || !self.pictured(run.objects, olds, entries)?
         {
-            slot.1 = reference;
+            return Ok(made);
+        }
+        let Some(space) = greyed else {
+            return Ok(made);
+        };
+        let Some(slot) = made
+            .0
+            .iter_mut()
+            .find(|pair| pair.0 == b"ColorSpace" && digest(&pair.1) == digest(space))
+        else {
+            return Ok(made);
+        };
+        let Some(id) = referring else {
+            slot.1 = self.lookup_once(run, &given.1, mem::replace(&mut slot.1, Object::Null));
+            return Ok(made);
+        };
+        if let Some(first) = self.made(run)
+            && matches!(*space, Object::Array(_))
+        {
+            let read = readable(self.overlay.resolve(run.objects, id))?;
+            let source = read.unwrap_or(Object::Null);
+            let turned = self.lookup_once(run, &source, cleaned(run, space));
+            if let Some(reference) = self.written.refer(run, (first, true), &turned) {
+                slot.1 = reference;
+            }
         }
         Ok(made)
     }
@@ -1833,6 +1868,33 @@ impl Gray {
         let counts = self.functions.borrow();
         let shared = |counted: u64| counts.get(&counted).is_some_and(|&uses| uses > 1);
         (shared(key), shared(spanned(key, entries)))
+    }
+
+    /// The use content stream `number` of `objects` is written as: where references in its first
+    /// never end, so that it draws nothing either way, the first that can be read; else its first.
+    /// `progress` may cancel.
+    fn standing_use(
+        &self,
+        read: (Objects<'_>, Option<&dyn Progress>),
+        number: u32,
+    ) -> Result<usize, PdfError> {
+        let Some(found) = self.drawn.get(&number).filter(|found| found.uses.len() > 1) else {
+            return Ok(0);
+        };
+        if let Some(&known) = self.standing.borrow().get(&number) {
+            return Ok(known);
+        }
+        let mut standing = 0;
+        if self.digest(read, (number, 0))? == UNENDED {
+            for index in 1..found.uses.len() {
+                if ![[0; 32], UNENDED].contains(&self.digest(read, (number, index))?) {
+                    standing = index;
+                    break;
+                }
+            }
+        }
+        let _new: Option<usize> = self.standing.borrow_mut().insert(number, standing);
+        Ok(standing)
     }
 
     /// Whether the item `given` directly, drawn with `resources` and `intent`, stays as
@@ -3699,8 +3761,8 @@ fn names(
 /// The colour space `value` grey, as [`space`] gives it, with `resources`' default spaces and
 /// `intent`, an `Indexed` lookup written as `streams` tells, or as packed where written once;
 /// where `holder` holds it and `shared`, where it refers to one, turned grey once where drawn
-/// alike, and where given directly with its lookup by reference, that grey lookup, where a stream,
-/// written once for those alike, what else the grey depends on read into `beside` once (7.3.10).
+/// alike, and where an `Indexed` one gives its base or lookup by reference, that grey part written
+/// once for those alike, what else the grey depends on read into `beside` once (7.3.10).
 fn shared_space(
     job: &Job<'_>,
     (spaces, resources, intent): (&mut Spaces, &Lazy<'_>, Intent),
@@ -3710,11 +3772,10 @@ fn shared_space(
     // By the object its references end at, `end`, as [`Walk::tally`] counts them, read from there.
     let ended = end.map_or_else(|| value.clone(), Object::Reference);
     let Some(id) = end.filter(|_found| shared) else {
-        // Given directly with its lookup by reference: that lookup written once for those alike.
         let made = streamed(space(job, (spaces, resources, intent), &ended)?, streams);
         let mut turned = made.map(|grey| cleaned(found.run, &grey));
-        if shared && end.is_none() && shared_lookup(value) {
-            turned = turned.map(|space| found.gray.lookup_once(found.run, space));
+        if shared && end.is_none() {
+            turned = turned.map(|space| found.gray.lookup_once(found.run, value, space));
         }
         return Ok(turned);
     };
@@ -3724,11 +3785,15 @@ fn shared_space(
     };
     // Written once: packed where objects are.
     let packed = lookups(found.run, false);
-    found.shared((id, context, false), || {
-        Ok(streamed(
-            space(job, (spaces, resources, intent), &ended)?,
-            packed,
-        ))
+    found.shared((id, context, true), || {
+        let made = streamed(space(job, (spaces, resources, intent), &ended)?, packed);
+        let Some(grey) = made else {
+            return Ok(None);
+        };
+        let read = readable(data::resolved(job, ended.clone()))?;
+        let given = read.as_ref().map_or(&Object::Null, Resolved::value);
+        let turned = cleaned(found.run, &grey);
+        Ok(Some(found.gray.lookup_once(found.run, given, turned)))
     })
 }
 
@@ -4334,12 +4399,14 @@ pub(super) fn lookups(run: &Rewrite<'_>, stream: bool) -> Option<bool> {
     (stream || !objects).then(|| since(run.version, 2))
 }
 
-/// Whether `value` is an `Indexed` space given directly whose lookup is by reference, which others
-/// may share (7.3.10, 8.6.6.3).
-pub(super) fn shared_lookup(value: &Object) -> bool {
+/// Whether `value` is an `Indexed` space given directly whose base or lookup is by reference,
+/// which others may share (7.3.10, 8.6.6.3).
+pub(super) fn shared_parts(value: &Object) -> bool {
     let items = data::items(value).unwrap_or_default();
     items.first().and_then(data::name) == Some(b"Indexed".as_slice())
-        && matches!(items.get(3), Some(&Object::Reference(_)))
+        && [1, 3]
+            .iter()
+            .any(|&at| matches!(items.get(at), Some(&Object::Reference(_))))
 }
 
 /// `made`, a grey `Indexed` space, its lookup a stream where `streams` is given, deflated where

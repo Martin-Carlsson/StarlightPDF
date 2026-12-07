@@ -1064,6 +1064,10 @@ fn perform(
             return match case.read.as_str() {
                 "size" => optimize::size(&document, &case.save),
                 "layout" => optimize::layout(&twice(&document, &case.save, None)?),
+                "warnings" => {
+                    drop(save_bytes(&document, &case.save, None)?);
+                    warnings("warnings", case, &document)
+                }
                 other => Err(Failure::Case(format!("save cannot read {other}"))),
             };
         }
@@ -1339,7 +1343,8 @@ fn set(case: &mut Case, key: &str, value: &str) -> Option<()> {
         "mask" => case.mask = text(),
         "on" => case.on = text(),
         "read" => {
-            (READS.contains(&value) || matches!(value, "layout" | "size")).then_some(())?;
+            (READS.contains(&value) || matches!(value, "layout" | "size" | "warnings"))
+                .then_some(())?;
             case.read = String::from(value);
         }
         "name" => case.name = String::from(value),

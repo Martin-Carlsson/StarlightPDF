@@ -339,20 +339,19 @@ impl Written {
     }
 
     /// The place of `given`, written by `run`, noted where new: a sampled function, or an array,
-    /// dictionary or name; none for another or past the decoded limit, where it stays. Its
+    /// dictionary, name or string; none for another or past the decoded limit, where it stays. Its
     /// references of generation [`ADDED`] past the source's are nulled, but where `vouched` for as
     /// only to those written. What it holds counts with all the save holds (7.3.10).
     fn place(&self, run: &Rewrite<'_>, given: &Object, vouched: bool) -> Option<u32> {
         let bytes = match *given {
             Object::Stream(_, Data::Bytes(ref bytes)) => Some(bytes),
-            Object::Array(_) | Object::Dictionary(_) | Object::Name(_) => None,
+            Object::Array(_) | Object::Dictionary(_) | Object::Name(_) | Object::String(_) => None,
             Object::Boolean(_)
             | Object::Integer(_)
             | Object::Null
             | Object::Real(_)
             | Object::Reference(_)
-            | Object::Stream(..)
-            | Object::String(_) => return None,
+            | Object::Stream(..) => return None,
         };
         let cleaned;
         let made = if vouched {

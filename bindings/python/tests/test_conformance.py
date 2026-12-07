@@ -665,6 +665,9 @@ def save_read(document: starlightpdf.Document, given: dict[str, str]) -> str:
         return size(document, given)
     if given["read"] == "layout":
         return layout(twice(document, given))
+    if given["read"] == "warnings":
+        save(document, starlightpdf.Sink.in_memory(), given)
+        return warnings(document, given)
     msg = f"save cannot read {given['read']}"
     raise ValueError(msg)
 
