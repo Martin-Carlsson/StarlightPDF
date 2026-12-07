@@ -7,7 +7,7 @@ use core::error::Error;
 use core::fmt::Write as _;
 use core::iter;
 use core::sync::atomic::{AtomicU64, Ordering};
-use std::io;
+use std::{fs, io};
 
 use starlightpdf::annotations::{AddAnnotationOptions, AnnotationKind};
 use starlightpdf::arrange::{SplitBy, SplitOptions};
@@ -579,6 +579,35 @@ const ARRAY_LIMIT: u64 = 0x400_0000;
 
 /// Most bytes turning grey [`arrays_file`] may hold at once beyond a plain save's peak; measured 584.
 const ARRAY_BOUND: usize = 0x1_0000;
+
+/// The decoded limit [`gray_function_limits_within_render`] opens each of [`FUNCTION_FILES`] under, at which its page
+/// renders.
+const FUNCTION_LIMIT: u64 = 0x400_0000;
+
+/// Progress reports, each at a step of work, a Gray save of one of [`FUNCTION_FILES`] may make for each a render of its
+/// pages makes, beside one for each shading it turns grey.
+const FUNCTION_WORK: u64 = 4;
+
+/// Axial shadings of each of [`FUNCTION_FILES`]: a Gray save may report progress once for each it turns grey, which is
+/// progress over objects, not work.
+const FUNCTION_SHADINGS: u64 = 90;
+
+/// Most bytes a Gray save of one of [`FUNCTION_FILES`] may hold at once beyond what a render of its pages and a plain
+/// save hold, each at its most.
+const FUNCTION_BOUND: usize = 0x10_0000;
+
+/// The corpus files of [`gray_function_limits_within_render`]: [`FUNCTION_SHADINGS`] shadings each, in squares of 1
+/// point, sharing one costly Type 4 function over Domains of their own: axial ones in `CalRGB`, then in `DeviceCMYK` of
+/// pushes and pops, of sines, of sines after a square root that never fails and after one failing where none is drawn,
+/// then Type 1 ones in `DeviceCMYK` of the last.
+const FUNCTION_FILES: [&str; 6] = [
+    "gray-fn-limits.pdf",
+    "gray-fn-limits-cmyk.pdf",
+    "gray-fn-limits-cmyk-sin.pdf",
+    "gray-fn-limits-cmyk-sqrt.pdf",
+    "gray-fn-limits-cmyk-fails.pdf",
+    "gray-fn-limits-type1.pdf",
+];
 
 /// What the steps of the test return.
 type Made<T> = Result<T, Box<dyn Error>>;
@@ -5184,4 +5213,96 @@ fn redaction_newer_long_xref_is_bounded() {
         matches!(found, Ok((Ok(()), top)) if (1..=NEWER_LONG_XREF_BOUND).contains(&top)),
         "outcome and peak {found:?}"
     );
+}
+
+/// Opens `file` under [`FUNCTION_LIMIT`] and does `task` to the document, telling it a progress that counts its
+/// reports: the outcome, the reports and the most bytes held allocated at once.
+fn function_measured<F>(file: &[u8], task: F) -> (Result<(), ErrorCode>, u64, usize)
+where
+    F: FnOnce(&Document, &dyn Progress) -> Result<(), PdfError>,
+{
+    let mut source = BytesSourceOptions::default();
+    source.bytes = Arc::new(file.to_vec());
+    let gaps = Gaps::default();
+    let (outcome, top) = peak(|| {
+        let attempt = || -> Result<(), PdfError> {
+            let mut limits = ResourcePolicyOptions::default();
+            limits.decoded_limit = Some(FUNCTION_LIMIT);
+            let document = Document::open(
+                &Source::from_bytes(&source)?,
+                Some(&ResourcePolicy::new(&limits)?),
+                &OpenOptions::default(),
+            )?;
+            task(&document, &gaps)
+        };
+        attempt().map_err(|error| error.code())
+    });
+    (outcome, gaps.reports.load(Ordering::Relaxed), top)
+}
+
+/// Saving `gray-fn-limits.pdf` with `options`, its output dropped, as [`function_measured`] tells.
+fn function_saved(file: &[u8], options: &SaveOptions) -> (Result<(), ErrorCode>, u64, usize) {
+    function_measured(file, |document, progress| {
+        drop(document.save(&dropped()?, Some(progress), options)?);
+        Ok(())
+    })
+}
+
+/// Under [`FUNCTION_LIMIT`], where a render of every page of each of [`FUNCTION_FILES`] and a plain save work, a Gray
+/// save works too, making no more progress reports than [`FUNCTION_WORK`] for each the render makes and one for each
+/// shading, and holding no more than [`FUNCTION_BOUND`] beyond what the render and the plain save hold (ISO 32000-2:2020,
+/// 7.10.5, 8.7.4.5.3, 10.4.2.2).
+#[test]
+fn gray_function_limits_within_render() {
+    for name in FUNCTION_FILES {
+        let read = fs::read(format!(
+            "{}/../corpus/optimize/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        ));
+        assert!(read.is_ok(), "{name}: read {read:?}");
+        let file = read.unwrap_or_default();
+        let drawn = function_measured(&file, |document, progress| {
+            for index in 0..document.page_count()? {
+                let mut at = PageOptions::default();
+                at.index = index;
+                document.page(&at)?.render(
+                    &dropped()?,
+                    Some(progress),
+                    &RenderOptions::default(),
+                )?;
+            }
+            Ok(())
+        });
+        let plain = function_saved(&file, &SaveOptions::default());
+        let mut options = SaveOptions::default();
+        options.color_space = Some(ColorSpace::Gray);
+        let grey = function_saved(&file, &options);
+        let outcomes = (drawn.0, plain.0, grey.0);
+        assert_eq!(
+            outcomes,
+            (Ok(()), Ok(()), Ok(())),
+            "{name}: render, plain and Gray save"
+        );
+        let most = drawn
+            .1
+            .saturating_mul(FUNCTION_WORK)
+            .saturating_add(FUNCTION_SHADINGS);
+        assert!(
+            grey.1 <= most,
+            "{name}: {} progress reports, past {most}: a render's {}",
+            grey.1,
+            drawn.1
+        );
+        let held = drawn
+            .2
+            .saturating_add(plain.2)
+            .saturating_add(FUNCTION_BOUND);
+        assert!(
+            (1..=held).contains(&grey.2),
+            "{name}: peaks {} bytes, past {held}: a render's {}, a plain save's {}",
+            grey.2,
+            drawn.2,
+            plain.2
+        );
+    }
 }

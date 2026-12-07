@@ -38,6 +38,9 @@ const RASTERS: [(RasterFormat, &str); 4] = [
     (RasterFormat::Tiff, "Tiff"),
 ];
 
+/// The expected value of a save whose warnings a render records too.
+const WITHIN: &str = "within-render";
+
 /// The keys of a render after a save, besides those of open and of the save.
 const SAVED: [&str; 3] = ["resolution", "saved", "usage"];
 
@@ -370,6 +373,45 @@ fn compared(
     } else {
         faults.join("; ")
     })
+}
+
+/// `within-render` when each warning a save of `document` with `case`'s options records is one, of its clause and
+/// message, that a render of every page of `fresh`, the same file opened again, records; else the clauses of those it
+/// does not.
+pub(crate) fn within_render(
+    document: &Document,
+    fresh: &Document,
+    case: &Case,
+    expected: &str,
+) -> Result<String, Failure> {
+    if expected != WITHIN {
+        return Err(Failure::Case(format!("bad expected value '{expected}'")));
+    }
+    let sink = Sink::in_memory(&MemorySinkOptions::default())?;
+    drop(document.save(&sink, None, &case.save)?);
+    let saved = recorded(document)?;
+    drop(rendered(fresh, &RenderOptions::default())?);
+    let drawn = recorded(fresh)?;
+    let missing: Vec<String> = saved
+        .into_iter()
+        .filter(|found| !drawn.contains(found))
+        .map(|found| found.0)
+        .collect();
+    Ok(if missing.is_empty() {
+        String::from(WITHIN)
+    } else {
+        format!("not in a render: {}", missing.join(";"))
+    })
+}
+
+/// The clause and message of each warning `document` holds.
+fn recorded(document: &Document) -> Result<Vec<(String, String)>, Failure> {
+    let found = document.warnings()?;
+    let mut all = Vec::new();
+    while let Some(deviation) = found.next()? {
+        all.push((deviation.clause, deviation.message));
+    }
+    Ok(all)
 }
 
 /// Each page of `document` rendered with `options` and read back.
