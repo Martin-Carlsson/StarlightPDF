@@ -12,10 +12,11 @@ use crate::crypto::sha2::sha256;
 use crate::document::Optimization;
 use crate::objects::ObjectId;
 use crate::overlay::{Data, Dictionary, Object};
-use crate::render::colour::{self, Intent, Space, Spaces};
+use crate::predictor::MAX_COLUMNS;
+use crate::render::colour::{self, CalRgb, Intent, Space, Spaces};
 use crate::render::data::{self, Resolved, Scope};
 use crate::render::fixed::{Fixed, byte, quotient, saturated};
-use crate::render::function::calculator::token;
+use crate::render::function::calculator::{STACK, token};
 use crate::render::function::{self, Function, VALUES, elementary};
 use crate::render::job::{Job, work_limit};
 use crate::render::optimize::gray::{
@@ -65,6 +66,21 @@ const STEPS: i128 = 10_000;
 /// points (7.10.5, 8.7.4.5.3).
 const BYTE_WORK: u64 = 196_608;
 
+/// The most work checking costly programs in `DeviceCMYK` that may fail takes in a save, whatever
+/// its shadings and functions: a render's base work.
+const CHECKING: u64 = 0x100_0000;
+
+/// The pieces along each side of the grid a cheap program of two inputs in `DeviceCMYK`, which may
+/// fail, is sampled from and checked on.
+const CHECKS: u32 = 64;
+
+/// The ramp points apart a costly program in `DeviceCMYK`, which may fail, is checked at first.
+const SPARSE: usize = 64;
+
+/// The most bytes of a calculator function whose ramp is read beside its grey program: 256 at each
+/// of the ramp's 4,096 points is about a render's base work; past them, the program is taken.
+const PROGRAMMED: usize = 256;
+
 /// The most objects a save keeps [`content_bytes`] of: the largest counted.
 const SIZES: usize = 1024;
 
@@ -109,8 +125,16 @@ struct Made {
 /// An object packed: its bytes, and its streams' data in order.
 type Packed = (Box<[u8]>, Box<[Data]>);
 
-/// The outputs' `Range`s of a calculator function whose grey may be a program.
-type Ranges = Option<Vec<[Fixed; 2]>>;
+/// How a space's colours turn grey where a program tells it: `DeviceRGB` or `DeviceCMYK` that no
+/// default space stands for, or `CalRGB` (8.6.4.3, 8.6.4.4, 8.6.5.3).
+enum Greying {
+    /// `CalRGB`, as [`colour::calibration`] reads it.
+    Calibrated(CalRgb),
+    /// `DeviceCMYK`.
+    Cmyk,
+    /// `DeviceRGB`.
+    Rgb,
+}
 
 /// Along each side of a grid, how far mixing it misses one twice as fine there past [`TOLERANCE`],
 /// summed, and that grid.
@@ -124,6 +148,19 @@ type Spare = Option<(Vec<u16>, usize)>;
 
 /// A grid of greys: its pieces along each side, and its greys row by row.
 type Tones = ([u32; 2], Vec<u16>);
+
+/// The work a save has left to check costly programs in `DeviceCMYK` that may fail: [`CHECKING`]
+/// at first, shared by every shading of the save.
+pub(super) struct Checks(Cell<u64>);
+
+/// [`Checks`], as a check takes it.
+type Checking<'checks> = &'checks Checks;
+
+/// A grey program, the bytes of its source, and whether [`total`] finds that the source never fails.
+type Program = (Object, usize, bool);
+
+/// A grid over a domain: that domain, its pieces along each side and the domain as written.
+type Lattice = ([[Fixed; 2]; 2], [u32; 2], Object);
 
 /// A grey function of one shading.
 #[derive(Clone)]
@@ -144,6 +181,12 @@ pub(super) struct Packing {
     flate: bool,
     /// Objects but streams packed, deflated, in object streams.
     objects: bool,
+}
+
+impl Default for Checks {
+    fn default() -> Self {
+        Self(Cell::new(CHECKING))
+    }
 }
 
 impl Packing {
@@ -479,14 +522,13 @@ pub(super) fn shading(
     job: &Job<'_>,
     (spaces, resources, intent): (&mut Spaces, &Resources, Intent),
     entries: &Dictionary,
-    written: (Packing, bool),
+    (packing, shared, checks): (Packing, bool, &Checks),
 ) -> Result<Option<(Dictionary, bool)>, PdfError> {
-    let (packing, shared) = written;
     let made = shaded(
         job,
         (spaces, resources, intent),
         entries,
-        (packing, shared, false),
+        (packing, shared, false, checks),
     )?;
     if made.is_some() || matches!(*resources.object, Object::Null) {
         return Ok(made);
@@ -547,13 +589,15 @@ pub(super) fn paints(
     Ok(kept(Function::read(job, &function))?.is_some_and(|read| fits(&read, inputs, &space)))
 }
 
-/// Whether the shading `entries`, drawn with `resources` and `intent`, stays as it is.
+/// Whether the shading `entries`, drawn with `resources` and `intent`, stays as it is, its checks
+/// taken from `checks`.
 pub(super) fn stays(
     job: &Job<'_>,
     drawn: (&mut Spaces, &Resources, Intent),
-    entries: &Dictionary,
+    (entries, checks): (&Dictionary, &Checks),
 ) -> Result<bool, PdfError> {
-    Ok(shaded(job, drawn, entries, (Packing::default(), false, true))?.is_none())
+    let given = (Packing::default(), false, true, checks);
+    Ok(shaded(job, drawn, entries, given)?.is_none())
 }
 
 /// [`shading`], but none for one that stays in colour; where `judged`, only whether it does.
@@ -561,7 +605,7 @@ fn shaded(
     job: &Job<'_>,
     (spaces, resources, intent): (&mut Spaces, &Resources, Intent),
     entries: &Dictionary,
-    (packing, shared, judged): (Packing, bool, bool),
+    (packing, shared, judged, checks): (Packing, bool, bool, &Checks),
 ) -> Result<Option<(Dictionary, bool)>, PdfError> {
     let owner = Object::Dictionary(entries.clone());
     let family = data::entry(job, &owner, b"ColorSpace")?;
@@ -613,21 +657,23 @@ fn shaded(
     let tried = if known.is_some() {
         known
     } else if kind == 1 {
-        let ranges = kept(programmable(job, (&function, &family, &*scope)))?.flatten();
+        let greying = kept(greying(job, &family, &scope))?.flatten();
         readable(gridded(
             job,
             (&function, &space, intent),
             &owner,
-            (ranges, packing, judged),
+            (greying, judged),
+            checks,
         ))?
         .flatten()
     } else {
-        let ranges = kept(programmable(job, (&function, &family, &*scope)))?.flatten();
+        let greying = kept(greying(job, &family, &scope))?.flatten();
         let found = readable(single(
             job,
             (&function, &space, intent),
             &owner,
-            (kind, packing, ranges, (shared, judged)),
+            (kind, packing, greying, (shared, judged)),
+            checks,
         ))?
         .flatten();
         if let Some(ref made) = found {
@@ -725,13 +771,51 @@ fn exponential(over: [Fixed; 2], tones: [u16; 2], power: Object) -> Option<Objec
 }
 
 /// The stream `entries` and `bytes` as written: deflated where smaller and `flate`, which PDF 1.2
-/// allows (7.4.4).
+/// allows, the samples of 8 or 16 bits of a sampled function in one row after the PNG Sub
+/// predictor where smaller still (7.4.4).
 fn flated(flate: bool, mut entries: Dictionary, bytes: &Arc<[u8]>) -> Object {
-    if flate && let Some(found) = deflated(bytes) {
-        entries.push((b"Filter".to_vec(), Object::Name(b"FlateDecode".to_vec())));
-        return Object::Stream(entries, Data::Bytes(Arc::from(found)));
+    let Some(found) = flate.then(|| deflated(bytes)).flatten() else {
+        return Object::Stream(entries, Data::Bytes(Arc::clone(bytes)));
+    };
+    entries.push((b"Filter".to_vec(), Object::Name(b"FlateDecode".to_vec())));
+    let sampled = |bits: i64| {
+        entries.iter().any(|pair| {
+            pair.0 == b"BitsPerSample" && matches!(pair.1, Object::Integer(given) if given == bits)
+        })
+    };
+    // The bytes of a sample, of 8 or 16 bits.
+    let apart: usize = if sampled(16) {
+        2
+    } else {
+        usize::from(sampled(8))
+    };
+    let columns = bytes.len().checked_div(apart).map(size);
+    if let Some(wide) = columns.filter(|&count| count <= MAX_COLUMNS) {
+        // The row's tag, then each byte less the one a sample before.
+        let mut row = vec![1_u8];
+        row.extend(bytes.iter().enumerate().map(|(at, &byte)| {
+            let before = at.checked_sub(apart).and_then(|back| bytes.get(back));
+            byte.wrapping_sub(before.copied().unwrap_or(0))
+        }));
+        let mut listed = vec![(b"Predictor".to_vec(), Object::Integer(11))];
+        if apart == 2 {
+            listed.push((b"BitsPerComponent".to_vec(), Object::Integer(16)));
+        }
+        let count = i64::try_from(wide).unwrap_or(i64::MAX);
+        listed.push((b"Columns".to_vec(), Object::Integer(count)));
+        let parameters = Object::Dictionary(listed);
+        let mut text = String::new();
+        parameters.clone().syntax(&mut text);
+        // `/DecodeParms ` and the dictionary.
+        let beside = size(text.len()).saturating_add(13);
+        if let Some(coded) = deflated(&row)
+            && size(coded.len()).saturating_add(beside) < size(found.len())
+        {
+            entries.push((b"DecodeParms".to_vec(), parameters));
+            return Object::Stream(entries, Data::Bytes(Arc::from(coded)));
+        }
     }
-    Object::Stream(entries, Data::Bytes(Arc::clone(bytes)))
+    Object::Stream(entries, Data::Bytes(Arc::from(found)))
 }
 
 /// The input at `step` of `pieces` over `domain`.
@@ -742,8 +826,8 @@ fn at([low, high]: [Fixed; 2], step: u64, pieces: u64) -> Fixed {
 }
 
 /// The words of the calculator program `source` inside its outermost braces, as the renderer reads
-/// them, apart: no comments; none where it begins otherwise (7.10.5).
-fn braced(source: &[u8]) -> Option<Vec<u8>> {
+/// them: no comments; none where it begins otherwise (7.10.5).
+fn braced(source: &[u8]) -> Option<Vec<&[u8]>> {
     let (first, mut rest) = token(source)?;
     if first != b"{" {
         return None;
@@ -755,7 +839,77 @@ fn braced(source: &[u8]) -> Option<Vec<u8>> {
     }
     // The last closes the first.
     let _closing: Option<&[u8]> = words.pop();
-    Some(words.join(&b' '))
+    Some(words)
+}
+
+/// `stack`, of whether each value is a boolean, after the calculator words `words`, as [`total`]
+/// tells; none where they may fail or it does not tell.
+fn kinds(words: &[&[u8]], stack: &mut Vec<bool>) -> Option<()> {
+    let mut rest = words;
+    while let Some((&word, after)) = rest.split_first() {
+        rest = after;
+        let room = stack.len() < STACK;
+        match word {
+            b"{" => {
+                // An arm holding a block ends at that block's close, so is not told.
+                let close = |within: &[&[u8]]| within.iter().position(|&found| found == b"}");
+                let (yes, then) = rest.split_at_checked(close(rest)?)?;
+                let opened = then.strip_prefix(&[b"}".as_slice(), b"{"])?;
+                let (no, last) = opened.split_at_checked(close(opened)?)?;
+                rest = last.strip_prefix(&[b"}".as_slice(), b"ifelse"])?;
+                stack.pop()?.then_some(())?;
+                let mut other = stack.clone();
+                kinds(yes, stack)?;
+                kinds(no, &mut other)?;
+                (*stack == other).then_some(())?;
+            }
+            b"dup" if room => stack.push(*stack.last()?),
+            b"exch" => {
+                let top = stack.pop()?;
+                let below = stack.pop()?;
+                stack.extend([top, below]);
+            }
+            b"pop" => {
+                let _top: bool = stack.pop()?;
+            }
+            b"add" | b"sub" | b"mul" | b"ge" | b"gt" | b"le" | b"lt" | b"and" | b"or" => {
+                // Of two numbers, or for `and` and `or` two booleans; a number of arithmetic.
+                let logic = matches!(word, b"and" | b"or");
+                ([stack.pop()?, stack.pop()?] == [logic; 2]).then_some(())?;
+                stack.push(!matches!(word, b"add" | b"sub" | b"mul"));
+            }
+            b"cos" | b"sin" => {
+                stack
+                    .last()
+                    .is_some_and(|&boolean| !boolean)
+                    .then_some(())?;
+            }
+            _ if room && rest.first() == Some(&b"index".as_slice()) => {
+                let back: usize = str::from_utf8(word).ok()?.parse().ok()?;
+                let at = stack.len().checked_sub(1)?.checked_sub(back)?;
+                stack.push(*stack.get(at)?);
+                rest = rest.get(1..)?;
+            }
+            _ if room
+                && word
+                    .iter()
+                    .all(|byte| byte.is_ascii_digit() || b"+-.".contains(byte)) =>
+            {
+                stack.push(false);
+            }
+            _ => return None,
+        }
+    }
+    Some(())
+}
+
+/// Whether the calculator words `words` take `inputs` numbers to `outputs` numbers failing at none,
+/// as far as told: of numbers, `add`, `sub`, `mul`, `sin`, `cos`, `dup`, `exch`, `pop`, `index` of a
+/// whole number, comparisons, `and`, `or` and `ifelse` of arms holding no block that leave alike,
+/// each on what it takes, within the stack (7.10.5).
+fn total(words: &[&[u8]], inputs: usize, outputs: usize) -> bool {
+    let mut stack = vec![false; inputs];
+    kinds(words, &mut stack).is_some() && stack == vec![false; outputs]
 }
 
 /// The fewest samples, 2^k + 1 over `given`, that meet `greys` at the ramp's points, else the
@@ -781,7 +935,7 @@ fn fewest(
         let pieces = 1_i64 << power;
         let tones = (0..=pieces).map(|index| between(&rising, index, pieces));
         let count = vec![Object::Integer(pieces.saturating_add(1))];
-        let made = sampled(span.clone(), count, tones);
+        let made = sampled(span.clone(), count, tones, 16);
         if written(&made, packing) >= bound {
             break;
         }
@@ -848,21 +1002,8 @@ pub(super) fn fitted(
 
 /// A sampled function over `domain` giving `tones` in 8 bits, a ramp's (7.10.2).
 fn eights(domain: Object, tones: &[u16]) -> Object {
-    let entries = vec![
-        (b"FunctionType".to_vec(), Object::Integer(0)),
-        (b"Domain".to_vec(), domain),
-        (
-            b"Range".to_vec(),
-            Object::Array(vec![Object::Integer(0), Object::Integer(1)]),
-        ),
-        (
-            b"Size".to_vec(),
-            Object::Array(vec![Object::Integer(RAMP_LAST.saturating_add(1))]),
-        ),
-        (b"BitsPerSample".to_vec(), Object::Integer(8)),
-    ];
-    let bytes: Vec<u8> = tones.iter().map(|&tone| byte(tone)).collect();
-    Object::Stream(entries, Data::Bytes(Arc::from(bytes)))
+    let size = vec![Object::Integer(RAMP_LAST.saturating_add(1))];
+    sampled(domain, size, tones.iter().copied(), 8)
 }
 
 /// What `task` gives, the work it takes in `job` beside the job's, up to the most a render gets, as
@@ -886,13 +1027,18 @@ where
     found
 }
 
-/// The grey of `function` in `space` with `intent` for the type 1 shading `owner`: the smaller exact
-/// one, [`programmed`] or [`lattice`], else as [`refined`] samples it (7.10.2, 8.7.4.5.2).
+/// The grey of `function` in `space` with `intent` for the type 1 shading `owner`: a program where
+/// `greying` makes one in `DeviceRGB`, or in `DeviceCMYK` where [`total`] finds it never fails,
+/// else as [`refined`] samples it from the grid of a sampled function, [`lattice`], or from one
+/// piece over the shading's `Domain`; one in `DeviceCMYK` that may fail where it gives the greys
+/// sampled, beside a costly one sampled within the work `checking` has left, past which it is taken
+/// (7.10.2, 7.10.5, 8.7.4.5.2).
 fn gridded(
     job: &Job<'_>,
     (function, space, intent): (&Resolved, &Space, Intent),
     owner: &Object,
-    (ranges, packing, judged): (Ranges, Packing, bool),
+    (greying, judged): (Option<Greying>, bool),
+    checking: Checking<'_>,
 ) -> Result<Option<Fit>, PdfError> {
     // One that cannot be read stays.
     let parsed = kept(Function::read(job, function))?;
@@ -902,40 +1048,107 @@ fn gridded(
     if judged && !job.objects.strict() {
         return Ok(Some(Fit::judged()));
     }
-    let drawn = (&*read, space, intent);
-    let program = match ranges {
-        Some(found) => kept(programmed(job, (function, &found)))?.flatten(),
-        None => None,
+    // Unchecked: one in `DeviceCMYK` only where it never fails, as where it fails its grey is not 0;
+    // none in `CalRGB`, which costs a render more than the source (7.10.5).
+    let program = match greying {
+        Some(ref found @ (Greying::Cmyk | Greying::Rgb)) => {
+            kept(programmed(job, function, found))?.flatten()
+        }
+        Some(Greying::Calibrated(_)) | None => None,
     };
-    let exact = [program, readable(lattice(job, function, drawn))?.flatten()]
-        .into_iter()
-        .flatten()
-        .min_by_key(|made| written(made, packing));
-    if let Some(made) = exact {
-        return Ok(Some(Fit {
+    let taken = |made: Object| {
+        Some(Fit {
             alike: true,
             made,
             unit: false,
-        }));
-    }
+        })
+    };
+    // Another, in `DeviceCMYK`, where it gives the greys sampled, and whether costly.
+    let checking_program = match program {
+        Some((made, _, exact)) if exact || matches!(greying, Some(Greying::Rgb)) => {
+            return Ok(taken(made));
+        }
+        Some((made, bytes, _)) => Some((made, bytes > PROGRAMMED)),
+        None => None,
+    };
+    let drawn = (&*read, space, intent);
     let (none, one) = (Fixed::default(), Fixed::from_i64(1));
     let [left, right, bottom, top] =
         data::numbers(job, owner, b"Domain")?.unwrap_or([none, one, none, one]);
     // Sampled low to high: a function's domain may not run backwards (7.10.1).
-    let domain = [ordered(left, right), ordered(bottom, top)];
-    let (pieces, tones) = refined(job, drawn, domain)?;
-    let ends = domain
-        .iter()
-        .flat_map(|&pair| pair.map(|end| number(end, precision(pair))))
-        .collect();
+    let whole = [ordered(left, right), ordered(bottom, top)];
+    let (alike, (domain, start, ends)) = readable(lattice(job, function))?
+        .flatten()
+        .filter(|found| within(job, found.1, 0))
+        .map_or_else(
+            || {
+                let ends = whole
+                    .iter()
+                    .flat_map(|&pair| pair.map(|end| number(end, precision(pair))))
+                    .collect();
+                (false, (whole, [1, 1], Object::Array(ends)))
+            },
+            |found| (true, found),
+        );
+    // A cheap program that may fail is sampled from a grid of [`CHECKS`] pieces a side, so that it
+    // is checked there too.
+    let first = if matches!(checking_program, Some((_, false))) {
+        [CHECKS; 2]
+    } else {
+        start
+    };
+    let sample = || -> Result<(Tones, bool), PdfError> {
+        // Where that grid does not fit, from `start`: limits first.
+        let found = match refined(job, drawn, domain, first) {
+            Err(error) if error.code() == ErrorCode::LimitExceeded && first != start => {
+                refined(job, drawn, domain, start)?
+            }
+            other => other?,
+        };
+        let held = match checking_program {
+            Some((ref made, _)) => kept(matched(job, made, domain, &found))? == Some(true),
+            None => false,
+        };
+        Ok((found, held))
+    };
+    // Beside a costly program, sampled within the work `checking` has left; past it, the program.
+    let ((pieces, tones), held) = match checking_program {
+        Some((ref made, true)) => match kept(checked(job, checking, sample))? {
+            Some(found) => found,
+            None => return Ok(taken(made.clone())),
+        },
+        Some((_, false)) | None => sample()?,
+    };
+    if held && let Some((made, _)) = checking_program {
+        return Ok(taken(made));
+    }
     let sides = pieces
         .map(|side| Object::Integer(i64::from(side).saturating_add(1)))
         .to_vec();
     Ok(Some(Fit {
-        alike: false,
-        made: sampled(Object::Array(ends), sides, tones),
+        alike,
+        made: sampled(ends, sides, tones, 16),
         unit: false,
     }))
+}
+
+/// Whether `made`, a function of two inputs, gives each of the greys of a grid, as [`Tones`] tells,
+/// over `domain`, within [`TOLERANCE`].
+fn matched(
+    job: &Job<'_>,
+    made: &Object,
+    [across, down]: [[Fixed; 2]; 2],
+    &(pieces, ref tones): &Tones,
+) -> Result<bool, PdfError> {
+    let [columns, rows] = pieces.map(u64::from);
+    let inputs = (0..=rows).flat_map(|row| {
+        (0..=columns).map(move |column| [at(across, column, columns), at(down, row, rows)])
+    });
+    holds(
+        job,
+        made,
+        inputs.zip(tones.iter().map(|&tone| i64::from(tone))),
+    )
 }
 
 /// `pieces` with side `axis` twice as many.
@@ -947,15 +1160,10 @@ fn doubled(pieces: [u32; 2], axis: usize) -> [u32; 2] {
     more
 }
 
-/// The greys of `drawn`, its space and intent, at the samples of `source`, a sampled function of
-/// two inputs mixing them linearly over its own `Domain`, as samples over it, where mixed they meet
-/// its greys halfway between along each side, as [`missed`] finds; none for another function or
-/// where that is not found (7.10.2).
-fn lattice(
-    job: &Job<'_>,
-    source: &Resolved,
-    drawn: (&Function, &Space, Intent),
-) -> Result<Option<Object>, PdfError> {
+/// The grid of `source`, a sampled function of two inputs mixing its samples linearly over its own
+/// `Domain`: that `Domain`, its pieces along each side and its `Domain` as given; none for another
+/// function (7.10.2).
+fn lattice(job: &Job<'_>, source: &Resolved) -> Result<Option<Lattice>, PdfError> {
     let owner = source.value();
     if !typed(job, owner, 0)? {
         return Ok(None);
@@ -982,22 +1190,12 @@ fn lattice(
     let [Some(across), Some(down)] = sides else {
         return Ok(None);
     };
-    let (domain, pieces) = ([[left, right], [bottom, top]], [across, down]);
-    let Some((found, each)) = tones(job, drawn, domain, (pieces, 0, 0), [None, None])? else {
-        return Ok(None);
-    };
-    let (misses, _) = missed(job, drawn, domain, (pieces, &found, each), &mut None)?;
-    if !misses
-        .iter()
-        .all(|side| side.as_ref().is_some_and(|miss| miss.0 == 0))
-    {
-        return Ok(None);
-    }
-    let counts = pieces
-        .map(|side| Object::Integer(i64::from(side).saturating_add(1)))
-        .to_vec();
     let given = data::entry(job, owner, b"Domain")?.value().clone();
-    Ok(Some(sampled(given, counts, found)))
+    Ok(Some((
+        [[left, right], [bottom, top]],
+        [across, down],
+        given,
+    )))
 }
 
 /// Exponential pieces of exponent 1 between `greys`, the greys at the renderer's ramp points over
@@ -1219,14 +1417,14 @@ fn ordered(one: Fixed, other: Fixed) -> [Fixed; 2] {
 
 /// The renderer's ramp points over `given` with `greys`, the grey at each, every sixteenth first so
 /// that a miss shows soon (8.7.4.5.3).
-fn points(given: [Fixed; 2], greys: &[u16]) -> impl Iterator<Item = (Fixed, i64)> + '_ {
+fn points(given: [Fixed; 2], greys: &[u16]) -> impl Iterator<Item = ([Fixed; 1], i64)> + '_ {
     let rest = (0..=RAMP_LAST).filter(|step| step & 15 != 0);
     (0..=RAMP_LAST).step_by(16).chain(rest).map(move |step| {
         let at = usize::try_from(step)
             .ok()
             .and_then(|index| greys.get(index));
         (
-            ramp_input(given, step),
+            [ramp_input(given, step)],
             i64::from(at.copied().unwrap_or_default()),
         )
     })
@@ -1266,86 +1464,128 @@ fn precision([low, high]: [Fixed; 2]) -> u32 {
     places
 }
 
-/// The `Range` of each output of the calculator function `function` in `family`, `DeviceRGB` or
-/// `DeviceCMYK` that none of `scope`'s default spaces stands for, whose grey may be a program: its
-/// `Domain` numbers, and failing, it gives the low ends of its `Range` and the program 0, alike in
-/// `DeviceRGB` where none is above 0; none for another (7.10.5, 8.6.4.3, 8.6.4.4).
-fn programmable(
+/// How the colours of `family` turn grey where a program tells it, as [`Greying`] tells; none for
+/// another space or one a default space of `scope` stands for (8.6.5.6).
+fn greying(job: &Job<'_>, family: &Resolved, scope: &Scope) -> Result<Option<Greying>, PdfError> {
+    // Named, or first in an array, as the renderer reads it.
+    let items = data::items(family.value()).unwrap_or_default();
+    let first = items
+        .first()
+        .map(|item| data::resolve(job, item))
+        .transpose()?;
+    let named = first
+        .as_ref()
+        .map_or_else(|| family.value(), Resolved::value);
+    let (made, default): (Greying, &[u8]) = match data::name(named) {
+        Some(b"DeviceRGB") => (Greying::Rgb, b"DefaultRGB"),
+        Some(b"DeviceCMYK") => (Greying::Cmyk, b"DefaultCMYK"),
+        Some(b"CalRGB") => {
+            let second = items.get(1).ok_or_else(|| job.objects.malformed())?;
+            let owner = data::resolve(job, second)?;
+            let found = colour::calibration(job, owner.value())?;
+            return Ok(Some(Greying::Calibrated(found)));
+        }
+        Some(_) | None => return Ok(None),
+    };
+    Ok((!defaulted(job, scope, &[default])?).then_some(made))
+}
+
+/// The grey of the calculator function `function` in a space that `greying` greys, as a program:
+/// its own, no deeper, then its outputs clipped to their `Range`s and greyed as the renderer does,
+/// as [`Program`] tells; none for another function, one that cannot be read so, or one in
+/// `DeviceRGB` or `CalRGB` with a `Range` low end above 0, which, failing, it would give where the
+/// program gives 0. In `DeviceCMYK` it gives 0 where the source gives its low ends' grey (7.10.5,
+/// 8.6.4.3, 8.6.4.4, 8.6.5.3, 10.4.2.2).
+fn programmed(
     job: &Job<'_>,
-    (function, family, scope): (&Resolved, &Resolved, &Scope),
-) -> Result<Ranges, PdfError> {
+    function: &Resolved,
+    greying: &Greying,
+) -> Result<Option<Program>, PdfError> {
     let owner = function.value();
     if !typed(job, owner, 4)? {
         return Ok(None);
     }
-    let (count, default): (usize, &[u8]) = match data::name(family.value()) {
-        Some(b"DeviceRGB") => (3, b"DefaultRGB"),
-        Some(b"DeviceCMYK") => (4, b"DefaultCMYK"),
-        Some(_) | None => return Ok(None),
-    };
-    if numbered(job, owner, b"Domain")?.is_none() || defaulted(job, scope, &[default])? {
+    let Some(domain) = numbered(job, owner, b"Domain")? else {
         return Ok(None);
-    }
+    };
     let range = function::numbers(job, owner, b"Range")?;
-    let (pairs, &[]) = range.as_chunks::<2>() else {
-        return Ok(None);
-    };
-    let lit = count == 3 && pairs.iter().any(|&[low, _]| low > Fixed::default());
-    if pairs.len() != count || lit {
-        return Ok(None);
-    }
-    Ok(Some(pairs.to_vec()))
-}
-
-/// The grey of the calculator function `function` whose outputs' `Range`s are `ranges`, as
-/// [`programmable`] tells, as a program: its own, no deeper, then its outputs clipped and greyed as
-/// the renderer does (8.6.4.3, 8.6.4.4, 10.4.2.2); none where it cannot be read so (7.10.5).
-fn programmed(
-    job: &Job<'_>,
-    (function, ranges): (&Resolved, &[[Fixed; 2]]),
-) -> Result<Option<Object>, PdfError> {
-    let Some(domain) = numbered(job, function.value(), b"Domain")? else {
-        return Ok(None);
-    };
-    let (source, ended) = data::start(job, function, u64::MAX)?;
-    let Some(inner) = ended.then(|| braced(&source)).flatten() else {
+    let (ranges, &[]) = range.as_chunks::<2>() else {
         return Ok(None);
     };
     let (none, one) = (Fixed::default(), Fixed::from_i64(1));
+    let above = ranges.iter().any(|&[low, _]| low > none);
+    if above && !matches!(*greying, Greying::Cmyk) {
+        return Ok(None);
+    }
+    let (source, ended) = data::start(job, function, u64::MAX)?;
+    let Some(words) = ended.then(|| braced(&source)).flatten() else {
+        return Ok(None);
+    };
+    let exact = total(&words, domain.len() >> 1_u32, ranges.len());
+    let text = |value: Fixed| {
+        let mut made = String::new();
+        number(value, MILLIONTHS).syntax(&mut made);
+        made
+    };
     // Within [0 1] too, as the renderer clamps each component.
     let clipped = |ends: [Fixed; 2]| {
-        let [least, most] = ends.map(|end| {
-            let mut text = String::new();
-            number(end.clamp(none, one), MILLIONTHS).syntax(&mut text);
-            text
-        });
+        let [least, most] = ends.map(|end| text(end.clamp(none, one)));
         format!(" dup {least} lt{{pop {least}}}if dup {most} gt{{pop {most}}}if")
     };
     let unit = clipped([none, one]);
-    let weighed = match *ranges {
-        [red, green, blue] => {
-            let lit = |[_, high]: [Fixed; 2]| clipped([none, high]);
-            format!(
-                "{} 0.11 mul exch{} 0.59 mul add exch{} 0.3 mul add",
-                lit(blue),
-                lit(green),
-                lit(red)
-            )
-        }
-        [cyan, magenta, yellow, black] => format!(
-            "{} 4 1 roll{} 3 index add 1 exch sub{unit} 0.11 mul exch{} 3 index add 1 exch \
+    let weighed =
+        match (greying, ranges) {
+            (&Greying::Rgb, &[red, green, blue]) => {
+                let lit = |[_, high]: [Fixed; 2]| clipped([none, high]);
+                format!(
+                    "{} 0.11 mul exch{} 0.59 mul add exch{} 0.3 mul add",
+                    lit(blue),
+                    lit(green),
+                    lit(red)
+                )
+            }
+            (&Greying::Cmyk, &[cyan, magenta, yellow, black]) => format!(
+                "{} 4 1 roll{} 3 index add 1 exch sub{unit} 0.11 mul exch{} 3 index add 1 exch \
              sub{unit} 0.59 mul add exch{} 2 index add 1 exch sub{unit} 0.3 mul add exch pop",
-            clipped(black),
-            clipped(yellow),
-            clipped(magenta),
-            clipped(cyan)
-        ),
-        _ => return Ok(None),
-    };
+                clipped(black),
+                clipped(yellow),
+                clipped(magenta),
+                clipped(cyan)
+            ),
+            (&Greying::Calibrated((gammas, rows)), &[red, green, blue]) => {
+                // Each component raised to its gamma, in place, the last first.
+                let raised = [blue, green, red].into_iter().zip(gammas.iter().rev()).map(
+                    |(ends, &gamma)| {
+                        let power = if gamma == one {
+                            String::new()
+                        } else {
+                            format!(" {} exp", text(gamma))
+                        };
+                        format!("{}{power} 3 1 roll", clipped(ends))
+                    },
+                );
+                // Each of linear sRGB, clipped, encoded and weighed below them (IEC 61966-2-1).
+                let encoded = rows
+                    .iter()
+                    .zip(["0.3", "0.59", "0.11"])
+                    .map(|(row, weight)| {
+                        let [first, second, third] = row.map(text);
+                        format!(
+                            " 2 index {first} mul 2 index {second} mul add 1 index {third} mul \
+                     add{unit} dup 0.0031308 le{{12.92 mul}}{{0.41666667 exp 1.055 mul 0.055 \
+                     sub}}ifelse {weight} mul 4 1 roll"
+                        )
+                    });
+                let mut made: String = raised.chain(encoded).collect();
+                made.push_str(" pop pop pop add add");
+                made
+            }
+            _ => return Ok(None),
+        };
     let mut program = b"{".to_vec();
-    program.extend_from_slice(&inner);
+    program.extend_from_slice(&words.join(&b' '));
     program.push(b' ');
-    program.extend_from_slice(weighed.as_bytes());
+    program.extend_from_slice(weighed.trim_start().as_bytes());
     program.push(b'}');
     let entries = vec![
         (b"FunctionType".to_vec(), Object::Integer(4)),
@@ -1358,7 +1598,7 @@ fn programmed(
     let candidate = Object::Stream(entries, Data::Bytes(Arc::from(program)));
     // As the renderer reads it.
     let parsed = Function::read(job, &data::made(job, candidate.clone(), None)?)?;
-    Ok((parsed.outputs() == 1).then_some(candidate))
+    Ok((parsed.outputs() == 1).then_some((candidate, source.len(), exact)))
 }
 
 /// The grey of `drawn`, a function, its space and intent, at each of the renderer's ramp points
@@ -1374,15 +1614,16 @@ fn ramp(
 }
 
 /// The pieces along each side of a grid over `domain` of the greys of `drawn`, a function of two
-/// inputs, its space and intent, and those greys row by row: from 1, doubled, one side at a time,
-/// along the side where mixing them misses the grid twice as fine along it most for each of its
-/// samples, past [`TOLERANCE`], as far as [`tones`] allows (7.10.2).
+/// inputs, its space and intent, and those greys row by row: from `start`, doubled, one side at a
+/// time, along the side where mixing them misses the grid twice as fine along it most for each of
+/// its samples, past [`TOLERANCE`], as far as [`tones`] allows (7.10.2).
 fn refined(
     job: &Job<'_>,
     drawn: (&Function, &Space, Intent),
     domain: [[Fixed; 2]; 2],
+    start: [u32; 2],
 ) -> Result<Tones, PdfError> {
-    let mut pieces = [1_u32; 2];
+    let mut pieces = start;
     let (mut coarse, mut each) =
         tones(job, drawn, domain, (pieces, 0, 0), [None, None])?.ok_or_else(|| job.limit())?;
     // The grid twice as fine along the side not doubled, and the side doubled.
@@ -1419,11 +1660,26 @@ fn refined(
     }
 }
 
-/// A sampled function over `domain` of `size` samples a side giving `tones` in 16 bits (7.10.2).
-fn sampled(domain: Object, size: Vec<Object>, tones: impl IntoIterator<Item = u16>) -> Object {
-    let mut samples = Vec::new();
+/// A sampled function over `domain` of `size` samples a side giving `tones` in `bits`, 1, 2, 4, 8
+/// or 16, each rounded (7.10.2).
+fn sampled(
+    domain: Object,
+    size: Vec<Object>,
+    tones: impl IntoIterator<Item = u16>,
+    bits: u32,
+) -> Object {
+    let (mut samples, mut held, mut filled) = (Vec::new(), 0_u64, 0_u32);
     for tone in tones {
-        highest_first(&mut samples, u64::from(tone), 2);
+        held = ((held << bits) | quantized(tone, bits).0) & 0xFF_FFFF;
+        filled = filled.saturating_add(bits);
+        while filled >= 8 {
+            filled = filled.saturating_sub(8);
+            highest_first(&mut samples, held >> filled, 1);
+        }
+    }
+    // The last byte filled with zeros.
+    if filled > 0 {
+        highest_first(&mut samples, held << 8_u32.saturating_sub(filled), 1);
     }
     let entries = vec![
         (b"FunctionType".to_vec(), Object::Integer(0)),
@@ -1433,18 +1689,90 @@ fn sampled(domain: Object, size: Vec<Object>, tones: impl IntoIterator<Item = u1
             Object::Array(vec![Object::Integer(0), Object::Integer(1)]),
         ),
         (b"Size".to_vec(), Object::Array(size)),
-        (b"BitsPerSample".to_vec(), Object::Integer(16)),
+        (b"BitsPerSample".to_vec(), Object::Integer(i64::from(bits))),
     ];
     Object::Stream(entries, Data::Bytes(Arc::from(samples)))
 }
 
-/// The grey of `function` in `space` with `intent` for the shading `owner` of type `kind` above 1: a
-/// program, else the smallest written holding at the ramp's points, alike where `shared` (8.7.4.5).
+/// Whether `program`, the grey of `drawn`, a function, its space and intent, over `given`, is taken
+/// without reading the ramp: one that cannot fail where costly; one in `DeviceRGB` or `CalRGB` that
+/// may fail; one in `DeviceCMYK`, where `cmyk`, that may fail where costly and it holds at every
+/// [`SPARSE`]th ramp point and the last, or `checking` has no work left to tell (7.10.5).
+fn unread(
+    job: &Job<'_>,
+    (drawn, given): ((&Function, &Space, Intent), [Fixed; 2]),
+    &(ref made, bytes, exact): &Program,
+    (cmyk, checking): (bool, Checking<'_>),
+) -> Result<bool, PdfError> {
+    let costly = bytes > PROGRAMMED;
+    if exact || !cmyk {
+        return Ok(costly || !exact);
+    }
+    if !costly {
+        return Ok(false);
+    }
+    let held = kept(checked(job, checking, || {
+        let mut few = Vec::new();
+        for step in (0..RAMP_LAST).step_by(SPARSE).chain([RAMP_LAST]) {
+            let at = ramp_input(given, step);
+            few.push(([at], i64::from(tone(job, drawn, &[at])?)));
+        }
+        holds(job, made, few)
+    }))?;
+    Ok(held != Some(false))
+}
+
+/// The greys at the renderer's ramp points of `drawn`, a function, its space and intent, over
+/// `given`; none where [`unread`] takes `program`, or where it is costly, in `DeviceCMYK`, where
+/// `cmyk`, and may fail, and the work `checking` has left cannot read them (8.7.4.5.3).
+fn ramped(
+    job: &Job<'_>,
+    (drawn, given): ((&Function, &Space, Intent), [Fixed; 2]),
+    program: Option<&Program>,
+    (cmyk, checking): (bool, Checking<'_>),
+) -> Result<Option<Vec<u16>>, PdfError> {
+    if let Some(found) = program
+        && unread(job, (drawn, given), found, (cmyk, checking))?
+    {
+        return Ok(None);
+    }
+    if program.is_some_and(|found| cmyk && !found.2 && found.1 > PROGRAMMED) {
+        return kept(checked(job, checking, || ramp(job, drawn, given)));
+    }
+    granted(job, || ramp(job, drawn, given)).map(Some)
+}
+
+/// What `task` gives in `job` with at most the work `checks` has left, which it takes from both;
+/// past it, [`ErrorCode::LimitExceeded`].
+fn checked<T, F>(job: &Job<'_>, checks: Checking<'_>, task: F) -> Result<T, PdfError>
+where
+    F: FnOnce() -> Result<T, PdfError>,
+{
+    let most = checks.0.get();
+    let (before, checkpoint) = (job.work.get(), &job.pace.checkpoint);
+    let hidden = before.saturating_sub(most);
+    job.work.set(before.min(most));
+    checkpoint.set(checkpoint.get().saturating_sub(hidden));
+    let found = task();
+    let left = job.work.get();
+    job.work.set(left.saturating_add(hidden));
+    checkpoint.set(checkpoint.get().saturating_add(hidden));
+    // Less than it has, where the job had less.
+    let spent = before.min(most).saturating_sub(left);
+    checks.0.set(most.saturating_sub(spent));
+    found
+}
+
+/// The grey of `function` in `space` with `intent` for the shading `owner` of type `kind` above 1:
+/// a program `greying` makes where [`unread`] takes it, or where one in `DeviceCMYK` that may fail
+/// is costly and `checking` has no work left to read the ramp; else the smallest written holding
+/// at the ramp's points, alike where `shared` (7.10.5, 8.7.4.5).
 fn single(
     job: &Job<'_>,
     (function, space, intent): (&Resolved, &Space, Intent),
     owner: &Object,
-    (kind, packing, ranges, (shared, judged)): (i64, Packing, Ranges, (bool, bool)),
+    (kind, packing, greying, (shared, judged)): (i64, Packing, Option<Greying>, (bool, bool)),
+    checking: Checking<'_>,
 ) -> Result<Option<Fit>, PdfError> {
     // Axial and radial shadings take `Domain`; meshes, the pair of `Decode` after the points'.
     let given = if kind < 4 {
@@ -1462,20 +1790,19 @@ fn single(
     if judged && !job.objects.strict() {
         return Ok(Some(Fit::judged()));
     }
-    let program = match ranges {
-        Some(found) => kept(programmed(job, (function, &found)))?.flatten(),
+    let program = match greying {
+        Some(ref found) => kept(programmed(job, function, found))?.flatten(),
         None => None,
     };
-    // Exact wherever drawn, as for a function of two inputs: no ramp read.
-    if let Some(made) = program {
-        return Ok(Some(Fit {
+    let drawn = (&*read, space, intent);
+    let cmyk = matches!(greying, Some(Greying::Cmyk));
+    let Some(greys) = ramped(job, (drawn, given), program.as_ref(), (cmyk, checking))? else {
+        return Ok(program.map(|found| Fit {
             alike: true,
-            made,
+            made: found.0,
             unit: false,
         }));
-    }
-    let drawn = (&*read, space, intent);
-    let greys = granted(job, || ramp(job, drawn, given))?;
+    };
     let source = function.value();
     // A function clips its input to its own domain: past it, alike (7.10.1).
     let own = if data::items(source).is_none() {
@@ -1493,21 +1820,18 @@ fn single(
     .map(|found| found.copied().unwrap_or_default());
     let power = readable(exponent(job, source))?.flatten();
     // Each with whether alike for each shading sharing the function.
-    let mut tried = Vec::new();
-    if let Some(over) = own.filter(|found| *found != whole)
-        && let Some(found) = power.clone()
-    {
-        let tones = [tone(job, drawn, &[over[0]])?, tone(job, drawn, &[over[1]])?];
-        tried.extend(exponential(over, tones, found).map(|made| (made, true)));
-    }
+    let mut tried: Vec<(Object, bool)> = owned(
+        job,
+        (function, space, intent),
+        greying.as_ref(),
+        program.map(|pair| pair.0),
+    )?
+    .into_iter()
+    .map(|made| (made, true))
+    .collect();
     let line = exponential(whole, ends, power.unwrap_or(Object::Integer(1)));
     tried.extend(line.map(|made| (made, own == Some(whole))));
     tried.extend(lined(given, &greys).map(|made| (made, own == Some(whole))));
-    let sources = [
-        readable(pieced(job, (function, space, intent)))?.flatten(),
-        readable(grid(job, function, (space, intent)))?.flatten(),
-    ];
-    tried.extend(sources.into_iter().flatten().map(|made| (made, true)));
     let mut order: Vec<(u64, usize)> = tried
         .iter()
         .enumerate()
@@ -1589,13 +1913,34 @@ fn numbered(job: &Job<'_>, owner: &Object, key: &[u8]) -> Result<Option<Vec<Obje
     Ok(Some(numbers))
 }
 
-/// The grey of the stitching function `source` of exponential pieces or stitchings of them in
-/// `space` with `intent`: its `Domain`, `Bounds` and `Encode`, stitching each piece's grey; none
-/// for another function (7.10.3, 7.10.4).
-fn pieced(
+/// The greys of `function` in `space` with `intent` alike for each shading sharing it: `program`
+/// but in `CalRGB`, those [`greyed`] and [`pieced`] make where `greying` allows, and [`grid`]'s.
+fn owned(
     job: &Job<'_>,
-    (source, space, intent): (&Resolved, &Space, Intent),
-) -> Result<Option<Object>, PdfError> {
+    (function, space, intent): (&Resolved, &Space, Intent),
+    greying: Option<&Greying>,
+    program: Option<Object>,
+) -> Result<Vec<Object>, PdfError> {
+    let mut made = Vec::new();
+    if let Some(found) = greying {
+        if !matches!(*found, Greying::Calibrated(_)) {
+            made.extend(program);
+        }
+        made.extend(readable(greyed(job, function.value(), found))?.flatten());
+        made.extend(readable(pieced(job, function, found))?.flatten());
+    }
+    made.extend(
+        readable(grid(job, function, (space, intent)))?
+            .flatten()
+            .unwrap_or_default(),
+    );
+    Ok(made)
+}
+
+/// The grey of the stitching function `source` of exponential pieces or stitchings of them, which
+/// `greying` greys: its `Domain`, `Bounds` and `Encode`, stitching each piece's grey as [`greyed`]
+/// tells; none for another function (7.10.3, 7.10.4).
+fn pieced(job: &Job<'_>, source: &Resolved, greying: &Greying) -> Result<Option<Object>, PdfError> {
     let owner = source.value();
     if !typed(job, owner, 3)? {
         return Ok(None);
@@ -1615,29 +1960,67 @@ fn pieced(
     for item in items {
         let piece = data::resolve(job, item)?;
         // No deeper than the source, which the renderer has read.
-        if typed(job, piece.value(), 3)? {
-            let Some(turned) = pieced(job, (&piece, space, intent))? else {
-                return Ok(None);
-            };
-            pieces.push(turned);
-            continue;
-        }
-        let (Some(power), Some(over)) = (
-            exponent(job, piece.value())?,
-            data::numbers(job, piece.value(), b"Domain")?,
-        ) else {
+        let turned = if typed(job, piece.value(), 3)? {
+            pieced(job, &piece, greying)?
+        } else {
+            greyed(job, piece.value(), greying)?
+        };
+        let Some(found) = turned else {
             return Ok(None);
         };
-        let read = Function::read(job, &piece)?;
-        let drawn = (&*read, space, intent);
-        let tones = [tone(job, drawn, &[over[0]])?, tone(job, drawn, &[over[1]])?];
-        let Some(turned) = exponential(over, tones, power) else {
-            return Ok(None);
-        };
-        pieces.push(turned);
+        pieces.push(found);
     }
     made.insert(2, (b"Functions".to_vec(), Object::Array(pieces)));
     Ok(Some(Object::Dictionary(made)))
+}
+
+/// The grey of the exponential function `source`, where `greying` greys colours as a sum of their
+/// values: one of its `Domain` and `N` from the grey of its `C0` to that of its `C1`, unclipped,
+/// for `DeviceGray` to clip, exact where no value clips or all clip alike, as in a neutral colour;
+/// none for another function or space (7.10.3, 8.6.4.3, 8.6.4.4).
+fn greyed(job: &Job<'_>, source: &Object, greying: &Greying) -> Result<Option<Object>, PdfError> {
+    let Some(power) = exponent(job, source)? else {
+        return Ok(None);
+    };
+    let Some(over) = data::numbers::<2>(job, source, b"Domain")? else {
+        return Ok(None);
+    };
+    let mut ends = Vec::new();
+    for key in [b"C0".as_slice(), b"C1"] {
+        let Some(found) = summed(greying, &function::numbers(job, source, key)?) else {
+            return Ok(None);
+        };
+        ends.push(number(found, MILLIONTHS));
+    }
+    let Ok(pair) = <[Object; 2]>::try_from(ends) else {
+        return Ok(None);
+    };
+    Ok(Some(powered(over, pair, power)))
+}
+
+/// The grey of the colour `values` where `greying` greys colours as a sum of their values,
+/// unclipped; none for `CalRGB` or values not one for each component (8.6.4.3, 8.6.4.4).
+fn summed(greying: &Greying, values: &[Fixed]) -> Option<Fixed> {
+    let weighed = |parts: &[Fixed]| {
+        parts
+            .iter()
+            .zip([30, 59, 11])
+            .fold(0_i128, |sum, (part, weight)| {
+                sum.saturating_add(i128::from(part.bits()).saturating_mul(weight))
+            })
+    };
+    let hundredths = match (greying, values) {
+        (&Greying::Rgb, &[_, _, _]) => weighed(values),
+        (&Greying::Cmyk, &[cyan, magenta, yellow, black]) => {
+            let inked = weighed(&[cyan, magenta, yellow])
+                .saturating_add(i128::from(black.bits()).saturating_mul(100));
+            i128::from(Fixed::from_i64(1).bits())
+                .saturating_mul(100)
+                .saturating_sub(inked)
+        }
+        _ => return None,
+    };
+    Some(Fixed::from_bits(saturated(quotient(hundredths, 100)?)))
 }
 
 /// The bytes of the streams' data in `made`, which [`data::size`] leaves out.
@@ -1772,14 +2155,16 @@ pub(super) fn written(made: &Object, packing: Packing) -> u64 {
         .saturating_add(OBJECT)
 }
 
-/// The greys in `space` with `intent` of the samples of `source`, a sampled function of one input
-/// mixing them linearly, as many as a ramp's at most, as samples over its own `Domain` and
-/// `Encode`; none for another function (7.10.2).
+/// The greys in `space` with `intent` of `source`, a sampled function of one input mixing its
+/// samples linearly, at its samples and evenly between them, each piece in 2^k, k from 0, as many
+/// as a ramp's at most: for each k, samples over its own `Domain` and `Encode` in 16 bits, and in
+/// the fewest bits that meet the greys within [`TOLERANCE`] where fewer; none for another function
+/// (7.10.2).
 fn grid(
     job: &Job<'_>,
     source: &Resolved,
     (space, intent): (&Space, Intent),
-) -> Result<Option<Object>, PdfError> {
+) -> Result<Option<Vec<Object>>, PdfError> {
     let owner = source.value();
     if !typed(job, owner, 0)? {
         return Ok(None);
@@ -1801,8 +2186,12 @@ fn grid(
     if !(2..=RAMP_LAST.saturating_add(1)).contains(&count) {
         return Ok(None);
     }
-    // Read at each sample itself: its `Domain` that of its samples, its `Encode` dropped (7.10.2).
-    let last = Object::Integer(count.saturating_sub(1));
+    let last = count.saturating_sub(1);
+    // Each piece in 2^most, within a ramp's points.
+    let most = RAMP_LAST.checked_div(last).map_or(0, |parts| parts.ilog2());
+    let pieces = u64::try_from(last).unwrap_or_default() << most;
+    // Read between its samples themselves: its `Domain` that of its samples, its `Encode`
+    // dropped (7.10.2).
     let mut own: Dictionary = listed
         .iter()
         .filter(|pair| !matches!(pair.0.as_slice(), b"Domain" | b"Encode"))
@@ -1810,41 +2199,71 @@ fn grid(
         .collect();
     own.push((
         b"Domain".to_vec(),
-        Object::Array(vec![Object::Integer(0), last]),
+        Object::Array(vec![Object::Integer(0), Object::Integer(last)]),
     ));
     let copy = data::made(job, Object::Stream(own, stored.clone()), None);
     // One the room left cannot read is not taken.
     let Some(samples) = kept(copy.and_then(|found| Function::read(job, &found)))? else {
         return Ok(None);
     };
-    let mut tones = Vec::new();
-    for index in 0..count {
-        tones.push(tone(
-            job,
-            (&samples, space, intent),
-            &[Fixed::from_i64(index)],
-        )?);
+    let span = [Fixed::default(), Fixed::from_i64(last)];
+    let mut finest = Vec::new();
+    for step in 0..=pieces {
+        let input = at(span, step, pieces);
+        finest.push(tone(job, (&samples, space, intent), &[input])?);
     }
-    let given = |key: &[u8]| data::entry(job, owner, key).map(|found| found.value().clone());
-    let mut made = sampled(given(b"Domain")?, vec![Object::Integer(count)], tones);
-    if let Object::Stream(ref mut entries, _) = made
-        && !matches!(*data::entry(job, owner, b"Encode")?.value(), Object::Null)
-    {
-        entries.push((b"Encode".to_vec(), given(b"Encode")?));
+    let domain = data::entry(job, owner, b"Domain")?.value().clone();
+    let encode = data::numbers::<2>(job, owner, b"Encode")?;
+    let mut made = Vec::new();
+    for power in 0..=most {
+        let apart = 1_usize << most.saturating_sub(power);
+        let tones: Vec<u16> = finest.iter().step_by(apart).copied().collect();
+        let sides = vec![Object::Integer((last << power).saturating_add(1))];
+        let fewest = [1, 2, 4, 8].into_iter().find(|&bits| {
+            tones
+                .iter()
+                .all(|&tone| quantized(tone, bits).1 <= TOLERANCE)
+        });
+        for bits in fewest.into_iter().chain([16]) {
+            let mut found = sampled(domain.clone(), sides.clone(), tones.iter().copied(), bits);
+            if let Object::Stream(ref mut entries, _) = found
+                && let Some(ends) = encode
+            {
+                let scaled = ends.map(|end| {
+                    number(
+                        Fixed::from_bits(end.bits().saturating_mul(1 << power)),
+                        PLACES,
+                    )
+                });
+                entries.push((b"Encode".to_vec(), Object::Array(scaled.to_vec())));
+            }
+            made.push(found);
+        }
     }
     Ok(Some(made))
 }
 
+/// `tone` in `bits`, rounded, and how far that is from it in 16-bit units.
+fn quantized(tone: u16, bits: u32) -> (u64, i64) {
+    let top = (1_i128 << bits).saturating_sub(1);
+    let level = quotient(i128::from(tone).saturating_mul(top), 0xFFFF).unwrap_or(0);
+    let back = quotient(level.saturating_mul(0xFFFF), top).unwrap_or(0);
+    (
+        u64::try_from(level).unwrap_or_default(),
+        i64::try_from(back.saturating_sub(i128::from(tone)).abs()).unwrap_or(i64::MAX),
+    )
+}
+
 /// Whether the function `made` gives the grey of each of `points` at its input within
 /// [`TOLERANCE`].
-fn holds<P>(job: &Job<'_>, made: &Object, points: P) -> Result<bool, PdfError>
+fn holds<P, const N: usize>(job: &Job<'_>, made: &Object, points: P) -> Result<bool, PdfError>
 where
-    P: IntoIterator<Item = (Fixed, i64)>,
+    P: IntoIterator<Item = ([Fixed; N], i64)>,
 {
     let read = Function::read(job, &data::made(job, made.clone(), None)?)?;
     let mut outputs = [Fixed::default(); VALUES];
     for (input, tone) in points {
-        read.evaluate(job, &[input], &mut outputs)?;
+        read.evaluate(job, &input, &mut outputs)?;
         let found = i64::from(outputs.first().copied().unwrap_or_default().unit());
         if found.saturating_sub(tone).abs() > TOLERANCE {
             return Ok(false);

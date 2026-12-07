@@ -133,6 +133,7 @@ export interface Encryption {
 
 export interface Deviation {
   readonly clause: string;
+  readonly message: string;
 }
 
 export interface AnnotationInfo {

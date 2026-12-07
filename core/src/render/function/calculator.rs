@@ -30,7 +30,7 @@ const ROLL_WORK: u64 = 4;
 const RUN_WORK: u64 = 8;
 
 /// The stack's size (Annex C).
-const STACK: usize = 100;
+pub(crate) const STACK: usize = 100;
 
 /// Slots of a stack for programs that cannot fill more.
 const SMALL: usize = 8;

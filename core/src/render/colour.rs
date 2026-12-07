@@ -129,6 +129,10 @@ struct Held {
     large: u64,
 }
 
+/// Of a `CalRGB` space, each component's gamma and the rows of its map to linear sRGB, as
+/// [`calibration`] gives them.
+pub(crate) type CalRgb = ([Fixed; 3], [[Fixed; 3]; 3]);
+
 /// Profiles by number and components; `None` when unusable.
 type Profiles = BTreeMap<(u32, usize), Option<Rc<icc::Profile>>>;
 
@@ -372,42 +376,9 @@ impl Resolver<'_, '_> {
     fn calibrated(&mut self, owner: &Object, colours: bool) -> Result<Rc<Space>, PdfError> {
         let job = self.job;
         let broken = || job.objects.malformed();
-        let white = data::numbers::<3>(job, owner, b"WhitePoint")?.ok_or_else(broken)?;
         let one = Fixed::from_i64(1);
         let nought = Fixed::default();
-        let (gammas, columns) = if colours {
-            let gammas = data::numbers::<3>(job, owner, b"Gamma")?.unwrap_or([one; 3]);
-            let columns = data::numbers::<9>(job, owner, b"Matrix")?.map_or_else(
-                || cie::diagonal([one; 3]),
-                |[
-                    red_x,
-                    red_y,
-                    red_z,
-                    green_x,
-                    green_y,
-                    green_z,
-                    blue_x,
-                    blue_y,
-                    blue_z,
-                ]| {
-                    [
-                        [red_x, red_y, red_z],
-                        [green_x, green_y, green_z],
-                        [blue_x, blue_y, blue_z],
-                    ]
-                },
-            );
-            (gammas.to_vec(), columns)
-        } else {
-            let found = data::entry(job, owner, b"Gamma")?;
-            let gamma = if matches!(*found.value(), Object::Null) {
-                one
-            } else {
-                Fixed::from_object(found.value()).ok_or_else(broken)?
-            };
-            (vec![gamma], [white, [nought; 3], [nought; 3]])
-        };
-        let linear = cie::Linear::new(white, &columns).ok_or_else(broken)?;
+        let (gammas, linear) = calibrating(job, owner, colours)?;
         let mut curves = Vec::with_capacity(gammas.len());
         for &gamma in &gammas {
             if gamma <= nought {
@@ -1081,6 +1052,64 @@ pub(crate) fn profile(
         ranges: ranges.clone(),
     });
     Ok(Some((Rc::new(Space::new(ranges, kind)), held)))
+}
+
+/// Of the `CalRGB` dictionary `owner`, each component's gamma and the rows of the map from them
+/// raised to linear sRGB, as a render reads them (8.6.5.3).
+pub(crate) fn calibration(job: &Job<'_>, owner: &Object) -> Result<CalRgb, PdfError> {
+    let (gammas, linear) = calibrating(job, owner, true)?;
+    let mut raised = [Fixed::from_i64(1); 3];
+    for (slot, gamma) in raised.iter_mut().zip(gammas) {
+        *slot = gamma;
+    }
+    Ok((raised, linear.rows()))
+}
+
+/// The gammas and the map to linear sRGB of the dictionary `owner` of `CalGray`, or `CalRGB` where
+/// `colours` (8.6.5.2, 8.6.5.3).
+fn calibrating(
+    job: &Job<'_>,
+    owner: &Object,
+    colours: bool,
+) -> Result<(Vec<Fixed>, cie::Linear), PdfError> {
+    let broken = || job.objects.malformed();
+    let white = data::numbers::<3>(job, owner, b"WhitePoint")?.ok_or_else(broken)?;
+    let one = Fixed::from_i64(1);
+    let nought = Fixed::default();
+    let (gammas, columns) = if colours {
+        let gammas = data::numbers::<3>(job, owner, b"Gamma")?.unwrap_or([one; 3]);
+        let columns = data::numbers::<9>(job, owner, b"Matrix")?.map_or_else(
+            || cie::diagonal([one; 3]),
+            |[
+                red_x,
+                red_y,
+                red_z,
+                green_x,
+                green_y,
+                green_z,
+                blue_x,
+                blue_y,
+                blue_z,
+            ]| {
+                [
+                    [red_x, red_y, red_z],
+                    [green_x, green_y, green_z],
+                    [blue_x, blue_y, blue_z],
+                ]
+            },
+        );
+        (gammas.to_vec(), columns)
+    } else {
+        let found = data::entry(job, owner, b"Gamma")?;
+        let gamma = if matches!(*found.value(), Object::Null) {
+            one
+        } else {
+            Fixed::from_object(found.value()).ok_or_else(broken)?
+        };
+        (vec![gamma], [white, [nought; 3], [nought; 3]])
+    };
+    let linear = cie::Linear::new(white, &columns).ok_or_else(broken)?;
+    Ok((gammas, linear))
 }
 
 /// The space `value` names or holds; never `Pattern`.
