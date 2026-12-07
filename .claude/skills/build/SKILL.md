@@ -16,7 +16,7 @@ hooks:
 
 Build issue $ARGUMENTS. With a number, first run `sh .claude/skills/build/hook.sh start <number>`. With no number, run `sh .claude/skills/build/hook.sh next` and build the issue it prints. If either exits non-zero, say what it printed and stop. Do not stop until its Definition of done is met and the pull request is open, its CI is green, the retro comment is posted and the merge command has run.
 
-A Stop hook sends you back unless every check passes on the current files and the open pull request's CI is green, its retro comment is recorded and the merge command has run on its head commit; no CI checks, or only the code scanning check (`CodeQL`) failing, counts as green. After 24 hours without the user, tool calls are refused: stop and ask whether to continue.
+A Stop hook sends you back unless every check passes on the current files and the open pull request's CI is green, its retro comment is recorded and the merge command has run on its head commit; no CI checks, or only the code scanning check (`CodeQL`) failing, counts as green. After 72 hours without the user, tool calls are refused: stop and ask whether to continue.
 
 1. **Read** the issue and `CLAUDE.md`. If the Goal or Definition of done is missing or not checkable, update the issue with what you would recommend, a decision made by the build. Then make sure it is labelled `build-ready` and `bug` or `feature`. Run `gh issue edit <number> --add-label building`.
 2. **Define checks.** For each Definition of done item, write a shell command that exits 0 only when the item holds, and can do so while the build runs (the issue is labelled `building`): a test only where the item needs one and `CLAUDE.md` calls for it, otherwise a direct command. Write `.claude/build/state`:

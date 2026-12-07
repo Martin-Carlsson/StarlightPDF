@@ -3,7 +3,7 @@
 # stop: refuse until every check passes on the current files, a PR is recorded, its CI is green but for a code scanning alert, a comment is recorded and merge has run on the current head and, for the first three heads behind main, found it up to date.
 #       Gives way once after 30 refusals with no check run in between.
 #       Passes, uncounted, while its input lists a running or pending subagent.
-# tool: refuse tool calls after 24 hours without the user, and Bash calls running gh pr merge.
+# tool: refuse tool calls after 72 hours without the user, and Bash calls running gh pr merge.
 # check: refuse while another check runs; else fetch origin main, run every check, and the mods type-check if mods changed; fail each file main also changed since the merge base; record the results. Only this mode runs the state file's commands.
 # ready: print the lowest open build-ready issue of mine not building and blocked by no open issue; exit 1 if none.
 # next: as ready, one at a time across worktrees; label it building.
@@ -25,7 +25,7 @@ lock=${dir}/lock
 merged=${dir}/merged
 behind=${dir}/behind
 cap=30
-limit=86400
+limit=259200
 again='run: sh .claude/skills/build/hook.sh check'
 merge='sh .claude/skills/build/hook.sh merge'
 
@@ -384,11 +384,11 @@ case ${started} in
 esac
 if [ $((now - started)) -gt "${limit}" ]; then
   if [ "$1" = tool ]; then
-    echo 'build: 24 hours without the user. Stop and ask whether to continue.' >&2
+    echo 'build: 72 hours without the user. Stop and ask whether to continue.' >&2
     exit 2
   fi
   rm -f "${clock}"
-  echo '{"systemMessage":"build: paused after 24 hours without the user"}'
+  echo '{"systemMessage":"build: paused after 72 hours without the user"}'
   exit 0
 fi
 

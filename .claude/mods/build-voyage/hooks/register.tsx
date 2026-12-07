@@ -6,7 +6,7 @@ import type { Agent, Build, Check, Launch, Run, Stale } from '../types'
 // Reads what the build skill's hook keeps in .claude/build/ and draws it.
 const PANE = 'build-voyage'
 const DIR = '.claude/build'
-const LIMIT_MINUTES = 24 * 60
+const LIMIT_MINUTES = 72 * 60
 const CAP = 30
 
 const PHASES = [

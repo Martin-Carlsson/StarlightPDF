@@ -538,7 +538,7 @@ run "cap allows stop" 0 'gave up'
 expect grep -q '^status: working$' "${state}"
 run "refuses again after the cap" 2 'hook.sh check'
 
-# 24-hour limit. A clock of 0 is always over it; a far-future one never is.
+# 72-hour limit. A clock of 0 is always over it; a far-future one never is.
 reset 'status: working\ncheck: false\n'
 echo 0 >"${clock}"
 run "stop allowed after limit" 0 'without the user'
