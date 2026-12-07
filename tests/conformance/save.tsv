@@ -665,13 +665,16 @@ save_file	tests/corpus/optimize/gray-indexed-shared-lookup.pdf	color_space=Gray	
 #   colours given directly, its base DeviceRGB and its lookup each by reference
 save_bytes	tests/corpus/optimize/gray-indexed-base-reference.pdf	color_space=Gray	read=size	no-larger
 save_file	tests/corpus/optimize/gray-indexed-base-reference.pdf	color_space=Gray	read=size	no-larger
-# 7.3.10: so it does gray-cycle-page.pdf, whose two pages fill from one content stream in CS0, on page 1 an object
-#   that refers to itself, so that its render fails, on page 2 DeviceGray
+# 7.3.10: so it does gray-cycle-page.pdf, whose three pages fill from one content stream in CS0, on pages 1 and 3 an
+#   object that refers to itself, so that their render fails, on page 2 DeviceGray
 save_bytes	tests/corpus/optimize/gray-cycle-page.pdf	color_space=Gray	read=size	no-larger
 save_file	tests/corpus/optimize/gray-cycle-page.pdf	color_space=Gray	read=size	no-larger
 # 7.8.3: color_space=Gray records no warning for gray-undrawn-defect.pdf that rendering its page does not, which
-#   draws none of its resources: a tiling pattern whose sc has too few operands (8.6.8), a form naming a missing colour
-#   space, a 4 x 4 RGB image of 3 bytes (8.9.5) and an Indexed space of 4 colours with a 3-byte lookup (8.6.6.3)
+#   under a DefaultRGB draws of its resources only S0 and the font T3: a tiling pattern whose sc has too few operands
+#   (8.6.8), a form naming a missing colour space, a 4 x 4 RGB image of 3 bytes (8.9.5), an Indexed space of 4 colours
+#   with a 3-byte lookup (8.6.6.3), in the Shading dictionary by reference beside S0 an axial shading and a free-form
+#   mesh, each of a sampled function short of samples (7.10.2), and beside C1, which the glyph of T3, given directly,
+#   fills in, such a C0 in the font's own resources
 save_bytes	tests/corpus/optimize/gray-undrawn-defect.pdf	color_space=Gray	read=warnings	within-render
 save_file	tests/corpus/optimize/gray-undrawn-defect.pdf	color_space=Gray	read=warnings	within-render
 # 7.5.7: a plain save under decoded_limit=65536 of a page whose resources dictionary, a member of an object stream

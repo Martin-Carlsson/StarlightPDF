@@ -391,7 +391,7 @@ export interface SaveOptions {
   readonly breakSignatures?: boolean;
   /** A `Cipher` name; unset keeps the protection, `Unencrypted` removes it. */
   readonly cipher?: string;
-  /** A `ColorSpace` name to convert every colour to; all but `Gray` fail with `NotImplemented`. */
+  /** A `ColorSpace` name to convert the colours pages draw to; all but `Gray` fail with `NotImplemented`. */
   readonly colorSpace?: string;
   /** The JPEG quality of 8-bit images, 1 to 100. */
   readonly imageQuality?: number;

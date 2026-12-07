@@ -1171,6 +1171,10 @@ render_file	tests/corpus/optimize/gray-shading-reversed.pdf	saved	color_space=Gr
 #   a font whose Resources' DefaultGray is a Separation whose tint 0 is a mid grey
 render_bytes	tests/corpus/optimize/gray-glyph-d1.pdf	saved	color_space=Gray	grey~2
 render_file	tests/corpus/optimize/gray-glyph-d1.pdf	saved	color_space=Gray	grey~2
+# 8.7.4.2, 9.6.4, 10.4.2.2: color_space=Gray turns grey gray-undrawn-defect.pdf's glyph of a Type 3 font given directly,
+#   filling with an axial shading pattern in DeviceRGB that the font's own Pattern dictionary gives directly
+render_bytes	tests/corpus/optimize/gray-undrawn-defect.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-undrawn-defect.pdf	saved	color_space=Gray	grey~2
 # 8.7.4.2, 8.6.5.8, 10.4.2.2: color_space=Gray turns grey a shading pattern in gray-intent.pdf's ICCBased profile, whose
 #   media white is D65, selected on the page, with the intent the page began with, though ri then set
 #   AbsoluteColorimetric before the form that fills with it

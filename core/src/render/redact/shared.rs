@@ -671,7 +671,7 @@ fn mentioned(
         }
         let category = match name.bytes() {
             b"BI" => {
-                inline::pass(run, &mut operations)?;
+                let _named: Option<Vec<u8>> = inline::pass(run, &mut operations)?;
                 continue;
             }
             b"Do" => Category::XObject,

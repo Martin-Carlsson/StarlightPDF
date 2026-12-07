@@ -4063,18 +4063,22 @@ fn gray_listed_resources_are_bounded() {
 
 /// A file of one page whose resources name a `DefaultRGB` of a `CalRGB` space and a Separation space over `DeviceRGB`
 /// whose tint is a sampled function of [`SHADING_TINT_SAMPLES`] RGB samples stored without a filter, and list `count`
-/// axial shadings given directly in that space, and that fills in that space and paints the first shading
+/// axial shadings given directly in that space, and that fills in that space and paints each shading
 /// (ISO 32000-2:2020, 8.6.5.6, 8.6.6.4, 8.7.4.5.3).
 fn listed_shadings_file(count: usize) -> Made<Vec<u8>> {
-    let mut listed = String::new();
+    let (mut listed, mut content) = (
+        String::new(),
+        String::from("/CS0 cs 1 sc 0 0 10 10 re f q 0 20 50 50 re W n"),
+    );
     for (index, end) in (0..count).zip((10_u8..60).cycle()) {
         write!(
             listed,
             " /Sh{index:04} << /ShadingType 2 /ColorSpace 6 0 R /Coords [0 0 {end} 0] /Function << /FunctionType 2 \
              /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> >>"
         )?;
+        write!(content, " /Sh{index:04} sh")?;
     }
-    let content = "/CS0 cs 1 sc 0 0 10 10 re f q 0 20 50 50 re W n /Sh0000 sh Q";
+    content.push_str(" Q");
     let data = vec![0x80; SHADING_TINT_SAMPLES.saturating_mul(3)];
     assembled(&[
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
@@ -4806,40 +4810,66 @@ fn gray_listed_own_functions_are_bounded() {
 /// a sine of at least 100 periods: on the first, [`FILL_SHADINGS`] given indirectly in `DeviceRGB`, whose greys are
 /// programs together over what [`INLINE_LIMIT`] lets turning grey hold to write once; on the second, under two more
 /// page tree nodes so that it is reached after them, `count` given directly in `DeviceRGB`, or where `sampled` in a
-/// `CalRGB` space, whose greys are samples (ISO 32000-2:2020, 7.7.3, 7.10.5, 8.6.5.3, 8.7.4.5.3).
+/// `CalRGB` space, whose greys are samples, which then each page paints (ISO 32000-2:2020, 7.7.3, 7.10.5, 8.6.5.3,
+/// 8.7.4.5.3).
 fn inline_functions_file(count: usize, sampled: bool) -> Made<Vec<u8>> {
     let shading = |space: &str, function: usize| {
         format!("<</ShadingType 2/ColorSpace {space}/Coords[0 0 1 0]/Function {function} 0 R>>")
     };
     let listed_first = FILL_SHADINGS.saturating_mul(2).saturating_add(10);
-    let mut filled = String::new();
+    let (mut filled, mut fills) = (String::new(), String::new());
     let mut bodies = Vec::new();
     for index in 0..FILL_SHADINGS {
         let number = index.saturating_mul(2).saturating_add(10);
         write!(filled, "/F{index} {number} 0 R")?;
+        write!(fills, "/F{index} sh ")?;
         bodies.push(shading("/DeviceRGB", number.saturating_add(1)).into_bytes());
         bodies.push(program(index));
     }
     let space = if sampled { "9 0 R" } else { "/DeviceRGB" };
-    let mut listed = String::new();
+    let (mut listed, mut paints) = (String::new(), String::new());
     for index in 0..count {
         write!(
             listed,
             "/S{index}{}",
             shading(space, listed_first.saturating_add(index))
         )?;
+        write!(paints, "/S{index} sh ")?;
         bodies.push(program(FILL_SHADINGS.saturating_add(index)));
+    }
+    let contents = listed_first.saturating_add(count);
+    let painted = |page: usize| {
+        if sampled {
+            format!(" /Contents {} 0 R", contents.saturating_add(page))
+        } else {
+            String::new()
+        }
+    };
+    for content in [fills, paints].iter().filter(|_| sampled) {
+        bodies.push(
+            format!(
+                "<< /Length {} >>\nstream\n{content}\nendstream",
+                content.len()
+            )
+            .into_bytes(),
+        );
     }
     let first = [
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
         b"<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>".to_vec(),
-        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Resources << /Shading 4 0 R >> >>"
-            .to_vec(),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1]{} /Resources << /Shading 4 0 R >> >>",
+            painted(0)
+        )
+        .into_bytes(),
         format!("<<{filled}>>").into_bytes(),
         b"<< /Type /Pages /Parent 2 0 R /Kids [6 0 R] /Count 1 >>".to_vec(),
         b"<< /Type /Pages /Parent 5 0 R /Kids [7 0 R] /Count 1 >>".to_vec(),
-        b"<< /Type /Page /Parent 6 0 R /MediaBox [0 0 1 1] /Resources << /Shading 8 0 R >> >>"
-            .to_vec(),
+        format!(
+            "<< /Type /Page /Parent 6 0 R /MediaBox [0 0 1 1]{} /Resources << /Shading 8 0 R >> >>",
+            painted(1)
+        )
+        .into_bytes(),
         format!("<<{listed}>>").into_bytes(),
         b"[/CalRGB << /WhitePoint [0.9505 1 1.089] /Gamma [2.2 2.2 2.2] >>]".to_vec(),
     ];

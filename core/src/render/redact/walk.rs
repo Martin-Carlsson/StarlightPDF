@@ -923,7 +923,7 @@ fn step(
         b"BI" => {
             let shape = corners(&run.state.matrix, unit());
             if !frame.reach(job, cx.marks, Some(&shape))? {
-                return inline::pass(run, operations).map(|()| None);
+                return inline::pass(run, operations).map(|_named| None);
             }
             touched(run, frame)?;
             return image::inline(run, (cx.marks.list(), &mut *cx.stage), operations)?.map_or_else(
