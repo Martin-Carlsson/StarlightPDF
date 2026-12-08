@@ -917,6 +917,16 @@ impl Spaces {
         Ok(made)
     }
 
+    /// Whether [`Self::profile`] uses the profile.
+    pub(crate) fn profiled(
+        &mut self,
+        job: &Job<'_>,
+        stream: &Resolved,
+        components: usize,
+    ) -> Result<bool, PdfError> {
+        Ok(self.profile(job, stream, components)?.is_some())
+    }
+
     /// Drops the entries nothing else holds.
     pub(crate) fn release(&self) {
         self.evict(true);

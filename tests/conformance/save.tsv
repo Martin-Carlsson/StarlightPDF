@@ -173,6 +173,9 @@ save_bytes	tests/corpus/optimize/gray-fn-size-shared.pdf	optimizations=CompressS
 save_file	tests/corpus/optimize/gray-fn-size-shared.pdf	optimizations=CompressStreams,ObjectStreams	color_space=Gray	read=size	no-larger-than-plain
 save_bytes	tests/corpus/optimize/gray-fn-size-shared.pdf	optimizations=Deduplicate	color_space=Gray	read=size	no-larger-than-plain
 save_file	tests/corpus/optimize/gray-fn-size-shared.pdf	optimizations=Deduplicate	color_space=Gray	read=size	no-larger-than-plain
+# 7.4.4.4, 8.6.5.2, 8.6.5.6: nor gray-default-gray-image.pdf's 8-bit DeviceGray image, Flate of PNG Paeth, under a CalGray DefaultGray
+save_bytes	tests/corpus/optimize/gray-default-gray-image.pdf	color_space=Gray	read=size	no-larger-than-plain
+save_file	tests/corpus/optimize/gray-default-gray-image.pdf	optimizations=CompressStreams,ObjectStreams	color_space=Gray	read=size	no-larger-than-plain
 # 7.10.3, 8.7.4.5.3: an exponential of N -1 over [0 1], undefined at 0, that gray-fn-domain-defect.pdf's axial shading
 #   draws over [0.5 1] only: color_space=Gray records no warning a render does not
 save_bytes	tests/corpus/optimize/gray-fn-domain-defect.pdf	color_space=Gray	read=warnings	within-render

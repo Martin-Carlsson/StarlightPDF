@@ -644,8 +644,8 @@ pub(super) fn colourful(
     Ok(readable(found)? == Some(true))
 }
 
-/// [`change`], but none for an image that stays in colour, nor for one grey already that turning
-/// grey makes larger (8.6.5.2, 8.6.5.5).
+/// [`change`], but none for an image that stays in colour, nor for one grey, itself or through its
+/// `DefaultGray`, that turning grey makes larger (8.6.5.2, 8.6.5.5, 8.6.5.6).
 fn converted<'run>(
     run: &Rewrite<'run>,
     asked: (&Arc<Overlay>, Option<u8>, Option<[u32; 2]>),
@@ -669,9 +669,18 @@ fn converted<'run>(
         let image = Object::Stream(drawing.2.clone(), data.clone());
         let given = (run.objects, asked.0, run.progress);
         let read = drawn(given, (drawing.0, drawing.1), |inside| {
-            already(inside, &image)
+            if already(inside, &image)? {
+                return Ok(Some(drawing.2.clone()));
+            }
+            let (_, name) = family(inside, &image)?;
+            let Some(stood) = standing(inside.job, drawing.0, drawing.2, name.as_deref())? else {
+                return Ok(None);
+            };
+            let grey = already(inside, &Object::Stream(stood.clone(), data.clone()))?;
+            Ok(grey.then_some(stood))
         });
-        if readable(read)? == Some(true) {
+        let kept = readable(read)?.flatten();
+        if kept.is_some_and(|entries| cost(&made, written) > cost(&entries, own)) {
             return Ok(None);
         }
     }
@@ -1165,14 +1174,26 @@ fn decoding(
 }
 
 /// Whether `image`, drawn in `run`, is drawn in a space of one component grey already: `CalGray`
-/// or `ICCBased` (8.6.5.2, 8.6.5.5).
+/// or `ICCBased` of a profile used, else of a grey `Alternate` (8.6.5.2, 8.6.5.5).
 fn already(run: &mut Run<'_, '_>, image: &Object) -> Result<bool, PdfError> {
+    let job = run.job;
     let (found, name) = family(run, image)?;
     Ok(match name.as_deref() {
         Some(b"CalGray") => true,
         Some(b"ICCBased") => {
-            let space = colour::resolve(run.job, &mut run.caches.spaces, &run.scope, &found)?;
+            let space = colour::resolve(job, &mut run.caches.spaces, &run.scope, &found)?;
+            let given = data::items(found.value()).and_then(|items| items.get(1));
+            let stream = data::resolve(job, given.unwrap_or(&Object::Null))?;
             space.components() == 1
+                && (run.caches.spaces.profiled(job, &stream, 1)? || {
+                    let alternate = data::space(job, data::stored(stream.value(), b"Alternate"))?;
+                    let first = data::items(alternate.value()).and_then(<[Object]>::first);
+                    let base = data::resolve(job, first.unwrap_or_else(|| alternate.value()))?;
+                    matches!(
+                        data::name(base.value()),
+                        None | Some(b"DeviceGray" | b"CalGray")
+                    )
+                })
         }
         Some(_) | None => false,
     })

@@ -936,6 +936,9 @@ render_file	tests/corpus/optimize/gray-shared.pdf	saved	optimizations=Deduplicat
 #   images, of an RGB shading and of rg and k: they turn the grey of the spaces standing in
 render_bytes	tests/corpus/optimize/gray-default.pdf	saved	color_space=Gray	grey~2
 render_file	tests/corpus/optimize/gray-default.pdf	saved	color_space=Gray	grey~2
+# 8.6.5.5, 8.6.5.6, 8.6.6.4: a DeviceGray image under a DefaultGray ICCBased of no usable profile, whose Alternate is a
+#   Separation of white to green, turns grey
+render_bytes	tests/corpus/optimize/gray-default-gray-colour.pdf	saved	color_space=Gray	grey~2
 # 8.7.4.5.2, 8.7.4.5.3, 7.10.2, 7.10.3, 7.10.4, 8.6.6.4: axial shadings through 256 RGB samples of a sine, through
 #   32 stitched exponential functions of N 2, through 20 RGB samples in a random order and, in a Separation space over
 #   DeviceGray, through 30 such tints, and a function-based one through 8 by 5 RGB samples in a random order turn grey,
