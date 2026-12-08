@@ -36,8 +36,8 @@ const PACE: u64 = 0x10_0000;
 /// The quality a JPEG or JPX image changed is coded at as JPEG where none is asked.
 const QUALITY: u8 = 90;
 
-/// The most bytes of an image's rows resized, deflated, held to code them again.
-const SPOOL: usize = 0x10_0000;
+/// The most bytes of data coded held so as not to code them again.
+pub(crate) const SPOOL: usize = 0x10_0000;
 
 /// An image's rows resized, deflated: their length, and they where held.
 type Spool = (u64, Option<Vec<u8>>);
@@ -328,6 +328,28 @@ where
 }
 
 impl<'out> Packed<'out> {
+    /// [`Self::rows`], its Flate coder begun by `begun`.
+    fn begin(
+        (coding, pixel): (Coding, usize),
+        begun: fn(&mut Vec<u8>) -> Deflate,
+        out: &'out mut dyn FnMut(&[u8]) -> Result<(), PdfError>,
+    ) -> Self {
+        let mut held = Vec::new();
+        let flated = matches!(coding, Coding::Flate | Coding::Sub | Coding::Up);
+        let deflate = flated.then(|| begun(&mut held));
+        let lzw = (coding == Coding::Lzw).then(|| Encoder::new(&mut held));
+        Self {
+            above: Vec::new(),
+            coding,
+            deflate,
+            held,
+            line: Vec::new(),
+            lzw,
+            out,
+            pixel: pixel.max(1),
+        }
+    }
+
     /// Ends the data.
     pub(crate) fn finish(&mut self) -> Result<(), PdfError> {
         if let Some(deflate) = self.deflate.as_mut() {
@@ -387,20 +409,15 @@ impl<'out> Packed<'out> {
         (coding, pixel): (Coding, usize),
         out: &'out mut dyn FnMut(&[u8]) -> Result<(), PdfError>,
     ) -> Self {
-        let mut held = Vec::new();
-        let flated = matches!(coding, Coding::Flate | Coding::Sub | Coding::Up);
-        let deflate = flated.then(|| Deflate::new(&mut held));
-        let lzw = (coding == Coding::Lzw).then(|| Encoder::new(&mut held));
-        Self {
-            above: Vec::new(),
-            coding,
-            deflate,
-            held,
-            line: Vec::new(),
-            lzw,
-            out,
-            pixel: pixel.max(1),
-        }
+        Self::begin((coding, pixel), Deflate::new, out)
+    }
+
+    /// [`Self::new`], deflating harder, within a budget.
+    pub(crate) fn thorough(
+        coding: Coding,
+        out: &'out mut dyn FnMut(&[u8]) -> Result<(), PdfError>,
+    ) -> Self {
+        Self::begin((coding, 1), Deflate::thorough, out)
     }
 
     /// Codes `bytes`.

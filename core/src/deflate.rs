@@ -4,32 +4,20 @@
 /// The modulus of Adler-32 (RFC 1950, 8.2).
 const ADLER: u32 = 0xFFF1;
 
-/// The most earlier places a match is sought at.
-const CHAIN: usize = 128;
-
 /// How far the window slides.
 const CHUNK: usize = 0x1000;
 
 /// The bytes held: the window and those not yet compressed.
 const FULL: usize = 0x9000;
 
-/// A match long enough that a longer one after it is sought at fewer places.
-const GOOD: usize = 8;
-
 /// The bits that index the hash table.
 const HASH: u32 = 12;
-
-/// A match long enough that no longer one after it is sought.
-const LAZY: usize = 16;
 
 /// The longest match (3.2.5).
 const LONGEST: usize = 258;
 
 /// The bytes past a place its match and the next's may need.
 const LOOKAHEAD: usize = 262;
-
-/// A match long enough to end its search.
-const NICE: usize = 128;
 
 /// The order code length code lengths are written in (3.2.7).
 const ORDER: [usize; 19] = [
@@ -45,14 +33,35 @@ const SPACE: usize = 0x2000;
 /// The most bytes Adler-32's sums take before they are reduced.
 const SUMMED: usize = 5552;
 
+/// zlib's level 9 while [`WORK`] lasts, its header saying so (RFC 1950, 2.2).
+const THOROUGH: Effort = Effort {
+    chain: 4096,
+    good: 32,
+    header: [0x78, 0xDA],
+    lazy: 258,
+    nice: 258,
+    work: WORK,
+};
+
 /// The farthest a shortest match is taken from.
 const TOO_FAR: usize = 0x1000;
 
+/// zlib's level 6, its default, its header saying so (RFC 1950, 2.2).
+const USUAL: Effort = Effort {
+    chain: 128,
+    good: 8,
+    header: [0x78, 0x9C],
+    lazy: 16,
+    nice: 128,
+    work: usize::MAX,
+};
+
+/// How many earlier places each byte lets [`THOROUGH`] seek matches at before it takes
+/// [`USUAL`]'s chain and lazy matching: about twice what [`USUAL`] spends on brief matches.
+const WORK: usize = 32;
+
 /// The farthest a match reaches back (3.2).
 const WINDOW: usize = 0x8000;
-
-/// A zlib header: deflate, a 32 KiB window, the default algorithm (RFC 1950, 2.2).
-const ZLIB: [u8; 2] = [0x78, 0x9C];
 
 /// Bits not yet written, the first lowest.
 struct Bits {
@@ -171,10 +180,14 @@ pub(crate) struct Deflate {
     bits: Bits,
     /// How many symbols the block has.
     count: usize,
+    /// How many more earlier places matches may be sought at.
+    credit: usize,
     /// How often the block uses each distance code.
     distances: [u32; 30],
     /// The first byte of `held` not compressed.
     done: usize,
+    /// How hard matches are sought.
+    effort: Effort,
     /// The extra bits of the block's matches.
     extra: u64,
     /// The first byte of `held` not hashed.
@@ -199,6 +212,31 @@ pub(crate) struct Deflate {
 }
 
 impl Deflate {
+    /// A stream begun in `out` that seeks matches as `effort` says.
+    fn begin(effort: Effort, out: &mut Vec<u8>) -> Self {
+        out.extend_from_slice(&effort.header);
+        Self {
+            adler: (1, 0),
+            begun: Some(0),
+            bits: Bits { count: 0, value: 0 },
+            count: 0,
+            credit: 0,
+            distances: [0; 30],
+            done: 0,
+            effort,
+            extra: 0,
+            hashed: 0,
+            head: vec![0; 1_usize << HASH],
+            held: Vec::with_capacity(FULL),
+            kinds: Vec::with_capacity(SPACE.wrapping_shr(3)),
+            last: None,
+            links: vec![0; WINDOW],
+            literals: ended(),
+            symbols: Vec::with_capacity(SPACE),
+            turn: 0,
+        }
+    }
+
     /// Writes the block, which ends at `end` of `held`, the last when `last` (3.2.3).
     fn block(&mut self, end: usize, last: bool, out: &mut Vec<u8>) {
         let literal = Code::new(&widths(&self.literals, 15));
@@ -261,17 +299,23 @@ impl Deflate {
         } else {
             self.held.len().saturating_sub(LOOKAHEAD)
         };
+        let taken = limit.saturating_sub(self.done);
+        self.credit = self
+            .credit
+            .saturating_add(taken.saturating_mul(self.effort.work));
         let mut at = self.done;
         let mut ahead = None;
         while at < limit {
-            let found = ahead.take().or_else(|| self.search(at, CHAIN));
+            let effort = if self.credit > 0 { self.effort } else { USUAL };
+            let (chain, good, lazy) = (effort.chain, effort.good, effort.lazy);
+            let found = ahead.take().or_else(|| self.search(at, chain));
             let next = at.saturating_add(1);
             if let Some((length, distance)) = found {
-                if length < LAZY && next < limit {
-                    let budget = if length >= GOOD {
-                        CHAIN.wrapping_shr(2)
+                if length < lazy && next < limit {
+                    let budget = if length >= good {
+                        chain.wrapping_shr(2)
                     } else {
-                        CHAIN
+                        chain
                     };
                     ahead = self
                         .search(next, budget)
@@ -343,25 +387,7 @@ impl Deflate {
 
     /// A stream begun in `out`.
     pub(crate) fn new(out: &mut Vec<u8>) -> Self {
-        out.extend_from_slice(&ZLIB);
-        Self {
-            adler: (1, 0),
-            begun: Some(0),
-            bits: Bits { count: 0, value: 0 },
-            count: 0,
-            distances: [0; 30],
-            done: 0,
-            extra: 0,
-            hashed: 0,
-            head: vec![0; 1_usize << HASH],
-            held: Vec::with_capacity(FULL),
-            kinds: Vec::with_capacity(SPACE.wrapping_shr(3)),
-            last: None,
-            links: vec![0; WINDOW],
-            literals: ended(),
-            symbols: Vec::with_capacity(SPACE),
-            turn: 0,
-        }
+        Self::begin(USUAL, out)
     }
 
     /// Adds a match of `length` bytes, `distance` back, to the block (3.2.5).
@@ -418,6 +444,7 @@ impl Deflate {
         let mut after = usize::from(*self.links.get(link)?);
         let mut best = (0_usize, 0_usize);
         for _ in 0..budget {
+            self.credit = self.credit.saturating_sub(1);
             let Some((near, distance)) = after
                 .checked_sub(1)
                 .and_then(|near| Some((near, at.checked_sub(near)?)))
@@ -430,7 +457,7 @@ impl Deflate {
                 let length = common(ahead, behind);
                 if length > best.0 {
                     best = (length, distance);
-                    if length >= most.min(NICE) {
+                    if length >= most.min(self.effort.nice) {
                         break;
                     }
                 }
@@ -466,6 +493,11 @@ impl Deflate {
         }
     }
 
+    /// [`Self::new`], seeking matches harder, as zlib's level 9 while [`WORK`] lasts.
+    pub(crate) fn thorough(out: &mut Vec<u8>) -> Self {
+        Self::begin(THOROUGH, out)
+    }
+
     /// Takes `data`, compressing each time the buffer fills.
     pub(crate) fn write(&mut self, data: &[u8], out: &mut Vec<u8>) {
         for part in data.chunks(SUMMED) {
@@ -491,6 +523,23 @@ impl Deflate {
             }
         }
     }
+}
+
+/// How hard matches are sought.
+#[derive(Clone, Copy)]
+struct Effort {
+    /// The most earlier places a match is sought at.
+    chain: usize,
+    /// A match long enough that a longer one after it is sought at fewer places.
+    good: usize,
+    /// The zlib header.
+    header: [u8; 2],
+    /// A match long enough that no longer one after it is sought.
+    lazy: usize,
+    /// A match long enough to end its search.
+    nice: usize,
+    /// How many earlier places each byte taken lets matches be sought at.
+    work: usize,
 }
 
 /// A dynamic block's codes, as its header writes them (3.2.7).
