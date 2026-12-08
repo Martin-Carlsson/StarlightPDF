@@ -34,6 +34,7 @@ const SPACE: usize = 0x2000;
 const SUMMED: usize = 5552;
 
 /// zlib's level 9 while [`WORK`] lasts, its header saying so (RFC 1950, 2.2).
+#[cfg(feature = "rendering")]
 const THOROUGH: Effort = Effort {
     chain: 4096,
     good: 32,
@@ -58,6 +59,7 @@ const USUAL: Effort = Effort {
 
 /// How many earlier places each byte lets [`THOROUGH`] seek matches at before it takes
 /// [`USUAL`]'s chain and lazy matching: about twice what [`USUAL`] spends on brief matches.
+#[cfg(feature = "rendering")]
 const WORK: usize = 32;
 
 /// The farthest a match reaches back (3.2).
@@ -494,6 +496,7 @@ impl Deflate {
     }
 
     /// [`Self::new`], seeking matches harder, as zlib's level 9 while [`WORK`] lasts.
+    #[cfg(feature = "rendering")]
     pub(crate) fn thorough(out: &mut Vec<u8>) -> Self {
         Self::begin(THOROUGH, out)
     }
