@@ -247,6 +247,9 @@ pub(super) trait Visit {
     fn image(&mut self, run: &Run<'_, '_>, found: &Resolved, stencil: bool)
     -> Result<(), PdfError>;
 
+    /// An inline image is in the colour space resource `name` (8.9.7).
+    fn inline(&mut self, run: &Run<'_, '_>, name: &[u8]) -> Result<(), PdfError>;
+
     /// The patterns and fonts given directly it was told of.
     fn keys(&mut self) -> &mut Keys;
 
@@ -1519,7 +1522,11 @@ where
             }
         }
         b"'" | b"\"" | b"Tj" | b"TJ" => shown(run, visit, frame, name, given)?,
-        b"BI" => inline::pass(run, operations)?,
+        b"BI" => {
+            if let Some(named) = inline::pass(run, operations)? {
+                visit.inline(run, &named)?;
+            }
+        }
         b"Do" => xobject(run, visit, name_operand(job, given, 0)?)?,
         b"gs" => graphics(run, visit, name_operand(job, given, 0)?)?,
         b"cs" | b"CS" | b"g" | b"G" | b"k" | b"K" | b"rg" | b"RG" => {

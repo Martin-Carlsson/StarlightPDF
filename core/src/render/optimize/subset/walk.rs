@@ -115,6 +115,10 @@ impl Visit for Found {
         Ok(())
     }
 
+    fn inline(&mut self, _run: &Run<'_, '_>, _name: &[u8]) -> Result<(), PdfError> {
+        Ok(())
+    }
+
     fn keys(&mut self) -> &mut Keys {
         &mut self.keys
     }

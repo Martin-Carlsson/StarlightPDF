@@ -580,6 +580,18 @@ const ARRAY_LIMIT: u64 = 0x400_0000;
 /// Most bytes turning grey [`arrays_file`] may hold at once beyond a plain save's peak; measured 584.
 const ARRAY_BOUND: usize = 0x1_0000;
 
+/// The decoded limit of [`gray_huge_category_is_bounded_by_render`]: 64 KiB, far under the 16,000 entries of the
+/// category dictionary the pages share.
+const HUGE_CATEGORY_LIMIT: u64 = 0x1_0000;
+
+/// The decoded limit of [`gray_reference_chains_are_bounded_by_render`]: 1 MiB.
+const CHAINS_LIMIT: u64 = 0x10_0000;
+
+/// Most times what rendering every page reads and allocates that turning grey may read and allocate beyond a plain
+/// save: it walks each page's content and drawn resources once, as the render does, and writes what it changes. Walking
+/// every entry instead reads about 56 times a render of `gray-reference-chains.pdf`.
+const RENDER_TIMES: u16 = 4;
+
 /// The decoded limit [`gray_function_limits_within_render`] opens each of [`FUNCTION_FILES`] under, at which its page
 /// renders.
 const FUNCTION_LIMIT: u64 = 0x400_0000;
@@ -4051,18 +4063,22 @@ fn gray_listed_resources_are_bounded() {
 
 /// A file of one page whose resources name a `DefaultRGB` of a `CalRGB` space and a Separation space over `DeviceRGB`
 /// whose tint is a sampled function of [`SHADING_TINT_SAMPLES`] RGB samples stored without a filter, and list `count`
-/// axial shadings given directly in that space, and that fills in that space and paints the first shading
+/// axial shadings given directly in that space, and that fills in that space and paints each shading
 /// (ISO 32000-2:2020, 8.6.5.6, 8.6.6.4, 8.7.4.5.3).
 fn listed_shadings_file(count: usize) -> Made<Vec<u8>> {
-    let mut listed = String::new();
+    let (mut listed, mut content) = (
+        String::new(),
+        String::from("/CS0 cs 1 sc 0 0 10 10 re f q 0 20 50 50 re W n"),
+    );
     for (index, end) in (0..count).zip((10_u8..60).cycle()) {
         write!(
             listed,
             " /Sh{index:04} << /ShadingType 2 /ColorSpace 6 0 R /Coords [0 0 {end} 0] /Function << /FunctionType 2 \
              /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> >>"
         )?;
+        write!(content, " /Sh{index:04} sh")?;
     }
-    let content = "/CS0 cs 1 sc 0 0 10 10 re f q 0 20 50 50 re W n /Sh0000 sh Q";
+    content.push_str(" Q");
     let data = vec![0x80; SHADING_TINT_SAMPLES.saturating_mul(3)];
     assembled(&[
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
@@ -4638,6 +4654,89 @@ fn gray_intent_shadings_are_bounded() {
     }
 }
 
+/// Opens the corpus file `name` from a source counting the bytes read, with a decoded limit of `limit`, and saves it to
+/// a sink dropping the output with `options`, or without renders every page: the outcome, the bytes read and the bytes
+/// allocated.
+fn spent(
+    name: &str,
+    limit: u64,
+    options: Option<&SaveOptions>,
+) -> Made<(Result<(), ErrorCode>, u64, usize)> {
+    let counting = Arc::new(Counting {
+        bytes: fs::read(format!(
+            "{}/../corpus/optimize/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        ))?,
+        read: Arc::default(),
+    });
+    let read_at: Arc<dyn ReadAt> = Arc::<Counting>::clone(&counting);
+    let mut limits = ResourcePolicyOptions::default();
+    limits.decoded_limit = Some(limit);
+    let document = Document::open(
+        &Source::from_read_at(&read_at, &ReadAtSourceOptions::default())?,
+        Some(&ResourcePolicy::new(&limits)?),
+        &OpenOptions::default(),
+    )?;
+    counting.read.store(0, Ordering::Relaxed);
+    let (outcome, bytes) = allocated(|| -> Result<(), PdfError> {
+        if let Some(chosen) = options {
+            drop(document.save(&dropped()?, None, chosen)?);
+        } else {
+            for index in 0..document.page_count()? {
+                let mut page = PageOptions::default();
+                page.index = index;
+                document
+                    .page(&page)?
+                    .render(&dropped()?, None, &RenderOptions::default())?;
+            }
+        }
+        Ok(())
+    });
+    Ok((
+        outcome.map_err(|error| error.code()),
+        counting.read.load(Ordering::Relaxed),
+        bytes,
+    ))
+}
+
+/// Asserts that under a decoded limit of `limit` every page of the corpus file `name` renders, a plain save succeeds,
+/// and turning grey succeeds reading and allocating beyond the plain save at most [`RENDER_TIMES`] times what the
+/// render does.
+fn gray_within_render(name: &str, limit: u64) {
+    let mut options = SaveOptions::default();
+    options.color_space = Some(ColorSpace::Gray);
+    let [drawn, plain, gray] = [None, Some(&SaveOptions::default()), Some(&options)]
+        .map(|chosen| spent(name, limit, chosen).map_err(|error| error.to_string()));
+    assert!(matches!(drawn, Ok((Ok(()), _, _))), "render {drawn:?}");
+    assert!(matches!(plain, Ok((Ok(()), _, _))), "plain save {plain:?}");
+    let (drawn_read, drawn_bytes) = drawn.map_or((0, 0), |(_, read, bytes)| (read, bytes));
+    let (plain_read, plain_bytes) = plain.map_or((0, 0), |(_, read, bytes)| (read, bytes));
+    let read_most = plain_read.saturating_add(drawn_read.saturating_mul(u64::from(RENDER_TIMES)));
+    let bytes_most =
+        plain_bytes.saturating_add(drawn_bytes.saturating_mul(usize::from(RENDER_TIMES)));
+    assert!(
+        matches!(gray, Ok((Ok(()), read, bytes)) if read <= read_most && bytes <= bytes_most),
+        "render read {drawn_read}, allocated {drawn_bytes}; plain save {plain_read}, {plain_bytes}; grey {gray:?}"
+    );
+}
+
+/// Turning grey `gray-huge-category.pdf`, whose 11 pages share an `XObject` dictionary of 16,000 entries that no content
+/// names, beside a `DefaultRGB`, under [`HUGE_CATEGORY_LIMIT`] costs at most [`RENDER_TIMES`] a render beyond a plain
+/// save: like the render it reads the dictionary by key, not whole (ISO 32000-2:2020, 7.8.3, 10.4.2.2).
+#[test]
+fn gray_huge_category_is_bounded_by_render() {
+    gray_within_render("gray-huge-category.pdf", HUGE_CATEGORY_LIMIT);
+}
+
+/// Turning grey `gray-reference-chains.pdf`, whose 5 pages share a `Pattern` dictionary of 2,004 entries reaching
+/// their patterns through chains of up to 254 references, or loops of them, of which content draws four, under
+/// [`CHAINS_LIMIT`] costs at most [`RENDER_TIMES`] a render beyond a plain save (ISO 32000-2:2020, 7.3.10, 7.8.3,
+/// 10.4.2.2).
+#[test]
+fn gray_reference_chains_are_bounded_by_render() {
+    gray_within_render("gray-reference-chains.pdf", CHAINS_LIMIT);
+}
+
 /// A file of one page whose resources name a `DefaultRGB` of a `CalRGB` space and a `Shading` dictionary of `count`
 /// axial shadings in `DeviceRGB`, by reference or, with `direct`, given directly, each of an exponential function of
 /// its own, which the page paints one after another (ISO 32000-2:2020, 7.10.3, 8.6.5.6, 8.7.4.5.3).
@@ -4711,40 +4810,66 @@ fn gray_listed_own_functions_are_bounded() {
 /// a sine of at least 100 periods: on the first, [`FILL_SHADINGS`] given indirectly in `DeviceRGB`, whose greys are
 /// programs together over what [`INLINE_LIMIT`] lets turning grey hold to write once; on the second, under two more
 /// page tree nodes so that it is reached after them, `count` given directly in `DeviceRGB`, or where `sampled` in a
-/// `CalRGB` space, whose greys are samples (ISO 32000-2:2020, 7.7.3, 7.10.5, 8.6.5.3, 8.7.4.5.3).
+/// `CalRGB` space, whose greys are samples, which then each page paints (ISO 32000-2:2020, 7.7.3, 7.10.5, 8.6.5.3,
+/// 8.7.4.5.3).
 fn inline_functions_file(count: usize, sampled: bool) -> Made<Vec<u8>> {
     let shading = |space: &str, function: usize| {
         format!("<</ShadingType 2/ColorSpace {space}/Coords[0 0 1 0]/Function {function} 0 R>>")
     };
     let listed_first = FILL_SHADINGS.saturating_mul(2).saturating_add(10);
-    let mut filled = String::new();
+    let (mut filled, mut fills) = (String::new(), String::new());
     let mut bodies = Vec::new();
     for index in 0..FILL_SHADINGS {
         let number = index.saturating_mul(2).saturating_add(10);
         write!(filled, "/F{index} {number} 0 R")?;
+        write!(fills, "/F{index} sh ")?;
         bodies.push(shading("/DeviceRGB", number.saturating_add(1)).into_bytes());
         bodies.push(program(index));
     }
     let space = if sampled { "9 0 R" } else { "/DeviceRGB" };
-    let mut listed = String::new();
+    let (mut listed, mut paints) = (String::new(), String::new());
     for index in 0..count {
         write!(
             listed,
             "/S{index}{}",
             shading(space, listed_first.saturating_add(index))
         )?;
+        write!(paints, "/S{index} sh ")?;
         bodies.push(program(FILL_SHADINGS.saturating_add(index)));
+    }
+    let contents = listed_first.saturating_add(count);
+    let painted = |page: usize| {
+        if sampled {
+            format!(" /Contents {} 0 R", contents.saturating_add(page))
+        } else {
+            String::new()
+        }
+    };
+    for content in [fills, paints].iter().filter(|_| sampled) {
+        bodies.push(
+            format!(
+                "<< /Length {} >>\nstream\n{content}\nendstream",
+                content.len()
+            )
+            .into_bytes(),
+        );
     }
     let first = [
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
         b"<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>".to_vec(),
-        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Resources << /Shading 4 0 R >> >>"
-            .to_vec(),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1]{} /Resources << /Shading 4 0 R >> >>",
+            painted(0)
+        )
+        .into_bytes(),
         format!("<<{filled}>>").into_bytes(),
         b"<< /Type /Pages /Parent 2 0 R /Kids [6 0 R] /Count 1 >>".to_vec(),
         b"<< /Type /Pages /Parent 5 0 R /Kids [7 0 R] /Count 1 >>".to_vec(),
-        b"<< /Type /Page /Parent 6 0 R /MediaBox [0 0 1 1] /Resources << /Shading 8 0 R >> >>"
-            .to_vec(),
+        format!(
+            "<< /Type /Page /Parent 6 0 R /MediaBox [0 0 1 1]{} /Resources << /Shading 8 0 R >> >>",
+            painted(1)
+        )
+        .into_bytes(),
         format!("<<{listed}>>").into_bytes(),
         b"[/CalRGB << /WhitePoint [0.9505 1 1.089] /Gamma [2.2 2.2 2.2] >>]".to_vec(),
     ];

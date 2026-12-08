@@ -26,8 +26,8 @@ use crate::render::lent::{Clear, Yield, Yielding};
 use crate::render::optimize::counted;
 use crate::render::optimize::gray::picture::{self, Inline};
 use crate::render::optimize::gray::{
-    At, DEFAULTS, STATE, Source, chain_end, decimal, defaulted, grey, rank, readable, resourced,
-    run_with, scoped,
+    At, DEFAULTS, Noted, STATE, Source, chain_end, decimal, defaulted, grey, rank, readable,
+    resourced, run_with, scoped,
 };
 use crate::render::optimize::resample::{Coding, Packed};
 use crate::render::optimize::walk::{
@@ -173,8 +173,8 @@ pub(super) enum Listing {
     /// Given directly by this name in the `Pattern` dictionary given directly in those resources,
     /// which have default spaces where true (8.6.5.6).
     Named(Vec<u8>, Source, bool),
-    /// Given directly in the `Pattern` dictionary referred to.
-    Referred(ObjectId, Source),
+    /// Given directly by this name in the `Pattern` dictionary referred to.
+    Referred(ObjectId, Vec<u8>, Source),
 }
 
 /// What turning a content stream grey gives.
@@ -622,6 +622,20 @@ impl Colours {
 }
 
 impl Face {
+    /// Where a font given directly by name is listed, read in `job`: the `Font` dictionary of the
+    /// resources that set it, by number and true where referred to, else where those lie; and its
+    /// name (7.8.3, 9.6.4).
+    pub(super) fn listed(&self, job: &Job<'_>) -> Result<Option<Noted<'_>>, PdfError> {
+        let Typed::Named(ref name, ref source) = self.0.value else {
+            return Ok(None);
+        };
+        let given = resourced(job.objects, &job.overlay, source)?;
+        let resources = job.overlay.direct(job.objects, given)?;
+        let place = chain_end(job, data::stored(&resources, b"Font"))?
+            .map_or_else(|| source.holder(), |id| Some((id.number, true)));
+        Ok(place.map(|found| (found, Some(name.as_slice()))))
+    }
+
     /// Its number; none for one given directly (9.6.4).
     pub(super) fn number(&self) -> Option<u32> {
         match self.0.value {
@@ -810,8 +824,10 @@ impl Origins {
             Listing::Chosen(source.clone())
         } else {
             let listed = data::listed(run.job, &run.scope, Category::Pattern).map(Resolved::id);
-            match (readable(listed)?, key, source.holder()) {
-                (Some(Some(id)), _, _) => Listing::Referred(id, source.clone()),
+            match (readable(listed)?, key, source.noted(run.job)?) {
+                (Some(Some(id)), name, _) => {
+                    Listing::Referred(id, name.unwrap_or_default().to_vec(), source.clone())
+                }
                 (Some(None), Some(name), Some(_)) => {
                     let defaults = readable(defaulted(run.job, &run.scope, &DEFAULTS))?;
                     Listing::Named(name.to_vec(), source.clone(), defaults != Some(false))
@@ -2119,8 +2135,8 @@ pub(super) fn change<'run>(
 }
 
 /// The digest of what the content stream `entries` and `data` of `objects` and `overlay`
-/// drawn in `context` becomes grey: of its data as stored where it stays. `progress` may
-/// cancel.
+/// drawn in `context` becomes grey: of its data as stored where it stays; failing where
+/// references it meets never end (7.3.10). `progress` may cancel.
 pub(super) fn digest(
     (objects, progress): (Objects<'_>, Option<&dyn Progress>),
     overlay: &Arc<Overlay>,
@@ -2145,13 +2161,17 @@ pub(super) fn digest(
         *state = sha256(&joined);
         gathered.clear();
     };
-    let outcome = readable(made.emit(&mut |bytes| {
+    let emitted = made.emit(&mut |bytes| {
         block.extend_from_slice(bytes);
         if block.len() >= CHUNK {
             fold(&mut block, &mut chained);
         }
         Ok(())
-    }))?;
+    });
+    let outcome = match emitted {
+        Err(error) if error.is_unended() => return Err(error),
+        other => readable(other)?,
+    };
     match outcome {
         None | Some(Outcome::Broken) => return Ok([0; 32]),
         // Alike wherever it stays.

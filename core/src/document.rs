@@ -249,8 +249,8 @@ pub struct SaveOptions {
     pub break_signatures: bool,
     /// The encryption; `None`: keep the current protection; [`Cipher::Unencrypted`] removes it.
     pub cipher: Option<Cipher>,
-    /// Convert every colour of content, images, shadings, appearance streams and annotation,
-    /// outline and form dictionaries to this space (ISO 32000-2:2020, 10.4.2.2).
+    /// Convert to this space every colour the pages draw and those of annotation, outline and form
+    /// dictionaries; resources no page draws stay as they are (ISO 32000-2:2020, 10.4.2.2).
     pub color_space: Option<ColorSpace>,
     /// Code 8-bit grey and colour images as JPEG at this quality, 1 to 100; an image that would
     /// not shrink keeps its bytes (ISO 32000-2:2020, 7.4.8).

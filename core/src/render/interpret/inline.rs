@@ -174,16 +174,22 @@ pub(crate) fn draw(
     )
 }
 
-/// Passes over the image after `BI`, drawing nothing, and leaves the content after its `EI`.
+/// Passes over the image after `BI`, drawing nothing, and leaves the content after its `EI`: the
+/// name of the colour space resource it is in, where one.
 pub(crate) fn pass(
     run: &mut Run<'_, '_>,
     operations: &mut content::Operations<'_>,
-) -> Result<(), PdfError> {
+) -> Result<Option<Vec<u8>>, PdfError> {
+    let mut found = None;
     read(
         run,
         operations,
-        &mut |_run, _dictionary, _data, _known, _named| Ok(()),
-    )
+        &mut |_run, _dictionary, _data, _known, named| {
+            found = named.map(<[u8]>::to_vec);
+            Ok(())
+        },
+    )?;
+    Ok(found)
 }
 
 /// Takes the image after `BI` as [`read`] does, its data whole, without a colour space that
