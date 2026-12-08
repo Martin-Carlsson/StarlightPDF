@@ -29,7 +29,7 @@ use crate::render::optimize::gray::{
     At, DEFAULTS, Noted, STATE, Source, chain_end, decimal, defaulted, grey, rank, readable,
     resourced, run_with, scoped,
 };
-use crate::render::optimize::resample::{Coding, Packed};
+use crate::render::optimize::resample::{Coding, Packed, SPOOL};
 use crate::render::optimize::walk::{
     Begun, GLYPH_WORK, Inheritance, LONGEST, begins, procedural, stated, within,
 };
@@ -192,10 +192,15 @@ enum Outcome {
 /// those of the states it saved, the last last; those it begins with are its caller's (8.4.2).
 #[derive(Default)]
 struct Own {
+    /// The greys an intent changes are written only before what paints with them, as in a page's
+    /// only stream, which no other continues (7.8.2, 8.6.5.8).
+    lazy: bool,
     /// Now.
     now: [bool; 2],
     /// Of the states saved.
     saved: Vec<[bool; 2]>,
+    /// Those last written, where an intent since changed their grey.
+    written: Option<[Fill; 2]>,
 }
 
 /// Of the colours, patterns and Type 3 fonts content set, each while alive, what uses hold of it,
@@ -1647,6 +1652,38 @@ impl Typeface {
     }
 }
 
+impl Own {
+    /// The grey, as written, of the colour `state` strokes with where `stroking`, else fills
+    /// with; none for no colour (8.6.8).
+    fn painted(&self, state: &State, stroking: bool) -> Option<String> {
+        let [fill, stroke] = match self.written {
+            Some([ref fill, ref stroke]) => [fill, stroke],
+            None => [&state.fill, &state.stroke],
+        };
+        solid(if stroking { stroke } else { fill })
+    }
+
+    /// A colour operator of `state` set the stroke's colour where `stroking`, else the fill's.
+    fn set(&mut self, state: &State, stroking: bool) {
+        let now = if stroking { &state.stroke } else { &state.fill };
+        if let Some(slot) = self
+            .written
+            .as_mut()
+            .and_then(|written| written.get_mut(usize::from(stroking)))
+        {
+            slot.clone_from(now);
+        }
+    }
+
+    /// What sets the colours of `run` whose grey differs from that written; none where none
+    /// (8.6.8).
+    fn unwritten(&mut self, run: &Run<'_, '_>) -> Result<Option<Vec<u8>>, PdfError> {
+        self.written
+            .take()
+            .map_or(Ok(None), |written| regreyed(run, &written))
+    }
+}
+
 impl Drop for Recall<'_> {
     fn drop(&mut self) {
         // Kept for the rewrites after.
@@ -1766,7 +1803,7 @@ impl Make for Recoloured<'_> {
         if self.coding == Coding::Plain {
             return self.emit(out).map(|_outcome| ());
         }
-        let mut packed = Packed::new(self.coding, out);
+        let mut packed = Packed::thorough(self.coding, out);
         let _outcome: Outcome = self.emit(&mut |bytes| packed.write(bytes))?;
         packed.finish()
     }
@@ -2052,7 +2089,12 @@ fn again(
         return replaced;
     };
     let set = mem::replace(slot, *slot || written || kept);
-    if set && written && before.is_some() && before == solid(&run.state, stroking) {
+    let now = if stroking {
+        &run.state.stroke
+    } else {
+        &run.state.fill
+    };
+    if set && written && before.is_some() && before == solid(now) {
         return Some(Replaced::Text(Vec::new()));
     }
     replaced
@@ -2100,12 +2142,21 @@ pub(super) fn change<'run>(
         return keep(changed);
     };
     let coding = if allowed { Coding::Flate } else { Coding::Lzw };
-    let (mut plain, mut coded) = (0_u64, 0_u64);
+    let objects = run.objects;
+    let room = usize::try_from(objects.decoded_limit()).map_or(SPOOL, |limit| limit.min(SPOOL));
+    let (mut plain, mut coded, mut held) = (0_u64, 0_u64, Some(Vec::new()));
     let mut counted = |bytes: &[u8]| {
         coded = coded.saturating_add(size(bytes.len()));
+        held = held.take().and_then(|mut kept: Vec<u8>| {
+            let length = kept.len().saturating_add(bytes.len());
+            (length <= room && objects.fits_room(size(length)).is_ok()).then(|| {
+                kept.extend_from_slice(bytes);
+                kept
+            })
+        });
         Ok(())
     };
-    let mut packed = Packed::new(coding, &mut counted);
+    let mut packed = Packed::thorough(coding, &mut counted);
     let measured = made.emit(&mut |bytes| {
         plain = plain.saturating_add(size(bytes.len()));
         packed.write(bytes)
@@ -2126,12 +2177,14 @@ pub(super) fn change<'run>(
     if let Some(name) = made.coding.filter() {
         written.push((b"Filter".to_vec(), Object::Name(name.to_vec())));
     }
-    let length = if made.coding == Coding::Plain {
-        plain
-    } else {
-        coded
-    };
-    Ok(Some((written, Body::Made(length, Box::new(made)))))
+    if made.coding == Coding::Plain {
+        return Ok(Some((written, Body::Made(plain, Box::new(made)))));
+    }
+    let body = held.map_or_else(
+        || Body::Made(coded, Box::new(made)),
+        |bytes| Body::Kept(Data::Bytes(Arc::from(bytes))),
+    );
+    Ok(Some((written, body)))
 }
 
 /// The digest of what the content stream `entries` and `data` of `objects` and `overlay`
@@ -2383,6 +2436,7 @@ fn joined(
     let (mut operands, mut outcome) = (Vec::new(), Outcome::Same);
     let mut first = begun.initial;
     let (mut glyphs, mut own) = (Glyphs::new(), Own::default());
+    own.lazy = begun.items.len() == 1;
     let greys = Greys::new(out);
     let mut put = |bytes: &[u8]| greys.put(bytes);
     loop {
@@ -2501,16 +2555,24 @@ fn operate(
     let job = run.job;
     job.spend(job::OPERATOR_WORK)?;
     let message = "an operator or its objects are malformed";
-    let set = if first {
+    let mut set = if first {
         job.tolerate(opening(run), "8.6.5.6", message)?.flatten()
     } else {
         None
     };
+    let unwritten = if uses(name) {
+        own.unwritten(run)
+    } else {
+        Ok(None)
+    };
+    if let Some(text) = job.tolerate(unwritten, "8.6.5.8", message)?.flatten() {
+        set.get_or_insert_default().extend_from_slice(&text);
+    }
     let inline = name == b"BI";
     // It may stay as it is.
     window.borrow_mut().whole = inline;
     let stroking = side(name);
-    let painted = stroking.and_then(|found| solid(&run.state, found));
+    let painted = stroking.and_then(|found| own.painted(&run.state, found));
     let stepped = step(
         run,
         (saved, glyphs, own, codings),
@@ -2729,15 +2791,25 @@ fn step(
                 Some(colours) => {
                     colours.onto(&mut run.state);
                     own.now = own.saved.pop().unwrap_or_default();
+                    // Saved as written.
+                    own.written = None;
                 }
                 None => run.job.warn("8.4.2", "Q without q")?,
             }
             Ok(None)
         }
         b"gs" | b"ri" => {
+            let before = [run.state.fill.clone(), run.state.stroke.clone()];
             let Some(after) = intent(run, name, given)? else {
                 return Ok(None);
             };
+            if own.lazy {
+                // What is written stays.
+                if own.written.is_none() {
+                    own.written = Some(before);
+                }
+                return Ok(None);
+            }
             let mut text = Vec::new();
             anew(given, name, &mut |bytes| {
                 text.extend_from_slice(bytes);
@@ -2748,7 +2820,14 @@ fn step(
             Ok(Some(Replaced::Text(text)))
         }
         b"cs" | b"CS" | b"g" | b"G" | b"k" | b"K" | b"rg" | b"RG" | b"sc" | b"SC" | b"scn"
-        | b"SCN" => Ok(colour(run, name, given)?.map(Replaced::Text)),
+        | b"SCN" => {
+            let made = colour(run, name, given)?;
+            // Not where dropped.
+            if made.as_ref().is_none_or(|text| !text.is_empty()) {
+                own.set(&run.state, name.first().is_some_and(u8::is_ascii_uppercase));
+            }
+            Ok(made.map(Replaced::Text))
+        }
         b"Do" => {
             let room = saved.depth() < job::SAVED >> run.depth.min(6);
             Ok(form(run, given, room)?.map(Replaced::Text))
@@ -2866,6 +2945,16 @@ pub(super) fn side(name: &[u8]) -> Option<bool> {
     .then(|| name.first().is_some_and(u8::is_ascii_uppercase))
 }
 
+/// Whether the colours must be set before the operator `name`, which may paint with them: a path
+/// before it begins, as colour may not be set within it; `q`, which saves them (8.2, 8.4.2,
+/// 8.9.6.2, 8.10.1, 9.3.6).
+const fn uses(name: &[u8]) -> bool {
+    matches!(
+        name,
+        b"m" | b"re" | b"BI" | b"Do" | b"Tj" | b"TJ" | b"'" | b"\"" | b"q"
+    )
+}
+
 /// `source` as [`Kept`] tells it.
 fn spot(source: &Source) -> Spot {
     match *source {
@@ -2877,10 +2966,8 @@ fn spot(source: &Source) -> Spot {
     }
 }
 
-/// The grey, as written, of the colour `state` strokes with where `stroking`, else fills with;
-/// none for no colour (8.6.8).
-fn solid(state: &State, stroking: bool) -> Option<String> {
-    let paint = if stroking { &state.stroke } else { &state.fill };
+/// The grey, as written, of `paint` where a colour; none else (8.6.8).
+fn solid(paint: &Fill) -> Option<String> {
     match *paint {
         Fill::Solid(found) => Some(decimal(grey(found))),
         Fill::None | Fill::Pattern(_) => None,

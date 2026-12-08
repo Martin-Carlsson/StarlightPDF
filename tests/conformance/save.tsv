@@ -176,6 +176,14 @@ save_file	tests/corpus/optimize/gray-fn-size-shared.pdf	optimizations=Deduplicat
 # 7.4.4.4, 8.6.5.2, 8.6.5.6: nor gray-default-gray-image.pdf's 8-bit DeviceGray image, Flate of PNG Paeth, under a CalGray DefaultGray
 save_bytes	tests/corpus/optimize/gray-default-gray-image.pdf	color_space=Gray	read=size	no-larger-than-plain
 save_file	tests/corpus/optimize/gray-default-gray-image.pdf	optimizations=CompressStreams,ObjectStreams	color_space=Gray	read=size	no-larger-than-plain
+# 7.4.4, 8.6.6.3, 8.9.7: nor gray-content-deflate.pdf's content, deflated at zlib's level 9, of six 96 x 96 inline
+#   images in 16-colour Indexed DeviceRGB, whose lookups color_space=Gray turns grey, their samples kept
+save_bytes	tests/corpus/optimize/gray-content-deflate.pdf	color_space=Gray	read=size	no-larger-than-plain
+save_file	tests/corpus/optimize/gray-content-deflate.pdf	color_space=Gray	read=size	no-larger-than-plain
+# 8.4.4, 8.4.5, 8.6.5.8, 8.7.3.3: nor gray-content-pattern-repeat.pdf's content, which switches the rendering intent
+#   of an uncoloured pattern's ICCBased colour by ri and gs many times, mostly with no fill between
+save_bytes	tests/corpus/optimize/gray-content-pattern-repeat.pdf	color_space=Gray	read=size	no-larger-than-plain
+save_file	tests/corpus/optimize/gray-content-pattern-repeat.pdf	color_space=Gray	read=size	no-larger-than-plain
 # 7.10.3, 8.7.4.5.3: an exponential of N -1 over [0 1], undefined at 0, that gray-fn-domain-defect.pdf's axial shading
 #   draws over [0.5 1] only: color_space=Gray records no warning a render does not
 save_bytes	tests/corpus/optimize/gray-fn-domain-defect.pdf	color_space=Gray	read=warnings	within-render

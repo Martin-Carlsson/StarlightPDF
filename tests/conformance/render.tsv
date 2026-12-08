@@ -949,6 +949,13 @@ render_file	tests/corpus/optimize/gray-sampled.pdf	saved	color_space=Gray	grey~2
 #   fails
 render_bytes	tests/corpus/optimize/gray-split.pdf	strict	saved	color_space=Gray	grey~2
 render_file	tests/corpus/optimize/gray-split.pdf	strict	saved	color_space=Gray	grey~2
+# 11.3.5, 10.4.2.2: a Gray save turns each colour grey before blending, a grey render after; 0.4 1 0.2 over 0.4 0.4 0.8 by
+#   each non-Normal mode differs by at most Difference's 34 levels
+render_bytes	tests/corpus/optimize/gray-blend.pdf	saved	color_space=Gray	grey~34
+render_file	tests/corpus/optimize/gray-blend.pdf	saved	color_space=Gray	grey~34
+# 11.3.5, 10.4.2.2: the bound, ColorBurn of black over yellow: 0.89 grey in a grey render, 0 in the Gray save's
+render_bytes	tests/corpus/optimize/gray-blend-worst.pdf	saved	color_space=Gray	grey~227
+render_file	tests/corpus/optimize/gray-blend-worst.pdf	saved	color_space=Gray	grey~227
 # 8.6.6.5: colours set in a DeviceN of None alone and in one of a colorant and None turn grey; strict, where a surplus
 #   operand fails
 render_bytes	tests/corpus/optimize/gray-none.pdf	strict	saved	color_space=Gray	grey~2
@@ -1121,6 +1128,20 @@ render_file	tests/corpus/optimize/gray-mask-backdrop.pdf	saved	color_space=Gray	
 #   for a fill (8.4.5) and by ri for a stroke, a page each
 render_bytes	tests/corpus/optimize/gray-pattern-intent.pdf	saved	color_space=Gray	grey~2
 render_file	tests/corpus/optimize/gray-pattern-intent.pdf	saved	color_space=Gray	grey~2
+# 8.4.4, 8.4.5, 8.6.5.8, 8.7.3.3, 10.4.2.2: and each fill of gray-content-pattern-repeat.pdf, after intents switched by
+#   ri and gs with no fill between, within q and Q, and after the colour is set again
+render_bytes	tests/corpus/optimize/gray-content-pattern-repeat.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-content-pattern-repeat.pdf	saved	color_space=Gray	grey~2
+# 7.8.2, 8.4.4, 8.4.5, 8.6.5.8: and gray-content-split.pdf's content, whose gs, of an ICCBased fill, and ri, of a stroke,
+#   change the intent where an operation crosses from one stream to the next: /GSA | gs, ri 20 | w, a page each
+render_bytes	tests/corpus/optimize/gray-content-split.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-content-split.pdf	saved	color_space=Gray	grey~2
+# 8.4.2, 8.6.5.8, 8.6.8, 8.9.6.2, 8.10.1, 9.6.4: and gray-content-lazy.pdf's ICCBased colours after ri, a page each: set
+#   again after q and Q that restore them; painted by an image mask, a form, a Type 3 glyph's d0 procedure, after q Q
+#   and by a stroke; set again to the same colour, then painted or after ri again; set by a malformed sc; after two
+#   ri, the first changing the fill's grey only, the second the stroke's only
+render_bytes	tests/corpus/optimize/gray-content-lazy.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-content-lazy.pdf	saved	color_space=Gray	grey~2
 # 7.3.7, 7.8.2, 10.4.2.2: color_space=Gray stops the content where the renderer does: at a dictionary whose key is no
 #   name after 40,000 operands, 80,000 bytes, in one stream on page 1 and over two on page 2; a green fill in the stream
 #   after

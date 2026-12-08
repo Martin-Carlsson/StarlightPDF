@@ -2094,7 +2094,7 @@ impl<'store> Objects<'store> {
     /// Object `id`, as [`Objects::owned`] reads it; a member of an object stream is read on in
     /// `sequences` from the member read before, where that gives what reading it alone gives, else,
     /// unless that failed, under `kept` where given, which keeps its object stream decoded as far as
-    /// read.
+    /// read and the entries looked up.
     pub(crate) fn owned_in(
         self,
         id: ObjectId,
@@ -2102,7 +2102,9 @@ impl<'store> Objects<'store> {
         kept: Option<&'store Bounds>,
     ) -> Result<Object, PdfError> {
         sequences.renew(self.store.is_rebuilt());
-        if let Some(entry) = self.entry(id.number)?
+        if let Some(entry) = kept
+            .map_or(self, |bounds| self.within(bounds))
+            .entry(id.number)?
             && entry.kind == XrefKind::Compressed
             && id.generation == 0
         {
