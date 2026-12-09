@@ -936,9 +936,10 @@ pub(crate) fn sized(entries: &Dictionary) -> u64 {
 /// About the bytes `value` holds, as copying it counts them; a stream's bytes are shared, not
 /// copied.
 pub(crate) fn size(value: &Object) -> u64 {
-    let mut pending = vec![value];
+    // Allocated only for parts.
+    let (mut pending, mut next) = (Vec::new(), Some(value));
     let mut total = 0_u64;
-    while let Some(item) = pending.pop() {
+    while let Some(item) = next.take().or_else(|| pending.pop()) {
         total = total.saturating_add(OBJECT);
         if let Some(parts) = items(item) {
             pending.extend(parts);

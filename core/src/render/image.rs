@@ -956,9 +956,9 @@ where
     let Some(role) = role(run, owner)? else {
         return Ok(None);
     };
-    // The dictionary is copied, so counted first.
+    // The dictionary counts as a copy would, though only its filters are copied.
     job.fits(data::size(owner))?;
-    let Object::Dictionary(entries) = owner.clone() else {
+    let Object::Dictionary(ref entries) = *owner else {
         return Err(job.objects.malformed());
     };
     let mut opened = stream::undone(job.objects, &job.overlay, entries, Box::new(stored_data))?;

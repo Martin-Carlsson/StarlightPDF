@@ -2281,7 +2281,7 @@ fn greyed<'run>(
 ) -> Result<Option<(Dictionary, Body<'run>)>, PdfError> {
     let objects = run.objects;
     let owner = Object::Dictionary(entries.clone());
-    let Some(filters) = readable(stream::filters(objects, run.overlay, entries.clone()))? else {
+    let Some(filters) = readable(stream::filters(objects, run.overlay, entries))? else {
         return Ok(None);
     };
     let Some(found) = resources.within((objects, overlay, run.progress), |job| {

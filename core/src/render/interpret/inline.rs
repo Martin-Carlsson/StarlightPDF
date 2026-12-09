@@ -231,16 +231,19 @@ fn read(
     let job = run.job;
     // Setting up an image allocates as no operator does.
     job.spend(INLINE_WORK)?;
-    let mut entries = Vec::new();
-    for (short, value) in operations.image_entries(job)? {
-        let key = full_key(short);
-        let expanded = match key.as_slice() {
-            b"ColorSpace" => spelled(value, space_name),
-            b"Filter" => spelled(value, filter_name),
-            _ => value,
-        };
-        entries.push((key, expanded));
-    }
+    let entries = operations
+        .image_entries(job)?
+        .into_iter()
+        .map(|(short, value)| {
+            let key = full_key(short);
+            let expanded = match key.as_slice() {
+                b"ColorSpace" => spelled(value, space_name),
+                b"Filter" => spelled(value, filter_name),
+                _ => value,
+            };
+            (key, expanded)
+        })
+        .collect();
     // After ID one white space.
     let reader = operations.input();
     if reader
