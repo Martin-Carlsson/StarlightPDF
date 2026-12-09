@@ -4,6 +4,7 @@ export type Build = {
   issue: string
   phase: string
   isBlocked: boolean
+  isPaused: boolean
   /** The build finished: its checks passed and its pull request is open. */
   isDone: boolean
   checks: Check[]

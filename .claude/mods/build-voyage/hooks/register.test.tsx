@@ -959,6 +959,16 @@ test('the first row reads Build #<number> and ends with the state and elapsed ti
   expect(await coloursOf($, /Done/)).toEqual(every('success'))
 })
 
+test('a paused build reads Paused at the end of the first row, as a blocked one reads Needs you', async ($, on) => {
+  const files = new Map([['state', `status: paused\nissue: 52 ${TITLE}\nphase: implement\n`]])
+  const { clock } = world(on, files)
+  await $.session.start(START)
+  await clock.settle()
+
+  expect(await headEach($, 62)).toEqual(every(header('Build #52', 'Paused', 62)))
+  expect(await coloursOf($, /Paused/)).toEqual(every('warning'))
+})
+
 test('the phases share one row and wrap only when the pane is too narrow', async ($, on) => {
   const files = new Map([['state', 'status: working\nissue: 12 Reject empty files\nphase: implement\n']])
   const { clock } = world(on, files)
