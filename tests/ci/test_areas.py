@@ -5,6 +5,22 @@ import subprocess
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+FUZZ = {
+    "fuzz",
+    "fuzz-files",
+    "fuzz-redact",
+    "fuzz-render",
+    "fuzz-save",
+    "fuzz-save-optimize",
+    "fuzz-shading",
+    "fuzz-structure",
+}
+JAVASCRIPT = {
+    "javascript",
+    "javascript-main-thread",
+    "javascript-node",
+    "javascript-worker",
+}
 
 
 def areas(*paths: str) -> set[str]:
@@ -94,34 +110,30 @@ class AreasTest(unittest.TestCase):
             "ci/workflows.sh": {"licenses", "workflows"},
             "tests/corpus/header/empty.pdf": {
                 "core",
-                "fuzz",
-                "fuzz-files",
-                "fuzz-render",
-                "fuzz-save",
-                "javascript",
+                "memory",
+                "memory-pages",
+                *FUZZ,
+                *JAVASCRIPT,
                 "python",
                 "licenses",
             },
             "tests/corpus/render/dct-baseline.jpg": {
                 "fuzz",
                 "fuzz-files",
+                "fuzz-redact",
                 "fuzz-render",
+                "fuzz-shading",
+                "fuzz-structure",
                 "licenses",
             },
-            "tests/conformance/open.tsv": {"core", "javascript", "python", "licenses"},
-            "fuzz/fuzz_targets/page_count.rs": {
-                "fuzz",
-                "fuzz-files",
-                "fuzz-render",
-                "fuzz-save",
-                "licenses",
-            },
+            "tests/conformance/open.tsv": {"core", *JAVASCRIPT, "python", "licenses"},
+            "fuzz/fuzz_targets/page_count.rs": {*FUZZ, "licenses"},
             "bindings/python/src/lib.rs": {"python", "licenses"},
-            "bindings/javascript/src/lib.rs": {"javascript", "licenses", "website"},
-            "bindings/javascript/package.json": {"javascript", "licenses", "website"},
-            "bindings/javascript/node.d.ts": {"javascript", "licenses", "website"},
-            "bindings/javascript/tests/api.mts": {"javascript", "licenses", "website"},
-            "ci/wasm-package.sh": {"javascript", "licenses", "shell", "website"},
+            "bindings/javascript/src/lib.rs": {*JAVASCRIPT, "licenses", "website"},
+            "bindings/javascript/package.json": {*JAVASCRIPT, "licenses", "website"},
+            "bindings/javascript/node.d.ts": {*JAVASCRIPT, "licenses", "website"},
+            "bindings/javascript/tests/api.mts": {*JAVASCRIPT, "licenses", "website"},
+            "ci/wasm-package.sh": {*JAVASCRIPT, "licenses", "shell", "website"},
             "ci/licenses.sh": {"licenses", "ruff", "shell"},
             "tests/ci/test_areas.py": {"licenses", "ruff"},
             "bindings/python/starlightpdf/__init__.pyi": {"licenses", "python", "ruff"},
@@ -135,7 +147,7 @@ class AreasTest(unittest.TestCase):
         cases = {
             "ci/areas.sh": {"licenses", "shell"},
             "core/tests/open.rs": {"core", "licenses"},
-            "tests/memory/src/lib.rs": {"core", "licenses"},
+            "tests/memory/src/lib.rs": {"licenses", "memory", "memory-pages"},
             "supply-chain/audits.toml": {"audits", "licenses"},
             "deny.toml": {
                 "advisories",
@@ -145,38 +157,40 @@ class AreasTest(unittest.TestCase):
             },
             "website/src/app.css": {"licenses", "website"},
             "bindings/javascript/README.md": {"licenses"},
-            "bindings/javascript/tests/api.test.mts": {"javascript", "licenses"},
+            "bindings/javascript/tests/api.test.mts": {*JAVASCRIPT, "licenses"},
             ".claude/skills/build/SKILL.md": {"licenses"},
             ".claude/skills/build/hook.sh": {"hook", "licenses", "shell"},
             "core/src/lib.rs": {
                 "core",
-                "fuzz",
-                "fuzz-files",
-                "fuzz-render",
-                "fuzz-save",
-                "javascript",
+                "memory",
+                "memory-pages",
+                *FUZZ,
+                *JAVASCRIPT,
                 "licenses",
                 "python",
                 "website",
             },
             "ci/shellcheck.sh": {"licenses", "shell", "workflows"},
-            "ci/fuzz.sh": {
-                "fuzz",
-                "fuzz-files",
-                "fuzz-render",
-                "fuzz-save",
-                "licenses",
-                "shell",
-            },
+            "ci/fuzz.sh": {*FUZZ, "licenses", "shell"},
+            "ci/javascript-package.sh": {*JAVASCRIPT, "licenses", "shell"},
             "ci/lints.sh": {
                 "core",
                 "fuzz",
                 "javascript",
                 "licenses",
+                "memory",
                 "python",
                 "shell",
             },
-            "ci/new.sh": {"core", "javascript", "licenses", "python", "shell"},
+            "ci/new.sh": {
+                "core",
+                "memory",
+                "memory-pages",
+                *JAVASCRIPT,
+                "licenses",
+                "python",
+                "shell",
+            },
             "ci/check/removed.sh": {"licenses", "shell"},
         }
         for area in self.accepted():
@@ -203,8 +217,11 @@ class AreasTest(unittest.TestCase):
     def test_render_corpus_skips_file_fuzzing(self) -> None:
         """A render PDF selects fuzz-render, not the file targets it does not seed."""
         render = areas("tests/corpus/render/text-cff.pdf")
-        self.assertLessEqual({"fuzz", "fuzz-render", "licenses"}, render)
-        self.assertEqual(set(), {"fuzz-files", "fuzz-save"} & render)
+        self.assertLessEqual(
+            {"fuzz", "fuzz-redact", "fuzz-render", "fuzz-shading", "licenses"}, render
+        )
+        files = {"fuzz-files", "fuzz-save", "fuzz-save-optimize", "fuzz-structure"}
+        self.assertEqual(set(), files & render)
 
     def test_licenses_alone(self) -> None:
         """Prose selects only licenses."""
@@ -212,18 +229,10 @@ class AreasTest(unittest.TestCase):
 
     def test_binding_without_core(self) -> None:
         """A binding alone skips core, fuzz and the other binding."""
-        for binding in ("javascript", "python"):
+        every = {"core", "memory", "memory-pages", *FUZZ, *JAVASCRIPT, "python"}
+        for binding, own in (("javascript", JAVASCRIPT), ("python", {"python"})):
             with self.subTest(binding=binding):
-                every = {
-                    "core",
-                    "fuzz",
-                    "fuzz-files",
-                    "fuzz-render",
-                    "fuzz-save",
-                    "javascript",
-                    "python",
-                }
-                skipped = every - {binding}
+                skipped = every - own
                 path = f"bindings/{binding}/src/lib.rs"
                 self.assertEqual(set(), skipped & areas(path))
 

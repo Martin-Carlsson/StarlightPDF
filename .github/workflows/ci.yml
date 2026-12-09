@@ -73,10 +73,18 @@ jobs:
           - { os: windows-latest, area: fuzz }
           - { os: macos-latest, area: fuzz-files }
           - { os: windows-latest, area: fuzz-files }
+          - { os: macos-latest, area: fuzz-redact }
+          - { os: windows-latest, area: fuzz-redact }
           - { os: macos-latest, area: fuzz-render }
           - { os: windows-latest, area: fuzz-render }
           - { os: macos-latest, area: fuzz-save }
           - { os: windows-latest, area: fuzz-save }
+          - { os: macos-latest, area: fuzz-save-optimize }
+          - { os: windows-latest, area: fuzz-save-optimize }
+          - { os: macos-latest, area: fuzz-shading }
+          - { os: windows-latest, area: fuzz-shading }
+          - { os: macos-latest, area: fuzz-structure }
+          - { os: windows-latest, area: fuzz-structure }
           - os: macos-latest
             area: ruff
           - os: windows-latest

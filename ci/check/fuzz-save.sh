@@ -7,13 +7,14 @@ command -v cargo-fuzz >/dev/null 2>&1 || [ -x "${CARGO_HOME:-${HOME}/.cargo}/bin
 }
 tmp=$(mktemp -d)
 trap 'rm -rf "${tmp}"' EXIT
-# Seeded from all but the render corpus, whose PDFs only renders parse.
+# Seeded from all but the render corpus, whose PDFs only renders parse, and the optimize corpus, which fuzz-save-optimize
+# seeds.
 seeds=${tmp}/seeds
 mkdir "${seeds}"
 for dir in tests/corpus/*/; do
   case ${dir} in
-    tests/corpus/render/) ;;
+    tests/corpus/optimize/ | tests/corpus/render/) ;;
     *) cp -R "${dir%/}" "${seeds}" ;;
   esac
 done
-sh ci/fuzz.sh "${seeds}" save 5350
+sh ci/fuzz.sh "${seeds}" save 2750

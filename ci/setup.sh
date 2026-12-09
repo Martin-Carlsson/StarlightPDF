@@ -67,8 +67,8 @@ npx_cache() {
 
 for area; do
   case ${area} in
-    advisories | audits | core | dependencies | dependency-licenses | fuzz | fuzz-files | fuzz-render | fuzz-save | javascript | \
-      python | website)
+    advisories | audits | core | dependencies | dependency-licenses | fuzz | fuzz-* | javascript | javascript-* | memory | \
+      memory-pages | python | website)
       # rust-toolchain.toml's.
       rustup toolchain install --no-self-update
       cargo fetch --locked
@@ -96,11 +96,11 @@ for area; do
         cargo info "${crate}" </dev/null >/dev/null
       done
       ;;
-    fuzz | fuzz-files | fuzz-render | fuzz-save)
+    fuzz | fuzz-*)
       cargo install --locked cargo-fuzz@0.13.2
       rustup toolchain install --no-self-update --profile minimal nightly-2026-11-12
       ;;
-    javascript | website)
+    javascript | javascript-* | website)
       rustup target add wasm32-unknown-unknown
       fetch wasm-bindgen-cli@0.2.130 \
         'wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz 9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f' \
@@ -127,12 +127,14 @@ for area; do
         echo "${found}" >>"${GITHUB_PATH}"
       fi
       npx_cache typescript@7.0.2
-      if [ "${area}" = javascript ]; then
-        npx_cache prettier@3.10.1
-      else
-        npx_cache pnpm@12.23.0
-        (cd website && npx --offline -y pnpm@12.23.0 install --frozen-lockfile)
-      fi
+      case ${area} in
+        javascript) npx_cache prettier@3.10.1 ;;
+        website)
+          npx_cache pnpm@12.23.0
+          (cd website && npx --offline -y pnpm@12.23.0 install --frozen-lockfile)
+          ;;
+        *) ;;
+      esac
       ;;
     mods) npx_cache prettier@3.10.1 ;;
     python)
