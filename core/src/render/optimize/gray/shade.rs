@@ -373,7 +373,11 @@ impl Written {
             .iter()
             .filter(|pair| pair.0 == b"Function")
             .fold(0_u64, |total, pair| total.saturating_add(streamed(&pair.1)));
-        let cost = data::sized(entries).saturating_add(streams);
+        self.made(run, data::sized(entries).saturating_add(streams))
+    }
+
+    /// Counts `cost` more bytes, written by `run`, as [`Self::left`] does.
+    pub(super) fn made(&self, run: &Rewrite<'_>, cost: u64) -> Result<(), PdfError> {
         let mut held = self.0.borrow_mut();
         held.left = held.left.saturating_add(cost);
         run.bounds

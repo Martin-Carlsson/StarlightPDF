@@ -1,0 +1,50 @@
+%PDF-2.0
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /Pattern << /P0 << /PatternType 2 /Shading << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 100 0] /Function << /FunctionType 2 /Domain [0 1] /N 1 /C0 [0.2 0.2 0.2] /C1 [1 1 1] >> >> >> >> /Font << /T1 << /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /a 6 0 R >> /Encoding << /Type /Encoding /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [1000] /Resources << /ColorSpace << /DefaultRGB 7 0 R /CS1 [/CalRGB << /WhitePoint [0.9505 1 1.089] >>] >> >> >> >> >> /Contents 5 0 R >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /Pattern << /P0 << /PatternType 2 /Shading << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 100 0] /Function << /FunctionType 2 /Domain [0 1] /N 0.5 /C0 [0.2 0.2 0.2] /C1 [1 1 1] >> >> >> >> /Font << /T1 << /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /a 6 0 R >> /Encoding << /Type /Encoding /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [1000] /Resources << /ColorSpace << /DefaultRGB 7 0 R /CS1 [/CalRGB << /WhitePoint [0.9505 1 1.089] >>] >> >> >> >> >> /Contents 5 0 R >>
+endobj
+5 0 obj
+<< /Length 50 >>
+stream
+/Pattern cs /P0 scn BT /T1 100 Tf 0 0 Td (a) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Length 64 >>
+stream
+1000 0 d0 0 0 1000 500 re f /CS1 cs 1 0 0 sc 0 500 1000 500 re f
+endstream
+endobj
+7 0 obj
+[/DeviceN [/a /b /c] /DeviceGray 8 0 R]
+endobj
+8 0 obj
+<< /FunctionType 4 /Domain [0 1 0 1 0 1] /Range [0 1] /Length 17 >>
+stream
+{pop pop dup mul}
+endstream
+endobj
+xref
+0 9
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000121 00000 n 
+0000000753 00000 n 
+0000001387 00000 n 
+0000001487 00000 n 
+0000001601 00000 n 
+0000001656 00000 n 
+trailer
+<< /Size 9 /Root 1 0 R >>
+startxref
+1774
+%%EOF

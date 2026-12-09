@@ -84,8 +84,8 @@ impl Visit for Found {
             return Ok(false);
         };
         match via {
-            Via::Appearance => self.field = false,
-            Via::Field => {
+            Via::Appearance(_) => self.field = false,
+            Via::Field(_) => {
                 self.field = true;
                 self.held(job.objects, &job.overlay, resources.value())?;
             }

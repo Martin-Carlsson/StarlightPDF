@@ -8,6 +8,7 @@ mod mesh;
 mod picture;
 mod shade;
 
+use alloc::collections::btree_map::Entry;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::{Rc, Weak};
 use alloc::sync::Arc;
@@ -30,7 +31,7 @@ use crate::render::interpret::{Caches, Run, mask, retint};
 use crate::render::job::{self, Job};
 use crate::render::lent::Yield;
 use crate::render::optimize::gray::content::{
-    Colours, Context, Face, Fate, Glyphs, Listing, Origins, Recalled, Saved, Start,
+    Colours, Context, Face, Fate, Glyphs, Listing, Origins, Recalled, Renaming, SHOWN, Saved, Start,
 };
 use crate::render::optimize::gray::shade::{Checks, Fit, Packing, Share, Sizes, Written, granted};
 use crate::render::optimize::resample::deflated;
@@ -115,16 +116,73 @@ const SCOPE: u64 = 96;
 /// of its entry in [`Gray::draws`], in tree nodes half full.
 const DRAW: u64 = 64;
 
+/// The bytes a content stream drawn by name is charged for each object holding the category
+/// dictionary naming it: more than the 64-bit size of its entry in [`Walk::holding`], in tree
+/// nodes half full.
+const HOLDING: u64 = 32;
+
+/// The most objects read to find those leading from a resource named again to what it draws.
+const LEADS: u32 = 0x1000;
+
 /// The bytes a saved state is charged: the 64-bit size.
 const STATE: u64 = 104;
+
+/// The bytes an entry of [`Frame::saved`] is charged: the 64-bit size.
+const CHOICES: u64 = 120;
+
+/// The bytes a name in [`Frame::chose`] is charged beside its own: the 64-bit size of its counts.
+const CHOSEN: u64 = 16;
 
 /// The digest of a use whose references never end, which draws nothing (7.3.10).
 const UNENDED: [u8; 32] = [1; 32];
 
-/// The bytes a use is charged: more than the 64-bit sizes of it, twice as the list of a stream's
-/// uses grows, and of its entries in the tables of uses, copies, digests, those alike and
-/// [`Gray::standing`], in tree nodes partly full.
-const USE: u64 = 1024;
+/// The bytes a slot of [`Drawn::uses`] is charged: the 64-bit size.
+const SLOT: u64 = 48;
+
+/// The bytes a use is charged beside its slot: more than the 64-bit size of its entry in
+/// [`Gray::digests`], 48, in tree nodes half full.
+const USE: u64 = 120;
+
+/// The bytes a use after the first is charged beside [`USE`]: more than the 64-bit sizes of its
+/// entries in [`Gray::alike`], 44, and [`Gray::standing`], 12, in tree nodes half full, and in
+/// [`Gray::added`], 24, and [`Gray::copies`], 16, doubled.
+const AGAIN: u64 = 232;
+
+/// The bytes a content stream drawn is charged: more than the 64-bit size of its entry in
+/// [`Gray::drawn`], 44, in tree nodes half full.
+const DRAWN: u64 = 112;
+
+/// The bytes a use drawn within content is charged: more than the 64-bit size of its entry in
+/// [`Walk::contexts`], 24, in tree nodes half full.
+const CONTEXT: u64 = 64;
+
+/// The bytes a resource named again is charged beside five times its name and [`DOTTED`]: more
+/// than the 64-bit sizes of its entries in [`Walk::renames`], 112, the table of what leads to it,
+/// 80, [`Gray::dotted`], 64, in tree nodes half full, of their targets, 16 each, its entries in
+/// [`Gray::additions`], 16, doubled, the order they are placed in, 16, and [`Gray::paged`], 56, and
+/// the counts of its other name, 16.
+const RENAME: u64 = 784;
+
+/// What the other name of a resource named again adds to its own at most beside a dot for each
+/// key of [`Rename::taken`] that begins with its name and a dot: a dot and 16 hexadecimal digits,
+/// and a dot.
+const DOTTED: usize = 18;
+
+/// The bytes a resource named again is charged for each target after the first: their 64-bit
+/// size, 16, in it and the table of what leads to it, doubled.
+const TARGET: u64 = 64;
+
+/// The bytes an object leading to a resource named again is charged: its 64-bit size, 4, in the
+/// table of what leads to it and the list being placed, doubled.
+const LED: u64 = 8;
+
+/// The bytes a copy of an object leading to a resource named again is charged beside the object's,
+/// as written whole: more than the 64-bit size of its entry in [`Gray::relayed`], 28, in tree nodes
+/// half full, and in [`Gray::added`], 24, doubled.
+const RELAYED: u64 = 120;
+
+/// The bytes where a use begins is charged: the 64-bit size, as [`Began`] holds it in an [`Rc`].
+const BEGAN: u64 = 224;
 
 /// Of each item drawn that a category dictionary given directly lists, by the object holding the
 /// resources listing it, whether they are it, the category and its name; of one by reference, by
@@ -144,6 +202,32 @@ type Noted<'name> = ((u32, bool), Option<&'name [u8]>);
 
 /// A resource's category and name and what it turns to; none where it stays.
 type Turned = (&'static [u8], Vec<u8>, Option<Object>);
+
+/// Per object holding a reference to content drawn otherwise there than at its standing use, by
+/// number: that content's number and the use.
+type Copies = BTreeMap<u32, Vec<(u32, usize)>>;
+
+/// The resources named again that each object, by number, holds the category dictionary of, by
+/// the use naming them, as [`Gray::renames`] keys them.
+type Additions = BTreeMap<u32, Vec<(u32, u32, usize)>>;
+
+/// The objects leading from a resource named again, by the object holding its category
+/// dictionary, its name and what it draws otherwise, by number and use, to that, by number.
+type Led = BTreeMap<(u32, Vec<u8>, Vec<(u32, usize)>), Vec<u32>>;
+
+/// The copies of objects leading to resources named again, by number and what they lead to, by
+/// number and use: where among the copies made.
+type Relayed = BTreeMap<(u32, Rc<[(u32, usize)]>), u32>;
+
+/// Where the resources that draw an object are, where they have default spaces, and the rendering
+/// intent then (8.6.5.6, 8.6.5.8).
+type Scoping = (Option<Source>, Intent);
+
+/// As [`Gray::dotted`] keys it.
+type Dotted = (u32, Option<bool>, &'static [u8], Vec<u8>);
+
+/// As [`Context::renames`].
+type Renamed = Rc<[Renaming]>;
 
 /// What spaces turn to, by number and the digest of where drawn.
 type Turns = BTreeMap<(u32, [u8; 32]), Option<Object>>;
@@ -217,21 +301,115 @@ pub(super) enum Behind {
     Refused,
 }
 
+/// Where a use begins, shared by uses alike.
+struct Began {
+    /// The page's content streams, for a page's (7.7.3.3).
+    items: Option<Rc<[Object]>>,
+    /// Where its resources are.
+    source: Source,
+    /// The state, of no page.
+    start: Start,
+}
+
+/// A copy made.
+enum Copied {
+    /// Of an object, holding references to copies of these, by number and use.
+    Holder(Rc<[(u32, usize)]>),
+    /// Of a content stream, image, shading or pattern, as drawn at this use.
+    Use(usize),
+}
+
 /// How a content stream is drawn.
 struct Drawn {
     /// Where the copy of its second use is among the copies made.
     first: u32,
     /// Its id.
     id: ObjectId,
-    /// Each way: the first, then one for each other object whose reference to it a copy takes.
+    /// Each way: the first, then one for each other.
     uses: Vec<Use>,
+}
+
+/// A scope walked.
+struct Frame {
+    /// The use walked, by its stream's number and its index, or the page's number and none.
+    caller: Option<(u32, u32)>,
+    /// What chose the fill's and the stroke's pattern and the font (8.6.8, 9.3.1).
+    chose: [Option<Naming>; 3],
+    /// Where the operation run last is `Tf`: the font before it, and what chose that.
+    fonting: Option<(Option<Rc<Font>>, Option<Naming>)>,
+    /// The bytes it and [`Self::saved`] take.
+    held: u64,
+    /// The object holding its resources.
+    holder: u32,
+    /// What the operation run last names: its category, and it.
+    naming: Option<(&'static [u8], Naming)>,
+    /// The operations run.
+    ops: usize,
+    /// What chose them as each state was saved (8.4.2).
+    saved: Vec<[Option<Naming>; 3]>,
+    /// Where its resources are.
+    source: Source,
+}
+
+/// Where one of a page's content streams lies, as [`Begun`] tells, and what turning the page grey
+/// makes of it (7.8.2).
+#[derive(Clone, Copy)]
+struct Lies {
+    /// What turning the page grey makes of it.
+    fate: Fate,
+    /// As [`Begun::from`].
+    from: u32,
+    /// As [`Begun::index`].
+    index: u32,
+    /// As [`Begun::initial`].
+    initial: bool,
+    /// As [`Begun::ops`].
+    ops: u32,
+    /// As [`Begun::skip`].
+    skip: u64,
+    /// As [`Begun::through`].
+    through: Option<u32>,
+}
+
+/// The operation that names a resource: the name, its place in turn and, in a page's content, the
+/// stream it lies in alone.
+#[derive(Clone)]
+struct Naming {
+    /// The name.
+    name: Rc<[u8]>,
+    /// Its place.
+    ordinal: usize,
+    /// The stream; none where across streams, or where not yet known.
+    stream: Option<usize>,
+}
+
+/// A resource named again where drawn otherwise than its standing use (7.8.3).
+struct Rename {
+    /// Its category.
+    category: &'static [u8],
+    /// Its name.
+    name: Vec<u8>,
+    /// Where its category dictionary lies: the object it is, or the object whose resources hold it,
+    /// whether they are it.
+    place: (u32, Option<bool>),
+    /// The size a font named again where it shows is shown at (9.3.1).
+    size: Fixed,
+    /// The keys of its category dictionary, in order; none until placed.
+    taken: Option<Rc<[Vec<u8>]>>,
+    /// What it draws otherwise, by number and use.
+    targets: Vec<(u32, usize)>,
 }
 
 /// How colour turns grey.
 pub(crate) struct Gray {
     /// The copies it may make, the writer's old numbers past the source's on: of each content
-    /// stream, by number, its uses after the first.
-    added: Vec<(u32, usize)>,
+    /// stream, image, shading and pattern, by number, its uses after the first, then of the objects
+    /// leading to them from resources named again.
+    added: Vec<(u32, Copied)>,
+    /// The resources named again that each object, by number, holds the category dictionary of.
+    additions: Additions,
+    /// Of images, shadings and patterns by number and use after the first, as [`Self::scopes`].
+    again: BTreeMap<(u32, usize), Scoping>,
     /// Pages by number that draw as another, the one before, which they are drawn as (7.7.3.3).
     aliases: BTreeMap<u32, u32>,
     /// Per content stream and digest, the use whose copy stands for those it becomes alike at.
@@ -249,12 +427,15 @@ pub(crate) struct Gray {
     colourful: RefCell<BTreeMap<u32, bool>>,
     /// Per object holding a reference to content drawn otherwise there than at its first use:
     /// that content's number and the use.
-    copies: BTreeMap<u32, Vec<(u32, usize)>>,
+    copies: Copies,
     /// The digests of what content becomes at a use, by number and use, once known.
     digests: RefCell<BTreeMap<(u32, usize), [u8; 32]>>,
     /// [`Self::direct`] of each `Shading` or `Pattern` dictionary by number, and whether of
     /// patterns, once known.
     direct: RefCell<BTreeMap<(u32, bool), bool>>,
+    /// The other name of each resource named again, by its place and category and that name
+    /// without the dots that keep it apart from the keys there, once known (7.8.3).
+    dotted: RefCell<BTreeMap<Dotted, Rc<[u8]>>>,
     /// Content streams by number.
     drawn: BTreeMap<u32, Drawn>,
     /// What resources with default spaces draw.
@@ -268,14 +449,22 @@ pub(crate) struct Gray {
     /// The key of each function by reference the walk counted, by number: alike for functions
     /// alike (7.10.1).
     identical: BTreeMap<u32, u64>,
+    /// Of each shading pattern by number and use, the shading by reference it paints at another
+    /// use, by number and use (8.7.4.2).
+    inner: BTreeMap<(u32, usize), (u32, usize)>,
     /// The ramp along a mesh's line checked last.
     lines: mesh::Checked,
     /// The images whose colours a soft mask's `Matte` is in, by number (11.6.5.3).
     matted: BTreeSet<u32>,
+    /// Of images, shadings and patterns drawn otherwise than first, by number, where their copies
+    /// are among the copies made.
+    more: BTreeMap<u32, u32>,
     /// How often the resources walked name each object as a colour space, by its number (7.8.3).
     named: BTreeMap<u32, u32>,
     /// The changes.
     overlay: Arc<Overlay>,
+    /// What each page's content, by the page's number, names again, once known.
+    paged: RefCell<BTreeMap<u32, Renamed>>,
     /// Where items given directly in a category dictionary given directly are first drawn (8.6.5.8,
     /// 8.7.2).
     painters: Painters,
@@ -291,6 +480,12 @@ pub(crate) struct Gray {
     /// Of each image [`Self::matted`] holds, by number, whether its samples are coded again grey,
     /// once known as it or such a soft mask is written, whichever is first (11.6.5.3).
     recoded: RefCell<BTreeMap<u32, bool>>,
+    /// The copies made of objects leading to resources named again, by number and what they draw
+    /// otherwise: where among the copies made.
+    relayed: Relayed,
+    /// The resources named again, by the use naming them, its stream's number and index or the
+    /// page's number and [`u32::MAX`], and the place of the operation in turn.
+    renames: BTreeMap<(u32, u32, usize), Rename>,
     /// A use was turned grey.
     rewritten: Cell<bool>,
     /// Images, shadings and patterns by number: where the resources that first draw them are,
@@ -396,13 +591,13 @@ struct Resources {
 
 /// One way a content stream is drawn.
 struct Use {
-    /// The object whose reference to it a copy takes where it is drawn otherwise than first; 0:
-    /// none.
+    /// Where it begins.
+    began: Rc<Began>,
+    /// The object whose reference to it a copy takes where it is drawn otherwise than its standing
+    /// use; 0: none, a resource named again instead.
     holder: u32,
-    /// Where its resources are.
-    source: Source,
-    /// The state it begins with.
-    start: Start,
+    /// For a page's, where it lies.
+    lies: Option<Lies>,
 }
 
 /// A first use being walked: the device spaces it draws in.
@@ -420,14 +615,24 @@ struct Probe {
 /// The content walked, and how each stream is drawn.
 #[derive(Default)]
 struct Walk {
+    /// What [`Gray::again`] holds.
+    again: BTreeMap<(u32, usize), Scoping>,
     /// What [`Gray::aliases`] holds.
     aliases: BTreeMap<u32, u32>,
     /// What [`Gray::arrays`] holds.
     arrays: BTreeMap<u32, ObjectId>,
+    /// Where the use noted last begins, which one alike shares.
+    began: Option<Rc<Began>>,
     /// What [`Gray::categories`] holds.
     categories: BTreeSet<u32>,
+    /// The bytes [`Self::stack`] takes, as each [`Frame::held`] tells, beside [`Self::held`].
+    choices: u64,
+    /// Of what the operation run last chose, at the page's content, its slot in [`Frame::chose`].
+    chosen: Option<usize>,
     /// The page, holding its content streams' uses.
     contents: u32,
+    /// The use of each content stream drawn within content, by number and a digest of how.
+    contexts: BTreeMap<(u32, u64), usize>,
     /// The objects holding resources walked, by number, and of the device spaces as [`ALL`] tells,
     /// those whose default spaces were probed, then shifted by 3, those that cannot be read
     /// (8.6.5.6).
@@ -440,6 +645,9 @@ struct Walk {
     /// spaces as [`Self::defaults`] tells, those probed and those that cannot be read (8.6.5.6,
     /// 9.6.4).
     face: Option<(Rc<Face>, u8)>,
+    /// Of each image, shading and pattern drawn with other resources than first, by number, a digest
+    /// of how first drawn.
+    firsts: BTreeMap<u32, u64>,
     /// Content streams walked where colour may be given, by number, and the Type 3 font and the
     /// patterns they begin in (8.7.3.3, 8.7.4.2, 9.6.4).
     free: Memo,
@@ -450,12 +658,17 @@ struct Walk {
     /// The bytes the uses, their saved states, the pages' lists of content streams and what they
     /// inherit take.
     held: u64,
+    /// Of each content stream drawn by name, by number and the object holding the category
+    /// dictionary naming it, its use there; [`u32::MAX`] where it draws several.
+    holding: BTreeMap<(u32, u32), u32>,
     /// What [`Gray::identical`] holds.
     identical: BTreeMap<u32, u64>,
     /// What the page walked last inherits, which a page after it inheriting alike shares.
     inheriting: Option<Rc<Inheritance>>,
     /// The page's operation run last is an inline image.
     inline: bool,
+    /// What [`Gray::inner`] holds.
+    inner: BTreeMap<(u32, usize), (u32, usize)>,
     /// The patterns and fonts given directly.
     keys: Keys,
     /// The list of content streams and what is inherited of the page walked last that noted its
@@ -482,18 +695,23 @@ struct Walk {
     placed: Vec<Place>,
     /// The first uses being walked whose resources the walk does not change, the innermost last.
     probing: Vec<Probe>,
+    /// What [`Gray::renames`] holds.
+    renames: BTreeMap<(u32, u32, usize), Rename>,
     /// Until the page's list of content streams is read, none; then whether the page lists the
     /// streams and inherits as [`Self::last`] tells, so draws as that page, an alias of it: none
     /// noted.
     repeated: Option<bool>,
-    /// The page's operation run last is a colour operator replaced.
+    /// The page's operation run last is a colour operator replaced, or names a resource again.
     replaced: bool,
+    /// The use after the first of each image, shading and pattern drawn, by number and a digest of
+    /// how.
+    rescoped: BTreeMap<(u32, u64), usize>,
     /// What [`Gray::scopes`] holds.
     scopes: BTreeMap<u32, (Option<Source>, Intent)>,
     /// What [`Gray::spans`] holds.
     spans: BTreeSet<u32>,
-    /// The holder and source of each scope walked, the innermost last.
-    stack: Vec<(u32, Source)>,
+    /// Each scope walked, the innermost last.
+    stack: Vec<Frame>,
     /// The states the page's content saves.
     states: Option<Rc<Saved>>,
     /// The objects holding resources counted in [`Self::named`], and the Type 3 fonts by reference
@@ -504,9 +722,6 @@ struct Walk {
     /// The uses of content streams, by number and index, that draw in a device space whose default
     /// space cannot be read, and the device spaces they draw in, as [`ALL`] tells (8.6.5.6).
     unread: BTreeMap<(u32, usize), u8>,
-    /// Of each content stream by number and object holding it, the place of its use among the
-    /// stream's, its own or one it shares.
-    used: BTreeMap<(u32, u32), usize>,
     /// What is read for [`Self::open`] holds an inline image.
     wide: bool,
 }
@@ -523,6 +738,67 @@ impl At {
 }
 
 impl Gray {
+    /// Puts in `object`, object `old` of `run`, each resource named again whose category dictionary
+    /// it holds, by the name [`Self::renamed`] gives, as that it is named again for, leading to the
+    /// copies drawn otherwise; whether any (7.8.3).
+    fn add(&self, run: &Rewrite<'_>, old: u32, object: &mut Object) -> Result<bool, PdfError> {
+        let Some(keys) = self.additions.get(&old) else {
+            return Ok(false);
+        };
+        // By the dictionary holding them, each read once (7.8.3).
+        let mut named = Vec::new();
+        for key in keys {
+            let Some(rename) = self.renames.get(key) else {
+                continue;
+            };
+            if let Some(name) = self.renamed((run.objects, run.progress), rename)? {
+                named.push(((rename.place.1, rename.category), rename, name));
+            }
+        }
+        named.sort_by(|one, other| one.0.cmp(&other.0));
+        let mut changed = false;
+        for group in named.chunk_by(|one, other| one.0 == other.0) {
+            let Some(&((whole, category), _, _)) = group.first() else {
+                continue;
+            };
+            let listed = match whole {
+                None => Some(&mut *object),
+                Some(true) => slot(object, category),
+                Some(false) => slot(object, b"Resources").and_then(|found| slot(found, category)),
+            };
+            let Some(&mut Object::Dictionary(ref mut entries)) = listed else {
+                continue;
+            };
+            let mut more: Vec<(Vec<u8>, Object)> = Vec::new();
+            {
+                let index: BTreeMap<&[u8], &Object> = entries
+                    .iter()
+                    .rev()
+                    .map(|pair| (pair.0.as_slice(), &pair.1))
+                    .collect();
+                let mut made = BTreeSet::new();
+                for &(_, rename, ref name) in group {
+                    if index.contains_key(&**name) || !made.insert(Rc::clone(name)) {
+                        continue;
+                    }
+                    let Some(&found) = index.get(rename.name.as_slice()) else {
+                        continue;
+                    };
+                    // Each copy held in it until written.
+                    self.written.made(run, data::size(found))?;
+                    let mut value = found.clone();
+                    let mut targets = rename.targets.clone();
+                    targets.sort_unstable();
+                    let _relayed: bool = self.relay(run, &mut value, &Rc::from(targets))?;
+                    more.push((name.to_vec(), value));
+                }
+            }
+            changed |= !more.is_empty();
+            entries.append(&mut more);
+        }
+        Ok(changed)
+    }
+
     /// The use whose copy stands for content stream `number`'s use `index` of `objects`: the
     /// first asked of those it becomes alike at; none where it becomes as at the use it is written
     /// as or cannot be read. `progress` may cancel.
@@ -653,11 +929,31 @@ impl Gray {
         to: Option<[u32; 2]>,
     ) -> Result<Option<(Dictionary, Body<'run>)>, PdfError> {
         self.written.free(run);
+        let first = olds.first().copied().unwrap_or_default();
+        match self.copied(run, first) {
+            Some(&(number, Copied::Use(index))) if self.drawn.contains_key(&number) => {
+                self.copy(run, (number, index), (entries, data)).map(Some)
+            }
+            Some(&(number, Copied::Use(index))) => {
+                let again = self.again.get(&(number, index));
+                self.changed(run, (&[number], again), (entries, data), to)
+            }
+            Some(&(_, Copied::Holder(_))) => Ok(None),
+            None => self.changed(run, (olds, None), (entries, data), to),
+        }
+    }
+
+    /// [`Self::change`] of a stream not copied, or of a copy of an image or shading drawn as
+    /// `again` tells.
+    fn changed<'run>(
+        &self,
+        run: &Rewrite<'run>,
+        (olds, again): (&[u32], Option<&Scoping>),
+        (entries, data): (&Dictionary, &Data),
+        to: Option<[u32; 2]>,
+    ) -> Result<Option<(Dictionary, Body<'run>)>, PdfError> {
         let objects = run.objects;
         let first = olds.first().copied().unwrap_or_default();
-        if let Some(&found) = self.copied(run, first) {
-            return self.copy(run, found, (entries, data)).map(Some);
-        }
         let pictured = self.pictured(objects, olds, entries)?;
         let shaded = entries.iter().any(|pair| pair.0 == b"ShadingType");
         // An image, shading, form or pattern no page draws stays as it is.
@@ -669,9 +965,12 @@ impl Gray {
             return Ok(None);
         }
         if pictured {
-            return self.picture(run, olds, (entries, data), to);
+            return self.picture(run, (olds, again), (entries, data), to);
         }
-        let (resources, intent) = self.scope(objects, olds)?;
+        let (resources, intent) = match again {
+            Some(found) => self.scoping(objects, found)?,
+            None => self.scope(objects, olds)?,
+        };
         if shaded {
             self.tick(run.progress)?;
         }
@@ -732,19 +1031,20 @@ impl Gray {
             );
         }
         let standing = self.standing_use((objects, run.progress), first)?;
-        let made = match self.context(objects, (first, standing))? {
+        let made = match self.context((objects, run.progress), (first, standing))? {
             Some(context) => {
                 self.paced(run.progress)?;
                 content::change(run, &self.overlay, (entries, changed), data, context)?
             }
             None => changed.map(|found| (found, Body::Kept(data.clone()))),
         };
-        if self.copying(first).is_none() {
+        if self.copying(first).is_none() && !self.additions.contains_key(&first) {
             return Ok(made);
         }
         // References to copies of what it draws otherwise than where first drawn.
         let mut held = Object::Dictionary(made.as_ref().map_or(entries, |found| &found.0).clone());
-        if !self.placed(run, first, &mut held)? {
+        let placed = self.placed(run, first, &mut held)?;
+        if !(self.add(run, first, &mut held)? || placed) {
             return Ok(made);
         }
         let Object::Dictionary(found) = held else {
@@ -816,10 +1116,11 @@ impl Gray {
         Ok(colourful)
     }
 
-    /// How content stream `number` is drawn at its use `index`; none for one not walked.
+    /// How content stream `number` of `objects` is drawn at its use `index`; none for one not
+    /// walked. `progress` may cancel.
     fn context(
         &self,
-        objects: Objects<'_>,
+        (objects, progress): (Objects<'_>, Option<&dyn Progress>),
         (number, index): (u32, usize),
     ) -> Result<Option<Context>, PdfError> {
         let Some(used) = self
@@ -829,27 +1130,77 @@ impl Gray {
         else {
             return Ok(None);
         };
-        let holder = match used.source {
+        let source = &used.began.source;
+        let holder = match *source {
             Source::Is(id) | Source::Own(id) => id.number,
             Source::Page(_, ref inherited) => inherited.holder,
             Source::Font(_) | Source::None => 0,
         };
-        let font = match used.source {
+        let font = match *source {
             Source::Font(ref face) => face.number(),
             Source::Is(_) | Source::None | Source::Own(_) | Source::Page(..) => None,
+        };
+        let mut start = used.began.start.clone();
+        let widen = |at: u32| usize::try_from(at).unwrap_or(usize::MAX);
+        if let (Some(lies), Some(items)) = (used.lies, used.began.items.as_ref()) {
+            start.fate = lies.fate;
+            start.page = Some(Begun {
+                from: widen(lies.from),
+                index: widen(lies.index),
+                initial: lies.initial,
+                items: Rc::clone(items),
+                ops: widen(lies.ops),
+                skip: lies.skip,
+                through: lies.through.map(widen),
+            });
+        }
+        // What it names again.
+        let caller = if used.lies.is_some() {
+            (used.holder, u32::MAX)
+        } else {
+            (number, narrow(index))
+        };
+        let read = (objects, progress);
+        // A page's, once for all its streams.
+        let known = self.paged.borrow().get(&caller.0).cloned();
+        let renames = match known {
+            Some(found) if used.lies.is_some() => found,
+            Some(_) | None => {
+                let mut listed = Vec::new();
+                for (&(_, _, ordinal), rename) in self
+                    .renames
+                    .range((caller.0, caller.1, 0)..=(caller.0, caller.1, usize::MAX))
+                {
+                    if let Some(name) = self.renamed(read, rename)? {
+                        listed.push(Renaming {
+                            name,
+                            ordinal,
+                            own: rename.name.clone(),
+                            size: rename.size,
+                        });
+                    }
+                }
+                let made = Renamed::from(listed);
+                if used.lies.is_some() {
+                    let _before: Option<Renamed> =
+                        self.paged.borrow_mut().insert(caller.0, Rc::clone(&made));
+                }
+                made
+            }
         };
         Ok(Some(Context {
             font,
             named: self.naming(holder),
             quality: self.quality,
             recalled: Rc::clone(&self.recalled),
-            resources: self.resources(objects, &used.source)?,
-            start: used.start.clone(),
+            renames,
+            resources: self.resources(objects, source)?,
+            start,
         }))
     }
 
     /// The content stream and use a copy that is object `old` of `run` is of; none for another.
-    fn copied(&self, run: &Rewrite<'_>, old: u32) -> Option<&(u32, usize)> {
+    fn copied(&self, run: &Rewrite<'_>, old: u32) -> Option<&(u32, Copied)> {
         let at = old.checked_sub(run.past())?;
         self.added.get(usize::try_from(at).ok()?)
     }
@@ -889,7 +1240,7 @@ impl Gray {
         if let (Some(found), Some(first)) = (changed.as_mut(), self.made(run)) {
             self.written.shared(run, first, found);
         }
-        let made = match self.context(objects, (number, index))? {
+        let made = match self.context((objects, run.progress), (number, index))? {
             Some(context) => {
                 self.paced(run.progress)?;
                 content::change(run, &self.overlay, (entries, changed), data, context)?
@@ -900,6 +1251,7 @@ impl Gray {
             made.unwrap_or_else(|| (entries.clone(), Body::Kept(data.clone())));
         let mut held = Object::Dictionary(dictionary);
         let _placed: bool = self.placed(run, number, &mut held)?;
+        let _added: bool = self.add(run, number, &mut held)?;
         Ok(match held {
             Object::Dictionary(found) => (found, body),
             Object::Array(_)
@@ -912,6 +1264,28 @@ impl Gray {
             | Object::Stream(..)
             | Object::String(_) => (entries.clone(), body),
         })
+    }
+
+    /// Where among the copies made the copy stands for object `number` drawn at its use `index`,
+    /// of `objects`; none for its standing one. `progress` may cancel.
+    fn copy_at(
+        &self,
+        read: (Objects<'_>, Option<&dyn Progress>),
+        (number, index): (u32, usize),
+    ) -> Result<Option<u32>, PdfError> {
+        if let Some(found) = self.drawn.get(&number) {
+            let Some(chosen) = self.alike(read, (number, index))? else {
+                return Ok(None);
+            };
+            return Ok(Some(
+                found.first.saturating_add(narrow(chosen.saturating_sub(1))),
+            ));
+        }
+        Ok(self
+            .more
+            .get(&number)
+            .filter(|_| index > 0)
+            .map(|first| first.saturating_add(narrow(index.saturating_sub(1)))))
     }
 
     /// Of each content stream object `old` refers to that is drawn otherwise there than at its
@@ -935,7 +1309,7 @@ impl Gray {
         let digest = if let Some(drawn) = self.drawn.get(&number)
             && let Some(Object::Stream(entries, data)) =
                 readable(self.overlay.resolve(objects, drawn.id))?
-            && let Some(context) = self.context(objects, (number, index))?
+            && let Some(context) = self.context((objects, progress), (number, index))?
             && let Some(made) = readable(
                 match content::digest(
                     (objects, progress),
@@ -1256,26 +1630,42 @@ impl Gray {
     ) -> Result<Self, PdfError> {
         let mut walked = Walk::default();
         walk::document((store, bounds), overlay, progress, &mut walked)?;
-        // The uses' states and lists stay to the save's end; the places go.
-        bounds.set_holding(walked.held.saturating_add(bounds.ends_bytes()));
         let recalled = Rc::<Recalled>::default();
         // What it keeps gives way to any job of the save short of room.
         let weak: Weak<Recalled> = Rc::downgrade(&recalled);
         let reused: Weak<dyn Yield> = weak;
         *bounds.reused.borrow_mut() = Some(reused);
-        let mut copies: BTreeMap<u32, Vec<(u32, usize)>> = BTreeMap::new();
-        for (&(number, holder), &index) in &walked.used {
-            if index > 0 {
-                copies.entry(holder).or_default().push((number, index));
-            }
-        }
+        let mut copies = Copies::new();
         let mut added = Vec::new();
         for (&number, found) in &mut walked.drawn {
-            found.first = u32::try_from(added.len()).unwrap_or(u32::MAX);
-            added.extend((1..found.uses.len()).map(|index| (number, index)));
+            found.first = narrow(added.len());
+            for (index, used) in found.uses.iter().enumerate().skip(1) {
+                added.push((number, Copied::Use(index)));
+                // Where the object holding it draws it otherwise too, as first drawn.
+                let alone = walked
+                    .holding
+                    .get(&(number, used.holder))
+                    .is_none_or(|&known| known == narrow(index));
+                if used.holder != 0 && alone {
+                    copies.entry(used.holder).or_default().push((number, index));
+                }
+            }
         }
+        let mut more = BTreeMap::new();
+        for &(number, index) in walked.again.keys() {
+            if index == 1 {
+                let _before: Option<u32> = more.insert(number, narrow(added.len()));
+            }
+            added.push((number, Copied::Use(index)));
+        }
+        let objects = store.objects(OPERATION).within(bounds);
+        let (additions, relayed) = walked.placing((objects, overlay), (&mut copies, &mut added))?;
+        // The uses' states and lists stay to the save's end; the places go.
+        bounds.set_holding(walked.held.saturating_add(bounds.ends_bytes()));
         Ok(Self {
             added,
+            additions,
+            again: walked.again,
             aliases: walked.aliases,
             alike: RefCell::default(),
             arrays: walked.arrays,
@@ -1285,21 +1675,31 @@ impl Gray {
             copies,
             digests: RefCell::default(),
             direct: RefCell::default(),
+            dotted: RefCell::default(),
             drawn: walked.drawn,
             draws: walked.draws,
             functions: RefCell::new(walked.functions),
             holders: walked.tallied,
             identical: walked.identical,
+            inner: walked.inner,
             lines: Cell::new(None),
             matted: walked.parents.values().map(|id| id.number).collect(),
+            more,
             named: walked.named,
             overlay: Arc::clone(overlay),
+            paged: RefCell::default(),
             painters: walked.painters,
             painting: walked.painting,
             parents: walked.parents,
             quality,
             recalled,
             recoded: RefCell::default(),
+            relayed,
+            renames: walked
+                .renames
+                .into_iter()
+                .filter(|pair| !pair.1.targets.is_empty())
+                .collect(),
             rewritten: Cell::new(false),
             scopes: walked.scopes,
             sizes: RefCell::default(),
@@ -1332,85 +1732,33 @@ impl Gray {
         if let Some(place) = self.made(run).and_then(|first| old.checked_sub(first)) {
             return Ok(self.written.get(place));
         }
-        if let Some(found) = self
-            .copied(run, old)
-            .and_then(|&(number, _)| self.drawn.get(&number))
-        {
-            return Ok(match readable(self.overlay.resolve(objects, found.id))? {
-                Some(mut stream @ Object::Stream(..)) => {
-                    unmade(run, &mut stream, run.past());
-                    Some(stream)
-                }
-                Some(_) | None => None,
-            });
-        }
-        let listed = matches!(*object, Object::Dictionary(ref entries) if coloured(entries));
-        let shading = data::pairs(object)
-            .is_some_and(|entries| entries.iter().any(|pair| pair.0 == b"ShadingType"));
-        let mut grey = if listed {
-            if shading {
-                self.tick(run.progress)?;
-            }
-            let (resources, intent) = self.scope(objects, &[old])?;
-            let greyed = resources.within((objects, &self.overlay, run.progress), |job| {
-                let Object::Dictionary(ref entries) = *object else {
-                    return Ok(None);
-                };
-                // Resources of a category given by reference: as the walk read them, else of no type
-                // (7.8.3).
-                let role = if self.categories.contains(&old) {
-                    Role::Listed
-                } else {
-                    let typed = entries.iter().any(|pair| pair.0 == b"Type");
-                    let found = inferred(job, entries)?;
-                    let Some(known) = found.or_else(|| (!typed).then_some(Role::Listed)) else {
-                        return Ok(None);
-                    };
-                    known
-                };
-                // A resource no page draws stays as it is.
-                let walked = match role {
-                    Role::Listed => self.categories.contains(&old),
-                    Role::Mask | Role::Pattern | Role::Shading | Role::State => {
-                        self.scopes.contains_key(&old)
-                    }
-                    Role::Group | Role::Holder | Role::Own | Role::Resources => true,
-                };
-                if !walked {
-                    return Ok(None);
-                }
-                let holder = Holder {
-                    at: At::Object,
-                    gray: self,
-                    listed: None,
-                    old,
-                    run,
-                    stream: false,
-                };
-                self.recalled.spaced(|spaces| {
-                    recolour(job, (spaces, &resources, intent), (object, role), holder)
-                })
-            });
-            // One whose entries cannot be read stays as it is.
-            readable(greyed)?.flatten()
-        } else {
-            None
+        let Some(&(number, ref copy)) = self.copied(run, old) else {
+            return self.recoloured(run, (old, None), object);
         };
-        if let Some(found) = annotation::greyed(grey.as_ref().unwrap_or(object)) {
-            grey = Some(found);
+        let Some(generation) = readable(self.overlay.generation(objects, number))?.flatten() else {
+            return Ok(None);
+        };
+        let id = ObjectId { generation, number };
+        let Some(mut read) = readable(self.overlay.resolve(objects, id))? else {
+            return Ok(None);
+        };
+        unmade(run, &mut read, run.past());
+        if matches!(read, Object::Stream(..)) {
+            return Ok(matches!(*copy, Copied::Use(_)).then_some(read));
         }
-        if let (Some(found), Some(first)) = (grey.as_mut(), self.made(run)) {
-            self.written.share(run, first, found);
-        }
-        if self.copying(old).is_none() {
-            return Ok(grey);
-        }
-        let mut held = grey.clone().unwrap_or_else(|| object.clone());
-        Ok(if self.placed(run, old, &mut held)? {
-            Some(held)
-        } else {
-            grey
-        })
+        let made = match *copy {
+            Copied::Holder(ref targets) => {
+                let mut held = self.recoloured(run, (number, None), &read)?.unwrap_or(read);
+                let _relayed: bool = self.relay(run, &mut held, targets)?;
+                held
+            }
+            Copied::Use(index) => {
+                let again = self.again.get(&(number, index));
+                self.recoloured(run, (number, again.map(|found| (index, found))), &read)?
+                    .unwrap_or(read)
+            }
+        };
+        Ok(Some(made))
     }
 
     /// What turning object `old` grey depends on beside it, read in `bounds`, alike for objects
@@ -1421,7 +1769,11 @@ impl Gray {
     /// another role (7.8.3, 8.6.5.8).
     pub(crate) fn owner(&self, bounds: &Bounds, old: u32) -> Option<u64> {
         let unique = 1_u64.wrapping_shl(62) | u64::from(old);
-        let Some(firsts) = self.firsts(old) else {
+        // What names resources again, or paints a shading drawn otherwise, is its own.
+        let Some(firsts) = self
+            .firsts(old)
+            .filter(|_| !self.additions.contains_key(&old) && !self.inner.contains_key(&(old, 0)))
+        else {
             return Some(unique);
         };
         let objects = self.store.objects(OPERATION).within(bounds);
@@ -1507,11 +1859,11 @@ impl Gray {
         parts.push(size(firsts.len()));
         parts.extend(firsts);
         for &(number, index) in listed {
-            let Ok(chosen) = self.alike((objects, None), (number, index)) else {
+            let Ok(chosen) = self.copy_at((objects, None), (number, index)) else {
                 return Some(unique);
             };
-            let to = chosen.map_or(0, |found| found.saturating_add(1));
-            parts.extend([u64::from(number), size(to)]);
+            let to = chosen.map_or(0, |found| u64::from(found).saturating_add(1));
+            parts.extend([u64::from(number), to]);
         }
         let mut text = Vec::new();
         for part in parts {
@@ -1607,7 +1959,7 @@ impl Gray {
     fn picture<'run>(
         &self,
         run: &Rewrite<'run>,
-        olds: &[u32],
+        (olds, again): (&[u32], Option<&Scoping>),
         (entries, data): (&Dictionary, &Data),
         to: Option<[u32; 2]>,
     ) -> Result<Option<(Dictionary, Body<'run>)>, PdfError> {
@@ -1619,13 +1971,17 @@ impl Gray {
             return Ok(None);
         }
         self.tick(run.progress)?;
-        let (resources, intent) = self.scope(objects, olds)?;
+        let (resources, intent) = match again {
+            Some(found) => self.scoping(objects, found)?,
+            None => self.scope(objects, olds)?,
+        };
         let asked = (&self.overlay, self.quality, to);
         let parent = self.parent(objects, first)?;
         let drawn = parent.as_ref().map(|found| (&found.0, &found.1, found.2));
         let made = picture::change(run, asked, (&resources, intent, entries), data, drawn)?;
         let coded = matches!(made, Some((_, Body::Made(..))));
-        for old in olds.iter().copied().filter(|old| self.matted.contains(old)) {
+        let matted = olds.iter().copied().filter(|old| self.matted.contains(old));
+        for old in matted.filter(|_| again.is_none()) {
             counted(objects, self.recoded.borrow().len())?;
             let _before: Option<bool> = self.recoded.borrow_mut().insert(old, coded);
         }
@@ -1657,8 +2013,7 @@ impl Gray {
         let mut changed = false;
         let mut chains: Option<BTreeMap<u32, u32>> = None;
         for &(number, index) in listed {
-            let alike = self.alike((run.objects, run.progress), (number, index))?;
-            let (Some(found), Some(chosen)) = (self.drawn.get(&number), alike) else {
+            let Some(at) = self.copy_at((run.objects, run.progress), (number, index))? else {
                 continue;
             };
             // A list of its own (7.7.3.3).
@@ -1669,10 +2024,9 @@ impl Gray {
             {
                 object.set(b"Contents", Some(items));
             }
-            let at = u32::try_from(chosen.saturating_sub(1)).unwrap_or(u32::MAX);
             let copy = ObjectId {
                 generation: ADDED,
-                number: past.saturating_add(found.first).saturating_add(at),
+                number: past.saturating_add(at),
             };
             // Through references to references too, read before any is replaced (7.3.10).
             if chains.is_none() {
@@ -1706,8 +2060,98 @@ impl Gray {
         if !self.pictured(objects, &[id.number], &entries)? {
             return Ok(false);
         }
-        let made = self.picture(run, &[id.number], (&entries, &data), None)?;
+        let made = self.picture(run, (&[id.number], None), (&entries, &data), None)?;
         Ok(matches!(made, Some((_, Body::Made(..)))))
+    }
+
+    /// [`Self::object`] of object `old`, `object`, no copy; or of a copy of a shading or pattern
+    /// drawn at its use `again` tells, as it tells.
+    fn recoloured(
+        &self,
+        run: &Rewrite<'_>,
+        (old, again): (u32, Option<(usize, &Scoping)>),
+        object: &Object,
+    ) -> Result<Option<Object>, PdfError> {
+        let objects = run.objects;
+        let listed = matches!(*object, Object::Dictionary(ref entries) if coloured(entries));
+        let shading = data::pairs(object)
+            .is_some_and(|entries| entries.iter().any(|pair| pair.0 == b"ShadingType"));
+        let mut grey = if listed {
+            if shading {
+                self.tick(run.progress)?;
+            }
+            let (resources, intent) = match again {
+                Some((_, found)) => self.scoping(objects, found)?,
+                None => self.scope(objects, &[old])?,
+            };
+            let greyed = resources.within((objects, &self.overlay, run.progress), |job| {
+                let Object::Dictionary(ref entries) = *object else {
+                    return Ok(None);
+                };
+                // Resources of a category given by reference: as the walk read them, else of no type
+                // (7.8.3).
+                let role = if self.categories.contains(&old) {
+                    Role::Listed
+                } else {
+                    let typed = entries.iter().any(|pair| pair.0 == b"Type");
+                    let found = inferred(job, entries)?;
+                    let Some(known) = found.or_else(|| (!typed).then_some(Role::Listed)) else {
+                        return Ok(None);
+                    };
+                    known
+                };
+                // A resource no page draws stays as it is.
+                let walked = match role {
+                    Role::Listed => self.categories.contains(&old),
+                    Role::Mask | Role::Pattern | Role::Shading | Role::State => {
+                        self.scopes.contains_key(&old)
+                    }
+                    Role::Group | Role::Holder | Role::Own | Role::Resources => true,
+                };
+                if !walked {
+                    return Ok(None);
+                }
+                let holder = Holder {
+                    at: At::Object,
+                    gray: self,
+                    listed: None,
+                    old,
+                    run,
+                    stream: false,
+                };
+                self.recalled.spaced(|spaces| {
+                    recolour(job, (spaces, &resources, intent), (object, role), holder)
+                })
+            });
+            // One whose entries cannot be read stays as it is.
+            readable(greyed)?.flatten()
+        } else {
+            None
+        };
+        if let Some(found) = annotation::greyed(grey.as_ref().unwrap_or(object)) {
+            grey = Some(found);
+        }
+        if let (Some(found), Some(first)) = (grey.as_mut(), self.made(run)) {
+            self.written.share(run, first, found);
+        }
+        let index = again.map_or(0, |found| found.0);
+        let inner = self.inner.get(&(old, index));
+        if self.copying(old).is_none() && !self.additions.contains_key(&old) && inner.is_none() {
+            return Ok(grey);
+        }
+        let mut held = grey.clone().unwrap_or_else(|| object.clone());
+        let placed = self.placed(run, old, &mut held)?;
+        let added = self.add(run, old, &mut held)?;
+        // Its shading as drawn there (8.7.4.2).
+        let painted = match inner {
+            Some(&target) => self.relay(run, &mut held, &Rc::from([target]))?,
+            None => false,
+        };
+        Ok(if placed || added || painted {
+            Some(held)
+        } else {
+            grey
+        })
     }
 
     /// `made`, what the image `entries`, of objects `olds`, of `run` turns to, its `ColorSpace`,
@@ -1758,6 +2202,113 @@ impl Gray {
             }
         }
         Ok(made)
+    }
+
+    /// `object` with each reference in it to what `targets` lists, by number and use, the copy
+    /// standing for it, and to an object leading to them its copy leading to those; whether any.
+    fn relay(
+        &self,
+        run: &Rewrite<'_>,
+        object: &mut Object,
+        targets: &Rc<[(u32, usize)]>,
+    ) -> Result<bool, PdfError> {
+        Ok(match *object {
+            Object::Reference(_) => {
+                let Some(Some(end)) = readable(self.overlay.end(run.objects, object))? else {
+                    return Ok(false);
+                };
+                let read = (run.objects, run.progress);
+                let copy = match targets.iter().find(|found| found.0 == end.number) {
+                    Some(&found) => self.copy_at(read, found)?,
+                    None => self.relayed.get(&(end.number, Rc::clone(targets))).copied(),
+                };
+                let Some(at) = copy else {
+                    return Ok(false);
+                };
+                *object = Object::Reference(ObjectId {
+                    generation: ADDED,
+                    number: run.past().saturating_add(at),
+                });
+                true
+            }
+            Object::Array(ref mut items) => {
+                let mut any = false;
+                for item in items {
+                    any |= self.relay(run, item, targets)?;
+                }
+                any
+            }
+            Object::Dictionary(ref mut entries) => {
+                let mut any = false;
+                for pair in entries {
+                    any |= self.relay(run, &mut pair.1, targets)?;
+                }
+                any
+            }
+            Object::Boolean(_)
+            | Object::Integer(_)
+            | Object::Name(_)
+            | Object::Null
+            | Object::Real(_)
+            | Object::Stream(..)
+            | Object::String(_) => false,
+        })
+    }
+
+    /// The name `rename` names its resource by again in `objects`: its own, a dot and where among
+    /// the copies made what it draws otherwise stands, else their digest, with dots until no other
+    /// in its category dictionary has it; none where each stands as drawn first. `progress` may
+    /// cancel.
+    fn renamed(
+        &self,
+        read: (Objects<'_>, Option<&dyn Progress>),
+        rename: &Rename,
+    ) -> Result<Option<Rc<[u8]>>, PdfError> {
+        let mut copies = Vec::new();
+        let mut targets = rename.targets.clone();
+        targets.sort_unstable();
+        for target in targets {
+            copies.push(self.copy_at(read, target)?);
+        }
+        if copies.iter().all(Option::is_none) {
+            return Ok(None);
+        }
+        let tag = if let [Some(at)] = *copies.as_slice() {
+            at.to_string()
+        } else {
+            let mut text = String::new();
+            for found in &copies {
+                word(&mut text, found.map_or(u64::MAX, u64::from));
+            }
+            format!("{:x}", head(&sha256(text.as_bytes())))
+        };
+        let mut base = rename.name.clone();
+        base.push(b'.');
+        base.extend_from_slice(tag.as_bytes());
+        let key = (rename.place.0, rename.place.1, rename.category, base);
+        if let Some(known) = self.dotted.borrow().get(&key) {
+            return Ok(Some(Rc::clone(known)));
+        }
+        // The fewest dots after it that no key there takes, in one pass.
+        let taken = rename.taken.as_deref().unwrap_or_default();
+        let from = taken.partition_point(|found| *found < key.3);
+        let mut used = vec![false; taken.len().saturating_add(1)];
+        for found in taken.get(from..).unwrap_or_default() {
+            let Some(rest) = found.strip_prefix(key.3.as_slice()) else {
+                break;
+            };
+            if rest.iter().all(|&byte| byte == b'.')
+                && let Some(slot) = used.get_mut(rest.len())
+            {
+                *slot = true;
+            }
+        }
+        let dots = used.iter().position(|&one| !one).unwrap_or_default();
+        let mut name = key.3.clone();
+        name.resize(name.len().saturating_add(dots), b'.');
+        let made: Rc<[u8]> = Rc::from(name);
+        let _before: Option<Rc<[u8]>> = self.dotted.borrow_mut().insert(key, Rc::clone(&made));
+        Ok(Some(made))
     }
 
     /// The resources of `source`, shared; none where they cannot be read.
@@ -2202,7 +2753,7 @@ impl Source {
     /// Whether it is `other`: the same objects.
     fn alike(&self, other: &Self) -> bool {
         match *self {
-            Self::Font(ref one) => matches!(*other, Self::Font(ref two) if Rc::ptr_eq(one, two)),
+            Self::Font(ref one) => matches!(*other, Self::Font(ref two) if one.alike(two)),
             Self::Is(one) => matches!(*other, Self::Is(two) if one == two),
             Self::None => matches!(*other, Self::None),
             Self::Own(one) => matches!(*other, Self::Own(two) if one == two),
@@ -2225,6 +2776,23 @@ impl Source {
             return face.number().map(|number| (number, false));
         }
         self.place()
+    }
+
+    /// Writes to `out` what tells them as [`Self::alike`] does.
+    fn key(&self, out: &mut String) {
+        let (kind, part) = match *self {
+            Self::Font(ref face) => {
+                word(out, 0);
+                face.key(out);
+                return;
+            }
+            Self::Is(id) => (1, ids(id)),
+            Self::None => (2, 0),
+            Self::Own(id) => (3, ids(id)),
+            Self::Page(_, ref inherited) => (4, Rc::as_ptr(inherited).addr()),
+        };
+        word(out, kind);
+        word(out, size(part));
     }
 
     /// Where the walk notes what is drawn from them by name, read in `job`: as [`Self::holder`]
@@ -2253,10 +2821,25 @@ impl Source {
     }
 }
 
-impl Use {
-    /// Whether it draws as `other`: with the same resources, from a state alike.
+impl Began {
+    /// Whether it is `other`: of the same streams, with the same resources, from a state alike.
     fn alike(&self, other: &Self) -> bool {
-        self.source.alike(&other.source) && self.start.alike(&other.start)
+        shared_items(self.items.as_ref(), other.items.as_ref())
+            && self.source.alike(&other.source)
+            && self.start.alike(&other.start)
+    }
+
+    /// A digest of it, alike where [`Self::alike`].
+    fn key(&self) -> u64 {
+        let mut text = String::new();
+        let items = self
+            .items
+            .as_ref()
+            .map_or(0, |found| Rc::as_ptr(found).cast::<Object>().addr());
+        word(&mut text, size(items));
+        self.source.key(&mut text);
+        self.start.key(&mut text);
+        head(&sha256(text.as_bytes()))
     }
 }
 
@@ -2290,26 +2873,33 @@ impl Visit for Walk {
         let Some(items) = self.last.as_ref().map(|found| Rc::clone(&found.0)) else {
             return Ok(());
         };
-        let source = self.stack.first().map_or(Source::None, |top| top.1.clone());
-        let mut told = begun.clone();
-        told.items = items;
-        // Until its page is read whole, rewritten.
+        let source = self
+            .stack
+            .first()
+            .map_or(Source::None, |top| top.source.clone());
         let start = Start {
             colours: self.origins.chosen(run, &run.state)?,
             depth: run.depth,
-            fate: Fate::Rewritten,
-            form: false,
-            glyph: false,
-            locked: false,
-            page: Some(told),
             saved: self.saved(run, saved)?,
+            ..Start::initial()
         };
-        let made = Use {
-            holder: self.contents,
+        // Until its page is read whole, rewritten.
+        let lies = Lies {
+            fate: Fate::Rewritten,
+            from: narrow(begun.from),
+            index: narrow(begun.index),
+            initial: begun.initial,
+            ops: narrow(begun.ops),
+            skip: begun.skip,
+            through: None,
+        };
+        let drawn = Began {
+            items: Some(items),
             source,
             start,
         };
-        let noted = self.record(run.job, (id, true), made)?;
+        let made = (self.contents, drawn, Some(lies));
+        let noted = self.record(run.job, (id, true), made)?.map(|found| found.0);
         if self.placed.len() <= begun.index {
             let filler = Place {
                 fate: Fate::Kept,
@@ -2342,13 +2932,14 @@ impl Visit for Walk {
         if run.active.iter().any(|entry| entry.0 == id) {
             return Ok(false);
         }
-        let (above, inherited) = self.stack.last().cloned().unwrap_or((0, Source::None));
+        let (above, inherited) = self
+            .stack
+            .last()
+            .map_or((0, Source::None), |top| (top.holder, top.source.clone()));
+        // A copy is placed by the annotation holding it, else named again (12.5.5).
         let holder = match via {
-            // The innermost object holding the reference (7.8.3).
-            Via::Resource(category) => data::listed(job, &run.scope, category)?
-                .id()
-                .map_or(above, |found| found.number),
-            Via::Appearance | Via::Field | Via::Glyph | Via::Mask => 0,
+            Via::Appearance(number) | Via::Field(number) => number,
+            Via::Glyph | Via::Mask | Via::Resource(_) => 0,
         };
         let colours = self.origins.chosen(run, &run.state)?;
         let own = !matches!(*resources.value(), Object::Null);
@@ -2370,8 +2961,8 @@ impl Visit for Walk {
             locked: run.locked_color,
             ..Start::initial()
         };
-        let made = Use {
-            holder,
+        let made = Began {
+            items: None,
             source: scope.1.clone(),
             start,
         };
@@ -2385,9 +2976,9 @@ impl Visit for Walk {
             .range((id.number, 0)..=(id.number, usize::MAX))
             .fold(begins, |all, entry| all | entry.1);
         let drawable = own || self.unreadable(run, wanted)? == 0;
-        let recorded = self.record(job, (id, drawable), made)?;
-        let fresh = recorded.is_some();
-        if let Some(index) = recorded
+        let recorded = self.record(job, (id, drawable), (holder, made, None))?;
+        let fresh = recorded.is_some_and(|found| found.1);
+        if let Some((index, true)) = recorded
             && !own
         {
             if !drawable {
@@ -2402,6 +2993,22 @@ impl Visit for Walk {
                 key: (id.number, index),
             });
         }
+        if let Some((index, _)) = recorded.filter(|_| holder != 0) {
+            self.holds(job, (id.number, holder), index)?;
+        }
+        // Named again where drawn otherwise than its standing use (7.8.3).
+        if let Some((index, _)) = recorded {
+            let naming = match via {
+                Via::Glyph => Some((b"Font".as_slice(), Some(2))),
+                Via::Mask => Some((b"ExtGState".as_slice(), None)),
+                Via::Resource(Category::Pattern) => Some((b"Pattern".as_slice(), None)),
+                Via::Resource(_) => Some((b"XObject".as_slice(), None)),
+                Via::Appearance(_) | Via::Field(_) => None,
+            };
+            if let Some(found) = naming {
+                self.rename(run, found, (id.number, index))?;
+            }
+        }
         // Walked again where colour may be given, for what it draws only; each time where begun in
         // a font given directly it was not told of.
         let open = !run.locked_color
@@ -2410,7 +3017,17 @@ impl Visit for Walk {
             })?;
         let walked = fresh || open;
         if walked {
-            self.stack.push(scope);
+            self.stack.push(Frame {
+                caller: recorded.map(|found| (id.number, narrow(found.0))),
+                chose: [None, None, None],
+                fonting: None,
+                held: 0,
+                holder: scope.0,
+                naming: None,
+                ops: 0,
+                saved: Vec::new(),
+                source: scope.1,
+            });
         }
         Ok(walked)
     }
@@ -2429,6 +3046,17 @@ impl Visit for Walk {
         }
         self.draw(run, found.id(), false)?;
         self.scoped(run, found.id(), run.state.intent)?;
+        if let Some(id) = found.id() {
+            let space = if stencil {
+                Object::Null
+            } else {
+                data::entry(run.job, found.value(), b"ColorSpace")?
+                    .value()
+                    .clone()
+            };
+            let index = self.scope_use(run, id, (&space, run.state.intent))?;
+            self.rename(run, (b"XObject", None), (id.number, index))?;
+        }
         // A stencil mask paints with the fill (8.9.6.2).
         if stencil {
             self.shaded(run, false)?;
@@ -2454,7 +3082,9 @@ impl Visit for Walk {
     }
 
     fn leave(&mut self) {
-        let _left: Option<(u32, Source)> = self.stack.pop();
+        if let Some(left) = self.stack.pop() {
+            self.choices = self.choices.saturating_sub(left.held);
+        }
         let depth = self.stack.len();
         while self.probing.last().is_some_and(|probe| probe.depth > depth) {
             let _done: Option<Probe> = self.probing.pop();
@@ -2475,7 +3105,11 @@ impl Visit for Walk {
             || (strokes && matches!(run.state.stroke, Fill::Pattern(_)));
         let drawn = touched(name, operands, &run.state, run.locked_color);
         self.probe(run, if patterned { ALL } else { drawn })?;
-        let source = self.stack.last().map_or(Source::None, |top| top.1.clone());
+        self.turn(run, name, operands)?;
+        let source = self
+            .stack
+            .last()
+            .map_or(Source::None, |top| top.source.clone());
         self.origins.settle(run, &source, (name, operands))?;
         if run.depth == 0 && self.opening.is_none() {
             // As the renderer converts the colours as content begins (8.6.5.6).
@@ -2512,7 +3146,7 @@ impl Visit for Walk {
             Some(given) if name == b"Do" && run.depth == 0 => {
                 let room = Saved::depth(self.states.as_ref()) < job::SAVED;
                 run.job
-                    .tolerate(content::form(run, given, room), "7.8.2", message)
+                    .tolerate(content::form(run, (given, given), room), "7.8.2", message)
                     .map(Option::flatten)
             }
             Some(given) if matches!(name, b"'" | b"\"" | b"Tj" | b"TJ") && run.depth == 0 => {
@@ -2587,7 +3221,19 @@ impl Visit for Walk {
         }
         // The innermost object holding the resources it inherits (7.7.3.4).
         let shared = self.inherit(job, inherited)?;
-        self.stack = vec![(shared.holder, Source::Page(id, shared))];
+        self.stack = vec![Frame {
+            caller: Some((id.number, u32::MAX)),
+            chose: [None, None, None],
+            fonting: None,
+            held: 0,
+            holder: shared.holder,
+            naming: None,
+            ops: 0,
+            saved: Vec::new(),
+            source: Source::Page(id, shared),
+        }];
+        self.chosen = None;
+        self.choices = 0;
         self.probing.clear();
         self.states = None;
         Ok(())
@@ -2617,29 +3263,39 @@ impl Visit for Walk {
             // Read whole: what turning it grey makes of each stream is known.
             for place in self.placed.drain(..) {
                 if let Some((number, index)) = place.noted
-                    && let Some(used) = self
+                    && let Some(lies) = self
                         .drawn
                         .get_mut(&number)
                         .and_then(|drawn| drawn.uses.get_mut(index))
+                        .and_then(|used| used.lies.as_mut())
                 {
-                    used.start.fate = place.fate;
+                    lies.fate = place.fate;
                 }
             }
             return;
         };
+        // Where what the operation chose lies (7.8.2).
+        if let Some(slot) = self.chosen.take()
+            && let Some(&mut Some(ref mut naming)) = self
+                .stack
+                .first_mut()
+                .and_then(|top| top.chose.get_mut(slot))
+        {
+            naming.stream = (found.first == found.last).then_some(found.first);
+        }
         // Read for each stream before the one it ends in, and that one where it ends there: the
         // operations up to it; past an inline image all, as its end is found looking ahead (8.9.7).
         let wide = mem::take(&mut self.wide) || inline;
         let ended = found.last.saturating_add(usize::from(!found.rest));
         for at in self.open..ended {
             if let Some((number, index)) = self.placed.get(at).and_then(|place| place.noted)
-                && let Some(begun) = self
+                && let Some(lies) = self
                     .drawn
                     .get_mut(&number)
                     .and_then(|drawn| drawn.uses.get_mut(index))
-                    .and_then(|used| used.start.page.as_mut())
+                    .and_then(|used| used.lies.as_mut())
             {
-                begun.through = (!wide).then_some(found.last);
+                lies.through = (!wide).then_some(narrow(found.last));
             }
         }
         self.open = self.open.max(ended);
@@ -2652,8 +3308,8 @@ impl Visit for Walk {
         }
         // An inline image across streams stays as it is.
         let across = inline && found.first != found.last;
-        if across && let Some(&(holder, _)) = self.stack.first() {
-            let _new: bool = self.spans.insert(holder);
+        if across && let Some(top) = self.stack.first() {
+            let _new: bool = self.spans.insert(top.holder);
         }
         let now = replaced || (inline && !across);
         if !(now || found.long) {
@@ -2817,7 +3473,7 @@ impl Walk {
             self.scoped(run, listed, intent)?;
             return Ok(first);
         }
-        let Some(source) = self.stack.last().map(|top| top.1.clone()) else {
+        let Some(source) = self.stack.last().map(|top| top.source.clone()) else {
             return Ok(false);
         };
         let Some((place, font)) = self.lister(job)? else {
@@ -2833,11 +3489,31 @@ impl Walk {
 
     /// Counts `bytes` more as held, within the decoded limit.
     fn hold(&mut self, job: &Job<'_>, bytes: u64) -> Result<(), PdfError> {
-        self.held = self.held.saturating_add(bytes);
-        if self.held > job.objects.decoded_limit() {
-            return Err(job.limit());
-        }
+        held(job.objects, (&mut self.held, self.choices), bytes)?;
         self.told(job);
+        Ok(())
+    }
+
+    /// Notes in [`Self::holding`] content stream `number` drawn at its use `index` by `holder`.
+    fn holds(
+        &mut self,
+        job: &Job<'_>,
+        (number, holder): (u32, u32),
+        index: usize,
+    ) -> Result<(), PdfError> {
+        let held = (number, holder);
+        let at = narrow(index);
+        match self.holding.get(&held).copied() {
+            Some(known) if known != at => {
+                let _before: Option<u32> = self.holding.insert(held, u32::MAX);
+            }
+            Some(_) => {}
+            None => {
+                counted(job.objects, self.holding.len())?;
+                self.hold(job, HOLDING)?;
+                let _before: Option<u32> = self.holding.insert(held, at);
+            }
+        }
         Ok(())
     }
 
@@ -2924,7 +3600,7 @@ impl Walk {
 
     /// Where the resources being walked lie, as [`Source::noted`] tells.
     fn lister(&self, job: &Job<'_>) -> Result<Option<Noted<'_>>, PdfError> {
-        let Some(source) = self.stack.last().map(|top| &top.1) else {
+        let Some(source) = self.stack.last().map(|top| &top.source) else {
             return Ok(None);
         };
         source.noted(job)
@@ -2992,7 +3668,10 @@ impl Walk {
                     self.function(job, found.value())?;
                 }
                 self.draw(run, Some(id), false)?;
-                self.scoped(run, Some(id), run.state.intent)
+                self.scoped(run, Some(id), run.state.intent)?;
+                let space = data::entry(job, found.value(), b"ColorSpace")?;
+                let index = self.scope_use(run, id, (space.value(), run.state.intent))?;
+                self.rename(run, (b"Shading", None), (id.number, index))
             }
         }
     }
@@ -3018,6 +3697,40 @@ impl Walk {
         Ok(())
     }
 
+    /// Notes the shading pattern `found` drawn, its shading `shading`, with `intent`, the fill, or
+    /// the stroke where `stroking`: each by reference at its use, named again where drawn otherwise
+    /// than first (7.8.3, 8.7.4.2).
+    fn patterned(
+        &mut self,
+        run: &Run<'_, '_>,
+        (found, shading, intent): (&Resolved, &Resolved, Intent),
+        stroking: bool,
+    ) -> Result<(), PdfError> {
+        let job = run.job;
+        let space = data::entry(job, shading.value(), b"ColorSpace")?;
+        let drawn = (space.value(), intent);
+        let pattern = match found.id() {
+            Some(id) => Some((id.number, self.scope_use(run, id, drawn)?)),
+            None => None,
+        };
+        let painted = match shading.id() {
+            Some(id) => Some((id.number, self.scope_use(run, id, drawn)?)),
+            None => None,
+        };
+        if let (Some(at), Some(inner)) = (pattern, painted)
+            && inner.1 > 0
+            && !self.inner.contains_key(&at)
+        {
+            counted(job.objects, self.inner.len())?;
+            self.hold(job, SHARE)?;
+            let _before: Option<(u32, usize)> = self.inner.insert(at, inner);
+        }
+        let Some(target) = pattern.or(painted) else {
+            return Ok(());
+        };
+        self.rename(run, (b"Pattern", Some(usize::from(stroking))), target)
+    }
+
     /// Notes the shading pattern, or the `Pattern` dictionary holding it, `id` painted first with
     /// `intent`, as [`Self::scoped`] does, and as [`Self::elsewhere`] what it is, `picked`, and
     /// what chose it, `chooser` (8.7.2).
@@ -3038,17 +3751,129 @@ impl Walk {
         self.elsewhere(run.job, painter.as_ref(), chosen)
     }
 
+    /// Places the copies the resources it names again draw: in `copies`, by the objects holding
+    /// their category dictionaries, where they draw no other use there; else as named again, by
+    /// those objects, of `objects` and `overlay`, with copies of the objects leading to them added
+    /// to `added`, where among those.
+    fn placing(
+        &mut self,
+        (objects, overlay): (Objects<'_>, &Overlay),
+        (copies, added): (&mut Copies, &mut Vec<(u32, Copied)>),
+    ) -> Result<(Additions, Relayed), PdfError> {
+        let mut additions = Additions::new();
+        let mut relayed = Relayed::new();
+        // Each category dictionary read once, its keys in order, and what leads where.
+        let mut order: Vec<(u32, u32, usize)> = self.renames.keys().copied().collect();
+        let sorting = |at: &(u32, u32, usize)| {
+            self.renames
+                .get(at)
+                .map(|found| (found.place, found.category, found.name.as_slice()))
+        };
+        order.sort_by(|one, other| sorting(one).cmp(&sorting(other)));
+        let (mut last, mut dictionary) = (None, Object::Null);
+        let (mut keys, mut taken): (Vec<usize>, Rc<[Vec<u8>]>) = (Vec::new(), Rc::from([]));
+        let (mut led, mut sizes) = (Led::new(), BTreeMap::new());
+        for key in order {
+            let Some(rename) = self.renames.get_mut(&key) else {
+                continue;
+            };
+            let listing = Some((rename.place.0, rename.place.1, rename.category));
+            if last != listing {
+                let read = readable(listed_by(objects, overlay, rename))?;
+                (last, dictionary) = (listing, read.unwrap_or(Object::Null));
+                keys = ordered(&dictionary);
+                // Its keys in order, shared by those it lists.
+                let pairs = data::pairs(&dictionary).map_or(&[][..], Vec::as_slice);
+                let listed: Vec<Vec<u8>> = keys
+                    .iter()
+                    .filter_map(|at| pairs.get(*at).map(|pair| pair.0.clone()))
+                    .collect();
+                let bytes = listed.iter().fold(0, |all: u64, one| {
+                    all.saturating_add(size(one.len())).saturating_add(24)
+                });
+                held(objects, (&mut self.held, self.choices), bytes)?;
+                taken = Rc::from(listed);
+            }
+            let pairs = data::pairs(&dictionary).map_or(&[][..], Vec::as_slice);
+            let key_at = |at: &usize| pairs.get(*at).map_or(&[][..], |pair| pair.0.as_slice());
+            // Its other name with a dot for each key that begins with its name and a dot, held as
+            // [`RENAME`] tells.
+            let dots = size(dotted(&taken, &rename.name)).saturating_mul(2);
+            held(objects, (&mut self.held, self.choices), dots)?;
+            rename.taken = Some(Rc::clone(&taken));
+            let at = (rename.place.0, rename.name.clone(), rename.targets.clone());
+            let leading = if let Some(known) = led.get(&at) {
+                known.clone()
+            } else {
+                let entry = keys
+                    .get(keys.partition_point(|found| key_at(found) < rename.name.as_slice()))
+                    .and_then(|found| pairs.get(*found))
+                    .filter(|pair| pair.0 == rename.name)
+                    .map_or(&Object::Null, |pair| &pair.1);
+                let mut reached = BTreeSet::new();
+                let _led: Option<bool> = readable(leads(
+                    objects,
+                    overlay,
+                    (entry, &rename.targets),
+                    &mut reached,
+                ))?;
+                counted(objects, led.len())?;
+                let found: Vec<u32> = reached.into_iter().collect();
+                held(
+                    objects,
+                    (&mut self.held, self.choices),
+                    size(found.len()).saturating_mul(LED),
+                )?;
+                let _before: Option<Vec<u32>> = led.insert(at, found.clone());
+                found
+            };
+            // Placed by the object holding it, where it draws no other use there.
+            let place = rename.place.0;
+            rename.targets.retain(|&(number, index)| {
+                let alone = leading.is_empty()
+                    && self.holding.get(&(number, place)) == Some(&narrow(index));
+                if alone {
+                    let held = copies.entry(place).or_default();
+                    if !held.contains(&(number, index)) {
+                        held.push((number, index));
+                    }
+                }
+                !alone
+            });
+            if rename.targets.is_empty() {
+                continue;
+            }
+            additions.entry(place).or_default().push(key);
+            let mut targets = rename.targets.clone();
+            targets.sort_unstable();
+            let shared: Rc<[(u32, usize)]> = Rc::from(targets);
+            for number in leading {
+                if let Entry::Vacant(slot) = relayed.entry((number, Rc::clone(&shared))) {
+                    let whole = sized((objects, overlay), &mut sizes, number)?;
+                    held(
+                        objects,
+                        (&mut self.held, self.choices),
+                        RELAYED.saturating_add(whole),
+                    )?;
+                    let _at: &mut u32 = slot.insert(narrow(added.len()));
+                    added.push((number, Copied::Holder(Rc::clone(&shared))));
+                }
+            }
+        }
+        Ok((additions, relayed))
+    }
+
     /// Notes the device spaces `drawn`, as [`ALL`] tells, drawn in by each first use being walked
     /// with the resources being walked, and the use whose default spaces for them cannot be read
     /// (8.6.5.6).
     fn probe(&mut self, run: &Run<'_, '_>, drawn: u8) -> Result<(), PdfError> {
         let depth = self.stack.len();
-        let holder = self.stack.last().map_or(0, |top| top.0);
+        let holder = self.stack.last().map_or(0, |top| top.holder);
         // Resources a Type 3 font gives directly share the number of those around (9.6.4).
         let font = self
             .stack
             .iter()
-            .rposition(|top| matches!(top.1, Source::Font(_)))
+            .rposition(|top| matches!(top.source, Source::Font(_)))
             .map_or(0, |at| at.saturating_add(1));
         let within =
             |probe: &Probe| (font..=depth).contains(&probe.depth) && probe.holder == holder;
@@ -3076,74 +3901,163 @@ impl Walk {
         Ok(())
     }
 
-    /// Notes the content stream `id` drawn as `made`, `drawable` where its default spaces can be
-    /// read: the first use, or one of an object holding it not yet noted unless alike the use noted
-    /// last, which the object then shares; its index, none where not noted.
+    /// Notes the content stream `id` drawn as `made`: by the object whose reference to it a copy
+    /// takes, where it begins and, for a page's, where it lies; `drawable` where its default spaces
+    /// can be read. Its use and whether new; none for a page's noted for that page.
     fn record(
         &mut self,
         job: &Job<'_>,
         (id, drawable): (ObjectId, bool),
-        made: Use,
-    ) -> Result<Option<usize>, PdfError> {
-        let key = (id.number, made.holder);
-        let noted = self.used.get(&key).copied();
-        if let Some(found) = self.drawn.get_mut(&id.number) {
-            if made.holder == 0 || noted.is_some() {
-                // Drawn where colour may be given: the use that stands for it, drawn first where
-                // it may not, begins as this one (8.7.3.3, 9.6.4).
-                let at = noted
-                    .or_else(|| {
-                        found
-                            .uses
-                            .iter()
-                            .position(|used| used.holder == made.holder)
-                    })
-                    .unwrap_or(0);
-                // Nor where one the renderer cannot draw, its default spaces unread (8.6.5.6).
-                let unread = drawable && self.unread.contains_key(&(id.number, at));
-                if !made.start.locked
-                    && let Some(used) = found
-                        .uses
-                        .get_mut(at)
-                        .filter(|used| used.start.locked || unread)
-                {
-                    let held = Saved::count(made.start.saved.as_ref())
-                        .saturating_add(made.start.colours.count());
-                    used.start = made.start;
-                    used.source = made.source;
-                    self.hold(job, held)?;
-                    let _was: Option<u8> = self.unread.remove(&(id.number, at));
+        (holder, began, lies): (u32, Began, Option<Lies>),
+    ) -> Result<Option<(usize, bool)>, PdfError> {
+        let number = id.number;
+        let key = lies.is_none().then(|| began.key());
+        if let Some(found) = self.drawn.get(&number) {
+            let Some(digest) = key else {
+                if found.uses.last().is_some_and(|used| used.holder == holder) {
+                    return Ok(None);
                 }
-                return Ok(None);
+                return self.used(job, id, (holder, began, lies)).map(Some);
+            };
+            if let Some(&at) = self.contexts.get(&(number, digest))
+                && found
+                    .uses
+                    .get(at)
+                    .is_some_and(|used| used.began.alike(&began))
+            {
+                return Ok(Some((at, false)));
             }
-            // Drawn as the use noted last is: that one, so none is copied for it alone.
-            let last = found.uses.len().saturating_sub(1);
-            if !made.start.locked && found.uses.get(last).is_some_and(|used| used.alike(&made)) {
-                counted(job.objects, self.used.len())?;
-                self.hold(job, SHARE)?;
-                let _before: Option<usize> = self.used.insert(key, last);
-                return Ok(None);
+            // Where colour may not be given, drawn as the use standing for it (8.7.3.3, 9.6.4).
+            if began.start.locked {
+                return Ok(Some((0, false)));
+            }
+            // That one, drawn where colour may not be given or its default spaces unread, begins as
+            // this one (8.6.5.6).
+            let unread = drawable && self.unread.contains_key(&(number, 0));
+            if let Some(first) = found.uses.first()
+                && first.holder == holder
+                && (first.began.start.locked || unread)
+            {
+                let old = first.began.key();
+                let held = Saved::count(began.start.saved.as_ref())
+                    .saturating_add(began.start.colours.count())
+                    .saturating_add(BEGAN);
+                self.hold(job, held)?;
+                if let Some(standing) = self
+                    .drawn
+                    .get_mut(&number)
+                    .and_then(|drawn| drawn.uses.first_mut())
+                {
+                    standing.began = Rc::new(began);
+                }
+                let _was: Option<u8> = self.unread.remove(&(number, 0));
+                if self.contexts.get(&(number, old)) == Some(&0) {
+                    let _old: Option<usize> = self.contexts.remove(&(number, old));
+                }
+                let _new: Option<usize> = self.contexts.insert((number, digest), 0);
+                // What it names again is noted anew.
+                let named: Vec<(u32, u32, usize)> = self
+                    .renames
+                    .range((number, 0, 0)..=(number, 0, usize::MAX))
+                    .map(|pair| *pair.0)
+                    .collect();
+                for gone in named {
+                    let _gone: Option<Rename> = self.renames.remove(&gone);
+                }
+                return Ok(Some((0, false)));
             }
         }
-        counted(job.objects, self.used.len())?;
-        // It and what its start holds, beside what uses before hold.
-        let held = Saved::count(made.start.saved.as_ref())
-            .saturating_add(made.start.colours.count())
-            .saturating_add(USE);
-        self.hold(job, held)?;
-        let found = self.drawn.entry(id.number).or_insert_with(|| Drawn {
-            first: 0,
-            id,
-            uses: Vec::new(),
-        });
-        found
-            .uses
-            .try_reserve(1)
-            .map_err(|_error| PdfError::new(ErrorCode::LimitExceeded, OPERATION))?;
-        found.uses.push(made);
-        let index = found.uses.len().saturating_sub(1);
-        let _before: Option<usize> = self.used.insert(key, index);
-        Ok(Some(index))
+        let noted = self.used(job, id, (holder, began, lies))?;
+        if let Some(digest) = key {
+            counted(job.objects, self.contexts.len())?;
+            self.hold(job, CONTEXT)?;
+            let _before: Option<usize> = self.contexts.insert((number, digest), noted.0);
+        }
+        Ok(Some(noted))
+    }
+
+    /// Notes the resource of `category` that the operation run last in the scope walked names, else
+    /// that what `slot` of [`Frame::chose`] tells named, drawing `target`, by number and use: where
+    /// its category dictionary lies, and after the first use, as named again; for a page's content,
+    /// its stream then written anew (7.8.3).
+    fn rename(
+        &mut self,
+        run: &Run<'_, '_>,
+        (category, slot): (&'static [u8], Option<usize>),
+        target: (u32, usize),
+    ) -> Result<(), PdfError> {
+        let job = run.job;
+        let Some(frame) = self.stack.last() else {
+            return Ok(());
+        };
+        let Some(caller) = frame.caller else {
+            return Ok(());
+        };
+        let now = frame
+            .naming
+            .as_ref()
+            .filter(|found| found.0 == category)
+            .map(|found| found.1.clone());
+        let later = slot.and_then(|at| frame.chose.get(at).cloned().flatten());
+        let Some(naming) = now.clone().or(later) else {
+            return Ok(());
+        };
+        // A font, at the operation showing it, as one `Tf` may draw a glyph several ways (9.6.4).
+        let showing = now.is_none() && category == b"Font";
+        let ordinal = if showing {
+            frame.ops.saturating_sub(1) | SHOWN
+        } else {
+            naming.ordinal
+        };
+        let earlier = now.is_none() && !showing;
+        let page = caller.1 == u32::MAX;
+        // Of a page's content, where it lies alone.
+        if page && earlier && naming.stream.is_none() {
+            return Ok(());
+        }
+        let listed = readable(data::listed(job, &run.scope, kind(category)).map(Resolved::id))?;
+        let place = match (listed, frame.source.place()) {
+            (Some(Some(id)), _) => (id.number, None),
+            (Some(None), Some((number, whole))) => (number, Some(whole)),
+            (Some(None) | None, _) => return Ok(()),
+        };
+        if self.drawn.contains_key(&target.0) {
+            self.holds(job, (target.0, place.0), target.1)?;
+        }
+        if target.1 == 0 {
+            return Ok(());
+        }
+        let key = (caller.0, caller.1, ordinal);
+        if let Some(known) = self.renames.get_mut(&key) {
+            if !known.targets.iter().any(|found| found.0 == target.0) {
+                known.targets.push(target);
+                self.hold(job, TARGET)?;
+            }
+        } else {
+            counted(job.objects, self.renames.len())?;
+            let name = size(naming.name.len().saturating_add(DOTTED)).saturating_mul(5);
+            self.hold(job, RENAME.saturating_add(name))?;
+            let made = Rename {
+                category,
+                name: naming.name.to_vec(),
+                place,
+                size: run.state.text.size,
+                taken: None,
+                targets: vec![target],
+            };
+            let _before: Option<Rename> = self.renames.insert(key, made);
+        }
+        if page {
+            match naming.stream.filter(|_| earlier) {
+                Some(at) => {
+                    if let Some(lies) = self.placed.get_mut(at) {
+                        lies.fate = merged(lies.fate, Fate::Rewritten);
+                    }
+                }
+                None => self.replaced = true,
+            }
+        }
+        Ok(())
     }
 
     /// The states saved before the page's next content stream, which the walk holds as `saved`
@@ -3158,6 +4072,82 @@ impl Walk {
             }
         }
         Ok(self.states.clone())
+    }
+
+    /// The use of the image, shading or pattern `id` drawn, its colours in `space`, with `intent`:
+    /// 0 for the first, which [`Self::scoped`] notes, else one for each other way it turns grey
+    /// (8.6.5.6, 8.6.5.8).
+    fn scope_use(
+        &mut self,
+        run: &Run<'_, '_>,
+        id: ObjectId,
+        (space, intent): (&Object, Intent),
+    ) -> Result<usize, PdfError> {
+        let job = run.job;
+        let number = id.number;
+        // In a device space, without default spaces, grey whatever the intent.
+        let read = readable(data::resolve(job, space))?;
+        let device = read.as_ref().is_none_or(|found| {
+            let value = found.value();
+            matches!(*value, Object::Null)
+                || matches!(
+                    data::name(value),
+                    Some(b"DeviceCMYK" | b"DeviceGray" | b"DeviceRGB")
+                )
+        });
+        let source = self.source(run)?;
+        let Some(&(ref was, first)) = self.scopes.get(&number) else {
+            return Ok(0);
+        };
+        let ranked = rank(first) == rank(intent);
+        let same = match (was.as_ref(), source.as_ref()) {
+            (None, None) => device || ranked,
+            (Some(one), Some(other)) => ranked && one.alike(other),
+            (Some(_), None) | (None, Some(_)) => false,
+        };
+        if same {
+            return Ok(0);
+        }
+        let digest = |given: Option<&Source>, scope: &Scope, at: Intent| {
+            if device && given.is_none() {
+                Ok(0)
+            } else {
+                depends(job, scope, at).map(|found| head(&found))
+            }
+        };
+        let key = digest(source.as_ref(), &run.scope, intent)?;
+        let before = if let Some(&known) = self.firsts.get(&number) {
+            known
+        } else {
+            let found = match *was {
+                Some(ref given) => {
+                    let resources = resourced(job.objects, &job.overlay, given)?;
+                    digest(Some(given), &scoped(job, &resources)?, first)?
+                }
+                None => digest(None, &scoped(job, &Object::Null)?, first)?,
+            };
+            counted(job.objects, self.firsts.len())?;
+            self.hold(job, HOLDING)?;
+            let _before: Option<u64> = self.firsts.insert(number, found);
+            found
+        };
+        if before == key {
+            return Ok(0);
+        }
+        if let Some(&known) = self.rescoped.get(&(number, key)) {
+            return Ok(known);
+        }
+        let last = self
+            .again
+            .range((number, 1)..=(number, usize::MAX))
+            .next_back();
+        let index = last.map_or(1, |found| found.0.1.saturating_add(1));
+        counted(job.objects, self.again.len())?;
+        counted(job.objects, self.rescoped.len())?;
+        self.hold(job, SHARE.saturating_add(SCOPE))?;
+        let _again: Option<Scoping> = self.again.insert((number, index), (source, intent));
+        let _before: Option<usize> = self.rescoped.insert((number, key), index);
+        Ok(index)
     }
 
     /// Notes the object `id` drawn first: the rendering intent `intent`, and the resources being
@@ -3202,12 +4192,6 @@ impl Walk {
             return Ok(());
         }
         self.draw(run, found.id(), true)?;
-        if found
-            .id()
-            .is_some_and(|id| self.scopes.contains_key(&id.number))
-        {
-            return Ok(());
-        }
         let begun = chosen
             .parent
             .as_ref()
@@ -3223,6 +4207,13 @@ impl Walk {
             }
         }
         let shading = data::entry(job, found.value(), b"Shading")?;
+        let drawn = (&found, &shading, intent);
+        if found
+            .id()
+            .is_some_and(|id| self.scopes.contains_key(&id.number))
+        {
+            return self.patterned(run, drawn, stroking);
+        }
         // Drawn first: of a pattern by reference, it is.
         let first = match shading.id() {
             Some(id) => !self.scopes.contains_key(&id.number),
@@ -3250,6 +4241,7 @@ impl Walk {
             }
             (None, Some(Listing::Named(name, chooser, defaults))) => {
                 let Some((place, font)) = chooser.noted(job)? else {
+                    self.patterned(run, drawn, stroking)?;
                     return self.backdrops(run, &own, (begun, None));
                 };
                 let key = (
@@ -3282,22 +4274,28 @@ impl Walk {
             }
             (None, Some(Listing::Chosen(_)) | None) => {}
         }
+        self.patterned(run, drawn, stroking)?;
         self.backdrops(run, &own, (begun, None))
     }
 
     /// The resources being walked, where they have default spaces, else none (8.6.5.6).
     fn source(&self, run: &Run<'_, '_>) -> Result<Option<Source>, PdfError> {
         let defaults = defaulted(run.job, &run.scope, &DEFAULTS)?;
-        Ok(defaults.then(|| self.stack.last().map_or(Source::None, |top| top.1.clone())))
+        Ok(defaults.then(|| {
+            self.stack
+                .last()
+                .map_or(Source::None, |top| top.source.clone())
+        }))
     }
 
     /// Counts in [`Self::named`] the references of the `ColorSpace` dictionary, given directly,
     /// of the resources `run` draws with, and notes in [`Self::categories`] those of their
     /// categories that hold resources by name, once for the object holding them (7.8.3).
     fn tally(&mut self, run: &Run<'_, '_>) -> Result<(), PdfError> {
-        let Some(&(holder, ref source)) = self.stack.last() else {
+        let Some(top) = self.stack.last() else {
             return Ok(());
         };
+        let (holder, source) = (top.holder, &top.source);
         // A glyph's own, given directly, are held by its font.
         let (font, face) = match *source {
             Source::Font(ref found) => (true, found.number()),
@@ -3349,18 +4347,114 @@ impl Walk {
         }
     }
 
+    /// Notes the operation `name` of `operands` run in the scope walked, what it names and what it
+    /// chooses of the fill's and the stroke's pattern and the font; where a page's content chose,
+    /// as [`Self::chosen`] tells (7.8.3, 8.4.2, 8.6.8, 9.3.1).
+    fn turn(
+        &mut self,
+        run: &Run<'_, '_>,
+        name: &[u8],
+        operands: Option<&[Object]>,
+    ) -> Result<(), PdfError> {
+        let job = run.job;
+        // An `ExtGState` keeps the font unless it sets one (8.4.5).
+        let fonted = match (
+            name,
+            operands.and_then(<[Object]>::first).and_then(data::name),
+        ) {
+            (b"gs", Some(key)) => {
+                let found = readable(data::named(job, &run.scope, Category::ExtGState, key))?;
+                found.flatten().is_none_or(|state| {
+                    !matches!(*data::stored(state.value(), b"Font"), Object::Null)
+                })
+            }
+            _ => false,
+        };
+        let Some(frame) = self.stack.last_mut() else {
+            return Ok(());
+        };
+        let (mut more, mut less) = (0, refused(frame, run));
+        let ordinal = frame.ops;
+        frame.ops = ordinal.saturating_add(1);
+        let category: Option<&'static [u8]> = match name {
+            b"Do" => Some(b"XObject"),
+            b"SCN" | b"scn" => Some(b"Pattern"),
+            b"Tf" => Some(b"Font"),
+            b"gs" => Some(b"ExtGState"),
+            b"sh" => Some(b"Shading"),
+            _ => None,
+        };
+        let key = if matches!(name, b"SCN" | b"scn") {
+            operands.and_then(<[Object]>::last)
+        } else {
+            operands.and_then(<[Object]>::first)
+        };
+        frame.naming = category
+            .zip(key.and_then(data::name))
+            .map(|(found, given)| {
+                let naming = Naming {
+                    name: Rc::from(given),
+                    ordinal,
+                    stream: None,
+                };
+                (found, naming)
+            });
+        match name {
+            b"q" if frame.saved.len() < job::SAVED => {
+                let room = frame.saved.capacity();
+                frame.saved.push(frame.chose.clone());
+                more = size(frame.saved.capacity().saturating_sub(room)).saturating_mul(CHOICES);
+            }
+            b"Q" => {
+                if let Some(found) = frame.saved.pop() {
+                    less = less.saturating_add(freed(&mem::replace(&mut frame.chose, found)));
+                }
+            }
+            _ => {}
+        }
+        let slot = match name {
+            b"cs" | b"scn" => Some(0),
+            b"CS" | b"SCN" => Some(1),
+            b"Tf" => Some(2),
+            b"gs" if fonted => Some(2),
+            _ => None,
+        };
+        if let Some(at) = slot
+            && let Some(chose) = frame.chose.get_mut(at)
+        {
+            if name == b"Tf" {
+                frame.fonting = Some((run.state.text.font.clone(), chose.clone()));
+            }
+            less = less.saturating_add(freed(slice::from_ref(chose)));
+            *chose = frame
+                .naming
+                .as_ref()
+                .filter(|found| found.0 != b"ExtGState")
+                .map(|found| found.1.clone());
+            if let Some(ref found) = *chose {
+                more = more.saturating_add(size(found.name.len()).saturating_add(CHOSEN));
+                if run.depth == 0 {
+                    self.chosen = Some(at);
+                }
+            }
+        }
+        frame.held = frame.held.saturating_add(more).saturating_sub(less);
+        self.choices = self.choices.saturating_add(more).saturating_sub(less);
+        if self.held.saturating_add(self.choices) > job.objects.decoded_limit() {
+            return Err(job.limit());
+        }
+        Ok(())
+    }
+
     /// Of the device spaces `families`, as [`ALL`] tells, those whose default spaces in the
     /// resources being walked cannot be read as the renderer reads them, probed without warning
     /// once per object holding them, or Type 3 font giving them directly, the last (8.6.5.6,
     /// 9.6.4).
     fn unreadable(&mut self, run: &Run<'_, '_>, families: u8) -> Result<u8, PdfError> {
-        let (holder, face) = match self.stack.last() {
-            Some(&(number, Source::Is(_) | Source::None | Source::Own(_) | Source::Page(..))) => {
-                (number, None)
-            }
-            Some(&(_, Source::Font(ref found))) => (0, Some(Rc::clone(found))),
-            None => (0, None),
-        };
+        let (holder, face) = self.stack.last().map_or((0, None), |top| match top.source {
+            Source::Font(ref found) => (0, Some(Rc::clone(found))),
+            Source::Is(_) | Source::None | Source::Own(_) | Source::Page(..) => (top.holder, None),
+        });
         let known = match face {
             Some(ref found) => self
                 .face
@@ -3394,6 +4488,99 @@ impl Walk {
         }
         Ok((found >> 3) & families)
     }
+
+    /// Notes a new use of the content stream `id` drawn as [`Self::record`] tells: its place among
+    /// the stream's, and true.
+    fn used(
+        &mut self,
+        job: &Job<'_>,
+        id: ObjectId,
+        (holder, began, lies): (u32, Began, Option<Lies>),
+    ) -> Result<(usize, bool), PdfError> {
+        // It, its stream's first, and where it begins where unlike the use noted last.
+        let mut held = USE;
+        let shared = if let Some(last) = self.began.as_ref().filter(|last| last.alike(&began)) {
+            Rc::clone(last)
+        } else {
+            held = held
+                .saturating_add(Saved::count(began.start.saved.as_ref()))
+                .saturating_add(began.start.colours.count())
+                .saturating_add(BEGAN);
+            let made = Rc::new(began);
+            self.began = Some(Rc::clone(&made));
+            made
+        };
+        if !self.drawn.contains_key(&id.number) {
+            counted(job.objects, self.drawn.len())?;
+            held = held.saturating_add(DRAWN);
+        }
+        let found = self.drawn.entry(id.number).or_insert_with(|| Drawn {
+            first: 0,
+            id,
+            uses: Vec::new(),
+        });
+        // One alone takes no more room than it needs.
+        let (index, room) = (found.uses.len(), found.uses.capacity());
+        let reserved = if index == 0 {
+            found.uses.try_reserve_exact(1)
+        } else {
+            held = held.saturating_add(AGAIN);
+            found.uses.try_reserve(1)
+        };
+        reserved.map_err(|_error| PdfError::new(ErrorCode::LimitExceeded, OPERATION))?;
+        let grown = size(found.uses.capacity().saturating_sub(room));
+        found.uses.push(Use {
+            began: shared,
+            holder,
+            lies,
+        });
+        self.hold(job, held.saturating_add(grown.saturating_mul(SLOT)))?;
+        Ok((index, true))
+    }
+}
+
+/// Of `frame`, where the operation run last on `run` is a `Tf` the renderer refused, what chose the
+/// font made what chose the font before, as it is kept (9.3.1): the bytes of names given up.
+fn refused(frame: &mut Frame, run: &Run<'_, '_>) -> u64 {
+    let (Some((before, chose)), Some(slot)) = (frame.fonting.take(), frame.chose.get_mut(2)) else {
+        return 0;
+    };
+    let kept = match (before.as_ref(), run.state.text.font.as_ref()) {
+        (Some(one), Some(other)) => Rc::ptr_eq(one, other),
+        (one, other) => one.is_none() && other.is_none(),
+    };
+    let gone = if kept {
+        mem::replace(slot, chose)
+    } else {
+        chose
+    };
+    freed(slice::from_ref(&gone))
+}
+
+/// Counts `bytes` more as `held`, within the decoded limit of `objects` beside `choices`.
+fn held(
+    objects: Objects<'_>,
+    (held, choices): (&mut u64, u64),
+    bytes: u64,
+) -> Result<(), PdfError> {
+    *held = held.saturating_add(bytes);
+    if held.saturating_add(choices) > objects.decoded_limit() {
+        return Err(PdfError::new(ErrorCode::LimitExceeded, objects.operation()));
+    }
+    Ok(())
+}
+
+/// The bytes of the names `chose` holds alone, as [`Frame::held`] counts them.
+fn freed(chose: &[Option<Naming>]) -> u64 {
+    chose
+        .iter()
+        .flatten()
+        .filter(|found| Rc::strong_count(&found.name) == 1)
+        .fold(0, |bytes, found| {
+            bytes
+                .saturating_add(size(found.name.len()))
+                .saturating_add(CHOSEN)
+        })
 }
 
 /// The `Background` of the shading `owner` in `space`, grey with `intent`, as the renderer reads
@@ -3444,8 +4631,189 @@ fn spanned(key: u64, entries: &[(Vec<u8>, Object)]) -> u64 {
     head(&sha256(text.as_bytes()))
 }
 
+/// The objects `value` in `objects` and `overlay` leads to, within three references, that lead to
+/// what `targets` lists, by number, but streams, noted in `found`; whether it leads there.
+fn leads(
+    objects: Objects<'_>,
+    overlay: &Overlay,
+    (value, targets): (&Object, &[(u32, usize)]),
+    found: &mut BTreeSet<u32>,
+) -> Result<bool, PdfError> {
+    let mut left = LEADS;
+    lead(objects, overlay, (value, targets), (found, 3, &mut left))
+}
+
+/// [`leads`], within `depth` references and `left` read.
+fn lead(
+    objects: Objects<'_>,
+    overlay: &Overlay,
+    (value, targets): (&Object, &[(u32, usize)]),
+    (found, depth, left): (&mut BTreeSet<u32>, u8, &mut u32),
+) -> Result<bool, PdfError> {
+    match *value {
+        Object::Reference(_) => {
+            let Some(end) = overlay.end(objects, value)? else {
+                return Ok(false);
+            };
+            if targets.iter().any(|target| target.0 == end.number) || found.contains(&end.number) {
+                return Ok(true);
+            }
+            let (Some(deeper), Some(rest)) = (depth.checked_sub(1), left.checked_sub(1)) else {
+                return Ok(false);
+            };
+            *left = rest;
+            let read = overlay.resolve(objects, end)?;
+            if matches!(read, Object::Stream(..))
+                || !lead(objects, overlay, (&read, targets), (found, deeper, left))?
+            {
+                return Ok(false);
+            }
+            counted(objects, found.len())?;
+            let _new: bool = found.insert(end.number);
+            Ok(true)
+        }
+        Object::Array(ref items) => {
+            let mut any = false;
+            for item in items {
+                any |= lead(
+                    objects,
+                    overlay,
+                    (item, targets),
+                    (&mut *found, depth, left),
+                )?;
+            }
+            Ok(any)
+        }
+        Object::Dictionary(ref entries) => {
+            let mut any = false;
+            for pair in entries {
+                any |= lead(
+                    objects,
+                    overlay,
+                    (&pair.1, targets),
+                    (&mut *found, depth, left),
+                )?;
+            }
+            Ok(any)
+        }
+        Object::Boolean(_)
+        | Object::Integer(_)
+        | Object::Name(_)
+        | Object::Null
+        | Object::Real(_)
+        | Object::Stream(..)
+        | Object::String(_) => Ok(false),
+    }
+}
+
+/// How many of `keys`, in order, begin with `name` and a dot.
+fn dotted(keys: &[Vec<u8>], name: &[u8]) -> usize {
+    let mut prefix = name.to_vec();
+    prefix.push(b'.');
+    let from = keys.partition_point(|found| *found < prefix);
+    // Past those: the dot's successor.
+    if let Some(end) = prefix.last_mut() {
+        *end = b'/';
+    }
+    keys.partition_point(|found| *found < prefix)
+        .saturating_sub(from)
+}
+
+/// The size of object `number` of `objects` and `overlay`, as [`data::size`] counts it, read once
+/// into `sizes`.
+fn sized(
+    (objects, overlay): (Objects<'_>, &Overlay),
+    sizes: &mut BTreeMap<u32, u64>,
+    number: u32,
+) -> Result<u64, PdfError> {
+    if let Some(&known) = sizes.get(&number) {
+        return Ok(known);
+    }
+    let found = readable(overlay.generation(objects, number))?.flatten();
+    let read = found.map_or(Ok(Object::Null), |generation| {
+        overlay.resolve(objects, ObjectId { generation, number })
+    });
+    let bytes = readable(read)?.map_or(0, |object| data::size(&object));
+    let _before: Option<u64> = sizes.insert(number, bytes);
+    Ok(bytes)
+}
+
+/// The places of the entries of `dictionary`, in the order of their keys.
+fn ordered(dictionary: &Object) -> Vec<usize> {
+    let pairs = data::pairs(dictionary).map_or(&[][..], Vec::as_slice);
+    let mut keys: Vec<usize> = (0..pairs.len()).collect();
+    let key = |at: usize| pairs.get(at).map(|pair| pair.0.as_slice());
+    keys.sort_by(|&one, &other| key(one).cmp(&key(other)));
+    keys
+}
+
+/// The category dictionary of `rename` in `objects` and `overlay`, where its place tells (7.8.3).
+fn listed_by(objects: Objects<'_>, overlay: &Overlay, rename: &Rename) -> Result<Object, PdfError> {
+    let (number, whole) = rename.place;
+    let Some(generation) = overlay.generation(objects, number)? else {
+        return Ok(Object::Null);
+    };
+    let held = overlay.resolve(objects, ObjectId { generation, number })?;
+    match whole {
+        None => Ok(held),
+        Some(true) => overlay.entry(objects, &held, rename.category),
+        Some(false) => {
+            let resources = overlay.entry(objects, &held, b"Resources")?;
+            overlay.entry(objects, &resources, rename.category)
+        }
+    }
+}
+
+/// The value of `key` in the dictionary or stream `object`, to change.
+fn slot<'held>(object: &'held mut Object, key: &[u8]) -> Option<&'held mut Object> {
+    let (Object::Dictionary(ref mut entries) | Object::Stream(ref mut entries, _)) = *object else {
+        return None;
+    };
+    entries
+        .iter_mut()
+        .find(|pair| pair.0 == key)
+        .map(|pair| &mut pair.1)
+}
+
+/// `id` as one number.
+fn ids(id: ObjectId) -> usize {
+    let joined = u64::from(id.number).wrapping_shl(16) | u64::from(id.generation);
+    usize::try_from(joined).unwrap_or(usize::MAX)
+}
+
+/// The category of resources `key` names (7.8.3).
+const fn kind(key: &[u8]) -> Category {
+    match key {
+        b"ExtGState" => Category::ExtGState,
+        b"Font" => Category::Font,
+        b"Pattern" => Category::Pattern,
+        b"Shading" => Category::Shading,
+        _ => Category::XObject,
+    }
+}
+
+/// `at`, a place, as 32 bits; [`u32::MAX`] past them.
+fn narrow(at: usize) -> u32 {
+    u32::try_from(at).unwrap_or(u32::MAX)
+}
+
+/// Whether `one` and `other` are the same streams, or none.
+fn shared_items(one: Option<&Rc<[Object]>>, other: Option<&Rc<[Object]>>) -> bool {
+    match (one, other) {
+        (Some(left), Some(right)) => Rc::ptr_eq(left, right),
+        (None, None) => true,
+        (Some(_), None) | (None, Some(_)) => false,
+    }
+}
+
+/// Writes `value` to `out`, then a space.
+pub(super) fn word(out: &mut String, value: u64) {
+    out.push_str(&value.to_string());
+    out.push(' ');
+}
+
 /// The first 8 bytes of `digest` as a number, its top bit set.
-fn head(digest: &[u8; 32]) -> u64 {
+pub(super) fn head(digest: &[u8; 32]) -> u64 {
     let found = digest.iter().take(8).fold(0_u64, |value, &byte| {
         value.wrapping_shl(8) | u64::from(byte)
     });

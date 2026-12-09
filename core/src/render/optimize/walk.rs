@@ -83,6 +83,8 @@ pub(super) struct Begun {
     pub initial: bool,
     /// The streams the page lists.
     pub items: Rc<[Object]>,
+    /// The page's operations before the one it begins at.
+    pub ops: usize,
     /// The bytes of the stream the operation begins in before it.
     pub skip: u64,
     /// The last stream the operations read for it reach; all where unknown.
@@ -193,10 +195,12 @@ pub(super) struct Spanned {
 /// How a stream walked is reached.
 #[derive(Clone, Copy)]
 pub(super) enum Via {
-    /// As an annotation's appearance, no widget's (12.5.5).
-    Appearance,
-    /// As a widget's appearance, a form field's (12.7.4.3).
-    Field,
+    /// As an annotation's appearance, no widget's, of the annotation by number, 0 where given
+    /// directly (12.5.5).
+    Appearance(u32),
+    /// As a widget's appearance, a form field's, of the widget by number, 0 where given directly
+    /// (12.7.4.3).
+    Field(u32),
     /// As a Type 3 glyph (9.6.4).
     Glyph,
     /// As a soft mask's group (11.6.5.2).
@@ -493,7 +497,7 @@ impl Via {
     pub(super) const fn cost(self) -> u8 {
         match self {
             Self::Glyph | Self::Mask | Self::Resource(Category::Pattern) => 2,
-            Self::Appearance | Self::Field | Self::Resource(_) => 1,
+            Self::Appearance(_) | Self::Field(_) | Self::Resource(_) => 1,
         }
     }
 }
@@ -519,7 +523,7 @@ impl Scopes {
             match (resources.id(), via) {
                 (Some(found), _) => Some(Given(u64::from(found.number))),
                 (None, Via::Glyph) => inherited.map(|begun| held(begun.0)),
-                (None, Via::Appearance | Via::Field | Via::Mask | Via::Resource(_)) => {
+                (None, Via::Appearance(_) | Via::Field(_) | Via::Mask | Via::Resource(_)) => {
                     Some(held(Given(u64::from(id.number))))
                 }
             }
@@ -649,13 +653,14 @@ impl Listed<'_> {
     }
 
     /// Tells `visit` of each stream not told that the content read reaches before `reached`,
-    /// the operation from `begun` in progress there, under the saved states `saved` (7.8.2).
+    /// the operation from `begun` in progress there, `ops` before it, under the saved states
+    /// `saved` (7.8.2).
     fn tell<V>(
         &mut self,
         run: &Run<'_, '_>,
         visit: &mut V,
         saved: &[State],
-        (begun, reached): (u64, u64),
+        (begun, reached, ops): (u64, u64, usize),
     ) -> Result<(), PdfError>
     where
         V: Visit,
@@ -693,6 +698,7 @@ impl Listed<'_> {
                 index,
                 initial: at <= opening,
                 items: Rc::clone(self.items),
+                ops,
                 skip,
                 through: None,
             };
@@ -701,12 +707,18 @@ impl Listed<'_> {
     }
 }
 
-/// Walks the appearance streams of `annotation`, each placed on its `Rect` (12.5.5).
-fn appearances<V>(run: &mut Run<'_, '_>, visit: &mut V, annotation: &Object) -> Result<(), PdfError>
+/// Walks the appearance streams of the annotation `annotated`, each placed on its `Rect` (12.5.5).
+fn appearances<V>(
+    run: &mut Run<'_, '_>,
+    visit: &mut V,
+    annotated: &Resolved,
+) -> Result<(), PdfError>
 where
     V: Visit,
 {
     let job = run.job;
+    let number = annotated.id().map_or(0, |id| id.number);
+    let annotation = annotated.value();
     let all = data::entry(job, annotation, b"AP")?;
     if matches!(*all.value(), Object::Null) {
         return Ok(());
@@ -718,9 +730,9 @@ where
     };
     let kind = data::entry(job, annotation, b"Subtype")?;
     let via = if data::name(kind.value()) == Some(b"Widget".as_slice()) {
-        Via::Field
+        Via::Field(number)
     } else {
-        Via::Appearance
+        Via::Appearance(number)
     };
     let onto = Matrix::identity().extent(rectangle);
     for key in [b"N".as_slice(), b"R", b"D"] {
@@ -1336,8 +1348,8 @@ where
     for item in data::items(annotations.value()).unwrap_or_default() {
         job.spend(job::NESTING_WORK)?;
         run.state = State::new(Matrix::identity(), Area::default());
-        let done = data::resolve(job, item)
-            .and_then(|annotation| appearances(run, visit, annotation.value()));
+        let done =
+            data::resolve(job, item).and_then(|annotation| appearances(run, visit, &annotation));
         let message = "an annotation or its appearance is malformed";
         let _done: Option<()> = tolerated(job, visit, done, "12.5.5", message)?;
     }
@@ -1598,6 +1610,7 @@ where
     let ending: Box<dyn Pull + '_> = Box::new(Ending::new(job, data));
     let mut operations = Box::new(Operations::new(ending));
     let mut operands = Vec::new();
+    let mut ops = 0_usize;
     loop {
         let read = operations.next(job, &mut operands);
         let damaged = "a content stream is damaged";
@@ -1612,7 +1625,7 @@ where
                 Some(None) => u64::MAX,
                 Some(Some(_)) | None => operations.input().position(),
             };
-            page.tell(run, visit, &frame.saved, (begun, reached))?;
+            page.tell(run, visit, &frame.saved, (begun, reached, ops))?;
         }
         let Some(Some(name)) = next else {
             break;
@@ -1629,10 +1642,11 @@ where
         if let Some(page) = listed.as_mut() {
             // An inline image's data may reach streams after.
             let after = operations.input().position();
-            page.tell(run, visit, &frame.saved, (begun, after))?;
+            page.tell(run, visit, &frame.saved, (begun, after, ops))?;
             let long = name.bytes() != b"BI" && after.saturating_sub(begun) > LONGEST;
             visit.spanned(Some(page.spanned((begun, after), long)));
         }
+        ops = ops.saturating_add(1);
     }
     if listed.is_some() {
         visit.spanned(None);

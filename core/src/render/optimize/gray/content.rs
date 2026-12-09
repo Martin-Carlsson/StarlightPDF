@@ -26,8 +26,8 @@ use crate::render::lent::{Clear, Yield, Yielding};
 use crate::render::optimize::counted;
 use crate::render::optimize::gray::picture::{self, Inline};
 use crate::render::optimize::gray::{
-    At, DEFAULTS, Noted, STATE, Source, chain_end, decimal, defaulted, grey, rank, readable,
-    resourced, run_with, scoped,
+    At, DEFAULTS, Noted, STATE, Source, chain_end, decimal, defaulted, grey, head, rank, readable,
+    resourced, run_with, scoped, word,
 };
 use crate::render::optimize::resample::{Coding, Packed, SPOOL};
 use crate::render::optimize::walk::{
@@ -72,6 +72,10 @@ const ENDED: u64 = 16;
 
 /// The entries of what tells parts past which those let go are dropped as more are noted.
 const SWEPT: usize = 64;
+
+/// Added to the place of an operation in turn for the font named again where it shows, apart from
+/// what it names itself (9.3.1).
+pub(super) const SHOWN: usize = 1 << (usize::BITS - 1);
 
 /// What chose a colour space (8.6.5.6, 8.6.8).
 #[derive(Clone, Eq, Ord, PartialEq, PartialOrd)]
@@ -145,10 +149,25 @@ pub(super) struct Context {
     pub quality: Option<u8>,
     /// What the save's rewrites read again.
     pub recalled: Rc<Recalled>,
+    /// Of the operations it runs, by place in turn, the resources each names by another name, and
+    /// their own.
+    pub renames: Rc<[Renaming]>,
     /// Its resources, shared.
     pub resources: Rc<Object>,
     /// The state it begins with.
     pub start: Start,
+}
+
+/// A resource an operation names by another name (7.8.3).
+pub(super) struct Renaming {
+    /// The other name.
+    pub name: Rc<[u8]>,
+    /// The operation's place in turn, with [`SHOWN`] for a font named again where it shows.
+    pub ordinal: usize,
+    /// Its own name.
+    pub own: Vec<u8>,
+    /// The size a font named again where it shows is shown at (9.3.1).
+    pub size: Fixed,
 }
 
 /// The Type 3 font a glyph's walk began in, as uses hold it, each walk its own (9.6.4).
@@ -209,6 +228,8 @@ struct Own {
 pub(super) struct Origins {
     /// Type 3 fonts.
     fonts: Told<Font, Typed>,
+    /// The colour noted last, which one alike shares.
+    last: Option<Rc<Part<Tinted>>>,
     /// Of patterns, where the resources that chose each list it (7.8.3, 8.7.2).
     lists: Told<Patterned, Listing>,
     /// Patterns.
@@ -560,12 +581,31 @@ impl Choice {
             Tinted::Whole(_) => found.once(PART),
         }
     }
+
+    /// Writes to `out` what tells it as [`Self::alike`] does.
+    fn key(&self, out: &mut String) {
+        let (kind, part) = match *self {
+            Self::Initial => (0, 0),
+            Self::Lost => (1, 0),
+            Self::Pattern(ref found) => {
+                (2, found.as_ref().map_or(0, |part| Rc::as_ptr(part).addr()))
+            }
+            Self::Space(ref found) => (3, Rc::as_ptr(found).addr()),
+        };
+        word(out, kind);
+        word(out, size(part));
+    }
 }
 
 impl Chosen {
     /// Whether they are `other`: of the same parts, or of the same values where of none.
     fn alike(&self, other: &Self) -> bool {
-        shared(self.font.as_ref(), other.font.as_ref())
+        let fonts = match (self.font.as_ref(), other.font.as_ref()) {
+            (Some(one), Some(two)) => one.value.alike(&two.value),
+            (None, None) => true,
+            (Some(_), None) | (None, Some(_)) => false,
+        };
+        fonts
             && rank(self.intent) == rank(other.intent)
             && self.fill.alike(&other.fill)
             && self.stroke.alike(&other.stroke)
@@ -600,6 +640,19 @@ impl Chosen {
             stroke_space: Choice::Initial,
         }
     }
+
+    /// Writes to `out` what tells them as [`Self::alike`] does.
+    fn key(&self, out: &mut String) {
+        match self.font.as_ref() {
+            Some(found) => found.value.key(out),
+            None => word(out, 0),
+        }
+        word(out, rank(self.intent));
+        self.fill.key(out);
+        self.stroke.key(out);
+        self.fill_space.key(out);
+        self.stroke_space.key(out);
+    }
 }
 
 impl Colours {
@@ -627,6 +680,16 @@ impl Colours {
 }
 
 impl Face {
+    /// Whether it tells the font `other` does.
+    pub(super) fn alike(&self, other: &Self) -> bool {
+        self.0.value.alike(&other.0.value)
+    }
+
+    /// Writes to `out` what tells it as [`Self::alike`] does.
+    pub(super) fn key(&self, out: &mut String) {
+        self.0.value.key(out);
+    }
+
     /// Where a font given directly by name is listed, read in `job`: the `Font` dictionary of the
     /// resources that set it, by number and true where referred to, else where those lie; and its
     /// name (7.8.3, 9.6.4).
@@ -763,10 +826,16 @@ impl Origins {
                 Choice::Lost | Choice::Pattern(None) => None,
             },
         };
-        let light = pick.map_or_else(
-            || Tinted::Whole(Rc::clone(tint)),
-            |found| Tinted::Picked(found, tint.values.clone()),
-        );
+        let light = match (pick, self.last.as_ref()) {
+            (Some(found), Some(last)) if last.value.picks(&found.value, &tint.values) => {
+                Rc::clone(last)
+            }
+            (Some(found), _) => Part::new(Tinted::Picked(found, tint.values.clone())),
+            (None, _) => Part::new(Tinted::Whole(Rc::clone(tint))),
+        };
+        if matches!(light.value, Tinted::Picked(..)) {
+            self.last = Some(Rc::clone(&light));
+        }
         let _noted: Rc<Part<Tinted>> = told(objects, &mut self.tints, tint, || light)?;
         made
     }
@@ -796,7 +865,7 @@ impl Origins {
             (None, Some(setting)) => setting.clone(),
             (None, None) => return Ok(None),
         };
-        told(objects, &mut self.fonts, found, || typed).map(Some)
+        told(objects, &mut self.fonts, found, || Part::new(typed)).map(Some)
     }
 
     /// Where the pattern `found` was chosen (7.8.3, 8.7.2).
@@ -840,7 +909,8 @@ impl Origins {
                 (Some(None) | None, _, _) => return Ok(()),
             }
         };
-        let _told: Rc<Part<Listing>> = told(run.job.objects, &mut self.lists, found, || listing)?;
+        let made = || Part::new(listing);
+        let _told: Rc<Part<Listing>> = told(run.job.objects, &mut self.lists, found, made)?;
         Ok(())
     }
 
@@ -849,9 +919,11 @@ impl Origins {
         Ok(match *fill {
             Fill::None => Painted::None,
             Fill::Pattern(ref found) => {
-                let made = || Patterning {
-                    color: found.color,
-                    pattern: found.pattern.id(),
+                let made = || {
+                    Part::new(Patterning {
+                        color: found.color,
+                        pattern: found.pattern.id(),
+                    })
                 };
                 Painted::Pattern(told(objects, &mut self.patterns, found, made)?)
             }
@@ -888,19 +960,20 @@ impl Origins {
         tint: &Rc<Tint>,
     ) -> Result<Rc<Part<Tinted>>, PdfError> {
         told(objects, &mut self.tints, tint, || {
-            Tinted::Whole(Rc::clone(tint))
+            Part::new(Tinted::Whole(Rc::clone(tint)))
         })
     }
 }
 
 impl Painted {
-    /// Whether it paints as `other`: the same pattern, or colour.
+    /// Whether it paints as `other`, as content turning grey tells: a coloured pattern, any; an
+    /// uncoloured one, the same in the same colour; or the same colour (8.7.3.3).
     fn alike(&self, other: &Self) -> bool {
         match *self {
             Self::None => matches!(*other, Self::None),
-            Self::Pattern(ref left) => {
-                matches!(*other, Self::Pattern(ref right) if Rc::ptr_eq(left, right))
-            }
+            Self::Pattern(ref left) => matches!(*other, Self::Pattern(ref right)
+                if left.value.color == right.value.color
+                    && (left.value.color.is_none() || left.value.pattern == right.value.pattern)),
             Self::Solid(left) => matches!(*other, Self::Solid(right) if left == right),
         }
     }
@@ -910,6 +983,31 @@ impl Painted {
         match *self {
             Self::Pattern(ref found) => found.once(PART),
             Self::None | Self::Solid(_) => 0,
+        }
+    }
+
+    /// Writes to `out` what tells it as [`Self::alike`] does.
+    fn key(&self, out: &mut String) {
+        match *self {
+            Self::None => word(out, 0),
+            Self::Pattern(ref found) => {
+                word(out, 1);
+                if let Some(color) = found.value.color {
+                    for value in color {
+                        word(out, u64::from(value));
+                    }
+                    word(
+                        out,
+                        found.value.pattern.map_or(0, |id| u64::from(id.number)),
+                    );
+                }
+            }
+            Self::Solid(values) => {
+                word(out, 2);
+                for value in values {
+                    word(out, u64::from(value));
+                }
+            }
         }
     }
 
@@ -930,6 +1028,52 @@ impl Painted {
             }
             Self::Solid(colour) => Fill::Solid(colour),
         })
+    }
+}
+
+impl Typed {
+    /// Whether it tells the font `other` does.
+    fn alike(&self, other: &Self) -> bool {
+        match *self {
+            Self::Named(ref name, ref source) => {
+                matches!(*other, Self::Named(ref key, ref given) if key == name && given.alike(source))
+            }
+            Self::Number(number) => matches!(*other, Self::Number(given) if given == number),
+            Self::Stated(ref name, ref source) => {
+                matches!(*other, Self::Stated(ref key, ref given) if key == name && given.alike(source))
+            }
+        }
+    }
+
+    /// Writes to `out` what tells it as [`Self::alike`] does.
+    fn key(&self, out: &mut String) {
+        match *self {
+            Self::Named(ref name, ref source) | Self::Stated(ref name, ref source) => {
+                word(
+                    out,
+                    if matches!(*self, Self::Named(..)) {
+                        1
+                    } else {
+                        3
+                    },
+                );
+                word(out, head(&sha256(name)));
+                source.key(out);
+            }
+            Self::Number(number) => {
+                word(out, 2);
+                word(out, u64::from(number));
+            }
+        }
+    }
+}
+
+impl Tinted {
+    /// Whether it is the colour `values` in the space `pick` tells.
+    fn picks(&self, pick: &Pick, values: &[Fixed]) -> bool {
+        matches!(*self, Self::Picked(ref known, ref given) if given.as_slice() == values
+            && known.value.by == pick.by
+            && known.value.scope.alike(&pick.scope))
     }
 }
 
@@ -1796,6 +1940,30 @@ impl Start {
             saved: None,
         }
     }
+
+    /// Writes to `out` what tells it as [`Self::alike`] does.
+    pub(super) fn key(&self, out: &mut String) {
+        let saved = self
+            .saved
+            .as_ref()
+            .map_or(0, |found| Rc::as_ptr(found).addr());
+        word(out, size(saved));
+        let fate: u8 = match self.fate {
+            Fate::Emptied => 0,
+            Fate::Kept => 1,
+            Fate::Rewritten => 2,
+        };
+        for value in [
+            self.depth,
+            fate,
+            u8::from(self.form),
+            u8::from(self.glyph),
+            u8::from(self.locked),
+        ] {
+            word(out, u64::from(value));
+        }
+        self.colours.key(out);
+    }
 }
 
 impl Make for Recoloured<'_> {
@@ -1844,8 +2012,9 @@ impl Recoloured<'_> {
                         .onto(&mut run.state);
                     (run.depth, run.locked_color) = (start.depth, start.locked);
                     let codings = (self.deflates, self.context.quality, self.context.named);
+                    let renames = &*self.context.renames;
                     if let Some(begun) = start.page.as_ref() {
-                        return joined(run, (&mut saved, begun), out, codings);
+                        return joined(run, (&mut saved, begun), out, (codings, renames));
                     }
                     let Some(opened) = readable(self.open(job))? else {
                         return Ok(Outcome::Broken);
@@ -1855,7 +2024,7 @@ impl Recoloured<'_> {
                         (&mut saved, start.form, start.glyph),
                         opened,
                         out,
-                        codings,
+                        (codings, renames),
                     )
                 })
             })
@@ -2330,12 +2499,12 @@ pub(super) fn colour(
     })
 }
 
-/// `Do` of `operands`, a state saved where `room`: for a form whose resources give the colours
-/// still initial another grey, what sets that grey for it alone: `q`, the `g` or `G` of each, the
-/// operation and `Q`; none where none does (8.6.5.6, 8.10.1).
+/// `Do` of `operands`, written with `written`, a state saved where `room`: for a form whose
+/// resources give the colours still initial another grey, what sets that grey for it alone: `q`,
+/// the `g` or `G` of each, the operation and `Q`; none where none does (8.6.5.6, 8.10.1).
 pub(super) fn form(
     run: &mut Run<'_, '_>,
-    operands: &[Object],
+    (operands, written): (&[Object], &[Object]),
     room: bool,
 ) -> Result<Option<Vec<u8>>, PdfError> {
     let job = run.job;
@@ -2366,7 +2535,7 @@ pub(super) fn form(
     };
     let mut made = b"q\n".to_vec();
     made.extend_from_slice(&text);
-    anew(operands, b"Do", &mut |bytes| {
+    anew(written, b"Do", &mut |bytes| {
         made.extend_from_slice(bytes);
         Ok(())
     })?;
@@ -2401,14 +2570,14 @@ pub(super) fn intent(
 
 /// Runs a page's content from and up to where `begun` tells on `run`, its saved states in
 /// `saved`, giving the stream `begun` places grey to `out`, its inline images coded as `codings`
-/// allow; what that gives. The content is read as the renderer reads it, the stream's part of each
-/// operation copied, or the replacement where it begins; where the content stops, the rest stays,
-/// so that it stops there again (7.8.2).
+/// allow, the resources named again as `renames` tells; what that gives. The content is read as
+/// the renderer reads it, the stream's part of each operation copied, or the replacement where it
+/// begins; where the content stops, the rest stays, so that it stops there again (7.8.2).
 fn joined(
     run: &mut Run<'_, '_>,
     (saved, begun): (&mut Stack<'_>, &Begun),
     out: &mut dyn FnMut(&[u8]) -> Result<(), PdfError>,
-    codings: Codings,
+    (codings, renames): (Codings, &[Renaming]),
 ) -> Result<Outcome, PdfError> {
     let job = run.job;
     let track = RefCell::new(Track::default());
@@ -2434,7 +2603,7 @@ fn joined(
     // Boxed: the stack is small on WebAssembly.
     let mut operations = Box::new(Operations::new(Box::new(Shared(Rc::clone(&tee)))));
     let (mut operands, mut outcome) = (Vec::new(), Outcome::Same);
-    let mut first = begun.initial;
+    let (mut first, mut ordinal) = (begun.initial, begun.ops);
     let (mut glyphs, mut own) = (Glyphs::new(), Own::default());
     own.lazy = begun.items.len() == 1;
     let greys = Greys::new(out);
@@ -2461,7 +2630,13 @@ fn joined(
         if from >= ending {
             break;
         }
-        let given = (name.bytes(), operands.as_slice(), from);
+        let given = (
+            name.bytes(),
+            operands.as_slice(),
+            from,
+            [ordinal, ordinal | SHOWN].map(|at| renamed(renames, at)),
+        );
+        ordinal = ordinal.saturating_add(1);
         let reading = (&mut *operations, &*window, &greys);
         let state = (
             &mut *saved,
@@ -2541,14 +2716,15 @@ pub(super) fn opening(run: &mut Run<'_, '_>) -> Result<Option<Vec<u8>>, PdfError
 
 /// Runs the operation `name` of `operands`, begun at offset `from`, read by `operations`,
 /// giving it grey to `out` from `window` as far as it lies in the stream `span` gives where
-/// its data begins and ends and the next begins, its inline images coded as `codings` allow,
-/// the colours content begins with set before it where `first`, what was read of Type 3 glyphs
-/// in `glyphs`; whether that changes it. One longer than [`LONGEST`] is written anew (7.8.2).
+/// its data begins and ends and the next begins, the resource it names by `renamed` where given,
+/// its inline images coded as `codings` allow, the colours content begins with set before it
+/// where `first`, what was read of Type 3 glyphs in `glyphs`; whether that changes it. One longer
+/// than [`LONGEST`] is written anew (7.8.2).
 fn operate(
     run: &mut Run<'_, '_>,
     (saved, glyphs, own, codings, first): (&mut Stack<'_>, &mut Glyphs, &mut Own, Codings, bool),
     (operations, window, greys): (&mut Operations<'_>, &RefCell<Window>, &Greys<'_>),
-    (name, operands, from): (&[u8], &[Object], u64),
+    (name, operands, from, renamed): (&[u8], &[Object], u64, [Option<&Renaming>; 2]),
     span: &dyn Fn() -> [u64; 3],
     out: &mut dyn FnMut(&[u8]) -> Result<(), PdfError>,
 ) -> Result<bool, PdfError> {
@@ -2573,11 +2749,13 @@ fn operate(
     window.borrow_mut().whole = inline;
     let stroking = side(name);
     let painted = stroking.and_then(|found| own.painted(&run.state, found));
+    let [listed, shown] = renamed;
+    let written = listed.map(|found| named_again(name, operands, &found.name));
     let stepped = step(
         run,
         (saved, glyphs, own, codings),
         operations,
-        (name, operands),
+        (name, operands, written.as_deref()),
     );
     // As the renderer takes it: one short of operands it passes over (7.8.2).
     let ran =
@@ -2588,10 +2766,12 @@ fn operate(
     let mut held = window.borrow_mut();
     held.whole = false;
     let mine = (start..end).contains(&from);
-    let replaced = match stroking {
+    let painting = match stroking {
         Some(found) if mine && ran => again(run, (own, found), (name, painted), tolerated),
         Some(_) | None => tolerated,
     };
+    let named = named(painting, (name, written.as_deref().filter(|_| ran)))?;
+    let replaced = refont(named, shown.filter(|_| ran));
     held.give(from, [start, end], out)?;
     if mine && let Some(text) = set.as_ref() {
         held.part(out)?;
@@ -2690,15 +2870,15 @@ fn regreyed(run: &Run<'_, '_>, before: &[Fill; 2]) -> Result<Option<Vec<u8>>, Pd
 }
 
 /// Runs the content `data` on `run`, its saved states in `saved`, a form's where `form`, a
-/// glyph's where `glyph`, giving it grey to `out`, its inline images coded as `codings` allow,
-/// cut after its last operation where damage ends it; what that gives. Data that stops decoding
-/// ends there, as the renderer ends it (7.8.2).
+/// glyph's where `glyph`, giving it grey to `out`, its inline images coded as `codings` allow, the
+/// resources named again as `renames` tells, cut after its last operation where damage ends it;
+/// what that gives. Data that stops decoding ends there, as the renderer ends it (7.8.2).
 fn rewrite(
     run: &mut Run<'_, '_>,
     (saved, form, glyph): (&mut Stack<'_>, bool, bool),
     data: Box<dyn Pull + '_>,
     out: &mut dyn FnMut(&[u8]) -> Result<(), PdfError>,
-    codings: Codings,
+    (codings, renames): (Codings, &[Renaming]),
 ) -> Result<Outcome, PdfError> {
     let job = run.job;
     let earlier = job.damaged.replace(false);
@@ -2716,7 +2896,7 @@ fn rewrite(
     let mut put = |bytes: &[u8]| greys.put(bytes);
     // A form's caller sets the colours it begins with, which are converted here unwritten.
     let (mut outcome, mut cut, mut first, mut unwritten) = (Outcome::Same, false, !form, form);
-    let (mut glyphs, mut own) = (Glyphs::new(), Own::default());
+    let (mut glyphs, mut own, mut ordinal) = (Glyphs::new(), Own::default(), 0_usize);
     loop {
         let read = operations.next(job, &mut operands);
         let Some(next) = job.tolerate(read, "7.8.2", "a content stream is damaged")? else {
@@ -2738,7 +2918,13 @@ fn rewrite(
             run.locked_color = true;
         }
         let opens = !metrics && mem::take(&mut first);
-        let given = (name.bytes(), operands.as_slice(), from);
+        let given = (
+            name.bytes(),
+            operands.as_slice(),
+            from,
+            [ordinal, ordinal | SHOWN].map(|at| renamed(renames, at)),
+        );
+        ordinal = ordinal.saturating_add(1);
         let reading = (&mut *operations, &*window, &greys);
         let state = (&mut *saved, &mut glyphs, &mut own, codings, opens);
         if operate(run, state, reading, given, &whole, &mut put)? {
@@ -2758,13 +2944,13 @@ fn rewrite(
 }
 
 /// Runs the operator `name` as far as colour needs, the colours saved in `saved`, what was read
-/// of Type 3 glyphs in `glyphs`, inline images coded as `codings` allow; what replaces it, none
-/// where it stays.
+/// of Type 3 glyphs in `glyphs`, inline images coded as `codings` allow; what replaces it, written
+/// with `written` for `operands` where given, none where it stays.
 fn step(
     run: &mut Run<'_, '_>,
     (saved, glyphs, own, codings): (&mut Stack<'_>, &mut Glyphs, &mut Own, Codings),
     operations: &mut Operations<'_>,
-    (name, operands): (&[u8], &[Object]),
+    (name, operands, written): (&[u8], &[Object], Option<&[Object]>),
 ) -> Result<Option<Replaced>, PdfError> {
     let Some(count) = interpret::arity(name) else {
         return Ok(None);
@@ -2773,9 +2959,9 @@ fn step(
         return Ok(None);
     };
     let all = matches!(name, b"sc" | b"SC" | b"scn" | b"SCN");
-    let given = operands
-        .get(if all { 0 } else { surplus }..)
-        .unwrap_or_default();
+    let from = if all { 0 } else { surplus };
+    let given = operands.get(from..).unwrap_or_default();
+    let output = written.map_or(given, |found| found.get(from..).unwrap_or_default());
     match name {
         b"q" => {
             // As the renderer caps them (8.4.2).
@@ -2811,7 +2997,7 @@ fn step(
                 return Ok(None);
             }
             let mut text = Vec::new();
-            anew(given, name, &mut |bytes| {
+            anew(output, name, &mut |bytes| {
                 text.extend_from_slice(bytes);
                 Ok(())
             })?;
@@ -2821,7 +3007,14 @@ fn step(
         }
         b"cs" | b"CS" | b"g" | b"G" | b"k" | b"K" | b"rg" | b"RG" | b"sc" | b"SC" | b"scn"
         | b"SCN" => {
-            let made = colour(run, name, given)?;
+            let made = colour(run, name, given)?.map(|text| {
+                // A pattern named again.
+                let key = |found: &[Object]| found.last().and_then(data::name).map(<[u8]>::to_vec);
+                match (key(given), key(output)) {
+                    (Some(old), Some(new)) if old != new => repatterned(text, (&old, &new), name),
+                    _ => text,
+                }
+            });
             // Not where dropped.
             if made.as_ref().is_none_or(|text| !text.is_empty()) {
                 own.set(&run.state, name.first().is_some_and(u8::is_ascii_uppercase));
@@ -2830,7 +3023,7 @@ fn step(
         }
         b"Do" => {
             let room = saved.depth() < job::SAVED >> run.depth.min(6);
-            Ok(form(run, given, room)?.map(Replaced::Text))
+            Ok(form(run, (given, output), room)?.map(Replaced::Text))
         }
         b"BI" => Ok(picture::inline(run, operations, codings)?
             .map(|found| Replaced::Image(Box::new(found)))),
@@ -2936,6 +3129,116 @@ fn taken(run: &mut Run<'_, '_>, glyphs: &mut Glyphs, id: ObjectId) -> Result<boo
     Ok(begins)
 }
 
+/// `replaced`, what replaces the operation `name`; where none, it written with `written`, where
+/// given, as it names a resource again.
+fn named(
+    replaced: Option<Replaced>,
+    (name, written): (&[u8], Option<&[Object]>),
+) -> Result<Option<Replaced>, PdfError> {
+    let (None, Some(again)) = (replaced.as_ref(), written) else {
+        return Ok(replaced);
+    };
+    let mut text = Vec::new();
+    anew(again, name, &mut |bytes| {
+        text.extend_from_slice(bytes);
+        Ok(())
+    })?;
+    Ok(Some(Replaced::Text(text)))
+}
+
+/// The resource name `renames` gives the operation `ordinal` in turn; none where it keeps its own.
+fn renamed(renames: &[Renaming], ordinal: usize) -> Option<&Renaming> {
+    let at = renames
+        .binary_search_by_key(&ordinal, |entry| entry.ordinal)
+        .ok()?;
+    renames.get(at)
+}
+
+/// `replaced` between setting the font `shown` names again and its own, at the size it shows at
+/// (9.3.1, 9.6.4).
+fn refont(replaced: Option<Replaced>, shown: Option<&Renaming>) -> Option<Replaced> {
+    let Some(found) = shown else {
+        return replaced;
+    };
+    let size = number(found.size);
+    let set = |font: &[u8]| {
+        let mut text = String::from("\n");
+        write_name(&mut text, font);
+        text.push(' ');
+        text.push_str(&size);
+        text.push_str(" Tf\n");
+        text.into_bytes()
+    };
+    let (mut before, mut behind) = (set(&found.name), set(&found.own));
+    match replaced {
+        Some(Replaced::Around(ahead, back)) => {
+            before.extend_from_slice(&ahead);
+            let mut after = back;
+            after.append(&mut behind);
+            Some(Replaced::Around(before, after))
+        }
+        Some(Replaced::Text(text)) => {
+            before.extend_from_slice(&text);
+            before.append(&mut behind);
+            Some(Replaced::Text(before))
+        }
+        None => Some(Replaced::Around(before, behind)),
+        other @ Some(Replaced::Image(_)) => other,
+    }
+}
+
+/// `value` written as a number that reads back as it (7.3.3).
+fn number(value: Fixed) -> String {
+    // Ten places tell apart values 2 to the -32 apart.
+    const PLACES: u128 = 10_000_000_000;
+    let bits = value.bits();
+    let scaled = u128::from(bits.unsigned_abs())
+        .saturating_mul(PLACES)
+        .saturating_add(0x8000_0000)
+        >> 32_u32;
+    let whole = scaled.checked_div(PLACES).unwrap_or_default();
+    let part = scaled.checked_rem(PLACES).unwrap_or_default();
+    let sign = if bits < 0 { "-" } else { "" };
+    let text = format!("{sign}{whole}.{part:010}");
+    text.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+/// `operands` of `name` with the resource they name named `key`: the last of `scn` and `SCN`, else
+/// the first taken (7.8.3, 8.6.8).
+fn named_again(name: &[u8], operands: &[Object], key: &[u8]) -> Vec<Object> {
+    let mut made = operands.to_vec();
+    let at = if matches!(name, b"scn" | b"SCN") {
+        made.len().checked_sub(1)
+    } else {
+        interpret::arity(name).and_then(|count| made.len().checked_sub(count))
+    };
+    if let Some(slot) = at.and_then(|found| made.get_mut(found))
+        && matches!(*slot, Object::Name(_))
+    {
+        *slot = Object::Name(key.to_vec());
+    }
+    made
+}
+
+/// `text`, which sets the pattern `old` by the colour operator `name`, setting `new` (8.6.8).
+fn repatterned(text: Vec<u8>, (old, new): (&[u8], &[u8]), name: &[u8]) -> Vec<u8> {
+    let ending = |key: &[u8]| {
+        let mut found = String::new();
+        write_name(&mut found, key);
+        let mut bytes = found.into_bytes();
+        bytes.push(b' ');
+        bytes.extend_from_slice(name);
+        bytes
+    };
+    let given = ending(old);
+    let Some(kept) = text.strip_suffix(given.as_slice()) else {
+        return text;
+    };
+    let mut made = kept.to_vec();
+    made.extend_from_slice(&ending(new));
+    made
+}
+
 /// Whether the colour operator `name` strokes; none for another operator (8.6.8).
 pub(super) fn side(name: &[u8]) -> Option<bool> {
     matches!(
@@ -2983,7 +3286,7 @@ fn told<T, U, F>(
     made: F,
 ) -> Result<Rc<Part<U>>, PdfError>
 where
-    F: FnOnce() -> U,
+    F: FnOnce() -> Rc<Part<U>>,
 {
     let key = Rc::as_ptr(heavy);
     // Weakly held, none else is where it is.
@@ -2994,7 +3297,7 @@ where
         held.retain(|_key, entry| entry.0.strong_count() > 0);
     }
     counted(objects, held.len())?;
-    let light = Part::new(made());
+    let light = made();
     let _before: Option<(Weak<T>, Rc<Part<U>>)> =
         held.insert(key, (Rc::downgrade(heavy), Rc::clone(&light)));
     Ok(light)
