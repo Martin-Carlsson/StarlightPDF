@@ -73,6 +73,8 @@ jobs:
           - { os: windows-latest, area: fuzz }
           - { os: macos-latest, area: fuzz-files }
           - { os: windows-latest, area: fuzz-files }
+          - { os: macos-latest, area: fuzz-fonts }
+          - { os: windows-latest, area: fuzz-fonts }
           - { os: macos-latest, area: fuzz-redact }
           - { os: windows-latest, area: fuzz-redact }
           - { os: macos-latest, area: fuzz-render }

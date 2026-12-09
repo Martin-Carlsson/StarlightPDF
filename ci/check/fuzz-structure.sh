@@ -19,4 +19,4 @@ for dir in tests/corpus/*/; do
     *) cp -R "${dir%/}" "${seeds}" ;;
   esac
 done
-sh ci/fuzz.sh "${seeds}" page-count 45350 rebuild 11350 xref-stream-flate 20350
+sh ci/fuzz.sh "${seeds}" page-count 45350 rebuild 11350

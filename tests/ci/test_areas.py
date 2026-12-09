@@ -8,6 +8,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 FUZZ = {
     "fuzz",
     "fuzz-files",
+    "fuzz-fonts",
     "fuzz-redact",
     "fuzz-render",
     "fuzz-save",
@@ -120,6 +121,7 @@ class AreasTest(unittest.TestCase):
             "tests/corpus/render/dct-baseline.jpg": {
                 "fuzz",
                 "fuzz-files",
+                "fuzz-fonts",
                 "fuzz-redact",
                 "fuzz-render",
                 "fuzz-shading",
@@ -217,9 +219,8 @@ class AreasTest(unittest.TestCase):
     def test_render_corpus_skips_file_fuzzing(self) -> None:
         """A render PDF selects fuzz-render, not the file targets it does not seed."""
         render = areas("tests/corpus/render/text-cff.pdf")
-        self.assertLessEqual(
-            {"fuzz", "fuzz-redact", "fuzz-render", "fuzz-shading", "licenses"}, render
-        )
+        corpus = {"fuzz", "fuzz-fonts", "fuzz-redact", "fuzz-render", "fuzz-shading"}
+        self.assertLessEqual({*corpus, "licenses"}, render)
         files = {"fuzz-files", "fuzz-save", "fuzz-save-optimize", "fuzz-structure"}
         self.assertEqual(set(), files & render)
 

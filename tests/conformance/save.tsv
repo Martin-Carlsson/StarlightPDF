@@ -685,7 +685,7 @@ save_file	tests/corpus/optimize/gray-cyclic-entries.pdf	decoded_limit=262144	col
 #   1,100,000 bytes of comments, so that the fuzz target's 1 MiB limit stops its Gray saves at once
 save_bytes	tests/corpus/optimize/gray-drawn-functions.pdf	decoded_limit=2621440	color_space=Gray	ok
 save_file	tests/corpus/optimize/gray-drawn-functions.pdf	decoded_limit=2621440	color_space=Gray	ok
-# 7.7.3.3, 7.8.2: color_space=Gray saves gray-per-use-limits.pdf at a decoded limit of 67,108,864: one page of 2,000
+# 7.7.3.3, 7.8.2: color_space=Gray saves gray-per-use-limits.pdf at a decoded limit of 67,108,864: one page of 250
 #   distinct content streams, each filling a square in red
 save_bytes	tests/corpus/optimize/gray-per-use-limits.pdf	decoded_limit=67108864	color_space=Gray	ok
 save_file	tests/corpus/optimize/gray-per-use-limits.pdf	decoded_limit=67108864	color_space=Gray	ok

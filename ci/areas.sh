@@ -5,9 +5,10 @@ set -eu
 nl='
 '
 selected=
-areas='advisories audits core dependencies dependency-licenses fuzz fuzz-files fuzz-redact fuzz-render fuzz-save fuzz-save-optimize
-  fuzz-shading fuzz-structure hook javascript javascript-main-thread javascript-node javascript-worker licenses memory memory-pages mods
-  python ruff shell website website-advisories website-dependencies workflows'
+areas='advisories audits core dependencies dependency-licenses fuzz fuzz-files fuzz-fonts fuzz-redact fuzz-render
+  fuzz-save fuzz-save-optimize fuzz-shading fuzz-structure hook javascript javascript-main-thread javascript-node
+  javascript-worker licenses memory memory-pages mods python ruff shell website website-advisories
+  website-dependencies workflows'
 # Selects the areas $1 and on.
 select_areas() {
   for a; do selected=${selected}${a}${nl}; done
@@ -45,7 +46,8 @@ while IFS= read -r path || [ -n "${path}" ]; do
     ci/workflows.sh) select_areas workflows ;;
     ci/shellcheck.sh) select_areas shell workflows ;;
     ci/fuzz.sh)
-      select_areas fuzz fuzz-files fuzz-structure fuzz-redact fuzz-render fuzz-shading fuzz-save fuzz-save-optimize
+      select_areas fuzz fuzz-fonts fuzz-files fuzz-structure fuzz-redact fuzz-render fuzz-shading fuzz-save \
+        fuzz-save-optimize
       ;;
     ci/lints.sh) select_areas core fuzz javascript memory python ;;
     ci/check.sh | ci/setup.sh | .github/workflows/ci.yml)
@@ -58,9 +60,9 @@ while IFS= read -r path || [ -n "${path}" ]; do
       done
       ;;
     Cargo.lock)
-      select_areas advisories audits core memory memory-pages dependencies dependency-licenses fuzz fuzz-files \
-        fuzz-structure fuzz-redact fuzz-render fuzz-shading fuzz-save fuzz-save-optimize javascript \
-        javascript-main-thread javascript-node javascript-worker python website
+      select_areas advisories audits core memory memory-pages dependencies dependency-licenses fuzz fuzz-fonts \
+        fuzz-files fuzz-structure fuzz-redact fuzz-render fuzz-shading fuzz-save fuzz-save-optimize \
+        javascript javascript-main-thread javascript-node javascript-worker python website
       ;;
     deny.toml) select_areas advisories dependency-licenses website-dependencies ;;
     supply-chain/*) select_areas audits ;;
@@ -72,41 +74,42 @@ while IFS= read -r path || [ -n "${path}" ]; do
     LICENSE) select_areas javascript javascript-main-thread javascript-node javascript-worker python website ;;
     tests/ci/*) ;;
     tests/corpus/render/*.png | tests/corpus/render/*.jpg)
-      select_areas core memory memory-pages fuzz fuzz-files fuzz-structure fuzz-redact fuzz-render fuzz-shading \
-        javascript javascript-main-thread javascript-node javascript-worker python
+      select_areas core memory memory-pages fuzz fuzz-fonts fuzz-files fuzz-structure fuzz-redact fuzz-render \
+        fuzz-shading javascript javascript-main-thread javascript-node javascript-worker python
       ;;
     tests/corpus/render/*)
-      select_areas core memory memory-pages fuzz fuzz-redact fuzz-render fuzz-shading javascript javascript-main-thread \
-        javascript-node javascript-worker python
+      select_areas core memory memory-pages fuzz fuzz-fonts fuzz-redact fuzz-render fuzz-shading javascript \
+        javascript-main-thread javascript-node javascript-worker python
       ;;
     core/tests/*) select_areas core ;;
     tests/memory/*) select_areas memory memory-pages ;;
     core/*)
-      select_areas core memory memory-pages fuzz fuzz-files fuzz-structure fuzz-redact fuzz-render fuzz-shading \
-        fuzz-save fuzz-save-optimize javascript javascript-main-thread javascript-node javascript-worker \
-        python website
+      select_areas core memory memory-pages fuzz fuzz-fonts fuzz-files fuzz-structure fuzz-redact fuzz-render \
+        fuzz-shading fuzz-save fuzz-save-optimize javascript javascript-main-thread javascript-node \
+        javascript-worker python website
       ;;
     tests/corpus/*)
-      select_areas core memory memory-pages fuzz fuzz-files fuzz-structure fuzz-redact fuzz-render fuzz-shading \
-        fuzz-save fuzz-save-optimize javascript javascript-main-thread javascript-node javascript-worker \
-        python
+      select_areas core memory memory-pages fuzz fuzz-fonts fuzz-files fuzz-structure fuzz-redact fuzz-render \
+        fuzz-shading fuzz-save fuzz-save-optimize javascript javascript-main-thread javascript-node \
+        javascript-worker python
       ;;
     .cargo/*)
-      select_areas audits core memory memory-pages dependency-licenses fuzz fuzz-files fuzz-structure fuzz-redact \
-        fuzz-render fuzz-shading fuzz-save fuzz-save-optimize javascript javascript-main-thread \
+      select_areas audits core memory memory-pages dependency-licenses fuzz fuzz-fonts fuzz-files fuzz-structure \
+        fuzz-redact fuzz-render fuzz-shading fuzz-save fuzz-save-optimize javascript javascript-main-thread \
         javascript-node javascript-worker python website
       ;;
     tests/* | ci/*)
       select_areas core memory memory-pages javascript javascript-main-thread javascript-node javascript-worker python
       ;;
     fuzz/*)
-      select_areas fuzz fuzz-files fuzz-structure fuzz-redact fuzz-render fuzz-shading fuzz-save fuzz-save-optimize
+      select_areas fuzz fuzz-fonts fuzz-files fuzz-structure fuzz-redact fuzz-render fuzz-shading fuzz-save \
+        fuzz-save-optimize
       ;;
     */*) ;;
     *.toml)
-      select_areas core memory memory-pages fuzz fuzz-files fuzz-structure fuzz-redact fuzz-render fuzz-shading \
-        fuzz-save fuzz-save-optimize javascript javascript-main-thread javascript-node javascript-worker \
-        python website
+      select_areas core memory memory-pages fuzz fuzz-fonts fuzz-files fuzz-structure fuzz-redact fuzz-render \
+        fuzz-shading fuzz-save fuzz-save-optimize javascript javascript-main-thread javascript-node \
+        javascript-worker python website
       ;;
     *) ;;
   esac

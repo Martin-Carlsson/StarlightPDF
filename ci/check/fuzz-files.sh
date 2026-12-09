@@ -23,4 +23,4 @@ for dir in tests/corpus/*/; do
 done
 sh ci/fuzz.sh "${seeds}" encrypted-open 25100
 cp -R tests/corpus/optimize "${seeds}"
-sh ci/fuzz.sh "${seeds}" filters 40350 header-version 1000350 jpeg 150350 png 180350
+sh ci/fuzz.sh "${seeds}" filters 40350 header-version 1000350 jpeg 150350 png 180350 xref-stream-flate 20350
