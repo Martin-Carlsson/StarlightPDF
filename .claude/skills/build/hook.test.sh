@@ -1528,7 +1528,8 @@ worktree >"${tmp}/before"
 echo 0 >"${clock}"
 c=$(sh "${hook}" copy </dev/null 2>/dev/null) || c=
 good=1
-! find "${c%/*}" -maxdepth 1 -type f -name 'tmp.*' -exec grep -qF -- "${tmp}" {} + 2>/dev/null || good=0
+leak=$(find "${c%/*}" -maxdepth 1 -type f -name 'tmp.*' -exec grep -lF -- "${tmp}" {} + 2>/dev/null) || true
+[ -z "${leak}" ] || good=0
 case ${c} in '' | "${proj}" | "${proj}"/*) good=0 ;; *) ;; esac
 if [ "${good}" -eq 1 ]; then
   for f in lib.txt u.txt README.md core/tests/a.rs; do cmp -s "${proj}/${f}" "${c}/${f}" || good=0; done
