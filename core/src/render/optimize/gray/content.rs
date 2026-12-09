@@ -2247,7 +2247,7 @@ fn made<'run>(
     if external(objects, overlay, entries)? {
         return Ok(None);
     }
-    let Some(filters) = readable(stream::filters(objects, overlay, entries.clone()))? else {
+    let Some(filters) = readable(stream::filters(objects, overlay, entries))? else {
         return Ok(None);
     };
     Ok(Some(Recoloured {

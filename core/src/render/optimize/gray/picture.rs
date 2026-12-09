@@ -782,7 +782,7 @@ fn planned(
         return Ok(None);
     }
     let progress = run.progress;
-    let Some(filters) = readable(stream::filters(objects, run.overlay, entries.clone()))? else {
+    let Some(filters) = readable(stream::filters(objects, run.overlay, entries))? else {
         return Ok(None);
     };
     let last = filters.last().map(|filter| filter.0.as_slice());
@@ -1287,7 +1287,7 @@ pub(super) fn inline(
     let depth = combined.as_ref().map(|pair| pair.1);
     let bits = depth.unwrap_or(8);
     let space = combined.map_or_else(|| Object::Name(b"DeviceGray".to_vec()), |pair| pair.0);
-    let filters = stream::filters(job.objects, &job.overlay, listed)?;
+    let filters = stream::filters(job.objects, &job.overlay, &listed)?;
     let eight = matches!(given(b"BitsPerComponent"), Object::Integer(8));
     // Its data is cut where the source's is, its end known: the renderer draws both alike (8.9.5).
     let cut = ended.is_some();

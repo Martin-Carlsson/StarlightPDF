@@ -101,7 +101,7 @@ pub(super) fn compress<'run>(
     {
         return kept(entries, data);
     }
-    let filters = match stream::filters(objects, run.overlay, entries.clone()) {
+    let filters = match stream::filters(objects, run.overlay, &entries) {
         Err(error) if doubtful(&error) => return kept(entries, data),
         other => other?,
     };

@@ -106,7 +106,7 @@ impl Images {
         {
             return Ok(None);
         }
-        let filters = match stream::filters(objects, overlay, entries.clone()) {
+        let filters = match stream::filters(objects, overlay, entries) {
             Err(error) if error.code() == ErrorCode::Malformed => return Ok(None),
             other => other?,
         };

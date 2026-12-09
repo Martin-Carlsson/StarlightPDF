@@ -217,15 +217,7 @@ impl Linear {
                 .saturating_mul(first)
                 .saturating_add(of_second.saturating_mul(second))
                 .saturating_add(of_third.saturating_mul(third));
-            let linear = (sum.saturating_add(1 << 23_u32) >> 24_u32).clamp(0, ONE);
-            let index = usize::try_from(linear >> 4_u32).unwrap_or(0);
-            let near = self.encoding.get(index).copied().unwrap_or_default();
-            let after = self.encoding.get(index.saturating_add(1)).copied();
-            let way = i64::from(after.unwrap_or(near)).saturating_sub(i64::from(near));
-            let mixed = (i64::from(near) << 4_u32)
-                .saturating_add(way.saturating_mul(linear & 15))
-                .saturating_add(8);
-            u16::try_from(mixed >> 4_u32).unwrap_or(u16::MAX)
+            encoded(self.encoding, sum.saturating_add(1 << 23_u32) >> 24_u32)
         })
     }
 
@@ -249,6 +241,25 @@ pub(super) fn diagonal([first, second, third]: [Fixed; 3]) -> Square {
         [nought, second, nought],
         [nought, nought, third],
     ]
+}
+
+/// The linear sRGB value `linear`, of 16 fraction bits, clipped and encoded by `encoding`, as
+/// [`Linear::rgb`] encodes it (IEC 61966-2-1).
+fn encoded(encoding: &[u16], linear: i64) -> u16 {
+    let clipped = linear.clamp(0, ONE);
+    let index = usize::try_from(clipped >> 4_u32).unwrap_or(0);
+    let near = encoding.get(index).copied().unwrap_or_default();
+    let after = encoding.get(index.saturating_add(1)).copied();
+    let way = i64::from(after.unwrap_or(near)).saturating_sub(i64::from(near));
+    let mixed = (i64::from(near) << 4_u32)
+        .saturating_add(way.saturating_mul(clipped & 15))
+        .saturating_add(8);
+    u16::try_from(mixed >> 4_u32).unwrap_or(u16::MAX)
+}
+
+/// [`encoded`] of `value` as a render encodes linear sRGB.
+pub(super) fn srgb(value: Fixed) -> u16 {
+    encoded(encoding(), sixteenths(value))
 }
 
 /// The transfer function of sRGB, worked out once.

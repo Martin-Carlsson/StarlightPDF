@@ -138,7 +138,20 @@ pub(crate) trait Produce: Debug + Send + Sync {
 impl Object {
     /// The value of `key`, when a dictionary or stream holds it.
     pub(crate) fn get(&self, key: &[u8]) -> Option<Self> {
-        self.clone().take(key)
+        match *self {
+            Self::Dictionary(ref entries) | Self::Stream(ref entries, _) => entries
+                .iter()
+                .find(|entry| entry.0 == key)
+                .map(|entry| entry.1.clone()),
+            Self::Array(_)
+            | Self::Boolean(_)
+            | Self::Integer(_)
+            | Self::Name(_)
+            | Self::Null
+            | Self::Real(_)
+            | Self::Reference(_)
+            | Self::String(_) => None,
+        }
     }
 
     /// Sets `key` of a dictionary or stream to `value`, or with `None` removes it.

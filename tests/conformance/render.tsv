@@ -1785,6 +1785,67 @@ render_file	tests/corpus/optimize/gray-mesh-split-limit.pdf	decoded_limit=262144
 #   right, whose tint transform, a PostScript function, gives t to the 16th as red, green and blue after 3,600 times 0 pop
 render_bytes	tests/corpus/optimize/gray-mesh-line-limit.pdf	decoded_limit=262144	saved	color_space=Gray	grey~2
 render_file	tests/corpus/optimize/gray-mesh-line-limit.pdf	decoded_limit=262144	saved	color_space=Gray	grey~2
+# 8.7.4.5.5, 8.6.6.5, 7.10.5, 10.4.2.2: color_space=Gray turns grey, as the renderer draws it, gray-mesh-fid-devicen.pdf's
+#   type 4 mesh of two triangles over its 200 by 100 page, split along the diagonal from (0 0) to (200 100), in a DeviceN
+#   space of A, 0 to 1 left to right, and B, 0 to 1 bottom to top, whose tint transform to DeviceGray, a PostScript
+#   function, gives (1 - 0.6 max(0, 1 - 100 |A - 0.515|)) (1 - 0.3 B): a dip 4 pixels wide between A 16/32 and 17/32
+render_bytes	tests/corpus/optimize/gray-mesh-fid-devicen.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-mesh-fid-devicen.pdf	saved	color_space=Gray	grey~2
+# 8.7.4.5.5, 8.6.4.4, 10.4.2.2: and gray-mesh-fid-clip-cmyk.pdf's, laid out alike in DeviceCMYK, C = M = Y = x / 200 and
+#   K = y / 100, whose grey, 1 - min(1, C + K), bends where C + K = 1 inside both triangles
+render_bytes	tests/corpus/optimize/gray-mesh-fid-clip-cmyk.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-mesh-fid-clip-cmyk.pdf	saved	color_space=Gray	grey~2
+# 8.7.4.5.5, 8.6.5.3, 10.4.2.2: and, laid out alike, gray-mesh-fid-clip-calrgb.pdf's in a CalRGB space of Rec. 2020's
+#   primaries, gamma 1 and white D65, red, green, blue and cyan at (0 0), (200 0), (0 100) and (200 100), partly outside
+#   sRGB, so whose grey bends where the renderer clips them; and gray-mesh-fid-calrgb.pdf's in one of sRGB's primaries
+#   and gamma 2.2, black, red, green and blue, inside it
+render_bytes	tests/corpus/optimize/gray-mesh-fid-clip-calrgb.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-mesh-fid-clip-calrgb.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-mesh-fid-calrgb.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-mesh-fid-calrgb.pdf	saved	color_space=Gray	grey~2
+# 8.7.4.5.7, 8.6.4.4, 10.4.2.2: and, at 72 pixels an inch, gray-mesh-fid-coons-split.pdf's Coons patch in DeviceCMYK, a
+#   crescent pinched at (150 10) and (150 90), its outer edge's control points at x 10, its inner's at x 110,
+#   C = M = Y = I, I + K 0.2 along the outer edge and 1.8 along the inner, so whose grey bends halfway across; at 288,
+#   pixels beside the pinches differ, as .architecture-decisions/saving-a-document.md records
+render_bytes	tests/corpus/optimize/gray-mesh-fid-coons-split.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-mesh-fid-coons-split.pdf	saved	color_space=Gray	grey~2
+# 8.7.4.5.7, 8.6.4.4, 10.4.2.2: and gray-mesh-size-coons-decode.pdf's Coons patch in DeviceCMYK, whose edges' control
+#   points lie at x 200, the top of its Decode, kept whole, a function along a line; a size exception on issue 177
+render_bytes	tests/corpus/optimize/gray-mesh-size-coons-decode.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-mesh-size-coons-decode.pdf	saved	color_space=Gray	grey~2
+# 8.7.4.5.7, 8.6.4.4, 10.4.2.2: and gray-mesh-fold-rounded.pdf's Coons patch, folded alike, in DeviceCMYK of Decode
+#   [0 2.5] each, C = M = Y = I, of I and K, raw, (20 0), (0 47), (100 100) and (90 100) at its corners, so that I + K
+#   crosses 1 inside and (0 47) has the I + K of K 15 on the line from (20 0) to (100 100)
+render_bytes	tests/corpus/optimize/gray-mesh-fold-rounded.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-mesh-fold-rounded.pdf	saved	color_space=Gray	grey~2
+# 8.7.4.5.6, 8.6.6.5, 7.10.5, 10.4.2.2: and gray-mesh-costly-limits.pdf's mesh, as save.tsv tells, past the save's work
+#   to convert colours, and at 1 MiB past a job's
+render_bytes	tests/corpus/optimize/gray-mesh-costly-limits.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-mesh-costly-limits.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-mesh-costly-limits.pdf	decoded_limit=1048576	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-mesh-costly-limits.pdf	decoded_limit=1048576	saved	color_space=Gray	grey~2
+# 8.7.4.5.6, 8.6.6.5, 7.10.5, 10.4.2.2: and gray-mesh-costly-then-cheap.pdf's two type 5 meshes in DeviceN spaces of A
+#   and B, i / 63 and j / 63 at column i, row j: gray-mesh-costly-limits.pdf's on a 4 pt square, then, on a 200 pt one,
+#   one whose tint transform gives (1 + sin(720 A)) / 2, its colours converted as the first's, too costly, are not
+render_bytes	tests/corpus/optimize/gray-mesh-costly-then-cheap.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-mesh-costly-then-cheap.pdf	saved	color_space=Gray	grey~2
+# 8.7.4.5.6, 8.6.6.5, 7.10.5, 10.4.2.2: and gray-mesh-shared-colours.pdf's type 5 mesh of 24 x 24 vertices in a DeviceN
+#   space of A and B, i / 23 and j / 23 at column i, row j, whose tint transform gives (1 + sin(720 A)) / 2 after 250
+#   times 0 sin pop: past the save's work to check, its 576 colours, each shared, converted within its work to convert
+render_bytes	tests/corpus/optimize/gray-mesh-shared-colours.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-mesh-shared-colours.pdf	saved	color_space=Gray	grey~2
+# 8.7.4.5.5, 8.7.4.5.6, 8.6.6.5, 7.10.5, 10.4.2.2: and gray-mesh-past-checks.pdf's two meshes in DeviceN spaces of A and
+#   B, on its left 100 pt square a type 5 mesh of 32 x 32 vertices, i / 31 and j / 31 at column i, row j, whose tint
+#   transform gives (1 + sin(1080 A)) / 2, checking which ends the save's work to convert colours, then, on its right, one
+#   triangle, (0 0), (1 0) and (0 1) at (100 0), (200 0) and (100 100), whose tint transform gives A
+render_bytes	tests/corpus/optimize/gray-mesh-past-checks.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-mesh-past-checks.pdf	saved	color_space=Gray	grey~2
+# 8.7.4.5.5, 8.6.6.5, 7.10.5, 10.4.2.2: and gray-mesh-many-limits.pdf's 16 type 4 meshes, each of two triangles over
+#   its square of a 4 by 4 grid of 50 pt squares, in a DeviceN space of A, 0 to 1 left to right, and B, 0 to 1 bottom
+#   to top, whose tint transform to DeviceGray, a PostScript function, gives A B after 3,000 times 0 pop, so that the
+#   save's work to convert colours ends partway
+render_bytes	tests/corpus/optimize/gray-mesh-many-limits.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-mesh-many-limits.pdf	saved	color_space=Gray	grey~2
 # 7.3.10, 8.6.6.3, 10.4.2.2: color_space=Gray turns grey the four images of gray-direct-indexed.pdf, each giving
 #   directly an Indexed RGB space of 256 colours, all with one 768-byte lookup
 render_bytes	tests/corpus/optimize/gray-direct-indexed.pdf	saved	color_space=Gray	grey~2

@@ -315,12 +315,13 @@ fn entries(
 pub(crate) fn filters(
     store: Objects<'_>,
     overlay: &Overlay,
-    entries: Dictionary,
+    entries: &Dictionary,
 ) -> Result<Vec<(Vec<u8>, Object)>, PdfError> {
     let malformed = || store.malformed();
-    let dictionary = Object::Dictionary(entries);
     let list = |key: &[u8]| -> Result<Vec<Object>, PdfError> {
-        let items = match overlay.entry(store, &dictionary, key)? {
+        let given = entries.iter().find(|entry| entry.0 == key);
+        let value = given.map_or(Object::Null, |entry| entry.1.clone());
+        let items = match overlay.direct(store, value)? {
             Object::Null => Vec::new(),
             Object::Array(items) if items.len() > FILTERS => {
                 return Err(PdfError::new(ErrorCode::LimitExceeded, store.operation()));
@@ -368,7 +369,7 @@ pub(crate) fn held(
     let operation = store.operation();
     let undo = || {
         if decode {
-            filters(store, overlay, entries)
+            filters(store, overlay, &entries)
         } else {
             Ok(Vec::new())
         }
@@ -453,7 +454,7 @@ pub(crate) fn opened<'store>(
         Data::Bytes(_) | Data::Stored(_) => 0,
     };
     let stored = as_stored(store, &data)?;
-    let mut found = undone(store, overlay, entries, stored)?;
+    let mut found = undone(store, overlay, &entries, stored)?;
     found.held = found.held.saturating_add(held);
     Ok(found)
 }
@@ -662,7 +663,7 @@ pub(crate) fn stored_data(
 pub(crate) fn undone<'data>(
     store: Objects<'data>,
     overlay: &Overlay,
-    entries: Dictionary,
+    entries: &Dictionary,
     stored: Box<dyn Pull + 'data>,
 ) -> Result<Opened<'data>, PdfError> {
     let mut listed = filters(store, overlay, entries)?;

@@ -66,8 +66,9 @@ const STEPS: i128 = 10_000;
 /// points (7.10.5, 8.7.4.5.3).
 const BYTE_WORK: u64 = 196_608;
 
-/// The most work checking costly programs in `DeviceCMYK` that may fail takes in a save, whatever
-/// its shadings and functions: a render's base work.
+/// The work a save has to check costly programs in `DeviceCMYK` that may fail and convert the
+/// colours of meshes, whatever its shadings and functions, and as much again to convert meshes' own
+/// colours past it: a render's base work.
 const CHECKING: u64 = 0x100_0000;
 
 /// The pieces along each side of the grid a cheap program of two inputs in `DeviceCMYK`, which may
@@ -127,7 +128,7 @@ type Packed = (Box<[u8]>, Box<[Data]>);
 
 /// How a space's colours turn grey where a program tells it: `DeviceRGB` or `DeviceCMYK` that no
 /// default space stands for, or `CalRGB` (8.6.4.3, 8.6.4.4, 8.6.5.3).
-enum Greying {
+pub(super) enum Greying {
     /// `CalRGB`, as [`colour::calibration`] reads it.
     Calibrated(CalRgb),
     /// `DeviceCMYK`.
@@ -149,8 +150,8 @@ type Spare = Option<(Vec<u16>, usize)>;
 /// A grid of greys: its pieces along each side, and its greys row by row.
 type Tones = ([u32; 2], Vec<u16>);
 
-/// The work a save has left to check costly programs in `DeviceCMYK` that may fail: [`CHECKING`]
-/// at first, shared by every shading of the save.
+/// The work a save has left to check costly programs in `DeviceCMYK` that may fail and to convert
+/// the colours of meshes: [`CHECKING`] at first, shared by every shading of the save.
 pub(super) struct Checks(Cell<u64>);
 
 /// [`Checks`], as a check takes it.
@@ -186,6 +187,13 @@ pub(super) struct Packing {
 impl Default for Checks {
     fn default() -> Self {
         Self(Cell::new(CHECKING))
+    }
+}
+
+impl Checks {
+    /// Whether `work` is within what it has left.
+    pub(super) const fn holds(&self, work: u64) -> bool {
+        work <= self.0.get()
     }
 }
 
@@ -1465,7 +1473,11 @@ fn precision([low, high]: [Fixed; 2]) -> u32 {
 
 /// How the colours of `family` turn grey where a program tells it, as [`Greying`] tells; none for
 /// another space or one a default space of `scope` stands for (8.6.5.6).
-fn greying(job: &Job<'_>, family: &Resolved, scope: &Scope) -> Result<Option<Greying>, PdfError> {
+pub(super) fn greying(
+    job: &Job<'_>,
+    family: &Resolved,
+    scope: &Scope,
+) -> Result<Option<Greying>, PdfError> {
     // Named, or first in an array, as the renderer reads it.
     let items = data::items(family.value()).unwrap_or_default();
     let first = items
@@ -1743,19 +1755,20 @@ fn ramped(
 
 /// What `task` gives in `job` with at most the work `checks` has left, which it takes from both;
 /// past it, [`ErrorCode::LimitExceeded`].
-fn checked<T, F>(job: &Job<'_>, checks: Checking<'_>, task: F) -> Result<T, PdfError>
+pub(super) fn checked<T, F>(job: &Job<'_>, checks: Checking<'_>, task: F) -> Result<T, PdfError>
 where
     F: FnOnce() -> Result<T, PdfError>,
 {
     let most = checks.0.get();
     let (before, checkpoint) = (job.work.get(), &job.pace.checkpoint);
-    let hidden = before.saturating_sub(most);
+    let (hidden, mark) = (before.saturating_sub(most), checkpoint.get());
     job.work.set(before.min(most));
-    checkpoint.set(checkpoint.get().saturating_sub(hidden));
+    checkpoint.set(mark.saturating_sub(hidden));
     let found = task();
     let left = job.work.get();
     job.work.set(left.saturating_add(hidden));
-    checkpoint.set(checkpoint.get().saturating_add(hidden));
+    // No higher than it was, as hiding the work may stop at none.
+    checkpoint.set(mark.min(checkpoint.get().saturating_add(hidden)));
     // Less than it has, where the job had less.
     let spent = before.min(most).saturating_sub(left);
     checks.0.set(most.saturating_sub(spent));

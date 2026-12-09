@@ -554,7 +554,7 @@ fn read(
 ) -> Result<Option<Vec<u8>>, PdfError> {
     let open = || -> Result<Box<dyn Pull + '_>, PdfError> {
         let first = as_stored(job.objects, data)?;
-        let filters = stream::filters(job.objects, overlay, entries.clone())?;
+        let filters = stream::filters(job.objects, overlay, entries)?;
         Ok(staged(job.objects, overlay, first, filters)?.0)
     };
     let most = job.objects.decoded_limit();
