@@ -242,7 +242,8 @@ pub(crate) struct Gray {
     /// The `ExtGState`, `Font`, `Pattern` and `Shading` dictionaries the resources walked refer to,
     /// by number: resources by name (7.8.3).
     categories: BTreeSet<u32>,
-    /// The work left to check costly programs that may fail, as [`Checks`] tells.
+    /// The work left to check costly programs that may fail and convert meshes' colours, as
+    /// [`Checks`] tells.
     checks: Checks,
     /// [`Self::colourful`] of each object by number, once known.
     colourful: RefCell<BTreeMap<u32, bool>>,
@@ -312,6 +313,8 @@ pub(crate) struct Gray {
     thumbs: BTreeSet<u32>,
     /// An image or shading turned grey, or an entry of resources was checked.
     ticked: Cell<bool>,
+    /// The work left to convert meshes' own colours past [`Self::checks`], as [`Checks`] tells.
+    tries: Checks,
     /// The objects turning grey adds, numbered past the copies.
     written: Written,
 }
@@ -722,7 +725,7 @@ impl Gray {
         if shaded {
             return changed.map_or_else(
                 || {
-                    let given = (&self.overlay, &self.lines);
+                    let given = (&self.overlay, &self.lines, [&self.checks, &self.tries]);
                     mesh::change(run, given, (&resources, intent, entries), data)
                 },
                 |made| Ok(Some((made, Body::Kept(data.clone())))),
@@ -1306,6 +1309,7 @@ impl Gray {
             store: Arc::clone(store),
             thumbs: walked.thumbs,
             ticked: Cell::new(false),
+            tries: Checks::default(),
             written: Written::beside(walked.held),
         })
     }

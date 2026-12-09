@@ -594,6 +594,22 @@ save_file	tests/corpus/optimize/gray-mesh-strict-tint.pdf	strict	color_space=Gra
 #   line whose grey, 1 - min(1, 2 t) of t clipped to [0 1], bends at t 0, 0.5 and 1
 save_bytes	tests/corpus/optimize/gray-mesh-line-fit.pdf	color_space=Gray	read=size	no-larger
 save_file	tests/corpus/optimize/gray-mesh-line-fit.pdf	color_space=Gray	read=size	no-larger
+# 8.7.4.5.6, 8.6.6.5, 7.10.5, 10.4.2.2: color_space=Gray saves, at a decoded limit of 1 MiB, where a render and a plain
+#   save work, gray-mesh-costly-limits.pdf, whose 4 by 4 page, 16 pixels, paints a type 5 mesh of 64 x 64 vertices in a
+#   DeviceN space of A and B, (66 + 3 i) / 255 and (66 + 3 j) / 255 at column i, row j, no two alike, whose tint
+#   transform to DeviceGray, a PostScript function, gives their mean after 6,000 times 0 sin pop
+save_bytes	tests/corpus/optimize/gray-mesh-costly-limits.pdf	decoded_limit=1048576	color_space=Gray	ok
+save_file	tests/corpus/optimize/gray-mesh-costly-limits.pdf	decoded_limit=1048576	color_space=Gray	ok
+# 8.7.4.5.6, 8.6.4.4, 10.4.2.2: color_space=Gray grows no larger than a plain save gray-mesh-size-line.pdf's type 5
+#   mesh in DeviceCMYK of 4 rows of 6 vertices over its 200 by 100 page, C = M = Y = K = t, 0 to 1 left to right: colours
+#   on a line whose grey, 1 - min(1, 2 t), bends at t 0.5
+save_bytes	tests/corpus/optimize/gray-mesh-size-line.pdf	color_space=Gray	read=size	no-larger-than-plain
+save_file	tests/corpus/optimize/gray-mesh-size-line.pdf	color_space=Gray	read=size	no-larger-than-plain
+# 8.7.4.5.5, 8.6.4.4, 10.4.2.2: nor gray-mesh-size-split-cmyk.pdf's type 4 mesh in DeviceCMYK of two triangles over the
+#   page, split along the diagonal from (0 0) to (200 100), C = x / 200, M = Y = 0 and K = y / 100, whose grey bends where
+#   C + K = 1 inside both
+save_bytes	tests/corpus/optimize/gray-mesh-size-split-cmyk.pdf	color_space=Gray	read=size	no-larger-than-plain
+save_file	tests/corpus/optimize/gray-mesh-size-split-cmyk.pdf	color_space=Gray	read=size	no-larger-than-plain
 # 7.3.10, 7.7.2, 8.6.6.4, 11.6.5.3, 8.9.5, 9.9: SubsetFonts, color_space=Gray and image_resolution=72 each save
 #   entry-cycle.pdf, as a plain save does, whose catalog's Type, undrawn Separation's colourant name and the ColorSpace of
 #   the soft mask of its 16 x 16 image drawn 4 pt square are 8 0 R, an object that is a reference to itself

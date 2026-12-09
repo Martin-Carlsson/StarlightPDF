@@ -621,6 +621,26 @@ const FUNCTION_FILES: [&str; 6] = [
     "gray-fn-limits-type1.pdf",
 ];
 
+/// The decoded limit [`gray_mesh_limits_within_render`] opens each of [`MESH_FILES`] under, the fuzz targets': its page
+/// renders and a plain save works.
+const MESH_LIMIT: u64 = 0x10_0000;
+
+/// Progress reports, each at a step of work, a Gray save of one of [`MESH_FILES`] may make for each a render of its page
+/// makes, beside one for each mesh.
+const MESH_WORK: u64 = 4;
+
+/// Most bytes a Gray save of one of [`MESH_FILES`] may hold at once beyond what a render of its page and a plain save
+/// hold, each at its most: [`MESH_LIMIT`]. Measured on `gray-mesh-costly-limits.pdf`, a render 858,753 and a plain save
+/// 134,766.
+const MESH_BOUND: usize = 0x10_0000;
+
+/// The corpus files of [`gray_mesh_limits_within_render`] and their meshes: a mesh of 4,096 vertices of a costly tint
+/// transform on a page of 16 pixels, and one checking which ends the save's work to convert colours, beside one triangle.
+const MESH_FILES: [(&str, u64); 2] = [
+    ("gray-mesh-costly-limits.pdf", 1),
+    ("gray-mesh-past-checks.pdf", 2),
+];
+
 /// What the steps of the test return.
 type Made<T> = Result<T, Box<dyn Error>>;
 
@@ -5340,9 +5360,9 @@ fn redaction_newer_long_xref_is_bounded() {
     );
 }
 
-/// Opens `file` under [`FUNCTION_LIMIT`] and does `task` to the document, telling it a progress that counts its
+/// Opens `file` under the decoded limit `limit` and does `task` to the document, telling it a progress that counts its
 /// reports: the outcome, the reports and the most bytes held allocated at once.
-fn function_measured<F>(file: &[u8], task: F) -> (Result<(), ErrorCode>, u64, usize)
+fn function_measured<F>(file: &[u8], limit: u64, task: F) -> (Result<(), ErrorCode>, u64, usize)
 where
     F: FnOnce(&Document, &dyn Progress) -> Result<(), PdfError>,
 {
@@ -5352,7 +5372,7 @@ where
     let (outcome, top) = peak(|| {
         let attempt = || -> Result<(), PdfError> {
             let mut limits = ResourcePolicyOptions::default();
-            limits.decoded_limit = Some(FUNCTION_LIMIT);
+            limits.decoded_limit = Some(limit);
             let document = Document::open(
                 &Source::from_bytes(&source)?,
                 Some(&ResourcePolicy::new(&limits)?),
@@ -5365,10 +5385,28 @@ where
     (outcome, gaps.reports.load(Ordering::Relaxed), top)
 }
 
-/// Saving `gray-fn-limits.pdf` with `options`, its output dropped, as [`function_measured`] tells.
-fn function_saved(file: &[u8], options: &SaveOptions) -> (Result<(), ErrorCode>, u64, usize) {
-    function_measured(file, |document, progress| {
+/// Saving `file` under `limit` with `options`, its output dropped, as [`function_measured`] tells.
+fn function_saved(
+    file: &[u8],
+    limit: u64,
+    options: &SaveOptions,
+) -> (Result<(), ErrorCode>, u64, usize) {
+    function_measured(file, limit, |document, progress| {
         drop(document.save(&dropped()?, Some(progress), options)?);
+        Ok(())
+    })
+}
+
+/// Rendering every page of `file` under `limit`, as [`function_measured`] tells.
+fn function_drawn(file: &[u8], limit: u64) -> (Result<(), ErrorCode>, u64, usize) {
+    function_measured(file, limit, |document, progress| {
+        for index in 0..document.page_count()? {
+            let mut at = PageOptions::default();
+            at.index = index;
+            document
+                .page(&at)?
+                .render(&dropped()?, Some(progress), &RenderOptions::default())?;
+        }
         Ok(())
     })
 }
@@ -5386,22 +5424,11 @@ fn gray_function_limits_within_render() {
         ));
         assert!(read.is_ok(), "{name}: read {read:?}");
         let file = read.unwrap_or_default();
-        let drawn = function_measured(&file, |document, progress| {
-            for index in 0..document.page_count()? {
-                let mut at = PageOptions::default();
-                at.index = index;
-                document.page(&at)?.render(
-                    &dropped()?,
-                    Some(progress),
-                    &RenderOptions::default(),
-                )?;
-            }
-            Ok(())
-        });
-        let plain = function_saved(&file, &SaveOptions::default());
+        let drawn = function_drawn(&file, FUNCTION_LIMIT);
+        let plain = function_saved(&file, FUNCTION_LIMIT, &SaveOptions::default());
         let mut options = SaveOptions::default();
         options.color_space = Some(ColorSpace::Gray);
-        let grey = function_saved(&file, &options);
+        let grey = function_saved(&file, FUNCTION_LIMIT, &options);
         let outcomes = (drawn.0, plain.0, grey.0);
         assert_eq!(
             outcomes,
@@ -5422,6 +5449,47 @@ fn gray_function_limits_within_render() {
             .2
             .saturating_add(plain.2)
             .saturating_add(FUNCTION_BOUND);
+        assert!(
+            (1..=held).contains(&grey.2),
+            "{name}: peaks {} bytes, past {held}: a render's {}, a plain save's {}",
+            grey.2,
+            drawn.2,
+            plain.2
+        );
+    }
+}
+
+/// Under [`MESH_LIMIT`], where a render of each of [`MESH_FILES`] and a plain save work, a Gray save works too, making
+/// no more progress reports than [`MESH_WORK`] for each the render makes and one for each mesh, and holding no more than
+/// [`MESH_BOUND`] beyond what the render and the plain save hold (ISO 32000-2:2020, 7.10.5, 8.6.6.5, 8.7.4.5.6,
+/// 10.4.2.2).
+#[test]
+fn gray_mesh_limits_within_render() {
+    for (name, meshes) in MESH_FILES {
+        let read = fs::read(format!(
+            "{}/../corpus/optimize/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        ));
+        assert!(read.is_ok(), "{name}: read {read:?}");
+        let file = read.unwrap_or_default();
+        let drawn = function_drawn(&file, MESH_LIMIT);
+        let plain = function_saved(&file, MESH_LIMIT, &SaveOptions::default());
+        let mut options = SaveOptions::default();
+        options.color_space = Some(ColorSpace::Gray);
+        let grey = function_saved(&file, MESH_LIMIT, &options);
+        assert_eq!(
+            (drawn.0, plain.0, grey.0),
+            (Ok(()), Ok(()), Ok(())),
+            "{name}: render, plain and Gray save"
+        );
+        let most = drawn.1.saturating_mul(MESH_WORK).saturating_add(meshes);
+        assert!(
+            grey.1 <= most,
+            "{name}: {} progress reports, past {most}: a render's {}",
+            grey.1,
+            drawn.1
+        );
+        let held = drawn.2.saturating_add(plain.2).saturating_add(MESH_BOUND);
         assert!(
             (1..=held).contains(&grey.2),
             "{name}: peaks {} bytes, past {held}: a render's {}, a plain save's {}",

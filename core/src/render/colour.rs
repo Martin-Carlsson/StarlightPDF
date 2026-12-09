@@ -1064,6 +1064,11 @@ pub(crate) fn profile(
     Ok(Some((Rc::new(Space::new(ranges, kind)), held)))
 }
 
+/// The linear sRGB value `value` clipped and encoded, as a render encodes it (IEC 61966-2-1).
+pub(crate) fn srgb(value: Fixed) -> u16 {
+    cie::srgb(value)
+}
+
 /// Of the `CalRGB` dictionary `owner`, each component's gamma and the rows of the map from them
 /// raised to linear sRGB, as a render reads them (8.6.5.3).
 pub(crate) fn calibration(job: &Job<'_>, owner: &Object) -> Result<CalRgb, PdfError> {
