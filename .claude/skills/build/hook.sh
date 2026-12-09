@@ -1,15 +1,21 @@
 #!/bin/sh
-# Hooks for the build skill. Usage: hook.sh stop|tool|check|ready|next|start N|merge|unneeded CMD
+# Hooks for the build skill. Usage: hook.sh stop|tool|check|ready|next|start N|merge|copy|unneeded CMD
 # stop: refuse until every check passes on the current files, a PR is recorded, its CI is green but for a code scanning alert, a comment is recorded and merge has run on the current head and, for the first three heads behind main, found it up to date.
 #       Gives way once after 30 refusals with no check run in between.
 #       Passes, uncounted, while its input lists a running or pending subagent.
-# tool: refuse tool calls after 72 hours without the user, and Bash calls running gh pr merge.
-# check: refuse while another check runs; else fetch origin main, run every check, and the mods type-check if mods changed; fail each file main also changed since the merge base; record the results. Only this mode runs the state file's commands.
+# tool: refuse tool calls after 72 hours without the user, Bash calls running gh pr merge, and gh pr create or new until check all ran on the current files.
+# check [all]: refuse while another check runs; else fetch origin main, run every check, and the mods type-check if mods changed; fail each file main also changed since the merge base; record the results. Only this mode runs the state file's commands.
+#       Without all, a check whose files after "# inputs: " (all if none) are unchanged since its last run keeps its result, unless another in its group reruns.
 # ready: print the lowest open build-ready issue of mine not building and blocked by no open issue; exit 1 if none.
 # next: as ready, one at a time across worktrees; label it building.
 # start N: exit 1 naming N's open blockers; else 3 if N is building and the state does not name it.
 # merge: label and squash-merge the PR if every condition holds; else name each failed one and exit 1.
-# unneeded CMD: print each code line the branch adds outside tests and Markdown that sh -c CMD passes without; exit 1 if any.
+#        tests fails on a test line main has, changed or removed, whose file the body does not name; threads on an unresolved review thread.
+# copy: print the path of a new directory outside the working tree holding its files git does not ignore.
+# unneeded CMD: in a copy, print each code line the branch adds, outside tests, Markdown, JSON, Cargo.lock, supply-chain/ and LICENSES/
+#       and not moved unchanged, that sh -c CMD passes without; exit 1 if any, or if CMD fails on the unchanged files (run first, unlimited).
+#       A line's run over $UNNEEDED_LIMIT seconds (default 300) is needed. Records its PID in unneeded.pid (TERM it to stop) and each
+#       verdict in unneeded; reruns skip lines recorded needed.
 set -eu
 
 root=${CLAUDE_PROJECT_DIR:-}
@@ -23,6 +29,7 @@ clock=${dir}/started
 done=${dir}/done
 lock=${dir}/lock
 merged=${dir}/merged
+ran=${dir}/ran
 behind=${dir}/behind
 cap=30
 limit=259200
@@ -33,7 +40,8 @@ merge='sh .claude/skills/build/hook.sh merge'
 tree() {
   index=$(mktemp)
   src=$(git rev-parse --git-path index 2>/dev/null) || true
-  cp "${src}" "${index}" 2>/dev/null || rm -f "${index}"
+  # -p keeps the index's mtime, by which git rehashes a file changed in the same second (racy git).
+  cp -p "${src}" "${index}" 2>/dev/null || rm -f "${index}"
   GIT_INDEX_FILE="${index}" git add -A >/dev/null 2>&1 || true
   GIT_INDEX_FILE="${index}" git write-tree 2>/dev/null || true
   rm -f "${index}"
@@ -98,7 +106,7 @@ if [ "$1" = start ]; then
     echo "build: #$2 is labelled building; another build may be working on it" >&2
     exit 3
   fi
-  rm -f "${behind}"
+  rm -f "${behind}" "${dir}/unneeded"
   exit 0
 fi
 
@@ -121,7 +129,7 @@ if [ "$1" = ready ] || [ "$1" = next ]; then
         b=$(gh issue view "${n}" --json labels --jq 'any(.labels[]; .name == "building")')
         if [ "${b}" = true ]; then continue; fi
         gh issue edit "${n}" --add-label building >/dev/null
-        rm -f "${behind}"
+        rm -f "${behind}" "${dir}/unneeded"
       fi
       echo "${n}"
       exit 0
@@ -159,18 +167,35 @@ if [ "$1" = merge ]; then
   base=origin/main...HEAD
 
   paths=$(git -c core.quotePath=false diff --name-only --no-renames "${base}")
-  # Refused: the gate, .claude/ but skills/NAME/SKILL.md and mods/ but typecheck.sh, and quoted paths.
+  # Refused: the gate, .claude/ but skills/NAME/SKILL.md and mods/ but typecheck.sh, tool configs, and quoted paths.
   bad=$(printf '%s\n' "${paths}" | awk '/^(CLAUDE\.md|Cargo\.lock|LICENSE|(\.github|ci|supply-chain|LICENSES)\/.*|.*\.toml|\.claude\/mods\/typecheck\.sh|".*)$/ ||
+    /^(website\/(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|wrangler\.jsonc|biome\.jsonc|CLAUDE\.md)|bindings\/(javascript\/package\.json|python\/requirements-dev\.txt)|\.mcp\.json|\.gitignore|\.claude-plugin\/marketplace\.json)$/ ||
     /^\.claude\// && !/^\.claude\/(skills\/[^\/]+\/SKILL\.md|mods\/.*)$/')
   if [ -n "${bad}" ]; then no paths "not allowed: ${bad}"; else ok paths "${paths}"; fi
 
   t=':(glob)**/tests/**'
   gone=$(git diff --name-only --no-renames --diff-filter=D "${base}" -- "${t}")
-  less=$(git diff --numstat --no-renames --diff-filter=a "${base}" -- "${t}" | awk -F '\t' '$2 != 0 { print $3 }')
+  less=$(git -c core.quotePath=false diff --numstat --no-renames --diff-filter=a "${base}" -- "${t}" ':(glob)**/*.test.*' ':(glob)**/test_*' |
+    awk -F '\t' '$2 != 0 { print $3 }')
+  unnamed=$(printf '%s\n' "${less}" | while IFS= read -r f; do
+    if [ -n "${f}" ] && ! printf '%s\n' "${body}" | grep -qF -- "${f}"; then echo "${f}"; fi
+  done)
   if [ -n "${gone}" ]; then
     no tests "deleted or renamed: ${gone}"
+  elif [ -n "${unnamed}" ]; then
+    no tests "losing lines, unnamed in the body: ${unnamed}"
   else
     ok tests "no file under tests/ deleted or renamed${less:+; losing lines: ${less}}"
+  fi
+
+  q="query(\$u: URI!, \$endCursor: String) { resource(url: \$u) { ... on PullRequest {
+    reviewThreads(first: 100, after: \$endCursor) { nodes { isResolved } pageInfo { hasNextPage endCursor } } } } }"
+  if ! th=$(gh api graphql --paginate -F u="${pr}" -f query="${q}" --jq '.data.resource.reviewThreads.nodes[].isResolved'); then
+    no threads 'gh api graphql failed'
+  elif u=$(printf '%s\n' "${th}" | grep -cx false); then
+    no threads "${u} unresolved"
+  else
+    ok threads 'none unresolved'
   fi
 
   api='- **API:** none'
@@ -237,49 +262,95 @@ if [ "$1" = merge ]; then
   exit 0
 fi
 
+copy() {
+  w=$(tree)
+  a=$(mktemp)
+  git archive -o "${a}" "${w}"
+  tar -xf "${a}" -C "$1"
+  rm -f "${a}"
+}
+
+if [ "$1" = copy ]; then
+  c=$(mktemp -d)
+  copy "${c}"
+  echo "${c}"
+  exit 0
+fi
+
 if [ "$1" = unneeded ]; then
   if [ $# -ne 2 ]; then
     echo "build: usage: hook.sh unneeded 'CMD'" >&2
     exit 2
   fi
   tmp=$(mktemp -d)
-  file=
   pid=
-  # On exit: restore the file under test, then end the test command; a second signal may cut the wait.
-  trap 'if [ -n "${file}" ]; then cat "${tmp}/b" >"${file}"; fi
-    rm -rf "${tmp}"
-    if [ -n "${pid}" ]; then kill "${pid}" 2>/dev/null || true; wait "${pid}" || true; fi' EXIT
+  record=${dir}/unneeded
+  # On exit: end the test command (before setpgrp too) and its process group, then drop the copy; a second signal may cut the wait.
+  trap 'if [ -n "${pid}" ]; then kill -s TERM -- "-${pid}" "${pid}" 2>/dev/null || true; wait "${pid}" || true
+    kill -s KILL -- "-${pid}" 2>/dev/null || true; fi
+    rm -rf "${tmp}" "${dir}/unneeded.pid"' EXIT
   trap 'exit 129' HUP
   trap 'exit 130' INT
   trap 'exit 143' TERM
   trap 'exit 141' PIPE
-  git diff -U0 --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ --merge-base origin/main >"${tmp}/diff"
-  awk '
+  mkdir -p "${dir}"
+  echo "$$" >"${dir}/unneeded.pid"
+  git -c core.quotePath=false diff -U0 --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ --merge-base origin/main >"${tmp}/diff"
+  mkdir "${tmp}/c"
+  copy "${tmp}/c"
+  export CARGO_TARGET_DIR="${tmp}/c/target"
+  cmd=$2
+  # trial LIMIT: run CMD in the copy, in its own process group, ended by SIGALRM after LIMIT seconds (0: never); r is its status.
+  trial() {
+    (cd "${tmp}/c" && exec perl -e 'setpgrp; alarm shift; exec @ARGV or die' "$1" sh -c "${cmd}") </dev/null >/dev/null 2>&1 &
+    pid=$!
+    r=0
+    wait "${pid}" || r=$?
+    kill -s KILL -- "-${pid}" 2>/dev/null || true
+    pid=
+  }
+  trial 0
+  if [ "${r}" -ne 0 ]; then
+    echo 'build: CMD fails on the unchanged files; nothing to compare' >&2
+    exit 1
+  fi
+  # Added code lines as FILE, LINE; each matching a removed one (moved) or a needed record is left out, one per match.
+  LC_ALL=C awk -v rec="${record}" '
+    BEGIN { while ((getline r <rec) > 0) { i = index(r, "\t"); if (substr(r, 1, i - 1) == "needed") need[substr(r, i + 1)]++ } }
     /^diff --git / { h = 1; f = ""; next }
     h && /^\+\+\+ b\// { f = substr($0, 7); sub(/\t$/, "", f); next }
     /^@@ / { h = 0; split($3, a, ","); n = substr(a[1], 2); next }
-    !h && /^\+/ {
+    h { next }
+    NR == FNR { if (/^-/) gone[substr($0, 2)]++; next }
+    /^\+/ {
       t = substr($0, 2)
-      sub(/^[[:space:]]+/, "", t)
-      if (t != "" && t !~ /^\/[\/*]/ && (t !~ /^#/ || t ~ /^#!?\[/) && f !~ /(^|\/)(tests\/|test_[^\/]*$)|\.test\.[^\/]*$|\.md$/) print f "\t" n
+      s = t
+      sub(/^[[:space:]]+/, "", s)
+      m = gone[t] > 0
+      if (m) gone[t]--
+      k = f "\t" t
+      d = !m && need[k] > 0
+      if (d) need[k]--
+      if (s != "" && s !~ /^\/[\/*]/ && (s !~ /^#/ || s ~ /^#!?\[/) && !m && !d &&
+        f !~ /(^|\/)(tests\/|supply-chain\/|LICENSES\/|test_[^\/]*$|Cargo\.lock$)|\.test\.[^\/]*$|\.(md|json)$/) print f "\t" n
       n++
-    }' "${tmp}/diff" >"${tmp}/lines"
+    }' "${tmp}/diff" "${tmp}/diff" >"${tmp}/lines"
   found=
   while IFS="$(printf '\t')" read -r f n; do
-    if [ ! -f "${f}" ] || [ -L "${f}" ]; then continue; fi
-    cp "${f}" "${tmp}/b"
-    file=${f}
-    sed "${n}d" "${tmp}/b" >"${f}"
-    sh -c "$2" </dev/null >/dev/null 2>&1 &
-    pid=$!
-    if wait "${pid}"; then
-      line=$(sed -n "${n}p" "${tmp}/b")
+    c=${tmp}/c/${f}
+    if [ ! -f "${c}" ] || [ -L "${c}" ]; then continue; fi
+    line=$(LC_ALL=C sed -n "${n}p" "${c}")
+    cp "${c}" "${tmp}/b"
+    LC_ALL=C sed "${n}d" "${tmp}/b" >"${c}"
+    trial "${UNNEEDED_LIMIT:-300}"
+    v=needed
+    if [ "${r}" -eq 0 ]; then v=unneeded; fi
+    cat "${tmp}/b" >"${c}"
+    printf '%s\t%s\t%s\n' "${v}" "${f}" "${line}" >>"${record}"
+    if [ "${v}" = unneeded ]; then
       printf '%s:%s: %s\n' "${f}" "${n}" "${line}"
       found=1
     fi
-    pid=
-    cat "${tmp}/b" >"${f}"
-    file=
   done <"${tmp}/lines"
   exit "${found:-0}"
 fi
@@ -302,6 +373,8 @@ if [ "$1" = check ]; then
   fi
   rm -f "${count}"
   failures=
+  all=
+  if [ "${2:-}" = all ]; then all=1; fi
   : >"${results}.tmp"
   # A plain command shared by several checks before their first " | " runs once.
   shared() {
@@ -319,6 +392,7 @@ if [ "$1" = check ]; then
   }
   sed -n 's/^check: //p' "${state}" >"${tmp}/checks"
   m=$(git merge-base HEAD origin/main 2>/dev/null) || m=
+  e=$(git hash-object -t tree /dev/null)
   # The mods type-check runs if .claude/mods differs from the merge base's, or there is none.
   w=$(tree)
   now=$(git rev-parse --verify -q "${w}:.claude/mods" 2>/dev/null || true)
@@ -330,8 +404,39 @@ if [ "$1" = check ]; then
   while IFS= read -r cmd; do
     shared "${cmd}"
   done <"${tmp}/checks" >"${tmp}/suites"
+  # stale CMD: print CMD and its shared command unless its recorded result still holds.
+  stale() {
+    t=$(C=$1 awk '$1 != "uncached" && substr($0, length($1) + 2) == ENVIRON["C"] { print $1; exit }' "${ran}" 2>/dev/null) || t=
+    if [ -z "${all}" ] && [ -n "${t}" ] && grep -qxF -e "pass $1" -e "fail $1" "${results}" 2>/dev/null; then
+      case $1 in
+        *'# inputs: '*)
+          p=${1##*# inputs: }
+          if printf '%s\n' "${p}" | xargs git diff --quiet "${t}" "${w}" -- 2>/dev/null &&
+            ! printf '%s\n' "${p}" | xargs git diff --quiet "${e}" "${w}" -- 2>/dev/null; then return; fi
+          ;;
+        *) if [ "${t}" = "${w}" ]; then return; fi ;;
+      esac
+    fi
+    printf '%s\n' "$1"
+    shared "$1"
+  }
+  while IFS= read -r cmd; do
+    stale "${cmd}"
+  done <"${tmp}/checks" >"${tmp}/stale"
+  hit=
   while IFS= read -r cmd; do
     suite=$(shared "${cmd}")
+    printf '%s %s\n' "${w}" "${cmd}" >>"${tmp}/ran"
+    if ! grep -qxF -- "${cmd}" "${tmp}/stale" && { [ -z "${suite}" ] || ! grep -qxF -- "${suite}" "${tmp}/stale"; }; then
+      r=pass
+      if ! grep -qxF "pass ${cmd}" "${results}"; then
+        r=fail
+        failures=1
+      fi
+      printf '%s %s\n' "${r}" "${cmd}" >>"${results}.tmp"
+      hit=1
+      continue
+    fi
     same=0
     if [ -n "${suite}" ]; then same=$(grep -cxF -- "${suite}" "${tmp}/suites" || true); fi
     if [ "${same}" -gt 1 ]; then
@@ -350,7 +455,8 @@ if [ "$1" = check ]; then
       failures=1
     fi
   done <"${tmp}/checks"
-  b=${m:-$(git hash-object -t tree /dev/null)}
+  b=${m:-${e}}
+  pre=${w}
   w=$(tree)
   git diff --name-only --no-renames "${b}" origin/main | LC_ALL=C sort >"${tmp}/main"
   git diff --name-only --no-renames "${b}" "${w}" | LC_ALL=C sort >"${tmp}/build"
@@ -358,6 +464,8 @@ if [ "$1" = check ]; then
   if grep . "${tmp}/both" >>"${results}.tmp"; then failures=1; fi
   cat "${results}.tmp"
   echo "tree ${w}" >>"${results}.tmp"
+  if [ -z "${hit}" ] || grep -qxF "uncached ${pre}" "${ran}" 2>/dev/null; then echo "uncached ${pre}" >>"${tmp}/ran"; fi
+  mv "${tmp}/ran" "${ran}"
   mv "${results}.tmp" "${results}"
   [ -z "${failures}" ]
   exit
@@ -396,10 +504,19 @@ input=
 [ -t 0 ] || input=$(cat | LC_ALL=C tr '\n' ' ')
 
 if [ "$1" = tool ]; then
+  printf '%s\n' "${input}" | grep -Eq '"tool_name"[[:space:]]*:[[:space:]]*"Bash"' || exit 0
   case ${input} in
     *'gh pr merge'*)
-      if printf '%s\n' "${input}" | grep -Eq '"tool_name"[[:space:]]*:[[:space:]]*"Bash"'; then
-        echo "build: only the merge command merges during a build: ${merge}" >&2
+      echo "build: only the merge command merges during a build: ${merge}" >&2
+      exit 2
+      ;;
+    *) ;;
+  esac
+  case ${input} in
+    *'gh pr create'* | *'gh pr new'*)
+      w=$(tree)
+      if ! grep -qxF "uncached ${w}" "${ran}" 2>/dev/null; then
+        echo 'build: every check must run uncached on the current files first: sh .claude/skills/build/hook.sh check all' >&2
         exit 2
       fi
       ;;

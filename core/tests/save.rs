@@ -7,7 +7,7 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::sync::Arc;
 use core::fmt::Write as _;
 use core::mem::take;
-use core::ops::Range;
+use core::ops::{Deref, Range};
 use core::sync::atomic::{AtomicU32, Ordering};
 use std::fs;
 use std::io::{self, ErrorKind};
@@ -16,6 +16,7 @@ use std::os::unix::fs::{PermissionsExt as _, symlink};
 #[cfg(windows)]
 use std::os::windows::fs::symlink_file as symlink;
 use std::path::{Path, PathBuf};
+use std::process;
 use std::sync::{Mutex, PoisonError};
 
 use starlightpdf::arrange::{SplitBy, SplitOptions};
@@ -159,6 +160,9 @@ struct Page {
     resources: BTreeSet<Vec<u8>>,
 }
 
+/// A directory removed when dropped.
+struct Scratch(PathBuf);
+
 /// A token (7.2.3).
 enum Token {
     /// `]`.
@@ -226,6 +230,20 @@ impl Progress for Cancel {
             .sum();
         *self.written.lock().unwrap_or_else(PoisonError::into_inner) = others;
         false
+    }
+}
+
+impl Deref for Scratch {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _removed = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -1033,17 +1051,15 @@ fn file_sink(path: &Path) -> Result<Sink, String> {
     Sink::from_file(&options).map_err(|error| failure(&error))
 }
 
-/// An empty directory for test `name`.
-fn scratch(name: &str) -> Result<PathBuf, String> {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join("save")
-        .join(name);
+/// An empty directory for test `name`, unique to this process.
+fn scratch(name: &str) -> Result<Scratch, String> {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("save-{}-{name}", process::id()));
     match fs::remove_dir_all(&dir) {
         Err(error) if error.kind() != ErrorKind::NotFound => return Err(error.to_string()),
         Ok(()) | Err(_) => {}
     }
     fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
-    Ok(dir)
+    Ok(Scratch(dir))
 }
 
 /// Whether `bytes` holds `marker`.
@@ -1084,7 +1100,8 @@ fn sinks_receive_the_same_bytes() -> Result<(), String> {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
-    let file = scratch("sinks")?.join("out.pdf");
+    let dir = scratch("sinks")?;
+    let file = dir.join("out.pdf");
     let _written = document
         .save(&file_sink(&file)?, None, &SaveOptions::default())
         .map_err(|error| failure(&error))?;
@@ -1102,7 +1119,7 @@ fn failed_save_keeps_the_previous_file() -> Result<(), String> {
     let previous = b"previous bytes".to_vec();
     let stop = Cancel {
         calls: AtomicU32::new(0),
-        dir: dir.clone(),
+        dir: dir.to_path_buf(),
         written: Mutex::new(0),
     };
     let cancel: &dyn Progress = &stop;

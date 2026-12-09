@@ -16,6 +16,7 @@ export CLAUDE_PROJECT_DIR="${proj}"
 # exit gh.merge.code (default 0); a pr edit with nothing. issue edit N
 # --add-label building claims N. With gh.issues ("NUMBER BUILDING" lines),
 # issue list prints it after a delay (search lags); issue view N, whether N is claimed.
+# api graphql: review threads' isResolved values, gh.threads.
 # Else prints gh.out (default pass), exits gh.code (default 0), writes gh.err to stderr; stop's
 # pr checks rows come from here: "BUCKET<TAB>WORKFLOW<TAB>NAME" lines, or the bucket alone.
 mkdir "${tmp}/bin"
@@ -64,6 +65,10 @@ case "$*" in
     n=$*
     n=${n#issue edit }
     echo "${n%% *}" >>"$t/gh.claimed"
+    exit 0
+    ;;
+  'api graphql '*)
+    cat "$t/gh.threads" 2>/dev/null
     exit 0
     ;;
   'pr edit '*) exit 0 ;;
@@ -386,6 +391,61 @@ good=1
 grep -qi fetch "${tmp}/out" || good=0
 expect -n "check fails when the fetch fails" test "${good}" -eq 1
 
+# Input caching: a check ending "# inputs: PATHS" reruns only once those paths change; one without, once any file does.
+k=${tmp}/k
+mkdir "${k}"
+# runs_are FILE N: good=0 unless FILE has N lines.
+runs_are() {
+  { n=$(wc -l <"$1"); } 2>/dev/null || n=0
+  [ "${n}" -eq "$2" ] || good=0
+}
+c="echo >>${k}/in; test -f in.txt # inputs: in.txt"
+reset "status: working\ncheck: ${c}\n"
+echo a >"${proj}/in.txt"
+good=1
+sh "${hook}" check >/dev/null 2>&1 || good=0
+echo b >"${proj}/other.txt"
+sh "${hook}" check >/dev/null 2>&1 || good=0
+runs_are "${k}/in" 1
+grep -qxF "pass ${c}" "${results}" || good=0
+echo b >"${proj}/in.txt"
+sh "${hook}" check >/dev/null 2>&1 || good=0
+runs_are "${k}/in" 2
+echo "check: echo >>${k}/none # inputs: none.txt" >>"${state}"
+sh "${hook}" check >/dev/null 2>&1 || good=0
+sh "${hook}" check >/dev/null 2>&1 || good=0
+runs_are "${k}/none" 2
+# A group reruns whole when one of its checks is stale.
+echo 'echo x' >"${k}/s.sh"
+echo a >"${proj}/two.txt"
+printf 'check: sh %s/s.sh | cat >>%s/g%s # inputs: %s\n' "${k}" "${k}" 1 in.txt "${k}" "${k}" 2 two.txt >>"${state}"
+sh "${hook}" check >/dev/null 2>&1 || good=0
+sh "${hook}" check >/dev/null 2>&1 || good=0
+runs_are "${k}/g1" 1
+echo b >"${proj}/two.txt"
+sh "${hook}" check >/dev/null 2>&1 || good=0
+runs_are "${k}/g1" 2
+runs_are "${k}/g2" 2
+# A failed result kept is still a failure.
+f="test -f nope.txt # inputs: in.txt"
+echo "check: ${f}" >>"${state}"
+sh "${hook}" check >/dev/null 2>&1 && good=0
+sh "${hook}" check >/dev/null 2>&1 && good=0
+grep -qxF "fail ${f}" "${results}" || good=0
+expect -n "check: unchanged declared inputs are not rerun and still listed" test "${good}" -eq 1
+
+c="echo >>${k}/any"
+reset "status: working\ncheck: ${c}\n"
+good=1
+sh "${hook}" check >/dev/null 2>&1 || good=0
+sh "${hook}" check >/dev/null 2>&1 || good=0
+runs_are "${k}/any" 1
+echo b >"${proj}/other.txt"
+sh "${hook}" check >/dev/null 2>&1 || good=0
+runs_are "${k}/any" 2
+grep -qxF "pass ${c}" "${results}" || good=0
+expect -n "check: a check without declared inputs reruns on any change" test "${good}" -eq 1
+
 # Overlapping checks. block.sh logs its PID to b/runs, then waits for b/go.N, N its run number.
 cat >"${tmp}/block.sh" <<'END'
 b=$(dirname "$0")/b
@@ -590,10 +650,12 @@ reset
 gh_says '10 false\n2 true\n7 false\n3 false\n5 false\n' 0 ''
 blocked 3 '20 closed' '21 open'
 echo a >"${dir}/behind"
+echo a >"${dir}/unneeded"
 run 'next: lowest eligible' 0 '^5$'
 expect -n 'next: only my issues' grep -q '^issue list .*--author @me' "${tmp}/gh.log"
 expect -n 'next: claims it' grep -qx 'issue edit 5 --add-label building' "${tmp}/gh.log"
 expect -n 'next: claim clears heads behind main' test ! -e "${dir}/behind"
+expect test ! -e "${dir}/unneeded"
 
 reset
 gh_says '8 false\n4 false\n' 0 ''
@@ -707,6 +769,9 @@ blocked 40 '11 closed' '12 closed'
 # shellcheck disable=SC2016 # Shell code for start_is; it expands its own variables.
 start_is "start: closed blockers builds" 0 40 \
   'grep -q "issues/40/dependencies/blocked_by" "$tmp/gh.log"'
+echo a >"${dir}/unneeded"
+sh "${hook}" start 40 </dev/null >/dev/null 2>&1 || true
+expect test ! -e "${dir}/unneeded"
 
 # Merge: the build's pull request, on an origin of its own.
 url=https://example.test/1
@@ -836,12 +901,23 @@ good=1
 stops paths
 names paths "${refused} \"a\\\"b\""
 pr_base
-changes '.claude/skills/x/SKILL.md .claude/mods/a/b.js .architecture-decisions/x.md fuzz/x.rs .gitignore NEW'
+changes '.claude/skills/x/SKILL.md .claude/mods/a/b.js .architecture-decisions/x.md fuzz/x.rs NEW'
 pr_ready
 merges
 expect -n "merge paths refuses the gate and names each" test "${good}" -eq 1
 expect -n "merge paths refuses .claude but skills SKILL.md and mods" test "${good}" -eq 1
 expect -n "merge paths holds for other paths" test "${good}" -eq 1
+
+protected='website/package.json website/pnpm-lock.yaml website/pnpm-workspace.yaml website/wrangler.jsonc
+  website/biome.jsonc website/CLAUDE.md bindings/javascript/package.json bindings/python/requirements-dev.txt
+  .mcp.json .gitignore .claude-plugin/marketplace.json'
+pr_base
+changes "${protected}"
+pr_ready
+good=1
+stops paths
+names paths "${protected}"
+expect -n "merge: paths fails for each protected config file" test "${good}" -eq 1
 
 # Tests: only a deleted or renamed file fails.
 good=1
@@ -856,10 +932,51 @@ echo a >"${proj}/core/tests/a.rs"
 printf 'a\nc\n' >"${proj}/tests/b.txt"
 changes tests/new.txt
 pr_ready
+printf '%s\r\n' 'Changes core/tests/a.rs and tests/b.txt on purpose.' >>"${tmp}/gh.body"
 merges
 names tests core/tests/a.rs
 expect -n "merge tests fails only on a deleted or renamed file" test "${good}" -eq 1
 expect -n "merge tests names a file losing a line" test "${good}" -eq 1
+
+# Tests: a line main has in a test file or conformance row, changed or removed, needs its path in the body.
+# pr_tests: pr_base, main also holding a conformance table, src/a.test.js and src/test_x.py.
+pr_tests() {
+  pr_base
+  mkdir -p "${proj}/tests/conformance" "${proj}/src"
+  printf 'case\twant\nr1\t1\n' >"${proj}/tests/conformance/c.tsv"
+  printf 'x\ny\n' >"${proj}/src/a.test.js"
+  printf 'x\ny\n' >"${proj}/src/test_x.py"
+  commit tests
+  git -C "${proj}" push -q origin HEAD:main
+  git -C "${proj}" fetch -q origin main
+}
+# body_names PATH: the pull request body names PATH.
+body_names() {
+  printf '%s\r\n' "Changes $1 on purpose." >>"${tmp}/gh.body"
+}
+good=1
+pr_tests
+printf 'case\twant\nr1\t2\n' >"${proj}/tests/conformance/c.tsv"
+pr_ready
+stops tests
+body_names tests/conformance/c.tsv
+merges
+pr_tests
+echo x >"${proj}/src/a.test.js"
+printf 'x\nz\n' >"${proj}/src/test_x.py"
+pr_ready
+stops tests
+body_names src/a.test.js
+stops tests
+body_names src/test_x.py
+merges
+pr_tests
+printf 'r2\t3\n' >>"${proj}/tests/conformance/c.tsv"
+echo z >>"${proj}/src/a.test.js"
+echo c >>"${proj}/core/tests/a.rs"
+pr_ready
+merges
+expect -n "merge: a changed or removed test line or conformance row fails unless the body names its file" test "${good}" -eq 1
 
 # API and dependencies: no such label, and the body's exact none lines.
 pr_docs
@@ -959,6 +1076,15 @@ main=$(git -C "${proj}" rev-parse origin/main)
 echo "verdict: safe ${main} other-commit" >>"${state}"
 stops verdict
 expect -n "merge condition verdict" test "${good}" -eq 1
+
+pr_docs
+good=1
+printf 'true\nfalse\n' >"${tmp}/gh.threads"
+stops threads
+printf 'true\ntrue\n' >"${tmp}/gh.threads"
+merges
+grep -q '^threads: ' "${tmp}/out" || good=0
+expect -n "merge: an unresolved review thread fails threads, resolved passes" test "${good}" -eq 1
 
 # Stop: once CI is green and the comment recorded, the merge command must have run on the current head.
 # stop_says WANT PATTERN: good=0 unless stop exits WANT with output matching PATTERN.
@@ -1086,6 +1212,26 @@ reset
 tool_says 0 '' Bash "\"command\":\"gh pr merge ${url} --squash\""
 expect -n "tool refuses gh pr merge" test "${good}" -eq 1
 
+# Tool: opening the pull request waits for "hook.sh check all" on the current files; a cached check does not count.
+good=1
+reset 'status: working\ncheck: true # inputs: in.txt\n'
+echo a >"${proj}/in.txt"
+create='"command":"gh pr create --fill"'
+tool_says 2 'hook.sh check all' Bash "${create}"
+tool_says 2 'hook.sh check all' Bash '"command":"gh pr new --fill"'
+sh "${hook}" check all >/dev/null 2>&1 || good=0
+tool_says 0 '' Bash "${create}"
+tool_says 2 'hook.sh merge' Bash '"command":"gh pr create --fill && gh pr merge --squash"'
+echo b >"${proj}/other.txt"
+sh "${hook}" check >/dev/null 2>&1 || good=0
+tool_says 2 'hook.sh check all' Bash "${create}"
+sh "${hook}" check all >/dev/null 2>&1 || good=0
+tool_says 0 '' Bash "${create}"
+echo 'check: echo c >other.txt' >>"${state}"
+sh "${hook}" check all >/dev/null 2>&1 || good=0
+tool_says 2 'hook.sh check all' Bash "${create}"
+expect -n "tool: gh pr create refused until every check ran uncached" test "${good}" -eq 1
+
 # Check: files both the build and main changed since their merge base fail it.
 # main_changes FILE...: on origin, main appends a line to each FILE.
 main_changes() {
@@ -1127,24 +1273,24 @@ expect -n "check: passes when main shares no file or is merged" test "${good}" -
 # Unneeded: lines the branch adds that the tests pass without.
 u=${tmp}/u
 mkdir "${u}"
-# unneeded ARG...: run unneeded with ARGs; stdout in out; sets code.
+# unneeded ARG...: run unneeded with ARGs; stdout in out, stderr in err; sets code.
 unneeded() {
   code=0
-  sh "${hook}" unneeded "$@" </dev/null >"${tmp}/out" 2>/dev/null || code=$?
+  sh "${hook}" unneeded "$@" </dev/null >"${tmp}/out" 2>"${tmp}/err" || code=$?
 }
 # printed WANT_PRINTF: good=0 unless stdout holds exactly those lines, in any order.
 printed() {
   printf %b "$1" >"${tmp}/want"
   LC_ALL=C sort "${tmp}/out" | cmp -s "${tmp}/want" - || good=0
 }
-# worktree: index, status, every file and its content and execute bit.
+# worktree: index, status, every file but the build's own and its content and execute bit.
 worktree() {
   git -C "${proj}" ls-files -s
   git -C "${proj}" status --porcelain -uall
   (
     cd "${proj}"
-    find . -path ./.git -prune -o -type f -exec cksum {} + | LC_ALL=C sort
-    find . -path ./.git -prune -o -type f -perm -100 -print | LC_ALL=C sort
+    find . \( -path ./.git -o -path ./.claude/build \) -prune -o -type f -exec cksum {} + | LC_ALL=C sort
+    find . \( -path ./.git -o -path ./.claude/build \) -prune -o -type f -perm -100 -print | LC_ALL=C sort
   )
 }
 
@@ -1154,7 +1300,8 @@ printf 'keep1\nextra1\n' >"${proj}/lib.txt"
 commit lib
 printf 'keep2\nextra2\n' >>"${proj}/lib.txt"
 echo extra >"${proj}/new.txt"
-unneeded 'grep -qx keep1 lib.txt && grep -qx keep2 lib.txt'
+rm -rf "${dir}"
+unneeded "mkdir -p \"\${CARGO_TARGET_DIR}\" && test -d target && grep -qx keep1 lib.txt && grep -qx keep2 lib.txt"
 good=1
 [ "${code}" -ne 0 ] || good=0
 printed 'lib.txt:2: extra1\nlib.txt:4: extra2\n'
@@ -1170,7 +1317,9 @@ good=1
 unneeded "echo >>\"${u}/runs\"; grep -qx keep1 lib.txt && grep -qx keep2 lib.txt"
 [ "${code}" -eq 0 ] || good=0
 [ ! -s "${tmp}/out" ] || good=0
-printf '\n\n' | cmp -s - "${u}/runs" || good=0
+printf '\n\n\n' | cmp -s - "${u}/runs" || good=0
+unneeded false
+[ "${code}" -ne 0 ] && [ -s "${tmp}/err" ] || good=0
 git -C "${proj}" update-ref -d refs/remotes/origin/main
 unneeded true
 [ "${code}" -ne 0 ] || good=0
@@ -1234,13 +1383,172 @@ for sig in HUP INT PIPE TERM; do
   cmp -s "${tmp}/before" "${tmp}/after" || good=0
   # The hook's TERM to the test command answers with a second signal.
   code=0
-  perl -e "${dfl}" sh "${hook}" unneeded "if ! grep -qx extra lib.txt; then trap 'kill -s ${sig} \$PPID; exit 1' TERM; kill -s ${sig} \$PPID; sleep 5 & wait; fi; exit 1" \
+  perl -e "${dfl}" sh "${hook}" unneeded "if ! grep -qx extra lib.txt; then trap 'kill -s ${sig} \$PPID; exit 1' TERM; kill -s ${sig} \$PPID; sleep 5 & wait; fi" \
     </dev/null >/dev/null 2>&1 || code=$?
   [ "${code}" -gt 128 ] || good=0
   worktree >"${tmp}/after"
   cmp -s "${tmp}/before" "${tmp}/after" || good=0
 done
 expect -n "unneeded restores the tree when interrupted" test "${good}" -eq 1
+
+# A UTF-8 locale meets Latin-1 bytes and a non-ASCII name; every line is still tried, through to the last file.
+pr_base
+printf 'caf\351 x\n' >"${proj}/latin.txt"
+echo y >"${proj}/café.txt"
+echo last >"${proj}/z.txt"
+commit latin
+code=0
+LC_ALL=en_US.UTF-8 sh "${hook}" unneeded true </dev/null >"${tmp}/out" 2>/dev/null || code=$?
+good=1
+[ "${code}" -eq 1 ] || good=0
+printed 'caf\0303\0251.txt:1: y\nlatin.txt:1: caf\0351 x\nz.txt:1: last\n'
+expect -n "unneeded: non-UTF-8 text file" test "${good}" -eq 1
+
+# Only lib.txt's real and diff header text and b.txt's second moved2 are tried: the rest is binary, generated, vendored,
+# a licence or moved unchanged within the diff, one added line per removed one.
+pr_base
+printf 'moved1\nstay\n' >"${proj}/lib.txt"
+printf 'moved2\nother\n' >"${proj}/a.txt"
+commit main-lines
+git -C "${proj}" push -q origin HEAD:main
+git -C "${proj}" fetch -q origin main
+printf 'stay\nreal\nmoved1\n-- a/lib.txt\n' >"${proj}/lib.txt"
+printf 'other\n' >"${proj}/a.txt"
+printf 'moved2\nmoved2\n' >"${proj}/b.txt"
+printf 'bin\000ary\nbin\n' >"${proj}/bin.dat"
+echo '{"a": 1}' >"${proj}/x.json"
+echo 'name = "x"' >"${proj}/Cargo.lock"
+mkdir -p "${proj}/supply-chain" "${proj}/LICENSES"
+echo 'audit = 1' >"${proj}/supply-chain/audits.toml"
+echo 'MIT text' >"${proj}/LICENSES/MIT.txt"
+commit skip
+: >"${u}/runs"
+unneeded "echo >>\"${u}/runs\""
+good=1
+printed 'b.txt:2: moved2\nlib.txt:2: real\nlib.txt:4: -- a/lib.txt\n'
+runs_are "${u}/runs" 4
+expect -n "unneeded: skips binary, json, Cargo.lock, supply-chain, LICENSES and moved lines" test "${good}" -eq 1
+
+# While the test command waits on u/go, the working tree is as before and check records what it did before.
+pr_base
+printf 'keep\nextra\n' >"${proj}/lib.txt"
+commit lib
+echo 'check: grep -qx extra lib.txt' >>"${state}"
+good=1
+sh "${hook}" check >/dev/null 2>&1 || good=0
+grep -E '^(pass|fail|tree) ' "${results}" >"${tmp}/want" || good=0
+worktree >"${tmp}/before"
+rm -f "${u}/started" "${u}/go"
+sh "${hook}" unneeded "if ! grep -qx extra lib.txt; then : >\"${u}/started\"; w=0
+  while [ ! -e \"${u}/go\" ] && [ \$w -lt 100 ]; do sleep 0.1; w=\$((w + 1)); done; fi" </dev/null >/dev/null 2>&1 &
+k=$!
+await test -e "${u}/started"
+worktree >"${tmp}/during"
+cmp -s "${tmp}/before" "${tmp}/during" || good=0
+sh "${hook}" check >/dev/null 2>&1 || good=0
+grep -E '^(pass|fail|tree) ' "${results}" >"${tmp}/got" || good=0
+cmp -s "${tmp}/want" "${tmp}/got" || good=0
+: >"${u}/go"
+wait "${k}" || true
+expect -n "unneeded: leaves git status, the working tree and a concurrent check alone" test "${good}" -eq 1
+
+# shellcheck disable=SC2329 # await calls it.
+gone() {
+  ! xargs kill -0 <"$1" 2>/dev/null
+}
+
+# Over the limit, the test command's child that ignores TERM (u/deaf) ends too.
+pr_base
+printf 'a\nslow\nc\n' >"${proj}/lib.txt"
+commit lib
+rm -f "${u}/deaf"
+code=0
+UNNEEDED_LIMIT=1 sh "${hook}" unneeded "grep -qx slow lib.txt || { (trap '' TERM; exec sleep 30) & echo \$! >\"${u}/deaf\"; wait; }" \
+  </dev/null >"${tmp}/out" 2>/dev/null || code=$?
+good=1
+printed 'lib.txt:1: a\nlib.txt:3: c\n'
+await gone "${u}/deaf"
+xargs kill -s KILL <"${u}/deaf" 2>/dev/null || true
+expect -n "unneeded: a line over the time limit is needed and the run goes on" test "${good}" -eq 1
+
+# The hook leads a process group that also holds an unrelated sleep (u/other); TERM to its recorded PID
+# ends the test command (u/cmd) and its children (u/child, u/deaf ignoring TERM), not that sleep.
+pr_base
+printf 'keep\nextra\n' >"${proj}/lib.txt"
+commit lib
+rm -f "${u}/cmd" "${u}/child" "${u}/deaf" "${u}/other"
+# shellcheck disable=SC2016 # Shell code for sh -c; it expands its own variables.
+perl -e 'setpgrp(0, 0); exec @ARGV or die' sh -c 'sleep 30 & echo $! >"$1"; exec sh "$2" unneeded "$3"' _ "${u}/other" "${hook}" \
+  "if ! grep -qx extra lib.txt; then sleep 30 & echo \$! >\"${u}/child\"; (trap '' TERM; exec sleep 30) & echo \$! >\"${u}/deaf\"
+    echo \$\$ >\"${u}/cmd\"; wait; fi" \
+  </dev/null >/dev/null 2>&1 &
+k=$!
+good=1
+await test -s "${u}/cmd"
+p=$(cat "${dir}/unneeded.pid" 2>/dev/null) || p=
+if [ -n "${p}" ]; then
+  kill -TERM "${p}" || good=0
+  await gone "${u}/cmd"
+  await gone "${u}/child"
+  await gone "${u}/deaf"
+else
+  good=0
+fi
+xargs kill -0 <"${u}/other" 2>/dev/null || good=0
+kill "${k}" 2>/dev/null || true
+for f in child deaf other; do xargs kill -s KILL <"${u}/${f}" 2>/dev/null || true; done
+wait "${k}" 2>/dev/null || true
+expect -n "unneeded: stopping by recorded PID ends only its commands" test "${good}" -eq 1
+
+# A rerun tries b, recorded unneeded, C, changed since, and the added second a; not the first a, recorded needed.
+pr_base
+printf 'a\nb\nc\n' >"${proj}/lib.txt"
+commit lib
+cmd="paste -s -d , lib.txt >>\"${u}/seen\"; grep -qx a lib.txt"
+: >"${u}/seen"
+unneeded "${cmd}"
+good=1
+printed 'lib.txt:2: b\nlib.txt:3: c\n'
+printf 'a\nb\nC\na\n' >"${proj}/lib.txt"
+: >"${u}/seen"
+unneeded "${cmd}"
+[ "${code}" -eq 1 ] || good=0
+printed 'lib.txt:2: b\nlib.txt:3: C\nlib.txt:4: a\n'
+printf 'a,b,C,a\na,C,a\na,b,a\na,b,C\n' | cmp -s - "${u}/seen" || good=0
+expect -n "unneeded: a rerun tries only lines changed since" test "${good}" -eq 1
+
+# Copy: the working tree's current files, uncommitted and untracked included, outside it; changing them changes nothing here.
+# It prints that path alone, even with the 72-hour clock run out, and leaves no temporary file holding u.txt.
+pr_base
+printf 'a\n' >"${proj}/lib.txt"
+commit lib
+echo b >>"${proj}/lib.txt"
+echo "${tmp}" >"${proj}/u.txt"
+worktree >"${tmp}/before"
+echo 0 >"${clock}"
+c=$(sh "${hook}" copy </dev/null 2>/dev/null) || c=
+good=1
+! find "${c%/*}" -maxdepth 1 -type f -name 'tmp.*' -exec grep -qF -- "${tmp}" {} + 2>/dev/null || good=0
+case ${c} in '' | "${proj}" | "${proj}"/*) good=0 ;; *) ;; esac
+if [ "${good}" -eq 1 ]; then
+  for f in lib.txt u.txt README.md core/tests/a.rs; do cmp -s "${proj}/${f}" "${c}/${f}" || good=0; done
+  [ ! -e "${c}/.claude/build/state" ] || good=0
+  echo fault >>"${c}/lib.txt" || good=0
+fi
+worktree >"${tmp}/after"
+cmp -s "${tmp}/before" "${tmp}/after" || good=0
+expect -n "copy: a planted fault leaves git status unchanged" test "${good}" -eq 1
+
+# A same-size rewrite with the old mtime, as old as the index: only git's racy check sees it, and it is copied.
+pr_base
+git -C "${proj}" config core.trustctime false
+printf 'a\n' >"${proj}/lib.txt"
+touch -t 202001010000 "${proj}/lib.txt"
+commit lib
+printf 'b\n' >"${proj}/lib.txt"
+touch -t 202001010000 "${proj}/lib.txt" "${proj}/.git/index"
+c=$(sh "${hook}" copy </dev/null 2>/dev/null) || c=
+expect -n "copy: holds a rewrite only git's racy check sees" cmp -s "${proj}/lib.txt" "${c}/lib.txt"
 
 [ "${failed}" -eq 0 ] && echo PASS
 exit "${failed}"
