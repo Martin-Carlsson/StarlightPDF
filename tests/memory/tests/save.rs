@@ -248,6 +248,67 @@ const DISTINCT_LIMIT: u64 = 0x80_0000;
 /// caches of 2 MiB.
 const DISTINCT_BOUND: usize = 0xA0_0000;
 
+/// Bytes of each name [`saved_choices_file`] chooses.
+const CHOSEN_NAME: usize = 20_000;
+
+/// States [`saved_choices_file`] saves after choosing.
+const CHOSEN_SAVES: usize = 4_000;
+
+/// The decoded limit of [`gray_saved_choices_are_bounded`]: 16 MiB.
+const CHOSEN_LIMIT: u64 = 0x100_0000;
+
+/// Content streams of the page of [`gray_page_renames_are_linear`]'s larger file.
+const RENAMED_STREAMS: usize = 2_000;
+
+/// Most bytes turning grey [`renamed_file`] of [`RENAMED_STREAMS`] may allocate beyond four times what turning grey one
+/// of a quarter as many does: 4 MiB (measured 280,818,999 against 4 x 70,357,111; going through every stream's names for
+/// each, 472,611,815 against 4 x 82,305,175).
+const RENAMED_SLACK: usize = 0x40_0000;
+
+/// Forms of [`many_names_file`] in [`gray_renamed_names_are_linear`]'s larger file.
+const NAMED_FORMS: usize = 2_000;
+
+/// A form filling by `sc` in its caller's space (ISO 32000-2:2020, 8.10.1).
+const NAMED_FORM: &[u8] =
+    b"<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length 21 >>\nstream\n1 0 0 sc 0 0 9 9 re f\nendstream";
+
+/// Keys of [`clashing_names_file`] in [`gray_renamed_names_are_linear`]'s larger file, and half its draws.
+const CLASHING: usize = 1_000;
+
+/// Names of [`chained_names_file`] in [`gray_renamed_names_are_linear`]'s larger file.
+const CHAINED: usize = 1_000;
+
+/// Most bytes turning grey either larger file of [`gray_renamed_names_are_linear`] may allocate beyond four times what
+/// turning grey its smaller one does: 16 MiB (measured 591,434,768 against 4 x 148,064,321 and 61,808,316 against
+/// 4 x 24,746,914; reading the dictionary for each name, 3,208,072,028 against 4 x 309,559,001).
+const NAMED_SLACK: usize = 0x100_0000;
+
+/// Objects of [`leading_file`] that refer to its Type 3 font's `CharProcs`.
+const LEADING: usize = 4_000;
+
+/// Fill colours [`leading_file`] draws its glyph in.
+const LEADING_USES: usize = 100;
+
+/// Integers in the array of the Type 3 font of [`spaced_font_file`].
+const SPACED_ARRAY: usize = 5_000;
+
+/// `CalRGB` spaces [`spaced_font_file`] shows its glyph in.
+const SPACED_USES: usize = 1_600;
+
+/// The decoded limit of [`gray_leading_copies_are_bounded`]: 16 MiB.
+const LEADING_LIMIT: u64 = 0x100_0000;
+
+/// Most bytes turning grey under [`LEADING_LIMIT`] may hold at once beyond a plain save's peak: the limit and 2 MiB.
+const LEADING_BOUND: usize = 0x120_0000;
+
+/// Most bytes turning grey [`spaced_font_file`] under [`LEADING_LIMIT`] may hold at once beyond a plain save's peak:
+/// the limit and 4 MiB, the page's object also written whole (measured 19,965,614).
+const SPACED_BOUND: usize = 0x140_0000;
+
+/// Most bytes turning grey [`saved_choices_file`] may hold at once beyond a plain save's peak: 3 MiB, as with names of
+/// one byte (measured 2,727,153), and 1 MiB, not a copy of the names for each state saved.
+const CHOSEN_BOUND: usize = 0x40_0000;
+
 /// Pages of the larger [`flat_tree_file`] of [`subset_flat_tree_is_bounded`] and [`gray_flat_tree_is_bounded`].
 const FLAT_PAGES: usize = 2_000;
 
@@ -624,6 +685,16 @@ const FUNCTION_FILES: [&str; 6] = [
 /// The decoded limit [`gray_mesh_limits_within_render`] opens each of [`MESH_FILES`] under, the fuzz targets': its page
 /// renders and a plain save works.
 const MESH_LIMIT: u64 = 0x10_0000;
+
+/// Distinct content streams of the one page of [`gray_per_use_limits_within_render`].
+const PER_USE_STREAMS: usize = 100_000;
+
+/// The decoded limit of [`gray_per_use_limits_within_render`]: 64 MiB.
+const PER_USE_LIMIT: u64 = 0x400_0000;
+
+/// Most bytes a Gray save of [`gray_per_use_limits_within_render`] may hold at once beyond what a render of its page
+/// and a plain save hold: 128 for each stream, four times the render's entry for it in the page's list, and 1 MiB.
+const PER_USE_BOUND: usize = PER_USE_STREAMS * 128 + 0x10_0000;
 
 /// Progress reports, each at a step of work, a Gray save of one of [`MESH_FILES`] may make for each a render of its page
 /// makes, beside one for each mesh.
@@ -2728,8 +2799,8 @@ fn gray_shared_contents_is_bounded() {
 }
 
 /// Turning grey [`contents_file`] of one page drawing [`DISTINCT_STREAMS`] streams under a decoded limit of
-/// [`DISTINCT_LIMIT`] fails [`ErrorCode::LimitExceeded`], as what it keeps of each, about 1 KiB, passes the limit,
-/// holding no more than [`DISTINCT_BOUND`] beyond what a plain save holds (ISO 32000-2:2020, 7.8.2, 10.4.2.2).
+/// [`DISTINCT_LIMIT`] works, holding no more than [`DISTINCT_BOUND`] beyond what a plain save holds (ISO 32000-2:2020,
+/// 7.8.2, 10.4.2.2).
 #[test]
 fn gray_distinct_streams_are_bounded() {
     let mut options = SaveOptions::default();
@@ -2739,7 +2810,350 @@ fn gray_distinct_streams_are_bounded() {
         DISTINCT_LIMIT,
         &options,
         DISTINCT_BOUND,
-        Err(ErrorCode::LimitExceeded),
+        Ok(()),
+    );
+}
+
+/// A file of one page choosing a fill and a stroke pattern and a font, each by a name of [`CHOSEN_NAME`] bytes, then
+/// saving [`CHOSEN_SAVES`] states (ISO 32000-2:2020, 8.4.2, 8.6.8, 9.3.1).
+fn saved_choices_file() -> Made<Vec<u8>> {
+    let name = |letter: &str| letter.repeat(CHOSEN_NAME);
+    let content = format!(
+        "/Pattern cs /{} scn /Pattern CS /{} SCN BT /{} 12 Tf ET\n{}0 0 1 rg 0 0 5 5 re f",
+        name("A"),
+        name("B"),
+        name("C"),
+        "q\n".repeat(CHOSEN_SAVES)
+    );
+    assembled(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << >> >>".to_vec(),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        )
+        .into_bytes(),
+    ])
+}
+
+/// A file of one page of `streams` content streams, each drawing one form after its own fill colour (ISO 32000-2:2020,
+/// 7.8.2, 8.10.1).
+fn renamed_file(streams: usize) -> Made<Vec<u8>> {
+    let mut references = String::new();
+    for number in (6_usize..).take(streams) {
+        write!(references, " {number} 0 R")?;
+    }
+    let mut bodies = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /Fm 5 0 R >> >> >>".to_vec(),
+        format!("[{references} ]").into_bytes(),
+        b"<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length 12 >>\nstream\n0 0 9 9 re f\nendstream".to_vec(),
+    ];
+    for index in 0..streams {
+        let content = format!("{index} 0 0 rg /Fm Do");
+        bodies.push(
+            format!(
+                "<< /Length {} >>\nstream\n{content}\nendstream",
+                content.len()
+            )
+            .into_bytes(),
+        );
+    }
+    assembled(&bodies)
+}
+
+/// Turning grey [`renamed_file`] of [`RENAMED_STREAMS`] streams, each drawing the form under its own colour, allocates
+/// at most four times what turning grey one of a quarter as many does, and [`RENAMED_SLACK`] more: each stream's copy
+/// names its form copy without going through the names of every other stream's (ISO 32000-2:2020, 7.8.2, 7.8.3).
+#[test]
+fn gray_page_renames_are_linear() {
+    let mut options = SaveOptions::default();
+    options.color_space = Some(ColorSpace::Gray);
+    let found = [
+        RENAMED_STREAMS.checked_div(4).unwrap_or_default(),
+        RENAMED_STREAMS,
+    ]
+    .map(|streams| {
+        renamed_file(streams)
+            .map_err(|error| error.to_string())
+            .map(|file| {
+                let mut source = BytesSourceOptions::default();
+                source.bytes = Arc::new(file);
+                allocated(|| -> Result<(), PdfError> {
+                    let document = Document::open(
+                        &Source::from_bytes(&source)?,
+                        None,
+                        &OpenOptions::default(),
+                    )?;
+                    drop(document.save(&dropped()?, None, &options)?);
+                    Ok(())
+                })
+            })
+    });
+    assert!(
+        matches!(
+            &found,
+            [Ok((Ok(()), few)), Ok((Ok(()), many))] if *many <= few.saturating_mul(4).saturating_add(RENAMED_SLACK)
+        ),
+        "outcomes and bytes allocated turning grey a quarter as many streams, then all {found:?}"
+    );
+}
+
+/// The resources of a page holding the `XObject` dictionary entries `listed`, and a `CalRGB` space `CS0` whose Y is its
+/// green (ISO 32000-2:2020, 7.8.3, 8.6.5.3).
+fn named_page(listed: &str) -> Vec<u8> {
+    format!(
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /ColorSpace << /CS0 [/CalRGB << /WhitePoint \
+         [0.9505 1 1.089] /Matrix [0 0 0 1 1 1 0 0 0] >>] >> /XObject << {listed}>> >> >>"
+    )
+    .into_bytes()
+}
+
+/// A file of one page drawing each of `forms` forms in `DeviceRGB`, then in a `CalRGB` space (ISO 32000-2:2020, 7.8.3,
+/// 8.10.1).
+fn many_names_file(forms: usize) -> Made<Vec<u8>> {
+    let (mut listed, mut content) = (String::new(), String::new());
+    for (index, number) in (5_usize..).take(forms).enumerate() {
+        write!(listed, "/F{index} {number} 0 R ")?;
+        writeln!(content, "/DeviceRGB cs /F{index} Do /CS0 cs /F{index} Do")?;
+    }
+    let mut bodies = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>".to_vec(),
+        named_page(&listed),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        )
+        .into_bytes(),
+    ];
+    bodies.extend(iter::repeat_n(NAMED_FORM.to_vec(), forms));
+    assembled(&bodies)
+}
+
+/// A file of one page whose `XObject` dictionary holds a form `Fm` and `keys` names `Fm.0` and up to `keys` - 1 dots
+/// after it, drawing the form in `DeviceRGB`, then `draws` times in a `CalRGB` space (ISO 32000-2:2020, 7.8.3, 8.10.1).
+fn clashing_names_file(keys: usize, draws: usize) -> Made<Vec<u8>> {
+    let mut listed = String::from("/Fm 5 0 R ");
+    for dots in 0..keys {
+        write!(listed, "/Fm.0{} 1 ", ".".repeat(dots))?;
+    }
+    let content = format!("/DeviceRGB cs /Fm Do\n{}", "/CS0 cs /Fm Do\n".repeat(draws));
+    assembled(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>".to_vec(),
+        named_page(&listed),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        )
+        .into_bytes(),
+        NAMED_FORM.to_vec(),
+    ])
+}
+
+/// A file of one page whose `XObject` dictionary names one form `A` and by `names` - 1 more names, each a dot longer,
+/// drawing it by each in `DeviceRGB`, then in a `CalRGB` space (ISO 32000-2:2020, 7.8.3, 8.10.1).
+fn chained_names_file(names: usize) -> Made<Vec<u8>> {
+    let (mut listed, mut content) = (String::new(), String::new());
+    for dots in 0..names {
+        let name = format!("/A{}", ".".repeat(dots));
+        write!(listed, "{name} 5 0 R ")?;
+        writeln!(content, "/DeviceRGB cs {name} Do /CS0 cs {name} Do")?;
+    }
+    assembled(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>".to_vec(),
+        named_page(&listed),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        )
+        .into_bytes(),
+        NAMED_FORM.to_vec(),
+    ])
+}
+
+/// The bytes turning grey `made` allocates, where it works, and how often `name` is in what that writes.
+fn grey_allocated(made: Made<Vec<u8>>, name: &[u8]) -> Made<(usize, usize)> {
+    let mut source = BytesSourceOptions::default();
+    source.bytes = Arc::new(made?);
+    let mut options = SaveOptions::default();
+    options.color_space = Some(ColorSpace::Gray);
+    let (saved, bytes) = allocated(|| -> Result<(), PdfError> {
+        let document =
+            Document::open(&Source::from_bytes(&source)?, None, &OpenOptions::default())?;
+        drop(document.save(&dropped()?, None, &options)?);
+        Ok(())
+    });
+    saved?;
+    let document = Document::open(&Source::from_bytes(&source)?, None, &OpenOptions::default())?;
+    let sink = kept()?;
+    drop(document.save(&sink, None, &options)?);
+    let written = sink.take_bytes()?;
+    let named = written
+        .windows(name.len())
+        .filter(|found| *found == name)
+        .count();
+    Ok((bytes, named))
+}
+
+/// Turning grey [`many_names_file`] of [`NAMED_FORMS`] forms, [`clashing_names_file`] of [`CLASHING`] keys and twice
+/// as many draws, and [`chained_names_file`] of [`CHAINED`] names, the last two growing as the square of their keys,
+/// each allocates at most four times what turning grey one of a quarter as many forms, or half as many keys, draws or
+/// names, does, and [`NAMED_SLACK`] more: the names given forms drawn otherwise read their dictionary once, and its
+/// keys once, not for each (ISO 32000-2:2020, 7.8.3).
+#[test]
+fn gray_renamed_names_are_linear() {
+    let quarter = NAMED_FORMS.checked_div(4).unwrap_or_default();
+    let half = CLASHING.checked_div(2).unwrap_or_default();
+    // Each larger file names a form again: `F0` by a dotted name, `Fm` past its keys, each of `A`'s names by `.0`.
+    let found = [
+        (
+            many_names_file(quarter),
+            many_names_file(NAMED_FORMS),
+            b"/F0.".as_slice(),
+            0,
+        ),
+        (
+            clashing_names_file(half, CLASHING),
+            clashing_names_file(CLASHING, CLASHING.saturating_mul(2)),
+            b"/Fm.0".as_slice(),
+            CLASHING,
+        ),
+        (
+            chained_names_file(CHAINED.checked_div(2).unwrap_or_default()),
+            chained_names_file(CHAINED),
+            b".0 ".as_slice(),
+            CHAINED.saturating_sub(1),
+        ),
+    ]
+    .map(|(few, many, name, keys)| {
+        let measured = (grey_allocated(few, name), grey_allocated(many, name));
+        measured
+            .0
+            .and_then(|one| Ok((one.0, measured.1?, keys)))
+            .map_err(|error| error.to_string())
+    });
+    assert!(
+        found.iter().all(|each| matches!(
+            *each,
+            Ok((few, (many, named), keys))
+                if many <= few.saturating_mul(4).saturating_add(NAMED_SLACK) && named > keys
+        )),
+        "bytes allocated turning grey the smaller files, then the larger, the names it writes and the keys \
+         {found:?}"
+    );
+}
+
+/// A file of one page drawing a Type 3 glyph in [`LEADING_USES`] fill colours, each after its own `Tf`, the font's
+/// dictionary also listing [`LEADING`] objects that refer to its `CharProcs` (ISO 32000-2:2020, 7.3.10, 9.6.4).
+fn leading_file() -> Made<Vec<u8>> {
+    let mut content = String::from("BT\n");
+    for index in 0..LEADING_USES {
+        writeln!(content, "/F1 1 Tf {index} 0 0 rg (a) Tj")?;
+    }
+    content.push_str("ET");
+    let mut array = String::new();
+    for number in (8_usize..).take(LEADING) {
+        write!(array, " {number} 0 R")?;
+    }
+    let mut bodies = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_vec(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
+        format!(
+            "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] /CharProcs 6 0 R \
+             /Encoding << /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [1] /J [{array} ] >>"
+        )
+        .into_bytes(),
+        b"<< /a 7 0 R >>".to_vec(),
+        b"<< /Length 19 >>\nstream\n0 0 d0 0 0 1 1 re f\nendstream".to_vec(),
+    ];
+    bodies.extend(iter::repeat_n(b"<< /X 6 0 R >>".to_vec(), LEADING));
+    assembled(&bodies)
+}
+
+/// A file of one page showing a Type 3 glyph, filling `1 0 0 sc`, after one `Tf` in [`SPACED_USES`] `CalRGB` spaces,
+/// each turning it another grey, the font, given directly where `direct`, else by reference, also holding an array of
+/// [`SPACED_ARRAY`] integers (ISO 32000-2:2020, 8.6.5.3, 9.6.4).
+fn spaced_font_file(direct: bool) -> Made<Vec<u8>> {
+    let mut array = String::new();
+    for index in 0..SPACED_ARRAY {
+        write!(array, " {index}")?;
+    }
+    let (mut spaces, mut content) = (String::new(), String::from("BT /F1 1 Tf\n"));
+    for index in 0..SPACED_USES {
+        let green = index.saturating_add(1);
+        write!(
+            spaces,
+            "/C{index} [/CalRGB << /WhitePoint [0.9505 1 1.089] /Matrix [0 0.{green:04} 0 0 1 0 0 0 1] >>] "
+        )?;
+        writeln!(content, "/C{index} cs (a) Tj")?;
+    }
+    content.push_str("ET");
+    let font = format!(
+        "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] /CharProcs 5 0 R /Encoding \
+         << /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [1] /J [{array} ] >>"
+    );
+    let listed = if direct {
+        font.clone()
+    } else {
+        String::from("7 0 R")
+    };
+    assembled(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>".to_vec(),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 {listed} >> /ColorSpace \
+             << {spaces}>> >> >>"
+        )
+        .into_bytes(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
+        b"<< /a 6 0 R >>".to_vec(),
+        b"<< /Length 28 >>\nstream\n0 0 d0 1 0 0 sc 0 0 1 1 re f\nendstream".to_vec(),
+        font.into_bytes(),
+    ])
+}
+
+/// Turning grey [`leading_file`], and [`spaced_font_file`] with its font given directly and by reference, under
+/// [`LEADING_LIMIT`] fails [`ErrorCode::LimitExceeded`], holding no more than [`LEADING_BOUND`], or [`SPACED_BOUND`],
+/// beyond what a plain save holds: each use copies the objects leading to its glyph, or the font given directly, at their size (ISO
+/// 32000-2:2020, 7.3.10, 9.6.4).
+#[test]
+fn gray_leading_copies_are_bounded() {
+    let mut options = SaveOptions::default();
+    options.color_space = Some(ColorSpace::Gray);
+    for (file, bound) in [
+        (leading_file(), LEADING_BOUND),
+        (spaced_font_file(true), SPACED_BOUND),
+        (spaced_font_file(false), SPACED_BOUND),
+    ] {
+        limited_within(
+            file,
+            LEADING_LIMIT,
+            &options,
+            bound,
+            Err(ErrorCode::LimitExceeded),
+        );
+    }
+}
+
+/// Turning grey [`saved_choices_file`] under a decoded limit of [`CHOSEN_LIMIT`] works, holding no more than
+/// [`CHOSEN_BOUND`] beyond what a plain save holds: each state saved shares the names chosen (ISO 32000-2:2020, 8.4.2).
+#[test]
+fn gray_saved_choices_are_bounded() {
+    let mut options = SaveOptions::default();
+    options.color_space = Some(ColorSpace::Gray);
+    limited_within(
+        saved_choices_file(),
+        CHOSEN_LIMIT,
+        &options,
+        CHOSEN_BOUND,
+        Ok(()),
     );
 }
 
@@ -5457,6 +5871,37 @@ fn gray_function_limits_within_render() {
             plain.2
         );
     }
+}
+
+/// Under [`PER_USE_LIMIT`], where a render of [`contents_file`] of one page drawing [`PER_USE_STREAMS`] distinct
+/// streams and a plain save work, a Gray save works too, holding no more than [`PER_USE_BOUND`] beyond what the render and
+/// the plain save hold (ISO 32000-2:2020, 7.8.2, 10.4.2.2).
+#[test]
+fn gray_per_use_limits_within_render() {
+    let made = contents_file(1, PER_USE_STREAMS);
+    assert!(made.is_ok(), "made {made:?}");
+    let file = made.unwrap_or_default();
+    let drawn = function_drawn(&file, PER_USE_LIMIT);
+    let plain = function_saved(&file, PER_USE_LIMIT, &SaveOptions::default());
+    let mut options = SaveOptions::default();
+    options.color_space = Some(ColorSpace::Gray);
+    let grey = function_saved(&file, PER_USE_LIMIT, &options);
+    assert_eq!(
+        (drawn.0, plain.0, grey.0),
+        (Ok(()), Ok(()), Ok(())),
+        "render, plain and Gray save"
+    );
+    let held = drawn
+        .2
+        .saturating_add(plain.2)
+        .saturating_add(PER_USE_BOUND);
+    assert!(
+        (1..=held).contains(&grey.2),
+        "peaks {} bytes, past {held}: a render's {}, a plain save's {}",
+        grey.2,
+        drawn.2,
+        plain.2
+    );
 }
 
 /// Under [`MESH_LIMIT`], where a render of each of [`MESH_FILES`] and a plain save work, a Gray save works too, making

@@ -1044,10 +1044,34 @@ render_bytes	tests/corpus/optimize/gray-real-sides.pdf	saved	color_space=Gray	gr
 render_file	tests/corpus/optimize/gray-real-sides.pdf	saved	color_space=Gray	grey~2
 render_bytes	tests/corpus/optimize/gray-real-sides.pdf	saved	color_space=Gray	image_quality=75	grey~2
 render_file	tests/corpus/optimize/gray-real-sides.pdf	saved	color_space=Gray	image_quality=75	grey~2
-# 8.6.5.6, 10.4.2.2: an RGB image and an RGB shading drawn first on page 1, of no Default spaces, then on page 2
-#   under a DefaultRGB CalRGB whose Y is its green, covered there by white, take the grey of DeviceRGB, as first drawn
+# 8.6.5.6, 10.4.2.2: an RGB image and an RGB shading drawn on page 1, of no Default spaces, then on page 2 under a
+#   DefaultRGB CalRGB whose Y is its green, covered there by white, turn grey
 render_bytes	tests/corpus/optimize/gray-default-first.pdf	saved	color_space=Gray	grey~2
 render_file	tests/corpus/optimize/gray-default-first.pdf	saved	color_space=Gray	grey~2
+# 8.6.5.6, 8.10.1, 9.6.4, 11.6.5.2, 12.5.5, 10.4.2.2: color_space=Gray turns grey each use of what gray-per-use.pdf
+#   draws on page 1, of no Default spaces, and page 2, under a DefaultRGB CalRGB whose Y is its green, through shared
+#   resource dictionaries: a form, a luminosity soft mask's group, a Type 3 glyph and an annotation appearance, each
+#   filling blue in the page's spaces; an RGB image, an axial shading and a shading pattern; and a form filling by sc in
+#   the space its caller chose, DeviceRGB or that CalRGB, both on page 1
+render_bytes	tests/corpus/optimize/gray-per-use.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-per-use.pdf	saved	color_space=Gray	grey~2
+# 8.6.5.6, 8.7.3.3, 9.6.4, 10.4.2.2: under strict, color_space=Gray turns grey a glyph of a Type 3 font given directly,
+#   whose own Resources hold a DefaultRGB DeviceN that renders grey, filling with a shading pattern the page chose, in
+#   DeviceRGB over [0 1]: of N 1 on page 1, N 0.5 on page 2 (7.10.3)
+render_bytes	tests/corpus/optimize/gray-per-use-type3.pdf	saved	strict	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-per-use-type3.pdf	saved	strict	color_space=Gray	grey~2
+# 8.6.5.6, 9.3.1, 9.6.4, 10.4.2.2: color_space=Gray turns grey each glyph gray-per-use-shows.pdf shows after one Tf,
+#   its Type 3 glyph filling 1 0 0 sc in the space the page chose: DeviceRGB, then a CalRGB whose Y is its green
+render_bytes	tests/corpus/optimize/gray-per-use-shows.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-per-use-shows.pdf	saved	color_space=Gray	grey~2
+# 8.4.2, 9.3.1, 9.6.4, 10.4.2.2: and gray-per-use-shows-size.pdf's at the size it shows at: on page 1 after a Tf of
+#   another size within q and Q, on page 2 in its second content stream, after the first's Tf (7.8.2)
+render_bytes	tests/corpus/optimize/gray-per-use-shows-size.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-per-use-shows-size.pdf	saved	color_space=Gray	grey~2
+# 7.8.2, 9.3.1, 9.6.4, 10.4.2.2: and gray-per-use-shows-refused.pdf's in the font F2 set before a Tf of F1 the
+#   renderer refuses for its size, a name
+render_bytes	tests/corpus/optimize/gray-per-use-shows-refused.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-per-use-shows-refused.pdf	saved	color_space=Gray	grey~2
 # 11.6.5.3, 8.6.6.4, 10.4.2.2: two identical soft masks of Matte [0.2], a DeviceGray image's and a Separation
 #   image's, merged or not, each unblend their own image by the matte colour in its space
 render_bytes	tests/corpus/optimize/gray-matte-shared.pdf	saved	color_space=Gray	grey~2
