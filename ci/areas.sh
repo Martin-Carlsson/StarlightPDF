@@ -40,8 +40,8 @@ while IFS= read -r path || [ -n "${path}" ]; do
     ci/workflows.sh) select_areas workflows ;;
     ci/shellcheck.sh) select_areas shell workflows ;;
     ci/fuzz.sh) select_areas fuzz fuzz-files fuzz-render fuzz-save ;;
-    ci/lints.sh) select_areas core javascript python ;;
-    ci/check.sh | .github/workflows/ci.yml)
+    ci/lints.sh) select_areas core fuzz javascript python ;;
+    ci/check.sh | ci/setup.sh | .github/workflows/ci.yml)
       for a in ${areas}; do select_areas "${a}"; done
       ;;
     ci/check/*.sh)
@@ -51,7 +51,6 @@ while IFS= read -r path || [ -n "${path}" ]; do
       done
       ;;
     Cargo.lock) select_areas advisories audits core dependencies dependency-licenses fuzz fuzz-files fuzz-render fuzz-save javascript python website ;;
-    ci/setup.sh) select_areas advisories audits dependencies dependency-licenses fuzz fuzz-files fuzz-render fuzz-save javascript website ;;
     deny.toml) select_areas advisories dependency-licenses website-dependencies ;;
     supply-chain/*) select_areas audits ;;
     bindings/javascript/Cargo.toml | bindings/javascript/package.json | bindings/javascript/tsconfig.json | bindings/javascript/lib/* | bindings/javascript/node.d.ts | bindings/javascript/src/* | bindings/javascript/tests/api.mts | bindings/javascript/tests/harness.mts) select_areas javascript website ;;

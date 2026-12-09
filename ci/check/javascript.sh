@@ -11,14 +11,14 @@ node -e 'if (parseInt(process.versions.node, 10) < 24) process.exit(1)' || {
 }
 sh ci/lints.sh
 # Prettier: the standard formatter; large to write here.
-npx -y prettier@3.10.1 --check bindings/javascript
+npx --offline -y prettier@3.10.1 --check bindings/javascript
 cargo fmt --check -p starlightpdf-javascript
 cargo clippy --all-targets --locked --target wasm32-unknown-unknown -p starlightpdf-javascript
 cargo clippy --all-targets --locked --no-default-features --target wasm32-unknown-unknown -p starlightpdf-javascript
 RUSTDOCFLAGS='-D warnings' cargo doc --no-deps --locked --target wasm32-unknown-unknown -p starlightpdf-javascript
 out=target/javascript
 sh ci/wasm-package.sh "${out}"
-npx -y -p typescript@7.0.2 tsc -p bindings/javascript/tests
+npx --offline -y -p typescript@7.0.2 tsc -p bindings/javascript/tests
 version=$(cargo pkgid -p starlightpdf-javascript)
 (cd "${out}/package" && npm pkg set "version=${version##*[#@]}" && npm pack --pack-destination ..)
 node --test --test-reporter=tap bindings/javascript/tests/*.test.mts

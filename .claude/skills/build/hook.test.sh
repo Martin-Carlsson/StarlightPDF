@@ -1491,6 +1491,33 @@ sh "${hook}" check all >/dev/null 2>&1 || good=0
 tool_says 2 'hook.sh check all' Bash "${create}"
 expect -n "tool: gh pr create refused until every check ran uncached" test "${good}" -eq 1
 
+# Tool: opening the pull request waits until every area ci/areas.sh selects for the diff passed on the current files.
+# Stubs on main: areas.sh selects a and b for any path; area a passes, b only with area.ok; check.sh logs each area and CHANGED.
+good=1
+pr_base
+mkdir -p "${proj}/ci"
+echo 'grep -q . && echo a && echo b' >"${proj}/ci/areas.sh"
+echo ':' >"${proj}/ci/setup.sh"
+cat >"${proj}/ci/check.sh" <<END
+printf '%s %s\n' "\$1" "\${CHANGED:-}" >>"${tmp}/area.log"
+[ "\$1" = a ] || [ -f "${tmp}/area.ok" ]
+END
+commit areas
+git -C "${proj}" push -q origin HEAD:main
+git -C "${proj}" fetch -q origin main
+echo x >"${proj}/core/x.rs"
+sh "${hook}" check all >/dev/null 2>&1 || true
+grep -q '^b .*core/x\.rs' "${tmp}/area.log" 2>/dev/null || good=0
+tool_says 2 '' Bash "${create}"
+: >"${tmp}/area.ok"
+sh "${hook}" check all >/dev/null 2>&1 || good=0
+tool_says 0 '' Bash "${create}"
+echo y >>"${proj}/core/x.rs"
+tool_says 2 '' Bash "${create}"
+sh "${hook}" check all >/dev/null 2>&1 || good=0
+tool_says 0 '' Bash "${create}"
+expect -n "tool: gh pr create refused until every selected area passed" test "${good}" -eq 1
+
 # Check: files both the build and main changed since their merge base fail it.
 # main_changes FILE...: on origin, main appends a line to each FILE.
 main_changes() {

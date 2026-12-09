@@ -489,6 +489,13 @@ if [ "$1" = check ]; then
   if [ "${now}" != "${base}" ]; then
     echo 'sh .claude/mods/typecheck.sh' >>"${tmp}/checks"
   fi
+  # check all also runs each area ci/areas.sh selects for the build's diff, as CI does.
+  if [ -n "${all}" ] && [ -f ci/areas.sh ]; then
+    CHANGED=$(git -c core.quotePath=false diff --name-only --no-renames "${m:-${e}}" "${w}")
+    export CHANGED
+    printf '%s\n' "${CHANGED}" | sh ci/areas.sh >"${tmp}/areas"
+    sed 's|.*|sh ci/setup.sh & \&\& sh ci/check.sh &|' "${tmp}/areas" >>"${tmp}/checks"
+  fi
   while IFS= read -r cmd; do
     shared "${cmd}"
   done <"${tmp}/checks" >"${tmp}/suites"
@@ -545,6 +552,8 @@ if [ "$1" = check ]; then
   done <"${tmp}/checks"
   b=${m:-${e}}
   pre=${w}
+  # uncached: every check ran uncached and passed on these files.
+  if [ -z "${failures}" ] && { [ -z "${hit}" ] || grep -qxF "uncached ${pre}" "${ran}" 2>/dev/null; }; then echo "uncached ${pre}" >>"${tmp}/ran"; fi
   w=$(tree)
   git diff --name-only --no-renames "${b}" origin/main | LC_ALL=C sort >"${tmp}/main"
   git diff --name-only --no-renames "${b}" "${w}" | LC_ALL=C sort >"${tmp}/build"
@@ -552,7 +561,6 @@ if [ "$1" = check ]; then
   if grep . "${tmp}/both" >>"${results}.tmp"; then failures=1; fi
   cat "${results}.tmp"
   echo "tree ${w}" >>"${results}.tmp"
-  if [ -z "${hit}" ] || grep -qxF "uncached ${pre}" "${ran}" 2>/dev/null; then echo "uncached ${pre}" >>"${tmp}/ran"; fi
   mv "${tmp}/ran" "${ran}"
   mv "${results}.tmp" "${results}"
   [ -z "${failures}" ]
@@ -634,7 +642,7 @@ if [ "$1" = tool ]; then
     *'gh pr create'* | *'gh pr new'*)
       w=$(tree)
       if ! grep -qxF "uncached ${w}" "${ran}" 2>/dev/null; then
-        echo 'build: every check must run uncached on the current files first: sh .claude/skills/build/hook.sh check all' >&2
+        echo 'build: every check and selected area must pass uncached on the current files first: sh .claude/skills/build/hook.sh check all' >&2
         exit 2
       fi
       ;;

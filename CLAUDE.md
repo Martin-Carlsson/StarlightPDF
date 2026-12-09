@@ -1,6 +1,6 @@
 # Rules
 
-1. **Dependencies only for a strong reason.** Any crate, the core included, and build, test and CI tooling may use a dependency when writing it here would be large or risky to get wrong, or it is the standard tool for the job. It must have a permissive license (except shellcheck, GPL-3.0, which CI only runs) and pass the checks: license allow list in `deny.toml`, a reason comment in the manifest, a source audit in `supply-chain/`, no advisories. The website (`website/`, npm) has its own rule: exact versions, a lockfile, `deny.toml`'s license list, an advisory check and a README row with a reason per direct dependency, but no source audit per version. Exceptions by package name: `lightningcss` and its platform packages (MPL-2.0), `@img/sharp-*` (LGPL-3.0-or-later), `graceful-fs` (BlueOak-1.0.0), `@speed-highlight/core` (CC0-1.0). Otherwise write it or ask.
+1. **Dependencies only for a strong reason.** Any crate, the core included, and build, test and CI tooling may use a dependency when writing it here would be large or risky to get wrong, or it is the standard tool for the job. It must have a permissive license (except shellcheck, GPL-3.0, and mypy's dependencies, which checks only run, never ship) and pass the checks: license allow list in `deny.toml`, a reason comment in the manifest, a source audit in `supply-chain/`, no advisories. The website (`website/`, npm) has its own rule: exact versions, a lockfile, `deny.toml`'s license list, an advisory check and a README row with a reason per direct dependency, but no source audit per version. Exceptions by package name: `lightningcss` and its platform packages (MPL-2.0), `@img/sharp-*` (LGPL-3.0-or-later), `graceful-fs` (BlueOak-1.0.0), `@speed-highlight/core` (CC0-1.0). Otherwise write it or ask.
 2. **Strictest settings, always.** Enable every compiler and linter check at its strictest level. Warnings are errors. Never disable, suppress or weaken a check to make code pass.
 3. **Shortest text, always.** Answer the user with as little text as possible. The same goes for code comments and documentation.
 
@@ -35,7 +35,7 @@ _Avoid_: {rejected synonyms}
 - **Round-trip.** Whatever the library writes, it must read back with the same content.
 - **Corpus.** Valid and malformed test files live in `tests/corpus/`. Every file is made by this project; never add a file created by someone else.
 - **Independent expectations.** Expected values come from a standard or from reasoning that shares no code with the library; never copy them from its output.
-- **Fuzz every parser.** Untrusted input must never crash, hang or exhaust memory. Every finding becomes a corpus file.
+- **Fuzz every parser.** Untrusted input must never crash, hang or exhaust memory. Each corpus file replays in under 1 s, with no allocation over 256 MB and at most 2048 MB resident. Every finding becomes a corpus file.
 - **Deterministic.** No network, clock, randomness or dependence on test order.
 - **One conformance suite.** Shared cases are data files that every language binding runs.
 - **Never weaken a test.** Don't skip, loosen or delete a test to make it pass; fix the code.

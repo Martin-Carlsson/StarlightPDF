@@ -29,6 +29,10 @@ fi
 if printf '%s\n' "${changed}" | grep -qxF -e tests/ci/test_areas.py -e ci/areas.sh -e ci/check.sh -e ci/check/licenses.sh; then
   "${PY}" -W error -X dev -bb -m unittest discover -s tests/ci -p test_areas.py
 fi
-if printf '%s\n' "${changed}" | grep -qxF -e tests/ci/test_website_dependencies.py -e ci/website-dependencies.py -e ci/check/website-dependencies.sh -e ci/check.sh -e ci/check/licenses.sh; then
+if printf '%s\n' "${changed}" | grep -qxF -e tests/ci/test_website_dependencies.py -e ci/website-dependencies.py -e ci/check/website-dependencies.sh -e ci/setup.sh -e ci/check.sh -e ci/check/licenses.sh; then
   "${PY}" -W error -X dev -bb -m unittest discover -s tests/ci -p test_website_dependencies.py
+fi
+if printf '%s\n' "${changed}" | grep -qxF -e tests/ci/test_fuzz.py -e ci/fuzz.sh -e ci/check.sh -e ci/check/licenses.sh ||
+  printf '%s\n' "${changed}" | grep -q '^ci/check/fuzz.*\.sh$'; then
+  "${PY}" -W error -X dev -bb -m unittest discover -s tests/ci -p test_fuzz.py
 fi

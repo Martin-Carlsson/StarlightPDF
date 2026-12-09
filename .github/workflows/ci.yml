@@ -15,6 +15,7 @@ jobs:
   changes:
     name: Find the areas to check
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       areas: ${{ steps.areas.outputs.areas }}
       changed: ${{ steps.areas.outputs.changed }}
@@ -89,6 +90,7 @@ jobs:
           - { os: macos-latest, area: website-dependencies }
           - { os: windows-latest, area: website-dependencies }
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
     env:
       AREA: ${{ matrix.area }}
       # Only licenses reads it; in every job's environment it would pass Windows' limit.
@@ -100,18 +102,33 @@ jobs:
           git config core.autocrlf false
           git fetch -q --depth=2 "${URL}" "${GITHUB_SHA}"
           git checkout -q --detach FETCH_HEAD
-      - name: Install Rust
-        if: contains(fromJSON('["core","python","javascript","advisories","audits","dependency-licenses","dependencies","fuzz","fuzz-files","fuzz-render","fuzz-save","website"]'), matrix.area)
-        run: rustup toolchain install --no-self-update
       - name: Install the area's tools
         run: sh ci/setup.sh "${AREA}"
-      - name: Run the checks
-        run: sh ci/check.sh "${AREA}"
+      - name: Run the checks without network, on Linux and macOS
+        env:
+          OS: ${{ matrix.os }}
+        run: |
+          trap 'echo "::notice::${AREA} on ${OS}: ${SECONDS} s"' EXIT
+          case ${RUNNER_OS} in
+            Linux)
+              # Ubuntu restricts user namespaces. Loopback up for local servers, then as this user again.
+              sudo sysctl -qw kernel.apparmor_restrict_unprivileged_userns=0
+              uid=$(id -u)
+              gid=$(id -g)
+              unshare -rn sh -c "ip link set lo up && exec unshare --map-user=${uid} --map-group=${gid} sh ci/check.sh ${AREA}"
+              ;;
+            macOS)
+              sandbox-exec -p '(version 1)(allow default)(deny network-outbound (remote ip "*:*"))(allow network-outbound (remote ip "localhost:*"))' \
+                sh ci/check.sh "${AREA}"
+              ;;
+            *) sh ci/check.sh "${AREA}" ;;
+          esac
   ci:
     name: All checks pass
     needs: [changes, check]
     if: always()
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     env:
       CHANGES: ${{ needs.changes.result }}
       CHECK: ${{ needs.check.result }}
@@ -127,6 +144,7 @@ jobs:
     needs: [changes, check]
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       tagged: ${{ steps.tag.outputs.tagged }}
     permissions:
@@ -154,6 +172,7 @@ jobs:
     needs: [check, tag]
     if: needs.tag.outputs.tagged == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Check out
         run: |
@@ -161,8 +180,6 @@ jobs:
           git config core.autocrlf false
           git fetch -q --depth=2 "${URL}" "${GITHUB_SHA}"
           git checkout -q --detach FETCH_HEAD
-      - name: Install Rust
-        run: rustup toolchain install --no-self-update
       - name: Install the website's tools
         run: sh ci/setup.sh website
       - name: Build the website
@@ -178,6 +195,7 @@ jobs:
     needs: [changes, check, deploy]
     if: failure() && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       issues: write
     env:

@@ -14,7 +14,10 @@ mkdir "${seeds}"
 for dir in tests/corpus/*/; do
   case ${dir} in
     tests/corpus/optimize/) ;;
-    tests/corpus/render/) cp tests/corpus/render/*.png tests/corpus/render/*.jpg "${seeds}" ;;
+    tests/corpus/render/)
+      mkdir "${seeds}/render"
+      cp tests/corpus/render/*.png tests/corpus/render/*.jpg "${seeds}/render"
+      ;;
     *) cp -R "${dir%/}" "${seeds}" ;;
   esac
 done

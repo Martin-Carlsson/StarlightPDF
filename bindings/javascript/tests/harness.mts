@@ -31,9 +31,10 @@ const TYPES = new Map([
   [".wasm", "application/wasm"],
 ]);
 
-/** Chrome's switches: headless, and no network or prompts of its own. */
+/** Chrome's switches: headless, and no network or prompts of its own; no sandbox of its own, which cannot start inside the checks' network sandbox. */
 export const SWITCHES = [
   "--headless=new",
+  "--no-sandbox",
   "--no-first-run",
   "--no-default-browser-check",
   "--disable-background-networking",

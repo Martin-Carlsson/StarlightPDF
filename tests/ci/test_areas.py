@@ -168,20 +168,13 @@ class AreasTest(unittest.TestCase):
                 "licenses",
                 "shell",
             },
-            "ci/lints.sh": {"core", "javascript", "licenses", "python", "shell"},
-            "ci/setup.sh": {
-                "advisories",
-                "audits",
-                "dependencies",
-                "dependency-licenses",
+            "ci/lints.sh": {
+                "core",
                 "fuzz",
-                "fuzz-files",
-                "fuzz-render",
-                "fuzz-save",
                 "javascript",
                 "licenses",
+                "python",
                 "shell",
-                "website",
             },
             "ci/new.sh": {"core", "javascript", "licenses", "python", "shell"},
             "ci/check/removed.sh": {"licenses", "shell"},
@@ -194,7 +187,7 @@ class AreasTest(unittest.TestCase):
 
     def test_all(self) -> None:
         """CI's own files select every accepted area."""
-        for path in ("ci/check.sh", ".github/workflows/ci.yml"):
+        for path in ("ci/check.sh", "ci/setup.sh", ".github/workflows/ci.yml"):
             with self.subTest(path=path):
                 self.assertEqual(self.accepted(), areas(path))
 
@@ -203,7 +196,7 @@ class AreasTest(unittest.TestCase):
         paths = subprocess.run(
             ["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True
         ).stdout.split("\n")
-        own = {"", "ci/check.sh", ".github/workflows/ci.yml"}
+        own = {"", "ci/check.sh", "ci/setup.sh", ".github/workflows/ci.yml"}
         others = (p for p in paths if p not in own and not p.startswith("ci/check/"))
         self.assertEqual(self.accepted(), areas(*others))
 
