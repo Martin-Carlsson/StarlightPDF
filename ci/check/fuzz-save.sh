@@ -12,7 +12,7 @@ runs=1783
 if [ "${shard}" = 1 ]; then runs=1784; fi
 tmp=$(mktemp -d)
 trap 'rm -rf "${tmp}"' EXIT
-find tests/corpus -type f ! -path 'tests/corpus/render/*' | LC_ALL=C sort | awk -v k="${shard}" 'NR % 3 == k % 3' >"${tmp}/files"
+find tests/corpus -type f -path 'tests/corpus/*/*' ! -path 'tests/corpus/render/*' | LC_ALL=C sort | awk -v k="${shard}" 'NR % 3 == k % 3' >"${tmp}/files"
 while IFS= read -r file; do
   seed=${tmp}/seeds/${file#tests/corpus/}
   mkdir -p "${seed%/*}"

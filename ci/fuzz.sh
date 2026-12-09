@@ -10,8 +10,7 @@ trap 'rm -rf "${tmp}"' EXIT
 # A count of runs per target, corpus included, not a time; each area within CI's 10 minutes.
 seeds=$1
 shift
-find "${seeds}" -type f >"${tmp}/found"
-files=$(sort "${tmp}/found")
+find "${seeds}" -type f | sort >"${tmp}/files"
 # Corpus blobs on origin/main, which CI's shallow checkout lacks.
 if git rev-parse -q --verify origin/main >/dev/null; then
   git ls-tree -r origin/main -- tests/corpus | awk '{ print $3 }' >"${tmp}/main"
@@ -20,7 +19,7 @@ fi
 replay() {
   target=$1
   set --
-  for seed in ${files}; do set -- "$@" "${seed}"; done
+  while IFS= read -r seed; do set -- "$@" "${seed}"; done <"${tmp}/files"
   if ! cargo "+${nightly}" fuzz run "${target}" "$@" -- -timeout=5 -malloc_limit_mb=256 >"${tmp}/replay" 2>&1; then
     tail -n 30 "${tmp}/replay" >&2
     # The seed last run.
@@ -35,8 +34,11 @@ replay() {
   fi
   # Each seed's time; one new or changed since origin/main fails past 1 s.
   slow=0
-  sed -n 's/^Executed \(.*\) in \([0-9]*\) ms$/\1 \2/p' "${tmp}/replay" >"${tmp}/times"
-  while read -r seed ms; do
+  # "ms path", so a path's spaces stay in seed.
+  sed -n 's/^Executed \(.*\) in \([0-9]*\) ms$/\2 \1/p' "${tmp}/replay" >"${tmp}/times"
+  while IFS= read -r line; do
+    ms=${line%% *}
+    seed=${line#* }
     file=tests/corpus/${seed#"${seeds}"/}
     echo "${target}: ${file} ${ms} ms"
     [ "${ms}" -gt 1000 ] && [ -f "${tmp}/main" ] || continue

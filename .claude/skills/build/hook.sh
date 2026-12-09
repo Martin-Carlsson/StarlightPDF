@@ -4,9 +4,9 @@
 #       Gives way once after 30 refusals with no check run in between.
 #       Passes, uncounted, while its input lists a running or pending subagent, and while paused.
 # 72 hours without the user pause the build: the state reads status: paused.
-# tool: refuse tool calls while paused, Bash calls running gh pr merge or hook.sh prompt, and gh pr create or new until check all ran on the current files.
+# tool: refuse tool calls while paused, Bash calls running gh pr merge or hook.sh prompt, and gh pr create or new until check all passed on the current files.
 # prompt: on a user prompt (UserPromptSubmit JSON on stdin; a task notification is not one), restart the clock and end a pause.
-# check [all]: refuse while another check runs; else fetch origin main, run every check, and the mods type-check if mods changed; fail each file main also changed since the merge base; record the results. Only this mode runs the state file's commands.
+# check [all]: refuse while another check runs; else fetch origin main, run every check (with all, also each area ci/areas.sh selects), and the mods type-check if mods changed; fail each file main also changed since the merge base; record the results. Only this mode runs the state file's commands.
 #       Without all, a check whose files after "# inputs: " (all if none) are unchanged since its last run keeps its result, unless another in its group reruns.
 # reviewed: record a clean review of the current files.
 # tree: print the current files' hash; git diff HASH shows what changed since.
@@ -491,10 +491,12 @@ if [ "$1" = check ]; then
   fi
   # check all also runs each area ci/areas.sh selects for the build's diff, as CI does.
   if [ -n "${all}" ] && [ -f ci/areas.sh ]; then
-    CHANGED=$(git -c core.quotePath=false diff --name-only --no-renames "${m:-${e}}" "${w}")
-    export CHANGED
-    printf '%s\n' "${CHANGED}" | sh ci/areas.sh >"${tmp}/areas"
-    sed 's|.*|sh ci/setup.sh & \&\& sh ci/check.sh &|' "${tmp}/areas" >>"${tmp}/checks"
+    changed=$(git -c core.quotePath=false diff --name-only --no-renames "${m:-${e}}" "${w}")
+    printf '%s\n' "${changed}" | sh ci/areas.sh >"${tmp}/areas"
+    if [ -s "${tmp}/areas" ]; then
+      paste -s -d ' ' "${tmp}/areas" | sed 's|^|sh ci/setup.sh |' >>"${tmp}/checks"
+      sed 's|^|sh ci/check.sh |' "${tmp}/areas" >>"${tmp}/checks"
+    fi
   fi
   while IFS= read -r cmd; do
     shared "${cmd}"
@@ -518,7 +520,6 @@ if [ "$1" = check ]; then
   while IFS= read -r cmd; do
     stale "${cmd}"
   done <"${tmp}/checks" >"${tmp}/stale"
-  hit=
   while IFS= read -r cmd; do
     suite=$(shared "${cmd}")
     printf '%s %s\n' "${w}" "${cmd}" >>"${tmp}/ran"
@@ -529,7 +530,6 @@ if [ "$1" = check ]; then
         failures=1
       fi
       printf '%s %s\n' "${r}" "${cmd}" >>"${results}.tmp"
-      hit=1
       continue
     fi
     same=0
@@ -543,7 +543,11 @@ if [ "$1" = check ]; then
       run=${cmd}
       in=/dev/null
     fi
-    if sh -c "${run}" <"${in}" >/dev/null 2>&1; then
+    # An area's check gets the build's changed paths, as in CI.
+    if case ${all}${cmd} in
+      1'sh ci/check.sh '*) CHANGED=${changed:-} sh -c "${run}" ;;
+      *) sh -c "${run}" ;;
+    esac <"${in}" >/dev/null 2>&1; then
       printf 'pass %s\n' "${cmd}" >>"${results}.tmp"
     else
       printf 'fail %s\n' "${cmd}" >>"${results}.tmp"
@@ -552,13 +556,13 @@ if [ "$1" = check ]; then
   done <"${tmp}/checks"
   b=${m:-${e}}
   pre=${w}
-  # uncached: every check ran uncached and passed on these files.
-  if [ -z "${failures}" ] && { [ -z "${hit}" ] || grep -qxF "uncached ${pre}" "${ran}" 2>/dev/null; }; then echo "uncached ${pre}" >>"${tmp}/ran"; fi
   w=$(tree)
   git diff --name-only --no-renames "${b}" origin/main | LC_ALL=C sort >"${tmp}/main"
   git diff --name-only --no-renames "${b}" "${w}" | LC_ALL=C sort >"${tmp}/build"
   LC_ALL=C comm -12 "${tmp}/main" "${tmp}/build" | sed 's/^/fail merge origin\/main, which also changed /' >"${tmp}/both"
   if grep . "${tmp}/both" >>"${results}.tmp"; then failures=1; fi
+  # uncached: check all passed on these files.
+  if [ -z "${failures}" ] && { [ -n "${all}" ] || grep -qxF "uncached ${pre}" "${ran}" 2>/dev/null; }; then echo "uncached ${pre}" >>"${tmp}/ran"; fi
   cat "${results}.tmp"
   echo "tree ${w}" >>"${results}.tmp"
   mv "${tmp}/ran" "${ran}"

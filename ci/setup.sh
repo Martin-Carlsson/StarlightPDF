@@ -60,6 +60,18 @@ tool() {
   esac
 }
 
+# Runs the first Python at 3.11 or newer with arguments $@.
+py() {
+  for p in python3 python; do
+    if "${p}" -c 'import sys; sys.exit(sys.version_info < (3, 11))' >/dev/null 2>&1; then
+      "${p}" "$@"
+      return
+    fi
+  done
+  echo 'Python 3.11 or newer not found' >&2
+  exit 1
+}
+
 # Every npm package, by exact version, a check runs with npx --offline.
 npx_cache() {
   for p; do npx -y -p "${p}" -c "exit 0" </dev/null; done
@@ -138,9 +150,7 @@ for area; do
       ;;
     mods) npx_cache prettier@3.10.1 ;;
     python)
-      # The check's Python: the first at 3.11 or newer.
-      for py in python3 python; do "${py}" -c 'import sys; sys.exit(sys.version_info < (3, 11))' >/dev/null 2>&1 && break; done
-      "${py}" -m pip download -q -d target/python --require-hashes --only-binary :all: -r bindings/python/requirements-dev.txt
+      py -m pip download -q -d target/python --require-hashes --only-binary :all: -r bindings/python/requirements-dev.txt
       ;;
     ruff)
       tool ruff \

@@ -86,9 +86,8 @@ def fuzz(branch: dict[str, str]) -> tuple[int, str, dict[str, str]]:
     with tempfile.TemporaryDirectory() as tmp:
         bin_dir = pathlib.Path(tmp) / "bin"
         bin_dir.mkdir()
-        for name, text in {"cargo": CARGO, "rustup": "#!/bin/sh\n"}.items():
-            (bin_dir / name).write_text(text)
-            (bin_dir / name).chmod(0o755)
+        (bin_dir / "cargo").write_text(CARGO)
+        (bin_dir / "cargo").chmod(0o755)
         write(pathlib.Path(tmp), {"main.sh": MAIN_SH, "work.sh": WORK_SH})
         root = pathlib.Path(tmp) / "repo"
         for name in filter(None, ci):
@@ -122,7 +121,7 @@ class Fuzz(unittest.TestCase):
         self.assertTrue(any(name in line and ms in line for line in lines), out)
 
     def test_replay_prints_each_seed_time(self) -> None:
-        """Each seed's replay time is printed with its name."""
+        """Each seed's replay time is printed; an unchanged file may exceed 1 s."""
         code, out, corpus = fuzz({"tests/corpus/gamma/added": "905"})
         self.assertEqual(code, 0, out)
         for name, ms in corpus.items():
@@ -134,18 +133,13 @@ class Fuzz(unittest.TestCase):
         cases = {
             "new": ("tests/corpus/gamma/added", "1500"),
             "changed": ("tests/corpus/beta/edited", "1700"),
+            "spaced": ("tests/corpus/gamma/an added", "1500"),
         }
         for case, (name, ms) in cases.items():
             with self.subTest(case):
                 code, out, _ = fuzz({name: ms})
                 self.assertNotEqual(code, 0, out)
                 self.assert_named(out, name, ms)
-
-    def test_slow_unchanged_file_passes(self) -> None:
-        """A corpus file unchanged from origin/main may replay over 1 s."""
-        code, out, _ = fuzz({"tests/corpus/gamma/added": "905"})
-        self.assertEqual(code, 0, out)
-        self.assert_named(out, "tests/corpus/alpha/slow", "1600")
 
 
 if __name__ == "__main__":
