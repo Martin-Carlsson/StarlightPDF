@@ -4,7 +4,7 @@ set -eu
 
 areas='core memory memory-pages python javascript javascript-main-thread javascript-node javascript-worker website
   advisories audits dependency-licenses licenses dependencies fuzz fuzz-files fuzz-fonts fuzz-structure fuzz-redact
-  fuzz-render fuzz-shading fuzz-save fuzz-save-optimize workflows hook mods ruff shell website-dependencies
+  fuzz-render fuzz-shading fuzz-save fuzz-save-2 fuzz-save-3 workflows hook mods ruff shell website-dependencies
   website-advisories'
 ok=
 for a in ${areas}; do

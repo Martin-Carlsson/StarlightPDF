@@ -12,7 +12,8 @@ FUZZ = {
     "fuzz-redact",
     "fuzz-render",
     "fuzz-save",
-    "fuzz-save-optimize",
+    "fuzz-save-2",
+    "fuzz-save-3",
     "fuzz-shading",
     "fuzz-structure",
 }
@@ -221,7 +222,13 @@ class AreasTest(unittest.TestCase):
         render = areas("tests/corpus/render/text-cff.pdf")
         corpus = {"fuzz", "fuzz-fonts", "fuzz-redact", "fuzz-render", "fuzz-shading"}
         self.assertLessEqual({*corpus, "licenses"}, render)
-        files = {"fuzz-files", "fuzz-save", "fuzz-save-optimize", "fuzz-structure"}
+        files = {
+            "fuzz-files",
+            "fuzz-structure",
+            "fuzz-save",
+            "fuzz-save-2",
+            "fuzz-save-3",
+        }
         self.assertEqual(set(), files & render)
 
     def test_licenses_alone(self) -> None:
