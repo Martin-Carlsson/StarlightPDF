@@ -1,14 +1,21 @@
 #!/bin/sh
-# Hooks for the build skill. Usage: hook.sh stop|tool|check|ready|next|start N|merge|copy|unneeded CMD
-# stop: refuse until every check passes on the current files, a PR is recorded, its CI is green but for a code scanning alert, a comment is recorded and merge has run on the current head and, for the first three heads behind main, found it up to date.
+# Hooks for the build skill. Usage: hook.sh stop|tool|prompt|check|reviewed|tree|ci|ready|next|start N|merge|copy|unneeded CMD
+# stop: refuse until every check passes on the current files, a clean review of them is recorded, a PR is recorded, its CI is green but for a code scanning alert, a comment is recorded and merge has run on the current head and, for the first three heads behind main, found it up to date.
 #       Gives way once after 30 refusals with no check run in between.
-#       Passes, uncounted, while its input lists a running or pending subagent.
-# tool: refuse tool calls after 72 hours without the user, Bash calls running gh pr merge, and gh pr create or new until check all ran on the current files.
+#       Passes, uncounted, while its input lists a running or pending subagent, and while paused.
+# 72 hours without the user pause the build: the state reads status: paused.
+# tool: refuse tool calls while paused, Bash calls running gh pr merge or hook.sh prompt, and gh pr create or new until check all ran on the current files.
+# prompt: on a user prompt (UserPromptSubmit JSON on stdin; a task notification is not one), restart the clock and end a pause.
 # check [all]: refuse while another check runs; else fetch origin main, run every check, and the mods type-check if mods changed; fail each file main also changed since the merge base; record the results. Only this mode runs the state file's commands.
 #       Without all, a check whose files after "# inputs: " (all if none) are unchanged since its last run keeps its result, unless another in its group reruns.
+# reviewed: record a clean review of the current files.
+# tree: print the current files' hash; git diff HASH shows what changed since.
+# ci: wait at most $CI_LIMIT seconds (default 510) for the PR's CI; print green (exit 0), failed or pending (exit 1); no checks at the limit count as green.
+#     Retries gh errors; pending names the last one.
 # ready: print the lowest open build-ready issue of mine not building and blocked by no open issue; exit 1 if none.
 # next: as ready, one at a time across worktrees; label it building.
 # start N: exit 1 naming N's open blockers; else 3 if N is building and the state does not name it.
+#          Start and next print main's latest CI result on stderr unless it is success.
 # merge: label and squash-merge the PR if every condition holds; else name each failed one and exit 1.
 #        tests fails on a test line main has, changed or removed, whose file the body does not name; threads on an unresolved review thread.
 # copy: print the path of a new directory outside the working tree holding its files git does not ignore.
@@ -29,6 +36,7 @@ clock=${dir}/started
 done=${dir}/done
 lock=${dir}/lock
 merged=${dir}/merged
+reviewed=${dir}/reviewed
 ran=${dir}/ran
 behind=${dir}/behind
 cap=30
@@ -77,6 +85,35 @@ blockers() {
   printf '%s\n' "${b}" | sed -n 's/^\([0-9]*\) open$/#\1/p'
 }
 
+# Print main's latest completed CI run on stderr unless it succeeded.
+main_ci() {
+  r=$(gh api 'repos/{owner}/{repo}/actions/workflows/ci.yml/runs?branch=main&status=completed&per_page=1' \
+    --jq '.workflow_runs[] | "\(.conclusion) \(.html_url)"' 2>/dev/null) || r=
+  case ${r} in
+    '' | 'success '*) ;;
+    *) echo "build: main's latest CI: ${r}" >&2 ;;
+  esac
+}
+
+# Set buckets to the CI buckets of PR $pr, a code scanning alert (a failing check named CodeQL in no workflow) left out.
+# Sets gherr to the error if gh fails other than for no checks reported, else to nothing; nochecks to 1 if no checks are reported.
+ci_buckets() {
+  err=$(mktemp "${dir}/gh.XXXXXX")
+  code=0
+  buckets=$(gh pr checks "${pr}" --json bucket,workflow,name --jq '.[] | [.bucket, .workflow, .name] | @tsv' 2>"${err}") || code=$?
+  msg=$(cat "${err}")
+  rm -f "${err}"
+  gherr=
+  nochecks=
+  if [ "${code}" -ne 0 ] && [ -z "${buckets}" ]; then
+    case ${msg} in
+      *'no checks reported'*) nochecks=1 ;;
+      *) gherr=${msg:-gh exited ${code}} ;;
+    esac
+  fi
+  buckets=$(printf '%s\n' "${buckets}" | awk -F '\t' '$0 != "fail\t\tCodeQL" { print $1 }')
+}
+
 # Take $lock, a link to the owner's PID; a dead owner's is taken over. Sets held to 1 unless a live process holds it.
 hold() {
   held=
@@ -95,6 +132,7 @@ hold() {
 }
 
 if [ "$1" = start ]; then
+  main_ci
   open=$(blockers "$2")
   if [ -n "${open}" ]; then
     names=$(echo "${open}" | paste -sd' ' -)
@@ -106,7 +144,7 @@ if [ "$1" = start ]; then
     echo "build: #$2 is labelled building; another build may be working on it" >&2
     exit 3
   fi
-  rm -f "${behind}" "${dir}/unneeded"
+  rm -f "${behind}" "${dir}/unneeded" "${reviewed}"
   exit 0
 fi
 
@@ -129,7 +167,8 @@ if [ "$1" = ready ] || [ "$1" = next ]; then
         b=$(gh issue view "${n}" --json labels --jq 'any(.labels[]; .name == "building")')
         if [ "${b}" = true ]; then continue; fi
         gh issue edit "${n}" --add-label building >/dev/null
-        rm -f "${behind}" "${dir}/unneeded"
+        rm -f "${behind}" "${dir}/unneeded" "${reviewed}"
+        main_ci
       fi
       echo "${n}"
       exit 0
@@ -275,6 +314,55 @@ if [ "$1" = copy ]; then
   copy "${c}"
   echo "${c}"
   exit 0
+fi
+
+if [ "$1" = reviewed ]; then
+  w=$(tree)
+  echo "${w}" >"${reviewed}"
+  exit 0
+fi
+
+if [ "$1" = tree ]; then
+  tree
+  exit 0
+fi
+
+if [ "$1" = ci ]; then
+  pr=$(awk 'sub(/^pr: /, "") { print; exit }' "${state}" 2>/dev/null) || pr=
+  if [ -z "${pr}" ]; then
+    echo "build: no pr: line in ${state}" >&2
+    exit 1
+  fi
+  end=$(($(date +%s) + ${CI_LIMIT:-510}))
+  while :; do
+    ci_buckets
+    if [ -n "${gherr}" ]; then
+      echo "build: gh failed, retrying: ${gherr}" >&2
+    elif [ -z "${nochecks}" ]; then
+      case ${buckets} in
+        *fail* | *cancel*)
+          echo failed
+          exit 1
+          ;;
+        *pending*) ;;
+        *)
+          echo green
+          exit 0
+          ;;
+      esac
+    fi
+    left=$((end - $(date +%s)))
+    if [ "${left}" -le 0 ]; then
+      if [ -n "${nochecks}" ]; then
+        echo green
+        exit 0
+      fi
+      echo "pending${gherr:+; last gh error: ${gherr}}"
+      exit 1
+    fi
+    if [ "${left}" -gt 30 ]; then left=30; fi
+    sleep "${left}"
+  done
 fi
 
 if [ "$1" = unneeded ]; then
@@ -475,28 +563,54 @@ fi
 # A finished build is kept for the pane; a new build's state differs from it.
 if cmp -s "${state}" "${done}"; then exit 0; fi
 
+if [ "$1" = prompt ]; then
+  case $(cat) in
+    *'<task-notification>'*) exit 0 ;;
+    *) ;;
+  esac
+  now=$(date +%s)
+  { echo "${now}" >"${clock}.$$" && mv "${clock}.$$" "${clock}"; } || true
+  if grep -qx 'status: paused' "${state}"; then
+    sed 's/^status: paused$/status: working/' "${state}" >"${state}.$$"
+    mv "${state}.$$" "${state}"
+  fi
+  exit 0
+fi
+
 if grep -q '^status: blocked$' "${state}"; then
   if [ "$1" = stop ]; then rm -f "${clock}"; fi
   exit 0
 fi
 
-# The clock starts if it is not running.
-now=$(date +%s)
-started=$(cat "${clock}" 2>/dev/null || true)
-case ${started} in
-  '' | *[!0-9]*)
-    started=${now}
-    { echo "${now}" >"${clock}.$$" && mv "${clock}.$$" "${clock}"; } || true
-    ;;
-  *) ;;
-esac
-if [ $((now - started)) -gt "${limit}" ]; then
+paused=
+if grep -qx 'status: paused' "${state}"; then paused=1; fi
+# Unless paused, the clock starts if it is not running.
+if [ -z "${paused}" ]; then
+  now=$(date +%s)
+  started=$(cat "${clock}" 2>/dev/null || true)
+  case ${started} in
+    '' | *[!0-9]*)
+      started=${now}
+      { echo "${now}" >"${clock}.$$" && mv "${clock}.$$" "${clock}"; } || true
+      ;;
+    *) ;;
+  esac
+  if [ $((now - started)) -gt "${limit}" ]; then
+    { echo 'status: paused' && grep -v '^status: ' "${state}"; } >"${state}.$$"
+    mv "${state}.$$" "${state}"
+    rm -f "${clock}"
+    if [ "$1" = stop ]; then
+      echo '{"systemMessage":"build: paused after 72 hours without the user"}'
+      exit 0
+    fi
+    paused=1
+  fi
+fi
+if [ -n "${paused}" ]; then
   if [ "$1" = tool ]; then
-    echo 'build: 72 hours without the user. Stop and ask whether to continue.' >&2
+    echo 'build: paused after 72 hours without the user. Stop and ask whether to continue.' >&2
     exit 2
   fi
-  rm -f "${clock}"
-  echo '{"systemMessage":"build: paused after 72 hours without the user"}'
   exit 0
 fi
 
@@ -506,6 +620,10 @@ input=
 if [ "$1" = tool ]; then
   printf '%s\n' "${input}" | grep -Eq '"tool_name"[[:space:]]*:[[:space:]]*"Bash"' || exit 0
   case ${input} in
+    *'hook.sh prompt'* | *'hook.sh\" prompt'* | *"hook.sh' prompt"*)
+      echo 'build: only a user prompt restarts the clock' >&2
+      exit 2
+      ;;
     *'gh pr merge'*)
       echo "build: only the merge command merges during a build: ${merge}" >&2
       exit 2
@@ -558,13 +676,15 @@ if [ -n "${f}" ]; then refuse "check not passing: ${f}; delegate the fix, then $
 
 w=$(tree)
 grep -qxF "tree ${w}" "${results}" || refuse "files changed since the checks ran; ${again}"
+grep -qxF "${w}" "${reviewed}" 2>/dev/null ||
+  refuse "checks pass; review the current files and, once clean, run: sh .claude/skills/build/hook.sh reviewed"
 
 h=$(git rev-parse HEAD 2>/dev/null || true)
 last=$(cat "${merged}" 2>/dev/null || true)
 if [ "${last}" = "${h}" ] && grep -qxF "${h}" "${behind}" 2>/dev/null; then
   heads=$(wc -l <"${behind}")
   if [ "${heads}" -le 3 ]; then
-    refuse "head is behind main; merge origin/main, run ${again#run: }, push, record a new verdict, then run ${merge}"
+    refuse "head is behind main; merge origin/main, run ${again#run: }, review the changed lines, run: sh .claude/skills/build/hook.sh reviewed, push, record a new verdict, then run ${merge}"
   fi
 fi
 
@@ -573,22 +693,12 @@ if ! grep -q '^pr: .' "${state}"; then
 fi
 
 pr=$(sed -n 's/^pr: //p' "${state}" | head -n 1)
-err=$(mktemp "${dir}/gh.XXXXXX")
-code=0
-buckets=$(gh pr checks "${pr}" --json bucket,workflow,name --jq '.[] | [.bucket, .workflow, .name] | @tsv' 2>"${err}") || code=$?
-msg=$(cat "${err}")
-rm -f "${err}"
-if [ "${code}" -ne 0 ] && [ -z "${buckets}" ]; then
-  case ${msg} in
-    *'no checks reported'*) ;;
-    *) refuse "gh failed: ${msg}" ;;
-  esac
-fi
-# A code scanning alert is a failing check named CodeQL in no workflow; alone, it is left to the merge command.
-buckets=$(printf '%s\n' "${buckets}" | awk -F '\t' '$0 != "fail\t\tCodeQL" { print $1 }')
+# A code scanning alert alone is left to the merge command.
+ci_buckets
+if [ -n "${gherr}" ]; then refuse "gh failed: ${gherr}"; fi
 case ${buckets} in
-  *fail* | *cancel*) refuse "CI failing on ${pr}; delegate the fix, then follow the new run" ;;
-  *pending*) refuse "CI pending on ${pr}; wait with: gh pr checks ${pr} --watch >/dev/null; gh pr checks ${pr}" ;;
+  *fail* | *cancel*) refuse "CI failing on ${pr}; delegate the fix, review the changed lines, run: sh .claude/skills/build/hook.sh reviewed, push, then follow the new run" ;;
+  *pending*) refuse "CI pending on ${pr}; wait with: sh .claude/skills/build/hook.sh ci (Bash timeout 600000)" ;;
   *) ;;
 esac
 

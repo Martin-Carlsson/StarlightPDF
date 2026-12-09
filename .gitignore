@@ -8,3 +8,4 @@ __pycache__/
 /website/.wrangler
 /website/build
 /website/node_modules
+.claude/scratch/

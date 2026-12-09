@@ -17,6 +17,8 @@ export CLAUDE_PROJECT_DIR="${proj}"
 # --add-label building claims N. With gh.issues ("NUMBER BUILDING" lines),
 # issue list prints it after a delay (search lags); issue view N, whether N is claimed.
 # api graphql: review threads' isResolved values, gh.threads.
+# main's latest run of the ci workflow (api on actions runs): gh.main, a "CONCLUSION URL" line (none if absent).
+# With gh.once, a call writes it to stderr, exits 1 and removes it: a transient error.
 # Else prints gh.out (default pass), exits gh.code (default 0), writes gh.err to stderr; stop's
 # pr checks rows come from here: "BUCKET<TAB>WORKFLOW<TAB>NAME" lines, or the bucket alone.
 mkdir "${tmp}/bin"
@@ -24,7 +26,16 @@ cat >"${tmp}/bin/gh" <<'END'
 #!/bin/sh
 t=$(dirname "$0")/..
 echo "$*" >>"$t/gh.log"
+if [ -f "$t/gh.once" ]; then
+  cat "$t/gh.once" >&2
+  rm -f "$t/gh.once"
+  exit 1
+fi
 case "$*" in
+  *actions/*runs*)
+    cat "$t/gh.main" 2>/dev/null
+    exit 0
+    ;;
   *issues/*/dependencies/blocked_by*)
     n=$*
     n=${n#*issues/}
@@ -99,7 +110,7 @@ clock="${dir}/started"
 failed=0
 mode=stop
 
-# run NAME WANT_EXIT WANT_OUTPUT_PATTERN
+# run NAME WANT_EXIT WANT_OUTPUT_PATTERN: a passing case reports "ok NAME".
 run() {
   code=0
   echo >"${tmp}/out"
@@ -108,6 +119,8 @@ run() {
     msg=$(cat "${tmp}/err")
     echo "FAIL $1: exit ${code}, stderr: ${msg}"
     failed=1
+  else
+    echo "ok $1"
   fi
 }
 
@@ -149,6 +162,19 @@ check() {
   mode=stop
 }
 
+# reviewed: record a clean review of the current files.
+reviewed() {
+  sh "${hook}" reviewed </dev/null >/dev/null 2>&1 || true
+}
+
+# stop_says WANT PATTERN: good=0 unless stop exits WANT with output matching PATTERN.
+stop_says() {
+  code=0
+  echo >"${tmp}/out"
+  sh "${hook}" stop </dev/null >>"${tmp}/out" 2>&1 || code=$?
+  if [ "${code}" -ne "$1" ] || ! grep -q "$2" "${tmp}/out"; then good=0; fi
+}
+
 # Stop: inactive and blocked.
 reset
 run "no state allows stop" 0 ''
@@ -173,6 +199,7 @@ expect test -f "${state}"
 
 reset 'status: working\ncheck: true\n'
 check "check: passes without a pr" 0 'pass true'
+reviewed
 run "missing pr refuses" 2 'pr:'
 
 reset 'status: working\ncheck: test -f marker\npr: https://example.test/1\ncomment: https://example.test/1#c\n'
@@ -189,12 +216,37 @@ check "check: passes" 0 'pass true'
 echo 'check: false' >>"${state}"
 run "check added since the run refuses" 2 'not passing: false'
 
+# Stop: once the checks pass, a clean review of the current files must be recorded, then the pull request.
+reset 'status: working\ncheck: true\n'
+check "check: passes without a pr" 0 'pass true'
+run "stop asks for the review" 2 'hook.sh reviewed'
+
+reset 'status: working\ncheck: true\n'
+check "check: passes without a pr" 0 'pass true'
+good=1
+stop_says 2 'hook.sh reviewed'
+reviewed
+stop_says 2 'pr:'
+! grep -q 'hook.sh reviewed' "${tmp}/out" || good=0
+expect -n "reviewed stop asks for the pull request" test "${good}" -eq 1
+
+reset 'status: working\ncheck: true\n'
+echo a >"${proj}/file"
+git -C "${proj}" add file
+git -C "${proj}" -c user.name=t -c user.email=t@t commit -qm file
+check "check: passes without a pr" 0 'pass true'
+reviewed
+echo b >"${proj}/file"
+check "check: passes without a pr" 0 'pass true'
+run "review before a file change does not count" 2 'hook.sh reviewed'
+
 # Stop: CI on the pull request must be green (gh pr checks buckets).
 pr_state='status: working\ncheck: true\npr: https://example.test/1\n'
 commented="${pr_state}comment: https://example.test/1#c\n"
 
 reset "${commented}"
 check "check: passes" 0 'pass true'
+reviewed
 gh_says 'pass\npending\n' 8 ''
 run "pending CI check refuses" 2 'pending'
 expect test ! -e "${dir}/done"
@@ -205,6 +257,7 @@ expect test ! -e "${dir}/done"
 
 reset "${pr_state}"
 check "check: passes" 0 'pass true'
+reviewed
 gh_says 'pass\nfail\npending\n' 1 ''
 run "failing CI check refuses" 2 'failing'
 expect test ! -e "${dir}/done"
@@ -214,12 +267,14 @@ expect test ! -e "${dir}/done"
 
 reset "${commented}"
 check "check: passes" 0 'pass true'
+reviewed
 gh_says '' 1 "no checks reported on the 'main' branch\n"
 run "no CI checks counts as green" 2 'hook.sh merge'
 expect test ! -e "${dir}/done"
 
 reset "${pr_state}"
 check "check: passes" 0 'pass true'
+reviewed
 gh_says '' 4 'gh: authentication required'
 run "other gh failure refuses" 2 '.'
 expect test ! -e "${dir}/done"
@@ -227,13 +282,111 @@ expect test ! -e "${dir}/done"
 # A gh warning on stderr is never read as a bucket.
 reset "${commented}"
 check "check: passes" 0 'pass true'
+reviewed
 gh_says 'pass\n' 0 'warning: 1 check failed to load\n'
 run "gh warning on stderr counts as green" 2 'hook.sh merge'
 expect test ! -e "${dir}/done"
 
+reset "${commented}"
+check "check: passes" 0 'pass true'
+reviewed
+gh_says 'pending\n' 8 ''
+run "pending CI names the wait command" 2 'hook.sh ci'
+
+# CI wait: hook.sh ci reads pr: from the state and the pull request's checks as stop does, polling until they are
+# green or failed or its limit passes: CI_LIMIT seconds, by default 510. It prints green, failed or pending.
+# sleep and date +%s are stubbed: time passes only by sleep, its total in slept, so no case really waits.
+mkdir "${tmp}/clock"
+cat >"${tmp}/clock/sleep" <<'END'
+#!/bin/sh
+f=$(dirname "$0")/../slept
+awk -v a="$(cat "$f" 2>/dev/null || echo 0)" -v b="${1%s}" 'BEGIN { print a + b }' >"$f.new"
+mv "$f.new" "$f"
+END
+cat >"${tmp}/clock/date" <<'END'
+#!/bin/sh
+if [ "$*" = +%s ]; then
+  awk -v a="$(cat "$(dirname "$0")/../slept" 2>/dev/null || echo 0)" 'BEGIN { printf "%d\n", 2000000000 + a }'
+  exit 0
+fi
+exec /bin/date "$@"
+END
+chmod +x "${tmp}/clock/sleep" "${tmp}/clock/date"
+# ci_runs [LIMIT]: hook.sh ci on the stubbed clock, with CI_LIMIT=LIMIT if given; stdout in out; sets slept.
+ci_runs() {
+  rm -f "${tmp}/slept"
+  code=0
+  if [ $# -gt 0 ]; then
+    CI_LIMIT=$1 PATH="${tmp}/clock:${PATH}" sh "${hook}" ci </dev/null >"${tmp}/out" 2>"${tmp}/err" || code=$?
+  else
+    PATH="${tmp}/clock:${PATH}" sh "${hook}" ci </dev/null >"${tmp}/out" 2>"${tmp}/err" || code=$?
+  fi
+  slept=$(cat "${tmp}/slept" 2>/dev/null) || slept=0
+}
+# waited MAX: good=0 unless ci slept more than 0 and at most MAX seconds.
+waited() {
+  awk -v s="${slept}" -v m="$1" 'BEGIN { exit !(s > 0 && s <= m) }' || good=0
+}
+reset "${pr_state}"
+gh_says 'pass\n' 0 ''
+ci_runs
+expect -n "ci: green" grep -qw green "${tmp}/out"
+
+reset "${pr_state}"
+gh_says 'pass\nfail\n' 1 ''
+ci_runs
+expect -n "ci: failed" grep -qw failed "${tmp}/out"
+
+reset "${pr_state}"
+gh_says 'pending\n' 8 ''
+ci_runs 30
+good=1
+grep -qw pending "${tmp}/out" || good=0
+waited 30
+expect -n "ci: pending at the limit" test "${good}" -eq 1
+
+reset "${pr_state}"
+gh_says 'pending\n' 8 ''
+ci_runs
+good=1
+grep -qw pending "${tmp}/out" || good=0
+waited 540
+expect -n "ci: default limit within 9 minutes" test "${good}" -eq 1
+
+reset "${pr_state}"
+echo 'HTTP 502: Bad Gateway (https://api.github.com/graphql)' >"${tmp}/gh.once"
+gh_says 'pass\n' 0 ''
+ci_runs
+expect -n "ci: retries a transient gh error" grep -qw green "${tmp}/out"
+
+# Right after the pull request opens, CI may report no checks yet.
+reset "${pr_state}"
+echo "no checks reported on the '81-x' branch" >"${tmp}/gh.once"
+gh_says 'pending\n' 8 ''
+ci_runs 30
+expect -n "ci: no checks reported is pending" grep -qw pending "${tmp}/out"
+
+# None by the limit counts as green, as in stop.
+reset "${pr_state}"
+gh_says '' 1 "no checks reported on the '81-x' branch\n"
+ci_runs 30
+good=1
+grep -qw green "${tmp}/out" || good=0
+waited 30
+expect -n "ci: no checks at the limit is green" test "${good}" -eq 1
+
+reset "${pr_state}"
+gh_says '' 4 'gh: authentication required'
+ci_runs 30
+good=1
+grep -qw pending "${tmp}/out" || good=0
+grep -q 'authentication required' "${tmp}/out" || good=0
+expect -n "ci: pending names the last gh error" test "${good}" -eq 1
+
 # Stop: the ideas and retro comment must be recorded once CI is green.
 reset "${pr_state}"
 check "check: passes" 0 'pass true'
+reviewed
 gh_says 'pending\n' 8 ''
 run "pending CI without a comment refuses for CI first" 2 'pending'
 gh_says 'pass\n' 0 ''
@@ -246,6 +399,7 @@ expect test ! -e "${dir}/done"
 # gh is not asked before a pr is recorded.
 reset 'status: working\ncheck: true\n'
 check "check: passes without a pr" 0 'pass true'
+reviewed
 run "missing pr refuses without asking gh" 2 'pr:'
 expect test ! -e "${tmp}/gh.log"
 
@@ -320,6 +474,7 @@ good=1
 sh "${hook}" check >"${tmp}/out" 2>&1 || good=0
 grep -qxF "pass ${c}" "${tmp}/out" || good=0
 grep -qxF "pass ${c}" "${results}" || good=0
+reviewed
 code=0
 sh "${hook}" stop </dev/null >"${tmp}/out" 2>&1 || code=$?
 [ "${code}" -eq 2 ] && grep -q 'pr:' "${tmp}/out" || good=0
@@ -621,7 +776,7 @@ reset 'status: blocked\ncheck: false\n'
 echo 0 >"${clock}"
 run "tool: blocked allows" 0 ''
 
-# The clock is the hook's own file: the state file is never written.
+# The clock is the hook's own file: a tool call never writes the state file.
 reset 'status: working\ncheck: sh tests/run.sh'
 cp "${state}" "${tmp}/before"
 run "tool: stamps the clock" 0 ''
@@ -637,6 +792,66 @@ lines=$(wc -l <"${clock}") || true
 expect test "${lines}" -eq 1
 mode=stop
 
+# The user's prompt restarts the clock and ends a pause; a task notification, also a UserPromptSubmit, does neither.
+# prompt TEXT: the UserPromptSubmit hook with that prompt; good=0 unless it exits 0.
+prompt() {
+  code=0
+  printf '{"session_id":"s","hook_event_name":"UserPromptSubmit","prompt":"%s"}' "$1" |
+    sh "${hook}" prompt >/dev/null 2>&1 || code=$?
+  [ "${code}" -eq 0 ] || good=0
+}
+# tool_is WANT: good=0 unless a tool call exits WANT.
+tool_is() {
+  code=0
+  sh "${hook}" tool </dev/null >/dev/null 2>&1 || code=$?
+  [ "${code}" -eq "$1" ] || good=0
+}
+reset 'status: working\ncheck: false\n'
+before=$(($(date +%s) - 3600))
+echo "${before}" >"${clock}"
+good=1
+prompt 'go on'
+c=$(cat "${clock}" 2>/dev/null) || c=0
+case ${c} in '' | *[!0-9]*) c=0 ;; *) ;; esac
+[ "${c}" -ge $((before + 3600)) ] || good=0
+expect -n "prompt resets the clock" test "${good}" -eq 1
+
+reset 'status: working\ncheck: false\n'
+echo 0 >"${clock}"
+good=1
+prompt '<task-notification><task-id>b1</task-id><status>completed</status></task-notification>'
+tool_is 2
+expect -n "task notification does not reset the clock" test "${good}" -eq 1
+
+reset 'status: working\ncheck: false\n'
+echo 0 >"${clock}"
+good=1
+stop_says 0 ''
+grep -qx 'status: paused' "${state}" || good=0
+! grep -qx 'status: working' "${state}" || good=0
+expect -n "stop after 72 hours writes paused and passes" test "${good}" -eq 1
+
+reset 'status: paused\ncheck: false\n'
+echo 9999999999 >"${clock}"
+good=1
+tool_is 2
+expect -n "tool refused while paused" test "${good}" -eq 1
+
+reset 'status: paused\ncheck: false\n'
+good=1
+tool_is 2
+stop_says 0 ''
+[ ! -e "${clock}" ] || good=0
+expect -n "paused hooks leave the clock stopped" test "${good}" -eq 1
+
+reset 'status: paused\ncheck: false\n'
+echo 0 >"${clock}"
+good=1
+prompt 'carry on'
+grep -qx 'status: working' "${state}" || good=0
+tool_is 0
+expect -n "prompt ends the pause" test "${good}" -eq 1
+
 # Next: the lowest build-ready issue blocked by no open issue.
 # Candidates are "NUMBER BUILDING" lines in any order.
 # blocked N 'NUMBER STATE'...: issue N's blockers.
@@ -651,11 +866,13 @@ gh_says '10 false\n2 true\n7 false\n3 false\n5 false\n' 0 ''
 blocked 3 '20 closed' '21 open'
 echo a >"${dir}/behind"
 echo a >"${dir}/unneeded"
+echo a >"${dir}/reviewed"
 run 'next: lowest eligible' 0 '^5$'
 expect -n 'next: only my issues' grep -q '^issue list .*--author @me' "${tmp}/gh.log"
 expect -n 'next: claims it' grep -qx 'issue edit 5 --add-label building' "${tmp}/gh.log"
 expect -n 'next: claim clears heads behind main' test ! -e "${dir}/behind"
 expect test ! -e "${dir}/unneeded"
+expect -n 'next: claim clears the review record' test ! -e "${dir}/reviewed"
 
 reset
 gh_says '8 false\n4 false\n' 0 ''
@@ -770,8 +987,46 @@ blocked 40 '11 closed' '12 closed'
 start_is "start: closed blockers builds" 0 40 \
   'grep -q "issues/40/dependencies/blocked_by" "$tmp/gh.log"'
 echo a >"${dir}/unneeded"
+echo a >"${dir}/reviewed"
 sh "${hook}" start 40 </dev/null >/dev/null 2>&1 || true
 expect test ! -e "${dir}/unneeded"
+expect -n 'start clears the review record' test ! -e "${dir}/reviewed"
+
+# Start and next print main's latest CI result on stderr when it is not success; next's stdout stays the number.
+# start_main: start 40, unblocked, with main's latest run gh.main; stdout in out, stderr in err; good=0 unless it exits 0.
+start_main() {
+  code=0
+  sh "${hook}" start 40 </dev/null >"${tmp}/out" 2>"${tmp}/err" || code=$?
+  [ "${code}" -eq 0 ] || good=0
+}
+reset
+gh_says 'false\n' 0 ''
+echo 'failure https://example.test/runs/5' >"${tmp}/gh.main"
+good=1
+start_main
+grep -q failure "${tmp}/err" || good=0
+grep -qF https://example.test/runs/5 "${tmp}/err" || good=0
+expect -n "start prints the failing CI of main" test "${good}" -eq 1
+
+reset
+gh_says 'false\n' 0 ''
+echo 'success https://example.test/runs/6' >"${tmp}/gh.main"
+good=1
+start_main
+grep -q 'actions/.*runs' "${tmp}/gh.log" || good=0
+[ ! -s "${tmp}/out" ] && [ ! -s "${tmp}/err" ] || good=0
+expect -n "start prints nothing when main is green" test "${good}" -eq 1
+
+reset
+gh_says '5 false\n' 0 ''
+echo 'failure https://example.test/runs/5' >"${tmp}/gh.main"
+code=0
+sh "${hook}" next </dev/null >"${tmp}/out" 2>"${tmp}/err" || code=$?
+good=1
+[ "${code}" -eq 0 ] || good=0
+printf '5\n' | cmp -s - "${tmp}/out" || good=0
+grep -qF https://example.test/runs/5 "${tmp}/err" || good=0
+expect -n "next prints the failing CI of main" test "${good}" -eq 1
 
 # Merge: the build's pull request, on an origin of its own.
 url=https://example.test/1
@@ -797,11 +1052,12 @@ pr_base() {
   git -C "${proj}" fetch -q origin main
   git -C "${proj}" checkout -q -b 81-x
 }
-# pr_ready: commit and push the branch, run the checks, and give its head green ci, a clean body and a safe verdict.
+# pr_ready: commit and push the branch, run the checks, record a clean review, and give its head green ci, a clean body and a safe verdict.
 pr_ready() {
   commit change-subject
   git -C "${proj}" push -q -u origin 81-x
   sh "${hook}" check >/dev/null 2>&1 || true
+  reviewed
   head=$(git -C "${proj}" rev-parse HEAD)
   echo "${head}" >"${tmp}/gh.head"
   echo 'All checks pass pass https://example.test/runs/7' >"${tmp}/gh.checks"
@@ -1087,13 +1343,6 @@ grep -q '^threads: ' "${tmp}/out" || good=0
 expect -n "merge: an unresolved review thread fails threads, resolved passes" test "${good}" -eq 1
 
 # Stop: once CI is green and the comment recorded, the merge command must have run on the current head.
-# stop_says WANT PATTERN: good=0 unless stop exits WANT with output matching PATTERN.
-stop_says() {
-  code=0
-  echo >"${tmp}/out"
-  sh "${hook}" stop </dev/null >>"${tmp}/out" 2>&1 || code=$?
-  if [ "${code}" -ne "$1" ] || ! grep -q "$2" "${tmp}/out"; then good=0; fi
-}
 good=1
 pr_docs
 git -C "${proj}" remote set-url origin "${tmp}/none.git"
@@ -1109,6 +1358,7 @@ echo again >>"${proj}/README.md"
 commit again
 git -C "${proj}" push -q origin 81-x
 sh "${hook}" check >/dev/null 2>&1 || true
+reviewed
 git -C "${proj}" rev-parse HEAD >"${tmp}/gh.head"
 stop_says 2 'hook.sh merge'
 merge_runs
@@ -1143,6 +1393,7 @@ good=1
 pr_docs
 printf '%s\n' a b c >"${dir}/behind"
 sh "${hook}" start 81 >/dev/null 2>&1 || good=0
+reviewed
 unset_verdict
 echo "verdict: unsafe ${head} doubt" >>"${state}"
 behind
@@ -1212,6 +1463,14 @@ reset
 tool_says 0 '' Bash "\"command\":\"gh pr merge ${url} --squash\""
 expect -n "tool refuses gh pr merge" test "${good}" -eq 1
 
+# Tool: only the user's prompt restarts the clock.
+good=1
+reset 'status: working\ncheck: true\n'
+tool_says 2 'user prompt' Bash '"command":"sh .claude/skills/build/hook.sh prompt </dev/null"'
+tool_says 2 'user prompt' Bash '"command":"sh \"/p/.claude/skills/build/hook.sh\" prompt"'
+tool_says 0 '' Bash '"command":"sh .claude/skills/build/hook.sh check"'
+expect -n "tool refuses hook.sh prompt" test "${good}" -eq 1
+
 # Tool: opening the pull request waits for "hook.sh check all" on the current files; a cached check does not count.
 good=1
 reset 'status: working\ncheck: true # inputs: in.txt\n'
@@ -1257,6 +1516,7 @@ commit y
 git -C "${proj}" fetch -q origin main
 git -C "${proj}" -c user.name=t -c user.email=t@t merge -q -X ours --no-edit origin/main >/dev/null
 check "check: names files changed on both sides" 0 'pass true'
+reviewed
 stop_says 2 'hook.sh merge'
 echo more >>"${proj}/README.md"
 check "check: names files changed on both sides" 0 'pass true'

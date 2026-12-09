@@ -20,7 +20,7 @@ const PHASES = [
 ]
 
 const build = atom({ plugin: 'build-voyage', key: 'voyage' } as const, null as Build | null, {
-  shape: 'voyage-3',
+  shape: 'voyage-4',
 })
 
 const launch = atom({ plugin: 'build-voyage', key: 'launch' } as const, null as Launch | null, { shape: 'launch-1' })
@@ -55,6 +55,7 @@ export const parse = (
     issue: field(state, 'issue'),
     phase: field(state, 'phase'),
     isBlocked: field(state, 'status') === 'blocked',
+    isPaused: field(state, 'status') === 'paused',
     isDone: finished === state,
     checks,
     minutesLeft: started > 0 ? Math.max(0, Math.min(LIMIT_MINUTES, LIMIT_MINUTES - used)) : null,
@@ -175,13 +176,17 @@ const rows = (one: Build | null, tally: Run | null, columns?: number): Row[][] =
     ? 'CI passes; the pull request is ready to merge.'
     : one.isBlocked
       ? 'Waiting for your answer.'
-      : (PHASES[at]?.status ?? 'Starting the build.')
+      : one.isPaused
+        ? 'Paused after 72 hours without you.'
+        : (PHASES[at]?.status ?? 'Starting the build.')
   const name = buildName(one.issue)
   const [state, stateColor]: [string, Color] = one.isDone
     ? ['Done', 'success']
     : one.isBlocked
       ? ['Needs you', 'warning']
-      : ['Working', 'suggestion']
+      : one.isPaused
+        ? ['Paused', 'warning']
+        : ['Working', 'suggestion']
   const elapsed =
     tally === null ? '' : `  ${Math.floor(tally.elapsedMs / 3_600_000)}h ${Math.floor(tally.elapsedMs / 60_000) % 60}m`
   const gap = columns === undefined ? 2 : Math.max(1, columns - name.length - state.length - elapsed.length)
@@ -235,7 +240,7 @@ const rows = (one: Build | null, tally: Run | null, columns?: number): Row[][] =
         width,
         2,
       ).map(row => row.map((part, index) => (index === 0 ? part : { ...part, text: `  ${part.text}` }))),
-      ...prose(status, { color: one.isBlocked ? 'warning' : 'text', isItalic: true }),
+      ...prose(status, { color: one.isBlocked || one.isPaused ? 'warning' : 'text', isItalic: true }),
       ...(one.pr === '' ? [] : [[{ text: `Pull request #${one.pr.replace(/^.*\D/, '')}`, href: one.pr }]]),
     ],
     gauges.map(gauge => [
@@ -313,6 +318,7 @@ const look = async ($: EngineInterface): Promise<boolean> => {
         issue: launched.issue,
         phase: 'explore',
         isBlocked: false,
+        isPaused: false,
         isDone: false,
         checks: [],
         minutesLeft: null,
