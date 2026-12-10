@@ -571,8 +571,8 @@ impl Document {
     }
 
     /// Invalidates the document, its clones, pages and annotations: each later call fails with
-    /// [`ErrorCode::DocumentClosed`], one already running finishes; never writes. Its changes and
-    /// source are freed with the last handle. Closing again does nothing.
+    /// [`ErrorCode::DocumentClosed`], one already running finishes or fails likewise; never writes.
+    /// Its changes and source are freed with the last handle. Closing again does nothing.
     ///
     /// # Errors
     ///
@@ -1993,7 +1993,10 @@ impl Document {
     /// [`ErrorCode::DocumentClosed`].
     pub fn warnings(&self) -> Result<Deviations, PdfError> {
         self.overlay.ensure_open("Document::warnings")?;
-        Ok(Deviations::new(self.store.warnings()))
+        Ok(Deviations::new(
+            self.store.warnings(),
+            Arc::clone(&self.overlay),
+        ))
     }
 
     /// Writes the XFA form's XML; nothing when there is none.

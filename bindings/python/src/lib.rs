@@ -177,8 +177,8 @@ impl Source {
 /// Output that only appends.
 #[pyclass(frozen, module = "starlightpdf")]
 struct Sink {
-    /// The caller's callable, when it has one.
-    callback: Option<Arc<Callback>>,
+    /// The caller's callable, when it has one; each call gets its own sink over it.
+    append: Option<Py<PyAny>>,
     /// The sink.
     sink: output::Sink,
 }
@@ -187,15 +187,11 @@ struct Sink {
 impl Sink {
     /// A sink that calls `append` with each write's bytes.
     #[staticmethod]
-    fn from_append(append: Py<PyAny>) -> PyResult<Self> {
-        let callback = Arc::new(Callback::new(append));
-        let shared: Arc<dyn Append> = Arc::<Callback>::clone(&callback);
-        output::Sink::from_append(&shared, &AppendSinkOptions::default())
-            .map(|sink| Self {
-                callback: Some(callback),
-                sink,
-            })
-            .map_err(|error| to_py(&error))
+    fn from_append(py: Python<'_>, append: Py<PyAny>) -> PyResult<Self> {
+        appending(append.clone_ref(py)).map(|(sink, _)| Self {
+            append: Some(append),
+            sink,
+        })
     }
 
     /// A sink over a file, replaced only when a save succeeds.
@@ -204,10 +200,7 @@ impl Sink {
         let mut options = FileSinkOptions::default();
         options.file = file;
         output::Sink::from_file(&options)
-            .map(|sink| Self {
-                callback: None,
-                sink,
-            })
+            .map(|sink| Self { append: None, sink })
             .map_err(|error| to_py(&error))
     }
 
@@ -215,10 +208,7 @@ impl Sink {
     #[staticmethod]
     fn in_memory() -> PyResult<Self> {
         output::Sink::in_memory(&MemorySinkOptions::default())
-            .map(|sink| Self {
-                callback: None,
-                sink,
-            })
+            .map(|sink| Self { append: None, sink })
             .map_err(|error| to_py(&error))
     }
 
@@ -529,14 +519,15 @@ impl Page {
             ));
         }
         let callback = progress.map(Callback::new);
+        let (target, raising) = target(py, sink)?;
         let result = py.detach(|| {
             self.0.render(
-                &sink.sink,
+                &target,
                 callback.as_ref().map::<&dyn Progress, _>(|each| each),
                 &options,
             )
         });
-        checked(result, &[callback.as_ref(), sink.callback.as_deref()])
+        checked(result, &[callback.as_ref(), raising.as_deref()])
     }
 
     /// The rotation in degrees clockwise: 0, 90, 180 or 270.
@@ -886,14 +877,15 @@ impl Document {
             .get::<Option<(u8, u8)>>("version", None)?
             .map(to_version);
         let callback = progress.map(Callback::new);
+        let (target, raising) = target(py, sink)?;
         let result = py.detach(|| {
             self.document.save(
-                &sink.sink,
+                &target,
                 callback.as_ref().map::<&dyn Progress, _>(|each| each),
                 &options,
             )
         });
-        checked(result, &[callback.as_ref(), sink.callback.as_deref()]).map(|report| SaveReport {
+        checked(result, &[callback.as_ref(), raising.as_deref()]).map(|report| SaveReport {
             broken_signatures: report.broken_signatures,
             length: report.length,
         })
@@ -959,9 +951,10 @@ impl Document {
         let mut options = StreamDataOptions::default();
         options.decode = decode;
         options.id = object_id.0;
+        let (target, raising) = target(py, sink)?;
         checked(
-            py.detach(|| self.document.stream_data(&sink.sink, &options)),
-            &[sink.callback.as_deref()],
+            py.detach(|| self.document.stream_data(&target, &options)),
+            &[raising.as_deref()],
         )
     }
 
@@ -972,6 +965,15 @@ impl Document {
             .map(Deviations)
             .map_err(|error| to_py(&error))
     }
+}
+
+/// A sink over `callable`, and the callback keeping what it raises.
+fn appending(callable: Py<PyAny>) -> PyResult<(output::Sink, Arc<Callback>)> {
+    let callback = Arc::new(Callback::new(callable));
+    let shared: Arc<dyn Append> = Arc::<Callback>::clone(&callback);
+    output::Sink::from_append(&shared, &AppendSinkOptions::default())
+        .map(|sink| (sink, callback))
+        .map_err(|error| to_py(&error))
 }
 
 /// Calls `starlightpdf::capabilities`; each capability's name.
@@ -1044,6 +1046,15 @@ fn quality(given: &Bound<'_, PyAny>) -> PyResult<u8> {
             .then_some(0)
             .ok_or(error)
     })
+}
+
+/// The core sink for one call over `sink`, and for an append sink the callback keeping what
+/// that call's callable raised, so calls sharing `sink` never take each other's exception.
+fn target(py: Python<'_>, sink: &Sink) -> PyResult<(output::Sink, Option<Arc<Callback>>)> {
+    sink.append.as_ref().map_or_else(
+        || Ok((sink.sink.clone(), None)),
+        |append| appending(append.clone_ref(py)).map(|(each, callback)| (each, Some(callback))),
+    )
 }
 
 /// A `PdfError` carrying `error`'s details, its operation spelled as in Python.

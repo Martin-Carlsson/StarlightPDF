@@ -5,6 +5,7 @@ use alloc::sync::Arc;
 use std::sync::{Mutex, PoisonError};
 
 use crate::objects::ObjectId;
+use crate::overlay::Overlay;
 use crate::{ErrorCode, PdfError};
 
 /// A deviation from a standard.
@@ -26,14 +27,17 @@ pub struct Deviation {
 /// Deviations.
 #[derive(Clone, Debug)]
 pub struct Deviations {
+    /// The document's changes.
+    overlay: Arc<Overlay>,
     /// Those not yet taken, shared by clones.
     rest: Arc<Mutex<VecDeque<Deviation>>>,
 }
 
 impl Deviations {
-    /// Deviations that yield `found` in order.
-    pub(crate) fn new(found: Vec<Deviation>) -> Self {
+    /// Deviations that yield `found` in order while `overlay`'s document is open.
+    pub(crate) fn new(found: Vec<Deviation>, overlay: Arc<Overlay>) -> Self {
         Self {
+            overlay,
             rest: Arc::new(Mutex::new(VecDeque::from(found))),
         }
     }
@@ -44,6 +48,7 @@ impl Deviations {
     ///
     /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`].
     pub fn next(&self) -> Result<Option<Deviation>, PdfError> {
+        self.overlay.ensure_open("Deviations::next")?;
         Ok(self
             .rest
             .lock()

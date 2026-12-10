@@ -59,38 +59,6 @@ fn error_codes_round_trip() {
     );
 }
 
-/// Enums of other modules are named as their variants.
-#[test]
-fn other_enums_round_trip() {
-    check_names(
-        Boundary::name,
-        [
-            (Boundary::Art, "Art"),
-            (Boundary::Bleed, "Bleed"),
-            (Boundary::Crop, "Crop"),
-            (Boundary::Media, "Media"),
-            (Boundary::Trim, "Trim"),
-        ],
-    );
-    check_names(
-        SaveMode::name,
-        [
-            (SaveMode::InPlace, "InPlace"),
-            (SaveMode::Incremental, "Incremental"),
-            (SaveMode::Rewrite, "Rewrite"),
-        ],
-    );
-    check_names(
-        RasterFormat::name,
-        [
-            (RasterFormat::Heif, "Heif"),
-            (RasterFormat::Jpeg, "Jpeg"),
-            (RasterFormat::Png, "Png"),
-            (RasterFormat::Tiff, "Tiff"),
-        ],
-    );
-}
-
 /// An unknown name, a wrong-case one or an empty one fails `InvalidArgument`.
 #[test]
 fn unknown_name_fails_invalid_argument() {

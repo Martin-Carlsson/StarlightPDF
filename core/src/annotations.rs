@@ -328,6 +328,8 @@ names!(AnnotationKind {
 /// A page's annotations, as its `Annots` listed them when read.
 #[derive(Clone, Debug)]
 pub struct Annotations {
+    /// The document's changes.
+    overlay: Arc<Overlay>,
     /// Those not yet taken, shared by clones.
     rest: Arc<Mutex<VecDeque<Annotation>>>,
 }
@@ -339,6 +341,7 @@ impl Annotations {
     ///
     /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
     pub fn next(&self) -> Result<Option<Annotation>, PdfError> {
+        self.overlay.ensure_open("Annotations::next")?;
         Ok(self
             .rest
             .lock()
@@ -671,6 +674,7 @@ pub(crate) fn list(
         });
     }
     Ok(Annotations {
+        overlay: Arc::clone(overlay),
         rest: Arc::new(Mutex::new(rest)),
     })
 }
