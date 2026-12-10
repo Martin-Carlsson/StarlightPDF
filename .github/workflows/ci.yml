@@ -58,6 +58,7 @@ jobs:
           - { os: windows-latest, area: advisories }
           - { os: macos-latest, area: audits }
           - { os: windows-latest, area: audits }
+          - { os: windows-latest, area: corpus }
           - { os: macos-latest, area: dependency-licenses }
           - { os: windows-latest, area: dependency-licenses }
           - { os: macos-latest, area: licenses }

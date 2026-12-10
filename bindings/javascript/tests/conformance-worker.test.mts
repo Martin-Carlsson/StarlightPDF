@@ -5,6 +5,9 @@ import { names } from "./conformance.mts";
 import { browse, installed, scenario } from "./harness.mts";
 
 test("conformance passes inside a browser worker", async () => {
-  const browsed = await browse(await installed(), scenario("worker", ["conformance", await names()]));
+  const browsed = await browse(
+    await installed(),
+    scenario("worker", ["conformance", [await names(), process.env["STARLIGHTPDF_CASE"] ?? null]]),
+  );
   deepEqual(browsed.result, { failures: [], instances: 1 });
 });

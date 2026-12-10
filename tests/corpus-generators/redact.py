@@ -1,0 +1,2041 @@
+"""Corpus files of tests/corpus/redact."""
+
+from collections.abc import Iterable
+
+from pdf import BINARY, document, flate, stream
+
+ID = "<000102030405060708090a0b0c0d0e0f>"
+CATALOG = "<< /Type /Catalog /Pages 2 0 R >>"
+TREE = "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"
+
+
+def content(data: bytes) -> bytes:
+    """Return a stream object whose dictionary holds only /Length."""
+    return stream("<< ", data)
+
+
+def refs(numbers: Iterable[int]) -> str:
+    """Return references to the objects `numbers`."""
+    return " ".join(f"{n} 0 R" for n in numbers)
+
+
+def page(rest: str) -> str:
+    """Return a 200 by 200 page under object 2 with entries `rest`."""
+    return f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] {rest} >>"
+
+
+def type3(
+    first: int,
+    last: int,
+    proc: int,
+    *,
+    glyph: str = "g",
+    encoding: str = "",
+) -> str:
+    """Return a Type 3 font of codes `first` to `last`, each `glyph`, object `proc`."""
+    n = last - first + 1
+    return (
+        "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] "
+        f"/FontMatrix [0.001 0 0 0.001 0 0] /FirstChar {first} /LastChar {last} "
+        f"/Widths [{' '.join(['1000'] * n)}] /Encoding << {encoding}/Differences "
+        f"[{first}{f' /{glyph}' * n}] >> /CharProcs << /{glyph} {proc} 0 R >> "
+        "/Resources << >> >>"
+    )
+
+
+def encrypt(data: bytes, key: int) -> bytes:
+    """Return `data` encrypted as Adobe Type 1 Font Format 7.1 specifies."""
+    out = bytearray()
+    for plain in data:
+        cipher = plain ^ key >> 8
+        out.append(cipher)
+        key = ((cipher + key) * 52845 + 22719) & 0xFFFF
+    return bytes(out)
+
+
+def program() -> bytes:
+    """Return the font file of SLTest, whose glyph A is a square."""
+    clear = (
+        b"%!PS-AdobeFont-1.0: SLTest 001\n12 dict begin\n/FontName /SLTest def\n"
+        b"/PaintType 0 def\n/FontType 1 def\n"
+        b"/FontMatrix [0.001 0 0 0.001 0 0] readonly def\n"
+        b"/Encoding StandardEncoding def\n/FontBBox {0 0 1000 1000} readonly def\n"
+        b"currentdict end\ncurrentfile eexec\n"
+    )
+    # Four zero bytes, then: 0 1000 hsbw endchar.
+    notdef = encrypt(b"\0\0\0\0\x8b\xfa\x7c\x0d\x0e", 4330)
+    # 100 1000 hsbw 0 vmoveto 800 hlineto 800 vlineto -800 hlineto closepath endchar
+    square = encrypt(
+        b"\0\0\0\0\xef\xfa\x7c\x0d\x8b\x04\xf9\xb4\x06\xf9\xb4\x07\xfd\xb4\x06\x09\x0e",
+        4330,
+    )
+    private = (
+        b"\0\0\0\0dup /Private 9 dict dup begin\n"
+        b"/RD{string currentfile exch readstring pop}executeonly def\n"
+        b"/ND{noaccess def}executeonly def\n/NP{noaccess put}executeonly def\n"
+        b"/BlueValues [] def\n/MinFeature{16 16} def\n/password 5839 def\n"
+        b"/lenIV 4 def\n2 index /CharStrings 2 dict dup begin\n"
+        + f"/.notdef {len(notdef)} RD ".encode()
+        + notdef
+        + f" ND\n/A {len(square)} RD ".encode()
+        + square
+        + b" ND\nend\nend\nreadonly put\nnoaccess put\n"
+        b"dup/FontName get exch definefont pop\nmark currentfile closefile\n"
+    )
+    hexed = encrypt(private, 55665).hex()
+    lines = "".join(hexed[i : i + 64] + "\n" for i in range(0, len(hexed), 64))
+    zeros = "\n" + ("0" * 64 + "\n") * 8 + "cleartomark\n"
+    return stream(
+        f"<< /Length1 {len(clear)} /Length2 {len(lines)} /Length3 {len(zeros)} ",
+        clear + lines.encode() + zeros.encode(),
+    )
+
+
+# Objects 5 to 7: an embedded Type 1 font.
+SLTEST: list[str | bytes] = [
+    (
+        "<< /Type /Font /Subtype /Type1 /BaseFont /SLTest /FirstChar 32 /LastChar "
+        f"122 /Widths [{' '.join(['1000'] * 91)}] /Encoding << /Differences "
+        f"[65{' /A' * 26}] >> /FontDescriptor 6 0 R >>"
+    ),
+    (
+        "<< /Type /FontDescriptor /FontName /SLTest /Flags 32 /FontBBox [0 0 1000 "
+        "1000] /ItalicAngle 0 /Ascent 800 /Descent 0 /CapHeight 800 /StemV 80 "
+        "/FontFile 7 0 R >>"
+    ),
+    program(),
+]
+GLYPH = content(b"1000 0 0 0 1000 1000 d1 100 100 800 800 re f")
+# 20 by 20 redaction marks, 14 wide, on a 320 by 320 page.
+GRID = " ".join(
+    f"<< /Type /Annot /Subtype /Redact /Rect [{x} {y} {x + 14} {y + 14}] >>"
+    for y in range(1, 320, 16)
+    for x in range(1, 320, 16)
+)
+
+# These have no binary comment after the header.
+PLAIN = {
+    "redact/annotations-direct-marked.pdf",
+    "redact/annotations-direct.pdf",
+    "redact/annotations-reply-page.pdf",
+    "redact/content-replaced.pdf",
+    "redact/content-split.pdf",
+    "redact/content-start.pdf",
+    "redact/graphics-mask-damaged.pdf",
+    "redact/image-short.pdf",
+    "redact/operator-malformed.pdf",
+    "redact/pages-count-low.pdf",
+    "redact/pages-dag.pdf",
+    "redact/properties-inherited.pdf",
+    "redact/properties-named-elsewhere.pdf",
+    "redact/properties-optional-untyped.pdf",
+    "redact/properties-optional.pdf",
+    "redact/properties-shared.pdf",
+    "redact/properties-stream.pdf",
+    "redact/structure-no-limits.pdf",
+    "redact/text-show-malformed.pdf",
+    "redact/xobject-untyped.pdf",
+}
+
+# These end at %%EOF, without a line end.
+UNENDED = {
+    "redact/image-mask-shared.pdf",
+    "redact/resources-form-elsewhere.pdf",
+    "redact/resources-form-inline.pdf",
+    "redact/resources-mask-elsewhere.pdf",
+    "redact/resources-unused.pdf",
+    "redact/text-type3-procedure.pdf",
+}
+
+FILES: dict[str, list[str | bytes]] = {
+    "redact/acroform-order.pdf": [
+        (
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R] /CO "
+            "[6 0 R] >> >>"
+        ),
+        TREE,
+        page("/Contents 4 0 R /Annots [5 0 R 6 0 R]"),
+        content(b""),
+        "<< /Type /Annot /Subtype /Redact /Rect [10 10 90 90] /P 3 0 R >>",
+        (
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (f) /V "
+            "(ORDERFIELDGONE) /Rect [20 20 80 40] /P 3 0 R >>"
+        ),
+    ],
+    "redact/annotations-direct-marked.pdf": [
+        CATALOG,
+        TREE,
+        page(
+            "/Resources << >> /Contents 4 0 R /Annots [<< /Type /Annot /Subtype /Link "
+            "/Rect [50 50 90 90] /Contents (LINKSECRET) >> << /Type /Annot /Subtype "
+            "/Redact /Rect [40 40 100 100] /IC [0 0 0] >> << /Type /Annot /Subtype "
+            "/Text /Rect [150 150 160 160] >>]"
+        ),
+        content(b"0 0 1 rg 60 60 20 20 re f"),
+    ],
+    "redact/annotations-direct.pdf": [
+        CATALOG,
+        TREE,
+        page(
+            "/Resources << >> /Contents 4 0 R /Annots [<< /Type /Annot /Subtype /Text "
+            "/Rect [10 170 20 180] >> << /Type /Annot /Subtype /Text /Rect [25 170 35 "
+            "180] >> << /Type /Annot /Subtype /Text /Rect [40 170 50 180] >>]"
+        ),
+        content(b""),
+    ],
+    "redact/annotations-linked.pdf": [
+        CATALOG,
+        TREE,
+        page("/Contents 4 0 R /Annots [5 0 R 6 0 R 7 0 R 8 0 R]"),
+        content(b""),
+        (
+            "<< /Type /Annot /Subtype /Text /Rect [20 20 40 40] /Contents "
+            "(REPLIEDSECRET) /P 3 0 R >>"
+        ),
+        (
+            "<< /Type /Annot /Subtype /Text /Rect [150 150 170 170] /IRT 5 0 R "
+            "/Contents (REPLYKEPT) /P 3 0 R >>"
+        ),
+        (
+            "<< /Type /Annot /Subtype /Text /Rect [150 20 170 40] /Popup 8 0 R "
+            "/P 3 0 R >>"
+        ),
+        (
+            "<< /Type /Annot /Subtype /Popup /Rect [20 100 60 140] /Parent 7 0 "
+            "R /Contents (POPUPSECRET) /P 3 0 R >>"
+        ),
+    ],
+    "redact/annotations-no-rotate.pdf": [
+        CATALOG,
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+        "<< /Type /Page /Parent 2 0 R /Rotate 90 /Contents 4 0 R /Annots [5 0 R] >>",
+        content(b""),
+        (
+            "<< /Type /Annot /Subtype /Square /F 16 /Rect [100 100 140 120] "
+            "/AP << /N 6 0 R >> >>"
+        ),
+        stream(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 40 20] ",
+            b"0 0 1 rg 0 0 40 20 re f",
+        ),
+    ],
+    "redact/annotations-popup-structure.pdf": [
+        (
+            "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 9 0 R /MarkInfo << "
+            "/Marked true >> >>"
+        ),
+        TREE,
+        page("/Contents 4 0 R /Annots [5 0 R 6 0 R 7 0 R]"),
+        stream(
+            "<<  ",
+            b"",
+        ),
+        "<< /Type /Annot /Subtype /Text /Rect [20 20 40 40] /Popup 6 0 R /P 3 0 R >>",
+        (
+            "<< /Type /Annot /Subtype /Popup /Rect [120 120 180 180] /Parent 5 "
+            "0 R /StructParent 0 /P 3 0 R >>"
+        ),
+        "<< /Type /Annot /Subtype /Redact /Rect [10 10 50 50] >>",
+        (
+            "<< /Type /StructElem /S /Annot /P 9 0 R /Pg 3 0 R /K << /Type "
+            "/OBJR /Obj 6 0 R >> /Alt (POPUPALTGONE) >>"
+        ),
+        (
+            "<< /Type /StructTreeRoot /K 8 0 R /ParentTree 10 0 R "
+            "/ParentTreeNextKey 1 >>"
+        ),
+        "<< /Nums [0 8 0 R] >>",
+    ],
+    "redact/annotations-references.pdf": [
+        "<< /Type /Catalog /Pages 2 0 R /Rect [0 0 1 1] >>",
+        TREE,
+        page(
+            "/Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R /Annots [6 0 R 7 0 "
+            "R 1 0 R 9 0 R]"
+        ),
+        stream(
+            "<<  ",
+            b"0 0 0 rg BT /F 10 Tf 20 20 Td (KEEP) Tj ET",
+        ),
+        type3(65, 90, 8),
+        "<< /Type /Annot /Subtype /Widget /Rect [100 100 120 120] /Parent 5 1 R >>",
+        "<< /Type /Annot /Subtype /Text /Rect [100 130 120 150] /Popup 1 0 R >>",
+        stream(
+            "<<  ",
+            b"1000 0 0 0 1000 1000 d1 100 100 800 800 re f",
+        ),
+        "<< /Type /Annot /Subtype /Redact /Rect [90 90 190 190] >>",
+    ],
+    "redact/annotations-reply-page.pdf": [
+        CATALOG,
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+        page("/Contents 5 0 R /Annots [6 0 R]"),
+        page("/Contents 5 0 R /Annots [7 0 R]"),
+        content(b""),
+        (
+            "<< /Type /Annot /Subtype /Text /Rect [20 20 40 40] /Contents "
+            "(REPLIEDONOTHERPAGE) /P 3 0 R >>"
+        ),
+        (
+            "<< /Type /Annot /Subtype /Text /Rect [150 150 170 170] /IRT 6 0 R "
+            "/Contents (REPLYKEPT) /P 4 0 R >>"
+        ),
+    ],
+    "redact/annotations.pdf": [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [10 0 R] >> >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+        page(
+            "/Resources << >> /Contents 5 0 R /Annots [7 0 R 8 0 R 9 0 R 10 0 R 11 0 R "
+            "12 0 R] /Thumb 13 0 R"
+        ),
+        page("/Resources << >> /Contents 6 0 R /Thumb 14 0 R"),
+        content(b"0 0 1 rg 10 150 30 30 re f"),
+        content(b"0 0 1 rg 10 10 30 30 re f"),
+        (
+            "<< /Type /Annot /Subtype /Link /Rect [60 110 90 130] /Border [0 0 "
+            "0] /A << /S /URI /URI (http://example.invalid/LINKURIGONE) >> /P "
+            "3 0 R >>"
+        ),
+        (
+            "<< /Type /Annot /Subtype /Text /Rect [120 160 140 180] /Contents "
+            "(NOTEMEETSGONE) /Popup 9 0 R /P 3 0 R >>"
+        ),
+        (
+            "<< /Type /Annot /Subtype /Popup /Rect [150 20 190 60] /Parent 8 0 "
+            "R /P 3 0 R >>"
+        ),
+        (
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (field) /V "
+            "(FIELDVALUEGONE) /Rect [100 90 140 110] /P 3 0 R >>"
+        ),
+        (
+            "<< /Type /Annot /Subtype /Text /Rect [10 10 30 30] /Contents "
+            "(FARNOTEKEPT) /P 3 0 R >>"
+        ),
+        "<< /Type /Annot /Subtype /Redact /Rect [50 100 150 180] /P 3 0 R >>",
+        stream(
+            ("<< /Width 9 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 "),
+            b"THUMBZERO",
+        ),
+        stream(
+            ("<< /Width 9 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 "),
+            b"THUMBONEX",
+        ),
+    ],
+    "redact/content-replaced.pdf": [
+        CATALOG,
+        (
+            "<< /Type /Pages /Kids [3 0 R 5 0 R 7 0 R] /Count 3 /MediaBox [0 0 "
+            "100 100] >>"
+        ),
+        (
+            "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /PieceInfo << /App "
+            "<< /LastModified (D:20260101000000Z) /Private 4 0 R >> >> >>"
+        ),
+        stream(
+            "<<  ",
+            (b"/Span << /ActualText (PIECESECRET1) >> BDC 20 20 20 20 re f EMC"),
+        ),
+        "<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>",
+        stream(
+            "<<  ",
+            (b"/Span << /ActualText (SHAREDCONTENT1) >> BDC 20 20 20 20 re f EMC"),
+        ),
+        "<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>",
+    ],
+    "redact/content-split.pdf": [
+        CATALOG,
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>",
+        "<< /Type /Page /Parent 2 0 R /Contents [4 0 R 5 0 R 6 0 R] >>",
+        content(b"0 0 1 rg 20 20"),
+        content(b"20 20 re f"),
+        content(b"60 60 20 20 re f"),
+    ],
+    "redact/content-start.pdf": [
+        CATALOG,
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>",
+        "<< /Type /Page /Parent 2 0 R /Contents [4 0 R 5 0 R] >>",
+        content(b"0 0 1 rg\n% STREAMKEPT1"),
+        content(b"20 20 20 20 re f 60 60 20 20 re f"),
+    ],
+    "redact/font-not-embedded.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R"),
+        content(b"0 0 0 rg BT /F 12 Tf 20 20 Td (HELVETICA) Tj ET"),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ],
+    "redact/form-shared.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /XObject << /Fm 7 0 R /Out 8 0 R >> >> /Contents 4 0 R"),
+        content(
+            b"q 1 0 0 1 20 150 cm /Fm Do Q q 1 0 0 1 20 80 cm /Fm Do Q "
+            b"q 1 0 0 1 20 30 cm /Out Do Q"
+        ),
+        type3(32, 122, 6),
+        GLYPH,
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 100 20] "
+                "/Resources << /Font << /F 5 0 R >> >> "
+            ),
+            b"0 0 0 rg BT /F 10 Tf 0 5 Td (FORMSECRET) Tj ET",
+        ),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 150 30] "
+                "/Resources << /XObject << /In 9 0 R >> >> "
+            ),
+            b"/In Do",
+        ),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 150 30] "
+                "/Resources << /Font << /F 5 0 R >> >> "
+            ),
+            b"0 0 0 rg BT /F 10 Tf 0 5 Td (NESTEDHIDE) Tj ET",
+        ),
+    ],
+    "redact/forms-many.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /XObject << /F 5 0 R >> >> /Contents 4 0 R"),
+        content(
+            b"0 0 0 RG 1 0 0 1 8 100 cm\n" + b"1 0 0 1 0.0009765625 0 cm /F Do\n" * 1000
+        ),
+        stream("<< /Type /XObject /Subtype /Form /BBox [-1 -1 5 1] ", b"0 0 m 4 0 l S"),
+    ],
+    "redact/forms-tree.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /XObject << /G 5 0 R >> >> /Contents 4 0 R"),
+        content(b"0 0 0 RG /G Do"),
+        *[
+            stream(
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] "
+                f"/Resources << /XObject << /G {n} 0 R >> >> ",
+                b"/G Do /G Do",
+            )
+            for n in range(6, 18)
+        ],
+        stream(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] ",
+            b"20 100 m 180 100 l S",
+        ),
+    ],
+    "redact/graphics-mask-damaged.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /ExtGState << /G0 5 0 R >> >> /Contents 4 0 R"),
+        content(b"/G0 gs 0 0 1 RG 20 20 m 180 20 l S 20 150 m 180 150 l S"),
+        (
+            "<< /Type /ExtGState /LW 8 /SMask << /Type /Mask /S /Luminosity /G "
+            "6 0 R >> >>"
+        ),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] /Matrix "
+                "[1 0 0] /Group << /S /Transparency /CS /DeviceRGB >> "
+            ),
+            b"1 1 1 rg 0 0 200 200 re f",
+        ),
+    ],
+    "redact/image-dct.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R"),
+        content(b"q 160 0 0 80 20 100 cm /Im1 Do Q"),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Image /Width 16 /Height 8 "
+                "/ColorSpace /DeviceGray /BitsPerComponent 8 /Filter "
+                "/DCTDecode "
+            ),
+            (
+                b"\xff\xd8\xff\xdb\x00C\x00\x01\x01\x01\x01\x01\x01\x01\x01"
+                b"\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01"
+                b"\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01"
+                b"\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01"
+                b"\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01"
+                b"\xff\xc0\x00\x0b\x08\x00\x08\x00\x10\x01\x01\x11\x00\xff"
+                b"\xc4\x00\x15\x00\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00"
+                b"\x00\x00\x00\x00\x00\x00\n"
+                b"\x0b\xff\xc4\x00\x14\x10\x01\x00\x00\x00\x00\x00\x00\x00"
+                b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xda\x00\x08\x01"
+                b"\x01\x00\x00?\x00\x1f\xf3\x00\x1f\xff\xd9"
+            ),
+        ),
+    ],
+    "redact/image-inline.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << >> /Contents 4 0 R"),
+        content(
+            b"q 40 0 0 40 20 140 cm BI /W 4 /H 4 /CS /G /BPC 8 ID INLINEWHOLEGONE1\nEI "
+            b"Q q 80 0 0 80 100 20 cm BI /W 4 /H 4 /CS /G /BPC 8 ID PARTINLINEDATA42\n"
+            b"EI Q"
+        ),
+    ],
+    "redact/image-key-unreachable.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /XObject << /A 5 0 R /B 6 0 R >> >> /Contents 4 0 R"),
+        content(b"q 80 0 0 80 10 60 cm /A Do Q q 80 0 0 80 110 60 cm /B Do Q"),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Image /Width 4 /Height 4 "
+                "/ColorSpace /DeviceGray /BitsPerComponent 8 /Mask [200 100] "
+            ),
+            b"@@@@@@@@@@@@@@@@",
+        ),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Image /Width 4 /Height 4 "
+                "/ColorSpace /DeviceGray /BitsPerComponent 8 /Mask [300 400] "
+            ),
+            b"@@@@@@@@@@@@@@@@",
+        ),
+    ],
+    "redact/image-mask-fine.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /XObject << /Im 5 0 R >> >> /Contents 4 0 R"),
+        content(b"q 100 0 0 100 50 50 cm /Im Do Q"),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Image /Width 2 /Height 2 "
+                "/ColorSpace /DeviceGray /BitsPerComponent 8 /SMask 6 0 R "
+            ),
+            b"ABCD",
+        ),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Image /Width 8 /Height 8 "
+                "/ColorSpace /DeviceGray /BitsPerComponent 8 "
+            ),
+            b"\xff" * 64,
+        ),
+    ],
+    "redact/image-mask-shared.pdf": [
+        CATALOG,
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+        (
+            "<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Im 5 0 R "
+            "/Y 6 0 R >> >> /Contents 4 0 R >>"
+        ),
+        content(b"q 40 0 0 40 20 20 cm /Im Do Q q 40 0 0 40 120 120 cm /Y Do Q"),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Image /Width 4 /Height 4 "
+                "/ColorSpace /DeviceGray /BitsPerComponent 8 "
+            ),
+            b"SHAREDMASKBYTES1",
+        ),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Image /Width 4 /Height 4 "
+                "/ColorSpace /DeviceGray /BitsPerComponent 8 /SMask 5 0 R "
+            ),
+            b"0000000000000000",
+        ),
+    ],
+    "redact/image-masks.pdf": [
+        CATALOG,
+        TREE,
+        page(
+            "/Resources << /XObject << /Im1 5 0 R /Im2 6 0 R /Im3 8 0 R >> >> "
+            "/Contents 4 0 R"
+        ),
+        content(
+            b"0 0 0 rg q 40 0 0 40 10 140 cm /Im1 Do Q q 40 0 0 40 80 140 cm /Im2 Do Q "
+            b"q 40 0 0 40 150 140 cm /Im3 Do Q"
+        ),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Image /Width 4 /Height 4 "
+                "/ImageMask true /BitsPerComponent 1 "
+            ),
+            b"\x00\x00\x00\x00",
+        ),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Image /Width 4 /Height 4 "
+                "/ColorSpace /DeviceGray /BitsPerComponent 8 /Mask 7 0 R "
+            ),
+            b"EXPLICITMASKBASE",
+        ),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Image /Width 4 /Height 4 "
+                "/ImageMask true /BitsPerComponent 1 "
+            ),
+            b"\x00\x00\x00\x00",
+        ),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Image /Width 4 /Height 4 "
+                "/ColorSpace /DeviceGray /BitsPerComponent 8 /Mask [255 255] "
+            ),
+            b"COLOURKEYSAMPLE5",
+        ),
+    ],
+    "redact/image-partial.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /XObject << /Im1 5 0 R /Im2 6 0 R >> >> /Contents 4 0 R"),
+        content(b"q 80 0 0 80 20 100 cm /Im1 Do Q q 80 0 0 80 110 20 cm /Im2 Do Q"),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Image /Width 4 /Height 4 "
+                "/ColorSpace /DeviceGray /BitsPerComponent 8 "
+            ),
+            b"ABCDEFGHIJKLMNOP",
+        ),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Image /Width 4 /Height 4 "
+                "/ColorSpace /DeviceRGB /BitsPerComponent 8 /SMask 7 0 R "
+            ),
+            bytes(range(16, 64)),
+        ),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Image /Width 4 /Height 4 "
+                "/ColorSpace /DeviceGray /BitsPerComponent 8 "
+            ),
+            bytes(range(192, 208)),
+        ),
+    ],
+    "redact/image-short.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /XObject << /Im 5 0 R >> >> /Contents 4 0 R"),
+        content(b"q 100 0 0 100 50 50 cm /Im Do Q"),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Image /Width 20 /Height 20 "
+                "/ColorSpace /DeviceGray /BitsPerComponent 8 "
+            ),
+            (
+                b"ABCDEFGHIJKLMNOPQRSTUVWXYZABCDEFGHIJKLMNOPQRSTUVWXYZABCDE"
+                b"FGHIJKLMNOPQRSTUVWXYZABCDEFGHIJKLMNOPQRSTUVWXYZABCDEFGHIJ"
+                b"KLMNOPQRSTUVWXYZABCDEFGHIJKLMNOPQRSTUVWXYZABCDEFGHIJKLMNO"
+                b"PQRSTUVWXYZABCDEFGHIJKLMNOPQR"
+            ),
+        ),
+    ],
+    "redact/image-unreadable.pdf": [
+        CATALOG,
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+        page("/Resources << /XObject << /Im 7 0 R >> >> /Contents 5 0 R"),
+        page("/Resources << /XObject << /Im 8 0 R >> >> /Contents 6 0 R"),
+        content(b"q 80 0 0 80 20 100 cm /Im Do Q"),
+        content(b"q 80 0 0 80 20 100 cm /Im Do Q"),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Image /Width 4 /Height 4 "
+                "/ColorSpace /DeviceGray /BitsPerComponent 8 /Filter "
+                "/NoSuchDecode "
+            ),
+            b"UNREADABLEZERO00",
+        ),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Image /Width 4 /Height 4 "
+                "/ColorSpace /DeviceGray /BitsPerComponent 8 /Filter "
+                "/NoSuchDecode "
+            ),
+            b"UNREADABLEONE000",
+        ),
+    ],
+    "redact/image-whole.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /XObject << /Im1 5 0 R /Im2 6 0 R >> >> /Contents 4 0 R"),
+        content(b"q 40 0 0 40 20 140 cm /Im1 Do Q q 40 0 0 40 120 40 cm /Im2 Do Q"),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Image /Width 4 /Height 4 "
+                "/ColorSpace /DeviceGray /BitsPerComponent 8 "
+            ),
+            b"WHOLEIMAGEBYTES1",
+        ),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Image /Width 4 /Height 4 "
+                "/ColorSpace /DeviceGray /BitsPerComponent 8 "
+            ),
+            b"KEPTIMAGEBYTES22",
+        ),
+    ],
+    "redact/mark-no-rect.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R /Annots [7 0 R]"),
+        stream(
+            "<<  ",
+            b"0 0 0 rg BT /F 10 Tf 20 20 Td (NORECTKEPT) Tj ET",
+        ),
+        type3(65, 90, 6),
+        stream(
+            "<<  ",
+            b"1000 0 0 0 1000 1000 d1 100 100 800 800 re f",
+        ),
+        "<< /Type /Annot /Subtype /Redact /IC [1 0 0] >>",
+    ],
+    "redact/mark-quads-flat.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R /Annots [7 0 R]"),
+        content(b"0 0 0 rg BT /F 10 Tf 10 100 Td (FLATSECRET) Tj ET"),
+        type3(65, 90, 6),
+        GLYPH,
+        (
+            "<< /Type /Annot /Subtype /Redact /Rect [8 90 162 120] /QuadPoints "
+            "[8 95 162 95 8 95 162 95] /P 3 0 R >>"
+        ),
+    ],
+    "redact/mark-quads-odd.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R /Annots [7 0 R]"),
+        content(b"0 0 0 rg BT /F 10 Tf 10 100 Td (ODDSECRET) Tj ET"),
+        type3(65, 90, 6),
+        GLYPH,
+        (
+            "<< /Type /Annot /Subtype /Redact /Rect [8 90 162 120] /QuadPoints "
+            "[8 95 162 95 8 115] /P 3 0 R >>"
+        ),
+    ],
+    "redact/mark-quads.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R /Annots [7 0 R]"),
+        content(
+            b"0 0 0 rg BT /F 10 Tf 10 100 Td (QUADONE) Tj 80 0 Td (GAPWORD) Tj ET BT "
+            b"/F 10 Tf 90 60 Td (QUADTWO) Tj ET"
+        ),
+        type3(32, 122, 6),
+        GLYPH,
+        (
+            "<< /Type /Annot /Subtype /Redact /Rect [8 58 162 112] /QuadPoints "
+            "[8 112 82 112 8 98 82 98 88 72 162 72 88 58 162 58] /P 3 0 R >>"
+        ),
+    ],
+    "redact/mark-rect.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R /Annots [7 0 R]"),
+        content(
+            b"0 0 0 rg BT /F 10 Tf 20 150 Td (KEEPME) Tj ET BT /F 10 Tf"
+            b" 20 100 Td (SECRETA) Tj ET"
+        ),
+        type3(32, 122, 6),
+        GLYPH,
+        (
+            "<< /Type /Annot /Subtype /Redact /Rect [10 90 110 120] /IC [1 0 "
+            "0] /P 3 0 R >>"
+        ),
+    ],
+    "redact/marked-content.pdf": [
+        CATALOG,
+        TREE,
+        page(
+            "/Resources << /Font << /F 5 0 R >> /Properties << /P1 7 0 R >> >> "
+            "/Contents 4 0 R"
+        ),
+        content(
+            b"0 0 0 rg /Span << /ActualText (ACTUALGONE) >> BDC BT /F 10 Tf 20 150 Td "
+            b"(AAAA) Tj ET EMC /Span << /Alt (ALTGONE) >> BDC BT /F 10 Tf 20 130 Td "
+            b"(BBBB) Tj ET EMC /Span /P1 BDC BT /F 10 Tf 20 110 Td (CCCC) Tj ET EMC "
+            b"/Span << /ActualText (ACTUALKEPT) >> BDC BT /F 10 Tf 20 40 Td (DDDD) Tj "
+            b"ET EMC"
+        ),
+        type3(32, 122, 6),
+        GLYPH,
+        "<< /E (EXPANDGONE) >>",
+    ],
+    "redact/marked-open.pdf": [
+        (
+            "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R] /D "
+            "<< /OFF [5 0 R] >> >> >>"
+        ),
+        TREE,
+        page("/Resources << /Properties << /L 5 0 R >> >> /Contents 4 0 R"),
+        content(b"/OC /L BDC 0 0 1 rg 20 20 160 160 re f"),
+        "<< /Type /OCG /Name (L) >>",
+    ],
+    "redact/marks-many.pdf": [
+        CATALOG,
+        TREE,
+        (
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 320 320] /Resources "
+            f"<< /XObject << /Im 5 0 R >> >> /Contents 4 0 R /Annots [{GRID}] >>"
+        ),
+        content(
+            b"q 128 0 0 256 0 0 cm /Im Do Q 0 0 0 RG 1 M\n"
+            + "".join(
+                f"{x} {y} m {x + 8} {y + 8} l S\n"
+                for y in range(4, 320, 16)
+                for x in range(164, 320, 16)
+            ).encode()
+        ),
+        stream(
+            "<< /Type /XObject /Subtype /Image /Width 512 /Height 1024 /ColorSpace "
+            "/DeviceGray /BitsPerComponent 1 /Filter /RunLengthDecode ",
+            b"\x81\x00" * 512 + b"\x80",
+        ),
+    ],
+    "redact/marks-overlap.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << >> /Contents 4 0 R"),
+        content(
+            b"0 0 1 rg 60 180 m 60 60 l 180 60 l 180 180 l h f 0 0 0 RG"
+            b" 4 w 20 100 m 180 100 l S"
+        ),
+    ],
+    "redact/marks-text-many.pdf": [
+        (
+            "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R /MarkInfo << "
+            "/Marked true >> >>"
+        ),
+        TREE,
+        (
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 320 320] /Resources << "
+            "/Font << /T 5 0 R >> >> /StructParents 1000 /Contents 4 0 R "
+            f"/Annots [{GRID}] >>"
+        ),
+        content(
+            (
+                "BT /T 2 Tf\n"
+                + "".join(
+                    f"1 0 0 1 0 {8 * row + 4} Tm"
+                    + "".join(
+                        f" /P << /MCID {mcid} >> BDC (aaaaaaaa) Tj EMC"
+                        for mcid in range(20 * row, 20 * row + 20)
+                    )
+                    + "\n"
+                    for row in range(40)
+                )
+                + "ET"
+            ).encode()
+        ),
+        (
+            "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 500] /FontMatrix "
+            "[0.001 0 0 0.001 0 0] /CharProcs << /a 9 0 R >> /Encoding << /Type "
+            "/Encoding /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths "
+            "[1000] >>"
+        ),
+        (
+            "<< /Type /StructTreeRoot /K 7 0 R /ParentTree 8 0 R /ParentTreeNextKey "
+            "1001 >>"
+        ),
+        (
+            "<< /Type /StructElem /S /P /P 6 0 R /Pg 3 0 R /K 0 /ActualText "
+            "(MANYMARKSSECRET) >>"
+        ),
+        "<< /Nums ["
+        + " ".join(f"{key} null" for key in range(1000))
+        + f" 1000 [{refs([7] * 800)}]] >>",
+        content(b"1000 0 d0 0 0 800 500 re f"),
+    ],
+    "redact/no-marks.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R"),
+        content(b"0 0 0 rg BT /F 10 Tf 20 150 Td (HELLO) Tj ET"),
+        type3(32, 122, 6),
+        GLYPH,
+    ],
+    "redact/operator-malformed.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << >> /Contents 4 0 R /Annots [5 0 R]"),
+        content(b"0 0 1 rg 10 10 20 20 re f BT 50 60 Td (OPERATORSECRET) TJ ET"),
+        "<< /Type /Annot /Subtype /Redact /Rect [40 40 100 100] >>",
+    ],
+    "redact/pages-count-low.pdf": [
+        CATALOG,
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 1 >>",
+        page("/Resources << /Font << /F 7 0 R >> >> /Contents 5 0 R /Annots [10 0 R]"),
+        page("/Resources << /Font << /F 7 0 R >> >> /Contents 6 0 R /Annots [9 0 R]"),
+        content(b""),
+        content(b"0 0 0 rg BT /F 10 Tf 20 100 Td (COUNTSECRET) Tj ET"),
+        type3(32, 122, 8),
+        GLYPH,
+        "<< /Type /Annot /Subtype /Redact /Rect [10 90 150 120] >>",
+        "<< /Type /Annot /Subtype /Redact /Rect [10 10 20 20] >>",
+    ],
+    "redact/pages-dag.pdf": [
+        CATALOG,
+        f"<< /Type /Pages /Kids [{refs([3] * 100)}] /Count 1 >>",
+        *[
+            f"<< /Type /Pages /Parent {n - 1} 0 R /Kids [{refs([n + 1] * 100)}] "
+            "/Count 1 >>"
+            for n in (3, 4)
+        ],
+        "<< /Type /Page /Parent 4 0 R /MediaBox [0 0 200 200] /Resources << >> >>",
+        *["null"] * 100,
+    ],
+    "redact/pages-doubled.pdf": [
+        CATALOG,
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>",
+        "<< /Type /Pages /Parent 2 0 R /Kids [5 0 R 5 0 R] /Count 0 >>",
+        *[
+            f"<< /Type /Pages /Parent {n - 1} 0 R /Kids [{n + 1} 0 R {n + 1} 0 R] "
+            "/Count 0 >>"
+            for n in range(5, 33)
+        ],
+        "<< /Type /Pages /Parent 32 0 R /Kids [] /Count 0 >>",
+    ],
+    "redact/pages.pdf": [
+        CATALOG,
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>",
+        page("/Resources << /Font << /F 9 0 R >> >> /Contents 6 0 R /Annots [11 0 R]"),
+        page("/Resources << /Font << /F 9 0 R >> >> /Contents 7 0 R /Annots [12 0 R]"),
+        page("/Resources << /Font << /F 9 0 R >> >> /Contents 8 0 R /Annots [13 0 R]"),
+        content(
+            b"0 0 0 rg BT /F 10 Tf 20 100 Td (SECRETPAGE0) Tj ET BT /F "
+            b"10 Tf 20 40 Td (KEEPPAGE0) Tj ET"
+        ),
+        content(
+            b"0 0 0 rg BT /F 10 Tf 20 100 Td (SECRETPAGE1) Tj ET BT /F "
+            b"10 Tf 20 40 Td (KEEPPAGE1) Tj ET"
+        ),
+        content(
+            b"0 0 0 rg BT /F 10 Tf 20 100 Td (SECRETPAGE2) Tj ET BT /F "
+            b"10 Tf 20 40 Td (KEEPPAGE2) Tj ET"
+        ),
+        type3(32, 122, 10),
+        GLYPH,
+        "<< /Type /Annot /Subtype /Redact /Rect [10 90 140 120] /P 3 0 R >>",
+        "<< /Type /Annot /Subtype /Redact /Rect [10 90 140 120] /P 4 0 R >>",
+        "<< /Type /Annot /Subtype /Redact /Rect [10 90 140 120] /P 5 0 R >>",
+    ],
+    "redact/path-clip-inside.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources <<  >> /Contents 4 0 R"),
+        content(b"q 90 90 20 20 re W n 0 0 1 rg 0 0 200 200 re f Q"),
+    ],
+    "redact/path-curve-control.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources <<  >> /Contents 4 0 R"),
+        content(b"0 0 0 RG 1 w 20 20 m 60 180 140 180 180 20 c S"),
+    ],
+    "redact/path-dash-state.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /ExtGState << /G << /D [[6 4] 0] >> >> >> /Contents 4 0 R"),
+        content(b"0 0 0 RG 4 w /G gs 20 100 m 180 100 l S"),
+    ],
+    "redact/path-fill.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << >> /Contents 4 0 R"),
+        content(
+            b"0 0 1 rg 20 20 m 180 20 l 180 60 l 20 60 l h f 20 120 m 180 180 l 180 "
+            b"120 l 20 180 l h f* 30 70 m 30 95 70 95 100 80 c 130 65 170 65 170 90 c "
+            b"h f q 1 0 0 1 50 0 cm 40 100 m 60 110 l 40 115 l h f Q"
+        ),
+    ],
+    "redact/path-lone-move.pdf": [
+        CATALOG,
+        TREE,
+        page("/Contents 4 0 R /Annots [5 0 R]"),
+        content(
+            b"0 0 0 RG 10 10 m 190 10 l 100.4321 100.4321 m S 0 0 1 rg "
+            b"100.5432 100.5432 m 150 150 l 150 20 l f"
+        ),
+        "<< /Type /Annot /Subtype /Redact /Rect [80 80 120 120] /P 3 0 R >>",
+    ],
+    "redact/path-points.pdf": [
+        CATALOG,
+        TREE,
+        page("/Contents 4 0 R"),
+        flate(
+            "<< /Filter /FlateDecode ",
+            b"0 0 0 RG 10 10 m\n" + b"10 20 10 30 10 40 c\n" * 5500 + b"190 40 l S\n",
+        ),
+    ],
+    "redact/path-stroke-scaled.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources <<  >> /Contents 4 0 R"),
+        content(b"q 1 0 0 -25 0 100 cm 0 0 0 RG 1 w 0 J 20 0 m 180 0 l S Q"),
+    ],
+    "redact/path-stroke.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << >> /Contents 4 0 R"),
+        content(
+            b"0 0 0 RG 4 w 20 20 m 180 20 l 180 60 l 20 60 l h S [6 4] 0 d 1 J 20 100 "
+            b"m 60 140 140 60 180 100 c S [] 0 d 0 J 20 80 m 100 90 l 180 80 l S q 20 "
+            b"150 m 180 150 l 180 190 l 20 190 l h W n 0 1 0 rg 0 140 200 60 re f Q"
+        ),
+    ],
+    "redact/pattern-reached.pdf": [
+        CATALOG,
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R] /Count 4 >>",
+        page("/Resources << /Pattern << /P1 10 0 R >> >> /Contents 7 0 R"),
+        page("/Resources << /Pattern << /P1 12 0 R >> >> /Contents 7 0 R"),
+        page(
+            "/Resources << /Pattern << /P1 11 0 R >> /Font << /F 14 0 R >> >> "
+            "/Contents 8 0 R"
+        ),
+        page(
+            "/Resources << /Pattern << /P1 11 0 R >> /XObject << /S 13 0 R >> >> "
+            "/Contents 9 0 R"
+        ),
+        content(b"/Pattern cs /P1 scn 0 0 200 200 re f"),
+        content(b"/Pattern cs /P1 scn BT /F 20 Tf 50 90 Td (AB) Tj ET"),
+        content(b"/Pattern cs /P1 scn 100 0 0 100 50 50 cm /S Do"),
+        stream(
+            (
+                "<< /Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 "
+                "/BBox [0 0 100 20] /XStep 100 /YStep 20 /Resources << "
+                "/Pattern << /P2 11 0 R >> >> "
+            ),
+            b"/Pattern cs /P2 scn 0 0 100 20 re f",
+        ),
+        stream(
+            (
+                "<< /Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 "
+                "/BBox [0 0 100 20] /XStep 100 /YStep 20 /Resources << /Font "
+                "<< /F 14 0 R >> >> "
+            ),
+            b"0 0 0 rg BT /F 10 Tf 0 5 Td (CELLSECRET) Tj ET",
+        ),
+        stream(
+            (
+                "<< /Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 "
+                "/BBox [0 0 100 20] /XStep 100 /YStep 20 /Resources << "
+                "/ExtGState << /M 15 0 R >> >> "
+            ),
+            b"/M gs 0 0 0 rg 0 0 100 20 re f",
+        ),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Image /Width 8 /Height 1 "
+                "/ImageMask true /BitsPerComponent 1 "
+            ),
+            b"U",
+        ),
+        type3(65, 90, 17),
+        "<< /Type /ExtGState /SMask << /Type /Mask /S /Luminosity /G 16 0 R >> >>",
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 100 20] /Group << "
+                "/S /Transparency /CS /DeviceGray >> /Resources << /Font << /F "
+                "14 0 R >> >> "
+            ),
+            b"1 g BT /F 10 Tf 0 5 Td (MASKSECRET) Tj ET",
+        ),
+        GLYPH,
+    ],
+    "redact/pattern-shading-mask.pdf": [
+        CATALOG,
+        (
+            "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 "
+            "200 200] >>"
+        ),
+        (
+            "<< /Type /Page /Parent 2 0 R /Resources << /Pattern << /P 7 0 R "
+            ">> >> /Contents 6 0 R >>"
+        ),
+        (
+            "<< /Type /Page /Parent 2 0 R /Resources << /ExtGState << /M << "
+            "/SMask << /Type /Mask /S /Luminosity /G 11 0 R >> >> >> >> "
+            "/Contents 10 0 R >>"
+        ),
+        (
+            "<< /Type /Page /Parent 2 0 R /Resources << /Pattern << /P 12 0 R "
+            ">> >> /Contents 6 0 R >>"
+        ),
+        content(b"/Pattern cs /P scn 0 0 200 200 re f"),
+        (
+            "<< /Type /Pattern /PatternType 2 /Shading << /ShadingType 2 "
+            "/ColorSpace /DeviceRGB /Coords [0 0 200 0] /Function << "
+            "/FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [1 0 0] /N 1 >> "
+            "/Extend [true true] >> /ExtGState << /SMask << /Type /Mask /S "
+            "/Luminosity /G 8 0 R >> >> >>"
+        ),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] /Group "
+                "<< /S /Transparency /CS /DeviceGray >> /Resources << /Font << "
+                "/F 9 0 R >> >> "
+            ),
+            b"1 g BT /F 10 Tf 0 5 Td (SHADEMASKSECRET) Tj ET",
+        ),
+        type3(65, 90, 13),
+        content(b"/M gs 0 0 1 rg 0 0 200 200 re f"),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] /Group "
+                "<< /S /Transparency /CS /DeviceGray >> "
+            ),
+            b"1 g 0 0 100 200 re f",
+        ),
+        (
+            "<< /Type /Pattern /PatternType 2 /Shading << /ShadingType 2 "
+            "/ColorSpace /DeviceRGB /Coords [0 0 200 0] /Function << "
+            "/FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [1 0 0] /N 1 >> "
+            "/Extend [true true] >> /ExtGState << /SMask << /Type /Mask /S "
+            "/Luminosity /G 11 0 R >> >> >>"
+        ),
+        GLYPH,
+    ],
+    "redact/pattern-text.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /Pattern << /P1 5 0 R >> >> /Contents 4 0 R"),
+        content(b"/Pattern cs /P1 scn 0 0 200 200 re f"),
+        stream(
+            (
+                "<< /Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 "
+                "/BBox [0 0 100 20] /XStep 100 /YStep 20 /Resources << /Font "
+                "<< /F 6 0 R >> >> "
+            ),
+            b"0 0 0 rg BT /F 10 Tf 0 5 Td (PATTERNTXT) Tj ET",
+        ),
+        type3(32, 122, 7),
+        GLYPH,
+    ],
+    "redact/properties-inherited.pdf": [
+        CATALOG,
+        (
+            "<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 /MediaBox [0 0 100 "
+            "100] /Resources << /Properties << /MC0 << /ActualText "
+            "(PROPSECRET3) >> >> >> >>"
+        ),
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>",
+        stream(
+            "<<  ",
+            b"/Span /MC0 BDC 20 20 20 20 re f EMC",
+        ),
+        "<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>",
+        stream(
+            "<<  ",
+            b"60 60 20 20 re f",
+        ),
+    ],
+    "redact/properties-named-elsewhere.pdf": [
+        CATALOG,
+        "<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 /MediaBox [0 0 100 100] >>",
+        (
+            "<< /Type /Page /Parent 2 0 R /Resources << /Properties << /P1 5 0 "
+            "R >> >> /Contents 4 0 R >>"
+        ),
+        content(b"/Span /P1 BDC 20 20 20 20 re f EMC"),
+        "<< /ActualText (PROPXOBJECT1) >>",
+        (
+            "<< /Type /Page /Parent 2 0 R /Resources << /XObject << /X 5 0 R "
+            ">> >> /Contents 7 0 R >>"
+        ),
+        content(b"/X Do"),
+    ],
+    "redact/properties-optional-untyped.pdf": [
+        (
+            "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R] /D "
+            "<< /OFF [5 0 R] >> >> >>"
+        ),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>",
+        (
+            "<< /Type /Page /Parent 2 0 R /Resources << /Properties << /L1 5 0 "
+            "R >> >> /Contents 4 0 R >>"
+        ),
+        content(b"/OC /L1 BDC 0 0 1 rg 20 20 20 20 re f 60 60 20 20 re f EMC"),
+        "<< /Name (L) /Alt (LAYERSECRET2) >>",
+    ],
+    "redact/properties-optional.pdf": [
+        (
+            "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R] /D "
+            "<< /OFF [5 0 R] >> >> >>"
+        ),
+        "<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 /MediaBox [0 0 100 100] >>",
+        (
+            "<< /Type /Page /Parent 2 0 R /Resources << /Properties << /L1 5 0 "
+            "R >> >> /Contents 4 0 R >>"
+        ),
+        content(b"/OC /L1 BDC 0 0 1 rg 20 20 20 20 re f 60 60 20 20 re f EMC"),
+        "<< /Type /OCG /Name (L) /Alt (LAYERSECRET1) >>",
+        (
+            "<< /Type /Page /Parent 2 0 R /Resources << /Properties << /M1 8 0 "
+            "R >> >> /Contents 7 0 R >>"
+        ),
+        content(b"/OC /M1 BDC 0 0 1 rg 60 60 20 20 re f EMC"),
+        "<< /Type /OCMD /OCGs [5 0 R] >>",
+    ],
+    "redact/properties-shared.pdf": [
+        CATALOG,
+        (
+            "<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 /MediaBox [0 0 100 "
+            "100] /Resources 7 0 R >>"
+        ),
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>",
+        stream(
+            "<<  ",
+            (
+                b"/Span /MC0 BDC 20 20 20 20 re f EMC /Span /MC1 BDC 20 20 "
+                b"20 20 re f EMC /Span /MC2 BDC 20 20 20 20 re f EMC"
+            ),
+        ),
+        "<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>",
+        stream(
+            "<<  ",
+            b"/Span /MC2 BDC 60 60 20 20 re f EMC",
+        ),
+        (
+            "<< /Properties << /MC0 << /ActualText (PROPSECRET1) >> /MC1 8 0 R "
+            "/MC2 << /ActualText (PROPKEEP1) >> >> >>"
+        ),
+        "<< /ActualText (PROPSECRET2) >>",
+    ],
+    "redact/properties-stream.pdf": [
+        CATALOG,
+        "<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 /MediaBox [0 0 100 100] >>",
+        (
+            "<< /Type /Page /Parent 2 0 R /Resources << /Properties << /P1 5 0 "
+            "R >> /XObject << /X1 5 0 R >> >> /Contents 4 0 R >>"
+        ),
+        content(b"/Span /P1 BDC /X1 Do EMC /Span /P1 DP"),
+        stream(
+            ("<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /Alt (FORMALT) "),
+            (
+                b"q 30 0 0 30 15 15 cm BI /W 4 /H 4 /CS /G /BPC 8 ID STREAMLISTDATA01\n"
+                b"EI Q"
+            ),
+        ),
+        (
+            "<< /Type /Page /Parent 2 0 R /Resources << /Properties << /P1 5 0 "
+            "R >> >> /Contents 7 0 R >>"
+        ),
+        content(b"/Span /P1 BDC EMC"),
+    ],
+    "redact/resources-appearance-unnamed.pdf": [
+        (
+            "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [13 0 R] /D "
+            "<< /OFF [13 0 R] >> >> >>"
+        ),
+        "<< /Type /Pages /Kids [3 0 R 9 0 R] /Count 2 /MediaBox [0 0 200 200] >>",
+        (
+            "<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Im 7 0 R "
+            "/Im2 8 0 R >> >> /Contents 4 0 R /Annots [5 0 R] >>"
+        ),
+        content(b"q 40 0 0 40 20 140 cm /Im Do Q"),
+        (
+            "<< /Type /Annot /Subtype /Square /Rect [120 20 160 60] /AP << /N "
+            "6 0 R >> >>"
+        ),
+        stream(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 40 40] ",
+            b"q 40 0 0 40 0 0 cm /Im2 Do Q",
+        ),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Image /Width 2 /Height 2 "
+                "/ColorSpace /DeviceGray /BitsPerComponent 8 "
+            ),
+            b"0@P`",
+        ),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Image /Width 2 /Height 2 "
+                "/ColorSpace /DeviceGray /BitsPerComponent 8 "
+            ),
+            b"\x10 \x80\xc0",
+        ),
+        (
+            "<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Im 7 0 R "
+            ">> /Properties << /L 13 0 R >> >> /Contents 10 0 R /Annots [11 0 "
+            "R] >>"
+        ),
+        content(b"q 40 0 0 40 20 140 cm /Im Do Q"),
+        (
+            "<< /Type /Annot /Subtype /Square /Rect [120 20 160 60] /AP << /N "
+            "12 0 R >> >>"
+        ),
+        stream(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 40 40] ",
+            b"/OC /L BDC 0 g 0 0 40 40 re f EMC",
+        ),
+        "<< /Type /OCG /Name (Hidden) >>",
+    ],
+    "redact/resources-appearance.pdf": [
+        CATALOG,
+        "<< /Type /Pages /Kids [3 0 R 9 0 R] /Count 2 /MediaBox [0 0 200 200] >>",
+        (
+            "<< /Type /Page /Parent 2 0 R /Resources 8 0 R /Contents 4 0 R "
+            "/Annots [5 0 R] >>"
+        ),
+        content(b"q 40 0 0 40 20 140 cm /Im Do Q"),
+        (
+            "<< /Type /Annot /Subtype /Square /Rect [120 20 160 60] /AP << /N "
+            "6 0 R >> >>"
+        ),
+        stream(
+            ("<< /Type /XObject /Subtype /Form /BBox [0 0 40 40] /Resources 8 0 R "),
+            b"q 40 0 0 40 0 0 cm /Im Do Q",
+        ),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Image /Width 2 /Height 2 "
+                "/ColorSpace /DeviceGray /BitsPerComponent 8 "
+            ),
+            b"0@P`",
+        ),
+        "<< /XObject << /Im 7 0 R >> >>",
+        (
+            "<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Im 7 0 R "
+            ">> >> /Contents 10 0 R /Annots [11 0 R] >>"
+        ),
+        content(b"q 40 0 0 40 20 140 cm /Im Do Q"),
+        (
+            "<< /Type /Annot /Subtype /Square /Rect [120 20 160 60] /AP << /N "
+            "12 0 R >> >>"
+        ),
+        stream(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 40 40] ",
+            b"q 40 0 0 40 0 0 cm /Im Do Q",
+        ),
+    ],
+    "redact/resources-form-elsewhere.pdf": [
+        CATALOG,
+        (
+            "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 "
+            "200 200] >>"
+        ),
+        "<< /Type /Page /Parent 2 0 R /Resources 8 0 R /Contents 6 0 R >>",
+        "<< /Type /Page /Parent 2 0 R /Resources 8 0 R /Contents 7 0 R >>",
+        (
+            "<< /Type /Page /Parent 2 0 R /Resources << /XObject << /F 10 0 R "
+            ">> >> /Contents 11 0 R >>"
+        ),
+        content(b"q 40 0 0 40 20 20 cm /Im Do Q"),
+        content(b"0 0 1 rg 100 100 50 50 re f"),
+        "<< /XObject << /Im 9 0 R >> >>",
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Image /Width 4 /Height 4 "
+                "/ColorSpace /DeviceGray /BitsPerComponent 8 "
+            ),
+            b"SHAREDFORMIMAGE1",
+        ),
+        stream(
+            ("<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources 8 0 R "),
+            b"q 40 0 0 40 120 120 cm /Im Do Q",
+        ),
+        content(b"/F Do"),
+    ],
+    "redact/resources-form-inline.pdf": [
+        CATALOG,
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] >>",
+        (
+            "<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Im 7 0 R "
+            ">> >> /Contents 5 0 R >>"
+        ),
+        (
+            "<< /Type /Page /Parent 2 0 R /Resources << /XObject << /F 8 0 R "
+            ">> >> /Contents 6 0 R >>"
+        ),
+        content(b"q 40 0 0 40 20 20 cm /Im Do Q"),
+        content(b"/F Do"),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Image /Width 4 /Height 4 "
+                "/ColorSpace /DeviceGray /BitsPerComponent 8 "
+            ),
+            b"INLINENAMESECRET",
+        ),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] "
+                "/Resources << /XObject << /Pic 7 0 R >> >> "
+            ),
+            b"0 0 1 rg 120 120 40 40 re f",
+        ),
+    ],
+    "redact/resources-form-listed.pdf": [
+        CATALOG,
+        (
+            "<< /Type /Pages /Kids [3 0 R 7 0 R 10 0 R] /Count 3 /MediaBox [0 "
+            "0 200 200] /Resources << /XObject << /Im 5 0 R /F 6 0 R >> >> >>"
+        ),
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>",
+        content(b"q 40 0 0 40 20 20 cm /Im Do Q"),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Image /Width 4 /Height 4 "
+                "/ColorSpace /DeviceGray /BitsPerComponent 8 "
+            ),
+            b"LISTEDSECRETONE1",
+        ),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] "
+                "/Resources << /XObject << /Im 5 0 R >> >> "
+            ),
+            b"q 40 0 0 40 20 20 cm /Im Do Q",
+        ),
+        "<< /Type /Page /Parent 2 0 R /Resources 9 0 R /Contents 8 0 R >>",
+        content(b"q 40 0 0 40 20 20 cm /Im Do Q"),
+        "<< /XObject << /Im 12 0 R /G 13 0 R >> >>",
+        "<< /Type /Page /Parent 2 0 R /Resources 9 0 R /Contents 11 0 R >>",
+        content(b"q Q"),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Image /Width 4 /Height 4 "
+                "/ColorSpace /DeviceGray /BitsPerComponent 8 "
+            ),
+            b"LISTEDSECRETTWO2",
+        ),
+        stream(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] ",
+            b"q 40 0 0 40 20 20 cm /Im Do Q",
+        ),
+    ],
+    "redact/resources-icons.pdf": [
+        (
+            "<< /Type /Catalog /Pages 2 0 R /Names << /Templates << /Names "
+            "[(T) 10 0 R] >> >> /AcroForm << /Fields [9 0 R] >> >>"
+        ),
+        "<< /Type /Pages /Kids [3 0 R 7 0 R] /Count 2 /MediaBox [0 0 200 200] >>",
+        (
+            "<< /Type /Page /Parent 2 0 R /Resources << /XObject << /I 5 0 R "
+            "/T 6 0 R >> >> /Contents 4 0 R >>"
+        ),
+        content(b"q 1 0 0 1 10 10 cm /I Do /T Do Q"),
+        stream(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 40 40] ",
+            b"0 0 1 rg 1.2345 1.2345 30 30 re f",
+        ),
+        stream(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 40 40] ",
+            b"0 1 0 rg 2.3456 2.3456 30 30 re f",
+        ),
+        "<< /Type /Page /Parent 2 0 R /Contents 8 0 R /Annots [9 0 R] >>",
+        content(b"q Q"),
+        (
+            "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (B) /Rect "
+            "[100 100 140 140] /P 7 0 R /MK << /I 5 0 R >> >>"
+        ),
+        (
+            "<< /Type /Page /MediaBox [0 0 200 200] /Resources << /XObject << "
+            "/T 6 0 R >> >> /Contents 11 0 R >>"
+        ),
+        content(b"/T Do"),
+    ],
+    "redact/resources-many-pages.pdf": [
+        CATALOG,
+        f"<< /Type /Pages /Kids [{refs(range(4, 452, 3))}] /Count 150 /MediaBox "
+        "[0 0 200 200] /Resources << /XObject << "
+        + " ".join(f"/Im{i} 3 0 R" for i in range(150))
+        + " >> >> >>",
+        stream(
+            "<< /Type /XObject /Subtype /Image /Width 4 /Height 4 /ColorSpace "
+            "/DeviceGray /BitsPerComponent 8 ",
+            b"MANYPAGESSECRET1",
+        ),
+        *[
+            body
+            for i in range(150)
+            for body in [
+                f"<< /Type /Page /Parent 2 0 R /Contents {3 * i + 6} 0 R /Annots "
+                f"[{3 * i + 5} 0 R] >>".encode(),
+                b"<< /Type /Annot /Subtype /Redact /Rect [0 0 70 70] >>",
+                content(
+                    f"q 50 0 0 50 10 10 cm /Im{i} Do Q".encode()
+                    + b" 0 0 m 1 1 l S" * 20
+                ),
+            ]
+        ],
+    ],
+    "redact/resources-mask-elsewhere.pdf": [
+        CATALOG,
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] >>",
+        (
+            "<< /Type /Page /Parent 2 0 R /Resources << /ExtGState << /M 7 0 R "
+            ">> >> /Contents 5 0 R >>"
+        ),
+        (
+            "<< /Type /Page /Parent 2 0 R /Resources << /ExtGState << /N 9 0 R "
+            ">> >> /Contents 6 0 R >>"
+        ),
+        content(b"q /M gs 0 0 0 rg 20 20 60 60 re f Q"),
+        content(b"0 0 1 rg 120 120 40 40 re f"),
+        "<< /Type /ExtGState /SMask << /Type /Mask /S /Luminosity /G 8 0 R >> >>",
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] /Group "
+                "<< /S /Transparency /CS /DeviceGray >> /Resources << /Font << "
+                "/F 10 0 R >> >> "
+            ),
+            b"1 g BT /F 5 Tf 25 40 Td (MASKGROUPSECRET) Tj ET",
+        ),
+        "<< /Type /ExtGState /SMask << /Type /Mask /S /Luminosity /G 8 0 R >> >>",
+        type3(65, 90, 11, glyph="r", encoding="/Type /Encoding "),
+        content(b"1000 0 0 0 1000 1000 d1 0 0 1000 1000 re f"),
+    ],
+    "redact/resources-page-damaged.pdf": [
+        CATALOG,
+        (
+            "<< /Type /Pages /Kids [3 0 R 6 0 R 7 0 R] /Count 3 /MediaBox [0 0 "
+            "200 200] >>"
+        ),
+        (
+            "<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Im 5 0 R "
+            ">> >> /Contents 4 0 R >>"
+        ),
+        content(b"q 40 0 0 40 20 20 cm /Im Do Q"),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Image /Width 4 /Height 4 "
+                "/ColorSpace /DeviceGray /BitsPerComponent 8 "
+            ),
+            b"DAMAGEDSECRETIMG",
+        ),
+        (
+            "<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Im 5 0 R "
+            ">> >> /Contents 9 >>"
+        ),
+        "<< /Type /Page /Parent 9 /Contents 8 0 R >>",
+        content(b"q 40 0 0 40 20 20 cm /Im Do Q"),
+    ],
+    "redact/resources-pattern-unnamed.pdf": [
+        CATALOG,
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+        (
+            "<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Im 5 0 R "
+            "/Im2 6 0 R >> /Pattern << /P 7 0 R >> >> /Contents 4 0 R >>"
+        ),
+        content(b"q 40 0 0 40 20 140 cm /Im Do Q /Pattern cs /P scn 120 20 80 80 re f"),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Image /Width 2 /Height 2 "
+                "/ColorSpace /DeviceGray /BitsPerComponent 8 "
+            ),
+            b"0@P`",
+        ),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Image /Width 2 /Height 2 "
+                "/ColorSpace /DeviceGray /BitsPerComponent 8 "
+            ),
+            b"\x10 \x80\xc0",
+        ),
+        stream(
+            (
+                "<< /Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 "
+                "/BBox [0 0 20 20] /XStep 20 /YStep 20 "
+            ),
+            b"q 20 0 0 20 0 0 cm /Im2 Do Q",
+        ),
+    ],
+    "redact/resources-procedures.pdf": [
+        CATALOG,
+        (
+            "<< /Type /Pages /Kids [3 0 R 8 0 R 10 0 R] /Count 3 /MediaBox [0 "
+            "0 200 200] /Resources << /XObject << /Im1 5 0 R >> /Font << /T 6 "
+            "0 R >> /ExtGState << /GS << /SMask << /S /Luminosity /G 12 0 R >> "
+            ">> >> >> >>"
+        ),
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>",
+        content(b"q 50 0 0 50 10 10 cm /Im1 Do Q"),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 "
+                "/ColorSpace /DeviceGray /BitsPerComponent 8 "
+            ),
+            b"\x80",
+        ),
+        (
+            "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] "
+            "/FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /a 7 0 R >> "
+            "/Encoding << /Type /Encoding /Differences [97 /a] >> /FirstChar "
+            "97 /LastChar 97 /Widths [1000] >>"
+        ),
+        content(b"1000 0 d0 q 1000 0 0 1000 0 0 cm /Im1 Do Q"),
+        "<< /Type /Page /Parent 2 0 R /Contents 9 0 R >>",
+        content(b"BT /T 50 Tf 10 100 Td (a) Tj ET"),
+        "<< /Type /Page /Parent 2 0 R /Contents 11 0 R >>",
+        content(b"/GS gs 0 0 1 rg 0 0 200 200 re f"),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] /Group "
+                "<< /S /Transparency /CS /DeviceGray >> "
+            ),
+            b"q 100 0 0 100 50 50 cm /Im1 Do Q",
+        ),
+    ],
+    "redact/resources-shared.pdf": [
+        CATALOG,
+        (
+            "<< /Type /Pages /Kids [3 0 R 6 0 R 10 0 R 13 0 R] /Count 4 "
+            "/MediaBox [0 0 200 200] /Resources << /XObject << /Im 5 0 R >> >> "
+            ">>"
+        ),
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>",
+        content(b"q 40 0 0 40 20 20 cm /Im Do Q"),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Image /Width 4 /Height 4 "
+                "/ColorSpace /DeviceGray /BitsPerComponent 8 "
+            ),
+            b"INHERITEDSECRET1",
+        ),
+        "<< /Type /Page /Parent 2 0 R /Resources 8 0 R /Contents 9 0 R >>",
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Image /Width 4 /Height 4 "
+                "/ColorSpace /DeviceGray /BitsPerComponent 8 "
+            ),
+            b"SHAREDSECRETIMG1",
+        ),
+        "<< /XObject << /Im 7 0 R /Keep 11 0 R >> >>",
+        content(b"q 40 0 0 40 20 20 cm /Im Do Q"),
+        "<< /Type /Page /Parent 2 0 R /Resources 8 0 R /Contents 12 0 R >>",
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Image /Width 4 /Height 4 "
+                "/ColorSpace /DeviceGray /BitsPerComponent 8 "
+            ),
+            b"SHAREDKEEPIMAGE1",
+        ),
+        content(b"q 40 0 0 40 120 120 cm /Keep Do Q"),
+        "<< /Type /Page /Parent 2 0 R /Resources 14 0 R /Contents 15 0 R >>",
+        "<< /XObject << /F 16 0 R /Im 17 0 R >> >>",
+        content(b"/F Do"),
+        stream(
+            ("<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources 14 0 R "),
+            b"q 40 0 0 40 20 20 cm /Im Do Q",
+        ),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Image /Width 4 /Height 4 "
+                "/ColorSpace /DeviceGray /BitsPerComponent 8 "
+            ),
+            b"FORMSHAREDSECRET",
+        ),
+    ],
+    "redact/resources-unused.pdf": [
+        CATALOG,
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] >>",
+        (
+            "<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Fm 6 0 R "
+            "/Im 7 0 R >> >> /Contents 5 0 R >>"
+        ),
+        (
+            "<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Other 6 0 "
+            "R /Pic 7 0 R >> >> /Contents 8 0 R >>"
+        ),
+        content(b"q 40 0 0 40 20 20 cm /Im Do Q /Fm Do"),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] "
+                "/Resources << /Font << /F 9 0 R >> >> "
+            ),
+            b"0 g BT /F 5 Tf 20 40 Td (FORMSECRETX) Tj ET",
+        ),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Image /Width 4 /Height 4 "
+                "/ColorSpace /DeviceGray /BitsPerComponent 8 "
+            ),
+            b"UNUSEDNAMESECRET",
+        ),
+        content(b"0 0 1 rg 100 100 50 50 re f"),
+        type3(65, 90, 10, glyph="r", encoding="/Type /Encoding "),
+        content(b"1000 0 0 0 1000 1000 d1 0 0 1000 1000 re f"),
+    ],
+    "redact/rotated.pdf": [
+        CATALOG,
+        TREE,
+        (
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources "
+            "<< /Font << /F 5 0 R >> >> /Contents 4 0 R /CropBox [50 20 250 "
+            "180] /Rotate 90 >>"
+        ),
+        content(
+            b"0 0 0 rg BT /F 10 Tf 100 100 Td (ROTSECRET) Tj ET BT /F 10 Tf 100 140 Td "
+            b"(ROTKEEP) Tj ET"
+        ),
+        type3(32, 122, 6),
+        GLYPH,
+    ],
+    "redact/shading-pattern.pdf": [
+        CATALOG,
+        TREE,
+        page(
+            "/Resources << /Shading << /Sh 5 0 R >> /Pattern << /P0 6 0 R /P1 7 0 R >> "
+            ">> /Contents 4 0 R"
+        ),
+        content(
+            b"q 0 140 200 50 re W n /Sh sh Q /Pattern cs /P0 scn 0 80 200 40 re f "
+            b"/Pattern cs /P1 scn 0 20 200 40 re f"
+        ),
+        (
+            "<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 200 0] "
+            "/Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 "
+            "1] /N 1 >> >>"
+        ),
+        (
+            "<< /Type /Pattern /PatternType 2 /Shading << /ShadingType 2 "
+            "/ColorSpace /DeviceRGB /Coords [0 0 200 0] /Function << "
+            "/FunctionType 2 /Domain [0 1] /C0 [0 1 0] /C1 [0 0 1] /N 1 >> >> "
+            ">>"
+        ),
+        stream(
+            (
+                "<< /Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 "
+                "/BBox [0 0 10 10] /XStep 10 /YStep 10 /Resources << >> "
+            ),
+            b"0 0 0 rg 0 0 5 5 re f",
+        ),
+    ],
+    "redact/singular.pdf": [
+        CATALOG,
+        TREE,
+        page("/Contents 4 0 R"),
+        content(
+            b"q 1 0 0 0 0 50 cm 0 0 m 100 0 l 100 10 l f 0 0 100 5 re W"
+            b" n Q 0 0 1 rg 150 150 20 20 re f"
+        ),
+    ],
+    "redact/structure-copied.pdf": [
+        (
+            "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R /MarkInfo << "
+            "/Marked true >> >>"
+        ),
+        TREE,
+        page(
+            "/Resources << /XObject << /Fm 5 0 R /Fm2 9 0 R /Im 12 0 R /Im2 13 0 R >> "
+            ">> /Contents 4 0 R /Annots [10 0 R]"
+        ),
+        content(
+            b"/Fm Do /Fm2 Do q 100 0 0 40 50 50 cm /Im Do Q q 30 0 0 30"
+            b" 30 30 cm /Im2 Do Q"
+        ),
+        stream(
+            ("<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] /StructParent 0 "),
+            b"0 0 0 RG 23.4567 23.4567 m 61.2345 61.2345 l S",
+        ),
+        (
+            "<< /Type /StructTreeRoot /K [7 0 R 11 0 R 14 0 R 15 0 R] "
+            "/ParentTree 8 0 R /ParentTreeNextKey 4 >>"
+        ),
+        (
+            "<< /Type /StructElem /S /Figure /P 6 0 R /Pg 3 0 R /K << /Type "
+            "/OBJR /Obj 5 0 R >> >>"
+        ),
+        "<< /Nums [0 7 0 R 1 [11 0 R] 2 14 0 R 3 15 0 R] >>",
+        stream(
+            ("<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] /StructParents 1 "),
+            (b"/P <</MCID 0>> BDC 0 0 0 RG 24.5678 24.5678 m 62.3456 62.3456 l S EMC"),
+        ),
+        (
+            "<< /Type /Annot /Subtype /Redact /Rect [10 10 90 90] /IC [0 0 0] "
+            "/P 3 0 R >>"
+        ),
+        (
+            "<< /Type /StructElem /S /Figure /P 6 0 R /Pg 3 0 R /K << /Type "
+            "/MCR /Stm 9 0 R /MCID 0 >> >>"
+        ),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Image /Width 16 /Height 1 "
+                "/ColorSpace /DeviceGray /BitsPerComponent 8 /StructParent 2 "
+            ),
+            b"PARTIALIMAGESECR",
+        ),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Image /Width 16 /Height 1 "
+                "/ColorSpace /DeviceGray /BitsPerComponent 8 /StructParent 3 "
+            ),
+            b"WHOLEIMAGESECRET",
+        ),
+        (
+            "<< /Type /StructElem /S /Figure /P 6 0 R /Pg 3 0 R /K << /Type "
+            "/OBJR /Obj 12 0 R >> >>"
+        ),
+        (
+            "<< /Type /StructElem /S /Figure /P 6 0 R /Pg 3 0 R /K << /Type "
+            "/OBJR /Obj 13 0 R >> /Alt (IMAGEALTGONE) >>"
+        ),
+    ],
+    "redact/structure-form.pdf": [
+        (
+            "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R /MarkInfo << "
+            "/Marked true >> >>"
+        ),
+        TREE,
+        page("/Resources << /XObject << /Fm 5 0 R >> >> /Contents 4 0 R"),
+        content(b"/Fm Do"),
+        stream(
+            ("<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] /StructParent 0 "),
+            b"0 0 0 RG 20 20 m 60 60 l S",
+        ),
+        "<< /Type /StructTreeRoot /K 7 0 R /ParentTree 8 0 R /ParentTreeNextKey 1 >>",
+        (
+            "<< /Type /StructElem /S /Figure /P 6 0 R /Pg 3 0 R /K << /Type "
+            "/OBJR /Obj 5 0 R >> /Alt (FORMFIGUREGONE) >>"
+        ),
+        "<< /Nums [0 7 0 R] >>",
+    ],
+    "redact/structure-no-limits.pdf": [
+        (
+            "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R /MarkInfo << "
+            "/Marked true >> >>"
+        ),
+        TREE,
+        page("/Resources << >> /Contents 4 0 R /StructParents 0 /Annots [5 0 R]"),
+        content(b"/P << /MCID 0 >> BDC 0 0 1 rg 60 60 20 20 re f EMC"),
+        "<< /Type /Annot /Subtype /Redact /Rect [40 40 100 100] >>",
+        "<< /Type /StructTreeRoot /K 7 0 R /ParentTree 8 0 R >>",
+        (
+            "<< /Type /StructElem /S /P /P 6 0 R /Pg 3 0 R /K 0 /ActualText "
+            "(NOLIMITSSECRET) >>"
+        ),
+        "<< /Kids [9 0 R] >>",
+        "<< /Nums [0 [7 0 R]] >>",
+    ],
+    "redact/structure.pdf": [
+        (
+            "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 7 0 R /MarkInfo << "
+            "/Marked true >> >>"
+        ),
+        TREE,
+        page(
+            "/Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R /StructParents 0 "
+            "/Annots [13 0 R]"
+        ),
+        content(
+            b"0 0 0 rg /P << /MCID 0 >> BDC BT /F 10 Tf 20 150 Td (UNDERTEXT) Tj ET "
+            b"EMC /P << /MCID 1 >> BDC BT /F 10 Tf 20 40 Td (OUTSIDETEXT) Tj ET EMC"
+        ),
+        type3(32, 122, 6),
+        GLYPH,
+        (
+            "<< /Type /StructTreeRoot /K 8 0 R /ParentTree 12 0 R "
+            "/ParentTreeNextKey 2 >>"
+        ),
+        (
+            "<< /Type /StructElem /S /Document /P 7 0 R /K [9 0 R 10 0 R 11 0 "
+            "R] /Alt (DOCALTGONE) >>"
+        ),
+        (
+            "<< /Type /StructElem /S /P /P 8 0 R /Pg 3 0 R /K 0 /ActualText "
+            "(STRUCTGONE) /Alt (STRUCTALTGONE) >>"
+        ),
+        (
+            "<< /Type /StructElem /S /P /P 8 0 R /Pg 3 0 R /K 1 /ActualText "
+            "(STRUCTKEPT) >>"
+        ),
+        (
+            "<< /Type /StructElem /S /Link /P 8 0 R /Pg 3 0 R /K << /Type "
+            "/OBJR /Obj 13 0 R >> /Alt (LINKALTGONE) >>"
+        ),
+        "<< /Nums [0 [9 0 R 10 0 R] 1 11 0 R] >>",
+        (
+            "<< /Type /Annot /Subtype /Link /Rect [18 145 120 165] /Border [0 "
+            "0 0] /StructParent 1 /P 3 0 R >>"
+        ),
+    ],
+    "redact/text-clip.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R"),
+        content(
+            b"BT /F 10 Tf 7 Tr 10 100 Td (CLIPSECRET) Tj ET 0 0 1 rg 0 0 200 200 re f"
+        ),
+        *SLTEST,
+    ],
+    "redact/text-embedded.pdf": [
+        CATALOG,
+        TREE,
+        (
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 220 200] /Resources "
+            "<< /Font << /F 5 0 R >> >> /Contents 4 0 R >>"
+        ),
+        content(
+            b"0 0 0 rg BT /F 10 Tf 10 100 Td [(KEEPB) -1000 (SECRETB) -"
+            b"1000 (TAILB)] TJ ET"
+        ),
+        *SLTEST,
+    ],
+    "redact/text-hidden.pdf": [
+        (
+            "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [7 0 R] /D "
+            "<< /OFF [7 0 R] >> >> >>"
+        ),
+        TREE,
+        page(
+            "/Resources << /Font << /F 5 0 R >> /Properties << /L 7 0 R >> >> "
+            "/Contents 4 0 R"
+        ),
+        content(
+            b"0 0 0 rg BT /F 10 Tf 3 Tr 20 150 Td (HIDDENINK) Tj 0 Tr ET q 0 0 1 1 re "
+            b"W n BT /F 10 Tf 20 120 Td (CLIPPEDINK) Tj ET Q /OC /L BDC BT /F 10 Tf 20 "
+            b"90 Td (LAYEREDINK) Tj ET EMC BT /F 10 Tf 20 40 Td (VISIBLEKEEP) Tj ET"
+        ),
+        type3(32, 122, 6),
+        GLYPH,
+        "<< /Type /OCG /Name (L) >>",
+    ],
+    "redact/text-outside.pdf": [
+        CATALOG,
+        TREE,
+        page("/Contents 4 0 R"),
+        content(b"(OUTSIDESECRET) Tj"),
+    ],
+    "redact/text-show-malformed.pdf": [
+        CATALOG,
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>",
+        page("/Resources << /Font << /F 9 0 R >> >> /Contents 6 0 R"),
+        page("/Resources << /Font << /F 9 0 R >> >> /Contents 7 0 R"),
+        page("/Resources << /Font << /F 9 0 R >> >> /Contents 8 0 R"),
+        content(
+            b"0 0 0 rg BT /F 10 Tf 12 TL 20 150 Td 50000 Tj (SECRETA) Tj 50000 ' "
+            b"(SECRETB) Tj T* (KEEPA) Tj ET"
+        ),
+        content(b"0 0 0 rg BT /F 10 Tf 20 150 Td BT (SECRETC) Tj ET"),
+        content(b"0 0 0 rg BT /F 10 Tf 20 150 Td (XY) TJ (KEEPC) Tj ET"),
+        type3(32, 122, 10),
+        GLYPH,
+    ],
+    "redact/text-size-zero.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R"),
+        content(
+            b"0 0 0 rg BT /F 0 Tf 4 Tc 10 100 Td (ZEROSIZED) Tj /F 10 Tf 0 Tc (A) Tj ET"
+        ),
+        type3(65, 90, 6),
+        GLYPH,
+    ],
+    "redact/text-stroked-miter.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R"),
+        content(b"0 0 0 RG 8 w BT /F 10 Tf 1 Tr 1 0 3 1 10 100 Tm (A) Tj ET"),
+        *SLTEST,
+    ],
+    "redact/text-stroked.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R"),
+        content(b"0 0 0 RG 8 w BT /F 20 Tf 1 Tr 62 100 Td (STROKESECRET) Tj ET"),
+        *SLTEST,
+    ],
+    "redact/text-type3-procedure.pdf": [
+        CATALOG,
+        (
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 "
+            "200] /Resources << /Font << /F 7 0 R >> >> >>"
+        ),
+        "<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>",
+        content(b"0 g BT /F 50 Tf 20 20 Td (A) Tj ET"),
+        content(b"0 g BT /F 50 Tf 20 20 Td (B) Tj ET"),
+        (
+            "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] "
+            "/FontMatrix [0.001 0 0 0.001 0 0] /FirstChar 65 /LastChar 66 "
+            "/Widths [1000 1000] /Encoding << /Type /Encoding /Differences [65 "
+            "/a /b] >> /CharProcs << /a 8 0 R /b 9 0 R >> /Resources << /Font "
+            "<< /G 10 0 R >> /XObject << /Im 12 0 R >> >> >>"
+        ),
+        content(b"1000 0 d0 BT /G 80 Tf 0 0 Td (INNERSECRET) Tj ET"),
+        content(b"1000 0 d0 q 1000 0 0 1000 0 0 cm /Im Do Q"),
+        type3(65, 90, 11, glyph="r", encoding="/Type /Encoding "),
+        content(b"1000 0 0 0 1000 1000 d1 0 0 1000 1000 re f"),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Image /Width 4 /Height 4 "
+                "/ColorSpace /DeviceGray /BitsPerComponent 8 "
+            ),
+            b"GLYPHIMAGESECRET",
+        ),
+    ],
+    "redact/text-type3-width.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /Font << /F 6 0 R >> >> /Contents 4 0 R /Annots [5 0 R]"),
+        content(
+            b"0 g 0 G 1 w BT /F 20 Tf 10 150 Td (FARKEPT) Tj ET 600 w BT /F 20 Tf 20 "
+            b"50 Td (NEARGONE) Tj ET"
+        ),
+        "<< /Type /Annot /Subtype /Redact /Rect [110.5 40 130 80] /P 3 0 R >>",
+        (
+            "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 500 1000] "
+            "/FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /a 7 0 R >> "
+            "/Encoding << /Type /Encoding /Differences [65 /a /a /a /a /a /a "
+            "/a /a /a /a /a /a /a /a /a /a /a /a /a /a /a /a /a /a /a /a] >> "
+            "/FirstChar 65 /LastChar 90 /Widths [500 500 500 500 500 500 500 "
+            "500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 "
+            "500 500 500] /Resources << >> >>"
+        ),
+        content(b"500 0 d0 250 100 m 250 900 l S"),
+    ],
+    "redact/text-type3.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /Font << /F 5 0 R /G 7 0 R >> >> /Contents 4 0 R"),
+        content(
+            b"0 0 0 rg BT /F 10 Tf 20 170 Td (KEEPTHREE) Tj ET BT /F 10 Tf 20 120 Td "
+            b"(HALFSEEN) Tj ET BT /G 10 Tf 10 60 Td (GHOSTINK) Tj ET"
+        ),
+        type3(32, 122, 6),
+        GLYPH,
+        type3(32, 122, 8, glyph="w").replace("[0 0 1000", "[0 0 11000"),
+        content(b"1000 0 10000 100 11000 900 d1 10000 100 1000 800 re f"),
+    ],
+    "redact/widgets-many.pdf": [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 5 0 R >>",
+        TREE,
+        (
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R "
+            f"/Annots [{refs(range(6, 206))}] >>"
+        ),
+        content(b""),
+        f"<< /Fields [{refs(range(6, 206))}] >>",
+        *[
+            f"<< /Type /Annot /Subtype /Widget /FT /Tx /T (f{n}) /Rect [20 20 40 40] "
+            "/P 3 0 R >>"
+            for n in range(6, 206)
+        ],
+    ],
+    "redact/xobject-untyped.pdf": [
+        CATALOG,
+        TREE,
+        page(
+            "/Resources << /XObject << /X 6 0 R >> >> /Contents 4 0 R /Annots [5 0 R]"
+        ),
+        content(b"0 0 1 rg 10 10 20 20 re f q 40 0 0 40 50 50 cm /X Do Q"),
+        "<< /Type /Annot /Subtype /Redact /Rect [40 40 100 100] >>",
+        stream(
+            "<< /Type /XObject /BBox [0 0 1 1] ",
+            b"BT (UNTYPEDSECRET) Tj ET",
+        ),
+    ],
+}
+
+
+def files() -> dict[str, bytes]:
+    """Return each file by its path under tests/corpus."""
+    out = {
+        name: document(
+            bodies,
+            header=b"%PDF-2.0\n" + (b"" if name in PLAIN else BINARY),
+            eol=b" \n",
+            trailer=f"<< /Size {{size}} /Root 1 0 R /ID [{ID} {ID}] >>",
+        )
+        for name, bodies in FILES.items()
+    }
+    for name in UNENDED:
+        out[name] = out[name].removesuffix(b"\n")
+    return out

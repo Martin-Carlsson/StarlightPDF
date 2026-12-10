@@ -17,9 +17,15 @@ export async function suites(): Promise<(readonly [string, string])[]> {
   return Promise.all((await names()).map(async (name) => [name, await readFile(join(DIR, name), "utf8")] as const));
 }
 
-/** Case files from disk; `*_file` takes their bytes, standing in for a path source, so an unreadable file is `Io`. */
+/**
+ * Case files from disk; `*_file` takes their bytes, standing in for a path source, so an unreadable file is `Io`.
+ * Positions go to standard error.
+ */
 export function node(api: Api): Environment {
   return {
+    announce: async (position) => {
+      console.error(position);
+    },
     bytes: corpus,
     file: async (path) => {
       const bytes = await corpus(path).catch(() => undefined);

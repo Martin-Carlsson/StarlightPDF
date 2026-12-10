@@ -131,6 +131,9 @@ class AreasTest(unittest.TestCase):
                 "licenses",
             },
             "tests/conformance/open.tsv": {"core", *JAVASCRIPT, "python", "licenses"},
+            "tests/corpus/optimize/gray-fn-domain-defect.pdf": {"core", "corpus"},
+            "tests/corpus/optimize/gray-mesh-bits.pdf": {"core", "corpus"},
+            "tests/corpus/redact/forms-many.pdf": {"core", "corpus"},
             "fuzz/fuzz_targets/page_count.rs": {*FUZZ, "licenses"},
             "bindings/python/src/lib.rs": {"python", "licenses"},
             "bindings/javascript/src/lib.rs": {*JAVASCRIPT, "licenses", "website"},
@@ -150,6 +153,9 @@ class AreasTest(unittest.TestCase):
         """Each path selects exactly its areas."""
         cases = {
             "ci/areas.sh": {"licenses", "shell"},
+            "ci/mypy.sh": {"corpus", "licenses", "python", "shell"},
+            "tests/corpus-generators/generate.py": {"corpus", "licenses", "ruff"},
+            "bindings/python/requirements-dev.txt": {"corpus", "licenses", "python"},
             "core/tests/open.rs": {"core", "licenses"},
             "tests/memory/src/lib.rs": {"licenses", "memory", "memory-pages"},
             "supply-chain/audits.toml": {"audits", "licenses"},

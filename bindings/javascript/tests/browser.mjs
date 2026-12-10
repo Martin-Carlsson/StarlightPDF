@@ -84,12 +84,18 @@ async function stored(path) {
 }
 
 /**
- * Case files over HTTP; `*_file` cases through a File in the origin private file system.
+ * Case files over HTTP; `*_file` cases through a File in the origin private file system; positions to the test server.
  * @param {Api} api
  * @returns {Environment}
  */
 function environment(api) {
-  return { bytes: read, file: async (path) => api.Source.fromBlob(await stored(path)) };
+  return {
+    announce: async (position) => {
+      await fetch("/case", { body: position, method: "POST" });
+    },
+    bytes: read,
+    file: async (path) => api.Source.fromBlob(await stored(path)),
+  };
 }
 
 /** Records every WebAssembly instance this thread makes from now on. */
@@ -557,11 +563,11 @@ async function truthy(entry) {
 }
 
 /**
- * Runs the suites `names`; the failures and how many WebAssembly instances this thread made.
+ * Runs the suites `names`, or only the case at `only`; the failures and how many WebAssembly instances this thread made.
  * @param {string} entry
- * @param {string[]} names
+ * @param {[string[], string | null]} args
  */
-async function conformance(entry, names) {
+async function conformance(entry, [names, only]) {
   const instances = record();
   const api = await load(entry);
   const suites = await Promise.all(
@@ -570,7 +576,7 @@ async function conformance(entry, names) {
       return /** @type {const} */ ([name, text]);
     }),
   );
-  return { failures: await run(api, environment(api), suites), instances: instances.length };
+  return { failures: await run(api, environment(api), suites, only ?? undefined), instances: instances.length };
 }
 
 /**
