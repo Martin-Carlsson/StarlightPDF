@@ -2,7 +2,8 @@
 
 Fails on an inexact version in website/package.json, a direct dependency without a
 README.md row of its license, and a lockfile package under a license off deny.toml's
-allow list, except the four named exceptions.
+allow list, except the four named exceptions. With `fetch`, it saves every package's
+license from the registry for the check instead.
 """
 
 import json
@@ -30,6 +31,7 @@ EXCEPTIONS = (
     (r"@speed-highlight/core", "CC0-1.0"),
 )
 TOKEN = re.compile(r"\(|\)|[^\s()]+")
+FETCHED = pathlib.Path("target/website-dependencies.json")
 errors: list[str] = []
 
 
@@ -68,8 +70,8 @@ def lockfile() -> set[tuple[str, str]]:
     return found
 
 
-def lookup(package: tuple[str, str]) -> str:
-    """Return the registry's license of `package`; one failed lookup is an error."""
+def lookup(package: tuple[str, str]) -> str | None:
+    """Return the registry's license of `package`, or None, printing why."""
     name, version = package
     url = f"https://registry.npmjs.org/{name.replace('/', '%2F')}/{version}"
     done = subprocess.run(
@@ -86,8 +88,10 @@ def lookup(package: tuple[str, str]) -> str:
     if isinstance(value, dict):
         value = value.get("type")
     if done.returncode or not isinstance(value, str):
-        errors.append(f"{name}@{version}: no license from the registry: {done.stderr}")
-        return ""
+        sys.stderr.write(
+            f"{name}@{version}: no license from the registry: {done.stderr}\n"
+        )
+        return None
     return value
 
 
@@ -152,9 +156,24 @@ def main() -> int:
     packages = lockfile()
     if not packages:
         errors.append("website/pnpm-lock.yaml: no packages")
-    with ThreadPoolExecutor(max_workers=16) as pool:
-        wanted = sorted(packages | set(direct.values()))
-        licenses = dict(zip(wanted, pool.map(lookup, wanted), strict=True))
+    wanted = sorted(packages | set(direct.values()))
+    if sys.argv[1:] == ["fetch"]:
+        with ThreadPoolExecutor(max_workers=16) as pool:
+            found = dict(
+                zip(map("@".join, wanted), pool.map(lookup, wanted), strict=True)
+            )
+        FETCHED.parent.mkdir(exist_ok=True)
+        FETCHED.write_text(json.dumps(found))
+        return 0
+    fetched = json.loads(FETCHED.read_text()) if FETCHED.exists() else {}
+    licenses = {}
+    for name, version in wanted:
+        licenses[name, version] = fetched.get(f"{name}@{version}") or ""
+        if not licenses[name, version]:
+            errors.append(
+                f"{name}@{version}: no license from the registry: "
+                "sh ci/setup.sh website-dependencies fetches it"
+            )
     for (name, version), found in licenses.items():
         extra = {lic for pattern, lic in EXCEPTIONS if re.fullmatch(pattern, name)}
         if found and not accepted(found, allow | extra):

@@ -9,4 +9,4 @@ if grep -Eq '^\[\[?exemptions' supply-chain/config.toml; then
   echo 'supply-chain/config.toml: exemptions are not allowed' >&2
   exit 1
 fi
-cargo vet --locked
+cargo vet --locked --frozen

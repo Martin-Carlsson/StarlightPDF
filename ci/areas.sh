@@ -5,7 +5,10 @@ set -eu
 nl='
 '
 selected=
-areas='advisories audits core dependencies dependency-licenses fuzz fuzz-files fuzz-render fuzz-save hook javascript licenses mods python ruff shell website website-advisories website-dependencies workflows'
+areas='advisories audits core dependencies dependency-licenses fuzz fuzz-files fuzz-fonts fuzz-redact fuzz-render
+  fuzz-save fuzz-save-2 fuzz-save-3 fuzz-save-4 fuzz-shading fuzz-structure hook javascript javascript-main-thread
+  javascript-node javascript-worker licenses memory memory-pages mods python ruff shell website website-advisories
+  website-dependencies workflows'
 # Selects the areas $1 and on.
 select_areas() {
   for a; do selected=${selected}${a}${nl}; done
@@ -16,7 +19,9 @@ while IFS= read -r path || [ -n "${path}" ]; do
     .github/workflows/*) select_areas workflows ;;
     .claude/skills/build/hook.sh | .claude/skills/build/hook.test.sh) select_areas hook ;;
     .claude/mods/*) select_areas mods ;;
-    Cargo.toml | core/Cargo.toml | bindings/javascript/Cargo.toml) select_areas audits dependencies dependency-licenses website ;;
+    Cargo.toml | core/Cargo.toml | bindings/javascript/Cargo.toml)
+      select_areas audits dependencies dependency-licenses website
+      ;;
     */Cargo.toml) select_areas audits dependencies dependency-licenses ;;
     *) ;;
   esac
@@ -36,39 +41,77 @@ while IFS= read -r path || [ -n "${path}" ]; do
     *.md | REUSE.toml | ci/licenses.sh | ci/areas.sh | ruff.toml) ;;
     ci/dependencies.sh) select_areas dependencies ;;
     ci/website-dependencies.py) select_areas website-dependencies ;;
-    ci/wasm-package.sh) select_areas javascript website ;;
+    ci/wasm-package.sh) select_areas javascript javascript-main-thread javascript-node javascript-worker website ;;
+    ci/javascript-package.sh) select_areas javascript javascript-main-thread javascript-node javascript-worker ;;
     ci/workflows.sh) select_areas workflows ;;
     ci/shellcheck.sh) select_areas shell workflows ;;
-    ci/fuzz.sh) select_areas fuzz fuzz-files fuzz-render fuzz-save ;;
-    ci/lints.sh) select_areas core javascript python ;;
-    ci/check.sh | .github/workflows/ci.yml)
+    ci/fuzz.sh)
+      select_areas fuzz fuzz-fonts fuzz-files fuzz-structure fuzz-redact fuzz-render fuzz-shading fuzz-save fuzz-save-2 \
+        fuzz-save-3 fuzz-save-4
+      ;;
+    ci/lints.sh) select_areas core fuzz javascript memory python ;;
+    ci/check.sh | ci/setup.sh | .github/workflows/ci.yml)
       for a in ${areas}; do select_areas "${a}"; done
       ;;
+    ci/check/fuzz-save.sh) select_areas fuzz-save fuzz-save-2 fuzz-save-3 fuzz-save-4 ;;
     ci/check/*.sh)
       path=${path#ci/check/}
       for a in ${areas}; do
         if [ "${a}" = "${path%.sh}" ]; then select_areas "${a}"; fi
       done
       ;;
-    Cargo.lock) select_areas advisories audits core dependencies dependency-licenses fuzz fuzz-files fuzz-render fuzz-save javascript python website ;;
-    ci/setup.sh) select_areas advisories audits dependencies dependency-licenses fuzz fuzz-files fuzz-render fuzz-save javascript website ;;
+    Cargo.lock)
+      select_areas advisories audits core memory memory-pages dependencies dependency-licenses fuzz fuzz-fonts \
+        fuzz-files fuzz-structure fuzz-redact fuzz-render fuzz-shading fuzz-save fuzz-save-2 fuzz-save-3 fuzz-save-4 \
+        javascript javascript-main-thread javascript-node javascript-worker python website
+      ;;
     deny.toml) select_areas advisories dependency-licenses website-dependencies ;;
     supply-chain/*) select_areas audits ;;
-    bindings/javascript/Cargo.toml | bindings/javascript/package.json | bindings/javascript/tsconfig.json | bindings/javascript/lib/* | bindings/javascript/node.d.ts | bindings/javascript/src/* | bindings/javascript/tests/api.mts | bindings/javascript/tests/harness.mts) select_areas javascript website ;;
-    bindings/javascript/*) select_areas javascript ;;
+    bindings/javascript/Cargo.toml | bindings/javascript/package.json | bindings/javascript/tsconfig.json | bindings/javascript/lib/* | bindings/javascript/node.d.ts | bindings/javascript/src/* | bindings/javascript/tests/api.mts | bindings/javascript/tests/harness.mts)
+      select_areas javascript javascript-main-thread javascript-node javascript-worker website
+      ;;
+    bindings/javascript/*) select_areas javascript javascript-main-thread javascript-node javascript-worker ;;
     bindings/python/*) select_areas python ;;
-    LICENSE) select_areas javascript python website ;;
+    LICENSE) select_areas javascript javascript-main-thread javascript-node javascript-worker python website ;;
     tests/ci/*) ;;
-    tests/corpus/render/*.png | tests/corpus/render/*.jpg) select_areas core fuzz fuzz-files fuzz-render javascript python ;;
-    tests/corpus/render/*) select_areas core fuzz fuzz-render javascript python ;;
-    core/tests/* | tests/memory/*) select_areas core ;;
-    core/*) select_areas core fuzz fuzz-files fuzz-render fuzz-save javascript python website ;;
-    tests/corpus/*) select_areas core fuzz fuzz-files fuzz-render fuzz-save javascript python ;;
-    .cargo/*) select_areas audits core dependency-licenses fuzz fuzz-files fuzz-render fuzz-save javascript python website ;;
-    tests/* | ci/*) select_areas core javascript python ;;
-    fuzz/*) select_areas fuzz fuzz-files fuzz-render fuzz-save ;;
+    tests/corpus/render/*.png | tests/corpus/render/*.jpg)
+      select_areas core memory memory-pages fuzz fuzz-fonts fuzz-files fuzz-structure fuzz-redact fuzz-render \
+        fuzz-shading javascript javascript-main-thread javascript-node javascript-worker python
+      ;;
+    tests/corpus/render/*)
+      select_areas core memory memory-pages fuzz fuzz-fonts fuzz-redact fuzz-render fuzz-shading javascript \
+        javascript-main-thread javascript-node javascript-worker python
+      ;;
+    core/tests/*) select_areas core ;;
+    tests/memory/*) select_areas memory memory-pages ;;
+    core/*)
+      select_areas core memory memory-pages fuzz fuzz-fonts fuzz-files fuzz-structure fuzz-redact fuzz-render \
+        fuzz-shading fuzz-save fuzz-save-2 fuzz-save-3 fuzz-save-4 javascript javascript-main-thread javascript-node \
+        javascript-worker python website
+      ;;
+    tests/corpus/*)
+      select_areas core memory memory-pages fuzz fuzz-fonts fuzz-files fuzz-structure fuzz-redact fuzz-render \
+        fuzz-shading fuzz-save fuzz-save-2 fuzz-save-3 fuzz-save-4 javascript javascript-main-thread javascript-node \
+        javascript-worker python
+      ;;
+    .cargo/*)
+      select_areas audits core memory memory-pages dependency-licenses fuzz fuzz-fonts fuzz-files fuzz-structure \
+        fuzz-redact fuzz-render fuzz-shading fuzz-save fuzz-save-2 fuzz-save-3 fuzz-save-4 javascript \
+        javascript-main-thread javascript-node javascript-worker python website
+      ;;
+    tests/* | ci/*)
+      select_areas core memory memory-pages javascript javascript-main-thread javascript-node javascript-worker python
+      ;;
+    fuzz/*)
+      select_areas fuzz fuzz-fonts fuzz-files fuzz-structure fuzz-redact fuzz-render fuzz-shading fuzz-save fuzz-save-2 \
+        fuzz-save-3 fuzz-save-4
+      ;;
     */*) ;;
-    *.toml) select_areas core fuzz fuzz-files fuzz-render fuzz-save javascript python website ;;
+    *.toml)
+      select_areas core memory memory-pages fuzz fuzz-fonts fuzz-files fuzz-structure fuzz-redact fuzz-render \
+        fuzz-shading fuzz-save fuzz-save-2 fuzz-save-3 fuzz-save-4 javascript javascript-main-thread javascript-node \
+        javascript-worker python website
+      ;;
     *) ;;
   esac
 done

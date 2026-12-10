@@ -1,7 +1,10 @@
 #!/bin/sh
-# Installs the tools of the given CI areas, or of every area; CI runs this too.
+# Installs the tools and fetches the data of the given CI areas, or of every area, so their checks need no network; CI runs this too.
 set -eu
-if [ "$#" = 0 ]; then set -- audits dependency-licenses fuzz javascript; fi
+cd "$(dirname "$0")/.."
+if [ "$#" = 0 ]; then
+  for a in $(echo ci/check.sh | sh ci/areas.sh); do set -- "$@" "${a}"; done
+fi
 os=$(uname -s)
 machine=$(uname -m)
 case "${os}-${machine}" in
@@ -15,42 +18,83 @@ if command -v cygpath >/dev/null 2>&1; then bin=$(cygpath -u "${bin}"); fi
 tmp=$(mktemp -d)
 trap 'rm -rf "${tmp}"' EXIT
 
-# Installs crate@version $1: on Linux, macOS or Windows from its release archive, $2 to $4 as "path-under-github.com
-# SHA-256", in seconds where building takes CI minutes; elsewhere built.
-fetch() {
-  case ${platform} in
-    linux) release=$2 ;;
-    mac) release=$3 ;;
-    windows) release=$4 ;;
-    *)
-      cargo install --locked "$1"
-      return
-      ;;
-  esac
-  path=${release%% *}
+# Moves the files of release archive $2, "path-under-github.com SHA-256", but documents, into directory $1.
+unpack() {
+  path=${2%% *}
   archive=${tmp}/${path##*/}
   curl -fsSL -o "${archive}" "https://github.com/${path}"
   if command -v sha256sum >/dev/null 2>&1; then
-    printf '%s  %s\n' "${release#* }" "${archive}" | sha256sum -c -
+    printf '%s  %s\n' "${2#* }" "${archive}" | sha256sum -c -
   else
-    printf '%s  %s\n' "${release#* }" "${archive}" | shasum -a 256 -c -
+    printf '%s  %s\n' "${2#* }" "${archive}" | shasum -a 256 -c -
   fi
-  mkdir "${archive}.d"
+  mkdir -p "${archive}.d"
   case ${archive} in
     *.zip) unzip -q "${archive}" -d "${archive}.d" ;;
     *) tar -xf "${archive}" -C "${archive}.d" ;;
   esac
-  mkdir -p "${bin}"
-  find "${archive}.d" -type f ! -name '*.md' ! -name 'LICENSE*' -exec mv {} "${bin}" ';'
+  mkdir -p "$1"
+  find "${archive}.d" -type f ! -name '*.md' ! -name 'LICENSE*' -exec mv {} "$1" ';'
+}
+
+# Installs crate@version $1: on Linux, macOS or Windows from its release archive, $2 to $4 as for unpack, in seconds
+# where building takes CI minutes; elsewhere built.
+fetch() {
+  case ${platform} in
+    linux) unpack "${bin}" "$2" ;;
+    mac) unpack "${bin}" "$3" ;;
+    windows) unpack "${bin}" "$4" ;;
+    *) cargo install --locked "$1" ;;
+  esac
+}
+
+# Installs tool $1, not a crate, into target/bin from its Linux $2 or macOS $3 release archive, as for unpack.
+tool() {
+  case ${platform} in
+    linux) unpack target/bin "$2" ;;
+    mac) unpack target/bin "$3" ;;
+    *)
+      echo "no $1 for ${os} ${machine}" >&2
+      exit 1
+      ;;
+  esac
+}
+
+# Runs the first Python at 3.11 or newer with arguments $@.
+py() {
+  for p in python3 python; do
+    if "${p}" -c 'import sys; sys.exit(sys.version_info < (3, 11))' >/dev/null 2>&1; then
+      "${p}" "$@"
+      return
+    fi
+  done
+  echo 'Python 3.11 or newer not found' >&2
+  exit 1
+}
+
+# Every npm package, by exact version, a check runs with npx --offline.
+npx_cache() {
+  for p; do npx -y -p "${p}" -c "exit 0" </dev/null; done
 }
 
 for area; do
+  case ${area} in
+    advisories | audits | core | dependencies | dependency-licenses | fuzz | fuzz-* | javascript | javascript-* | memory | \
+      memory-pages | python | website)
+      # rust-toolchain.toml's.
+      rustup toolchain install --no-self-update
+      cargo fetch --locked
+      ;;
+    *) ;;
+  esac
   case ${area} in
     advisories | dependency-licenses)
       fetch cargo-deny@0.20.2 \
         'EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f' \
         'EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny-0.20.2-aarch64-apple-darwin.tar.gz fe67d82a10d8597a3549364cb733a3f9cc1bfff9031b7ae46384a9f2a72090c3' \
         'EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny-0.20.2-x86_64-pc-windows-msvc.tar.gz 975a22143262fd27476d19ee00c7af67978426e40e1dee94eed6bbade1cf87dc'
+      # The advisory database, refreshed.
+      if [ "${area}" = advisories ]; then cargo deny --locked fetch db; fi
       ;;
     audits)
       fetch cargo-vet@0.10.3 \
@@ -58,10 +102,17 @@ for area; do
         'mozilla/cargo-vet/releases/download/v0.10.3/cargo-vet-aarch64-apple-darwin.tar.xz a83f7d6f48a069890743ba61f7637660c8577f263efd64fee47e673632f0e423' \
         'mozilla/cargo-vet/releases/download/v0.10.3/cargo-vet-x86_64-pc-windows-msvc.zip 855fda4724dada8ba235aec7c0da7d3b28d1697c946627733143fe37444dd510'
       ;;
-    fuzz | fuzz-files | fuzz-render | fuzz-save)
-      cargo install --locked cargo-fuzz@0.13.2
+    dependencies)
+      # This file's tool crates, which ci/dependencies.sh reads as it does the locked ones.
+      sed -nE 's/^ *(fetch|cargo install --locked) ([^ ]+@[^ ]+).*/\2/p' ci/setup.sh | while IFS= read -r crate; do
+        cargo info "${crate}" </dev/null >/dev/null
+      done
       ;;
-    javascript | website)
+    fuzz | fuzz-*)
+      cargo install --locked cargo-fuzz@0.13.2
+      rustup toolchain install --no-self-update --profile minimal nightly-2026-11-12
+      ;;
+    javascript | javascript-* | website)
       rustup target add wasm32-unknown-unknown
       fetch wasm-bindgen-cli@0.2.130 \
         'wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz 9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f' \
@@ -82,10 +133,49 @@ for area; do
           echo "no Node.js 24 in ${cache}/node" >&2
           exit 1
         fi
+        # For this step too.
+        PATH=${found}:${PATH}
         if command -v cygpath >/dev/null 2>&1; then found=$(cygpath -w "${found}"); fi
         echo "${found}" >>"${GITHUB_PATH}"
       fi
+      npx_cache typescript@7.0.2
+      case ${area} in
+        javascript) npx_cache prettier@3.10.1 ;;
+        website)
+          npx_cache pnpm@12.23.0
+          (cd website && npx --offline -y pnpm@12.23.0 install --frozen-lockfile)
+          ;;
+        *) ;;
+      esac
       ;;
+    mods) npx_cache prettier@3.10.1 ;;
+    python)
+      py -m pip download -q -d target/python --require-hashes --only-binary :all: -r bindings/python/requirements-dev.txt
+      ;;
+    ruff)
+      tool ruff \
+        'astral-sh/ruff/releases/download/0.17.5/ruff-x86_64-unknown-linux-gnu.tar.gz 7d261fc981a784668e19e9fa6ad437bfd95b67f2dc263fc1eab87d54d72fcc90' \
+        'astral-sh/ruff/releases/download/0.17.5/ruff-aarch64-apple-darwin.tar.gz 4ffadabec5c5fee1ddb2eecac0787ffe6fa18c665b73da9258b84211f40c5829'
+      ;;
+    shell | workflows)
+      tool shellcheck \
+        'koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.xz 8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198' \
+        'koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.darwin.aarch64.tar.xz 56affdd8de5527894dca6dc3d7e0a99a873b0f004d7aabc30ae407d3f48b0a79'
+      if [ "${area}" = workflows ]; then
+        tool actionlint \
+          'rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8' \
+          'rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_darwin_arm64.tar.gz aba9ced2dee8d27fecca3dc7feb1a7f9a52caefa1eb46f3271ea66b6e0e6953f'
+      fi
+      ;;
+    website-advisories)
+      # pnpm audit has no offline mode: its report and status, refreshed, for the check.
+      npx_cache pnpm@12.23.0
+      mkdir -p target
+      status=0
+      (cd website && npx --offline -y pnpm@12.23.0 audit --audit-level low) >target/website-advisories.txt 2>&1 || status=$?
+      echo "${status}" >target/website-advisories.status
+      ;;
+    website-dependencies) python3 -I ci/website-dependencies.py fetch ;;
     *) ;;
   esac
 done

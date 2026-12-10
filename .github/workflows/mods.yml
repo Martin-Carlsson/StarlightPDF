@@ -13,6 +13,7 @@ jobs:
   version:
     name: Check changed mods bump their version
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     env:
       BASE: ${{ github.base_ref }}
       PR: ${{ github.event.number }}

@@ -1,6 +1,6 @@
 # Dependencies are licensed, audited and justified
 
-Only permissive licenses are allowed, so StarlightPDF stays usable under Apache-2.0 in closed-source products. The one exception outside the website is shellcheck (GPL-3.0), which CI only runs: nothing links, vendors or ships it. cargo-deny checks licenses and advisories. cargo-vet requires a source audit of every Rust package version, recorded here or imported from Mozilla, Google, Bytecode Alliance or ISRG, and no exemptions. Each direct dependency's reason is a `#` comment on its manifest line.
+Only permissive licenses are allowed, so StarlightPDF stays usable under Apache-2.0 in closed-source products. The exceptions outside the website are shellcheck (GPL-3.0) and mypy's dependencies typing_extensions (PSF-2.0) and pathspec (MPL-2.0), which checks only run: nothing links, vendors or ships them. cargo-deny checks licenses and advisories. cargo-vet requires a source audit of every Rust package version, recorded here or imported from Mozilla, Google, Bytecode Alliance or ISRG, and no exemptions. Each direct dependency's reason is a `#` comment on its manifest line.
 
 ## The website has a rule of its own
 

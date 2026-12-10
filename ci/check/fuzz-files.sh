@@ -14,11 +14,13 @@ mkdir "${seeds}"
 for dir in tests/corpus/*/; do
   case ${dir} in
     tests/corpus/optimize/) ;;
-    tests/corpus/render/) cp tests/corpus/render/*.png tests/corpus/render/*.jpg "${seeds}" ;;
+    tests/corpus/render/)
+      mkdir "${seeds}/render"
+      cp tests/corpus/render/*.png tests/corpus/render/*.jpg "${seeds}/render"
+      ;;
     *) cp -R "${dir%/}" "${seeds}" ;;
   esac
 done
 sh ci/fuzz.sh "${seeds}" encrypted-open 25100
 cp -R tests/corpus/optimize "${seeds}"
-sh ci/fuzz.sh "${seeds}" filters 40350 header-version 1000350 jpeg 150350 page-count 45350 png 180350 rebuild 11350 \
-  xref-stream-flate 20350
+sh ci/fuzz.sh "${seeds}" filters 40350 header-version 1000350 jpeg 150350 png 180350 xref-stream-flate 20350

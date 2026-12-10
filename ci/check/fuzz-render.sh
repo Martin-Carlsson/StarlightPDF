@@ -5,4 +5,4 @@ command -v cargo-fuzz >/dev/null 2>&1 || [ -x "${CARGO_HOME:-${HOME}/.cargo}/bin
   echo 'cargo-fuzz is missing: run sh ci/setup.sh' >&2
   exit 1
 }
-sh ci/fuzz.sh tests/corpus redact 1350 render-file 2350 shading 1350
+sh ci/fuzz.sh tests/corpus render-file 2350

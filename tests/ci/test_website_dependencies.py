@@ -1,6 +1,6 @@
-"""Runs `sh ci/check.sh website-dependencies` on a small fixture repository.
+"""Runs `sh ci/setup.sh website-dependencies`, then its check, on a small fixture.
 
-A `curl` stub serves each package's license; the check uses no network.
+A `curl` stub serves each package's license; neither uses the network.
 """
 
 import json
@@ -101,7 +101,12 @@ def run(change: Callable[[pathlib.Path], object] | None = None) -> tuple[int, st
             change(root)
         path = f"{base / 'bin'}{os.pathsep}{ENV['PATH']}"
         done = subprocess.run(
-            ["sh", "ci/check.sh", "website-dependencies"],
+            [
+                "sh",
+                "-c",
+                'sh ci/setup.sh "$0"; sh ci/check.sh "$0"',
+                "website-dependencies",
+            ],
             cwd=root,
             env={**ENV, "PATH": path},
             capture_output=True,

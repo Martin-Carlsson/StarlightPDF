@@ -12,7 +12,7 @@ node -e 'if (parseInt(process.versions.node, 10) < 24) process.exit(1)' || {
 sh ci/wasm-package.sh target/website
 cd website
 # pnpm (MIT): installs the website's packages; blocks install scripts.
-npx -y pnpm@12.23.0 install --frozen-lockfile
+npx --offline -y pnpm@12.23.0 install --frozen-lockfile --offline
 failed=
 node_modules/.bin/biome ci --error-on-warnings || failed=1
 node_modules/.bin/svelte-kit sync
