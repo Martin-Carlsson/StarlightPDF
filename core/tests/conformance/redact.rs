@@ -90,6 +90,9 @@ struct Area {
     right: f64,
 }
 
+/// A stream's filters and its data as stored.
+type Stored = (String, Vec<u8>);
+
 /// A mark a case adds: `page@x,y,w,h[@rrggbb]`.
 struct Mark {
     /// Its colour, `#rrggbb`, or empty for none.
@@ -967,6 +970,7 @@ fn redacted(
         )));
     }
     let saved = twice(document, &request.save, None)?;
+    kept_secret(&saved)?;
     let reopened = reopen(saved.clone(), case)?;
     read(&reopened, request, &saved, &marks, shown_before, expected)
 }
@@ -1066,9 +1070,49 @@ fn stencil(dictionary: &Object, mut samples: Vec<u8>) -> Result<Vec<u8>, Failure
     Ok(samples)
 }
 
+/// Fails when `SECRET` is in `saved`, in a stream of it once inflated (any other as stored), or in a string either
+/// holds (ISO 32000-2:2020, 7.3.4, 7.3.8, 12.5.6.23).
+fn kept_secret(saved: &[u8]) -> Result<(), Failure> {
+    let (found, syntax) = stored(saved)?;
+    let mut words = tokens(&syntax.into_iter().map(char::from).collect::<String>());
+    let mut places = vec![saved.to_vec()];
+    for (names, data) in found {
+        let stream = if names == "FlateDecode" {
+            unfiltered(&names, data)?
+        } else {
+            data
+        };
+        words.extend(content_tokens(&stream));
+        places.push(stream);
+    }
+    for word in words.iter().filter(|word| is_string(word)) {
+        places.push(string_bytes(word)?);
+    }
+    if places
+        .iter()
+        .any(|place| find(place, b"SECRET", 0).is_some())
+    {
+        Err(Failure::Case(String::from("SECRET in the saved file")))
+    } else {
+        Ok(())
+    }
+}
+
 /// The data of each stream in the file `saved`, decoded by the runner (ISO 32000-2:2020, 7.3.8).
 fn streams(saved: &[u8]) -> Result<Vec<Vec<u8>>, Failure> {
+    stored(saved)?
+        .0
+        .into_iter()
+        .map(|(names, data)| unfiltered(&names, data))
+        .collect()
+}
+
+/// Each stream in the file `saved`, its filters and its data as stored, and the file with that data left out
+/// (ISO 32000-2:2020, 7.3.8).
+fn stored(saved: &[u8]) -> Result<(Vec<Stored>, Vec<u8>), Failure> {
     let mut found = Vec::new();
+    let mut outside = Vec::new();
+    let mut kept = 0_usize;
     let mut from = 0_usize;
     while let Some(at) = find(saved, b"stream", from) {
         let after = at.saturating_add(6);
@@ -1111,12 +1155,12 @@ fn streams(saved: &[u8]) -> Result<Vec<Vec<u8>>, Failure> {
                     .or_else(|| raw.strip_suffix(b"\r"))
                     .unwrap_or(raw)
             });
-        found.push(unfiltered(
-            &filter(entry(dictionary, "Filter"))?,
-            data.to_vec(),
-        )?);
+        outside.extend_from_slice(saved.get(kept..start).unwrap_or_default());
+        kept = end;
+        found.push((filter(entry(dictionary, "Filter"))?, data.to_vec()));
     }
-    Ok(found)
+    outside.extend_from_slice(saved.get(kept..).unwrap_or_default());
+    Ok((found, outside))
 }
 
 /// Every page's annotations and its marks.

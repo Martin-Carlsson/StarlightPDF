@@ -7,6 +7,7 @@ use core::error::Error;
 use core::fmt::Write as _;
 use core::iter;
 use core::sync::atomic::{AtomicU64, Ordering};
+use std::path::Path;
 use std::{fs, io};
 
 use starlightpdf::annotations::{AddAnnotationOptions, AnnotationKind};
@@ -672,14 +673,17 @@ const FUNCTION_BOUND: usize = 0x10_0000;
 /// The corpus files of [`gray_function_limits_within_render`]: [`FUNCTION_SHADINGS`] shadings each, in squares of 1
 /// point, sharing one costly Type 4 function over Domains of their own: axial ones in `CalRGB`, then in `DeviceCMYK` of
 /// pushes and pops, of sines, of sines after a square root that never fails and after one failing where none is drawn,
-/// then Type 1 ones in `DeviceCMYK` of the last.
-const FUNCTION_FILES: [&str; 6] = [
+/// then Type 1 ones in `DeviceCMYK` of the last, axial ones in `DeviceRGB` (ISO 32000-2:2020, 8.6.4.3) and radial ones
+/// (8.7.4.5.4).
+const FUNCTION_FILES: [&str; 8] = [
     "gray-fn-limits.pdf",
     "gray-fn-limits-cmyk.pdf",
     "gray-fn-limits-cmyk-sin.pdf",
     "gray-fn-limits-cmyk-sqrt.pdf",
     "gray-fn-limits-cmyk-fails.pdf",
     "gray-fn-limits-type1.pdf",
+    "gray-fn-limits-rgb.pdf",
+    "gray-fn-limits-radial.pdf",
 ];
 
 /// The decoded limit [`gray_mesh_limits_within_render`] opens each of [`MESH_FILES`] under, the fuzz targets': its page
@@ -711,6 +715,22 @@ const MESH_FILES: [(&str, u64); 2] = [
     ("gray-mesh-costly-limits.pdf", 1),
     ("gray-mesh-past-checks.pdf", 2),
 ];
+
+/// The decoded limit [`gray_corpus_peaks_within_plain_save`] and [`gray_limits_work_within_render`] open each corpus
+/// file under, the fuzz targets'.
+const CORPUS_LIMIT: u64 = 0x10_0000;
+
+/// Most bytes a Gray save of a corpus file under [`CORPUS_LIMIT`] may hold at once beyond what a plain save of it holds:
+/// four times the limit, for one decoded stream, its grey rewrite, that rewrite compressed and the state of walking a
+/// page's content as a render does, each within the limit.
+const CORPUS_SLACK: usize = 0x40_0000;
+
+/// Most times the work of rendering every page that a Gray save may take: it walks each page's content and drawn
+/// resources once, as the render does, and converts what it changes, as [`RENDER_TIMES`] allows for reads.
+const WORK_TIMES: u64 = 4;
+
+/// Work a Gray save may take per page beyond [`WORK_TIMES`] a render's: a page budget for its walk and one beside it.
+const PAGE_WORK: u64 = 2 * (0x100_0000 + 16 * CORPUS_LIMIT);
 
 /// What the steps of the test return.
 type Made<T> = Result<T, Box<dyn Error>>;
@@ -5943,4 +5963,116 @@ fn gray_mesh_limits_within_render() {
             plain.2
         );
     }
+}
+
+/// The PDF files of `tests/corpus/optimize/` whose names before the extension `keep` accepts, sorted, and their bytes.
+fn optimize_corpus(keep: fn(&str) -> bool) -> Vec<(String, Vec<u8>)> {
+    let folder = format!("{}/../corpus/optimize", env!("CARGO_MANIFEST_DIR"));
+    let listed = fs::read_dir(&folder).and_then(Iterator::collect::<io::Result<Vec<_>>>);
+    assert!(listed.is_ok(), "{folder}: {listed:?}");
+    let mut names: Vec<String> = listed
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| {
+            let path = Path::new(name);
+            path.extension().is_some_and(|extension| extension == "pdf")
+                && path
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .is_some_and(keep)
+        })
+        .collect();
+    names.sort_unstable();
+    assert!(!names.is_empty(), "{folder}: no file");
+    names
+        .into_iter()
+        .map(|name| {
+            let read = fs::read(format!("{folder}/{name}"));
+            assert!(read.is_ok(), "{name}: read {read:?}");
+            (name, read.unwrap_or_default())
+        })
+        .collect()
+}
+
+/// The pages of `file`, opened under [`CORPUS_LIMIT`]; 1 where it cannot tell.
+fn pages(file: &[u8]) -> u64 {
+    let mut source = BytesSourceOptions::default();
+    source.bytes = Arc::new(file.to_vec());
+    let counted = || -> Result<u32, PdfError> {
+        let mut limits = ResourcePolicyOptions::default();
+        limits.decoded_limit = Some(CORPUS_LIMIT);
+        Document::open(
+            &Source::from_bytes(&source)?,
+            Some(&ResourcePolicy::new(&limits)?),
+            &OpenOptions::default(),
+        )?
+        .page_count()
+    };
+    counted().map_or(1, u64::from)
+}
+
+/// Options of a save turning every colour grey.
+fn gray_options() -> SaveOptions {
+    let mut options = SaveOptions::default();
+    options.color_space = Some(ColorSpace::Gray);
+    options
+}
+
+/// Under [`CORPUS_LIMIT`], a Gray save of every PDF file of `tests/corpus/optimize/` fails with
+/// [`ErrorCode::LimitExceeded`] or holds no more than [`CORPUS_SLACK`] beyond what a plain save of it holds, whatever
+/// either's outcome otherwise (ISO 32000-2:2020, 10.4.2.2).
+#[test]
+fn gray_corpus_peaks_within_plain_save() {
+    let options = gray_options();
+    let mut past = Vec::new();
+    for (name, file) in optimize_corpus(|_| true) {
+        let (_, plain) = limited_peak(file.clone(), CORPUS_LIMIT, &SaveOptions::default());
+        let (outcome, grey) = limited_peak(file, CORPUS_LIMIT, &options);
+        let most = plain.saturating_add(CORPUS_SLACK);
+        if outcome != Err(ErrorCode::LimitExceeded) && grey > most {
+            past.push(format!(
+                "{name}: peaks {grey} bytes, past {most}: a plain save's {plain}"
+            ));
+        }
+    }
+    assert!(
+        past.is_empty(),
+        "Gray saves past their bound:\n{}",
+        past.join("\n")
+    );
+}
+
+/// Under [`CORPUS_LIMIT`], a Gray save of each `tests/corpus/optimize/gray-*limit*.pdf` takes no more than
+/// [`WORK_TIMES`] the work a render of every page of it takes and [`PAGE_WORK`] for each page, whatever either's outcome
+/// (ISO 32000-2:2020, 10.4.2.2).
+#[test]
+fn gray_limits_work_within_render() {
+    let options = gray_options();
+    let mut past = Vec::new();
+    let limits = |stem: &str| {
+        stem.strip_prefix("gray-")
+            .is_some_and(|rest| rest.contains("limit"))
+    };
+    for (name, file) in optimize_corpus(limits) {
+        let start = starlightpdf::work_spent();
+        let (rendered, _, _) = function_drawn(&file, CORPUS_LIMIT);
+        let drawn = starlightpdf::work_spent().saturating_sub(start);
+        let begun = starlightpdf::work_spent();
+        let (saved, _, _) = function_saved(&file, CORPUS_LIMIT, &options);
+        let grey = starlightpdf::work_spent().saturating_sub(begun);
+        let most = drawn
+            .saturating_mul(WORK_TIMES)
+            .saturating_add(pages(&file).saturating_mul(PAGE_WORK));
+        if grey > most {
+            past.push(format!(
+                "{name}: Gray save ({saved:?}) takes {grey} work, past {most}: a render's ({rendered:?}) {drawn}"
+            ));
+        }
+    }
+    assert!(
+        past.is_empty(),
+        "Gray saves past their work:\n{}",
+        past.join("\n")
+    );
 }

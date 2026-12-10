@@ -182,6 +182,8 @@ pub mod signatures;
 mod store;
 mod stream;
 mod syntax;
+#[cfg(feature = "work-count")]
+mod work;
 mod writer;
 mod xref;
 mod xref_stream;
@@ -484,6 +486,13 @@ pub fn header_version(bytes: &[u8]) -> Result<Version, PdfError> {
 #[must_use]
 pub const fn library_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
+}
+
+/// Work units the calling thread has charged against work limits so far. For tests only; outside semver.
+#[cfg(feature = "work-count")]
+#[must_use]
+pub fn work_spent() -> u64 {
+    work::spent()
 }
 
 /// [`header_version`], failing as `operation`.

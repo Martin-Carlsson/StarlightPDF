@@ -13,6 +13,8 @@ use crate::render::lent::Lent;
 use crate::render::plane::Planes;
 use crate::rendering::RenderUsage;
 use crate::store::{Bounds, CACHES, Objects, Pacing};
+#[cfg(feature = "work-count")]
+use crate::work;
 use crate::{ErrorCode, PdfError};
 
 /// Bytes the planes of a band take.
@@ -271,6 +273,8 @@ impl Job<'_> {
             .checked_sub(units)
             .ok_or_else(|| self.limit())?;
         self.work.set(left);
+        #[cfg(feature = "work-count")]
+        work::charge(units);
         self.pace.check()
     }
 

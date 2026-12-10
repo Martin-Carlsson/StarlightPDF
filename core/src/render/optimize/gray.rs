@@ -184,6 +184,9 @@ const RELAYED: u64 = 120;
 /// The bytes where a use begins is charged: the 64-bit size, as [`Began`] holds it in an [`Rc`].
 const BEGAN: u64 = 224;
 
+/// Job budgets per page in a Gray save's pool: as many as a render's reads.
+const POOLED: u64 = 4;
+
 /// Of each item drawn that a category dictionary given directly lists, by the object holding the
 /// resources listing it, whether they are it, the category and its name; of one by reference, by
 /// its number and true: for an item given directly, the resources that first draw it and the
@@ -685,6 +688,8 @@ struct Walk {
     opening: Option<bool>,
     /// What the colours, patterns and Type 3 fonts the page's content set are held as.
     origins: Origins,
+    /// The pages walked.
+    pages: u64,
     /// What [`Gray::painters`] holds.
     painters: Painters,
     /// What [`Gray::painting`] holds.
@@ -869,6 +874,7 @@ impl Gray {
         let left = Cell::new(None);
         let made = resources.within((run.objects, &self.overlay, run.progress), |inner| {
             if let Some(given) = shared {
+                shade::give(run.objects, inner.work.get());
                 inner.work.set(given);
                 inner.sharing.set(true);
             }
@@ -1630,6 +1636,8 @@ impl Gray {
     ) -> Result<Self, PdfError> {
         let mut walked = Walk::default();
         walk::document((store, bounds), overlay, progress, &mut walked)?;
+        let page = walk::work(store.objects(OPERATION).within(bounds)).saturating_mul(POOLED);
+        bounds.pooled.set(Some(walked.pages.saturating_mul(page)));
         let recalled = Rc::<Recalled>::default();
         // What it keeps gives way to any job of the save short of room.
         let weak: Weak<Recalled> = Rc::downgrade(&recalled);
@@ -3201,6 +3209,7 @@ impl Visit for Walk {
         inherited: &Rc<Inheritance>,
     ) -> Result<(), PdfError> {
         let (objects, overlay) = (job.objects, &*job.overlay);
+        self.pages = self.pages.saturating_add(1);
         (self.inline, self.replaced, self.repeated) = (false, false, None);
         (self.open, self.opening, self.wide) = (0, None, false);
         // What the pages before set is let go.

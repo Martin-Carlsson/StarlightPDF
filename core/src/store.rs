@@ -25,6 +25,8 @@ use crate::repair;
 use crate::security::{Cipher, Encryption};
 use crate::stream::{Feeder, decoder};
 use crate::syntax::{At, Input, Keyword, Located, Reader, Token, Value};
+#[cfg(feature = "work-count")]
+use crate::work;
 use crate::xref;
 use crate::xref_stream::Layout;
 use crate::{ErrorCode, PdfError, Version, parse_header};
@@ -112,6 +114,9 @@ pub(crate) struct Bounds {
     /// counts its room, [`CACHES`] more in all, as a render's job keeps. A render's are
     /// [`CONTAINER`] and [`CONTAINERS`].
     pub kept: Option<usize>,
+    /// In a Gray save, the work its conversions may still take, beside the walk's; none elsewhere.
+    #[cfg(feature = "rendering")]
+    pub pooled: Cell<Option<u64>>,
     /// In a save, what its changes keep for reuse, which gives way to any of its jobs short of
     /// room.
     #[cfg(feature = "rendering")]
@@ -2839,7 +2844,10 @@ impl Meter<'_> {
 
     /// Takes `units`, failing past the work left as `operation`, and reports progress when due.
     pub(crate) fn take(self, units: u64, operation: &'static str) -> Result<(), PdfError> {
-        let left = self.left.get().checked_sub(units);
+        let had = self.left.get();
+        #[cfg(feature = "work-count")]
+        work::charge(units.min(had));
+        let left = had.checked_sub(units);
         self.left.set(left.unwrap_or(0));
         if left.is_none() {
             return Err(PdfError::new(ErrorCode::LimitExceeded, operation));

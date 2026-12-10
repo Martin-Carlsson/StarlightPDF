@@ -328,6 +328,14 @@ def files() -> dict[str, bytes]:
     places = "".join(
         f"q 1 0 0 1 {50 * (k % 4)} {50 * (k // 4)} cm /S{k} sh Q\n" for k in range(16)
     )
+    tiny = mesh(
+        shading(4, "6 0 R", "1 1", f"0 5 0 5 {U1} {U1}", "/BitsPerFlag 2"),
+        "0 0 0 0 0  0 1 0 1 0  0 1 1 1 1  0 0 0 0 0  0 1 1 1 1  0 0 1 0 1",
+    )
+    thousand = " ".join(f"/S{k} {7 + k} 0 R" for k in range(1000))
+    spots = "".join(
+        f"q 1 0 0 1 {5 * (k % 40)} {5 * (k // 40)} cm /S{k} sh Q\n" for k in range(1000)
+    )
     cases = {
         "bits": bits(),
         "costly-limits": one(
@@ -513,6 +521,15 @@ def files() -> dict[str, bytes]:
                 0 65535 64 192 128  65535 65535 192 192 128""",
             ),
             function(3, 4, b"{ add 0.5 mul exch 0.7 mul exch 0 }", ""),
+        ),
+        "thousand-limits": one(
+            "200 125",
+            "<<  ",
+            function(2, 1, b"{ " + POPS * 1000 + b"mul }"),
+            AB.format(5).encode(),
+            *[tiny] * 1000,
+            shadings=thousand,
+            content=spots.encode(),
         ),
         "vertex-limit": one(
             "20 20",

@@ -74,4 +74,13 @@ test("the conformance runner reports as the other runners do", async (context) =
   await context.test("a saved render case with a malformed expected value fails", async () => {
     deepEqual(await check(["s.tsv", `${saved}\tsmae\n`]), ["s.tsv:1: render_bytes: bad expected value 'smae'"]);
   });
+  // ISO 32000-2:2020, 12.5.6.23.
+  await context.test("a redaction case leaving SECRET outside its marks fails", async () => {
+    const redact = "redact_bytes\ttests/corpus/redact/text-embedded.pdf\tmarks=0@10,10,20,20";
+    const failed = await check(["s.tsv", `${redact}\tread=text\tbytes=53454352455442\tpresent\n`]);
+    deepEqual(
+      failed.map((failure) => failure.split(": ")[0]),
+      ["s.tsv:1"],
+    );
+  });
 });

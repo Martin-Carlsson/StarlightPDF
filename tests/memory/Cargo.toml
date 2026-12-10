@@ -14,7 +14,7 @@ publish = false
 test = false
 
 [dev-dependencies]
-starlightpdf = { path = "../../core" }
+starlightpdf = { path = "../../core", features = ["work-count"] }
 
 [lints]
 workspace = true

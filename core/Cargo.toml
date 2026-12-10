@@ -12,6 +12,8 @@ categories.workspace = true
 [features]
 default = ["rendering"]
 rendering = ["dep:hayro-ccitt", "dep:hayro-jbig2", "dep:hayro-jpeg2000"]
+# Test only, outside semver: adds `work_spent`.
+work-count = []
 
 [dependencies]
 hayro-ccitt = { version = "=0.5.0", default-features = false, optional = true } # CCITT fax decoder: risky to write here; hayro-jbig2 needs it too.

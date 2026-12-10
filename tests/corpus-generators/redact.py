@@ -380,7 +380,7 @@ FILES: dict[str, list[str | bytes]] = {
                 "<< /Type /XObject /Subtype /Form /BBox [0 0 100 20] "
                 "/Resources << /Font << /F 5 0 R >> >> "
             ),
-            b"0 0 0 rg BT /F 10 Tf 0 5 Td (FORMSECRET) Tj ET",
+            b"0 0 0 rg BT /F 10 Tf 0 5 Td (FORMKEPT) Tj ET",
         ),
         stream(
             (
@@ -898,15 +898,15 @@ FILES: dict[str, list[str | bytes]] = {
         page("/Resources << /Font << /F 9 0 R >> >> /Contents 7 0 R /Annots [12 0 R]"),
         page("/Resources << /Font << /F 9 0 R >> >> /Contents 8 0 R /Annots [13 0 R]"),
         content(
-            b"0 0 0 rg BT /F 10 Tf 20 100 Td (SECRETPAGE0) Tj ET BT /F "
+            b"0 0 0 rg BT /F 10 Tf 20 100 Td (HIDDENPAGE0) Tj ET BT /F "
             b"10 Tf 20 40 Td (KEEPPAGE0) Tj ET"
         ),
         content(
-            b"0 0 0 rg BT /F 10 Tf 20 100 Td (SECRETPAGE1) Tj ET BT /F "
+            b"0 0 0 rg BT /F 10 Tf 20 100 Td (HIDDENPAGE1) Tj ET BT /F "
             b"10 Tf 20 40 Td (KEEPPAGE1) Tj ET"
         ),
         content(
-            b"0 0 0 rg BT /F 10 Tf 20 100 Td (SECRETPAGE2) Tj ET BT /F "
+            b"0 0 0 rg BT /F 10 Tf 20 100 Td (HIDDENPAGE2) Tj ET BT /F "
             b"10 Tf 20 40 Td (KEEPPAGE2) Tj ET"
         ),
         type3(32, 122, 10),
@@ -1070,7 +1070,7 @@ FILES: dict[str, list[str | bytes]] = {
                 "<< /S /Transparency /CS /DeviceGray >> /Resources << /Font << "
                 "/F 9 0 R >> >> "
             ),
-            b"1 g BT /F 10 Tf 0 5 Td (SHADEMASKSECRET) Tj ET",
+            b"1 g BT /F 10 Tf 0 5 Td (SHADEMASKKEPT) Tj ET",
         ),
         type3(65, 90, 13),
         content(b"/M gs 0 0 1 rg 0 0 200 200 re f"),
@@ -1929,7 +1929,7 @@ FILES: dict[str, list[str | bytes]] = {
         CATALOG,
         TREE,
         page("/Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R"),
-        content(b"0 0 0 RG 8 w BT /F 20 Tf 1 Tr 62 100 Td (STROKESECRET) Tj ET"),
+        content(b"0 0 0 RG 8 w BT /F 20 Tf 1 Tr 62 100 Td (STROKEPARTLY) Tj ET"),
         *SLTEST,
     ],
     "redact/text-type3-procedure.pdf": [

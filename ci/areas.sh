@@ -90,6 +90,7 @@ while IFS= read -r path || [ -n "${path}" ]; do
       select_areas core memory memory-pages fuzz fuzz-fonts fuzz-redact fuzz-render fuzz-shading javascript \
         javascript-main-thread javascript-node javascript-worker python
       ;;
+    core/tests/conformance/inflate.rs) select_areas core fuzz fuzz-redact ;;
     core/tests/*) select_areas core ;;
     tests/memory/*) select_areas memory memory-pages ;;
     core/*)
