@@ -149,7 +149,7 @@ for area; do
       esac
       ;;
     mods) npx_cache prettier@3.10.1 ;;
-    python)
+    corpus | python)
       py -m pip download -q -d target/python --require-hashes --only-binary :all: -r bindings/python/requirements-dev.txt
       ;;
     ruff)

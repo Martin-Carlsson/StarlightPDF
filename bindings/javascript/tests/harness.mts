@@ -55,7 +55,7 @@ export interface Installed {
   readonly pkg: string;
 }
 
-/** What a browser page reported and every path it requested, in order. */
+/** What a browser page reported and every path it requested but `/case`, in order. */
 export interface Browsed {
   readonly requests: readonly string[];
   readonly result: unknown;
@@ -193,7 +193,10 @@ export function chrome(): string {
   return found;
 }
 
-/** Serves `/repo/…` from the repository and the rest from `dir`, cross-origin `isolated`; a POST to `/result` reports. */
+/**
+ * Serves `/repo/…` from the repository and the rest from `dir`, cross-origin `isolated`; a POST to `/result` reports,
+ * one to `/case` prints its body to standard error, unrecorded, before the response.
+ */
 async function respond(
   dir: string,
   request: IncomingMessage,
@@ -203,14 +206,21 @@ async function respond(
   isolated: boolean,
 ): Promise<void> {
   const path = decodeURIComponent(new URL(request.url ?? "/", "http://localhost").pathname);
-  requests.push(path);
-  if (request.method === "POST" && path === "/result") {
+  if (path !== "/case") {
+    requests.push(path);
+  }
+  if (request.method === "POST") {
     const decoder = new TextDecoder();
     let body = "";
     for await (const chunk of request) {
       body += decoder.decode(chunk, { stream: true });
     }
-    report(JSON.parse(body + decoder.decode()));
+    body += decoder.decode();
+    if (path === "/result") {
+      report(JSON.parse(body));
+    } else if (path === "/case") {
+      console.error(body);
+    }
   }
   const [base, rest] = path.startsWith("/repo/") ? [ROOT, path.slice(6)] : [dir, path.slice(1)];
   const file = resolve(base, rest);

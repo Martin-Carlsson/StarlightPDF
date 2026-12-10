@@ -1,0 +1,35 @@
+"""Writes the corpus files the generators claim. Usage: generate.py DIR.
+
+DIR/optimize/gray-mesh-bits.pdf is tests/corpus/optimize/gray-mesh-bits.pdf, and so on;
+`generate.py tests/corpus` rebuilds them in place.
+"""
+
+import pathlib
+import re
+import sys
+import zlib
+
+import fn
+import mesh
+import redact
+
+
+def main() -> None:
+    """Write every claimed file under the directory argument."""
+    match sys.argv:
+        case [_, directory]:
+            root = pathlib.Path(directory)
+        case _:
+            sys.exit(__doc__)
+    # zlib-ng and others compress differently; classic zlib reports a bare version.
+    if not re.fullmatch(r"[0-9.]+", zlib.ZLIB_RUNTIME_VERSION):
+        sys.exit(f"generate.py: needs classic zlib, not {zlib.ZLIB_RUNTIME_VERSION}")
+    for family in (fn.files(), mesh.files(), redact.files()):
+        for name, data in family.items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+
+
+if __name__ == "__main__":
+    main()

@@ -5,7 +5,7 @@ set -eu
 nl='
 '
 selected=
-areas='advisories audits core dependencies dependency-licenses fuzz fuzz-files fuzz-fonts fuzz-redact fuzz-render
+areas='advisories audits core corpus dependencies dependency-licenses fuzz fuzz-files fuzz-fonts fuzz-redact fuzz-render
   fuzz-save fuzz-save-2 fuzz-save-3 fuzz-save-4 fuzz-shading fuzz-structure hook javascript javascript-main-thread
   javascript-node javascript-worker licenses memory memory-pages mods python ruff shell website website-advisories
   website-dependencies workflows'
@@ -34,6 +34,13 @@ while IFS= read -r path || [ -n "${path}" ]; do
     *) ;;
   esac
   case ${path} in
+    bindings/python/requirements-dev.txt | tests/corpus-generators/* | tests/corpus/optimize/gray-mesh-* | \
+      tests/corpus/optimize/gray-fn-* | tests/corpus/redact/*)
+      select_areas corpus
+      ;;
+    *) ;;
+  esac
+  case ${path} in
     README.md) select_areas dependencies website-dependencies ;;
     website/package.json) select_areas website website-dependencies ;;
     website/pnpm-lock.yaml) select_areas website website-advisories website-dependencies ;;
@@ -44,6 +51,7 @@ while IFS= read -r path || [ -n "${path}" ]; do
     ci/wasm-package.sh) select_areas javascript javascript-main-thread javascript-node javascript-worker website ;;
     ci/javascript-package.sh) select_areas javascript javascript-main-thread javascript-node javascript-worker ;;
     ci/workflows.sh) select_areas workflows ;;
+    ci/mypy.sh) select_areas corpus python ;;
     ci/shellcheck.sh) select_areas shell workflows ;;
     ci/fuzz.sh)
       select_areas fuzz fuzz-fonts fuzz-files fuzz-structure fuzz-redact fuzz-render fuzz-shading fuzz-save fuzz-save-2 \
@@ -73,7 +81,7 @@ while IFS= read -r path || [ -n "${path}" ]; do
     bindings/javascript/*) select_areas javascript javascript-main-thread javascript-node javascript-worker ;;
     bindings/python/*) select_areas python ;;
     LICENSE) select_areas javascript javascript-main-thread javascript-node javascript-worker python website ;;
-    tests/ci/*) ;;
+    tests/ci/* | tests/corpus-generators/*) ;;
     tests/corpus/render/*.png | tests/corpus/render/*.jpg)
       select_areas core memory memory-pages fuzz fuzz-fonts fuzz-files fuzz-structure fuzz-redact fuzz-render \
         fuzz-shading javascript javascript-main-thread javascript-node javascript-worker python

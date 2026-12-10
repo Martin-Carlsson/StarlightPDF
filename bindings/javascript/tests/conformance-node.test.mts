@@ -7,7 +7,7 @@ import { run } from "./runner.mjs";
 
 test("conformance passes in Node.js", async () => {
   const { api } = await installed();
-  deepEqual(await run(api, node(api), await suites()), []);
+  deepEqual(await run(api, node(api), await suites(), process.env["STARLIGHTPDF_CASE"]), []);
 });
 
 test("the conformance runner reports as the other runners do", async (context) => {
@@ -23,6 +23,14 @@ test("the conformance runner reports as the other runners do", async (context) =
   });
   await context.test("a suite without cases fails", async () => {
     deepEqual(await check(["s.tsv", "# operation\targuments\texpected\n"]), ["no cases"]);
+  });
+  await context.test("a filter runs only its case; one matching no case fails", async () => {
+    const suite = [
+      "s.tsv",
+      "# c\nheader_version\ttests/corpus/header/version-2.9.pdf\t1.7\nheader_version\ttests/corpus/header/version-1.7.pdf\t1.7\n",
+    ] as const;
+    deepEqual(await run(api, node(api), [suite], "s.tsv:3"), []);
+    deepEqual(await run(api, node(api), [suite], "s.tsv:1"), ["no case matches s.tsv:1"]);
   });
   await context.test("a run names every failing case", async () => {
     const a = [

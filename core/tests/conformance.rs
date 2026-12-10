@@ -21,8 +21,10 @@ use core::fmt::Write as _;
 use core::mem;
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::collections::HashMap;
+use std::env;
 use std::ffi::OsStr;
 use std::fs;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
 use starlightpdf::arrange::{InsertBlankPageOptions, SplitBy, SplitOptions};
@@ -1815,19 +1817,21 @@ fn check(operation: &str, args: &[&str], expected: &str) -> Result<(), String> {
     }
 }
 
-/// Runs every case; fails naming each bad case and each disagreeing pair by `file:line`.
-fn run(suites: &[(&str, &str)]) -> Result<(), String> {
+/// Runs every case, or only the one at `only` (`file:line`), printing each position first;
+/// fails naming each bad case and each disagreeing pair by `file:line`.
+fn run(suites: &[(&str, &str)], only: Option<&str>) -> Result<(), String> {
     let mut failures = Vec::new();
     let mut first: HashMap<String, (String, &str)> = HashMap::new();
     let mut any = false;
     for &(name, text) in suites {
         for (raw, number) in text.split_terminator('\n').zip(1_u32..) {
             let line = raw.strip_suffix('\r').unwrap_or(raw);
-            if line.starts_with('#') {
+            let position = format!("{name}:{number}");
+            if line.starts_with('#') || only.is_some_and(|case| case != position) {
                 continue;
             }
             any = true;
-            let position = format!("{name}:{number}");
+            writeln!(io::stderr(), "{position}").map_err(|err| format!("{position}: {err}"))?;
             let mut fields = line.split('\t');
             let (Some(operation), Some(expected)) = (fields.next(), fields.next_back()) else {
                 failures.push(format!("{position}: malformed line '{line}'"));
@@ -1853,7 +1857,10 @@ fn run(suites: &[(&str, &str)]) -> Result<(), String> {
         }
     }
     if !any {
-        return Err(String::from("no cases"));
+        return Err(only.map_or_else(
+            || String::from("no cases"),
+            |case| format!("no case matches {case}"),
+        ));
     }
     if failures.is_empty() {
         Ok(())
@@ -1864,7 +1871,7 @@ fn run(suites: &[(&str, &str)]) -> Result<(), String> {
 
 /// Succeeds only when `suite` fails.
 fn rejects(suite: &str) -> Result<(), String> {
-    match run(&[("s.tsv", suite)]) {
+    match run(&[("s.tsv", suite)], None) {
         Ok(()) => Err(format!("accepted {suite}")),
         Err(_) => Ok(()),
     }
@@ -1916,7 +1923,7 @@ fn suite_passes() -> Result<(), String> {
         .iter()
         .map(|pair| (pair.0.as_str(), pair.1.as_str()))
         .collect();
-    run(&pairs)
+    run(&pairs, env::var("STARLIGHTPDF_CASE").ok().as_deref())
 }
 
 /// A case with an unknown operation fails.
@@ -1937,17 +1944,34 @@ fn suite_without_cases_fails() -> Result<(), String> {
     rejects("# operation\targuments\texpected\n")
 }
 
+/// A filter runs only its case; one matching no case fails.
+#[test]
+fn filter_runs_only_its_case() -> Result<(), String> {
+    let suite = [(
+        "s.tsv",
+        "# c\nheader_version\ttests/corpus/header/version-2.9.pdf\t1.7\nheader_version\ttests/corpus/header/version-1.7.pdf\t1.7\n",
+    )];
+    run(&suite, Some("s.tsv:3"))?;
+    match run(&suite, Some("s.tsv:1")) {
+        Err(error) if error == "no case matches s.tsv:1" => Ok(()),
+        other => Err(format!("{other:?}")),
+    }
+}
+
 /// Each failing case is named by its suite file and line, comments counted.
 #[test]
 fn names_every_failing_case() -> Result<(), String> {
     names(
-        run(&[
-            (
-                "a.tsv",
-                "# c\nheader_version\ttests/corpus/header/version-1.7.pdf\t1.7\nheader_version\ttests/corpus/header/version-2.9.pdf\t1.7\n",
-            ),
-            ("b.tsv", "open_bytes\ttests/corpus/header/empty.pdf\tok\n"),
-        ]),
+        run(
+            &[
+                (
+                    "a.tsv",
+                    "# c\nheader_version\ttests/corpus/header/version-1.7.pdf\t1.7\nheader_version\ttests/corpus/header/version-2.9.pdf\t1.7\n",
+                ),
+                ("b.tsv", "open_bytes\ttests/corpus/header/empty.pdf\tok\n"),
+            ],
+            None,
+        ),
         &["a.tsv:3", "b.tsv:1"],
     )
 }
@@ -1956,16 +1980,19 @@ fn names_every_failing_case() -> Result<(), String> {
 #[test]
 fn rejects_expectations_that_differ_by_source() -> Result<(), String> {
     names(
-        run(&[
-            (
-                "open.tsv",
-                "open_bytes\ttests/corpus/header/version-1.7.pdf\tok\nopen_file\ttests/corpus/header/version-1.7.pdf\tInvalidHeader\n",
-            ),
-            (
-                "page_count.tsv",
-                "page_count_bytes\ttests/corpus/page-count/one-page.pdf\t1\npage_count_file\ttests/corpus/page-count/one-page.pdf\t2\n",
-            ),
-        ]),
+        run(
+            &[
+                (
+                    "open.tsv",
+                    "open_bytes\ttests/corpus/header/version-1.7.pdf\tok\nopen_file\ttests/corpus/header/version-1.7.pdf\tInvalidHeader\n",
+                ),
+                (
+                    "page_count.tsv",
+                    "page_count_bytes\ttests/corpus/page-count/one-page.pdf\t1\npage_count_file\ttests/corpus/page-count/one-page.pdf\t2\n",
+                ),
+            ],
+            None,
+        ),
         &[
             "open.tsv:1",
             "open.tsv:2",
@@ -1978,10 +2005,13 @@ fn rejects_expectations_that_differ_by_source() -> Result<(), String> {
 /// A CR LF suite passes as its LF form does.
 #[test]
 fn crlf_suite_matches_lf() -> Result<(), String> {
-    run(&[(
-        "s.tsv",
-        "# c\r\nheader_version\ttests/corpus/header/version-1.7.pdf\t1.7\r\n",
-    )])
+    run(
+        &[(
+            "s.tsv",
+            "# c\r\nheader_version\ttests/corpus/header/version-1.7.pdf\t1.7\r\n",
+        )],
+        None,
+    )
 }
 
 /// A saved render case expecting an error code fails when the save succeeds, as the same case expecting `same` shows;
@@ -1989,13 +2019,13 @@ fn crlf_suite_matches_lf() -> Result<(), String> {
 #[cfg(feature = "rendering")]
 #[test]
 fn saved_render_expecting_a_code_fails() -> Result<(), String> {
-    run(&[("s.tsv", &format!("{SAVED_RENDER}\tsame\n"))])?;
+    run(&[("s.tsv", &format!("{SAVED_RENDER}\tsame\n"))], None)?;
     rejects(&format!("{SAVED_RENDER}\tLimitExceeded\n"))
 }
 
 /// A saved render case with a malformed expected value fails, as the same case expecting `same` shows.
 #[test]
 fn saved_render_with_a_bad_expected_value_fails() -> Result<(), String> {
-    run(&[("s.tsv", &format!("{SAVED_RENDER}\tsame\n"))])?;
+    run(&[("s.tsv", &format!("{SAVED_RENDER}\tsame\n"))], None)?;
     rejects(&format!("{SAVED_RENDER}\tsmae\n"))
 }

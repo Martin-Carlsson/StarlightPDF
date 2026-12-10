@@ -208,7 +208,7 @@ claude plugin install build-voyage --marketplace Martin-Carlsson/StarlightPDF
 
 StarlightPDF is just getting started, and contributions are welcome. Open an issue to discuss a feature from the list above before starting work on it, so effort isn't duplicated.
 
-Before pushing, run `sh ci/setup.sh` once, then `sh ci/check.sh <area>` for each area CI runs.
+Before pushing, run `sh ci/setup.sh` once, then `sh ci/check.sh <area>` for each area CI runs. To run one conformance case from `tests/conformance/`, set `STARLIGHTPDF_CASE=<file>.tsv:<line>`.
 
 ## Legal
 

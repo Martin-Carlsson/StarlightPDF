@@ -3,9 +3,10 @@ import { decode, inflate, pixel, unlzw } from "./decode.mjs";
 
 /**
  * @import { Api, Boundary, Document, DrawImageOptions, InfoDictionary, ObjectId, Page, RenderOptions, ResourcePolicy, SaveOptions, SaveReport, Sink, Source, SplitOptions } from "./api.mts"
- * @typedef {object} Environment Where case files come from.
+ * @typedef {object} Environment Where case files come from and case positions go.
  * @property {(path: string) => Promise<Uint8Array>} bytes The bytes of the file at `path`.
  * @property {(path: string) => Promise<Source | string>} file A source over the file at `path`, or the outcome.
+ * @property {(position: string) => Promise<void>} announce Prints `position` before its case runs.
  * @typedef {(api: Api, document: Document, given: Map<string, string>) => Promise<string>} Read
  * @typedef {{ needs: string[], read: Read, takes: string[] }} Family
  * @typedef {{ name: string } | { ref: ObjectId } | { dict: Map<string, Obj> } | { array: Obj[] } | { other: string }} Obj
@@ -2300,13 +2301,15 @@ async function check(api, environment, operation, args, expected) {
 }
 
 /**
- * Runs every case of the named suites; one line per bad case or disagreeing pair, by `file:line`.
+ * Runs every case of the named suites, or only the one at `only` (`file:line`), announcing each position first;
+ * one line per bad case or disagreeing pair, by `file:line`.
  * @param {Api} api
  * @param {Environment} environment
  * @param {readonly (readonly [string, string])[]} suites
+ * @param {string} [only]
  * @returns {Promise<string[]>}
  */
-export async function run(api, environment, suites) {
+export async function run(api, environment, suites, only) {
   /** @type {string[]} */
   const failures = [];
   /** @type {Map<string, readonly [string, string]>} */
@@ -2319,11 +2322,12 @@ export async function run(api, environment, suites) {
     }
     for (const [index, raw] of lines.entries()) {
       const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
-      if (line.startsWith("#")) {
+      const position = `${name}:${index + 1}`;
+      if (line.startsWith("#") || (only !== undefined && only !== position)) {
         continue;
       }
       found = true;
-      const position = `${name}:${index + 1}`;
+      await environment.announce(position);
       const [operation, ...rest] = line.split("\t");
       const expected = rest.pop();
       if (operation === undefined || expected === undefined) {
@@ -2344,7 +2348,7 @@ export async function run(api, environment, suites) {
     }
   }
   if (!found) {
-    failures.push("no cases");
+    failures.push(only === undefined ? "no cases" : `no case matches ${only}`);
   }
   return failures;
 }
