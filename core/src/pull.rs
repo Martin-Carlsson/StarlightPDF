@@ -1,7 +1,5 @@
 //! A source of bytes read on demand.
 
-use alloc::sync::Arc;
-use core::iter;
 use core::ops::Deref;
 
 use crate::PdfError;
@@ -131,21 +129,4 @@ pub(crate) fn number(bytes: &[u8]) -> u32 {
     bytes.iter().fold(0, |value: u32, byte| {
         value.wrapping_shl(8) | u32::from(*byte)
     })
-}
-
-/// All of `data` in one buffer, where exactly `size` bytes; none where shorter or longer.
-pub(crate) fn exactly(data: &mut dyn Pull, size: usize) -> Result<Option<Arc<[u8]>>, PdfError> {
-    let mut bytes: Arc<[u8]> = iter::repeat_n(0, size).collect();
-    let Some(slots) = Arc::get_mut(&mut bytes) else {
-        return Ok(None);
-    };
-    let mut filled = 0_usize;
-    while let Some(rest) = slots.get_mut(filled..).filter(|rest| !rest.is_empty()) {
-        match data.pull(rest)? {
-            0 => return Ok(None),
-            count => filled = filled.saturating_add(count),
-        }
-    }
-    let mut more = [0_u8; 1];
-    Ok((data.pull(&mut more)? == 0).then_some(bytes))
 }

@@ -1,7 +1,7 @@
 //! Object streams (ISO 32000-2:2020, 7.5.7).
 
 use crate::pull::Pull;
-use crate::store::Objects;
+use crate::store::{Objects, Resumes};
 use crate::stream::Feeder;
 use alloc::collections::{BTreeSet, VecDeque};
 
@@ -63,6 +63,8 @@ pub(crate) struct Sequences<'data> {
     rebuilt: bool,
     /// The object streams whose members are read alone, at most [`REFUSED`].
     refused: BTreeSet<u32>,
+    /// Decoders of the object streams kept, held between reads.
+    resumes: Resumes<'data>,
 }
 
 impl<'data> Sequences<'data> {
@@ -125,6 +127,11 @@ impl<'data> Sequences<'data> {
             self.refused.clear();
             self.rebuilt = rebuilt;
         }
+    }
+
+    /// Where decoders of the object streams kept are held between reads.
+    pub(crate) const fn resumes(&self) -> &Resumes<'data> {
+        &self.resumes
     }
 }
 
@@ -279,7 +286,7 @@ pub(crate) fn sequence<'data>(
 }
 
 /// `First` and `N` of the object stream whose dictionary is at `dictionary`.
-fn counts(objects: Objects<'_>, dictionary: At) -> Result<(u64, u64), PdfError> {
+pub(crate) fn counts(objects: Objects<'_>, dictionary: At) -> Result<(u64, u64), PdfError> {
     let non_negative = |key: &[u8]| {
         objects
             .get(dictionary, key)?
@@ -318,17 +325,16 @@ pub(crate) fn numbers(
     Ok(numbers)
 }
 
-/// A reader at object `number`, at `index` in the object stream whose dictionary is at
-/// `dictionary` and whose decoded data is `data`.
+/// A reader at object `number`, at `index` in the object stream whose `First` and `N` are
+/// `first` and `count` and whose decoded data is `data`.
 pub(crate) fn member<'data>(
     objects: Objects<'_>,
     data: Box<dyn Pull + 'data>,
-    dictionary: At,
+    (first, count): (u64, u64),
     number: u32,
     index: u32,
 ) -> Result<Reader<Feeder<'data>>, PdfError> {
     let malformed = || objects.malformed();
-    let (first, count) = counts(objects, dictionary)?;
     if u64::from(index) >= count {
         return Err(malformed());
     }

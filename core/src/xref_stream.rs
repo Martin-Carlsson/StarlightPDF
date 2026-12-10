@@ -1,9 +1,11 @@
 //! Cross-reference streams (ISO 32000-2:2020, 7.5.8).
 
+use alloc::collections::BTreeMap;
+use alloc::sync::Arc;
+
 use crate::objects::{XrefEntry, XrefKind};
-use crate::pull::Pull;
+use crate::pull::{self, Pull};
 use crate::store::Objects;
-use crate::stream::{discard, drain};
 use crate::syntax::{At, Located, Reader, Token, Value};
 use crate::{ErrorCode, PdfError};
 
@@ -13,25 +15,39 @@ const ENTRY_MAX: usize = 24;
 /// The widest field in bytes.
 const FIELD_MAX: i64 = 8;
 
-/// The most subsections a [`Layout`] holds.
-const SUBSECTIONS: usize = 64;
+/// Bytes a [`Section`] takes held beside its rows and runs: itself, its `Arc`'s counts and its
+/// place in the store.
+const OVERHEAD: usize =
+    size_of::<Section>() + 2 * size_of::<usize>() + size_of::<(u64, Arc<Section>)>();
 
-/// Where the entries of a cross-reference stream's decoded data lie, as its `W` and `Index` say
-/// (ISO 32000-2:2020, 7.5.8.2).
-#[derive(Debug)]
-pub(crate) struct Layout {
-    /// The widths of the entries' three fields.
-    fields: [usize; 3],
-    /// Each subsection's first object number and count.
-    subsections: Vec<(u64, u64)>,
+/// Bytes a [`Run`] takes held.
+const RUN: usize = size_of::<Run>();
+
+/// Entries of a section numbered on from `first`: free, or held as rows from `at`.
+#[derive(Clone, Copy, Debug)]
+struct Run {
+    /// Where their rows start in [`Section::rows`]; none where all are free.
+    at: Option<usize>,
+    /// How many.
+    count: u64,
+    /// The first's object number.
+    first: u64,
 }
 
-/// An entry looked up in the start of a cross-reference stream's decoded data.
-pub(crate) enum Started {
-    /// The entry, or none.
-    Known(Option<XrefEntry>),
-    /// Past the start.
-    Past,
+/// A cross-reference stream's entries held decoded, long runs of free ones as runs, with its
+/// dictionary and where its `XRefStm` and `Prev` lead (ISO 32000-2:2020, 7.5.8).
+#[derive(Debug)]
+pub(crate) struct Section {
+    /// Its dictionary, the trailer.
+    dictionary: At,
+    /// The widths of the entries' three fields.
+    fields: [usize; 3],
+    /// Its `XRefStm` and `Prev` offsets.
+    links: (Option<u64>, Option<u64>),
+    /// The rows of the entries held, as decoded.
+    rows: Box<[u8]>,
+    /// Its runs, sorted by number.
+    runs: Box<[Run]>,
 }
 
 /// The subsections of a cross-reference stream, read from its `Index` on demand.
@@ -44,6 +60,63 @@ struct Subsections<'store> {
     operation: &'static str,
     /// A reader in `Index`.
     reader: Option<Reader<Located<'store>>>,
+}
+
+impl Section {
+    /// The bytes it holds.
+    pub(crate) const fn bytes(&self) -> usize {
+        self.runs
+            .len()
+            .saturating_mul(RUN)
+            .saturating_add(self.rows.len())
+            .saturating_add(OVERHEAD)
+    }
+
+    /// Its dictionary, the trailer.
+    pub(crate) const fn dictionary(&self) -> At {
+        self.dictionary
+    }
+
+    /// The entry of object `number`; none where it declares none (ISO 32000-2:2020, 7.5.8.3).
+    pub(crate) fn entry(
+        &self,
+        number: u32,
+        operation: &'static str,
+    ) -> Result<Option<XrefEntry>, PdfError> {
+        let wanted = u64::from(number);
+        let Some((run, at)) = self
+            .runs
+            .partition_point(|run| run.first <= wanted)
+            .checked_sub(1)
+            .and_then(|place| self.runs.get(place))
+            .map(|run| (run, wanted.saturating_sub(run.first)))
+            .filter(|&(run, at)| at < run.count)
+        else {
+            return Ok(None);
+        };
+        let Some(start) = run.at else {
+            return Ok(Some(XrefEntry {
+                generation: 0,
+                index: 0,
+                kind: XrefKind::Free,
+                number,
+                offset: 0,
+                stream: 0,
+            }));
+        };
+        let width = self.fields.iter().sum::<usize>();
+        let from = usize::try_from(at)
+            .unwrap_or(usize::MAX)
+            .saturating_mul(width)
+            .saturating_add(start);
+        let mut row = self.rows.get(from..).unwrap_or_default();
+        entry(&mut row, self.fields, number, operation).map(Some)
+    }
+
+    /// Its `XRefStm` and `Prev` offsets.
+    pub(crate) const fn links(&self) -> (Option<u64>, Option<u64>) {
+        self.links
+    }
 }
 
 impl<'store> Subsections<'store> {
@@ -182,168 +255,192 @@ fn entry(
     })
 }
 
-/// The entry for object `number` in a cross-reference stream's `data`, scanning its whole data.
-pub(crate) fn lookup(
+/// The section of the stream whose dictionary is at `dictionary`, which links on to `links`, its
+/// entries read from its decoded `data` no further than `W` and `Index` declare them, where a later
+/// subsection wins over an earlier it overlaps; past `room` bytes held, but for two runs per
+/// subsection, is [`ErrorCode::LimitExceeded`] (ISO 32000-2:2020, 7.5.8.2, 7.5.8.3).
+pub(crate) fn hold(
     objects: Objects<'_>,
-    dictionary: At,
+    (dictionary, links): (At, (Option<u64>, Option<u64>)),
     data: &mut dyn Pull,
-    number: u32,
-) -> Result<Option<XrefEntry>, PdfError> {
+    room: usize,
+) -> Result<Section, PdfError> {
     let operation = objects.operation();
+    let malformed = || PdfError::new(ErrorCode::Malformed, operation);
     let fields = widths(objects, dictionary)?;
-    let bytes = u64::try_from(fields.iter().sum::<usize>()).unwrap_or_default();
+    let [kind, ..] = fields;
+    let width = fields.iter().sum::<usize>();
+    // Free entries past this many cost more as rows than `bytes` of runs.
+    let short = |bytes: usize| {
+        u64::try_from(bytes.checked_div(width).unwrap_or_default()).unwrap_or(u64::MAX)
+    };
+    // Rows fit in `room`; runs in one per subsection, bookkeeping as its fixed overhead, bounded
+    // by the pairs `Index` holds read, and in what cutting free entries from rows gives them: a
+    // room of its decoded size fits it. Overlapping subsections cut one more run each.
+    let (mut for_rows, mut for_runs, mut overlaps) = (room, 0_usize, 0_usize);
     let mut subsections = Subsections::of(objects, dictionary)?;
-    let mut found = None;
+    let (mut rows, mut runs) = (Vec::new(), Vec::<Run>::new());
+    // Free entries ending the last run of rows.
+    let mut streak = 0_u64;
+    let mut row = [0; ENTRY_MAX];
+    let bytes = row.get_mut(..width).ok_or_else(malformed)?;
     while let Some((first, count)) = subsections.next()? {
-        match u64::from(number)
-            .checked_sub(first)
-            .filter(|at| *at < count)
-        {
-            Some(at) => {
-                discard(data, at.saturating_mul(bytes), operation)?;
-                found = Some(entry(data, fields, number, operation)?);
-                discard(
-                    data,
-                    count
-                        .saturating_sub(at)
-                        .saturating_sub(1)
-                        .saturating_mul(bytes),
-                    operation,
-                )?;
+        if count > 0 {
+            for_runs = for_runs.saturating_add(RUN);
+            overlaps = overlaps.saturating_add(RUN);
+        }
+        for number in first..first.saturating_add(count) {
+            if pull::fill(data, bytes)? < width {
+                return Err(malformed());
             }
-            None => discard(data, count.saturating_mul(bytes), operation)?,
-        }
-    }
-    drain(data)?;
-    Ok(found)
-}
-
-/// The entry for object `number` in a cross-reference stream's decoded `data`, held whole, as
-/// [`lookup`] finds it.
-pub(crate) fn lookup_in(
-    objects: Objects<'_>,
-    dictionary: At,
-    data: &[u8],
-    number: u32,
-) -> Result<Option<XrefEntry>, PdfError> {
-    let operation = objects.operation();
-    let fields = widths(objects, dictionary)?;
-    let bytes = u64::try_from(fields.iter().sum::<usize>()).unwrap_or_default();
-    let mut subsections = Subsections::of(objects, dictionary)?;
-    let (mut start, mut found) = (0_u64, None);
-    while let Some((first, count)) = subsections.next()? {
-        if let Some(at) = u64::from(number)
-            .checked_sub(first)
-            .filter(|at| *at < count)
-        {
-            let from = usize::try_from(start.saturating_add(at.saturating_mul(bytes)))
-                .unwrap_or(usize::MAX);
-            let mut rest = data.get(from..).unwrap_or_default();
-            found = Some(entry(&mut rest, fields, number, operation)?);
-        }
-        start = start.saturating_add(count.saturating_mul(bytes));
-    }
-    if start > u64::try_from(data.len()).unwrap_or(u64::MAX) {
-        return Err(PdfError::new(ErrorCode::Malformed, operation));
-    }
-    Ok(found)
-}
-
-/// The entry for object `number` in `data`, the start of a cross-reference stream's decoded data
-/// read whole once without failing, as [`lookup`] finds it.
-pub(crate) fn lookup_start(
-    objects: Objects<'_>,
-    dictionary: At,
-    data: &[u8],
-    number: u32,
-) -> Result<Started, PdfError> {
-    let operation = objects.operation();
-    let fields = widths(objects, dictionary)?;
-    let bytes = u64::try_from(fields.iter().sum::<usize>()).unwrap_or_default();
-    let mut subsections = Subsections::of(objects, dictionary)?;
-    let (mut start, mut found) = (0_u64, None);
-    while let Some((first, count)) = subsections.next()? {
-        if let Some(at) = u64::from(number)
-            .checked_sub(first)
-            .filter(|at| *at < count)
-        {
-            let from = start.saturating_add(at.saturating_mul(bytes));
-            let Some(mut rest) = usize::try_from(from)
-                .ok()
-                .and_then(|place| data.get(place..))
-                .filter(|rest| u64::try_from(rest.len()).unwrap_or(u64::MAX) >= bytes)
-            else {
-                return Ok(Started::Past);
+            let typed = bytes
+                .get(..kind)
+                .unwrap_or_default()
+                .iter()
+                .fold(0_u64, |value, byte| {
+                    value.wrapping_shl(8) | u64::from(*byte)
+                });
+            let free = kind > 0 && !matches!(typed, 1 | 2);
+            // Whether it follows on a run of rows, or of free entries.
+            let joined = runs
+                .last()
+                .filter(|run| run.first.saturating_add(run.count) == number)
+                .map(|run| run.at.is_some());
+            if joined == Some(false) && free {
+                if let Some(run) = runs.last_mut() {
+                    run.count = run.count.saturating_add(1);
+                }
+                continue;
+            }
+            reserve(&mut rows, width, for_rows, operation)?;
+            if joined != Some(true) {
+                reserve(&mut runs, 1, for_runs, operation)?;
+                runs.push(Run {
+                    at: Some(rows.len()),
+                    count: 0,
+                    first: number,
+                });
+                streak = 0;
+            }
+            rows.extend_from_slice(bytes);
+            streak = if free { streak.saturating_add(1) } else { 0 };
+            let Some(run) = runs.last_mut() else {
+                continue;
             };
-            found = Some(entry(&mut rest, fields, number, operation)?);
+            run.count = run.count.saturating_add(1);
+            // Cut, they cost the run after them, and from a run's middle a free run too.
+            let whole = run.count == streak;
+            let cost = if whole { RUN } else { RUN.saturating_mul(2) };
+            if streak > short(cost) && rows.capacity().saturating_add(cost) <= for_rows {
+                for_rows = for_rows.saturating_sub(cost);
+                for_runs = for_runs.saturating_add(cost);
+                let cut = usize::try_from(streak).unwrap_or(usize::MAX);
+                rows.truncate(rows.len().saturating_sub(cut.saturating_mul(width)));
+                if whole {
+                    run.at = None;
+                } else {
+                    run.count = run.count.saturating_sub(streak);
+                    reserve(&mut runs, 1, for_runs, operation)?;
+                    runs.push(Run {
+                        at: None,
+                        count: streak,
+                        first: number.saturating_add(1).saturating_sub(streak),
+                    });
+                }
+                streak = 0;
+            }
         }
-        start = start.saturating_add(count.saturating_mul(bytes));
     }
-    Ok(Started::Known(found))
+    // A byte more reaches the end where the data ends with the entries, so that its checks are
+    // made; data past them is left undecoded, and malformed when strict.
+    if data.pull(&mut [0])? > 0 && objects.strict() {
+        return Err(malformed());
+    }
+    // Subsections out of order are sorted; overlapping, the later wins (7.5.8.2), cut into at most
+    // one more run per subsection.
+    if !runs.windows(2).all(
+        |pair| matches!(pair, [one, other] if one.first.saturating_add(one.count) <= other.first),
+    ) {
+        runs = disjoint(runs, width, for_runs.saturating_add(overlaps), operation)?;
+    }
+    Ok(Section {
+        dictionary,
+        fields,
+        links,
+        rows: rows.into_boxed_slice(),
+        runs: runs.into_boxed_slice(),
+    })
 }
 
-/// Where the entries of the stream whose dictionary is at `dictionary` lie in its decoded `data`,
-/// as [`lookup_in`] reads them; none past [`SUBSECTIONS`] subsections or the data's end.
-pub(crate) fn layout(
-    objects: Objects<'_>,
-    dictionary: At,
-    data: &[u8],
-) -> Result<Option<Layout>, PdfError> {
-    let fields = widths(objects, dictionary)?;
-    let bytes = u64::try_from(fields.iter().sum::<usize>()).unwrap_or_default();
-    let mut subsections = Subsections::of(objects, dictionary)?;
-    let (mut held, mut end) = (Vec::new(), 0_u64);
-    while let Some((first, count)) = subsections.next()? {
-        if held.len() >= SUBSECTIONS {
-            return Ok(None);
-        }
-        held.push((first, count));
-        end = end.saturating_add(count.saturating_mul(bytes));
-    }
-    Ok(
-        (end <= u64::try_from(data.len()).unwrap_or(u64::MAX)).then_some(Layout {
-            fields,
-            subsections: held,
-        }),
-    )
-}
-
-/// The entry for object `number` in a cross-reference stream's decoded `data`, laid out as
-/// `layout`, as [`lookup_in`] finds it.
-pub(crate) fn entry_in(
-    data: &[u8],
-    layout: &Layout,
-    number: u32,
+/// `runs`, of rows `width` bytes each, sorted and cut where they overlap, the later kept; past
+/// `bytes` of runs, [`ErrorCode::LimitExceeded`].
+fn disjoint(
+    runs: Vec<Run>,
+    width: usize,
+    bytes: usize,
     operation: &'static str,
-) -> Result<Option<XrefEntry>, PdfError> {
-    let bytes = u64::try_from(layout.fields.iter().sum::<usize>()).unwrap_or_default();
-    let (mut start, mut found) = (0_u64, None);
-    for &(first, count) in &layout.subsections {
-        if let Some(at) = u64::from(number)
-            .checked_sub(first)
-            .filter(|at| *at < count)
-        {
-            let from = usize::try_from(start.saturating_add(at.saturating_mul(bytes)))
-                .unwrap_or(usize::MAX);
-            let mut rest = data.get(from..).unwrap_or_default();
-            found = Some(entry(&mut rest, layout.fields, number, operation)?);
+) -> Result<Vec<Run>, PdfError> {
+    // Numbers taken by later runs: from, to.
+    let mut taken = BTreeMap::<u64, u64>::new();
+    let mut kept = Vec::new();
+    for run in runs.into_iter().rev() {
+        let end = run.first.saturating_add(run.count);
+        let mut piece = |from: u64, to: u64| {
+            if from < to {
+                reserve(&mut kept, 1, bytes, operation)?;
+                let skipped = usize::try_from(from.saturating_sub(run.first)).unwrap_or(usize::MAX);
+                kept.push(Run {
+                    at: run
+                        .at
+                        .map(|at| at.saturating_add(skipped.saturating_mul(width))),
+                    count: to.saturating_sub(from),
+                    first: from,
+                });
+            }
+            Ok::<(), PdfError>(())
+        };
+        let over: Vec<(u64, u64)> = taken
+            .range(..end)
+            .rev()
+            .map(|(&from, &to)| (from, to))
+            .take_while(|&(_, to)| to > run.first)
+            .collect();
+        let (mut low, mut high, mut gap) = (run.first, end, end);
+        for (from, to) in over {
+            piece(to, gap)?;
+            gap = from;
+            low = low.min(from);
+            high = high.max(to);
+            let _gone = taken.remove(&from);
         }
-        start = start.saturating_add(count.saturating_mul(bytes));
+        piece(run.first, gap)?;
+        let _old = taken.insert(low, high);
     }
-    Ok(found)
+    kept.sort_unstable_by_key(|run| run.first);
+    Ok(kept)
 }
 
-/// The bytes the entries of the cross-reference stream whose dictionary is at `dictionary` take
-/// decoded, as `W` and `Index` declare (ISO 32000-2:2020, 7.5.8.2).
-pub(crate) fn size(objects: Objects<'_>, dictionary: At) -> Result<u64, PdfError> {
-    let bytes =
-        u64::try_from(widths(objects, dictionary)?.iter().sum::<usize>()).unwrap_or_default();
-    let mut subsections = Subsections::of(objects, dictionary)?;
-    let mut total = 0_u64;
-    while let Some((_, count)) = subsections.next()? {
-        total = total.saturating_add(count.saturating_mul(bytes));
+/// Makes room in `items` for `more` more, growing it at most twofold and to at most `bytes`; past
+/// that, [`ErrorCode::LimitExceeded`].
+fn reserve<T>(
+    items: &mut Vec<T>,
+    more: usize,
+    bytes: usize,
+    operation: &'static str,
+) -> Result<(), PdfError> {
+    let needed = items.len().saturating_add(more);
+    let most = bytes
+        .checked_div(size_of::<T>())
+        .unwrap_or(usize::MAX)
+        .max(items.capacity());
+    if needed > most {
+        return Err(PdfError::new(ErrorCode::LimitExceeded, operation));
     }
-    Ok(total)
+    if needed > items.capacity() {
+        let wanted = needed.max(items.capacity().saturating_mul(2)).min(most);
+        items.reserve_exact(wanted.saturating_sub(items.len()));
+    }
+    Ok(())
 }
 
 /// The byte widths of the entries' three fields, `W` (ISO 32000-2:2020, 7.5.8.2).

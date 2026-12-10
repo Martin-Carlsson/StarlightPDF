@@ -166,6 +166,22 @@ const NEAR_STREAMS: usize = 6;
 /// once beyond a plain save's peak; measured 526,312.
 const NEAR_BOUND: usize = 0x9_0000;
 
+/// Flate object streams of [`resumed_file`].
+const RESUMED_STREAMS: usize = 96;
+
+/// Members of each object stream of [`resumed_file`].
+const RESUMED_MEMBERS: usize = 32;
+
+/// Bytes of the string padding each member of [`resumed_file`].
+const RESUMED_PAD: usize = 4_000;
+
+/// The decoded limit of [`deduplicate_resumed_streams_are_bounded`].
+const RESUMED_LIMIT: u64 = 0x40_0000;
+
+/// Most bytes storing identical objects of [`resumed_file`] once under [`RESUMED_LIMIT`] may hold at once; measured
+/// 5,179,942, and 7,554,321 with its decoders held uncounted.
+const RESUMED_BOUND: usize = 0x58_0000;
+
 /// Pages of [`page_members_file`].
 const MEMBER_PAGES: usize = 20;
 
@@ -2005,6 +2021,76 @@ fn deduplicate_near_limit_is_bounded() {
         NEAR_BOUND,
         Ok(()),
     );
+}
+
+/// A file of one page whose resources name [`RESUMED_STREAMS`] x [`RESUMED_MEMBERS`] graphics state parameter
+/// dictionaries, each padded by [`RESUMED_PAD`] bytes, the `n`th in Flate object stream `n` mod [`RESUMED_STREAMS`]:
+/// read in number order, every stream is read on in turn (ISO 32000-2:2020, 7.5.7, 7.5.8, 8.4.5).
+fn resumed_file() -> Made<Vec<u8>> {
+    let pad = "a".repeat(RESUMED_PAD);
+    let total = RESUMED_STREAMS.saturating_mul(RESUMED_MEMBERS);
+    let first = total.saturating_add(4);
+    let mut offsets = vec![String::new(); RESUMED_STREAMS];
+    let mut texts = vec![String::new(); RESUMED_STREAMS];
+    let mut names = String::new();
+    let mut packed = Vec::new();
+    for (index, number) in (4_usize..).take(total).enumerate() {
+        let stream = index.checked_rem(RESUMED_STREAMS).ok_or("a stream")?;
+        let text = texts.get_mut(stream).ok_or("a stream")?;
+        write!(
+            offsets.get_mut(stream).ok_or("a stream")?,
+            "{number} {} ",
+            text.len()
+        )?;
+        writeln!(text, "<< /Type /ExtGState /LW {index} /Pad ({pad}) >>")?;
+        write!(names, " /G{index} {number} 0 R")?;
+        let place = u16::try_from(index.checked_div(RESUMED_STREAMS).ok_or("a place")?)?;
+        packed.push((number, first.saturating_add(stream), place));
+    }
+    let mut plain = vec![
+        (1_u32, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+        (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
+        (
+            3,
+            format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << /ExtGState <<{names} >> >> >>")
+                .into_bytes(),
+        ),
+    ];
+    for (number, (head, text)) in (first..).zip(offsets.iter().zip(&texts)) {
+        let data = zlib(format!("{head}{text}").as_bytes())?;
+        plain.push((
+            u32::try_from(number)?,
+            [
+                format!(
+                    "<< /Type /ObjStm /N {RESUMED_MEMBERS} /First {} /Filter /FlateDecode /Length {} >>\nstream\n",
+                    head.len(),
+                    data.len()
+                )
+                .as_bytes(),
+                &data,
+                b"\nendstream",
+            ]
+            .concat(),
+        ));
+    }
+    cross_referenced(
+        plain,
+        &packed,
+        first.saturating_add(RESUMED_STREAMS).saturating_add(1),
+    )
+}
+
+/// Storing identical objects once in [`resumed_file`] under a decoded limit of [`RESUMED_LIMIT`], each object stream
+/// kept in part with its decoder held, holds no more than [`RESUMED_BOUND`]: the decoders held count against the limit
+/// (ISO 32000-2:2020, 7.5.7).
+#[test]
+fn deduplicate_resumed_streams_are_bounded() {
+    let found = resumed_file()
+        .map_err(|error| error.to_string())
+        .map(|file| limited_peak(file, RESUMED_LIMIT, &optimized(Optimization::Deduplicate)));
+    assert!(matches!(&found, Ok((Ok(()), _))), "outcome {found:?}");
+    let top = found.map_or(0, |(_, bytes)| bytes);
+    assert!((1..=RESUMED_BOUND).contains(&top), "peak {top} bytes");
 }
 
 /// A file of [`MEMBER_PAGES`] pages, each filling in the Separation space its own resources name by one content stream

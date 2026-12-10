@@ -324,7 +324,7 @@ impl Rewrite<'_> {
     }
 
     /// The generation of object `number`, as [`Overlay::generation`] gives it, entries looked up
-    /// under [`Self::bounds`], which keep a cross-reference stream decoded (ISO 32000-2:2020, 7.5.8).
+    /// under [`Self::bounds`] (ISO 32000-2:2020, 7.5.8).
     pub(crate) fn generation(&self, number: u32) -> Result<Option<u16>, PdfError> {
         self.overlay
             .generation(self.objects.within(self.bounds), number)
