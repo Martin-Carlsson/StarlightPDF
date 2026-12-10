@@ -165,10 +165,10 @@ impl Source {
 
     /// A source over a file, opened now.
     #[staticmethod]
-    fn from_file(file: PathBuf) -> PyResult<Self> {
+    fn from_file(py: Python<'_>, file: PathBuf) -> PyResult<Self> {
         let mut options = FileSourceOptions::default();
         options.file = file;
-        input::Source::from_file(&options)
+        py.detach(|| input::Source::from_file(&options))
             .map(Self)
             .map_err(|error| to_py(&error))
     }
