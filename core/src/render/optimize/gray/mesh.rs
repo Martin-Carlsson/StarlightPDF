@@ -347,7 +347,8 @@ impl Anchors {
     fn tone(&self, colour: &[i64; VALUES], count: usize) -> i64 {
         // The first point around it, and of each component it is mixed along, how far apart its
         // points are held and the way between them, in 30 bits.
-        let (mut first, mut apart, mut ways) = (0_usize, 1_usize, Vec::new());
+        let (mut first, mut apart) = (0_usize, 1_usize);
+        let (mut ways, mut held) = ([(0_usize, 0_i128); VALUES], 0_usize);
         let given = self.ends.iter().zip(&self.sizes).zip(colour).take(count);
         for ((&[low, high], &size), &value) in given {
             if let Some(last) = size.checked_sub(2) {
@@ -364,32 +365,46 @@ impl Anchors {
                 let way = rest.wrapping_shl(30).checked_div(span).unwrap_or(0);
                 let moved = usize::try_from(cell).unwrap_or(0).saturating_mul(apart);
                 first = first.saturating_add(moved);
-                ways.push((apart, way));
+                if let Some(slot) = ways.get_mut(held) {
+                    *slot = (apart, way);
+                    held = held.saturating_add(1);
+                }
             }
             apart = apart.saturating_mul(size);
         }
-        let mut places = vec![first];
-        for &(step, _way) in &ways {
-            let more: Vec<usize> = places
-                .iter()
-                .map(|&place| place.saturating_add(step))
-                .collect();
-            places.extend(more);
+        let along = ways.get(..held).unwrap_or_default();
+        let mut tones = [0_i128; ANCHORS];
+        let mut places = [0_usize; ANCHORS];
+        let mut length = 1_usize;
+        if let Some(slot) = places.first_mut() {
+            *slot = first;
         }
-        let mut tones: Vec<i128> = places
-            .iter()
-            .map(|&place| i128::from(self.tones.get(place).copied().unwrap_or_default()))
-            .collect();
-        for &(_step, way) in ways.iter().rev() {
-            let (low, high) = tones.split_at(tones.len() >> 1_u32);
-            tones = low
-                .iter()
-                .zip(high)
-                .map(|(&one, &two)| {
-                    let moved = two.saturating_sub(one).saturating_mul(way);
-                    one.saturating_add(moved.saturating_add(1 << 29_u32) >> 30_u32)
-                })
-                .collect();
+        for &(step, _way) in along {
+            for at in 0..length {
+                let place = places.get(at).copied().unwrap_or_default();
+                if let Some(slot) = places.get_mut(at.saturating_add(length)) {
+                    *slot = place.saturating_add(step);
+                }
+            }
+            length = length.saturating_mul(2).min(ANCHORS);
+        }
+        for (slot, &place) in tones.iter_mut().zip(&places).take(length) {
+            *slot = i128::from(self.tones.get(place).copied().unwrap_or_default());
+        }
+        for &(_step, way) in along.iter().rev() {
+            let half = length >> 1_u32;
+            for at in 0..half {
+                let one = tones.get(at).copied().unwrap_or_default();
+                let two = tones
+                    .get(at.saturating_add(half))
+                    .copied()
+                    .unwrap_or_default();
+                let moved = two.saturating_sub(one).saturating_mul(way);
+                if let Some(slot) = tones.get_mut(at) {
+                    *slot = one.saturating_add(moved.saturating_add(1 << 29_u32) >> 30_u32);
+                }
+            }
+            length = half;
         }
         let found = tones.first().copied().unwrap_or_default();
         i64::try_from(found).unwrap_or_default()
