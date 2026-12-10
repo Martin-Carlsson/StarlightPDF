@@ -199,6 +199,8 @@ class AreasTest(unittest.TestCase):
         }
         for area in self.accepted():
             cases[f"ci/check/{area}.sh"] = {area, "licenses", "shell"}
+        save = {"fuzz-save", "fuzz-save-2", "fuzz-save-3", "fuzz-save-4"}
+        cases["ci/check/fuzz-save.sh"] = {*save, "licenses", "shell"}
         for path, expected in cases.items():
             with self.subTest(path=path):
                 self.assertEqual(expected, areas(path))

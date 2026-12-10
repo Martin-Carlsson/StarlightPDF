@@ -53,6 +53,7 @@ while IFS= read -r path || [ -n "${path}" ]; do
     ci/check.sh | ci/setup.sh | .github/workflows/ci.yml)
       for a in ${areas}; do select_areas "${a}"; done
       ;;
+    ci/check/fuzz-save.sh) select_areas fuzz-save fuzz-save-2 fuzz-save-3 fuzz-save-4 ;;
     ci/check/*.sh)
       path=${path#ci/check/}
       for a in ${areas}; do

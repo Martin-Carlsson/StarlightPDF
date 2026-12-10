@@ -5,8 +5,7 @@ command -v cargo-fuzz >/dev/null 2>&1 || [ -x "${CARGO_HOME:-${HOME}/.cargo}/bin
   echo 'cargo-fuzz is missing: run sh ci/setup.sh' >&2
   exit 1
 }
-# Shard $1 (1, the default, to 4) of save's 5350 runs, as one job outlasts CI's time; seeded from every fourth file by
-# size, which spreads slow seeds, of all but the render corpus, whose PDFs only renders parse.
+# Shard $1 (1-4, default 1) of save's 5350 runs, seeded from every fourth file by size, render corpus excluded.
 shard=${1:-1}
 runs=1337
 if [ "${shard}" -le 2 ]; then runs=1338; fi
