@@ -12,6 +12,7 @@ import zlib
 import fn
 import mesh
 import redact
+import xref
 
 
 def main() -> None:
@@ -24,7 +25,7 @@ def main() -> None:
     # zlib-ng and others compress differently; classic zlib reports a bare version.
     if not re.fullmatch(r"[0-9.]+", zlib.ZLIB_RUNTIME_VERSION):
         sys.exit(f"generate.py: needs classic zlib, not {zlib.ZLIB_RUNTIME_VERSION}")
-    for family in (fn.files(), mesh.files(), redact.files()):
+    for family in (fn.files(), mesh.files(), redact.files(), xref.files()):
         for name, data in family.items():
             path = root / name
             path.parent.mkdir(parents=True, exist_ok=True)

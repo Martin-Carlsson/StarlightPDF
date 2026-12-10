@@ -131,6 +131,8 @@ page_count_bytes	tests/corpus/page-count/xref-stream-index-absent.pdf	1
 page_count_file	tests/corpus/page-count/xref-stream-index-absent.pdf	1
 page_count_bytes	tests/corpus/page-count/xref-stream-index-subsections.pdf	1
 page_count_file	tests/corpus/page-count/xref-stream-index-subsections.pdf	1
+page_count_bytes	tests/corpus/page-count/xref-stream-index-overlap.pdf	strict	1
+page_count_file	tests/corpus/page-count/xref-stream-index-overlap.pdf	strict	1
 page_count_bytes	tests/corpus/page-count/xref-stream-update-over-stream.pdf	2
 page_count_file	tests/corpus/page-count/xref-stream-update-over-stream.pdf	2
 page_count_bytes	tests/corpus/page-count/xref-stream-update-over-table.pdf	3

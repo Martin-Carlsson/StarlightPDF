@@ -250,33 +250,6 @@ pub(crate) fn decoder<'store>(
     )
 }
 
-/// Skips `count` bytes of `data`; the end before that is [`ErrorCode::Malformed`].
-pub(crate) fn discard(
-    data: &mut dyn Pull,
-    count: u64,
-    operation: &'static str,
-) -> Result<(), PdfError> {
-    let mut scratch = [0; STEP];
-    let mut left = count;
-    while left > 0 {
-        let wanted = usize::try_from(left).unwrap_or(STEP).min(STEP);
-        let step = scratch.get_mut(..wanted).unwrap_or_default();
-        let pulled = data.pull(step)?;
-        if pulled == 0 {
-            return Err(PdfError::new(ErrorCode::Malformed, operation));
-        }
-        left = left.saturating_sub(u64::try_from(pulled).unwrap_or_default());
-    }
-    Ok(())
-}
-
-/// Reads and discards the rest of `data`.
-pub(crate) fn drain(data: &mut dyn Pull) -> Result<(), PdfError> {
-    let mut scratch = [0; STEP];
-    while data.pull(&mut scratch)? > 0 {}
-    Ok(())
-}
-
 /// The first `most` elements of `entry` when it is an array, else `entry` itself, none when
 /// absent, references resolved as `indirect` allows.
 fn entries(

@@ -134,6 +134,7 @@ class AreasTest(unittest.TestCase):
             "tests/corpus/optimize/gray-fn-domain-defect.pdf": {"core", "corpus"},
             "tests/corpus/optimize/gray-mesh-bits.pdf": {"core", "corpus"},
             "tests/corpus/redact/forms-many.pdf": {"core", "corpus"},
+            "tests/corpus/page-count/xref-stream-index-overlap.pdf": {"core", "corpus"},
             "fuzz/fuzz_targets/page_count.rs": {*FUZZ, "licenses"},
             "bindings/python/src/lib.rs": {"python", "licenses"},
             "bindings/javascript/src/lib.rs": {*JAVASCRIPT, "licenses", "website"},
