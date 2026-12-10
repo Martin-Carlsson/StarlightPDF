@@ -33,6 +33,12 @@ pub enum ChangeStatus {
     Unchanged,
 }
 
+names!(ChangeStatus {
+    Allowed,
+    Disallowed,
+    Unchanged
+});
+
 /// A digest algorithm.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
@@ -45,6 +51,12 @@ pub enum Digest {
     /// SHA-512.
     Sha512,
 }
+
+names!(Digest {
+    Sha256,
+    Sha384,
+    Sha512
+});
 
 /// Options for [`PendingSignature::finalize`]; `Debug` leaves out the private key.
 #[derive(Clone, Default)]
@@ -138,6 +150,12 @@ pub enum Revocation {
     Unknown,
 }
 
+names!(Revocation {
+    Good,
+    Revoked,
+    Unknown
+});
+
 /// A signature in the document.
 #[derive(Clone, Debug)]
 pub struct Signature {
@@ -216,6 +234,14 @@ pub enum SignatureKind {
     DocumentTimestamp,
 }
 
+names!(SignatureKind {
+    Approval,
+    Certification,
+    CertificationAnnotations,
+    CertificationForms,
+    DocumentTimestamp
+});
+
 /// A document's signatures.
 #[derive(Clone, Debug)]
 pub struct Signatures {
@@ -257,6 +283,12 @@ pub enum VerificationItemKind {
     /// An OCSP response.
     Ocsp,
 }
+
+names!(VerificationItemKind {
+    Certificate,
+    Crl,
+    Ocsp
+});
 
 /// The items stored for long-term validation, one at a time.
 #[derive(Clone, Debug)]

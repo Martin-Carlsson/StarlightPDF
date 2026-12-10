@@ -344,31 +344,10 @@ export interface Rect {
 }
 
 /** A page boundary (ISO 32000-2:2020, 14.11.2). */
-export type Boundary = "Art" | "Bleed" | "Crop" | "Media" | "Trim";
+export type Boundary = string;
 
 /** An annotation's kind (ISO 32000-2:2020, 12.5.6.1). */
-export type AnnotationKind =
-  | "Ellipse"
-  | "FileAttachment"
-  | "FreeText"
-  | "Highlight"
-  | "Ink"
-  | "Line"
-  | "Link"
-  | "Media"
-  | "Model3d"
-  | "Note"
-  | "Other"
-  | "Polygon"
-  | "Polyline"
-  | "Popup"
-  | "Rectangle"
-  | "Redact"
-  | "RubberStamp"
-  | "Squiggly"
-  | "Strikeout"
-  | "Underline"
-  | "Widget";
+export type AnnotationKind = string;
 
 /** How a document is protected. */
 export interface Encryption {
@@ -426,7 +405,7 @@ export interface SplitOptions {
   /** Leave out what a part cannot keep instead of failing with `LossRefused`. */
   readonly allowLoss?: boolean;
   /** Where parts start; unset is `Pages`. */
-  readonly by?: "Bookmarks" | "Pages" | "Ranges" | "Size";
+  readonly by?: string;
   /** Pages per part, for `Pages`. */
   readonly count?: number;
   /** First pages of the parts, for `Ranges`. */

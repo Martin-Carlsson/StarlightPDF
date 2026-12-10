@@ -115,3 +115,9 @@ pub enum XrefKind {
     /// In use, at a byte offset.
     InUse,
 }
+
+names!(XrefKind {
+    Compressed,
+    Free,
+    InUse
+});

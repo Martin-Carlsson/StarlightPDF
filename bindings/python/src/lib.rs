@@ -5,210 +5,33 @@
 extern crate alloc;
 
 use alloc::sync::Arc;
+use core::str::FromStr;
 use std::io;
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 
 use pyo3::create_exception;
-use pyo3::exceptions::{PyException, PyOverflowError, PyRuntimeError, PyTypeError, PyValueError};
+use pyo3::exceptions::{PyException, PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedBytes;
 use pyo3::types::{PyBytes, PyDict, PyList, PyNone, PyTuple};
-use starlightpdf::annotations::{AddAnnotationOptions, AnnotationKind, DeleteAnnotationOptions};
-use starlightpdf::arrange::{InsertBlankPageOptions, SplitBy, SplitOptions};
-use starlightpdf::compliance::Standard;
-use starlightpdf::document::{
-    CreateOptions, OpenOptions, Optimization, PageOptions, SaveMode, SaveOptions,
-};
+use starlightpdf::annotations::{AddAnnotationOptions, DeleteAnnotationOptions};
+use starlightpdf::arrange::{InsertBlankPageOptions, SplitOptions};
+use starlightpdf::document::{CreateOptions, OpenOptions, PageOptions, SaveOptions};
 use starlightpdf::drawing::DrawImageOptions;
 use starlightpdf::edit::ApplyRedactionsOptions;
-use starlightpdf::images::{ImageFormat, RasterFormat};
 use starlightpdf::input::{FileSourceOptions, ReadAt, ReadAtSourceOptions};
 use starlightpdf::limits::ResourcePolicyOptions;
 use starlightpdf::metadata::SetInfoDictionaryOptions;
 use starlightpdf::objects::{ObjectOptions, StreamDataOptions};
 use starlightpdf::output::{Append, AppendSinkOptions, FileSinkOptions, MemorySinkOptions};
-use starlightpdf::page::{Boundary, BoundaryOptions};
+use starlightpdf::page::BoundaryOptions;
 use starlightpdf::progress::Progress;
-use starlightpdf::rendering::{ColorSpace, RenderOptions, RenderUsage};
-use starlightpdf::security::{Cipher, Permission};
+use starlightpdf::rendering::RenderOptions;
 use starlightpdf::{
     Capability, ErrorCode, Version, annotations, compliance, document, input, limits, objects,
     output, page,
 };
-
-/// Each annotation kind's name.
-const ANNOTATION_KINDS: [(AnnotationKind, &str); 21] = [
-    (AnnotationKind::Ellipse, "Ellipse"),
-    (AnnotationKind::FileAttachment, "FileAttachment"),
-    (AnnotationKind::FreeText, "FreeText"),
-    (AnnotationKind::Highlight, "Highlight"),
-    (AnnotationKind::Ink, "Ink"),
-    (AnnotationKind::Line, "Line"),
-    (AnnotationKind::Link, "Link"),
-    (AnnotationKind::Media, "Media"),
-    (AnnotationKind::Model3d, "Model3d"),
-    (AnnotationKind::Note, "Note"),
-    (AnnotationKind::Other, "Other"),
-    (AnnotationKind::Polygon, "Polygon"),
-    (AnnotationKind::Polyline, "Polyline"),
-    (AnnotationKind::Popup, "Popup"),
-    (AnnotationKind::Rectangle, "Rectangle"),
-    (AnnotationKind::Redact, "Redact"),
-    (AnnotationKind::RubberStamp, "RubberStamp"),
-    (AnnotationKind::Squiggly, "Squiggly"),
-    (AnnotationKind::Strikeout, "Strikeout"),
-    (AnnotationKind::Underline, "Underline"),
-    (AnnotationKind::Widget, "Widget"),
-];
-
-/// Each boundary's name.
-const BOUNDARIES: [(Boundary, &str); 5] = [
-    (Boundary::Art, "Art"),
-    (Boundary::Bleed, "Bleed"),
-    (Boundary::Crop, "Crop"),
-    (Boundary::Media, "Media"),
-    (Boundary::Trim, "Trim"),
-];
-
-/// Each capability's name.
-const CAPABILITIES: [(Capability, &str); 5] = [
-    (Capability::Conversion, "Conversion"),
-    (Capability::Ocr, "Ocr"),
-    (Capability::Printing, "Printing"),
-    (Capability::Rendering, "Rendering"),
-    (Capability::Signing, "Signing"),
-];
-
-/// Each cipher's name.
-const CIPHERS: [(Cipher, &str); 4] = [
-    (Cipher::Aes128, "Aes128"),
-    (Cipher::Aes256, "Aes256"),
-    (Cipher::Rc4, "Rc4"),
-    (Cipher::Unencrypted, "Unencrypted"),
-];
-
-/// Each color space's name.
-const COLOR_SPACES: [(ColorSpace, &str); 3] = [
-    (ColorSpace::Cmyk, "Cmyk"),
-    (ColorSpace::Gray, "Gray"),
-    (ColorSpace::Rgb, "Rgb"),
-];
-
-/// Each image format's name.
-const IMAGE_FORMATS: [(ImageFormat, &str); 37] = [
-    (ImageFormat::Arw, "Arw"),
-    (ImageFormat::Avif, "Avif"),
-    (ImageFormat::Bmp, "Bmp"),
-    (ImageFormat::Ccitt, "Ccitt"),
-    (ImageFormat::Cr2, "Cr2"),
-    (ImageFormat::Cr3, "Cr3"),
-    (ImageFormat::Dds, "Dds"),
-    (ImageFormat::Dicom, "Dicom"),
-    (ImageFormat::Dng, "Dng"),
-    (ImageFormat::Dpx, "Dpx"),
-    (ImageFormat::Emf, "Emf"),
-    (ImageFormat::Eps, "Eps"),
-    (ImageFormat::Gif, "Gif"),
-    (ImageFormat::Hdr, "Hdr"),
-    (ImageFormat::Heif, "Heif"),
-    (ImageFormat::Ico, "Ico"),
-    (ImageFormat::Jbig2, "Jbig2"),
-    (ImageFormat::Jpeg, "Jpeg"),
-    (ImageFormat::Jpeg2000, "Jpeg2000"),
-    (ImageFormat::JpegXl, "JpegXl"),
-    (ImageFormat::Nef, "Nef"),
-    (ImageFormat::OpenExr, "OpenExr"),
-    (ImageFormat::Orf, "Orf"),
-    (ImageFormat::Pcx, "Pcx"),
-    (ImageFormat::Png, "Png"),
-    (ImageFormat::Pnm, "Pnm"),
-    (ImageFormat::Psd, "Psd"),
-    (ImageFormat::Qoi, "Qoi"),
-    (ImageFormat::Raf, "Raf"),
-    (ImageFormat::Rw2, "Rw2"),
-    (ImageFormat::Svg, "Svg"),
-    (ImageFormat::Tga, "Tga"),
-    (ImageFormat::Tiff, "Tiff"),
-    (ImageFormat::WebP, "WebP"),
-    (ImageFormat::Wmf, "Wmf"),
-    (ImageFormat::Xbm, "Xbm"),
-    (ImageFormat::Xpm, "Xpm"),
-];
-
-/// Each optimization's name.
-const OPTIMIZATIONS: [(Optimization, &str); 5] = [
-    (Optimization::CompressStreams, "CompressStreams"),
-    (Optimization::Deduplicate, "Deduplicate"),
-    (Optimization::Linearize, "Linearize"),
-    (Optimization::ObjectStreams, "ObjectStreams"),
-    (Optimization::SubsetFonts, "SubsetFonts"),
-];
-
-/// Each permission's name.
-const PERMISSIONS: [(Permission, &str); 7] = [
-    (Permission::Annotate, "Annotate"),
-    (Permission::Assemble, "Assemble"),
-    (Permission::Copy, "Copy"),
-    (Permission::Edit, "Edit"),
-    (Permission::FillForms, "FillForms"),
-    (Permission::Print, "Print"),
-    (Permission::PrintHighQuality, "PrintHighQuality"),
-];
-
-/// Each raster format's name.
-const RASTER_FORMATS: [(RasterFormat, &str); 4] = [
-    (RasterFormat::Heif, "Heif"),
-    (RasterFormat::Jpeg, "Jpeg"),
-    (RasterFormat::Png, "Png"),
-    (RasterFormat::Tiff, "Tiff"),
-];
-
-/// Each render usage's name.
-const RENDER_USAGES: [(RenderUsage, &str); 2] = [
-    (RenderUsage::Display, "Display"),
-    (RenderUsage::Print, "Print"),
-];
-
-/// Each save mode's name.
-const SAVE_MODES: [(SaveMode, &str); 3] = [
-    (SaveMode::InPlace, "InPlace"),
-    (SaveMode::Incremental, "Incremental"),
-    (SaveMode::Rewrite, "Rewrite"),
-];
-
-/// Each split's name.
-const SPLITS: [(SplitBy, &str); 4] = [
-    (SplitBy::Bookmarks, "Bookmarks"),
-    (SplitBy::Pages, "Pages"),
-    (SplitBy::Ranges, "Ranges"),
-    (SplitBy::Size, "Size"),
-];
-
-/// Each standard's name.
-const STANDARDS: [(Standard, &str); 21] = [
-    (Standard::FacturX, "FacturX"),
-    (Standard::Pdf, "Pdf"),
-    (Standard::PdfA1A, "PdfA1A"),
-    (Standard::PdfA1B, "PdfA1B"),
-    (Standard::PdfA2A, "PdfA2A"),
-    (Standard::PdfA2B, "PdfA2B"),
-    (Standard::PdfA2U, "PdfA2U"),
-    (Standard::PdfA3A, "PdfA3A"),
-    (Standard::PdfA3B, "PdfA3B"),
-    (Standard::PdfA3U, "PdfA3U"),
-    (Standard::PdfA4, "PdfA4"),
-    (Standard::PdfA4E, "PdfA4E"),
-    (Standard::PdfA4F, "PdfA4F"),
-    (Standard::PdfE1, "PdfE1"),
-    (Standard::PdfUa1, "PdfUa1"),
-    (Standard::PdfUa2, "PdfUa2"),
-    (Standard::PdfVt, "PdfVt"),
-    (Standard::PdfX1A, "PdfX1A"),
-    (Standard::PdfX3, "PdfX3"),
-    (Standard::PdfX4, "PdfX4"),
-    (Standard::PdfX6, "PdfX6"),
-];
 
 create_exception!(
     starlightpdf,
@@ -523,7 +346,7 @@ impl Annotation {
         Ok(AnnotationInfo {
             color: found.color,
             height: found.height,
-            kind: name(&ANNOTATION_KINDS, found.kind)?,
+            kind: found.kind.name(),
             quads: found.quads,
             width: found.width,
             x: found.x,
@@ -572,7 +395,7 @@ impl Page {
         let mut options = AddAnnotationOptions::default();
         options.color = given.get("color", String::new())?;
         options.height = given.get("height", 0.0_f64)?;
-        options.kind = value(&ANNOTATION_KINDS, &given.get("kind", String::from("Note"))?)?;
+        options.kind = value(&given.get("kind", String::from("Note"))?)?;
         options.quads = given.get("quads", Vec::new())?;
         options.width = given.get("width", 0.0_f64)?;
         options.x = given.get("x", 0.0_f64)?;
@@ -596,7 +419,7 @@ impl Page {
     #[pyo3(signature = (*, kind = "Crop"))]
     fn boundary(&self, kind: &str) -> PyResult<Rect> {
         let mut options = BoundaryOptions::default();
-        options.kind = value(&BOUNDARIES, kind)?;
+        options.kind = value(kind)?;
         self.0
             .boundary(&options)
             .map(|rect| Rect {
@@ -635,7 +458,7 @@ impl Page {
         let mut options = DrawImageOptions::default();
         options.format = given
             .get::<Option<String>>("format", None)?
-            .map(|format| value(&IMAGE_FORMATS, &format))
+            .map(|format| value(&format))
             .transpose()?;
         options.frame = given.get("frame", 0)?;
         options.height = given.get("height", None)?;
@@ -672,18 +495,12 @@ impl Page {
             ],
         )?;
         let mut options = RenderOptions::default();
-        options.color_space = value(
-            &COLOR_SPACES,
-            &given.get("color_space", String::from("Rgb"))?,
-        )?;
+        options.color_space = value(&given.get("color_space", String::from("Rgb"))?)?;
         options.fit = given.get("fit", None)?;
-        options.format = value(&RASTER_FORMATS, &given.get("format", String::from("Png"))?)?;
+        options.format = value(&given.get("format", String::from("Png"))?)?;
         options.quality = given.get("quality", None)?;
         options.resolution = given.get("resolution", None)?;
-        options.usage = value(
-            &RENDER_USAGES,
-            &given.get("usage", String::from("Display"))?,
-        )?;
+        options.usage = value(&given.get("usage", String::from("Display"))?)?;
         // Counted, not copied; a list or tuple, as in JavaScript an array.
         let hidden: Option<Bound<'_, PyAny>> = given.get("hidden_layers", None)?;
         let count = match hidden {
@@ -909,12 +726,12 @@ impl Document {
         let found = self.document.encryption().map_err(|error| to_py(&error))?;
         Ok(Encryption {
             certificate: found.certificate,
-            cipher: name(&CIPHERS, found.cipher)?,
+            cipher: found.cipher.name(),
             restrictions: found
                 .restrictions
                 .iter()
-                .map(|&permission| name(&PERMISSIONS, permission))
-                .collect::<PyResult<_>>()?,
+                .map(|&permission| permission.name())
+                .collect(),
         })
     }
 
@@ -1030,11 +847,11 @@ impl Document {
         options.break_signatures = given.get("break_signatures", false)?;
         options.cipher = given
             .get::<Option<String>>("cipher", None)?
-            .map(|cipher| value(&CIPHERS, &cipher))
+            .map(|cipher| value(&cipher))
             .transpose()?;
         options.color_space = given
             .get::<Option<String>>("color_space", None)?
-            .map(|space| value(&COLOR_SPACES, &space))
+            .map(|space| value(&space))
             .transpose()?;
         options.image_quality = given
             .get::<Option<Bound<'_, PyAny>>>("image_quality", None)?
@@ -1042,12 +859,12 @@ impl Document {
             .map(quality)
             .transpose()?;
         options.image_resolution = given.get("image_resolution", None)?;
-        options.mode = value(&SAVE_MODES, &given.get("mode", String::from("Rewrite"))?)?;
-        options.optimizations = values(&OPTIMIZATIONS, &given.get("optimizations", Vec::new())?)?;
+        options.mode = value(&given.get("mode", String::from("Rewrite"))?)?;
+        options.optimizations = values(&given.get("optimizations", Vec::new())?)?;
         options.owner_password = given.get("owner_password", String::new())?;
         options.recipients = given.get("recipients", Vec::new())?;
-        options.restrictions = values(&PERMISSIONS, &given.get("restrictions", Vec::new())?)?;
-        options.standards = values(&STANDARDS, &given.get("standards", Vec::new())?)?;
+        options.restrictions = values(&given.get("restrictions", Vec::new())?)?;
+        options.standards = values(&given.get("standards", Vec::new())?)?;
         options.user_password = given.get("user_password", String::new())?;
         options.version = given
             .get::<Option<(u8, u8)>>("version", None)?
@@ -1100,7 +917,7 @@ impl Document {
     ) -> PyResult<Documents> {
         let mut options = SplitOptions::default();
         options.allow_loss = allow_loss;
-        options.by = value(&SPLITS, by)?;
+        options.by = value(by)?;
         options.count = count;
         options.starts = starts;
         self.document
@@ -1135,10 +952,8 @@ impl Document {
 #[pyfunction]
 fn capabilities() -> PyResult<Vec<&'static str>> {
     starlightpdf::capabilities()
-        .map_err(|error| to_py(&error))?
-        .into_iter()
-        .map(|capability| name(&CAPABILITIES, capability))
-        .collect()
+        .map(|found| found.into_iter().map(Capability::name).collect())
+        .map_err(|error| to_py(&error))
 }
 
 /// `result`, unless a callback raised; then the first exception raised.
@@ -1168,18 +983,6 @@ fn header_version(data: &[u8]) -> PyResult<(u8, u8)> {
 #[pyfunction]
 const fn library_version() -> &'static str {
     starlightpdf::library_version()
-}
-
-/// `value`'s name in `names`.
-fn name<T>(names: &[(T, &'static str)], value: T) -> PyResult<&'static str>
-where
-    T: Copy + PartialEq,
-{
-    names
-        .iter()
-        .find(|entry| entry.0 == value)
-        .map(|entry| entry.1)
-        .ok_or_else(|| PyRuntimeError::new_err("a value this binding does not name"))
 }
 
 /// A `PdfError` with these details.
@@ -1237,24 +1040,22 @@ fn to_version(given: (u8, u8)) -> Version {
     version
 }
 
-/// The value `given` names in `names`.
-fn value<T>(names: &[(T, &'static str)], given: &str) -> PyResult<T>
+/// The value `given` names; a `ValueError` for none.
+fn value<T>(given: &str) -> PyResult<T>
 where
-    T: Copy,
+    T: FromStr<Err = starlightpdf::PdfError>,
 {
-    names
-        .iter()
-        .find(|entry| entry.1 == given)
-        .map(|entry| entry.0)
-        .ok_or_else(|| PyValueError::new_err(format!("unknown name '{given}'")))
+    given.parse().map_err(|error: starlightpdf::PdfError| {
+        PyValueError::new_err(String::from(error.message()))
+    })
 }
 
-/// The values `given` names in `names`.
-fn values<T>(names: &[(T, &'static str)], given: &[String]) -> PyResult<Vec<T>>
+/// The values `given` names; a `ValueError` for an unknown name.
+fn values<T>(given: &[String]) -> PyResult<Vec<T>>
 where
-    T: Copy,
+    T: FromStr<Err = starlightpdf::PdfError>,
 {
-    given.iter().map(|each| value(names, each)).collect()
+    given.iter().map(|each| value(each)).collect()
 }
 
 /// The `starlightpdf` module.

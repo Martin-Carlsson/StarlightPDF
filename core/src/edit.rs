@@ -25,6 +25,18 @@ pub enum Anchor {
     TopRight,
 }
 
+names!(Anchor {
+    Bottom,
+    BottomLeft,
+    BottomRight,
+    Center,
+    Left,
+    Right,
+    Top,
+    TopLeft,
+    TopRight
+});
+
 /// Options for [`Document::apply_redactions`](crate::document::Document::apply_redactions).
 #[derive(Clone, Debug, Default)]
 #[non_exhaustive]
@@ -56,6 +68,13 @@ pub enum Flattening {
     /// Transparency.
     Transparency,
 }
+
+names!(Flattening {
+    Annotations,
+    Fields,
+    Layers,
+    Transparency
+});
 
 /// Options for [`Document::replace_text`](crate::document::Document::replace_text).
 #[derive(Clone, Debug, Default)]

@@ -17,6 +17,12 @@ pub enum CompareMethod {
     Visual,
 }
 
+names!(CompareMethod {
+    Structure,
+    Text,
+    Visual
+});
+
 /// Options for [`Document::compare`](crate::document::Document::compare).
 #[derive(Clone, Copy, Debug, Default)]
 #[non_exhaustive]
@@ -60,6 +66,12 @@ pub enum DifferenceKind {
     /// Only in the other document.
     Inserted,
 }
+
+names!(DifferenceKind {
+    Changed,
+    Deleted,
+    Inserted
+});
 
 /// Differences.
 #[derive(Clone, Debug)]

@@ -35,6 +35,13 @@ pub enum Imposition {
     Tile,
 }
 
+names!(Imposition {
+    Booklet,
+    NUp,
+    Poster,
+    Tile
+});
+
 /// Options for [`Document::insert_blank_page`](crate::document::Document::insert_blank_page).
 #[derive(Clone, Copy, Debug, Default)]
 #[non_exhaustive]
@@ -83,6 +90,13 @@ pub enum SplitBy {
     /// Parts of at most `max_bytes`.
     Size,
 }
+
+names!(SplitBy {
+    Bookmarks,
+    Pages,
+    Ranges,
+    Size
+});
 
 /// Options for [`Document::split`](crate::document::Document::split).
 #[derive(Clone, Debug, Default)]

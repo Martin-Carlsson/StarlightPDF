@@ -152,6 +152,14 @@ pub enum InputFormat {
     Template,
 }
 
+names!(InputFormat {
+    Html,
+    Image,
+    Markdown,
+    Office,
+    Template
+});
+
 /// Options for [`Document::open`]; `Debug` leaves out the password and private key.
 #[derive(Clone, Default)]
 #[non_exhaustive]
@@ -193,6 +201,14 @@ pub enum Optimization {
     /// (ISO 32000-2:2020, 9.9, 9.9.2, 12.7.4.3).
     SubsetFonts,
 }
+
+names!(Optimization {
+    CompressStreams,
+    Deduplicate,
+    Linearize,
+    ObjectStreams,
+    SubsetFonts
+});
 
 /// Options for [`Document::page`].
 #[derive(Clone, Copy, Debug, Default)]
@@ -238,6 +254,12 @@ pub enum SaveMode {
     #[default]
     Rewrite,
 }
+
+names!(SaveMode {
+    InPlace,
+    Incremental,
+    Rewrite
+});
 
 /// Options for [`Document::save`]; whole-file work happens here. `Debug` leaves out the passwords.
 #[derive(Clone, Default)]

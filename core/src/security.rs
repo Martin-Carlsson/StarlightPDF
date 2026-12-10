@@ -14,6 +14,13 @@ pub enum Cipher {
     Unencrypted,
 }
 
+names!(Cipher {
+    Aes128,
+    Aes256,
+    Rc4,
+    Unencrypted
+});
+
 /// How a document is protected.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
@@ -44,6 +51,15 @@ pub enum HiddenData {
     Scripts,
 }
 
+names!(HiddenData {
+    Attachments,
+    HiddenLayers,
+    HiddenText,
+    Metadata,
+    PrivateData,
+    Scripts
+});
+
 /// A user permission (ISO 32000-2:2020, 7.6.4.2).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
@@ -63,6 +79,16 @@ pub enum Permission {
     /// Print at full quality.
     PrintHighQuality,
 }
+
+names!(Permission {
+    Annotate,
+    Assemble,
+    Copy,
+    Edit,
+    FillForms,
+    Print,
+    PrintHighQuality
+});
 
 /// Options for [`Document::sanitize`](crate::document::Document::sanitize).
 #[derive(Clone, Debug, Default)]

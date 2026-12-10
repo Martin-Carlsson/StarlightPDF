@@ -54,6 +54,14 @@ pub enum Boundary {
     Trim,
 }
 
+names!(Boundary {
+    Art,
+    Bleed,
+    Crop,
+    Media,
+    Trim
+});
+
 /// Options for [`Page::boundary`].
 #[derive(Clone, Copy, Debug, Default)]
 #[non_exhaustive]
@@ -744,6 +752,21 @@ pub enum TransitionStyle {
     /// A line sweeps across the page.
     Wipe,
 }
+
+names!(TransitionStyle {
+    Blinds,
+    Box,
+    Cover,
+    Dissolve,
+    Fade,
+    Fly,
+    Glitter,
+    Push,
+    Replace,
+    Split,
+    Uncover,
+    Wipe
+});
 
 /// `rectangle`, normalized, reduced to its intersection with `media` (ISO 32000-2:2020, 14.11.2).
 const fn clip(rectangle: [f64; 4], media: [f64; 4]) -> [f64; 4] {

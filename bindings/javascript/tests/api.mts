@@ -45,7 +45,7 @@ export interface SaveReport {
 
 export interface SplitOptions {
   readonly allowLoss?: boolean;
-  readonly by?: "Bookmarks" | "Pages" | "Ranges" | "Size";
+  readonly by?: string;
   readonly count?: number;
   readonly starts?: readonly number[];
 }
@@ -100,30 +100,9 @@ export interface Rect {
   readonly y: number;
 }
 
-export type Boundary = "Art" | "Bleed" | "Crop" | "Media" | "Trim";
+export type Boundary = string;
 
-export type AnnotationKind =
-  | "Ellipse"
-  | "FileAttachment"
-  | "FreeText"
-  | "Highlight"
-  | "Ink"
-  | "Line"
-  | "Link"
-  | "Media"
-  | "Model3d"
-  | "Note"
-  | "Other"
-  | "Polygon"
-  | "Polyline"
-  | "Popup"
-  | "Rectangle"
-  | "Redact"
-  | "RubberStamp"
-  | "Squiggly"
-  | "Strikeout"
-  | "Underline"
-  | "Widget";
+export type AnnotationKind = string;
 
 export interface Encryption {
   readonly certificate: boolean;

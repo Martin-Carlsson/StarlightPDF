@@ -5,30 +5,26 @@
 extern crate alloc;
 
 use alloc::sync::Arc;
+use core::str::FromStr;
 use std::io::{self, ErrorKind};
 use std::sync::{Mutex, PoisonError};
 
 use js_sys::{Array, BigInt, Error, Number, Object, RangeError, Reflect, TypeError, Uint8Array};
-use starlightpdf::annotations::{AddAnnotationOptions, AnnotationKind, DeleteAnnotationOptions};
-use starlightpdf::arrange::{InsertBlankPageOptions, SplitBy, SplitOptions};
-use starlightpdf::compliance::Standard;
-use starlightpdf::document::{
-    CreateOptions, OpenOptions, Optimization, PageOptions, SaveMode, SaveOptions,
-};
+use starlightpdf::annotations::{AddAnnotationOptions, DeleteAnnotationOptions};
+use starlightpdf::arrange::{InsertBlankPageOptions, SplitOptions};
+use starlightpdf::document::{CreateOptions, OpenOptions, PageOptions, SaveOptions};
 use starlightpdf::drawing::DrawImageOptions;
 use starlightpdf::edit::ApplyRedactionsOptions;
-use starlightpdf::images::{ImageFormat, RasterFormat};
 use starlightpdf::input::{ReadAt, ReadAtSourceOptions};
 use starlightpdf::limits::ResourcePolicyOptions;
 use starlightpdf::metadata::SetInfoDictionaryOptions;
 use starlightpdf::objects::{ObjectId, ObjectOptions, StreamDataOptions};
 use starlightpdf::output::{Append, AppendSinkOptions, MemorySinkOptions};
-use starlightpdf::page::{Boundary, BoundaryOptions};
+use starlightpdf::page::BoundaryOptions;
 use starlightpdf::progress::Progress;
-use starlightpdf::rendering::{ColorSpace, RenderOptions, RenderUsage};
-use starlightpdf::security::{Cipher, Permission};
+use starlightpdf::rendering::RenderOptions;
 use starlightpdf::{
-    Capability, ErrorCode, Version, annotations, compliance, document, input, limits, output, page,
+    ErrorCode, Version, annotations, compliance, document, input, limits, output, page,
 };
 use wasm_bindgen::JsCast as _;
 use wasm_bindgen::prelude::{JsValue, wasm_bindgen};
@@ -50,170 +46,6 @@ extern "C" {
     #[wasm_bindgen(catch)]
     fn update(id: u32, done: u64, total: u64) -> Result<bool, JsValue>;
 }
-
-/// Each annotation kind and its name.
-const ANNOTATION_KINDS: [(AnnotationKind, &str); 21] = [
-    (AnnotationKind::Ellipse, "Ellipse"),
-    (AnnotationKind::FileAttachment, "FileAttachment"),
-    (AnnotationKind::FreeText, "FreeText"),
-    (AnnotationKind::Highlight, "Highlight"),
-    (AnnotationKind::Ink, "Ink"),
-    (AnnotationKind::Line, "Line"),
-    (AnnotationKind::Link, "Link"),
-    (AnnotationKind::Media, "Media"),
-    (AnnotationKind::Model3d, "Model3d"),
-    (AnnotationKind::Note, "Note"),
-    (AnnotationKind::Other, "Other"),
-    (AnnotationKind::Polygon, "Polygon"),
-    (AnnotationKind::Polyline, "Polyline"),
-    (AnnotationKind::Popup, "Popup"),
-    (AnnotationKind::Rectangle, "Rectangle"),
-    (AnnotationKind::Redact, "Redact"),
-    (AnnotationKind::RubberStamp, "RubberStamp"),
-    (AnnotationKind::Squiggly, "Squiggly"),
-    (AnnotationKind::Strikeout, "Strikeout"),
-    (AnnotationKind::Underline, "Underline"),
-    (AnnotationKind::Widget, "Widget"),
-];
-
-/// Each capability and its name.
-const CAPABILITIES: [(Capability, &str); 5] = [
-    (Capability::Conversion, "Conversion"),
-    (Capability::Ocr, "Ocr"),
-    (Capability::Printing, "Printing"),
-    (Capability::Rendering, "Rendering"),
-    (Capability::Signing, "Signing"),
-];
-
-/// Each cipher and its name.
-const CIPHERS: [(Cipher, &str); 4] = [
-    (Cipher::Aes128, "Aes128"),
-    (Cipher::Aes256, "Aes256"),
-    (Cipher::Rc4, "Rc4"),
-    (Cipher::Unencrypted, "Unencrypted"),
-];
-
-/// Each color space and its name.
-const COLOR_SPACES: [(ColorSpace, &str); 3] = [
-    (ColorSpace::Cmyk, "Cmyk"),
-    (ColorSpace::Gray, "Gray"),
-    (ColorSpace::Rgb, "Rgb"),
-];
-
-/// Each image format and its name.
-const IMAGE_FORMATS: [(ImageFormat, &str); 37] = [
-    (ImageFormat::Arw, "Arw"),
-    (ImageFormat::Avif, "Avif"),
-    (ImageFormat::Bmp, "Bmp"),
-    (ImageFormat::Ccitt, "Ccitt"),
-    (ImageFormat::Cr2, "Cr2"),
-    (ImageFormat::Cr3, "Cr3"),
-    (ImageFormat::Dds, "Dds"),
-    (ImageFormat::Dicom, "Dicom"),
-    (ImageFormat::Dng, "Dng"),
-    (ImageFormat::Dpx, "Dpx"),
-    (ImageFormat::Emf, "Emf"),
-    (ImageFormat::Eps, "Eps"),
-    (ImageFormat::Gif, "Gif"),
-    (ImageFormat::Hdr, "Hdr"),
-    (ImageFormat::Heif, "Heif"),
-    (ImageFormat::Ico, "Ico"),
-    (ImageFormat::Jbig2, "Jbig2"),
-    (ImageFormat::Jpeg, "Jpeg"),
-    (ImageFormat::Jpeg2000, "Jpeg2000"),
-    (ImageFormat::JpegXl, "JpegXl"),
-    (ImageFormat::Nef, "Nef"),
-    (ImageFormat::OpenExr, "OpenExr"),
-    (ImageFormat::Orf, "Orf"),
-    (ImageFormat::Pcx, "Pcx"),
-    (ImageFormat::Png, "Png"),
-    (ImageFormat::Pnm, "Pnm"),
-    (ImageFormat::Psd, "Psd"),
-    (ImageFormat::Qoi, "Qoi"),
-    (ImageFormat::Raf, "Raf"),
-    (ImageFormat::Rw2, "Rw2"),
-    (ImageFormat::Svg, "Svg"),
-    (ImageFormat::Tga, "Tga"),
-    (ImageFormat::Tiff, "Tiff"),
-    (ImageFormat::WebP, "WebP"),
-    (ImageFormat::Wmf, "Wmf"),
-    (ImageFormat::Xbm, "Xbm"),
-    (ImageFormat::Xpm, "Xpm"),
-];
-
-/// Each save mode and its name.
-const MODES: [(SaveMode, &str); 3] = [
-    (SaveMode::InPlace, "InPlace"),
-    (SaveMode::Incremental, "Incremental"),
-    (SaveMode::Rewrite, "Rewrite"),
-];
-
-/// Each optimization and its name.
-const OPTIMIZATIONS: [(Optimization, &str); 5] = [
-    (Optimization::CompressStreams, "CompressStreams"),
-    (Optimization::Deduplicate, "Deduplicate"),
-    (Optimization::Linearize, "Linearize"),
-    (Optimization::ObjectStreams, "ObjectStreams"),
-    (Optimization::SubsetFonts, "SubsetFonts"),
-];
-
-/// Each permission and its name.
-const PERMISSIONS: [(Permission, &str); 7] = [
-    (Permission::Annotate, "Annotate"),
-    (Permission::Assemble, "Assemble"),
-    (Permission::Copy, "Copy"),
-    (Permission::Edit, "Edit"),
-    (Permission::FillForms, "FillForms"),
-    (Permission::Print, "Print"),
-    (Permission::PrintHighQuality, "PrintHighQuality"),
-];
-
-/// Each raster format and its name.
-const RASTER_FORMATS: [(RasterFormat, &str); 4] = [
-    (RasterFormat::Heif, "Heif"),
-    (RasterFormat::Jpeg, "Jpeg"),
-    (RasterFormat::Png, "Png"),
-    (RasterFormat::Tiff, "Tiff"),
-];
-
-/// Each render usage and its name.
-const RENDER_USAGES: [(RenderUsage, &str); 2] = [
-    (RenderUsage::Display, "Display"),
-    (RenderUsage::Print, "Print"),
-];
-
-/// Each split and its name.
-const SPLITS: [(SplitBy, &str); 4] = [
-    (SplitBy::Bookmarks, "Bookmarks"),
-    (SplitBy::Pages, "Pages"),
-    (SplitBy::Ranges, "Ranges"),
-    (SplitBy::Size, "Size"),
-];
-
-/// Each standard and its name.
-const STANDARDS: [(Standard, &str); 21] = [
-    (Standard::FacturX, "FacturX"),
-    (Standard::Pdf, "Pdf"),
-    (Standard::PdfA1A, "PdfA1A"),
-    (Standard::PdfA1B, "PdfA1B"),
-    (Standard::PdfA2A, "PdfA2A"),
-    (Standard::PdfA2B, "PdfA2B"),
-    (Standard::PdfA2U, "PdfA2U"),
-    (Standard::PdfA3A, "PdfA3A"),
-    (Standard::PdfA3B, "PdfA3B"),
-    (Standard::PdfA3U, "PdfA3U"),
-    (Standard::PdfA4, "PdfA4"),
-    (Standard::PdfA4E, "PdfA4E"),
-    (Standard::PdfA4F, "PdfA4F"),
-    (Standard::PdfE1, "PdfE1"),
-    (Standard::PdfUa1, "PdfUa1"),
-    (Standard::PdfUa2, "PdfUa2"),
-    (Standard::PdfVt, "PdfVt"),
-    (Standard::PdfX1A, "PdfX1A"),
-    (Standard::PdfX3, "PdfX3"),
-    (Standard::PdfX4, "PdfX4"),
-    (Standard::PdfX6, "PdfX6"),
-];
 
 /// Bytes of an input read at once, so the core's many small reads seldom call into JavaScript.
 const WINDOW: usize = 0x4000;
@@ -371,10 +203,7 @@ impl Annotation {
         record([
             ("color", found.color.into()),
             ("height", found.height.into()),
-            (
-                "kind",
-                named(&ANNOTATION_KINDS, found.kind, "annotation kind")?.into(),
-            ),
+            ("kind", found.kind.name().into()),
             ("quads", quads.into()),
             ("width", found.width.into()),
             ("x", found.x.into()),
@@ -553,11 +382,11 @@ impl Document {
         let restrictions = found
             .restrictions
             .iter()
-            .map(|&permission| named(&PERMISSIONS, permission, "permission").map(JsValue::from))
-            .collect::<Result<Array, JsValue>>()?;
+            .map(|&permission| JsValue::from(permission.name()))
+            .collect::<Array>();
         record([
             ("certificate", found.certificate.into()),
-            ("cipher", named(&CIPHERS, found.cipher, "cipher")?.into()),
+            ("cipher", found.cipher.name().into()),
             ("restrictions", restrictions.into()),
         ])
     }
@@ -721,7 +550,7 @@ impl Document {
     pub fn split(&self, options: &JsValue) -> Result<Documents, JsValue> {
         let mut made = SplitOptions::default();
         made.allow_loss = flag(options, "allowLoss", false)?;
-        made.by = choice(options, "by", &SPLITS, "split")?.unwrap_or_default();
+        made.by = choice(options, "by")?.unwrap_or_default();
         made.count = whole(options, "count")?.unwrap_or_default();
         made.starts = list(options, "starts")?
             .iter()
@@ -789,8 +618,7 @@ impl Page {
         let mut made = AddAnnotationOptions::default();
         made.color = text(options, "color")?.unwrap_or_default();
         made.height = real(options, "height")?.unwrap_or_default();
-        made.kind =
-            choice(options, "kind", &ANNOTATION_KINDS, "annotation kind")?.unwrap_or_default();
+        made.kind = choice(options, "kind")?.unwrap_or_default();
         made.quads = list(options, "quads")?
             .iter()
             .map(|value| {
@@ -831,14 +659,7 @@ impl Page {
     )]
     pub fn boundary(&self, kind: &str) -> Result<JsValue, JsValue> {
         let mut options = BoundaryOptions::default();
-        options.kind = match kind {
-            "Art" => Boundary::Art,
-            "Bleed" => Boundary::Bleed,
-            "Crop" => Boundary::Crop,
-            "Media" => Boundary::Media,
-            "Trim" => Boundary::Trim,
-            _ => return Err(TypeError::new(&format!("no boundary '{kind}'")).into()),
-        };
+        options.kind = parsed("kind", kind)?;
         let rect = self.0.boundary(&options).map_err(|error| to_js(&error))?;
         record([
             ("height", rect.height.into()),
@@ -862,7 +683,7 @@ impl Page {
         options: &JsValue,
     ) -> Result<(), JsValue> {
         let mut made = DrawImageOptions::default();
-        made.format = choice(options, "format", &IMAGE_FORMATS, "image format")?;
+        made.format = choice(options, "format")?;
         made.frame = whole(options, "frame")?.unwrap_or_default();
         made.height = real(options, "height")?;
         made.ignore_orientation = flag(options, "ignoreOrientation", false)?;
@@ -1000,10 +821,13 @@ impl Sink {
 #[wasm_bindgen]
 pub fn capabilities() -> Result<Vec<String>, JsValue> {
     starlightpdf::capabilities()
-        .map_err(|error| to_js(&error))?
-        .into_iter()
-        .map(|capability| named(&CAPABILITIES, capability, "capability").map(String::from))
-        .collect()
+        .map(|found| {
+            found
+                .into_iter()
+                .map(|capability| capability.name().into())
+                .collect()
+        })
+        .map_err(|error| to_js(&error))
 }
 
 /// Calls `starlightpdf::header_version`; `[major, minor]`.
@@ -1032,18 +856,13 @@ pub fn unsupported(operation: &str, message: &str) -> JsValue {
     refusal(ErrorCode::Unsupported, operation, message)
 }
 
-/// String `key` of `options` as the value it names in `table`, a `kind`; `None` when undefined.
-fn choice<T>(
-    options: &JsValue,
-    key: &str,
-    table: &[(T, &str)],
-    kind: &str,
-) -> Result<Option<T>, JsValue>
+/// String `key` of `options` as the value it names; `None` when undefined.
+fn choice<T>(options: &JsValue, key: &str) -> Result<Option<T>, JsValue>
 where
-    T: Copy,
+    T: FromStr<Err = starlightpdf::PdfError>,
 {
     text(options, key)?
-        .map(|name| parsed(table, kind, &name))
+        .map(|name| parsed(key, &name))
         .transpose()
 }
 
@@ -1160,27 +979,10 @@ fn list(options: &JsValue, key: &str) -> Result<Vec<JsValue>, JsValue> {
     )
 }
 
-/// `value`'s name in `table`; an `Error` for a `kind` this binding does not know.
-fn named<T>(table: &[(T, &'static str)], value: T, kind: &str) -> Result<&'static str, JsValue>
+/// The values the strings of array `key` of `options` name.
+fn names<T>(options: &JsValue, key: &str) -> Result<Vec<T>, JsValue>
 where
-    T: Copy + PartialEq,
-{
-    table
-        .iter()
-        .find(|&&(known, _)| known == value)
-        .map(|&(_, name)| name)
-        .ok_or_else(|| Error::new(&format!("unknown {kind}")).into())
-}
-
-/// The values the strings of array `key` of `options` name in `table`, each a `kind`.
-fn names<T>(
-    options: &JsValue,
-    key: &str,
-    table: &[(T, &str)],
-    kind: &str,
-) -> Result<Vec<T>, JsValue>
-where
-    T: Copy,
+    T: FromStr<Err = starlightpdf::PdfError>,
 {
     list(options, key)?
         .iter()
@@ -1188,7 +990,7 @@ where
             let name = item
                 .as_string()
                 .ok_or_else(|| wrong(key, "an array of strings"))?;
-            parsed(table, kind, &name)
+            parsed(key, &name)
         })
         .collect()
 }
@@ -1201,16 +1003,14 @@ fn object_id(number: u32, generation: u16) -> ObjectId {
     id
 }
 
-/// The value `name` names in `table`; a `TypeError` for no `kind` of that name.
-fn parsed<T>(table: &[(T, &str)], kind: &str, name: &str) -> Result<T, JsValue>
+/// The value `name`, given as `key`, names; a `TypeError` for none.
+fn parsed<T>(key: &str, name: &str) -> Result<T, JsValue>
 where
-    T: Copy,
+    T: FromStr<Err = starlightpdf::PdfError>,
 {
-    table
-        .iter()
-        .find(|&&(_, known)| known == name)
-        .map(|&(value, _)| value)
-        .ok_or_else(|| TypeError::new(&format!("no {kind} '{name}'")).into())
+    name.parse().map_err(|error: starlightpdf::PdfError| {
+        TypeError::new(&format!("{key}: {}", error.message())).into()
+    })
 }
 
 /// Option `imageQuality` of `options`; 0, which the core refuses, for an integer a `u8` can't hold.
@@ -1256,13 +1056,12 @@ fn refusal(code: ErrorCode, operation: &str, message: &str) -> JsValue {
 /// The `RenderOptions` fields of `options`; `NotImplemented` for hidden layers, as none can be made yet.
 fn render_options(options: &JsValue) -> Result<RenderOptions, JsValue> {
     let mut made = RenderOptions::default();
-    made.color_space =
-        choice(options, "colorSpace", &COLOR_SPACES, "color space")?.unwrap_or_default();
+    made.color_space = choice(options, "colorSpace")?.unwrap_or_default();
     made.fit = whole(options, "fit")?;
-    made.format = choice(options, "format", &RASTER_FORMATS, "raster format")?.unwrap_or_default();
+    made.format = choice(options, "format")?.unwrap_or_default();
     made.quality = whole(options, "quality")?;
     made.resolution = whole(options, "resolution")?;
-    made.usage = choice(options, "usage", &RENDER_USAGES, "render usage")?.unwrap_or_default();
+    made.usage = choice(options, "usage")?.unwrap_or_default();
     if count(options, "hiddenLayers")? > 0 {
         return Err(refusal(
             ErrorCode::NotImplemented,
@@ -1278,12 +1077,12 @@ fn save_options(options: &JsValue) -> Result<SaveOptions, JsValue> {
     let mut made = SaveOptions::default();
     made.allow_loss = flag(options, "allowLoss", false)?;
     made.break_signatures = flag(options, "breakSignatures", false)?;
-    made.cipher = choice(options, "cipher", &CIPHERS, "cipher")?;
-    made.color_space = choice(options, "colorSpace", &COLOR_SPACES, "color space")?;
+    made.cipher = choice(options, "cipher")?;
+    made.color_space = choice(options, "colorSpace")?;
     made.image_quality = quality(options)?;
     made.image_resolution = whole(options, "imageResolution")?;
-    made.mode = choice(options, "mode", &MODES, "mode")?.unwrap_or_default();
-    made.optimizations = names(options, "optimizations", &OPTIMIZATIONS, "optimization")?;
+    made.mode = choice(options, "mode")?.unwrap_or_default();
+    made.optimizations = names(options, "optimizations")?;
     made.owner_password = text(options, "ownerPassword")?.unwrap_or_default();
     made.recipients = field(options, "recipients")?
         .map(|value| {
@@ -1294,8 +1093,8 @@ fn save_options(options: &JsValue) -> Result<SaveOptions, JsValue> {
         })
         .transpose()?
         .unwrap_or_default();
-    made.restrictions = names(options, "restrictions", &PERMISSIONS, "permission")?;
-    made.standards = names(options, "standards", &STANDARDS, "standard")?;
+    made.restrictions = names(options, "restrictions")?;
+    made.standards = names(options, "standards")?;
     made.user_password = text(options, "userPassword")?.unwrap_or_default();
     made.version = version(options)?;
     Ok(made)

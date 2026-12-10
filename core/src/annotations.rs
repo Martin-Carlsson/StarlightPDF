@@ -295,6 +295,30 @@ pub enum AnnotationKind {
     Widget,
 }
 
+names!(AnnotationKind {
+    Ellipse,
+    FileAttachment,
+    FreeText,
+    Highlight,
+    Ink,
+    Line,
+    Link,
+    Media,
+    Model3d,
+    Note,
+    Other,
+    Polygon,
+    Polyline,
+    Popup,
+    Rectangle,
+    Redact,
+    RubberStamp,
+    Squiggly,
+    Strikeout,
+    Underline,
+    Widget
+});
+
 /// A page's annotations, as its `Annots` listed them when read.
 #[derive(Clone, Debug)]
 pub struct Annotations {
@@ -353,6 +377,12 @@ pub enum LineEnding {
     #[default]
     Plain,
 }
+
+names!(LineEnding {
+    ClosedArrow,
+    OpenArrow,
+    Plain
+});
 
 /// Options for [`Annotation::set_info`]; `None` leaves a property unchanged.
 #[derive(Clone, Debug, Default)]

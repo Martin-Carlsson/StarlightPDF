@@ -208,6 +208,30 @@ pub enum Standard {
     PdfX6,
 }
 
+names!(Standard {
+    FacturX,
+    Pdf,
+    PdfA1A,
+    PdfA1B,
+    PdfA2A,
+    PdfA2B,
+    PdfA2U,
+    PdfA3A,
+    PdfA3B,
+    PdfA3U,
+    PdfA4,
+    PdfA4E,
+    PdfA4F,
+    PdfE1,
+    PdfUa1,
+    PdfUa2,
+    PdfVt,
+    PdfX1A,
+    PdfX3,
+    PdfX4,
+    PdfX6
+});
+
 /// Options for [`Document::tag`](crate::document::Document::tag).
 #[derive(Clone, Debug, Default)]
 #[non_exhaustive]

@@ -26,6 +26,13 @@ pub enum Align {
     Start,
 }
 
+names!(Align {
+    Center,
+    End,
+    Justify,
+    Start
+});
+
 /// A barcode symbology.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
@@ -52,6 +59,19 @@ pub enum Barcode {
     /// UPC-A.
     UpcA,
 }
+
+names!(Barcode {
+    Aztec,
+    Code128,
+    Code39,
+    DataMatrix,
+    Ean13,
+    Ean8,
+    Itf,
+    Pdf417,
+    Qr,
+    UpcA
+});
 
 /// A blend mode (ISO 32000-2:2020, 11.3.5).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -92,6 +112,25 @@ pub enum BlendMode {
     SoftLight,
 }
 
+names!(BlendMode {
+    Color,
+    ColorBurn,
+    ColorDodge,
+    Darken,
+    Difference,
+    Exclusion,
+    HardLight,
+    Hue,
+    Lighten,
+    Luminosity,
+    Multiply,
+    Normal,
+    Overlay,
+    Saturation,
+    Screen,
+    SoftLight
+});
+
 /// A chart type.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
@@ -108,6 +147,14 @@ pub enum Chart {
     /// Points.
     Scatter,
 }
+
+names!(Chart {
+    Area,
+    Bar,
+    Line,
+    Pie,
+    Scatter
+});
 
 /// Options for [`Page::draw_barcode`](crate::page::Page::draw_barcode).
 #[derive(Clone, Debug, Default)]
@@ -246,6 +293,8 @@ pub enum FillRule {
     NonZero,
 }
 
+names!(FillRule { EvenOdd, NonZero });
+
 /// Writing direction.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
@@ -260,3 +309,10 @@ pub enum TextDirection {
     /// Top to bottom, as in CJK.
     Vertical,
 }
+
+names!(TextDirection {
+    Auto,
+    LeftToRight,
+    RightToLeft,
+    Vertical
+});

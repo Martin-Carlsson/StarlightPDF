@@ -274,6 +274,15 @@ pub enum LabelStyle {
     UpperRoman,
 }
 
+names!(LabelStyle {
+    Decimal,
+    LowerLetters,
+    LowerRoman,
+    Prefix,
+    UpperLetters,
+    UpperRoman
+});
+
 /// How pages are laid out when opened.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
@@ -293,6 +302,15 @@ pub enum PageLayout {
     TwoPageRight,
 }
 
+names!(PageLayout {
+    OneColumn,
+    SinglePage,
+    TwoColumnLeft,
+    TwoColumnRight,
+    TwoPageLeft,
+    TwoPageRight
+});
+
 /// The panel shown when opened.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
@@ -311,6 +329,15 @@ pub enum PageMode {
     /// Page thumbnails.
     Thumbnails,
 }
+
+names!(PageMode {
+    Attachments,
+    FullScreen,
+    Layers,
+    Outline,
+    Plain,
+    Thumbnails
+});
 
 /// A document-level script.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -428,6 +455,16 @@ pub enum ViewerPreference {
     /// Read right to left.
     RightToLeft,
 }
+
+names!(ViewerPreference {
+    CenterWindow,
+    DisplayDocTitle,
+    FitWindow,
+    HideMenubar,
+    HideToolbar,
+    HideWindowUi,
+    RightToLeft
+});
 
 /// How viewers open the document.
 #[derive(Clone, Debug, Eq, PartialEq)]
