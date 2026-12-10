@@ -14,6 +14,7 @@ FUZZ = {
     "fuzz-save",
     "fuzz-save-2",
     "fuzz-save-3",
+    "fuzz-save-4",
     "fuzz-shading",
     "fuzz-structure",
 }
@@ -228,6 +229,7 @@ class AreasTest(unittest.TestCase):
             "fuzz-save",
             "fuzz-save-2",
             "fuzz-save-3",
+            "fuzz-save-4",
         }
         self.assertEqual(set(), files & render)
 
