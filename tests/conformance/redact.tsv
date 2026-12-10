@@ -99,14 +99,14 @@ redact_file	tests/corpus/redact/operator-malformed.pdf	read=text	bytes=4f5045524
 redact_bytes	tests/corpus/redact/xobject-untyped.pdf	read=text	bytes=554e5459504544534543524554	absent
 redact_file	tests/corpus/redact/xobject-untyped.pdf	read=text	bytes=554e5459504544534543524554	absent
 # A stroked glyph reaches half the line width past its box (9.3.6).
-redact_bytes	tests/corpus/redact/text-stroked.pdf	marks=0@10,80,50,30	read=text	bytes=5354524f4b45534543524554	absent
-redact_file	tests/corpus/redact/text-stroked.pdf	marks=0@10,80,50,30	read=text	bytes=5354524f4b45534543524554	absent
+redact_bytes	tests/corpus/redact/text-stroked.pdf	marks=0@10,80,50,30	read=text	bytes=5354524f4b45504152544c59	absent
+redact_file	tests/corpus/redact/text-stroked.pdf	marks=0@10,80,50,30	read=text	bytes=5354524f4b45504152544c59	absent
 # Miter joins reach half the line width times the miter limit (8.4.3.5, 9.3.6).
 redact_bytes	tests/corpus/redact/text-stroked-miter.pdf	marks=0@52,86,20,10	read=render	index=0	200x200 60,89=ffffff
 redact_file	tests/corpus/redact/text-stroked-miter.pdf	marks=0@52,86,20,10	read=render	index=0	200x200 60,89=ffffff
 # A form XObject drawn under a mark and outside it, and a nested form under a mark (8.10).
 redact_bytes	tests/corpus/redact/form-shared.pdf	marks=0@15,100,110,20;0@15,150,110,20	read=text	bytes=4e455354454448494445	absent
-redact_bytes	tests/corpus/redact/form-shared.pdf	marks=0@15,100,110,20;0@15,150,110,20	read=text	bytes=464f524d534543524554	present
+redact_bytes	tests/corpus/redact/form-shared.pdf	marks=0@15,100,110,20;0@15,150,110,20	read=text	bytes=464f524d4b455054	present
 redact_bytes	tests/corpus/redact/form-shared.pdf	marks=0@15,100,110,20;0@15,150,110,20	read=render	index=0	200x200 25,40=000000 25,110=ffffff 25,160=ffffff
 # A thousand uses of a form, each cut under its own matrix; forms nested 13 deep, each drawing the next twice, whose same copies are one within a 1 MiB limit (8.10.1).
 redact_bytes	tests/corpus/redact/forms-many.pdf	marks=0@10,0,50,200	read=points	index=0	0
@@ -392,19 +392,19 @@ redact_bytes	tests/corpus/redact/path-stroke.pdf	marks=0@80,10,40,180	read=pixel
 redact_bytes	tests/corpus/redact/shading-pattern.pdf	marks=0@80,0,40,200	read=pixels	index=0	same
 redact_bytes	tests/corpus/redact/annotations.pdf	read=pixels	index=0	same
 # pages= limits the pages: none given is all, empty is none, one past the last is InvalidArgument.
-redact_bytes	tests/corpus/redact/pages.pdf	read=text	bytes=5345435245545041474530	absent
-redact_bytes	tests/corpus/redact/pages.pdf	read=text	bytes=5345435245545041474532	absent
+redact_bytes	tests/corpus/redact/pages.pdf	read=text	bytes=48494444454e5041474530	absent
+redact_bytes	tests/corpus/redact/pages.pdf	read=text	bytes=48494444454e5041474532	absent
 redact_bytes	tests/corpus/redact/pages.pdf	read=text	bytes=4b4545505041474531	present
-redact_bytes	tests/corpus/redact/pages.pdf	pages=	read=text	bytes=5345435245545041474531	present
-redact_file	tests/corpus/redact/pages.pdf	pages=	read=text	bytes=5345435245545041474531	present
+redact_bytes	tests/corpus/redact/pages.pdf	pages=	read=text	bytes=48494444454e5041474531	present
+redact_file	tests/corpus/redact/pages.pdf	pages=	read=text	bytes=48494444454e5041474531	present
 redact_bytes	tests/corpus/redact/pages.pdf	pages=	read=annotations	index=1	Redact 10,80,130,30
-redact_bytes	tests/corpus/redact/pages.pdf	pages=1	read=text	bytes=5345435245545041474531	absent
-redact_bytes	tests/corpus/redact/pages.pdf	pages=1	read=text	bytes=5345435245545041474530	present
-redact_bytes	tests/corpus/redact/pages.pdf	pages=1	read=text	bytes=5345435245545041474532	present
+redact_bytes	tests/corpus/redact/pages.pdf	pages=1	read=text	bytes=48494444454e5041474531	absent
+redact_bytes	tests/corpus/redact/pages.pdf	pages=1	read=text	bytes=48494444454e5041474530	present
+redact_bytes	tests/corpus/redact/pages.pdf	pages=1	read=text	bytes=48494444454e5041474532	present
 redact_bytes	tests/corpus/redact/pages.pdf	pages=1	read=annotations	index=0	Redact 10,80,130,30
 redact_bytes	tests/corpus/redact/pages.pdf	pages=1	read=annotations	index=1	none
-redact_bytes	tests/corpus/redact/pages.pdf	pages=0,2	read=text	bytes=5345435245545041474531	present
-redact_bytes	tests/corpus/redact/pages.pdf	pages=0,2	read=text	bytes=5345435245545041474532	absent
+redact_bytes	tests/corpus/redact/pages.pdf	pages=0,2	read=text	bytes=48494444454e5041474531	present
+redact_bytes	tests/corpus/redact/pages.pdf	pages=0,2	read=text	bytes=48494444454e5041474532	absent
 redact_bytes	tests/corpus/redact/pages.pdf	pages=3	read=ok	InvalidArgument
 # A page tree reaching more nodes and pages than the file has objects is malformed: they would be visited without end, here 2^30 nodes after a page (7.7.3.2).
 redact_bytes	tests/corpus/redact/pages-dag.pdf	read=ok	Malformed

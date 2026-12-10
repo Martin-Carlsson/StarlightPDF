@@ -157,6 +157,12 @@ class AreasTest(unittest.TestCase):
             "tests/corpus-generators/generate.py": {"corpus", "licenses", "ruff"},
             "bindings/python/requirements-dev.txt": {"corpus", "licenses", "python"},
             "core/tests/open.rs": {"core", "licenses"},
+            "core/tests/conformance/inflate.rs": {
+                "core",
+                "fuzz",
+                "fuzz-redact",
+                "licenses",
+            },
             "tests/memory/src/lib.rs": {"licenses", "memory", "memory-pages"},
             "supply-chain/audits.toml": {"audits", "licenses"},
             "deny.toml": {

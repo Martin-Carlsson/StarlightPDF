@@ -25,13 +25,14 @@ use crate::render::job::{self, Job};
 use crate::render::lent::{Clear, Yield, Yielding};
 use crate::render::optimize::counted;
 use crate::render::optimize::gray::picture::{self, Inline};
+use crate::render::optimize::gray::shade;
 use crate::render::optimize::gray::{
     At, DEFAULTS, Noted, STATE, Source, chain_end, decimal, defaulted, grey, head, rank, readable,
     resourced, run_with, scoped, word,
 };
 use crate::render::optimize::resample::{Coding, Packed, SPOOL};
 use crate::render::optimize::walk::{
-    Begun, GLYPH_WORK, Inheritance, LONGEST, begins, procedural, stated, within,
+    Begun, GLYPH_WORK, Inheritance, LONGEST, begins, procedural, stated, work, working,
 };
 use crate::render::text::{self, Font};
 use crate::store::{CACHES, Objects};
@@ -1608,8 +1609,10 @@ impl Recalled {
         }
     }
 
-    /// What `task` gives, run in a job of `objects` and `overlay` that reads through it: what the
-    /// job keeps counts as what the save's changes hold as it ends. `progress` may cancel.
+    /// What `task` gives, run in a job of `objects` and `overlay` that reads through it, with a
+    /// render's work, at most what the save's pool has left, taken from it as the job starts and
+    /// what is left given back as it ends: what the job keeps counts as what the save's changes
+    /// hold as it ends. `progress` may cancel.
     pub(super) fn within<T, F>(
         &self,
         (objects, overlay, progress): (Objects<'_>, &Arc<Overlay>, Option<&dyn Progress>),
@@ -1618,9 +1621,16 @@ impl Recalled {
     where
         F: FnOnce(&Job<'_>) -> Result<T, PdfError>,
     {
-        let made = within(objects, overlay, progress, |job| {
+        let most = work(objects);
+        let units = shade::pooled(objects).map_or(most, |left| left.min(most));
+        shade::draw(objects, units);
+        let made = working((objects, units), overlay, progress, |job| {
             let made = task(job);
             self.weigh(job);
+            // A job sharing the work of the one around it gave its own back as it began sharing.
+            if !job.sharing.get() {
+                shade::give(objects, job.work.get().min(units));
+            }
             made
         });
         if let Ok(mut recent) = self.recent.try_borrow_mut() {

@@ -912,6 +912,13 @@ render_file	tests/corpus/optimize/gray-fn-program-calrgb.pdf	saved	color_space=G
 #   turn grey
 render_bytes	tests/corpus/optimize/gray-fn-limits-cmyk-sin.pdf	saved	color_space=Gray	grey~2
 render_file	tests/corpus/optimize/gray-fn-limits-cmyk-sin.pdf	saved	color_space=Gray	grey~2
+# 10.4.2.2, 7.10.5, 8.6.4.3, 8.7.4.5.3: and gray-fn-limits-rgb.pdf's, laid out alike in DeviceRGB of 5,000 sines
+render_bytes	tests/corpus/optimize/gray-fn-limits-rgb.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-fn-limits-rgb.pdf	saved	color_space=Gray	grey~2
+# 10.4.2.2, 7.10.5, 8.7.4.5.4: and gray-fn-limits-radial.pdf's 90 radial shadings, each a circle growing from its
+#   square's corner, of a DeviceCMYK program of 5,000 sines
+render_bytes	tests/corpus/optimize/gray-fn-limits-radial.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-fn-limits-radial.pdf	saved	color_space=Gray	grey~2
 # 10.4.2.2, 7.10.1, 7.10.5, 8.7.4.5.2, 8.7.4.5.3: an axial and a Type 1 shading of DeviceRGB Type 4 functions made costly
 #   by 800 pushes and pops, whose outputs the renderer clips to their Range's low ends of 0.5, turn grey
 render_bytes	tests/corpus/optimize/gray-fn-program-rgb-low.pdf	saved	color_space=Gray	grey~2
@@ -1870,6 +1877,11 @@ render_file	tests/corpus/optimize/gray-mesh-past-checks.pdf	saved	color_space=Gr
 #   save's work to convert colours ends partway
 render_bytes	tests/corpus/optimize/gray-mesh-many-limits.pdf	saved	color_space=Gray	grey~2
 render_file	tests/corpus/optimize/gray-mesh-many-limits.pdf	saved	color_space=Gray	grey~2
+# 8.7.4.5.5, 8.6.6.5, 7.10.5, 10.4.2.2: and gray-mesh-thousand-limits.pdf's 1,000 type 4 meshes alike, each of two
+#   triangles of 1-bit coordinates and colours over its 5 pt square of a 40 by 25 grid, in one shared DeviceN space of A
+#   and B whose tint transform gives A B after 1,000 times 0 pop
+render_bytes	tests/corpus/optimize/gray-mesh-thousand-limits.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-mesh-thousand-limits.pdf	saved	color_space=Gray	grey~2
 # 7.3.10, 8.6.6.3, 10.4.2.2: color_space=Gray turns grey the four images of gray-direct-indexed.pdf, each giving
 #   directly an Indexed RGB space of 256 colours, all with one 768-byte lookup
 render_bytes	tests/corpus/optimize/gray-direct-indexed.pdf	saved	color_space=Gray	grey~2
@@ -1888,3 +1900,82 @@ render_file	tests/corpus/optimize/room-long-xref-stream.pdf	decoded_limit=167772
 #   gives way to it within decoded_limit=16777216
 render_bytes	tests/corpus/optimize/room-long-xref-stream.pdf	decoded_limit=16777216	index=1	200x200 50,100=0000ff 150,100=ffffff
 render_file	tests/corpus/optimize/room-long-xref-stream.pdf	decoded_limit=16777216	index=1	200x200 50,100=0000ff 150,100=ffffff
+# 10.4.2.2: color_space=Gray turns grey each of these files
+render_bytes	tests/corpus/optimize/gray-annotation-colours.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-bits-small.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-copy-free-generation.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-cyclic-entries.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-dag.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-default-gray-image.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-device-gray-defaults.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-drawn-functions.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-filter-broken.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-fn-bits-partial.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-fn-domain-defect.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-fn-limits-cmyk-fails.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-fn-limits-cmyk-sqrt.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-fn-limits-cmyk.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-fn-limits-distinct.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-fn-limits-type1.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-fn-limits.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-fn-program-between-clipped.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-fn-program-clipped.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-fn-size-default.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-fn-size-exponential.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-fn-size-inks.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-fn-size-low-bits.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-fn-size-oscillating.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-fn-size-program.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-fn-size-shared.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-free-generation.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-functions-limit.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-glyph-defaults.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-hidden-tree.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-huge-category.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-indexed-base-reference.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-indexed-dicts.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-indexed-shared-lookup.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-inline-indexed.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-inline-key-free.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-inline-limit.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-inline-separation-1.1.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-inline-separation.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-intent-duplicates.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-intent-entries.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-intent-patterns.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-jpeg-low.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-key-outranked.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-long-kept-form.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-long-kept.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-mesh-junk-limit.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-mesh-limit.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-mesh-line-fit.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-mesh-size-line.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-mesh-size-split-cmyk.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-mesh-strict-flag.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-mesh-strict-tint.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-mesh-vertex-limit.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-named-chain.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-none-default.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-outline-colours.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-per-use-limits.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-per-use-size.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-reference-chains.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-resized-calgray.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-resized-indexed.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-shared-function.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-shared-separation.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-shared-tail.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-thumb.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-unselected-device-spaces.pdf	saved	color_space=Gray	grey~2
+# ITU-T T.81 A.3.3, B.2.4.1, 10.4.2.2: color_space=Gray codes each RGB JPEG, of quality 1 or 10, again grey at
+#   its own quality; each of its 64 terms may move by half its step, which bounds no pixel: grey alone holds
+render_bytes	tests/corpus/optimize/gray-inline-jpeg.pdf	saved	color_space=Gray	grey~255
+render_bytes	tests/corpus/optimize/gray-jpeg-1.pdf	saved	color_space=Gray	grey~255
+render_bytes	tests/corpus/optimize/gray-jpeg-tables.pdf	saved	color_space=Gray	grey~255
+# 9.6.2.2: gray-content-deflate.pdf's text is in Helvetica, not embedded, so its render fails
+render_bytes	tests/corpus/optimize/gray-content-deflate.pdf	saved	color_space=Gray	Unsupported
+# 7.3.10: gray-cycle-page.pdf's pages 1 and 3 fill in an object that refers to itself, so their render fails
+render_bytes	tests/corpus/optimize/gray-cycle-page.pdf	saved	color_space=Gray	LimitExceeded
+# 12.8: color_space=Gray would break gray-signed-limit.pdf's signed field
+render_bytes	tests/corpus/optimize/gray-signed-limit.pdf	saved	color_space=Gray	SignaturesWouldBreak

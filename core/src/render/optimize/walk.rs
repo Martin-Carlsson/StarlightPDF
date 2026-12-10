@@ -1665,10 +1665,23 @@ pub(super) fn within<T, F>(
 where
     F: FnOnce(&Job<'_>) -> Result<T, PdfError>,
 {
+    working((objects, work(objects)), overlay, progress, task)
+}
+
+/// [`within`], with `units` of work.
+pub(super) fn working<T, F>(
+    (objects, units): (Objects<'_>, u64),
+    overlay: &Arc<Overlay>,
+    progress: Option<&dyn Progress>,
+    task: F,
+) -> Result<T, PdfError>
+where
+    F: FnOnce(&Job<'_>) -> Result<T, PdfError>,
+{
     let own = Bounds::default();
     let bounds = objects.bounds().unwrap_or(&own);
     let restored = Restored::new(bounds);
-    let pace = Pace::new(bounds, overlay, progress, work(objects));
+    let pace = Pace::new(bounds, overlay, progress, units);
     let paced = objects.within(bounds).paced(&pace);
     if let Some(found) = bounds.room.get() {
         // Within a job, what it and those around it hold: all but the room it found.

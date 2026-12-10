@@ -26,7 +26,7 @@ use crate::render::optimize::gray::{
 use crate::render::optimize::resample::deflated;
 use crate::render::optimize::{counted, kept};
 use crate::render::shading::{RAMP_LAST, fits, mesh_decode, ramp_input, widths};
-use crate::store::CACHES;
+use crate::store::{CACHES, Objects};
 use crate::writer::{ADDED, OBJECT, Rewrite, digest, digits, highest_first, since, size, unmade};
 use crate::{ErrorCode, PdfError};
 
@@ -262,7 +262,8 @@ impl<'save> Share<'save> {
     }
 
     /// What `task` gives for the entry `value` with the work entries share left, grown first by
-    /// [`BYTE_WORK`] for each byte `value` draws on first; past it, [`ErrorCode::LimitExceeded`].
+    /// [`BYTE_WORK`] for each byte `value` draws on first, as far as the save's pool gives it; past
+    /// it, [`ErrorCode::LimitExceeded`].
     pub(super) fn taken<T, F>(&self, job: &Job<'_>, value: &Object, task: F) -> Result<T, PdfError>
     where
         F: FnOnce() -> Result<T, PdfError>,
@@ -271,19 +272,31 @@ impl<'save> Share<'save> {
             return task();
         }
         let (before, checkpoint) = (job.work.get(), &job.pace.checkpoint);
+        // What the pool cannot give stays for the entries after.
         let given = self.left.get();
-        job.work.set(given);
+        let drawn = Cell::new(pooled(job.objects).map_or(given, |left| left.min(given)));
+        let hidden = Cell::new(given.saturating_sub(drawn.get()));
+        draw(job.objects, drawn.get());
+        job.work.set(drawn.get());
         checkpoint.set(
             checkpoint
                 .get()
-                .saturating_add(given)
+                .saturating_add(drawn.get())
                 .saturating_sub(before),
         );
         job.sharing.set(true);
-        let found = self.widen(job, value).and_then(|()| task());
+        let found = self.widen(job, value).and_then(|grown| {
+            let more = pooled(job.objects).map_or(grown, |left| left.min(grown));
+            draw(job.objects, more);
+            drawn.set(drawn.get().saturating_add(more));
+            hidden.set(hidden.get().saturating_add(grown.saturating_sub(more)));
+            Self::grant(job, more);
+            task()
+        });
         job.sharing.set(false);
         let after = job.work.get();
-        self.left.set(after);
+        give(job.objects, after.min(drawn.get()));
+        self.left.set(after.saturating_add(hidden.get()));
         job.work.set(before);
         checkpoint.set(
             checkpoint
@@ -294,13 +307,13 @@ impl<'save> Share<'save> {
         found
     }
 
-    /// Adds to the work left in `job` [`BYTE_WORK`] for each byte of content of the objects
-    /// `value` draws on first, and of it where given directly; one whose references end where those
-    /// of one before did draws on nothing new.
-    fn widen(&self, job: &Job<'_>, value: &Object) -> Result<(), PdfError> {
+    /// [`BYTE_WORK`] for each byte of content of the objects `value` draws on first, and of it
+    /// where given directly, read in `job`; one whose references end where those of one before did
+    /// draws on nothing new.
+    fn widen(&self, job: &Job<'_>, value: &Object) -> Result<u64, PdfError> {
         let end = chain_end(job, value)?;
         if end.is_some_and(|id| self.seen.borrow().contains(&digest(&Object::Reference(id)))) {
-            return Ok(());
+            return Ok(0);
         }
         let mut bytes = if end.is_none() && !matches!(*value, Object::Reference(_)) {
             data::size(value)
@@ -318,8 +331,7 @@ impl<'save> Share<'save> {
             drop(seen);
             bytes = bytes.saturating_add(self.size(job, id)?);
         }
-        Self::grant(job, bytes.saturating_mul(BYTE_WORK));
-        Ok(())
+        Ok(bytes.saturating_mul(BYTE_WORK))
     }
 }
 
@@ -1018,7 +1030,8 @@ fn eights(domain: Object, tones: &[u16]) -> Object {
 }
 
 /// What `task` gives, the work it takes in `job` beside the job's, up to the most a render gets, as
-/// a render reading a whole ramp may take it; within work entries share, from that (8.7.4.5.3).
+/// a render reading a whole ramp may take it, and to what the save's pool has left, taken from it
+/// first and what is left given back; within work entries share, from that (8.7.4.5.3).
 pub(super) fn granted<T, F>(job: &Job<'_>, task: F) -> Result<T, PdfError>
 where
     F: FnOnce() -> Result<T, PdfError>,
@@ -1026,7 +1039,9 @@ where
     if job.sharing.get() {
         return task();
     }
-    let grant = work_limit(job.objects.decoded_limit(), u64::MAX);
+    let most = work_limit(job.objects.decoded_limit(), u64::MAX);
+    let grant = pooled(job.objects).map_or(most, |left| left.min(most));
+    draw(job.objects, grant);
     let (before, checkpoint) = (job.work.get(), &job.pace.checkpoint);
     job.work.set(before.saturating_add(grant));
     checkpoint.set(checkpoint.get().saturating_add(grant));
@@ -1035,7 +1050,31 @@ where
     let left = job.work.get();
     job.work.set(left.min(before));
     checkpoint.set(checkpoint.get().saturating_sub(left.saturating_sub(before)));
+    give(job.objects, left.saturating_sub(before).min(grant));
     found
+}
+
+/// The work the save's pool of `objects` has left; none where it has none.
+pub(super) fn pooled(objects: Objects<'_>) -> Option<u64> {
+    objects.bounds()?.pooled.get()
+}
+
+/// Takes `units` from the save's pool of `objects`, where it has one.
+pub(super) fn draw(objects: Objects<'_>, units: u64) {
+    if let Some(bounds) = objects.bounds()
+        && let Some(left) = bounds.pooled.get()
+    {
+        bounds.pooled.set(Some(left.saturating_sub(units)));
+    }
+}
+
+/// Gives `units` back to the save's pool of `objects`, where it has one.
+pub(super) fn give(objects: Objects<'_>, units: u64) {
+    if let Some(bounds) = objects.bounds()
+        && let Some(left) = bounds.pooled.get()
+    {
+        bounds.pooled.set(Some(left.saturating_add(units)));
+    }
 }
 
 /// The grey of `function` in `space` with `intent` for the type 1 shading `owner`: a program where

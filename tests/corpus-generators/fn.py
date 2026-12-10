@@ -54,6 +54,11 @@ def t2(space: str, coords: str) -> str:
     return f"/ShadingType 2 /ColorSpace {space} /Coords [{coords}]"
 
 
+def t3(space: str, coords: str) -> str:
+    """Return a radial shading's first entries."""
+    return f"/ShadingType 3 /ColorSpace {space} /Coords [{coords}]"
+
+
 def taylor(x: float, power: int) -> float:
     """Return sin `x` (power 1) or cos `x` (power 0), not by libm."""
     with localcontext(prec=40):
@@ -173,16 +178,25 @@ def domain(i: int) -> str:
     return f"{low:g} {low + 1:g}"
 
 
+def circle(i: int) -> str:
+    """Return the Coords of a grid's radial shading `i`, from its square's corner."""
+    x, y = 10 * (i % 10), 10 * (i // 10)
+    return f"{x} {y} 0 {x} {y} 10"
+
+
 def span(i: int) -> str:
     """Return the Coords of a grid's axial shading `i`."""
     x = 10 * (i % 10)
     return f"{x} 0 {x + 10} 0"
 
 
-def limits(space: str, code: bytes, ranges: str = CMYK) -> bytes:
-    """Return a grid of axial shadings sharing one Type 4 function."""
+def limits(
+    space: str, code: bytes, ranges: str = CMYK, *, radial: bool = False
+) -> bytes:
+    """Return a grid of axial, or radial, shadings sharing one Type 4 function."""
     shading = [
-        f"<< {t2('5 0 R', span(i))} /Domain [{domain(i)}] /Function 6 0 R >>"
+        f"<< {t3('5 0 R', circle(i)) if radial else t2('5 0 R', span(i))} "
+        f"/Domain [{domain(i)}] /Function 6 0 R >>"
         for i in range(90)
     ]
     return grid(7, 1, [space, fn4("0 2", code, ranges), *shading])
@@ -361,6 +375,12 @@ def files() -> dict[str, bytes]:
             "/DeviceCMYK", b"{ dup 1.5 exch sub sqrt pop " + SINES + b"dup dup dup }"
         ),
         "limits-distinct": limits_distinct(),
+        "limits-radial": limits(
+            "/DeviceCMYK",
+            b"{ " + b"sin " * 5_000 + b"0 index 1 index 2 index }",
+            radial=True,
+        ),
+        "limits-rgb": limits("/DeviceRGB", b"{ " + b"sin " * 5_000 + b"dup dup }", RGB),
         "limits-type1": limits_type1(),
         "program-arms": type1(
             100, 100, st(late2, b"{ pop 0.5 gt { 0 0 0 1 } { 0 0 0 } ifelse }")

@@ -1188,7 +1188,7 @@ def text(value: Obj | None) -> str:
 def string_bytes(token: str) -> bytes:
     """Return the bytes of a string token (ISO 32000-2:2020, 7.3.4)."""
     if token.startswith("<"):
-        digits = "".join(token[1:-1].split())
+        digits = "".join(token[1:-1].replace("\0", " ").split())
         return bytes.fromhex(digits + "0" * (len(digits) % 2))
     escapes = {"n": b"\n", "r": b"\r", "t": b"\t", "b": b"\b", "f": b"\f"}
     out = bytearray()
@@ -1197,7 +1197,7 @@ def string_bytes(token: str) -> bytes:
         part = match.group()
         if not part.startswith("\\"):
             out += part.encode("latin-1")
-        elif part[1:].isdigit():
+        elif part[1] in "01234567":
             out.append(int(part[1:], 8) & 0xFF)
         elif part[1:] not in {"\r", "\n", "\r\n"}:
             out += escapes.get(part[1:], part[1:].encode("latin-1"))
@@ -1631,14 +1631,41 @@ def decoded(document: starlightpdf.Document, found: Ref) -> bytes:
     return unfiltered(filters(entry(dictionary, "Filter")), raw)
 
 
+def kept_secret(saved: bytes) -> None:
+    """Fail when SECRET is in `saved`, a stream of it or a string either holds.
+
+    Streams are inflated, others searched as stored (7.3.4, 7.3.8, 12.5.6.23).
+    """
+    found, outside = stored(saved)
+    words = tokens(outside.decode("latin-1"))
+    places = [saved]
+    for names, data in found:
+        stream = unfiltered(names, data) if names == "FlateDecode" else data
+        words += content_tokens(stream)
+        places.append(stream)
+    places += [string_bytes(word) for word in words if STRING.fullmatch(word)]
+    if any(b"SECRET" in place for place in places):
+        msg = "SECRET in the saved file"
+        raise ValueError(msg)
+
+
 def streams(saved: bytes) -> list[bytes]:
     """Return each stream of the file `saved`, decoded by the runner (7.3.8)."""
+    return [unfiltered(names, data) for names, data in stored(saved)[0]]
+
+
+def stored(saved: bytes) -> tuple[list[tuple[str, bytes]], bytes]:
+    """Return each stream of `saved`: filters, data as stored; and the rest (7.3.8)."""
     found = []
+    outside = bytearray()
+    kept = 0
     start_at = 0
     while (at := saved.find(b"stream", start_at)) >= 0:
         after_keyword = start_at = at + len(b"stream")
-        head = saved[:at].rstrip(b"\t\n\f\r ")
-        if not head.endswith(b">>"):
+        head_end = at
+        while head_end > 0 and saved[head_end - 1] in b"\t\n\f\r ":
+            head_end -= 1
+        if not saved.endswith(b">>", 0, head_end):
             continue
         if saved.startswith(b"\r\n", after_keyword):
             begin = after_keyword + len(b"\r\n")
@@ -1652,8 +1679,9 @@ def streams(saved: bytes) -> list[bytes]:
             raise ValueError(msg)
         start_at = end + len(b"endstream")
         data = saved[begin:end]
-        opened = head.rfind(b"obj")
-        syntax = head[opened + len(b"obj") if opened >= 0 else 0 :].decode("latin-1")
+        opened = saved.rfind(b"obj", 0, head_end)
+        head_start = opened + len(b"obj") if opened >= 0 else 0
+        syntax = saved[head_start:head_end].decode("latin-1")
         dictionary = parse_object(tokens(syntax), 0)[0]
         # A direct Length ends the data; else it may end in an end-of-line (7.3.8.1).
         length = entry(dictionary, "Length")
@@ -1664,8 +1692,11 @@ def streams(saved: bytes) -> list[bytes]:
                 if data.endswith(eol):
                     data = data[: -len(eol)]
                     break
-        found.append(unfiltered(filters(entry(dictionary, "Filter")), data))
-    return found
+        outside += saved[kept:begin]
+        kept = end
+        found.append((filters(entry(dictionary, "Filter")), data))
+    outside += saved[kept:]
+    return found, bytes(outside)
 
 
 def found_text(saved: bytes, needle: bytes) -> str:
@@ -2045,6 +2076,7 @@ def redact(kind: str, args: list[str], expected: str) -> str:
         kept = snapshot(document) == before and survey(document)[0] == listed
         return error.code if kept else f"{error.code} changed"
     saved = twice(document, {key: given[key] for key in ("mode",) if key in given})
+    kept_secret(saved)
     page_marks = areas[index] if index < len(areas) else []
     applied = Applied(reopen(saved, given), saved, page_marks, shown)
     return redact_read(applied, given, expected)
@@ -2247,3 +2279,13 @@ class Conformance(unittest.TestCase):
         run([("s.tsv", f"{SAVED_RENDER}\tsame\n")])
         with self.assertRaises(SuiteError):
             run([("s.tsv", f"{SAVED_RENDER}\tsmae\n")])
+
+    def test_redaction_leaving_secret_outside_marks_fails(self) -> None:
+        """A redaction missing a SECRET word fails (12.5.6.23)."""
+        pdf = "tests/corpus/redact/text-embedded.pdf"
+        case = f"redact_bytes\t{pdf}\tmarks=0@10,10,20,20"
+        read = "read=text\tbytes=53454352455442"
+        self.assertSetEqual(
+            failures([("s.tsv", f"{case}\t{read}\tpresent\n")]),
+            {"s.tsv:1"},
+        )

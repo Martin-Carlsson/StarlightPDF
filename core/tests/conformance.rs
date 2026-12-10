@@ -92,6 +92,17 @@ const FORMATS: [(ImageFormat, &str); 3] = [
     (ImageFormat::Png, "Png"),
 ];
 
+/// Gray files that stay in colour, covered by `same~T`: #172 leaves malformed or undefined parts unconverted.
+const GRAY_KEPT: [&str; 7] = [
+    "tests/corpus/optimize/gray-default-kept.pdf",
+    "tests/corpus/optimize/gray-default-kept-alternates.pdf",
+    "tests/corpus/optimize/gray-kept-shading-unused-patterns.pdf",
+    "tests/corpus/optimize/gray-matte-short-rgb.pdf",
+    "tests/corpus/optimize/gray-pattern-painter-default.pdf",
+    "tests/corpus/optimize/gray-split-default.pdf",
+    "tests/corpus/optimize/gray-split-named.pdf",
+];
+
 /// SHA-256's initial hash value (FIPS 180-4, 5.3.3).
 const INITIAL: [u32; 8] = [
     0x6A09_E667,
@@ -1615,7 +1626,7 @@ fn string_bytes(token: &str) -> Result<Vec<u8>, Failure> {
     {
         let mut digits: Vec<u8> = inner
             .chars()
-            .filter(|character| !character.is_ascii_whitespace())
+            .filter(|&character| !character.is_ascii_whitespace() && character != '\0')
             .map(|character| u8::try_from(character.to_digit(16)?).ok())
             .collect::<Option<Vec<u8>>>()
             .ok_or_else(bad)?;
@@ -1898,9 +1909,55 @@ fn names(result: Result<(), String>, positions: &[&str]) -> Result<(), String> {
     }
 }
 
-/// Every suite file passes.
-#[test]
-fn suite_passes() -> Result<(), String> {
+/// Whether `expected` is `word~T` of a tolerance T.
+fn within(expected: &str, word: &str) -> bool {
+    expected.strip_prefix(word).is_some_and(|rest| {
+        rest.strip_prefix('~').is_some_and(|tolerance| {
+            !tolerance.is_empty() && tolerance.bytes().all(|byte| byte.is_ascii_digit())
+        })
+    })
+}
+
+/// Fails naming each of `files` that no saved Gray render case in `suites` covers expecting grey or an error code
+/// (ISO 32000-2:2020, 10.4.2.2), or, of [`GRAY_KEPT`], expecting `same` or `same~T`.
+fn gray_covered(suites: &[(&str, &str)], files: &[&str]) -> Result<(), String> {
+    let mut covered = BTreeSet::new();
+    for &(_, text) in suites {
+        for raw in text.split_terminator('\n') {
+            let fields: Vec<&str> = raw.strip_suffix('\r').unwrap_or(raw).split('\t').collect();
+            if let &[operation, path, ref args @ .., expected] = fields.as_slice()
+                && matches!(operation, "render_bytes" | "render_file")
+                && args.contains(&"saved")
+                && args.contains(&"color_space=Gray")
+                && if GRAY_KEPT.contains(&path) {
+                    expected == "same" || within(expected, "same")
+                } else {
+                    within(expected, "grey")
+                        || expected.starts_with(|character: char| character.is_ascii_uppercase())
+                            && expected.bytes().all(|byte| byte.is_ascii_alphanumeric())
+                }
+            {
+                let _new: bool = covered.insert(path);
+            }
+        }
+    }
+    let missing: Vec<&str> = files
+        .iter()
+        .copied()
+        .filter(|file| !covered.contains(file))
+        .collect();
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "no saved Gray render case expecting grey or a code: {}",
+            missing.join(" ")
+        ))
+    }
+}
+
+/// Every suite file's name and text, by name.
+fn suites() -> Result<Vec<(String, String)>, String> {
     let dir = format!("{ROOT}/tests/conformance");
     let mut paths = Vec::new();
     for entry in fs::read_dir(&dir).map_err(|err| format!("{dir}: {err}"))? {
@@ -1919,11 +1976,67 @@ fn suite_passes() -> Result<(), String> {
             .ok_or_else(|| format!("{}: no file name", path.display()))?;
         suites.push((String::from(name), text));
     }
+    Ok(suites)
+}
+
+/// Every suite file passes.
+#[test]
+fn suite_passes() -> Result<(), String> {
+    let suites = suites()?;
     let pairs: Vec<(&str, &str)> = suites
         .iter()
         .map(|pair| (pair.0.as_str(), pair.1.as_str()))
         .collect();
     run(&pairs, env::var("STARLIGHTPDF_CASE").ok().as_deref())
+}
+
+/// Every `tests/corpus/optimize/gray-*.pdf` has a saved Gray render case expecting grey or an error code.
+#[test]
+fn every_gray_file_has_saved_render_case() -> Result<(), String> {
+    let suites = suites()?;
+    let pairs: Vec<(&str, &str)> = suites
+        .iter()
+        .map(|pair| (pair.0.as_str(), pair.1.as_str()))
+        .collect();
+    let dir = format!("{ROOT}/tests/corpus/optimize");
+    let mut files = Vec::new();
+    for entry in fs::read_dir(&dir).map_err(|err| format!("{dir}: {err}"))? {
+        let path = entry.map_err(|err| format!("{dir}: {err}"))?.path();
+        if path.extension() == Some(OsStr::new("pdf"))
+            && let Some(name) = path.file_name().and_then(OsStr::to_str)
+            && name.starts_with("gray-")
+        {
+            files.push(format!("tests/corpus/optimize/{name}"));
+        }
+    }
+    files.sort();
+    let paths: Vec<&str> = files.iter().map(String::as_str).collect();
+    gray_covered(&pairs, &paths)
+}
+
+/// A Gray file whose only saved Gray render case expects `same`, or whose Gray render is not saved, fails coverage.
+#[test]
+fn gray_file_without_saved_render_case_fails() -> Result<(), String> {
+    let files = [
+        "tests/corpus/optimize/gray-a.pdf",
+        "tests/corpus/optimize/gray-b.pdf",
+        "tests/corpus/optimize/gray-c.pdf",
+    ];
+    let suite = [(
+        "render.tsv",
+        "render_bytes\ttests/corpus/optimize/gray-a.pdf\tsaved\tcolor_space=Gray\tgrey~2\nrender_file\ttests/corpus/optimize/gray-b.pdf\tsaved\tcolor_space=Gray\tLimitExceeded\nrender_bytes\ttests/corpus/optimize/gray-c.pdf\tsaved\tcolor_space=Gray\tsame\nrender_bytes\ttests/corpus/optimize/gray-c.pdf\tcolor_space=Gray\tgrey~2\n",
+    )];
+    gray_covered(&suite, &files[..2])?;
+    match gray_covered(&suite, &files) {
+        Err(error)
+            if error.contains("gray-c.pdf")
+                && !error.contains("gray-a.pdf")
+                && !error.contains("gray-b.pdf") =>
+        {
+            Ok(())
+        }
+        other => Err(format!("{other:?}")),
+    }
 }
 
 /// A case with an unknown operation fails.
@@ -2028,4 +2141,21 @@ fn saved_render_expecting_a_code_fails() -> Result<(), String> {
 fn saved_render_with_a_bad_expected_value_fails() -> Result<(), String> {
     run(&[("s.tsv", &format!("{SAVED_RENDER}\tsame\n"))], None)?;
     rejects(&format!("{SAVED_RENDER}\tsmae\n"))
+}
+
+/// A successful redaction case whose mark misses a `SECRET` word fails (ISO 32000-2:2020, 12.5.6.23).
+#[cfg(feature = "rendering")]
+#[test]
+fn redaction_leaving_secret_outside_marks_fails() -> Result<(), String> {
+    let case = "redact_bytes\ttests/corpus/redact/text-embedded.pdf\tmarks=0@10,10,20,20";
+    names(
+        run(
+            &[(
+                "s.tsv",
+                &format!("{case}\tread=text\tbytes=53454352455442\tpresent\n"),
+            )],
+            None,
+        ),
+        &["s.tsv:1"],
+    )
 }

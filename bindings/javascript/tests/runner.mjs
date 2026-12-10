@@ -1306,7 +1306,7 @@ function text(value) {
 /** The bytes of a string token, hexadecimal or literal (ISO 32000-2:2020, 7.3.4). @type {(token: string) => Uint8Array} */
 function stringBytes(token) {
   if (token.startsWith("<")) {
-    const digits = token.slice(1, -1).replace(/\s/gu, "");
+    const digits = token.slice(1, -1).replace(/[\s\0]/gu, "");
     return Uint8Array.from((digits.length % 2 === 0 ? digits : `${digits}0`).match(/../gu) ?? [], (pair) =>
       Number.parseInt(pair, 16),
     );
@@ -1770,16 +1770,39 @@ function latin1(text) {
   return Uint8Array.from(text, (character) => character.charCodeAt(0) & 0xff);
 }
 
+/** Fails when SECRET is in `saved`, a stream of it once inflated (others as stored) or a string either holds (ISO 32000-2:2020, 7.3.4, 7.3.8, 12.5.6.23). @type {(saved: Uint8Array) => void} */
+function keptSecret(saved) {
+  const [found, outside] = stored(saved);
+  const streamed = found.map(([names, data]) => (names === "FlateDecode" ? unfiltered(names, data) : data));
+  const words = [tokens(outside), ...streamed.map(contentTokens)].flat();
+  const places = [saved, ...streamed, ...words.filter((word) => STRING.test(word)).map(stringBytes)];
+  if (places.some((place) => find(place, latin1("SECRET"), 0) >= 0)) {
+    throw new Error("SECRET in the saved file");
+  }
+}
+
 /** The data of each stream of the file `saved`, decoded by the runner (ISO 32000-2:2020, 7.3.8). @type {(saved: Uint8Array) => Uint8Array[]} */
 function streams(saved) {
+  return stored(saved)[0].map(([names, data]) => unfiltered(names, data));
+}
+
+/** Each stream of the file `saved`, its filters and data as stored, and the file's text without that data (ISO 32000-2:2020, 7.3.8). @type {(saved: Uint8Array) => [[string, Uint8Array][], string]} */
+function stored(saved) {
   const decoder = new TextDecoder("latin1");
+  /** @type {[string, Uint8Array][]} */
   const found = [];
+  /** @type {string[]} */
+  const outside = [];
+  let kept = 0;
   let from = 0;
   for (let at = find(saved, latin1("stream"), from); at >= 0; at = find(saved, latin1("stream"), from)) {
     const after = at + "stream".length;
     from = after;
-    const head = decoder.decode(saved.subarray(0, at)).replace(/[\t\n\f\r ]+$/u, "");
-    if (!head.endsWith(">>")) {
+    let headEnd = at;
+    while (headEnd > 0 && white(saved[headEnd - 1], true)) {
+      headEnd -= 1;
+    }
+    if (headEnd < 2 || saved[headEnd - 2] !== 62 || saved[headEnd - 1] !== 62) {
       continue;
     }
     const eol = saved[after] === 13 && saved[after + 1] === 10 ? 2 : saved[after] === 10 ? 1 : 0;
@@ -1792,8 +1815,12 @@ function streams(saved) {
     }
     from = end + "endstream".length;
     let data = saved.subarray(after + eol, end);
-    const opened = head.lastIndexOf("obj");
-    const dictionary = parseObject(tokens(head.slice(opened < 0 ? 0 : opened + "obj".length)), 0)[0];
+    let opened = headEnd - "obj".length;
+    while (opened >= 0 && !(saved[opened] === 111 && saved[opened + 1] === 98 && saved[opened + 2] === 106)) {
+      opened -= 1;
+    }
+    const head = decoder.decode(saved.subarray(opened < 0 ? 0 : opened + "obj".length, headEnd));
+    const dictionary = parseObject(tokens(head), 0)[0];
     // A direct Length ends the data, which may itself end in an end-of-line byte (7.3.8.1).
     const length = entry(dictionary, "Length");
     if (length !== undefined && "other" in length && /^\d+$/u.test(length.other)) {
@@ -1805,9 +1832,12 @@ function streams(saved) {
         data.length - (tail || (data[data.length - 1] === 10 || data[data.length - 1] === 13 ? 1 : 0)),
       );
     }
-    found.push(unfiltered(filters(entry(dictionary, "Filter")), data));
+    outside.push(decoder.decode(saved.subarray(kept, after + eol)));
+    kept = end;
+    found.push([filters(entry(dictionary, "Filter")), data]);
   }
-  return found;
+  outside.push(decoder.decode(saved.subarray(kept)));
+  return [found, outside.join("")];
 }
 
 /** `present` when `needle` or its hex is in `saved`, a stream of it decoded or what it shows, else `absent`. @type {(saved: Uint8Array, needle: Uint8Array) => string} */
@@ -2251,6 +2281,7 @@ async function redact(api, environment, file, args, expected) {
     return kept ? error.code : `${error.code} changed`;
   }
   const saved = await twice(api, document, new Map(given.has("mode") ? [["mode", given.get("mode") ?? ""]] : []));
+  keptSecret(saved);
   /** @type {Applied} */
   const applied = { before: shown, document: await reopen(api, saved, given), marks: areas[index] ?? [], saved };
   return redactRead(api, applied, given, expected);
