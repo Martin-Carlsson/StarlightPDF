@@ -16,6 +16,8 @@ pub enum ColorSpace {
     Rgb,
 }
 
+names!(ColorSpace { Cmyk, Gray, Rgb });
+
 /// How a printer uses both sides of the paper.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
@@ -28,6 +30,12 @@ pub enum Duplex {
     #[default]
     Simplex,
 }
+
+names!(Duplex {
+    LongEdge,
+    ShortEdge,
+    Simplex
+});
 
 /// Options for [`Page::export_vector`](crate::page::Page::export_vector).
 #[derive(Clone, Copy, Debug, Default)]
@@ -68,6 +76,12 @@ pub enum PrintScaling {
     Shrink,
 }
 
+names!(PrintScaling {
+    ActualSize,
+    Fit,
+    Shrink
+});
+
 /// Options for [`Page::render`](crate::page::Page::render).
 #[derive(Clone, Debug, Default)]
 #[non_exhaustive]
@@ -99,6 +113,8 @@ pub enum RenderUsage {
     Print,
 }
 
+names!(RenderUsage { Display, Print });
+
 /// A vector format to export to.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
@@ -109,3 +125,5 @@ pub enum VectorFormat {
     #[default]
     Svg,
 }
+
+names!(VectorFormat { PostScript, Svg });

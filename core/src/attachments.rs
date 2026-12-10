@@ -141,6 +141,13 @@ pub enum CollectionView {
     Tiles,
 }
 
+names!(CollectionView {
+    Details,
+    Hidden,
+    Icons,
+    Tiles
+});
+
 /// Options for [`Attachment::delete`].
 #[derive(Clone, Copy, Debug, Default)]
 #[non_exhaustive]
@@ -161,6 +168,14 @@ pub enum Relationship {
     /// Not specified.
     Unspecified,
 }
+
+names!(Relationship {
+    Alternative,
+    Data,
+    Original,
+    Supplement,
+    Unspecified
+});
 
 /// Options for [`Document::set_collection`](crate::document::Document::set_collection).
 #[derive(Clone, Debug, Default)]

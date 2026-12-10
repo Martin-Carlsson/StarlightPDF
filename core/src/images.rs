@@ -97,6 +97,14 @@ pub enum ImageEncoding {
     Raw,
 }
 
+names!(ImageEncoding {
+    Ccitt,
+    Jbig2,
+    Jpeg,
+    Jpeg2000,
+    Raw
+});
+
 /// An image file format to draw.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
@@ -177,6 +185,46 @@ pub enum ImageFormat {
     Xpm,
 }
 
+names!(ImageFormat {
+    Arw,
+    Avif,
+    Bmp,
+    Ccitt,
+    Cr2,
+    Cr3,
+    Dds,
+    Dicom,
+    Dng,
+    Dpx,
+    Emf,
+    Eps,
+    Gif,
+    Hdr,
+    Heif,
+    Ico,
+    Jbig2,
+    Jpeg,
+    Jpeg2000,
+    JpegXl,
+    Nef,
+    OpenExr,
+    Orf,
+    Pcx,
+    Png,
+    Pnm,
+    Psd,
+    Qoi,
+    Raf,
+    Rw2,
+    Svg,
+    Tga,
+    Tiff,
+    WebP,
+    Wmf,
+    Xbm,
+    Xpm
+});
+
 /// An image's properties.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -239,6 +287,13 @@ pub enum RasterFormat {
     /// TIFF.
     Tiff,
 }
+
+names!(RasterFormat {
+    Heif,
+    Jpeg,
+    Png,
+    Tiff
+});
 
 /// Options for [`Image::replace`].
 #[derive(Clone, Copy, Debug, Default)]

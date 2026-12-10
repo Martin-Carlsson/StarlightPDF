@@ -133,6 +133,8 @@
 
 extern crate alloc;
 
+#[macro_use]
+mod names;
 pub mod analysis;
 pub mod annotations;
 pub mod arrange;
@@ -208,6 +210,14 @@ pub enum Capability {
     Signing,
 }
 
+names!(Capability {
+    Conversion,
+    Ocr,
+    Printing,
+    Rendering,
+    Signing
+});
+
 /// The stable code of a [`PdfError`]; bindings must accept codes they do not know.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
@@ -250,30 +260,26 @@ pub enum ErrorCode {
     Unsupported,
 }
 
-impl ErrorCode {
-    /// The variant's name, such as `InvalidHeader`.
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::BudgetExceeded => "BudgetExceeded",
-            Self::Busy => "Busy",
-            Self::Cancelled => "Cancelled",
-            Self::CapabilityMissing => "CapabilityMissing",
-            Self::DocumentClosed => "DocumentClosed",
-            Self::IncrementalRefused => "IncrementalRefused",
-            Self::InvalidArgument => "InvalidArgument",
-            Self::InvalidHeader => "InvalidHeader",
-            Self::InvalidPassword => "InvalidPassword",
-            Self::Io => "Io",
-            Self::LimitExceeded => "LimitExceeded",
-            Self::LossRefused => "LossRefused",
-            Self::Malformed => "Malformed",
-            Self::NotImplemented => "NotImplemented",
-            Self::NotSeekable => "NotSeekable",
-            Self::SignaturesWouldBreak => "SignaturesWouldBreak",
-            Self::StaleHandle => "StaleHandle",
-            Self::Unsupported => "Unsupported",
-        }
+names! {
+    ErrorCode {
+        BudgetExceeded,
+        Busy,
+        Cancelled,
+        CapabilityMissing,
+        DocumentClosed,
+        IncrementalRefused,
+        InvalidArgument,
+        InvalidHeader,
+        InvalidPassword,
+        Io,
+        LimitExceeded,
+        LossRefused,
+        Malformed,
+        NotImplemented,
+        NotSeekable,
+        SignaturesWouldBreak,
+        StaleHandle,
+        Unsupported,
     }
 
     /// The code's number, for C and bindings; fixed forever, never reused, and never 0, which is success.

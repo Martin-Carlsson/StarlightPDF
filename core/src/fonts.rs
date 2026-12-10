@@ -62,6 +62,8 @@ pub enum FontFormat {
     Original,
 }
 
+names!(FontFormat { OpenType, Original });
+
 /// A font's properties.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
@@ -89,6 +91,13 @@ pub enum FontKind {
     /// Glyphs defined by content streams.
     Type3,
 }
+
+names!(FontKind {
+    TrueType,
+    Type0,
+    Type1,
+    Type3
+});
 
 /// The fonts a document uses, one at a time.
 #[derive(Clone, Debug)]

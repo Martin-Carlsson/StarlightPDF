@@ -78,8 +78,11 @@ impl Annotation {
     ///
     /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Busy`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
     pub fn delete(&self, options: &DeleteAnnotationOptions) -> Result<(), PdfError> {
+        /// The operation.
+        const DELETE: &str = "Annotation::delete";
         let _: &DeleteAnnotationOptions = options;
-        let objects = self.store.objects("Annotation::delete");
+        self.overlay.ensure_open(DELETE)?;
+        let objects = self.store.objects(DELETE);
         let (mut page, mut annots, at) = self.listed(objects)?;
         let removed = self.overlay.direct(objects, annots.remove(at))?;
         if let Some(Object::Reference(popup)) = removed.get(b"Popup") {
@@ -97,7 +100,10 @@ impl Annotation {
     ///
     /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
     pub fn info(&self) -> Result<AnnotationInfo, PdfError> {
-        let objects = self.store.objects("Annotation::info");
+        /// The operation.
+        const INFO: &str = "Annotation::info";
+        self.overlay.ensure_open(INFO)?;
+        let objects = self.store.objects(INFO);
         let overlay = &*self.overlay;
         let (page, annots, at) = self.listed(objects)?;
         let annotation =
@@ -295,9 +301,35 @@ pub enum AnnotationKind {
     Widget,
 }
 
+names!(AnnotationKind {
+    Ellipse,
+    FileAttachment,
+    FreeText,
+    Highlight,
+    Ink,
+    Line,
+    Link,
+    Media,
+    Model3d,
+    Note,
+    Other,
+    Polygon,
+    Polyline,
+    Popup,
+    Rectangle,
+    Redact,
+    RubberStamp,
+    Squiggly,
+    Strikeout,
+    Underline,
+    Widget
+});
+
 /// A page's annotations, as its `Annots` listed them when read.
 #[derive(Clone, Debug)]
 pub struct Annotations {
+    /// The document's changes.
+    overlay: Arc<Overlay>,
     /// Those not yet taken, shared by clones.
     rest: Arc<Mutex<VecDeque<Annotation>>>,
 }
@@ -309,6 +341,7 @@ impl Annotations {
     ///
     /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
     pub fn next(&self) -> Result<Option<Annotation>, PdfError> {
+        self.overlay.ensure_open("Annotations::next")?;
         Ok(self
             .rest
             .lock()
@@ -353,6 +386,12 @@ pub enum LineEnding {
     #[default]
     Plain,
 }
+
+names!(LineEnding {
+    ClosedArrow,
+    OpenArrow,
+    Plain
+});
 
 /// Options for [`Annotation::set_info`]; `None` leaves a property unchanged.
 #[derive(Clone, Debug, Default)]
@@ -635,6 +674,7 @@ pub(crate) fn list(
         });
     }
     Ok(Annotations {
+        overlay: Arc::clone(overlay),
         rest: Arc::new(Mutex::new(rest)),
     })
 }

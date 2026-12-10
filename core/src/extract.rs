@@ -38,6 +38,13 @@ pub enum BlockUnit {
     Word,
 }
 
+names!(BlockUnit {
+    Column,
+    Line,
+    Paragraph,
+    Word
+});
+
 /// Layout blocks.
 #[derive(Clone, Debug)]
 pub struct Blocks {
@@ -134,6 +141,16 @@ pub enum OutputFormat {
     /// XML.
     Xml,
 }
+
+names!(OutputFormat {
+    Docx,
+    Html,
+    Json,
+    Markdown,
+    Text,
+    Xlsx,
+    Xml
+});
 
 /// Options for [`Document::recognize`](crate::document::Document::recognize).
 #[derive(Clone, Debug, Default)]

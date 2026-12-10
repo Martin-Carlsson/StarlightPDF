@@ -5,210 +5,33 @@
 extern crate alloc;
 
 use alloc::sync::Arc;
+use core::str::FromStr;
 use std::io;
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 
 use pyo3::create_exception;
-use pyo3::exceptions::{PyException, PyOverflowError, PyRuntimeError, PyTypeError, PyValueError};
+use pyo3::exceptions::{PyException, PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedBytes;
 use pyo3::types::{PyBytes, PyDict, PyList, PyNone, PyTuple};
-use starlightpdf::annotations::{AddAnnotationOptions, AnnotationKind, DeleteAnnotationOptions};
-use starlightpdf::arrange::{InsertBlankPageOptions, SplitBy, SplitOptions};
-use starlightpdf::compliance::Standard;
-use starlightpdf::document::{
-    CreateOptions, OpenOptions, Optimization, PageOptions, SaveMode, SaveOptions,
-};
+use starlightpdf::annotations::{AddAnnotationOptions, DeleteAnnotationOptions};
+use starlightpdf::arrange::{InsertBlankPageOptions, SplitOptions};
+use starlightpdf::document::{CreateOptions, OpenOptions, PageOptions, SaveOptions};
 use starlightpdf::drawing::DrawImageOptions;
 use starlightpdf::edit::ApplyRedactionsOptions;
-use starlightpdf::images::{ImageFormat, RasterFormat};
 use starlightpdf::input::{FileSourceOptions, ReadAt, ReadAtSourceOptions};
 use starlightpdf::limits::ResourcePolicyOptions;
 use starlightpdf::metadata::SetInfoDictionaryOptions;
 use starlightpdf::objects::{ObjectOptions, StreamDataOptions};
 use starlightpdf::output::{Append, AppendSinkOptions, FileSinkOptions, MemorySinkOptions};
-use starlightpdf::page::{Boundary, BoundaryOptions};
+use starlightpdf::page::BoundaryOptions;
 use starlightpdf::progress::Progress;
-use starlightpdf::rendering::{ColorSpace, RenderOptions, RenderUsage};
-use starlightpdf::security::{Cipher, Permission};
+use starlightpdf::rendering::RenderOptions;
 use starlightpdf::{
     Capability, ErrorCode, Version, annotations, compliance, document, input, limits, objects,
     output, page,
 };
-
-/// Each annotation kind's name.
-const ANNOTATION_KINDS: [(AnnotationKind, &str); 21] = [
-    (AnnotationKind::Ellipse, "Ellipse"),
-    (AnnotationKind::FileAttachment, "FileAttachment"),
-    (AnnotationKind::FreeText, "FreeText"),
-    (AnnotationKind::Highlight, "Highlight"),
-    (AnnotationKind::Ink, "Ink"),
-    (AnnotationKind::Line, "Line"),
-    (AnnotationKind::Link, "Link"),
-    (AnnotationKind::Media, "Media"),
-    (AnnotationKind::Model3d, "Model3d"),
-    (AnnotationKind::Note, "Note"),
-    (AnnotationKind::Other, "Other"),
-    (AnnotationKind::Polygon, "Polygon"),
-    (AnnotationKind::Polyline, "Polyline"),
-    (AnnotationKind::Popup, "Popup"),
-    (AnnotationKind::Rectangle, "Rectangle"),
-    (AnnotationKind::Redact, "Redact"),
-    (AnnotationKind::RubberStamp, "RubberStamp"),
-    (AnnotationKind::Squiggly, "Squiggly"),
-    (AnnotationKind::Strikeout, "Strikeout"),
-    (AnnotationKind::Underline, "Underline"),
-    (AnnotationKind::Widget, "Widget"),
-];
-
-/// Each boundary's name.
-const BOUNDARIES: [(Boundary, &str); 5] = [
-    (Boundary::Art, "Art"),
-    (Boundary::Bleed, "Bleed"),
-    (Boundary::Crop, "Crop"),
-    (Boundary::Media, "Media"),
-    (Boundary::Trim, "Trim"),
-];
-
-/// Each capability's name.
-const CAPABILITIES: [(Capability, &str); 5] = [
-    (Capability::Conversion, "Conversion"),
-    (Capability::Ocr, "Ocr"),
-    (Capability::Printing, "Printing"),
-    (Capability::Rendering, "Rendering"),
-    (Capability::Signing, "Signing"),
-];
-
-/// Each cipher's name.
-const CIPHERS: [(Cipher, &str); 4] = [
-    (Cipher::Aes128, "Aes128"),
-    (Cipher::Aes256, "Aes256"),
-    (Cipher::Rc4, "Rc4"),
-    (Cipher::Unencrypted, "Unencrypted"),
-];
-
-/// Each color space's name.
-const COLOR_SPACES: [(ColorSpace, &str); 3] = [
-    (ColorSpace::Cmyk, "Cmyk"),
-    (ColorSpace::Gray, "Gray"),
-    (ColorSpace::Rgb, "Rgb"),
-];
-
-/// Each image format's name.
-const IMAGE_FORMATS: [(ImageFormat, &str); 37] = [
-    (ImageFormat::Arw, "Arw"),
-    (ImageFormat::Avif, "Avif"),
-    (ImageFormat::Bmp, "Bmp"),
-    (ImageFormat::Ccitt, "Ccitt"),
-    (ImageFormat::Cr2, "Cr2"),
-    (ImageFormat::Cr3, "Cr3"),
-    (ImageFormat::Dds, "Dds"),
-    (ImageFormat::Dicom, "Dicom"),
-    (ImageFormat::Dng, "Dng"),
-    (ImageFormat::Dpx, "Dpx"),
-    (ImageFormat::Emf, "Emf"),
-    (ImageFormat::Eps, "Eps"),
-    (ImageFormat::Gif, "Gif"),
-    (ImageFormat::Hdr, "Hdr"),
-    (ImageFormat::Heif, "Heif"),
-    (ImageFormat::Ico, "Ico"),
-    (ImageFormat::Jbig2, "Jbig2"),
-    (ImageFormat::Jpeg, "Jpeg"),
-    (ImageFormat::Jpeg2000, "Jpeg2000"),
-    (ImageFormat::JpegXl, "JpegXl"),
-    (ImageFormat::Nef, "Nef"),
-    (ImageFormat::OpenExr, "OpenExr"),
-    (ImageFormat::Orf, "Orf"),
-    (ImageFormat::Pcx, "Pcx"),
-    (ImageFormat::Png, "Png"),
-    (ImageFormat::Pnm, "Pnm"),
-    (ImageFormat::Psd, "Psd"),
-    (ImageFormat::Qoi, "Qoi"),
-    (ImageFormat::Raf, "Raf"),
-    (ImageFormat::Rw2, "Rw2"),
-    (ImageFormat::Svg, "Svg"),
-    (ImageFormat::Tga, "Tga"),
-    (ImageFormat::Tiff, "Tiff"),
-    (ImageFormat::WebP, "WebP"),
-    (ImageFormat::Wmf, "Wmf"),
-    (ImageFormat::Xbm, "Xbm"),
-    (ImageFormat::Xpm, "Xpm"),
-];
-
-/// Each optimization's name.
-const OPTIMIZATIONS: [(Optimization, &str); 5] = [
-    (Optimization::CompressStreams, "CompressStreams"),
-    (Optimization::Deduplicate, "Deduplicate"),
-    (Optimization::Linearize, "Linearize"),
-    (Optimization::ObjectStreams, "ObjectStreams"),
-    (Optimization::SubsetFonts, "SubsetFonts"),
-];
-
-/// Each permission's name.
-const PERMISSIONS: [(Permission, &str); 7] = [
-    (Permission::Annotate, "Annotate"),
-    (Permission::Assemble, "Assemble"),
-    (Permission::Copy, "Copy"),
-    (Permission::Edit, "Edit"),
-    (Permission::FillForms, "FillForms"),
-    (Permission::Print, "Print"),
-    (Permission::PrintHighQuality, "PrintHighQuality"),
-];
-
-/// Each raster format's name.
-const RASTER_FORMATS: [(RasterFormat, &str); 4] = [
-    (RasterFormat::Heif, "Heif"),
-    (RasterFormat::Jpeg, "Jpeg"),
-    (RasterFormat::Png, "Png"),
-    (RasterFormat::Tiff, "Tiff"),
-];
-
-/// Each render usage's name.
-const RENDER_USAGES: [(RenderUsage, &str); 2] = [
-    (RenderUsage::Display, "Display"),
-    (RenderUsage::Print, "Print"),
-];
-
-/// Each save mode's name.
-const SAVE_MODES: [(SaveMode, &str); 3] = [
-    (SaveMode::InPlace, "InPlace"),
-    (SaveMode::Incremental, "Incremental"),
-    (SaveMode::Rewrite, "Rewrite"),
-];
-
-/// Each split's name.
-const SPLITS: [(SplitBy, &str); 4] = [
-    (SplitBy::Bookmarks, "Bookmarks"),
-    (SplitBy::Pages, "Pages"),
-    (SplitBy::Ranges, "Ranges"),
-    (SplitBy::Size, "Size"),
-];
-
-/// Each standard's name.
-const STANDARDS: [(Standard, &str); 21] = [
-    (Standard::FacturX, "FacturX"),
-    (Standard::Pdf, "Pdf"),
-    (Standard::PdfA1A, "PdfA1A"),
-    (Standard::PdfA1B, "PdfA1B"),
-    (Standard::PdfA2A, "PdfA2A"),
-    (Standard::PdfA2B, "PdfA2B"),
-    (Standard::PdfA2U, "PdfA2U"),
-    (Standard::PdfA3A, "PdfA3A"),
-    (Standard::PdfA3B, "PdfA3B"),
-    (Standard::PdfA3U, "PdfA3U"),
-    (Standard::PdfA4, "PdfA4"),
-    (Standard::PdfA4E, "PdfA4E"),
-    (Standard::PdfA4F, "PdfA4F"),
-    (Standard::PdfE1, "PdfE1"),
-    (Standard::PdfUa1, "PdfUa1"),
-    (Standard::PdfUa2, "PdfUa2"),
-    (Standard::PdfVt, "PdfVt"),
-    (Standard::PdfX1A, "PdfX1A"),
-    (Standard::PdfX3, "PdfX3"),
-    (Standard::PdfX4, "PdfX4"),
-    (Standard::PdfX6, "PdfX6"),
-];
 
 create_exception!(
     starlightpdf,
@@ -342,10 +165,10 @@ impl Source {
 
     /// A source over a file, opened now.
     #[staticmethod]
-    fn from_file(file: PathBuf) -> PyResult<Self> {
+    fn from_file(py: Python<'_>, file: PathBuf) -> PyResult<Self> {
         let mut options = FileSourceOptions::default();
         options.file = file;
-        input::Source::from_file(&options)
+        py.detach(|| input::Source::from_file(&options))
             .map(Self)
             .map_err(|error| to_py(&error))
     }
@@ -354,8 +177,8 @@ impl Source {
 /// Output that only appends.
 #[pyclass(frozen, module = "starlightpdf")]
 struct Sink {
-    /// The caller's callable, when it has one.
-    callback: Option<Arc<Callback>>,
+    /// The caller's callable, when it has one; each call gets its own sink over it.
+    append: Option<Py<PyAny>>,
     /// The sink.
     sink: output::Sink,
 }
@@ -364,15 +187,11 @@ struct Sink {
 impl Sink {
     /// A sink that calls `append` with each write's bytes.
     #[staticmethod]
-    fn from_append(append: Py<PyAny>) -> PyResult<Self> {
-        let callback = Arc::new(Callback::new(append));
-        let shared: Arc<dyn Append> = Arc::<Callback>::clone(&callback);
-        output::Sink::from_append(&shared, &AppendSinkOptions::default())
-            .map(|sink| Self {
-                callback: Some(callback),
-                sink,
-            })
-            .map_err(|error| to_py(&error))
+    fn from_append(py: Python<'_>, append: Py<PyAny>) -> PyResult<Self> {
+        appending(append.clone_ref(py)).map(|(sink, _)| Self {
+            append: Some(append),
+            sink,
+        })
     }
 
     /// A sink over a file, replaced only when a save succeeds.
@@ -381,10 +200,7 @@ impl Sink {
         let mut options = FileSinkOptions::default();
         options.file = file;
         output::Sink::from_file(&options)
-            .map(|sink| Self {
-                callback: None,
-                sink,
-            })
+            .map(|sink| Self { append: None, sink })
             .map_err(|error| to_py(&error))
     }
 
@@ -392,10 +208,7 @@ impl Sink {
     #[staticmethod]
     fn in_memory() -> PyResult<Self> {
         output::Sink::in_memory(&MemorySinkOptions::default())
-            .map(|sink| Self {
-                callback: None,
-                sink,
-            })
+            .map(|sink| Self { append: None, sink })
             .map_err(|error| to_py(&error))
     }
 
@@ -510,20 +323,19 @@ struct Annotation(annotations::Annotation);
 #[pymethods]
 impl Annotation {
     /// Removes the annotation and its popup from the page.
-    fn delete(&self) -> PyResult<()> {
-        self.0
-            .delete(&DeleteAnnotationOptions::default())
+    fn delete(&self, py: Python<'_>) -> PyResult<()> {
+        py.detach(|| self.0.delete(&DeleteAnnotationOptions::default()))
             .map_err(|error| to_py(&error))
     }
 
     /// Its kind, place, colour and quadrilaterals.
     #[getter]
-    fn info(&self) -> PyResult<AnnotationInfo> {
-        let found = self.0.info().map_err(|error| to_py(&error))?;
+    fn info(&self, py: Python<'_>) -> PyResult<AnnotationInfo> {
+        let found = py.detach(|| self.0.info()).map_err(|error| to_py(&error))?;
         Ok(AnnotationInfo {
             color: found.color,
             height: found.height,
-            kind: name(&ANNOTATION_KINDS, found.kind)?,
+            kind: found.kind.name(),
             quads: found.quads,
             width: found.width,
             x: found.x,
@@ -562,6 +374,7 @@ impl Page {
     #[pyo3(signature = (data, **keywords))]
     fn add_annotation(
         &self,
+        py: Python<'_>,
         data: Option<&Source>,
         keywords: Option<Bound<'_, PyDict>>,
     ) -> PyResult<Annotation> {
@@ -572,33 +385,30 @@ impl Page {
         let mut options = AddAnnotationOptions::default();
         options.color = given.get("color", String::new())?;
         options.height = given.get("height", 0.0_f64)?;
-        options.kind = value(&ANNOTATION_KINDS, &given.get("kind", String::from("Note"))?)?;
+        options.kind = value(&given.get("kind", String::from("Note"))?)?;
         options.quads = given.get("quads", Vec::new())?;
         options.width = given.get("width", 0.0_f64)?;
         options.x = given.get("x", 0.0_f64)?;
         options.y = given.get("y", 0.0_f64)?;
-        self.0
-            .add_annotation(data.map(|each| &each.0), &options)
+        py.detach(|| self.0.add_annotation(data.map(|each| &each.0), &options))
             .map(Annotation)
             .map_err(|error| to_py(&error))
     }
 
     /// The annotations, links included.
     #[getter]
-    fn annotations(&self) -> PyResult<Annotations> {
-        self.0
-            .annotations()
+    fn annotations(&self, py: Python<'_>) -> PyResult<Annotations> {
+        py.detach(|| self.0.annotations())
             .map(Annotations)
             .map_err(|error| to_py(&error))
     }
 
     /// The boundary `kind`: `"Art"`, `"Bleed"`, `"Crop"`, `"Media"` or `"Trim"`.
     #[pyo3(signature = (*, kind = "Crop"))]
-    fn boundary(&self, kind: &str) -> PyResult<Rect> {
+    fn boundary(&self, py: Python<'_>, kind: &str) -> PyResult<Rect> {
         let mut options = BoundaryOptions::default();
-        options.kind = value(&BOUNDARIES, kind)?;
-        self.0
-            .boundary(&options)
+        options.kind = value(kind)?;
+        py.detach(|| self.0.boundary(&options))
             .map(|rect| Rect {
                 height: rect.height,
                 width: rect.width,
@@ -613,6 +423,7 @@ impl Page {
     #[pyo3(signature = (image, mask = None, layer = None, **keywords))]
     fn draw_image(
         &self,
+        py: Python<'_>,
         image: &Source,
         mask: Option<&Source>,
         layer: Option<&Bound<'_, PyNone>>,
@@ -635,7 +446,7 @@ impl Page {
         let mut options = DrawImageOptions::default();
         options.format = given
             .get::<Option<String>>("format", None)?
-            .map(|format| value(&IMAGE_FORMATS, &format))
+            .map(|format| value(&format))
             .transpose()?;
         options.frame = given.get("frame", 0)?;
         options.height = given.get("height", None)?;
@@ -644,9 +455,11 @@ impl Page {
         options.width = given.get("width", None)?;
         options.x = given.get("x", 0.0_f64)?;
         options.y = given.get("y", 0.0_f64)?;
-        self.0
-            .draw_image(&image.0, mask.map(|each| &each.0), None, &options)
-            .map_err(|error| to_py(&error))
+        py.detach(|| {
+            self.0
+                .draw_image(&image.0, mask.map(|each| &each.0), None, &options)
+        })
+        .map_err(|error| to_py(&error))
     }
 
     /// Writes the page as displayed to `sink` as an image; `progress(done, total)`, a `total` of 0
@@ -655,6 +468,7 @@ impl Page {
     #[pyo3(signature = (sink, progress = None, **keywords))]
     fn render(
         &self,
+        py: Python<'_>,
         sink: &Sink,
         progress: Option<Py<PyAny>>,
         keywords: Option<Bound<'_, PyDict>>,
@@ -672,18 +486,12 @@ impl Page {
             ],
         )?;
         let mut options = RenderOptions::default();
-        options.color_space = value(
-            &COLOR_SPACES,
-            &given.get("color_space", String::from("Rgb"))?,
-        )?;
+        options.color_space = value(&given.get("color_space", String::from("Rgb"))?)?;
         options.fit = given.get("fit", None)?;
-        options.format = value(&RASTER_FORMATS, &given.get("format", String::from("Png"))?)?;
+        options.format = value(&given.get("format", String::from("Png"))?)?;
         options.quality = given.get("quality", None)?;
         options.resolution = given.get("resolution", None)?;
-        options.usage = value(
-            &RENDER_USAGES,
-            &given.get("usage", String::from("Display"))?,
-        )?;
+        options.usage = value(&given.get("usage", String::from("Display"))?)?;
         // Counted, not copied; a list or tuple, as in JavaScript an array.
         let hidden: Option<Bound<'_, PyAny>> = given.get("hidden_layers", None)?;
         let count = match hidden {
@@ -711,18 +519,22 @@ impl Page {
             ));
         }
         let callback = progress.map(Callback::new);
-        let result = self.0.render(
-            &sink.sink,
-            callback.as_ref().map::<&dyn Progress, _>(|each| each),
-            &options,
-        );
-        checked(result, &[callback.as_ref(), sink.callback.as_deref()])
+        let (target, raising) = target(py, sink)?;
+        let result = py.detach(|| {
+            self.0.render(
+                &target,
+                callback.as_ref().map::<&dyn Progress, _>(|each| each),
+                &options,
+            )
+        });
+        checked(result, &[callback.as_ref(), raising.as_deref()])
     }
 
     /// The rotation in degrees clockwise: 0, 90, 180 or 270.
     #[getter]
-    fn rotation(&self) -> PyResult<u16> {
-        self.0.rotation().map_err(|error| to_py(&error))
+    fn rotation(&self, py: Python<'_>) -> PyResult<u16> {
+        py.detach(|| self.0.rotation())
+            .map_err(|error| to_py(&error))
     }
 }
 
@@ -840,9 +652,8 @@ impl Documents {
     }
 
     /// The next document.
-    fn __next__(&self) -> PyResult<Option<Document>> {
-        self.0
-            .next()
+    fn __next__(&self, py: Python<'_>) -> PyResult<Option<Document>> {
+        py.detach(|| self.0.next())
             .map(|found| found.map(|document| Document { document }))
             .map_err(|error| to_py(&error))
     }
@@ -862,67 +673,79 @@ impl Document {
     #[pyo3(signature = (progress = None, *, pages = None))]
     fn apply_redactions(
         &self,
+        py: Python<'_>,
         progress: Option<Py<PyAny>>,
         pages: Option<Vec<u32>>,
     ) -> PyResult<()> {
         let mut options = ApplyRedactionsOptions::default();
         options.pages = pages;
         let callback = progress.map(Callback::new);
-        let result = self.document.apply_redactions(
-            callback.as_ref().map::<&dyn Progress, _>(|each| each),
-            &options,
-        );
+        let result = py.detach(|| {
+            self.document.apply_redactions(
+                callback.as_ref().map::<&dyn Progress, _>(|each| each),
+                &options,
+            )
+        });
         checked(result, &[callback.as_ref()])
     }
 
     /// The catalog's id.
     #[getter]
-    fn catalog(&self) -> PyResult<ObjectId> {
-        self.document
-            .catalog()
+    fn catalog(&self, py: Python<'_>) -> PyResult<ObjectId> {
+        py.detach(|| self.document.catalog())
             .map(ObjectId)
+            .map_err(|error| to_py(&error))
+    }
+
+    /// Closes the document: later calls on it and its pages fail `DocumentClosed`.
+    fn close(&self, py: Python<'_>) -> PyResult<()> {
+        py.detach(|| self.document.close(&document::CloseOptions::default()))
             .map_err(|error| to_py(&error))
     }
 
     /// An empty document; `version` is `(major, minor)`, `None` 2.0.
     #[staticmethod]
     #[pyo3(signature = (policy = None, *, version = None))]
-    fn create(policy: Option<&ResourcePolicy>, version: Option<(u8, u8)>) -> PyResult<Self> {
+    fn create(
+        py: Python<'_>,
+        policy: Option<&ResourcePolicy>,
+        version: Option<(u8, u8)>,
+    ) -> PyResult<Self> {
         let mut options = CreateOptions::default();
         options.version = version.map(to_version);
-        document::Document::create(policy.map(|given| &given.0), &options)
+        py.detach(|| document::Document::create(policy.map(|given| &given.0), &options))
             .map(|document| Self { document })
             .map_err(|error| to_py(&error))
     }
 
     /// The number of warnings beyond the policy's limit, not kept.
     #[getter]
-    fn dropped_warnings(&self) -> PyResult<u64> {
-        self.document
-            .dropped_warnings()
+    fn dropped_warnings(&self, py: Python<'_>) -> PyResult<u64> {
+        py.detach(|| self.document.dropped_warnings())
             .map_err(|error| to_py(&error))
     }
 
     /// How the document is protected.
     #[getter]
-    fn encryption(&self) -> PyResult<Encryption> {
-        let found = self.document.encryption().map_err(|error| to_py(&error))?;
+    fn encryption(&self, py: Python<'_>) -> PyResult<Encryption> {
+        let found = py
+            .detach(|| self.document.encryption())
+            .map_err(|error| to_py(&error))?;
         Ok(Encryption {
             certificate: found.certificate,
-            cipher: name(&CIPHERS, found.cipher)?,
+            cipher: found.cipher.name(),
             restrictions: found
                 .restrictions
                 .iter()
-                .map(|&permission| name(&PERMISSIONS, permission))
-                .collect::<PyResult<_>>()?,
+                .map(|&permission| permission.name())
+                .collect(),
         })
     }
 
     /// The document information dictionary.
     #[getter]
-    fn info_dictionary(&self) -> PyResult<InfoDictionary> {
-        self.document
-            .info_dictionary()
+    fn info_dictionary(&self, py: Python<'_>) -> PyResult<InfoDictionary> {
+        py.detach(|| self.document.info_dictionary())
             .map(|found| InfoDictionary {
                 author: found.author,
                 created: found.created,
@@ -940,6 +763,7 @@ impl Document {
     #[pyo3(signature = (*, width = None, height = None, index = None))]
     fn insert_blank_page(
         &self,
+        py: Python<'_>,
         width: Option<f64>,
         height: Option<f64>,
         index: Option<u32>,
@@ -948,19 +772,17 @@ impl Document {
         options.height = height;
         options.index = index;
         options.width = width;
-        self.document
-            .insert_blank_page(&options)
+        py.detach(|| self.document.insert_blank_page(&options))
             .map(Page)
             .map_err(|error| to_py(&error))
     }
 
     /// The object `object_id` as PDF syntax; a stream's dictionary only.
     #[pyo3(signature = (object_id, /))]
-    fn object(&self, object_id: &ObjectId) -> PyResult<String> {
+    fn object(&self, py: Python<'_>, object_id: &ObjectId) -> PyResult<String> {
         let mut options = ObjectOptions::default();
         options.id = object_id.0;
-        self.document
-            .object(&options)
+        py.detach(|| self.document.object(&options))
             .map_err(|error| to_py(&error))
     }
 
@@ -968,6 +790,7 @@ impl Document {
     #[staticmethod]
     #[pyo3(signature = (source, policy = None, *, strict = false, password = ""))]
     fn open(
+        py: Python<'_>,
         source: &Source,
         policy: Option<&ResourcePolicy>,
         strict: bool,
@@ -976,32 +799,33 @@ impl Document {
         let mut options = OpenOptions::default();
         password.clone_into(&mut options.password);
         options.strict = strict;
-        document::Document::open(&source.0, policy.map(|given| &given.0), &options)
+        py.detach(|| document::Document::open(&source.0, policy.map(|given| &given.0), &options))
             .map(|document| Self { document })
             .map_err(|error| to_py(&error))
     }
 
     /// The page at `index`, from 0.
     #[pyo3(signature = (*, index))]
-    fn page(&self, index: u32) -> PyResult<Page> {
+    fn page(&self, py: Python<'_>, index: u32) -> PyResult<Page> {
         let mut options = PageOptions::default();
         options.index = index;
-        self.document
-            .page(&options)
+        py.detach(|| self.document.page(&options))
             .map(Page)
             .map_err(|error| to_py(&error))
     }
 
     /// The number of pages.
     #[getter]
-    fn page_count(&self) -> PyResult<u32> {
-        self.document.page_count().map_err(|error| to_py(&error))
+    fn page_count(&self, py: Python<'_>) -> PyResult<u32> {
+        py.detach(|| self.document.page_count())
+            .map_err(|error| to_py(&error))
     }
 
     /// Writes the document to `sink`; `progress(done, total)` returns false to cancel.
     #[pyo3(signature = (sink, progress = None, **keywords))]
     fn save(
         &self,
+        py: Python<'_>,
         sink: &Sink,
         progress: Option<Py<PyAny>>,
         keywords: Option<Bound<'_, PyDict>>,
@@ -1030,11 +854,11 @@ impl Document {
         options.break_signatures = given.get("break_signatures", false)?;
         options.cipher = given
             .get::<Option<String>>("cipher", None)?
-            .map(|cipher| value(&CIPHERS, &cipher))
+            .map(|cipher| value(&cipher))
             .transpose()?;
         options.color_space = given
             .get::<Option<String>>("color_space", None)?
-            .map(|space| value(&COLOR_SPACES, &space))
+            .map(|space| value(&space))
             .transpose()?;
         options.image_quality = given
             .get::<Option<Bound<'_, PyAny>>>("image_quality", None)?
@@ -1042,23 +866,26 @@ impl Document {
             .map(quality)
             .transpose()?;
         options.image_resolution = given.get("image_resolution", None)?;
-        options.mode = value(&SAVE_MODES, &given.get("mode", String::from("Rewrite"))?)?;
-        options.optimizations = values(&OPTIMIZATIONS, &given.get("optimizations", Vec::new())?)?;
+        options.mode = value(&given.get("mode", String::from("Rewrite"))?)?;
+        options.optimizations = values(&given.get("optimizations", Vec::new())?)?;
         options.owner_password = given.get("owner_password", String::new())?;
         options.recipients = given.get("recipients", Vec::new())?;
-        options.restrictions = values(&PERMISSIONS, &given.get("restrictions", Vec::new())?)?;
-        options.standards = values(&STANDARDS, &given.get("standards", Vec::new())?)?;
+        options.restrictions = values(&given.get("restrictions", Vec::new())?)?;
+        options.standards = values(&given.get("standards", Vec::new())?)?;
         options.user_password = given.get("user_password", String::new())?;
         options.version = given
             .get::<Option<(u8, u8)>>("version", None)?
             .map(to_version);
         let callback = progress.map(Callback::new);
-        let result = self.document.save(
-            &sink.sink,
-            callback.as_ref().map::<&dyn Progress, _>(|each| each),
-            &options,
-        );
-        checked(result, &[callback.as_ref(), sink.callback.as_deref()]).map(|report| SaveReport {
+        let (target, raising) = target(py, sink)?;
+        let result = py.detach(|| {
+            self.document.save(
+                &target,
+                callback.as_ref().map::<&dyn Progress, _>(|each| each),
+                &options,
+            )
+        });
+        checked(result, &[callback.as_ref(), raising.as_deref()]).map(|report| SaveReport {
             broken_signatures: report.broken_signatures,
             length: report.length,
         })
@@ -1066,7 +893,11 @@ impl Document {
 
     /// Sets the entries given; `None` keeps an entry, empty removes it.
     #[pyo3(signature = (**entries))]
-    fn set_info_dictionary(&self, entries: Option<Bound<'_, PyDict>>) -> PyResult<()> {
+    fn set_info_dictionary(
+        &self,
+        py: Python<'_>,
+        entries: Option<Bound<'_, PyDict>>,
+    ) -> PyResult<()> {
         let given = Keywords::new(
             entries,
             &[
@@ -1083,8 +914,7 @@ impl Document {
         options.producer = given.get("producer", None)?;
         options.subject = given.get("subject", None)?;
         options.title = given.get("title", None)?;
-        self.document
-            .set_info_dictionary(&options)
+        py.detach(|| self.document.set_info_dictionary(&options))
             .map_err(|error| to_py(&error))
     }
 
@@ -1093,6 +923,7 @@ impl Document {
     #[pyo3(signature = (*, by = "Pages", count = 0, starts = Vec::new(), allow_loss = false))]
     fn split(
         &self,
+        py: Python<'_>,
         by: &str,
         count: u32,
         starts: Vec<u32>,
@@ -1100,45 +931,57 @@ impl Document {
     ) -> PyResult<Documents> {
         let mut options = SplitOptions::default();
         options.allow_loss = allow_loss;
-        options.by = value(&SPLITS, by)?;
+        options.by = value(by)?;
         options.count = count;
         options.starts = starts;
-        self.document
-            .split(&options)
+        py.detach(|| self.document.split(&options))
             .map(Documents)
             .map_err(|error| to_py(&error))
     }
 
     /// Writes stream `object_id`'s stored bytes to `sink`, or with `decode` its decoded data.
     #[pyo3(signature = (sink, object_id, /, *, decode = false))]
-    fn stream_data(&self, sink: &Sink, object_id: &ObjectId, decode: bool) -> PyResult<()> {
+    fn stream_data(
+        &self,
+        py: Python<'_>,
+        sink: &Sink,
+        object_id: &ObjectId,
+        decode: bool,
+    ) -> PyResult<()> {
         let mut options = StreamDataOptions::default();
         options.decode = decode;
         options.id = object_id.0;
+        let (target, raising) = target(py, sink)?;
         checked(
-            self.document.stream_data(&sink.sink, &options),
-            &[sink.callback.as_deref()],
+            py.detach(|| self.document.stream_data(&target, &options)),
+            &[raising.as_deref()],
         )
     }
 
     /// The warnings kept, at most the policy's limit.
     #[getter]
-    fn warnings(&self) -> PyResult<Deviations> {
-        self.document
-            .warnings()
+    fn warnings(&self, py: Python<'_>) -> PyResult<Deviations> {
+        py.detach(|| self.document.warnings())
             .map(Deviations)
             .map_err(|error| to_py(&error))
     }
+}
+
+/// A sink over `callable`, and the callback keeping what it raises.
+fn appending(callable: Py<PyAny>) -> PyResult<(output::Sink, Arc<Callback>)> {
+    let callback = Arc::new(Callback::new(callable));
+    let shared: Arc<dyn Append> = Arc::<Callback>::clone(&callback);
+    output::Sink::from_append(&shared, &AppendSinkOptions::default())
+        .map(|sink| (sink, callback))
+        .map_err(|error| to_py(&error))
 }
 
 /// Calls `starlightpdf::capabilities`; each capability's name.
 #[pyfunction]
 fn capabilities() -> PyResult<Vec<&'static str>> {
     starlightpdf::capabilities()
-        .map_err(|error| to_py(&error))?
-        .into_iter()
-        .map(|capability| name(&CAPABILITIES, capability))
-        .collect()
+        .map(|found| found.into_iter().map(Capability::name).collect())
+        .map_err(|error| to_py(&error))
 }
 
 /// `result`, unless a callback raised; then the first exception raised.
@@ -1168,18 +1011,6 @@ fn header_version(data: &[u8]) -> PyResult<(u8, u8)> {
 #[pyfunction]
 const fn library_version() -> &'static str {
     starlightpdf::library_version()
-}
-
-/// `value`'s name in `names`.
-fn name<T>(names: &[(T, &'static str)], value: T) -> PyResult<&'static str>
-where
-    T: Copy + PartialEq,
-{
-    names
-        .iter()
-        .find(|entry| entry.0 == value)
-        .map(|entry| entry.1)
-        .ok_or_else(|| PyRuntimeError::new_err("a value this binding does not name"))
 }
 
 /// A `PdfError` with these details.
@@ -1217,6 +1048,15 @@ fn quality(given: &Bound<'_, PyAny>) -> PyResult<u8> {
     })
 }
 
+/// The core sink for one call over `sink`, and for an append sink the callback keeping what
+/// that call's callable raised, so calls sharing `sink` never take each other's exception.
+fn target(py: Python<'_>, sink: &Sink) -> PyResult<(output::Sink, Option<Arc<Callback>>)> {
+    sink.append.as_ref().map_or_else(
+        || Ok((sink.sink.clone(), None)),
+        |append| appending(append.clone_ref(py)).map(|(each, callback)| (each, Some(callback))),
+    )
+}
+
 /// A `PdfError` carrying `error`'s details, its operation spelled as in Python.
 fn to_py(error: &starlightpdf::PdfError) -> PyErr {
     pdf_error(
@@ -1237,24 +1077,22 @@ fn to_version(given: (u8, u8)) -> Version {
     version
 }
 
-/// The value `given` names in `names`.
-fn value<T>(names: &[(T, &'static str)], given: &str) -> PyResult<T>
+/// The value `given` names; a `ValueError` for none.
+fn value<T>(given: &str) -> PyResult<T>
 where
-    T: Copy,
+    T: FromStr<Err = starlightpdf::PdfError>,
 {
-    names
-        .iter()
-        .find(|entry| entry.1 == given)
-        .map(|entry| entry.0)
-        .ok_or_else(|| PyValueError::new_err(format!("unknown name '{given}'")))
+    given.parse().map_err(|error: starlightpdf::PdfError| {
+        PyValueError::new_err(String::from(error.message()))
+    })
 }
 
-/// The values `given` names in `names`.
-fn values<T>(names: &[(T, &'static str)], given: &[String]) -> PyResult<Vec<T>>
+/// The values `given` names; a `ValueError` for an unknown name.
+fn values<T>(given: &[String]) -> PyResult<Vec<T>>
 where
-    T: Copy,
+    T: FromStr<Err = starlightpdf::PdfError>,
 {
-    given.iter().map(|each| value(names, each)).collect()
+    given.iter().map(|each| value(each)).collect()
 }
 
 /// The `starlightpdf` module.

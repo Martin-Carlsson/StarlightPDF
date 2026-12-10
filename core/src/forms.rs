@@ -51,6 +51,12 @@ pub enum DataScope {
     Fields,
 }
 
+names!(DataScope {
+    All,
+    Annotations,
+    Fields
+});
+
 /// Options for [`Field::delete`].
 #[derive(Clone, Copy, Debug, Default)]
 #[non_exhaustive]
@@ -70,6 +76,13 @@ pub enum ExchangeFormat {
     /// XML.
     Xml,
 }
+
+names!(ExchangeFormat {
+    Fdf,
+    Json,
+    Xfdf,
+    Xml
+});
 
 /// Options for [`Document::export_data`](crate::document::Document::export_data).
 #[derive(Clone, Debug, Default)]
@@ -195,6 +208,16 @@ pub enum FieldKind {
     #[default]
     Text,
 }
+
+names!(FieldKind {
+    Button,
+    Checkbox,
+    Dropdown,
+    List,
+    Radio,
+    Signature,
+    Text
+});
 
 /// A document's form fields.
 #[derive(Clone, Debug)]
