@@ -2282,7 +2282,8 @@ class Conformance(unittest.TestCase):
 
     def test_redaction_leaving_secret_outside_marks_fails(self) -> None:
         """A redaction missing a SECRET word fails (12.5.6.23)."""
-        case = "redact_bytes\ttests/corpus/redact/text-embedded.pdf\tmarks=0@10,10,20,20"
+        pdf = "tests/corpus/redact/text-embedded.pdf"
+        case = f"redact_bytes\t{pdf}\tmarks=0@10,10,20,20"
         read = "read=text\tbytes=53454352455442"
         self.assertSetEqual(
             failures([("s.tsv", f"{case}\t{read}\tpresent\n")]),
