@@ -117,6 +117,7 @@ impl Page {
         data: Option<&Source>,
         options: &AddAnnotationOptions,
     ) -> Result<Annotation, PdfError> {
+        self.overlay.ensure_open("Page::add_annotation")?;
         annotations::add(self.id, (&self.store, &self.overlay), data, options)
     }
 
@@ -138,6 +139,7 @@ impl Page {
     ///
     /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
     pub fn annotations(&self) -> Result<Annotations, PdfError> {
+        self.overlay.ensure_open("Page::annotations")?;
         annotations::list(self.id, (&self.store, &self.overlay))
     }
 
@@ -162,7 +164,10 @@ impl Page {
     ///
     /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     pub fn boundary(&self, options: &BoundaryOptions) -> Result<Rect, PdfError> {
-        let objects = self.store.objects("Page::boundary");
+        /// The operation.
+        const BOUNDARY: &str = "Page::boundary";
+        self.overlay.ensure_open(BOUNDARY)?;
+        let objects = self.store.objects(BOUNDARY);
         let media = if let Some(found) = self.rectangle(objects, b"MediaBox", true)? {
             found
         } else {
@@ -410,22 +415,25 @@ impl Page {
     ) -> Result<(), PdfError> {
         /// The operation.
         const RENDER: &str = "Page::render";
+        let open = self.overlay.ensure_open(RENDER);
         #[cfg(feature = "rendering")]
-        let result = render::page(
-            &Subject {
-                id: self.id,
-                overlay: &self.overlay,
-                store: &self.store,
-            },
-            sink,
-            progress,
-            options,
-        );
+        let result = open.and_then(|()| {
+            render::page(
+                &Subject {
+                    id: self.id,
+                    overlay: &self.overlay,
+                    store: &self.store,
+                },
+                sink,
+                progress,
+                options,
+            )
+        });
         #[cfg(not(feature = "rendering"))]
         let result = {
             let _: Option<&dyn Progress> = progress;
             let _: &RenderOptions = options;
-            Err(PdfError::new(ErrorCode::CapabilityMissing, RENDER))
+            open.and_then(|()| Err(PdfError::new(ErrorCode::CapabilityMissing, RENDER)))
         };
         sink.finish(result, RENDER)
     }
@@ -449,7 +457,10 @@ impl Page {
     ///
     /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     pub fn rotation(&self) -> Result<u16, PdfError> {
-        let objects = self.store.objects("Page::rotation");
+        /// The operation.
+        const ROTATION: &str = "Page::rotation";
+        self.overlay.ensure_open(ROTATION)?;
+        let objects = self.store.objects(ROTATION);
         let rotate = if self.overlay.is_changed() {
             held(objects, &self.overlay, self.id, b"Rotate", true)?.map(|found| match found {
                 Object::Integer(value) => Some(value),

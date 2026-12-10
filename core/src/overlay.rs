@@ -5,6 +5,7 @@ use alloc::sync::Arc;
 use core::fmt::Debug;
 use core::mem::replace;
 use core::ops::Deref;
+use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::object_stream::Sequences;
@@ -73,6 +74,8 @@ pub(crate) enum Object {
 /// Changed and added objects over a source.
 #[derive(Debug, Default)]
 pub(crate) struct Overlay {
+    /// Whether the document was closed.
+    closed: AtomicBool,
     /// The state.
     edits: Mutex<Edits>,
     /// What objects look like through this overlay, when not as stored.
@@ -249,6 +252,11 @@ impl Overlay {
         })
     }
 
+    /// Marks the document closed, for [`Self::ensure_open`].
+    pub(crate) fn close(&self) {
+        self.closed.store(true, Ordering::Release);
+    }
+
     /// `value`, followed through references, also to references; a cycle or a chain longer
     /// than the depth limit is [`ErrorCode::LimitExceeded`] (ISO 32000-2:2020, 7.3.10).
     pub(crate) fn direct(&self, objects: Objects<'_>, value: Object) -> Result<Object, PdfError> {
@@ -357,6 +365,15 @@ impl Overlay {
         Err(PdfError::unended(objects.operation()))
     }
 
+    /// Fails with [`ErrorCode::DocumentClosed`] once closed.
+    pub(crate) fn ensure_open(&self, operation: &'static str) -> Result<(), PdfError> {
+        if self.closed.load(Ordering::Acquire) {
+            Err(PdfError::new(ErrorCode::DocumentClosed, operation))
+        } else {
+            Ok(())
+        }
+    }
+
     /// The value of `key` of `object`, resolved; null when missing.
     pub(crate) fn entry(
         &self,
@@ -420,6 +437,7 @@ impl Overlay {
     /// An overlay whose first added object gets `next`.
     pub(crate) fn new(next: u32) -> Self {
         Self {
+            closed: AtomicBool::new(false),
             edits: Mutex::new(Edits {
                 next: next.max(1),
                 ..Edits::default()

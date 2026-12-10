@@ -333,16 +333,15 @@ struct Annotation(annotations::Annotation);
 #[pymethods]
 impl Annotation {
     /// Removes the annotation and its popup from the page.
-    fn delete(&self) -> PyResult<()> {
-        self.0
-            .delete(&DeleteAnnotationOptions::default())
+    fn delete(&self, py: Python<'_>) -> PyResult<()> {
+        py.detach(|| self.0.delete(&DeleteAnnotationOptions::default()))
             .map_err(|error| to_py(&error))
     }
 
     /// Its kind, place, colour and quadrilaterals.
     #[getter]
-    fn info(&self) -> PyResult<AnnotationInfo> {
-        let found = self.0.info().map_err(|error| to_py(&error))?;
+    fn info(&self, py: Python<'_>) -> PyResult<AnnotationInfo> {
+        let found = py.detach(|| self.0.info()).map_err(|error| to_py(&error))?;
         Ok(AnnotationInfo {
             color: found.color,
             height: found.height,
@@ -385,6 +384,7 @@ impl Page {
     #[pyo3(signature = (data, **keywords))]
     fn add_annotation(
         &self,
+        py: Python<'_>,
         data: Option<&Source>,
         keywords: Option<Bound<'_, PyDict>>,
     ) -> PyResult<Annotation> {
@@ -400,28 +400,25 @@ impl Page {
         options.width = given.get("width", 0.0_f64)?;
         options.x = given.get("x", 0.0_f64)?;
         options.y = given.get("y", 0.0_f64)?;
-        self.0
-            .add_annotation(data.map(|each| &each.0), &options)
+        py.detach(|| self.0.add_annotation(data.map(|each| &each.0), &options))
             .map(Annotation)
             .map_err(|error| to_py(&error))
     }
 
     /// The annotations, links included.
     #[getter]
-    fn annotations(&self) -> PyResult<Annotations> {
-        self.0
-            .annotations()
+    fn annotations(&self, py: Python<'_>) -> PyResult<Annotations> {
+        py.detach(|| self.0.annotations())
             .map(Annotations)
             .map_err(|error| to_py(&error))
     }
 
     /// The boundary `kind`: `"Art"`, `"Bleed"`, `"Crop"`, `"Media"` or `"Trim"`.
     #[pyo3(signature = (*, kind = "Crop"))]
-    fn boundary(&self, kind: &str) -> PyResult<Rect> {
+    fn boundary(&self, py: Python<'_>, kind: &str) -> PyResult<Rect> {
         let mut options = BoundaryOptions::default();
         options.kind = value(kind)?;
-        self.0
-            .boundary(&options)
+        py.detach(|| self.0.boundary(&options))
             .map(|rect| Rect {
                 height: rect.height,
                 width: rect.width,
@@ -436,6 +433,7 @@ impl Page {
     #[pyo3(signature = (image, mask = None, layer = None, **keywords))]
     fn draw_image(
         &self,
+        py: Python<'_>,
         image: &Source,
         mask: Option<&Source>,
         layer: Option<&Bound<'_, PyNone>>,
@@ -467,9 +465,11 @@ impl Page {
         options.width = given.get("width", None)?;
         options.x = given.get("x", 0.0_f64)?;
         options.y = given.get("y", 0.0_f64)?;
-        self.0
-            .draw_image(&image.0, mask.map(|each| &each.0), None, &options)
-            .map_err(|error| to_py(&error))
+        py.detach(|| {
+            self.0
+                .draw_image(&image.0, mask.map(|each| &each.0), None, &options)
+        })
+        .map_err(|error| to_py(&error))
     }
 
     /// Writes the page as displayed to `sink` as an image; `progress(done, total)`, a `total` of 0
@@ -478,6 +478,7 @@ impl Page {
     #[pyo3(signature = (sink, progress = None, **keywords))]
     fn render(
         &self,
+        py: Python<'_>,
         sink: &Sink,
         progress: Option<Py<PyAny>>,
         keywords: Option<Bound<'_, PyDict>>,
@@ -528,18 +529,21 @@ impl Page {
             ));
         }
         let callback = progress.map(Callback::new);
-        let result = self.0.render(
-            &sink.sink,
-            callback.as_ref().map::<&dyn Progress, _>(|each| each),
-            &options,
-        );
+        let result = py.detach(|| {
+            self.0.render(
+                &sink.sink,
+                callback.as_ref().map::<&dyn Progress, _>(|each| each),
+                &options,
+            )
+        });
         checked(result, &[callback.as_ref(), sink.callback.as_deref()])
     }
 
     /// The rotation in degrees clockwise: 0, 90, 180 or 270.
     #[getter]
-    fn rotation(&self) -> PyResult<u16> {
-        self.0.rotation().map_err(|error| to_py(&error))
+    fn rotation(&self, py: Python<'_>) -> PyResult<u16> {
+        py.detach(|| self.0.rotation())
+            .map_err(|error| to_py(&error))
     }
 }
 
@@ -657,9 +661,8 @@ impl Documents {
     }
 
     /// The next document.
-    fn __next__(&self) -> PyResult<Option<Document>> {
-        self.0
-            .next()
+    fn __next__(&self, py: Python<'_>) -> PyResult<Option<Document>> {
+        py.detach(|| self.0.next())
             .map(|found| found.map(|document| Document { document }))
             .map_err(|error| to_py(&error))
     }
@@ -679,51 +682,64 @@ impl Document {
     #[pyo3(signature = (progress = None, *, pages = None))]
     fn apply_redactions(
         &self,
+        py: Python<'_>,
         progress: Option<Py<PyAny>>,
         pages: Option<Vec<u32>>,
     ) -> PyResult<()> {
         let mut options = ApplyRedactionsOptions::default();
         options.pages = pages;
         let callback = progress.map(Callback::new);
-        let result = self.document.apply_redactions(
-            callback.as_ref().map::<&dyn Progress, _>(|each| each),
-            &options,
-        );
+        let result = py.detach(|| {
+            self.document.apply_redactions(
+                callback.as_ref().map::<&dyn Progress, _>(|each| each),
+                &options,
+            )
+        });
         checked(result, &[callback.as_ref()])
     }
 
     /// The catalog's id.
     #[getter]
-    fn catalog(&self) -> PyResult<ObjectId> {
-        self.document
-            .catalog()
+    fn catalog(&self, py: Python<'_>) -> PyResult<ObjectId> {
+        py.detach(|| self.document.catalog())
             .map(ObjectId)
+            .map_err(|error| to_py(&error))
+    }
+
+    /// Closes the document: later calls on it and its pages fail `DocumentClosed`.
+    fn close(&self, py: Python<'_>) -> PyResult<()> {
+        py.detach(|| self.document.close(&document::CloseOptions::default()))
             .map_err(|error| to_py(&error))
     }
 
     /// An empty document; `version` is `(major, minor)`, `None` 2.0.
     #[staticmethod]
     #[pyo3(signature = (policy = None, *, version = None))]
-    fn create(policy: Option<&ResourcePolicy>, version: Option<(u8, u8)>) -> PyResult<Self> {
+    fn create(
+        py: Python<'_>,
+        policy: Option<&ResourcePolicy>,
+        version: Option<(u8, u8)>,
+    ) -> PyResult<Self> {
         let mut options = CreateOptions::default();
         options.version = version.map(to_version);
-        document::Document::create(policy.map(|given| &given.0), &options)
+        py.detach(|| document::Document::create(policy.map(|given| &given.0), &options))
             .map(|document| Self { document })
             .map_err(|error| to_py(&error))
     }
 
     /// The number of warnings beyond the policy's limit, not kept.
     #[getter]
-    fn dropped_warnings(&self) -> PyResult<u64> {
-        self.document
-            .dropped_warnings()
+    fn dropped_warnings(&self, py: Python<'_>) -> PyResult<u64> {
+        py.detach(|| self.document.dropped_warnings())
             .map_err(|error| to_py(&error))
     }
 
     /// How the document is protected.
     #[getter]
-    fn encryption(&self) -> PyResult<Encryption> {
-        let found = self.document.encryption().map_err(|error| to_py(&error))?;
+    fn encryption(&self, py: Python<'_>) -> PyResult<Encryption> {
+        let found = py
+            .detach(|| self.document.encryption())
+            .map_err(|error| to_py(&error))?;
         Ok(Encryption {
             certificate: found.certificate,
             cipher: found.cipher.name(),
@@ -737,9 +753,8 @@ impl Document {
 
     /// The document information dictionary.
     #[getter]
-    fn info_dictionary(&self) -> PyResult<InfoDictionary> {
-        self.document
-            .info_dictionary()
+    fn info_dictionary(&self, py: Python<'_>) -> PyResult<InfoDictionary> {
+        py.detach(|| self.document.info_dictionary())
             .map(|found| InfoDictionary {
                 author: found.author,
                 created: found.created,
@@ -757,6 +772,7 @@ impl Document {
     #[pyo3(signature = (*, width = None, height = None, index = None))]
     fn insert_blank_page(
         &self,
+        py: Python<'_>,
         width: Option<f64>,
         height: Option<f64>,
         index: Option<u32>,
@@ -765,19 +781,17 @@ impl Document {
         options.height = height;
         options.index = index;
         options.width = width;
-        self.document
-            .insert_blank_page(&options)
+        py.detach(|| self.document.insert_blank_page(&options))
             .map(Page)
             .map_err(|error| to_py(&error))
     }
 
     /// The object `object_id` as PDF syntax; a stream's dictionary only.
     #[pyo3(signature = (object_id, /))]
-    fn object(&self, object_id: &ObjectId) -> PyResult<String> {
+    fn object(&self, py: Python<'_>, object_id: &ObjectId) -> PyResult<String> {
         let mut options = ObjectOptions::default();
         options.id = object_id.0;
-        self.document
-            .object(&options)
+        py.detach(|| self.document.object(&options))
             .map_err(|error| to_py(&error))
     }
 
@@ -785,6 +799,7 @@ impl Document {
     #[staticmethod]
     #[pyo3(signature = (source, policy = None, *, strict = false, password = ""))]
     fn open(
+        py: Python<'_>,
         source: &Source,
         policy: Option<&ResourcePolicy>,
         strict: bool,
@@ -793,32 +808,33 @@ impl Document {
         let mut options = OpenOptions::default();
         password.clone_into(&mut options.password);
         options.strict = strict;
-        document::Document::open(&source.0, policy.map(|given| &given.0), &options)
+        py.detach(|| document::Document::open(&source.0, policy.map(|given| &given.0), &options))
             .map(|document| Self { document })
             .map_err(|error| to_py(&error))
     }
 
     /// The page at `index`, from 0.
     #[pyo3(signature = (*, index))]
-    fn page(&self, index: u32) -> PyResult<Page> {
+    fn page(&self, py: Python<'_>, index: u32) -> PyResult<Page> {
         let mut options = PageOptions::default();
         options.index = index;
-        self.document
-            .page(&options)
+        py.detach(|| self.document.page(&options))
             .map(Page)
             .map_err(|error| to_py(&error))
     }
 
     /// The number of pages.
     #[getter]
-    fn page_count(&self) -> PyResult<u32> {
-        self.document.page_count().map_err(|error| to_py(&error))
+    fn page_count(&self, py: Python<'_>) -> PyResult<u32> {
+        py.detach(|| self.document.page_count())
+            .map_err(|error| to_py(&error))
     }
 
     /// Writes the document to `sink`; `progress(done, total)` returns false to cancel.
     #[pyo3(signature = (sink, progress = None, **keywords))]
     fn save(
         &self,
+        py: Python<'_>,
         sink: &Sink,
         progress: Option<Py<PyAny>>,
         keywords: Option<Bound<'_, PyDict>>,
@@ -870,11 +886,13 @@ impl Document {
             .get::<Option<(u8, u8)>>("version", None)?
             .map(to_version);
         let callback = progress.map(Callback::new);
-        let result = self.document.save(
-            &sink.sink,
-            callback.as_ref().map::<&dyn Progress, _>(|each| each),
-            &options,
-        );
+        let result = py.detach(|| {
+            self.document.save(
+                &sink.sink,
+                callback.as_ref().map::<&dyn Progress, _>(|each| each),
+                &options,
+            )
+        });
         checked(result, &[callback.as_ref(), sink.callback.as_deref()]).map(|report| SaveReport {
             broken_signatures: report.broken_signatures,
             length: report.length,
@@ -883,7 +901,11 @@ impl Document {
 
     /// Sets the entries given; `None` keeps an entry, empty removes it.
     #[pyo3(signature = (**entries))]
-    fn set_info_dictionary(&self, entries: Option<Bound<'_, PyDict>>) -> PyResult<()> {
+    fn set_info_dictionary(
+        &self,
+        py: Python<'_>,
+        entries: Option<Bound<'_, PyDict>>,
+    ) -> PyResult<()> {
         let given = Keywords::new(
             entries,
             &[
@@ -900,8 +922,7 @@ impl Document {
         options.producer = given.get("producer", None)?;
         options.subject = given.get("subject", None)?;
         options.title = given.get("title", None)?;
-        self.document
-            .set_info_dictionary(&options)
+        py.detach(|| self.document.set_info_dictionary(&options))
             .map_err(|error| to_py(&error))
     }
 
@@ -910,6 +931,7 @@ impl Document {
     #[pyo3(signature = (*, by = "Pages", count = 0, starts = Vec::new(), allow_loss = false))]
     fn split(
         &self,
+        py: Python<'_>,
         by: &str,
         count: u32,
         starts: Vec<u32>,
@@ -920,29 +942,33 @@ impl Document {
         options.by = value(by)?;
         options.count = count;
         options.starts = starts;
-        self.document
-            .split(&options)
+        py.detach(|| self.document.split(&options))
             .map(Documents)
             .map_err(|error| to_py(&error))
     }
 
     /// Writes stream `object_id`'s stored bytes to `sink`, or with `decode` its decoded data.
     #[pyo3(signature = (sink, object_id, /, *, decode = false))]
-    fn stream_data(&self, sink: &Sink, object_id: &ObjectId, decode: bool) -> PyResult<()> {
+    fn stream_data(
+        &self,
+        py: Python<'_>,
+        sink: &Sink,
+        object_id: &ObjectId,
+        decode: bool,
+    ) -> PyResult<()> {
         let mut options = StreamDataOptions::default();
         options.decode = decode;
         options.id = object_id.0;
         checked(
-            self.document.stream_data(&sink.sink, &options),
+            py.detach(|| self.document.stream_data(&sink.sink, &options)),
             &[sink.callback.as_deref()],
         )
     }
 
     /// The warnings kept, at most the policy's limit.
     #[getter]
-    fn warnings(&self) -> PyResult<Deviations> {
-        self.document
-            .warnings()
+    fn warnings(&self, py: Python<'_>) -> PyResult<Deviations> {
+        py.detach(|| self.document.warnings())
             .map(Deviations)
             .map_err(|error| to_py(&error))
     }

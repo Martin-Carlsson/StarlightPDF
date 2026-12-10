@@ -78,8 +78,11 @@ impl Annotation {
     ///
     /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Busy`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
     pub fn delete(&self, options: &DeleteAnnotationOptions) -> Result<(), PdfError> {
+        /// The operation.
+        const DELETE: &str = "Annotation::delete";
         let _: &DeleteAnnotationOptions = options;
-        let objects = self.store.objects("Annotation::delete");
+        self.overlay.ensure_open(DELETE)?;
+        let objects = self.store.objects(DELETE);
         let (mut page, mut annots, at) = self.listed(objects)?;
         let removed = self.overlay.direct(objects, annots.remove(at))?;
         if let Some(Object::Reference(popup)) = removed.get(b"Popup") {
@@ -97,7 +100,10 @@ impl Annotation {
     ///
     /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
     pub fn info(&self) -> Result<AnnotationInfo, PdfError> {
-        let objects = self.store.objects("Annotation::info");
+        /// The operation.
+        const INFO: &str = "Annotation::info";
+        self.overlay.ensure_open(INFO)?;
+        let objects = self.store.objects(INFO);
         let overlay = &*self.overlay;
         let (page, annots, at) = self.listed(objects)?;
         let annotation =

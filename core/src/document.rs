@@ -463,6 +463,7 @@ impl Document {
     ) -> Result<(), PdfError> {
         /// The operation.
         const APPLY: &str = "Document::apply_redactions";
+        self.overlay.ensure_open(APPLY)?;
         let count = self.page_count()?;
         let pages = options.pages.as_deref();
         if pages.is_some_and(|listed| listed.iter().any(|index| *index >= count)) {
@@ -552,7 +553,10 @@ impl Document {
     ///
     /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
     pub fn catalog(&self) -> Result<ObjectId, PdfError> {
-        let objects = self.store.objects("Document::catalog");
+        /// The operation.
+        const CATALOG: &str = "Document::catalog";
+        self.overlay.ensure_open(CATALOG)?;
+        let objects = self.store.objects(CATALOG);
         if !self.overlay.is_changed() {
             return objects.catalog();
         }
@@ -566,16 +570,17 @@ impl Document {
         }
     }
 
-    /// Discards unsaved changes, releases the source and invalidates handles; never writes.
-    ///
-    /// Not implemented: fails with [`ErrorCode::NotImplemented`].
+    /// Invalidates the document, its clones, pages and annotations: each later call fails with
+    /// [`ErrorCode::DocumentClosed`], one already running finishes; never writes. Its changes and
+    /// source are freed with the last handle. Closing again does nothing.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`].
+    /// None.
     pub fn close(&self, options: &CloseOptions) -> Result<(), PdfError> {
         let _: &CloseOptions = options;
-        Err(PdfError::new(ErrorCode::NotImplemented, "Document::close"))
+        self.overlay.close();
+        Ok(())
     }
 
     /// The collection settings; `view` is `None` for a plain document.
@@ -730,6 +735,7 @@ impl Document {
     ///
     /// [`ErrorCode::DocumentClosed`].
     pub fn dropped_warnings(&self) -> Result<u64, PdfError> {
+        self.overlay.ensure_open("Document::dropped_warnings")?;
         Ok(self.store.dropped_warnings())
     }
 
@@ -754,6 +760,7 @@ impl Document {
     ///
     /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`].
     pub fn encryption(&self) -> Result<Encryption, PdfError> {
+        self.overlay.ensure_open("Document::encryption")?;
         Ok(self.store.encryption())
     }
 
@@ -923,7 +930,10 @@ impl Document {
     ///
     /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
     pub fn info_dictionary(&self) -> Result<InfoDictionary, PdfError> {
-        let objects = self.store.objects("Document::info_dictionary");
+        /// The operation.
+        const INFO: &str = "Document::info_dictionary";
+        self.overlay.ensure_open(INFO)?;
+        let objects = self.store.objects(INFO);
         let info = self.info(objects)?.2;
         let mut values = Vec::new();
         for (key, date) in INFO_KEYS {
@@ -964,6 +974,7 @@ impl Document {
     pub fn insert_blank_page(&self, options: &InsertBlankPageOptions) -> Result<Page, PdfError> {
         /// The operation.
         const INSERT: &str = "Document::insert_blank_page";
+        self.overlay.ensure_open(INSERT)?;
         let invalid = || PdfError::new(ErrorCode::InvalidArgument, INSERT);
         let [width, height] = [(options.width, A4[0]), (options.height, A4[1])]
             .map(|(given, default)| given.unwrap_or(default));
@@ -1114,7 +1125,10 @@ impl Document {
     ///
     /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     pub fn object(&self, options: &ObjectOptions) -> Result<String, PdfError> {
-        let objects = self.store.objects("Document::object");
+        /// The operation.
+        const OBJECT: &str = "Document::object";
+        self.overlay.ensure_open(OBJECT)?;
+        let objects = self.store.objects(OBJECT);
         let id = options.id;
         let Some((generation, found)) = self.overlay.get(objects, id.number)? else {
             return objects.object(id);
@@ -1194,6 +1208,7 @@ impl Document {
     ///
     /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     pub fn page(&self, options: &PageOptions) -> Result<Page, PdfError> {
+        self.overlay.ensure_open("Document::page")?;
         page::find(&self.store, &self.overlay, options.index)
     }
 
@@ -1201,9 +1216,12 @@ impl Document {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
+    /// [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     pub fn page_count(&self) -> Result<u32, PdfError> {
-        let objects = self.store.objects("Document::page_count");
+        /// The operation.
+        const COUNT: &str = "Document::page_count";
+        self.overlay.ensure_open(COUNT)?;
+        let objects = self.store.objects(COUNT);
         let overlay = &*self.overlay;
         let count = if overlay.is_changed() {
             let trailer = Object::Dictionary(overlay.trailer(objects)?);
@@ -1403,7 +1421,9 @@ impl Document {
         // Told no less done than before, by the passes before the rewrite too.
         let onward = progress.map(writer::Onward::new);
         let told = onward.as_ref().map(|found| -> &dyn Progress { found });
-        let result = if options
+        let result = if let Err(error) = self.overlay.ensure_open(SAVE) {
+            Err(error)
+        } else if options
             .image_quality
             .is_some_and(|quality| !(1..=100).contains(&quality))
             || options.image_resolution == Some(0)
@@ -1532,6 +1552,7 @@ impl Document {
     pub fn set_info_dictionary(&self, options: &SetInfoDictionaryOptions) -> Result<(), PdfError> {
         /// The operation.
         const SET: &str = "Document::set_info_dictionary";
+        self.overlay.ensure_open(SET)?;
         let given = [
             &options.author,
             &options.created,
@@ -1767,6 +1788,7 @@ impl Document {
     pub fn split(&self, options: &SplitOptions) -> Result<Documents, PdfError> {
         /// The operation.
         const SPLIT: &str = "Document::split";
+        self.overlay.ensure_open(SPLIT)?;
         let invalid = || PdfError::new(ErrorCode::InvalidArgument, SPLIT);
         let (count, starts) = match options.by {
             SplitBy::Pages if options.count == 0 => return Err(invalid()),
@@ -1841,7 +1863,11 @@ impl Document {
         const STREAM_DATA: &str = "Document::stream_data";
         let objects = self.store.objects(STREAM_DATA);
         let id = options.id;
-        let written = match self.overlay.get(objects, id.number) {
+        let written = match self
+            .overlay
+            .ensure_open(STREAM_DATA)
+            .and_then(|()| self.overlay.get(objects, id.number))
+        {
             Err(error) => Err(error),
             Ok(None) => stream::write(objects, id, options.decode, sink),
             Ok(Some((generation, Object::Stream(entries, data))))
@@ -1913,7 +1939,10 @@ impl Document {
     ///
     /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
     pub fn version(&self) -> Result<Version, PdfError> {
-        let objects = self.store.objects("Document::version");
+        /// The operation.
+        const VERSION: &str = "Document::version";
+        self.overlay.ensure_open(VERSION)?;
+        let objects = self.store.objects(VERSION);
         let header = objects.version();
         let trailer = Object::Dictionary(self.overlay.trailer(objects)?);
         let Some(Object::Reference(root)) = trailer.take(b"Root") else {
@@ -1963,6 +1992,7 @@ impl Document {
     ///
     /// [`ErrorCode::DocumentClosed`].
     pub fn warnings(&self) -> Result<Deviations, PdfError> {
+        self.overlay.ensure_open("Document::warnings")?;
         Ok(Deviations::new(self.store.warnings()))
     }
 
@@ -2015,6 +2045,7 @@ impl Documents {
     pub fn next(&self) -> Result<Option<Document>, PdfError> {
         // Held until the part is made, so a failed part is not skipped.
         let mut parts = self.parts.lock().unwrap_or_else(PoisonError::into_inner);
+        parts.source.overlay.ensure_open("Documents::next")?;
         parts.reading.fresh("Documents::next")?;
         let Some(range) = parts.range() else {
             return Ok(None);
