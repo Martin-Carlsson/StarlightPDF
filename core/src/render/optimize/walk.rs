@@ -135,7 +135,7 @@ pub(super) struct Keys {
 
 /// A page's content streams as its walk reads them.
 struct Listed<'page> {
-    /// Where the page's first operation begins.
+    /// Where the page's first operation run begins (7.8.2).
     first: Option<u64>,
     /// Where the operation looked up last begins, and the place of the stream that holds it.
     found: Option<(u64, usize)>,
@@ -656,14 +656,14 @@ impl Listed<'_> {
     }
 
     /// Tells `visit` of each stream not told that the content read reaches before `reached`,
-    /// the operation from `begun` in progress there, `ops` before it, under the saved states
-    /// `saved` (7.8.2).
+    /// the operation from `begun` in progress there, run where `runs`, `ops` before it, under
+    /// the saved states `saved` (7.8.2).
     fn tell<V>(
         &mut self,
         run: &Run<'_, '_>,
         visit: &mut V,
         saved: &[State],
-        (begun, reached, ops): (u64, u64, usize),
+        (begun, reached, ops, runs): (u64, u64, usize, bool),
     ) -> Result<(), PdfError>
     where
         V: Visit,
@@ -673,7 +673,12 @@ impl Listed<'_> {
             let spans = &track.borrow().spans;
             spans.get(place)?.first().copied()
         };
-        let opening = *self.first.get_or_insert(begun);
+        // Those up to the first operation run begin with the colours content begins with.
+        let opening = if runs {
+            *self.first.get_or_insert(begun)
+        } else {
+            self.first.unwrap_or(u64::MAX)
+        };
         loop {
             let Some(start) = first(self.told).filter(|found| *found < reached) else {
                 return Ok(());
@@ -1628,7 +1633,8 @@ where
                 Some(None) => u64::MAX,
                 Some(Some(_)) | None => operations.input().position(),
             };
-            page.tell(run, visit, &frame.saved, (begun, reached, ops))?;
+            let runs = matches!(next, Some(Some(_)));
+            page.tell(run, visit, &frame.saved, (begun, reached, ops, runs))?;
         }
         let name = match next {
             Some(Some(name)) => name,
@@ -1656,7 +1662,7 @@ where
         if let Some(page) = listed.as_mut() {
             // An inline image's data may reach streams after.
             let after = operations.input().position();
-            page.tell(run, visit, &frame.saved, (begun, after, ops))?;
+            page.tell(run, visit, &frame.saved, (begun, after, ops, true))?;
             let long = name.bytes() != b"BI" && after.saturating_sub(begun) > LONGEST;
             visit.spanned(Some(page.spanned((begun, after), (long, true))));
         }

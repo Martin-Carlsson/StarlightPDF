@@ -1257,6 +1257,10 @@ render_file	tests/corpus/optimize/gray-split-malformed.pdf	saved	color_space=Gra
 #   its end, in the third, and past an array, then a string, open over 140,000 bytes, a page each; a fill after it
 render_bytes	tests/corpus/optimize/gray-across-malformed.pdf	saved	color_space=Gray	grey~2
 render_file	tests/corpus/optimize/gray-across-malformed.pdf	saved	color_space=Gray	grey~2
+# 7.8.2, 8.6.5.6, 10.4.2.2: and where it begins the content and ends a stream before the first operation run, which
+#   fills in the initial colour, red through the page's DefaultGray, then in blue
+render_bytes	tests/corpus/optimize/gray-across-opening.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-across-opening.pdf	saved	color_space=Gray	grey~2
 # 12.5.2, 12.7.4.3, 10.4.2.2: color_space=Gray turns grey gray-annotation-references.pdf's annotations, their colours
 #   given by reference
 render_bytes	tests/corpus/optimize/gray-annotation-references.pdf	saved	color_space=Gray	grey~2
