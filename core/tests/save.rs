@@ -1297,6 +1297,35 @@ fn a_mesh_greyed_along_a_line_names_its_function_once() -> Result<(), String> {
     ensure(file.get(&mesh, "Function") != Value::Null, "no grey function")
 }
 
+/// A Gray save at 16 pixels an inch of an RGB image of 64 x 64 drawn over 1 in on 2 pages, the
+/// second under a CalRGB `DefaultRGB`, writes each image it holds, the one that page draws grey
+/// otherwise too, at 16 x 16 (ISO 32000-2:2020, 8.6.5.6, 8.9.5.1, 10.4.2.2).
+#[cfg(feature = "rendering")]
+#[test]
+fn every_grey_image_is_downsampled() -> Result<(), String> {
+    let document = open(&corpus("optimize/images-gray-copy.pdf"))?;
+    let mut options = SaveOptions::default();
+    options.color_space = Some(starlightpdf::rendering::ColorSpace::Gray);
+    options.image_resolution = Some(16);
+    let sink = Sink::in_memory(&MemorySinkOptions::default()).map_err(|error| failure(&error))?;
+    let _report = document
+        .save(&sink, None, &options)
+        .map_err(|error| failure(&error))?;
+    let file = parse(&sink.take_bytes().map_err(|error| failure(&error))?)?;
+    let sizes: Vec<[Value; 2]> = file
+        .objects
+        .values()
+        .filter_map(|object| object.value.dictionary())
+        .filter(|entries| file.get(entries, "Subtype") == name("Image"))
+        .map(|entries| [file.get(&entries, "Width"), file.get(&entries, "Height")])
+        .collect();
+    ensure(sizes.len() == 2, "not an image for each page")?;
+    ensure(
+        sizes.iter().all(|size| *size == [number("16"), number("16")]),
+        "an image is not 16 x 16",
+    )
+}
+
 /// An Info added to a file whose trailer `Size` is below its objects' numbers takes no number in
 /// use: the page stays a page (ISO 32000-2:2020, 7.5.4, 7.5.5, 14.3.3).
 #[test]
