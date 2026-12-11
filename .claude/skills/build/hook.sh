@@ -2,7 +2,7 @@
 # Hooks for the build skill. Usage: hook.sh stop|tool|prompt|check|reviewed|tree|ci|ready|next|start N|merge|copy|unneeded CMD
 # stop: refuse until every check passes on the current files, a clean review of them is recorded, a PR is recorded, its CI is green but for a code scanning alert, a comment is recorded and merge has run on the current head and, for the first three heads behind main, found it up to date.
 #       Gives way once after 30 refusals with no check run in between.
-#       Passes, uncounted, while its input lists a running or pending subagent, and while paused.
+#       Passes, uncounted, while its input lists a running or pending subagent or a subagent's running shell, and while paused.
 # 72 hours without the user pause the build: the state reads status: paused.
 # tool: refuse tool calls while paused, Bash calls running gh pr merge or hook.sh prompt, and gh pr create or new until check all passed on the current files.
 # prompt: on a user prompt (UserPromptSubmit JSON on stdin; a task notification is not one), restart the clock and end a pause.
@@ -658,19 +658,29 @@ fi
 case ${input} in
   *'"background_tasks"'*)
     # Strings are paired first (control characters never occur raw in JSON), then
-    # keywords are kept and the rest blanked, so no text can split an entry.
+    # keywords and ids are kept and the rest blanked, so no text can split an entry.
     o=$(printf '\001')
     c=$(printf '\002')
-    b=$(printf '%s\n' "${input}" | LC_ALL=C sed -E "
-      s/\"(([^\"\\\\]|\\\\.)*)\"/${o}\\1${c}/g
-      s/${o}(background_tasks|type|subagent|status|running|pending)${c}/@\\1@/g
+    p=$(printf '%s\n' "${input}" | LC_ALL=C sed -E "s/\"(([^\"\\\\]|\\\\.)*)\"/${o}\\1${c}/g") || p=
+    b=$(printf '%s\n' "${p}" | LC_ALL=C sed -E "
+      s/${o}id${c}[[:space:]]*:[[:space:]]*${o}([A-Za-z0-9_-]+)${c}/@id@:%\\1%/g
+      s/${o}(background_tasks|type|subagent|shell|status|running|pending)${c}/@\\1@/g
       s/${o}[^${c}]*${c}/\"\"/g") || b=
     case ${b} in
       *@background_tasks@*)
         b=${b#*@background_tasks@}
-        if printf '%s\n' "${b%%]*}" | tr '}' '\n' |
+        e=$(printf '%s\n' "${b%%]*}" | tr '}' '\n')
+        if printf '%s\n' "${e}" |
           grep '@type@[[:space:]]*:[[:space:]]*@subagent@' |
           grep -Eq '@status@[[:space:]]*:[[:space:]]*@(running|pending)@'; then
+          exit 0
+        fi
+        # A running shell whose id a subagent's transcript holds.
+        t=$(printf '%s\n' "${p}" | LC_ALL=C sed -nE "s/.*${o}transcript_path${c}[[:space:]]*:[[:space:]]*${o}([^${c}\\\\]+)${c}.*/\\1/p")
+        ids=$(printf '%s\n' "${e}" | grep '@type@[[:space:]]*:[[:space:]]*@shell@' |
+          grep '@status@[[:space:]]*:[[:space:]]*@running@' | sed -n 's/.*@id@:%\([A-Za-z0-9_-]*\)%.*/\1/p')
+        if [ -n "${t}" ] && [ -n "${ids}" ] &&
+          grep -qsF -e "${ids}" -- "${t%.jsonl}/subagents"/agent-*.jsonl; then
           exit 0
         fi
         ;;
