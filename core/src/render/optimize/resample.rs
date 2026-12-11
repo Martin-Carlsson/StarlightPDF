@@ -463,6 +463,21 @@ where
         PdfError::new(ErrorCode::LimitExceeded, self.objects.operation())
     }
 
+    /// The length of its data coded as `coding`, its rows read from `spool` as [`Self::resized`]
+    /// does.
+    fn measured(&self, spool: Option<&[u8]>, coding: Coding) -> Result<u64, PdfError> {
+        let mut total = 0_u64;
+        let mut count = |bytes: &[u8]| {
+            total = total.saturating_add(size(bytes.len()));
+            Ok(())
+        };
+        let mut code = coder(self.objects, self.shape(coding), self.to, &mut count)?;
+        self.resized(spool, &mut |row| code.row(row))?;
+        code.finish()?;
+        drop(code);
+        Ok(total)
+    }
+
     /// Its rows from `source`, of `to` columns and rows, of `components` samples of `depth` bits a
     /// pixel, cut as [`Self::cut`] says, of `objects`, told of progress by `progress`: plain
     /// until [`Self::shortest`] chooses.
@@ -577,18 +592,25 @@ where
         if hopeful.is_empty() && best.is_none() {
             return Ok(None);
         }
+        // Rows too long to hold are read once for every coding; others, held deflated, are read
+        // again from that for each, so that one coder at a time is held beside the JPEG one.
+        let together = self.plain() > size(SPOOL);
         let others: Vec<Coding> = hopeful
             .iter()
             .map(|pair| pair.0)
-            .filter(|coding| *coding != Coding::Flate)
+            .filter(|coding| {
+                *coding != Coding::Flate && (together || matches!(*coding, Coding::Jpeg(_)))
+            })
             .collect();
         let ((deflated, spool), coded) = self.spooled(&others)?;
-        let mut lengths = coded.into_iter();
+        let mut lengths = others.iter().copied().zip(coded);
         for &(coding, beside) in &hopeful {
             let length = if coding == Coding::Flate {
                 deflated
+            } else if let Some((_, found)) = lengths.find(|pair| pair.0 == coding) {
+                found
             } else {
-                lengths.next().unwrap_or(u64::MAX)
+                self.measured(spool.as_deref(), coding)?
             };
             let total = taken(length, beside);
             if total < best.map_or(most, |found| found.0) {
