@@ -57,8 +57,6 @@ struct Decoded<'run> {
     found: Image,
     /// The soft mask its opacity is, where its data holds it (7.4.9).
     mask: Mask,
-    /// Its data holds its opacity (7.4.9).
-    opacity: bool,
     /// The space of JPX data's colours where the dictionary's does not stand.
     space: Option<Object>,
     /// Its data, read whole.
@@ -134,29 +132,18 @@ impl Images {
             return Ok(None);
         }
         let stored = stream::length(objects, data.clone())?;
-        let (space, mut beside, whole, (opacity, held)) =
-            own.map_or((None, 0, None, (false, None)), |made| {
-                (
-                    made.space,
-                    made.beside,
-                    Some(made.whole),
-                    (made.opacity, made.mask),
-                )
-            });
+        let (space, mut beside, whole, held) = own.map_or((None, 0, None, None), |made| {
+            (made.space, made.beside, Some(made.whole), made.mask)
+        });
         if jpx {
             beside = beside.saturating_add(JPX_ENTRIES);
         }
         // Opacity in JPX data becomes a soft mask of the image's size (11.6.5.2).
-        let mask = if opacity {
-            let Some((levels, samples)) = held else {
-                return Ok(None);
-            };
+        let mask = held.map(|(levels, samples)| {
             let (stream, cost) = added(levels, samples);
             beside = beside.saturating_add(SMASK).saturating_add(cost);
-            Some(stream)
-        } else {
-            None
-        };
+            stream
+        });
         // 1-bit samples averaged are kept as 8-bit, so that thin lines stay (8.9.5).
         let depth = if resized && found.bits == 1 && !found.nearest {
             8
@@ -266,7 +253,7 @@ impl Images {
         // ICCBased is PDF 1.3, a soft mask 1.4.
         let late =
             (profile.is_some() && !since(run.version, 3)) || (opacity && !since(run.version, 4));
-        if !fits || late || size != found.size {
+        if !fits || late || size != found.size || (opacity && mask.is_none()) {
             return Ok(None);
         }
         // A profile's components are its colours', which the renderer checked against it.
@@ -290,7 +277,6 @@ impl Images {
                 ..found
             },
             mask,
-            opacity,
             space,
             whole,
         }))
