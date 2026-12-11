@@ -902,10 +902,7 @@ impl Document {
         let id = match entry {
             Object::Reference(found)
                 if self.overlay.generation(objects, found.number)? == Some(found.generation)
-                    && matches!(
-                        self.overlay.resolve(objects, found)?,
-                        Object::Dictionary(_)
-                    ) =>
+                    && matches!(self.overlay.resolve(objects, found)?, Object::Dictionary(_)) =>
             {
                 Some(found)
             }

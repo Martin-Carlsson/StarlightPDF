@@ -392,7 +392,8 @@ impl Overlay {
         number: u32,
     ) -> Result<Option<u16>, PdfError> {
         // Not cloned: a node held here can have many kids.
-        if let Some(generation) = self.edits().objects.get(&number).map(|edited| edited.0) {
+        let edited = self.edits().objects.get(&number).map(|found| found.0);
+        if let Some(generation) = edited {
             return Ok(Some(generation));
         }
         if let Some(view) = self.view.as_deref() {
