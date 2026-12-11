@@ -17,6 +17,9 @@ stream_data_bytes	tests/corpus/streams/filters.pdf	id=3 0	decode	4254202f4631203
 stream_data_file	tests/corpus/streams/filters.pdf	id=3 0	decode	4254202f4631203132205466202873746f7265642920546a204554
 stream_data_bytes	tests/corpus/streams/filters.pdf	id=5 0	decode	empty
 stream_data_file	tests/corpus/streams/filters.pdf	id=5 0	decode	empty
+# 7.3.8.2, 7.5.7: a Length in an object stream, which only an object stream's own Length may not be in
+stream_data_bytes	tests/corpus/streams/length-in-object-stream.pdf	strict	id=4 0	302030206d2031303020313030206c2053
+stream_data_file	tests/corpus/streams/length-in-object-stream.pdf	strict	id=4 0	302030206d2031303020313030206c2053
 # 7.3.8.2: without decode a filtered stream gives its stored bytes
 stream_data_bytes	tests/corpus/streams/filters.pdf	id=10 0	78daf348cdc9c9d75170cb492c495504001eff044e
 stream_data_file	tests/corpus/streams/filters.pdf	id=10 0	78daf348cdc9c9d75170cb492c495504001eff044e

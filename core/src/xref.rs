@@ -2,7 +2,7 @@
 
 use crate::objects::{XrefEntry, XrefKind};
 
-use crate::store::{Meter, Objects};
+use crate::store::{Lengths, Meter, Objects};
 use crate::stream::decoder;
 use crate::syntax::{At, Input, Keyword, Reader, Token, is_white_space};
 use crate::xref_stream;
@@ -406,7 +406,7 @@ fn stream_section(objects: Objects<'_>, offset: u64, want: Want) -> Result<Looku
         let (declared, size) = xref_stream::declared(objects, dictionary)?;
         return Ok(Lookup::Trailer(dictionary, declared, size));
     }
-    let (start, length) = objects.extent(&mut reader, dictionary, false, u32::try_from(id).ok())?;
+    let (start, length) = objects.extent(&mut reader, dictionary, Lengths::Direct, u32::try_from(id).ok())?;
     let mut data = decoder(objects, None, start, length, dictionary, true)?;
     let Want::Entry(number) = want else {
         let used = xref_stream::count(objects, dictionary, &mut *data)?;

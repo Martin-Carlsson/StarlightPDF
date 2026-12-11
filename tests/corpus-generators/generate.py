@@ -13,6 +13,7 @@ import fallback
 import fn
 import malformed
 import mesh
+import parse
 import redact
 import xref
 
@@ -32,6 +33,7 @@ def main() -> None:
         fn.files(),
         malformed.files(),
         mesh.files(),
+        parse.files(),
         redact.files(),
         xref.files(),
     ):

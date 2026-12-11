@@ -14,7 +14,7 @@ use crate::overlay::{Data, Dictionary, Object, Overlay};
 use crate::predictor::Predictor;
 use crate::pull::{Held, Pull};
 use crate::run_length::RunLength;
-use crate::store::{Meter, Objects};
+use crate::store::{Lengths, Meter, Objects};
 use crate::syntax::{At, Input, Keyword, Token, Value};
 use crate::{ErrorCode, PdfError};
 
@@ -631,7 +631,7 @@ fn stored_unnumbered(store: Objects<'_>, id: ObjectId) -> Result<Option<Stored<'
         return Ok(None);
     }
     reader.seek(after);
-    let (start, length) = store.extent(&mut reader, dictionary, true, Some(id.number))?;
+    let (start, length) = store.extent(&mut reader, dictionary, Lengths::Any, Some(id.number))?;
     let known = store.security().is_none().then_some(length);
     Ok(Some((
         stored(store, Some(id), start, length, dictionary, Indirect::Any)?,
@@ -685,7 +685,7 @@ fn write_unnumbered(
         return Err(invalid());
     }
     reader.seek(after);
-    let (start, length) = store.extent(&mut reader, dictionary, true, Some(id.number))?;
+    let (start, length) = store.extent(&mut reader, dictionary, Lengths::Any, Some(id.number))?;
     let mut data = stored(store, Some(id), start, length, dictionary, Indirect::Any)?;
     if decode {
         data = chain(store, data, dictionary, Indirect::Any)?;

@@ -49,5 +49,8 @@ warnings_file	tests/corpus/repair/xref-entry-garbled.pdf	id=4 0	ISO 32000-2:2020
 # 7.3.8.2: a stream whose Length is right reads with no warning
 warnings_bytes	tests/corpus/streams/filters.pdf	id=3 0	none
 warnings_file	tests/corpus/streams/filters.pdf	id=3 0	none
+# 7.3.8.2, 7.5.7: so does one whose Length is in an object stream
+warnings_bytes	tests/corpus/streams/length-in-object-stream.pdf	id=4 0	none
+warnings_file	tests/corpus/streams/length-in-object-stream.pdf	id=4 0	none
 # 7.5.4: a cross-reference stream whose dictionary nests past the depth limit, so the table is rebuilt
 warnings_bytes	tests/corpus/repair/xref-stream-deep.pdf	ISO 32000-2:2020, 7.5.4
