@@ -9,7 +9,7 @@ node -e 'if (parseInt(process.versions.node, 10) < 24) process.exit(1)' || {
   echo 'Node.js 24 or newer not found' >&2
   exit 1
 }
-sh ci/wasm-package.sh target/website
+sh ci/wasm-package.sh target/website without-rendering
 cd website
 # pnpm (MIT): installs the website's packages; blocks install scripts.
 npx --offline -y pnpm@12.23.0 install --frozen-lockfile --offline

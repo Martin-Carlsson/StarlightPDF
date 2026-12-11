@@ -21,6 +21,29 @@ export default defineConfig({
     sveltekit({
       adapter: adapter({ fallback: "404.html" }),
       compilerOptions: { experimental: { async: true } },
+      // Prerendered pages carry it as a <meta>, with hashes of SvelteKit's inline scripts; static/_headers sets the rest.
+      csp: {
+        mode: "hash",
+        directives: {
+          "default-src": ["none"],
+          "base-uri": ["none"],
+          "connect-src": ["self"],
+          "form-action": ["none"],
+          "img-src": ["self"],
+          "script-src": ["self", "wasm-unsafe-eval"],
+          "style-src": ["self"],
+          // The style attribute of SvelteKit's route announcer (root.svelte).
+          "style-src-attr": ["unsafe-hashes", "sha256-S8qMpvofolR8Mpjy4kQvEm7m1q8clzU4dfDH0AmvZjo="],
+          "worker-src": ["self"],
+        },
+      },
+      // Runes mode for the site's own components; dependencies keep theirs.
+      dynamicCompileOptions({ filename }) {
+        if (filename.includes("/node_modules/")) {
+          return;
+        }
+        return { runes: true };
+      },
       experimental: { forkPreloads: true },
     }),
   ],
