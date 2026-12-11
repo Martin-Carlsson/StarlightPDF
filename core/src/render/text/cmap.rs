@@ -1,15 +1,18 @@
-//! Embedded `CMaps` and maps of ranges (ISO 32000-2:2020, 9.7.5, 9.7.6).
+//! `CMaps`, embedded or predefined, and maps of ranges (ISO 32000-2:2020, 9.7.5, 9.7.6).
 
 use alloc::collections::BTreeMap;
 use core::mem;
 
 use crate::PdfError;
+use crate::inflate::Inflate;
 use crate::overlay::Object;
-use crate::pull::number;
+use crate::pull::{Held, Pull, number};
 use crate::render::OPERATION;
 use crate::render::data::{self, Resolved};
 use crate::render::interpret::Run;
 use crate::render::job::{self, Job};
+use crate::render::text::bundled;
+use crate::render::text::font::Cache;
 use crate::stream::Feeder;
 use crate::syntax::{Reader, Token};
 
@@ -46,6 +49,14 @@ pub(super) struct Cmap {
     vertical: bool,
 }
 
+/// Bytes of a bundled `CMap` as they inflate, each a unit of work, as an embedded one's.
+struct Charged<'job, 'doc, P> {
+    /// The bytes.
+    data: P,
+    /// What pays.
+    job: &'job Job<'doc>,
+}
+
 /// A codespace range: a span for each byte.
 #[derive(Clone, Copy)]
 struct Codespace {
@@ -73,7 +84,7 @@ struct Reading {
     codes: Vec<(u32, usize)>,
     /// Whether the token just read is a name, which [`Reader::named`] gives.
     named: bool,
-    /// It uses a predefined `CMap` other than Identity.
+    /// It uses a `CMap` not known.
     predefined: bool,
     /// The section.
     section: Section,
@@ -122,16 +133,32 @@ impl Cmap {
         self.vertical
     }
 
-    /// The predefined `CMap` `name`, when it is Identity.
-    pub(super) fn named(name: &[u8]) -> Option<Self> {
+    /// The predefined `CMap` `name`, its bundled program read with `cache`; `None` when it is
+    /// not known (9.7.5.2).
+    pub(super) fn named(
+        job: &Job<'_>,
+        cache: &mut Cache,
+        name: &[u8],
+    ) -> Result<Option<Self>, PdfError> {
         let vertical = match name {
             b"Identity-H" => false,
             b"Identity-V" => true,
-            _ => return None,
+            _ => {
+                let Some(deflated) = bundled::cmap(name) else {
+                    return Ok(None);
+                };
+                let mut reading = Reading::new(false);
+                let input = Box::new(Charged {
+                    data: Inflate::new(Held::new(deflated)),
+                    job,
+                });
+                reading.all(job, cache, Feeder::new(input))?;
+                return Ok((!reading.predefined).then_some(reading.cmap));
+            }
         };
         let mut cmap = Self::default();
         cmap.identify(vertical);
-        Some(cmap)
+        Ok(Some(cmap))
     }
 
     /// The CID and the length of the code that starts `bytes` (9.7.6.2, 9.7.6.3); `None` when it
@@ -181,7 +208,7 @@ impl Cmap {
         Ok(Some((cid, length)))
     }
 
-    /// The `CMap` in `stream`; `None` when it uses a predefined one other than Identity.
+    /// The `CMap` in `stream`; `None` when it uses one not known.
     pub(super) fn read(run: &mut Run<'_, '_>, stream: &Resolved) -> Result<Option<Self>, PdfError> {
         let Some(mut cmap) = Self::used(run, stream, 0)? else {
             return Ok(None);
@@ -202,39 +229,32 @@ impl Cmap {
         let job = run.job;
         let owner = stream.value();
         let base = data::entry(job, owner, b"UseCMap")?;
-        let mut based = true;
-        let below = if let Some(name) = data::name(base.value()) {
-            Self::named(name)
+        let mut reading = Reading::new(true);
+        if let Some(name) = data::name(base.value()) {
+            reading.used(job, &mut run.caches.fonts.loaded, Some(name))?;
+            if reading.predefined {
+                return Ok(None);
+            }
         } else if matches!(*base.value(), Object::Stream(..)) && depth.saturating_add(1) < DEPTH {
-            Self::used(run, &base, depth.saturating_add(1))?
+            let Some(below) = Self::used(run, &base, depth.saturating_add(1))? else {
+                return Ok(None);
+            };
+            reading.cmap = below;
         } else if matches!(*base.value(), Object::Stream(..)) {
             // A loop: under strict a limit, else the chain ends here.
             if job.objects.strict() {
                 return Err(job.limit());
             }
             job.warn("9.7.5.3", "UseCMap nests too deep")?;
-            based = false;
-            Some(Self::default())
+            reading.based = false;
         } else {
             if !matches!(*base.value(), Object::Null) {
                 job.warn("9.7.5.3", "UseCMap is neither a name nor a stream")?;
             }
-            based = false;
-            Some(Self::default())
-        };
-        let Some(cmap) = below else {
-            return Ok(None);
-        };
-        let mut reading = Reading {
-            based,
-            cmap,
-            codes: Vec::new(),
-            named: false,
-            predefined: false,
-            section: Section::Other,
-        };
+            reading.based = false;
+        }
         let input = data::open(job, &mut run.caches.streams, stream)?;
-        let read = reading.all(job, Feeder::new(input));
+        let read = reading.all(job, &mut run.caches.fonts.loaded, Feeder::new(input));
         let _read: Option<()> = job.tolerate(read, "9.7.5.3", "a CMap is damaged")?;
         if reading.predefined {
             return Ok(None);
@@ -244,6 +264,14 @@ impl Cmap {
             reading.cmap.vertical = value == 1;
         }
         Ok(Some(reading.cmap))
+    }
+}
+
+impl<P: Pull> Pull for Charged<'_, '_, P> {
+    fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
+        let count = self.data.pull(buf)?;
+        self.job.spend(u64::try_from(count).unwrap_or(u64::MAX))?;
+        Ok(count)
     }
 }
 
@@ -299,8 +327,8 @@ impl<T: Copy> Ranges<T> {
 }
 
 impl Reading {
-    /// Reads the program in `input` to its end.
-    fn all(&mut self, job: &Job<'_>, input: Feeder<'_>) -> Result<(), PdfError> {
+    /// Reads the program in `input` to its end, the `CMaps` it uses read with `cache`.
+    fn all(&mut self, job: &Job<'_>, cache: &mut Cache, input: Feeder<'_>) -> Result<(), PdfError> {
         let mut reader = Reader::new(input, 0, OPERATION);
         reader.set_content();
         reader.set_keep(true);
@@ -315,7 +343,7 @@ impl Reading {
             }
             let name = mem::replace(&mut self.named, false).then(|| reader.named());
             match token {
-                Token::Keyword(_) => self.keyword(job, reader.word(), name)?,
+                Token::Keyword(_) => self.keyword(job, cache, reader.word(), name)?,
                 Token::Name(_) => self.named = true,
                 Token::Integer(value) => {
                     if name == Some(b"WMode".as_slice()) {
@@ -336,17 +364,26 @@ impl Reading {
         Ok(())
     }
 
-    /// Counts one range more.
+    /// Counts one range more and takes its work; fails unless two map entries more fit beside
+    /// all that is held, as a range may split another.
     fn counted(&mut self, job: &Job<'_>) -> Result<(), PdfError> {
         self.cmap.count = self.cmap.count.saturating_add(1);
         if self.cmap.count > RANGES {
             return Err(job.capped());
         }
-        Ok(())
+        job.fits(self.cmap.bytes().saturating_add(RANGE.saturating_mul(2)))?;
+        job.spend(RANGE_WORK)
     }
 
-    /// Takes the keyword that starts with `word`, after `name`.
-    fn keyword(&mut self, job: &Job<'_>, word: &[u8], name: Option<&[u8]>) -> Result<(), PdfError> {
+    /// Takes the keyword that starts with `word`, after `name`, the `CMaps` it uses read with
+    /// `cache`.
+    fn keyword(
+        &mut self,
+        job: &Job<'_>,
+        cache: &mut Cache,
+        word: &[u8],
+        name: Option<&[u8]>,
+    ) -> Result<(), PdfError> {
         // The reader keeps eight bytes of it; the operands tell a range from a character.
         self.section = match word {
             b"begincid" => Section::Cid,
@@ -354,7 +391,7 @@ impl Reading {
             b"beginnot" => Section::Missing,
             b"usecmap" => {
                 if !self.based {
-                    self.used(job, name)?;
+                    self.used(job, cache, name)?;
                 }
                 Section::Other
             }
@@ -363,6 +400,18 @@ impl Reading {
         };
         self.codes.clear();
         Ok(())
+    }
+
+    /// A reading of nothing yet; `based` where the dictionary names the `CMap` used.
+    fn new(based: bool) -> Self {
+        Self {
+            based,
+            cmap: Cmap::default(),
+            codes: Vec::new(),
+            named: false,
+            predefined: false,
+            section: Section::Other,
+        }
     }
 
     /// Takes the CID `value` of the codes before it.
@@ -380,8 +429,6 @@ impl Reading {
             return job.warn("9.7.5.4", "a range of a CMap is malformed");
         }
         self.counted(job)?;
-        self.room(job)?;
-        job.spend(RANGE_WORK)?;
         let (from, until) = (keyed(first, length), keyed(last, width));
         if self.section == Section::Cid {
             self.cmap.cids.put(from, until, (from, target));
@@ -389,11 +436,6 @@ impl Reading {
             self.cmap.missing.put(from, until, target);
         }
         Ok(())
-    }
-
-    /// Fails unless two map entries more fit beside all that is held: a range may split another.
-    fn room(&self, job: &Job<'_>) -> Result<(), PdfError> {
-        job.fits(self.cmap.bytes().saturating_add(RANGE.saturating_mul(2)))
     }
 
     /// Takes the code `bytes`.
@@ -428,22 +470,34 @@ impl Reading {
         Ok(())
     }
 
-    /// Uses the `CMap` `name` (9.7.5.3).
-    fn used(&mut self, job: &Job<'_>, name: Option<&[u8]>) -> Result<(), PdfError> {
-        let vertical = match name {
-            Some(b"Identity-H") => false,
-            Some(b"Identity-V") => true,
-            Some(_) | None => {
-                self.predefined = true;
-                return Ok(());
-            }
+    /// Uses the predefined `CMap` `name`, read with `cache`: takes its codespace and ranges
+    /// (9.7.5.3).
+    fn used(
+        &mut self,
+        job: &Job<'_>,
+        cache: &mut Cache,
+        name: Option<&[u8]>,
+    ) -> Result<(), PdfError> {
+        let found = match name {
+            Some(named) => cache.cmap(job, named)?,
+            None => None,
         };
-        if self.cmap.spaces.len() >= SPACES {
+        let Some(base) = found else {
+            self.predefined = true;
+            return Ok(());
+        };
+        if self.cmap.spaces.len().saturating_add(base.spaces.len()) > SPACES {
             return Err(job.capped());
         }
-        self.counted(job)?;
-        self.room(job)?;
-        self.cmap.identify(vertical);
+        self.cmap.spaces.extend_from_slice(&base.spaces);
+        for (first, &(last, value)) in &base.cids.map {
+            self.counted(job)?;
+            self.cmap.cids.put(*first, last, value);
+        }
+        for (first, &(last, value)) in &base.missing.map {
+            self.counted(job)?;
+            self.cmap.missing.put(*first, last, value);
+        }
         Ok(())
     }
 }

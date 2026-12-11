@@ -1,7 +1,7 @@
 // The npm package: installing, declarations, its two modules, loading WebAssembly.
 import { deepEqual, equal, ok } from "node:assert/strict";
 import { readdir, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { test } from "node:test";
 import { browse, corpus, exec, installed, NESTED, npm, ROOT, scenario, withoutRendering } from "./harness.mts";
 
@@ -104,6 +104,33 @@ test("the package holds a module with rendering and one without", async () => {
   ok(less < whole, `${less} bytes without rendering, ${whole} with it`);
 });
 
+test("only the module with rendering holds the bundled data, of at most 2,000,000 bytes", async () => {
+  const { pkg } = await installed();
+  const wasm = async (...dir: string[]): Promise<Uint8Array> =>
+    readFile(join(pkg, ...dir, "wasm", "starlightpdf_javascript_bg.wasm"));
+  const [whole, less] = [await wasm(), await wasm("without-rendering")];
+  /** Whether `bytes` holds `part`. */
+  const holds = (bytes: Uint8Array, part: Uint8Array): boolean => {
+    for (let at = bytes.indexOf(part[0] ?? 0); at >= 0; at = bytes.indexOf(part[0] ?? 0, at + 1)) {
+      if (part.every((byte, offset) => bytes[at + offset] === byte)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  const data = join(ROOT, "core", "data");
+  const names = await readdir(data, { recursive: true });
+  let size = 0;
+  for (const name of names.filter((path) => !names.some((other) => other.startsWith(`${path}${sep}`)))) {
+    const bytes = await readFile(join(data, name));
+    size += bytes.length;
+    // Each file is in the module whole: 32 of its bytes stand for it.
+    const sample = bytes.subarray(64, 96);
+    ok(sample.length === 32 && holds(whole, sample) && !holds(less, sample), name);
+  }
+  ok(size > 0 && size <= 2_000_000, `${size} bytes`);
+});
+
 test("importing fetches no WebAssembly until the first call", async () => {
   const { requests } = await browse(await installed(), scenario("lazy"));
   const mark = requests.indexOf("/mark");
@@ -111,7 +138,7 @@ test("importing fetches no WebAssembly until the first call", async () => {
   ok(mark >= 0 && wasm.length > 0 && wasm.every((at) => at > mark), requests.join("\n"));
 });
 
-test("the package holds third-party notices for every crate", async () => {
+test("the package holds third-party notices for every crate and the bundled data", async () => {
   const notices = await readFile(join((await installed()).pkg, "THIRD-PARTY-NOTICES.txt"), "utf8");
   const metadata: { readonly packages: readonly { readonly name: string }[] } = JSON.parse(
     await exec("cargo", ["metadata", "--locked", "--no-deps", "--format-version", "1"], ROOT),
@@ -146,4 +173,5 @@ test("the package holds third-party notices for every crate", async () => {
   const lines = notices.split("\n");
   const missing = [...entries].filter((entry) => !lines.some((line) => line.startsWith(`${entry}: `)));
   deepEqual(missing.sort(), []);
+  ok(notices.includes(await readFile(join(ROOT, "core", "THIRD-PARTY-NOTICES.txt"), "utf8")), "no data notices");
 });

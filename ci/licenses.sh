@@ -1,5 +1,5 @@
 #!/bin/sh
-# Fails when a file lacks a declared copyright or license, a license is off the allow list, or LICENSES/ differs from the licenses declared.
+# Fails when a file lacks a declared copyright or license, a license is off the allow list or its allowed paths, or LICENSES/ differs from the licenses declared.
 # Reads only REUSE.toml (no in-file tags or .license files); replaces `reuse lint`, which is partly GPL.
 set -eu
 cd "$(dirname "$0")/.."
@@ -14,6 +14,8 @@ import tomllib
 
 KEYS = {"path", "precedence", "SPDX-FileCopyrightText", "SPDX-License-Identifier"}
 ALLOWED = {"Apache-2.0", "BSD-3-Clause", "MIT", "MPL-2.0", "LLVM-exception"}
+# Allowed on these paths only.
+SCOPED = {"APAFML": {"core/data/widths.txt"}}
 errors = []
 
 
@@ -120,7 +122,7 @@ for path in paths:
             if token.upper() in ("AND", "OR", "WITH"):
                 continue
             license_id = token.removesuffix("+")
-            if license_id not in ALLOWED:
+            if license_id not in ALLOWED and path not in SCOPED.get(license_id, ()):
                 fail(f"{path}: license {license_id} not allowed")
             used.add(license_id)
 

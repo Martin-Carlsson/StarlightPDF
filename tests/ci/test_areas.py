@@ -134,6 +134,7 @@ class AreasTest(unittest.TestCase):
             "tests/corpus/optimize/gray-fn-domain-defect.pdf": {"core", "corpus"},
             "tests/corpus/optimize/gray-mesh-bits.pdf": {"core", "corpus"},
             "tests/corpus/redact/forms-many.pdf": {"core", "corpus"},
+            "tests/corpus/render/bundled-cmaps.pdf": {"core", "corpus"},
             "tests/corpus/page-count/xref-stream-index-overlap.pdf": {"core", "corpus"},
             "fuzz/fuzz_targets/page_count.rs": {*FUZZ, "licenses"},
             "bindings/python/src/lib.rs": {"python", "licenses"},
@@ -154,6 +155,7 @@ class AreasTest(unittest.TestCase):
         """Each path selects exactly its areas."""
         cases = {
             "ci/areas.sh": {"licenses", "shell"},
+            "ci/bundled_data.py": {"licenses", "ruff"},
             "tests/ci/test_notices.py": {"licenses", "python", "ruff"},
             "ci/mypy.sh": {"corpus", "licenses", "python", "shell"},
             "tests/corpus-generators/generate.py": {"corpus", "licenses", "ruff"},

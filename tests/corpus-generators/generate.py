@@ -9,6 +9,7 @@ import re
 import sys
 import zlib
 
+import fallback
 import fn
 import malformed
 import mesh
@@ -27,6 +28,7 @@ def main() -> None:
     if not re.fullmatch(r"[0-9.]+", zlib.ZLIB_RUNTIME_VERSION):
         sys.exit(f"generate.py: needs classic zlib, not {zlib.ZLIB_RUNTIME_VERSION}")
     for family in (
+        fallback.files(),
         fn.files(),
         malformed.files(),
         mesh.files(),

@@ -35,7 +35,8 @@ while IFS= read -r path || [ -n "${path}" ]; do
   esac
   case ${path} in
     bindings/python/requirements-dev.txt | tests/corpus-generators/* | tests/corpus/optimize/gray-mesh-* | \
-      tests/corpus/optimize/gray-fn-* | tests/corpus/redact/* | tests/corpus/page-count/xref-stream-index-overlap.pdf | \
+      tests/corpus/optimize/gray-fn-* | tests/corpus/redact/* | tests/corpus/render/bundled-* | \
+      tests/corpus/page-count/xref-stream-index-overlap.pdf | \
       tests/corpus/objects/header-malformed.pdf | tests/corpus/objects/object-stream-member-malformed.pdf | \
       tests/corpus/repair/rebuilt-malformed.pdf | tests/corpus/page-count/xref-subsection-past-u32.pdf)
       select_areas corpus
@@ -47,7 +48,7 @@ while IFS= read -r path || [ -n "${path}" ]; do
     website/package.json) select_areas website website-dependencies ;;
     website/pnpm-lock.yaml) select_areas website website-advisories website-dependencies ;;
     website/*) select_areas website ;;
-    *.md | REUSE.toml | ci/licenses.sh | ci/areas.sh | ruff.toml) ;;
+    *.md | REUSE.toml | ci/licenses.sh | ci/areas.sh | ci/bundled_data.py | ruff.toml) ;;
     ci/dependencies.sh) select_areas dependencies ;;
     ci/website-dependencies.py) select_areas website-dependencies ;;
     ci/wasm-package.sh) select_areas javascript javascript-main-thread javascript-node javascript-worker website ;;

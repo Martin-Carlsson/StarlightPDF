@@ -1,5 +1,6 @@
 //! Text: state, positioning, modes and clipping (ISO 32000-2:2020, 9).
 
+mod bundled;
 mod cmap;
 pub(crate) mod font;
 pub(crate) mod type3;
@@ -358,7 +359,7 @@ fn mark(
     if flat(&space.then(&text.matrix).then(&run.state.matrix)) {
         return Ok(());
     }
-    if text.lost || !shown.is_embedded() {
+    if text.lost || !shown.has_glyphs() || shown.lacks(code) {
         return if !shown.is_embedded() && shown.is_blank(code) {
             Ok(())
         } else {

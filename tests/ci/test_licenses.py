@@ -49,6 +49,9 @@ def disallowed(root: pathlib.Path) -> None:
 
 CASES = {
     "license id outside the allow list": disallowed,
+    "scoped license id elsewhere": lambda r: append(
+        r / "REUSE.toml", ANNOTATION.replace('"Apache-2.0"', '"APAFML"')
+    ),
     "whitespace-only text": lambda r: (r / "LICENSES/MPL-2.0.txt").write_text(
         " \n\t\n"
     ),
@@ -79,7 +82,7 @@ CASES = {
     ),
     "license without its text": lambda r: (r / "LICENSES/BSD-3-Clause.txt").unlink(),
     "text no file uses": lambda r: edit(
-        r / "REUSE.toml", "Apache-2.0 AND BSD-3-Clause AND", "Apache-2.0 AND"
+        r / "REUSE.toml", "BSD-3-Clause AND MPL-2.0 AND", "BSD-3-Clause AND"
     ),
     "empty text": lambda r: (r / "LICENSES/MPL-2.0.txt").write_text(""),
 }

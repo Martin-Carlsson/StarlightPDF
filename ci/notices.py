@@ -1,7 +1,8 @@
 """Writes the third-party notices of a package: each crate built in, and std.
 
 Per crate: version, license used (Apache-2.0 where an OR offers it), any NOTICE file
-(Apache License 2.0, 4(d)). Each license text follows once.
+(Apache License 2.0, 4(d)). Each license text follows once, then the
+THIRD-PARTY-NOTICES.txt of each workspace crate built in, for the data it bundles.
 """
 
 import argparse
@@ -145,6 +146,7 @@ def main() -> None:
     packages = {(p["name"], p["version"]): p for p in metadata["packages"]}
     own = {p["name"] for p in metadata["packages"] if p["id"] in members}
     built: set[tuple[str, str]] = set()
+    members_built: set[str] = set()
     tree = run(
         *cargo,
         "tree",
@@ -163,6 +165,8 @@ def main() -> None:
         parts = line.split(" ")
         if len(parts) > 1 and parts[0] not in own:
             built.add((parts[0], parts[1].removeprefix("v")))
+        elif parts[0] in own:
+            members_built.add(parts[0])
 
     # Each license text: its number and identifier.
     texts: dict[str, tuple[int, str]] = {}
@@ -216,14 +220,26 @@ def main() -> None:
     head = (
         "Third-party notices: each crate built into this package and the Rust standard"
         "\nlibrary, with its version, the license it is used under and any notice file"
-        "\nof its own. [n] names a license text below.\n"
+        "\nof its own. [n] names a license text below. Then the data built in.\n"
     )
     license_texts = (
         f"{'=' * 72}\n[{number}] {term}\n\n{text}\n"
         for text, (number, term) in texts.items()
     )
+    bundled = (
+        pathlib.Path(p["manifest_path"]).parent / "THIRD-PARTY-NOTICES.txt"
+        for p in metadata["packages"]
+        if p["id"] in members and p["name"] in members_built
+    )
+    data = (
+        f"{'=' * 72}\n{path.read_text(encoding='utf-8')}"
+        for path in bundled
+        if path.is_file()
+    )
     pathlib.Path(output).write_text(
-        "\n".join([head, *entries, *license_texts]), encoding="utf-8", newline="\n"
+        "\n".join([head, *entries, *license_texts, *data]),
+        encoding="utf-8",
+        newline="\n",
     )
 
 

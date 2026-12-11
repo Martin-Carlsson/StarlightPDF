@@ -11,6 +11,8 @@ from typing import cast
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 LICENSE = ROOT / "LICENSE"
 NOTICES = "THIRD-PARTY-NOTICES.txt"
+# The notices of the data the core bundles.
+DATA = ROOT / "core" / NOTICES
 # Apache License 2.0, the heading of its terms.
 APACHE = "TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION"
 
@@ -73,7 +75,7 @@ class License(unittest.TestCase):
         self.assertEqual(recorded[0].read_binary(), LICENSE.read_bytes())
 
     def test_third_party_notices(self) -> None:
-        """Each crate and the standard library, with version and Apache-2.0 text."""
+        """Each crate, the standard library and the data, with Apache-2.0 text."""
         text = importlib.metadata.distribution("starlightpdf").read_text(
             f"licenses/{NOTICES}"
         )
@@ -94,6 +96,7 @@ class License(unittest.TestCase):
         ]
         self.assertEqual(missing, list[str]())
         self.assertIn(APACHE, text)
+        self.assertIn(DATA.read_text(encoding="utf-8"), text)
 
     def test_third_party_notices_declared(self) -> None:
         """PEP 639, "License files in project formats"."""
