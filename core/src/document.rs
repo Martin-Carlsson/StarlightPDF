@@ -448,10 +448,13 @@ impl Document {
         ))
     }
 
-    /// Removes the content under the redaction marks of the pages `options` name, and their
-    /// thumbnails; fills each mark's area with its interior colour, then removes the marks
-    /// (ISO 32000-2:2020, 12.5.6.23). All or nothing: a failure leaves the document unchanged.
-    /// Once applied, only a rewrite saves.
+    /// Removes the content under the redaction marks of the pages `options` name; what describes
+    /// those pages and the forms and images it changes (thumbnails, metadata, private data,
+    /// associated files); and the words structure gives for what it removes. Fills each mark's
+    /// area with its interior colour, then removes the marks (ISO 32000-2:2020, 12.5.6.23).
+    /// Bookmarks, the document's information and metadata, embedded files, and what other pages
+    /// show stay as they are. All or nothing: a failure leaves the document unchanged. Once
+    /// applied, only a rewrite saves.
     ///
     /// # Errors
     ///
