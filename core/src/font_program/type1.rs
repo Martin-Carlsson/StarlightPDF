@@ -145,7 +145,7 @@ impl Font {
                 entries.push((label, glyph));
             }
         }
-        let names = Names::new(bytes, vec![b".notdef"], entries);
+        let names = Names::new(bytes, &[".notdef"], entries);
         *spent = spent.saturating_add(names.work());
         let codes = (0..=u8::MAX)
             .map(|code| {

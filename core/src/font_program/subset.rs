@@ -5,7 +5,7 @@ use alloc::collections::BTreeSet;
 use crate::PdfError;
 use crate::font_program::cff::subset::Rebuilt;
 use crate::font_program::truetype::subset::Tables;
-use crate::font_program::{Program, cff, truetype};
+use crate::font_program::{Kind, Program, cff, truetype};
 
 /// Gives an empty buffer that a program rebuilt of so many bytes fits in, charged beside its
 /// source.
@@ -35,25 +35,22 @@ pub(crate) fn smaller(
     room: &Room<'_>,
 ) -> Result<Option<Vec<u8>>, PdfError> {
     let bytes = program.bytes.as_slice();
-    if program.type1.is_some() {
-        return Ok(None);
-    }
-    match (program.sfnt.as_ref(), program.cff.as_ref()) {
-        (Some(_), Some(compact)) => cff::subset::rebuilt(compact, bytes, used, spend)?
+    match program.kind {
+        Kind::Sfnt(_, Some(ref compact)) => cff::subset::rebuilt(compact, bytes, used, spend)?
             .map_or(Ok(None), |made| {
                 truetype::subset::replaced(bytes, &Compact(&made), room)
             }),
-        (Some(sfnt), None) => truetype::subset::glyphs(sfnt, bytes, used, spend)?
+        Kind::Sfnt(ref sfnt, None) => truetype::subset::glyphs(sfnt, bytes, used, spend)?
             .map_or(Ok(None), |made| {
                 truetype::subset::replaced(bytes, &made, room)
             }),
-        (None, Some(compact)) => {
+        Kind::Cff(ref compact) => {
             let Some(made) = cff::subset::rebuilt(compact, bytes, used, spend)? else {
                 return Ok(None);
             };
             let mut out = room(made.length())?;
             Ok(made.write(&mut out).map(|()| out))
         }
-        (None, None) => Ok(None),
+        Kind::Type1(_) => Ok(None),
     }
 }

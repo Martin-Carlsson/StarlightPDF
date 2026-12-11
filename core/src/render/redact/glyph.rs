@@ -71,7 +71,7 @@ fn boxed(
             area: procedures.bounds(),
         };
         if let Some(id) = procedures.stream(code.selector) {
-            ink.merge(procedure(run, cx, procedures, id)?);
+            ink.merge(procedure(run, cx, (procedures, shown.number()), id)?);
         }
         if ink.all {
             return Ok(None);
@@ -112,17 +112,25 @@ fn boxed(
     Ok(Some(walk::corners(&user.then(&run.state.matrix), area)))
 }
 
-/// Where the glyph procedure `id` of `procedures` paints, in glyph space, measured once for each
-/// line width and miter limit its strokes start with (8.4.3.2, 9.6.4).
+/// Where the glyph procedure `id` of `procedures`, of the font numbered `font`, paints, in glyph
+/// space, measured once for each line width and miter limit its strokes start with and resources
+/// it runs with, where those are known (8.4.3.2, 9.6.4).
 fn procedure(
     run: &mut Run<'_, '_>,
     cx: &mut Context<'_>,
-    procedures: &Procedures,
+    (procedures, font): (&Procedures, Option<u32>),
     id: ObjectId,
 ) -> Result<Ink, PdfError> {
     let style = &run.state.style;
-    let key = (id.number, style.width.bits(), style.miter.bits());
-    if let Some(found) = cx.procedures.get(&key) {
+    let place = match procedures.resources() {
+        Some(own) if !own.same(&run.scope.resources) => own
+            .id()
+            .map(|found| (found.number, 1))
+            .or_else(|| font.map(|number| (number, 3))),
+        _ => cx.place.map(|(found, kind)| (found.number, kind)),
+    };
+    let key = place.map(|found| (id.number, found, style.width.bits(), style.miter.bits()));
+    if let Some(found) = key.and_then(|known| cx.procedures.get(&known)) {
         return Ok(*found);
     }
     let job = run.job;
@@ -160,7 +168,9 @@ fn procedure(
         }
         Err(error) => return Err(error),
     };
-    let _old: Option<Ink> = cx.procedures.insert(key, ink);
+    if let Some(known) = key {
+        let _old: Option<Ink> = cx.procedures.insert(known, ink);
+    }
     Ok(ink)
 }
 
@@ -205,7 +215,7 @@ pub(super) fn show(
         if bytes.is_empty() {
             continue;
         }
-        if !shown.has_glyphs() || !shown.is_readable() {
+        if !shown.has_glyphs() || !shown.is_readable() || !shown.is_measured() {
             return Err(job.unsupported());
         }
         let mut kept = Vec::new();
@@ -266,7 +276,7 @@ pub(super) fn show(
     if !removed {
         return Ok((None, ink, remains));
     }
-    patterned(run, &shown)?;
+    patterned(run, &shown, ink.area.filter(|_area| !ink.all))?;
     Ok((Some(written(pieces)), ink, remains))
 }
 
@@ -285,8 +295,12 @@ fn blank(job: &job::Job<'_>, shown: &Font, code: &Code) -> Result<Vec<u8>, PdfEr
 }
 
 /// Fails [`crate::ErrorCode::Unsupported`] where a pattern paints glyphs of `shown` in the
-/// current mode and its cell shows text or images (8.7.3.1, 9.3.6).
-fn patterned(run: &mut Run<'_, '_>, shown: &Font) -> Result<(), PdfError> {
+/// current mode, over `area`, none being anywhere, as [`cut::cell`] does (8.7.3.1, 9.3.6).
+fn patterned(
+    run: &mut Run<'_, '_>,
+    shown: &Font,
+    area: Option<[Fixed; 4]>,
+) -> Result<(), PdfError> {
     let mode = run.state.text.mode;
     let procedural = shown.procedures().is_some() && !matches!(mode, 3 | 7);
     let paints = [
@@ -295,7 +309,7 @@ fn patterned(run: &mut Run<'_, '_>, shown: &Font) -> Result<(), PdfError> {
     ];
     for (used, paint) in paints {
         if used || procedural {
-            cut::cell(run, &paint)?;
+            cut::cell(run, &paint, area)?;
         }
     }
     Ok(())

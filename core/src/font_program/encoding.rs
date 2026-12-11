@@ -96,52 +96,493 @@ pub(crate) const EXPERT_SUBSET: [(u16, u16); 23] = [
 pub(crate) const ISO_ADOBE: [(u16, u16); 1] = [(0, 229)];
 
 /// `MacExpertEncoding` from code 32 (Table D.4); a hyphen where it has none.
-const MAC_EXPERT: &str = "
-space exclamsmall Hungarumlautsmall centoldstyle dollaroldstyle dollarsuperior ampersandsmall
-Acutesmall parenleftsuperior parenrightsuperior twodotenleader onedotenleader comma hyphen
-period fraction zerooldstyle oneoldstyle twooldstyle threeoldstyle fouroldstyle fiveoldstyle
-sixoldstyle sevenoldstyle eightoldstyle nineoldstyle colon semicolon - threequartersemdash -
-questionsmall - - - - Ethsmall - - onequarter onehalf threequarters oneeighth threeeighths
-fiveeighths seveneighths onethird twothirds - - - - - - ff fi fl ffi ffl parenleftinferior -
-parenrightinferior Circumflexsmall hypheninferior Gravesmall Asmall Bsmall Csmall Dsmall
-Esmall Fsmall Gsmall Hsmall Ismall Jsmall Ksmall Lsmall Msmall Nsmall Osmall Psmall Qsmall
-Rsmall Ssmall Tsmall Usmall Vsmall Wsmall Xsmall Ysmall Zsmall colonmonetary onefitted rupiah
-Tildesmall - - asuperior centsuperior - - - - Aacutesmall Agravesmall Acircumflexsmall
-Adieresissmall Atildesmall Aringsmall Ccedillasmall Eacutesmall Egravesmall Ecircumflexsmall
-Edieresissmall Iacutesmall Igravesmall Icircumflexsmall Idieresissmall Ntildesmall Oacutesmall
-Ogravesmall Ocircumflexsmall Odieresissmall Otildesmall Uacutesmall Ugravesmall
-Ucircumflexsmall Udieresissmall - eightsuperior fourinferior threeinferior sixinferior
-eightinferior seveninferior Scaronsmall - centinferior twoinferior - Dieresissmall -
-Caronsmall osuperior fiveinferior - commainferior periodinferior Yacutesmall - dollarinferior
-- - Thornsmall - nineinferior zeroinferior Zcaronsmall AEsmall Oslashsmall questiondownsmall
-oneinferior Lslashsmall - - - - - - Cedillasmall - - - - - OEsmall figuredash hyphensuperior -
-- - - exclamdownsmall - Ydieresissmall - onesuperior twosuperior threesuperior foursuperior
-fivesuperior sixsuperior sevensuperior ninesuperior zerosuperior - esuperior rsuperior
-tsuperior - - isuperior ssuperior dsuperior - - - - - lsuperior Ogoneksmall Brevesmall
-Macronsmall bsuperior nsuperior msuperior commasuperior periodsuperior Dotaccentsmall
-Ringsmall";
+const MAC_EXPERT: [&str; 220] = [
+    "space",
+    "exclamsmall",
+    "Hungarumlautsmall",
+    "centoldstyle",
+    "dollaroldstyle",
+    "dollarsuperior",
+    "ampersandsmall",
+    "Acutesmall",
+    "parenleftsuperior",
+    "parenrightsuperior",
+    "twodotenleader",
+    "onedotenleader",
+    "comma",
+    "hyphen",
+    "period",
+    "fraction",
+    "zerooldstyle",
+    "oneoldstyle",
+    "twooldstyle",
+    "threeoldstyle",
+    "fouroldstyle",
+    "fiveoldstyle",
+    "sixoldstyle",
+    "sevenoldstyle",
+    "eightoldstyle",
+    "nineoldstyle",
+    "colon",
+    "semicolon",
+    "-",
+    "threequartersemdash",
+    "-",
+    "questionsmall",
+    "-",
+    "-",
+    "-",
+    "-",
+    "Ethsmall",
+    "-",
+    "-",
+    "onequarter",
+    "onehalf",
+    "threequarters",
+    "oneeighth",
+    "threeeighths",
+    "fiveeighths",
+    "seveneighths",
+    "onethird",
+    "twothirds",
+    "-",
+    "-",
+    "-",
+    "-",
+    "-",
+    "-",
+    "ff",
+    "fi",
+    "fl",
+    "ffi",
+    "ffl",
+    "parenleftinferior",
+    "-",
+    "parenrightinferior",
+    "Circumflexsmall",
+    "hypheninferior",
+    "Gravesmall",
+    "Asmall",
+    "Bsmall",
+    "Csmall",
+    "Dsmall",
+    "Esmall",
+    "Fsmall",
+    "Gsmall",
+    "Hsmall",
+    "Ismall",
+    "Jsmall",
+    "Ksmall",
+    "Lsmall",
+    "Msmall",
+    "Nsmall",
+    "Osmall",
+    "Psmall",
+    "Qsmall",
+    "Rsmall",
+    "Ssmall",
+    "Tsmall",
+    "Usmall",
+    "Vsmall",
+    "Wsmall",
+    "Xsmall",
+    "Ysmall",
+    "Zsmall",
+    "colonmonetary",
+    "onefitted",
+    "rupiah",
+    "Tildesmall",
+    "-",
+    "-",
+    "asuperior",
+    "centsuperior",
+    "-",
+    "-",
+    "-",
+    "-",
+    "Aacutesmall",
+    "Agravesmall",
+    "Acircumflexsmall",
+    "Adieresissmall",
+    "Atildesmall",
+    "Aringsmall",
+    "Ccedillasmall",
+    "Eacutesmall",
+    "Egravesmall",
+    "Ecircumflexsmall",
+    "Edieresissmall",
+    "Iacutesmall",
+    "Igravesmall",
+    "Icircumflexsmall",
+    "Idieresissmall",
+    "Ntildesmall",
+    "Oacutesmall",
+    "Ogravesmall",
+    "Ocircumflexsmall",
+    "Odieresissmall",
+    "Otildesmall",
+    "Uacutesmall",
+    "Ugravesmall",
+    "Ucircumflexsmall",
+    "Udieresissmall",
+    "-",
+    "eightsuperior",
+    "fourinferior",
+    "threeinferior",
+    "sixinferior",
+    "eightinferior",
+    "seveninferior",
+    "Scaronsmall",
+    "-",
+    "centinferior",
+    "twoinferior",
+    "-",
+    "Dieresissmall",
+    "-",
+    "Caronsmall",
+    "osuperior",
+    "fiveinferior",
+    "-",
+    "commainferior",
+    "periodinferior",
+    "Yacutesmall",
+    "-",
+    "dollarinferior",
+    "-",
+    "-",
+    "Thornsmall",
+    "-",
+    "nineinferior",
+    "zeroinferior",
+    "Zcaronsmall",
+    "AEsmall",
+    "Oslashsmall",
+    "questiondownsmall",
+    "oneinferior",
+    "Lslashsmall",
+    "-",
+    "-",
+    "-",
+    "-",
+    "-",
+    "-",
+    "Cedillasmall",
+    "-",
+    "-",
+    "-",
+    "-",
+    "-",
+    "OEsmall",
+    "figuredash",
+    "hyphensuperior",
+    "-",
+    "-",
+    "-",
+    "-",
+    "exclamdownsmall",
+    "-",
+    "Ydieresissmall",
+    "-",
+    "onesuperior",
+    "twosuperior",
+    "threesuperior",
+    "foursuperior",
+    "fivesuperior",
+    "sixsuperior",
+    "sevensuperior",
+    "ninesuperior",
+    "zerosuperior",
+    "-",
+    "esuperior",
+    "rsuperior",
+    "tsuperior",
+    "-",
+    "-",
+    "isuperior",
+    "ssuperior",
+    "dsuperior",
+    "-",
+    "-",
+    "-",
+    "-",
+    "-",
+    "lsuperior",
+    "Ogoneksmall",
+    "Brevesmall",
+    "Macronsmall",
+    "bsuperior",
+    "nsuperior",
+    "msuperior",
+    "commasuperior",
+    "periodsuperior",
+    "Dotaccentsmall",
+    "Ringsmall",
+];
 
-/// The last 32 of the 258 Macintosh glyph names of `post`.
-const MAC_MORE: &str = "
-Lslash lslash Scaron scaron Zcaron zcaron brokenbar Eth eth Yacute yacute Thorn thorn minus
-multiply onesuperior twosuperior threesuperior onehalf onequarter threequarters franc Gbreve
-gbreve Idotaccent Scedilla scedilla Cacute cacute Ccaron ccaron dcroat";
+/// The 258 Macintosh glyph names of `post`.
+const MACINTOSH: [&str; 258] = [
+    ".notdef",
+    ".null",
+    "nonmarkingreturn",
+    "space",
+    "exclam",
+    "quotedbl",
+    "numbersign",
+    "dollar",
+    "percent",
+    "ampersand",
+    "quotesingle",
+    "parenleft",
+    "parenright",
+    "asterisk",
+    "plus",
+    "comma",
+    "hyphen",
+    "period",
+    "slash",
+    "zero",
+    "one",
+    "two",
+    "three",
+    "four",
+    "five",
+    "six",
+    "seven",
+    "eight",
+    "nine",
+    "colon",
+    "semicolon",
+    "less",
+    "equal",
+    "greater",
+    "question",
+    "at",
+    "A",
+    "B",
+    "C",
+    "D",
+    "E",
+    "F",
+    "G",
+    "H",
+    "I",
+    "J",
+    "K",
+    "L",
+    "M",
+    "N",
+    "O",
+    "P",
+    "Q",
+    "R",
+    "S",
+    "T",
+    "U",
+    "V",
+    "W",
+    "X",
+    "Y",
+    "Z",
+    "bracketleft",
+    "backslash",
+    "bracketright",
+    "asciicircum",
+    "underscore",
+    "grave",
+    "a",
+    "b",
+    "c",
+    "d",
+    "e",
+    "f",
+    "g",
+    "h",
+    "i",
+    "j",
+    "k",
+    "l",
+    "m",
+    "n",
+    "o",
+    "p",
+    "q",
+    "r",
+    "s",
+    "t",
+    "u",
+    "v",
+    "w",
+    "x",
+    "y",
+    "z",
+    "braceleft",
+    "bar",
+    "braceright",
+    "asciitilde",
+    "Adieresis",
+    "Aring",
+    "Ccedilla",
+    "Eacute",
+    "Ntilde",
+    "Odieresis",
+    "Udieresis",
+    "aacute",
+    "agrave",
+    "acircumflex",
+    "adieresis",
+    "atilde",
+    "aring",
+    "ccedilla",
+    "eacute",
+    "egrave",
+    "ecircumflex",
+    "edieresis",
+    "iacute",
+    "igrave",
+    "icircumflex",
+    "idieresis",
+    "ntilde",
+    "oacute",
+    "ograve",
+    "ocircumflex",
+    "odieresis",
+    "otilde",
+    "uacute",
+    "ugrave",
+    "ucircumflex",
+    "udieresis",
+    "dagger",
+    "degree",
+    "cent",
+    "sterling",
+    "section",
+    "bullet",
+    "paragraph",
+    "germandbls",
+    "registered",
+    "copyright",
+    "trademark",
+    "acute",
+    "dieresis",
+    "notequal",
+    "AE",
+    "Oslash",
+    "infinity",
+    "plusminus",
+    "lessequal",
+    "greaterequal",
+    "yen",
+    "mu",
+    "partialdiff",
+    "summation",
+    "product",
+    "pi",
+    "integral",
+    "ordfeminine",
+    "ordmasculine",
+    "Omega",
+    "ae",
+    "oslash",
+    "questiondown",
+    "exclamdown",
+    "logicalnot",
+    "radical",
+    "florin",
+    "approxequal",
+    "Delta",
+    "guillemotleft",
+    "guillemotright",
+    "ellipsis",
+    "nonbreakingspace",
+    "Agrave",
+    "Atilde",
+    "Otilde",
+    "OE",
+    "oe",
+    "endash",
+    "emdash",
+    "quotedblleft",
+    "quotedblright",
+    "quoteleft",
+    "quoteright",
+    "divide",
+    "lozenge",
+    "ydieresis",
+    "Ydieresis",
+    "fraction",
+    "currency",
+    "guilsinglleft",
+    "guilsinglright",
+    "fi",
+    "fl",
+    "daggerdbl",
+    "periodcentered",
+    "quotesinglbase",
+    "quotedblbase",
+    "perthousand",
+    "Acircumflex",
+    "Ecircumflex",
+    "Aacute",
+    "Edieresis",
+    "Egrave",
+    "Iacute",
+    "Icircumflex",
+    "Idieresis",
+    "Igrave",
+    "Oacute",
+    "Ocircumflex",
+    "apple",
+    "Ograve",
+    "Uacute",
+    "Ucircumflex",
+    "Ugrave",
+    "dotlessi",
+    "circumflex",
+    "tilde",
+    "macron",
+    "breve",
+    "dotaccent",
+    "ring",
+    "cedilla",
+    "hungarumlaut",
+    "ogonek",
+    "caron",
+    "Lslash",
+    "lslash",
+    "Scaron",
+    "scaron",
+    "Zcaron",
+    "zcaron",
+    "brokenbar",
+    "Eth",
+    "eth",
+    "Yacute",
+    "yacute",
+    "Thorn",
+    "thorn",
+    "minus",
+    "multiply",
+    "onesuperior",
+    "twosuperior",
+    "threesuperior",
+    "onehalf",
+    "onequarter",
+    "threequarters",
+    "franc",
+    "Gbreve",
+    "gbreve",
+    "Idotaccent",
+    "Scedilla",
+    "scedilla",
+    "Cacute",
+    "cacute",
+    "Ccaron",
+    "ccaron",
+    "dcroat",
+];
 
-/// Mac OS Roman from code 128, the names 98 to 225 of `post`.
-const MAC_OS: &str = "
-Adieresis Aring Ccedilla Eacute Ntilde Odieresis Udieresis aacute agrave acircumflex adieresis
-atilde aring ccedilla eacute egrave ecircumflex edieresis iacute igrave icircumflex idieresis
-ntilde oacute ograve ocircumflex odieresis otilde uacute ugrave ucircumflex udieresis dagger
-degree cent sterling section bullet paragraph germandbls registered copyright trademark acute
-dieresis notequal AE Oslash infinity plusminus lessequal greaterequal yen mu partialdiff
-summation product pi integral ordfeminine ordmasculine Omega ae oslash questiondown exclamdown
-logicalnot radical florin approxequal Delta guillemotleft guillemotright ellipsis
-nonbreakingspace Agrave Atilde Otilde OE oe endash emdash quotedblleft quotedblright quoteleft
-quoteright divide lozenge ydieresis Ydieresis fraction currency guilsinglleft guilsinglright
-fi fl daggerdbl periodcentered quotesinglbase quotedblbase perthousand Acircumflex Ecircumflex
-Aacute Edieresis Egrave Iacute Icircumflex Idieresis Igrave Oacute Ocircumflex apple Ograve
-Uacute Ucircumflex Ugrave dotlessi circumflex tilde macron breve dotaccent ring cedilla
-hungarumlaut ogonek caron";
+/// Mac OS Roman from code 128.
+const MAC_OS: &[&str] = MACINTOSH.split_at(98).1.split_at(128).0;
 
 /// The codes Mac OS Roman has beyond `MacRomanEncoding` (9.6.5.4).
 const MAC_OS_ONLY: [u8; 15] = [
@@ -149,30 +590,157 @@ const MAC_OS_ONLY: [u8; 15] = [
 ];
 
 /// Unicode of the names of Annex D that the code pages do not give.
-const OTHERS: &str = "
-fraction:2044 fraction:2215 fi:FB01 fl:FB02 ff:FB00 ffi:FB03 ffl:FB04 dotlessi:0131
-Lslash:0141 lslash:0142 breve:02D8 caron:02C7 dotaccent:02D9 hungarumlaut:02DD ogonek:02DB
-ring:02DA minus:2212 macron:02C9 periodcentered:2219 mu:03BC nonbreakingspace:00A0
-notequal:2260 infinity:221E lessequal:2264 greaterequal:2265 partialdiff:2202 summation:2211
-product:220F pi:03C0 integral:222B Omega:2126 Omega:03A9 radical:221A approxequal:2248
-Delta:2206 Delta:0394 lozenge:25CA apple:F8FF Alpha:0391 Beta:0392 Gamma:0393 Epsilon:0395
-Zeta:0396 Eta:0397 Theta:0398 Iota:0399 Kappa:039A Lambda:039B Mu:039C Nu:039D Xi:039E
-Omicron:039F Pi:03A0 Rho:03A1 Sigma:03A3 Tau:03A4 Upsilon:03A5 Phi:03A6 Chi:03A7 Psi:03A8
-alpha:03B1 beta:03B2 gamma:03B3 delta:03B4 epsilon:03B5 zeta:03B6 eta:03B7 theta:03B8
-iota:03B9 kappa:03BA lambda:03BB nu:03BD xi:03BE omicron:03BF rho:03C1 sigma1:03C2 sigma:03C3
-tau:03C4 upsilon:03C5 phi:03C6 chi:03C7 psi:03C8 omega:03C9 theta1:03D1 Upsilon1:03D2
-phi1:03D5 omega1:03D6 universal:2200 existential:2203 suchthat:220B asteriskmath:2217
-congruent:2245 therefore:2234 perpendicular:22A5 similar:223C minute:2032 second:2033
-arrowboth:2194 arrowleft:2190 arrowup:2191 arrowright:2192 arrowdown:2193 carriagereturn:21B5
-arrowdblboth:21D4 arrowdblleft:21D0 arrowdblup:21D1 arrowdblright:21D2 arrowdbldown:21D3
-club:2663 diamond:2666 heart:2665 spade:2660 proportional:221D equivalence:2261 aleph:2135
-Ifraktur:2111 Rfraktur:211C weierstrass:2118 circlemultiply:2297 circleplus:2295 emptyset:2205
-intersection:2229 union:222A propersuperset:2283 reflexsuperset:2287 notsubset:2284
-propersubset:2282 reflexsubset:2286 element:2208 notelement:2209 angle:2220 gradient:2207
-dotmath:22C5 logicaland:2227 logicalor:2228 angleleft:2329 angleright:232A integraltp:2320
-integralbt:2321 colonmonetary:20A1 onethird:2153 twothirds:2154 oneeighth:215B
-threeeighths:215C fiveeighths:215D seveneighths:215E figuredash:2012 onedotenleader:2024
-twodotenleader:2025";
+const OTHERS: [(&str, u16); 149] = [
+    ("fraction", 0x2044),
+    ("fraction", 0x2215),
+    ("fi", 0xFB01),
+    ("fl", 0xFB02),
+    ("ff", 0xFB00),
+    ("ffi", 0xFB03),
+    ("ffl", 0xFB04),
+    ("dotlessi", 0x0131),
+    ("Lslash", 0x0141),
+    ("lslash", 0x0142),
+    ("breve", 0x02D8),
+    ("caron", 0x02C7),
+    ("dotaccent", 0x02D9),
+    ("hungarumlaut", 0x02DD),
+    ("ogonek", 0x02DB),
+    ("ring", 0x02DA),
+    ("minus", 0x2212),
+    ("macron", 0x02C9),
+    ("periodcentered", 0x2219),
+    ("mu", 0x03BC),
+    ("nonbreakingspace", 0x00A0),
+    ("notequal", 0x2260),
+    ("infinity", 0x221E),
+    ("lessequal", 0x2264),
+    ("greaterequal", 0x2265),
+    ("partialdiff", 0x2202),
+    ("summation", 0x2211),
+    ("product", 0x220F),
+    ("pi", 0x03C0),
+    ("integral", 0x222B),
+    ("Omega", 0x2126),
+    ("Omega", 0x03A9),
+    ("radical", 0x221A),
+    ("approxequal", 0x2248),
+    ("Delta", 0x2206),
+    ("Delta", 0x0394),
+    ("lozenge", 0x25CA),
+    ("apple", 0xF8FF),
+    ("Alpha", 0x0391),
+    ("Beta", 0x0392),
+    ("Gamma", 0x0393),
+    ("Epsilon", 0x0395),
+    ("Zeta", 0x0396),
+    ("Eta", 0x0397),
+    ("Theta", 0x0398),
+    ("Iota", 0x0399),
+    ("Kappa", 0x039A),
+    ("Lambda", 0x039B),
+    ("Mu", 0x039C),
+    ("Nu", 0x039D),
+    ("Xi", 0x039E),
+    ("Omicron", 0x039F),
+    ("Pi", 0x03A0),
+    ("Rho", 0x03A1),
+    ("Sigma", 0x03A3),
+    ("Tau", 0x03A4),
+    ("Upsilon", 0x03A5),
+    ("Phi", 0x03A6),
+    ("Chi", 0x03A7),
+    ("Psi", 0x03A8),
+    ("alpha", 0x03B1),
+    ("beta", 0x03B2),
+    ("gamma", 0x03B3),
+    ("delta", 0x03B4),
+    ("epsilon", 0x03B5),
+    ("zeta", 0x03B6),
+    ("eta", 0x03B7),
+    ("theta", 0x03B8),
+    ("iota", 0x03B9),
+    ("kappa", 0x03BA),
+    ("lambda", 0x03BB),
+    ("nu", 0x03BD),
+    ("xi", 0x03BE),
+    ("omicron", 0x03BF),
+    ("rho", 0x03C1),
+    ("sigma1", 0x03C2),
+    ("sigma", 0x03C3),
+    ("tau", 0x03C4),
+    ("upsilon", 0x03C5),
+    ("phi", 0x03C6),
+    ("chi", 0x03C7),
+    ("psi", 0x03C8),
+    ("omega", 0x03C9),
+    ("theta1", 0x03D1),
+    ("Upsilon1", 0x03D2),
+    ("phi1", 0x03D5),
+    ("omega1", 0x03D6),
+    ("universal", 0x2200),
+    ("existential", 0x2203),
+    ("suchthat", 0x220B),
+    ("asteriskmath", 0x2217),
+    ("congruent", 0x2245),
+    ("therefore", 0x2234),
+    ("perpendicular", 0x22A5),
+    ("similar", 0x223C),
+    ("minute", 0x2032),
+    ("second", 0x2033),
+    ("arrowboth", 0x2194),
+    ("arrowleft", 0x2190),
+    ("arrowup", 0x2191),
+    ("arrowright", 0x2192),
+    ("arrowdown", 0x2193),
+    ("carriagereturn", 0x21B5),
+    ("arrowdblboth", 0x21D4),
+    ("arrowdblleft", 0x21D0),
+    ("arrowdblup", 0x21D1),
+    ("arrowdblright", 0x21D2),
+    ("arrowdbldown", 0x21D3),
+    ("club", 0x2663),
+    ("diamond", 0x2666),
+    ("heart", 0x2665),
+    ("spade", 0x2660),
+    ("proportional", 0x221D),
+    ("equivalence", 0x2261),
+    ("aleph", 0x2135),
+    ("Ifraktur", 0x2111),
+    ("Rfraktur", 0x211C),
+    ("weierstrass", 0x2118),
+    ("circlemultiply", 0x2297),
+    ("circleplus", 0x2295),
+    ("emptyset", 0x2205),
+    ("intersection", 0x2229),
+    ("union", 0x222A),
+    ("propersuperset", 0x2283),
+    ("reflexsuperset", 0x2287),
+    ("notsubset", 0x2284),
+    ("propersubset", 0x2282),
+    ("reflexsubset", 0x2286),
+    ("element", 0x2208),
+    ("notelement", 0x2209),
+    ("angle", 0x2220),
+    ("gradient", 0x2207),
+    ("dotmath", 0x22C5),
+    ("logicaland", 0x2227),
+    ("logicalor", 0x2228),
+    ("angleleft", 0x2329),
+    ("angleright", 0x232A),
+    ("integraltp", 0x2320),
+    ("integralbt", 0x2321),
+    ("colonmonetary", 0x20A1),
+    ("onethird", 0x2153),
+    ("twothirds", 0x2154),
+    ("oneeighth", 0x215B),
+    ("threeeighths", 0x215C),
+    ("fiveeighths", 0x215D),
+    ("seveneighths", 0x215E),
+    ("figuredash", 0x2012),
+    ("onedotenleader", 0x2024),
+    ("twodotenleader", 0x2025),
+];
 
 /// `StandardEncoding`, as runs (first code, count, first SID).
 pub(crate) const STANDARD_ENCODING: [(u8, u8, u16); 14] = [
@@ -193,62 +761,553 @@ pub(crate) const STANDARD_ENCODING: [(u8, u8, u16); 14] = [
 ];
 
 /// The standard strings of CFF (TN 5176, Appendix A); 1 to 95 are ASCII's.
-const STRINGS: &str = "
-.notdef space exclam quotedbl numbersign dollar percent ampersand quoteright parenleft
-parenright asterisk plus comma hyphen period slash zero one two three four five six seven
-eight nine colon semicolon less equal greater question at A B C D E F G H I J K L M N O P Q R
-S T U V W X Y Z bracketleft backslash bracketright asciicircum underscore quoteleft a b c d e
-f g h i j k l m n o p q r s t u v w x y z braceleft bar braceright asciitilde exclamdown cent
-sterling fraction yen florin section currency quotesingle quotedblleft guillemotleft
-guilsinglleft guilsinglright fi fl endash dagger daggerdbl periodcentered paragraph bullet
-quotesinglbase quotedblbase quotedblright guillemotright ellipsis perthousand questiondown
-grave acute circumflex tilde macron breve dotaccent dieresis ring cedilla hungarumlaut ogonek
-caron emdash AE ordfeminine Lslash Oslash OE ordmasculine ae dotlessi lslash oslash oe
-germandbls onesuperior logicalnot mu trademark Eth onehalf plusminus Thorn onequarter divide
-brokenbar degree thorn threequarters twosuperior registered minus eth multiply threesuperior
-copyright Aacute Acircumflex Adieresis Agrave Aring Atilde Ccedilla Eacute Ecircumflex
-Edieresis Egrave Iacute Icircumflex Idieresis Igrave Ntilde Oacute Ocircumflex Odieresis
-Ograve Otilde Scaron Uacute Ucircumflex Udieresis Ugrave Yacute Ydieresis Zcaron aacute
-acircumflex adieresis agrave aring atilde ccedilla eacute ecircumflex edieresis egrave iacute
-icircumflex idieresis igrave ntilde oacute ocircumflex odieresis ograve otilde scaron uacute
-ucircumflex udieresis ugrave yacute ydieresis zcaron exclamsmall Hungarumlautsmall
-dollaroldstyle dollarsuperior ampersandsmall Acutesmall parenleftsuperior parenrightsuperior
-twodotenleader onedotenleader zerooldstyle oneoldstyle twooldstyle threeoldstyle fouroldstyle
-fiveoldstyle sixoldstyle sevenoldstyle eightoldstyle nineoldstyle commasuperior
-threequartersemdash periodsuperior questionsmall asuperior bsuperior centsuperior dsuperior
-esuperior isuperior lsuperior msuperior nsuperior osuperior rsuperior ssuperior tsuperior ff
-ffi ffl parenleftinferior parenrightinferior Circumflexsmall hyphensuperior Gravesmall Asmall
-Bsmall Csmall Dsmall Esmall Fsmall Gsmall Hsmall Ismall Jsmall Ksmall Lsmall Msmall Nsmall
-Osmall Psmall Qsmall Rsmall Ssmall Tsmall Usmall Vsmall Wsmall Xsmall Ysmall Zsmall
-colonmonetary onefitted rupiah Tildesmall exclamdownsmall centoldstyle Lslashsmall Scaronsmall
-Zcaronsmall Dieresissmall Brevesmall Caronsmall Dotaccentsmall Macronsmall figuredash
-hypheninferior Ogoneksmall Ringsmall Cedillasmall questiondownsmall oneeighth threeeighths
-fiveeighths seveneighths onethird twothirds zerosuperior foursuperior fivesuperior sixsuperior
-sevensuperior eightsuperior ninesuperior zeroinferior oneinferior twoinferior threeinferior
-fourinferior fiveinferior sixinferior seveninferior eightinferior nineinferior centinferior
-dollarinferior periodinferior commainferior Agravesmall Aacutesmall Acircumflexsmall
-Atildesmall Adieresissmall Aringsmall AEsmall Ccedillasmall Egravesmall Eacutesmall
-Ecircumflexsmall Edieresissmall Igravesmall Iacutesmall Icircumflexsmall Idieresissmall
-Ethsmall Ntildesmall Ogravesmall Oacutesmall Ocircumflexsmall Otildesmall Odieresissmall
-OEsmall Oslashsmall Ugravesmall Uacutesmall Ucircumflexsmall Udieresissmall Yacutesmall
-Thornsmall Ydieresissmall 001.000 001.001 001.002 001.003 Black Bold Book Light Medium Regular
-Roman Semibold";
+const STRINGS: [&str; 391] = [
+    ".notdef",
+    "space",
+    "exclam",
+    "quotedbl",
+    "numbersign",
+    "dollar",
+    "percent",
+    "ampersand",
+    "quoteright",
+    "parenleft",
+    "parenright",
+    "asterisk",
+    "plus",
+    "comma",
+    "hyphen",
+    "period",
+    "slash",
+    "zero",
+    "one",
+    "two",
+    "three",
+    "four",
+    "five",
+    "six",
+    "seven",
+    "eight",
+    "nine",
+    "colon",
+    "semicolon",
+    "less",
+    "equal",
+    "greater",
+    "question",
+    "at",
+    "A",
+    "B",
+    "C",
+    "D",
+    "E",
+    "F",
+    "G",
+    "H",
+    "I",
+    "J",
+    "K",
+    "L",
+    "M",
+    "N",
+    "O",
+    "P",
+    "Q",
+    "R",
+    "S",
+    "T",
+    "U",
+    "V",
+    "W",
+    "X",
+    "Y",
+    "Z",
+    "bracketleft",
+    "backslash",
+    "bracketright",
+    "asciicircum",
+    "underscore",
+    "quoteleft",
+    "a",
+    "b",
+    "c",
+    "d",
+    "e",
+    "f",
+    "g",
+    "h",
+    "i",
+    "j",
+    "k",
+    "l",
+    "m",
+    "n",
+    "o",
+    "p",
+    "q",
+    "r",
+    "s",
+    "t",
+    "u",
+    "v",
+    "w",
+    "x",
+    "y",
+    "z",
+    "braceleft",
+    "bar",
+    "braceright",
+    "asciitilde",
+    "exclamdown",
+    "cent",
+    "sterling",
+    "fraction",
+    "yen",
+    "florin",
+    "section",
+    "currency",
+    "quotesingle",
+    "quotedblleft",
+    "guillemotleft",
+    "guilsinglleft",
+    "guilsinglright",
+    "fi",
+    "fl",
+    "endash",
+    "dagger",
+    "daggerdbl",
+    "periodcentered",
+    "paragraph",
+    "bullet",
+    "quotesinglbase",
+    "quotedblbase",
+    "quotedblright",
+    "guillemotright",
+    "ellipsis",
+    "perthousand",
+    "questiondown",
+    "grave",
+    "acute",
+    "circumflex",
+    "tilde",
+    "macron",
+    "breve",
+    "dotaccent",
+    "dieresis",
+    "ring",
+    "cedilla",
+    "hungarumlaut",
+    "ogonek",
+    "caron",
+    "emdash",
+    "AE",
+    "ordfeminine",
+    "Lslash",
+    "Oslash",
+    "OE",
+    "ordmasculine",
+    "ae",
+    "dotlessi",
+    "lslash",
+    "oslash",
+    "oe",
+    "germandbls",
+    "onesuperior",
+    "logicalnot",
+    "mu",
+    "trademark",
+    "Eth",
+    "onehalf",
+    "plusminus",
+    "Thorn",
+    "onequarter",
+    "divide",
+    "brokenbar",
+    "degree",
+    "thorn",
+    "threequarters",
+    "twosuperior",
+    "registered",
+    "minus",
+    "eth",
+    "multiply",
+    "threesuperior",
+    "copyright",
+    "Aacute",
+    "Acircumflex",
+    "Adieresis",
+    "Agrave",
+    "Aring",
+    "Atilde",
+    "Ccedilla",
+    "Eacute",
+    "Ecircumflex",
+    "Edieresis",
+    "Egrave",
+    "Iacute",
+    "Icircumflex",
+    "Idieresis",
+    "Igrave",
+    "Ntilde",
+    "Oacute",
+    "Ocircumflex",
+    "Odieresis",
+    "Ograve",
+    "Otilde",
+    "Scaron",
+    "Uacute",
+    "Ucircumflex",
+    "Udieresis",
+    "Ugrave",
+    "Yacute",
+    "Ydieresis",
+    "Zcaron",
+    "aacute",
+    "acircumflex",
+    "adieresis",
+    "agrave",
+    "aring",
+    "atilde",
+    "ccedilla",
+    "eacute",
+    "ecircumflex",
+    "edieresis",
+    "egrave",
+    "iacute",
+    "icircumflex",
+    "idieresis",
+    "igrave",
+    "ntilde",
+    "oacute",
+    "ocircumflex",
+    "odieresis",
+    "ograve",
+    "otilde",
+    "scaron",
+    "uacute",
+    "ucircumflex",
+    "udieresis",
+    "ugrave",
+    "yacute",
+    "ydieresis",
+    "zcaron",
+    "exclamsmall",
+    "Hungarumlautsmall",
+    "dollaroldstyle",
+    "dollarsuperior",
+    "ampersandsmall",
+    "Acutesmall",
+    "parenleftsuperior",
+    "parenrightsuperior",
+    "twodotenleader",
+    "onedotenleader",
+    "zerooldstyle",
+    "oneoldstyle",
+    "twooldstyle",
+    "threeoldstyle",
+    "fouroldstyle",
+    "fiveoldstyle",
+    "sixoldstyle",
+    "sevenoldstyle",
+    "eightoldstyle",
+    "nineoldstyle",
+    "commasuperior",
+    "threequartersemdash",
+    "periodsuperior",
+    "questionsmall",
+    "asuperior",
+    "bsuperior",
+    "centsuperior",
+    "dsuperior",
+    "esuperior",
+    "isuperior",
+    "lsuperior",
+    "msuperior",
+    "nsuperior",
+    "osuperior",
+    "rsuperior",
+    "ssuperior",
+    "tsuperior",
+    "ff",
+    "ffi",
+    "ffl",
+    "parenleftinferior",
+    "parenrightinferior",
+    "Circumflexsmall",
+    "hyphensuperior",
+    "Gravesmall",
+    "Asmall",
+    "Bsmall",
+    "Csmall",
+    "Dsmall",
+    "Esmall",
+    "Fsmall",
+    "Gsmall",
+    "Hsmall",
+    "Ismall",
+    "Jsmall",
+    "Ksmall",
+    "Lsmall",
+    "Msmall",
+    "Nsmall",
+    "Osmall",
+    "Psmall",
+    "Qsmall",
+    "Rsmall",
+    "Ssmall",
+    "Tsmall",
+    "Usmall",
+    "Vsmall",
+    "Wsmall",
+    "Xsmall",
+    "Ysmall",
+    "Zsmall",
+    "colonmonetary",
+    "onefitted",
+    "rupiah",
+    "Tildesmall",
+    "exclamdownsmall",
+    "centoldstyle",
+    "Lslashsmall",
+    "Scaronsmall",
+    "Zcaronsmall",
+    "Dieresissmall",
+    "Brevesmall",
+    "Caronsmall",
+    "Dotaccentsmall",
+    "Macronsmall",
+    "figuredash",
+    "hypheninferior",
+    "Ogoneksmall",
+    "Ringsmall",
+    "Cedillasmall",
+    "questiondownsmall",
+    "oneeighth",
+    "threeeighths",
+    "fiveeighths",
+    "seveneighths",
+    "onethird",
+    "twothirds",
+    "zerosuperior",
+    "foursuperior",
+    "fivesuperior",
+    "sixsuperior",
+    "sevensuperior",
+    "eightsuperior",
+    "ninesuperior",
+    "zeroinferior",
+    "oneinferior",
+    "twoinferior",
+    "threeinferior",
+    "fourinferior",
+    "fiveinferior",
+    "sixinferior",
+    "seveninferior",
+    "eightinferior",
+    "nineinferior",
+    "centinferior",
+    "dollarinferior",
+    "periodinferior",
+    "commainferior",
+    "Agravesmall",
+    "Aacutesmall",
+    "Acircumflexsmall",
+    "Atildesmall",
+    "Adieresissmall",
+    "Aringsmall",
+    "AEsmall",
+    "Ccedillasmall",
+    "Egravesmall",
+    "Eacutesmall",
+    "Ecircumflexsmall",
+    "Edieresissmall",
+    "Igravesmall",
+    "Iacutesmall",
+    "Icircumflexsmall",
+    "Idieresissmall",
+    "Ethsmall",
+    "Ntildesmall",
+    "Ogravesmall",
+    "Oacutesmall",
+    "Ocircumflexsmall",
+    "Otildesmall",
+    "Odieresissmall",
+    "OEsmall",
+    "Oslashsmall",
+    "Ugravesmall",
+    "Uacutesmall",
+    "Ucircumflexsmall",
+    "Udieresissmall",
+    "Yacutesmall",
+    "Thornsmall",
+    "Ydieresissmall",
+    "001.000",
+    "001.001",
+    "001.002",
+    "001.003",
+    "Black",
+    "Bold",
+    "Book",
+    "Light",
+    "Medium",
+    "Regular",
+    "Roman",
+    "Semibold",
+];
 
 /// `WinAnsiEncoding` from code 127 (Table D.2).
-const WIN_ANSI: &str = "
-bullet Euro bullet quotesinglbase florin quotedblbase ellipsis dagger daggerdbl circumflex
-perthousand Scaron guilsinglleft OE bullet Zcaron bullet bullet quoteleft quoteright
-quotedblleft quotedblright bullet endash emdash tilde trademark scaron guilsinglright oe
-bullet zcaron Ydieresis space exclamdown cent sterling currency yen brokenbar section dieresis
-copyright ordfeminine guillemotleft logicalnot hyphen registered macron degree plusminus
-twosuperior threesuperior acute mu paragraph periodcentered cedilla onesuperior ordmasculine
-guillemotright onequarter onehalf threequarters questiondown Agrave Aacute Acircumflex Atilde
-Adieresis Aring AE Ccedilla Egrave Eacute Ecircumflex Edieresis Igrave Iacute Icircumflex
-Idieresis Eth Ntilde Ograve Oacute Ocircumflex Otilde Odieresis multiply Oslash Ugrave Uacute
-Ucircumflex Udieresis Yacute Thorn germandbls agrave aacute acircumflex atilde adieresis aring
-ae ccedilla egrave eacute ecircumflex edieresis igrave iacute icircumflex idieresis eth ntilde
-ograve oacute ocircumflex otilde odieresis divide oslash ugrave uacute ucircumflex udieresis
-yacute thorn ydieresis";
+const WIN_ANSI: [&str; 129] = [
+    "bullet",
+    "Euro",
+    "bullet",
+    "quotesinglbase",
+    "florin",
+    "quotedblbase",
+    "ellipsis",
+    "dagger",
+    "daggerdbl",
+    "circumflex",
+    "perthousand",
+    "Scaron",
+    "guilsinglleft",
+    "OE",
+    "bullet",
+    "Zcaron",
+    "bullet",
+    "bullet",
+    "quoteleft",
+    "quoteright",
+    "quotedblleft",
+    "quotedblright",
+    "bullet",
+    "endash",
+    "emdash",
+    "tilde",
+    "trademark",
+    "scaron",
+    "guilsinglright",
+    "oe",
+    "bullet",
+    "zcaron",
+    "Ydieresis",
+    "space",
+    "exclamdown",
+    "cent",
+    "sterling",
+    "currency",
+    "yen",
+    "brokenbar",
+    "section",
+    "dieresis",
+    "copyright",
+    "ordfeminine",
+    "guillemotleft",
+    "logicalnot",
+    "hyphen",
+    "registered",
+    "macron",
+    "degree",
+    "plusminus",
+    "twosuperior",
+    "threesuperior",
+    "acute",
+    "mu",
+    "paragraph",
+    "periodcentered",
+    "cedilla",
+    "onesuperior",
+    "ordmasculine",
+    "guillemotright",
+    "onequarter",
+    "onehalf",
+    "threequarters",
+    "questiondown",
+    "Agrave",
+    "Aacute",
+    "Acircumflex",
+    "Atilde",
+    "Adieresis",
+    "Aring",
+    "AE",
+    "Ccedilla",
+    "Egrave",
+    "Eacute",
+    "Ecircumflex",
+    "Edieresis",
+    "Igrave",
+    "Iacute",
+    "Icircumflex",
+    "Idieresis",
+    "Eth",
+    "Ntilde",
+    "Ograve",
+    "Oacute",
+    "Ocircumflex",
+    "Otilde",
+    "Odieresis",
+    "multiply",
+    "Oslash",
+    "Ugrave",
+    "Uacute",
+    "Ucircumflex",
+    "Udieresis",
+    "Yacute",
+    "Thorn",
+    "germandbls",
+    "agrave",
+    "aacute",
+    "acircumflex",
+    "atilde",
+    "adieresis",
+    "aring",
+    "ae",
+    "ccedilla",
+    "egrave",
+    "eacute",
+    "ecircumflex",
+    "edieresis",
+    "igrave",
+    "iacute",
+    "icircumflex",
+    "idieresis",
+    "eth",
+    "ntilde",
+    "ograve",
+    "oacute",
+    "ocircumflex",
+    "otilde",
+    "odieresis",
+    "divide",
+    "oslash",
+    "ugrave",
+    "uacute",
+    "ucircumflex",
+    "udieresis",
+    "yacute",
+    "thorn",
+    "ydieresis",
+];
+
+/// The work of one look-up by name: the bytes of the lists as text, which it once scanned, a
+/// space before each word, a colon and four digits in each of `OTHERS` too.
+pub(crate) const SCANNED: usize = {
+    let mut sum = 0_usize;
+    let mut lists: &[&[&str]] = &[&STRINGS, &WIN_ANSI, MAC_OS, &MAC_EXPERT];
+    while let [list, ref more @ ..] = *lists {
+        let mut words = list;
+        while let [word, ref rest @ ..] = *words {
+            sum = sum.saturating_add(word.len()).saturating_add(1);
+            words = rest;
+        }
+        lists = more;
+    }
+    let mut others = OTHERS.as_slice();
+    while let [(word, _), ref rest @ ..] = *others {
+        sum = sum.saturating_add(word.len()).saturating_add(6);
+        others = rest;
+    }
+    sum
+};
 
 /// A predefined encoding (Annex D).
 #[derive(Clone, Copy)]
@@ -278,7 +1337,7 @@ pub(crate) struct Names {
     /// Each name and its glyph, sorted by name.
     entries: Vec<(Label, u16)>,
     /// The standard list.
-    list: Vec<&'static [u8]>,
+    list: &'static [&'static str],
     /// The work sorting took: its comparisons, each of the longest name.
     work: u64,
 }
@@ -287,18 +1346,18 @@ impl Base {
     /// The name of `code`; `None` where the encoding has none.
     pub(crate) fn glyph_name(self, code: u8) -> Option<&'static [u8]> {
         let name = match self {
-            Self::MacExpert => word(MAC_EXPERT, code.checked_sub(32)?).filter(|name| *name != "-"),
+            Self::MacExpert => word(&MAC_EXPERT, code.checked_sub(32)?).filter(|name| *name != "-"),
             Self::MacRoman if MAC_OS_ONLY.contains(&code) => None,
             Self::MacRoman if code == 202 => Some("space"),
             Self::MacRoman => code
                 .checked_sub(128)
                 .map_or_else(|| ascii(code), |index| word(MAC_OS, index)),
             Self::Standard => STRINGS
-                .split_ascii_whitespace()
-                .nth(usize::from(listed(&STANDARD_ENCODING, code)?)),
+                .get(usize::from(listed(&STANDARD_ENCODING, code)?))
+                .copied(),
             Self::WinAnsi => code
                 .checked_sub(127)
-                .map_or_else(|| ascii(code), |index| word(WIN_ANSI, index)),
+                .map_or_else(|| ascii(code), |index| word(&WIN_ANSI, index)),
         };
         name.map(str::as_bytes)
     }
@@ -323,14 +1382,14 @@ impl Label {
     }
 
     /// Its bytes.
-    fn text<'font>(self, bytes: &'font [u8], list: &[&'static [u8]]) -> &'font [u8] {
+    fn text<'font>(self, bytes: &'font [u8], list: &[&'static str]) -> &'font [u8] {
         let found = match self {
             Self::Held(at, length) => Span {
                 at,
                 length: u32::from(length),
             }
             .of(bytes),
-            Self::Listed(index) => list.get(usize::from(index)).copied(),
+            Self::Listed(index) => list.get(usize::from(index)).map(|name| name.as_bytes()),
         };
         found.unwrap_or_default()
     }
@@ -339,7 +1398,7 @@ impl Label {
 impl Names {
     /// The first glyph called `name`.
     pub(crate) fn find(&self, bytes: &[u8], name: &[u8]) -> Option<u32> {
-        let text = |entry: &(Label, u16)| entry.0.text(bytes, &self.list);
+        let text = |entry: &(Label, u16)| entry.0.text(bytes, self.list);
         let at = self.entries.partition_point(|entry| text(entry) < name);
         let entry = self.entries.get(at)?;
         (text(entry) == name).then(|| u32::from(entry.1))
@@ -351,19 +1410,18 @@ impl Names {
             .entries
             .capacity()
             .saturating_mul(size_of::<(Label, u16)>());
-        let list = self.list.capacity().saturating_mul(size_of::<&[u8]>());
-        u64::try_from(entries.saturating_add(list)).unwrap_or(u64::MAX)
+        u64::try_from(entries).unwrap_or(u64::MAX)
     }
 
     /// Sorts `entries`, whose names lie in `bytes` or `list`.
     pub(crate) fn new(
         bytes: &[u8],
-        list: Vec<&'static [u8]>,
+        list: &'static [&'static str],
         mut entries: Vec<(Label, u16)>,
     ) -> Self {
         let longest = entries
             .iter()
-            .map(|entry| entry.0.text(bytes, &list).len())
+            .map(|entry| entry.0.text(bytes, list).len())
             .max()
             .unwrap_or(0);
         let count = u64::try_from(entries.len()).unwrap_or(u64::MAX);
@@ -376,7 +1434,7 @@ impl Names {
                     .saturating_add(1),
             );
         // Stable, so the first of equal names wins.
-        entries.sort_by(|left, right| left.0.text(bytes, &list).cmp(right.0.text(bytes, &list)));
+        entries.sort_by(|left, right| left.0.text(bytes, list).cmp(right.0.text(bytes, list)));
         Self {
             entries,
             list,
@@ -395,7 +1453,7 @@ fn ascii(code: u8) -> Option<&'static str> {
     match code {
         39 => Some("quotesingle"),
         96 => Some("grave"),
-        32..=126 => word(STRINGS, code.checked_sub(31)?),
+        32..=126 => word(&STRINGS, code.checked_sub(31)?),
         _ => None,
     }
 }
@@ -407,7 +1465,7 @@ fn ascii_code(name: &[u8]) -> Option<u8> {
         b"grave" => Some(96),
         b"quoteleft" | b"quoteright" => None,
         _ => STRINGS
-            .split_ascii_whitespace()
+            .iter()
             .zip(31_u8..=126)
             .skip(1)
             .find_map(|(word, code)| (word.as_bytes() == name).then_some(code)),
@@ -426,7 +1484,7 @@ pub(crate) fn characters(name: &[u8]) -> Vec<u32> {
         return vec![value];
     }
     let mut found: Vec<u32> = ascii_code(stem).map(u32::from).into_iter().collect();
-    for (word, code) in WIN_ANSI.split_ascii_whitespace().zip(127_u32..) {
+    for (word, code) in WIN_ANSI.iter().zip(127_u32..) {
         if word.as_bytes() != stem {
             continue;
         }
@@ -441,12 +1499,9 @@ pub(crate) fn characters(name: &[u8]) -> Vec<u32> {
         };
         found.extend(character);
     }
-    for (word, value) in OTHERS
-        .split_ascii_whitespace()
-        .filter_map(|entry| entry.split_once(':'))
-    {
+    for (word, value) in OTHERS {
         if word.as_bytes() == stem {
-            found.extend(hexadecimal(value.as_bytes()));
+            found.push(u32::from(value));
         }
     }
     found
@@ -469,42 +1524,26 @@ pub(crate) fn listed(runs: &[(u8, u8, u16)], code: u8) -> Option<u16> {
 }
 
 /// The 258 Macintosh glyph names of `post`.
-pub(crate) fn macintosh_glyphs() -> Vec<&'static [u8]> {
-    let mut names = vec![".notdef", ".null", "nonmarkingreturn"];
-    names.extend((32..=126).filter_map(ascii));
-    names.extend(MAC_OS.split_ascii_whitespace());
-    names.extend(MAC_MORE.split_ascii_whitespace());
-    names.into_iter().map(str::as_bytes).collect()
+pub(crate) const fn macintosh_glyphs() -> &'static [&'static str] {
+    &MACINTOSH
 }
 
 /// The code of `name` in Mac OS Roman.
 pub(crate) fn roman_code(name: &[u8]) -> Option<u8> {
     ascii_code(name).or_else(|| {
         MAC_OS
-            .split_ascii_whitespace()
+            .iter()
             .zip(128_u8..=u8::MAX)
             .find_map(|(word, code)| (word.as_bytes() == name).then_some(code))
     })
 }
 
-/// The bytes one look-up by name scans at most.
-pub(crate) fn scanned() -> u64 {
-    let lists = [STRINGS, WIN_ANSI, OTHERS, MAC_OS, MAC_EXPERT];
-    let bytes = lists
-        .iter()
-        .fold(0_usize, |sum, list| sum.saturating_add(list.len()));
-    u64::try_from(bytes).unwrap_or(u64::MAX)
-}
-
 /// The standard strings of CFF.
-pub(crate) fn standard_strings() -> Vec<&'static [u8]> {
-    STRINGS
-        .split_ascii_whitespace()
-        .map(str::as_bytes)
-        .collect()
+pub(crate) const fn standard_strings() -> &'static [&'static str] {
+    &STRINGS
 }
 
 /// The word `index` of `list`.
-fn word(list: &'static str, index: u8) -> Option<&'static str> {
-    list.split_ascii_whitespace().nth(usize::from(index))
+fn word(list: &'static [&'static str], index: u8) -> Option<&'static str> {
+    list.get(usize::from(index)).copied()
 }

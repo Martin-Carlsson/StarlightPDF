@@ -108,8 +108,8 @@ SLTEST: list[str | bytes] = [
 ]
 
 
-def truetype() -> bytes:
-    """Return a TrueType program whose glyph 1 is a square, 100,0 to 900,800."""
+def truetype(character: int = 0x41) -> bytes:
+    """Return a TrueType program whose glyph 1, `character` in its cmap, is a square."""
     # One contour of four on-curve points: 100,0 100,800 900,800 900,0.
     square = struct.pack(
         ">5h2H4B8h",
@@ -120,7 +120,8 @@ def truetype() -> bytes:
         b"cmap": struct.pack(
             ">4HI7H2HH2H2h2H",
             *(0, 1, 3, 1, 12, 4, 32, 0, 4, 4, 1, 0),
-            *(0x41, 0xFFFF, 0, 0x41, 0xFFFF, -0x40, 1, 0, 0),
+            *(character, 0xFFFF, 0, character, 0xFFFF),
+            *((1 - character + 0x8000) % 0x10000 - 0x8000, 1, 0, 0),
         ),
         b"glyf": square + b"\0\0",
         b"head": struct.pack(
@@ -776,6 +777,20 @@ FILES: dict[str, list[str | bytes]] = {
         ),
         "<< /Type /Annot /Subtype /Redact /IC [1 0 0] >>",
     ],
+    "redact/mark-overlay.pdf": [
+        CATALOG,
+        TREE,
+        page("/Contents 4 0 R /Annots [5 0 R]"),
+        content(b"0 0 0 rg 60 60 20 20 re f"),
+        (
+            "<< /Type /Annot /Subtype /Redact /Rect [50 50 150 100] /IC [1 0 0] "
+            "/RO 6 0 R /P 3 0 R >>"
+        ),
+        stream(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 100 50] ",
+            b"0 0 1 rg 0 0 100 50 re f",
+        ),
+    ],
     "redact/mark-quads-flat.pdf": [
         CATALOG,
         TREE,
@@ -1070,6 +1085,19 @@ FILES: dict[str, list[str | bytes]] = {
             b"150 m 180 150 l 180 190 l 20 190 l h W n 0 1 0 rg 0 140 200 60 re f Q"
         ),
     ],
+    "redact/pattern-once.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /Pattern << /P 5 0 R >> >> /Contents 4 0 R"),
+        content(b"/Pattern cs /P scn 0 0 200 200 re f"),
+        stream(
+            (
+                "<< /Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 "
+                "/BBox [0 0 200 200] /XStep 200 /YStep 200 /Resources << >> "
+            ),
+            b"0 0 0 rg 20 20 160 160 re f % SECRET",
+        ),
+    ],
     "redact/pattern-reached.pdf": [
         CATALOG,
         "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R] /Count 4 >>",
@@ -1204,6 +1232,52 @@ FILES: dict[str, list[str | bytes]] = {
         page("/Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R"),
         content(b"0 0 0 rg BT /F 10 Tf 20 100 Td <826053454382614b454550> Tj ET"),
         *type0("90ms-RKSJ-H", embedded=True),
+    ],
+    "redact/private-data.pdf": [
+        "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 11 0 R >>",
+        TREE,
+        page(
+            "/Resources << /XObject << /Im 5 0 R /Fm 6 0 R >> /Properties << /P1 7 0 "
+            "R >> >> /Contents 4 0 R /StructParents 0 /PieceInfo << /App << "
+            "/LastModified (D:20260101000000Z) /Private (PAGEPIECESECRET) >> >> "
+            "/Metadata 8 0 R /AF [<< /Type /Filespec /F (PAGEAFSECRET) >>]"
+        ),
+        content(
+            b"q 80 0 0 80 20 100 cm /Im Do Q /Fm Do /Span /P1 BDC 0 g 120 20 20 20 re f"
+            b" EMC /Figure << /MCID 0 >> BDC 0 g 160 20 20 20 re f EMC"
+        ),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Image /Width 4 /Height 4 /ColorSpace "
+                "/DeviceGray /BitsPerComponent 8 /Metadata 9 0 R /AF [<< /Type "
+                "/Filespec /F (IMAGEAFSECRET) >>] /OPI << /2.0 << /Type /OPI /Version "
+                "2.0 /F (IMAGEOPISECRET) /Inks /full_color >> >> "
+            ),
+            b"ABCDEFGHIJKLMNOP",
+        ),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] /PieceInfo << "
+                "/App << /LastModified (D:20260101000000Z) /Private (FORMPIECESECRET) "
+                ">> >> /Metadata 10 0 R /AF [<< /Type /Filespec /F (FORMAFSECRET) >>] "
+                "/OPI << /2.0 << /Type /OPI /Version 2.0 /F (FORMOPISECRET) /Inks "
+                "/full_color >> >> "
+            ),
+            b"0 0 1 rg 20 60 160 20 re f",
+        ),
+        "<< /AF [<< /Type /Filespec /F (SPANAFSECRET) >>] >>",
+        stream("<< /Type /Metadata /Subtype /XML ", b"PAGEXMPSECRET"),
+        stream("<< /Type /Metadata /Subtype /XML ", b"IMAGEXMPSECRET"),
+        stream("<< /Type /Metadata /Subtype /XML ", b"FORMXMPSECRET"),
+        (
+            "<< /Type /StructTreeRoot /K 12 0 R /ParentTree 13 0 R "
+            "/ParentTreeNextKey 1 >>"
+        ),
+        (
+            "<< /Type /StructElem /S /Figure /P 11 0 R /Pg 3 0 R /K 0 /AF [<< /Type "
+            "/Filespec /F (STRUCTAFSECRET) >>] >>"
+        ),
+        "<< /Nums [0 [12 0 R]] >>",
     ],
     "redact/properties-inherited.pdf": [
         CATALOG,
@@ -1766,6 +1840,23 @@ FILES: dict[str, list[str | bytes]] = {
         type3(32, 122, 6),
         GLYPH,
     ],
+    "redact/shading-mesh.pdf": [
+        CATALOG,
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+        page("/Resources << /Shading << /Sh 7 0 R >> >> /Contents 5 0 R"),
+        page("/Resources << /Pattern << /P 8 0 R >> >> /Contents 6 0 R"),
+        content(b"/Sh sh"),
+        content(b"/Pattern cs /P scn 0 0 200 200 re f"),
+        stream(
+            (
+                "<< /ShadingType 4 /ColorSpace /DeviceRGB /BitsPerCoordinate 8 "
+                "/BitsPerComponent 8 /BitsPerFlag 8 /Decode [0 200 0 200 0 1 0 1 0 1] "
+            ),
+            bytes([0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 255, 0, 0, 0, 255, 0, 0, 255])
+            + b"SECRET",
+        ),
+        "<< /Type /Pattern /PatternType 2 /Shading 7 0 R >>",
+    ],
     "redact/shading-pattern.pdf": [
         CATALOG,
         TREE,
@@ -2080,6 +2171,33 @@ FILES: dict[str, list[str | bytes]] = {
             b"GLYPHIMAGESECRET",
         ),
     ],
+    "redact/text-type3-shared.pdf": [
+        CATALOG,
+        TREE,
+        (
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 200] /Resources << /Font "
+            "<< /FA 5 0 R /FB 6 0 R >> >> /Contents 4 0 R >>"
+        ),
+        content(
+            b"0 g BT /FA 10 Tf 20 150 Td (A) Tj ET BT /FB 10 Tf 20 100 Td (SECRET) "
+            b"Tj ET"
+        ),
+        type3(32, 122, 7).replace(
+            "/Resources << >>", "/Resources << /XObject << /X 8 0 R >> >>"
+        ),
+        type3(32, 122, 7).replace(
+            "/Resources << >>", "/Resources << /XObject << /X 9 0 R >> >>"
+        ),
+        content(b"1000 0 d0 /X Do"),
+        stream(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 1000 1000] ",
+            b"100 100 800 800 re f",
+        ),
+        stream(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 20000 1000] ",
+            b"0 0 20000 1000 re f",
+        ),
+    ],
     "redact/text-type3-width.pdf": [
         CATALOG,
         TREE,
@@ -2112,6 +2230,47 @@ FILES: dict[str, list[str | bytes]] = {
         GLYPH,
         type3(32, 122, 8, glyph="w").replace("[0 0 1000", "[0 0 11000"),
         content(b"1000 0 10000 100 11000 900 d1 10000 100 1000 800 re f"),
+    ],
+    "redact/text-type3-widths-absent.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R"),
+        content(b"0 0 0 rg BT /F 10 Tf 20 100 Td (KEEPSECRET) Tj ET"),
+        type3(32, 122, 6).replace(f"/Widths [{' '.join(['1000'] * 91)}] ", ""),
+        GLYPH,
+    ],
+    "redact/text-widths-absent.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R"),
+        content(b"0 0 0 rg BT /F 10 Tf 20 100 Td (KEEPSECRET) Tj ET"),
+        (
+            "<< /Type /Font /Subtype /Type1 /BaseFont /SLTest /Encoding << "
+            f"/Differences [65{' /A' * 26}] >> /FontDescriptor 6 0 R >>"
+        ),
+        *SLTEST[1:],
+    ],
+    "redact/text-widths-malformed.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R"),
+        content(b"0 0 0 rg BT /F 10 Tf 20 100 Td (KEEPSECRET) Tj ET"),
+        (
+            "<< /Type /Font /Subtype /TrueType /BaseFont /SLSans /FontDescriptor 6 0 R "
+            "/FirstChar 32 /LastChar 122 /Widths 1000 >>"
+        ),
+        SANS,
+    ],
+    "redact/text-widths-standard.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R"),
+        content(b"0 0 0 rg BT /F 10 Tf 20 100 Td (KEEPSECRET) Tj ET"),
+        (
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding << "
+            f"/Differences [65{' /A' * 26}] >> /FontDescriptor 6 0 R >>"
+        ),
+        *SLTEST[1:],
     ],
     "redact/widgets-many.pdf": [
         "<< /Type /Catalog /Pages 2 0 R /AcroForm 5 0 R >>",

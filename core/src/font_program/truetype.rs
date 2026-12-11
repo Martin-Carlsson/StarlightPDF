@@ -109,6 +109,7 @@ impl Font {
             .collect();
         found.extend(self.mapped(bytes, Table::MacRoman, plain));
         found.extend(self.mapped(bytes, Table::Unicode, plain));
+        found.extend(self.mapped(bytes, Table::Unicode, 0xF000 | plain));
         if let Some(given) = name {
             found.extend(
                 encoding::characters(given)
@@ -124,7 +125,8 @@ impl Font {
         found
     }
 
-    /// The glyph of `code` in a symbolic font (9.6.5.4).
+    /// The glyph of `code` in a symbolic font (9.6.5.4); in a Unicode table, as other readers,
+    /// also at `0xF000 | code`, where symbol fonts put their codes.
     pub(crate) fn coded(&self, bytes: &[u8], code: u8) -> Option<u32> {
         let plain = u32::from(code);
         let symbol = || {
@@ -135,6 +137,7 @@ impl Font {
         symbol()
             .or_else(|| self.mapped(bytes, Table::MacRoman, plain))
             .or_else(|| self.mapped(bytes, Table::Unicode, plain))
+            .or_else(|| self.mapped(bytes, Table::Unicode, 0xF000 | plain))
     }
 
     /// The `CFF` table, when it holds the glyphs.

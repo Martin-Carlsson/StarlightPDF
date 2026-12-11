@@ -32,8 +32,10 @@ const OPERANDS_LENT: usize = 0x4000;
 /// The resource categories copies replace entries of.
 const REPLACED: [&[u8]; 3] = [b"ExtGState", b"Properties", b"XObject"];
 
-/// Keys of a stream copy leaves out: its data is new (7.3.8.2).
-const UNFILTERED: [&[u8]; 7] = [
+/// Keys of a stream copy leaves out: its data is new, and what describes the original goes
+/// (7.3.8.2, 14.3.2, 14.5, 14.11.7, 14.13).
+const UNFILTERED: [&[u8]; 11] = [
+    b"AF",
     b"DL",
     b"DecodeParms",
     b"F",
@@ -41,6 +43,9 @@ const UNFILTERED: [&[u8]; 7] = [
     b"FFilter",
     b"Filter",
     b"Length",
+    b"Metadata",
+    b"OPI",
+    b"PieceInfo",
 ];
 
 /// What a walk needs beside the run.
@@ -55,9 +60,9 @@ pub(super) struct Context<'cx> {
     pub parents: Option<i64>,
     /// Where the resources of the stream walked are.
     pub place: shared::Place,
-    /// Where each glyph procedure paints, in glyph space, by its stream's number and the line
-    /// width and miter limit it starts with.
-    pub procedures: BTreeMap<(u32, i64, i64), Ink>,
+    /// Where each glyph procedure paints, in glyph space, by its stream's number, where its
+    /// resources are, and the line width and miter limit it starts with.
+    pub procedures: BTreeMap<(u32, (u32, u8), i64, i64), Ink>,
     /// What is changed.
     pub stage: &'cx mut Stage,
 }
@@ -252,24 +257,24 @@ pub(super) fn corners(matrix: &Matrix, corners: [Fixed; 4]) -> Vec<Point> {
 }
 
 /// `data`, the bytes `from` up to `to` of what `found` walked, with the edits begun there made,
-/// cut where damage ended it, Flate-coded within `room` bytes.
+/// cut where damage ended it, Flate-coded within `room` bytes. Its edits from `first` on begin at
+/// `from` or later; those before, written where they begin, reach `reach`.
 pub(super) fn emit(
     job: &job::Job<'_>,
     data: Box<dyn Pull + '_>,
     (found, from, to): (&Found, u64, u64),
+    (first, reach): (usize, u64),
     room: u64,
 ) -> Result<Vec<u8>, PdfError> {
     let outer = job.damaged.get();
     let mut reader = content::Ending::new(job, data);
-    let mut edits = found.edits.iter().filter(|edit| edit.from < to).peekable();
+    let rest = found.edits.get(first..).unwrap_or_default();
+    let mut edits = rest.iter().take_while(|edit| edit.from < to).peekable();
     let end = found.end.unwrap_or(u64::MAX);
     let (mut out, mut buffer, mut plain) = (Vec::new(), vec![0; 0x4000], Vec::new());
     let mut deflate = Deflate::new(&mut out);
-    let (mut at, mut skipped) = (from, from);
-    // Those begun before are written there; what they replace is skipped here.
-    while let Some(edit) = edits.next_if(|edit| edit.from < from) {
-        skipped = skipped.max(edit.to);
-    }
+    // What those begun before replace is skipped here.
+    let (mut at, mut skipped) = (from, from.max(reach));
     'read: loop {
         let count = reader.pull(&mut buffer)?;
         if count == 0 {
@@ -320,7 +325,11 @@ fn drawn(run: &Run<'_, '_>, frame: &mut Frame, made: ObjectId) -> Result<String,
 
 /// A name of `category` that `run`'s resources lack, numbered past `named`, which becomes its
 /// number.
-fn fresh(run: &Run<'_, '_>, named: &mut u32, category: Category) -> Result<Vec<u8>, PdfError> {
+pub(super) fn fresh(
+    run: &Run<'_, '_>,
+    named: &mut u32,
+    category: Category,
+) -> Result<Vec<u8>, PdfError> {
     let job = run.job;
     while let Some(number) = named.checked_add(1) {
         *named = number;
@@ -411,7 +420,13 @@ fn form(
     }
     frame.found.elements.extend(element);
     let reopened = data::open(job, &mut run.caches.streams, found)?;
-    let bytes = emit(job, reopened, (&walked, 0, u64::MAX), cx.stage.room(job))?;
+    let bytes = emit(
+        job,
+        reopened,
+        (&walked, 0, u64::MAX),
+        (0, 0),
+        cx.stage.room(job),
+    )?;
     let own = resources_with(run, (&inner, &[]), &walked, &cx.measured)?;
     let made = cx.stage.add(job, copied(owner, bytes, own))?;
     if let Some(reached) = id {
@@ -631,7 +646,7 @@ fn painted(
             stroked.then(|| run.state.stroke.clone()),
         ];
         for paint in paints.iter().flatten() {
-            cut::cell(run, paint)?;
+            cut::cell(run, paint, Some(inked))?;
         }
     }
     let text = cut::path(run, (cx.marks, &shape), outline, name)?;

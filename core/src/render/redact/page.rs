@@ -14,7 +14,7 @@ use crate::page::display;
 use crate::part::Leaves;
 use crate::progress::Progress;
 use crate::pull::Pull;
-use crate::render::data::{self, Scope};
+use crate::render::data::{self, Category, Scope};
 use crate::render::fixed::Fixed;
 use crate::render::geometry::{Area, Matrix, Point};
 use crate::render::interpret::annotations::{NO_ROTATE, upright};
@@ -31,6 +31,7 @@ use crate::render::redact::walk::{self, Context, Found, Mode};
 use crate::render::surface::Surface;
 use crate::rendering::RenderUsage;
 use crate::store::{Bounds, Objects, Store};
+use crate::syntax::write_name;
 
 /// Work of a page the last pass reads, beyond that of one redacted.
 const SCAN_WORK: u64 = 0x1000;
@@ -38,8 +39,9 @@ const SCAN_WORK: u64 = 0x1000;
 /// The operation errors name.
 const OPERATION: &str = "Document::apply_redactions";
 
-/// What walking a page's content found, its streams where changed, and its streams.
-type Walked = (Found, Option<Vec<Object>>, Vec<Object>);
+/// What walking a page's content found, its streams where changed, its streams, and the content
+/// that draws the marks' overlays.
+type Walked = (Found, Option<Vec<Object>>, Vec<Object>, String);
 
 /// Content streams read as [`Joined`] reads them, noting where each ends.
 struct Parts<'run, 'doc, 'ends> {
@@ -510,12 +512,28 @@ fn content(
         job,
         read: 0,
     });
-    let found = walk::stream(&mut run, &mut cx, parts, Mode::Rewrite, false)?;
+    let mut found = walk::stream(&mut run, &mut cx, parts, Mode::Rewrite, false)?;
     let (rewritten, replaced) = if found.changed() {
         rewrite(job, cx.stage, (&found, &items, &ends.into_inner()))?
     } else {
         (None, Vec::new())
     };
+    // Each overlay with its origin at its mark's corner (12.5.6.23).
+    let mut overlays = String::new();
+    for &(shown, corner) in marks.list().iter().filter_map(|mark| mark.overlay.as_ref()) {
+        let name = walk::fresh(&run, &mut found.named, Category::XObject)?;
+        overlays.push_str("q 1 0 0 1");
+        for value in [corner.across, corner.down] {
+            overlays.push(' ');
+            marks::decimal(&mut overlays, value);
+        }
+        overlays.push_str(" cm ");
+        write_name(&mut overlays, &name);
+        overlays.push_str(" Do Q\n");
+        found
+            .added
+            .push((b"XObject", name, Object::Reference(shown)));
+    }
     released.add(id, (&found, &replaced), &cx.drawn);
     if !found.added.is_empty() || !found.removed.is_empty() {
         let shown = shared::appearances(job, kept)?;
@@ -523,18 +541,20 @@ fn content(
         let made = walk::resources_with(&mut run, (&scope, &shown), &found, &cx.measured)?;
         dictionary.set(b"Resources", Some(made));
     }
-    Ok((found, rewritten, items))
+    Ok((found, rewritten, items, overlays))
 }
 
 /// Sets the `Contents` of the page `dictionary`: `rewritten` where changed, else its `items`,
-/// then the fill of `marks` in default user space where one has a colour (12.5.6.23).
+/// then the fill of `marks` in default user space where one has a colour, and `overlays`
+/// (12.5.6.23).
 fn filled(
     (job, stage): (&Job<'_>, &mut Stage),
     dictionary: &mut Object,
     (found, rewritten, items): (&Found, Option<Vec<Object>>, Vec<Object>),
-    marks: &[Mark],
+    (marks, overlays): (&[Mark], &str),
 ) -> Result<(), PdfError> {
-    let fill = marks::fill(marks);
+    let mut fill = marks::fill(marks);
+    fill.push_str(overlays);
     let stream = |bytes: Vec<u8>| Object::Stream(Vec::new(), Data::Bytes(Arc::from(bytes)));
     let mut middle = match rewritten {
         Some(made) => made,
@@ -586,20 +606,26 @@ fn rewrite(
     if found.damaged || ends.len() != items.len() {
         let listing = data::made(job, Object::Array(items.to_vec()), None)?;
         let all = Box::new(Joined::new(job, listing));
-        let bytes = walk::emit(job, all, (found, 0, u64::MAX), stage.room(job))?;
+        let bytes = walk::emit(job, all, (found, 0, u64::MAX), (0, 0), stage.room(job))?;
         return Ok((Some(vec![add(stage, bytes)?]), items.to_vec()));
     }
     let (mut made, mut replaced) = (Vec::new(), Vec::new());
     let (mut next, mut reach, mut from) = (0, 0, 0);
     for (item, &to) in items.iter().zip(ends) {
         job.spend(1)?;
-        let mut reached = reach > from;
+        let (mut reached, first, before) = (reach > from, next, reach);
         while let Some(edit) = found.edits.get(next).filter(|edit| edit.from < to) {
             (reached, reach, next) = (true, reach.max(edit.to), next.saturating_add(1));
         }
         if reached {
             let data = Box::new(part(job, item)?);
-            let bytes = walk::emit(job, data, (found, from, to), stage.room(job))?;
+            let bytes = walk::emit(
+                job,
+                data,
+                (found, from, to),
+                (first, before),
+                stage.room(job),
+            )?;
             made.push(add(stage, bytes)?);
             replaced.push(item.clone());
         } else {
@@ -673,13 +699,16 @@ fn redact(
         b"Annots",
         (!kept.left.is_empty()).then_some(Object::Array(kept.left)),
     );
-    dictionary.set(b"Thumb", None);
-    let (found, rewritten, items) = walked;
+    // What describes the page as it was goes with its thumbnail (14.3.2, 14.5, 14.13).
+    for key in [b"AF".as_slice(), b"Metadata", b"PieceInfo", b"Thumb"] {
+        dictionary.set(key, None);
+    }
+    let (found, rewritten, items, overlays) = walked;
     filled(
         (job, stage),
         &mut dictionary,
         (&found, rewritten, items),
-        marks.list(),
+        (marks.list(), &overlays),
     )?;
     stage.set(job, id, dictionary)?;
     Ok(true)

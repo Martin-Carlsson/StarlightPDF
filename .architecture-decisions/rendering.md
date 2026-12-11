@@ -10,7 +10,7 @@ A page can blend in any colour space, and viewers convert DeviceCMYK through a p
 
 ## Text without its font
 
-A simple font that is not embedded draws in a bundled fallback font: the standard font's, else the one its descriptor's flags pick, advancing by `Widths` or a standard font's own widths. A glyph the fallback lacks, a non-standard font without `Widths` and a composite font that is not embedded fail `Unsupported` where they would paint or clip; text that paints nothing does not. Redaction removes such text by the same widths and fails without them, as a guessed position could leave text behind. Most such pages render and no guessed glyph or position shows silently; the price is shapes that differ from the author's font, and no Greek, Cyrillic or Central European letters.
+A simple font, embedded or not, advances by `Widths`, else by a standard font's own widths, Acrobat's aliases such as Arial included; one not embedded draws in a bundled fallback font: the standard font's, else the one its descriptor's flags, weight and italic angle or its name's style words pick. A glyph the fallback lacks, a non-standard simple font without valid `Widths` and a composite font that is not embedded fail `Unsupported` where they would paint or clip; text that paints nothing does not. Redaction removes text by the same widths and fails without them, as a guessed position could leave text behind. Most such pages render and no guessed glyph or position shows silently; the price is shapes that differ from the author's font, no Greek, Cyrillic or Central European letters, and failing where other readers take advances from an embedded program.
 
 ## A work limit
 
