@@ -2154,6 +2154,20 @@ impl Window {
         Ok(())
     }
 
+    /// Leaves out the operation from offset `at` up to `to`, which the renderer passes over as
+    /// malformed, giving what is before it in `span` (7.8.2).
+    fn pass(
+        &mut self,
+        (at, to): (u64, u64),
+        span: [u64; 2],
+        out: &mut dyn FnMut(&[u8]) -> Result<(), PdfError>,
+    ) -> Result<(), PdfError> {
+        self.give(at, span, out)?;
+        // What follows its operator is no regular character, which joins nothing.
+        self.skip(to);
+        Ok(())
+    }
+
     /// Where in `bytes` offset `at` is.
     fn place(&self, at: u64) -> usize {
         usize::try_from(at.saturating_sub(self.start))
@@ -2197,26 +2211,6 @@ impl Window {
             drop(self.bytes.drain(..end));
             self.start = self.start.saturating_add(size(end));
         }
-    }
-
-    /// Damage stops the content at the operation begun at offset `at`: where it begins in `span`
-    /// and some of it was let go unread, what stops the renderer as well is given in its place
-    /// (7.8.2).
-    fn stop(
-        &mut self,
-        at: u64,
-        span: [u64; 2],
-        out: &mut dyn FnMut(&[u8]) -> Result<(), PdfError>,
-    ) -> Result<(), PdfError> {
-        let [first, end] = span;
-        if at >= self.start || !(first..end).contains(&at) {
-            return Ok(());
-        }
-        self.give(at, span, out)?;
-        // A dictionary whose key is no name (7.3.7).
-        out(b"<<0>>")?;
-        self.skip(u64::MAX);
-        Ok(())
     }
 
     /// Takes in `fresh`, held whole and counted in `job` while [`Self::whole`], else the oldest
@@ -2620,17 +2614,16 @@ fn joined(
     let mut put = |bytes: &[u8]| greys.put(bytes);
     loop {
         let read = operations.next(job, &mut operands);
-        let Some(next) = job.tolerate(read, "7.8.2", "a content stream is damaged")? else {
+        let Some(next) = job.tolerate(read, "7.8.2", "an operand is malformed")? else {
             let [start, end, _] = span();
+            let to = operations.input().position();
             window
                 .borrow_mut()
-                .stop(operations.begun(), [start, end], &mut put)?;
-            let mut buffer = [0; 0x400];
-            while span().get(1) == Some(&u64::MAX) && tee.borrow_mut().pull(&mut buffer)? > 0 {
-                let [low, high, _] = span();
-                window.borrow_mut().give(u64::MAX, [low, high], &mut put)?;
+                .pass((operations.begun(), to), [start, end], &mut put)?;
+            if to >= end {
+                break;
             }
-            break;
+            continue;
         };
         let Some(name) = next else {
             break;
@@ -2881,8 +2874,9 @@ fn regreyed(run: &Run<'_, '_>, before: &[Fill; 2]) -> Result<Option<Vec<u8>>, Pd
 
 /// Runs the content `data` on `run`, its saved states in `saved`, a form's where `form`, a
 /// glyph's where `glyph`, giving it grey to `out`, its inline images coded as `codings` allow, the
-/// resources named again as `renames` tells, cut after its last operation where damage ends it;
-/// what that gives. Data that stops decoding ends there, as the renderer ends it (7.8.2).
+/// resources named again as `renames` tells, without the operations the renderer passes over as
+/// malformed; what that gives. Data that stops decoding ends there, as the renderer ends it
+/// (7.8.2).
 fn rewrite(
     run: &mut Run<'_, '_>,
     (saved, form, glyph): (&mut Stack<'_>, bool, bool),
@@ -2905,13 +2899,16 @@ fn rewrite(
     let greys = Greys::new(out);
     let mut put = |bytes: &[u8]| greys.put(bytes);
     // A form's caller sets the colours it begins with, which are converted here unwritten.
-    let (mut outcome, mut cut, mut first, mut unwritten) = (Outcome::Same, false, !form, form);
+    let (mut outcome, mut first, mut unwritten) = (Outcome::Same, !form, form);
     let (mut glyphs, mut own, mut ordinal) = (Glyphs::new(), Own::default(), 0_usize);
     loop {
         let read = operations.next(job, &mut operands);
-        let Some(next) = job.tolerate(read, "7.8.2", "a content stream is damaged")? else {
-            cut = true;
-            break;
+        let Some(next) = job.tolerate(read, "7.8.2", "an operand is malformed")? else {
+            let to = operations.input().position();
+            window
+                .borrow_mut()
+                .pass((operations.begun(), to), [0, u64::MAX], &mut put)?;
+            continue;
         };
         let Some(name) = next else {
             break;
@@ -2945,9 +2942,6 @@ fn rewrite(
     let mut held = window.borrow_mut();
     if job.damaged.replace(earlier) && held.empty() {
         return Ok(Outcome::Broken);
-    }
-    if cut {
-        return Ok(Outcome::Changed);
     }
     held.give(u64::MAX, [0, u64::MAX], &mut put)?;
     Ok(outcome)

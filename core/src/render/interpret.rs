@@ -152,7 +152,7 @@ fn clipped(run: &Run<'_, '_>, bounds: [Fixed; 4]) -> Result<Clip, PdfError> {
     )
 }
 
-/// Runs one stream's operations, keeping what was drawn before damage (7.8.2).
+/// Runs one stream's operations, passing over those malformed (7.8.2).
 fn execute(run: &mut Run<'_, '_>, data: Box<dyn Pull + '_>) -> Result<(), PdfError> {
     let job = run.job;
     // Boxed: content nests, and the stack is small on WebAssembly.
@@ -162,7 +162,11 @@ fn execute(run: &mut Run<'_, '_>, data: Box<dyn Pull + '_>) -> Result<(), PdfErr
     let mut operands = Vec::new();
     loop {
         let read = operations.next(job, &mut operands);
-        let Some(Some(name)) = job.tolerate(read, "7.8.2", "a content stream is damaged")? else {
+        // A malformed operation is passed over.
+        let Some(next) = job.tolerate(read, "7.8.2", "an operand is malformed")? else {
+            continue;
+        };
+        let Some(name) = next else {
             break;
         };
         job.spend(job::OPERATOR_WORK)?;

@@ -1613,8 +1613,11 @@ where
     let mut ops = 0_usize;
     loop {
         let read = operations.next(job, &mut operands);
-        let damaged = "a content stream is damaged";
-        let next = tolerated(job, visit, read, "7.8.2", damaged)?;
+        // The renderer passes over a malformed operation.
+        let malformed = read
+            .as_ref()
+            .is_err_and(|error| error.code() == ErrorCode::Malformed);
+        let next = tolerated(job, visit, read, "7.8.2", "an operand is malformed")?;
         let begun = match next {
             Some(Some(name)) => begins(&mut operations, name.bytes()),
             Some(None) | None => operations.begun(),
@@ -1627,8 +1630,10 @@ where
             };
             page.tell(run, visit, &frame.saved, (begun, reached, ops))?;
         }
-        let Some(Some(name)) = next else {
-            break;
+        let name = match next {
+            Some(Some(name)) => name,
+            None if malformed => continue,
+            Some(None) | None => break,
         };
         job.spend(job::OPERATOR_WORK)?;
         let stepped = step(

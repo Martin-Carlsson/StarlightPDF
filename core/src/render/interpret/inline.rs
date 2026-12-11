@@ -231,9 +231,12 @@ fn read(
     let job = run.job;
     // Setting up an image allocates as no operator does.
     job.spend(INLINE_WORK)?;
-    let entries = operations
-        .image_entries(job)?
-        .into_iter()
+    let read = operations.image_entries(job);
+    let entries = match read {
+        Ok(found) => found,
+        Err(error) => return Err(passed(job, operations, error)?),
+    }
+    .into_iter()
         .map(|(short, value)| {
             let key = full_key(short);
             let expanded = match key.as_slice() {
@@ -300,6 +303,27 @@ fn read(
     }
     data.close(job)?;
     drawn
+}
+
+/// `error`, of an inline image's entries, after its data where lenient and `error` is malformed:
+/// so that content, not the data, follows (8.9.7).
+fn passed(
+    job: &Job<'_>,
+    operations: &mut content::Operations<'_>,
+    error: PdfError,
+) -> Result<PdfError, PdfError> {
+    if error.code() != ErrorCode::Malformed || job.objects.strict() || !operations.data(job)? {
+        return Ok(error);
+    }
+    let spend = |units: u64| job.spend(units);
+    let mut data = Data {
+        end: End::Scan,
+        last: b' ',
+        reader: operations.input(),
+        spend: &spend,
+    };
+    data.close(job)?;
+    Ok(error)
 }
 
 /// `None` when the data ends before `ahead`, `last` being the byte before: an `EI` that content,

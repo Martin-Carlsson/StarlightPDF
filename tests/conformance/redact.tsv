@@ -96,6 +96,9 @@ redact_bytes	tests/corpus/redact/text-show-malformed.pdf	marks=0@15,38,80,25;1@1
 # An operator that cannot be read, and an XObject neither image nor form, which no reader draws, go from a redacted page (7.8.2, 8.8).
 redact_bytes	tests/corpus/redact/operator-malformed.pdf	read=text	bytes=4f50455241544f52534543524554	absent
 redact_file	tests/corpus/redact/operator-malformed.pdf	read=text	bytes=4f50455241544f52534543524554	absent
+# An operation with a malformed operand, which the renderer passes over, goes from a redacted page; what follows it stays (7.8.2).
+redact_bytes	tests/corpus/redact/operand-malformed.pdf	read=text	bytes=4f504552414e44534543524554	absent
+redact_bytes	tests/corpus/redact/operand-malformed.pdf	read=pixels	index=0	except=40,40,60,60	same
 redact_bytes	tests/corpus/redact/xobject-untyped.pdf	read=text	bytes=554e5459504544534543524554	absent
 redact_file	tests/corpus/redact/xobject-untyped.pdf	read=text	bytes=554e5459504544534543524554	absent
 # A stroked glyph reaches half the line width past its box (9.3.6).
