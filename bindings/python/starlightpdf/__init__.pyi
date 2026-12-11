@@ -1,6 +1,7 @@
 import os
 from collections.abc import Callable
-from typing import Never, Self, final
+from types import TracebackType
+from typing import Literal, Never, Self, TypeAlias, final
 
 __all__ = [
     "Annotation",
@@ -25,8 +26,131 @@ __all__ = [
     "library_version",
 ]
 
+# The core's names of each kind, in its order.
+_AnnotationKind: TypeAlias = Literal[
+    "Ellipse",
+    "FileAttachment",
+    "FreeText",
+    "Highlight",
+    "Ink",
+    "Line",
+    "Link",
+    "Media",
+    "Model3d",
+    "Note",
+    "Other",
+    "Polygon",
+    "Polyline",
+    "Popup",
+    "Rectangle",
+    "Redact",
+    "RubberStamp",
+    "Squiggly",
+    "Strikeout",
+    "Underline",
+    "Widget",
+]
+_Boundary: TypeAlias = Literal["Art", "Bleed", "Crop", "Media", "Trim"]
+_Capability: TypeAlias = Literal[
+    "Conversion", "Ocr", "Printing", "Rendering", "Signing"
+]
+_Cipher: TypeAlias = Literal["Aes128", "Aes256", "Rc4", "Unencrypted"]
+_ColorSpace: TypeAlias = Literal["Cmyk", "Gray", "Rgb"]
+_ErrorCode: TypeAlias = Literal[
+    "BudgetExceeded",
+    "Busy",
+    "Cancelled",
+    "CapabilityMissing",
+    "DocumentClosed",
+    "IncrementalRefused",
+    "InvalidArgument",
+    "InvalidHeader",
+    "InvalidPassword",
+    "Io",
+    "LimitExceeded",
+    "LossRefused",
+    "Malformed",
+    "NotImplemented",
+    "NotSeekable",
+    "SignaturesWouldBreak",
+    "StaleHandle",
+    "Unsupported",
+]
+_ImageFormat: TypeAlias = Literal[
+    "Arw",
+    "Avif",
+    "Bmp",
+    "Ccitt",
+    "Cr2",
+    "Cr3",
+    "Dds",
+    "Dicom",
+    "Dng",
+    "Dpx",
+    "Emf",
+    "Eps",
+    "Gif",
+    "Hdr",
+    "Heif",
+    "Ico",
+    "Jbig2",
+    "Jpeg",
+    "Jpeg2000",
+    "JpegXl",
+    "Nef",
+    "OpenExr",
+    "Orf",
+    "Pcx",
+    "Png",
+    "Pnm",
+    "Psd",
+    "Qoi",
+    "Raf",
+    "Rw2",
+    "Svg",
+    "Tga",
+    "Tiff",
+    "WebP",
+    "Wmf",
+    "Xbm",
+    "Xpm",
+]
+_Optimization: TypeAlias = Literal[
+    "CompressStreams", "Deduplicate", "Linearize", "ObjectStreams", "SubsetFonts"
+]
+_Permission: TypeAlias = Literal[
+    "Annotate", "Assemble", "Copy", "Edit", "FillForms", "Print", "PrintHighQuality"
+]
+_RasterFormat: TypeAlias = Literal["Heif", "Jpeg", "Png", "Tiff"]
+_RenderUsage: TypeAlias = Literal["Display", "Print"]
+_SaveMode: TypeAlias = Literal["InPlace", "Incremental", "Rewrite"]
+_SplitBy: TypeAlias = Literal["Bookmarks", "Pages", "Ranges", "Size"]
+_Standard: TypeAlias = Literal[
+    "FacturX",
+    "Pdf",
+    "PdfA1A",
+    "PdfA1B",
+    "PdfA2A",
+    "PdfA2B",
+    "PdfA2U",
+    "PdfA3A",
+    "PdfA3B",
+    "PdfA3U",
+    "PdfA4",
+    "PdfA4E",
+    "PdfA4F",
+    "PdfE1",
+    "PdfUa1",
+    "PdfUa2",
+    "PdfVt",
+    "PdfX1A",
+    "PdfX3",
+    "PdfX4",
+    "PdfX6",
+]
+
 class PdfError(Exception):
-    code: str
+    code: _ErrorCode
     number: int
     message: str
     operation: str
@@ -57,6 +181,7 @@ class ResourcePolicy:
         cls,
         *,
         decoded_limit: int | None = None,
+        depth_limit: int | None = None,
         object_limit: int | None = None,
         warning_limit: int | None = None,
     ) -> Self: ...
@@ -87,7 +212,7 @@ class AnnotationInfo:
     @property
     def height(self) -> float: ...
     @property
-    def kind(self) -> str: ...
+    def kind(self) -> _AnnotationKind: ...
     @property
     def quads(self) -> list[float]: ...
     @property
@@ -114,7 +239,7 @@ class Page:
         self,
         data: Source | None,
         *,
-        kind: str = "Note",
+        kind: _AnnotationKind = "Note",
         x: float = 0.0,
         y: float = 0.0,
         width: float = 0.0,
@@ -124,7 +249,7 @@ class Page:
     ) -> Annotation: ...
     @property
     def annotations(self) -> Annotations: ...
-    def boundary(self, *, kind: str = "Crop") -> Rect: ...
+    def boundary(self, *, kind: _Boundary = "Crop") -> Rect: ...
     def draw_image(
         self,
         image: Source,
@@ -136,22 +261,24 @@ class Page:
         width: float | None = None,
         height: float | None = None,
         ignore_orientation: bool = False,
-        format: str | None = None,  # noqa: A002 runtime keyword name
+        format: _ImageFormat | None = None,  # noqa: A002 runtime keyword name
         frame: int = 0,
         opacity: float | None = None,
     ) -> None: ...
+    @property
+    def id(self) -> ObjectId: ...
     def render(
         self,
         sink: Sink,
         progress: Callable[[int, int], bool] | None = None,
         *,
-        color_space: str = "Rgb",
+        color_space: _ColorSpace = "Rgb",
         fit: int | None = None,
-        format: str = "Png",  # noqa: A002 runtime keyword name
+        format: _RasterFormat = "Png",  # noqa: A002 runtime keyword name
         hidden_layers: list[Never] | tuple[()] = ...,
         quality: int | None = None,
         resolution: int | None = None,
-        usage: str = "Display",
+        usage: _RenderUsage = "Display",
     ) -> None: ...
     @property
     def rotation(self) -> int: ...
@@ -159,11 +286,11 @@ class Page:
 @final
 class Encryption:
     @property
-    def cipher(self) -> str: ...
+    def cipher(self) -> _Cipher: ...
     @property
     def certificate(self) -> bool: ...
     @property
-    def restrictions(self) -> list[str]: ...
+    def restrictions(self) -> list[_Permission]: ...
 
 @final
 class Deviation:
@@ -229,6 +356,18 @@ class Document:
         password: str = "",
     ) -> Document: ...
     def close(self) -> None: ...
+    def __enter__(self) -> Self: ...
+    def __exit__(
+        self,
+        kind: type[BaseException] | None,
+        value: BaseException | None,
+        traceback: TracebackType | None,
+        /,
+    ) -> None: ...
+    @property
+    def version(self) -> tuple[int, int]: ...
+    @property
+    def has_changes(self) -> bool: ...
     @property
     def page_count(self) -> int: ...
     @property
@@ -275,23 +414,23 @@ class Document:
         *,
         allow_loss: bool = False,
         break_signatures: bool = False,
-        cipher: str | None = None,
-        color_space: str | None = None,
+        cipher: _Cipher | None = None,
+        color_space: _ColorSpace | None = None,
         image_quality: int | None = None,
         image_resolution: int | None = None,
-        mode: str = "Rewrite",
-        optimizations: list[str] = ...,
+        mode: _SaveMode = "Rewrite",
+        optimizations: list[_Optimization] = ...,
         owner_password: str = "",
         recipients: bytes = b"",
-        restrictions: list[str] = ...,
-        standards: list[str] = ...,
+        restrictions: list[_Permission] = ...,
+        standards: list[_Standard] = ...,
         user_password: str = "",
         version: tuple[int, int] | None = None,
     ) -> SaveReport: ...
     def split(
         self,
         *,
-        by: str = "Pages",
+        by: _SplitBy = "Pages",
         count: int = 0,
         starts: list[int] = ...,
         allow_loss: bool = False,
@@ -300,6 +439,6 @@ class Document:
         self, sink: Sink, object_id: ObjectId, /, *, decode: bool = False
     ) -> None: ...
 
-def capabilities() -> list[str]: ...
+def capabilities() -> list[_Capability]: ...
 def header_version(data: bytes) -> tuple[int, int]: ...
 def library_version() -> str: ...

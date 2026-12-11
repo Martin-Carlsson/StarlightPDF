@@ -14,7 +14,7 @@ use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedBytes;
-use pyo3::types::{PyBytes, PyDict, PyList, PyNone, PyTuple};
+use pyo3::types::{PyBool, PyBytes, PyDict, PyList, PyNone, PyTuple};
 use starlightpdf::annotations::{AddAnnotationOptions, DeleteAnnotationOptions};
 use starlightpdf::arrange::{InsertBlankPageOptions, SplitOptions};
 use starlightpdf::document::{CreateOptions, OpenOptions, PageOptions, SaveOptions};
@@ -39,6 +39,14 @@ create_exception!(
     PyException,
     "Every failure; carries `code`, `number`, `message`, `operation`, `offset`, `object_number` and `io_cause`, `None` when unknown."
 );
+
+/// A [`Deviation`]'s fields.
+const DEVIATION: &[&str] = &["clause", "message", "object_number", "offset", "page"];
+
+/// An [`InfoDictionary`]'s entries.
+const INFO: &[&str] = &[
+    "title", "author", "subject", "keywords", "creator", "producer", "created", "modified",
+];
 
 /// A caller's `bytes`.
 struct Bytes(PyBackedBytes);
@@ -108,12 +116,17 @@ impl Callback {
 }
 
 impl Progress for Callback {
+    /// Goes on only when the callable returns `True`, as in JavaScript.
     fn update(&self, done: u64, total: u64) -> bool {
-        Python::attach(|py| self.callable.call1(py, (done, total))?.extract::<bool>(py))
-            .unwrap_or_else(|error| {
-                self.keep(error);
-                false
-            })
+        Python::attach(|py| {
+            self.callable
+                .call1(py, (done, total))
+                .map(|answer| answer.is(PyBool::new(py, true).as_any()))
+        })
+        .unwrap_or_else(|error| {
+            self.keep(error);
+            false
+        })
     }
 }
 
@@ -132,6 +145,16 @@ impl<'py> Keywords<'py> {
             .transpose()?
             .flatten()
             .map_or(Ok(default), |found| found.extract().map_err(Into::into))
+    }
+
+    /// The integer `key` of `operation`, or `None` when not given; see [`whole`].
+    fn integer<T>(&self, key: &str, operation: &str) -> PyResult<Option<T>>
+    where
+        T: FromPyObjectOwned<'py>,
+    {
+        self.get::<Option<Bound<'py, PyAny>>>(key, None)?
+            .map(|found| whole(&found, operation, key))
+            .transpose()
     }
 
     /// `given`, failing with `TypeError` on a key not in `known`.
@@ -176,22 +199,22 @@ impl Source {
 
 /// Output that only appends.
 #[pyclass(frozen, module = "starlightpdf")]
-struct Sink {
-    /// The caller's callable, when it has one; each call gets its own sink over it.
-    append: Option<Py<PyAny>>,
-    /// The sink.
-    sink: output::Sink,
+struct Sink(Sinking);
+
+/// What a [`Sink`] writes to.
+enum Sinking {
+    /// The caller's callable; each call gets its own core sink over it.
+    Append(Py<PyAny>),
+    /// A core sink.
+    Core(output::Sink),
 }
 
 #[pymethods]
 impl Sink {
     /// A sink that calls `append` with each write's bytes.
     #[staticmethod]
-    fn from_append(py: Python<'_>, append: Py<PyAny>) -> PyResult<Self> {
-        appending(append.clone_ref(py)).map(|(sink, _)| Self {
-            append: Some(append),
-            sink,
-        })
+    const fn from_append(append: Py<PyAny>) -> Self {
+        Self(Sinking::Append(append))
     }
 
     /// A sink over a file, replaced only when a save succeeds.
@@ -200,7 +223,7 @@ impl Sink {
         let mut options = FileSinkOptions::default();
         options.file = file;
         output::Sink::from_file(&options)
-            .map(|sink| Self { append: None, sink })
+            .map(|sink| Self(Sinking::Core(sink)))
             .map_err(|error| to_py(&error))
     }
 
@@ -208,13 +231,14 @@ impl Sink {
     #[staticmethod]
     fn in_memory() -> PyResult<Self> {
         output::Sink::in_memory(&MemorySinkOptions::default())
-            .map(|sink| Self { append: None, sink })
+            .map(|sink| Self(Sinking::Core(sink)))
             .map_err(|error| to_py(&error))
     }
 
     /// Takes the bytes appended so far, copied into `bytes`, leaving the sink empty.
     fn take_bytes<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
-        self.sink
+        target(py, self)?
+            .0
             .take_bytes()
             .map(|bytes| PyBytes::new(py, &bytes))
             .map_err(|error| to_py(&error))
@@ -229,16 +253,20 @@ struct ResourcePolicy(limits::ResourcePolicy);
 impl ResourcePolicy {
     /// A policy; `None` means a safe library default.
     #[new]
-    #[pyo3(signature = (*, decoded_limit = None, object_limit = None, warning_limit = None))]
+    #[pyo3(signature = (*, decoded_limit = None, depth_limit = None, object_limit = None, warning_limit = None))]
     fn new(
-        decoded_limit: Option<u64>,
-        object_limit: Option<u64>,
-        warning_limit: Option<u32>,
+        decoded_limit: Option<&Bound<'_, PyAny>>,
+        depth_limit: Option<&Bound<'_, PyAny>>,
+        object_limit: Option<&Bound<'_, PyAny>>,
+        warning_limit: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
+        /// The operation.
+        const NEW: &str = "ResourcePolicy.new";
         let mut options = ResourcePolicyOptions::default();
-        options.decoded_limit = decoded_limit;
-        options.object_limit = object_limit;
-        options.warning_limit = warning_limit;
+        options.decoded_limit = maybe_whole(decoded_limit, NEW, "decoded_limit")?;
+        options.depth_limit = maybe_whole(depth_limit, NEW, "depth_limit")?;
+        options.object_limit = maybe_whole(object_limit, NEW, "object_limit")?;
+        options.warning_limit = maybe_whole(warning_limit, NEW, "warning_limit")?;
         limits::ResourcePolicy::new(&options)
             .map(Self)
             .map_err(|error| to_py(&error))
@@ -246,11 +274,22 @@ impl ResourcePolicy {
 }
 
 /// An indirect object's number and generation.
-#[pyclass(frozen, module = "starlightpdf")]
+#[pyclass(eq, frozen, module = "starlightpdf")]
+#[derive(Eq, PartialEq)]
 struct ObjectId(objects::ObjectId);
 
 #[pymethods]
 impl ObjectId {
+    /// The hash of `(number, generation)`.
+    fn __hash__(slf: &Bound<'_, Self>) -> PyResult<isize> {
+        hashed(slf, &["number", "generation"])
+    }
+
+    /// `ObjectId(number=N, generation=G)`.
+    fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
+        shown(slf, "ObjectId", &["number", "generation"])
+    }
+
     /// The generation number.
     #[getter]
     const fn generation(&self) -> u16 {
@@ -259,11 +298,13 @@ impl ObjectId {
 
     /// An object id.
     #[new]
-    fn new(number: u32, generation: u16) -> Self {
+    fn new(number: &Bound<'_, PyAny>, generation: &Bound<'_, PyAny>) -> PyResult<Self> {
+        /// The operation.
+        const NEW: &str = "ObjectId.new";
         let mut id = objects::ObjectId::default();
-        id.number = number;
-        id.generation = generation;
-        Self(id)
+        id.number = whole(number, NEW, "number")?;
+        id.generation = whole(generation, NEW, "generation")?;
+        Ok(Self(id))
     }
 
     /// The object number.
@@ -274,7 +315,8 @@ impl ObjectId {
 }
 
 /// A rectangle in default user space, y up.
-#[pyclass(frozen, module = "starlightpdf")]
+#[pyclass(eq, frozen, module = "starlightpdf")]
+#[derive(PartialEq)]
 struct Rect {
     /// The height.
     #[pyo3(get)]
@@ -290,8 +332,17 @@ struct Rect {
     y: f64,
 }
 
+#[pymethods]
+impl Rect {
+    /// `Rect(x=X, y=Y, width=W, height=H)`.
+    fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
+        shown(slf, "Rect", &["x", "y", "width", "height"])
+    }
+}
+
 /// An annotation's kind, place in points from the top-left, colour and quadrilaterals.
-#[pyclass(frozen, module = "starlightpdf")]
+#[pyclass(eq, frozen, module = "starlightpdf")]
+#[derive(PartialEq)]
 struct AnnotationInfo {
     /// A redaction mark's interior colour, else the colour; empty for none.
     #[pyo3(get)]
@@ -314,6 +365,18 @@ struct AnnotationInfo {
     /// The top edge.
     #[pyo3(get)]
     y: f64,
+}
+
+#[pymethods]
+impl AnnotationInfo {
+    /// `AnnotationInfo(kind=..., ...)`.
+    fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
+        shown(
+            slf,
+            "AnnotationInfo",
+            &["kind", "x", "y", "width", "height", "quads", "color"],
+        )
+    }
 }
 
 /// An annotation on a page.
@@ -448,7 +511,7 @@ impl Page {
             .get::<Option<String>>("format", None)?
             .map(|format| value(&format))
             .transpose()?;
-        options.frame = given.get("frame", 0)?;
+        options.frame = given.integer("frame", "Page.draw_image")?.unwrap_or(0);
         options.height = given.get("height", None)?;
         options.ignore_orientation = given.get("ignore_orientation", false)?;
         options.opacity = given.get("opacity", None)?;
@@ -462,8 +525,16 @@ impl Page {
         .map_err(|error| to_py(&error))
     }
 
+    /// The page object's id.
+    #[getter]
+    fn id(&self, py: Python<'_>) -> PyResult<ObjectId> {
+        py.detach(|| self.0.id())
+            .map(ObjectId)
+            .map_err(|error| to_py(&error))
+    }
+
     /// Writes the page as displayed to `sink` as an image; `progress(done, total)`, a `total` of 0
-    /// meaning not yet known, returns false to cancel.
+    /// meaning not yet known, returns `True` to go on; anything else cancels.
     /// `hidden_layers` must be empty, as no layer can exist yet.
     #[pyo3(signature = (sink, progress = None, **keywords))]
     fn render(
@@ -473,6 +544,8 @@ impl Page {
         progress: Option<Py<PyAny>>,
         keywords: Option<Bound<'_, PyDict>>,
     ) -> PyResult<()> {
+        /// The operation.
+        const RENDER: &str = "Page.render";
         let given = Keywords::new(
             keywords,
             &[
@@ -487,10 +560,10 @@ impl Page {
         )?;
         let mut options = RenderOptions::default();
         options.color_space = value(&given.get("color_space", String::from("Rgb"))?)?;
-        options.fit = given.get("fit", None)?;
+        options.fit = given.integer("fit", RENDER)?;
         options.format = value(&given.get("format", String::from("Png"))?)?;
-        options.quality = given.get("quality", None)?;
-        options.resolution = given.get("resolution", None)?;
+        options.quality = given.integer("quality", RENDER)?;
+        options.resolution = given.integer("resolution", RENDER)?;
         options.usage = value(&given.get("usage", String::from("Display"))?)?;
         // Counted, not copied; a list or tuple, as in JavaScript an array.
         let hidden: Option<Bound<'_, PyAny>> = given.get("hidden_layers", None)?;
@@ -511,7 +584,7 @@ impl Page {
         if count > 0 {
             return Err(pdf_error(
                 ErrorCode::NotImplemented,
-                "Page.render",
+                RENDER,
                 "no implementation yet",
                 None,
                 None,
@@ -539,7 +612,8 @@ impl Page {
 }
 
 /// How a document is protected.
-#[pyclass(frozen, module = "starlightpdf")]
+#[pyclass(eq, frozen, module = "starlightpdf")]
+#[derive(Eq, PartialEq)]
 struct Encryption {
     /// Certificate-based rather than password-based.
     #[pyo3(get)]
@@ -552,8 +626,21 @@ struct Encryption {
     restrictions: Vec<&'static str>,
 }
 
+#[pymethods]
+impl Encryption {
+    /// `Encryption(cipher=..., certificate=..., restrictions=...)`.
+    fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
+        shown(
+            slf,
+            "Encryption",
+            &["cipher", "certificate", "restrictions"],
+        )
+    }
+}
+
 /// A deviation from a standard.
-#[pyclass(frozen, module = "starlightpdf")]
+#[pyclass(eq, frozen, module = "starlightpdf")]
+#[derive(Eq, PartialEq)]
 struct Deviation {
     /// Standard and clause, e.g. `ISO 32000-2:2020, 7.5.4`.
     #[pyo3(get)]
@@ -570,6 +657,19 @@ struct Deviation {
     /// The page index, when known.
     #[pyo3(get)]
     page: Option<u32>,
+}
+
+#[pymethods]
+impl Deviation {
+    /// The hash of its fields.
+    fn __hash__(slf: &Bound<'_, Self>) -> PyResult<isize> {
+        hashed(slf, DEVIATION)
+    }
+
+    /// `Deviation(clause=..., ...)`.
+    fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
+        shown(slf, "Deviation", DEVIATION)
+    }
 }
 
 /// Deviations, iterated.
@@ -601,7 +701,8 @@ impl Deviations {
 }
 
 /// The document information dictionary; an absent entry is empty.
-#[pyclass(frozen, module = "starlightpdf")]
+#[pyclass(eq, frozen, module = "starlightpdf")]
+#[derive(Eq, PartialEq)]
 struct InfoDictionary {
     /// The author.
     #[pyo3(get)]
@@ -629,8 +730,22 @@ struct InfoDictionary {
     title: String,
 }
 
+#[pymethods]
+impl InfoDictionary {
+    /// The hash of its entries.
+    fn __hash__(slf: &Bound<'_, Self>) -> PyResult<isize> {
+        hashed(slf, INFO)
+    }
+
+    /// `InfoDictionary(title=..., ...)`.
+    fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
+        shown(slf, "InfoDictionary", INFO)
+    }
+}
+
 /// What a save did.
-#[pyclass(frozen, module = "starlightpdf")]
+#[pyclass(eq, frozen, module = "starlightpdf")]
+#[derive(Eq, PartialEq)]
 struct SaveReport {
     /// Fields of signatures the save invalidated.
     #[pyo3(get)]
@@ -638,6 +753,14 @@ struct SaveReport {
     /// Bytes written.
     #[pyo3(get)]
     length: u64,
+}
+
+#[pymethods]
+impl SaveReport {
+    /// `SaveReport(length=..., broken_signatures=...)`.
+    fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
+        shown(slf, "SaveReport", &["length", "broken_signatures"])
+    }
 }
 
 /// Documents, iterated.
@@ -668,17 +791,37 @@ struct Document {
 
 #[pymethods]
 impl Document {
+    /// Itself, for `with`.
+    const fn __enter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    /// Closes the document at the end of `with`; suppresses no exception.
+    #[pyo3(signature = (kind, value, traceback, /))]
+    fn __exit__(
+        &self,
+        py: Python<'_>,
+        kind: &Bound<'_, PyAny>,
+        value: &Bound<'_, PyAny>,
+        traceback: &Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        let _: [&Bound<'_, PyAny>; 3] = [kind, value, traceback];
+        self.close(py)
+    }
+
     /// Removes the content under redaction marks, then the marks; `pages` `None` all, empty none;
-    /// `progress(done, total)` returns false to cancel.
+    /// `progress(done, total)` returns `True` to go on; anything else cancels.
     #[pyo3(signature = (progress = None, *, pages = None))]
     fn apply_redactions(
         &self,
         py: Python<'_>,
         progress: Option<Py<PyAny>>,
-        pages: Option<Vec<u32>>,
+        pages: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<()> {
         let mut options = ApplyRedactionsOptions::default();
-        options.pages = pages;
+        options.pages = pages
+            .map(|given| wholes(given, "Document.apply_redactions", "pages"))
+            .transpose()?;
         let callback = progress.map(Callback::new);
         let result = py.detach(|| {
             self.document.apply_redactions(
@@ -709,10 +852,12 @@ impl Document {
     fn create(
         py: Python<'_>,
         policy: Option<&ResourcePolicy>,
-        version: Option<(u8, u8)>,
+        version: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         let mut options = CreateOptions::default();
-        options.version = version.map(to_version);
+        options.version = version
+            .map(|given| to_version(given, "Document.create"))
+            .transpose()?;
         py.detach(|| document::Document::create(policy.map(|given| &given.0), &options))
             .map(|document| Self { document })
             .map_err(|error| to_py(&error))
@@ -742,6 +887,13 @@ impl Document {
         })
     }
 
+    /// Whether the document differs from its source: an edit, or made by `create` or `split`.
+    #[getter]
+    fn has_changes(&self, py: Python<'_>) -> PyResult<bool> {
+        py.detach(|| self.document.has_changes())
+            .map_err(|error| to_py(&error))
+    }
+
     /// The document information dictionary.
     #[getter]
     fn info_dictionary(&self, py: Python<'_>) -> PyResult<InfoDictionary> {
@@ -766,11 +918,11 @@ impl Document {
         py: Python<'_>,
         width: Option<f64>,
         height: Option<f64>,
-        index: Option<u32>,
+        index: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Page> {
         let mut options = InsertBlankPageOptions::default();
         options.height = height;
-        options.index = index;
+        options.index = maybe_whole(index, "Document.insert_blank_page", "index")?;
         options.width = width;
         py.detach(|| self.document.insert_blank_page(&options))
             .map(Page)
@@ -806,9 +958,9 @@ impl Document {
 
     /// The page at `index`, from 0.
     #[pyo3(signature = (*, index))]
-    fn page(&self, py: Python<'_>, index: u32) -> PyResult<Page> {
+    fn page(&self, py: Python<'_>, index: &Bound<'_, PyAny>) -> PyResult<Page> {
         let mut options = PageOptions::default();
-        options.index = index;
+        options.index = whole(index, "Document.page", "index")?;
         py.detach(|| self.document.page(&options))
             .map(Page)
             .map_err(|error| to_py(&error))
@@ -821,7 +973,8 @@ impl Document {
             .map_err(|error| to_py(&error))
     }
 
-    /// Writes the document to `sink`; `progress(done, total)` returns false to cancel.
+    /// Writes the document to `sink`; `progress(done, total)` returns `True` to go on; anything
+    /// else cancels.
     #[pyo3(signature = (sink, progress = None, **keywords))]
     fn save(
         &self,
@@ -830,6 +983,8 @@ impl Document {
         progress: Option<Py<PyAny>>,
         keywords: Option<Bound<'_, PyDict>>,
     ) -> PyResult<SaveReport> {
+        /// The operation.
+        const SAVE: &str = "Document.save";
         let given = Keywords::new(
             keywords,
             &[
@@ -860,12 +1015,8 @@ impl Document {
             .get::<Option<String>>("color_space", None)?
             .map(|space| value(&space))
             .transpose()?;
-        options.image_quality = given
-            .get::<Option<Bound<'_, PyAny>>>("image_quality", None)?
-            .as_ref()
-            .map(quality)
-            .transpose()?;
-        options.image_resolution = given.get("image_resolution", None)?;
+        options.image_quality = given.integer("image_quality", SAVE)?;
+        options.image_resolution = given.integer("image_resolution", SAVE)?;
         options.mode = value(&given.get("mode", String::from("Rewrite"))?)?;
         options.optimizations = values(&given.get("optimizations", Vec::new())?)?;
         options.owner_password = given.get("owner_password", String::new())?;
@@ -874,8 +1025,9 @@ impl Document {
         options.standards = values(&given.get("standards", Vec::new())?)?;
         options.user_password = given.get("user_password", String::new())?;
         options.version = given
-            .get::<Option<(u8, u8)>>("version", None)?
-            .map(to_version);
+            .get::<Option<Bound<'_, PyAny>>>("version", None)?
+            .map(|found| to_version(&found, SAVE))
+            .transpose()?;
         let callback = progress.map(Callback::new);
         let (target, raising) = target(py, sink)?;
         let result = py.detach(|| {
@@ -920,20 +1072,20 @@ impl Document {
 
     /// The parts: `by` `"Pages"`, `count` each, or `"Ranges"`, one from each of `starts`; after
     /// this document's next edit, they and the iterator fail `StaleHandle`.
-    #[pyo3(signature = (*, by = "Pages", count = 0, starts = Vec::new(), allow_loss = false))]
-    fn split(
-        &self,
-        py: Python<'_>,
-        by: &str,
-        count: u32,
-        starts: Vec<u32>,
-        allow_loss: bool,
-    ) -> PyResult<Documents> {
+    #[pyo3(signature = (**keywords))]
+    fn split(&self, py: Python<'_>, keywords: Option<Bound<'_, PyDict>>) -> PyResult<Documents> {
+        /// The operation.
+        const SPLIT: &str = "Document.split";
+        let given = Keywords::new(keywords, &["allow_loss", "by", "count", "starts"])?;
         let mut options = SplitOptions::default();
-        options.allow_loss = allow_loss;
-        options.by = value(by)?;
-        options.count = count;
-        options.starts = starts;
+        options.allow_loss = given.get("allow_loss", false)?;
+        options.by = value(&given.get("by", String::from("Pages"))?)?;
+        options.count = given.integer("count", SPLIT)?.unwrap_or(0);
+        options.starts = given
+            .get::<Option<Bound<'_, PyAny>>>("starts", None)?
+            .map(|found| wholes(&found, SPLIT, "starts"))
+            .transpose()?
+            .unwrap_or_default();
         py.detach(|| self.document.split(&options))
             .map(Documents)
             .map_err(|error| to_py(&error))
@@ -956,6 +1108,14 @@ impl Document {
             py.detach(|| self.document.stream_data(&target, &options)),
             &[raising.as_deref()],
         )
+    }
+
+    /// The effective version, `(major, minor)`: the header's, or the catalog's when later.
+    #[getter]
+    fn version(&self, py: Python<'_>) -> PyResult<(u8, u8)> {
+        py.detach(|| self.document.version())
+            .map(|found| (found.major, found.minor))
+            .map_err(|error| to_py(&error))
     }
 
     /// The warnings kept, at most the policy's limit.
@@ -1038,23 +1198,58 @@ fn pdf_error(
     })
 }
 
-/// `given` as a `u8`; 0, which the core refuses, for an integer a `u8` can't hold.
-fn quality(given: &Bound<'_, PyAny>) -> PyResult<u8> {
-    given.extract::<u8>().or_else(|error| {
-        error
-            .is_instance_of::<PyOverflowError>(given.py())
-            .then_some(0)
-            .ok_or(error)
-    })
+/// The hash of the tuple of `slf`'s `fields`.
+fn hashed<T>(slf: &Bound<'_, T>, fields: &[&str]) -> PyResult<isize> {
+    let values = fields
+        .iter()
+        .map(|field| slf.as_any().getattr(*field))
+        .collect::<PyResult<Vec<_>>>()?;
+    PyTuple::new(slf.py(), values)?.hash()
+}
+
+/// `given`, if any, as a `T`; see [`whole`].
+fn maybe_whole<'py, T>(
+    given: Option<&Bound<'py, PyAny>>,
+    operation: &str,
+    name: &str,
+) -> PyResult<Option<T>>
+where
+    T: FromPyObjectOwned<'py>,
+{
+    given.map(|found| whole(found, operation, name)).transpose()
+}
+
+/// `PdfError` `InvalidArgument` from `operation`: argument `name` out of range.
+fn out_of_range(operation: &str, name: &str) -> PyErr {
+    pdf_error(
+        ErrorCode::InvalidArgument,
+        operation,
+        &format!("{name} out of range"),
+        None,
+        None,
+        None,
+    )
 }
 
 /// The core sink for one call over `sink`, and for an append sink the callback keeping what
 /// that call's callable raised, so calls sharing `sink` never take each other's exception.
 fn target(py: Python<'_>, sink: &Sink) -> PyResult<(output::Sink, Option<Arc<Callback>>)> {
-    sink.append.as_ref().map_or_else(
-        || Ok((sink.sink.clone(), None)),
-        |append| appending(append.clone_ref(py)).map(|(each, callback)| (each, Some(callback))),
-    )
+    match sink.0 {
+        Sinking::Append(ref append) => {
+            appending(append.clone_ref(py)).map(|(each, callback)| (each, Some(callback)))
+        }
+        Sinking::Core(ref core) => Ok((core.clone(), None)),
+    }
+}
+
+/// `ClassName(field=repr, ...)` of `slf`'s `fields`.
+fn shown<T>(slf: &Bound<'_, T>, name: &str, fields: &[&str]) -> PyResult<String> {
+    let mut parts = Vec::with_capacity(fields.len());
+    for field in fields {
+        let found = slf.as_any().getattr(*field)?.repr()?;
+        parts.push(format!("{field}={found}"));
+    }
+    Ok(format!("{name}({})", parts.join(", ")))
 }
 
 /// A `PdfError` carrying `error`'s details, its operation spelled as in Python.
@@ -1069,12 +1264,13 @@ fn to_py(error: &starlightpdf::PdfError) -> PyErr {
     )
 }
 
-/// `(major, minor)` as a version.
-fn to_version(given: (u8, u8)) -> Version {
+/// `(major, minor)` as a version; see [`whole`].
+fn to_version(given: &Bound<'_, PyAny>, operation: &str) -> PyResult<Version> {
+    let (major, minor): (Bound<'_, PyAny>, Bound<'_, PyAny>) = given.extract()?;
     let mut version = Version::default();
-    version.major = given.0;
-    version.minor = given.1;
-    version
+    version.major = whole(&major, operation, "version")?;
+    version.minor = whole(&minor, operation, "version")?;
+    Ok(version)
 }
 
 /// The value `given` names; a `ValueError` for none.
@@ -1093,6 +1289,34 @@ where
     T: FromStr<Err = starlightpdf::PdfError>,
 {
     given.iter().map(|each| value(each)).collect()
+}
+
+/// `given` as a `T`: `TypeError` for no integer, `InvalidArgument` from `operation` for one a `T`
+/// can't hold, as in JavaScript.
+fn whole<'py, T>(given: &Bound<'py, PyAny>, operation: &str, name: &str) -> PyResult<T>
+where
+    T: FromPyObjectOwned<'py>,
+{
+    given.extract::<T>().map_err(|failed| {
+        let error: PyErr = failed.into();
+        if error.is_instance_of::<PyOverflowError>(given.py()) {
+            out_of_range(operation, name)
+        } else {
+            error
+        }
+    })
+}
+
+/// `given`, a list of integers, as `T`s; see [`whole`].
+fn wholes<'py, T>(given: &Bound<'py, PyAny>, operation: &str, name: &str) -> PyResult<Vec<T>>
+where
+    T: FromPyObjectOwned<'py>,
+{
+    given
+        .extract::<Vec<Bound<'py, PyAny>>>()?
+        .iter()
+        .map(|each| whole(each, operation, name))
+        .collect()
 }
 
 /// The `starlightpdf` module.
