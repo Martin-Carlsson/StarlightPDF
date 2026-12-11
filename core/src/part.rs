@@ -1158,7 +1158,7 @@ impl Part {
             .map(|at| at.saturating_sub(self.first))
     }
 
-    /// Lists the part's pages, when one of the document's has annotations or actions, and reads
+    /// Lists the part's pages and, when one of the document's has annotations or actions, reads
     /// the destinations the strings its open action and its pages' links and actions name name,
     /// in one pass over the name tree; then, unless `allow_loss`, fails with
     /// [`ErrorCode::LossRefused`] when a link or a `GoTo` action of a page or an annotation leads
@@ -1172,35 +1172,38 @@ impl Part {
         } else {
             self.actions(objects, vec![action], (&mut keys, &mut seen))?;
         }
+        // Listed once: a node built later would otherwise walk the tree again (7.7.3.2).
         let mut listed = Vec::new();
-        if self.pages.annotated {
-            let mut walked = self
-                .pages
-                .walked
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            self.pages.walk(
-                (objects, &self.source),
-                (self.first, self.end),
-                &mut walked,
-                &mut |id| {
-                    listed.push(id);
-                    let page = self.source.resolve(objects, id)?;
-                    self.names(objects, &page, (&mut keys, &mut seen))?;
-                    annotations(objects, &self.source, &page, &mut |annotation| {
-                        self.names(objects, &annotation, (&mut keys, &mut seen))
-                    })
-                },
-            )?;
-        }
+        let mut walked = self
+            .pages
+            .walked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.pages.walk(
+            (objects, &self.source),
+            (self.first, self.end),
+            &mut walked,
+            &mut |id| {
+                listed
+                    .try_reserve(1)
+                    .map_err(|_error| PdfError::new(ErrorCode::BudgetExceeded, OPERATION))?;
+                listed.push(id);
+                if !self.pages.annotated {
+                    return Ok(());
+                }
+                let page = self.source.resolve(objects, id)?;
+                self.names(objects, &page, (&mut keys, &mut seen))?;
+                annotations(objects, &self.source, &page, &mut |annotation| {
+                    self.names(objects, &annotation, (&mut keys, &mut seen))
+                })
+            },
+        )?;
+        drop(walked);
         keys.sort_unstable();
         keys.dedup();
         let resolved = self.resolve(objects, keys)?;
         self.resolved = Some(resolved);
-        if !self.pages.annotated {
-            return Ok(());
-        }
-        if !allow_loss {
+        if self.pages.annotated && !allow_loss {
             seen.clear();
             for &id in &listed {
                 let page = self.source.resolve(objects, id)?;

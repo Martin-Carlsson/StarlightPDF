@@ -2106,7 +2106,8 @@ impl Parts {
 }
 
 /// The page tree nodes from `top` down to the one a page inserted before the page at `index`, or
-/// after the last, goes into, and its place among that node's kids (ISO 32000-2:2020, 7.7.3.2).
+/// after the last, goes into, and its place among that node's kids, found as
+/// [`Document::page`] finds the page (ISO 32000-2:2020, 7.7.3.2).
 fn place(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -2116,40 +2117,16 @@ fn place(
     if index == page::count(objects, overlay, &top.1)? {
         return last(objects, overlay, vec![top]);
     }
-    let mut path = vec![top];
-    let mut left = index;
-    'descend: loop {
-        if path.len() > usize::try_from(objects.depth_limit()).unwrap_or(usize::MAX) {
-            return Err(PdfError::new(ErrorCode::LimitExceeded, objects.operation()));
-        }
-        let node = path.last().map_or(Object::Null, |entry| entry.1.clone());
-        let Object::Array(kids) = overlay.entry(objects, &node, b"Kids")? else {
-            return Err(objects.malformed());
-        };
-        let length = kids.len();
-        for (position, kid) in kids.into_iter().enumerate() {
-            let Object::Reference(id) = kid else {
-                return Err(objects.malformed());
-            };
-            let child = overlay.resolve(objects, id)?;
-            let pages = page::count(objects, overlay, &child)?;
-            if left < pages {
-                if child.get(b"Kids").is_none() {
-                    return Ok((path, position));
-                }
-                if path.iter().any(|entry| entry.0 == id) {
-                    return Err(objects.malformed());
-                }
-                path.push((id, child));
-                continue 'descend;
-            }
-            left = left.saturating_sub(pages);
-        }
-        if left > 0 {
-            return Err(objects.malformed());
-        }
-        return Ok((path, length));
+    let (_, ids, stops) = page::descend(objects, overlay, index)?;
+    if ids.first() != Some(&top.0) {
+        return Err(objects.malformed());
     }
+    let position = stops.last().ok_or_else(|| objects.malformed())?.index();
+    let mut path = vec![top];
+    for id in ids.into_iter().skip(1) {
+        path.push((id, overlay.resolve(objects, id)?));
+    }
+    Ok((path, position))
 }
 
 /// Whether page `id` has a redaction mark among its annotations (ISO 32000-2:2020, 12.5.6.23).

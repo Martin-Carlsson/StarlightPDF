@@ -3,11 +3,12 @@
 use core::error::Error;
 use std::path::PathBuf;
 
-use starlightpdf::arrange::{SplitBy, SplitOptions};
+use starlightpdf::arrange::{InsertBlankPageOptions, SplitBy, SplitOptions};
 use starlightpdf::document::{CreateOptions, Document, OpenOptions, PageOptions};
 use starlightpdf::input::{FileSourceOptions, Source};
 use starlightpdf::metadata::SetInfoDictionaryOptions;
 use starlightpdf::objects::{ObjectId, ObjectOptions};
+use starlightpdf::{ErrorCode, PdfError};
 
 /// Two pages: objects 3 and 4, generation 0.
 const FILE: &str = concat!(
@@ -15,10 +16,21 @@ const FILE: &str = concat!(
     "/../tests/corpus/redact/annotations.pdf"
 );
 
+/// Six pages under nodes nested unevenly: objects 3, 5, 7, 8, 9 and 10 in page order.
+const NESTED: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../tests/corpus/pages/nested-tree.pdf"
+);
+
 /// `FILE`, opened.
 fn open() -> Result<Document, Box<dyn Error>> {
+    open_at(FILE)
+}
+
+/// The file at `path`, opened.
+fn open_at(path: &str) -> Result<Document, Box<dyn Error>> {
     let mut source = FileSourceOptions::default();
-    source.file = PathBuf::from(FILE);
+    source.file = PathBuf::from(path);
     Ok(Document::open(
         &Source::from_file(&source)?,
         None,
@@ -69,5 +81,56 @@ fn page_id_is_its_object() -> Result<(), Box<dyn Error>> {
         Ok(())
     } else {
         Err(format!("{id:?}: {text}").into())
+    }
+}
+
+/// The object numbers of the pages at `indices` of `document`.
+fn numbers(document: &Document, indices: &[u32]) -> Result<Vec<u32>, PdfError> {
+    indices
+        .iter()
+        .map(|&index| {
+            let mut page = PageOptions::default();
+            page.index = index;
+            Ok(document.page(&page)?.id()?.number)
+        })
+        .collect()
+}
+
+/// After an edit, pages looked up in any order are those of the page tree, and a page inserted
+/// moves those after it (ISO 32000-2:2020, 7.7.3.2).
+#[test]
+fn pages_after_edits_in_any_order() -> Result<(), Box<dyn Error>> {
+    let document = open_at(NESTED)?;
+    let mut info = SetInfoDictionaryOptions::default();
+    info.title = Some(String::from("T"));
+    document.set_info_dictionary(&info)?;
+    let orders: [&[u32]; 3] = [
+        &[0, 1, 2, 3, 4, 5],
+        &[5, 4, 3, 2, 1, 0],
+        &[3, 1, 4, 0, 5, 2],
+    ];
+    let mut found = Vec::new();
+    for order in orders {
+        found.push(numbers(&document, order)?);
+    }
+    let mut past = PageOptions::default();
+    past.index = 6;
+    let beyond = document.page(&past).err().map(|error| error.code());
+    let mut insert = InsertBlankPageOptions::default();
+    insert.index = Some(2);
+    let added = document.insert_blank_page(&insert)?.id()?.number;
+    let after = numbers(&document, &[6, 0, 1, 2, 3, 4, 5])?;
+    let expected = [
+        vec![3, 5, 7, 8, 9, 10],
+        vec![10, 9, 8, 7, 5, 3],
+        vec![8, 5, 9, 3, 10, 7],
+    ];
+    if found == expected
+        && beyond == Some(ErrorCode::InvalidArgument)
+        && after == [10, 3, 5, added, 7, 8, 9]
+    {
+        Ok(())
+    } else {
+        Err(format!("{found:?} {beyond:?} {after:?}").into())
     }
 }

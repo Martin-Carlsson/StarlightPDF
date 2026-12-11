@@ -334,11 +334,19 @@ fn node_entries(
             | Object::String(_) => return Err(objects.malformed().in_object(id.number)),
         });
     }
+    let rebuilt = objects.rebuilt();
+    if let Some(entries) = overlay.kept_node(rebuilt, id, key) {
+        return Ok(Ok(entries));
+    }
     Ok(match objects.resolve(id)? {
-        Value::Dictionary(at) => Ok((
-            objects.owned_entry(id, at, key)?,
-            objects.owned_entry(id, at, b"Parent")?,
-        )),
+        Value::Dictionary(at) => {
+            let entries = (
+                objects.owned_entry(id, at, key)?,
+                objects.owned_entry(id, at, b"Parent")?,
+            );
+            overlay.keep_node(rebuilt, (id, key), entries.clone());
+            Ok(entries)
+        }
         Value::Null => Err(Object::Null),
         Value::Reference(next) => Err(Object::Reference(next)),
         Value::Array(_)

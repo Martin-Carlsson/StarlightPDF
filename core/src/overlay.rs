@@ -1,6 +1,6 @@
 //! A document's changed and added objects, held in memory over its source (ISO 32000-2:2020, 7.3).
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, VecDeque};
 use alloc::sync::Arc;
 use core::fmt::Debug;
 use core::mem::replace;
@@ -10,6 +10,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::object_stream::Sequences;
 use crate::objects::{ObjectId, XrefKind};
+use crate::page::Stop;
 use crate::pull::Pull;
 use crate::store::Objects;
 #[cfg(feature = "rendering")]
@@ -17,8 +18,14 @@ use crate::syntax::Value;
 use crate::syntax::{write_name, write_real, write_string};
 use crate::{ErrorCode, PdfError};
 
+/// The page tree nodes an overlay keeps read (see [`Overlay::kept_node`]).
+const NODES: usize = 8;
+
 /// A dictionary's entries, in order, each key once.
 pub(crate) type Dictionary = Vec<(Vec<u8>, Object)>;
+
+/// A page tree node read from the source: its id, a key and the values of that key and `Parent`.
+type Node = (ObjectId, Vec<u8>, Option<Object>, Option<Object>);
 
 /// A stream's data.
 #[derive(Clone, Debug)]
@@ -76,8 +83,14 @@ pub(crate) enum Object {
 pub(crate) struct Overlay {
     /// Whether the document was closed.
     closed: AtomicBool,
+    /// Where the last page lookup through the overlay stopped, with the changes and whether the
+    /// store was rebuilt when it began.
+    descent: Mutex<Option<(u64, bool, Vec<Stop>)>>,
     /// The state.
     edits: Mutex<Edits>,
+    /// The values of a key and `Parent` of page tree nodes read from the source, the last read
+    /// first, and whether the store was rebuilt when they were read.
+    nodes: Mutex<(bool, VecDeque<Node>)>,
     /// What objects look like through this overlay, when not as stored.
     view: Option<Box<dyn View>>,
 }
@@ -252,9 +265,26 @@ impl Overlay {
         })
     }
 
+    /// The changes made, which [`Self::keep_descent`] takes.
+    pub(crate) fn changes(&self) -> u64 {
+        self.edits().changes
+    }
+
     /// Marks the document closed, for [`Self::ensure_open`].
     pub(crate) fn close(&self) {
         self.closed.store(true, Ordering::Release);
+    }
+
+    /// Where the last page lookup stopped, kept by [`Self::keep_descent`]; empty once the overlay
+    /// changed or the store's rebuilt state is no longer `rebuilt`.
+    pub(crate) fn descent(&self, rebuilt: bool) -> Vec<Stop> {
+        let changes = self.changes();
+        self.descent
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .filter(|kept| kept.0 == changes && kept.1 == rebuilt)
+            .map_or_else(Vec::new, |kept| kept.2.clone())
     }
 
     /// `value`, followed through references, also to references; a cycle or a chain longer
@@ -475,16 +505,121 @@ impl Overlay {
         }
     }
 
+    /// Whether object `number` is changed or added here, or given by the view.
+    pub(crate) fn holds(&self, number: u32) -> bool {
+        self.view.is_some() || self.edits().objects.contains_key(&number)
+    }
+
     /// Whether it holds a change or a view.
     pub(crate) fn is_changed(&self) -> bool {
         let edits = self.edits();
         self.view.is_some() || !edits.objects.is_empty() || edits.trailer.is_some()
     }
 
+    /// Keeps where a page lookup stopped, begun after `changes` changes with the store's rebuilt
+    /// state `rebuilt`.
+    pub(crate) fn keep_descent(&self, changes: u64, rebuilt: bool, stops: Vec<Stop>) {
+        *self.descent.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some((changes, rebuilt, stops));
+    }
+
+    /// Keeps the values `entries` of `key` and `Parent` of the page tree node `id`, read from the
+    /// source while the store's rebuilt state was `rebuilt`, for [`Self::kept_node`].
+    pub(crate) fn keep_node(
+        &self,
+        rebuilt: bool,
+        (id, key): (ObjectId, &[u8]),
+        entries: (Option<Object>, Option<Object>),
+    ) {
+        let mut nodes = self.nodes.lock().unwrap_or_else(PoisonError::into_inner);
+        if nodes.0 != rebuilt {
+            *nodes = (rebuilt, VecDeque::new());
+        }
+        nodes.1.truncate(NODES.saturating_sub(1));
+        nodes.1.push_front((id, key.to_vec(), entries.0, entries.1));
+    }
+
+    /// The values of `key` and `Parent` of the page tree node `id` that [`Self::keep_node`] kept
+    /// while the store's rebuilt state was `rebuilt`: a node read again, like a flat tree's root
+    /// for each of its pages, is read once (ISO 32000-2:2020, 7.7.3.4).
+    pub(crate) fn kept_node(
+        &self,
+        rebuilt: bool,
+        id: ObjectId,
+        key: &[u8],
+    ) -> Option<(Option<Object>, Option<Object>)> {
+        let mut nodes = self.nodes.lock().unwrap_or_else(PoisonError::into_inner);
+        if nodes.0 != rebuilt {
+            return None;
+        }
+        let at = nodes
+            .1
+            .iter()
+            .position(|node| node.0 == id && node.1 == key)?;
+        let found = nodes.1.remove(at)?;
+        let entries = (found.2.clone(), found.3.clone());
+        nodes.1.push_front(found);
+        drop(nodes);
+        Some(entries)
+    }
+
+    /// Item `index` of the `Kids` of the page tree node `id`, read through the overlay, only that
+    /// item copied where the overlay holds `Kids` as an array; none past the last; a node not a
+    /// dictionary or `Kids` not an array is malformed (ISO 32000-2:2020, 7.7.3.2).
+    pub(crate) fn kid(
+        &self,
+        objects: Objects<'_>,
+        id: ObjectId,
+        index: usize,
+    ) -> Result<Option<Object>, PdfError> {
+        if self.view.is_none() {
+            let edits = self.edits();
+            let held = match edits.objects.get(&id.number) {
+                Some(&(generation, Object::Dictionary(ref entries)))
+                    if generation == id.generation =>
+                {
+                    entries
+                        .iter()
+                        .find(|entry| entry.0 == b"Kids")
+                        .and_then(|entry| {
+                            if let Object::Array(ref items) = entry.1 {
+                                Some(items.get(index).cloned())
+                            } else {
+                                None
+                            }
+                        })
+                }
+                Some(_) | None => None,
+            };
+            drop(edits);
+            if let Some(found) = held {
+                return Ok(found);
+            }
+        }
+        let node = self.resolve(objects, id)?;
+        if !matches!(node, Object::Dictionary(_)) {
+            return Err(objects.malformed());
+        }
+        match self.entry(objects, &node, b"Kids")? {
+            Object::Array(items) => Ok(items.into_iter().nth(index)),
+            Object::Boolean(_)
+            | Object::Dictionary(_)
+            | Object::Integer(_)
+            | Object::Name(_)
+            | Object::Null
+            | Object::Real(_)
+            | Object::Reference(_)
+            | Object::Stream(..)
+            | Object::String(_) => Err(objects.malformed()),
+        }
+    }
+
     /// An overlay whose first added object gets `next`.
     pub(crate) fn new(next: u32) -> Self {
         Self {
             closed: AtomicBool::new(false),
+            descent: Mutex::new(None),
+            nodes: Mutex::new((false, VecDeque::new())),
             edits: Mutex::new(Edits {
                 next: next.max(1),
                 ..Edits::default()
