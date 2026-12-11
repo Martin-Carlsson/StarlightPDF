@@ -1179,7 +1179,8 @@ fn made(
 
 /// Takes the work of looking up the names of 256 codes, at eight bytes scanned a unit.
 pub(super) fn looked_up(job: &Job<'_>) -> Result<(), PdfError> {
-    job.spend(encoding::scanned().saturating_mul(256) >> 3_u32)
+    let scanned = u64::try_from(encoding::SCANNED).unwrap_or(u64::MAX);
+    job.spend(scanned.saturating_mul(256) >> 3_u32)
 }
 
 /// The most bytes fonts may hold.
