@@ -437,9 +437,9 @@ render_bytes	tests/corpus/render/image-inline-white-space.pdf	decoded_limit=1000
 # ISO 32000-2:2020, 8.9.7: inline ASCIIHex data of 900,000 bytes with EI every 3 bytes, read 20 times under a decoded limit
 #   of 1,000,000: each EI it looks past costs work, LimitExceeded.
 render_bytes	tests/corpus/render/image-inline-dense-ei.pdf	decoded_limit=1000000	LimitExceeded
-# ISO 32000-2:2020, 7.5.4: 5,000 empty cross-reference subsections, read again for each of 800 absent objects the page
-#   draws, under a decoded limit of 1,000,000: each subsection read costs work, LimitExceeded.
-render_bytes	tests/corpus/render/render-xref-subsections-charged.pdf	decoded_limit=1000000	LimitExceeded
+# ISO 32000-2:2020, 7.5.4: 5,000 empty cross-reference subsections, read once and held, not again for each of 800 absent
+#   objects the page draws, under a decoded limit of 1,000,000: it renders.
+render_bytes	tests/corpus/render/render-xref-subsections-charged.pdf	decoded_limit=1000000	100x100
 # ISO 32000-2:2020, 7.10.5: a calculator function that rolls 97 numbers 100 times, shading the page under a decoded
 #   limit of 100,000: each roll costs the numbers it moves, LimitExceeded.
 render_bytes	tests/corpus/render/function-calculator-roll-charged.pdf	decoded_limit=100000	LimitExceeded

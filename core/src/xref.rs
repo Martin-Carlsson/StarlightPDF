@@ -5,7 +5,7 @@ use crate::objects::{XrefEntry, XrefKind};
 use crate::store::{Lengths, Meter, Objects};
 use crate::stream::decoder;
 use crate::syntax::{At, Input, Keyword, Reader, Token, is_white_space};
-use crate::xref_stream;
+use crate::xref_stream::{self, PLACE, Place, Section};
 use crate::{ErrorCode, PdfError};
 
 /// Bytes per entry (ISO 32000-2:2020, 7.5.4).
@@ -261,14 +261,20 @@ fn read_entry(
 
 /// What the section at `offset` holds for `want` (ISO 32000-2:2020, 7.5.4 and 7.5.5).
 ///
-/// Unless counting, reads only the subsection headers, the entry and the last entry of each
-/// other subsection.
+/// Unless counting, reads only the subsection headers, the entry and, for its trailer, the last
+/// entry of each other subsection.
 fn section(objects: Objects<'_>, offset: u64, want: Want) -> Result<Lookup, PdfError> {
-    // A stream's held: nothing read.
+    // Held: a table's entry read alone, a stream's nothing.
     if let Want::Entry(number) = want
         && let Some(held) = objects.held(offset)
     {
-        let found = held.entry(number, objects.operation())?;
+        let found = if held.is_table() {
+            held.place(number)
+                .map(|at| read_entry(objects, at, Some(number)))
+                .transpose()?
+        } else {
+            held.entry(number, objects.operation())?
+        };
         return Ok(found.map_or_else(|| Lookup::Trailer(held.dictionary(), 0, 0), Lookup::Entry));
     }
     let malformed = || objects.malformed();
@@ -283,6 +289,9 @@ fn section(objects: Objects<'_>, offset: u64, want: Want) -> Result<Lookup, PdfE
             .is_some_and(|(last, start)| start == XREF && is_white_space(*last));
     if !at_xref {
         return stream_section(objects, offset, want);
+    }
+    if let Want::Entry(number) = want {
+        return table_entry(objects, offset, number);
     }
     let mut reader = Reader::new(
         objects.source(),
@@ -328,13 +337,6 @@ fn section(objects: Objects<'_>, offset: u64, want: Want) -> Result<Lookup, PdfE
             size = size.max(first_number.saturating_add(entries));
         }
         let number_at = |index: u64| u32::try_from(first_number.saturating_add(index));
-        if let Want::Entry(wanted) = want
-            && let Some(index) = u64::from(wanted).checked_sub(first_number)
-            && index < entries
-        {
-            let at = index.saturating_mul(entry_len).saturating_add(start);
-            return read_entry(objects, at, Some(wanted)).map(Lookup::Entry);
-        }
         if want == Want::Count {
             for index in 0..entries {
                 let at = index.saturating_mul(entry_len).saturating_add(start);
@@ -351,6 +353,87 @@ fn section(objects: Objects<'_>, offset: u64, want: Want) -> Result<Lookup, PdfE
             total = total.saturating_add(entries);
         }
         reader.seek(end);
+    }
+}
+
+/// The entry of object `number` in the table at `offset`, else its trailer; its subsections held
+/// where they fit, so that later lookups read only their entry (ISO 32000-2:2020, 7.5.4).
+fn table_entry(objects: Objects<'_>, offset: u64, number: u32) -> Result<Lookup, PdfError> {
+    let malformed = || objects.malformed();
+    let entry_len = u64::try_from(ENTRY_LEN).ok().ok_or_else(malformed)?;
+    let room = objects.section_room();
+    let mut places: Option<Vec<Place>> = Some(Vec::new());
+    let mut found = None;
+    let mut reader = Reader::new(
+        objects.source(),
+        offset.saturating_add(u64::try_from(XREF.len()).unwrap_or_default()),
+        objects.operation(),
+    );
+    let ended = loop {
+        objects.charge(&mut reader)?;
+        let first = match reader.token()? {
+            Token::Keyword(Keyword::Trailer) => {
+                let trailer = reader
+                    .head(objects.depth_limit())?
+                    .dictionary()
+                    .ok_or_else(malformed)?;
+                objects.charge(&mut reader)?;
+                break Some(trailer);
+            }
+            Token::Integer(first) => u64::try_from(first).ok().ok_or_else(malformed)?,
+            Token::ArrayEnd
+            | Token::ArrayStart
+            | Token::DictionaryEnd
+            | Token::DictionaryStart
+            | Token::Keyword(_)
+            | Token::Name(_)
+            | Token::Real(_)
+            | Token::Reference(_)
+            | Token::String(_) => return Err(malformed()),
+        };
+        let Token::Integer(count) = reader.token()? else {
+            return Err(malformed());
+        };
+        let entries = u64::try_from(count).ok().ok_or_else(malformed)?;
+        reader.skip_white_space()?;
+        let start = reader.position();
+        let end = entries
+            .checked_mul(entry_len)
+            .and_then(|len| start.checked_add(len))
+            .ok_or_else(malformed)?;
+        if found.is_none()
+            && let Some(index) = u64::from(number)
+                .checked_sub(first)
+                .filter(|index| *index < entries)
+        {
+            found = Some(index.saturating_mul(entry_len).saturating_add(start));
+        }
+        if let Some(list) = places.as_mut().filter(|_| entries > 0) {
+            if list.len().saturating_add(1).saturating_mul(PLACE) > room {
+                places = None;
+            } else {
+                list.push((first, entries, start));
+            }
+        }
+        // Not held, the first subsection that has it wins, as when held.
+        if places.is_none() && found.is_some() {
+            break None;
+        }
+        reader.seek(end);
+    };
+    if let (Some(trailer), Some(list)) = (ended, places) {
+        let links = (
+            offset_at(objects, trailer, b"XRefStm")?,
+            offset_at(objects, trailer, b"Prev")?,
+        );
+        if let Some(held) = Section::table(trailer, links, list) {
+            let _held = objects.keep_section(offset, held);
+        }
+    }
+    match (found, ended) {
+        (Some(at), _) => read_entry(objects, at, Some(number)).map(Lookup::Entry),
+        (None, Some(trailer)) => Ok(Lookup::Trailer(trailer, 0, 0)),
+        (None, None) => Err(malformed()),
     }
 }
 
