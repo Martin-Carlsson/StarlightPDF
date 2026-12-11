@@ -1,4 +1,4 @@
-"""Corpus files of tests/corpus/render whose text needs a bundled font or CMap."""
+"""Corpus files of tests/corpus/render of how text finds its glyphs."""
 
 from pdf import BINARY, document, stream
 from redact import ID, truetype
@@ -116,6 +116,21 @@ def cid_font(gids: str) -> list[str | bytes]:
 
 
 FILES: dict[str, list[str | bytes]] = {
+    # A symbolic font whose only cmap is (3,1), mapping 0xF041, not 0x41, to the square.
+    "render/text-truetype-symbol-unicode.pdf": [
+        page("100 100", "/F 5 0 R"),
+        stream("<< ", b"1 0 0 rg BT /F 50 Tf 25 30 Td (A) Tj ET"),
+        (
+            "<< /Type /Font /Subtype /TrueType /BaseFont /SLTest /FirstChar 65 "
+            "/LastChar 65 /Widths [1000] /FontDescriptor 6 0 R >>"
+        ),
+        (
+            "<< /Type /FontDescriptor /FontName /SLTest /Flags 4 /FontBBox [0 0 1000 "
+            "1000] /ItalicAngle 0 /Ascent 800 /Descent 0 /CapHeight 800 /StemV 80 "
+            "/FontFile2 7 0 R >>"
+        ),
+        stream(f"<< /Length1 {len(truetype(0xF041))} ", truetype(0xF041)),
+    ],
     "render/bundled-cmaps.pdf": [
         page(
             "100 100",

@@ -650,6 +650,9 @@ render_bytes	tests/corpus/render/text-encoding-truetype-unresolved.pdf	100x100 2
 render_bytes	tests/corpus/render/text-encoding-truetype-unresolved.pdf	read=warnings	ISO 32000-2:2020, 9.6.5.4
 render_bytes	tests/corpus/render/text-encoding-truetype-unresolved.pdf	strict	Malformed
 render_bytes	tests/corpus/render/text-encoding-truetype.pdf	read=warnings	none
+# ISO 32000-2:2020, 9.6.5.4 leaves open a symbolic font whose only cmap is (3,1); as other readers, code 0x41 is U+F041
+#   there, here the square 0.1..0.9 x 0..0.8 em.
+render_bytes	tests/corpus/render/text-truetype-symbol-unicode.pdf	strict	100x100 50,50=ff0000 20,50=ffffff 80,50=ffffff 50,20=ffffff 50,80=ffffff
 # ISO 32000-2:2020, 9.3.2: character spacing.
 render_bytes	tests/corpus/render/text-char-spacing.pdf	100x100 22,50=ff0000 77,50=ff0000 47,50=ffffff
 # ISO 32000-2:2020, 9.3.3: word spacing applies to the single-byte code 32 only.
