@@ -1,4 +1,4 @@
-//! Work of painting shadings.
+//! Work of painting shadings and choosing colour spaces.
 
 extern crate alloc;
 
@@ -152,6 +152,40 @@ fn smooth_shading_converts_each_step_once() -> Result<(), Box<dyn Error>> {
     let converted = shaded.saturating_sub(read);
     if converted > run.saturating_mul(PIXELS / 4) {
         return Err(format!("{converted} units more shaded, {run} per colour").into());
+    }
+    Ok(())
+}
+
+/// A page of `count` fills, each choosing an Indexed space of 256 colours whose table is a stream (8.6.6.3), or
+/// where not `indexed` `DeviceRGB`.
+fn indexed(count: usize, indexed: bool) -> Vec<u8> {
+    let table: Vec<u8> = (0..=255_u8).flat_map(|index| [index, 0, 0]).collect();
+    let fill = if indexed {
+        "/C cs 7 sc 0 0 1 1 re f\n"
+    } else {
+        "/DeviceRGB cs 1 0 0 sc 0 0 1 1 re f\n"
+    };
+    pdf(
+        8,
+        "/ColorSpace << /C 5 0 R >>",
+        &fill.repeat(count),
+        &[
+            b"[/Indexed /DeviceRGB 255 6 0 R]".to_vec(),
+            stream("", &table),
+        ],
+    )
+}
+
+/// A colour space is read once, not at each `cs`: 64 more choices of one cost less, beyond choosing `DeviceRGB`, than
+/// reading its table each time would: a reference resolved (1,024 units) and its 768 bytes.
+#[test]
+fn colour_space_is_read_once() -> Result<(), Box<dyn Error>> {
+    let added = |chosen| -> Result<u64, Box<dyn Error>> {
+        Ok(work(indexed(65, chosen))?.saturating_sub(work(indexed(1, chosen))?))
+    };
+    let more = added(true)?.saturating_sub(added(false)?);
+    if more > 64 * (1024 + 768) {
+        return Err(format!("{more} units more for 64 choices of a table of 768 bytes").into());
     }
     Ok(())
 }

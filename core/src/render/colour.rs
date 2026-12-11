@@ -103,6 +103,8 @@ pub(crate) enum Intent {
 
 /// What resolving one space needs.
 struct Resolver<'run, 'doc> {
+    /// The scope's defaults it took; none where one has no object of its own.
+    defaults: Option<Defaults>,
     /// The job.
     job: &'run Job<'doc>,
     /// The resources the space is used with.
@@ -144,6 +146,10 @@ struct Held {
 /// [`calibration`] gives them.
 pub(crate) type CalRgb = ([Fixed; 3], [[Fixed; 3]; 3]);
 
+/// The scope's default spaces resolving one took, by components: none where there was none, else
+/// its object's number (8.6.5.6).
+type Defaults = Vec<(usize, Option<u32>)>;
+
 /// Profiles by number and components; `None` when unusable.
 type Profiles = BTreeMap<(u32, usize), Option<Rc<icc::Profile>>>;
 
@@ -165,6 +171,8 @@ pub(crate) struct Spaces {
     kept: Option<Rc<Self>>,
     /// Profiles by number and components; `None` when unusable.
     profiles: Yielding<Profiles>,
+    /// Spaces by object number, and the defaults they took; none while keeping.
+    resolved: Yielding<BTreeMap<u32, (Rc<Space>, Defaults)>>,
 }
 
 /// A Separation or `DeviceN` space through its tint transformation (8.6.6.4, 8.6.6.5).
@@ -429,7 +437,7 @@ impl Converter {
     }
 }
 
-impl Resolver<'_, '_> {
+impl<'run, 'doc> Resolver<'run, 'doc> {
     /// `CalGray` or `CalRGB`, the latter when `colours`, of the dictionary `owner` (8.6.5.2, 8.6.5.3).
     fn calibrated(&mut self, owner: &Object, colours: bool) -> Result<Rc<Space>, PdfError> {
         let job = self.job;
@@ -506,14 +514,24 @@ impl Resolver<'_, '_> {
         substitute: bool,
     ) -> Result<Rc<Space>, PdfError> {
         let job = self.job;
-        let key: &[u8] = match components {
-            1 => b"DefaultGray",
-            3 => b"DefaultRGB",
-            4 => b"DefaultCMYK",
-            _ => return Err(job.objects.malformed()),
+        let key = default_key(components).ok_or_else(|| job.objects.malformed())?;
+        let named = if substitute {
+            data::named(job, self.scope, Category::ColorSpace, key)?
+        } else {
+            None
         };
-        if substitute && let Some(value) = data::named(job, self.scope, Category::ColorSpace, key)?
-        {
+        if substitute {
+            match named.as_ref().map(Resolved::id) {
+                Some(None) => self.defaults = None,
+                other => {
+                    let number = other.flatten().map(|id| id.number);
+                    if let Some(taken) = self.defaults.as_mut() {
+                        taken.push((components, number));
+                    }
+                }
+            }
+        }
+        if let Some(value) = named {
             let found = self.space(&value, depth.saturating_add(1), false);
             let message = "a default colour space cannot be used";
             if let Some(space) = job.tolerate(found, "8.6.5.6", message)? {
@@ -641,6 +659,16 @@ impl Resolver<'_, '_> {
         ranges.extend(bounds);
         let linear = cie::Linear::new(white, &cie::diagonal(white)).ok_or_else(broken)?;
         self.kept(Space::new(ranges, Rc::new(cie::Lab { linear })), 0)
+    }
+
+    /// Resolves spaces used with `scope`.
+    const fn new(job: &'run Job<'doc>, scope: &'run Scope, spaces: &'run mut Spaces) -> Self {
+        Self {
+            defaults: Some(Vec::new()),
+            job,
+            scope,
+            spaces,
+        }
     }
 
     /// The space `value` names or holds, `depth` spaces down.
@@ -935,6 +963,7 @@ impl Spaces {
             self.curves.entries_mut().clear();
             self.functions.entries_mut().clear();
             self.profiles.entries_mut().clear();
+            self.resolved.entries_mut().clear();
             held.bytes = 0;
         }
         held.bytes = held.bytes.saturating_add(size);
@@ -1051,6 +1080,16 @@ fn step(value: Fixed, [low, high]: [Fixed; 2]) -> Fixed {
     Fixed::from_bits(saturated(from.saturating_add(moved)))
 }
 
+/// The key of the default space of `components` in a scope's `ColorSpace` (8.6.5.6).
+const fn default_key(components: usize) -> Option<&'static [u8]> {
+    match components {
+        1 => Some(b"DefaultGray"),
+        3 => Some(b"DefaultRGB"),
+        4 => Some(b"DefaultCMYK"),
+        _ => None,
+    }
+}
+
 /// The bytes a cache counts of `curve`.
 fn curve_size(curve: &cie::Curve) -> u64 {
     curve.bytes().saturating_add(SPACE_SIZE)
@@ -1110,7 +1149,7 @@ pub(crate) fn device(
     scope: &Scope,
     components: usize,
 ) -> Result<Rc<Space>, PdfError> {
-    Resolver { job, scope, spaces }.device(components, 0, true)
+    Resolver::new(job, scope, spaces).device(components, 0, true)
 }
 
 /// Fails where [`device`] with `scope` fails for `components`, without warning (8.6.5.6).
@@ -1120,16 +1159,11 @@ pub(crate) fn default_read(
     scope: &Scope,
     components: usize,
 ) -> Result<(), PdfError> {
-    let key: &[u8] = match components {
-        1 => b"DefaultGray",
-        3 => b"DefaultRGB",
-        4 => b"DefaultCMYK",
-        _ => return Err(job.objects.malformed()),
-    };
+    let key = default_key(components).ok_or_else(|| job.objects.malformed())?;
     let Some(value) = data::named(job, scope, Category::ColorSpace, key)? else {
         return Ok(());
     };
-    let found = Resolver { job, scope, spaces }.space(&value, 1, false);
+    let found = Resolver::new(job, scope, spaces).space(&value, 1, false);
     // Else warned, the device space taken.
     let strict = job.objects.strict();
     match found {
@@ -1232,12 +1266,42 @@ fn calibrating(
     Ok((gammas, linear))
 }
 
-/// The space `value` names or holds; never `Pattern`.
+/// The space `value` names or holds; never `Pattern`. One of an object of its own is kept, while
+/// the scope has the defaults it took.
 pub(crate) fn resolve(
     job: &Job<'_>,
     spaces: &mut Spaces,
     scope: &Scope,
     value: &Resolved,
 ) -> Result<Rc<Space>, PdfError> {
-    Resolver { job, scope, spaces }.space(value, 0, true)
+    let key = value
+        .id()
+        .map(|id| id.number)
+        .filter(|_number| !spaces.keeping && spaces.kept.is_none());
+    if let Some(number) = key {
+        let known = spaces.resolved.entries().get(&number).cloned();
+        if let Some((space, defaults)) = known {
+            let mut same = true;
+            for &(components, taken) in &defaults {
+                let name = default_key(components).ok_or_else(|| job.objects.malformed())?;
+                let found = data::named(job, scope, Category::ColorSpace, name)?;
+                same &= found.map(|default| default.id().map(|id| id.number)) == taken.map(Some);
+            }
+            if same {
+                return Ok(space);
+            }
+        }
+    }
+    let mut resolver = Resolver::new(job, scope, spaces);
+    let space = resolver.space(value, 0, true)?;
+    if let Some((number, defaults)) = key.zip(resolver.defaults) {
+        let size = space.bytes(spaces);
+        spaces.make_room(job, size);
+        spaces.resolved.offer(job);
+        let _old: Option<(Rc<Space>, Defaults)> = spaces
+            .resolved
+            .entries_mut()
+            .insert(number, (Rc::clone(&space), defaults));
+    }
+    Ok(space)
 }
