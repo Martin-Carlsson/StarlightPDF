@@ -14,6 +14,7 @@ use crate::objects::ObjectId;
 use crate::overlay::{Data, Dictionary, Object, Overlay};
 use crate::progress::Progress;
 use crate::pull::Pull;
+use crate::render::allocate;
 use crate::render::colour::{self, Intent, Space, Spaces};
 use crate::render::data::{self, Category, Resolved, Scope};
 use crate::render::fixed::Fixed;
@@ -2163,17 +2164,30 @@ impl Window {
     }
 
     /// Leaves out the operation from offset `at` up to `to`, which the renderer passes over as
-    /// malformed, giving what is before it in `span` (7.8.2).
+    /// malformed, giving what is before it in `span`; one across an end of `span` stays, as the
+    /// stream beside keeps its part, a dictionary whose key is no name in place of what of it was
+    /// let go unread (7.3.7, 7.8.2).
     fn pass(
         &mut self,
         (at, to): (u64, u64),
         span: [u64; 2],
         out: &mut dyn FnMut(&[u8]) -> Result<(), PdfError>,
     ) -> Result<(), PdfError> {
+        let [first, end] = span;
         self.give(at, span, out)?;
-        // What follows its operator is no regular character, which joins nothing.
-        self.skip(to);
-        Ok(())
+        if first <= at && to <= end {
+            // What follows its operator is no regular character, which joins nothing.
+            self.skip(to);
+            return Ok(());
+        }
+        let begin = at.max(first);
+        if self.start > begin && begin < end {
+            self.part(out)?;
+            out(b"<<0>>")?;
+            self.joined = false;
+        }
+        self.skip(begin.max(self.start));
+        self.give(to, span, out)
     }
 
     /// Where in `bytes` offset `at` is.
@@ -2234,9 +2248,8 @@ impl Window {
                 let grown = room.saturating_add(room >> 1).min(most).max(length);
                 let token = Rc::new(());
                 job.lend(&token, size(grown))?;
-                self.bytes
-                    .try_reserve_exact(grown.saturating_sub(self.bytes.len()))
-                    .map_err(|_error| job.limit())?;
+                let extra = grown.saturating_sub(self.bytes.len());
+                allocate::reserve(&mut self.bytes, extra, job.objects.operation())?;
                 self.lent = Some(token);
             }
         }
@@ -2347,21 +2360,38 @@ pub(super) fn change<'run>(
     let coding = if allowed { Coding::Flate } else { Coding::Lzw };
     let objects = run.objects;
     let room = usize::try_from(objects.decoded_limit()).map_or(SPOOL, |limit| limit.min(SPOOL));
-    let (mut plain, mut coded, mut held) = (0_u64, 0_u64, Some(Vec::new()));
+    let (mut plain, mut coded) = (0_u64, 0_u64);
+    // Both held while they fit `room` together, the plain let go first.
+    let bare = RefCell::new(Some(Vec::new()));
+    let held = RefCell::new(Some(Vec::new()));
+    let filled = |found: &RefCell<Option<Vec<u8>>>| found.borrow().as_ref().map_or(0, Vec::len);
+    let fits = |more: usize| more <= room && objects.fits_room(size(more)).is_ok();
     let mut counted = |bytes: &[u8]| {
         coded = coded.saturating_add(size(bytes.len()));
-        held = held.take().and_then(|mut kept: Vec<u8>| {
-            let length = kept.len().saturating_add(bytes.len());
-            (length <= room && objects.fits_room(size(length)).is_ok()).then(|| {
-                kept.extend_from_slice(bytes);
-                kept
-            })
+        let more = filled(&held).saturating_add(bytes.len());
+        if !fits(more.saturating_add(filled(&bare))) {
+            *bare.borrow_mut() = None;
+        }
+        let mut kept = held.borrow_mut();
+        *kept = kept.take().filter(|_| fits(more)).map(|mut found| {
+            found.extend_from_slice(bytes);
+            found
         });
         Ok(())
     };
     let mut packed = Packed::thorough(coding, &mut counted);
     let measured = made.emit(&mut |bytes| {
         plain = plain.saturating_add(size(bytes.len()));
+        let more = filled(&bare).saturating_add(bytes.len());
+        let mut kept = bare.borrow_mut();
+        *kept = kept
+            .take()
+            .filter(|_| fits(more.saturating_add(filled(&held))))
+            .map(|mut found| {
+                found.extend_from_slice(bytes);
+                found
+            });
+        drop(kept);
         packed.write(bytes)
     });
     if readable(measured)?.is_none_or(|outcome| outcome != Outcome::Changed) {
@@ -2380,11 +2410,13 @@ pub(super) fn change<'run>(
     if let Some(name) = made.coding.filter() {
         written.push((b"Filter".to_vec(), Object::Name(name.to_vec())));
     }
-    if made.coding == Coding::Plain {
-        return Ok(Some((written, Body::Made(plain, Box::new(made)))));
-    }
-    let body = held.map_or_else(
-        || Body::Made(coded, Box::new(made)),
+    let (kept, length) = if made.coding == Coding::Plain {
+        (bare.into_inner(), plain)
+    } else {
+        (held.into_inner(), coded)
+    };
+    let body = kept.map_or_else(
+        || Body::Made(length, Box::new(made)),
         |bytes| Body::Kept(Data::Bytes(Arc::from(bytes))),
     );
     Ok(Some((written, body)))

@@ -7,9 +7,9 @@ COMMENT = b"%" + b"x" * 140_000
 
 
 def stop() -> bytes:
-    """Return two pages whose content a long comment, then `<<0>>`, stops (7.3.7, 7.8.2).
+    """Return two pages of a long comment, then `<<0>>`, malformed (7.3.7, 7.8.2).
 
-    Page 1 has one stream, page 2 two; a green fill follows the stop in each.
+    Page 1 has one stream, page 2 two; a green fill follows it in each.
     """
     red, green = b"1 0 0 rg 0 0 50 50 re f\n", b"0 1 0 rg 100 100 50 50 re f\n"
     damaged = red + COMMENT + b"\n<<0>>" + b" " * 600 + b"\n"
@@ -46,9 +46,30 @@ def referred() -> bytes:
     return document(bodies, header=header, eol=b" \n", trailer=trailer)
 
 
+def split() -> bytes:
+    """Return pages whose content begins with `<<0>>` split over two streams (7.3.7, 7.8.2).
+
+    On page 2 a long comment comes first; a green fill, then a blue one, follows it on both.
+    """
+    green = b">> 0 1 0 rg 100 100 50 50 re f 0 0 1 rg 0 0 50 50 re f\n"
+    flat = "<< /Filter /FlateDecode "
+    bodies: list[str | bytes] = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] >>",
+        "<< /Type /Page /Parent 2 0 R /Contents [5 0 R 7 0 R] /Resources << >> >>",
+        "<< /Type /Page /Parent 2 0 R /Contents [6 0 R 7 0 R] /Resources << >> >>",
+        flate(flat, b"<<0"),
+        flate(flat, COMMENT + b"\n<<0"),
+        flate(flat, green),
+    ]
+    header, trailer = b"%PDF-1.7\n" + BINARY, "<< /Size {size} /Root 1 0 R >>"
+    return document(bodies, header=header, eol=b" \n", trailer=trailer)
+
+
 def files() -> dict[str, bytes]:
     """Return each file by its path under tests/corpus."""
     return {
         "optimize/gray-annotation-references.pdf": referred(),
         "optimize/gray-comment-stop.pdf": stop(),
+        "optimize/gray-split-malformed.pdf": split(),
     }

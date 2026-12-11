@@ -1250,7 +1250,7 @@ render_file	tests/corpus/optimize/gray-long-stop.pdf	saved	color_space=Gray	grey
 render_bytes	tests/corpus/optimize/gray-comment-stop.pdf	saved	color_space=Gray	grey~2
 render_file	tests/corpus/optimize/gray-comment-stop.pdf	saved	color_space=Gray	grey~2
 # 7.2.4, 7.3.7, 7.8.2, 10.4.2.2: and where that dictionary begins the content, split over two streams, alone in the
-#   first on page 1 and after 140,001 bytes of comment on page 2; a green fill after it
+#   first on page 1 and after 140,001 bytes of comment on page 2; a green fill, then a blue one, after it
 render_bytes	tests/corpus/optimize/gray-split-malformed.pdf	saved	color_space=Gray	grey~2
 render_file	tests/corpus/optimize/gray-split-malformed.pdf	saved	color_space=Gray	grey~2
 # 12.5.2, 12.7.4.3, 10.4.2.2: color_space=Gray turns grey gray-annotation-references.pdf's annotations, their colours
