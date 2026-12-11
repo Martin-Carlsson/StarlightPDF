@@ -108,8 +108,8 @@ SLTEST: list[str | bytes] = [
 ]
 
 
-def truetype() -> bytes:
-    """Return a TrueType program whose glyph 1 is a square, 100,0 to 900,800."""
+def truetype(character: int = 0x41) -> bytes:
+    """Return a TrueType program whose glyph 1, `character` in its cmap, is a square."""
     # One contour of four on-curve points: 100,0 100,800 900,800 900,0.
     square = struct.pack(
         ">5h2H4B8h",
@@ -120,7 +120,8 @@ def truetype() -> bytes:
         b"cmap": struct.pack(
             ">4HI7H2HH2H2h2H",
             *(0, 1, 3, 1, 12, 4, 32, 0, 4, 4, 1, 0),
-            *(0x41, 0xFFFF, 0, 0x41, 0xFFFF, -0x40, 1, 0, 0),
+            *(character, 0xFFFF, 0, character, 0xFFFF),
+            *((1 - character + 0x8000) % 0x10000 - 0x8000, 1, 0, 0),
         ),
         b"glyf": square + b"\0\0",
         b"head": struct.pack(

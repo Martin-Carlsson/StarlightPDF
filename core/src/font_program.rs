@@ -23,6 +23,16 @@ const ONE: i64 = 0x1_0000;
 /// The `FontMatrix` of a program that gives none: a thousandth.
 const THOUSANDTH: [i64; 6] = [4_294_967, 0, 0, 4_294_967, 0, 0];
 
+/// A program's format and what was read of it.
+enum Kind {
+    /// A bare CFF font.
+    Cff(cff::Font),
+    /// An sfnt, and its CFF table where that holds the glyphs.
+    Sfnt(truetype::Font, Option<cff::Font>),
+    /// A Type 1 font.
+    Type1(type1::Font),
+}
+
 /// Why a program or a glyph cannot be used.
 pub(crate) enum Fault {
     /// It breaks its format.
@@ -61,12 +71,8 @@ pub(crate) trait Outline {
 pub(crate) struct Program {
     /// Its bytes; a Type 1 program's are decrypted.
     bytes: Vec<u8>,
-    /// Its CFF data.
-    cff: Option<cff::Font>,
-    /// Its sfnt tables.
-    sfnt: Option<truetype::Font>,
-    /// Its Type 1 data.
-    type1: Option<type1::Font>,
+    /// What it is.
+    kind: Kind,
 }
 
 /// Where a piece of a program lies.
@@ -81,24 +87,22 @@ pub(crate) struct Span {
 impl Program {
     /// The glyph of `code` in the built-in encoding; for TrueType, 9.6.5.4's way for symbolic fonts.
     pub(crate) fn built_in(&self, code: u8) -> Option<u32> {
-        if let Some(font) = self.type1.as_ref() {
-            return font.built_in(code);
-        }
-        let encoded = self.cff.as_ref().and_then(|font| font.built_in(code));
-        let found = encoded.or_else(|| {
-            let sfnt = self.sfnt.as_ref()?;
-            if self.cff.is_none() && !sfnt.has_cmap() {
-                return Some(u32::from(code));
-            }
-            sfnt.coded(&self.bytes, code)
-        });
+        let found = match self.kind {
+            Kind::Cff(ref font) => font.built_in(code),
+            Kind::Sfnt(ref sfnt, Some(ref font)) => font
+                .built_in(code)
+                .or_else(|| sfnt.coded(&self.bytes, code)),
+            Kind::Sfnt(ref sfnt, None) if !sfnt.has_cmap() => Some(u32::from(code)),
+            Kind::Sfnt(ref sfnt, None) => sfnt.coded(&self.bytes, code),
+            Kind::Type1(ref font) => return font.built_in(code),
+        };
         self.glyph(found?)
     }
 
     /// Each glyph a viewer may choose for `code`, named `name`, of an sfnt program; none for
     /// another (9.6.5.4).
     pub(crate) fn choices(&self, name: Option<&[u8]>, code: u8) -> Vec<u32> {
-        let Some(sfnt) = self.sfnt.as_ref() else {
+        let Kind::Sfnt(ref sfnt, _) = self.kind else {
             return Vec::new();
         };
         let mut found = sfnt.choices(&self.bytes, name, code);
@@ -108,8 +112,16 @@ impl Program {
 
     /// The glyph of `cid`: through a CID-keyed charset, else the same number (9.7.4.2).
     pub(crate) fn cid(&self, cid: u32) -> Option<u32> {
-        let keyed = self.cff.as_ref().filter(|font| font.is_keyed());
+        let keyed = self.compact().filter(|font| font.is_keyed());
         keyed.map_or_else(|| self.glyph(cid), |font| font.cid(cid))
+    }
+
+    /// Its CFF data.
+    const fn compact(&self) -> Option<&cff::Font> {
+        match self.kind {
+            Kind::Cff(ref font) | Kind::Sfnt(_, Some(ref font)) => Some(font),
+            Kind::Sfnt(_, None) | Kind::Type1(_) => None,
+        }
     }
 
     /// `index`, when it is a glyph's.
@@ -119,99 +131,106 @@ impl Program {
 
     /// How many glyphs it has.
     pub(crate) fn glyphs(&self) -> u32 {
-        let own = self.type1.as_ref().map(type1::Font::glyphs);
-        own.or_else(|| self.cff.as_ref().map(cff::Font::glyphs))
-            .or_else(|| self.sfnt.as_ref().map(truetype::Font::glyphs))
-            .unwrap_or(0)
+        match self.kind {
+            Kind::Cff(ref font) | Kind::Sfnt(_, Some(ref font)) => font.glyphs(),
+            Kind::Sfnt(ref font, None) => font.glyphs(),
+            Kind::Type1(ref font) => font.glyphs(),
+        }
     }
 
     /// The bytes it holds: the data, and the tables read of it for its glyphs, names and routines.
     pub(crate) fn held(&self) -> u64 {
-        let copies = if self.type1.is_some() { 2 } else { 1 };
-        let tables = [
-            self.type1.as_ref().map(type1::Font::held),
-            self.cff.as_ref().map(cff::Font::held),
-            self.sfnt.as_ref().map(truetype::Font::held),
-        ];
+        let (copies, tables) = match self.kind {
+            Kind::Cff(ref font) => (1, font.held()),
+            Kind::Sfnt(ref sfnt, ref compact) => {
+                let more = compact.as_ref().map_or(0, cff::Font::held);
+                (1, sfnt.held().saturating_add(more))
+            }
+            Kind::Type1(ref font) => (2, font.held()),
+        };
         u64::try_from(self.bytes.capacity())
             .unwrap_or(u64::MAX)
             .saturating_mul(copies)
-            .saturating_add(tables.into_iter().flatten().fold(0, u64::saturating_add))
+            .saturating_add(tables)
             .saturating_add(BESIDE)
     }
 
     /// The glyph of `character` in the `cmap` table `table`.
     pub(crate) fn mapped(&self, table: Table, character: u32) -> Option<u32> {
-        let found = self.sfnt.as_ref()?.mapped(&self.bytes, table, character)?;
-        self.glyph(found)
+        let Kind::Sfnt(ref sfnt, _) = self.kind else {
+            return None;
+        };
+        self.glyph(sfnt.mapped(&self.bytes, table, character)?)
     }
 
     /// The glyph's `FontMatrix`, with 32 fraction bits.
     pub(crate) fn matrix(&self, glyph: u32) -> [i64; 6] {
-        let own = self.type1.as_ref().map(type1::Font::matrix);
-        let cff = || self.cff.as_ref()?.matrix(&self.bytes, glyph);
-        let sfnt = || self.sfnt.as_ref()?.matrix();
-        own.or_else(cff).or_else(sfnt).unwrap_or(THOUSANDTH)
+        let found = match self.kind {
+            Kind::Cff(ref font) => font.matrix(&self.bytes, glyph),
+            Kind::Sfnt(ref sfnt, ref compact) => compact
+                .as_ref()
+                .and_then(|font| font.matrix(&self.bytes, glyph))
+                .or_else(|| sfnt.matrix()),
+            Kind::Type1(ref font) => Some(font.matrix()),
+        };
+        found.unwrap_or(THOUSANDTH)
     }
 
     /// The glyph called `name`; for TrueType through the `cmap`, then `post` (9.6.5.4).
     pub(crate) fn named(&self, name: &[u8]) -> Option<u32> {
-        if let Some(font) = self.type1.as_ref() {
+        if let Kind::Type1(ref font) = self.kind {
             return font.named(&self.bytes, name);
         }
         if name == b".notdef" {
             return self.glyph(0);
         }
         let charset = self
-            .cff
-            .as_ref()
+            .compact()
             .and_then(|font| font.named(&self.bytes, name));
-        let found = charset.or_else(|| self.sfnt.as_ref()?.named(&self.bytes, name));
+        let found = charset.or_else(|| match self.kind {
+            Kind::Sfnt(ref sfnt, _) => sfnt.named(&self.bytes, name),
+            Kind::Cff(_) | Kind::Type1(_) => None,
+        });
         self.glyph(found?)
     }
 
     /// Passes the outline of `glyph` to `out`; returns the steps it took, after an error beside it.
     /// After an error, what came is to be dropped.
     pub(crate) fn outline(&self, glyph: u32, out: &mut dyn Outline) -> Result<u64, (Fault, u64)> {
-        if let Some(font) = self.type1.as_ref() {
-            font.outline(&self.bytes, glyph, out)
-        } else if let Some(font) = self.cff.as_ref() {
-            font.outline(&self.bytes, glyph, out)
-        } else if let Some(font) = self.sfnt.as_ref() {
-            font.outline(&self.bytes, glyph, out)
-        } else {
-            Err((Fault::Broken, 0))
+        match self.kind {
+            Kind::Cff(ref font) | Kind::Sfnt(_, Some(ref font)) => {
+                font.outline(&self.bytes, glyph, out)
+            }
+            Kind::Sfnt(ref font, None) => font.outline(&self.bytes, glyph, out),
+            Kind::Type1(ref font) => font.outline(&self.bytes, glyph, out),
         }
     }
 
     /// The program in `bytes`, whatever its dictionary calls it; adds the work reading it took
     /// past its bytes to `spent`, though it fails.
-    pub(crate) fn parse(bytes: Vec<u8>, spent: &mut u64) -> Result<Self, Fault> {
+    pub(crate) fn parse(mut bytes: Vec<u8>, spent: &mut u64) -> Result<Self, Fault> {
         // Spans count in 32 bits.
         let Ok(length) = u32::try_from(bytes.len()) else {
             return Err(Fault::Limit);
         };
-        let mut program = Self {
-            bytes,
-            cff: None,
-            sfnt: None,
-            type1: None,
-        };
-        if truetype::matches(&program.bytes) {
-            let mut font = truetype::Font::parse(&program.bytes, spent)?;
-            if let Some(span) = font.compact() {
-                let compact = cff::Font::parse(&program.bytes, span, spent)?;
-                font.name(&program.bytes, compact.glyphs(), spent);
-                program.cff = Some(compact);
-            }
-            program.sfnt = Some(font);
-        } else if cff::matches(&program.bytes) {
+        let kind = if truetype::matches(&bytes) {
+            let mut font = truetype::Font::parse(&bytes, spent)?;
+            let compact = match font.compact() {
+                Some(span) => {
+                    let compact = cff::Font::parse(&bytes, span, spent)?;
+                    font.name(&bytes, compact.glyphs(), spent);
+                    Some(compact)
+                }
+                None => None,
+            };
+            Kind::Sfnt(font, compact)
+        } else if cff::matches(&bytes) {
             let whole = Span { at: 0, length };
-            program.cff = Some(cff::Font::parse(&program.bytes, whole, spent)?);
+            Kind::Cff(cff::Font::parse(&bytes, whole, spent)?)
         } else {
-            program.type1 = Some(type1::Font::parse(&mut program.bytes, spent)?);
-        }
-        Ok(program)
+            Kind::Type1(type1::Font::parse(&mut bytes, spent)?)
+        };
+        Ok(Self { bytes, kind })
     }
 }
 

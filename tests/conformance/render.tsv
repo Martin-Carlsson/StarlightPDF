@@ -650,6 +650,9 @@ render_bytes	tests/corpus/render/text-encoding-truetype-unresolved.pdf	100x100 2
 render_bytes	tests/corpus/render/text-encoding-truetype-unresolved.pdf	read=warnings	ISO 32000-2:2020, 9.6.5.4
 render_bytes	tests/corpus/render/text-encoding-truetype-unresolved.pdf	strict	Malformed
 render_bytes	tests/corpus/render/text-encoding-truetype.pdf	read=warnings	none
+# ISO 32000-2:2020, 9.6.5.4 leaves open a symbolic font whose only cmap is (3,1); as other readers, code 0x41 is U+F041
+#   there, here the square 0.1..0.9 x 0..0.8 em.
+render_bytes	tests/corpus/render/text-truetype-symbol-unicode.pdf	strict	100x100 50,50=ff0000 20,50=ffffff 80,50=ffffff 50,20=ffffff 50,80=ffffff
 # ISO 32000-2:2020, 9.3.2: character spacing.
 render_bytes	tests/corpus/render/text-char-spacing.pdf	100x100 22,50=ff0000 77,50=ff0000 47,50=ffffff
 # ISO 32000-2:2020, 9.3.3: word spacing applies to the single-byte code 32 only.
@@ -692,6 +695,10 @@ render_bytes	tests/corpus/render/fallback-flags.pdf	600x340 27,182=0000ff 60,260
 #   Helvetica, serif for Times, bold, italic, both or neither as the name says. Pixels from those bundled faces' outlines of
 #   I, read apart from the library, tell each from the other 11.
 render_bytes	tests/corpus/render/bundled-faces.pdf	980x530 44,59=ffffff 137,149=0000ff 383,137=0000ff 500,167=ffffff 632,77=0000ff 872,95=0000ff 38,199=ffffff 50,199=0000ff 278,199=0000ff 518,337=ffffff 587,202=0000ff 818,199=0000ff 20,504=ffffff 26,507=0000ff 41,381=0000ff 260,378=0000ff 260,504=0000ff 500,507=0000ff 563,402=ffffff 725,504=0000ff
+# ISO 32000-2:2020, 9.6.2.2, 9.8.2: so does a font named as Acrobat's aliases of them (PDF Reference 1.7, Appendix H),
+#   or one whose Flags say no style and whose name, FontWeight (600 or more) or ItalicAngle (not 0) says bold or italic:
+#   in bundled-faces.pdf's places, the same pixels.
+render_bytes	tests/corpus/render/bundled-styles.pdf	980x530 44,59=ffffff 137,149=0000ff 383,137=0000ff 500,167=ffffff 632,77=0000ff 872,95=0000ff 38,199=ffffff 50,199=0000ff 278,199=0000ff 518,337=ffffff 587,202=0000ff 818,199=0000ff 20,504=ffffff 26,507=0000ff 41,381=0000ff 260,378=0000ff 260,504=0000ff 500,507=0000ff 563,402=ffffff 725,504=0000ff
 # ISO 32000-2:2020, 9.3.6: a glyph the bundled face lacks, Ccaron, fails where it would paint or clip.
 render_bytes	tests/corpus/render/fallback-missing-glyph.pdf	Unsupported
 render_bytes	tests/corpus/render/fallback-missing-glyph-clip.pdf	Unsupported
