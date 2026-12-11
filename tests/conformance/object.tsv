@@ -107,6 +107,22 @@ object_bytes	tests/corpus/encryption/r5-aes-256.pdf	password=owner	id=4 0	<< /Ti
 object_file	tests/corpus/encryption/r5-aes-256.pdf	password=owner	id=4 0	<< /Title (Secret title) >>
 object_bytes	tests/corpus/encryption/r6-aes-256.pdf	password=owner	id=4 0	<< /Title (Secret title) >>
 object_file	tests/corpus/encryption/r6-aes-256.pdf	password=owner	id=4 0	<< /Title (Secret title) >>
+# 7.6.2: a signature dictionary's Contents is not encrypted, its other strings are, as is an annotation's Contents;
+#   so too nested in a field
+object_bytes	tests/corpus/encryption/r3-rc4-128-signature.pdf	password=user	id=4 0	<< /Type /Sig /ByteRange [0 10 20 30] /Contents <3082000a06092a864886f70d010702> /Reason (Approved) >>
+object_file	tests/corpus/encryption/r3-rc4-128-signature.pdf	password=user	id=4 0	<< /Type /Sig /ByteRange [0 10 20 30] /Contents <3082000a06092a864886f70d010702> /Reason (Approved) >>
+object_bytes	tests/corpus/encryption/r3-rc4-128-signature.pdf	password=user	id=5 0	<< /Type /Annot /Subtype /Text /Contents (Note) >>
+object_file	tests/corpus/encryption/r3-rc4-128-signature.pdf	password=user	id=5 0	<< /Type /Annot /Subtype /Text /Contents (Note) >>
+object_bytes	tests/corpus/encryption/r3-rc4-128-signature.pdf	password=user	id=6 0	<< /FT /Sig /T (Sig1) /V << /ByteRange [0 1 2 3] /Contents <3082000a06092a864886f70d010702> /M (D) >> >>
+object_file	tests/corpus/encryption/r3-rc4-128-signature.pdf	password=user	id=6 0	<< /FT /Sig /T (Sig1) /V << /ByteRange [0 1 2 3] /Contents <3082000a06092a864886f70d010702> /M (D) >> >>
+# 7.6.6, Table 25: a crypt filter whose CFM is None or absent leaves strings as they are; one CF does not name is
+#   taken as Identity
+object_bytes	tests/corpus/encryption/r4-crypt-filter-none.pdf	password=user	id=4 0	<< /Title (Plain title) >>
+object_file	tests/corpus/encryption/r4-crypt-filter-none.pdf	password=user	id=4 0	<< /Title (Plain title) >>
+object_bytes	tests/corpus/encryption/r4-crypt-filter-no-cfm.pdf	password=user	id=4 0	<< /Title (Plain title) >>
+object_file	tests/corpus/encryption/r4-crypt-filter-no-cfm.pdf	password=user	id=4 0	<< /Title (Plain title) >>
+object_bytes	tests/corpus/encryption/r4-crypt-filter-missing.pdf	password=user	id=4 0	<< /Title (Plain title) >>
+object_file	tests/corpus/encryption/r4-crypt-filter-missing.pdf	password=user	id=4 0	<< /Title (Plain title) >>
 # 7.6.3: the encryption dictionary's strings are not encrypted
 object_bytes	tests/corpus/encryption/r4-aes-128.pdf	password=user	id=6 0	<< /Filter /Standard /V 4 /R 4 /Length 128 /CF << /StdCF << /Type /CryptFilter /CFM /AESV2 /AuthEvent /DocOpen /Length 16 >> >> /StmF /StdCF /StrF /StdCF /O <0ba3835f88f90388e74e54584125ce142be0de24c6b0d37746e075b891756671> /U <794a0e60217ad470526eee92f47087d83c9eaea8935fd9f396f94458aade84ac> /P -2052 >>
 object_file	tests/corpus/encryption/r4-aes-128.pdf	password=user	id=6 0	<< /Filter /Standard /V 4 /R 4 /Length 128 /CF << /StdCF << /Type /CryptFilter /CFM /AESV2 /AuthEvent /DocOpen /Length 16 >> >> /StmF /StdCF /StrF /StdCF /O <0ba3835f88f90388e74e54584125ce142be0de24c6b0d37746e075b891756671> /U <794a0e60217ad470526eee92f47087d83c9eaea8935fd9f396f94458aade84ac> /P -2052 >>

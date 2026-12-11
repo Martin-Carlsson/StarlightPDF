@@ -15,6 +15,7 @@ import malformed
 import mesh
 import parse
 import redact
+import security
 import xref
 
 
@@ -35,6 +36,7 @@ def main() -> None:
         mesh.files(),
         parse.files(),
         redact.files(),
+        security.files(),
         xref.files(),
     ):
         for name, data in family.items():

@@ -7,6 +7,7 @@ use alloc::rc::Weak;
 use alloc::sync::Arc;
 use core::cell::{Cell, RefCell};
 use core::fmt::{self, Debug, Formatter};
+use core::mem::take;
 use core::ptr;
 use std::collections::HashSet;
 use std::sync::{Mutex, PoisonError, RwLock};
@@ -2488,15 +2489,33 @@ impl<'store> Objects<'store> {
             Token::DictionaryStart => {
                 let below = inner()?;
                 let mut entries: Vec<(Vec<u8>, Object)> = Vec::new();
+                // A signature dictionary's `Contents` is not encrypted (7.6.2).
+                let mut stored = false;
                 loop {
                     self.room(reader);
                     match reader.item()? {
-                        Token::DictionaryEnd => break Object::Dictionary(last_values(entries)),
+                        Token::DictionaryEnd => {
+                            if stored && !signature(&entries) {
+                                for entry in &mut entries {
+                                    if let (b"Contents", &mut Object::String(ref mut bytes)) =
+                                        (entry.0.as_slice(), &mut entry.1)
+                                    {
+                                        *bytes = strings(take(bytes))?;
+                                    }
+                                }
+                            }
+                            break Object::Dictionary(last_values(entries));
+                        }
                         Token::Name(key) => {
                             self.hold(key.len())?;
                             self.room(reader);
                             let item = reader.item()?;
-                            let value = self.read(reader, item, below, strings)?;
+                            let value = if key == b"Contents" && matches!(item, Token::String(_)) {
+                                stored = true;
+                                self.read(reader, item, below, &mut Ok)?
+                            } else {
+                                self.read(reader, item, below, strings)?
+                            };
                             entries.push((key, value));
                         }
                         Token::ArrayEnd
@@ -3320,6 +3339,19 @@ impl Store {
             .kept
             .clone()
     }
+}
+
+/// Whether `entries` are a signature dictionary's: its `Type` `Sig` or `DocTimeStamp`, or with a
+/// `ByteRange` (ISO 32000-2:2020, 12.8.1).
+fn signature(entries: &[(Vec<u8>, Object)]) -> bool {
+    entries.iter().any(|entry| match entry.0.as_slice() {
+        b"ByteRange" => true,
+        b"Type" => matches!(
+            entry.1,
+            Object::Name(ref name) if matches!(name.as_slice(), b"Sig" | b"DocTimeStamp")
+        ),
+        _ => false,
+    })
 }
 
 /// `entries` with each key once, at its last value's place and with that value

@@ -205,8 +205,7 @@ impl<'data> AesData<'data> {
             } else {
                 whole.saturating_sub(BLOCK)
             };
-            let (Some(previous), Some(blocks)) =
-                (self.previous.as_mut(), self.cipher.get(..taken))
+            let (Some(previous), Some(blocks)) = (self.previous.as_mut(), self.cipher.get(..taken))
             else {
                 continue;
             };
@@ -219,8 +218,7 @@ impl<'data> AesData<'data> {
             if self.ended {
                 let pad = usize::from(self.plain.last().copied().unwrap_or_default());
                 if (1..=BLOCK).contains(&pad) {
-                    self.plain
-                        .truncate(self.plain.len().saturating_sub(pad));
+                    self.plain.truncate(self.plain.len().saturating_sub(pad));
                 }
             }
             if !self.plain.is_empty() {
@@ -313,11 +311,18 @@ impl Entries {
         self.authenticates(&owner).then_some(owner)
     }
 
-    /// The file encryption key for `password`, owner or user, revisions 5 and 6
-    /// (ISO 32000-2:2020, 7.6.4.3.3, Algorithm 2.A).
-    fn modern_key(&self, password: &[u8]) -> Option<Vec<u8>> {
+    /// The file encryption key for `password`, owner or user, revisions 5 and 6, none for
+    /// another; a `U` shorter than 48 bytes, or an `OE` or `UE` shorter than 32 for the password
+    /// that matches, is [`ErrorCode::Malformed`] (ISO 32000-2:2020, 7.6.4.3.3, Algorithm 2.A).
+    fn modern_key(
+        &self,
+        password: &[u8],
+        malformed: impl Fn() -> PdfError,
+    ) -> Result<Option<Vec<u8>>, PdfError> {
         let truncated = password.get(..PASSWORD_LIMIT).unwrap_or(password);
-        let user = self.user.get(..48)?;
+        let user = self.user.get(..48).ok_or_else(&malformed)?;
+        let unwrapped =
+            |key: &[u8], wrapped: &[u8]| unwrap_key(key, wrapped).map(Some).ok_or_else(&malformed);
         if let Some((owner_hash, salts)) = self
             .owner
             .get(..48)
@@ -325,14 +330,14 @@ impl Entries {
             && let Some((validation, key_salt)) = salts.split_at_checked(8)
             && self.hash(truncated, validation, user) == owner_hash
         {
-            return unwrap_key(&self.hash(truncated, key_salt, user), &self.owner_key);
+            return unwrapped(&self.hash(truncated, key_salt, user), &self.owner_key);
         }
-        let (user_hash, user_salts) = user.split_at_checked(32)?;
-        if self.hash(truncated, user_salts.get(..8)?, &[]) == user_hash {
-            let key = self.hash(truncated, user_salts.get(8..BLOCK)?, &[]);
-            return unwrap_key(&key, &self.user_key);
+        let (user_hash, user_salts) = user.split_at(32);
+        let (validation, key_salt) = user_salts.split_at(8);
+        if self.hash(truncated, validation, &[]) == user_hash {
+            return unwrapped(&self.hash(truncated, key_salt, &[]), &self.user_key);
         }
-        None
+        Ok(None)
     }
 
     /// The padded user password `O` holds for owner password `password` (ISO 32000-2:2020,
@@ -581,23 +586,33 @@ fn low_first(value: u32) -> [u8; 4] {
     bytes
 }
 
-/// The method of the crypt filter named `name` in `filters`; one the library cannot use is
-/// [`ErrorCode::Unsupported`] (ISO 32000-2:2020, 7.6.6).
+/// The method of the crypt filter named `name` in `filters`: `CFM` `None` or absent is
+/// Identity, one `filters` does not hold a deviation taken as Identity, one the library cannot use
+/// [`ErrorCode::Unsupported`] (ISO 32000-2:2020, 7.6.6, Table 25).
 fn method(objects: Objects<'_>, filters: Option<At>, name: &[u8]) -> Result<Method, PdfError> {
     if name == b"Identity" {
         return Ok(Method::Identity);
     }
-    let found = filters.map(|at| objects.get(at, name)).transpose()?;
-    let filter = objects.dictionary(found.flatten())?;
-    if let Some(Value::Name(cfm)) = objects.get(filter, b"CFM")? {
-        match cfm.as_slice() {
-            b"V2" => return Ok(Method::Rc4),
-            b"AESV2" => return Ok(Method::Aes128),
-            b"AESV3" => return Ok(Method::Aes256),
-            _ => {}
-        }
+    let Some(found) = filters
+        .map(|at| objects.get(at, name))
+        .transpose()?
+        .flatten()
+    else {
+        objects.deviation("7.6.6", "crypt filter missing from CF", None, None)?;
+        return Ok(Method::Identity);
+    };
+    let filter = objects.dictionary(Some(found))?;
+    match objects.get(filter, b"CFM")? {
+        None => Ok(Method::Identity),
+        Some(Value::Name(cfm)) => match cfm.as_slice() {
+            b"None" => Ok(Method::Identity),
+            b"V2" => Ok(Method::Rc4),
+            b"AESV2" => Ok(Method::Aes128),
+            b"AESV3" => Ok(Method::Aes256),
+            _ => Err(PdfError::new(ErrorCode::Unsupported, objects.operation())),
+        },
+        Some(_) => Err(PdfError::new(ErrorCode::Unsupported, objects.operation())),
     }
-    Err(PdfError::new(ErrorCode::Unsupported, objects.operation()))
 }
 
 /// The standard security handler of the document whose trailer is at `trailer`, authenticated
@@ -680,15 +695,19 @@ pub(crate) fn open(
         user: string(b"U")?,
         user_key: string(b"UE")?,
     };
-    let key = match revision {
-        2..=4 => pdf_doc(password).and_then(|bytes| entries.legacy_key(&bytes)),
-        5 | 6 => entries.modern_key(password.as_bytes()),
-        _ => return Err(unsupported()),
+    if !(2..=6).contains(&revision) {
+        return Err(unsupported());
     }
-    .ok_or_else(|| PdfError::new(ErrorCode::InvalidPassword, operation))?;
+    let perms = string(b"Perms")?;
+    let (key, permissions) = authenticate(
+        objects,
+        &entries,
+        password,
+        (&perms, dictionary.map(|id| id.number)),
+    )?;
     let restrictions = PERMISSIONS
         .into_iter()
-        .filter(|&permission| !allows(entries.permissions, revision, permission))
+        .filter(|&permission| !allows(permissions, revision, permission))
         .collect();
     Ok(Some(Handler {
         dictionary,
@@ -704,6 +723,72 @@ pub(crate) fn open(
         stream,
         string: strings,
     }))
+}
+
+/// The file encryption key for `password` and the permissions granted, revisions 2 to 6, the
+/// `Perms` of the `Encrypt` dictionary in object `number` checked; a wrong password is
+/// [`ErrorCode::InvalidPassword`], a `U` too short to authenticate any
+/// [`ErrorCode::Malformed`] (ISO 32000-2:2020, 7.6.4, Table 21).
+fn authenticate(
+    objects: Objects<'_>,
+    entries: &Entries,
+    password: &str,
+    (perms, number): (&[u8], Option<u32>),
+) -> Result<(Vec<u8>, u32), PdfError> {
+    let malformed = || PdfError {
+        object_number: number,
+        ..objects.malformed()
+    };
+    let least = match entries.revision {
+        2 => 32,
+        3 | 4 => BLOCK,
+        _ => 48,
+    };
+    if entries.user.len() < least {
+        return Err(malformed());
+    }
+    let key = if entries.revision >= 5 {
+        entries.modern_key(password.as_bytes(), malformed)?
+    } else {
+        pdf_doc(password).and_then(|bytes| entries.legacy_key(&bytes))
+    }
+    .ok_or_else(|| PdfError::new(ErrorCode::InvalidPassword, objects.operation()))?;
+    let permissions = if entries.revision == 6 {
+        permitted(objects, &key, perms, entries.permissions, number)?
+    } else {
+        entries.permissions
+    };
+    Ok((key, permissions))
+}
+
+/// The permissions `Perms` holds, decrypted with `key`, where its bytes 9 to 11 are `adb`, else
+/// `declared`; either differing from `declared`, `P`, is a deviation in object `number` (ISO 32000-2:2020, 7.6.4.3.3,
+/// Algorithm 2.A step f).
+fn permitted(
+    objects: Objects<'_>,
+    key: &[u8],
+    perms: &[u8],
+    declared: u32,
+    number: Option<u32>,
+) -> Result<u32, PdfError> {
+    let plain = Aes::new(key)
+        .zip(perms.first_chunk::<BLOCK>())
+        .map(|(aes, &block)| {
+            let mut blocks = [block];
+            aes.decrypt_cbc(&mut [0; BLOCK], &mut blocks);
+            blocks[0]
+        })
+        .filter(|plain| plain.get(9..12) == Some(b"adb".as_slice()));
+    let found = plain.map(|bytes| {
+        let low = bytes.get(..4).unwrap_or_default();
+        low.iter().rev().fold(0_u32, |value, &byte| {
+            value.wrapping_shl(8) | u32::from(byte)
+        })
+    });
+    if found != Some(declared) {
+        objects.deviation("7.6.4.3.3", "Perms does not match P", number, None)?;
+    }
+    Ok(found.unwrap_or(declared))
 }
 
 /// `password` padded or cut to 32 bytes (ISO 32000-2:2020, 7.6.4.3.2, Algorithm 2 step a).
