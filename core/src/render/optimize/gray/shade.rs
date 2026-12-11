@@ -828,7 +828,7 @@ fn flated(flate: bool, mut entries: Dictionary, bytes: &Arc<[u8]>) -> Object {
         listed.push((b"Columns".to_vec(), Object::Integer(count)));
         let parameters = Object::Dictionary(listed);
         let mut text = String::new();
-        parameters.clone().syntax(&mut text);
+        parameters.syntax(&mut text);
         // `/DecodeParms ` and the dictionary.
         let beside = size(text.len()).saturating_add(13);
         if let Some(coded) = deflated(&row)
@@ -993,7 +993,7 @@ pub(super) fn fitted(
     job: &Job<'_>,
     (given, greys): ([Fixed; 2], &[u16]),
     packing: Packing,
-) -> Result<Object, PdfError> {
+) -> Result<Option<Object>, PdfError> {
     let [low, high] = given;
     let ends = if high < low {
         [greys.last(), greys.first()]
@@ -1017,10 +1017,8 @@ pub(super) fn fitted(
         }
     }
     let most = chosen.as_ref().map(|pair| pair.0);
-    if let Some((made, _)) = fewest(job, (given, greys), (most, false), packing)? {
-        return Ok(made);
-    }
-    Ok(chosen.map_or(Object::Null, |pair| pair.1))
+    let fewer = fewest(job, (given, greys), (most, false), packing)?;
+    Ok(fewer.map(|pair| pair.0).or_else(|| chosen.map(|pair| pair.1)))
 }
 
 /// A sampled function over `domain` giving `tones` in 8 bits, a ramp's (7.10.2).
@@ -2196,7 +2194,7 @@ pub(super) fn written(made: &Object, packing: Packing) -> u64 {
         made.clone()
     };
     let mut text = String::new();
-    stored.clone().syntax(&mut text);
+    stored.syntax(&mut text);
     let Object::Stream(_, Data::Bytes(ref bytes)) = stored else {
         // Deflated alone, about as with others.
         let packed = packing.objects.then(|| deflated(text.as_bytes())).flatten();

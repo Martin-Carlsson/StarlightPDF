@@ -28,7 +28,7 @@ use crate::render::optimize::gray::{
 };
 use crate::render::optimize::kept;
 use crate::render::optimize::resample::smaller;
-use crate::render::shading::{self, NET, RAMP_LAST, ramp_input, widths};
+use crate::render::shading::{self, NET, RAMP_LAST, STEP_WORK, ramp_input, widths};
 use crate::store::Objects;
 use crate::stream::{self, as_stored, staged};
 use crate::writer::{Body, CHUNK, Make, Rewrite, measure, since, size};
@@ -975,8 +975,7 @@ impl Mesh<'_> {
         if coarse {
             return Ok(None);
         }
-        let made = fitted(job, (given, greys), packing)?;
-        Ok((!matches!(made, Object::Null)).then_some(made))
+        fitted(job, (given, greys), packing)
     }
 
     /// Whether each part of `patch` split `level` times meets in grey the colours mixed, as
@@ -990,7 +989,8 @@ impl Mesh<'_> {
         let Some(below) = level.checked_sub(1) else {
             return Ok(!self.misses((job, converter), &patch.colours, (&PATCH, TOLERANCE))?);
         };
-        for part in &self.parts(patch) {
+        let (parts, count) = self.parts(patch);
+        for part in parts.iter().take(count) {
             if !self.meets_patch((job, &mut *converter), part, below)? {
                 return Ok(false);
             }
@@ -1026,9 +1026,10 @@ impl Mesh<'_> {
         colours: &[[i64; VALUES]],
         (points, tolerance): (&[&[i64]], i64),
     ) -> Result<bool, PdfError> {
-        let mut tones = Vec::with_capacity(colours.len());
-        for colour in colours {
-            tones.push(self.tone(job, converter, colour)?);
+        // A patch's four corners at most.
+        let mut tones = [0_i64; 4];
+        for (slot, colour) in tones.iter_mut().zip(colours) {
+            *slot = self.tone(job, converter, colour)?;
         }
         for &weights in points {
             let mut mixed = [0_i64; VALUES];
@@ -1111,11 +1112,15 @@ impl Mesh<'_> {
         [below, above]
     }
 
-    /// The parts `patch` splits into once: halves as [`Self::halving`] tells, else quarters.
-    fn parts(&self, patch: &Patch) -> Vec<Patch> {
+    /// The parts `patch` splits into once, and how many: halves as [`Self::halving`] tells, else
+    /// quarters.
+    fn parts(&self, patch: &Patch) -> ([Patch; 4], usize) {
         self.halving.map_or_else(
-            || quarters(patch).to_vec(),
-            |axis| halved(patch, axis).to_vec(),
+            || (quarters(patch), 4),
+            |axis| {
+                let [one, two] = halved(patch, axis);
+                ([one, two, one, two], 2)
+            },
         )
     }
 
@@ -1188,14 +1193,24 @@ impl Mesh<'_> {
     }
 
     /// The parts [`Self::cuts`] make of the triangle `corners`, of greys `tones`, each with the
-    /// greys of those mixed at its corners; none past `room` of them.
-    fn pieces(&self, corners: &[Corner; 3], tones: [i64; 3], room: u64) -> Option<Vec<[Point; 3]>> {
+    /// greys of those mixed at its corners, each cut taking work in `job` as a renderer's step of
+    /// geometry; none past `room` of them.
+    fn pieces(
+        &self,
+        job: &Job<'_>,
+        (corners, tones): (&[Corner; 3], [i64; 3]),
+        room: u64,
+    ) -> Result<Option<Vec<[Point; 3]>>, PdfError> {
+        // Of each point, its place and colour.
+        let numbers = size(self.decode.len().saturating_add(2));
         let mut polygons = vec![corners.iter().copied().zip(tones).collect::<Vec<Point>>()];
         for cut in &self.cuts {
             let mut next = Vec::new();
             for polygon in polygons {
                 let mut rest = polygon;
                 for &at in &cut.at {
+                    let work = size(rest.len()).saturating_mul(numbers);
+                    job.spend(work.saturating_mul(STEP_WORK))?;
                     let sum = i128::from(at.bits()).wrapping_shl(32);
                     let [below, above] = self.parted(&rest, (&cut.weights, sum));
                     if below.len() > 2 {
@@ -1207,7 +1222,7 @@ impl Mesh<'_> {
                     next.push(rest);
                 }
                 if size(next.len()) > room {
-                    return None;
+                    return Ok(None);
                 }
             }
             polygons = next;
@@ -1225,7 +1240,7 @@ impl Mesh<'_> {
                 }
             }
         }
-        (size(made.len()) <= room).then_some(made)
+        Ok((size(made.len()) <= room).then_some(made))
     }
 
     /// `value`, a coordinate across where `axis` is 0, else down, in steps of [`PLACED`] of one
@@ -1527,7 +1542,7 @@ impl Mesh<'_> {
             .checked_div(points)
             .unwrap_or_default()
             .saturating_sub(survey.count);
-        let Some(parts) = self.pieces(corners, tones, room) else {
+        let Some(parts) = self.pieces(job, (corners, tones), room)? else {
             (survey.stop, survey.missed) = (Some(Stop::Close), true);
             return Ok(());
         };
@@ -1819,7 +1834,7 @@ impl Mesh<'_> {
                             (&mut writing, &mut *out),
                         );
                     }
-                    let parts = self.pieces(corners, tones, POINTS);
+                    let parts = self.pieces(job, (corners, tones), POINTS)?;
                     for part in parts.ok_or_else(|| job.limit())? {
                         let three = part.map(|point| point.0);
                         let mut greys = [0_i64; 3];
@@ -2188,8 +2203,7 @@ fn settled(
         let least = if lined.is_some() { survey.depth } else { 0 };
         let limit = run.objects.decoded_limit();
         if made.stretched().is_some()
-            && split(made, (least, survey.depth, survey.count), limit)?
-            && let Some(length) = packed(run, made)?
+            && let Some(length) = split(run, made, (least, survey.depth, survey.count), limit)?
             && lined.as_ref().is_none_or(|found| length < found.5)
         {
             return Ok(Some((None, length)));
@@ -2787,14 +2801,15 @@ fn scaled(tone: i64, wide: u32) -> u32 {
 }
 
 /// Splits each of the `count` parts of `made`, its triangles cut as [`Mesh::cuts`] tell, `depth`
-/// times, or fewer, down to `least`, the most within [`POINTS`] whose data, measured plain, is
-/// within the work of a job and `limit`; `false`, it unsplit, where none is.
+/// times, or fewer, down to `least`, the most within [`POINTS`] whose data, plain, is within the
+/// work of a job and `limit`: its length as `run` writes it, as [`measured`] tells; none, it
+/// unsplit, where none is.
 fn split(
+    run: &Rewrite<'_>,
     made: &mut Mesh<'_>,
     (least, depth, count): (u32, u32, u64),
     limit: u64,
-) -> Result<bool, PdfError> {
-    made.flate = false;
+) -> Result<Option<u64>, PdfError> {
     // Cut, it may be written unsplit.
     let fewest = u32::from(made.cuts.is_empty());
     for times in (least.max(fewest)..=depth).rev() {
@@ -2802,13 +2817,17 @@ fn split(
             continue;
         }
         made.way = Way::Split(times);
+        made.flate = since(run.version, 2);
         let measured = strictly(made.objects, measure(&*made))?;
-        if kept(measured)?.is_some_and(|length| length <= limit) {
-            return Ok(true);
+        let plain = made.plain.get();
+        if let Some(length) = kept(measured)?.filter(|_length| plain <= limit) {
+            made.bits = [made.layout.coordinate, made.along()];
+            made.flate = made.flate && smaller(plain, length);
+            return Ok(Some(if made.flate { length } else { plain }));
         }
     }
     made.way = Way::Each;
-    Ok(false)
+    Ok(None)
 }
 
 /// Whether the greys [`ramped`] reads of `made` along `line`, held in `held`, are not

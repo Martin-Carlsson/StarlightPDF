@@ -73,7 +73,7 @@ const ROW: usize = 0x8_0000;
 const PIXEL_WORK: u64 = 3;
 
 /// Work of a step of geometry for each number it takes, as it multiplies and divides widely.
-const STEP_WORK: u64 = 3;
+pub(crate) const STEP_WORK: u64 = 3;
 
 /// Work of a triangle, even one that is not seen.
 const TRIANGLE_WORK: u64 = 8;
