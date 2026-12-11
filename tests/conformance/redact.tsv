@@ -33,6 +33,12 @@ annotate_file	tests/corpus/redact/annotations-direct.pdf	index=0	delete=0,0	Stal
 #   12.7.4.1)
 annotate_bytes	tests/corpus/redact/annotations.pdf	index=0	delete=2	InvalidArgument
 annotate_file	tests/corpus/redact/annotations.pdf	index=0	delete=3	InvalidArgument
+# 7.7.3.4: a note on a page turned by a Parent written directly is listed as on the turned page
+annotate_bytes	tests/corpus/pages/parent-direct.pdf	index=0	Note 20,10,20,20
+annotate_file	tests/corpus/pages/parent-direct.pdf	index=0	Note 20,10,20,20
+# 14.11.2: a UserUnit so large that a displayed point is no unit counts as 1
+annotate_bytes	tests/corpus/pages/user-unit-huge.pdf	index=0	Note 10,60,20,20
+annotate_file	tests/corpus/pages/user-unit-huge.pdf	index=0	Note 10,60,20,20
 # A mark needs a positive size or quadrilaterals of 8 finite numbers each, each with an area, and a valid colour.
 annotate_bytes	tests/corpus/redact/no-marks.pdf	index=0	kind=Redact	x=10	y=20	width=0	height=30	InvalidArgument
 annotate_bytes	tests/corpus/redact/no-marks.pdf	index=0	kind=Redact	x=10	y=20	width=-5	height=30	InvalidArgument

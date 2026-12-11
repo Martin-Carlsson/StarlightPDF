@@ -416,6 +416,51 @@ impl Overlay {
         self.get_in(objects, number, &mut Sequences::default())
     }
 
+    /// [`Self::get`], of a dictionary or stream only the entries `keys`, so that a large one held
+    /// here is not copied.
+    pub(crate) fn get_entries(
+        &self,
+        objects: Objects<'_>,
+        number: u32,
+        keys: &[&[u8]],
+    ) -> Result<Option<(u16, Object)>, PdfError> {
+        let trim = |object: &Object| {
+            let kept = |entries: &Dictionary| -> Dictionary {
+                entries
+                    .iter()
+                    .filter(|entry| keys.contains(&entry.0.as_slice()))
+                    .cloned()
+                    .collect()
+            };
+            match *object {
+                Object::Dictionary(ref entries) => Object::Dictionary(kept(entries)),
+                Object::Stream(ref entries, ref data) => {
+                    Object::Stream(kept(entries), data.clone())
+                }
+                Object::Array(_)
+                | Object::Boolean(_)
+                | Object::Integer(_)
+                | Object::Name(_)
+                | Object::Null
+                | Object::Real(_)
+                | Object::Reference(_)
+                | Object::String(_) => object.clone(),
+            }
+        };
+        if self.view.is_some() {
+            return Ok(self
+                .get(objects, number)?
+                .map(|(generation, object)| (generation, trim(&object))));
+        }
+        let edits = self.edits();
+        let found = edits
+            .objects
+            .get(&number)
+            .map(|&(generation, ref object)| (generation, trim(object)));
+        drop(edits);
+        Ok(found)
+    }
+
     /// [`Self::get`], members of an object stream the view reads read on in `sequence`.
     pub(crate) fn get_in<'view>(
         &'view self,

@@ -86,3 +86,6 @@ boundary_bytes	tests/corpus/pages/own-parent-dense-mutated.pdf	by=Pages	count=1	
 # ISO 32000-2:2020, 7.5.7, 7.6: ObjectStreams on an encrypted source saved decrypted reads back, opened strict
 boundary_bytes	tests/corpus/encryption/r4-aes-128.pdf	password=user	strict	saved	cipher=Unencrypted	optimizations=ObjectStreams	index=0	box=Media	0 0 612 792
 boundary_file	tests/corpus/encryption/r4-aes-128.pdf	password=user	strict	saved	cipher=Unencrypted	optimizations=ObjectStreams	index=0	box=Media	0 0 612 792
+# 7.7.3.4: the media box inherited from a Parent written directly
+boundary_bytes	tests/corpus/pages/parent-direct.pdf	index=0	box=Media	0 0 200 100
+boundary_file	tests/corpus/pages/parent-direct.pdf	index=0	box=Media	0 0 200 100

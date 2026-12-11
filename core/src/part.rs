@@ -10,6 +10,7 @@ use std::sync::{Mutex, PoisonError};
 use crate::object_stream::Sequences;
 use crate::objects::{ObjectId, XrefKind};
 use crate::overlay::{Dictionary, Object, Overlay, Reading, View};
+use crate::page::display::nearest;
 use crate::store::{Objects, Store};
 use crate::syntax::{At, Token, Value};
 use crate::{ErrorCode, PdfError};
@@ -550,53 +551,33 @@ impl Part {
         Ok(Some((Object::Array(items), self.outside(page.number))))
     }
 
-    /// The attributes the page tree node `start`, a page's parent, and its ancestors give the
-    /// page; a node not a dictionary is malformed (ISO 32000-2:2020, 7.3.10, 7.7.3.4).
-    fn ancestors(&self, objects: Objects<'_>, start: ObjectId) -> Result<Dictionary, PdfError> {
+    /// The attributes `parent`, a page's parent, and its ancestors give the page, as written, each
+    /// from the nearest that has it (ISO 32000-2:2020, 7.7.3.4).
+    fn ancestors(&self, objects: Objects<'_>, parent: &Object) -> Result<Dictionary, PdfError> {
         let last = || {
             self.pages
                 .inherited
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
         };
+        let start = target(parent).map(|id| id.number);
         let cached = last()
             .as_ref()
-            .filter(|entry| entry.0 == start.number)
+            .filter(|entry| Some(entry.0) == start)
             .map(|entry| entry.1.clone());
         if let Some(found) = cached {
             return Ok(found);
         }
         let mut found = Dictionary::new();
-        let mut node = Object::Reference(start);
-        let mut visited = BTreeSet::from([(start.number, start.generation)]);
-        for _ in 0..=objects.depth_limit() {
-            let dictionary = self.source.direct(objects, node)?;
-            if !matches!(dictionary, Object::Dictionary(_)) {
-                return Err(objects.malformed());
+        for key in INHERITED {
+            if let Some((written, _)) = nearest(objects, &self.source, parent, key, true)? {
+                found.push((key.to_vec(), written));
             }
-            for key in INHERITED {
-                if !found.iter().any(|entry| entry.0 == key)
-                    && let Some(value) = dictionary.get(key)
-                    && self.present(objects, &value)?
-                {
-                    found.push((key.to_vec(), value));
-                }
-            }
-            // A tree has no cycle (7.7.3.4): an ancestor met again ends the walk.
-            let up = match dictionary.take(b"Parent") {
-                Some(Object::Reference(parent))
-                    if visited.insert((parent.number, parent.generation)) =>
-                {
-                    parent
-                }
-                Some(_) | None => {
-                    *last() = Some((start.number, found.clone()));
-                    return Ok(found);
-                }
-            };
-            node = Object::Reference(up);
         }
-        Err(PdfError::new(ErrorCode::LimitExceeded, OPERATION))
+        if let Some(number) = start {
+            *last() = Some((number, found.clone()));
+        }
+        Ok(found)
     }
 
     /// Whether a `GoTo` action of `holder`, an annotation or a page, in its `A` or `AA` or after
@@ -1143,7 +1124,7 @@ impl Part {
         let parent = all
             .iter()
             .find(|entry| entry.0 == b"Parent")
-            .and_then(|entry| target(&entry.1));
+            .map_or(Object::Null, |entry| entry.1.clone());
         let mut entries = Vec::with_capacity(all.len());
         for entry in all {
             if !(matches!(entry.0.as_slice(), b"B" | b"Parent")
@@ -1153,12 +1134,12 @@ impl Part {
             }
         }
         // A new node is the parent of a page already rewritten, then edited.
-        if let Some(up) = parent.filter(|up| self.locate(up.number).is_none())
+        if target(&parent).is_none_or(|up| self.locate(up.number).is_none())
             && INHERITED
                 .iter()
                 .any(|key| !entries.iter().any(|entry| entry.0 == *key))
         {
-            for (key, value) in self.ancestors(objects, up)? {
+            for (key, value) in self.ancestors(objects, &parent)? {
                 if !entries.iter().any(|entry| entry.0 == key) {
                     entries.push((key, value));
                 }

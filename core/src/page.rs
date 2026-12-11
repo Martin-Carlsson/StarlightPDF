@@ -9,7 +9,6 @@
 pub(crate) mod display;
 mod image;
 
-use alloc::collections::BTreeSet;
 use alloc::sync::Arc;
 use core::cell::Cell;
 
@@ -168,10 +167,11 @@ impl Page {
         const BOUNDARY: &str = "Page::boundary";
         self.overlay.ensure_open(BOUNDARY)?;
         let objects = self.store.objects(BOUNDARY);
+        let number = self.id.number;
         let media = if let Some(found) = self.rectangle(objects, b"MediaBox", true)? {
             found
         } else {
-            objects.deviation("7.7.3.3", "MediaBox missing", None, None)?;
+            objects.deviation("7.7.3.3", "MediaBox missing", Some(number), None)?;
             LETTER
         };
         let crop = self
@@ -373,29 +373,22 @@ impl Page {
         self.id
     }
 
-    /// The rectangle `key` of the page, `inherit`ed or its own, normalized; through the overlay
-    /// when it holds changes (ISO 32000-2:2020, 7.7.3.4, 7.9.5).
+    /// The rectangle `key` of the page, `inherit`ed or its own, normalized (ISO 32000-2:2020,
+    /// 7.7.3.4, 7.9.5).
     fn rectangle(
         &self,
         objects: Objects<'_>,
         key: &[u8],
         inherit: bool,
     ) -> Result<Option<[f64; 4]>, PdfError> {
-        if self.overlay.is_changed() {
-            return held(objects, &self.overlay, self.id, key, inherit)?
-                .map(|found| held_rectangle(objects, &self.overlay, found))
-                .transpose();
+        let page = Object::Reference(self.id);
+        let found = display::attribute(objects, &self.overlay, &page, key, inherit)?;
+        if matches!(found, Object::Null) {
+            return Ok(None);
         }
-        let found = if inherit {
-            inherited(objects, self.id, key)?
-        } else {
-            own(
-                objects,
-                objects.dictionary(Some(Value::Reference(self.id)))?,
-                key,
-            )?
-        };
-        found.map(|value| rectangle(objects, &value)).transpose()
+        held_rectangle(objects, &self.overlay, found)
+            .map(Some)
+            .map_err(|error| error.in_object(self.id.number))
     }
 
     /// Rasterizes the page with its annotations and fields, as displayed, on opaque white. Sides
@@ -450,7 +443,8 @@ impl Page {
     }
 
     /// The rotation in degrees clockwise: `Rotate`, inherited, as 0, 90, 180 or 270
-    /// (ISO 32000-2:2020, 7.7.3.3); one not a multiple of 90 is 0, with a warning unless strict.
+    /// (ISO 32000-2:2020, 7.7.3.3); a real multiple of 90 is that integer and one not a multiple
+    /// of 90 is 0, each with a warning unless strict.
     ///
     /// # Errors
     ///
@@ -460,32 +454,12 @@ impl Page {
         const ROTATION: &str = "Page::rotation";
         self.overlay.ensure_open(ROTATION)?;
         let objects = self.store.objects(ROTATION);
-        let rotate = if self.overlay.is_changed() {
-            held(objects, &self.overlay, self.id, b"Rotate", true)?.map(|found| match found {
-                Object::Integer(value) => Some(value),
-                Object::Array(_)
-                | Object::Boolean(_)
-                | Object::Dictionary(_)
-                | Object::Name(_)
-                | Object::Null
-                | Object::Real(_)
-                | Object::Reference(_)
-                | Object::Stream(..)
-                | Object::String(_) => None,
-            })
-        } else {
-            inherited(objects, self.id, b"Rotate")?.map(|found| found.integer())
-        };
-        let degrees = rotate.map_or(Some(0), |found| {
-            found
-                .filter(|value| value.checked_rem(90) == Some(0))?
-                .checked_rem_euclid(360)
-        });
-        if let Some(found) = degrees.and_then(|value| u16::try_from(value).ok()) {
-            return Ok(found);
+        let (degrees, wrong) =
+            display::rotation(objects, &self.overlay, &Object::Reference(self.id))?;
+        if wrong {
+            objects.deviation("7.7.3.3", display::ROTATE, Some(self.id.number), None)?;
         }
-        objects.deviation("7.7.3.3", "Rotate not a multiple of 90", None, None)?;
-        Ok(0)
+        Ok(u16::try_from(degrees).unwrap_or_default())
     }
 
     /// Scales the page and its content.
@@ -1034,42 +1008,6 @@ fn find_stored(
     }
 }
 
-/// The value of `key` in page `id`, or with `inherit` in the nearest ancestor that has it,
-/// through `overlay`; null is none, a node not a dictionary malformed (ISO 32000-2:2020, 7.3.10,
-/// 7.7.3.4).
-fn held(
-    objects: Objects<'_>,
-    overlay: &Overlay,
-    id: ObjectId,
-    key: &[u8],
-    inherit: bool,
-) -> Result<Option<Object>, PdfError> {
-    let mut node = Object::Reference(id);
-    let mut visited = BTreeSet::from([(id.number, id.generation)]);
-    for _ in 0..=objects.depth_limit() {
-        node = overlay.direct(objects, node)?;
-        if !matches!(node, Object::Dictionary(_)) {
-            return Err(objects.malformed());
-        }
-        let found = overlay.entry(objects, &node, key)?;
-        if !matches!(found, Object::Null) {
-            return Ok(Some(found));
-        }
-        match node.get(b"Parent") {
-            Some(Object::Reference(parent)) if inherit => {
-                // A tree has no cycle (7.7.3.4): an ancestor met again ends the walk.
-                if !visited.insert((parent.number, parent.generation)) {
-                    objects.deviation("7.7.3.4", display::CYCLE, None, None)?;
-                    return Ok(None);
-                }
-                node = Object::Reference(parent);
-            }
-            Some(_) | None => return Ok(None),
-        }
-    }
-    Err(PdfError::new(ErrorCode::LimitExceeded, objects.operation()))
-}
-
 /// The rectangle array `value`, its elements direct or indirect, through `overlay`, corners
 /// normalized to `[left, bottom, right, top]` (ISO 32000-2:2020, 7.9.5).
 fn held_rectangle(
@@ -1103,31 +1041,6 @@ fn held_rectangle(
     Ok([x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)])
 }
 
-/// The value of `key` in the page tree node `id` or the nearest ancestor that has it
-/// (ISO 32000-2:2020, 7.7.3.4).
-fn inherited(objects: Objects<'_>, id: ObjectId, key: &[u8]) -> Result<Option<Value>, PdfError> {
-    let mut node = id;
-    let mut visited = BTreeSet::from([(id.number, id.generation)]);
-    for _ in 0..=objects.depth_limit() {
-        let dictionary = objects.dictionary(Some(Value::Reference(node)))?;
-        if let Some(found) = own(objects, dictionary, key)? {
-            return Ok(Some(found));
-        }
-        match objects.get(dictionary, b"Parent")? {
-            Some(Value::Reference(parent)) => {
-                // A tree has no cycle (7.7.3.4): an ancestor met again ends the walk.
-                if !visited.insert((parent.number, parent.generation)) {
-                    objects.deviation("7.7.3.4", display::CYCLE, None, None)?;
-                    return Ok(None);
-                }
-                node = parent;
-            }
-            Some(_) | None => return Ok(None),
-        }
-    }
-    Err(PdfError::new(ErrorCode::LimitExceeded, objects.operation()))
-}
-
 /// The value of `key` in `dictionary`, resolved; null is none (ISO 32000-2:2020, 7.3.7).
 fn own(objects: Objects<'_>, dictionary: At, key: &[u8]) -> Result<Option<Value>, PdfError> {
     let found = match objects.get(dictionary, key)? {
@@ -1146,44 +1059,6 @@ fn rect(rectangle: [f64; 4]) -> Rect {
         x: left,
         y: bottom,
     }
-}
-
-/// The rectangle array `value`, corners normalized to `[left, bottom, right, top]`, its
-/// elements direct or indirect (ISO 32000-2:2020, 7.3.6 and 7.9.5).
-fn rectangle(objects: Objects<'_>, value: &Value) -> Result<[f64; 4], PdfError> {
-    let mut reader = objects.reader(value.array().ok_or_else(|| objects.malformed())?)?;
-    drop(reader.token()?);
-    let mut numbers = [0.0_f64; 4];
-    for number in &mut numbers {
-        *number = match reader.item()? {
-            Token::Integer(integer) => integer.to_string().parse().ok(),
-            Token::Real(real) => Some(real),
-            Token::Reference(id) => match objects.resolve(id)? {
-                Value::Integer(integer) => integer.to_string().parse().ok(),
-                Value::Real(real) => Some(real),
-                Value::Array(_)
-                | Value::Boolean(_)
-                | Value::Dictionary(_)
-                | Value::Name(_)
-                | Value::Null
-                | Value::Reference(_)
-                | Value::String(_) => None,
-            },
-            Token::ArrayEnd
-            | Token::ArrayStart
-            | Token::DictionaryEnd
-            | Token::DictionaryStart
-            | Token::Keyword(_)
-            | Token::Name(_)
-            | Token::String(_) => None,
-        }
-        .ok_or_else(|| objects.malformed())?;
-    }
-    if reader.token()? != Token::ArrayEnd {
-        return Err(objects.malformed());
-    }
-    let [x0, y0, x1, y1] = numbers;
-    Ok([x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)])
 }
 
 /// `high` less `low`, not above it, exact from their shortest decimals and then rounded once.

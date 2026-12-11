@@ -25,7 +25,6 @@ mod surface;
 mod text;
 mod tiling;
 
-use alloc::collections::BTreeSet;
 use alloc::sync::Arc;
 use core::cell::{Cell, RefCell};
 
@@ -33,7 +32,7 @@ use crate::images::RasterFormat;
 use crate::objects::ObjectId;
 use crate::output::Sink;
 use crate::overlay::{Object, Overlay, Reading};
-use crate::page::display::{CYCLE, Display, SCALE, display};
+use crate::page::display::{DEEP, Display, ROTATE, SCALE, display, nearest};
 use crate::progress::Progress;
 use crate::render::data::Resolved;
 use crate::render::fixed::{Fixed, quotient, saturated};
@@ -49,9 +48,6 @@ use crate::syntax::Value;
 use crate::{ErrorCode, PdfError};
 
 pub(crate) use function::room;
-
-/// The deviation of a page tree deeper than is read.
-const DEEP: &str = "a page tree is deeper than this implementation reads";
 
 /// The most pixels of a side of a JPEG (ITU-T T.81, B.2.2).
 const JPEG_SIDE: u32 = 0xFFFF;
@@ -210,37 +206,14 @@ fn frame(shown: &Display, asked: &Asked) -> Option<Frame> {
 
 /// The entries of the stored page `id` that rendering reads, those inherited taken from its
 /// nearest ancestor that has them (ISO 32000-2:2020, 7.7.3.4); others are not read.
-fn stored(objects: Objects<'_>, id: ObjectId) -> Result<Object, PdfError> {
+fn stored(objects: Objects<'_>, overlay: &Overlay, id: ObjectId) -> Result<Object, PdfError> {
     let page = objects.dictionary(Some(Value::Reference(id)))?;
     let own = [&b"Annots"[..], b"Contents", b"Group", b"UserUnit"];
     let mut entries = objects.owned_entries(id, page, &own)?;
     for key in [&b"CropBox"[..], b"MediaBox", b"Resources", b"Rotate"] {
-        let (mut node, mut at) = (id, page);
-        let mut visited = BTreeSet::from([(id.number, id.generation)]);
-        let mut levels = 0..=objects.depth_limit();
-        loop {
-            // Deeper than read: a cap of this implementation (7.7.3.4).
-            if levels.next().is_none() {
-                if objects.strict() {
-                    return Err(PdfError::new(ErrorCode::LimitExceeded, OPERATION));
-                }
-                objects.deviation("7.7.3.4", DEEP, None, None)?;
-                break;
-            }
-            let found = objects.owned_entry(node, at, key)?;
-            if let Some(value) = found.filter(|value| !matches!(value, Object::Null)) {
-                entries.push((key.to_vec(), value));
-                break;
-            }
-            let Some(Value::Reference(parent)) = objects.get(at, b"Parent")? else {
-                break;
-            };
-            // A tree has no cycle (7.7.3.4): an ancestor met again ends the walk.
-            if !visited.insert((parent.number, parent.generation)) {
-                objects.deviation("7.7.3.4", CYCLE, None, None)?;
-                break;
-            }
-            (node, at) = (parent, objects.dictionary(Some(Value::Reference(parent)))?);
+        // As written: a reference is read when used.
+        if let Some((written, _)) = nearest(objects, overlay, &Object::Reference(id), key, true)? {
+            entries.push((key.to_vec(), written));
         }
     }
     Ok(Object::Dictionary(entries))
@@ -269,7 +242,7 @@ fn measure<'doc>(
 fn flawed(job: &Job<'_>, shown: &Display) -> Result<(), PdfError> {
     for (bad, message) in [
         (shown.missing_media, "MediaBox missing"),
-        (shown.bad_rotate, "Rotate not a multiple of 90"),
+        (shown.bad_rotate, ROTATE),
         (shown.bad_unit, "UserUnit not a positive number"),
     ] {
         if bad {
@@ -297,7 +270,7 @@ pub(crate) fn page(
     let value = if reading.is_changed() {
         reading.resolve(objects, target.id)?
     } else {
-        stored(objects, target.id)?
+        stored(objects, &reading, target.id)?
     };
     if !matches!(value, Object::Dictionary(_)) {
         return Err(objects.malformed());

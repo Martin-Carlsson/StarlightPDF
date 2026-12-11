@@ -2109,7 +2109,6 @@ impl<'store> Objects<'store> {
     /// The value of `key` of the dictionary at `dictionary` in object `id`, read into memory as
     /// [`Objects::owned`] reads it; the other entries are passed over unread, so a large one takes no
     /// memory (ISO 32000-2:2020, 7.3.7).
-    #[cfg(feature = "rendering")]
     pub(crate) fn owned_entry(
         self,
         id: ObjectId,

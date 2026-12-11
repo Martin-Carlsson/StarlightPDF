@@ -6,12 +6,20 @@
 use alloc::collections::BTreeSet;
 use core::iter;
 
+use crate::objects::ObjectId;
 use crate::overlay::{Object, Overlay};
 use crate::store::Objects;
+use crate::syntax::Value;
 use crate::{ErrorCode, PdfError};
 
 /// The deviation of a page tree node met again among its own ancestors.
 pub(crate) const CYCLE: &str = "a page tree node is its own ancestor";
+
+/// The deviation of a `Rotate` that is not 0, 90, 180 or 270 modulo 360.
+pub(crate) const ROTATE: &str = "Rotate not an integer multiple of 90";
+
+/// The deviation of a page tree deeper than read.
+pub(crate) const DEEP: &str = "a page tree is deeper than this implementation reads";
 
 /// Fraction digits of a fixed-point number.
 pub(crate) const DIGITS: usize = 12;
@@ -25,6 +33,10 @@ pub(crate) const SCALE: i128 = 1_000_000_000_000;
 
 /// An affine map in fixed point: x' = a·x + c·y + e, y' = b·x + d·y + f, as `cm` operands.
 pub(crate) type Affine = [i128; 6];
+
+/// The values of a page tree node's key and `Parent`, else what it is when not a dictionary:
+/// another reference, or null when free, missing or another generation (ISO 32000-2:2020, 7.3.10).
+type Entries = Result<(Option<Object>, Option<Object>), Object>;
 
 /// A page as displayed.
 pub(crate) struct Display {
@@ -98,7 +110,9 @@ pub(crate) fn display(
     );
     let turned = rotation(objects, overlay, dictionary)?;
     let listed = overlay.entry(objects, dictionary, b"UserUnit")?;
-    let given = units(&listed).filter(|unit| *unit > 0);
+    // One so large that a displayed point is no unit counts as wrong.
+    let given = units(&listed)
+        .filter(|unit| *unit > 0 && SCALE.saturating_mul(SCALE).checked_div(*unit) != Some(0));
     let unit = given.unwrap_or(SCALE);
     // A displayed point is 1 / UserUnit units, along an axis of user space.
     let step = SCALE
@@ -135,23 +149,34 @@ pub(crate) fn display(
 }
 
 /// The `Rotate` of the page `dictionary`, inherited, as 0, 90, 180 or 270, and whether it is
-/// wrong and counts as 0 (ISO 32000-2:2020, 7.7.3.3).
+/// wrong: one not a multiple of 90 counts as 0, a real multiple of 90 as that integer, as viewers
+/// show it (ISO 32000-2:2020, 7.7.3.3).
 pub(crate) fn rotation(
     objects: Objects<'_>,
     overlay: &Overlay,
     dictionary: &Object,
 ) -> Result<(i64, bool), PdfError> {
+    let right = 90_i128.saturating_mul(SCALE);
     Ok(match inherited(objects, overlay, dictionary, b"Rotate")? {
         Object::Integer(degrees) if degrees.checked_rem(90) == Some(0) => {
             (degrees.checked_rem_euclid(360).unwrap_or_default(), false)
         }
         Object::Null => (0, false),
+        real @ Object::Real(_) => {
+            let quarters = units(&real)
+                .filter(|found| found.checked_rem(right) == Some(0))
+                .and_then(|found| found.checked_div(right));
+            let turned = quarters
+                .and_then(|found| found.checked_rem_euclid(4))
+                .and_then(|found| i64::try_from(found).ok())
+                .and_then(|found| found.checked_mul(90));
+            (turned.unwrap_or_default(), true)
+        }
         Object::Array(_)
         | Object::Boolean(_)
         | Object::Dictionary(_)
         | Object::Integer(_)
         | Object::Name(_)
-        | Object::Real(_)
         | Object::Reference(_)
         | Object::Stream(..)
         | Object::String(_) => (0, true),
@@ -176,55 +201,153 @@ pub(crate) fn fixed(value: f64) -> Option<i128> {
     }
 }
 
-/// The value of `key` in the page tree node `node` or the nearest ancestor that has it,
-/// resolved; null when none has it, a node not a dictionary malformed (ISO 32000-2:2020, 7.3.10,
-/// 7.7.3.4).
+/// The value of `key` in the page tree node `node`, a dictionary or a reference to one, or the
+/// nearest ancestor that has it, resolved; null when none has it, as [`attribute`] walks.
 pub(crate) fn inherited(
     objects: Objects<'_>,
     overlay: &Overlay,
     node: &Object,
     key: &[u8],
 ) -> Result<Object, PdfError> {
-    let mut current = node.clone();
+    attribute(objects, overlay, node, key, true)
+}
+
+/// The value of `key` in the page tree node `node`, a dictionary or a reference to one, or with
+/// `inherit` in the nearest ancestor that has it, resolved; null when none has it, as [`nearest`]
+/// walks.
+pub(crate) fn attribute(
+    objects: Objects<'_>,
+    overlay: &Overlay,
+    node: &Object,
+    key: &[u8],
+    inherit: bool,
+) -> Result<Object, PdfError> {
+    Ok(nearest(objects, overlay, node, key, inherit)?.map_or(Object::Null, |pair| pair.1))
+}
+
+/// The value of `key` in the page tree node `node`, a dictionary or a reference to one, or with
+/// `inherit` in the nearest ancestor that has it, as written and resolved; none when none has it
+/// other than null. Each node is read for `key` and `Parent` only, in place where the overlay
+/// does not hold it. A `Parent`, through references, neither null nor a dictionary is malformed;
+/// an ancestor met again ends the walk with a warning, as does one deeper than the depth limit,
+/// which strict refuses (ISO 32000-2:2020, 7.3.9, 7.3.10, 7.7.3.4).
+pub(crate) fn nearest(
+    objects: Objects<'_>,
+    overlay: &Overlay,
+    node: &Object,
+    key: &[u8],
+    inherit: bool,
+) -> Result<Option<(Object, Object)>, PdfError> {
+    let mut link = if let Object::Reference(id) = *node {
+        Object::Reference(id)
+    } else {
+        let written = node.get(key).unwrap_or(Object::Null);
+        let resolved = overlay.direct(objects, written.clone())?;
+        if !matches!(resolved, Object::Null) {
+            return Ok(Some((written, resolved)));
+        }
+        if !inherit {
+            return Ok(None);
+        }
+        node.get(b"Parent").unwrap_or(Object::Null)
+    };
     let mut visited = BTreeSet::new();
+    // The object last read, which errors name.
+    let mut number = None;
+    let numbered = |error: PdfError, read: Option<u32>| match read {
+        Some(at) => error.in_object(at),
+        None => error,
+    };
     for _ in 0..=objects.depth_limit() {
-        let found = overlay.entry(objects, &current, key)?;
-        if !matches!(found, Object::Null) {
-            return Ok(found);
-        }
-        let link = match current {
-            Object::Dictionary(ref entries) => entries.iter().find(|entry| entry.0 == b"Parent"),
-            Object::Array(_)
-            | Object::Boolean(_)
-            | Object::Integer(_)
-            | Object::Name(_)
-            | Object::Null
-            | Object::Real(_)
-            | Object::Reference(_)
-            | Object::Stream(..)
-            | Object::String(_) => None,
-        };
-        if let Some(&(_, Object::Reference(id))) = link {
-            // A tree has no cycle (7.7.3.4): an ancestor met again ends the walk.
-            if !visited.insert((id.number, id.generation)) {
-                objects.deviation("7.7.3.4", CYCLE, None, None)?;
-                return Ok(Object::Null);
+        let (value, parent) = match link {
+            Object::Null => return Ok(None),
+            Object::Reference(id) => {
+                // A tree has no cycle (7.7.3.4): an ancestor met again ends the walk.
+                if !visited.insert((id.number, id.generation)) {
+                    objects.deviation("7.7.3.4", CYCLE, Some(id.number), None)?;
+                    return Ok(None);
+                }
+                number = Some(id.number);
+                match node_entries(objects, overlay, id, key)? {
+                    Ok(entries) => entries,
+                    Err(next) => {
+                        link = next;
+                        continue;
+                    }
+                }
             }
-        }
-        current = match overlay.entry(objects, &current, b"Parent")? {
-            Object::Null => return Ok(Object::Null),
-            parent @ Object::Dictionary(_) => parent,
+            Object::Dictionary(entries) => {
+                let held = Object::Dictionary(entries);
+                (held.get(key), held.get(b"Parent"))
+            }
             Object::Array(_)
             | Object::Boolean(_)
             | Object::Integer(_)
             | Object::Name(_)
             | Object::Real(_)
-            | Object::Reference(_)
             | Object::Stream(..)
-            | Object::String(_) => return Err(objects.malformed()),
+            | Object::String(_) => return Err(numbered(objects.malformed(), number)),
         };
+        let written = value.unwrap_or(Object::Null);
+        let resolved = overlay
+            .direct(objects, written.clone())
+            .map_err(|error| numbered(error, number))?;
+        if !matches!(resolved, Object::Null) {
+            return Ok(Some((written, resolved)));
+        }
+        if !inherit {
+            return Ok(None);
+        }
+        link = parent.unwrap_or(Object::Null);
     }
-    Err(PdfError::new(ErrorCode::LimitExceeded, objects.operation()))
+    // Deeper than read: a cap of this implementation (7.7.3.4).
+    if objects.strict() {
+        return Err(PdfError::new(ErrorCode::LimitExceeded, objects.operation()));
+    }
+    objects.deviation("7.7.3.4", DEEP, number, None)?;
+    Ok(None)
+}
+
+/// [`Entries`] of `key` of object `id`, the overlay's or read in place; a node neither a
+/// dictionary, a reference nor null is malformed.
+fn node_entries(
+    objects: Objects<'_>,
+    overlay: &Overlay,
+    id: ObjectId,
+    key: &[u8],
+) -> Result<Entries, PdfError> {
+    if let Some((generation, object)) =
+        overlay.get_entries(objects, id.number, &[key, b"Parent"])?
+    {
+        if generation != id.generation {
+            return Ok(Err(Object::Null));
+        }
+        return Ok(match object {
+            Object::Dictionary(_) => Ok((object.get(key), object.get(b"Parent"))),
+            Object::Null | Object::Reference(_) => Err(object),
+            Object::Array(_)
+            | Object::Boolean(_)
+            | Object::Integer(_)
+            | Object::Name(_)
+            | Object::Real(_)
+            | Object::Stream(..)
+            | Object::String(_) => return Err(objects.malformed().in_object(id.number)),
+        });
+    }
+    Ok(match objects.resolve(id)? {
+        Value::Dictionary(at) => Ok((
+            objects.owned_entry(id, at, key)?,
+            objects.owned_entry(id, at, b"Parent")?,
+        )),
+        Value::Null => Err(Object::Null),
+        Value::Reference(next) => Err(Object::Reference(next)),
+        Value::Array(_)
+        | Value::Boolean(_)
+        | Value::Integer(_)
+        | Value::Name(_)
+        | Value::Real(_)
+        | Value::String(_) => return Err(objects.malformed().in_object(id.number)),
+    })
 }
 
 /// The rectangle `value`, normalized to `[left, bottom, right, top]`; `None` when null
