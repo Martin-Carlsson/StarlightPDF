@@ -13,9 +13,12 @@ import sys
 import tomllib
 
 KEYS = {"path", "precedence", "SPDX-FileCopyrightText", "SPDX-License-Identifier"}
-ALLOWED = {"Apache-2.0", "BSD-3-Clause", "MIT", "MPL-2.0", "LLVM-exception"}
+ALLOWED = {"Apache-2.0", "BSD-3-Clause", "MIT", "LLVM-exception"}
 # Allowed on these paths only.
-SCOPED = {"APAFML": {"core/data/widths.txt"}}
+SCOPED = {
+    "APAFML": {"core/data/widths.txt"},
+    "MPL-2.0": {"supply-chain/imports.lock"},
+}
 errors = []
 
 

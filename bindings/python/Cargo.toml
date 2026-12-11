@@ -8,6 +8,8 @@ description.workspace = true
 repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
+# On npm or PyPI, not crates.io.
+publish = false
 
 [lib]
 crate-type = ["cdylib"]

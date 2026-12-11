@@ -3,6 +3,8 @@
 # With $2 "without-rendering", only that module, as the website needs.
 set -eu
 cd "$(dirname "$0")/.."
+# shellcheck source=ci/lib.sh
+. ci/lib.sh
 out=$1
 wasm=target/wasm32-unknown-unknown/release/starlightpdf_javascript.wasm
 rm -rf "${out}"
@@ -21,14 +23,7 @@ rm -f "${wasm}"
 cargo build --release --locked --no-default-features --target wasm32-unknown-unknown -p starlightpdf-javascript
 wasm-bindgen --target web --out-dir "${without}/wasm" "${wasm}"
 cp bindings/javascript/package.json LICENSE "${out}/package"
-py=
-for candidate in python3 python; do
-  if "${candidate}" -c 'import sys; sys.exit(sys.version_info < (3, 11))' >/dev/null 2>&1; then
-    py=${candidate}
-    break
-  fi
-done
-"${py:?Python 3.11 or newer not found}" ci/notices.py --manifest-path Cargo.toml --package starlightpdf-javascript \
+"$(python_311)" ci/notices.py --manifest-path Cargo.toml --package starlightpdf-javascript \
   --target wasm32-unknown-unknown --output "${out}/package/THIRD-PARTY-NOTICES.txt"
 # TypeScript (Apache-2.0): the standard type checker and compiler.
 # bindings/javascript/tsconfig.json, with its output in ${out}/package; ${out} is target/NAME.

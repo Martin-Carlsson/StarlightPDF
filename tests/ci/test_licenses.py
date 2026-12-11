@@ -52,6 +52,9 @@ CASES = {
     "scoped license id elsewhere": lambda r: append(
         r / "REUSE.toml", ANNOTATION.replace('"Apache-2.0"', '"APAFML"')
     ),
+    "MPL-2.0 outside supply-chain/imports.lock": lambda r: append(
+        r / "REUSE.toml", ANNOTATION.replace('"Apache-2.0"', '"MPL-2.0"')
+    ),
     "whitespace-only text": lambda r: (r / "LICENSES/MPL-2.0.txt").write_text(
         " \n\t\n"
     ),

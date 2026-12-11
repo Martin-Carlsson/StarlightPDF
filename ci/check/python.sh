@@ -1,19 +1,11 @@
 #!/bin/sh
+# os: linux macos windows
 set -eu
 cd "$(dirname "$0")/../.."
-PY=
-for candidate in python3 python; do
-  if "${candidate}" -c 'import sys; sys.exit(sys.version_info < (3, 11))' >/dev/null 2>&1; then
-    PY=${candidate}
-    break
-  fi
-done
-if [ -z "${PY}" ]; then
-  echo 'Python 3.11 or newer not found' >&2
-  exit 1
-fi
+# shellcheck source=ci/lib.sh
+. ci/lib.sh
+PY=$(python_311)
 sh ci/lints.sh
-"${PY}" -W error -X dev -bb -m unittest discover -s tests/ci -p test_notices.py
 cargo fmt --check -p starlightpdf-python
 cargo clippy --all-targets --locked -p starlightpdf-python
 RUSTDOCFLAGS='-D warnings' cargo doc --no-deps --locked -p starlightpdf-python

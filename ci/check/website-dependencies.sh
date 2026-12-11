@@ -1,4 +1,8 @@
 #!/bin/sh
+# os: linux
 set -eu
 cd "$(dirname "$0")/../.."
-exec python3 -I ci/website-dependencies.py
+# shellcheck source=ci/lib.sh
+. ci/lib.sh
+py=$(python_311)
+exec "${py}" -I ci/website-dependencies.py

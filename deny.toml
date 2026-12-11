@@ -24,3 +24,13 @@ allow = [
   "NCSA",
   "Unicode-3.0",
 ]
+
+[bans]
+multiple-versions = "deny"
+wildcards = "deny"
+# Path dependencies of crates crates.io never gets.
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

@@ -1,4 +1,5 @@
 #!/bin/sh
+# os: linux macos windows
 # The conformance suite on Node.js.
 set -eu
 cd "$(dirname "$0")/../.."

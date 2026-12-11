@@ -1,4 +1,5 @@
 #!/bin/sh
+# os: linux macos windows
 set -eu
 cd "$(dirname "$0")/../.."
 sh ci/lints.sh

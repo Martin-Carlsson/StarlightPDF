@@ -543,9 +543,9 @@ if [ "$1" = check ]; then
       run=${cmd}
       in=/dev/null
     fi
-    # An area's check gets the build's changed paths, as in CI.
+    # An area's check gets the commit it is checked against, as in CI.
     if case ${all}${cmd} in
-      1'sh ci/check.sh '*) CHANGED=${changed:-} sh -c "${run}" ;;
+      1'sh ci/check.sh '*) BASE=${m:-origin/main} sh -c "${run}" ;;
       *) sh -c "${run}" ;;
     esac <"${in}" >/dev/null 2>&1; then
       printf 'pass %s\n' "${cmd}" >>"${results}.tmp"

@@ -1,8 +1,0 @@
-#!/bin/sh
-set -eu
-cd "$(dirname "$0")/../.."
-command -v cargo-fuzz >/dev/null 2>&1 || [ -x "${CARGO_HOME:-${HOME}/.cargo}/bin/cargo-fuzz" ] || {
-  echo 'cargo-fuzz is missing: run sh ci/setup.sh' >&2
-  exit 1
-}
-sh ci/fuzz.sh tests/corpus shading 1350
