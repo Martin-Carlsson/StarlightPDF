@@ -8,10 +8,11 @@ mod decode;
 
 use alloc::sync::Arc;
 use core::error::Error;
+use std::fs;
 
 use decode::Image;
 use starlightpdf::arrange::InsertBlankPageOptions;
-use starlightpdf::document::{CreateOptions, Document};
+use starlightpdf::document::{CreateOptions, Document, OpenOptions, PageOptions};
 use starlightpdf::drawing::DrawImageOptions;
 use starlightpdf::input::{BytesSourceOptions, Source};
 use starlightpdf::output::{MemorySinkOptions, Sink};
@@ -81,6 +82,55 @@ fn rendered(jpeg: Vec<u8>, [width, height]: [u8; 2]) -> Result<Image, Box<dyn Er
         return Err("rendered as JPEG, not PNG".into());
     }
     Ok(image)
+}
+
+/// A one-page PDF of 100 x 100 points that the grey image of `width` x `height`, `filter` and `data`, fills.
+fn filled_page(filter: &str, [width, height]: [u32; 2], data: &[u8]) -> Vec<u8> {
+    let content = "100 0 0 100 0 0 cm /I Do";
+    let image = format!(
+        "<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceGray /BitsPerComponent \
+         8 /Filter /{filter} /Length {} >>\nstream\n",
+        data.len()
+    );
+    let objects: [Vec<u8>; 5] = [
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /XObject << /I 5 0 R >> >> \
+          /Contents 4 0 R >>"
+            .to_vec(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
+        [image.as_bytes(), data, b"\nendstream"].concat(),
+    ];
+    let mut file = b"%PDF-2.0\n".to_vec();
+    let mut offsets = Vec::new();
+    for (number, body) in (1_u8..).zip(&objects) {
+        offsets.push(file.len());
+        file.extend(format!("{number} 0 obj\n").bytes());
+        file.extend(body);
+        file.extend(b"\nendobj\n");
+    }
+    let xref = file.len();
+    file.extend(b"xref\n0 6\n0000000000 65535 f \n");
+    for offset in offsets {
+        file.extend(format!("{offset:010} 00000 n \n").bytes());
+    }
+    file.extend(format!("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").bytes());
+    file
+}
+
+/// The first page of `file`, rendered to PNG at 72 dpi.
+fn rendered_file(file: Vec<u8>) -> Result<Image, Box<dyn Error>> {
+    let mut options = BytesSourceOptions::default();
+    options.bytes = Arc::new(file);
+    let document = Document::open(
+        &Source::from_bytes(&options)?,
+        None,
+        &OpenOptions::default(),
+    )?;
+    let page = document.page(&PageOptions::default())?;
+    let sink = Sink::in_memory(&MemorySinkOptions::default())?;
+    page.render(&sink, None, &RenderOptions::default())?;
+    Ok(Image::read(&sink.take_bytes()?)?)
 }
 
 /// The grey level of each pixel of row `y` at the columns `x`.
@@ -160,6 +210,69 @@ fn dct_lost_restart_keeps_later_intervals_in_place() -> Outcome {
     let lost = centres(&rendered(baseline(0x00), size)?);
     if lost != [Some(0x40), Some(0x60), Some(0x80), Some(0xC0)] {
         return Err(format!("with RST1 lost {lost:?}").into());
+    }
+    Ok(())
+}
+
+/// PLM only carries information that a decoder may ignore (ITU-T T.800, A.7.2): a codestream with two PLM segments in
+/// its main header renders as it does without them, its quarters grey 28, 80, C8 and FF.
+#[test]
+fn jpx_packet_lengths_in_the_main_header_are_ignored() -> Outcome {
+    let corpus = fs::read(format!(
+        "{}/../tests/corpus/render/image-filter-jpx.pdf",
+        env!("CARGO_MANIFEST_DIR")
+    ))?;
+    let start = corpus
+        .windows(4)
+        .position(|window| window == [0xFF, 0x4F, 0xFF, 0x51])
+        .ok_or("no codestream")?;
+    let tail = corpus.get(start..).ok_or("no codestream")?;
+    let end = tail
+        .windows(10)
+        .position(|window| window == b"\nendstream")
+        .ok_or("no end")?;
+    let plain = tail.get(..end).ok_or("no codestream")?;
+    // The ends of the main header's segments after SOC, up to SOT (A.4).
+    let mut ends = Vec::new();
+    let mut at = 2_usize;
+    while let Some(&[0xFF, code, high, low]) = plain.get(at..).and_then(<[u8]>::first_chunk) {
+        if code == 0x90 {
+            break;
+        }
+        at = at
+            .saturating_add(2)
+            .saturating_add(usize::from(high).saturating_mul(256))
+            .saturating_add(usize::from(low));
+        ends.push(at);
+    }
+    let (Some(&siz), Some(&header)) = (ends.first(), ends.last()) else {
+        return Err("no main header".into());
+    };
+    // Zplm 0 and 1, each one tile-part whose one packet is 5 bytes long (A.7.2).
+    let lengths = [
+        plain.get(..siz),
+        Some(&[0xFF, 0x57, 0, 5, 0, 1, 5][..]),
+        plain.get(siz..header),
+        Some(&[0xFF, 0x57, 0, 5, 1, 1, 5][..]),
+        plain.get(header..),
+    ]
+    .into_iter()
+    .collect::<Option<Vec<_>>>()
+    .ok_or("short codestream")?
+    .concat();
+    let want = rendered_file(filled_page("JPXDecode", [32, 32], plain))?;
+    let have = rendered_file(filled_page("JPXDecode", [32, 32], &lengths))?;
+    let quarters = |image: &Image| {
+        [(25, 25), (75, 25), (25, 75), (75, 75)].map(|(x, y)| levels(image, y, [x]))
+    };
+    let grey = [0x28, 0x80, 0xC8, 0xFF].map(|level| vec![Some(level)]);
+    if quarters(&want) != grey || have.samples != want.samples {
+        return Err(format!(
+            "quarters {:?} with PLM, {:?} without",
+            quarters(&have),
+            quarters(&want)
+        )
+        .into());
     }
     Ok(())
 }
