@@ -11,6 +11,10 @@ tmp=$(mktemp -d target/ruff.XXXXXX)
 trap 'rm -rf "${tmp}"' EXIT
 py=${tmp}/licenses.py
 awk '/<<.PY.$/ { f = 1; next } /^PY$/ { f = 0 } f' ci/licenses.sh >"${py}"
+if ! [ -s "${py}" ]; then
+  echo "ci/licenses.sh: no Python between <<'PY' and PY to check" >&2
+  exit 1
+fi
 files=$(git ls-files -co --exclude-standard '*.py' '*.pyi')
 set --
 for f in ${files}; do set -- "$@" "${f}"; done

@@ -34,8 +34,8 @@ o=$(os ci/fuzz-areas.txt)
 awk '!/^#/ && NF { print $1 }' ci/fuzz-areas.txt >"${tmp}/fuzz"
 LC_ALL=C sort -u "${tmp}/fuzz" >"${tmp}/fuzz-areas"
 while IFS= read -r a; do
-  # The fuzz area also lints, in its own script.
-  [ "${a}" = fuzz ] || echo "${a} ${o}" >>"${tmp}/list"
+  # A script of its own runs it and more.
+  [ -f "ci/check/${a}.sh" ] || echo "${a} ${o}" >>"${tmp}/list"
 done <"${tmp}/fuzz-areas"
 for f in tests/ci/test_*.py; do
   [ -f "${f}" ] || continue
