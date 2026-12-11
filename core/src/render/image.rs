@@ -679,16 +679,7 @@ impl Unpacked<'_> {
             0
         };
         let given = header.space.as_ref();
-        let mut alpha = made.alpha;
-        if alpha.is_none() {
-            let known = given.map(|space| space.components()).or(made.colours);
-            let extra = known.map_or_else(
-                || count == 2 || count == 5 || (inside > 0 && count == 4),
-                |wanted| wanted < count,
-            );
-            alpha = extra.then(|| count.saturating_sub(1));
-        }
-        let colours = count.saturating_sub(usize::from(alpha.is_some()));
+        let (alpha, colours) = channels(given, Some(made), (count, inside), true);
         let fitting = fitted(given, colours);
         let implied = made
             .space
@@ -788,6 +779,29 @@ fn blank(job: &Job<'_>, view: &View, role: Role) -> Result<Raster, PdfError> {
     })
 }
 
+/// Of an image's `count` components, which `made` decodes to, the channel that is no colour and
+/// the colours: of JPX data where its file names none, the last where the space `given`, else the
+/// data, names fewer colours, or where `count` and `inside` (`SMaskInData`) suggest (7.4.9).
+fn channels(
+    given: Option<&Rc<Space>>,
+    made: Option<&Decoded>,
+    (count, inside): (usize, i64),
+    jpx: bool,
+) -> (Option<usize>, usize) {
+    let mut alpha = made.and_then(|image| image.alpha);
+    if jpx && alpha.is_none() {
+        let known = given
+            .map(|space| space.components())
+            .or_else(|| made?.colours);
+        let extra = known.map_or_else(
+            || count == 2 || count == 5 || (inside > 0 && count == 4),
+            |wanted| wanted < count,
+        );
+        alpha = extra.then(|| count.saturating_sub(1));
+    }
+    (alpha, count.saturating_sub(usize::from(alpha.is_some())))
+}
+
 /// How a colour image's samples become paint, and whether its own opacity counts; `None` where
 /// its space marks nothing.
 fn coloured(
@@ -802,19 +816,7 @@ fn coloured(
     let jpx = header.coding == Coding::Jpx;
     let decoded = source.decoded.as_deref();
     let given = header.space.clone();
-    let mut alpha = decoded.and_then(|image| image.alpha);
-    if jpx && alpha.is_none() {
-        let known = given
-            .as_ref()
-            .map(|space| space.components())
-            .or_else(|| decoded?.colours);
-        let extra = known.map_or_else(
-            || count == 2 || count == 5 || (inside > 0 && count == 4),
-            |wanted| wanted < count,
-        );
-        alpha = extra.then(|| count.saturating_sub(1));
-    }
-    let colours = count.saturating_sub(usize::from(alpha.is_some()));
+    let (alpha, colours) = channels(given.as_ref(), decoded, (count, inside), jpx);
     let fitting = fitted(given.as_ref(), colours);
     let implied = fitting.is_none();
     if implied && given.is_some() {
