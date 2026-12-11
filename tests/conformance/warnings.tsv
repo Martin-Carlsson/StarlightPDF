@@ -6,6 +6,9 @@ warnings_file	tests/corpus/repair/leading-bytes.pdf	ISO 32000-2:2020, 7.5.2
 # 7.5.2: a header not ended by an end-of-line marker
 warnings_bytes	tests/corpus/header/space-before-eol.pdf	ISO 32000-2:2020, 7.5.2
 warnings_file	tests/corpus/header/space-before-eol.pdf	ISO 32000-2:2020, 7.5.2
+# 7.5.4: cross-reference entries not 20 bytes
+warnings_bytes	tests/corpus/objects/xref-entries-19-bytes.pdf	ISO 32000-2:2020, 7.5.4
+warnings_file	tests/corpus/objects/xref-entries-19-bytes.pdf	ISO 32000-2:2020, 7.5.4
 # 7.5.5: startxref wrong or missing
 warnings_bytes	tests/corpus/repair/startxref-wrong.pdf	ISO 32000-2:2020, 7.5.5
 warnings_file	tests/corpus/repair/startxref-wrong.pdf	ISO 32000-2:2020, 7.5.5

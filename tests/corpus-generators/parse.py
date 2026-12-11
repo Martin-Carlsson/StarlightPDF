@@ -38,10 +38,22 @@ def header(start: bytes) -> bytes:
     return document(TREE, header=start, eol=b" \n", trailer=trailer)
 
 
+def entries(eol: bytes) -> bytes:
+    """Return a file of entries ended by `eol`, 5 free but in the body (7.5.4)."""
+    trailer = "<< /Size {size} /Root 1 0 R >>"
+    out = document(
+        [*TREE, "42", "(stale)"], header=b"%PDF-1.7\n", eol=eol, trailer=trailer
+    )
+    offset = out.index(b"\n5 0 obj") + 1
+    return out.replace(f"{offset:010d} 00000 n".encode(), b"0000000000 00001 f", 1)
+
+
 def files() -> dict[str, bytes]:
     """Return each file by its path under tests/corpus."""
     return {
         "header/space-before-eol.pdf": header(b"%PDF-1.4 \n"),
         "header/tab-before-eol.pdf": header(b"%PDF-1.7\t\r\n"),
+        "objects/xref-entries-19-bytes.pdf": entries(b"\n"),
+        "objects/xref-entries-21-bytes.pdf": entries(b" \r\n"),
         "streams/length-in-object-stream.pdf": length_packed(),
     }

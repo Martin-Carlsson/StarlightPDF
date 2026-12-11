@@ -123,6 +123,16 @@ object_bytes	tests/corpus/encryption/r4-crypt-filter-no-cfm.pdf	password=user	id
 object_file	tests/corpus/encryption/r4-crypt-filter-no-cfm.pdf	password=user	id=4 0	<< /Title (Plain title) >>
 object_bytes	tests/corpus/encryption/r4-crypt-filter-missing.pdf	password=user	id=4 0	<< /Title (Plain title) >>
 object_file	tests/corpus/encryption/r4-crypt-filter-missing.pdf	password=user	id=4 0	<< /Title (Plain title) >>
+# 7.5.4: a table whose entries end with one or three bytes, not two, is read as it is, not rebuilt: object 5, free in
+#   it, is null though the body holds it
+object_bytes	tests/corpus/objects/xref-entries-19-bytes.pdf	id=4 0	42
+object_file	tests/corpus/objects/xref-entries-19-bytes.pdf	id=4 0	42
+object_bytes	tests/corpus/objects/xref-entries-19-bytes.pdf	id=5 0	null
+object_file	tests/corpus/objects/xref-entries-19-bytes.pdf	id=5 0	null
+object_bytes	tests/corpus/objects/xref-entries-21-bytes.pdf	id=4 0	42
+object_file	tests/corpus/objects/xref-entries-21-bytes.pdf	id=4 0	42
+object_bytes	tests/corpus/objects/xref-entries-21-bytes.pdf	id=5 0	null
+object_file	tests/corpus/objects/xref-entries-21-bytes.pdf	id=5 0	null
 # 7.6.3: the encryption dictionary's strings are not encrypted
 object_bytes	tests/corpus/encryption/r4-aes-128.pdf	password=user	id=6 0	<< /Filter /Standard /V 4 /R 4 /Length 128 /CF << /StdCF << /Type /CryptFilter /CFM /AESV2 /AuthEvent /DocOpen /Length 16 >> >> /StmF /StdCF /StrF /StdCF /O <0ba3835f88f90388e74e54584125ce142be0de24c6b0d37746e075b891756671> /U <794a0e60217ad470526eee92f47087d83c9eaea8935fd9f396f94458aade84ac> /P -2052 >>
 object_file	tests/corpus/encryption/r4-aes-128.pdf	password=user	id=6 0	<< /Filter /Standard /V 4 /R 4 /Length 128 /CF << /StdCF << /Type /CryptFilter /CFM /AESV2 /AuthEvent /DocOpen /Length 16 >> >> /StmF /StdCF /StrF /StdCF /O <0ba3835f88f90388e74e54584125ce142be0de24c6b0d37746e075b891756671> /U <794a0e60217ad470526eee92f47087d83c9eaea8935fd9f396f94458aade84ac> /P -2052 >>

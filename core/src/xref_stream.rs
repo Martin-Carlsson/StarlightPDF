@@ -9,9 +9,6 @@ use crate::store::Objects;
 use crate::syntax::{At, Located, Reader, Token, Value};
 use crate::{ErrorCode, PdfError};
 
-/// Bytes of a table's entry (ISO 32000-2:2020, 7.5.4).
-const ENTRY: u64 = 20;
-
 /// Bytes of the widest entry: three fields of at most 8 bytes.
 const ENTRY_MAX: usize = 24;
 
@@ -29,9 +26,9 @@ pub(crate) const PLACE: usize = size_of::<Place>();
 /// Bytes a [`Run`] takes held.
 const RUN: usize = size_of::<Run>();
 
-/// A cross-reference table's subsection: its first object number, its count and where its first
-/// entry starts (ISO 32000-2:2020, 7.5.4).
-pub(crate) type Place = (u64, u64, u64);
+/// A cross-reference table's subsection: its first object number, its count, where its first
+/// entry starts and the bytes each takes (ISO 32000-2:2020, 7.5.4).
+pub(crate) type Place = (u64, u64, u64, u64);
 
 /// Entries of a section numbered on from `first`: free, or held as rows from `at`.
 #[derive(Clone, Copy, Debug)]
@@ -138,17 +135,18 @@ impl Section {
         self.links
     }
 
-    /// Where a table's entry for object `number` starts; none where it declares none.
-    pub(crate) fn place(&self, number: u32) -> Option<u64> {
+    /// Where a table's entry for object `number` starts, and the bytes it takes; none where it
+    /// declares none.
+    pub(crate) fn place(&self, number: u32) -> Option<(u64, u64)> {
         let places = self.places.as_ref()?;
         let wanted = u64::from(number);
-        let &(first, count, start) = places.get(
+        let &(first, count, start, step) = places.get(
             places
                 .partition_point(|place| place.0 <= wanted)
                 .checked_sub(1)?,
         )?;
         let index = wanted.checked_sub(first).filter(|index| *index < count)?;
-        index.checked_mul(ENTRY)?.checked_add(start)
+        Some((index.checked_mul(step)?.checked_add(start)?, step))
     }
 
     /// The section of the table whose trailer is at `dictionary`, which links on to `links`, of

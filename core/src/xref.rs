@@ -9,7 +9,10 @@ use crate::xref_stream::{self, PLACE, Place, Section};
 use crate::{ErrorCode, PdfError};
 
 /// Bytes per entry (ISO 32000-2:2020, 7.5.4).
-const ENTRY_LEN: usize = 20;
+const ENTRY_LEN: u64 = 20;
+
+/// Bytes of an entry before its end-of-line marker (ISO 32000-2:2020, 7.5.4).
+const FIELDS: usize = 18;
 
 /// The keyword a section starts with (ISO 32000-2:2020, 7.5.4).
 const XREF: &[u8] = b"xref";
@@ -204,21 +207,74 @@ where
     }
 }
 
-/// The entry at `offset` for object `number`, if it fits (ISO 32000-2:2020, 7.5.4).
+/// Whether `read` bytes of an entry end as an entry `step` bytes long does: 20, with an
+/// end-of-line marker of two bytes, or 19 or 21, of one or three (ISO 32000-2:2020, 7.5.4).
+fn fits(bytes: &[u8; 21], read: usize, step: u64) -> bool {
+    let end = bytes.get(FIELDS..read).unwrap_or_default();
+    let eol = |byte: &u8| matches!(byte, b'\r' | b'\n');
+    match step {
+        19 => end.first().is_some_and(eol),
+        20 => matches!(*end, [b' ', b'\r' | b'\n', ..] | [b'\r', b'\n', ..]),
+        21 => end.get(..3).is_some_and(|marker| {
+            marker.len() == 3
+                && marker.iter().all(|&byte| is_white_space(byte))
+                && marker.iter().any(eol)
+        }),
+        _ => false,
+    }
+}
+
+/// The bytes each entry of a subsection takes, as `read` bytes of its first measure, `alone` where
+/// it is the only one, so that white space may follow it; none where no length fits
+/// (ISO 32000-2:2020, 7.5.4).
+fn stride(bytes: &[u8; 21], read: usize, alone: bool) -> Option<u64> {
+    let white = |at: usize| at < read && bytes.get(at).copied().is_some_and(is_white_space);
+    let next = |step: u64| usize::try_from(step).is_ok_and(|at| alone || !white(at));
+    [
+        ENTRY_LEN,
+        ENTRY_LEN.saturating_sub(1),
+        ENTRY_LEN.saturating_add(1),
+    ]
+    .into_iter()
+    .find(|&step| fits(bytes, read, step) && (step > ENTRY_LEN || next(step)))
+}
+
+/// The bytes each of the `entries` of the subsection at `start` takes, measured on its first
+/// (ISO 32000-2:2020, 7.5.4).
+fn measure(objects: Objects<'_>, start: u64, entries: u64) -> Result<u64, PdfError> {
+    if entries == 0 {
+        return Ok(ENTRY_LEN);
+    }
+    let mut bytes = [0; 21];
+    let read = objects
+        .source()
+        .read(start, &mut bytes, objects.operation())?;
+    stride(&bytes, read, entries == 1).ok_or_else(|| PdfError {
+        offset: Some(start),
+        ..objects.malformed()
+    })
+}
+
+/// The entry at `offset` for object `number`, each entry `step` bytes, if it fits
+/// (ISO 32000-2:2020, 7.5.4).
 fn read_entry(
     objects: Objects<'_>,
     offset: u64,
     number: Option<u32>,
+    step: u64,
 ) -> Result<XrefEntry, PdfError> {
     let malformed = || PdfError {
         object_number: number,
         offset: Some(offset),
         ..objects.malformed()
     };
-    let mut bytes = [0; ENTRY_LEN];
+    let mut bytes = [0; 21];
     let read = objects
         .source()
         .read(offset, &mut bytes, objects.operation())?;
+    if !fits(&bytes, read, step) {
+        return Err(malformed());
+    }
     let [
         offset_digits @ ..,
         b' ',
@@ -229,8 +285,9 @@ fn read_entry(
         g4,
         b' ',
         letter,
-        end0,
-        end1,
+        _,
+        _,
+        _,
     ] = bytes
     else {
         return Err(malformed());
@@ -242,19 +299,14 @@ fn read_entry(
     };
     let generation = decimal(&[g0, g1, g2, g3, g4]).and_then(|value| u16::try_from(value).ok());
     match (kind, decimal(&offset_digits), generation) {
-        (Some(found), Some(at), Some(version))
-            if read == bytes.len()
-                && matches!((end0, end1), (b' ', b'\r' | b'\n') | (b'\r', b'\n')) =>
-        {
-            Ok(XrefEntry {
-                generation: version,
-                index: 0,
-                kind: found,
-                number: number.unwrap_or_default(),
-                offset: at,
-                stream: 0,
-            })
-        }
+        (Some(found), Some(at), Some(version)) => Ok(XrefEntry {
+            generation: version,
+            index: 0,
+            kind: found,
+            number: number.unwrap_or_default(),
+            offset: at,
+            stream: 0,
+        }),
         _ => Err(malformed()),
     }
 }
@@ -270,7 +322,7 @@ fn section(objects: Objects<'_>, offset: u64, want: Want) -> Result<Lookup, PdfE
     {
         let found = if held.is_table() {
             held.place(number)
-                .map(|at| read_entry(objects, at, Some(number)))
+                .map(|(at, step)| read_entry(objects, at, Some(number), step))
                 .transpose()?
         } else {
             held.entry(number, objects.operation())?
@@ -278,7 +330,6 @@ fn section(objects: Objects<'_>, offset: u64, want: Want) -> Result<Lookup, PdfE
         return Ok(found.map_or_else(|| Lookup::Trailer(held.dictionary(), 0, 0), Lookup::Entry));
     }
     let malformed = || objects.malformed();
-    let entry_len = u64::try_from(ENTRY_LEN).ok().ok_or_else(malformed)?;
     let mut keyword = [0; XREF.len() + 1];
     let read = objects
         .source()
@@ -329,8 +380,17 @@ fn section(objects: Objects<'_>, offset: u64, want: Want) -> Result<Lookup, PdfE
         let (Ok(first_number), Ok(entries)) = (u64::try_from(first), u64::try_from(count)) else {
             return Err(malformed());
         };
+        let step = measure(objects, start, entries)?;
+        if step != ENTRY_LEN && want == Want::Trailer {
+            objects.deviation(
+                "7.5.4",
+                "cross-reference entries not 20 bytes",
+                None,
+                Some(start),
+            )?;
+        }
         let end = entries
-            .checked_mul(entry_len)
+            .checked_mul(step)
             .and_then(|len| start.checked_add(len))
             .ok_or_else(malformed)?;
         if entries > 0 {
@@ -339,16 +399,16 @@ fn section(objects: Objects<'_>, offset: u64, want: Want) -> Result<Lookup, PdfE
         let number_at = |index: u64| u32::try_from(first_number.saturating_add(index));
         if want == Want::Count {
             for index in 0..entries {
-                let at = index.saturating_mul(entry_len).saturating_add(start);
+                let at = index.saturating_mul(step).saturating_add(start);
                 let number = number_at(index).ok().ok_or_else(malformed)?;
-                if read_entry(objects, at, Some(number))?.kind == XrefKind::InUse {
+                if read_entry(objects, at, Some(number), step)?.kind == XrefKind::InUse {
                     total = total.saturating_add(1);
                 }
             }
         } else {
-            if let Some(last) = end.checked_sub(entry_len).filter(|_| entries > 0) {
+            if let Some(last) = end.checked_sub(step).filter(|_| entries > 0) {
                 let number = number_at(entries.saturating_sub(1)).ok();
-                let _last = read_entry(objects, last, number)?;
+                let _last = read_entry(objects, last, number, step)?;
             }
             total = total.saturating_add(entries);
         }
@@ -360,7 +420,6 @@ fn section(objects: Objects<'_>, offset: u64, want: Want) -> Result<Lookup, PdfE
 /// where they fit, so that later lookups read only their entry (ISO 32000-2:2020, 7.5.4).
 fn table_entry(objects: Objects<'_>, offset: u64, number: u32) -> Result<Lookup, PdfError> {
     let malformed = || objects.malformed();
-    let entry_len = u64::try_from(ENTRY_LEN).ok().ok_or_else(malformed)?;
     let room = objects.section_room();
     let mut places: Option<Vec<Place>> = Some(Vec::new());
     let mut found = None;
@@ -397,8 +456,9 @@ fn table_entry(objects: Objects<'_>, offset: u64, number: u32) -> Result<Lookup,
         let entries = u64::try_from(count).ok().ok_or_else(malformed)?;
         reader.skip_white_space()?;
         let start = reader.position();
+        let step = measure(objects, start, entries)?;
         let end = entries
-            .checked_mul(entry_len)
+            .checked_mul(step)
             .and_then(|len| start.checked_add(len))
             .ok_or_else(malformed)?;
         if found.is_none()
@@ -406,13 +466,13 @@ fn table_entry(objects: Objects<'_>, offset: u64, number: u32) -> Result<Lookup,
                 .checked_sub(first)
                 .filter(|index| *index < entries)
         {
-            found = Some(index.saturating_mul(entry_len).saturating_add(start));
+            found = Some((index.saturating_mul(step).saturating_add(start), step));
         }
         if let Some(list) = places.as_mut().filter(|_| entries > 0) {
             if list.len().saturating_add(1).saturating_mul(PLACE) > room {
                 places = None;
             } else {
-                list.push((first, entries, start));
+                list.push((first, entries, start, step));
             }
         }
         // Not held, the first subsection that has it wins, as when held.
@@ -431,7 +491,7 @@ fn table_entry(objects: Objects<'_>, offset: u64, number: u32) -> Result<Lookup,
         }
     }
     match (found, ended) {
-        (Some(at), _) => read_entry(objects, at, Some(number)).map(Lookup::Entry),
+        (Some((at, step)), _) => read_entry(objects, at, Some(number), step).map(Lookup::Entry),
         (None, Some(trailer)) => Ok(Lookup::Trailer(trailer, 0, 0)),
         (None, None) => Err(malformed()),
     }
