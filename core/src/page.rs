@@ -1033,7 +1033,8 @@ pub(crate) fn descend(
         let mut kids = match link {
             Object::Reference(id) => {
                 path.push(id);
-                Kids::open(objects, overlay, id, kept.get(level).map(|stop| stop.node))?
+                Kids::open(objects, overlay, id, kept.get(level).map(|stop| stop.node))
+                    .map_err(|error| error.in_object(id.number))?
             }
             Object::Dictionary(_) if depth == 0 => {
                 let Object::Array(items) = overlay.entry(objects, &link, b"Kids")? else {
@@ -1066,14 +1067,19 @@ pub(crate) fn descend(
         };
         loop {
             let (place, at) = (kids.place(), kids.index());
-            let Some(kid) = kids.next(objects, overlay)? else {
+            let numbered = |error: PdfError| match path.last() {
+                Some(parent) => error.in_object(parent.number),
+                None => error,
+            };
+            let Some(kid) = kids.next(objects, overlay).map_err(numbered)? else {
                 return Err(if depth == 0 {
                     PdfError::new(ErrorCode::InvalidArgument, objects.operation())
                 } else {
-                    objects.malformed()
+                    numbered(objects.malformed())
                 });
             };
-            let (tree, pages) = kid_pages(objects, overlay, kid)?;
+            let (tree, pages) =
+                kid_pages(objects, overlay, kid).map_err(|error| error.in_object(kid.number))?;
             let stop = Stop {
                 before,
                 index: at,
@@ -1086,7 +1092,7 @@ pub(crate) fn descend(
             }
             if left < pages {
                 if path.iter().any(|id| id.number == kid.number) {
-                    return Err(objects.malformed());
+                    return Err(objects.malformed().in_object(kid.number));
                 }
                 stops.push(stop);
                 link = Object::Reference(kid);
@@ -1197,15 +1203,24 @@ fn find_stored(
                 | Token::Keyword(_)
                 | Token::Name(_)
                 | Token::Real(_)
-                | Token::String(_) => return Err(objects.malformed()),
+                | Token::String(_) => {
+                    let error = objects.malformed();
+                    return Err(match path.last() {
+                        Some(node) => error.in_object(node.number),
+                        None => error,
+                    });
+                }
             };
-            let child = objects.dictionary(Some(Value::Reference(kid)))?;
-            let pages = if objects.get(child, b"Kids")?.is_some() {
-                match own(objects, child, b"Count")? {
+            let numbered = |error: PdfError| error.in_object(kid.number);
+            let child = objects
+                .dictionary(Some(Value::Reference(kid)))
+                .map_err(numbered)?;
+            let pages = if objects.get(child, b"Kids").map_err(numbered)?.is_some() {
+                match own(objects, child, b"Count").map_err(numbered)? {
                     Some(Value::Integer(count)) => u64::try_from(count).ok(),
                     Some(_) | None => None,
                 }
-                .ok_or_else(|| objects.malformed())?
+                .ok_or_else(|| numbered(objects.malformed()))?
             } else if left == 0 {
                 descent.push((dictionary, kids, place, before));
                 return Ok((Page::new(kid, store, overlay), rebuilt, descent));
@@ -1214,7 +1229,7 @@ fn find_stored(
             };
             if left < pages {
                 if path.contains(&kid) {
-                    return Err(objects.malformed());
+                    return Err(numbered(objects.malformed()));
                 }
                 path.push(kid);
                 descent.push((dictionary, kids, place, before));

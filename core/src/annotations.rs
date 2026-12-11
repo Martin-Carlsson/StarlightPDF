@@ -1,6 +1,5 @@
 //! Annotations.
 
-use alloc::collections::VecDeque;
 use alloc::sync::Arc;
 use core::str;
 use std::sync::{Mutex, PoisonError};
@@ -63,6 +62,8 @@ pub struct AddAnnotationOptions {
 pub struct Annotation {
     /// Where the page's `Annots` lists it.
     key: Key,
+    /// The listing it came from, and its index there.
+    listing: (Arc<Listing>, usize),
     /// The document's changes.
     overlay: Arc<Overlay>,
     /// The page object.
@@ -86,10 +87,17 @@ impl Annotation {
         self.overlay.ensure_open(DELETE)?;
         let objects = self.store.objects(DELETE);
         let (mut page, mut annots, at) = self.listed(objects)?;
-        let removed = self.overlay.direct(objects, annots.remove(at))?;
+        let (removed, subtype) = self
+            .overlay
+            .direct(objects, annots.remove(at))
+            .and_then(|found| {
+                let named = self.overlay.entry(objects, &found, b"Subtype")?;
+                Ok((found, named))
+            })
+            .map_err(|error| error.in_object(self.number()))?;
         if matches!(
-            self.overlay.entry(objects, &removed, b"Subtype")?,
-            Object::Name(subtype) if matches!(kind(&subtype), AnnotationKind::Popup | AnnotationKind::Widget)
+            subtype,
+            Object::Name(ref name) if matches!(kind(name), AnnotationKind::Popup | AnnotationKind::Widget)
         ) {
             return Err(PdfError::new(ErrorCode::InvalidArgument, DELETE));
         }
@@ -112,12 +120,20 @@ impl Annotation {
         const INFO: &str = "Annotation::info";
         self.overlay.ensure_open(INFO)?;
         let objects = self.store.objects(INFO);
+        let (annotation, matrix) = self.read(objects)?;
+        self.info_of(objects, &annotation, &matrix)
+            .map_err(|error| error.in_object(self.number()))
+    }
+
+    /// [`Self::info`] of `annotation`, on a page displayed through `matrix`.
+    fn info_of(
+        &self,
+        objects: Objects<'_>,
+        annotation: &Object,
+        matrix: &Affine,
+    ) -> Result<AnnotationInfo, PdfError> {
         let overlay = &*self.overlay;
-        let (page, annots, at) = self.listed(objects)?;
-        let annotation =
-            overlay.direct(objects, annots.into_iter().nth(at).unwrap_or(Object::Null))?;
-        let matrix = display(objects, overlay, &page)?.matrix;
-        let kind = if let Object::Name(subtype) = overlay.entry(objects, &annotation, b"Subtype")? {
+        let kind = if let Object::Name(subtype) = overlay.entry(objects, annotation, b"Subtype")? {
             kind(&subtype)
         } else {
             AnnotationKind::Other
@@ -130,10 +146,10 @@ impl Annotation {
         };
         let too_large = || PdfError::new(ErrorCode::LimitExceeded, objects.operation());
         let corners = [left, bottom, right, bottom, left, top, right, top];
-        let [x0, y0, x1, y1] = bounds(&transformed(&matrix, &corners, true).ok_or_else(too_large)?);
+        let [x0, y0, x1, y1] = bounds(&transformed(matrix, &corners, true).ok_or_else(too_large)?);
         let quads = match read(b"QuadPoints")? {
             Some(found) if !found.is_empty() && found.len().is_multiple_of(8) => {
-                transformed(&matrix, &found, true).ok_or_else(too_large)?
+                transformed(matrix, &found, true).ok_or_else(too_large)?
             }
             Some(_) | None => Vec::new(),
         };
@@ -142,7 +158,7 @@ impl Annotation {
         } else {
             b"C"
         })?;
-        let opacity = match overlay.entry(objects, &annotation, b"CA")? {
+        let opacity = match overlay.entry(objects, annotation, b"CA")? {
             number @ (Object::Integer(_) | Object::Real(_)) => units(&number).map_or(1.0_f64, real),
             Object::Array(_)
             | Object::Boolean(_)
@@ -174,18 +190,70 @@ impl Annotation {
         })
     }
 
-    /// The page, its `Annots` and where they list this; [`ErrorCode::StaleHandle`] once they do not.
+    /// The page, its `Annots` and where they list this, looked for first where the listing had
+    /// it; [`ErrorCode::StaleHandle`] once they do not.
     fn listed(&self, objects: Objects<'_>) -> Result<(Object, Vec<Object>, usize), PdfError> {
         let page = page_dictionary(objects, &self.overlay, self.page)?;
         let annots = annots(objects, &self.overlay, &page)?;
-        let at = match self.key {
-            Key::Direct(ref annotation) => annots.iter().position(|item| same(item, annotation)),
-            Key::Indirect(id) => annots
-                .iter()
-                .position(|item| matches!(*item, Object::Reference(found) if found == id)),
+        let lists = |item: &Object| match self.key {
+            Key::Direct(ref annotation) => same(item, annotation),
+            Key::Indirect(id) => matches!(*item, Object::Reference(found) if found == id),
+        };
+        let hint = self.listing.1;
+        let at = if annots.get(hint).is_some_and(lists) {
+            Some(hint)
+        } else {
+            annots.iter().position(lists)
         };
         at.map(|found| (page, annots, found))
             .ok_or_else(|| PdfError::new(ErrorCode::StaleHandle, objects.operation()))
+    }
+
+    /// The object errors about the annotation name: its own, or its page's when written there.
+    const fn number(&self) -> u32 {
+        match self.key {
+            Key::Direct(_) => self.page.number,
+            Key::Indirect(id) => id.number,
+        }
+    }
+
+    /// The annotation and its page's display matrix: as listed, the matrix computed once, while
+    /// the document has not changed since, else read again (ISO 32000-2:2020, 12.5.2).
+    fn read(&self, objects: Objects<'_>) -> Result<(Object, Affine), PdfError> {
+        let overlay = &*self.overlay;
+        let (listing, at) = (&self.listing.0, self.listing.1);
+        let shown = |page: &Object| {
+            display(objects, overlay, page)
+                .map(|found| found.matrix)
+                .map_err(|error| error.in_object(self.page.number))
+        };
+        if listing.changes != overlay.changes() {
+            let (page, annots, found) = self.listed(objects)?;
+            let annotation = annots.into_iter().nth(found).unwrap_or(Object::Null);
+            let direct = overlay
+                .direct(objects, annotation)
+                .map_err(|error| error.in_object(self.number()))?;
+            return Ok((direct, shown(&page)?));
+        }
+        let item = listing.annots.get(at).cloned().unwrap_or(Object::Null);
+        let annotation = overlay
+            .direct(objects, item)
+            .map_err(|error| error.in_object(self.number()))?;
+        let kept = *listing
+            .matrix
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let matrix = if let Some(found) = kept {
+            found
+        } else {
+            let found = shown(&page_dictionary(objects, overlay, self.page)?)?;
+            *listing
+                .matrix
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(found);
+            found
+        };
+        Ok((annotation, matrix))
     }
 
     /// Sets the annotation's properties.
@@ -333,13 +401,20 @@ names!(AnnotationKind {
     Widget
 });
 
-/// A page's annotations, as its `Annots` listed them when read.
+/// A page's annotations, as its `Annots` listed them when read; those not dictionaries are left
+/// out (ISO 32000-2:2020, 12.5.2).
 #[derive(Clone, Debug)]
 pub struct Annotations {
+    /// The listing.
+    listing: Arc<Listing>,
+    /// The index of the next, shared by clones.
+    next: Arc<Mutex<usize>>,
     /// The document's changes.
     overlay: Arc<Overlay>,
-    /// Those not yet taken, shared by clones.
-    rest: Arc<Mutex<VecDeque<Annotation>>>,
+    /// The page object.
+    page: ObjectId,
+    /// The document's shared state.
+    store: Arc<Store>,
 }
 
 impl Annotations {
@@ -349,12 +424,50 @@ impl Annotations {
     ///
     /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
     pub fn next(&self) -> Result<Option<Annotation>, PdfError> {
-        self.overlay.ensure_open("Annotations::next")?;
-        Ok(self
-            .rest
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .pop_front())
+        /// The operation.
+        const NEXT: &str = "Annotations::next";
+        self.overlay.ensure_open(NEXT)?;
+        let objects = self.store.objects(NEXT);
+        loop {
+            let at = {
+                let mut next = self.next.lock().unwrap_or_else(PoisonError::into_inner);
+                let at = *next;
+                *next = at.saturating_add(1);
+                at
+            };
+            let Some(item) = self.listing.annots.get(at) else {
+                return Ok(None);
+            };
+            let key = match *item {
+                Object::Dictionary(_) => Key::Direct(item.clone()),
+                Object::Reference(id)
+                    if matches!(
+                        self.overlay
+                            .resolve(objects, id)
+                            .map_err(|error| error.in_object(id.number))?,
+                        Object::Dictionary(_)
+                    ) =>
+                {
+                    Key::Indirect(id)
+                }
+                Object::Array(_)
+                | Object::Boolean(_)
+                | Object::Integer(_)
+                | Object::Name(_)
+                | Object::Null
+                | Object::Real(_)
+                | Object::Reference(_)
+                | Object::Stream(..)
+                | Object::String(_) => continue,
+            };
+            return Ok(Some(Annotation {
+                key,
+                listing: (Arc::clone(&self.listing), at),
+                overlay: Arc::clone(&self.overlay),
+                page: self.page,
+                store: Arc::clone(&self.store),
+            }));
+        }
     }
 }
 
@@ -380,6 +493,18 @@ enum Key {
     Direct(Object),
     /// By reference.
     Indirect(ObjectId),
+}
+
+/// A page's `Annots` as read, after the document's `changes` changes, and its display matrix once
+/// computed.
+#[derive(Debug)]
+struct Listing {
+    /// The items.
+    annots: Vec<Object>,
+    /// The document's changes when read.
+    changes: u64,
+    /// The page's display matrix, once computed.
+    matrix: Mutex<Option<Affine>>,
 }
 
 /// How a line ends.
@@ -496,10 +621,17 @@ pub(crate) fn add(
     let mut annots = annots(objects, overlay, &dictionary)?;
     let id = overlay.add(Object::Dictionary(entries))?;
     annots.push(Object::Reference(id));
-    dictionary.set(b"Annots", Some(Object::Array(annots)));
+    let at = annots.len().saturating_sub(1);
+    dictionary.set(b"Annots", Some(Object::Array(annots.clone())));
     overlay.set(page, dictionary);
+    let listing = Listing {
+        annots,
+        changes: overlay.changes(),
+        matrix: Mutex::new(Some(matrix)),
+    };
     Ok(Annotation {
         key: Key::Indirect(id),
+        listing: (Arc::new(listing), at),
         overlay: Arc::clone(overlay),
         page,
         store: Arc::clone(store),
@@ -647,43 +779,27 @@ const fn kind(subtype: &[u8]) -> AnnotationKind {
     }
 }
 
-/// The annotations page `page` lists in `Annots`, those not dictionaries left out
-/// (ISO 32000-2:2020, 12.5.2).
+/// The annotations page `page` lists in `Annots`, each read when taken (ISO 32000-2:2020,
+/// 12.5.2).
 pub(crate) fn list(
     page: ObjectId,
     (store, overlay): (&Arc<Store>, &Arc<Overlay>),
 ) -> Result<Annotations, PdfError> {
     let objects = store.objects("Page::annotations");
-    let items = annots(objects, overlay, &page_dictionary(objects, overlay, page)?)?;
-    let mut rest = VecDeque::new();
-    for item in items {
-        let key = match item {
-            Object::Dictionary(_) => Key::Direct(item),
-            Object::Reference(id)
-                if matches!(overlay.resolve(objects, id)?, Object::Dictionary(_)) =>
-            {
-                Key::Indirect(id)
-            }
-            Object::Array(_)
-            | Object::Boolean(_)
-            | Object::Integer(_)
-            | Object::Name(_)
-            | Object::Null
-            | Object::Real(_)
-            | Object::Reference(_)
-            | Object::Stream(..)
-            | Object::String(_) => continue,
-        };
-        rest.push_back(Annotation {
-            key,
-            overlay: Arc::clone(overlay),
-            page,
-            store: Arc::clone(store),
-        });
-    }
+    let changes = overlay.changes();
+    let items = page_dictionary(objects, overlay, page)
+        .and_then(|dictionary| annots(objects, overlay, &dictionary))
+        .map_err(|error| error.in_object(page.number))?;
     Ok(Annotations {
+        listing: Arc::new(Listing {
+            annots: items,
+            changes,
+            matrix: Mutex::new(None),
+        }),
+        next: Arc::new(Mutex::new(0)),
         overlay: Arc::clone(overlay),
-        rest: Arc::new(Mutex::new(rest)),
+        page,
+        store: Arc::clone(store),
     })
 }
 

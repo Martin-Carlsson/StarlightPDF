@@ -36,9 +36,9 @@ boundary_file	tests/corpus/pages/tree-faults.pdf	index=2	box=Media	-1000 -0.125 
 # 7.3.6, 7.9.5: a rectangle element given as an indirect reference
 boundary_bytes	tests/corpus/pages/box-elements.pdf	index=0	box=Media	0 0 612 792
 boundary_file	tests/corpus/pages/box-elements.pdf	index=0	box=Media	0 0 612 792
-# 7.9.5: a rectangle has four numbers; a fifth is Malformed
-boundary_bytes	tests/corpus/pages/box-elements.pdf	index=1	box=Media	Malformed
-boundary_file	tests/corpus/pages/box-elements.pdf	index=1	box=Media	Malformed
+# 7.9.5: a rectangle has four numbers; a fifth is Malformed, in the page's object
+boundary_bytes	tests/corpus/pages/box-elements.pdf	index=1	box=Media	Malformed object=4
+boundary_file	tests/corpus/pages/box-elements.pdf	index=1	box=Media	Malformed object=4
 # 7.7.3.4: after a save, inherited boundaries still apply
 boundary_bytes	tests/corpus/split/pages.pdf	saved	index=1	box=Crop	10 10 590 770
 boundary_file	tests/corpus/split/pages.pdf	saved	index=1	box=Crop	10 10 590 770

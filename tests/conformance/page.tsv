@@ -3,8 +3,8 @@
 page_bytes	tests/corpus/pages/nested-tree.pdf	index=6	InvalidArgument
 page_file	tests/corpus/pages/nested-tree.pdf	index=6	InvalidArgument
 # ISO 32000-2:2020, 7.7.3.2: the root's Kids holds an integer, not a reference
-page_bytes	tests/corpus/pages/kids-not-reference.pdf	index=1	Malformed
-page_file	tests/corpus/pages/kids-not-reference.pdf	index=1	Malformed
+page_bytes	tests/corpus/pages/kids-not-reference.pdf	index=1	Malformed object=2
+page_file	tests/corpus/pages/kids-not-reference.pdf	index=1	Malformed object=2
 # ISO 32000-2:2020, 7.7.2: the catalog holds the page tree root as a direct dictionary
 page_bytes	tests/corpus/pages/pages-direct.pdf	index=1	ok
 page_file	tests/corpus/pages/pages-direct.pdf	index=1	ok
@@ -16,8 +16,8 @@ page_file	tests/corpus/pages/tree-faults.pdf	index=0	LimitExceeded
 page_bytes	tests/corpus/pages/tree-faults.pdf	index=1	Malformed
 page_file	tests/corpus/pages/tree-faults.pdf	index=1	Malformed
 # 7.3.10, 7.7.3.2: the root's second kid is a free object, so null, not a page
-page_bytes	tests/corpus/pages/kid-missing.pdf	index=1	Malformed
-page_file	tests/corpus/pages/kid-missing.pdf	index=1	Malformed
+page_bytes	tests/corpus/pages/kid-missing.pdf	index=1	Malformed object=4
+page_file	tests/corpus/pages/kid-missing.pdf	index=1	Malformed object=4
 # 7.5.7, 7.7.3.2: both pages are members of an object stream that a string after them makes decode to 6,130 bytes,
 #   past decoded_limit=4096
 page_bytes	tests/corpus/pages/packed-pages-past-limit.pdf	decoded_limit=4096	index=0	ok

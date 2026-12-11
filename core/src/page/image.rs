@@ -98,9 +98,10 @@ pub(super) fn draw(
     }
     let objects = page.store.objects(DRAW);
     let overlay = &*page.overlay;
-    let mut dictionary = overlay.resolve(objects, page.id)?;
+    let numbered = |error: PdfError| error.in_object(page.id.number);
+    let mut dictionary = overlay.resolve(objects, page.id).map_err(numbered)?;
     if !matches!(dictionary, Object::Dictionary(_)) {
-        return Err(objects.malformed());
+        return Err(numbered(objects.malformed()));
     }
     let image = raster::read(source, options.format, objects.decoded_limit())?;
     if image.dropped_profile() {
@@ -121,14 +122,17 @@ pub(super) fn draw(
         orientation,
         size,
         (left, top),
-        display(objects, overlay, &dictionary)?.matrix,
+        display(objects, overlay, &dictionary)
+            .map_err(numbered)?
+            .matrix,
     )
     .ok_or_else(|| PdfError::new(ErrorCode::LimitExceeded, DRAW))?;
     let mut resources = dictionary_entries(
         objects,
         overlay,
-        inherited(objects, overlay, &dictionary, b"Resources")?,
-    )?;
+        inherited(objects, overlay, &dictionary, b"Resources").map_err(numbered)?,
+    )
+    .map_err(numbered)?;
     let held = resources
         .iter()
         .find(|entry| entry.0 == b"XObject")
