@@ -827,7 +827,7 @@ struct Warnings {
 }
 
 impl Indexed {
-    /// Adds key `name` with `value`, which starts at `start`; a key longer than any looked up is
+    /// Adds key `name` with `value`, which starts at `start`; a key longer than [`KEY_BYTES`] is
     /// left out. False when there are too many keys.
     fn add(&mut self, name: &[u8], start: u64, value: &Value) -> bool {
         let mut bytes = [0; KEY_BYTES];
@@ -859,9 +859,9 @@ impl Indexed {
     }
 
     /// The value of `key` when this is the whole dictionary at `at`, [`Kept::Absent`] when it has
-    /// none.
+    /// none; `None` for a key too long to be kept.
     fn find(&self, at: At, key: &[u8]) -> Option<Kept> {
-        (self.at == at && self.complete).then(|| {
+        (self.at == at && self.complete && key.len() <= KEY_BYTES).then(|| {
             self.keys
                 .iter()
                 .flatten()
