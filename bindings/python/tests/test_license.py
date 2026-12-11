@@ -92,7 +92,7 @@ class License(unittest.TestCase):
                 rf"^{re.escape(name)} {re.escape(version)}: ", text, re.MULTILINE
             )
         ]
-        self.assertEqual(missing, [])
+        self.assertEqual(missing, list[str]())
         self.assertIn(APACHE, text)
 
     def test_third_party_notices_declared(self) -> None:
