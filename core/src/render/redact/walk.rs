@@ -32,8 +32,10 @@ const OPERANDS_LENT: usize = 0x4000;
 /// The resource categories copies replace entries of.
 const REPLACED: [&[u8]; 3] = [b"ExtGState", b"Properties", b"XObject"];
 
-/// Keys of a stream copy leaves out: its data is new (7.3.8.2).
-const UNFILTERED: [&[u8]; 7] = [
+/// Keys of a stream copy leaves out: its data is new, and what describes the original goes
+/// (7.3.8.2, 14.3.2, 14.5, 14.11.7, 14.13).
+const UNFILTERED: [&[u8]; 11] = [
+    b"AF",
     b"DL",
     b"DecodeParms",
     b"F",
@@ -41,6 +43,9 @@ const UNFILTERED: [&[u8]; 7] = [
     b"FFilter",
     b"Filter",
     b"Length",
+    b"Metadata",
+    b"OPI",
+    b"PieceInfo",
 ];
 
 /// What a walk needs beside the run.

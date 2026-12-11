@@ -1205,6 +1205,52 @@ FILES: dict[str, list[str | bytes]] = {
         content(b"0 0 0 rg BT /F 10 Tf 20 100 Td <826053454382614b454550> Tj ET"),
         *type0("90ms-RKSJ-H", embedded=True),
     ],
+    "redact/private-data.pdf": [
+        "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 11 0 R >>",
+        TREE,
+        page(
+            "/Resources << /XObject << /Im 5 0 R /Fm 6 0 R >> /Properties << /P1 7 0 "
+            "R >> >> /Contents 4 0 R /StructParents 0 /PieceInfo << /App << "
+            "/LastModified (D:20260101000000Z) /Private (PAGEPIECESECRET) >> >> "
+            "/Metadata 8 0 R /AF [<< /Type /Filespec /F (PAGEAFSECRET) >>]"
+        ),
+        content(
+            b"q 80 0 0 80 20 100 cm /Im Do Q /Fm Do /Span /P1 BDC 0 g 120 20 20 20 re f"
+            b" EMC /Figure << /MCID 0 >> BDC 0 g 160 20 20 20 re f EMC"
+        ),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Image /Width 4 /Height 4 /ColorSpace "
+                "/DeviceGray /BitsPerComponent 8 /Metadata 9 0 R /AF [<< /Type "
+                "/Filespec /F (IMAGEAFSECRET) >>] /OPI << /2.0 << /Type /OPI /Version "
+                "2.0 /F (IMAGEOPISECRET) /Inks /full_color >> >> "
+            ),
+            b"ABCDEFGHIJKLMNOP",
+        ),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] /PieceInfo << "
+                "/App << /LastModified (D:20260101000000Z) /Private (FORMPIECESECRET) "
+                ">> >> /Metadata 10 0 R /AF [<< /Type /Filespec /F (FORMAFSECRET) >>] "
+                "/OPI << /2.0 << /Type /OPI /Version 2.0 /F (FORMOPISECRET) /Inks "
+                "/full_color >> >> "
+            ),
+            b"0 0 1 rg 20 60 160 20 re f",
+        ),
+        "<< /AF [<< /Type /Filespec /F (SPANAFSECRET) >>] >>",
+        stream("<< /Type /Metadata /Subtype /XML ", b"PAGEXMPSECRET"),
+        stream("<< /Type /Metadata /Subtype /XML ", b"IMAGEXMPSECRET"),
+        stream("<< /Type /Metadata /Subtype /XML ", b"FORMXMPSECRET"),
+        (
+            "<< /Type /StructTreeRoot /K 12 0 R /ParentTree 13 0 R "
+            "/ParentTreeNextKey 1 >>"
+        ),
+        (
+            "<< /Type /StructElem /S /Figure /P 11 0 R /Pg 3 0 R /K 0 /AF [<< /Type "
+            "/Filespec /F (STRUCTAFSECRET) >>] >>"
+        ),
+        "<< /Nums [0 [12 0 R]] >>",
+    ],
     "redact/properties-inherited.pdf": [
         CATALOG,
         (

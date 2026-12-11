@@ -147,6 +147,10 @@ redact_bytes	tests/corpus/redact/content-replaced.pdf	marks=0@10,50,40,40;1@10,5
 redact_file	tests/corpus/redact/content-replaced.pdf	marks=0@10,50,40,40;1@10,50,40,40	read=text	bytes=504945434553454352455431	absent
 redact_bytes	tests/corpus/redact/content-replaced.pdf	marks=0@10,50,40,40;1@10,50,40,40	read=text	bytes=534841524544434f4e54454e5431	present
 redact_bytes	tests/corpus/redact/content-replaced.pdf	marks=0@10,50,40,40;1@10,50,40,40	read=pixels	index=2	same
+# So is what describes a redacted page, or a form or image a mark copies: private data, metadata, associated files and OPI;
+#   and the associated files of marked content and structure elements a mark touches (14.3.2, 14.5, 14.11.7, 14.13).
+redact_bytes	tests/corpus/redact/private-data.pdf	marks=0@60,0,140,200	read=ok	ok
+redact_file	tests/corpus/redact/private-data.pdf	marks=0@60,0,140,200	read=painted	index=0	images=1 inline=0
 # An operator split between content streams is changed whole; the streams no mark changes stay (7.8.2).
 redact_bytes	tests/corpus/redact/content-split.pdf	marks=0@10,50,40,40	read=points	index=0	0
 redact_file	tests/corpus/redact/content-split.pdf	marks=0@10,50,40,40	read=points	index=0	0

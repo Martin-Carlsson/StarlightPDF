@@ -673,7 +673,10 @@ fn redact(
         b"Annots",
         (!kept.left.is_empty()).then_some(Object::Array(kept.left)),
     );
-    dictionary.set(b"Thumb", None);
+    // What describes the page as it was goes with its thumbnail (14.3.2, 14.5, 14.13).
+    for key in [b"AF".as_slice(), b"Metadata", b"PieceInfo", b"Thumb"] {
+        dictionary.set(key, None);
+    }
     let (found, rewritten, items) = walked;
     filled(
         (job, stage),

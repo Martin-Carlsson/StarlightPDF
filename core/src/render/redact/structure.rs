@@ -14,9 +14,9 @@ use crate::render::redact::stage::Stage;
 /// Work of a node of the parent tree, or an element.
 const NODE_WORK: u64 = 64;
 
-/// The keys that say in words what content is: replacement text, alternate description and
-/// expansion.
-const WORDS: [&[u8]; 3] = [b"ActualText", b"Alt", b"E"];
+/// The keys that say what content is: replacement text, alternate description, expansion and
+/// associated files (14.13).
+const WORDS: [&[u8]; 4] = [b"AF", b"ActualText", b"Alt", b"E"];
 
 /// A marked-content level open.
 pub(super) struct Level {
@@ -306,7 +306,7 @@ pub(super) fn named(run: &Run<'_, '_>, name: &[u8]) -> Result<Option<Resolved>, 
     Ok(found.filter(|list| matches!(*list.value(), Object::Dictionary(_))))
 }
 
-/// Whether `list` says in words what content is.
+/// Whether `list` says in words or files what content is.
 pub(super) fn worded(list: &Object) -> bool {
     WORDS
         .iter()

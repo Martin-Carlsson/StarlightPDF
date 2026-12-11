@@ -20,8 +20,10 @@ use crate::render::redact::stage::Stage;
 /// Work of a sample tested against the marks.
 const CELL_WORK: u64 = 8;
 
-/// Keys a copy leaves out: its data is new, and no alternate keeps the samples (7.3.8.2, 8.9.5.4).
-const LEFT_OUT: [&[u8]; 9] = [
+/// Keys a copy leaves out: its data is new, no alternate keeps the samples, and what describes
+/// the original goes (7.3.8.2, 8.9.5.4, 14.3.2, 14.11.7, 14.13).
+const LEFT_OUT: [&[u8]; 13] = [
+    b"AF",
     b"Alternates",
     b"DL",
     b"DecodeParms",
@@ -30,6 +32,9 @@ const LEFT_OUT: [&[u8]; 9] = [
     b"FFilter",
     b"Filter",
     b"Length",
+    b"Metadata",
+    b"OPI",
+    b"PtData",
     b"SMaskInData",
 ];
 
