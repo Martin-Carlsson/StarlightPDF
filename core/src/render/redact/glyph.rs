@@ -122,14 +122,14 @@ fn procedure(
     id: ObjectId,
 ) -> Result<Ink, PdfError> {
     let style = &run.state.style;
-    let resources = match procedures.resources() {
+    let place = match procedures.resources() {
         Some(own) if !own.same(&run.scope.resources) => own
             .id()
             .map(|found| (found.number, 1))
             .or_else(|| font.map(|number| (number, 3))),
         _ => cx.place.map(|(found, kind)| (found.number, kind)),
     };
-    let key = resources.map(|place| (id.number, place, style.width.bits(), style.miter.bits()));
+    let key = place.map(|found| (id.number, found, style.width.bits(), style.miter.bits()));
     if let Some(found) = key.and_then(|known| cx.procedures.get(&known)) {
         return Ok(*found);
     }

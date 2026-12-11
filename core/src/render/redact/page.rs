@@ -586,20 +586,26 @@ fn rewrite(
     if found.damaged || ends.len() != items.len() {
         let listing = data::made(job, Object::Array(items.to_vec()), None)?;
         let all = Box::new(Joined::new(job, listing));
-        let bytes = walk::emit(job, all, (found, 0, u64::MAX), stage.room(job))?;
+        let bytes = walk::emit(job, all, (found, 0, u64::MAX), (0, 0), stage.room(job))?;
         return Ok((Some(vec![add(stage, bytes)?]), items.to_vec()));
     }
     let (mut made, mut replaced) = (Vec::new(), Vec::new());
     let (mut next, mut reach, mut from) = (0, 0, 0);
     for (item, &to) in items.iter().zip(ends) {
         job.spend(1)?;
-        let mut reached = reach > from;
+        let (mut reached, first, before) = (reach > from, next, reach);
         while let Some(edit) = found.edits.get(next).filter(|edit| edit.from < to) {
             (reached, reach, next) = (true, reach.max(edit.to), next.saturating_add(1));
         }
         if reached {
             let data = Box::new(part(job, item)?);
-            let bytes = walk::emit(job, data, (found, from, to), stage.room(job))?;
+            let bytes = walk::emit(
+                job,
+                data,
+                (found, from, to),
+                (first, before),
+                stage.room(job),
+            )?;
             made.push(add(stage, bytes)?);
             replaced.push(item.clone());
         } else {
