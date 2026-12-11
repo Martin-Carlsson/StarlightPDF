@@ -38,7 +38,10 @@ while IFS= read -r path || [ -n "${path}" ]; do
       tests/corpus/optimize/gray-fn-* | tests/corpus/redact/* | tests/corpus/render/bundled-* | \
       tests/corpus/page-count/xref-stream-index-overlap.pdf | \
       tests/corpus/objects/header-malformed.pdf | tests/corpus/objects/object-stream-member-malformed.pdf | \
-      tests/corpus/repair/rebuilt-malformed.pdf | tests/corpus/page-count/xref-subsection-past-u32.pdf)
+      tests/corpus/repair/rebuilt-malformed.pdf | tests/corpus/page-count/xref-subsection-past-u32.pdf | \
+      tests/corpus/streams/length-in-object-stream.pdf | tests/corpus/header/*-before-eol.pdf | \
+      tests/corpus/objects/xref-entries-*.pdf | tests/corpus/encryption/r3-rc4-128-signature.pdf | \
+      tests/corpus/encryption/r4-crypt-filter-*.pdf | tests/corpus/encryption/r6-aes-256*.pdf)
       select_areas corpus
       ;;
     *) ;;
