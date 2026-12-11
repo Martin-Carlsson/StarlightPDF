@@ -680,7 +680,7 @@ impl Mesh<'_> {
             *slot = mix(start, end);
         }
         let colours = made.colour.iter_mut().zip(&from.0.colour).zip(&to.0.colour);
-        for ((slot, &start), &end) in colours {
+        for ((slot, &start), &end) in colours.take(self.decode.len()) {
             *slot = saturated(mix(i128::from(start), i128::from(end)));
         }
         (made, saturated(mix(i128::from(from.1), i128::from(to.1))))
@@ -1209,10 +1209,17 @@ impl Mesh<'_> {
             for polygon in polygons {
                 let mut rest = polygon;
                 for &at in &cut.at {
-                    let work = size(rest.len()).saturating_mul(numbers);
-                    job.spend(work.saturating_mul(STEP_WORK))?;
                     let sum = i128::from(at.bits()).wrapping_shl(32);
                     let [below, above] = self.parted(&rest, (&cut.weights, sum));
+                    // Each point read, and each made.
+                    let points = rest
+                        .len()
+                        .saturating_add(below.len())
+                        .saturating_add(above.len());
+                    let work = size(points)
+                        .saturating_mul(numbers)
+                        .saturating_mul(STEP_WORK);
+                    job.spend(work)?;
                     if below.len() > 2 {
                         next.push(below);
                     }
@@ -1598,6 +1605,7 @@ impl Mesh<'_> {
         weights
             .iter()
             .zip(&values)
+            .take(self.decode.len())
             .fold(0, |total, (weight, value)| {
                 total.saturating_add(
                     i128::from(weight.bits()).saturating_mul(i128::from(value.bits())),
