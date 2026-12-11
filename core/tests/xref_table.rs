@@ -80,16 +80,17 @@ fn table_lookups_read_little() -> Result<(), Box<dyn Error>> {
     for number in 4..OBJECTS.saturating_add(4) {
         let mut options = ObjectOptions::default();
         options.id.number = number;
-        assert_eq!(
-            document.object(&options)?,
-            number.saturating_sub(4).to_string(),
-            "object {number}"
-        );
+        let text = document.object(&options)?;
+        if text != number.saturating_sub(4).to_string() {
+            return Err(format!("object {number} is {text}").into());
+        }
     }
-    let reads = counting.reads.load(Ordering::Relaxed).saturating_sub(opened);
-    assert!(
-        reads < u64::from(OBJECTS).saturating_mul(8),
-        "{reads} reads for {OBJECTS} objects"
-    );
+    let reads = counting
+        .reads
+        .load(Ordering::Relaxed)
+        .saturating_sub(opened);
+    if reads >= u64::from(OBJECTS).saturating_mul(8) {
+        return Err(format!("{reads} reads for {OBJECTS} objects").into());
+    }
     Ok(())
 }

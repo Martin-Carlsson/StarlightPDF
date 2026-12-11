@@ -142,8 +142,11 @@ impl Section {
     pub(crate) fn place(&self, number: u32) -> Option<u64> {
         let places = self.places.as_ref()?;
         let wanted = u64::from(number);
-        let &(first, count, start) = places
-            .get(places.partition_point(|place| place.0 <= wanted).checked_sub(1)?)?;
+        let &(first, count, start) = places.get(
+            places
+                .partition_point(|place| place.0 <= wanted)
+                .checked_sub(1)?,
+        )?;
         let index = wanted.checked_sub(first).filter(|index| *index < count)?;
         index.checked_mul(ENTRY)?.checked_add(start)
     }

@@ -82,7 +82,9 @@ fn new_rejects_zero_or_too_deep_limits_and_unimplemented_options() {
     let zeros: [(&str, Setter); 4] = [
         ("decoded_limit 0", |options| options.decoded_limit = Some(0)),
         ("depth_limit 0", |options| options.depth_limit = Some(0)),
-        ("depth_limit 1025", |options| options.depth_limit = Some(1025)),
+        ("depth_limit 1025", |options| {
+            options.depth_limit = Some(1025);
+        }),
         ("object_limit 0", |options| options.object_limit = Some(0)),
     ];
     for (name, set) in zeros {
