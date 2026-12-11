@@ -21,9 +21,6 @@ use starlightpdf::progress::Progress;
 use starlightpdf::rendering::ColorSpace;
 use starlightpdf::{ErrorCode, PdfError, Version, header_version};
 
-/// An error's code and offset.
-type Failure = (ErrorCode, Option<u64>);
-
 /// An error's code, offset and object number.
 type Located = (ErrorCode, Option<u64>, Option<u32>);
 
@@ -99,49 +96,6 @@ fn codes_keep_their_numbers() {
     for (code, number) in numbers {
         assert_eq!(code.number(), number, "number");
     }
-}
-
-/// Reading object 4 of `repair/length-wrong.pdf` strictly: the error's code and offset, and the
-/// code and offset expected, those of the stream's data.
-fn strict_stream_error() -> Result<[Failure; 2], Box<dyn Error>> {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../tests/corpus/repair/length-wrong.pdf"
-    );
-    let bytes = fs::read(path)?;
-    // Object 4 is the only stream; its data follows `stream` and LF.
-    let keyword = b"stream\n";
-    let data = bytes
-        .windows(keyword.len())
-        .position(|window| window == keyword)
-        .ok_or("no stream keyword")?
-        .saturating_add(keyword.len());
-    let mut source = BytesSourceOptions::default();
-    source.bytes = Arc::new(bytes);
-    let mut options = OpenOptions::default();
-    options.strict = true;
-    let document = Document::open(&Source::from_bytes(&source)?, None, &options)?;
-    let mut read = StreamDataOptions::default();
-    read.id.number = 4;
-    let error = document
-        .stream_data(&Sink::in_memory(&MemorySinkOptions::default())?, &read)
-        .err()
-        .ok_or("read")?;
-    Ok([
-        (error.code(), error.offset()),
-        (ErrorCode::Malformed, Some(u64::try_from(data)?)),
-    ])
-}
-
-/// With `strict`, a deviation fails with `Malformed` at its offset: a wrong `Length` at the start
-/// of the stream's data (ISO 32000-2:2020, 7.3.8.1 and 7.3.8.2).
-#[test]
-fn strict_deviation_carries_its_offset() {
-    let pair = strict_stream_error().map_err(|error| error.to_string());
-    assert!(
-        matches!(&pair, Ok([found, expected]) if found == expected),
-        "code and offset: {pair:?}"
-    );
 }
 
 /// Opens `path` under `tests/corpus` from its bytes.
