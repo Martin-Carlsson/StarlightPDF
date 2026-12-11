@@ -374,6 +374,8 @@ redact_file	tests/corpus/redact/mark-rect.pdf	read=annotations	index=0	none
 redact_bytes	tests/corpus/redact/mark-quads.pdf	read=render	index=0	200x200 15,95=ffffff 95,95=000000 95,135=ffffff
 redact_bytes	tests/corpus/redact/mark-quads.pdf	read=annotations	index=0	none
 redact_bytes	tests/corpus/redact/rotated.pdf	marks=0@75,45,20,100@00ff00	read=render	index=0	160x200 85,95=00ff00 125,55=000000 30,30=ffffff
+# A mark's overlay appearance takes the place of its IC, its origin at the lower-left corner of Rect (12.5.6.23).
+redact_bytes	tests/corpus/redact/mark-overlay.pdf	read=render	index=0	200x200 100,125=0000ff 55,145=0000ff 45,145=ffffff 100,95=ffffff 70,130=0000ff
 # Marked content left open, here of a hidden layer, is closed before the fill (14.6, 8.11.3).
 redact_bytes	tests/corpus/redact/marked-open.pdf	marks=0@50,50,100,100@ff0000	read=render	index=0	200x200 100,100=ff0000
 redact_file	tests/corpus/redact/marked-open.pdf	marks=0@50,50,100,100@ff0000	read=render	index=0	200x200 100,100=ff0000

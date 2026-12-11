@@ -776,6 +776,20 @@ FILES: dict[str, list[str | bytes]] = {
         ),
         "<< /Type /Annot /Subtype /Redact /IC [1 0 0] >>",
     ],
+    "redact/mark-overlay.pdf": [
+        CATALOG,
+        TREE,
+        page("/Contents 4 0 R /Annots [5 0 R]"),
+        content(b"0 0 0 rg 60 60 20 20 re f"),
+        (
+            "<< /Type /Annot /Subtype /Redact /Rect [50 50 150 100] /IC [1 0 0] /RO 6 0 R "
+            "/P 3 0 R >>"
+        ),
+        stream(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 100 50] ",
+            b"0 0 1 rg 0 0 100 50 re f",
+        ),
+    ],
     "redact/mark-quads-flat.pdf": [
         CATALOG,
         TREE,

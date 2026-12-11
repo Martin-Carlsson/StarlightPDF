@@ -325,7 +325,11 @@ fn drawn(run: &Run<'_, '_>, frame: &mut Frame, made: ObjectId) -> Result<String,
 
 /// A name of `category` that `run`'s resources lack, numbered past `named`, which becomes its
 /// number.
-fn fresh(run: &Run<'_, '_>, named: &mut u32, category: Category) -> Result<Vec<u8>, PdfError> {
+pub(super) fn fresh(
+    run: &Run<'_, '_>,
+    named: &mut u32,
+    category: Category,
+) -> Result<Vec<u8>, PdfError> {
     let job = run.job;
     while let Some(number) = named.checked_add(1) {
         *named = number;
