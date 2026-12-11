@@ -3,6 +3,8 @@
 ISO 32000-2:2020, 7.7.3.3, 7.7.3.4, 12.7 and 14.3.3.
 """
 
+from collections.abc import Sequence
+
 from pdf import document, objects, stream
 
 TRAILER = "<< /Size {size} /Root 1 0 R >>"
@@ -21,7 +23,9 @@ def pages(*kids: str) -> list[str]:
     ]
 
 
-def write(bodies: list[str], trailer: str = TRAILER, header: bytes = V17) -> bytes:
+def write(
+    bodies: Sequence[str | bytes], trailer: str = TRAILER, header: bytes = V17
+) -> bytes:
     """Return a file of objects 1 on, each a body, with `trailer`."""
     return document(bodies, header=header, eol=b" \n", trailer=trailer)
 
@@ -81,7 +85,7 @@ def user_unit_huge() -> bytes:
 
 def xfa_form() -> bytes:
     """Return a dynamic XFA form: no fields, its form in XFA (12.7.3, 12.7.9)."""
-    bodies = pages("")
+    bodies: list[str | bytes] = [*pages("")]
     form = "/AcroForm << /Fields [] /XFA 4 0 R >>"
     bodies[0] = f"<< /Type /Catalog /Pages 2 0 R {form} >>"
     bodies.append(stream("<< ", b'<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"/>'))

@@ -393,23 +393,12 @@ impl Out<'_> {
         self.written.saturating_add(size(self.buffer.len()))
     }
 
-    /// Appends `bytes`; as many as a chunk go to the sink as they are, not copied.
+    /// Appends `bytes`.
     fn put(&mut self, bytes: &[u8]) -> Result<(), PdfError> {
-        if bytes.len() < CHUNK {
-            self.buffer.extend_from_slice(bytes);
-            if self.buffer.len() >= CHUNK {
-                self.flush()?;
-            }
-            return Ok(());
-        }
-        if !self.buffer.is_empty() {
+        self.buffer.extend_from_slice(bytes);
+        if self.buffer.len() >= CHUNK {
             self.flush()?;
         }
-        if let Some(hash) = self.hash.as_mut() {
-            hash.update(bytes);
-        }
-        self.sink.write(bytes, OPERATION)?;
-        self.written = self.written.saturating_add(size(bytes.len()));
         Ok(())
     }
 }
