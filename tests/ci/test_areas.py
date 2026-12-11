@@ -154,6 +154,7 @@ class AreasTest(unittest.TestCase):
         """Each path selects exactly its areas."""
         cases = {
             "ci/areas.sh": {"licenses", "shell"},
+            "tests/ci/test_notices.py": {"licenses", "python", "ruff"},
             "ci/mypy.sh": {"corpus", "licenses", "python", "shell"},
             "tests/corpus-generators/generate.py": {"corpus", "licenses", "ruff"},
             "bindings/python/requirements-dev.txt": {"corpus", "licenses", "python"},
@@ -190,6 +191,7 @@ class AreasTest(unittest.TestCase):
             "ci/shellcheck.sh": {"licenses", "shell", "workflows"},
             "ci/fuzz.sh": {*FUZZ, "licenses", "shell"},
             "ci/javascript-package.sh": {*JAVASCRIPT, "licenses", "shell"},
+            "ci/notices.py": {*JAVASCRIPT, "licenses", "python", "ruff", "website"},
             "ci/lints.sh": {
                 "core",
                 "fuzz",

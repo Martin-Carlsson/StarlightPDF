@@ -9,6 +9,7 @@
   "files": [
     "*.js",
     "index.d.ts",
+    "THIRD-PARTY-NOTICES.txt",
     "wasm/*.js",
     "wasm/*.wasm",
     "without-rendering/*.js",

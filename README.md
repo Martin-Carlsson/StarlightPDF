@@ -216,6 +216,8 @@ Before pushing, run `sh ci/setup.sh` once, then `sh ci/check.sh <area>` for each
 
 StarlightPDF is released under the [Apache License 2.0](LICENSE). You can use it in open-source and closed-source projects, including commercial products.
 
+Running StarlightPDF needs nothing more. To distribute the Python or npm package, include its `THIRD-PARTY-NOTICES.txt`, which lists the licenses of the code compiled into it.
+
 ### Governing law and venue
 
 Danish law. Copenhagen City Court.

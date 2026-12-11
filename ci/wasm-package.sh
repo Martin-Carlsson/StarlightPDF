@@ -15,6 +15,15 @@ rm -f "${wasm}"
 cargo build --release --locked --no-default-features --target wasm32-unknown-unknown -p starlightpdf-javascript
 wasm-bindgen --target web --out-dir "${without}/wasm" "${wasm}"
 cp bindings/javascript/package.json LICENSE "${out}/package"
+py=
+for candidate in python3 python; do
+  if "${candidate}" -c 'import sys; sys.exit(sys.version_info < (3, 11))' >/dev/null 2>&1; then
+    py=${candidate}
+    break
+  fi
+done
+"${py:?Python 3.11 or newer not found}" ci/notices.py --manifest-path Cargo.toml --package starlightpdf-javascript \
+  --target wasm32-unknown-unknown --output "${out}/package/THIRD-PARTY-NOTICES.txt"
 # TypeScript (Apache-2.0): the standard type checker and compiler.
 # bindings/javascript/tsconfig.json, with its output in ${out}/package; ${out} is target/NAME.
 printf '{"extends":"../../bindings/javascript/tsconfig.json","compilerOptions":{"outDir":"package","rootDirs":["../../bindings/javascript/lib","package"]}}\n' >"${out}/tsconfig.json"
