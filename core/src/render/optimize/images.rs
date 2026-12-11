@@ -10,7 +10,7 @@ use crate::render::fixed::Fixed;
 use crate::render::image::{floored, unpacked};
 use crate::render::optimize::gray::run_on;
 use crate::render::optimize::resample::{
-    Coding, JPEG_SIDE, Resampled, Sampled, Whole, deflated, jpeg_quality, soft,
+    Coding, JPEG_SIDE, Resampled, Sampled, Whole, deflated, jpeg_quality, opaque,
 };
 use crate::render::optimize::survey::{self, Survey, Use};
 use crate::render::optimize::walk::within;
@@ -55,6 +55,8 @@ struct Decoded<'run> {
     beside: u64,
     /// What it holds.
     found: Image,
+    /// The soft mask its opacity is, where its data holds it (7.4.9).
+    mask: Mask,
     /// Its data holds its opacity (7.4.9).
     opacity: bool,
     /// The space of JPX data's colours where the dictionary's does not stand.
@@ -62,6 +64,9 @@ struct Decoded<'run> {
     /// Its data, read whole.
     whole: Whole<'run>,
 }
+
+/// A soft mask's entries and samples.
+type Mask = Option<(Dictionary, Vec<u8>)>;
 
 /// What an image's dictionary says.
 #[derive(Clone, Copy)]
@@ -113,7 +118,8 @@ impl Images {
         let last = filters.last().map(|filter| filter.0.as_slice());
         let jpx = last == Some(b"JPXDecode".as_slice());
         let own = if jpx || matches!(last, Some(b"CCITTFaxDecode" | b"JBIG2Decode")) {
-            let Some(made) = self.decoded(run, (entries, data), (found, jpx))? else {
+            let to = resized.then_some(size);
+            let Some(made) = self.decoded(run, (entries, data), (found, jpx, to))? else {
                 return Ok(None);
             };
             found = made.found;
@@ -128,18 +134,16 @@ impl Images {
             return Ok(None);
         }
         let stored = stream::length(objects, data.clone())?;
-        let (space, mut beside, whole, opacity) = own.map_or((None, 0, None, false), |made| {
-            (made.space, made.beside, Some(made.whole), made.opacity)
-        });
+        let (space, mut beside, whole, (opacity, held)) =
+            own.map_or((None, 0, None, (false, None)), |made| {
+                (made.space, made.beside, Some(made.whole), (made.opacity, made.mask))
+            });
         if jpx {
             beside = beside.saturating_add(JPX_ENTRIES);
         }
         // Opacity in JPX data becomes a soft mask of the image's size (11.6.5.2).
         let mask = if opacity {
-            let image = Object::Stream(entries.clone(), data.clone());
-            let to = resized.then_some(size);
-            let read = soft((objects, run.progress), &self.overlay, &image, to);
-            let Some((levels, samples)) = kept(read)?.flatten() else {
+            let Some((levels, samples)) = held else {
                 return Ok(None);
             };
             let (stream, cost) = added(levels, samples);
@@ -196,14 +200,14 @@ impl Images {
     }
 
     /// The image `found`, of `entries` and `data`, as its data decodes, JPX when `jpx`, else CCITT
-    /// or JBIG2. None for one that stays: of another size than its dictionary's, or one whose data
+    /// or JBIG2, its opacity a soft mask resized `to` where given. None for one that stays: of another size than its dictionary's, or one whose data
     /// holds an ICC profile before PDF 1.3 or opacity before 1.4 (7.4.6, 7.4.7, 7.4.9, 8.6.5.5,
     /// 11.6.5.2).
     fn decoded<'run>(
         &self,
         run: &Rewrite<'run>,
         (entries, data): (&Dictionary, &Data),
-        (found, jpx): (Image, bool),
+        (found, jpx, to): (Image, bool, Option<[u32; 2]>),
     ) -> Result<Option<Decoded<'run>>, PdfError> {
         let mut whole = Whole {
             alpha: None,
@@ -213,7 +217,13 @@ impl Images {
             premultiplied: false,
             progress: run.progress,
         };
-        let read = whole.read(run.objects, |_job, unpacked| {
+        // Its soft mask read as it decodes, so as not to decode it again (11.6.5.2).
+        let read = whole.read(run.objects, |job, mut unpacked| {
+            let mask = if unpacked.opacity {
+                opaque(job, &mut unpacked, to)?
+            } else {
+                None
+            };
             Ok((
                 (unpacked.alpha, unpacked.bits, unpacked.components),
                 (
@@ -221,10 +231,10 @@ impl Images {
                     unpacked.opacity,
                     !unpacked.matte.is_empty(),
                 ),
-                (unpacked.profile, [unpacked.columns, unpacked.height]),
+                (unpacked.profile, [unpacked.columns, unpacked.height], mask),
             ))
         });
-        let Some(((alpha, depth, count), (device, opacity, premultiplied), (profile, size))) =
+        let Some(((alpha, depth, count), (device, opacity, premultiplied), (profile, size, mask))) =
             kept(read)?
         else {
             return Ok(None);
@@ -274,6 +284,7 @@ impl Images {
                 components,
                 ..found
             },
+            mask,
             opacity,
             space,
             whole,

@@ -1211,13 +1211,6 @@ impl Gray {
         self.added.get(usize::try_from(at).ok()?)
     }
 
-    /// Objects `olds` of `run`, each copy as the object it copies.
-    pub(crate) fn sources(&self, run: &Rewrite<'_>, olds: &[u32]) -> Vec<u32> {
-        olds.iter()
-            .map(|&old| self.copied(run, old).map_or(old, |found| found.0))
-            .collect()
-    }
-
     /// Content stream `number`, `entries` and `data`, as drawn at its use `index`: its copy,
     /// referring to copies of what it draws otherwise.
     fn copy<'run>(
@@ -2396,6 +2389,13 @@ impl Gray {
         let counts = self.functions.borrow();
         let shared = |counted: u64| counts.get(&counted).is_some_and(|&uses| uses > 1);
         (shared(key), shared(spanned(key, entries)))
+    }
+
+    /// Objects `olds` of `run`, each copy as the object it copies.
+    pub(crate) fn sources(&self, run: &Rewrite<'_>, olds: &[u32]) -> Vec<u32> {
+        olds.iter()
+            .map(|&old| self.copied(run, old).map_or(old, |found| found.0))
+            .collect()
     }
 
     /// The use content stream `number` of `objects` is written as: where references in its first

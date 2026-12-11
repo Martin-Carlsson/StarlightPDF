@@ -33,6 +33,9 @@ const TAGS: u32 = 308_915_776;
 /// The fewest bytes a reference takes: `1 0 R` (7.3.10).
 const REFERENCE: u64 = 5;
 
+/// A program's dictionary and data as written.
+type Made = (Dictionary, Arc<[u8]>);
+
 /// Where in a font or font descriptor its name is, the name and the program it names.
 type Naming = (usize, Vec<u8>, ObjectId);
 
@@ -44,7 +47,7 @@ pub(crate) struct Subset {
     losing: RefCell<BTreeMap<u32, bool>>,
     /// The programs that lose glyphs, by number, as written, while they fit [`SPOOL`] together,
     /// until written.
-    made: RefCell<BTreeMap<u32, (Dictionary, Arc<[u8]>)>>,
+    made: RefCell<BTreeMap<u32, Made>>,
     /// Per program kept that content lists or shows, by number, the most bytes tagging its names
     /// adds and its subset's tag, once read.
     names: RefCell<Option<BTreeMap<u32, (u64, u32)>>>,
@@ -77,11 +80,11 @@ impl Change for Subset {
         let made = match (decided, held) {
             (Some(false), _) => None,
             (_, Some(found)) => Some(found),
-            (decided, None) => {
+            (known, None) => {
                 let found = self
                     .written(run, (entries, data), first)?
                     .map(|(changed, bytes)| (changed, Arc::from(bytes)));
-                if decided.is_none() {
+                if known.is_none() {
                     let _before: Option<bool> = self.losing.borrow_mut().insert(first, found.is_some());
                 }
                 found
@@ -136,7 +139,7 @@ impl Subset {
                     .values()
                     .fold(bytes.len(), |sum, pair| sum.saturating_add(pair.1.len()));
                 if total <= SPOOL && run.objects.fits_room(size(total)).is_ok() {
-                    let _before: Option<(Dictionary, Arc<[u8]>)> =
+                    let _before: Option<Made> =
                         held.insert(first, (changed, Arc::from(bytes)));
                 }
             }

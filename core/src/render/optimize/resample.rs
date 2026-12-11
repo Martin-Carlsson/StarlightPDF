@@ -15,6 +15,7 @@ use crate::overlay::{Data, Dictionary, Object, Overlay};
 use crate::predictor::MAX_COLUMNS;
 use crate::progress::Progress;
 use crate::pull::{Held, Pull};
+use crate::render::allocate;
 use crate::render::data::{self, Resolved};
 use crate::render::image::{self, Unpacked};
 use crate::render::interpret::Run;
@@ -208,10 +209,10 @@ pub(crate) struct Whole<'run> {
     pub alpha: Option<usize>,
     /// The image.
     pub image: Object,
-    /// The changes.
-    pub overlay: Arc<Overlay>,
     /// That channel is opacity (7.4.9).
     pub opacity: bool,
+    /// The changes.
+    pub overlay: Arc<Overlay>,
     /// Its colours are premultiplied by that channel, which is opacity (11.6.5.3).
     pub premultiplied: bool,
     /// Told of progress, and may cancel.
@@ -726,6 +727,108 @@ impl Sampled<'_> {
         }
         Ok(Rows::Decoded(Box::new(decoder)))
     }
+
+    /// Gives `each` its rows resized, each row read into the buffer given to `read`, in room of
+    /// `objects`; told progress every [`PACE`] samples read.
+    fn resampled(
+        &self,
+        objects: Objects<'_>,
+        read: &mut dyn FnMut(&mut Vec<u8>) -> Result<(), PdfError>,
+        each: &mut dyn FnMut(&[u16]) -> Result<(), PdfError>,
+    ) -> Result<(), PdfError> {
+        let mut read_count = 0_u64;
+        let mut told = |count: usize| {
+            read_count = read_count.saturating_add(size(count));
+            if read_count < PACE {
+                return Ok(());
+            }
+            read_count = 0;
+            report(self.progress, 0, 0)
+        };
+        let channels = usize::from(self.components);
+        let [width, height] = self.from;
+        let given = samples(width, channels).ok_or_else(|| self.limit())?;
+        let mut values = zeroed::<u16>(objects, given)?;
+        let skipped = self.whole.as_ref().and_then(|whole| whole.alpha);
+        // Resized, colours are weighted by opacity (11.6.5.3).
+        let averaged = !self.nearest && self.to != self.from;
+        let weighted = self
+            .whole
+            .as_ref()
+            .filter(|whole| whole.opacity && averaged)
+            .and(skipped);
+        let mut shrink = if self.to == self.from {
+            None
+        } else if weighted.is_some() {
+            let more = channels.saturating_add(1);
+            Some(Shrink::weighted(objects, more, self.from, self.to)?)
+        } else {
+            Some(Shrink::new(objects, (channels, self.nearest), self.from, self.to)?)
+        };
+        let (mut opaque, mut colours) = if weighted.is_some() {
+            let more = samples(width, channels.saturating_add(1)).ok_or_else(|| self.limit())?;
+            let wide = samples(self.to[0], channels).ok_or_else(|| self.limit())?;
+            (zeroed::<u16>(objects, more)?, zeroed::<u16>(objects, wide)?)
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        let bits = u32::from(self.bits);
+        let most = |depth: u8| {
+            1_u16
+                .checked_shl(u32::from(depth))
+                .map_or(u16::MAX, |top| top.saturating_sub(1))
+        };
+        let scale = most(self.depth).checked_div(most(self.bits)).unwrap_or(1);
+        let matted = self
+            .whole
+            .as_ref()
+            .filter(|whole| whole.premultiplied)
+            .and(skipped);
+        let mut taken = |row: &[u8]| -> Result<(), PdfError> {
+            unpack(row, bits, (channels, skipped), &mut values);
+            if let Some(alpha) = matted {
+                unmatted(row, bits, (channels, alpha), &mut values);
+            }
+            if scale > 1 {
+                for value in &mut values {
+                    *value = value.saturating_mul(scale);
+                }
+            }
+            match (shrink.as_mut(), weighted) {
+                (Some(resizing), Some(alpha)) => {
+                    let count = channels.saturating_add(1);
+                    let pixels = opaque.chunks_mut(count).zip(values.chunks(channels.max(1)));
+                    for (column, (pixel, colour)) in pixels.enumerate() {
+                        let at = column.saturating_mul(count).saturating_add(alpha);
+                        for (slot, value) in pixel.iter_mut().zip(colour) {
+                            *slot = *value;
+                        }
+                        if let Some(last) = pixel.last_mut() {
+                            *last = level(sample(row, at, bits), bits);
+                        }
+                    }
+                    resizing.add(&opaque, &mut |made: &[u16]| {
+                        let outs = colours.chunks_mut(channels.max(1)).zip(made.chunks(count));
+                        for (pixel, weighed) in outs {
+                            for (slot, value) in pixel.iter_mut().zip(weighed) {
+                                *slot = *value;
+                            }
+                        }
+                        each(&colours)
+                    })?;
+                }
+                (Some(resizing), None) => resizing.add(&values, &mut *each)?,
+                (None, _) => each(&values)?,
+            }
+            told(given)
+        };
+        let mut raw = Vec::new();
+        for _ in 0..height {
+            read(&mut raw)?;
+            taken(&raw)?;
+        }
+        Ok(())
+    }
 }
 
 impl Shrink {
@@ -847,6 +950,16 @@ impl Shrink {
         Ok(shrink)
     }
 
+    /// Adds the current source row's sums, `weight` times.
+    fn weigh(&mut self, weight: u128) {
+        if weight == 0 {
+            return;
+        }
+        for (sum, part) in self.weighed.iter_mut().zip(&self.across) {
+            *sum = sum.saturating_add(u128::from(*part).saturating_mul(weight));
+        }
+    }
+
     /// [`Self::new`] by the mean, of rows of `channels` samples a pixel, the last its opacity,
     /// which weights the others.
     pub(crate) fn weighted(
@@ -858,16 +971,6 @@ impl Shrink {
         let mut shrink = Self::new(objects, (channels, false), from, to)?;
         shrink.opacity = true;
         Ok(shrink)
-    }
-
-    /// Adds the current source row's sums, `weight` times.
-    fn weigh(&mut self, weight: u128) {
-        if weight == 0 {
-            return;
-        }
-        for (sum, part) in self.weighed.iter_mut().zip(&self.across) {
-            *sum = sum.saturating_add(u128::from(*part).saturating_mul(weight));
-        }
     }
 }
 
@@ -922,109 +1025,6 @@ impl Source for Sampled<'_> {
             };
             self.resampled(objects, &mut read, each)
         })
-    }
-}
-
-impl Sampled<'_> {
-    /// Gives `each` its rows resized, each row read into the buffer given to `read`, in room of
-    /// `objects`; told progress every [`PACE`] samples read.
-    fn resampled(
-        &self,
-        objects: Objects<'_>,
-        read: &mut dyn FnMut(&mut Vec<u8>) -> Result<(), PdfError>,
-        each: &mut dyn FnMut(&[u16]) -> Result<(), PdfError>,
-    ) -> Result<(), PdfError> {
-        let mut read_count = 0_u64;
-        let mut told = |count: usize| {
-            read_count = read_count.saturating_add(size(count));
-            if read_count < PACE {
-                return Ok(());
-            }
-            read_count = 0;
-            report(self.progress, 0, 0)
-        };
-        let channels = usize::from(self.components);
-        let [width, height] = self.from;
-        let given = samples(width, channels).ok_or_else(|| self.limit())?;
-        let mut values = zeroed::<u16>(objects, given)?;
-        let skipped = self.whole.as_ref().and_then(|whole| whole.alpha);
-        // Resized, colours are weighted by opacity (11.6.5.3).
-        let weighted = self
-            .whole
-            .as_ref()
-            .filter(|whole| whole.opacity && !self.nearest && self.to != self.from)
-            .and(skipped);
-        let mut shrink = if self.to == self.from {
-            None
-        } else if weighted.is_some() {
-            let more = channels.saturating_add(1);
-            Some(Shrink::weighted(objects, more, self.from, self.to)?)
-        } else {
-            Some(Shrink::new(objects, (channels, self.nearest), self.from, self.to)?)
-        };
-        let (mut opaque, mut colours) = if weighted.is_some() {
-            let more = samples(width, channels.saturating_add(1)).ok_or_else(|| self.limit())?;
-            let wide = samples(self.to[0], channels).ok_or_else(|| self.limit())?;
-            (zeroed::<u16>(objects, more)?, zeroed::<u16>(objects, wide)?)
-        } else {
-            (Vec::new(), Vec::new())
-        };
-        let bits = u32::from(self.bits);
-        let most = |depth: u8| {
-            1_u16
-                .checked_shl(u32::from(depth))
-                .map_or(u16::MAX, |top| top.saturating_sub(1))
-        };
-        let scale = most(self.depth).checked_div(most(self.bits)).unwrap_or(1);
-        let matted = self
-            .whole
-            .as_ref()
-            .filter(|whole| whole.premultiplied)
-            .and(skipped);
-        let mut taken = |row: &[u8]| -> Result<(), PdfError> {
-            unpack(row, bits, (channels, skipped), &mut values);
-            if let Some(alpha) = matted {
-                unmatted(row, bits, (channels, alpha), &mut values);
-            }
-            if scale > 1 {
-                for value in &mut values {
-                    *value = value.saturating_mul(scale);
-                }
-            }
-            match (shrink.as_mut(), weighted) {
-                (Some(resizing), Some(alpha)) => {
-                    let count = channels.saturating_add(1);
-                    let pixels = opaque.chunks_mut(count).zip(values.chunks(channels.max(1)));
-                    for (column, (pixel, colour)) in pixels.enumerate() {
-                        let at = column.saturating_mul(count).saturating_add(alpha);
-                        for (slot, value) in pixel.iter_mut().zip(colour) {
-                            *slot = *value;
-                        }
-                        if let Some(last) = pixel.last_mut() {
-                            *last = level(sample(row, at, bits), bits);
-                        }
-                    }
-                    resizing.add(&opaque, &mut |made: &[u16]| {
-                        let pixels = colours.chunks_mut(channels.max(1)).zip(made.chunks(count));
-                        for (pixel, weighed) in pixels {
-                            for (slot, value) in pixel.iter_mut().zip(weighed) {
-                                *slot = *value;
-                            }
-                        }
-                        each(&colours)
-                    })?;
-                }
-                (Some(resizing), None) => resizing.add(&values, &mut *each)?,
-                (None, _) => each(&values)?,
-            }
-            told(given)
-        };
-        let mut raw = Vec::new();
-        for _ in 0..height {
-            read(&mut raw)?;
-            taken(&raw)?;
-        }
-        Ok(())
     }
 }
 
@@ -1367,18 +1367,16 @@ pub(super) fn stride(columns: u32, channels: usize, bits: u8) -> Option<usize> {
 /// `count` zeros, within the decoded limit and the room of `objects`.
 pub(super) fn zeroed<T>(objects: Objects<'_>, count: usize) -> Result<Vec<T>, PdfError>
 where
-    T: Clone + Default,
+    T: Copy + Default,
 {
-    let limit = || PdfError::new(ErrorCode::LimitExceeded, objects.operation());
     let bytes = count.saturating_mul(size_of::<T>());
     let length = u64::try_from(bytes).unwrap_or(u64::MAX);
     if length > objects.decoded_limit() {
-        return Err(limit());
+        return Err(PdfError::new(ErrorCode::LimitExceeded, objects.operation()));
     }
     objects.fits_room(length)?;
     let mut made = Vec::new();
-    made.try_reserve_exact(count).map_err(|_error| limit())?;
-    made.resize(count, T::default());
+    allocate::refill(&mut made, (count, T::default()), objects.operation())?;
     Ok(made)
 }
 
@@ -1406,8 +1404,16 @@ fn opacity(
     image: &Resolved,
     to: Option<[u32; 2]>,
 ) -> Result<Option<(Dictionary, Vec<u8>)>, PdfError> {
-    let job = run.job;
     let mut found = image::unpacked(run, image, false)?;
+    opaque(run.job, &mut found, to)
+}
+
+/// [`opacity`] of JPX data unpacked as `found` in `job`.
+pub(super) fn opaque(
+    job: &Job<'_>,
+    found: &mut Unpacked<'_>,
+    to: Option<[u32; 2]>,
+) -> Result<Option<(Dictionary, Vec<u8>)>, PdfError> {
     let Some(alpha) = found.alpha.filter(|_channel| found.opacity) else {
         return Ok(None);
     };
@@ -1416,8 +1422,8 @@ fn opacity(
     let size = u64::from(wide).saturating_mul(u64::from(high));
     job.fits(size)?;
     let mut mask = Vec::new();
-    mask.try_reserve_exact(usize::try_from(size).map_err(|_error| job.limit())?)
-        .map_err(|_error| job.limit())?;
+    let cells = usize::try_from(size).map_err(|_error| job.limit())?;
+    allocate::reserve(&mut mask, cells, job.objects.operation())?;
     let mut shrink = match to {
         Some(sized) => Some(Shrink::new(job.objects, (1, false), from, sized)?),
         None => None,

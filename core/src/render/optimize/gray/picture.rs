@@ -435,6 +435,15 @@ impl Tones {
         })
     }
 
+    /// The opacity of the pixel `column` of the row `raw` among 255; 255 without (7.4.9).
+    fn opacity(&self, raw: &[u8], column: usize) -> u16 {
+        self.alpha.map_or(255, |alpha| {
+            let count = self.components.saturating_add(1);
+            let at = column.saturating_mul(count).saturating_add(alpha);
+            level(sample(raw, at, self.bits), self.bits)
+        })
+    }
+
     /// The grey of the pixel `column` of the row `raw` as unfiltered data holds it, its colours
     /// in `values`, under `veil` where given, and whether its colour key masks it (11.6.5.3).
     fn pixel(
@@ -492,15 +501,6 @@ impl Tones {
             tone = u16::try_from(made).unwrap_or(u16::MAX);
         }
         Ok((fixed::byte(tone), masked))
-    }
-
-    /// The opacity of the pixel `column` of the row `raw` among 255; 255 without (7.4.9).
-    fn opacity(&self, raw: &[u8], column: usize) -> u16 {
-        self.alpha.map_or(255, |alpha| {
-            let count = self.components.saturating_add(1);
-            let at = column.saturating_mul(count).saturating_add(alpha);
-            level(sample(raw, at, self.bits), self.bits)
-        })
     }
 
     /// Turns the row `raw` as unfiltered data holds it into a grey sample a pixel in `out`, one
