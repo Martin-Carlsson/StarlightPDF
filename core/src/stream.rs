@@ -115,6 +115,8 @@ impl Input for Feeder<'_> {
         if offset < self.end {
             return Err(PdfError::new(ErrorCode::Malformed, operation));
         }
+        let passed = self.data.pass(offset.saturating_sub(self.end))?;
+        self.end = self.end.saturating_add(passed);
         let mut scratch = [0; STEP];
         while self.end < offset {
             let wanted = usize::try_from(offset.saturating_sub(self.end)).unwrap_or(STEP);
