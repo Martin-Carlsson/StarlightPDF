@@ -1,11 +1,13 @@
 //! Inline images (ISO 32000-2:2020, 8.9.7).
 
+use alloc::sync::Arc;
+
 use crate::overlay::Object;
 use crate::pull::Pull;
 use crate::render::data::{self, Category};
 use crate::render::interpret::{Run, content};
 use crate::render::job::Job;
-use crate::render::{colour, image};
+use crate::render::{allocate, colour, image};
 use crate::stream::Feeder;
 use crate::syntax::{Reader, is_regular, is_white_space};
 use crate::{ErrorCode, PdfError};
@@ -23,7 +25,7 @@ const PLAUSIBLE: usize = 64;
 const WINDOW: usize = 256;
 
 /// What [`taken`] gives.
-type Taken = (Object, Vec<u8>, Option<Vec<u8>>);
+type Taken = (Object, Arc<[u8]>, Option<Vec<u8>>);
 
 /// What [`read`] gives an inline image.
 type Take<'take> = dyn FnMut(&mut Run<'_, '_>, &Object, &mut dyn Pull, bool, Option<&[u8]>) -> Result<(), PdfError>
@@ -193,7 +195,7 @@ pub(crate) fn pass(
 }
 
 /// Takes the image after `BI` as [`read`] does, its data whole, without a colour space that
-/// cannot be read.
+/// cannot be read: held, as it grows and once copied, beside all else held.
 pub(crate) fn taken(
     run: &mut Run<'_, '_>,
     operations: &mut content::Operations<'_>,
@@ -205,15 +207,25 @@ pub(crate) fn taken(
         &mut |reading, dictionary, data, _known, named| {
             let job = reading.job;
             let (mut held, mut buffer) = (Vec::new(), [0; WINDOW]);
+            let wide = |count: usize| u64::try_from(count).unwrap_or(u64::MAX);
             loop {
                 let count = data.pull(&mut buffer)?;
                 if count == 0 {
                     break;
                 }
-                job.reserve(u64::try_from(held.len().saturating_add(count)).unwrap_or(u64::MAX))?;
+                let length = held.len().saturating_add(count);
+                if length > held.capacity() {
+                    let grown = held.capacity().saturating_mul(2).max(length);
+                    job.fits(wide(grown))?;
+                    let extra = grown.saturating_sub(held.len());
+                    allocate::reserve(&mut held, extra, job.objects.operation())?;
+                }
                 held.extend_from_slice(buffer.get(..count).unwrap_or_default());
             }
-            found = Some((dictionary.clone(), held, named.map(<[u8]>::to_vec)));
+            // The copy beside it.
+            job.fits(wide(held.len().saturating_add(held.capacity())))?;
+            let whole = Arc::from(held);
+            found = Some((dictionary.clone(), whole, named.map(<[u8]>::to_vec)));
             Ok(())
         },
     )?;
