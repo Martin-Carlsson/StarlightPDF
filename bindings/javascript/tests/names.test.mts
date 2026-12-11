@@ -1,6 +1,8 @@
 // Enum values by name.
-import { deepEqual } from "node:assert/strict";
+import { deepEqual, ok } from "node:assert/strict";
+import { join } from "node:path";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
 import { corpus, installed } from "./harness.mts";
 
 test("an unknown name throws TypeError", async () => {
@@ -19,4 +21,16 @@ test("an unknown name throws TypeError", async () => {
     await kind(document.save(await api.Sink.inMemory(), null, { mode: "rewrite" })),
   ];
   deepEqual(kinds, ["TypeError", "TypeError"]);
+});
+
+test("an operation name the core only inherits throws TypeError", async () => {
+  const { pkg } = await installed();
+  const core: { perform(name: string, arg: unknown): unknown } = await import(pathToFileURL(join(pkg, "core.js")).href);
+  let thrown: unknown;
+  try {
+    core.perform("constructor", null);
+  } catch (error) {
+    thrown = error;
+  }
+  ok(thrown instanceof TypeError, String(thrown));
 });
