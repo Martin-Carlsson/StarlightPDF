@@ -1,6 +1,6 @@
 //! Typed entries, resources and stream data (ISO 32000-2:2020, 7.3, 7.4, 7.8.3).
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::{Rc, Weak};
 use core::cell::{OnceCell, RefCell};
 use core::ops::Deref;
@@ -59,6 +59,12 @@ const GROWN: u64 = 0x10_0000;
 
 /// Bytes read at a time.
 const STEP: usize = 4096;
+
+/// The most numbers of streams known to open as content.
+const OPENED: usize = 4096;
+
+/// The most entries of a category of resources searched in order; more are indexed by name.
+const SEARCHED: usize = 32;
 
 /// A category of resources (7.8.3).
 #[derive(Clone, Copy)]
@@ -145,6 +151,9 @@ pub(crate) struct Scope {
     pub chained: OnceCell<Vec<(ObjectId, usize)>>,
     /// Fonts given directly, by name, so that each is read once.
     pub fonts: RefCell<Vec<(Vec<u8>, Rc<Font>)>>,
+    /// Per category of more than [`SEARCHED`] entries, their places in the order of their
+    /// names, the first of a name first; once built.
+    pub indexes: [OnceCell<Rc<[u32]>>; 7],
     /// The resource dictionary.
     pub resources: Resolved,
 }
@@ -195,11 +204,20 @@ pub(crate) type Reopen<'data> = dyn Fn() -> Result<Box<dyn Pull + 'data>, PdfErr
 pub(crate) struct Streams {
     /// Their data.
     held: BTreeMap<u32, Rc<[u8]>>,
+    /// Streams of any size that opened as content.
+    opened: BTreeSet<u32>,
     /// The bytes held.
     size: usize,
     /// Larger streams held whole for the passes after the first, kept while there is room; none
     /// where there was no room.
     whole: Yielding<BTreeMap<u32, Option<Rc<Bytes>>>>,
+}
+
+impl Streams {
+    /// Whether the stream `number` opened as content.
+    pub(crate) fn opened(&self, number: u32) -> bool {
+        self.opened.contains(&number)
+    }
 }
 
 impl AsRef<[u8]> for Bytes {
@@ -394,6 +412,7 @@ impl Scope {
             categories: <[OnceCell<Resolved>; 7]>::default(),
             chained: OnceCell::new(),
             fonts: RefCell::default(),
+            indexes: <[OnceCell<Rc<[u32]>>; 7]>::default(),
             resources,
         }
     }
@@ -498,6 +517,19 @@ pub(crate) const fn pairs(value: &Object) -> Option<&Dictionary> {
         | Object::Reference(_)
         | Object::String(_) => None,
     }
+}
+
+/// The data of `stream` as content, whose data must not end at an image filter, its bytes
+/// counted as work; a new reader at each call.
+pub(crate) fn content<'doc>(
+    job: &Job<'doc>,
+    stream: &Resolved,
+) -> Result<Box<dyn Pull + 'doc>, PdfError> {
+    let found = coded(job, stream)?;
+    if found.image.is_some() {
+        return Err(job.objects.malformed());
+    }
+    Ok(found.data)
 }
 
 /// The data of `stream` up to an image filter, with that filter, its bytes counted as work; a
@@ -642,6 +674,52 @@ pub(crate) fn matrix(job: &Job<'_>, owner: &Object, key: &[u8]) -> Result<Matrix
     Ok(numbers(job, owner, key)?.map_or_else(Matrix::identity, |terms| Matrix { terms }))
 }
 
+/// The index of the category `category` of `scope`, its `entries`: built once, sorted stably by
+/// name, its work charged and its bytes lent.
+fn indexed(
+    job: &Job<'_>,
+    scope: &Scope,
+    category: Category,
+    entries: &[(Vec<u8>, Object)],
+) -> Result<Rc<[u32]>, PdfError> {
+    let [
+        spaces,
+        states,
+        fonts,
+        patterns,
+        properties,
+        shadings,
+        xobjects,
+    ] = scope.indexes.each_ref();
+    let cell = match category {
+        Category::ColorSpace => spaces,
+        Category::ExtGState => states,
+        Category::Font => fonts,
+        Category::Pattern => patterns,
+        Category::Properties => properties,
+        Category::Shading => shadings,
+        Category::XObject => xobjects,
+    };
+    if let Some(found) = cell.get() {
+        return Ok(Rc::clone(found));
+    }
+    let count = entries.len();
+    let bytes = wide(count).saturating_mul(4);
+    job.fits(bytes)?;
+    let compared = wide(count).saturating_mul(u64::from(count.ilog2()).saturating_add(1));
+    job.spend(compared)?;
+    let mut places: Vec<u32> = (0..u32::try_from(count).map_err(|_error| job.limit())?).collect();
+    let name = |place: &u32| {
+        entries
+            .get(usize::try_from(*place).unwrap_or(usize::MAX))
+            .map_or(&[][..], |pair| pair.0.as_slice())
+    };
+    places.sort_by(|first, second| name(first).cmp(name(second)));
+    let made: Rc<[u32]> = Rc::from(places);
+    job.lend(&made, bytes)?;
+    Ok(Rc::clone(cell.get_or_init(|| made)))
+}
+
 /// The resource `name` of `category`; `None` when missing.
 pub(crate) fn named(
     job: &Job<'_>,
@@ -651,8 +729,25 @@ pub(crate) fn named(
 ) -> Result<Option<Resolved>, PdfError> {
     let held = listed(job, scope, category)?;
     let entries = pairs(&held.value).map_or(&[][..], Vec::as_slice);
-    job.spend(wide(entries.len()))?;
-    let Some(listed) = entries.iter().find(|listed| listed.0 == name) else {
+    let pair = if entries.len() > SEARCHED {
+        let index = indexed(job, scope, category, entries)?;
+        // A comparison per halving.
+        job.spend(u64::from(entries.len().ilog2()).saturating_add(1))?;
+        let key = |place: &u32| {
+            entries
+                .get(usize::try_from(*place).unwrap_or(usize::MAX))
+                .map_or(&[][..], |pair| pair.0.as_slice())
+        };
+        let at = index.partition_point(|place| key(place) < name);
+        index
+            .get(at)
+            .and_then(|place| entries.get(usize::try_from(*place).ok()?))
+            .filter(|pair| pair.0 == name)
+    } else {
+        job.spend(wide(entries.len()))?;
+        entries.iter().find(|pair| pair.0 == name)
+    };
+    let Some(listed) = pair else {
         return Ok(None);
     };
     let found = if matches!(category, Category::ColorSpace) {
@@ -741,30 +836,31 @@ pub(crate) fn open<'doc>(
         job.spend(u64::try_from(held.len()).unwrap_or(u64::MAX))?;
         return Ok(Box::new(Held::new(Rc::clone(held))));
     }
-    let mut found = coded(job, stream)?;
-    if found.image.is_some() {
-        return Err(job.objects.malformed());
-    }
+    let mut data = content(job, stream)?;
     let Some(key) = number else {
         let lent = staged(job, stream, 0)?;
         return Ok(Box::new(Resumed {
             _lent: lent,
             head: Held::new(Vec::new()),
-            rest: found.data,
+            rest: data,
         }));
     };
-    let (bytes, ended) = match gathered(job, &mut found.data, job::STREAM, 0) {
+    if streams.opened.len() >= OPENED {
+        streams.opened.clear();
+    }
+    let _new: bool = streams.opened.insert(key);
+    let (bytes, ended) = match gathered(job, &mut data, job::STREAM, 0) {
         Ok(read) => read,
         // Damaged: read again, so its user keeps what comes before the damage, its stages counted.
         Err(error) if error.code() == ErrorCode::Malformed => {
             // The first reader goes before the second comes, and what it held is free again.
-            drop(found);
+            drop(data);
             job.recount()?;
             let lent = staged(job, stream, 0)?;
             return Ok(Box::new(Resumed {
                 _lent: lent,
                 head: Held::new(Vec::new()),
-                rest: coded(job, stream)?.data,
+                rest: content(job, stream)?,
             }));
         }
         Err(error) => return Err(error),
@@ -775,7 +871,7 @@ pub(crate) fn open<'doc>(
         return Ok(Box::new(Resumed {
             _lent: lent,
             head: Held::new(bytes),
-            rest: found.data,
+            rest: data,
         }));
     }
     // Each entry counts its bookkeeping too, so that many empty streams are bounded as well.
@@ -826,16 +922,10 @@ pub(crate) fn kept<'doc>(
             job.spend(wide(held.0.len()) >> 2_u32)?;
             return Ok(Box::new(Held::new(held)));
         }
-        Some(None) => return Ok(coded(job, stream)?.data),
+        Some(None) => return content(job, stream),
         None => {}
     }
-    let again = || {
-        let found = coded(job, stream)?;
-        if found.image.is_some() {
-            return Err(job.objects.malformed());
-        }
-        Ok(found.data)
-    };
+    let again = || content(job, stream);
     let read = all(job, &mut again()?, &again, (job.objects.decoded_limit(), 0));
     // Kept for the bands, given up when what comes later needs the room. Without room, or damaged,
     // it is read anew in every pass, so that its user keeps what comes before the damage.
@@ -853,18 +943,24 @@ pub(crate) fn kept<'doc>(
         // Small: read again is cheap, and recording it would cost as much.
         Ok(Err(small)) => return Ok(Box::new(Held::new(small))),
         Ok(Ok(held)) => Some(held),
-        // Damaged: read again in each pass, as small data is, recording nothing.
-        Err(error) if error.code() == ErrorCode::Malformed => return Ok(coded(job, stream)?.data),
-        Err(error) if error.code() == ErrorCode::LimitExceeded => None,
+        // Damaged or without room: read anew in each pass, not whole first.
+        Err(error)
+            if matches!(
+                error.code(),
+                ErrorCode::LimitExceeded | ErrorCode::Malformed
+            ) =>
+        {
+            None
+        }
         Err(error) => return Err(error),
     };
     streams.whole.offer(job);
     let _none: Option<Option<Rc<Bytes>>> =
         streams.whole.entries_mut().insert(number, entry.clone());
-    match entry {
-        Some(held) => Ok(Box::new(Held::new(held))),
-        None => Ok(coded(job, stream)?.data),
-    }
+    entry.map_or_else(
+        || content(job, stream),
+        |held| Ok(Box::new(Held::new(held))),
+    )
 }
 
 /// The colour space `value`, followed through references; a stored array too long for one is

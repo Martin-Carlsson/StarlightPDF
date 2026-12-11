@@ -208,6 +208,28 @@ impl Paint for Solid {
 }
 
 impl Clip {
+    /// This clip within `area` and `cover` too: `cover` itself where nothing masks it yet.
+    pub(crate) fn cut(
+        &self,
+        job: &Job<'_>,
+        area: Area,
+        cover: Plane<u8>,
+    ) -> Result<Self, PdfError> {
+        if self.mask.is_none() && self.area.intersect(area).intersect(cover.area) == cover.area {
+            return Ok(Self {
+                area: cover.area,
+                mask: Some(Rc::new(cover)),
+            });
+        }
+        self.within(
+            job,
+            Shape {
+                area,
+                cover: Some(&cover),
+            },
+        )
+    }
+
     /// This clip within `shape` too.
     pub(crate) fn within(&self, job: &Job<'_>, shape: Shape<'_>) -> Result<Self, PdfError> {
         let area = self.area.intersect(shape.area);

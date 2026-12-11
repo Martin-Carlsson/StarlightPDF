@@ -582,11 +582,7 @@ fn begun<'doc>(job: &Job<'doc>, item: Object) -> Result<Option<Box<dyn Pull + 'd
     if matches!(*stream.value(), Object::Null) {
         return Ok(None);
     }
-    let opened = data::coded(job, &stream)?;
-    if opened.image.is_some() {
-        return Err(job.objects.malformed());
-    }
-    Ok(Some(opened.data))
+    data::content(job, &stream).map(Some)
 }
 
 /// `bytes`, given up the room past them where it is more than they take: so one dropped holds

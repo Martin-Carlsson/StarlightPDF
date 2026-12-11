@@ -21,6 +21,7 @@ use crate::render::data::{self, Category, Resolved, Scope};
 use crate::render::fixed::Fixed;
 use crate::render::geometry::{Area, Matrix, Point};
 use crate::render::job::{self, Job};
+use crate::render::lent::Yielding;
 use crate::render::path::Path;
 use crate::render::plane::Plane;
 use crate::render::surface::{Clip, Group, Shape, Surface};
@@ -32,9 +33,16 @@ const OPERANDS_LENT: usize = 0x4000;
 /// The most numbers of streams within others held.
 const SERIALS: usize = 4096;
 
+/// The most scopes of resources kept for reuse.
+const SCOPES: usize = 64;
+
 /// What numbers a stream begun within another: the number of that one, where in it the operator
 /// that began it begins, and its object's number and generation.
 type Begun = (u64, u64, u32, u16);
+
+/// What a scope of resources is kept by: their object's number and generation, or else, with
+/// `true`, those of the stream that holds them.
+type Scoped = (u32, u16, bool);
 
 /// What a render keeps across passes and bands.
 #[derive(Default)]
@@ -51,6 +59,8 @@ pub(crate) struct Caches<'doc> {
     pub knocks: text::Knocks,
     /// Visibility of optional content.
     pub layers: layers::Layers,
+    /// The scopes of resources of content within other content, kept for reuse.
+    pub scopes: Yielding<BTreeMap<Scoped, Rc<Scope>>>,
     /// The numbers of streams begun within others, the same in every pass.
     pub serials: BTreeMap<Begun, u64>,
     /// Colour spaces.
@@ -169,13 +179,7 @@ fn clipped(run: &Run<'_, '_>, bounds: [Fixed; 4]) -> Result<Clip, PdfError> {
         return run.state.clip.within(job, Shape { area, cover: None });
     }
     let cover = rectangle(run, &matrix, bounds, area)?;
-    run.state.clip.within(
-        job,
-        Shape {
-            area,
-            cover: Some(&cover),
-        },
-    )
+    run.state.clip.cut(job, area, cover)
 }
 
 /// Runs one stream's operations, passing over those malformed (7.8.2).
@@ -262,10 +266,10 @@ pub(crate) fn nested(run: &mut Run<'_, '_>, content: &Content) -> Result<(), Pdf
             .is_empty()
     {
         // What cannot be opened fails in every band, as in the pass without pixels.
-        return match data::coded(job, &content.stream)?.image {
-            Some(_) => Err(job.objects.malformed()),
-            None => Ok(()),
-        };
+        if id.is_some_and(|found| run.caches.streams.opened(found.number)) {
+            return Ok(());
+        }
+        return data::content(job, &content.stream).map(|_data| ());
     }
     let opened = data::open(job, &mut run.caches.streams, &content.stream)?;
     // An annotation's has no parent.
@@ -283,7 +287,7 @@ pub(crate) fn nested(run: &mut Run<'_, '_>, content: &Content) -> Result<(), Pdf
     if let Some(resources) = content.resources.as_ref()
         && !resources.same(&run.scope.resources)
     {
-        run.scope = Rc::new(Scope::new(resources.clone()));
+        run.scope = scoped(job, run.caches, resources, id);
     }
     run.depth = run.depth.saturating_add(1);
     run.active.extend(id.map(|found| (found, content.clause)));
@@ -428,6 +432,34 @@ pub(crate) fn rectangle(
     }
     path.close(job)?;
     path.fill(job, coverage::Rule::NonZero, area)
+}
+
+/// The scope of `resources`, those of the stream `owner`: kept for reuse where either has a number.
+fn scoped<'doc>(
+    job: &Job<'doc>,
+    caches: &mut Caches<'doc>,
+    resources: &Resolved,
+    owner: Option<ObjectId>,
+) -> Rc<Scope> {
+    let key = match (resources.id(), owner) {
+        (Some(found), _) => Some((found.number, found.generation, false)),
+        (None, Some(found)) => Some((found.number, found.generation, true)),
+        (None, None) => None,
+    };
+    let Some(scoped) = key else {
+        return Rc::new(Scope::new(resources.clone()));
+    };
+    if let Some(known) = caches.scopes.entries().get(&scoped) {
+        return Rc::clone(known);
+    }
+    let made = Rc::new(Scope::new(resources.clone()));
+    caches.scopes.offer(job);
+    let mut kept = caches.scopes.entries_mut();
+    if kept.len() >= SCOPES {
+        kept.clear();
+    }
+    let _none: Option<Rc<Scope>> = kept.insert(scoped, Rc::clone(&made));
+    made
 }
 
 /// Sets the colours content begins with.
