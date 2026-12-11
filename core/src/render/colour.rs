@@ -141,8 +141,9 @@ type Profiles = BTreeMap<(u32, usize), Option<Rc<icc::Profile>>>;
 pub(crate) struct Spaces {
     /// Gamma curves, by the bits of gamma.
     curves: Yielding<BTreeMap<i64, Rc<cie::Curve>>>,
-    /// Tint transformations.
-    functions: Yielding<BTreeMap<u32, Rc<Function>>>,
+    /// Tint transformations and shadings' functions, by the number of the function, or of the
+    /// shading whose function it is (`true`).
+    functions: Yielding<BTreeMap<(u32, bool), Rc<Function>>>,
     /// The bytes the caches hold, reset as they give way.
     held: Yielding<Held>,
     /// Keeping as Gray's caches do: an entry larger than [`CACHE`] alone stays as smaller ones
@@ -426,7 +427,7 @@ impl Resolver<'_, '_> {
             let base = data::space(job, items.get(2).ok_or_else(broken)?)?;
             let alternate = self.space(&base, depth.saturating_add(1), substitute)?;
             let value = data::resolve(job, items.get(3).ok_or_else(broken)?)?;
-            let tint = self.spaces.function(job, &value)?;
+            let tint = self.spaces.tint(job, &value)?;
             let fits = tint.inputs() <= count && tint.outputs() >= alternate.components();
             if !fits || alternate.indexed {
                 return Err(broken());
@@ -789,25 +790,50 @@ impl Spaces {
         self.kept.as_deref().and_then(&get).or_else(|| get(self))
     }
 
-    /// The tint transformation `value`.
-    fn function(&mut self, job: &Job<'_>, value: &Resolved) -> Result<Rc<Function>, PdfError> {
-        let key = value.id().map(|id| id.number);
-        if let Some(found) = key.and_then(|number| {
-            self.found(|spaces| spaces.functions.entries().get(&number).cloned())
-        }) {
+    /// The function `value`, kept as `key`.
+    fn function(
+        &mut self,
+        job: &Job<'_>,
+        value: &Resolved,
+        key: Option<(u32, bool)>,
+    ) -> Result<Rc<Function>, PdfError> {
+        if let Some(found) = key
+            .and_then(|known| self.found(|spaces| spaces.functions.entries().get(&known).cloned()))
+        {
             return Ok(found);
         }
         let made = Function::read(job, value)?;
         job.lend(&made, made.bytes())?;
-        if let Some(number) = key {
+        if let Some(known) = key {
             self.make_room(job, made.bytes());
             self.functions.offer(job);
-            let _none: Option<Rc<Function>> = self
-                .functions
-                .entries_mut()
-                .insert(number, Rc::clone(&made));
+            let _none: Option<Rc<Function>> =
+                self.functions.entries_mut().insert(known, Rc::clone(&made));
         }
         Ok(made)
+    }
+
+    /// The `Function` of the shading `shading`; none without one (8.7.4.5.1).
+    pub(crate) fn shading_function(
+        &mut self,
+        job: &Job<'_>,
+        shading: &Resolved,
+    ) -> Result<Option<Rc<Function>>, PdfError> {
+        let value = data::entry(job, shading.value(), b"Function")?;
+        if matches!(*value.value(), Object::Null) {
+            return Ok(None);
+        }
+        let key = value
+            .id()
+            .map(|id| (id.number, false))
+            .or_else(|| shading.id().map(|id| (id.number, true)));
+        self.function(job, &value, key).map(Some)
+    }
+
+    /// The tint transformation `value`.
+    fn tint(&mut self, job: &Job<'_>, value: &Resolved) -> Result<Rc<Function>, PdfError> {
+        let key = value.id().map(|id| (id.number, false));
+        self.function(job, value, key)
     }
 
     /// Has the caches kept keep what these read but they hold, as their job ends: they count it
