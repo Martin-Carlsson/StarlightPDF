@@ -2329,11 +2329,7 @@ impl<'store> Objects<'store> {
         number: u32,
         resumes: Option<&Resumes<'store>>,
     ) -> Result<Reader<Feeder<'store>>, PdfError> {
-        let kept = match self.unpacked(entry.stream) {
-            None if self.bounds.is_none() => self.unpack_whole(entry.stream)?,
-            other => other,
-        };
-        if let Some(found) = kept {
+        if let Some(found) = self.unpacked(entry.stream) {
             let index = usize::try_from(entry.index).unwrap_or(usize::MAX);
             let start = match found.members.get(index) {
                 Some(&(member, offset)) if member == number => found
@@ -2946,70 +2942,9 @@ impl<'store> Objects<'store> {
         Ok(Box::new(Numbered { data, number }))
     }
 
-    /// Object stream `number` decoded whole and kept, outside bounded operations, where it fits
-    /// beside what the store keeps for page lookups, so that reading its members in turn decodes it
-    /// once; `None` where it does not fit or reads with an error, which reading its member alone
-    /// then gives (ISO 32000-2:2020, 7.5.7).
-    fn unpack_whole(self, number: u32) -> Result<Option<Arc<Unpacked>>, PdfError> {
-        if self.scanned.is_some() {
-            return Ok(None);
-        }
-        let most = self.lookups_most().saturating_sub(self.section_bytes());
-        let read = || -> Result<Option<Unpacked>, PdfError> {
-            let (mut stored, dictionary) = self.container(number)?;
-            let mut bytes = Vec::new();
-            let mut buffer = [0; 4096];
-            loop {
-                let count = stored.pull(&mut buffer)?;
-                let Some(part) = buffer.get(..count).filter(|part| !part.is_empty()) else {
-                    break;
-                };
-                if bytes.len().saturating_add(count) > most {
-                    return Ok(None);
-                }
-                bytes.extend_from_slice(part);
-            }
-            let data: Arc<[u8]> = bytes.into();
-            let held = Box::new(Held::new(Arc::clone(&data)));
-            let Some((first, members)) =
-                object_stream::members(self, held, dictionary, data.len())?
-            else {
-                return Ok(None);
-            };
-            Ok(
-                (unpacked_bytes(data.len(), members.len()) <= most).then_some(Unpacked {
-                    data,
-                    dictionary,
-                    first,
-                    members,
-                    number,
-                    rebuilt: self.store.is_rebuilt(),
-                }),
-            )
-        };
-        let decoded = match read() {
-            Ok(found) => found,
-            Err(error) if matches!(error.code(), ErrorCode::Cancelled | ErrorCode::Io) => {
-                return Err(error);
-            }
-            Err(_) => None,
-        };
-        let Some(found) = decoded.map(Arc::new) else {
-            return Ok(None);
-        };
-        self.store
-            .unpacked
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push_back(Arc::clone(&found));
-        self.fit_unpacked();
-        Ok(Some(found))
-    }
-
-    /// Object stream `number` as the store keeps it decoded, for page lookups and outside bounded
-    /// operations, now the last used.
+    /// Object stream `number` as the store keeps it decoded, for page lookups, now the last used.
     fn unpacked(self, number: u32) -> Option<Arc<Unpacked>> {
-        if self.bounds.is_some_and(|bounds| !bounds.unpacking) {
+        if !self.bounds.is_some_and(|bounds| bounds.unpacking) {
             return None;
         }
         let rebuilt = self.store.is_rebuilt();
