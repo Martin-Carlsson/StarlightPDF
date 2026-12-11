@@ -413,7 +413,9 @@ stop_is() {
   [ "${code}" -eq "$1" ] || good=0
 }
 # stop_with WANT SESSION TASK...: stop_is on Stop hook input with those background
-# tasks; a TASK is a subagent status, or a whole entry when it starts with "{".
+# tasks and transcript_path $transcript if set; a TASK is a subagent status, or a
+# whole entry when it starts with "{".
+transcript=
 stop_with() {
   want=$1
   sid=$2
@@ -426,7 +428,9 @@ stop_with() {
     esac
     list="${list:+${list},}${item}"
   done
-  stop_is "${want}" "{\"hook_event_name\":\"Stop\",\"session_id\":\"${sid}\",\"stop_hook_active\":false,\"background_tasks\":[${list}]}"
+  path=
+  if [ -n "${transcript}" ]; then path="\"transcript_path\":\"${transcript}\","; fi
+  stop_is "${want}" "{\"hook_event_name\":\"Stop\",\"session_id\":\"${sid}\",${path}\"stop_hook_active\":false,\"background_tasks\":[${list}]}"
 }
 failing='status: working\ncheck: false\n'
 
@@ -456,6 +460,60 @@ good=1
 stop_with 0 s1 running
 stop_with 2 s2
 expect -n "subagent from an ended session does not count" test "${good}" -eq 1
+
+# Subagent transcripts, nested or not: <session>/subagents/agent-*.jsonl.
+transcript="${tmp}/t/S.jsonl"
+agents="${tmp}/t/S/subagents"
+mkdir -p "${agents}"
+# started ID: the line logged when background command ID starts.
+started() {
+  printf '{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_1","type":"tool_result","content":"Command running in background with ID: %s. Output is being written to: /private/tmp/x/S/tasks/%s.output. You will be notified when it completes"}]}}\n' "$1" "$1"
+}
+# entry STATUS: the recorded shell entry.
+entry() {
+  printf '{"id":"bm65ui4g5","type":"shell","status":"%s","description":"Sleep for 100 seconds in background","command":"sleep 100"}' "$1"
+}
+running=$(entry running)
+started x7k2m9q1z >"${transcript}"
+started bm65ui4g5 >"${agents}/agent-afaec8e9ec510e089.jsonl"
+
+reset "${failing}"
+good=1
+stop_with 0 S "${running}"
+[ ! -e "${dir}/refusals" ] || good=0
+expect -n "stop passes while a subagent command runs" test "${good}" -eq 1
+
+# The parent's file sorts first.
+rm "${agents}/agent-afaec8e9ec510e089.jsonl"
+echo '{"type":"assistant"}' >"${agents}/agent-a0c1d2e3f4a5b6c7d.jsonl"
+started bm65ui4g5 >"${agents}/agent-b8e9f0a1b2c3d4e5f.jsonl"
+reset "${failing}"
+good=1
+stop_with 0 S "${running}"
+[ ! -e "${dir}/refusals" ] || good=0
+expect -n "stop passes while a nested subagent command runs" test "${good}" -eq 1
+
+started x7k2m9q1z >"${transcript}"
+started bm65ui4g5 >>"${transcript}"
+started p3n8v5r2w >"${agents}/agent-b8e9f0a1b2c3d4e5f.jsonl"
+reset "${failing}"
+good=1
+stop_with 2 S "${running}"
+grep -qx 1 "${dir}/refusals" || good=0
+expect -n "stop refused while only a main session command runs" test "${good}" -eq 1
+
+started x7k2m9q1z >"${transcript}"
+started bm65ui4g5 >"${agents}/agent-b8e9f0a1b2c3d4e5f.jsonl"
+reset "${failing}"
+good=1
+stop_with 2 S
+for s in completed pending failed killed; do
+  e=$(entry "${s}")
+  stop_with 2 S "${e}"
+done
+grep -qx 5 "${dir}/refusals" || good=0
+expect -n "stop refused once a subagent command ends" test "${good}" -eq 1
+transcript=
 
 # Check mode.
 reset 'status: working\ncheck: true\ncheck: false\ncheck: test -f marker\n'
