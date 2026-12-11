@@ -139,9 +139,7 @@ FILES: dict[str, list[str | bytes]] = {
         page("10 10", " ".join(f"/F{i} {8 + i} 0 R" for i in range(len(REREAD)))),
         stream(
             "<< ",
-            b"BT "
-            + b" ".join(f"/F{i % 4} 1 Tf".encode() for i in range(28))
-            + b" ET",
+            b"BT " + b" ".join(f"/F{i % 4} 1 Tf".encode() for i in range(28)) + b" ET",
         ),
         *cid_font("/Identity"),
         *(
