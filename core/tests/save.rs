@@ -25,6 +25,8 @@ use starlightpdf::input::{BytesSourceOptions, FileSourceOptions, Source};
 use starlightpdf::metadata::SetInfoDictionaryOptions;
 use starlightpdf::output::{Append, AppendSinkOptions, FileSinkOptions, MemorySinkOptions, Sink};
 use starlightpdf::progress::Progress;
+#[cfg(feature = "rendering")]
+use starlightpdf::rendering::ColorSpace;
 use starlightpdf::{ErrorCode, PdfError};
 
 /// The corpus directory.
@@ -1299,7 +1301,7 @@ fn a_repeated_key_keeps_its_last_value() -> Result<(), String> {
 fn a_mesh_greyed_along_a_line_names_its_function_once() -> Result<(), String> {
     let document = open(&corpus("optimize/gray-mesh-line-null.pdf"))?;
     let mut options = SaveOptions::default();
-    options.color_space = Some(starlightpdf::rendering::ColorSpace::Gray);
+    options.color_space = Some(ColorSpace::Gray);
     let sink = Sink::in_memory(&MemorySinkOptions::default()).map_err(|error| failure(&error))?;
     let _report = document
         .save(&sink, None, &options)
@@ -1319,14 +1321,14 @@ fn a_mesh_greyed_along_a_line_names_its_function_once() -> Result<(), String> {
 }
 
 /// A Gray save at 16 pixels an inch of an RGB image of 64 x 64 drawn over 1 in on 2 pages, the
-/// second under a CalRGB `DefaultRGB`, writes each image it holds, the one that page draws grey
+/// second under a `CalRGB` `DefaultRGB`, writes each image it holds, the one that page draws grey
 /// otherwise too, at 16 x 16 (ISO 32000-2:2020, 8.6.5.6, 8.9.5.1, 10.4.2.2).
 #[cfg(feature = "rendering")]
 #[test]
 fn every_grey_image_is_downsampled() -> Result<(), String> {
     let document = open(&corpus("optimize/images-gray-copy.pdf"))?;
     let mut options = SaveOptions::default();
-    options.color_space = Some(starlightpdf::rendering::ColorSpace::Gray);
+    options.color_space = Some(ColorSpace::Gray);
     options.image_resolution = Some(16);
     let sink = Sink::in_memory(&MemorySinkOptions::default()).map_err(|error| failure(&error))?;
     let _report = document

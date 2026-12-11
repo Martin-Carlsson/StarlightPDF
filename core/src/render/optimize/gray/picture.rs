@@ -26,7 +26,7 @@ use crate::render::optimize::gray::{
 use crate::render::optimize::images::device_name;
 use crate::render::optimize::resample::{
     Coding, JPEG_SIDE, Resampled, Shrink, Source, cheapest, coder, fewest, jpeg_quality, level,
-    sample, soft, stride, zeroed,
+    sample, soft, stride, taken, zeroed,
 };
 use crate::store::Objects;
 use crate::stream;
@@ -978,8 +978,7 @@ fn rekeyed<'run>(
     let listed = listing(key);
     let beside = listed.iter().find(|pair| pair.0 == made.coding);
     let most = first.map_or(u64::MAX, |length| {
-        let taken = length.saturating_add(digits(length));
-        taken.saturating_add(beside.map_or(0, |pair| pair.1))
+        taken(length, beside.map_or(0, |pair| pair.1))
     });
     let shape = (made.components, made.depth, made.cut);
     let (to, given) = (made.to, (made.objects, made.progress));
@@ -1518,9 +1517,7 @@ fn matted(
 fn cost(entries: &Dictionary, length: u64) -> u64 {
     let mut text = String::new();
     Object::Dictionary(entries.clone()).syntax(&mut text);
-    size(text.len())
-        .saturating_add(digits(length))
-        .saturating_add(length)
+    taken(length, size(text.len()))
 }
 
 /// The fewest bytes the samples of 8 bits of an image of `sides`, cut after `held` pixels where

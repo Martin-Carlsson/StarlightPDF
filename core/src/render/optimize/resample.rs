@@ -26,7 +26,7 @@ use crate::render::optimize::walk::within;
 use crate::render::output::{Baseline, Format as _, quality};
 use crate::store::Objects;
 use crate::stream::{as_stored, staged};
-use crate::writer::{CHUNK, FLATE, Make, digits, report, size};
+use crate::writer::{CHUNK, FLATE, Make, RATIO, digits, report, size};
 use crate::{ErrorCode, PdfError};
 
 /// The most pixels of a side of a JPEG (ITU-T T.81, B.2.2).
@@ -732,10 +732,11 @@ impl Sampled<'_> {
     /// `objects`; told progress every [`PACE`] samples read.
     fn resampled(
         &self,
-        objects: Objects<'_>,
+        job: &Job<'_>,
         read: &mut dyn FnMut(&mut Vec<u8>) -> Result<(), PdfError>,
         each: &mut dyn FnMut(&[u16]) -> Result<(), PdfError>,
     ) -> Result<(), PdfError> {
+        let objects = job.objects;
         let mut read_count = 0_u64;
         let mut told = |count: usize| {
             read_count = read_count.saturating_add(size(count));
@@ -757,6 +758,7 @@ impl Sampled<'_> {
             .as_ref()
             .filter(|whole| whole.opacity && averaged)
             .and(skipped);
+        self.room(job, given, (skipped.is_some(), weighted.is_some()))?;
         let mut shrink = if self.to == self.from {
             None
         } else if weighted.is_some() {
@@ -833,6 +835,38 @@ impl Sampled<'_> {
             taken(&raw)?;
         }
         Ok(())
+    }
+
+    /// Fails unless its buffers fit together in `job`: a row read, its `given` values, those
+    /// weighted by opacity where `weighted`, and what resizes them, `alpha` beside its colours.
+    fn room(
+        &self,
+        job: &Job<'_>,
+        given: usize,
+        (alpha, weighted): (bool, bool),
+    ) -> Result<(), PdfError> {
+        let channels = usize::from(self.components);
+        let pixel = channels.saturating_add(usize::from(alpha));
+        let read = stride(self.from[0], pixel, self.bits).map_or(u64::MAX, size);
+        let weighing = if weighted {
+            let wide = u64::from(self.from[0]).saturating_mul(size(pixel));
+            let made = u64::from(self.to[0]).saturating_mul(size(channels));
+            wide.saturating_add(made).saturating_mul(2)
+        } else {
+            0
+        };
+        let resizing = if self.to == self.from {
+            0
+        } else {
+            Shrink::held(pixel, self.to[0], self.nearest)
+        };
+        job.fits(
+            size(given)
+                .saturating_mul(2)
+                .saturating_add(read)
+                .saturating_add(weighing)
+                .saturating_add(resizing),
+        )
     }
 }
 
@@ -925,6 +959,19 @@ impl Shrink {
         Ok(())
     }
 
+    /// The bytes one resizing rows to `columns` of `channels` samples holds: its sums and output
+    /// an output sample, and a source column an output column for the nearest sample.
+    fn held(channels: usize, columns: u32, nearest: bool) -> u64 {
+        let each = size_of::<u64>()
+            .saturating_add(size_of::<u16>())
+            .saturating_add(size_of::<u128>());
+        let samples = u64::from(columns).saturating_mul(size(channels));
+        let picked = if nearest { u64::from(columns) } else { 0 };
+        samples
+            .saturating_mul(size(each))
+            .saturating_add(picked.saturating_mul(size(size_of::<u32>())))
+    }
+
     /// Resizes rows of `channels` samples a pixel from `from` columns and rows to `to`, by the
     /// nearest sample when `nearest`, within the decoded limit of `objects`.
     pub(crate) fn new(
@@ -1015,7 +1062,7 @@ impl Source for Sampled<'_> {
                     index = index.saturating_add(1);
                     Ok(())
                 };
-                self.resampled(job.objects, &mut read, each)
+                self.resampled(job, &mut read, each)
             });
         }
         within(self.objects, &self.overlay, self.progress, |job| {
@@ -1033,7 +1080,7 @@ impl Source for Sampled<'_> {
                 }
                 Ok(())
             };
-            self.resampled(objects, &mut read, each)
+            self.resampled(job, &mut read, each)
         })
     }
 }
@@ -1304,7 +1351,7 @@ pub(super) fn sample(raw: &[u8], index: usize, bits: u32) -> u32 {
 /// bits at least standing for fewer than 4,096 bytes (7.4.4.2); as JPEG, none.
 pub(super) fn fewest(plain: u64, coding: Coding) -> u64 {
     match coding {
-        Coding::Flate | Coding::Sub | Coding::Up => plain.checked_div(1032).unwrap_or_default(),
+        Coding::Flate | Coding::Sub | Coding::Up => plain.checked_div(RATIO).unwrap_or_default(),
         Coding::Lzw => plain.checked_div(4096).unwrap_or_default(),
         Coding::Jpeg(_) => 0,
         Coding::Plain => plain,
@@ -1327,7 +1374,7 @@ pub(super) fn smaller(plain: u64, deflated: u64) -> bool {
 
 /// The bytes data `length` long takes written, its `Length` counted, `beside` those of its other
 /// entries.
-fn taken(length: u64, beside: u64) -> u64 {
+pub(super) fn taken(length: u64, beside: u64) -> u64 {
     length.saturating_add(digits(length)).saturating_add(beside)
 }
 

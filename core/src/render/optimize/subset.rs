@@ -17,7 +17,7 @@ use crate::pull::Pull;
 use crate::render::data;
 use crate::render::function::room;
 use crate::render::job::Job;
-use crate::render::optimize::resample::{Coding, Packed, SPOOL};
+use crate::render::optimize::resample::{Coding, Packed};
 use crate::render::optimize::walk::within;
 use crate::render::optimize::{counted, kept, readable};
 use crate::store::{Bounds, Objects, Store};
@@ -45,8 +45,7 @@ pub(crate) struct Subset {
     kept: RefCell<BTreeMap<u32, u32>>,
     /// Whether each program kept, by number, loses glyphs, decided once: its names and data agree.
     losing: RefCell<BTreeMap<u32, bool>>,
-    /// The programs that lose glyphs, by number, as written, while they fit [`SPOOL`] together,
-    /// until written.
+    /// The programs that lose glyphs, by number, as written, until written.
     made: RefCell<BTreeMap<u32, Made>>,
     /// Per program kept that content lists or shows, by number, the most bytes tagging its names
     /// adds and its subset's tag, once read.
@@ -76,6 +75,11 @@ impl Change for Subset {
         }
         let first = olds.first().map_or(0, |old| self.first(*old));
         let held = self.made.borrow_mut().remove(&first);
+        if let Some((_, ref bytes)) = held {
+            let holding = run.bounds.holding.get();
+            run.bounds
+                .set_holding(holding.saturating_sub(size(bytes.len())));
+        }
         let decided = self.losing.borrow().get(&first).copied();
         let made = match (decided, held) {
             (Some(false), _) => None,
@@ -131,19 +135,21 @@ impl Subset {
         let decided = if !shown || self.whole.iter().any(alike) {
             false
         } else if let Object::Stream(entries, data) = run.overlay.resolve(run.objects, id)? {
+            // Subset only where held, counted, until written: its names and data agree.
             let found = self.written(run, (&entries, &data), first)?;
-            let made = found.is_some();
-            // Held so as not to subset it again, while that is little.
-            if let Some((changed, bytes)) = found {
-                let mut held = self.made.borrow_mut();
-                let total = held
-                    .values()
-                    .fold(bytes.len(), |sum, pair| sum.saturating_add(pair.1.len()));
-                if total <= SPOOL && run.objects.fits_room(size(total)).is_ok() {
-                    let _before: Option<Made> = held.insert(first, (changed, Arc::from(bytes)));
+            found.is_some_and(|(changed, bytes)| {
+                let length = size(bytes.len());
+                let fits = run.objects.fits_room(length).is_ok();
+                if fits {
+                    let holding = run.bounds.holding.get();
+                    run.bounds.set_holding(holding.saturating_add(length));
+                    let _before: Option<Made> = self
+                        .made
+                        .borrow_mut()
+                        .insert(first, (changed, Arc::from(bytes)));
                 }
-            }
-            made
+                fits
+            })
         } else {
             false
         };
