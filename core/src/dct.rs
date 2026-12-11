@@ -6,8 +6,7 @@ mod idct;
 
 use alloc::rc::Rc;
 
-use crate::pull::{Buffered, Pull, number};
-use crate::render::room;
+use crate::pull::{Buffered, Pull, filled, number};
 use crate::{ErrorCode, PdfError};
 use entropy::{Coding, Part, Scan, Table};
 
@@ -408,9 +407,9 @@ impl Header {
         fits(bytes)?;
         for component in &mut self.components {
             let blocks = component.stride.saturating_mul(component.vertical);
-            component.blocks = filled(blocks, [0; 64])?;
+            component.blocks = filled(blocks, [0; 64], self.operation)?;
             let samples = component.across.saturating_mul(BLOCK.saturating_mul(BLOCK));
-            component.samples = filled(samples, 0)?;
+            component.samples = filled(samples, 0, self.operation)?;
         }
         Ok(bytes)
     }
@@ -822,14 +821,4 @@ impl<'data> Input<'data> {
 fn coefficients([first, last]: [usize; 2]) -> u64 {
     let [from, to] = [first, last].map(|at| u32::try_from(at).unwrap_or(u32::MAX));
     ALL.wrapping_shr(63_u32.saturating_sub(to)) & ALL.wrapping_shl(from)
-}
-
-/// `count` copies of `value`.
-fn filled<T>(count: usize, value: T) -> Result<Vec<T>, PdfError>
-where
-    T: Clone,
-{
-    let mut values = room(count)?;
-    values.resize(count, value);
-    Ok(values)
 }

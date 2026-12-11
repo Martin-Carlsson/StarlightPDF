@@ -2,7 +2,7 @@
 
 use core::ops::Deref;
 
-use crate::PdfError;
+use crate::{ErrorCode, PdfError};
 
 /// The read buffer's size.
 const BUFFER: usize = 0x1000;
@@ -151,9 +151,28 @@ pub(crate) fn fill(data: &mut dyn Pull, out: &mut [u8]) -> Result<usize, PdfErro
     Ok(filled)
 }
 
+/// `count` copies of `value`, failing as [`room`] does.
+pub(crate) fn filled<T>(count: usize, value: T, operation: &'static str) -> Result<Vec<T>, PdfError>
+where
+    T: Clone,
+{
+    let mut list = room(count, operation)?;
+    list.resize(count, value);
+    Ok(list)
+}
+
 /// The big-endian number in `bytes`.
 pub(crate) fn number(bytes: &[u8]) -> u32 {
     bytes.iter().fold(0, |value: u32, byte| {
         value.wrapping_shl(8) | u32::from(*byte)
     })
+}
+
+/// An empty list with room for `count`, sized by the file; `BudgetExceeded`, failing as `operation`, where memory
+/// is short.
+pub(crate) fn room<T>(count: usize, operation: &'static str) -> Result<Vec<T>, PdfError> {
+    let mut list = Vec::new();
+    list.try_reserve_exact(count)
+        .map_err(|_error| PdfError::new(ErrorCode::BudgetExceeded, operation))?;
+    Ok(list)
 }
