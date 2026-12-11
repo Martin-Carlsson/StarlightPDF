@@ -71,7 +71,7 @@ fn boxed(
             area: procedures.bounds(),
         };
         if let Some(id) = procedures.stream(code.selector) {
-            ink.merge(procedure(run, cx, procedures, id)?);
+            ink.merge(procedure(run, cx, (procedures, shown.number()), id)?);
         }
         if ink.all {
             return Ok(None);
@@ -112,17 +112,25 @@ fn boxed(
     Ok(Some(walk::corners(&user.then(&run.state.matrix), area)))
 }
 
-/// Where the glyph procedure `id` of `procedures` paints, in glyph space, measured once for each
-/// line width and miter limit its strokes start with (8.4.3.2, 9.6.4).
+/// Where the glyph procedure `id` of `procedures`, of the font numbered `font`, paints, in glyph
+/// space, measured once for each line width and miter limit its strokes start with and resources
+/// it runs with, where those are known (8.4.3.2, 9.6.4).
 fn procedure(
     run: &mut Run<'_, '_>,
     cx: &mut Context<'_>,
-    procedures: &Procedures,
+    (procedures, font): (&Procedures, Option<u32>),
     id: ObjectId,
 ) -> Result<Ink, PdfError> {
     let style = &run.state.style;
-    let key = (id.number, style.width.bits(), style.miter.bits());
-    if let Some(found) = cx.procedures.get(&key) {
+    let resources = match procedures.resources() {
+        Some(own) if !own.same(&run.scope.resources) => own
+            .id()
+            .map(|found| (found.number, 1))
+            .or_else(|| font.map(|number| (number, 3))),
+        _ => cx.place.map(|(found, kind)| (found.number, kind)),
+    };
+    let key = resources.map(|place| (id.number, place, style.width.bits(), style.miter.bits()));
+    if let Some(found) = key.and_then(|known| cx.procedures.get(&known)) {
         return Ok(*found);
     }
     let job = run.job;
@@ -160,7 +168,9 @@ fn procedure(
         }
         Err(error) => return Err(error),
     };
-    let _old: Option<Ink> = cx.procedures.insert(key, ink);
+    if let Some(known) = key {
+        let _old: Option<Ink> = cx.procedures.insert(known, ink);
+    }
     Ok(ink)
 }
 

@@ -60,9 +60,9 @@ pub(super) struct Context<'cx> {
     pub parents: Option<i64>,
     /// Where the resources of the stream walked are.
     pub place: shared::Place,
-    /// Where each glyph procedure paints, in glyph space, by its stream's number and the line
-    /// width and miter limit it starts with.
-    pub procedures: BTreeMap<(u32, i64, i64), Ink>,
+    /// Where each glyph procedure paints, in glyph space, by its stream's number, where its
+    /// resources are, and the line width and miter limit it starts with.
+    pub procedures: BTreeMap<(u32, (u32, u8), i64, i64), Ink>,
     /// What is changed.
     pub stage: &'cx mut Stage,
 }

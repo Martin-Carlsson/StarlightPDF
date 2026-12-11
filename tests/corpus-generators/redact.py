@@ -2126,6 +2126,28 @@ FILES: dict[str, list[str | bytes]] = {
             b"GLYPHIMAGESECRET",
         ),
     ],
+    "redact/text-type3-shared.pdf": [
+        CATALOG,
+        TREE,
+        (
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 200] /Resources << /Font "
+            "<< /FA 5 0 R /FB 6 0 R >> >> /Contents 4 0 R >>"
+        ),
+        content(
+            b"0 g BT /FA 10 Tf 20 150 Td (A) Tj ET BT /FB 10 Tf 20 100 Td (SECRET) Tj ET"
+        ),
+        type3(32, 122, 7).replace("/Resources << >>", "/Resources << /XObject << /X 8 0 R >> >>"),
+        type3(32, 122, 7).replace("/Resources << >>", "/Resources << /XObject << /X 9 0 R >> >>"),
+        content(b"1000 0 d0 /X Do"),
+        stream(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 1000 1000] ",
+            b"100 100 800 800 re f",
+        ),
+        stream(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 20000 1000] ",
+            b"0 0 20000 1000 re f",
+        ),
+    ],
     "redact/text-type3-width.pdf": [
         CATALOG,
         TREE,

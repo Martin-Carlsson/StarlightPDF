@@ -79,6 +79,8 @@ redact_bytes	tests/corpus/redact/text-type3.pdf	marks=0@15,65,90,10;0@105,125,90
 redact_bytes	tests/corpus/redact/text-type3-width.pdf	read=text	bytes=4e454152474f4e45	absent
 redact_file	tests/corpus/redact/text-type3-width.pdf	read=text	bytes=4e454152474f4e45	absent
 redact_bytes	tests/corpus/redact/text-type3-width.pdf	read=text	bytes=4641524b455054	present
+# Two fonts sharing a glyph procedure each run it with their own resources: the second's reaches 20 em (9.6.4).
+redact_bytes	tests/corpus/redact/text-type3-shared.pdf	marks=0@215,95,45,15	read=text	bytes=534543524554	absent
 # Text that clips, all of it under the mark, leaves the clip empty (9.3.6).
 redact_bytes	tests/corpus/redact/text-clip.pdf	marks=0@5,85,110,20	read=pixels	index=0	same
 redact_file	tests/corpus/redact/text-clip.pdf	marks=0@5,85,110,20	read=pixels	index=0	same
