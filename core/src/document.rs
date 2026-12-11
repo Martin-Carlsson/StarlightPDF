@@ -666,11 +666,9 @@ impl Document {
 
     /// A new document with no pages.
     ///
-    /// Not implemented: fails with [`ErrorCode::NotImplemented`].
-    ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::InvalidArgument`].
+    /// [`ErrorCode::InvalidArgument`].
     pub fn create(
         policy: Option<&ResourcePolicy>,
         options: &CreateOptions,
@@ -842,18 +840,15 @@ impl Document {
         ))
     }
 
-    /// Whether there are unsaved changes.
-    ///
-    /// Not implemented: fails with [`ErrorCode::NotImplemented`].
+    /// Whether the document differs from its source: an edit, or made by [`Self::create`] or a
+    /// split.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::DocumentClosed`].
+    /// [`ErrorCode::DocumentClosed`].
     pub fn has_changes(&self) -> Result<bool, PdfError> {
-        Err(PdfError::new(
-            ErrorCode::NotImplemented,
-            "Document::has_changes",
-        ))
+        self.overlay.ensure_open("Document::has_changes")?;
+        Ok(self.overlay.is_changed())
     }
 
     /// Reads form values or annotations from FDF, XFDF, XML or JSON.

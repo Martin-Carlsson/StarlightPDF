@@ -316,15 +316,14 @@ impl Page {
         ))
     }
 
-    /// The page's object.
-    ///
-    /// Not implemented: fails with [`ErrorCode::NotImplemented`].
+    /// The page's object, for [`Document::object`](crate::document::Document::object).
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    /// [`ErrorCode::DocumentClosed`].
     pub fn id(&self) -> Result<ObjectId, PdfError> {
-        Err(PdfError::new(ErrorCode::NotImplemented, "Page::id"))
+        self.overlay.ensure_open("Page::id")?;
+        Ok(self.id)
     }
 
     /// The images drawn on the page.
