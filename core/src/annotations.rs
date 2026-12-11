@@ -227,7 +227,7 @@ impl Annotation {
                 .map(|found| found.matrix)
                 .map_err(|error| error.in_object(self.page.number))
         };
-        if listing.changes != overlay.changes() {
+        if listing.kept != kept(objects, overlay) {
             let (page, annots, found) = self.listed(objects)?;
             let annotation = annots.into_iter().nth(found).unwrap_or(Object::Null);
             let direct = overlay
@@ -495,14 +495,13 @@ enum Key {
     Indirect(ObjectId),
 }
 
-/// A page's `Annots` as read, after the document's `changes` changes, and its display matrix once
-/// computed.
+/// A page's `Annots` as read, what [`kept`] gave then, and its display matrix once computed.
 #[derive(Debug)]
 struct Listing {
     /// The items.
     annots: Vec<Object>,
-    /// The document's changes when read.
-    changes: u64,
+    /// What [`kept`] gave when read.
+    kept: Option<(u64, bool)>,
     /// The page's display matrix, once computed.
     matrix: Mutex<Option<Affine>>,
 }
@@ -626,7 +625,7 @@ pub(crate) fn add(
     overlay.set(page, dictionary);
     let listing = Listing {
         annots,
-        changes: overlay.changes(),
+        kept: kept(objects, overlay),
         matrix: Mutex::new(Some(matrix)),
     };
     Ok(Annotation {
@@ -752,6 +751,12 @@ fn css(components: &[i128]) -> String {
     }
 }
 
+/// The document's changes and whether the store was rebuilt, under which a listing holds; none
+/// through a view, which its source's changes make stale.
+fn kept(objects: Objects<'_>, overlay: &Overlay) -> Option<(u64, bool)> {
+    (!overlay.viewed()).then(|| (overlay.changes(), objects.rebuilt()))
+}
+
 /// The kind of the annotation subtype `subtype` (ISO 32000-2:2020, 12.5.6.1).
 const fn kind(subtype: &[u8]) -> AnnotationKind {
     match subtype {
@@ -786,14 +791,14 @@ pub(crate) fn list(
     (store, overlay): (&Arc<Store>, &Arc<Overlay>),
 ) -> Result<Annotations, PdfError> {
     let objects = store.objects("Page::annotations");
-    let changes = overlay.changes();
+    let read = kept(objects, overlay);
     let items = page_dictionary(objects, overlay, page)
         .and_then(|dictionary| annots(objects, overlay, &dictionary))
         .map_err(|error| error.in_object(page.number))?;
     Ok(Annotations {
         listing: Arc::new(Listing {
             annots: items,
-            changes,
+            kept: read,
             matrix: Mutex::new(None),
         }),
         next: Arc::new(Mutex::new(0)),

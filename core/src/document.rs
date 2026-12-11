@@ -1943,7 +1943,12 @@ impl Document {
         self.overlay.ensure_open(VERSION)?;
         let objects = self.store.objects(VERSION);
         let header = objects.version();
-        let catalog = self.overlay.catalog(objects)?.1;
+        // A file without a catalog opens; its header tells.
+        let catalog = match self.overlay.catalog(objects) {
+            Ok(found) => found.1,
+            Err(error) if error.code() == ErrorCode::Malformed => return Ok(header),
+            Err(error) => return Err(error),
+        };
         let named = match self.overlay.entry(objects, &catalog, b"Version")? {
             Object::Name(name) => match *name.as_slice() {
                 [major @ (b'1' | b'2'), b'.', minor @ b'0'..=b'9'] => Some(Version {

@@ -635,7 +635,13 @@ impl Part {
                     .collect::<Result<_, _>>()?,
             ),
             Object::Dictionary(_) if self.astray_goto(objects, &object)? => {
-                self.clean(objects, object.take(b"Next").unwrap_or(Object::Null))?
+                // An action is a dictionary (Table 166, 194): of several next, the first, the
+                // rest lost as allowed.
+                let next = match object.take(b"Next") {
+                    Some(Object::Array(items)) => items.into_iter().next(),
+                    other => other,
+                };
+                self.clean(objects, next.unwrap_or(Object::Null))?
             }
             Object::Dictionary(entries) => Object::Dictionary(self.entries(objects, entries)?),
             Object::Stream(entries, data) => Object::Stream(self.entries(objects, entries)?, data),

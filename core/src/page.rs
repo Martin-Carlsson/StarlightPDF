@@ -723,6 +723,10 @@ impl<'store> Kids<'store> {
         let kids = match kept {
             Some(Node::Stored(at, kids)) if at == node => kids,
             Some(_) | None => match objects.get(node, b"Kids")? {
+                // An array the overlay holds is read through it.
+                Some(Value::Reference(array)) if overlay.holds(array.number) => {
+                    return Ok(Self::Held(id, 0));
+                }
                 Some(Value::Reference(array)) => objects.resolve(array)?.array(),
                 found => found.as_ref().and_then(Value::array),
             }
@@ -1129,12 +1133,29 @@ fn kid_pages(
     if objects.get(child, b"Kids")?.is_none() {
         return Ok((false, 1));
     }
-    match own(objects, child, b"Count")? {
-        Some(Value::Integer(found)) => u64::try_from(found).ok(),
-        Some(_) | None => None,
-    }
-    .map(|found| (true, found))
-    .ok_or_else(|| objects.malformed())
+    let pages = match objects.get(child, b"Count")? {
+        // A count the overlay holds is read through it.
+        Some(Value::Reference(held)) if overlay.holds(held.number) => {
+            match overlay.direct(objects, Object::Reference(held))? {
+                Object::Integer(found) => Some(found),
+                Object::Array(_)
+                | Object::Boolean(_)
+                | Object::Dictionary(_)
+                | Object::Name(_)
+                | Object::Null
+                | Object::Real(_)
+                | Object::Reference(_)
+                | Object::Stream(..)
+                | Object::String(_) => None,
+            }
+        }
+        Some(Value::Reference(stored)) => objects.resolve(stored)?.integer(),
+        found => found.as_ref().and_then(Value::integer),
+    };
+    pages
+        .and_then(|found| u64::try_from(found).ok())
+        .map(|found| (true, found))
+        .ok_or_else(|| objects.malformed())
 }
 
 /// [`find`] in the stored document's tree, whether the store was rebuilt when it began, and where

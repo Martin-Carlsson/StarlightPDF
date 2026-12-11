@@ -735,6 +735,11 @@ impl Overlay {
             .collect())
     }
 
+    /// Whether objects are seen through a view.
+    pub(crate) const fn viewed(&self) -> bool {
+        self.view.is_some()
+    }
+
     /// An empty overlay seen through `view`, whose first added object gets `next`.
     pub(crate) fn with_view(view: Box<dyn View>, next: u32) -> Self {
         Self {
