@@ -430,6 +430,13 @@ redact_bytes	tests/corpus/redact/standard-afm-widths.pdf	marks=0@15,101,81,29	st
 redact_bytes	tests/corpus/redact/fallback-not-embedded.pdf	marks=0@15,90,60,30	read=text	bytes=534543524554	absent
 redact_bytes	tests/corpus/redact/fallback-not-embedded.pdf	marks=0@15,90,60,30	read=text	bytes=4b454550	present
 redact_bytes	tests/corpus/redact/fallback-without-widths.pdf	marks=0@15,90,60,30	read=ok	Unsupported
+# As do malformed Widths, and an embedded or Type 3 font without them, whose glyphs other readers place by the program
+#   (9.6.2.1, 9.6.4); an embedded standard font without them advances by its own widths: Helvetica's A is 667 (9.6.2.2).
+redact_bytes	tests/corpus/redact/text-widths-malformed.pdf	marks=0@58,90,70,30	read=ok	Unsupported
+redact_bytes	tests/corpus/redact/text-widths-absent.pdf	marks=0@58,90,70,30	read=ok	Unsupported
+redact_bytes	tests/corpus/redact/text-type3-widths-absent.pdf	marks=0@58,90,70,30	read=ok	Unsupported
+redact_bytes	tests/corpus/redact/text-widths-standard.pdf	marks=0@50,90,50,30	read=text	bytes=534543524554	absent
+redact_bytes	tests/corpus/redact/text-widths-standard.pdf	marks=0@50,90,50,30	read=text	bytes=4b454550	present
 # So is text in an embedded Type 0 font of a predefined CMap, by its code space ranges: 90ms-RKSJ-H (12.5.6.23, 9.7.5.2).
 redact_bytes	tests/corpus/redact/predefined-cmap.pdf	marks=0@15,90,50,30	read=text	bytes=8260534543	absent
 redact_bytes	tests/corpus/redact/predefined-cmap.pdf	marks=0@15,90,50,30	read=text	bytes=4b454550	present

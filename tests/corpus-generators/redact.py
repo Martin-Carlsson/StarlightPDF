@@ -2113,6 +2113,47 @@ FILES: dict[str, list[str | bytes]] = {
         type3(32, 122, 8, glyph="w").replace("[0 0 1000", "[0 0 11000"),
         content(b"1000 0 10000 100 11000 900 d1 10000 100 1000 800 re f"),
     ],
+    "redact/text-type3-widths-absent.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R"),
+        content(b"0 0 0 rg BT /F 10 Tf 20 100 Td (KEEPSECRET) Tj ET"),
+        type3(32, 122, 6).replace(f"/Widths [{' '.join(['1000'] * 91)}] ", ""),
+        GLYPH,
+    ],
+    "redact/text-widths-absent.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R"),
+        content(b"0 0 0 rg BT /F 10 Tf 20 100 Td (KEEPSECRET) Tj ET"),
+        (
+            "<< /Type /Font /Subtype /Type1 /BaseFont /SLTest /Encoding << "
+            f"/Differences [65{' /A' * 26}] >> /FontDescriptor 6 0 R >>"
+        ),
+        *SLTEST[1:],
+    ],
+    "redact/text-widths-malformed.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R"),
+        content(b"0 0 0 rg BT /F 10 Tf 20 100 Td (KEEPSECRET) Tj ET"),
+        (
+            "<< /Type /Font /Subtype /TrueType /BaseFont /SLSans /FontDescriptor 6 0 R "
+            "/FirstChar 32 /LastChar 122 /Widths 1000 >>"
+        ),
+        SANS,
+    ],
+    "redact/text-widths-standard.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R"),
+        content(b"0 0 0 rg BT /F 10 Tf 20 100 Td (KEEPSECRET) Tj ET"),
+        (
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding << "
+            f"/Differences [65{' /A' * 26}] >> /FontDescriptor 6 0 R >>"
+        ),
+        *SLTEST[1:],
+    ],
     "redact/widgets-many.pdf": [
         "<< /Type /Catalog /Pages 2 0 R /AcroForm 5 0 R >>",
         TREE,

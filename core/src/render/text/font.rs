@@ -639,8 +639,8 @@ impl Font {
     }
 
     /// Whether how far its text goes is known.
-    pub(super) fn is_measured(&self) -> bool {
-        self.tables.measured || self.is_embedded()
+    pub(crate) fn is_measured(&self) -> bool {
+        self.tables.measured
     }
 
     /// Whether its codes can be read.
@@ -770,6 +770,15 @@ impl<T: Clone> Kept<T> {
 }
 
 impl Standard {
+    /// The name of `code` by `encoding`, else by its built-in encoding (9.6.5.2).
+    fn name<'names>(&'names self, encoding: &'names Encoding, code: u8) -> Option<&'names [u8]> {
+        let own = encoding
+            .base
+            .is_none()
+            .then(|| self.built_in.get(usize::from(code)).copied().flatten());
+        encoding.name(code).or_else(|| own.flatten())
+    }
+
     /// The metrics of the standard font `owner` names, but for a subset tag; none for another
     /// (9.6.2.2, 9.9.2).
     fn of(job: &Job<'_>, owner: &Object) -> Result<Option<Self>, PdfError> {
@@ -1086,6 +1095,7 @@ fn made(
     if is(b"Type3") {
         let procedures = Procedures::read(job, owner)?;
         if let Some(found) = widths(job, owner, Fixed::default())? {
+            tables.measured = true;
             tables.rises = found.iter().map(|width| procedures.rise(*width)).collect();
             tables.widths = found
                 .into_iter()
@@ -1170,9 +1180,6 @@ fn simple(
         tables.measured = true;
         tables.widths = found;
     } else {
-        if tables.embedded {
-            job.warn("9.6.2.1", "a font has no Widths")?;
-        }
         tables.widths = vec![fallback; 256];
     }
     let encoding = Encoding::read(job, owner)?;
@@ -1185,13 +1192,34 @@ fn simple(
             matches!(name, Some(b"space" | b"nonbreakingspace"))
         })
         .collect();
+    // Its scan of the metrics costs less than the `looked_up` before it; an embedded font needs
+    // it only without `Widths`.
+    let standard = if tables.embedded && tables.measured {
+        None
+    } else {
+        Standard::of(job, owner)?
+    };
+    if let Some(found) = standard.as_ref().filter(|_found| !tables.measured) {
+        tables.widths = (0..=u8::MAX)
+            .map(|code| {
+                let width = found
+                    .name(&encoding, code)
+                    .and_then(|name| found.width(name));
+                width.map_or(fallback, |units| Fixed::from_i64(i64::from(units)))
+            })
+            .collect();
+        tables.measured = true;
+    }
+    if !tables.measured && tables.embedded {
+        job.warn("9.6.2.1", "a font has no Widths")?;
+    }
     if !tables.embedded {
         return substituted(
             run,
-            (owner, descriptor.value()),
+            descriptor.value(),
             tables,
             &encoding,
-            fallback,
+            standard.as_ref(),
         );
     }
     let Some(held) = embedded else {
@@ -1267,21 +1295,18 @@ const fn picked(style: [bool; 4]) -> Face {
     }
 }
 
-/// Takes the glyphs of a simple font not embedded, `owner` of `descriptor`, from a fallback face
-/// where its advances are known: by `Widths`, else a standard font's own, `fallback` for a glyph
-/// without one; its codes named by its encoding, else the built-in one (9.6.2.2, 9.6.5.2, 9.8.2).
-/// Gives the face.
+/// Takes the glyphs of a simple font not embedded, of `descriptor` and the metrics `standard`,
+/// from a fallback face where its advances are known; its codes named by its encoding, else the
+/// built-in one (9.6.5.2, 9.8.2). Gives the face.
 fn substituted(
     run: &mut Run<'_, '_>,
-    (owner, descriptor): (&Object, &Object),
+    descriptor: &Object,
     tables: &mut Tables,
     encoding: &Encoding,
-    fallback: Fixed,
+    standard: Option<&Standard>,
 ) -> Result<Option<Rc<Embedded>>, PdfError> {
     let job = run.job;
-    // Its scan of the metrics costs less than the `looked_up` before it.
-    let standard = Standard::of(job, owner)?;
-    if standard.is_none() && !tables.measured {
+    if !tables.measured {
         return Ok(None);
     }
     let flags = if standard.is_some() {
@@ -1289,7 +1314,7 @@ fn substituted(
     } else {
         flags(job, descriptor)?
     };
-    let built_in = |code: u8| match standard.as_ref() {
+    let built_in = |code: u8| match standard {
         Some(found) => found.built_in.get(usize::from(code)).copied().flatten(),
         // Symbolic, and not Nonsymbolic as well: none is known.
         None if flags & 0x24 == 4 => None,
@@ -1299,16 +1324,7 @@ fn substituted(
         let own = encoding.base.is_none().then(|| built_in(code));
         encoding.name(code).or_else(|| own.flatten())
     };
-    if let Some(found) = standard.as_ref().filter(|_found| !tables.measured) {
-        tables.widths = (0..=u8::MAX)
-            .map(|code| {
-                let width = named(code).and_then(|name| found.width(name));
-                width.map_or(fallback, |units| Fixed::from_i64(i64::from(units)))
-            })
-            .collect();
-        tables.measured = true;
-    }
-    let face = standard.as_ref().map_or_else(
+    let face = standard.map_or_else(
         || {
             let set = |bit: i64| flags & bit != 0;
             // FixedPitch, Serif, Italic and ForceBold.
@@ -1317,7 +1333,7 @@ fn substituted(
         |found| found.face,
     );
     tables.face = Some(face);
-    tables.bbox = standard.as_ref().map(|found| found.bbox);
+    tables.bbox = standard.map(|found| found.bbox);
     let program = run.caches.fonts.loaded.face(job, face)?;
     if let Some(held) = program.as_ref() {
         looked_up(job)?;
@@ -1403,14 +1419,15 @@ fn unit(value: i32) -> Fixed {
 }
 
 /// Each code's width from `Widths` and `FirstChar`, `fallback` outside them; none without
-/// `Widths` (9.6.2.1).
+/// `Widths` or where they are malformed (9.6.2.1).
 fn widths(job: &Job<'_>, owner: &Object, fallback: Fixed) -> Result<Option<Vec<Fixed>>, PdfError> {
     let message = "a font's Widths are malformed";
     let read = data::array(job, owner, b"Widths", usize::MAX);
-    let items = match job.tolerate(read, "9.6.2.1", message)? {
-        Some(items) if items.is_empty() => return Ok(None),
-        Some(items) => items,
-        None => return Ok(Some(vec![fallback; 256])),
+    let Some(items) = job
+        .tolerate(read, "9.6.2.1", message)?
+        .filter(|items| !items.is_empty())
+    else {
+        return Ok(None);
     };
     let listed = data::entry(job, owner, b"FirstChar")?;
     let first = match *listed.value() {
@@ -1449,6 +1466,7 @@ fn widths(job: &Job<'_>, owner: &Object, fallback: Fixed) -> Result<Option<Vec<F
     }
     if bad {
         job.warn("9.6.2.1", message)?;
+        return Ok(None);
     }
     Ok(Some(found))
 }

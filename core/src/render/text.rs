@@ -359,7 +359,7 @@ fn mark(
     if flat(&space.then(&text.matrix).then(&run.state.matrix)) {
         return Ok(());
     }
-    if text.lost || !shown.has_glyphs() || shown.lacks(code) {
+    if text.lost || !shown.has_glyphs() || !shown.is_measured() || shown.lacks(code) {
         return if !shown.is_embedded() && shown.is_blank(code) {
             Ok(())
         } else {
