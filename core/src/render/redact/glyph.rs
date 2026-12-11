@@ -276,7 +276,7 @@ pub(super) fn show(
     if !removed {
         return Ok((None, ink, remains));
     }
-    patterned(run, &shown)?;
+    patterned(run, &shown, ink.area.filter(|_area| !ink.all))?;
     Ok((Some(written(pieces)), ink, remains))
 }
 
@@ -295,8 +295,12 @@ fn blank(job: &job::Job<'_>, shown: &Font, code: &Code) -> Result<Vec<u8>, PdfEr
 }
 
 /// Fails [`crate::ErrorCode::Unsupported`] where a pattern paints glyphs of `shown` in the
-/// current mode and its cell shows text or images (8.7.3.1, 9.3.6).
-fn patterned(run: &mut Run<'_, '_>, shown: &Font) -> Result<(), PdfError> {
+/// current mode, over `area`, none being anywhere, as [`cut::cell`] does (8.7.3.1, 9.3.6).
+fn patterned(
+    run: &mut Run<'_, '_>,
+    shown: &Font,
+    area: Option<[Fixed; 4]>,
+) -> Result<(), PdfError> {
     let mode = run.state.text.mode;
     let procedural = shown.procedures().is_some() && !matches!(mode, 3 | 7);
     let paints = [
@@ -305,7 +309,7 @@ fn patterned(run: &mut Run<'_, '_>, shown: &Font) -> Result<(), PdfError> {
     ];
     for (used, paint) in paints {
         if used || procedural {
-            cut::cell(run, &paint)?;
+            cut::cell(run, &paint, area)?;
         }
     }
     Ok(())

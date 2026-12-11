@@ -782,8 +782,8 @@ FILES: dict[str, list[str | bytes]] = {
         page("/Contents 4 0 R /Annots [5 0 R]"),
         content(b"0 0 0 rg 60 60 20 20 re f"),
         (
-            "<< /Type /Annot /Subtype /Redact /Rect [50 50 150 100] /IC [1 0 0] /RO 6 0 R "
-            "/P 3 0 R >>"
+            "<< /Type /Annot /Subtype /Redact /Rect [50 50 150 100] /IC [1 0 0] "
+            "/RO 6 0 R /P 3 0 R >>"
         ),
         stream(
             "<< /Type /XObject /Subtype /Form /BBox [0 0 100 50] ",
@@ -1082,6 +1082,19 @@ FILES: dict[str, list[str | bytes]] = {
             b"0 0 0 RG 4 w 20 20 m 180 20 l 180 60 l 20 60 l h S [6 4] 0 d 1 J 20 100 "
             b"m 60 140 140 60 180 100 c S [] 0 d 0 J 20 80 m 100 90 l 180 80 l S q 20 "
             b"150 m 180 150 l 180 190 l 20 190 l h W n 0 1 0 rg 0 140 200 60 re f Q"
+        ),
+    ],
+    "redact/pattern-once.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /Pattern << /P 5 0 R >> >> /Contents 4 0 R"),
+        content(b"/Pattern cs /P scn 0 0 200 200 re f"),
+        stream(
+            (
+                "<< /Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 "
+                "/BBox [0 0 200 200] /XStep 200 /YStep 200 /Resources << >> "
+            ),
+            b"0 0 0 rg 20 20 160 160 re f % SECRET",
         ),
     ],
     "redact/pattern-reached.pdf": [
@@ -1826,6 +1839,23 @@ FILES: dict[str, list[str | bytes]] = {
         type3(32, 122, 6),
         GLYPH,
     ],
+    "redact/shading-mesh.pdf": [
+        CATALOG,
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+        page("/Resources << /Shading << /Sh 7 0 R >> >> /Contents 5 0 R"),
+        page("/Resources << /Pattern << /P 8 0 R >> >> /Contents 6 0 R"),
+        content(b"/Sh sh"),
+        content(b"/Pattern cs /P scn 0 0 200 200 re f"),
+        stream(
+            (
+                "<< /ShadingType 4 /ColorSpace /DeviceRGB /BitsPerCoordinate 8 "
+                "/BitsPerComponent 8 /BitsPerFlag 8 /Decode [0 200 0 200 0 1 0 1 0 1] "
+            ),
+            bytes([0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 255, 0, 0, 0, 255, 0, 0, 255])
+            + b"SECRET",
+        ),
+        "<< /Type /Pattern /PatternType 2 /Shading 7 0 R >>",
+    ],
     "redact/shading-pattern.pdf": [
         CATALOG,
         TREE,
@@ -2148,10 +2178,15 @@ FILES: dict[str, list[str | bytes]] = {
             "<< /FA 5 0 R /FB 6 0 R >> >> /Contents 4 0 R >>"
         ),
         content(
-            b"0 g BT /FA 10 Tf 20 150 Td (A) Tj ET BT /FB 10 Tf 20 100 Td (SECRET) Tj ET"
+            b"0 g BT /FA 10 Tf 20 150 Td (A) Tj ET BT /FB 10 Tf 20 100 Td (SECRET) "
+            b"Tj ET"
         ),
-        type3(32, 122, 7).replace("/Resources << >>", "/Resources << /XObject << /X 8 0 R >> >>"),
-        type3(32, 122, 7).replace("/Resources << >>", "/Resources << /XObject << /X 9 0 R >> >>"),
+        type3(32, 122, 7).replace(
+            "/Resources << >>", "/Resources << /XObject << /X 8 0 R >> >>"
+        ),
+        type3(32, 122, 7).replace(
+            "/Resources << >>", "/Resources << /XObject << /X 9 0 R >> >>"
+        ),
         content(b"1000 0 d0 /X Do"),
         stream(
             "<< /Type /XObject /Subtype /Form /BBox [0 0 1000 1000] ",

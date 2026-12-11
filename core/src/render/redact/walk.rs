@@ -646,7 +646,7 @@ fn painted(
             stroked.then(|| run.state.stroke.clone()),
         ];
         for paint in paints.iter().flatten() {
-            cut::cell(run, paint)?;
+            cut::cell(run, paint, Some(inked))?;
         }
     }
     let text = cut::path(run, (cx.marks, &shape), outline, name)?;

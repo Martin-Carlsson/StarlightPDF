@@ -456,6 +456,11 @@ redact_bytes	tests/corpus/redact/image-unreadable.pdf	marks=0@62,15,43,90	read=o
 redact_file	tests/corpus/redact/image-unreadable.pdf	marks=0@62,15,43,90	read=ok	Unsupported
 redact_bytes	tests/corpus/redact/image-unreadable.pdf	marks=1@10,10,100,100	read=painted	index=1	images=0 inline=0
 redact_bytes	tests/corpus/redact/pattern-text.pdf	marks=0@80,0,40,200	read=ok	Unsupported
+# So is a mesh shading painted under a mark, by sh or as a pattern, and a tiling cell that does not repeat across what it
+#   paints: clipping would leave what they paint there in the file (8.7.3.1, 8.7.4.5.5, 12.5.6.23).
+redact_bytes	tests/corpus/redact/shading-mesh.pdf	marks=0@80,80,40,40	read=ok	Unsupported
+redact_bytes	tests/corpus/redact/shading-mesh.pdf	marks=1@80,80,40,40	read=ok	Unsupported
+redact_bytes	tests/corpus/redact/pattern-once.pdf	marks=0@80,80,40,40	read=ok	Unsupported
 # So is one a cell paints with, a soft mask a cell sets, and one that paints text or a stencil mask under a mark (8.7.3.1, 8.9.6.2, 11.6.5.2).
 redact_bytes	tests/corpus/redact/pattern-reached.pdf	marks=0@80,0,40,200	read=ok	Unsupported
 redact_file	tests/corpus/redact/pattern-reached.pdf	marks=0@80,0,40,200	read=ok	Unsupported
