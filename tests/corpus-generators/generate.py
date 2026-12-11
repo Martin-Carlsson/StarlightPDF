@@ -16,7 +16,9 @@ import fn
 import malformed
 import masks
 import mesh
+import parse
 import redact
+import security
 import xref
 
 
@@ -38,7 +40,9 @@ def main() -> None:
         malformed.files(),
         masks.files(),
         mesh.files(),
+        parse.files(),
         redact.files(),
+        security.files(),
         xref.files(),
     ):
         for name, data in family.items():

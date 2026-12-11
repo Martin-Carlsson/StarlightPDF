@@ -7,6 +7,7 @@ use alloc::rc::Weak;
 use alloc::sync::Arc;
 use core::cell::{Cell, RefCell};
 use core::fmt::{self, Debug, Formatter};
+use core::mem::take;
 use core::ptr;
 use std::collections::HashSet;
 use std::sync::{Mutex, PoisonError, RwLock};
@@ -24,7 +25,7 @@ use crate::render::lent::Yield;
 use crate::repair;
 use crate::security::{Cipher, Encryption};
 use crate::stream::{Feeder, decoder};
-use crate::syntax::{At, Input, Keyword, Located, Reader, Token, Value};
+use crate::syntax::{At, Input, Keyword, Located, Reader, Token, Value, is_white_space};
 #[cfg(feature = "work-count")]
 use crate::work;
 use crate::xref;
@@ -714,6 +715,17 @@ enum Kept {
     Reference(ObjectId),
 }
 
+/// Where a stream's `Length` may be (ISO 32000-2:2020, 7.3.8.2, 7.5.7).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Lengths {
+    /// In an object stream too.
+    Any,
+    /// In the file body: an object stream's own.
+    Body,
+    /// Direct only.
+    Direct,
+}
+
 /// What reports progress and staleness as work is taken.
 pub(crate) trait Pacing {
     /// Reports progress and checks staleness when due.
@@ -824,7 +836,7 @@ struct Warnings {
 }
 
 impl Indexed {
-    /// Adds key `name` with `value`, which starts at `start`; a key longer than any looked up is
+    /// Adds key `name` with `value`, which starts at `start`; a key longer than [`KEY_BYTES`] is
     /// left out. False when there are too many keys.
     fn add(&mut self, name: &[u8], start: u64, value: &Value) -> bool {
         let mut bytes = [0; KEY_BYTES];
@@ -856,9 +868,9 @@ impl Indexed {
     }
 
     /// The value of `key` when this is the whole dictionary at `at`, [`Kept::Absent`] when it has
-    /// none.
+    /// none; `None` for a key too long to be kept.
     fn find(&self, at: At, key: &[u8]) -> Option<Kept> {
-        (self.at == at && self.complete).then(|| {
+        (self.at == at && self.complete && key.len() <= KEY_BYTES).then(|| {
             self.keys
                 .iter()
                 .flatten()
@@ -979,7 +991,7 @@ impl<'store> Objects<'store> {
             .value(self.depth_limit())?
             .dictionary()
             .ok_or_else(|| self.malformed())?;
-        let (start, length) = self.extent(&mut reader, dictionary, true, Some(number))?;
+        let (start, length) = self.extent(&mut reader, dictionary, Lengths::Body, Some(number))?;
         let extent = Extent {
             dictionary,
             id,
@@ -1309,14 +1321,13 @@ impl<'store> Objects<'store> {
     }
 
     /// The offset and length of the data of the stream in object `number`, where known, whose
-    /// dictionary `reader` has just read; `indirect_length` allows a `Length` that refers to an
-    /// object. A wrong or missing `Length` is a deviation: the data then ends before `endstream`
-    /// (ISO 32000-2:2020, 7.3.8).
+    /// dictionary `reader` has just read, its `Length` where `lengths` allows. A wrong or missing
+    /// `Length` is a deviation: the data then ends before `endstream` (ISO 32000-2:2020, 7.3.8).
     pub(crate) fn extent<I>(
         self,
         reader: &mut Reader<I>,
         dictionary: At,
-        indirect_length: bool,
+        lengths: Lengths,
         number: Option<u32>,
     ) -> Result<(u64, u64), PdfError>
     where
@@ -1333,7 +1344,9 @@ impl<'store> Objects<'store> {
         }
         let length = match self.get(dictionary, b"Length")? {
             Some(Value::Integer(value)) => u64::try_from(value).ok(),
-            Some(Value::Reference(id)) if indirect_length => self.length(id)?,
+            Some(Value::Reference(id)) if lengths != Lengths::Direct => {
+                self.length(id, lengths == Lengths::Any)?
+            }
             Some(_) | None => None,
         };
         let size = self.source().size(self.operation)?;
@@ -1841,13 +1854,19 @@ impl<'store> Objects<'store> {
         })
     }
 
-    /// The integer `Length` of a stream in object `id`, in use and not in an object stream;
-    /// `None` when it is not (ISO 32000-2:2020, 7.3.8.2).
-    fn length(self, id: ObjectId) -> Result<Option<u64>, PdfError> {
-        let value = self.located(id).and_then(|found| {
-            found.map_or(Ok(Value::Null), |mut reader| {
-                reader.value(self.depth_limit())
-            })
+    /// The integer `Length` of a stream in object `id`, in use, in an object stream only when
+    /// `packed`; `None` when it is not (ISO 32000-2:2020, 7.3.8.2, 7.5.7).
+    fn length(self, id: ObjectId, packed: bool) -> Result<Option<u64>, PdfError> {
+        let depth = self.depth_limit();
+        let value = self.located(id).and_then(|found| match found {
+            Some(mut reader) => reader.value(depth),
+            None if packed => match self.entry(id.number)? {
+                Some(entry) if entry.kind == XrefKind::Compressed && id.generation == 0 => {
+                    self.packed(entry, id.number, None)?.value(depth)
+                }
+                Some(_) | None => Ok(Value::Null),
+            },
+            None => Ok(Value::Null),
         });
         match value {
             Ok(found) => Ok(found.integer().and_then(|bytes| u64::try_from(bytes).ok())),
@@ -2477,15 +2496,33 @@ impl<'store> Objects<'store> {
             Token::DictionaryStart => {
                 let below = inner()?;
                 let mut entries: Vec<(Vec<u8>, Object)> = Vec::new();
+                // A signature dictionary's `Contents` is not encrypted (7.6.2).
+                let mut stored = false;
                 loop {
                     self.room(reader);
                     match reader.item()? {
-                        Token::DictionaryEnd => break Object::Dictionary(last_values(entries)),
+                        Token::DictionaryEnd => {
+                            if stored && !signature(&entries) {
+                                for entry in &mut entries {
+                                    if let (b"Contents", &mut Object::String(ref mut bytes)) =
+                                        (entry.0.as_slice(), &mut entry.1)
+                                    {
+                                        *bytes = strings(take(bytes))?;
+                                    }
+                                }
+                            }
+                            break Object::Dictionary(last_values(entries));
+                        }
                         Token::Name(key) => {
                             self.hold(key.len())?;
                             self.room(reader);
                             let item = reader.item()?;
-                            let value = self.read(reader, item, below, strings)?;
+                            let value = if key == b"Contents" && matches!(item, Token::String(_)) {
+                                stored = true;
+                                self.read(reader, item, below, &mut Ok)?
+                            } else {
+                                self.read(reader, item, below, strings)?
+                            };
                             entries.push((key, value));
                         }
                         Token::ArrayEnd
@@ -3151,19 +3188,26 @@ impl Store {
         if let Ok(version) = parse_header(read, OPEN) {
             return Ok(version);
         }
-        let found = (1..count).find_map(|start| {
+        let found = (0..count).find_map(|start| {
             read.get(start..)
-                .and_then(|rest| parse_header(rest, OPEN).ok())
-                .map(|version| (start, version))
+                .and_then(loose_header)
+                .map(|(version, unended)| (start, version, unended))
         });
-        let (start, version) =
+        let (start, version, unended) =
             found.ok_or_else(|| PdfError::new(ErrorCode::InvalidHeader, OPEN))?;
-        self.objects(OPEN).deviation(
-            "7.5.2",
-            "bytes before the header",
-            None,
-            u64::try_from(start).ok(),
-        )?;
+        let objects = self.objects(OPEN);
+        let at = u64::try_from(start).ok();
+        if start > 0 {
+            objects.deviation("7.5.2", "bytes before the header", None, at)?;
+        }
+        if unended {
+            objects.deviation(
+                "7.5.2",
+                "header not ended by an end-of-line marker",
+                None,
+                at,
+            )?;
+        }
         Ok(version)
     }
 
@@ -3309,6 +3353,41 @@ impl Store {
             .kept
             .clone()
     }
+}
+
+/// The version of the header at the start of `bytes`, ended by an end-of-line marker, or, with
+/// `true`, by white space before one, as viewers allow (ISO 32000-2:2020, 7.5.2).
+fn loose_header(bytes: &[u8]) -> Option<(Version, bool)> {
+    if let Ok(version) = parse_header(bytes, OPEN) {
+        return Some((version, false));
+    }
+    let (start, after) = bytes.split_at_checked(8)?;
+    let eol = |byte: &u8| matches!(byte, b'\r' | b'\n');
+    let blank = after
+        .iter()
+        .take_while(|byte| is_white_space(**byte) && !eol(byte))
+        .count();
+    if blank == 0 || !after.get(blank).is_some_and(eol) {
+        return None;
+    }
+    let mut header = start.to_vec();
+    header.push(b'\n');
+    parse_header(&header, OPEN)
+        .ok()
+        .map(|version| (version, true))
+}
+
+/// Whether `entries` are a signature dictionary's: its `Type` `Sig` or `DocTimeStamp`, or with a
+/// `ByteRange` (ISO 32000-2:2020, 12.8.1).
+fn signature(entries: &[(Vec<u8>, Object)]) -> bool {
+    entries.iter().any(|entry| match entry.0.as_slice() {
+        b"ByteRange" => true,
+        b"Type" => matches!(
+            entry.1,
+            Object::Name(ref name) if matches!(name.as_slice(), b"Sig" | b"DocTimeStamp")
+        ),
+        _ => false,
+    })
 }
 
 /// `entries` with each key once, at its last value's place and with that value

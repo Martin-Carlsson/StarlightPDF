@@ -1,6 +1,6 @@
 //! Streaming zlib decoder (RFC 1950, RFC 1951).
 
-use crate::pull::{Buffered, Pull};
+use crate::pull::Pull;
 use crate::store::Meter;
 use crate::{ErrorCode, PdfError};
 
@@ -51,66 +51,184 @@ const ADLER_MOD: u32 = 0xFFF1;
 /// (RFC 1950, 9).
 const ADLER_RUN: usize = 5552;
 
+/// Bits the fast table of a [`Huffman`] code resolves at once.
+const FAST: u32 = 9;
+
+/// The read buffer's size.
+const BUFFER: usize = 0x1000;
+
+/// Adler-32 (RFC 1950, 8.2).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Adler32 {
+    /// The sum of the sums.
+    high: u32,
+    /// The sum of the bytes, plus 1.
+    low: u32,
+}
+
+impl Adler32 {
+    /// The checksum of no bytes.
+    pub(crate) const fn new() -> Self {
+        Self { high: 0, low: 1 }
+    }
+
+    /// Adds `bytes`, the sums reduced once a run (RFC 1950, 9).
+    pub(crate) fn update(&mut self, bytes: &[u8]) {
+        for run in bytes.chunks(ADLER_RUN) {
+            for &byte in run {
+                self.low = self.low.wrapping_add(u32::from(byte));
+                self.high = self.high.wrapping_add(self.low);
+            }
+            self.low = self.low.wrapping_rem(ADLER_MOD);
+            self.high = self.high.wrapping_rem(ADLER_MOD);
+        }
+    }
+
+    /// The checksum.
+    pub(crate) const fn value(self) -> u32 {
+        self.high.wrapping_shl(16) | self.low
+    }
+}
+
 /// Reads bits and bytes from the input.
 #[derive(Debug)]
 struct Bits<P> {
-    /// Unread bits left in `current`.
+    /// Read-ahead input.
+    buffer: Vec<u8>,
+    /// Unread bits in `value`.
     count: u32,
-    /// The byte being read bit by bit.
-    current: u8,
+    /// The valid bytes in `buffer`.
+    end: usize,
     /// The input.
-    input: Buffered<P>,
+    inner: P,
+    /// The next unread byte in `buffer`.
+    position: usize,
+    /// Unread bits, the next lowest.
+    value: u64,
 }
 
 impl<P: Pull> Bits<P> {
     /// Drops the unread bits of the current byte.
     const fn align(&mut self) {
-        self.count = 0;
-    }
-
-    /// The next bit.
-    fn bit(&mut self) -> Result<u16, PdfError> {
-        if self.count == 0 {
-            self.current = self.byte()?;
-            self.count = 8;
-        }
-        let value = u16::from(self.current & 1);
-        self.current >>= 1_u8;
-        self.count = self.count.wrapping_sub(1);
-        Ok(value)
+        self.skip(self.count & 7);
     }
 
     /// The next `count` bits, least significant first.
     fn bits(&mut self, count: u8) -> Result<u16, PdfError> {
-        let mut value = 0_u16;
-        for shift in 0..count {
-            value |= self.bit()?.wrapping_shl(u32::from(shift));
-        }
+        let width = u32::from(count);
+        self.need(width)?;
+        let mask = 1_u64.wrapping_shl(width).wrapping_sub(1);
+        let value = u16::try_from(self.value & mask).unwrap_or_default();
+        self.skip(width);
         Ok(value)
     }
 
     /// The next whole byte; the input ending is an error.
     fn byte(&mut self) -> Result<u8, PdfError> {
-        self.input.byte()?.ok_or_else(malformed)
+        self.align();
+        u8::try_from(self.bits(8)?).ok().ok_or_else(malformed)
+    }
+
+    /// Fills `out` from the next whole bytes as far as they are at hand, reading the input only
+    /// when none are; the count.
+    fn bytes(&mut self, out: &mut [u8]) -> Result<usize, PdfError> {
+        self.align();
+        let mut count = 0_usize;
+        while self.count >= 8 {
+            let Some(slot) = out.get_mut(count) else {
+                return Ok(count);
+            };
+            *slot = u8::try_from(self.value & 0xFF).unwrap_or_default();
+            self.skip(8);
+            count = count.wrapping_add(1);
+        }
+        if count == 0 && self.position >= self.end {
+            self.load()?;
+        }
+        let held = self.buffer.get(self.position..self.end).unwrap_or_default();
+        let rest = out.get_mut(count..).unwrap_or_default();
+        let taken = held.len().min(rest.len());
+        rest.get_mut(..taken)
+            .ok_or_else(malformed)?
+            .copy_from_slice(held.get(..taken).ok_or_else(malformed)?);
+        self.position = self.position.wrapping_add(taken);
+        Ok(count.wrapping_add(taken))
     }
 
     /// The next symbol of `table` (RFC 1951, 3.2.2).
     fn decode(&mut self, table: &Huffman) -> Result<u16, PdfError> {
+        self.refill();
+        let slot = usize::try_from(self.value & 0x1FF).unwrap_or_default();
+        let entry = table.fast.get(slot).copied().unwrap_or_default();
+        let width = u32::from(entry >> 9_u8);
+        if width != 0 && width <= self.count {
+            self.skip(width);
+            return Ok(entry & 0x1FF);
+        }
         let mut code = 0_u16;
         let mut first = 0_u16;
         let mut index = 0_u16;
-        for length in 1..16_usize {
-            code |= self.bit()?;
-            let count = *table.counts.get(length).ok_or_else(malformed)?;
+        for length in 1..16_u32 {
+            if self.count < length {
+                self.need(length)?;
+            }
+            code |= u16::from(self.value.wrapping_shr(length.wrapping_sub(1)) & 1 == 1);
+            let count = *table
+                .counts
+                .get(usize::try_from(length).unwrap_or_default())
+                .ok_or_else(malformed)?;
             if code < first.wrapping_add(count) {
-                let slot = usize::from(index.wrapping_add(code.wrapping_sub(first)));
-                return table.symbols.get(slot).copied().ok_or_else(malformed);
+                self.skip(length);
+                let symbol = usize::from(index.wrapping_add(code.wrapping_sub(first)));
+                return table.symbols.get(symbol).copied().ok_or_else(malformed);
             }
             index = index.wrapping_add(count);
             first = first.wrapping_add(count).wrapping_shl(1);
             code = code.wrapping_shl(1);
         }
         Err(malformed())
+    }
+
+    /// Reads the input into the spent buffer; the input ending is an error.
+    fn load(&mut self) -> Result<(), PdfError> {
+        self.end = self.inner.pull(&mut self.buffer)?.min(self.buffer.len());
+        self.position = 0;
+        if self.end == 0 {
+            return Err(malformed());
+        }
+        Ok(())
+    }
+
+    /// Holds at least `count` bits, reading the input only once the buffer is spent.
+    fn need(&mut self, count: u32) -> Result<(), PdfError> {
+        self.refill();
+        while self.count < count {
+            self.load()?;
+            self.refill();
+        }
+        Ok(())
+    }
+
+    /// Takes the buffered bytes into `value` as far as it holds them.
+    fn refill(&mut self) {
+        while self.count <= 56 {
+            let Some(&byte) = self
+                .buffer
+                .get(self.position)
+                .filter(|_| self.position < self.end)
+            else {
+                return;
+            };
+            self.value |= u64::from(byte).wrapping_shl(self.count);
+            self.count = self.count.wrapping_add(8);
+            self.position = self.position.wrapping_add(1);
+        }
+    }
+
+    /// Drops `count` bits.
+    const fn skip(&mut self, count: u32) {
+        self.value = self.value.wrapping_shr(count);
+        self.count = self.count.wrapping_sub(count);
     }
 
     /// A little-endian 16-bit value.
@@ -126,11 +244,21 @@ impl<P: Pull> Bits<P> {
 struct Huffman {
     /// How many codes have each length.
     counts: [u16; 16],
+    /// By the next [`FAST`] bits, the symbol and, shifted 9 bits up, the length of a code that
+    /// short; 0 for none.
+    fast: [u16; 512],
     /// The symbols ordered by code.
     symbols: [u16; 288],
 }
 
 impl Huffman {
+    /// No code.
+    const EMPTY: Self = Self {
+        counts: [0; 16],
+        fast: [0; 512],
+        symbols: [0; 288],
+    };
+
     /// The fixed distance code (RFC 1951, 3.2.6).
     fn fixed_distance() -> Result<Self, PdfError> {
         Self::new(&[5_u8; 32])
@@ -179,7 +307,33 @@ impl Huffman {
                 *slot = slot.wrapping_add(1);
             }
         }
-        Some((Self { counts, symbols }, left == 0))
+        // Codes are read first bit highest, so each indexes the table reversed (RFC 1951, 3.1.1).
+        let mut fast = [0_u16; 512];
+        let mut code = 0_u16;
+        let mut ordered = symbols.iter();
+        for length in 1..=FAST {
+            for _ in 0..*counts.get(usize::try_from(length).ok()?)? {
+                let entry = ordered.next()? | u16::try_from(length).ok()?.wrapping_shl(9);
+                let mut slot = usize::from(
+                    code.reverse_bits()
+                        .wrapping_shr(16_u32.wrapping_sub(length)),
+                );
+                while let Some(place) = fast.get_mut(slot) {
+                    *place = entry;
+                    slot = slot.wrapping_add(1_usize.wrapping_shl(length));
+                }
+                code = code.wrapping_add(1);
+            }
+            code = code.wrapping_shl(1);
+        }
+        Some((
+            Self {
+                counts,
+                fast,
+                symbols,
+            },
+            left == 0,
+        ))
     }
 }
 
@@ -210,10 +364,8 @@ enum State {
 /// A zlib stream decoded on demand (RFC 1950, RFC 1951).
 #[derive(Debug)]
 pub(crate) struct Inflate<'work, P> {
-    /// Adler-32, high half.
-    adler_high: u32,
-    /// Adler-32, low half.
-    adler_low: u32,
+    /// The checksum of the output.
+    adler: Adler32,
     /// The input.
     bits: Bits<P>,
     /// The distance code.
@@ -238,7 +390,7 @@ pub(crate) struct Inflate<'work, P> {
 impl<'work, P: Pull> Inflate<'work, P> {
     /// Starts the next block (RFC 1951, 3.2.3).
     fn block(&mut self) -> Result<(), PdfError> {
-        self.last = self.bits.bit()? == 1;
+        self.last = self.bits.bits(1)? == 1;
         let kind = self.bits.bits(2)?;
         if let Some(work) = self.work {
             let units = if kind == 0 { STORED_WORK } else { BLOCK_WORK };
@@ -268,8 +420,25 @@ impl<'work, P: Pull> Inflate<'work, P> {
         Ok(())
     }
 
-    /// Copies the match `distance` back of `length` bytes into `out` as far as it holds them, a run
-    /// of bytes already written at a time; the count (RFC 1951, 3.2.3).
+    /// Decodes literals into `out` up to the first other symbol, which it then acts on; `made`
+    /// counts the literals, also when it fails.
+    fn codes(&mut self, out: &mut [u8], made: &mut usize) -> Result<(), PdfError> {
+        let mut other = None;
+        for slot in out.iter_mut() {
+            let symbol = self.bits.decode(&self.literal)?;
+            let Ok(byte) = u8::try_from(symbol) else {
+                other = Some(symbol);
+                break;
+            };
+            *slot = byte;
+            *made = made.wrapping_add(1);
+        }
+        self.keep(out.get(..*made).unwrap_or_default());
+        other.map_or(Ok(()), |symbol| self.symbol(symbol))
+    }
+
+    /// Copies the match `distance` back of `length` bytes into `out` as far as it holds them; the
+    /// count (RFC 1951, 3.2.3).
     fn copy(&mut self, out: &mut [u8], distance: u16, length: u16) -> Result<usize, PdfError> {
         let count = usize::from(length).min(out.len());
         let back = usize::from(distance);
@@ -278,10 +447,15 @@ impl<'work, P: Pull> Inflate<'work, P> {
             let to = usize::try_from(self.written & 0x7FFF)
                 .ok()
                 .ok_or_else(malformed)?;
-            let from = to.wrapping_sub(back) & 0x7FFF;
+            // The match repeats every `back` bytes, so a run may come from any multiple of that
+            // as far back as the bytes it already made.
+            let reach = done
+                .wrapping_sub(done.checked_rem(back).unwrap_or_default())
+                .wrapping_add(back);
+            let from = to.wrapping_sub(reach) & 0x7FFF;
             let run = count
                 .wrapping_sub(done)
-                .min(back)
+                .min(reach)
                 .min(WINDOW.wrapping_sub(from))
                 .min(WINDOW.wrapping_sub(to));
             let end = from.wrapping_add(run);
@@ -301,7 +475,7 @@ impl<'work, P: Pull> Inflate<'work, P> {
                 .saturating_add(u64::try_from(run).unwrap_or(u64::MAX));
             done = done.wrapping_add(run);
         }
-        self.sum(out.get(..count).unwrap_or_default());
+        self.adler.update(out.get(..count).unwrap_or_default());
         let left = length.wrapping_sub(u16::try_from(count).unwrap_or(u16::MAX));
         self.state = if left == 0 {
             State::Codes
@@ -313,7 +487,6 @@ impl<'work, P: Pull> Inflate<'work, P> {
         };
         Ok(count)
     }
-
     /// Reads the codes of a dynamic block (RFC 1951, 3.2.7).
     fn dynamic(&mut self) -> Result<(), PdfError> {
         let literals = usize::from(self.bits.bits(5)?).wrapping_add(257);
@@ -372,24 +545,6 @@ impl<'work, P: Pull> Inflate<'work, P> {
         Ok(())
     }
 
-    /// Records an output byte.
-    fn emit(&mut self, byte: u8) -> Result<u8, PdfError> {
-        let slot = usize::try_from(self.written & 0x7FFF)
-            .ok()
-            .ok_or_else(malformed)?;
-        *self.window.get_mut(slot).ok_or_else(malformed)? = byte;
-        self.written = self.written.saturating_add(1);
-        self.adler_low = self.adler_low.wrapping_add(u32::from(byte));
-        if self.adler_low >= ADLER_MOD {
-            self.adler_low = self.adler_low.wrapping_sub(ADLER_MOD);
-        }
-        self.adler_high = self.adler_high.wrapping_add(self.adler_low);
-        if self.adler_high >= ADLER_MOD {
-            self.adler_high = self.adler_high.wrapping_sub(ADLER_MOD);
-        }
-        Ok(byte)
-    }
-
     /// Ends the current block.
     const fn end_block(&mut self) {
         self.state = if self.last {
@@ -397,6 +552,31 @@ impl<'work, P: Pull> Inflate<'work, P> {
         } else {
             State::Block
         };
+    }
+
+    /// Decodes into `buf` until it is full or the stream ends; `filled` counts the bytes, also
+    /// when it fails.
+    fn fill(&mut self, buf: &mut [u8], filled: &mut usize) -> Result<(), PdfError> {
+        while let Some(rest) = buf.get_mut(*filled..).filter(|rest| !rest.is_empty()) {
+            match self.state {
+                State::Block => self.block()?,
+                State::Codes => {
+                    let mut made = 0_usize;
+                    let result = self.codes(rest, &mut made);
+                    *filled = filled.wrapping_add(made);
+                    result?;
+                }
+                State::Done => break,
+                State::Header => self.header()?,
+                State::Match { distance, length } => {
+                    *filled = filled.wrapping_add(self.copy(rest, distance, length)?);
+                }
+                State::Stored(0) => self.end_block(),
+                State::Stored(left) => *filled = filled.wrapping_add(self.stored(rest, left)?),
+                State::Trailer => self.trailer()?,
+            }
+        }
+        Ok(())
     }
 
     /// Reads the zlib header (RFC 1950, 2.2).
@@ -415,26 +595,44 @@ impl<'work, P: Pull> Inflate<'work, P> {
         Ok(())
     }
 
+    /// Records `bytes` output: their checksum and the window.
+    fn keep(&mut self, bytes: &[u8]) {
+        self.adler.update(bytes);
+        let skipped = bytes.len().saturating_sub(WINDOW);
+        self.written = self
+            .written
+            .saturating_add(u64::try_from(skipped).unwrap_or(u64::MAX));
+        let mut rest = bytes.get(skipped..).unwrap_or_default();
+        while !rest.is_empty() {
+            let to = usize::try_from(self.written & 0x7FFF).unwrap_or_default();
+            let run = rest.len().min(WINDOW.wrapping_sub(to));
+            let (head, tail) = rest.split_at_checked(run).unwrap_or_default();
+            if let Some(slots) = self.window.get_mut(to..to.wrapping_add(run)) {
+                slots.copy_from_slice(head);
+            }
+            self.written = self
+                .written
+                .saturating_add(u64::try_from(run).unwrap_or(u64::MAX));
+            rest = tail;
+        }
+    }
+
     /// A decoder of the zlib stream read from `inner`.
     pub(crate) fn new(inner: P) -> Self {
         Self {
-            adler_high: 0,
-            adler_low: 1,
+            adler: Adler32::new(),
             bits: Bits {
+                buffer: vec![0; BUFFER],
                 count: 0,
-                current: 0,
-                input: Buffered::new(inner),
+                end: 0,
+                inner,
+                position: 0,
+                value: 0,
             },
-            distance: Huffman {
-                counts: [0; 16],
-                symbols: [0; 288],
-            },
+            distance: Huffman::EMPTY,
             failed: None,
             last: false,
-            literal: Huffman {
-                counts: [0; 16],
-                symbols: [0; 288],
-            },
+            literal: Huffman::EMPTY,
             state: State::Header,
             window: vec![0; WINDOW],
             work: None,
@@ -442,64 +640,18 @@ impl<'work, P: Pull> Inflate<'work, P> {
         }
     }
 
-    /// The next output byte, or `None` at the end.
-    fn next_byte(&mut self) -> Result<Option<u8>, PdfError> {
-        loop {
-            match self.state {
-                State::Block => self.block()?,
-                State::Codes => {
-                    if let Some(byte) = self.symbol()? {
-                        return Ok(Some(byte));
-                    }
-                }
-                State::Done => return Ok(None),
-                State::Header => self.header()?,
-                State::Match { distance, length } => {
-                    let from = self.written.wrapping_sub(u64::from(distance)) & 0x7FFF;
-                    let slot = usize::try_from(from).ok().ok_or_else(malformed)?;
-                    let byte = *self.window.get(slot).ok_or_else(malformed)?;
-                    let left = length.wrapping_sub(1);
-                    self.state = if left == 0 {
-                        State::Codes
-                    } else {
-                        State::Match {
-                            distance,
-                            length: left,
-                        }
-                    };
-                    return self.emit(byte).map(Some);
-                }
-                State::Stored(0) => self.end_block(),
-                State::Stored(left) => {
-                    let byte = self.bits.byte()?;
-                    self.state = State::Stored(left.wrapping_sub(1));
-                    return self.emit(byte).map(Some);
-                }
-                State::Trailer => self.trailer()?,
-            }
-        }
+    /// Copies as much of a stored block's `left` bytes into `out` as are at hand; the count.
+    fn stored(&mut self, out: &mut [u8], left: u16) -> Result<usize, PdfError> {
+        let wanted = out.len().min(usize::from(left));
+        let count = self.bits.bytes(out.get_mut(..wanted).unwrap_or_default())?;
+        self.keep(out.get(..count).unwrap_or_default());
+        self.state = State::Stored(left.wrapping_sub(u16::try_from(count).unwrap_or(u16::MAX)));
+        Ok(count)
     }
 
-    /// Adds `bytes` to the Adler-32 sums, reduced once a run (RFC 1950, 9).
-    fn sum(&mut self, bytes: &[u8]) {
-        for run in bytes.chunks(ADLER_RUN) {
-            for &byte in run {
-                self.adler_low = self.adler_low.wrapping_add(u32::from(byte));
-                self.adler_high = self.adler_high.wrapping_add(self.adler_low);
-            }
-            self.adler_low = self.adler_low.wrapping_rem(ADLER_MOD);
-            self.adler_high = self.adler_high.wrapping_rem(ADLER_MOD);
-        }
-    }
-
-    /// Decodes one literal/length symbol.
-    fn symbol(&mut self) -> Result<Option<u8>, PdfError> {
-        let symbol = self.bits.decode(&self.literal)?;
+    /// Acts on a literal/length symbol other than a literal.
+    fn symbol(&mut self, symbol: u16) -> Result<(), PdfError> {
         match symbol {
-            0..=255 => {
-                let byte = u8::try_from(symbol).ok().ok_or_else(malformed)?;
-                return self.emit(byte).map(Some);
-            }
             256 => self.end_block(),
             257..=285 => {
                 let index = usize::from(symbol.wrapping_sub(257));
@@ -517,7 +669,7 @@ impl<'work, P: Pull> Inflate<'work, P> {
             }
             _ => return Err(malformed()),
         }
-        Ok(None)
+        Ok(())
     }
 
     /// Checks the Adler-32 (RFC 1950, 2.2).
@@ -526,7 +678,7 @@ impl<'work, P: Pull> Inflate<'work, P> {
         for _ in 0..4_u8 {
             expected = expected.wrapping_shl(8) | u32::from(self.bits.byte()?);
         }
-        if expected != self.adler_high.wrapping_shl(16) | self.adler_low {
+        if expected != self.adler.value() {
             return Err(malformed());
         }
         self.state = State::Done;
@@ -552,31 +704,18 @@ impl<P: Pull> Pull for Inflate<'_, P> {
                 .unwrap_or_else(|| PdfError::new(code, OPERATION)));
         }
         let mut filled = 0_usize;
-        while let Some(rest) = buf.get_mut(filled..).filter(|rest| !rest.is_empty()) {
-            if let State::Match { distance, length } = self.state {
-                filled = filled.wrapping_add(self.copy(rest, distance, length)?);
-                continue;
+        match self.fill(buf, &mut filled) {
+            Ok(()) => Ok(filled),
+            // What came before the damage is given first.
+            Err(error) if filled > 0 => {
+                self.failed = Some((error.code(), Some(error)));
+                Ok(filled)
             }
-            match self.next_byte() {
-                Ok(Some(byte)) => {
-                    if let Some(slot) = rest.first_mut() {
-                        *slot = byte;
-                    }
-                    filled = filled.wrapping_add(1);
-                }
-                Ok(None) => break,
-                // What came before the damage is given first.
-                Err(error) if filled > 0 => {
-                    self.failed = Some((error.code(), Some(error)));
-                    break;
-                }
-                Err(error) => {
-                    self.failed = Some((error.code(), None));
-                    return Err(error);
-                }
+            Err(error) => {
+                self.failed = Some((error.code(), None));
+                Err(error)
             }
         }
-        Ok(filled)
     }
 }
 

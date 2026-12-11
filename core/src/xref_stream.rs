@@ -20,8 +20,15 @@ const FIELD_MAX: i64 = 8;
 const OVERHEAD: usize =
     size_of::<Section>() + 2 * size_of::<usize>() + size_of::<(u64, Arc<Section>)>();
 
+/// Bytes a [`Place`] takes held.
+pub(crate) const PLACE: usize = size_of::<Place>();
+
 /// Bytes a [`Run`] takes held.
 const RUN: usize = size_of::<Run>();
+
+/// A cross-reference table's subsection: its first object number, its count, where its first
+/// entry starts and the bytes each takes (ISO 32000-2:2020, 7.5.4).
+pub(crate) type Place = (u64, u64, u64, u64);
 
 /// Entries of a section numbered on from `first`: free, or held as rows from `at`.
 #[derive(Clone, Copy, Debug)]
@@ -34,8 +41,9 @@ struct Run {
     first: u64,
 }
 
-/// A cross-reference stream's entries held decoded, long runs of free ones as runs, with its
-/// dictionary and where its `XRefStm` and `Prev` lead (ISO 32000-2:2020, 7.5.8).
+/// A cross-reference stream's entries held decoded, long runs of free ones as runs, or a table's
+/// subsections, with its dictionary and where its `XRefStm` and `Prev` lead (ISO 32000-2:2020,
+/// 7.5.4, 7.5.8).
 #[derive(Debug)]
 pub(crate) struct Section {
     /// Its dictionary, the trailer.
@@ -44,6 +52,8 @@ pub(crate) struct Section {
     fields: [usize; 3],
     /// Its `XRefStm` and `Prev` offsets.
     links: (Option<u64>, Option<u64>),
+    /// A table's subsections, sorted by number; none for a stream.
+    places: Option<Box<[Place]>>,
     /// The rows of the entries held, as decoded.
     rows: Box<[u8]>,
     /// Its runs, sorted by number.
@@ -64,10 +74,12 @@ struct Subsections<'store> {
 
 impl Section {
     /// The bytes it holds.
-    pub(crate) const fn bytes(&self) -> usize {
+    pub(crate) fn bytes(&self) -> usize {
+        let places = self.places.as_ref().map_or(0, |places| places.len());
         self.runs
             .len()
             .saturating_mul(RUN)
+            .saturating_add(places.saturating_mul(PLACE))
             .saturating_add(self.rows.len())
             .saturating_add(OVERHEAD)
     }
@@ -113,9 +125,50 @@ impl Section {
         entry(&mut row, self.fields, number, operation).map(Some)
     }
 
+    /// Whether a table's.
+    pub(crate) const fn is_table(&self) -> bool {
+        self.places.is_some()
+    }
+
     /// Its `XRefStm` and `Prev` offsets.
     pub(crate) const fn links(&self) -> (Option<u64>, Option<u64>) {
         self.links
+    }
+
+    /// Where a table's entry for object `number` starts, and the bytes it takes; none where it
+    /// declares none.
+    pub(crate) fn place(&self, number: u32) -> Option<(u64, u64)> {
+        let places = self.places.as_ref()?;
+        let wanted = u64::from(number);
+        let &(first, count, start, step) = places.get(
+            places
+                .partition_point(|place| place.0 <= wanted)
+                .checked_sub(1)?,
+        )?;
+        let index = wanted.checked_sub(first).filter(|index| *index < count)?;
+        Some((index.checked_mul(step)?.checked_add(start)?, step))
+    }
+
+    /// The section of the table whose trailer is at `dictionary`, which links on to `links`, of
+    /// subsections `places`; none where two overlap, as the first then wins (ISO 32000-2:2020,
+    /// 7.5.4).
+    pub(crate) fn table(
+        dictionary: At,
+        links: (Option<u64>, Option<u64>),
+        mut places: Vec<Place>,
+    ) -> Option<Self> {
+        places.sort_unstable();
+        places
+            .windows(2)
+            .all(|pair| matches!(pair, [one, other] if one.0.saturating_add(one.1) <= other.0))
+            .then(|| Self {
+                dictionary,
+                fields: [0; 3],
+                links,
+                places: Some(places.into_boxed_slice()),
+                rows: Box::default(),
+                runs: Box::default(),
+            })
     }
 }
 
@@ -367,6 +420,7 @@ pub(crate) fn hold(
         dictionary,
         fields,
         links,
+        places: None,
         rows: rows.into_boxed_slice(),
         runs: runs.into_boxed_slice(),
     })

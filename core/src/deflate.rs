@@ -1,8 +1,7 @@
 //! Deflate (RFC 1951) in zlib's wrapper (RFC 1950): lazy matching along hash chains, each block
 //! written stored, with fixed codes or with dynamic codes, whichever is smallest.
 
-/// The modulus of Adler-32 (RFC 1950, 8.2).
-const ADLER: u32 = 0xFFF1;
+use crate::inflate::Adler32;
 
 /// How far the window slides.
 const CHUNK: usize = 0x1000;
@@ -29,9 +28,6 @@ const SHORTEST: usize = 3;
 
 /// The most bytes a block's symbols take: a literal 1, a match 3.
 const SPACE: usize = 0x2000;
-
-/// The most bytes Adler-32's sums take before they are reduced.
-const SUMMED: usize = 5552;
 
 /// zlib's level 9 while [`WORK`] lasts, its header saying so (RFC 1950, 2.2).
 #[cfg(feature = "rendering")]
@@ -174,8 +170,8 @@ impl Code {
 
 /// Bytes being compressed.
 pub(crate) struct Deflate {
-    /// Adler-32's two sums.
-    adler: (u32, u32),
+    /// The checksum of the input.
+    adler: Adler32,
     /// The first byte of `held` in the block, unless it is no longer held.
     begun: Option<usize>,
     /// Bits not yet written.
@@ -218,7 +214,7 @@ impl Deflate {
     fn begin(effort: Effort, out: &mut Vec<u8>) -> Self {
         out.extend_from_slice(&effort.header);
         Self {
-            adler: (1, 0),
+            adler: Adler32::new(),
             begun: Some(0),
             bits: Bits { count: 0, value: 0 },
             count: 0,
@@ -348,7 +344,7 @@ impl Deflate {
         self.compress(true, out);
         self.block(self.done, true, out);
         self.bits.align(out);
-        out.extend_from_slice(&word(self.adler.1.wrapping_shl(16) | self.adler.0));
+        out.extend_from_slice(&word(self.adler.value()));
     }
 
     /// Hashes each place of `held` up to `at`.
@@ -503,17 +499,7 @@ impl Deflate {
 
     /// Takes `data`, compressing each time the buffer fills.
     pub(crate) fn write(&mut self, data: &[u8], out: &mut Vec<u8>) {
-        for part in data.chunks(SUMMED) {
-            let (mut first, mut second) = self.adler;
-            for &byte in part {
-                first = first.wrapping_add(u32::from(byte));
-                second = second.wrapping_add(first);
-            }
-            self.adler = (
-                first.checked_rem(ADLER).unwrap_or_default(),
-                second.checked_rem(ADLER).unwrap_or_default(),
-            );
-        }
+        self.adler.update(data);
         let mut rest = data;
         while !rest.is_empty() {
             let room = FULL.saturating_sub(self.held.len()).min(rest.len());
