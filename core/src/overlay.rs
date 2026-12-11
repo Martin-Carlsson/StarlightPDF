@@ -429,11 +429,7 @@ impl Overlay {
         if let Some(view) = self.view.as_deref() {
             return view.generation(objects, number);
         }
-        Ok(match objects.entry(number)? {
-            Some(entry) if entry.kind == XrefKind::InUse => Some(entry.generation),
-            Some(entry) if entry.kind == XrefKind::Compressed => Some(0),
-            Some(_) | None => None,
-        })
+        stored_generation(objects, number)
     }
 
     /// Object `number` and its generation when changed, added or given by the view, which reads
@@ -791,4 +787,17 @@ impl Deref for Reading {
     fn deref(&self) -> &Overlay {
         &self.overlay
     }
+}
+
+/// The generation of object `number` that its entry in `objects` gives; `None` when free or
+/// missing (ISO 32000-2:2020, 7.5.4, 7.5.8.3).
+pub(crate) fn stored_generation(
+    objects: Objects<'_>,
+    number: u32,
+) -> Result<Option<u16>, PdfError> {
+    Ok(match objects.entry(number)? {
+        Some(entry) if entry.kind == XrefKind::InUse => Some(entry.generation),
+        Some(entry) if entry.kind == XrefKind::Compressed => Some(0),
+        Some(_) | None => None,
+    })
 }

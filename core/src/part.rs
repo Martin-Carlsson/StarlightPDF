@@ -8,8 +8,8 @@ use core::mem;
 use std::sync::{Mutex, PoisonError};
 
 use crate::object_stream::Sequences;
-use crate::objects::{ObjectId, XrefKind};
-use crate::overlay::{Dictionary, Object, Overlay, Reading, View};
+use crate::objects::ObjectId;
+use crate::overlay::{Dictionary, Object, Overlay, Reading, View, stored_generation};
 use crate::page::display::nearest;
 use crate::store::{Objects, Store};
 use crate::syntax::{At, Token, Value};
@@ -491,37 +491,16 @@ impl Part {
     fn actions(
         &self,
         objects: Objects<'_>,
-        mut actions: Vec<Object>,
+        actions: Vec<Object>,
         (keys, seen): (&mut Vec<Vec<u8>>, &mut BTreeSet<u32>),
     ) -> Result<(), PdfError> {
         let source = &*self.source;
-        while let Some(held) = actions.pop() {
-            if let Object::Reference(id) = held
-                && !seen.insert(id.number)
-            {
-                continue;
+        let _: bool = self.gotos(objects, actions, seen, &mut |destination| {
+            if let Object::String(key) = source.direct(objects, destination)? {
+                keys.push(key);
             }
-            match source.direct(objects, held)? {
-                Object::Array(more) => actions.extend(more.into_iter().rev()),
-                action @ Object::Dictionary(_) => {
-                    if let Some(Object::String(key)) = goto(objects, source, &action)?
-                        .map(|found| source.direct(objects, found))
-                        .transpose()?
-                    {
-                        keys.push(key);
-                    }
-                    actions.extend(action.get(b"Next"));
-                }
-                Object::Boolean(_)
-                | Object::Integer(_)
-                | Object::Name(_)
-                | Object::Null
-                | Object::Real(_)
-                | Object::Reference(_)
-                | Object::Stream(..)
-                | Object::String(_) => {}
-            }
-        }
+            Ok(false)
+        })?;
         Ok(())
     }
 
@@ -589,38 +568,10 @@ impl Part {
         holder: &Object,
         seen: &mut BTreeSet<u32>,
     ) -> Result<bool, PdfError> {
-        let source = &*self.source;
-        let mut actions: Vec<Object> = holder.get(b"A").into_iter().collect();
-        if let Object::Dictionary(triggers) = source.entry(objects, holder, b"AA")? {
-            actions.extend(triggers.into_iter().map(|entry| entry.1));
-        }
-        while let Some(held) = actions.pop() {
-            if let Object::Reference(id) = held
-                && !seen.insert(id.number)
-            {
-                continue;
-            }
-            match source.direct(objects, held)? {
-                Object::Array(more) => actions.extend(more),
-                action @ Object::Dictionary(_) => {
-                    if let Some(destination) = goto(objects, source, &action)?
-                        && let Some((_, true)) = self.aim(objects, destination)?
-                    {
-                        return Ok(true);
-                    }
-                    actions.extend(action.get(b"Next"));
-                }
-                Object::Boolean(_)
-                | Object::Integer(_)
-                | Object::Name(_)
-                | Object::Null
-                | Object::Real(_)
-                | Object::Reference(_)
-                | Object::Stream(..)
-                | Object::String(_) => {}
-            }
-        }
-        Ok(false)
+        let actions = triggered(objects, &self.source, holder)?;
+        self.gotos(objects, actions, seen, &mut |destination| {
+            Ok(matches!(self.aim(objects, destination)?, Some((_, true))))
+        })
     }
 
     /// Whether `object` is a `GoTo` action to a page outside the part (ISO 32000-2:2020,
@@ -742,6 +693,47 @@ impl Part {
             .into_iter()
             .map(|(key, value)| Ok((key, self.clean(objects, value)?)))
             .collect()
+    }
+
+    /// Gives `visit` the destination of each `GoTo` action among `actions` and the actions after
+    /// them, in order, each action object once by `seen`, until it returns true; whether it did
+    /// (ISO 32000-2:2020, 12.6.2, 12.6.4.2).
+    fn gotos(
+        &self,
+        objects: Objects<'_>,
+        mut actions: Vec<Object>,
+        seen: &mut BTreeSet<u32>,
+        visit: &mut dyn FnMut(Object) -> Result<bool, PdfError>,
+    ) -> Result<bool, PdfError> {
+        let source = &*self.source;
+        actions.reverse();
+        while let Some(held) = actions.pop() {
+            if let Object::Reference(id) = held
+                && !seen.insert(id.number)
+            {
+                continue;
+            }
+            match source.direct(objects, held)? {
+                Object::Array(more) => actions.extend(more.into_iter().rev()),
+                action @ Object::Dictionary(_) => {
+                    if let Some(destination) = goto(objects, source, &action)?
+                        && visit(destination)?
+                    {
+                        return Ok(true);
+                    }
+                    actions.extend(action.get(b"Next"));
+                }
+                Object::Boolean(_)
+                | Object::Integer(_)
+                | Object::Name(_)
+                | Object::Null
+                | Object::Real(_)
+                | Object::Reference(_)
+                | Object::Stream(..)
+                | Object::String(_) => {}
+            }
+        }
+        Ok(false)
     }
 
     /// The kid of `kids` whose `Limits` hold `key`, searched by them, and its last key; the
@@ -967,11 +959,7 @@ impl Part {
         {
             gathered.0.push(key);
         }
-        let mut actions: Vec<Object> = holder.get(b"A").into_iter().collect();
-        if let Object::Dictionary(triggers) = source.entry(objects, holder, b"AA")? {
-            actions.extend(triggers.into_iter().map(|entry| entry.1));
-        }
-        self.actions(objects, actions, gathered)
+        self.actions(objects, triggered(objects, source, holder)?, gathered)
     }
 
     /// A part of `pages`, those from `first` to before `end`, of the document of `source` and
@@ -1273,10 +1261,8 @@ impl Part {
         if number >= self.stored {
             return Ok(None);
         }
-        let generation = match objects.entry(number)? {
-            Some(entry) if entry.kind == XrefKind::InUse => entry.generation,
-            Some(entry) if entry.kind == XrefKind::Compressed => 0,
-            Some(_) | None => return Ok(None),
+        let Some(generation) = stored_generation(objects, number)? else {
+            return Ok(None);
         };
         Ok(Some((
             generation,
@@ -1598,4 +1584,18 @@ fn kind(objects: Objects<'_>, overlay: &Overlay, id: ObjectId) -> Result<(bool, 
         objects.get(dictionary, b"Kids")?.is_some(),
         objects.get(dictionary, b"Annots")?.is_some() || objects.get(dictionary, b"AA")?.is_some(),
     ))
+}
+
+/// The actions `holder`, an annotation or a page, of the document of `objects` and `overlay` runs:
+/// its `A` and the values of its `AA` (ISO 32000-2:2020, 12.6.2, 12.6.3).
+fn triggered(
+    objects: Objects<'_>,
+    overlay: &Overlay,
+    holder: &Object,
+) -> Result<Vec<Object>, PdfError> {
+    let mut actions: Vec<Object> = holder.get(b"A").into_iter().collect();
+    if let Object::Dictionary(triggers) = overlay.entry(objects, holder, b"AA")? {
+        actions.extend(triggers.into_iter().map(|entry| entry.1));
+    }
+    Ok(actions)
 }
