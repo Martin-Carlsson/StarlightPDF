@@ -16,8 +16,10 @@ def page(
     bodies: list[str | bytes] = [
         f"<< /Type /Catalog /Pages 2 0 R {catalog}>>",
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
-        f"/Resources << {resources}>> /Contents 4 0 R >>",
+        (
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+            f"/Resources << {resources}>> /Contents 4 0 R >>"
+        ),
         stream("<< ", data),
         *more,
     ]

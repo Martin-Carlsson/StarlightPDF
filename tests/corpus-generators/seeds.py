@@ -1,12 +1,16 @@
-"""Seeds of the fuzz targets whose input is stream data: streams/filters-*.bin, streams/xref-stream-flate.bin."""
+"""Seeds of fuzz targets whose input is stream data.
+
+streams/filters-*.bin and streams/xref-stream-flate.bin.
+"""
 
 import base64
 import zlib
 
 TEXT = b"BT /F1 12 Tf 72 712 Td (Seed) Tj ET\n" * 3
-# fuzz/fuzz_targets/xref_stream_flate.rs's file up to its cross-reference stream, object 5.
+# fuzz/fuzz_targets/xref_stream_flate.rs's file up to object 4, then object 4.
 BEFORE = (
-    b"%PDF-2.0\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>\nendobj\n"
+    b"%PDF-2.0\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>"
+    b"\nendobj\n"
 )
 OBJECT_STREAM = (
     b"4 0 obj\n<< /Type /ObjStm /N 2 /First 9 /Length 85 >>\nstream\n1 0 2 34 "
@@ -16,8 +20,8 @@ OBJECT_STREAM = (
 
 
 def lzw(data: bytes) -> bytes:
-    """Return `data` as 9-bit LZW codes, each byte its own, after a clear and before EOD (7.4.4)."""
-    codes = [256, *data, 257]
+    """Return `data` as 9-bit LZW codes, a byte each, between clear and EOD (7.4.4)."""
+    codes: list[int] = [256, *data, 257]
     bits = "".join(f"{code:09b}" for code in codes)
     bits += "0" * (-len(bits) % 8)
     return int(bits, 2).to_bytes(len(bits) // 8, "big")
@@ -43,11 +47,11 @@ def png_up(rows: list[bytes]) -> bytes:
 
 
 def filters() -> dict[str, bytes]:
-    """Return seeds of fuzz target filters: two bytes choosing filters and parameters, then data.
+    """Return seeds of fuzz target filters: two bytes picking filters and parameters.
 
-    The first byte's bits 0-2 and 3-5 pick the first and second filter of none, ASCIIHex,
-    ASCII85, LZW, Flate and RunLength, 6-7 the columns; the second's 0-2 the predictor of
-    1, 2, 10-15 and 3-5 the bits per component.
+    The first byte's bits 0-2 and 3-5 pick the first and second filter of none,
+    ASCIIHex, ASCII85, LZW, Flate and RunLength, 6-7 the columns; the second's 0-2
+    the predictor of 1, 2, 10-15 and 3-5 the bits per component. Data follows.
     """
     flate = zlib.compress(TEXT, 9)
     rows = [bytes([index, index * 2, 255 - index, 7]) for index in range(16)]
@@ -58,16 +62,25 @@ def filters() -> dict[str, bytes]:
         "streams/filters-lzw.bin": b"\x03\x00" + lzw(TEXT),
         "streams/filters-run-length.bin": b"\x05\x00" + run_length(TEXT),
         # Flate, 4 columns; PNG predictor 12, 8 bits per component.
-        "streams/filters-flate-png.bin": b"\xc4\x1c" + zlib.compress(png_up(rows), 9),
+        "streams/filters-flate-png.bin": b"\xc4\x1c" + zlib.compress(png_up(rows)),
     }
 
 
 def xref_stream() -> bytes:
-    """Return the Flate data of fuzz target xref-stream-flate's /W [1 2 1] rows, PNG Up predicted."""
+    """Return fuzz target xref-stream-flate's /W [1 2 1] rows, Up predicted, as zlib."""
     packed = len(BEFORE)
     xref = packed + len(OBJECT_STREAM)
-    entries = [(0, 0, 255), (2, 4, 0), (2, 4, 1), (1, 9, 0), (1, packed, 0), (1, xref, 0)]
-    rows = [bytes([kind, field >> 8, field & 255, last]) for kind, field, last in entries]
+    entries = [
+        (0, 0, 255),
+        (2, 4, 0),
+        (2, 4, 1),
+        (1, 9, 0),
+        (1, packed, 0),
+        (1, xref, 0),
+    ]
+    rows = [
+        bytes([kind, field >> 8, field & 255, last]) for kind, field, last in entries
+    ]
     return zlib.compress(png_up(rows), 9)
 
 

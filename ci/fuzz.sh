@@ -135,7 +135,7 @@ while read -r set target mutations; do
   runs=$(($(wc -l <"${tmp}/files") + mutations))
   ran=0
   cargo "+${nightly}" fuzz run "${target}" "${tmp}/found-${target}" "${seeds}" -- "-seed=${seed}" "-runs=${runs}" \
-    -use_cmp=0 -reload=0 -timeout=10 -malloc_limit_mb=256 -report_slow_units=5 >"${tmp}/run" 2>&1 </dev/null || ran=$?
+    -use_cmp=0 -reload=0 -timeout=10 -malloc_limit_mb=256 -report_slow_units=5 -print_funcs=0 >"${tmp}/run" 2>&1 </dev/null || ran=$?
   # The seeds' part of the run, before libFuzzer's INITED.
   sed '/INITED/q' "${tmp}/run" >"${tmp}/loaded"
   if ! grep -q INITED "${tmp}/loaded" || grep -q '^Slowest unit: ' "${tmp}/loaded"; then

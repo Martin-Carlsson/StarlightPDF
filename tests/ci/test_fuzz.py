@@ -35,15 +35,16 @@ shift 2
 for arg in "$@"; do
   case ${arg} in
     -runs=*)
+      seeds=$(mktemp)
       for dir in "$@"; do
         [ "${dir}" = -- ] && break
-        [ -d "${dir}" ] || continue
-        for file in $(find "${dir}" -type f); do
-          ms=$(cat "${file}")
-          [ "${ms}" = crash ] && echo "==1== ERROR: libFuzzer: deadly signal" >&2 && exit 1
-          [ "${ms}" -lt 5000 ] || echo "Slowest unit: 5 s:" >&2
-        done
+        [ ! -d "${dir}" ] || find "${dir}" -type f -exec awk 1 {} + >>"${seeds}"
       done
+      if grep -qx crash "${seeds}"; then
+        echo "==1== ERROR: libFuzzer: deadly signal" >&2
+        exit 1
+      fi
+      awk '$1 >= 5000 { print "Slowest unit: 5 s:" }' "${seeds}" >&2
       echo "#3 INITED" >&2
       echo "Fuzzing: $*" >&2
       exit 0
@@ -54,8 +55,14 @@ for arg in "$@"; do
   [ "${arg}" = -- ] && break
   echo "Running: ${arg}" >&2
   ms=$(cat "${arg}")
-  [ "${ms}" = crash ] && echo "==1== ERROR: libFuzzer: deadly signal" >&2 && exit 1
-  [ "${ms}" -le 5000 ] || { echo "==1== ERROR: libFuzzer: timeout after 5 seconds" >&2; exit 1; }
+  if [ "${ms}" = crash ]; then
+    echo "==1== ERROR: libFuzzer: deadly signal" >&2
+    exit 1
+  fi
+  if [ "${ms}" -gt 5000 ]; then
+    echo "==1== ERROR: libFuzzer: timeout after 5 seconds" >&2
+    exit 1
+  fi
   echo "Executed ${arg} in ${ms} ms" >&2
 done
 """
@@ -163,7 +170,7 @@ def fuzzing_runs(out: str) -> list[str]:
 
 
 class Fuzz(unittest.TestCase):
-    """Seeds run once, the 1 s limit on new or changed corpus files and the 5 s on all."""
+    """Seeds run once; new or changed ones take up to 1 s, all up to 5 s."""
 
     def assert_named(self, out: str, name: str, ms: str) -> None:
         """Assert some line of `out` names corpus file `name` and `ms`."""
@@ -240,9 +247,7 @@ class Fuzz(unittest.TestCase):
         extra = BINS + '\n[[bin]]\nname = "forgotten"\npath = "f.rs"\n'
         cases = {
             "target in no area": {"fuzz/Cargo.toml": extra},
-            "area runs no target": {
-                "ci/fuzz-areas.txt": f"{TABLE}other * missing 5\n"
-            },
+            "area runs no target": {"ci/fuzz-areas.txt": f"{TABLE}other * missing 5\n"},
         }
         for case, files in cases.items():
             with self.subTest(case):

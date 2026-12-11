@@ -9,7 +9,7 @@ fuzz render/function*.txt function 3500
 fuzz render/icc-*.icc icc 3500
 fuzz render/image-codec-*.bin image-codec 2500
 fuzz render/jbig2-symbols-*.bin jbig2-symbols 3500
-fuzz-files encryption/*.pdf encrypted-open 25000
+fuzz-files encryption/*.pdf,*encrypt*.pdf encrypted-open 25000
 fuzz-files streams/filters-*.bin filters 40000
 fuzz-files header/*.pdf header-version 1000000
 fuzz-files *.jpg jpeg 150000
