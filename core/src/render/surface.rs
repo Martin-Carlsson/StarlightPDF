@@ -5,11 +5,11 @@
 
 use alloc::rc::Rc;
 
+use crate::PdfError;
 use crate::render::geometry::Area;
 use crate::render::job::Job;
 use crate::render::plane::Plane;
-use crate::render::{OPERATION, blend, fixed};
-use crate::{ErrorCode, PdfError};
+use crate::render::{allocate, blend, fixed};
 
 /// Work of a pixel composited by a blend mode other than `Normal`.
 const BLEND_WORK: u64 = 4;
@@ -393,6 +393,7 @@ impl Surface {
         }
         let blending = how.blend != blend::Mode::Normal && !top.isolated;
         let (mut samples, mut under, mut runs) = (Vec::new(), Vec::new(), Vec::new());
+        let operation = job.objects.operation();
         let each = if how.blend == blend::Mode::Normal {
             MARK_WORK
         } else {
@@ -407,8 +408,8 @@ impl Surface {
                 plane.spans.row(index)
             });
             runs.clear();
-            runs.try_reserve(known.map_or(1, <[(i32, i32)]>::len))
-                .map_err(|_error| PdfError::new(ErrorCode::BudgetExceeded, OPERATION))?;
+            let wanted = known.map_or(1, <[(i32, i32)]>::len);
+            allocate::grow(&mut runs, wanted, (usize::MAX, operation))?;
             if let Some(found) = known {
                 job.spend(1)?;
                 for &(first, last) in found {
@@ -445,10 +446,10 @@ impl Surface {
                         .saturating_add(looked)
                         .saturating_add(RUN_WORK),
                 )?;
-                refill(&mut samples, span.width(), Sample::default())?;
+                allocate::refill(&mut samples, (span.width(), Sample::default()), operation)?;
                 paint.row(job, row, left, &mut samples)?;
                 if blending {
-                    refill(&mut under, span.width(), [0; 4])?;
+                    allocate::refill(&mut under, (span.width(), [0; 4]), operation)?;
                     backdrop(job, below, row, left, &mut under)?;
                 }
                 let marks = Marks {
@@ -744,19 +745,6 @@ fn premultiplied(color: [u16; 3], alpha: u16) -> [u16; 4] {
     }
     let [red_part, green_part, blue_part] = color.map(|part| fixed::unit(part, alpha));
     [red_part, green_part, blue_part, alpha]
-}
-
-/// Makes `values` `count` times `fill`, failing where memory does.
-fn refill<T>(values: &mut Vec<T>, count: usize, fill: T) -> Result<(), PdfError>
-where
-    T: Copy,
-{
-    values.clear();
-    values
-        .try_reserve_exact(count)
-        .map_err(|_error| PdfError::new(ErrorCode::BudgetExceeded, OPERATION))?;
-    values.resize(count, fill);
-    Ok(())
 }
 
 /// The colour of a premultiplied pixel.

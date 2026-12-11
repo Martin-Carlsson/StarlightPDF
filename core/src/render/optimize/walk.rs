@@ -803,7 +803,7 @@ where
     let unbounded = store.objects(OPERATION);
     let restored = Restored::new(bounds);
     let most = work(unbounded);
-    let pace = Pace::new(bounds, overlay, progress, most);
+    let pace = Pace::new(bounds, overlay, progress, (most, OPERATION));
     pace.height.set(u64::from(overlay.next().saturating_sub(1)));
     let objects = unbounded.within(bounds).paced(&pace);
     let mut leaves = match Leaves::new(objects, overlay) {
@@ -1038,7 +1038,7 @@ pub(super) fn job<'job>(
         overlay: Reading::new(overlay),
         pace,
         page: Area::default(),
-        planes: Planes::new(true),
+        planes: Planes::new(true, objects.operation()),
         refused: Cell::new(false),
         sharing: Cell::new(false),
         usage: RenderUsage::Display,
@@ -1686,7 +1686,7 @@ where
     let own = Bounds::default();
     let bounds = objects.bounds().unwrap_or(&own);
     let restored = Restored::new(bounds);
-    let pace = Pace::new(bounds, overlay, progress, units);
+    let pace = Pace::new(bounds, overlay, progress, (units, objects.operation()));
     let paced = objects.within(bounds).paced(&pace);
     if let Some(found) = bounds.room.get() {
         // Within a job, what it and those around it hold: all but the room it found.

@@ -1,6 +1,7 @@
 //! Rendering a page to an image in bands: a pass without pixels, which picks the band height, then
 //! each band replays the content (ISO 32000-2:2020, 8, 9, 11, 12.5).
 
+mod allocate;
 mod blend;
 mod codec;
 mod colour;
@@ -291,7 +292,7 @@ pub(crate) fn page(
     let bounds = Bounds::default();
     // Paced and charged from the first read, the page's preparation too.
     let start = work_limit(unbounded.decoded_limit(), 0);
-    let pace = Pace::new(&bounds, target.overlay, progress, start);
+    let pace = Pace::new(&bounds, target.overlay, progress, (start, OPERATION));
     let objects = unbounded.within(&bounds).paced(&pace);
     let reading = Reading::new(target.overlay);
     let value = if reading.is_changed() {
@@ -332,7 +333,7 @@ pub(crate) fn page(
         overlay: reading,
         pace: &pace,
         page: image,
-        planes: Planes::new(true),
+        planes: Planes::new(true, OPERATION),
         refused: Cell::new(false),
         sharing: Cell::new(false),
         usage: options.usage,
@@ -347,7 +348,7 @@ pub(crate) fn page(
     // limit again, the pixels' allowance left out.
     let replayed = ready.saturating_sub(bounds.work.get());
     let mut replays = work_limit(objects.decoded_limit(), 0);
-    job.planes = Planes::new(false);
+    job.planes = Planes::new(false, OPERATION);
     let settings = Settings {
         gray: asked.gray,
         height: sized.height,

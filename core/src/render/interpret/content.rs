@@ -3,7 +3,6 @@
 use core::cell::RefCell;
 
 use crate::overlay::{Dictionary, Object};
-use crate::{ErrorCode, PdfError};
 use crate::pull::Pull;
 use crate::render::OPERATION;
 use crate::render::data::{self, Resolved};
@@ -11,6 +10,7 @@ use crate::render::job::{self, Job};
 use crate::stream::Feeder;
 use crate::syntax::{Keyword, Reader, Token, is_white_space};
 use crate::writer::size;
+use crate::{ErrorCode, PdfError};
 
 /// The room past a string or name it may keep beside twice its bytes.
 const SPARE: usize = 0x1000;

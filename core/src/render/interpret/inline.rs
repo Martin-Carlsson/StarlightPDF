@@ -237,16 +237,16 @@ fn read(
         Err(error) => return Err(passed(job, operations, error)?),
     }
     .into_iter()
-        .map(|(short, value)| {
-            let key = full_key(short);
-            let expanded = match key.as_slice() {
-                b"ColorSpace" => spelled(value, space_name),
-                b"Filter" => spelled(value, filter_name),
-                _ => value,
-            };
-            (key, expanded)
-        })
-        .collect();
+    .map(|(short, value)| {
+        let key = full_key(short);
+        let expanded = match key.as_slice() {
+            b"ColorSpace" => spelled(value, space_name),
+            b"Filter" => spelled(value, filter_name),
+            _ => value,
+        };
+        (key, expanded)
+    })
+    .collect();
     // After ID one white space.
     let reader = operations.input();
     if reader

@@ -13,7 +13,7 @@ use crate::render::geometry::Matrix;
 use crate::render::job::{self, Job, Pace};
 use crate::render::lent::Yielding;
 use crate::render::text::Font;
-use crate::render::{OPERATION, function};
+use crate::render::{allocate, function};
 use crate::store::OBJECT;
 use crate::stream::{self, Opened};
 use crate::{ErrorCode, PdfError};
@@ -599,9 +599,8 @@ fn gathered(
         if length > held {
             let grown = held.saturating_mul(2).max(STEP).min(ceiling).max(length);
             job.fits(wide(grown))?;
-            bytes
-                .try_reserve_exact(grown.saturating_sub(bytes.len()))
-                .map_err(|_error| PdfError::new(ErrorCode::BudgetExceeded, OPERATION))?;
+            let extra = grown.saturating_sub(bytes.len());
+            allocate::reserve(&mut bytes, extra, job.objects.operation())?;
         }
         bytes.extend_from_slice(scratch.get(..count).unwrap_or_default());
     }
