@@ -270,5 +270,9 @@ const operations: { [K in Name]: (arg: Signatures[K][0]) => Signatures[K][1] } =
 
 /** Runs operation `name` on `arg`. */
 export function perform<K extends Name>(name: K, arg: Signatures[K][0]): Signatures[K][1] {
+  // A worker message names it, so an inherited name such as `constructor` must not be called.
+  if (!Object.hasOwn(operations, name)) {
+    throw new TypeError(`no operation ${name}`);
+  }
   return operations[name](arg);
 }
