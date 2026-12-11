@@ -51,3 +51,17 @@ warnings_bytes	tests/corpus/streams/filters.pdf	id=3 0	none
 warnings_file	tests/corpus/streams/filters.pdf	id=3 0	none
 # 7.5.4: a cross-reference stream whose dictionary nests past the depth limit, so the table is rebuilt
 warnings_bytes	tests/corpus/repair/xref-stream-deep.pdf	ISO 32000-2:2020, 7.5.4
+# details: each deviation's object number and byte offset where known; 7.5.2: the offset of %PDF- after 33 bytes
+warnings_bytes	tests/corpus/repair/leading-bytes.pdf	details	ISO 32000-2:2020, 7.5.2 offset=33
+warnings_file	tests/corpus/repair/leading-bytes.pdf	details	ISO 32000-2:2020, 7.5.2 offset=33
+# 7.3.8.2: object 4 at offset 202, its data after "4 0 obj\n<< /Length 5 >>\nstream\n" at 233
+warnings_bytes	tests/corpus/repair/length-wrong.pdf	id=4 0	details	ISO 32000-2:2020, 7.3.8.2 object=4 offset=233
+warnings_file	tests/corpus/repair/length-wrong.pdf	id=4 0	details	ISO 32000-2:2020, 7.3.8.2 object=4 offset=233
+# 7.5.2 then 7.3.8.2: object 4 at offset 235, its data after "4 0 obj\n<< >>\nstream\n" at 256
+warnings_bytes	tests/corpus/repair/two-faults.pdf	id=4 0	details	ISO 32000-2:2020, 7.5.2 offset=33;ISO 32000-2:2020, 7.3.8.2 object=4 offset=256
+warnings_file	tests/corpus/repair/two-faults.pdf	id=4 0	details	ISO 32000-2:2020, 7.5.2 offset=33;ISO 32000-2:2020, 7.3.8.2 object=4 offset=256
+# 7.5.5: a rebuild after a wrong startxref, of no one object or offset
+warnings_bytes	tests/corpus/repair/startxref-wrong.pdf	details	ISO 32000-2:2020, 7.5.5
+warnings_file	tests/corpus/repair/startxref-wrong.pdf	details	ISO 32000-2:2020, 7.5.5
+warnings_bytes	tests/corpus/streams/filters.pdf	id=3 0	details	none
+warnings_file	tests/corpus/streams/filters.pdf	id=3 0	details	none

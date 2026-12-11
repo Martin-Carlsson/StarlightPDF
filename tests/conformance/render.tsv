@@ -860,6 +860,9 @@ render_bytes	tests/corpus/render/transparency-smask-luminosity.pdf	read=warnings
 # ISO 32000-2:2020, 7.5.7, 7.5.8, 7.4.4, 9.9: the lossless options change no pixel
 render_bytes	tests/corpus/optimize/objects.pdf	saved	optimizations=ObjectStreams	same
 render_file	tests/corpus/optimize/objects.pdf	saved	optimizations=ObjectStreams	same
+# A progress callback returning false cancels the save
+render_bytes	tests/corpus/optimize/objects.pdf	saved	cancel	Cancelled
+render_file	tests/corpus/optimize/objects.pdf	saved	cancel	Cancelled
 render_bytes	tests/corpus/optimize/streams.pdf	saved	optimizations=CompressStreams	same
 render_file	tests/corpus/optimize/streams.pdf	saved	optimizations=CompressStreams	same
 render_bytes	tests/corpus/optimize/subset-truetype.pdf	saved	optimizations=SubsetFonts	same

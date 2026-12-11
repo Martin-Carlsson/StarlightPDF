@@ -567,3 +567,8 @@ page_count_bytes	tests/corpus/page-count/object-stream-one.pdf	strict	saved	opti
 page_count_file	tests/corpus/page-count/object-stream-one.pdf	strict	saved	optimizations=ObjectStreams	2
 page_count_bytes	tests/corpus/optimize/version-catalog.pdf	strict	saved	optimizations=ObjectStreams	1
 page_count_file	tests/corpus/optimize/version-catalog.pdf	strict	saved	optimizations=ObjectStreams	1
+# A progress callback returning false cancels the save of a part
+page_count_bytes	tests/corpus/page-count/one-page.pdf	by=Pages	count=1	part=0	cancel	Cancelled
+page_count_file	tests/corpus/page-count/one-page.pdf	by=Pages	count=1	part=0	cancel	Cancelled
+page_count_bytes	tests/corpus/page-count/one-page.pdf	saved	cancel	Cancelled
+page_count_file	tests/corpus/page-count/one-page.pdf	saved	cancel	Cancelled

@@ -139,6 +139,13 @@ object_file	tests/corpus/objects/syntax.pdf	id=5 0	<6162630a0d09080c>
 # 7.3.6: arrays nested 300 deep, past the depth limit
 object_bytes	tests/corpus/objects/syntax.pdf	id=6 0	LimitExceeded
 object_file	tests/corpus/objects/syntax.pdf	id=6 0	LimitExceeded
+# 7.3.6: depth_limit=300 reads those 300 levels, 299 does not; 0 is no limit
+object_bytes	tests/corpus/objects/syntax.pdf	id=6 0	depth_limit=300	[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]
+object_file	tests/corpus/objects/syntax.pdf	id=6 0	depth_limit=300	[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]
+object_bytes	tests/corpus/objects/syntax.pdf	id=6 0	depth_limit=299	LimitExceeded
+object_file	tests/corpus/objects/syntax.pdf	id=6 0	depth_limit=299	LimitExceeded
+object_bytes	tests/corpus/objects/syntax.pdf	id=6 0	depth_limit=0	InvalidArgument
+object_file	tests/corpus/objects/syntax.pdf	id=6 0	depth_limit=0	InvalidArgument
 # 7.2.2: a stray ) or } is no token, within an array or after the object
 object_bytes	tests/corpus/objects/syntax.pdf	id=7 0	Malformed
 object_file	tests/corpus/objects/syntax.pdf	id=7 0	Malformed
