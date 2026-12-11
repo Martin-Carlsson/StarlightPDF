@@ -163,7 +163,7 @@ impl Images {
             from: found.size,
             nearest: found.nearest,
             objects,
-            overlay,
+            overlay: Arc::clone(&self.overlay),
             progress: run.progress,
             to: size,
             whole,
@@ -208,6 +208,7 @@ impl Images {
         let mut whole = Whole {
             alpha: None,
             image: Object::Stream(entries.clone(), data.clone()),
+            opacity: false,
             overlay: Arc::clone(&self.overlay),
             premultiplied: false,
             progress: run.progress,
@@ -234,12 +235,13 @@ impl Images {
         else {
             return Ok(None);
         };
-        let named: Option<&[u8]> = match (jpx && device, components) {
-            (false, _) => None,
-            (true, 1) => Some(b"DeviceGray"),
-            (true, 3) => Some(b"DeviceRGB"),
-            (true, 4) => Some(b"DeviceCMYK"),
-            (true, _) => return Ok(None),
+        let named = if jpx && device {
+            let Some(name) = device_name(usize::from(components)) else {
+                return Ok(None);
+            };
+            Some(name)
+        } else {
+            None
         };
         let fits = if jpx {
             named.is_some() || profile.is_some() || components == found.components
@@ -263,6 +265,7 @@ impl Images {
             },
         );
         whole.alpha = alpha;
+        whole.opacity = opacity;
         whole.premultiplied = premultiplied;
         Ok(Some(Decoded {
             beside,
@@ -467,6 +470,16 @@ fn image(
         nearest: indexed || matches!(entry(b"Mask")?, Object::Array(_)),
         size: [width, height],
     }))
+}
+
+/// The device space of `count` colours (8.6.4).
+pub(super) const fn device_name(count: usize) -> Option<&'static [u8]> {
+    match count {
+        1 => Some(b"DeviceGray"),
+        3 => Some(b"DeviceRGB"),
+        4 => Some(b"DeviceCMYK"),
+        _ => None,
+    }
 }
 
 /// The pixels a side drawn `length` points long takes at `resolution` an inch, rounded up; at
