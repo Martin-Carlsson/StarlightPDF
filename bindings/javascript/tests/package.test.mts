@@ -110,3 +110,40 @@ test("importing fetches no WebAssembly until the first call", async () => {
   const wasm = requests.flatMap((path, at) => (path.endsWith(".wasm") ? [at] : []));
   ok(mark >= 0 && wasm.length > 0 && wasm.every((at) => at > mark), requests.join("\n"));
 });
+
+test("the package holds third-party notices for every crate", async () => {
+  const notices = await readFile(join((await installed()).pkg, "THIRD-PARTY-NOTICES.txt"), "utf8");
+  const metadata: { readonly packages: readonly { readonly name: string }[] } = JSON.parse(
+    await exec("cargo", ["metadata", "--locked", "--no-deps", "--format-version", "1"], ROOT),
+  );
+  const own = new Set(metadata.packages.map(({ name }) => name));
+  const entries = new Set<string>();
+  // The default features, a superset of the module without rendering's.
+  const tree = await exec(
+    "cargo",
+    [
+      "tree",
+      "--locked",
+      "-e",
+      "normal,no-proc-macro",
+      "--prefix",
+      "none",
+      "-p",
+      "starlightpdf-javascript",
+      "--target",
+      "wasm32-unknown-unknown",
+    ],
+    ROOT,
+  );
+  // Each line: `name vversion`, then the source if not crates.io.
+  for (const [name = "", version = ""] of tree.split("\n").map((line) => line.split(" "))) {
+    if (name !== "" && !own.has(name)) {
+      entries.add(`${name} ${version.replace(/^v/u, "")}`);
+    }
+  }
+  ok(entries.size > 0, "cargo tree lists no crate");
+  entries.add(`Rust standard library ${(await exec("rustc", ["--version"], ROOT)).split(" ")[1] ?? ""}`);
+  const lines = notices.split("\n");
+  const missing = [...entries].filter((entry) => !lines.some((line) => line.startsWith(`${entry}: `)));
+  deepEqual(missing.sort(), []);
+});

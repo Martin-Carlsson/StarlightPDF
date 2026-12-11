@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import sysconfig
+import tempfile
 import tomllib
 import zipfile
 from pathlib import Path
@@ -16,6 +17,7 @@ HERE = Path(__file__).resolve().parent
 LIBRARY = {"darwin": ".dylib", "win32": ".dll"}.get(sys.platform, ".so")
 EXTENSION = "__init__.pyd" if sys.platform == "win32" else "__init__.abi3.so"
 TAG = "cp311-abi3-" + re.sub(r"[-.]", "_", sysconfig.get_platform())
+NOTICES = "THIRD-PARTY-NOTICES.txt"
 
 
 def _library() -> Path:
@@ -55,6 +57,31 @@ def _library() -> Path:
     raise RuntimeError(msg)
 
 
+def _notices() -> bytes:
+    rustc = subprocess.run(
+        ["rustc", "-vV"], stdout=subprocess.PIPE, encoding="utf-8", check=True
+    ).stdout
+    host = rustc.split("host: ")[1].split()[0]
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / NOTICES
+        subprocess.run(  # noqa: S603 arguments are this file's
+            [
+                sys.executable,
+                HERE.parents[1] / "ci/notices.py",
+                "--manifest-path",
+                HERE / "Cargo.toml",
+                "--package",
+                "starlightpdf-python",
+                "--target",
+                host,
+                "--output",
+                out,
+            ],
+            check=True,
+        )
+        return out.read_bytes()
+
+
 def _digest(data: bytes) -> str:
     return base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode()
 
@@ -82,8 +109,10 @@ def build_wheel(
             f"Metadata-Version: 2.4\nName: starlightpdf\nVersion: {version}\n"
             f"Requires-Python: {requires}\n"
             f"License-Expression: {package['license']}\nLicense-File: LICENSE\n"
+            f"License-File: {NOTICES}\n"
         ).encode(),
         f"{info}/licenses/LICENSE": (HERE.parents[1] / "LICENSE").read_bytes(),
+        f"{info}/licenses/{NOTICES}": _notices(),
     }
     record = "".join(
         f"{path},sha256={_digest(data)},{len(data)}\n" for path, data in files.items()

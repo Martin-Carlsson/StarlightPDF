@@ -75,7 +75,7 @@ async function remove(path: string): Promise<void> {
   await rm(path, { force: true, maxRetries: 10, recursive: true });
 }
 
-/** Runs `file` with `args` in `cwd`; its output, or a rejection with it unless it exits 0. */
+/** Runs `file` with `args` in `cwd`; its standard output, or a rejection with all its output unless it exits 0. */
 export async function exec(
   file: string,
   args: readonly string[],
@@ -84,10 +84,15 @@ export async function exec(
 ): Promise<string> {
   const child = spawn(file, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
   let output = "";
+  let stdout = "";
   for (const stream of [child.stdout, child.stderr]) {
     const decoder = new TextDecoder();
     stream?.on("data", (chunk) => {
-      output += decoder.decode(chunk, { stream: true });
+      const text = decoder.decode(chunk, { stream: true });
+      output += text;
+      if (stream === child.stdout) {
+        stdout += text;
+      }
     });
   }
   const code = await new Promise<number | null>((done, fail) => {
@@ -97,7 +102,7 @@ export async function exec(
   if (code !== 0) {
     throw new Error(`${[file, ...args].join(" ")} exited with ${code}:\n${output}`);
   }
-  return output;
+  return stdout;
 }
 
 /** npm's script `name` (`npm-cli.js` or `npx-cli.js`) shipped with this Node.js. */

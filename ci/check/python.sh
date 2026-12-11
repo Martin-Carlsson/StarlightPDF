@@ -13,6 +13,7 @@ if [ -z "${PY}" ]; then
   exit 1
 fi
 sh ci/lints.sh
+"${PY}" -W error -X dev -bb -m unittest discover -s tests/ci -p test_notices.py
 cargo fmt --check -p starlightpdf-python
 cargo clippy --all-targets --locked -p starlightpdf-python
 RUSTDOCFLAGS='-D warnings' cargo doc --no-deps --locked -p starlightpdf-python

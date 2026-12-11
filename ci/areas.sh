@@ -51,6 +51,7 @@ while IFS= read -r path || [ -n "${path}" ]; do
     ci/dependencies.sh) select_areas dependencies ;;
     ci/website-dependencies.py) select_areas website-dependencies ;;
     ci/wasm-package.sh) select_areas javascript javascript-main-thread javascript-node javascript-worker website ;;
+    ci/notices.py) select_areas javascript javascript-main-thread javascript-node javascript-worker python website ;;
     ci/javascript-package.sh) select_areas javascript javascript-main-thread javascript-node javascript-worker ;;
     ci/workflows.sh) select_areas workflows ;;
     ci/mypy.sh) select_areas corpus python ;;
@@ -83,6 +84,7 @@ while IFS= read -r path || [ -n "${path}" ]; do
     bindings/javascript/*) select_areas javascript javascript-main-thread javascript-node javascript-worker ;;
     bindings/python/*) select_areas python ;;
     LICENSE) select_areas javascript javascript-main-thread javascript-node javascript-worker python website ;;
+    tests/ci/test_notices.py) select_areas python ;;
     tests/ci/* | tests/corpus-generators/*) ;;
     tests/corpus/render/*.png | tests/corpus/render/*.jpg)
       select_areas core memory memory-pages fuzz fuzz-fonts fuzz-files fuzz-structure fuzz-redact fuzz-render \
