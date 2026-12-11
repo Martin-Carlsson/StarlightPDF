@@ -15,8 +15,8 @@ use file::file;
 pub(crate) use file::stream;
 
 /// Renders a page of `content` with `resources` at 32 pixels, and for one input in 16 also a strip of it a pixel
-/// wide and 2100 tall, which takes three bands; `objects` are numbered from 5. Returns the clauses each render
-/// warned of.
+/// wide and 2100 tall, which takes three bands; `objects` are numbered from 5. One input in five opens strictly.
+/// Returns the clauses each render warned of.
 pub(crate) fn render(content: &[u8], resources: &str, objects: Vec<Vec<u8>>) -> Vec<Vec<String>> {
     let mut all = vec![
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
@@ -40,18 +40,16 @@ pub(crate) fn render(content: &[u8], resources: &str, objects: Vec<Vec<u8>>) -> 
     }
     let file = file(&all);
     let pages = if file.len().is_multiple_of(16) { 2 } else { 1 };
+    let mut opening = OpenOptions::default();
+    opening.strict = file.len().is_multiple_of(5);
     let mut source = BytesSourceOptions::default();
     source.bytes = Arc::new(file);
     let mut limits = ResourcePolicyOptions::default();
     limits.decoded_limit = Some(1_u64 << 20_u32);
     let mut rendered = Vec::new();
-    let Ok(document) = Source::from_bytes(&source).and_then(|made| {
-        Document::open(
-            &made,
-            Some(&ResourcePolicy::new(&limits)?),
-            &OpenOptions::default(),
-        )
-    }) else {
+    let Ok(document) = Source::from_bytes(&source)
+        .and_then(|made| Document::open(&made, Some(&ResourcePolicy::new(&limits)?), &opening))
+    else {
         return rendered;
     };
     let mut seen = 0;

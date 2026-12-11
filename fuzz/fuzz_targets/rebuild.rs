@@ -1,5 +1,5 @@
-//! Opens arbitrary bytes, rebuilding a damaged file, and reads its catalog, objects, first page
-//! and warnings.
+//! Opens arbitrary bytes, rebuilding a damaged file, strictly for one length in five, and reads its version,
+//! catalog, information dictionary, objects, first page and its annotations, and warnings.
 
 #![no_main]
 
@@ -19,17 +19,18 @@ libfuzzer_sys::fuzz_target!(|data: &[u8]| {
     source.bytes = Arc::new(data.to_vec());
     let mut limits = ResourcePolicyOptions::default();
     limits.decoded_limit = Some(1 << 20);
-    let Ok(document) = Source::from_bytes(&source).and_then(|made| {
-        Document::open(
-            &made,
-            Some(&ResourcePolicy::new(&limits)?),
-            &OpenOptions::default(),
-        )
-    }) else {
+    let mut opening = OpenOptions::default();
+    opening.strict = data.len().is_multiple_of(5);
+    let Ok(document) = Source::from_bytes(&source)
+        .and_then(|made| Document::open(&made, Some(&ResourcePolicy::new(&limits)?), &opening))
+    else {
         return;
     };
     drop(document.page_count());
+    drop(document.version());
+    drop(document.encryption());
     drop(document.catalog());
+    drop(document.info_dictionary());
     for number in 1..=16 {
         let mut object = ObjectOptions::default();
         object.id.number = number;
@@ -55,6 +56,12 @@ libfuzzer_sys::fuzz_target!(|data: &[u8]| {
             drop(page.boundary(&boundary));
         }
         drop(page.rotation());
+        drop(page.id());
+        if let Ok(annotations) = page.annotations() {
+            while let Ok(Some(annotation)) = annotations.next() {
+                drop(annotation.info());
+            }
+        }
     }
     if let Ok(warnings) = document.warnings() {
         while let Ok(Some(_)) = warnings.next() {}

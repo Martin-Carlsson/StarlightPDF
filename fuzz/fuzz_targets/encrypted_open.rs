@@ -1,4 +1,5 @@
-//! Opens arbitrary bytes with the password `user` and reads its objects and decoded streams.
+//! Opens arbitrary bytes with the password `user`, strictly for one length in five, and reads its objects and
+//! decoded streams.
 
 #![no_main]
 
@@ -19,6 +20,7 @@ libfuzzer_sys::fuzz_target!(|data: &[u8]| {
     limits.decoded_limit = Some(1 << 20);
     let mut options = OpenOptions::default();
     options.password = String::from("user");
+    options.strict = data.len().is_multiple_of(5);
     let Ok(document) = Source::from_bytes(&source)
         .and_then(|made| Document::open(&made, Some(&ResourcePolicy::new(&limits)?), &options))
     else {

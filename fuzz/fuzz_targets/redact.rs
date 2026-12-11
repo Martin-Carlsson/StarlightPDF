@@ -1,6 +1,6 @@
 //! Marks the middle of the first page for redaction, applies the marks and saves the document. Input starting
 //! `%PDF-` is the whole file; any other is page content after a token drawn inside the mark, which must then be
-//! gone from the saved file (ISO 32000-2:2020, 12.5.6.23).
+//! gone from the saved file (ISO 32000-2:2020, 12.5.6.23). A file of one length in five opens strictly.
 
 #![no_main]
 
@@ -30,8 +30,10 @@ const TOKEN: &[u8] = b"SECRET";
 /// Most bytes one scan inflates in all, failed inflates included; past it, a stream stops after a symbol or stored block.
 const INFLATED: usize = 1_usize << 22_u32;
 
-/// Opens `bytes`.
+/// Opens `bytes`, strictly for one length in five.
 fn open(bytes: Vec<u8>) -> Result<Document, PdfError> {
+    let mut options = OpenOptions::default();
+    options.strict = bytes.len().is_multiple_of(5);
     let mut source = BytesSourceOptions::default();
     source.bytes = Arc::new(bytes);
     let mut limits = ResourcePolicyOptions::default();
@@ -40,7 +42,7 @@ fn open(bytes: Vec<u8>) -> Result<Document, PdfError> {
     Document::open(
         &Source::from_bytes(&source)?,
         Some(&ResourcePolicy::new(&limits)?),
-        &OpenOptions::default(),
+        &options,
     )
 }
 

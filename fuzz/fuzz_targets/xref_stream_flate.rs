@@ -1,4 +1,5 @@
-//! Counts the pages of a valid file whose cross-reference stream holds arbitrary Flate data.
+//! Counts the pages of a valid file whose cross-reference stream holds arbitrary Flate data, opened strictly for
+//! one length in five.
 
 #![no_main]
 
@@ -22,11 +23,13 @@ libfuzzer_sys::fuzz_target!(|data: &[u8]| {
     file.extend_from_slice(BEFORE_DATA);
     file.extend_from_slice(data);
     file.extend_from_slice(AFTER_DATA);
+    let mut opening = OpenOptions::default();
+    opening.strict = data.len().is_multiple_of(5);
     let mut options = BytesSourceOptions::default();
     options.bytes = Arc::new(file);
     drop(
         Source::from_bytes(&options)
-            .and_then(|source| Document::open(&source, None, &OpenOptions::default()))
+            .and_then(|source| Document::open(&source, None, &opening))
             .and_then(|document| document.page_count()),
     );
 });
