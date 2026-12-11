@@ -18,8 +18,14 @@ use crate::{ErrorCode, PdfError, pull};
 /// The bytes the caches hold.
 const CACHE: u64 = 0x10_0000;
 
-/// The entries of a converter.
+/// The last of the steps a smooth converter takes each component's range in, as a ramp does.
+const STEPS: i64 = 4095;
+
+/// The most entries of a converter.
 const CONVERTED: usize = 4096;
+
+/// The entries of a converter at first; they double as it misses.
+const CONVERTED_FIRST: usize = 64;
 
 /// The inputs a converter holds.
 const CONVERTER_INPUTS: usize = 0x4000;
@@ -61,8 +67,13 @@ pub(crate) struct Converter {
     intent: Intent,
     /// What gave each slot's colour, a colour after the other.
     keys: Vec<Fixed>,
+    /// The misses since the slots were made.
+    misses: usize,
     /// The space.
     space: Rc<Space>,
+    /// Each component is taken to the nearest of [`STEPS`], so that colours that vary
+    /// continuously repeat.
+    stepped: bool,
 }
 
 /// `DeviceGray`.
@@ -314,6 +325,32 @@ impl Convert for Whole {
 }
 
 impl Converter {
+    /// Holds `slots` colours, as many as it missed, so few for a small image; those held stay.
+    fn grow(&mut self, job: &Job<'_>, slots: usize) -> Result<(), PdfError> {
+        let count = self.space.components();
+        job.spend(u64::try_from(slots).unwrap_or(u64::MAX))?;
+        let inputs = slots.saturating_mul(count);
+        let mut keys = room(inputs)?;
+        keys.resize(inputs, Fixed::default());
+        let mut colours = room(slots)?;
+        colours.resize(slots, None);
+        let old = mem::take(&mut self.colours).into_iter();
+        for (given, colour) in self.keys.chunks_exact(count.max(1)).zip(old) {
+            let at = slot(given, slots);
+            let start = at.saturating_mul(count);
+            if let (Some(key), Some(kept)) = (
+                keys.get_mut(start..start.saturating_add(count)),
+                colours.get_mut(at),
+            ) && colour.is_some()
+            {
+                key.copy_from_slice(given);
+                *kept = colour;
+            }
+        }
+        (self.keys, self.colours, self.misses) = (keys, colours, 0);
+        Ok(())
+    }
+
     /// Converts colours of `space` with `intent`.
     pub(crate) fn new(job: &Job<'_>, space: &Rc<Space>, intent: Intent) -> Result<Self, PdfError> {
         job.spend(1)?;
@@ -321,7 +358,9 @@ impl Converter {
             colours: Vec::new(),
             intent,
             keys: Vec::new(),
+            misses: 0,
             space: Rc::clone(space),
+            stepped: false,
         })
     }
 
@@ -331,29 +370,34 @@ impl Converter {
             return self.space.rgb(job, values, self.intent);
         }
         let count = self.space.components();
-        let given = values.get(..count).ok_or_else(|| job.objects.malformed())?;
-        if self.colours.is_empty() {
-            let most = CONVERTER_INPUTS
-                .checked_div(count)
-                .unwrap_or(1)
-                .min(CONVERTED);
-            let inputs = most.saturating_mul(count);
-            self.keys = room(inputs)?;
-            self.keys.resize(inputs, Fixed::default());
-            self.colours = room(most)?;
-            self.colours.resize(most, None);
+        let mut stepped = [Fixed::default(); VALUES];
+        let given = if self.stepped {
+            let (Some(slots), Some(given)) = (stepped.get_mut(..count), values.get(..count)) else {
+                return Err(job.objects.malformed());
+            };
+            for ((slot, &value), &range) in slots.iter_mut().zip(given).zip(&self.space.ranges) {
+                *slot = step(value, range);
+            }
+            &*slots
+        } else {
+            values.get(..count).ok_or_else(|| job.objects.malformed())?
+        };
+        let most = CONVERTER_INPUTS
+            .checked_div(count)
+            .unwrap_or(1)
+            .min(CONVERTED);
+        let held = self.colours.len();
+        if held == 0 || (self.misses >= held && held < most) {
+            self.grow(
+                job,
+                held.saturating_mul(2)
+                    .clamp(CONVERTED_FIRST.min(most), most),
+            )?;
         }
-        let hash = given.iter().fold(0_u64, |hash, value| {
-            let bits = value.bits();
-            // The magnitude and, apart from it, the sign.
-            let part = bits.unsigned_abs() ^ u64::from(bits < 0).rotate_right(1);
-            (hash.rotate_left(29) ^ part).wrapping_mul(GOLDEN)
-        });
-        let slots = u64::try_from(self.colours.len()).unwrap_or(0);
-        let slot = usize::try_from((hash >> 32_u32).saturating_mul(slots) >> 32_u32).unwrap_or(0);
-        let start = slot.saturating_mul(count);
+        let at = slot(given, self.colours.len());
+        let start = at.saturating_mul(count);
         let place = start..start.saturating_add(count);
-        let known = self.colours.get(slot).copied().flatten();
+        let known = self.colours.get(at).copied().flatten();
         // Hashing and comparing take each component.
         let compared = u64::try_from(count >> 2_u32).unwrap_or(u64::MAX);
         if let Some(found) = known
@@ -363,12 +407,25 @@ impl Converter {
             return Ok(found);
         }
         job.spend(MISS_WORK.saturating_add(compared))?;
+        self.misses = self.misses.saturating_add(1);
         let found = self.space.rgb(job, given, self.intent)?;
-        if let (Some(key), Some(colour)) = (self.keys.get_mut(place), self.colours.get_mut(slot)) {
+        if let (Some(key), Some(colour)) = (self.keys.get_mut(place), self.colours.get_mut(at)) {
             key.copy_from_slice(given);
             *colour = Some(found);
         }
         Ok(found)
+    }
+
+    /// Converts colours of `space` with `intent` that vary continuously, each component in the
+    /// steps of its range a ramp takes.
+    pub(crate) fn smooth(
+        job: &Job<'_>,
+        space: &Rc<Space>,
+        intent: Intent,
+    ) -> Result<Self, PdfError> {
+        let mut converter = Self::new(job, space, intent)?;
+        converter.stepped = true;
+        Ok(converter)
     }
 }
 
@@ -813,29 +870,6 @@ impl Spaces {
         Ok(made)
     }
 
-    /// The `Function` of the shading `shading`; none without one (8.7.4.5.1).
-    pub(crate) fn shading_function(
-        &mut self,
-        job: &Job<'_>,
-        shading: &Resolved,
-    ) -> Result<Option<Rc<Function>>, PdfError> {
-        let value = data::entry(job, shading.value(), b"Function")?;
-        if matches!(*value.value(), Object::Null) {
-            return Ok(None);
-        }
-        let key = value
-            .id()
-            .map(|id| (id.number, false))
-            .or_else(|| shading.id().map(|id| (id.number, true)));
-        self.function(job, &value, key).map(Some)
-    }
-
-    /// The tint transformation `value`.
-    fn tint(&mut self, job: &Job<'_>, value: &Resolved) -> Result<Rc<Function>, PdfError> {
-        let key = value.id().map(|id| (id.number, false));
-        self.function(job, value, key)
-    }
-
     /// Has the caches kept keep what these read but they hold, as their job ends: they count it
     /// from then.
     pub(crate) fn join(&mut self) {
@@ -959,6 +993,23 @@ impl Spaces {
         self.evict(false);
     }
 
+    /// The `Function` of the shading `shading`; none without one (8.7.4.5.1).
+    pub(crate) fn shading_function(
+        &mut self,
+        job: &Job<'_>,
+        shading: &Resolved,
+    ) -> Result<Option<Rc<Function>>, PdfError> {
+        let value = data::entry(job, shading.value(), b"Function")?;
+        if matches!(*value.value(), Object::Null) {
+            return Ok(None);
+        }
+        let key = value
+            .id()
+            .map(|id| (id.number, false))
+            .or_else(|| shading.id().map(|id| (id.number, true)));
+        self.function(job, &value, key).map(Some)
+    }
+
     /// Keeps `value` of `size` bytes as `key` of `entries`, of its caches, where they hold none.
     fn take_in<K, V>(&self, entries: &Yielding<BTreeMap<K, V>>, key: K, size: u64, value: V)
     where
@@ -970,6 +1021,34 @@ impl Spaces {
         self.keep_room(size);
         let _none: Option<V> = entries.entries_mut().insert(key, value);
     }
+
+    /// The tint transformation `value`.
+    fn tint(&mut self, job: &Job<'_>, value: &Resolved) -> Result<Rc<Function>, PdfError> {
+        let key = value.id().map(|id| (id.number, false));
+        self.function(job, value, key)
+    }
+}
+
+/// The slot of the colour `given` among `slots`.
+fn slot(given: &[Fixed], slots: usize) -> usize {
+    let hash = given.iter().fold(0_u64, |hash, value| {
+        let bits = value.bits();
+        // The magnitude and, apart from it, the sign.
+        let part = bits.unsigned_abs() ^ u64::from(bits < 0).rotate_right(1);
+        (hash.rotate_left(29) ^ part).wrapping_mul(GOLDEN)
+    });
+    let wide = u64::try_from(slots).unwrap_or(0);
+    usize::try_from((hash >> 32_u32).saturating_mul(wide) >> 32_u32).unwrap_or(0)
+}
+
+/// `value` within `range`, at the nearest of its [`STEPS`].
+fn step(value: Fixed, [low, high]: [Fixed; 2]) -> Fixed {
+    let (from, to) = (i128::from(low.bits()), i128::from(high.bits()));
+    let span = to.saturating_sub(from);
+    let at = i128::from(value.clamp(low, high).bits()).saturating_sub(from);
+    let index = quotient(at.saturating_mul(i128::from(STEPS)), span).unwrap_or(0);
+    let moved = quotient(span.saturating_mul(index), i128::from(STEPS)).unwrap_or(0);
+    Fixed::from_bits(saturated(from.saturating_add(moved)))
 }
 
 /// The bytes a cache counts of `curve`.

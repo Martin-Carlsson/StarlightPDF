@@ -258,7 +258,7 @@ fn computed(job: &Job<'_>, common: &Common<'_>) -> Result<Box<dyn Paint>, PdfErr
         return Ok(Box::new(Blank));
     };
     Ok(Box::new(Computed {
-        converter: Converter::new(job, &common.space, common.intent)?,
+        converter: Converter::smooth(job, &common.space, common.intent)?,
         domain,
         values: vec![none; function.outputs()],
         function,

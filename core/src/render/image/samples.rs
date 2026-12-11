@@ -9,9 +9,6 @@ use crate::render::fixed::{Fixed, quotient, saturated};
 use crate::render::function::room;
 use crate::render::job::Job;
 
-/// Work of a converter's tables.
-const CONVERTER: usize = 4096;
-
 /// A share of one.
 const FULL: u16 = u16::MAX;
 
@@ -373,9 +370,8 @@ impl Samples {
         how: Colouring,
     ) -> Result<Self, PdfError> {
         let count = how.space.components();
-        // The tables of one draw and a converter's, all to be filled.
-        let tables = decode.table.len().saturating_add(CONVERTER);
-        job.spend(u64::try_from(tables).unwrap_or(u64::MAX))?;
+        // The table of one draw, to be filled; a converter counts its own.
+        job.spend(u64::try_from(decode.table.len()).unwrap_or(u64::MAX))?;
         let mut table = Vec::new();
         if count == 1 {
             table = room(decode.width)?;
