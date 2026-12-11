@@ -1,5 +1,6 @@
 """Corpus files of tests/corpus/redact."""
 
+import struct
 from collections.abc import Iterable
 
 from pdf import BINARY, document, flate, stream
@@ -105,6 +106,78 @@ SLTEST: list[str | bytes] = [
     ),
     program(),
 ]
+
+
+def truetype() -> bytes:
+    """Return a TrueType program whose glyph 1 is a square, 100,0 to 900,800."""
+    # One contour of four on-curve points: 100,0 100,800 900,800 900,0.
+    square = struct.pack(
+        ">5h2H4B8h",
+        *(1, 100, 0, 900, 800, 3, 0, 1, 1, 1, 1),
+        *(100, 0, 800, 0, 0, 800, 0, -800),
+    )
+    tables = {
+        b"cmap": struct.pack(
+            ">4HI7H2HH2H2h2H",
+            *(0, 1, 3, 1, 12, 4, 32, 0, 4, 4, 1, 0),
+            *(0x41, 0xFFFF, 0, 0x41, 0xFFFF, -0x40, 1, 0, 0),
+        ),
+        b"glyf": square + b"\0\0",
+        b"head": struct.pack(
+            ">4I2H16x4h2H3h",
+            *(0x10000, 0x10000, 0, 0x5F0F3CF5, 3, 1000),
+            *(100, 0, 900, 800, 0, 8, 2, 1, 0),
+        ),
+        b"hhea": struct.pack(
+            ">I3hH3h3h8xhH", 0x10000, 800, 0, 0, 1000, 0, 100, 900, 1, 0, 0, 0, 2
+        ),
+        b"hmtx": struct.pack(">4H", 1000, 0, 1000, 100),
+        b"loca": struct.pack(">3I", 0, 0, len(square) + 2),
+        b"maxp": struct.pack(">I14H", 0x10000, 2, 4, 1, 0, 0, 2, *[0] * 8),
+        b"post": struct.pack(">2I2h5I", 0x30000, 0, 0, 0, 0, 0, 0, 0, 0),
+    }
+    out = struct.pack(">I4H", 0x10000, len(tables), 128, 3, 0)
+    body = b""
+    for tag, data in sorted(tables.items()):
+        padded = data + b"\0" * (-len(data) % 4)
+        words = range(0, len(padded), 4)
+        total = sum(int.from_bytes(padded[i : i + 4]) for i in words) & 0xFFFFFFFF
+        at = 12 + 16 * len(tables) + len(body)
+        out += tag + struct.pack(">3I", total, at, len(data))
+        body += padded
+    return out + body
+
+
+def type0(encoding: str, *, embedded: bool) -> list[str | bytes]:
+    """Return objects 5 on: a Type 0 font of `encoding` whose glyphs are squares."""
+    ttf = truetype()
+    # CIDs 0 to 791, which 90ms-RKSJ-H gives <8261>, are glyph 1.
+    gids = content(b"\0\1" * 792)
+    cid = (
+        "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /SLTest /FontDescriptor 7 0 "
+        "R /CIDSystemInfo << /Registry (Adobe) /Ordering (Japan1) /Supplement 2 >> "
+        f"/DW 1000 /CIDToGIDMap {'9 0 R' if embedded else '/Identity'} >>"
+    )
+    return [
+        (
+            "<< /Type /Font /Subtype /Type0 /BaseFont /SLTest /Encoding "
+            f"/{encoding} /DescendantFonts [6 0 R] >>"
+        ),
+        cid,
+        (
+            "<< /Type /FontDescriptor /FontName /SLTest /Flags 4 /FontBBox [0 0 1000 "
+            "1000] /ItalicAngle 0 /Ascent 800 /Descent 0 /CapHeight 800 /StemV 80"
+            f"{' /FontFile2 8 0 R' if embedded else ''} >>"
+        ),
+        *([stream(f"<< /Length1 {len(ttf)} ", ttf), gids] if embedded else []),
+    ]
+
+
+# Nonsymbolic, not fixed pitch, sans serif.
+SANS = (
+    "<< /Type /FontDescriptor /FontName /SLSans /Flags 32 /FontBBox [0 -200 1000 800] "
+    "/ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 >>"
+)
 GLYPH = content(b"1000 0 0 0 1000 1000 d1 100 100 800 800 re f")
 # 20 by 20 redaction marks, 14 wide, on a 320 by 320 page.
 GRID = " ".join(
@@ -322,6 +395,13 @@ FILES: dict[str, list[str | bytes]] = {
             b"THUMBONEX",
         ),
     ],
+    "redact/composite-not-embedded.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R"),
+        content(b"0 0 0 rg BT /F 10 Tf 20 100 Td <00410042> Tj ET"),
+        *type0("Identity-H", embedded=False),
+    ],
     "redact/content-replaced.pdf": [
         CATALOG,
         (
@@ -358,12 +438,24 @@ FILES: dict[str, list[str | bytes]] = {
         content(b"0 0 1 rg\n% STREAMKEPT1"),
         content(b"20 20 20 20 re f 60 60 20 20 re f"),
     ],
-    "redact/font-not-embedded.pdf": [
+    "redact/fallback-not-embedded.pdf": [
         CATALOG,
         TREE,
         page("/Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R"),
-        content(b"0 0 0 rg BT /F 12 Tf 20 20 Td (HELVETICA) Tj ET"),
-        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        content(b"0 0 0 rg BT /F 10 Tf 20 100 Td (SECRETKEEP) Tj ET"),
+        (
+            "<< /Type /Font /Subtype /TrueType /BaseFont /SLSans /FontDescriptor 6 0 R "
+            f"/FirstChar 32 /LastChar 122 /Widths [{' '.join(['1000'] * 91)}] >>"
+        ),
+        SANS,
+    ],
+    "redact/fallback-without-widths.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R"),
+        content(b"0 0 0 rg BT /F 10 Tf 20 100 Td (SECRETKEEP) Tj ET"),
+        "<< /Type /Font /Subtype /TrueType /BaseFont /SLSans /FontDescriptor 6 0 R >>",
+        SANS,
     ],
     "redact/form-shared.pdf": [
         CATALOG,
@@ -1106,6 +1198,13 @@ FILES: dict[str, list[str | bytes]] = {
         type3(32, 122, 7),
         GLYPH,
     ],
+    "redact/predefined-cmap.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R"),
+        content(b"0 0 0 rg BT /F 10 Tf 20 100 Td <826053454382614b454550> Tj ET"),
+        *type0("90ms-RKSJ-H", embedded=True),
+    ],
     "redact/properties-inherited.pdf": [
         CATALOG,
         (
@@ -1704,6 +1803,26 @@ FILES: dict[str, list[str | bytes]] = {
         content(
             b"q 1 0 0 0 0 50 cm 0 0 m 100 0 l 100 10 l f 0 0 100 5 re W"
             b" n Q 0 0 1 rg 150 150 20 20 re f"
+        ),
+    ],
+    "redact/standard-afm-widths.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R"),
+        content(b"0 0 0 rg BT /F 20 Tf 20 100 Td (S*CRETKEEP) Tj ET"),
+        (
+            "<< /Type /Font /Subtype /Type1 /BaseFont /SLTEST+Helvetica /Encoding "
+            "<< /Differences [42 /Ccaron] >> >>"
+        ),
+    ],
+    "redact/standard-not-embedded.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R"),
+        content(b"0 0 0 rg BT /F 10 Tf 20 100 Td (SECRETKEEP) Tj ET"),
+        (
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman /FirstChar 32 "
+            f"/LastChar 122 /Widths [{' '.join(['1000'] * 91)}] >>"
         ),
     ],
     "redact/structure-copied.pdf": [

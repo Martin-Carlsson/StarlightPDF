@@ -216,7 +216,7 @@ Before pushing, run `sh ci/setup.sh` once, then `sh ci/check.sh <area>` for each
 
 StarlightPDF is released under the [Apache License 2.0](LICENSE). You can use it in open-source and closed-source projects, including commercial products.
 
-Running StarlightPDF needs nothing more. To distribute the Python or npm package, include its `THIRD-PARTY-NOTICES.txt`, which lists the licenses of the code compiled into it.
+Running StarlightPDF needs nothing more. To distribute the crate, the Python or the npm package, include its `THIRD-PARTY-NOTICES.txt`, which lists the licenses of the code and data built into it.
 
 ### Governing law and venue
 
@@ -229,6 +229,9 @@ Danish law. Copenhagen City Court.
 | hayro-ccitt | [Apache-2.0](https://github.com/LaurenzV/hayro/blob/HEAD/hayro-ccitt/LICENSE-APACHE) OR [MIT](https://github.com/LaurenzV/hayro/blob/HEAD/hayro-ccitt/LICENSE-MIT) | [Repository](https://github.com/LaurenzV/hayro), [crates.io](https://crates.io/crates/hayro-ccitt) | CCITT fax decoder: risky to write here; hayro-jbig2 needs it too. |
 | hayro-jbig2 | [Apache-2.0](https://github.com/LaurenzV/hayro/blob/HEAD/hayro-jbig2/LICENSE-APACHE) OR [MIT](https://github.com/LaurenzV/hayro/blob/HEAD/hayro-jbig2/LICENSE-MIT) | [Repository](https://github.com/LaurenzV/hayro), [crates.io](https://crates.io/crates/hayro-jbig2) | JBIG2 decoder: large and risky to write here. |
 | hayro-jpeg2000 | [Apache-2.0](https://github.com/LaurenzV/hayro/blob/HEAD/hayro-jpeg2000/LICENSE-APACHE) OR [MIT](https://github.com/LaurenzV/hayro/blob/HEAD/hayro-jpeg2000/LICENSE-MIT) | [Repository](https://github.com/LaurenzV/hayro), [crates.io](https://crates.io/crates/hayro-jpeg2000) | JPEG 2000 decoder: very large and risky to write here. |
+| Foxit fonts | [BSD-3-Clause](https://pdfium.googlesource.com/pdfium/+/7febbd6a8148712538cee229965ec27e39a405ec/LICENSE) | [Repository](https://pdfium.googlesource.com/pdfium/+/7febbd6a8148712538cee229965ec27e39a405ec/core/fxge/fontdata/chromefontdata/) | Rendering: PDFium chromium/8212's stand-ins for the 14 standard fonts, for text whose font is not embedded; in `core/data/fonts`. |
+| Adobe CMap resources | [BSD-3-Clause](https://github.com/adobe-type-tools/cmap-resources/blob/20231115/LICENSE.md) | [Repository](https://github.com/adobe-type-tools/cmap-resources) | Rendering: 20231115's predefined CMaps (ISO 32000-2, Table 116), deflated in `core/data/cmaps`. |
+| Adobe Core 14 AFM files | APAFML | [Download](https://download.macromedia.com/pub/developer/opentype/tech-notes/Core14_AFMs.zip) | Rendering: the standard fonts' widths, in `core/data/widths.txt`. APAFML is allowed for this file only. |
 | pyo3 | [MIT](https://github.com/pyo3/pyo3/blob/HEAD/LICENSE-MIT) OR [Apache-2.0](https://github.com/pyo3/pyo3/blob/HEAD/LICENSE-APACHE) | [Repository](https://github.com/pyo3/pyo3), [crates.io](https://crates.io/crates/pyo3), [Homepage](https://pyo3.rs/) | Python binding layer; hand-written FFI would be large and unsafe. |
 | pyo3-ffi | [MIT](https://github.com/pyo3/pyo3/blob/HEAD/LICENSE-MIT) OR [Apache-2.0](https://github.com/pyo3/pyo3/blob/HEAD/LICENSE-APACHE) | [Repository](https://github.com/pyo3/pyo3), [crates.io](https://crates.io/crates/pyo3-ffi), [Homepage](https://pyo3.rs/) | CPython C API declarations; needed by pyo3. |
 | pyo3-macros | [MIT](https://github.com/pyo3/pyo3/blob/HEAD/LICENSE-MIT) OR [Apache-2.0](https://github.com/pyo3/pyo3/blob/HEAD/LICENSE-APACHE) | [Repository](https://github.com/pyo3/pyo3), [crates.io](https://crates.io/crates/pyo3-macros), [Homepage](https://pyo3.rs/) | pyo3's procedural macros; needed by pyo3. |

@@ -8,6 +8,10 @@ Its npm packages cannot be audited by hand, and none is in the library. So `webs
 
 Four exceptions, by package name and license, as shellcheck is one: `lightningcss` and its platform packages (MPL-2.0), `@img/sharp-*` with libvips (LGPL-3.0-or-later), `graceful-fs` (BlueOak-1.0.0) and `@speed-highlight/core` (CC0-1.0). They only run at build or deploy and nothing of them is in the site. By name, so a later package under these licenses fails CI.
 
+## Rendering bundles fonts, CMaps and widths
+
+Text in a font a PDF does not embed, or in a predefined CMap, renders from data in `core/data/`: PDFium's Foxit fonts and Adobe's CMaps (BSD-3-Clause), and widths taken from Adobe's Core 14 AFM files (APAFML). Users then need no files of their own; the price is three notices in every package, and taking the data out later breaks callers. APAFML is off the allow list but asks only that notices stay, changes are noted and its paragraph ships, so `ci/licenses.sh` allows it for the widths file alone. The data is no crate, so cargo-deny and cargo-vet do not see it: `REUSE.toml`, the README and `core/THIRD-PARTY-NOTICES.txt`, which `ci/notices.py` appends to the packages' notices, cover it. `ci/bundled_data.py` writes it from pinned downloads; CI does not rerun it.
+
 ## Cryptography is written in the core
 
 Decrypting PDFs needs AES, SHA-2, MD5 and RC4. They are written in the core crate, not taken from RustCrypto. They are small and fully specified with published test vectors, and constant time matters little for decrypting.

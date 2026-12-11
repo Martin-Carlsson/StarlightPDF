@@ -3,8 +3,11 @@ import { deepEqual, ok } from "node:assert/strict";
 import { test } from "node:test";
 import { browse, installed, scenario } from "./harness.mts";
 
-/** Most bytes of WebAssembly memory the count may take: the first measurement, 1179648, with headroom. */
-const BOUND = 2 * 1024 * 1024;
+/** Bytes of the data rendering bundles, core/data, which sits in WebAssembly memory. */
+const DATA = 1_151_451;
+
+/** Most bytes of WebAssembly memory the count may take: the first measurement, 1179648, with headroom, and the data. */
+const BOUND = 2 * 1024 * 1024 + DATA;
 
 /** Most bytes of WebAssembly memory opening, splitting and saving may take: the first measurement, 100728832, with headroom. */
 const SPLIT_BOUND = 104 * 1024 * 1024;

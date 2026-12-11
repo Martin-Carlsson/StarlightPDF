@@ -8,9 +8,9 @@ Floating point can round differently per platform and compiler. The renderer wri
 
 A page can blend in any colour space, and viewers convert DeviceCMYK through a profile of their choice. Rendering blends in RGB and converts DeviceCMYK by the formula of ISO 32000-2:2020, 10.4.2. No profile ships and every layer has one pixel format; the price is colours that differ from colour-managed viewers.
 
-## Text without its font fails
+## Text without its font
 
-Whether to bundle substitute fonts and predefined CMaps is undecided. Text in a font that is not embedded, or with a predefined CMap other than Identity, fails `Unsupported` where it would paint or clip; text that paints nothing does not. A blank or substituted page would be silently wrong, and scanned pages with an invisible text layer still render.
+A simple font that is not embedded draws in a bundled fallback font: the standard font's, else the one its descriptor's flags pick, advancing by `Widths` or a standard font's own widths. A glyph the fallback lacks, a non-standard font without `Widths` and a composite font that is not embedded fail `Unsupported` where they would paint or clip; text that paints nothing does not. Redaction removes such text by the same widths and fails without them, as a guessed position could leave text behind. Predefined CMaps are bundled. Most such pages render and no guessed glyph or position shows silently; the price is shapes that differ from the author's font, and no Greek, Cyrillic or Central European letters.
 
 ## A work limit
 
