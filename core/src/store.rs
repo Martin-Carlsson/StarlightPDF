@@ -377,14 +377,31 @@ struct Extent {
     start: u64,
 }
 
+/// An object stream's decoded data, its failures carrying that stream's number.
+struct Numbered<'store> {
+    /// The data.
+    data: Box<dyn Pull + 'store>,
+    /// The object stream's number.
+    number: u32,
+}
+
+impl Pull for Numbered<'_> {
+    fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
+        self.data
+            .pull(buf)
+            .map_err(|error| error.in_object(self.number))
+    }
+}
+
 /// An object stream's data decoded, in pieces of [`PIECE`] bytes but the last, so that none is
 /// copied as it grows.
 #[derive(Default)]
 struct Pieces {
     /// Whether it is all the data.
     complete: bool,
-    /// The failure that ends it, its code and operation: a read past its end fails so.
-    failed: Option<(ErrorCode, &'static str)>,
+    /// The failure that ends it, its code, operation and object number: a read past its end
+    /// fails so.
+    failed: Option<(ErrorCode, &'static str, Option<u32>)>,
     /// Its bytes.
     length: usize,
     /// The pieces.
@@ -573,8 +590,11 @@ impl<'store> Piecewise<'store> {
         self.data
             .borrow()
             .failed
-            .map_or(Ok(0), |(code, operation)| {
-                Err(PdfError::new(code, operation))
+            .map_or(Ok(0), |(code, operation, object_number)| {
+                Err(PdfError {
+                    object_number,
+                    ..PdfError::new(code, operation)
+                })
             })
     }
 
@@ -855,14 +875,7 @@ impl<'store> Objects<'store> {
     /// Has `reader`, of the object stream at `extent`, read on alone from where it is, decoding
     /// that stream again from its start: it is no longer kept as `reader` reads it.
     fn alone(self, reader: &mut Piecewise<'store>, extent: Extent) -> Result<(), PdfError> {
-        let mut data = decoder(
-            self,
-            Some(extent.id),
-            extent.start,
-            extent.length,
-            extent.dictionary,
-            false,
-        )?;
+        let mut data = self.unpack(extent)?;
         let mut scratch = [0_u8; 4096];
         let mut at = 0_usize;
         while at < reader.position {
@@ -921,6 +934,12 @@ impl<'store> Objects<'store> {
 
     /// The data of object stream `number` and its dictionary (ISO 32000-2:2020, 7.5.7).
     fn container(self, number: u32) -> Result<(Box<dyn Pull + 'store>, At), PdfError> {
+        self.container_unnumbered(number)
+            .map_err(|error| error.in_object(number))
+    }
+
+    /// [`Self::container`], its errors without the object number.
+    fn container_unnumbered(self, number: u32) -> Result<(Box<dyn Pull + 'store>, At), PdfError> {
         if let Some(found) = self.unpacked(number) {
             return Ok((
                 Box::new(Held::new(Arc::clone(&found.data))),
@@ -952,14 +971,14 @@ impl<'store> Objects<'store> {
             .value(self.depth_limit())?
             .dictionary()
             .ok_or_else(|| self.malformed())?;
-        let (start, length) = self.extent(&mut reader, dictionary, true)?;
+        let (start, length) = self.extent(&mut reader, dictionary, true, Some(number))?;
         let extent = Extent {
             dictionary,
             id,
             length,
             start,
         };
-        let mut data = decoder(self, Some(id), start, length, dictionary, false)?;
+        let mut data = self.unpack(extent)?;
         // A render keeps what fits, beside what it holds, for the members read after.
         let Some(bounds) = self.bounds else {
             return Ok((data, dictionary));
@@ -981,7 +1000,7 @@ impl<'store> Objects<'store> {
                     kept.not_kept(number);
                 }
                 drop(kept);
-                data = decoder(self, Some(id), start, length, dictionary, false)?;
+                data = self.unpack(extent)?;
                 return Ok((data, dictionary));
             }
             Ok(Whole::Held(pieces)) => {
@@ -1022,7 +1041,7 @@ impl<'store> Objects<'store> {
         }
         // Longer than is kept, no room, or damaged: read anew, as each time after.
         bounds.containers.borrow_mut().not_kept(number);
-        data = decoder(self, Some(id), start, length, dictionary, false)?;
+        data = self.unpack(extent)?;
         Ok((data, dictionary))
     }
 
@@ -1086,17 +1105,19 @@ impl<'store> Objects<'store> {
         (rebuilt, kept.unwrap_or_default())
     }
 
-    /// Records a deviation from `clause` of ISO 32000-2:2020, or fails with
-    /// [`ErrorCode::Malformed`] when strict.
+    /// Records a deviation from `clause` of ISO 32000-2:2020 in object `object_number` at
+    /// `offset`, where known, or fails with [`ErrorCode::Malformed`] when strict.
     pub(crate) fn deviation(
         self,
         clause: &'static str,
         message: &'static str,
+        object_number: Option<u32>,
         offset: Option<u64>,
     ) -> Result<(), PdfError> {
         if self.store.strict {
             return Err(PdfError {
                 message: String::from(message),
+                object_number,
                 offset,
                 ..self.malformed()
             });
@@ -1116,7 +1137,7 @@ impl<'store> Objects<'store> {
             warnings.kept.push(Deviation {
                 clause: format!("ISO 32000-2:2020, {clause}"),
                 message: String::from(message),
-                object_number: None,
+                object_number,
                 offset,
                 page: None,
             });
@@ -1138,7 +1159,7 @@ impl<'store> Objects<'store> {
     }
 
     /// A reader after the header `id.number id.generation obj` at `offset`
-    /// (ISO 32000-2:2020, 7.3.10); another header is [`ErrorCode::Malformed`].
+    /// (ISO 32000-2:2020, 7.3.10); another header is [`ErrorCode::Malformed`] at `offset`.
     pub(crate) fn direct(
         self,
         offset: u64,
@@ -1146,10 +1167,14 @@ impl<'store> Objects<'store> {
     ) -> Result<Reader<Reads<'store>>, PdfError> {
         let mut reader = Reader::new(self.source(), offset, self.operation);
         self.bound(&mut reader);
-        if xref::object_header(&mut reader, self)?
+        if xref::object_header(&mut reader, self).map_err(|error| error.in_object(id.number))?
             != Some((i64::from(id.number), i64::from(id.generation)))
         {
-            return Err(self.malformed());
+            return Err(PdfError {
+                object_number: Some(id.number),
+                offset: Some(offset),
+                ..self.malformed()
+            });
         }
         Ok(reader)
     }
@@ -1261,7 +1286,7 @@ impl<'store> Objects<'store> {
         }
         let (found, further) = match xref::entry(self, self.store.newest, number) {
             Err(error) if error.code() == ErrorCode::Malformed => {
-                self.repair()?;
+                self.repair(&error)?;
                 return Ok(rebuilt().flatten());
             }
             other => other?,
@@ -1275,21 +1300,28 @@ impl<'store> Objects<'store> {
         Ok(found)
     }
 
-    /// The offset and length of the data of the stream whose dictionary `reader` has just read;
-    /// `indirect_length` allows a `Length` that refers to an object. A wrong or missing `Length`
-    /// is a deviation: the data then ends before `endstream` (ISO 32000-2:2020, 7.3.8).
+    /// The offset and length of the data of the stream in object `number`, where known, whose
+    /// dictionary `reader` has just read; `indirect_length` allows a `Length` that refers to an
+    /// object. A wrong or missing `Length` is a deviation: the data then ends before `endstream`
+    /// (ISO 32000-2:2020, 7.3.8).
     pub(crate) fn extent<I>(
         self,
         reader: &mut Reader<I>,
         dictionary: At,
         indirect_length: bool,
+        number: Option<u32>,
     ) -> Result<(u64, u64), PdfError>
     where
         I: Input,
     {
         let (start, lone_cr) = reader.stream_start()?;
         if lone_cr {
-            self.deviation("7.3.8.1", "stream keyword ends with CR alone", Some(start))?;
+            self.deviation(
+                "7.3.8.1",
+                "stream keyword ends with CR alone",
+                number,
+                Some(start),
+            )?;
         }
         let length = match self.get(dictionary, b"Length")? {
             Some(Value::Integer(value)) => u64::try_from(value).ok(),
@@ -1303,7 +1335,12 @@ impl<'store> Objects<'store> {
         {
             return Ok((start, bytes));
         }
-        self.deviation("7.3.8.2", "stream Length wrong or missing", Some(start))?;
+        self.deviation(
+            "7.3.8.2",
+            "stream Length wrong or missing",
+            number,
+            Some(start),
+        )?;
         let end = self.find_endstream(start, size)?;
         Ok((start, end.saturating_sub(start)))
     }
@@ -1446,17 +1483,7 @@ impl<'store> Objects<'store> {
             .or(own)
         {
             Some(found) => found,
-            None => (
-                decoder(
-                    self,
-                    Some(extent.id),
-                    extent.start,
-                    extent.length,
-                    extent.dictionary,
-                    false,
-                )?,
-                0,
-            ),
+            None => (self.unpack(extent)?, 0),
         };
         let mut buffer = [0_u8; 4096];
         let bytes = |count: usize| u64::try_from(count).unwrap_or(u64::MAX);
@@ -1474,7 +1501,8 @@ impl<'store> Objects<'store> {
                     if error.code() == ErrorCode::Malformed
                         && self.plain(extent.dictionary)?.is_some() =>
                 {
-                    reader.data.borrow_mut().failed = Some((error.code(), error.operation()));
+                    reader.data.borrow_mut().failed =
+                        Some((error.code(), error.operation(), error.object_number()));
                     break;
                 }
                 // Damaged, or past the decoded limit: read anew, as each time after.
@@ -1885,7 +1913,9 @@ impl<'store> Objects<'store> {
             };
             match self.direct(entry.offset, id) {
                 Ok(reader) => return Ok(Some(reader)),
-                Err(error) if table && error.code() == ErrorCode::Malformed => self.repair()?,
+                Err(error) if table && error.code() == ErrorCode::Malformed => {
+                    self.repair(&error)?;
+                }
                 Err(error) => return Err(error),
             }
         }
@@ -2011,6 +2041,12 @@ impl<'store> Objects<'store> {
     /// Object `id` in canonical syntax, a stream's dictionary for a stream; `null` when free or
     /// missing (ISO 32000-2:2020, 7.3.10).
     pub(crate) fn object(self, id: ObjectId) -> Result<String, PdfError> {
+        self.object_unnumbered(id)
+            .map_err(|error| error.in_object(id.number))
+    }
+
+    /// [`Self::object`], its errors without the object number.
+    fn object_unnumbered(self, id: ObjectId) -> Result<String, PdfError> {
         let depth = self.depth_limit();
         if let Some(mut reader) = self.located(id)? {
             let handler = self.strings(&mut reader, id)?;
@@ -2022,7 +2058,12 @@ impl<'store> Objects<'store> {
             match reader.next_token()? {
                 Some(Token::Keyword(Keyword::EndObj | Keyword::Stream)) => {}
                 Some(_) | None => {
-                    self.deviation("7.3.10", "endobj missing", Some(reader.position()))?;
+                    self.deviation(
+                        "7.3.10",
+                        "endobj missing",
+                        Some(id.number),
+                        Some(reader.position()),
+                    )?;
                 }
             }
             return Ok(text);
@@ -2107,6 +2148,16 @@ impl<'store> Objects<'store> {
     /// Object `id`, as [`Objects::owned`] reads it; a member of an object stream kept decodes on
     /// with the decoder `resumes` holds, where given.
     fn owned_from(
+        self,
+        id: ObjectId,
+        resumes: Option<&Resumes<'store>>,
+    ) -> Result<Object, PdfError> {
+        self.owned_from_unnumbered(id, resumes)
+            .map_err(|error| error.in_object(id.number))
+    }
+
+    /// [`Self::owned_from`], its errors without the object number.
+    fn owned_from_unnumbered(
         self,
         id: ObjectId,
         resumes: Option<&Resumes<'store>>,
@@ -2240,8 +2291,20 @@ impl<'store> Objects<'store> {
     }
 
     /// A reader at object `number` in the object stream `entry` names, at the entry's index, a kept
-    /// one decoding on with the decoder `resumes` holds, where given (ISO 32000-2:2020, 7.5.7).
+    /// one decoding on with the decoder `resumes` holds, where given; failing before it, the error
+    /// carries the object stream's number (ISO 32000-2:2020, 7.5.7).
     fn packed(
+        self,
+        entry: XrefEntry,
+        number: u32,
+        resumes: Option<&Resumes<'store>>,
+    ) -> Result<Reader<Feeder<'store>>, PdfError> {
+        self.packed_unnumbered(entry, number, resumes)
+            .map_err(|error| error.in_object(entry.stream))
+    }
+
+    /// [`Self::packed`], its errors without the object number.
+    fn packed_unnumbered(
         self,
         entry: XrefEntry,
         number: u32,
@@ -2425,7 +2488,7 @@ impl<'store> Objects<'store> {
                         | Token::Keyword(_)
                         | Token::Real(_)
                         | Token::Reference(_)
-                        | Token::String(_) => return Err(self.malformed()),
+                        | Token::String(_) => return Err(reader.malformed()),
                     }
                 }
             }
@@ -2453,7 +2516,7 @@ impl<'store> Objects<'store> {
                 | Keyword::Reference
                 | Keyword::Stream
                 | Keyword::Trailer,
-            ) => return Err(self.malformed()),
+            ) => return Err(reader.malformed()),
         })
     }
 
@@ -2502,8 +2565,9 @@ impl<'store> Objects<'store> {
     }
 
     /// Rebuilds the entries by scanning the file, once, keeping the trailer and security handler,
-    /// and records the deviation (ISO 32000-2:2020, 7.5.4).
-    fn repair(self) -> Result<(), PdfError> {
+    /// and records the deviation, where and in what object `cause` was found
+    /// (ISO 32000-2:2020, 7.5.4).
+    fn repair(self, cause: &PdfError) -> Result<(), PdfError> {
         // Charged to the operation, which repairs again if it ends first, and not paced, as the
         // lock is held.
         let objects = Self { pace: None, ..self };
@@ -2517,7 +2581,12 @@ impl<'store> Objects<'store> {
         }
         // Recorded before the scan, once, though a scan cut short is done again.
         if !*held {
-            self.deviation("7.5.4", "cross-reference table damaged or missing", None)?;
+            self.deviation(
+                "7.5.4",
+                "cross-reference table damaged or missing",
+                cause.object_number(),
+                cause.offset(),
+            )?;
             *held = true;
         }
         let mut found = repair::scan(objects, self.store.object_limit)?;
@@ -2530,6 +2599,12 @@ impl<'store> Objects<'store> {
 
     /// Indirect object `id`; null when free or missing (ISO 32000-2:2020, 7.3.10).
     pub(crate) fn resolve(self, id: ObjectId) -> Result<Value, PdfError> {
+        self.resolve_unnumbered(id)
+            .map_err(|error| error.in_object(id.number))
+    }
+
+    /// [`Self::resolve`], its errors without the object number.
+    fn resolve_unnumbered(self, id: ObjectId) -> Result<Value, PdfError> {
         let depth = self.depth_limit();
         if let Some(mut reader) = self.located(id)? {
             return reader.head(depth);
@@ -2814,6 +2889,22 @@ impl<'store> Objects<'store> {
         self.alone(reader, extent)
     }
 
+    /// The decoded data of the object stream at `extent`, its failures carrying its number
+    /// (ISO 32000-2:2020, 7.5.7).
+    fn unpack(self, extent: Extent) -> Result<Box<dyn Pull + 'store>, PdfError> {
+        let number = extent.id.number;
+        let data = decoder(
+            self,
+            Some(extent.id),
+            extent.start,
+            extent.length,
+            extent.dictionary,
+            false,
+        )
+        .map_err(|error| error.in_object(number))?;
+        Ok(Box::new(Numbered { data, number }))
+    }
+
     /// Object stream `number` as the store keeps it decoded, for page lookups, now the last used.
     fn unpacked(self, number: u32) -> Option<Arc<Unpacked>> {
         if !self.bounds.is_some_and(|bounds| bounds.unpacking) {
@@ -3063,6 +3154,7 @@ impl Store {
         self.objects(OPEN).deviation(
             "7.5.2",
             "bytes before the header",
+            None,
             u64::try_from(start).ok(),
         )?;
         Ok(version)
@@ -3155,7 +3247,7 @@ impl Store {
         } else {
             ("7.5.4", "cross-reference table damaged or missing")
         };
-        self.objects(OPEN).deviation(clause, message, None)?;
+        self.objects(OPEN).deviation(clause, message, None, None)?;
         self.count(0)
     }
 

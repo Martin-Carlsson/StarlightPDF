@@ -224,7 +224,7 @@ fn stored(objects: Objects<'_>, id: ObjectId) -> Result<Object, PdfError> {
                 if objects.strict() {
                     return Err(PdfError::new(ErrorCode::LimitExceeded, OPERATION));
                 }
-                objects.deviation("7.7.3.4", DEEP, None)?;
+                objects.deviation("7.7.3.4", DEEP, None, None)?;
                 break;
             }
             let found = objects.owned_entry(node, at, key)?;
@@ -237,7 +237,7 @@ fn stored(objects: Objects<'_>, id: ObjectId) -> Result<Object, PdfError> {
             };
             // A tree has no cycle (7.7.3.4): an ancestor met again ends the walk.
             if !visited.insert((parent.number, parent.generation)) {
-                objects.deviation("7.7.3.4", CYCLE, None)?;
+                objects.deviation("7.7.3.4", CYCLE, None, None)?;
                 break;
             }
             (node, at) = (parent, objects.dictionary(Some(Value::Reference(parent)))?);

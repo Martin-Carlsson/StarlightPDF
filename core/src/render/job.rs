@@ -306,7 +306,7 @@ impl Job<'_> {
         // Looked up whether recorded or not.
         self.spend(WARN_WORK)?;
         self.objects
-            .deviation(clause, message, None)
+            .deviation(clause, message, None, None)
             .inspect_err(|_error| self.refused.set(true))
     }
 }

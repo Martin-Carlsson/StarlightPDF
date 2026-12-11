@@ -95,6 +95,9 @@ pub(crate) trait Input {
         buffer: &mut [u8],
         operation: &'static str,
     ) -> Result<usize, PdfError>;
+
+    /// Whether its offsets are the source's: not those of decoded data.
+    fn in_source(&self) -> bool;
 }
 
 /// What a string or name past a reader's keep limit does.
@@ -111,6 +114,8 @@ enum Long {
 
 /// Reads tokens and objects from bytes through a small window.
 pub(crate) struct Reader<I> {
+    /// The offset where the token read last starts.
+    begun: u64,
     /// Whether content is read, whose damaged tokens are [`Keyword::Other`].
     content: bool,
     /// The bytes of `window` read.
@@ -135,8 +140,9 @@ pub(crate) struct Reader<I> {
     place: At,
     /// The offset of the next byte.
     position: u64,
-    /// Numbers and keywords looked at ahead and not used, at most two, the next last.
-    pushed: [Option<Token>; 2],
+    /// Numbers and keywords looked at ahead and not used, where each starts, at most two, the next
+    /// last.
+    pushed: [Option<(Token, u64)>; 2],
     /// Tokens read since last asked.
     read: u64,
     /// The offset of `window`.
@@ -265,6 +271,10 @@ impl Input for Reads<'_> {
     ) -> Result<usize, PdfError> {
         self.read(offset, buffer, operation)
     }
+
+    fn in_source(&self) -> bool {
+        true
+    }
 }
 
 impl Input for Located<'_> {
@@ -278,6 +288,10 @@ impl Input for Located<'_> {
             Some(feeder) => feeder.fill(offset, buffer, operation),
             None => self.source.read(offset, buffer, operation),
         }
+    }
+
+    fn in_source(&self) -> bool {
+        self.packed.is_none()
     }
 }
 
@@ -393,6 +407,11 @@ where
         Ok(decoded)
     }
 
+    /// The start of the token read last, where that is in the source.
+    fn fault(&self) -> Option<u64> {
+        self.input.in_source().then_some(self.begun)
+    }
+
     /// Fails once more than the most kept of one string or name is, unless dropping, which stops
     /// keeping it.
     #[cfg(feature = "rendering")]
@@ -416,6 +435,29 @@ where
         } else {
             Err(PdfError::new(ErrorCode::LimitExceeded, self.operation))
         }
+    }
+
+    /// After an integer, the generation of the reference that `R` ends, looking ahead; otherwise the
+    /// tokens looked at are kept to be read next.
+    fn generation(&mut self) -> Result<Option<i64>, PdfError> {
+        let Some(second) = self.small()? else {
+            return Ok(None);
+        };
+        let after = self.begun;
+        let Token::Integer(generation) = second else {
+            self.push_back(second, after);
+            return Ok(None);
+        };
+        let Some(third) = self.small()? else {
+            self.push_back(second, after);
+            return Ok(None);
+        };
+        if third == Token::Keyword(Keyword::Reference) {
+            return Ok(Some(generation));
+        }
+        self.push_back(third, self.begun);
+        self.push_back(second, after);
+        Ok(None)
     }
 
     /// The first value of the bytes, a container not skipped; nesting at most `depth_limit` deep.
@@ -460,32 +502,22 @@ where
         let Token::Integer(number) = first else {
             return Ok(first);
         };
-        let Some(second) = self.small()? else {
+        let begun = self.begun;
+        let looked = self.generation()?;
+        self.begun = begun;
+        let Some(generation) = looked else {
             return Ok(first);
         };
-        let Token::Integer(generation) = second else {
-            self.push_back(second);
-            return Ok(first);
-        };
-        let Some(third) = self.small()? else {
-            self.push_back(second);
-            return Ok(first);
-        };
-        if third == Token::Keyword(Keyword::Reference) {
-            return u32::try_from(number)
-                .ok()
-                .zip(u16::try_from(generation).ok())
-                .map(|(object, version)| {
-                    Token::Reference(ObjectId {
-                        generation: version,
-                        number: object,
-                    })
+        u32::try_from(number)
+            .ok()
+            .zip(u16::try_from(generation).ok())
+            .map(|(object, version)| {
+                Token::Reference(ObjectId {
+                    generation: version,
+                    number: object,
                 })
-                .ok_or_else(|| self.malformed());
-        }
-        self.push_back(third);
-        self.push_back(second);
-        Ok(first)
+            })
+            .ok_or_else(|| self.malformed())
     }
 
     /// The rest of a literal string (ISO 32000-2:2020, 7.3.4.2).
@@ -578,9 +610,13 @@ where
         Ok(self.window.get(from..end).unwrap_or_default())
     }
 
-    /// A [`ErrorCode::Malformed`] error.
-    fn malformed(&self) -> PdfError {
-        PdfError::new(ErrorCode::Malformed, self.operation)
+    /// A [`ErrorCode::Malformed`] error at the start of the token read last, where that is in the
+    /// source.
+    pub(crate) fn malformed(&self) -> PdfError {
+        PdfError {
+            offset: self.fault(),
+            ..PdfError::new(ErrorCode::Malformed, self.operation)
+        }
     }
 
     /// The rest of a name (ISO 32000-2:2020, 7.3.5).
@@ -674,6 +710,7 @@ where
     /// A reader of `input` at `position`, failing as `operation`.
     pub(crate) const fn new(input: I, position: u64, operation: &'static str) -> Self {
         Self {
+            begun: position,
             content: false,
             input,
             keep: false,
@@ -709,6 +746,7 @@ where
         }
         self.read = self.read.saturating_add(1);
         self.skip_space()?;
+        self.begun = self.position;
         let Some(byte) = self.next_byte()? else {
             return Ok(None);
         };
@@ -753,7 +791,9 @@ where
 
     /// The token looked at ahead last, taken.
     fn pop_back(&mut self) -> Option<Token> {
-        self.pushed.iter_mut().rev().find_map(Option::take)
+        let (token, begun) = self.pushed.iter_mut().rev().find_map(Option::take)?;
+        self.begun = begun;
+        Some(token)
     }
 
     /// The offset of the next byte.
@@ -766,10 +806,10 @@ where
         self.peek().map(drop)
     }
 
-    /// Keeps `token`, looked at ahead, to be read next.
-    fn push_back(&mut self, token: Token) {
+    /// Keeps `token`, looked at ahead from `begun`, to be read next.
+    fn push_back(&mut self, token: Token, begun: u64) {
         if let Some(slot) = self.pushed.iter_mut().find(|slot| slot.is_none()) {
-            *slot = Some(token);
+            *slot = Some((token, begun));
         }
     }
 
@@ -779,7 +819,7 @@ where
         buffer[0] = first;
         let mut length = 1_usize;
         let mut long = false;
-        let (content, operation) = (self.content, self.operation);
+        let (content, operation, fault) = (self.content, self.operation, self.fault());
         loop {
             let rest = self.ahead()?;
             let count = rest
@@ -799,7 +839,10 @@ where
                 }
                 length = RUN_LIMIT;
             } else {
-                return Err(PdfError::new(ErrorCode::Malformed, operation));
+                return Err(PdfError {
+                    offset: fault,
+                    ..PdfError::new(ErrorCode::Malformed, operation)
+                });
             }
             let more = count > 0 && count == rest.len();
             self.advance(count);

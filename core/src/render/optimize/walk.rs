@@ -1185,7 +1185,7 @@ fn resources(
         };
         // A tree has no cycle: an ancestor met again ends the walk.
         if !visited.insert(parent.number) {
-            objects.deviation("7.7.3.4", display::CYCLE, None)?;
+            objects.deviation("7.7.3.4", display::CYCLE, None, None)?;
             return Ok(Rc::new(Inheritance::none()));
         }
         if let Some(at) = nodes.find(parent.number)
@@ -1208,7 +1208,7 @@ fn resources(
     if objects.strict() {
         return Err(PdfError::new(ErrorCode::LimitExceeded, OPERATION));
     }
-    objects.deviation("7.7.3.4", DEEP, None)?;
+    objects.deviation("7.7.3.4", DEEP, None, None)?;
     Ok(Rc::new(Inheritance::none()))
 }
 

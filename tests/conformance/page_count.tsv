@@ -9,6 +9,9 @@ page_count_file	tests/corpus/page-count/nested-tree.pdf	3
 # 7.5.4 (subsections, free entries, SP CR, SP LF and CR LF entry ends)
 page_count_bytes	tests/corpus/page-count/xref-subsections.pdf	1
 page_count_file	tests/corpus/page-count/xref-subsections.pdf	1
+# 7.5.4: a subsection numbered past 2^32 - 1
+page_count_bytes	tests/corpus/page-count/xref-subsection-past-u32.pdf	strict	1
+page_count_file	tests/corpus/page-count/xref-subsection-past-u32.pdf	strict	1
 # 7.5.6 (incremental update, Prev)
 page_count_bytes	tests/corpus/page-count/incremental-update.pdf	2
 page_count_file	tests/corpus/page-count/incremental-update.pdf	2
@@ -50,8 +53,8 @@ page_count_bytes	tests/corpus/page-count/startxref-at-object.pdf	strict	Malforme
 page_count_file	tests/corpus/page-count/startxref-at-object.pdf	strict	Malformed
 page_count_bytes	tests/corpus/page-count/xref-truncated.pdf	1
 page_count_file	tests/corpus/page-count/xref-truncated.pdf	1
-page_count_bytes	tests/corpus/page-count/xref-truncated.pdf	strict	Malformed
-page_count_file	tests/corpus/page-count/xref-truncated.pdf	strict	Malformed
+page_count_bytes	tests/corpus/page-count/xref-truncated.pdf	strict	Malformed object=3 offset=272
+page_count_file	tests/corpus/page-count/xref-truncated.pdf	strict	Malformed object=3 offset=272
 page_count_bytes	tests/corpus/page-count/xref-count-past-i64.pdf	1
 page_count_file	tests/corpus/page-count/xref-count-past-i64.pdf	1
 page_count_bytes	tests/corpus/page-count/xref-count-past-i64.pdf	strict	Malformed
@@ -200,8 +203,8 @@ page_count_bytes	tests/corpus/page-count/xref-stream-index-negative.pdf	strict	M
 page_count_file	tests/corpus/page-count/xref-stream-index-negative.pdf	strict	Malformed
 page_count_bytes	tests/corpus/page-count/xref-stream-truncated.pdf	1
 page_count_file	tests/corpus/page-count/xref-stream-truncated.pdf	1
-page_count_bytes	tests/corpus/page-count/xref-stream-truncated.pdf	strict	Malformed
-page_count_file	tests/corpus/page-count/xref-stream-truncated.pdf	strict	Malformed
+page_count_bytes	tests/corpus/page-count/xref-stream-truncated.pdf	strict	Malformed object=1
+page_count_file	tests/corpus/page-count/xref-stream-truncated.pdf	strict	Malformed object=1
 page_count_bytes	tests/corpus/page-count/xref-stream-root-type-0.pdf	1
 page_count_file	tests/corpus/page-count/xref-stream-root-type-0.pdf	1
 page_count_bytes	tests/corpus/page-count/xref-stream-root-type-0.pdf	strict	Malformed
@@ -220,8 +223,8 @@ page_count_bytes	tests/corpus/page-count/xref-stream-pages-type-3.pdf	strict	Mal
 page_count_file	tests/corpus/page-count/xref-stream-pages-type-3.pdf	strict	Malformed
 page_count_bytes	tests/corpus/page-count/xref-stream-length-missing.pdf	1
 page_count_file	tests/corpus/page-count/xref-stream-length-missing.pdf	1
-page_count_bytes	tests/corpus/page-count/xref-stream-length-missing.pdf	strict	Malformed
-page_count_file	tests/corpus/page-count/xref-stream-length-missing.pdf	strict	Malformed
+page_count_bytes	tests/corpus/page-count/xref-stream-length-missing.pdf	strict	Malformed object=4 offset=280
+page_count_file	tests/corpus/page-count/xref-stream-length-missing.pdf	strict	Malformed object=4 offset=280
 page_count_bytes	tests/corpus/page-count/xref-stream-length-negative.pdf	1
 page_count_file	tests/corpus/page-count/xref-stream-length-negative.pdf	1
 page_count_bytes	tests/corpus/page-count/xref-stream-length-negative.pdf	strict	Malformed
@@ -276,16 +279,22 @@ page_count_bytes	tests/corpus/page-count/object-stream-index-out-of-range.pdf	Ma
 page_count_file	tests/corpus/page-count/object-stream-index-out-of-range.pdf	Malformed
 page_count_bytes	tests/corpus/page-count/object-stream-wrong-number.pdf	Malformed
 page_count_file	tests/corpus/page-count/object-stream-wrong-number.pdf	Malformed
+# 7.5.7: a pair naming another object is the object stream's fault; decoded data has no offset in the source
+page_count_bytes	tests/corpus/page-count/object-stream-wrong-number.pdf	strict	Malformed object=4
+page_count_file	tests/corpus/page-count/object-stream-wrong-number.pdf	strict	Malformed object=4
 page_count_bytes	tests/corpus/page-count/object-stream-offset-outside.pdf	Malformed
 page_count_file	tests/corpus/page-count/object-stream-offset-outside.pdf	Malformed
+# 7.5.7: a pair pointing past the decoded data fails the member looked up, as a cross-reference entry does
+page_count_bytes	tests/corpus/page-count/object-stream-offset-outside.pdf	strict	Malformed object=1
+page_count_file	tests/corpus/page-count/object-stream-offset-outside.pdf	strict	Malformed object=1
 page_count_bytes	tests/corpus/page-count/object-stream-container-free.pdf	1
 page_count_file	tests/corpus/page-count/object-stream-container-free.pdf	1
 page_count_bytes	tests/corpus/page-count/object-stream-container-free.pdf	strict	Malformed
 page_count_file	tests/corpus/page-count/object-stream-container-free.pdf	strict	Malformed
 page_count_bytes	tests/corpus/page-count/object-stream-container-missing.pdf	1
 page_count_file	tests/corpus/page-count/object-stream-container-missing.pdf	1
-page_count_bytes	tests/corpus/page-count/object-stream-container-missing.pdf	strict	Malformed
-page_count_file	tests/corpus/page-count/object-stream-container-missing.pdf	strict	Malformed
+page_count_bytes	tests/corpus/page-count/object-stream-container-missing.pdf	strict	Malformed object=9
+page_count_file	tests/corpus/page-count/object-stream-container-missing.pdf	strict	Malformed object=9
 page_count_bytes	tests/corpus/page-count/object-stream-container-not-stream.pdf	1
 page_count_file	tests/corpus/page-count/object-stream-container-not-stream.pdf	1
 page_count_bytes	tests/corpus/page-count/object-stream-container-not-stream.pdf	strict	Malformed

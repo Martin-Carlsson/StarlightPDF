@@ -379,6 +379,14 @@ impl PdfError {
         self.code
     }
 
+    /// This error, with object number `number` where it is [`ErrorCode::Malformed`] and has none.
+    pub(crate) const fn in_object(mut self, number: u32) -> Self {
+        if matches!(self.code, ErrorCode::Malformed) && self.object_number.is_none() {
+            self.object_number = Some(number);
+        }
+        self
+    }
+
     /// An [`ErrorCode::Io`] error caused by `error`.
     fn io(error: &io::Error, operation: &'static str) -> Self {
         Self {

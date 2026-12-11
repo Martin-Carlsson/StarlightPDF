@@ -211,7 +211,7 @@ fn numbers(
     {
         return Err(objects.malformed());
     }
-    let (start, length) = objects.extent(&mut reader, dictionary, true)?;
+    let (start, length) = objects.extent(&mut reader, dictionary, true, Some(id.number))?;
     let data = decoder(objects, Some(id), start, length, dictionary, false)?;
     object_stream::numbers(objects, data, dictionary, limit)
 }

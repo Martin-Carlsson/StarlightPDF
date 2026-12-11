@@ -264,8 +264,8 @@ save_file	tests/corpus/save/huge-number.pdf	LimitExceeded
 #   512 bytes; past them and within 512 bytes of the damage, the damage is met reading it: Malformed
 save_bytes	tests/corpus/save/object-stream-adler-damaged.pdf	ok
 save_file	tests/corpus/save/object-stream-adler-damaged.pdf	ok
-save_bytes	tests/corpus/save/object-stream-adler-damaged-late.pdf	Malformed
-save_file	tests/corpus/save/object-stream-adler-damaged-late.pdf	Malformed
+save_bytes	tests/corpus/save/object-stream-adler-damaged-late.pdf	Malformed object=5
+save_file	tests/corpus/save/object-stream-adler-damaged-late.pdf	Malformed object=5
 # 8.7.4.5.3, 10.4.2.2: color_space=Gray grows neither an RGB JPEG of quality 10 nor axial shadings through 256 RGB
 #   samples, through 32 stitched exponential functions of N 2, through 20 RGB samples in a random order and, in a
 #   Separation space over DeviceGray, through 30 such tints (7.10.2 to 7.10.4, 8.6.6.4), the last two in spaces whose

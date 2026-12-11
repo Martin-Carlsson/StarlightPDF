@@ -108,6 +108,7 @@ pub(super) fn draw(
             "8.6.5.5",
             "an image's ICC profile is not of its colour space; the device space applies",
             None,
+            None,
         )?;
     }
     let orientation = if options.ignore_orientation {

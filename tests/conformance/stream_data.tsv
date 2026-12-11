@@ -4,8 +4,8 @@ stream_data_bytes	tests/corpus/repair/length-wrong.pdf	id=4 0	302030206d20313030
 stream_data_file	tests/corpus/repair/length-wrong.pdf	id=4 0	302030206d2031303020313030206c2053
 stream_data_bytes	tests/corpus/repair/length-missing.pdf	id=4 0	302030206d2031303020313030206c2053
 stream_data_file	tests/corpus/repair/length-missing.pdf	id=4 0	302030206d2031303020313030206c2053
-stream_data_bytes	tests/corpus/repair/length-wrong.pdf	strict	id=4 0	Malformed
-stream_data_file	tests/corpus/repair/length-wrong.pdf	strict	id=4 0	Malformed
+stream_data_bytes	tests/corpus/repair/length-wrong.pdf	strict	id=4 0	Malformed object=4 offset=233
+stream_data_file	tests/corpus/repair/length-wrong.pdf	strict	id=4 0	Malformed object=4 offset=233
 stream_data_bytes	tests/corpus/repair/length-missing.pdf	strict	id=4 0	Malformed
 stream_data_file	tests/corpus/repair/length-missing.pdf	strict	id=4 0	Malformed
 # ISO 32000-2:2020, 7.3.8.2: the stored bytes with an indirect Length, unchanged by decode without a Filter; an empty stream

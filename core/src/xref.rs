@@ -160,16 +160,16 @@ pub(crate) fn is_section(objects: Objects<'_>, offset: u64) -> Result<bool, PdfE
     Ok(object_header(&mut reader, objects)?.is_some())
 }
 
-/// `error`, or [`ErrorCode::Malformed`] unless it is [`ErrorCode::Io`] or the operation's end:
-/// cancelled, past its budget, or past the work of a render.
+/// `error`, or [`ErrorCode::Malformed`] unless it is that, [`ErrorCode::Io`] or the operation's
+/// end: cancelled, past its budget, or past the work of a render.
 fn malformed_unless_io(error: PdfError, objects: Objects<'_>) -> PdfError {
     let spent = objects.work().is_some_and(Meter::exhausted);
     let code = error.code();
-    let ended = matches!(
+    let kept = matches!(
         code,
-        ErrorCode::BudgetExceeded | ErrorCode::Cancelled | ErrorCode::Io
+        ErrorCode::BudgetExceeded | ErrorCode::Cancelled | ErrorCode::Io | ErrorCode::Malformed
     ) || (code == ErrorCode::LimitExceeded && spent);
-    if ended {
+    if kept {
         error
     } else {
         PdfError::new(ErrorCode::Malformed, objects.operation())
@@ -204,8 +204,17 @@ where
     }
 }
 
-/// The entry at `offset` for object `number` (ISO 32000-2:2020, 7.5.4).
-fn read_entry(objects: Objects<'_>, offset: u64, number: u32) -> Result<XrefEntry, PdfError> {
+/// The entry at `offset` for object `number`, if it fits (ISO 32000-2:2020, 7.5.4).
+fn read_entry(
+    objects: Objects<'_>,
+    offset: u64,
+    number: Option<u32>,
+) -> Result<XrefEntry, PdfError> {
+    let malformed = || PdfError {
+        object_number: number,
+        offset: Some(offset),
+        ..objects.malformed()
+    };
     let mut bytes = [0; ENTRY_LEN];
     let read = objects
         .source()
@@ -224,7 +233,7 @@ fn read_entry(objects: Objects<'_>, offset: u64, number: u32) -> Result<XrefEntr
         end1,
     ] = bytes
     else {
-        return Err(objects.malformed());
+        return Err(malformed());
     };
     let kind = match letter {
         b'f' => Some(XrefKind::Free),
@@ -241,12 +250,12 @@ fn read_entry(objects: Objects<'_>, offset: u64, number: u32) -> Result<XrefEntr
                 generation: version,
                 index: 0,
                 kind: found,
-                number,
+                number: number.unwrap_or_default(),
                 offset: at,
                 stream: 0,
             })
         }
-        _ => Err(objects.malformed()),
+        _ => Err(malformed()),
     }
 }
 
@@ -324,19 +333,20 @@ fn section(objects: Objects<'_>, offset: u64, want: Want) -> Result<Lookup, PdfE
             && index < entries
         {
             let at = index.saturating_mul(entry_len).saturating_add(start);
-            return read_entry(objects, at, wanted).map(Lookup::Entry);
+            return read_entry(objects, at, Some(wanted)).map(Lookup::Entry);
         }
         if want == Want::Count {
             for index in 0..entries {
                 let at = index.saturating_mul(entry_len).saturating_add(start);
                 let number = number_at(index).ok().ok_or_else(malformed)?;
-                if read_entry(objects, at, number)?.kind == XrefKind::InUse {
+                if read_entry(objects, at, Some(number))?.kind == XrefKind::InUse {
                     total = total.saturating_add(1);
                 }
             }
         } else {
             if let Some(last) = end.checked_sub(entry_len).filter(|_| entries > 0) {
-                let _last = read_entry(objects, last, 0)?;
+                let number = number_at(entries.saturating_sub(1)).ok();
+                let _last = read_entry(objects, last, number)?;
             }
             total = total.saturating_add(entries);
         }
@@ -377,9 +387,9 @@ pub(crate) fn startxref(objects: Objects<'_>) -> Result<u64, PdfError> {
 fn stream_section(objects: Objects<'_>, offset: u64, want: Want) -> Result<Lookup, PdfError> {
     let operation = objects.operation();
     let mut reader = Reader::new(objects.source(), offset, operation);
-    if object_header(&mut reader, objects)?.is_none() {
+    let Some((id, _)) = object_header(&mut reader, objects)? else {
         return Err(objects.malformed());
-    }
+    };
     let dictionary = reader
         .value(objects.depth_limit())
         .map_err(|error| malformed_unless_io(error, objects))?
@@ -396,7 +406,7 @@ fn stream_section(objects: Objects<'_>, offset: u64, want: Want) -> Result<Looku
         let (declared, size) = xref_stream::declared(objects, dictionary)?;
         return Ok(Lookup::Trailer(dictionary, declared, size));
     }
-    let (start, length) = objects.extent(&mut reader, dictionary, false)?;
+    let (start, length) = objects.extent(&mut reader, dictionary, false, u32::try_from(id).ok())?;
     let mut data = decoder(objects, None, start, length, dictionary, true)?;
     let Want::Entry(number) = want else {
         let used = xref_stream::count(objects, dictionary, &mut *data)?;
