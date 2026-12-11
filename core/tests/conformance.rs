@@ -19,6 +19,8 @@ use alloc::collections::BTreeSet;
 use alloc::sync::Arc;
 use core::fmt::Write as _;
 use core::mem;
+use core::num::NonZero;
+use core::str::FromStr;
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::collections::HashMap;
 use std::env;
@@ -26,11 +28,13 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
+use std::thread;
 
 use starlightpdf::arrange::{InsertBlankPageOptions, SplitBy, SplitOptions};
 use starlightpdf::compliance::Standard;
 use starlightpdf::document::{
-    CreateOptions, Document, OpenOptions, Optimization, PageOptions, SaveMode, SaveOptions,
+    CloseOptions, CreateOptions, Document, OpenOptions, Optimization, PageOptions, SaveMode,
+    SaveOptions,
 };
 use starlightpdf::drawing::DrawImageOptions;
 use starlightpdf::images::ImageFormat;
@@ -44,6 +48,25 @@ use starlightpdf::progress::Progress;
 use starlightpdf::rendering::ColorSpace;
 use starlightpdf::security::{Cipher, Permission};
 use starlightpdf::{ErrorCode, PdfError, Version};
+
+/// A test per suite file, named for it, `boundary.tsv` by `boundary_tsv`, so that libtest runs them in parallel, and
+/// `tests`, their names.
+macro_rules! suites {
+    ($($test:ident),+ $(,)?) => {
+        /// The name of the test of each suite file.
+        const fn tests() -> &'static [&'static str] {
+            &[$(stringify!($test)),+]
+        }
+
+        $(
+            #[doc = concat!("Every case of the suite file `", stringify!($test), "` names passes.")]
+            #[test]
+            fn $test() -> Result<(), String> {
+                run_file(stringify!($test))
+            }
+        )+
+    };
+}
 
 /// Each `box=` value's boundary.
 const BOXES: [(&str, Boundary); 5] = [
@@ -70,11 +93,13 @@ const COLOR_SPACES: [(ColorSpace, &str); 3] = [
 ];
 
 /// The keys without a value.
-const FLAGS: [&str; 12] = [
+const FLAGS: [&str; 14] = [
     "allow_loss",
     "break_signatures",
     "cancel",
+    "closed",
     "decode",
+    "details",
     "filter",
     "ignore_orientation",
     "inflate",
@@ -123,8 +148,9 @@ const MODES: [(SaveMode, &str); 3] = [
 ];
 
 /// The keys every family that opens a file takes.
-const OPEN: [&str; 5] = [
+const OPEN: [&str; 6] = [
     "decoded_limit",
+    "depth_limit",
     "object_limit",
     "password",
     "strict",
@@ -260,6 +286,18 @@ const SAVE: [&str; 15] = [
 /// A saved render case, passing when it expects `same`.
 const SAVED_RENDER: &str =
     "render_bytes\ttests/corpus/optimize/objects.pdf\tsaved\toptimizations=ObjectStreams";
+
+/// The `set_<entry>=` keys.
+const SET_INFO: [&str; 8] = [
+    "set_author",
+    "set_created",
+    "set_creator",
+    "set_keywords",
+    "set_modified",
+    "set_producer",
+    "set_subject",
+    "set_title",
+];
 
 /// The split options' keys.
 const SPLIT: [&str; 4] = ["allow_loss", "by", "count", "starts"];
@@ -409,7 +447,7 @@ fn combine(operation: &str, family: &str, case: &Case) -> Result<(), String> {
     let has = |key: &str| case.seen.iter().any(|seen| seen == key);
     if !matches!(
         family,
-        "save" | "split" | "draw_image" | "insert_blank_page"
+        "save" | "split" | "create" | "draw_image" | "insert_blank_page"
     ) {
         let saved = has("saved");
         let part = has("part");
@@ -438,12 +476,19 @@ fn call(operation: &str, args: &[&str], expected: &str) -> Result<String, String
         );
     }
     let unknown = || format!("unknown operation '{operation}'");
-    let (family, file) = match operation {
-        "draw_image" | "insert_blank_page" => (operation, false),
-        _ => match operation.strip_suffix("_bytes") {
+    // These read no file, so take no `_bytes` or `_file`.
+    let alone = ["create", "draw_image", "insert_blank_page"];
+    let (family, file) = if alone.contains(&operation) {
+        (operation, false)
+    } else {
+        let found = match operation.strip_suffix("_bytes") {
             Some(family) => (family, false),
             None => (operation.strip_suffix("_file").ok_or_else(unknown)?, true),
-        },
+        };
+        if alone.contains(&found.0) {
+            return Err(unknown());
+        }
+        found
     };
     if family == "render" && operation != family {
         let (&relative, rest) = args
@@ -477,8 +522,11 @@ fn call(operation: &str, args: &[&str], expected: &str) -> Result<String, String
     }
     combine(operation, family, &case)?;
     let result = match family {
-        "insert_blank_page" if relative == "-" => inserted(&case),
-        "insert_blank_page" => return Err(format!("{operation} takes the path -")),
+        "insert_blank_page" | "create" if relative != "-" => {
+            return Err(format!("{operation} takes the path -"));
+        }
+        "insert_blank_page" => inserted(&case),
+        "create" => created(&case),
         "draw_image" => drawn(relative, &case),
         _ => perform(family, &case, source(relative, file)?, expected),
     };
@@ -759,10 +807,39 @@ fn inserted(case: &Case) -> Result<String, Failure> {
     Ok(boxes.join(";"))
 }
 
+/// Creates a document with `case`'s version, inserts its pages, with `saved` saves and reopens; gives its version.
+fn created(case: &Case) -> Result<String, Failure> {
+    let mut options = CreateOptions::default();
+    options.version = case.save.version;
+    let mut document = Document::create(None, &options)?;
+    for page in &case.pages {
+        drop(document.insert_blank_page(page)?);
+    }
+    if has(case, "saved") {
+        document = reopen(twice(&document, &SaveOptions::default(), None)?, case)?;
+    }
+    let version = document.version()?;
+    Ok(format!("{}.{}", version.major, version.minor))
+}
+
 /// The keys `family` takes, then those it needs; `None` for an unknown family.
 fn keys(family: &str) -> Option<(Vec<&'static str>, &'static [&'static str])> {
     let (own, needs): (&[&str], &[&str]) = match family {
-        "open" | "page_count" | "catalog" | "encryption" => (&[], &[]),
+        "open" => (&[], &[]),
+        "page_count" | "catalog" | "encryption" | "version" => (&["closed"], &[]),
+        "has_changes" => {
+            return Some((
+                [
+                    OPEN.as_slice(),
+                    &SET_INFO,
+                    &["closed", "saved", "part"],
+                    &SAVE,
+                    &SPLIT,
+                ]
+                .concat(),
+                &[],
+            ));
+        }
         "object" => (&["id", "path"], &[]),
         "stream_data" => (
             &[
@@ -780,26 +857,27 @@ fn keys(family: &str) -> Option<(Vec<&'static str>, &'static [&'static str])> {
             &[],
         ),
         "image" => (&["index", "name", "path", "read"], &["read"]),
-        "page" | "rotation" => (&["index"], &["index"]),
-        "boundary" => (&["index", "box"], &["index", "box"]),
-        "warnings" | "dropped_warnings" => (&["id"], &[]),
-        "info" => (
-            &[
-                "key",
-                "set_author",
-                "set_created",
-                "set_creator",
-                "set_keywords",
-                "set_modified",
-                "set_producer",
-                "set_subject",
-                "set_title",
-            ],
-            &["key"],
-        ),
+        "page" | "rotation" | "page_id" => (&["index", "closed"], &["index"]),
+        "boundary" => (&["index", "box", "closed"], &["index", "box"]),
+        "warnings" => (&["id", "closed", "details"], &[]),
+        "dropped_warnings" => (&["id", "closed"], &[]),
+        "info" => {
+            return Some((
+                [
+                    OPEN.as_slice(),
+                    &["key", "closed", "saved", "part"],
+                    &SET_INFO,
+                    &SAVE,
+                    &SPLIT,
+                ]
+                .concat(),
+                &["key"],
+            ));
+        }
         "save" => return Some(([OPEN.as_slice(), &SAVE, &["read"]].concat(), &[])),
         "split" => return Some(([OPEN.as_slice(), &SPLIT].concat(), &[])),
         "insert_blank_page" => return Some((vec!["page"], &[])),
+        "create" => return Some((vec!["page", "saved", "version"], &[])),
         "draw_image" => {
             return Some((
                 vec![
@@ -974,10 +1052,7 @@ fn reached(document: &Document, path: &str) -> Result<ObjectId, Failure> {
     let mut value = Object::Reference(document.catalog()?);
     for step in path.split('/') {
         value = match resolve(document, Some(value))? {
-            Object::Array(items) => step
-                .parse::<usize>()
-                .ok()
-                .and_then(|at| items.into_iter().nth(at)),
+            Object::Array(items) => integer::<usize>(step).and_then(|at| items.into_iter().nth(at)),
             dictionary @ Object::Dictionary(_) => entry(dictionary, step),
             Object::Name(_) | Object::Other(_) | Object::Reference(_) => None,
         }
@@ -1060,7 +1135,7 @@ fn parse_object<'tokens>(
             }
             if let Some((&generation, tail)) = rest.split_first()
                 && let Some((&"R", after)) = tail.split_first()
-                && let (Ok(number), Ok(parsed)) = (first.parse(), generation.parse())
+                && let (Some(number), Some(parsed)) = (integer(first), integer(generation))
             {
                 let mut id = ObjectId::default();
                 id.number = number;
@@ -1093,8 +1168,8 @@ fn perform(
     match family {
         "save" if has(case, "read") => {
             return match case.read.as_str() {
-                "size" => optimize::size(&document, &case.save, expected),
-                "layout" => optimize::layout(&twice(&document, &case.save, None)?),
+                "size" => optimize::size(&document, &case.save, case.cancel, expected),
+                "layout" => optimize::layout(&twice(&document, &case.save, case.cancel)?),
                 "warnings" => {
                     render::within_render(&document, &open(&found, case)?, case, expected)
                 }
@@ -1135,10 +1210,36 @@ fn perform(
         let mut options = case.save.clone();
         // There it is the split's.
         options.allow_loss = false;
-        let bytes = twice(&part, &options, None)?;
+        let bytes = twice(&part, &options, case.cancel)?;
         return inspect(family, case, &reopen(bytes, case)?);
     }
     inspect(family, case, &document)
+}
+
+/// Reads the page family `family`'s value of page `index=` of `document`; with `closed`, closes it right before the
+/// read call, after getting the page but for `page`.
+fn paged(family: &str, case: &Case, document: &Document) -> Result<String, Failure> {
+    let mut options = PageOptions::default();
+    options.index = case.index;
+    if family == "page" {
+        shut(case, document)?;
+        return Ok(document.page(&options).map(|_page| String::from("ok"))?);
+    }
+    let page = document.page(&options)?;
+    shut(case, document)?;
+    match family {
+        "page_id" => {
+            let id = page.id()?;
+            Ok(format!("{} {}", id.number, id.generation))
+        }
+        "boundary" => {
+            let mut boundary = BoundaryOptions::default();
+            boundary.kind = case.kind;
+            Ok(rect(page.boundary(&boundary)?))
+        }
+        // `rotation`.
+        _ => Ok(page.rotation()?.to_string()),
+    }
 }
 
 /// Part `index` of `document` split as `case` says.
@@ -1151,16 +1252,38 @@ fn picked(document: &Document, case: &Case, index: u32) -> Result<Document, Fail
     parts.next()?.ok_or_else(missing)
 }
 
-/// Reads `family`'s value of `document`.
+/// Closes `document` when `case` gives `closed`.
+fn shut(case: &Case, document: &Document) -> Result<(), PdfError> {
+    if has(case, "closed") {
+        document.close(&CloseOptions::default())
+    } else {
+        Ok(())
+    }
+}
+
+/// Reads `family`'s value of `document`; with `closed`, closes it right before the read call.
 fn inspect(family: &str, case: &Case, document: &Document) -> Result<String, Failure> {
-    let mut page = PageOptions::default();
-    page.index = case.index;
+    if matches!(family, "page" | "page_id" | "boundary" | "rotation") {
+        return paged(family, case, document);
+    }
+    // `warnings` and `dropped_warnings` close after their reads.
+    if matches!(
+        family,
+        "page_count" | "catalog" | "version" | "has_changes" | "encryption" | "info"
+    ) {
+        shut(case, document)?;
+    }
     match family {
         "page_count" => Ok(document.page_count()?.to_string()),
         "catalog" => {
             let id = document.catalog()?;
             Ok(format!("{} {}", id.number, id.generation))
         }
+        "version" => {
+            let version = document.version()?;
+            Ok(format!("{}.{}", version.major, version.minor))
+        }
+        "has_changes" => Ok(document.has_changes()?.to_string()),
         "object" => {
             let mut options = object(case);
             match (has(case, "id"), has(case, "path")) {
@@ -1186,16 +1309,6 @@ fn inspect(family: &str, case: &Case, document: &Document) -> Result<String, Fai
             };
             image_value(document, id, &case.read, None)
         }
-        "page" => document
-            .page(&page)
-            .map(|_page| String::from("ok"))
-            .map_err(Failure::Pdf),
-        "boundary" => {
-            let mut boundary = BoundaryOptions::default();
-            boundary.kind = case.kind;
-            Ok(rect(document.page(&page)?.boundary(&boundary)?))
-        }
-        "rotation" => Ok(document.page(&page)?.rotation()?.to_string()),
         "encryption" => {
             let encryption = document.encryption()?;
             let denied: Vec<&str> = encryption
@@ -1299,29 +1412,57 @@ fn save_bytes(
     sink.take_bytes()
 }
 
+/// A case's integer, `[0-9]+`; `None` for anything else or out of range.
+pub(crate) fn integer<T>(text: &str) -> Option<T>
+where
+    T: FromStr,
+{
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
+}
+
+/// A case's real, `-?([0-9]+(\.[0-9]*)?|\.[0-9]+)`; `None` for anything else.
+pub(crate) fn decimal(text: &str) -> Option<f64> {
+    let unsigned = text.strip_prefix('-').unwrap_or(text);
+    let (whole, fraction) = unsigned
+        .split_once('.')
+        .map_or((unsigned, None), |(head, tail)| (head, Some(tail)));
+    let digits = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
+    let some = !whole.is_empty() || fraction.is_some_and(|tail| !tail.is_empty());
+    if !some || !digits(whole) || !fraction.is_none_or(digits) {
+        return None;
+    }
+    text.parse().ok()
+}
+
 /// Sets `key`'s `value` in `case`; `None` when the value is bad.
 fn set(case: &mut Case, key: &str, value: &str) -> Option<()> {
     let text = || Some(String::from(value));
-    let real = || value.parse::<f64>().ok();
+    let real = || decimal(value);
     match key {
         "strict" => case.strict = true,
         "decode" => case.decode = true,
         "password" => case.password = String::from(value),
         "decoded_limit" => {
-            case.policy.get_or_insert_default().decoded_limit = Some(value.parse().ok()?);
+            case.policy.get_or_insert_default().decoded_limit = Some(integer(value)?);
+        }
+        "depth_limit" => {
+            case.policy.get_or_insert_default().depth_limit = Some(integer(value)?);
         }
         "object_limit" => {
-            case.policy.get_or_insert_default().object_limit = Some(value.parse().ok()?);
+            case.policy.get_or_insert_default().object_limit = Some(integer(value)?);
         }
         "warning_limit" => {
-            case.policy.get_or_insert_default().warning_limit = Some(value.parse().ok()?);
+            case.policy.get_or_insert_default().warning_limit = Some(integer(value)?);
         }
         "id" => {
             let (number, generation) = value.split_once(' ')?;
-            case.id.number = number.parse().ok()?;
-            case.id.generation = generation.parse().ok()?;
+            case.id.number = integer(number)?;
+            case.id.generation = integer(generation)?;
         }
-        "index" => case.index = value.parse().ok()?,
+        "index" => case.index = integer(value)?,
         "path" => case.path = String::from(value),
         "box" => case.kind = BOXES.iter().find(|pair| pair.0 == value)?.1,
         "key" => {
@@ -1346,18 +1487,18 @@ fn set(case: &mut Case, key: &str, value: &str) -> Option<()> {
             case.split.allow_loss = true;
         }
         "by" => case.split.by = lookup(&SPLITS, value)?,
-        "count" => case.split.count = value.parse().ok()?,
+        "count" => case.split.count = integer(value)?,
         "starts" => {
             case.split.starts = if value.is_empty() {
                 Vec::new()
             } else {
                 value
                     .split(',')
-                    .map(|start| start.parse().ok())
+                    .map(integer)
                     .collect::<Option<Vec<u32>>>()?
             };
         }
-        "part" => case.part = Some(value.parse().ok()?),
+        "part" => case.part = Some(integer(value)?),
         "page" => case.pages.push(sheet(value)?),
         "page_width" => case.page.width = Some(real()?),
         "page_height" => case.page.height = Some(real()?),
@@ -1368,8 +1509,8 @@ fn set(case: &mut Case, key: &str, value: &str) -> Option<()> {
         "opacity" => case.draw.opacity = Some(real()?),
         "ignore_orientation" => case.draw.ignore_orientation = true,
         "format" => case.draw.format = Some(lookup(&FORMATS, value)?),
-        "frame" => case.draw.frame = value.parse().ok()?,
-        "draws" => case.draws = value.parse().ok()?,
+        "frame" => case.draw.frame = integer(value)?,
+        "draws" => case.draws = integer(value)?,
         "mask" => case.mask = text(),
         "on" => case.on = text(),
         "read" => {
@@ -1389,9 +1530,10 @@ fn set(case: &mut Case, key: &str, value: &str) -> Option<()> {
             }
         }
         "cancel" if value.is_empty() => case.cancel = Some(0),
-        "cancel" => case.cancel = Some(value.parse().ok()?),
+        "cancel" => case.cancel = Some(integer(value)?),
         // Their presence in `seen`.
-        "saved" | "filter" | "inflate" | "sfnt_checksums" | "sha256" | "unlzw" => {}
+        "closed" | "details" | "saved" | "filter" | "inflate" | "sfnt_checksums" | "sha256"
+        | "unlzw" => {}
         _ => set_save(&mut case.save, key, value)?,
     }
     Some(())
@@ -1403,20 +1545,24 @@ fn set_save(save: &mut SaveOptions, key: &str, value: &str) -> Option<()> {
         "break_signatures" => save.break_signatures = true,
         "cipher" => save.cipher = Some(lookup(&CIPHERS, value)?),
         "color_space" => save.color_space = Some(lookup(&COLOR_SPACES, value)?),
-        "image_quality" => save.image_quality = Some(value.parse().ok()?),
-        "image_resolution" => save.image_resolution = Some(value.parse().ok()?),
+        "image_quality" => save.image_quality = Some(integer(value)?),
+        "image_resolution" => save.image_resolution = Some(integer(value)?),
         "mode" => save.mode = lookup(&MODES, value)?,
         "optimizations" => save.optimizations = lookups(&OPTIMIZATIONS, value)?,
         "owner_password" => save.owner_password = String::from(value),
-        "recipients" => save.recipients = unhex(value)?,
+        "recipients" => {
+            (value.len().is_multiple_of(2) && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+                .then_some(())?;
+            save.recipients = unhex(value)?;
+        }
         "restrictions" => save.restrictions = lookups(&PERMISSIONS, value)?,
         "standards" => save.standards = lookups(&STANDARDS, value)?,
         "user_password" => save.user_password = String::from(value),
         "version" => {
             let (major, minor) = value.split_once('.')?;
             let mut version = Version::default();
-            version.major = major.parse().ok()?;
-            version.minor = minor.parse().ok()?;
+            version.major = integer(major)?;
+            version.minor = integer(minor)?;
             save.version = Some(version);
         }
         _ => return None,
@@ -1506,11 +1652,11 @@ fn sheet(value: &str) -> Option<InsertBlankPageOptions> {
     let mut options = InsertBlankPageOptions::default();
     if !size.is_empty() {
         let (width, height) = size.split_once('x')?;
-        options.width = Some(width.parse().ok()?);
-        options.height = Some(height.parse().ok()?);
+        options.width = Some(decimal(width)?);
+        options.height = Some(decimal(height)?);
     }
     if !index.is_empty() || value.contains('@') {
-        options.index = Some(index.parse().ok()?);
+        options.index = Some(integer(index)?);
     }
     Some(options)
 }
@@ -1807,8 +1953,8 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
     string_bytes(&format!("<{text}>")).ok()
 }
 
-/// The warnings, or their dropped count, after counting the pages and, with `id=`, reading that object and any
-/// stored stream data.
+/// The warnings, with `details` each one's known object, offset and page, or their dropped count, after counting the
+/// pages and, with `id=`, reading that object and any stored stream data; with `closed`, closing then.
 fn warnings(family: &str, case: &Case, document: &Document) -> Result<String, Failure> {
     let _: u32 = document.page_count()?;
     if has(case, "id") {
@@ -1818,13 +1964,28 @@ fn warnings(family: &str, case: &Case, document: &Document) -> Result<String, Fa
             read => drop(read?),
         }
     }
+    shut(case, document)?;
     if family == "dropped_warnings" {
         return Ok(document.dropped_warnings()?.to_string());
     }
     let found = document.warnings()?;
     let mut clauses = Vec::new();
     while let Some(deviation) = found.next()? {
-        clauses.push(deviation.clause);
+        let mut clause = deviation.clause;
+        if has(case, "details") {
+            let known = [
+                ("object", deviation.object_number.map(u64::from)),
+                ("offset", deviation.offset),
+                ("page", deviation.page.map(u64::from)),
+            ];
+            for (label, value) in known {
+                if let Some(number) = value {
+                    write!(clause, " {label}={number}")
+                        .map_err(|err| Failure::Case(err.to_string()))?;
+                }
+            }
+        }
+        clauses.push(clause);
     }
     Ok(if clauses.is_empty() {
         String::from("none")
@@ -1845,51 +2006,98 @@ fn check(operation: &str, args: &[&str], expected: &str) -> Result<(), String> {
     }
 }
 
-/// Runs every case, or only the one at `only` (`file:line`), printing each position first;
-/// fails naming each bad case and each disagreeing pair by `file:line`.
-fn run(suites: &[(&str, &str)], only: Option<&str>) -> Result<(), String> {
-    let mut failures = Vec::new();
-    let mut first: HashMap<String, (String, &str)> = HashMap::new();
-    let mut any = false;
+/// Each case line of `suites` without its CR, with its `file:line`, comments counted but skipped.
+fn cases<'text>(suites: &[(&str, &'text str)]) -> Vec<(String, &'text str)> {
+    let mut found = Vec::new();
     for &(name, text) in suites {
         for (raw, number) in text.split_terminator('\n').zip(1_u32..) {
             let line = raw.strip_suffix('\r').unwrap_or(raw);
-            let position = format!("{name}:{number}");
-            if line.starts_with('#') || only.is_some_and(|case| case != position) {
-                continue;
-            }
-            any = true;
-            writeln!(io::stderr(), "{position}").map_err(|err| format!("{position}: {err}"))?;
-            let mut fields = line.split('\t');
-            let (Some(operation), Some(expected)) = (fields.next(), fields.next_back()) else {
-                failures.push(format!("{position}: malformed line '{line}'"));
-                continue;
-            };
-            let args: Vec<&str> = fields.collect();
-            let family = operation
-                .strip_suffix("_bytes")
-                .or_else(|| operation.strip_suffix("_file"))
-                .unwrap_or(operation);
-            let earlier = first
-                .entry(format!("{family}\t{}", args.join("\t")))
-                .or_insert_with(|| (position.clone(), expected));
-            if earlier.1 != expected {
-                failures.push(format!(
-                    "{position}: expects '{expected}', {} expects '{}'",
-                    earlier.0, earlier.1
-                ));
-            }
-            if let Err(error) = check(operation, &args, expected) {
-                failures.push(format!("{position}: {error}"));
+            if !line.starts_with('#') {
+                found.push((format!("{name}:{number}"), line));
             }
         }
     }
-    if !any {
+    found
+}
+
+/// Each of `cases` whose expected value differs from an earlier one's of the same family and arguments, by
+/// `file:line`, read as bytes or from a file.
+fn disagreements(cases: &[(String, &str)]) -> Vec<String> {
+    let mut failures = Vec::new();
+    let mut first: HashMap<String, (&str, &str)> = HashMap::new();
+    for &(ref position, line) in cases {
+        let mut fields = line.split('\t');
+        let (Some(operation), Some(expected)) = (fields.next(), fields.next_back()) else {
+            continue;
+        };
+        let args: Vec<&str> = fields.collect();
+        let family = operation
+            .strip_suffix("_bytes")
+            .or_else(|| operation.strip_suffix("_file"))
+            .unwrap_or(operation);
+        let earlier = first
+            .entry(format!("{family}\t{}", args.join("\t")))
+            .or_insert((position, expected));
+        if earlier.1 != expected {
+            failures.push(format!(
+                "{position}: expects '{expected}', {} expects '{}'",
+                earlier.0, earlier.1
+            ));
+        }
+    }
+    failures
+}
+
+/// Runs the case `line` at `position`, printing its position first; fails naming it.
+fn attempt(&(ref position, line): &(String, &str)) -> Result<(), String> {
+    writeln!(io::stderr(), "{position}").map_err(|err| format!("{position}: {err}"))?;
+    let mut fields = line.split('\t');
+    let (Some(operation), Some(expected)) = (fields.next(), fields.next_back()) else {
+        return Err(format!("{position}: malformed line '{line}'"));
+    };
+    let args: Vec<&str> = fields.collect();
+    check(operation, &args, expected).map_err(|error| format!("{position}: {error}"))
+}
+
+/// Runs every case, or only the one at `only` (`file:line`), printing each position first;
+/// fails naming each bad case and each disagreeing pair by `file:line`.
+fn run(suites: &[(&str, &str)], only: Option<&str>) -> Result<(), String> {
+    let chosen: Vec<(String, &str)> = cases(suites)
+        .into_iter()
+        .filter(|pair| only.is_none_or(|case| case == pair.0))
+        .collect();
+    if chosen.is_empty() {
         return Err(only.map_or_else(
             || String::from("no cases"),
             |case| format!("no case matches {case}"),
         ));
     }
+    let mut failures = disagreements(&chosen);
+    // Cases in turn across workers, a render file's taking most of the suite's time.
+    let workers = thread::available_parallelism()
+        .map_or(1, NonZero::get)
+        .min(chosen.len());
+    let mut found: Vec<(usize, String)> = thread::scope(|scope| {
+        // All spawned before any is joined.
+        let mut handles = Vec::new();
+        for worker in 0..workers {
+            let mine = chosen.iter().enumerate().skip(worker).step_by(workers);
+            handles.push(scope.spawn(move || {
+                mine.filter_map(|(at, pair)| attempt(pair).err().map(|why| (at, why)))
+                    .collect::<Vec<(usize, String)>>()
+            }));
+        }
+        handles
+            .into_iter()
+            .flat_map(|handle| {
+                handle
+                    .join()
+                    .unwrap_or_else(|_panic| vec![(0, String::from("a case panicked"))])
+            })
+            .collect()
+    });
+    found.sort_unstable();
+    failures.extend(found.into_iter().map(|pair| pair.1));
     if failures.is_empty() {
         Ok(())
     } else {
@@ -1996,15 +2204,101 @@ fn suites() -> Result<Vec<(String, String)>, String> {
     Ok(suites)
 }
 
-/// Every suite file passes.
+/// The suite file the test `test` runs: `boundary.tsv` for `boundary_tsv`.
+fn suite_name(test: &str) -> String {
+    format!("{}.tsv", test.strip_suffix("_tsv").unwrap_or(test))
+}
+
+/// The filter `STARLIGHTPDF_CASE` gives, `file:line`, if any.
+fn case_filter() -> Option<String> {
+    env::var("STARLIGHTPDF_CASE").ok()
+}
+
+/// Runs the suite file of the test `own`: every case, or the one the filter names; nothing when it names another file.
+fn run_file(own: &str) -> Result<(), String> {
+    let name = suite_name(own);
+    let only = case_filter();
+    if only
+        .as_deref()
+        .is_some_and(|case| case.rsplit_once(':').is_none_or(|pair| pair.0 != name))
+    {
+        return Ok(());
+    }
+    let file = format!("{ROOT}/tests/conformance/{name}");
+    let text = fs::read_to_string(&file).map_err(|err| format!("{file}: {err}"))?;
+    run(&[(name.as_str(), &text)], only.as_deref())
+}
+
+suites!(
+    boundary_tsv,
+    catalog_tsv,
+    close_tsv,
+    create_tsv,
+    draw_image_tsv,
+    dropped_warnings_tsv,
+    encryption_tsv,
+    has_changes_tsv,
+    header_version_tsv,
+    image_tsv,
+    info_tsv,
+    insert_blank_page_tsv,
+    object_tsv,
+    open_tsv,
+    page_count_tsv,
+    page_id_tsv,
+    page_tsv,
+    redact_tsv,
+    render_tsv,
+    rotation_tsv,
+    save_tsv,
+    split_tsv,
+    stream_data_tsv,
+    version_tsv,
+    warnings_tsv,
+);
+
+/// Every suite file has its test.
 #[test]
-fn suite_passes() -> Result<(), String> {
+fn every_suite_file_has_its_test() -> Result<(), String> {
+    let found: Vec<String> = suites()?.into_iter().map(|pair| pair.0).collect();
+    let mut listed: Vec<String> = tests().iter().map(|test| suite_name(test)).collect();
+    listed.sort_unstable();
+    if found == listed {
+        Ok(())
+    } else {
+        Err(format!("suite files {found:?}, tests {listed:?}"))
+    }
+}
+
+/// A filter names a case of a suite file; one naming no file fails here, one naming no line of it in its file's test.
+#[test]
+fn filter_names_a_suite_file() -> Result<(), String> {
+    match case_filter() {
+        Some(case)
+            if !case
+                .rsplit_once(':')
+                .is_some_and(|pair| tests().iter().any(|test| suite_name(test) == pair.0)) =>
+        {
+            Err(format!("no case matches {case}"))
+        }
+        Some(_) | None => Ok(()),
+    }
+}
+
+/// Bytes and file expectations agree across every suite file, as each file's test checks within it.
+#[test]
+fn expectations_agree_across_files() -> Result<(), String> {
     let suites = suites()?;
     let pairs: Vec<(&str, &str)> = suites
         .iter()
         .map(|pair| (pair.0.as_str(), pair.1.as_str()))
         .collect();
-    run(&pairs, env::var("STARLIGHTPDF_CASE").ok().as_deref())
+    let failures = disagreements(&cases(&pairs));
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n"))
+    }
 }
 
 /// Every `tests/corpus/optimize/gray-*.pdf` has a saved Gray render case expecting grey or an error code.
@@ -2066,6 +2360,35 @@ fn unknown_operation_fails() -> Result<(), String> {
 #[test]
 fn unknown_argument_fails() -> Result<(), String> {
     rejects("open_bytes\ttests/corpus/header/version-1.7.pdf\tnope\tok\n")
+}
+
+/// A value off the case grammar fails, and an operation reading no file with `_bytes` or `_file`, where the plain
+/// case passes.
+#[test]
+fn values_off_the_grammar_fail() -> Result<(), String> {
+    let pairs = [
+        (
+            "page_bytes\ttests/corpus/pages/pages-direct.pdf\tindex=1\tok",
+            "page_bytes\ttests/corpus/pages/pages-direct.pdf\tindex=+1\tok",
+        ),
+        (
+            "insert_blank_page\t-\tpage=200x100\t0 0 200 100",
+            "insert_blank_page\t-\tpage=2e2x100\t0 0 200 100",
+        ),
+        (
+            "insert_blank_page\t-\tpage=200x100\t0 0 200 100",
+            "insert_blank_page_bytes\t-\tpage=200x100\t0 0 200 100",
+        ),
+        (
+            "save_bytes\ttests/corpus/page-count/one-page.pdf\trecipients=\tok",
+            "save_bytes\ttests/corpus/page-count/one-page.pdf\trecipients=abc\tok",
+        ),
+    ];
+    for (good, bad) in pairs {
+        run(&[("s.tsv", &format!("{good}\n"))], None)?;
+        rejects(&format!("{bad}\n"))?;
+    }
+    Ok(())
 }
 
 /// A suite with only a comment fails.
