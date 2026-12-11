@@ -903,10 +903,27 @@ impl Document {
         let entry = Object::Dictionary(trailer.clone())
             .take(b"Info")
             .unwrap_or(Object::Null);
-        let id = if let Object::Reference(found) = entry {
-            Some(found)
-        } else {
-            None
+        // Reused only as the dictionary in use under that number (7.3.10).
+        let id = match entry {
+            Object::Reference(found)
+                if self.overlay.generation(objects, found.number)? == Some(found.generation)
+                    && matches!(
+                        self.overlay.resolve(objects, found)?,
+                        Object::Dictionary(_)
+                    ) =>
+            {
+                Some(found)
+            }
+            Object::Array(_)
+            | Object::Boolean(_)
+            | Object::Dictionary(_)
+            | Object::Integer(_)
+            | Object::Name(_)
+            | Object::Null
+            | Object::Real(_)
+            | Object::Reference(_)
+            | Object::Stream(..)
+            | Object::String(_) => None,
         };
         let info = match self.overlay.direct(objects, entry)? {
             found @ Object::Dictionary(_) => found,

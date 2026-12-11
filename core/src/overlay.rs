@@ -514,12 +514,11 @@ impl Overlay {
         }
     }
 
-    /// Replaces object `id`.
+    /// Replaces object `id`; a later added object takes a number after it.
     pub(crate) fn set(&self, id: ObjectId, object: Object) {
-        let _old = self
-            .writable()
-            .objects
-            .insert(id.number, (id.generation, object));
+        let mut edits = self.writable();
+        edits.next = edits.next.max(id.number.saturating_add(1));
+        let _old = edits.objects.insert(id.number, (id.generation, object));
     }
 
     /// Replaces the trailer's `Root` and `Info` with those of `trailer`.

@@ -1220,6 +1220,24 @@ fn emptied_info_is_left_out() -> Result<(), String> {
     )
 }
 
+/// An info dictionary set where `Info` names another generation of an object in use, here the
+/// page, takes a number of its own: the page stays in its tree (ISO 32000-2:2020, 7.3.10, 14.3.3).
+#[test]
+fn info_set_over_another_generation_keeps_that_object() -> Result<(), String> {
+    let document = open(&corpus("info/info-generation.pdf"))?;
+    let mut options = SetInfoDictionaryOptions::default();
+    options.title = Some(String::from("T"));
+    document
+        .set_info_dictionary(&options)
+        .map_err(|error| failure(&error))?;
+    let file = parse(&save(&document)?)?;
+    let page = first_page(&file)?;
+    ensure(
+        page.get(b"Type".as_slice()) == Some(&name("Page")),
+        "the page left its tree",
+    )
+}
+
 /// A dictionary of tens of thousands of keys, each repeated, saves each key once with its last
 /// value (ISO 32000-2:2020, 7.3.7).
 #[test]
