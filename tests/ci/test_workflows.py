@@ -10,6 +10,8 @@ VALID = """\
 name: Check pull requests # y
 on:
   pull_request:
+permissions:
+  contents: read
 env:
   name: Decoy
 jobs:
@@ -20,10 +22,23 @@ jobs:
       name: Decoy
     steps: # x
       - name: Check out
-        uses: actions/checkout@v4
+        uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4
+      - name: Set up CodeQL
+        uses: "github/codeql-action/init@4e94bd11f71e507f7f87df81788dff88d1dacbfb"
       - run: echo hi
         name: Say hi
 """
+SHA = "08eba0b27e820071cde6df949e0beb9ba4906955"
+USES = {
+    "tag": "actions/checkout@v4",
+    "branch": "actions/checkout@main",
+    "short SHA": "actions/checkout@08eba0b",
+    "uppercase SHA": f"actions/checkout@{SHA.upper()}",
+    "local action": "./.github/actions/x",
+    "docker image": "docker://alpine@sha256:" + SHA,
+    "no owner": f"checkout@{SHA}",
+    "dot owner": f"./x@{SHA}",
+}
 
 
 def mutated(old: str, new: str) -> str:
@@ -91,10 +106,44 @@ class Workflows(unittest.TestCase):
                     "      - name: Check", "    - name: Check"
                 ),
                 "name only under with": mutated(
-                    "      - name: Check out\n        uses: actions/checkout@v4\n",
-                    "      - uses: actions/checkout@v4\n"
-                    "        with:\n"
-                    "          name: x\n",
+                    "      - name: Check out\n        uses: actions/checkout@",
+                    "      - with:\n          name: x\n        uses: actions/checkout@",
+                ),
+            }
+        )
+
+    def test_uses_pin(self) -> None:
+        """Security hardening for GitHub Actions, using third-party actions."""
+        self.assert_fails(
+            {
+                f"{case} in a step": mutated(f"actions/checkout@{SHA}", ref)
+                for case, ref in USES.items()
+            }
+            | {
+                "tag in a reusable workflow": mutated(
+                    "    runs-on: ubuntu-latest\n",
+                    "    uses: o/r/.github/workflows/w.yml@v1\n",
+                ),
+                "tag as a step's first key": mutated(
+                    "      - run: echo hi\n", "      - uses: o/r@v1\n"
+                ),
+            }
+        )
+
+    def test_permissions(self) -> None:
+        """Workflow syntax, `permissions` and `jobs.<job_id>.permissions`."""
+        top = "permissions:\n  contents: read\n"
+        own = mutated(top, "").replace(
+            "    runs-on:", "    permissions: {}\n    runs-on:", 1
+        )
+        self.assertEqual(check(own), 0)
+        self.assert_fails(
+            {
+                "neither": mutated(top, ""),
+                "one job lacks them": own
+                + "  lint:\n    name: Lint\n    runs-on: ubuntu-latest\n",
+                "job's only under env": mutated(top, "").replace(
+                    "      name: Decoy\n", "      name: Decoy\n      permissions: {}\n"
                 ),
             }
         )
