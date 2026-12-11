@@ -222,12 +222,16 @@ pub(crate) fn attribute(
     key: &[u8],
     inherit: bool,
 ) -> Result<Object, PdfError> {
-    Ok(nearest(objects, overlay, node, key, inherit)?.map_or(Object::Null, |pair| pair.1))
+    Ok(match nearest(objects, overlay, node, key, inherit)? {
+        Some((_, Some(resolved))) => resolved,
+        Some((written, None)) => written,
+        None => Object::Null,
+    })
 }
 
 /// The value of `key` in the page tree node `node`, a dictionary or a reference to one, or with
-/// `inherit` in the nearest ancestor that has it, as written and resolved; none when none has it
-/// other than null. Each node is read for `key` and `Parent` only, in place where the overlay
+/// `inherit` in the nearest ancestor that has it, as written and, when a reference, resolved;
+/// none when none has it other than null. Each node is read for `key` and `Parent` only, in place where the overlay
 /// does not hold it. A `Parent`, through references, neither null nor a dictionary is malformed;
 /// an ancestor met again ends the walk with a warning, as does one deeper than the depth limit,
 /// which strict refuses (ISO 32000-2:2020, 7.3.9, 7.3.10, 7.7.3.4).
@@ -237,14 +241,13 @@ pub(crate) fn nearest(
     node: &Object,
     key: &[u8],
     inherit: bool,
-) -> Result<Option<(Object, Object)>, PdfError> {
+) -> Result<Option<(Object, Option<Object>)>, PdfError> {
     let mut link = if let Object::Reference(id) = *node {
         Object::Reference(id)
     } else {
         let written = node.get(key).unwrap_or(Object::Null);
-        let resolved = overlay.direct(objects, written.clone())?;
-        if !matches!(resolved, Object::Null) {
-            return Ok(Some((written, resolved)));
+        if let Some(found) = present(objects, overlay, written)? {
+            return Ok(Some(found));
         }
         if !inherit {
             return Ok(None);
@@ -289,11 +292,10 @@ pub(crate) fn nearest(
             | Object::String(_) => return Err(numbered(objects.malformed(), number)),
         };
         let written = value.unwrap_or(Object::Null);
-        let resolved = overlay
-            .direct(objects, written.clone())
-            .map_err(|error| numbered(error, number))?;
-        if !matches!(resolved, Object::Null) {
-            return Ok(Some((written, resolved)));
+        if let Some(found) =
+            present(objects, overlay, written).map_err(|error| numbered(error, number))?
+        {
+            return Ok(Some(found));
         }
         if !inherit {
             return Ok(None);
@@ -306,6 +308,38 @@ pub(crate) fn nearest(
     }
     objects.deviation("7.7.3.4", DEEP, number, None)?;
     Ok(None)
+}
+
+/// `written` and, when a reference, what it resolves to; none when that is null (ISO 32000-2:2020,
+/// 7.3.9, 7.3.10).
+fn present(
+    objects: Objects<'_>,
+    overlay: &Overlay,
+    written: Object,
+) -> Result<Option<(Object, Option<Object>)>, PdfError> {
+    Ok(match written {
+        Object::Null => None,
+        Object::Reference(_) => match overlay.direct(objects, written.clone())? {
+            Object::Null => None,
+            resolved @ (Object::Array(_)
+            | Object::Boolean(_)
+            | Object::Dictionary(_)
+            | Object::Integer(_)
+            | Object::Name(_)
+            | Object::Real(_)
+            | Object::Reference(_)
+            | Object::Stream(..)
+            | Object::String(_)) => Some((written, Some(resolved))),
+        },
+        Object::Array(_)
+        | Object::Boolean(_)
+        | Object::Dictionary(_)
+        | Object::Integer(_)
+        | Object::Name(_)
+        | Object::Real(_)
+        | Object::Stream(..)
+        | Object::String(_) => Some((written, None)),
+    })
 }
 
 /// [`Entries`] of `key` of object `id`, the overlay's or read in place; a node neither a
@@ -344,7 +378,10 @@ fn node_entries(
                 objects.owned_entry(id, at, key)?,
                 objects.owned_entry(id, at, b"Parent")?,
             );
-            overlay.keep_node(rebuilt, (id, key), entries.clone());
+            // Large values are read again rather than held twice.
+            if entries.0.as_ref().is_none_or(small) && entries.1.as_ref().is_none_or(small) {
+                overlay.keep_node(rebuilt, (id, key), entries.clone());
+            }
             Ok(entries)
         }
         Value::Null => Err(Object::Null),
@@ -427,5 +464,36 @@ pub(crate) fn units(value: &Object) -> Option<i128> {
         | Object::Reference(_)
         | Object::Stream(..)
         | Object::String(_) => None,
+    }
+}
+
+/// Whether `value` is a scalar, a short string, or an array or dictionary of a few scalars.
+fn small(value: &Object) -> bool {
+    /// The most items or bytes of a small value.
+    const ITEMS: usize = 8;
+    let scalar = |item: &Object| {
+        matches!(
+            *item,
+            Object::Boolean(_)
+                | Object::Integer(_)
+                | Object::Name(_)
+                | Object::Null
+                | Object::Real(_)
+                | Object::Reference(_)
+        )
+    };
+    match *value {
+        Object::Array(ref items) => items.len() <= ITEMS && items.iter().all(scalar),
+        Object::Dictionary(ref entries) => {
+            entries.len() <= ITEMS && entries.iter().all(|entry| scalar(&entry.1))
+        }
+        Object::String(ref bytes) => bytes.len() <= ITEMS.saturating_mul(32),
+        Object::Stream(..) => false,
+        Object::Boolean(_)
+        | Object::Integer(_)
+        | Object::Name(_)
+        | Object::Null
+        | Object::Real(_)
+        | Object::Reference(_) => true,
     }
 }
