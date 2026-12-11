@@ -48,6 +48,21 @@ def entries(eol: bytes) -> bytes:
     return out.replace(f"{offset:010d} 00000 n".encode(), b"0000000000 00001 f", 1)
 
 
+def overlap() -> bytes:
+    """Return a file whose table lists object 5 twice, the first rightly (7.5.4)."""
+    out = bytearray(b"%PDF-1.7\n")
+    offsets = objects(out, [*TREE, "42", "(first)"])
+    second = len(out)
+    out += b"5 0 obj\n(second)\nendobj\n"
+    start = len(out)
+    rows = "".join(f"{offset:010d} 00000 n \n" for offset in offsets)
+    out += (
+        f"xref\n0 6\n0000000000 65535 f \n{rows}5 1\n{second:010d} 00000 n \n".encode()
+    )
+    out += f"trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n".encode()
+    return bytes(out)
+
+
 def files() -> dict[str, bytes]:
     """Return each file by its path under tests/corpus."""
     return {
@@ -55,5 +70,6 @@ def files() -> dict[str, bytes]:
         "header/tab-before-eol.pdf": header(b"%PDF-1.7\t\r\n"),
         "objects/xref-entries-19-bytes.pdf": entries(b"\n"),
         "objects/xref-entries-21-bytes.pdf": entries(b" \r\n"),
+        "objects/xref-subsections-overlap.pdf": overlap(),
         "streams/length-in-object-stream.pdf": length_packed(),
     }

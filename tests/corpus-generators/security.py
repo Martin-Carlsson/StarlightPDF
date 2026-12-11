@@ -33,6 +33,81 @@ def rc4(key: bytes, data: bytes) -> bytes:
     return bytes(out)
 
 
+def sbox() -> list[int]:
+    """Return the AES S-box: GF(2^8) inverses, affine mapped (FIPS 197, 5.1.1)."""
+    out = []
+    for value in range(256):
+        inverse = next((i for i in range(1, 256) if gmul(value, i) == 1), 0)
+        byte = inverse
+        for shift in range(1, 5):
+            byte ^= ((inverse << shift) | (inverse >> (8 - shift))) & 0xFF
+        out.append(byte ^ 0x63)
+    return out
+
+
+def gmul(left: int, right: int) -> int:
+    """Return `left` times `right` in GF(2^8) modulo x^8 + x^4 + x^3 + x + 1."""
+    product = 0
+    while right:
+        if right & 1:
+            product ^= left
+        left = ((left << 1) ^ (0x11B if left & 0x80 else 0)) & 0x1FF
+        right >>= 1
+    return product
+
+
+SBOX = sbox()
+
+
+ROUNDS = 10
+
+
+def mix(column: list[int]) -> list[int]:
+    """Return a column mixed (FIPS 197, 5.1.3)."""
+    return [
+        gmul(column[r], 2)
+        ^ gmul(column[(r + 1) % 4], 3)
+        ^ column[(r + 2) % 4]
+        ^ column[(r + 3) % 4]
+        for r in range(4)
+    ]
+
+
+def aes128(key: bytes, block: bytes) -> bytes:
+    """Return `block` encrypted with AES-128 `key` (FIPS 197, 5.1 and 5.2)."""
+    words = [list(key[i : i + 4]) for i in range(0, 16, 4)]
+    rcon = 1
+    for i in range(4, 44):
+        word = list(words[i - 1])
+        if i % 4 == 0:
+            word = [SBOX[b] for b in word[1:] + word[:1]]
+            word[0] ^= rcon
+            rcon = gmul(rcon, 2)
+        words.append([a ^ b for a, b in zip(words[i - 4], word, strict=True)])
+    keys = [[b for word in words[r * 4 : r * 4 + 4] for b in word] for r in range(11)]
+    state = [b ^ k for b, k in zip(block, keys[0], strict=True)]
+    for round_ in range(1, ROUNDS + 1):
+        state = [SBOX[b] for b in state]
+        state = [state[(i + 4 * (i % 4)) % 16] for i in range(16)]
+        if round_ < ROUNDS:
+            state = [b for c in range(4) for b in mix(state[4 * c : 4 * c + 4])]
+        state = [b ^ k for b, k in zip(state, keys[round_], strict=True)]
+    return bytes(state)
+
+
+def cbc(key: bytes, iv: bytes, data: bytes) -> bytes:
+    """Return `data` padded (RFC 8018, 6.1.1) and AES-128-CBC encrypted, `iv` first."""
+    pad = 16 - len(data) % 16
+    data += bytes([pad]) * pad
+    out, previous = bytearray(iv), iv
+    for at in range(0, len(data), 16):
+        chunk = data[at : at + 16]
+        block = bytes(a ^ b for a, b in zip(chunk, previous, strict=True))
+        previous = aes128(key, block)
+        out += previous
+    return bytes(out)
+
+
 def md5(data: bytes) -> bytes:
     """Return the MD5 digest of `data` (RFC 1321)."""
     return hashlib.md5(data, usedforsecurity=False).digest()
@@ -62,7 +137,7 @@ def file_key() -> bytes:
     return digest[:KEY]
 
 
-def encrypted(revision: int, extra: str, bodies: list[str]) -> bytes:
+def encrypted(revision: int, extra: str, bodies: list[str | bytes]) -> bytes:
     """Return a file of `bodies`, its Encrypt dictionary last, with `extra` (7.6.4).
 
     Revision 3 is version 2; 4 is 4.
@@ -103,6 +178,28 @@ def signature() -> bytes:
     return encrypted(3, "", bodies)
 
 
+def aes_long() -> bytes:
+    """Return an AESV2 file of content decrypting to 8,192 bytes, a block of padding.
+
+    Its cipher is checked against FIPS 197, C.1 first (7.6.3.1).
+    """
+    plain = bytes.fromhex("00112233445566778899aabbccddeeff")
+    expected = bytes.fromhex("69c4e0d86a7b0430d8cdb78070b4c55a")
+    if aes128(bytes(range(16)), plain) != expected:
+        raise ValueError(expected)
+    key = md5(file_key() + (4).to_bytes(3, "little") + b"\0\0" + b"sAlT")
+    content = b"".join(f"{i % 1000:03d} 0 m S\n".encode() for i in range(1024))
+    data = cbc(key, bytes(range(32, 48)), content[:8192])
+    stream = f"<< /Length {len(data)} >>\nstream\n".encode() + data + b"\nendstream"
+    bodies: list[str | bytes] = [
+        TREE[0],
+        TREE[1],
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>",
+    ]
+    filters = "/CF << /StdCF << /CFM /AESV2 /Length 16 >> >> /StmF /StdCF /StrF /StdCF"
+    return encrypted(4, filters, [*bodies, stream])
+
+
 def crypt_filter(filters: str) -> bytes:
     """Return a file whose StmF and StrF name StdCF of `filters` (7.6.6)."""
     bodies = [*TREE, "<< /Title (Plain title) >>"]
@@ -131,6 +228,7 @@ def files() -> dict[str, bytes]:
     none = "/StdCF << /CFM /None >>"
     return {
         "encryption/r3-rc4-128-signature.pdf": signature(),
+        "encryption/r4-aes-128-long.pdf": aes_long(),
         "encryption/r4-crypt-filter-none.pdf": crypt_filter(none),
         "encryption/r4-crypt-filter-no-cfm.pdf": crypt_filter("/StdCF << >>"),
         "encryption/r4-crypt-filter-missing.pdf": crypt_filter("/Other << >>"),

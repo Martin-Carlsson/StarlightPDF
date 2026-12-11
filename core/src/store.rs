@@ -25,7 +25,7 @@ use crate::render::lent::Yield;
 use crate::repair;
 use crate::security::{Cipher, Encryption};
 use crate::stream::{Feeder, decoder};
-use crate::syntax::{At, Input, Keyword, Located, Reader, Token, Value};
+use crate::syntax::{At, Input, Keyword, Located, Reader, Token, Value, is_white_space};
 #[cfg(feature = "work-count")]
 use crate::work;
 use crate::xref;
@@ -3414,13 +3414,18 @@ impl Store {
 }
 
 /// The version of the header at the start of `bytes`, ended by an end-of-line marker, or, with
-/// `true`, by another byte but a digit, as viewers allow (ISO 32000-2:2020, 7.5.2).
+/// `true`, by white space before one, as viewers allow (ISO 32000-2:2020, 7.5.2).
 fn loose_header(bytes: &[u8]) -> Option<(Version, bool)> {
     if let Ok(version) = parse_header(bytes, OPEN) {
         return Some((version, false));
     }
     let (start, after) = bytes.split_at_checked(8)?;
-    if after.first().is_none_or(u8::is_ascii_digit) {
+    let eol = |byte: &u8| matches!(byte, b'\r' | b'\n');
+    let blank = after
+        .iter()
+        .take_while(|byte| is_white_space(**byte) && !eol(byte))
+        .count();
+    if blank == 0 || !after.get(blank).is_some_and(eol) {
         return None;
     }
     let mut header = start.to_vec();
