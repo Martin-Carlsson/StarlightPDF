@@ -773,7 +773,7 @@ impl Mesh<'_> {
     /// The values `colour`, raw as [`MIXED`] tells, decodes to, as the renderer decodes them.
     fn decoded(&self, colour: &[i64; VALUES]) -> [Fixed; VALUES] {
         let width = self.layout.component;
-        let most = i128::from(u32::MAX >> 32_u32.saturating_sub(width)).wrapping_shl(MIXED);
+        let most = i128::from(top(width)).wrapping_shl(MIXED);
         let mut values = [Fixed::default(); VALUES];
         for ((slot, &[low, high]), &raw) in values.iter_mut().zip(&self.decode).zip(colour) {
             let span = i128::from(high.bits()).saturating_sub(i128::from(low.bits()));
@@ -1990,7 +1990,7 @@ impl Reading<'_> {
             self.count = self.count.saturating_add(8);
         }
         self.count = self.count.saturating_sub(width);
-        let mask = u64::from(u32::MAX >> 32_u32.saturating_sub(width));
+        let mask = u64::from(top(width));
         Ok(u32::try_from(self.held.wrapping_shr(self.count) & mask).ok())
     }
 }
@@ -2790,14 +2790,14 @@ fn raise(points: &mut [[i128; 2]; 16]) {
 
 /// `tone`, a 16-bit grey, in `wide` bits, rounded.
 fn scaled(tone: i64, wide: u32) -> u32 {
-    let top = u32::MAX >> 32_u32.saturating_sub(wide);
+    let most = top(wide);
     let found = u64::try_from(tone)
         .unwrap_or_default()
-        .saturating_mul(u64::from(top))
+        .saturating_mul(u64::from(most))
         .saturating_add(0x7FFF)
         .checked_div(0xFFFF)
         .unwrap_or(0);
-    u32::try_from(found).unwrap_or(top)
+    u32::try_from(found).unwrap_or(most)
 }
 
 /// Splits each of the `count` parts of `made`, its triangles cut as [`Mesh::cuts`] tell, `depth`
