@@ -3,7 +3,7 @@
 
 use alloc::rc::Rc;
 
-use super::{Component, Input, ZIGZAG};
+use super::{Component, Input, ZIGZAG, coefficients};
 use crate::PdfError;
 
 /// Bits that index the table of short codes.
@@ -18,20 +18,11 @@ const LAST: usize = 63;
 /// How a scan codes its blocks.
 #[derive(Clone, Copy)]
 pub(super) enum Coding {
-    /// Bands of AC coefficients, high bits first (G.1.2.2).
-    AcFirst {
-        /// The first and the last coefficient.
-        band: [usize; 2],
-        /// The point transform.
-        low: u32,
-    },
-    /// The next bit of a band (G.1.2.3).
-    AcRefine {
-        /// The first and the last coefficient.
-        band: [usize; 2],
-        /// The point transform.
-        low: u32,
-    },
+    /// Bands of AC coefficients, high bits first (G.1.2.2): the first and the last coefficient, and the point
+    /// transform.
+    AcFirst([usize; 2], u32),
+    /// The next bit of a band (G.1.2.3): the first and the last coefficient, and the point transform.
+    AcRefine([usize; 2], u32),
     /// DC coefficients, high bits first (G.1.2.1).
     DcFirst(u32),
     /// The next bit of the DC coefficients.
@@ -58,10 +49,18 @@ pub(super) struct Scan<'data> {
     bits: Bits<'data>,
     /// The coding.
     coding: Coding,
+    /// Damage that cost an interval.
+    damage: Option<PdfError>,
+    /// Whether the current interval's data was lost.
+    empty: bool,
+    /// The number of the restart marker due, 0 to 7.
+    expected: u8,
     /// The restart interval, 0 for none.
     interval: u32,
     /// MCUs left before the next restart.
     left: u32,
+    /// Intervals lost after the current one.
+    lost: u8,
     /// The components.
     parts: Vec<Part>,
     /// The blocks left of an end-of-band run.
@@ -132,18 +131,31 @@ impl Bits<'_> {
         Ok(self.held.wrapping_shr(self.count) & mask)
     }
 
-    /// Passes the restart marker that is due (E.2.4).
-    fn restart(&mut self) -> Result<(), PdfError> {
-        let found = match self.marker.take() {
-            Some(marker) => Some(marker),
-            None => self.input.marker()?,
-        };
-        if !matches!(found, Some(0xD0..=0xD7)) {
-            return Err(self.input.malformed());
+    /// Passes restart marker `expected` (E.2.4); returns how many intervals were lost before the one found, which
+    /// is then kept for later. As libjpeg does, an earlier marker is passed over and a far one taken as due.
+    fn restart(&mut self, expected: u8) -> Result<u8, PdfError> {
+        loop {
+            let found = match self.marker.take() {
+                Some(marker) => Some(marker),
+                None => self.input.marker()?,
+            };
+            let Some(marker @ 0xD0..=0xD7) = found else {
+                return Err(self.input.malformed());
+            };
+            // RSTm counts modulo 8 (B.2.1).
+            match marker.wrapping_sub(0xD0).wrapping_sub(expected) & 7 {
+                ahead @ (1 | 2) => {
+                    self.marker = Some(marker);
+                    return Ok(ahead);
+                }
+                6 | 7 => {}
+                _ => {
+                    self.count = 0;
+                    self.stopped = false;
+                    return Ok(0);
+                }
+            }
         }
-        self.count = 0;
-        self.stopped = false;
-        Ok(())
     }
 
     /// The next symbol of `table` (F.2.2.3).
@@ -199,9 +211,22 @@ impl Part {
 }
 
 impl<'data> Scan<'data> {
+    /// The component and the coefficients, as a mask, of an AC scan.
+    pub(super) fn band(&self) -> Option<(usize, u64)> {
+        let (Coding::AcFirst(band, _) | Coding::AcRefine(band, _)) = self.coding else {
+            return None;
+        };
+        Some((self.parts.first()?.component, coefficients(band)))
+    }
+
     /// Whether the image stays whole, only coarser, without this scan.
     pub(super) const fn is_detail(&self) -> bool {
         !matches!(self.coding, Coding::DcFirst(_) | Coding::Sequential)
+    }
+
+    /// Whether its bits follow the coefficients the scans before it coded (G.1.2.3).
+    pub(super) const fn is_refinement(&self) -> bool {
+        matches!(self.coding, Coding::AcRefine(..))
     }
 
     /// A scan of `parts` whose data `input` gives next.
@@ -220,20 +245,35 @@ impl<'data> Scan<'data> {
                 stopped: false,
             },
             coding,
+            damage: None,
+            empty: false,
+            expected: 0,
             interval,
             left: interval,
+            lost: 0,
             parts,
             run: 0,
         }
     }
 
-    /// Counts an MCU, after the restart due before it.
-    fn next_unit(&mut self) -> Result<(), PdfError> {
+    /// Counts an MCU, after the restart due before it; `false` where its interval's data was lost, so it stays
+    /// zero.
+    fn next_unit(&mut self) -> Result<bool, PdfError> {
         if self.interval == 0 {
-            return Ok(());
+            return Ok(true);
         }
         if self.left == 0 {
-            self.bits.restart()?;
+            if self.lost > 0 {
+                self.lost = self.lost.saturating_sub(1);
+            } else {
+                let ahead = self.bits.restart(self.expected)?;
+                self.expected = self.expected.wrapping_add(ahead.max(1)) & 7;
+                self.empty = ahead > 0;
+                self.lost = ahead.saturating_sub(1);
+                if self.empty && self.damage.is_none() {
+                    self.damage = Some(self.bits.input.malformed());
+                }
+            }
             for part in &mut self.parts {
                 part.predictor = 0_i32;
             }
@@ -241,7 +281,7 @@ impl<'data> Scan<'data> {
             self.left = self.interval;
         }
         self.left = self.left.saturating_sub(1);
-        Ok(())
+        Ok(!self.empty)
     }
 
     /// Where its data stands.
@@ -258,7 +298,9 @@ impl<'data> Scan<'data> {
     ) -> Result<(), PdfError> {
         if self.parts.len() > 1 {
             for unit in 0..units {
-                self.next_unit()?;
+                if !self.next_unit()? {
+                    continue;
+                }
                 for part in &mut self.parts {
                     let Some(component) = components.get_mut(part.component) else {
                         continue;
@@ -288,8 +330,8 @@ impl<'data> Scan<'data> {
         for down in 0..count {
             let start = down.saturating_mul(component.stride);
             for across in 0..component.across {
-                self.next_unit()?;
-                if let Some(part) = self.parts.first_mut()
+                if self.next_unit()?
+                    && let Some(part) = self.parts.first_mut()
                     && let Some(block) = component.blocks.get_mut(start.saturating_add(across))
                 {
                     decode(&mut self.bits, part, self.coding, &mut self.run, block)?;
@@ -297,6 +339,11 @@ impl<'data> Scan<'data> {
             }
         }
         Ok(())
+    }
+
+    /// Takes the damage that cost an interval.
+    pub(super) const fn take_damage(&mut self) -> Option<PdfError> {
+        self.damage.take()
     }
 }
 
@@ -486,11 +533,11 @@ fn decode(
     block: &mut [i16; 64],
 ) -> Result<(), PdfError> {
     match coding {
-        Coding::AcFirst { band, low } => {
+        Coding::AcFirst(band, low) => {
             let table = part.ac.as_deref().ok_or_else(|| bits.input.malformed())?;
             ac_first(bits, table, (band, low), run, block)
         }
-        Coding::AcRefine { band, low } => {
+        Coding::AcRefine(band, low) => {
             let table = part.ac.as_deref().ok_or_else(|| bits.input.malformed())?;
             ac_refine(bits, table, (band, low), run, block)
         }
