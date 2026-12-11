@@ -2,6 +2,7 @@
 
 import hashlib
 import pathlib
+from collections.abc import Sequence
 
 from pdf import BINARY, document
 from xref import TREE
@@ -137,7 +138,7 @@ def file_key() -> bytes:
     return digest[:KEY]
 
 
-def encrypted(revision: int, extra: str, bodies: list[str | bytes]) -> bytes:
+def encrypted(revision: int, extra: str, bodies: Sequence[str | bytes]) -> bytes:
     """Return a file of `bodies`, its Encrypt dictionary last, with `extra` (7.6.4).
 
     Revision 3 is version 2; 4 is 4.
