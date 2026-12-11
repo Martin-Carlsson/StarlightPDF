@@ -238,6 +238,11 @@ render_bytes	tests/corpus/render/image-mask-colour-key.pdf	100x100 12,50=ff0000 
 render_bytes	tests/corpus/render/image-mask-soft.pdf	100x100 25,25=ff0000 75,25=660099~1 25,75=0000ff 75,75=ff0000
 render_file	tests/corpus/render/image-mask-soft.pdf	100x100 25,25=ff0000 75,25=660099~1 25,75=0000ff 75,75=ff0000
 render_bytes	tests/corpus/render/image-mask-soft-matte.pdf	100x100 50,50=660099~1
+# ISO 32000-2:2020, 8.9.5 (Table 87, SMask), 11.6.5.3: only an image's SMask overrides the soft mask of the state, here
+#   hiding the left half; a colour key or explicit Mask masks within it.
+render_bytes	tests/corpus/render/image-mask-colour-key-under-soft.pdf	100x100 25,25=ffffff 75,25=00ff00 25,75=ffffff 75,75=ffffff
+render_bytes	tests/corpus/render/image-mask-explicit-under-soft.pdf	100x100 25,25=ffffff 75,25=00ff00 25,75=ffffff 75,75=0000ff
+render_bytes	tests/corpus/render/image-mask-soft-under-soft.pdf	100x100 25,25=ff0000 75,25=00ff00 25,75=0000ff 75,75=ff0000
 # ISO 32000-2:2020, 7.4.9: SMaskInData 0 ignores the opacity channel, 1 uses it, 2 says the colour is premultiplied.
 render_bytes	tests/corpus/render/image-mask-in-data.pdf	100x100 25,50=ff0000 75,50=bfbfff~1
 render_file	tests/corpus/render/image-mask-in-data.pdf	100x100 25,50=ff0000 75,50=bfbfff~1

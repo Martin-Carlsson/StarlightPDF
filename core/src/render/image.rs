@@ -70,7 +70,7 @@ enum Coding {
 struct Drawn<'data> {
     /// The image; none while there is only its size to count.
     main: Option<Part<'data>>,
-    /// Its own mask outranks the soft mask of the state.
+    /// Its soft mask outranks the soft mask of the state (11.6.5.3).
     masked: bool,
     /// What it is.
     role: Role,
@@ -116,6 +116,8 @@ struct Masks<'data> {
     matte: Vec<Fixed>,
     /// The mask image.
     part: Option<Part<'data>>,
+    /// That image is `SMask`.
+    soft: bool,
 }
 
 /// One image to sample: an image or the mask of one.
@@ -144,7 +146,7 @@ struct Reach<'walks> {
 struct Raster {
     /// The shape.
     cover: Plane<u8>,
-    /// Its own mask outranks the soft mask of the state.
+    /// Its soft mask outranks the soft mask of the state (11.6.5.3).
     masked: bool,
     /// The colour and the opacity; none for a stencil.
     pixels: Option<Plane<[u8; 4]>>,
@@ -1014,6 +1016,7 @@ where
         },
         matte: Vec::new(),
         part: None,
+        soft: false,
     };
     let Some(drawn) = prepared(run, (owner, &header), source, masks)? else {
         return Ok(None);
@@ -1058,6 +1061,7 @@ fn masking<'doc>(
         key: Vec::new(),
         matte: Vec::new(),
         part: None,
+        soft: false,
     };
     let soft = data::entry(job, owner, b"SMask")?;
     let hard = data::entry(job, owner, b"Mask")?;
@@ -1073,6 +1077,7 @@ fn masking<'doc>(
         if let Some(part) = job.tolerate(read, "11.6.5.3", UNUSABLE_MASK)? {
             found.part = part;
             if found.part.is_some() {
+                found.soft = true;
                 let matte = function::numbers(job, soft.value(), b"Matte");
                 found.matte = job
                     .tolerate(matte, "11.6.5.3", "a soft mask's Matte cannot be used")?
@@ -1186,7 +1191,8 @@ fn prepared<'data>(
             }
         }
     }
-    drawn.masked = drawn.veil.is_some() || how.opacity || !how.key.is_empty();
+    // Only these, not a colour key or `Mask`, replace it (8.9.5, Table 87).
+    drawn.masked = masks.soft || how.opacity;
     drawn.main = Some(Part {
         samples: Samples::colour(job, layout, decode, how)?,
         source: from,
