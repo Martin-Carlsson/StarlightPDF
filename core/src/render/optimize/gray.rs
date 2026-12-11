@@ -5110,7 +5110,7 @@ fn unshaded(
     } else {
         shade::stays(job, (&mut *spaces, resources, intent), (entries, checks))?
     };
-    Ok(stays && readable(shade::paints(job, (spaces, resources), object))? == Some(true))
+    Ok(stays && readable(shade::paints(job, (spaces, resources, checks), object))? == Some(true))
 }
 
 /// What a page's content stream becomes, `earlier` so far, when an operation in it makes it
