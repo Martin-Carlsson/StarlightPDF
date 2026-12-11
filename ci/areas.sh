@@ -55,13 +55,12 @@ while IFS= read -r path || [ -n "${path}" ]; do
     website/package.json) select_areas website website-dependencies ;;
     website/pnpm-lock.yaml) select_areas website website-advisories website-dependencies ;;
     website/*) select_areas website ;;
-    *.md | REUSE.toml | ci/bundled_data.py | ruff.toml) ;;
-    ci/licenses.sh | LICENSES/*) select_areas ci-licenses ;;
+    *.md | ci/bundled_data.py | ruff.toml) ;;
+    ci/licenses.sh | LICENSES/* | REUSE.toml) select_areas ci-licenses ;;
     ci/dependencies.sh) select_areas ci-dependencies dependencies ;;
     ci/python-dependencies.py) select_areas ci-python-dependencies dependencies ;;
-    ci/website-dependencies.py | ci/check/website-dependencies.sh)
-      select_areas ci-website-dependencies website-dependencies
-      ;;
+    ci/website-dependencies.py) select_areas ci-website-dependencies website-dependencies ;;
+    ci/check/website-dependencies.sh) select_areas ci-areas ci-website-dependencies website-dependencies ;;
     ci/wasm-package.sh) select_areas javascript javascript-main-thread javascript-node javascript-worker website ;;
     ci/notices.py)
       select_areas ci-notices javascript javascript-main-thread javascript-node javascript-worker python website
@@ -81,13 +80,16 @@ while IFS= read -r path || [ -n "${path}" ]; do
     ci/lints.sh) select_areas core fuzz javascript memory python ;;
     # The area map, its areas and what every area runs.
     ci/areas.sh | ci/check.sh | ci/lib.sh | ci/setup.sh | .github/workflows/ci.yml) select_every ;;
+    # ci-areas checks the area list they make.
     ci/check/*.sh)
+      select_areas ci-areas
       if [ -f "${path}" ]; then
         path=${path#ci/check/}
         select_areas "${path%.sh}"
       fi
       ;;
     tests/ci/test_*.py)
+      select_areas ci-areas
       if [ -f "${path}" ]; then
         path=${path#tests/ci/test_}
         name=$(printf '%s' "${path%.py}" | tr _ -)

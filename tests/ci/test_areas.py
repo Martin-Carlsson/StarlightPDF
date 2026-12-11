@@ -175,8 +175,10 @@ class AreasTest(unittest.TestCase):
         """Each path selects exactly its areas."""
         cases = {
             "ci/bundled_data.py": {"licenses", "ruff"},
-            "tests/ci/test_notices.py": {"ci-notices", "licenses", "ruff"},
-            "tests/ci/test_fuzz.py": {"ci-fuzz", "licenses", "ruff"},
+            "tests/ci/test_notices.py": {"ci-areas", "ci-notices", "licenses", "ruff"},
+            "tests/ci/test_fuzz.py": {"ci-areas", "ci-fuzz", "licenses", "ruff"},
+            "tests/ci/test_removed.py": {"ci-areas", "licenses", "ruff"},
+            "REUSE.toml": {"ci-licenses", "licenses"},
             "ci/fuzz-areas.txt": {*FUZZ, "ci-areas", "licenses"},
             "ci/mypy.sh": {"corpus", "licenses", "python", "shell"},
             "tests/corpus-generators/generate.py": {"corpus", "licenses", "ruff"},
@@ -246,10 +248,15 @@ class AreasTest(unittest.TestCase):
                 "python",
                 "shell",
             },
-            "ci/check/removed.sh": {"licenses", "shell"},
+            "ci/check/removed.sh": {"ci-areas", "licenses", "shell"},
         }
         for script in (ROOT / "ci" / "check").glob("*.sh"):
-            cases[f"ci/check/{script.name}"] = {script.stem, "licenses", "shell"}
+            cases[f"ci/check/{script.name}"] = {
+                script.stem,
+                "ci-areas",
+                "licenses",
+                "shell",
+            }
         cases["ci/check/website-dependencies.sh"].add("ci-website-dependencies")
         for path, expected in cases.items():
             with self.subTest(path=path):
