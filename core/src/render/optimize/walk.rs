@@ -188,10 +188,10 @@ pub(super) struct Spanned {
     pub last: usize,
     /// It is longer than [`LONGEST`], and no inline image.
     pub long: bool,
-    /// That one's data goes on after it.
-    pub rest: bool,
     /// It ran: it is not malformed (7.8.2).
     pub ran: bool,
+    /// That one's data goes on after it.
+    pub rest: bool,
 }
 
 /// How a stream walked is reached.
