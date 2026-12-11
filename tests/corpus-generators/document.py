@@ -1,30 +1,39 @@
-"""Corpus files of the information dictionary, page attributes and forms (7.7.3.3, 7.7.3.4, 12.7, 14.3.3)."""
+"""Corpus files of the info dictionary, page attributes and forms.
+
+ISO 32000-2:2020, 7.7.3.3, 7.7.3.4, 12.7 and 14.3.3.
+"""
 
 from pdf import document, objects, stream
 
 TRAILER = "<< /Size {size} /Root 1 0 R >>"
 NOTE = "<< /Type /Annot /Subtype /Text /Rect [10 20 30 40] >>"
+V17 = b"%PDF-1.7\n"
 
 
 def pages(*kids: str) -> list[str]:
     """Return a catalog, a root node and pages 3 on, each with `kids`' entries."""
     refs = " ".join(f"{number} 0 R" for number in range(3, len(kids) + 3))
+    box = "/MediaBox [0 0 612 792]"
     return [
         "<< /Type /Catalog /Pages 2 0 R >>",
-        f"<< /Type /Pages /Kids [{refs}] /Count {len(kids)} /MediaBox [0 0 612 792] >>",
+        f"<< /Type /Pages /Kids [{refs}] /Count {len(kids)} {box} >>",
         *(f"<< /Type /Page /Parent 2 0 R /Resources << >> {kid} >>" for kid in kids),
     ]
 
 
+def write(bodies: list[str], trailer: str = TRAILER, header: bytes = V17) -> bytes:
+    """Return a file of objects 1 on, each a body, with `trailer`."""
+    return document(bodies, header=header, eol=b" \n", trailer=trailer)
+
+
 def info_past_size() -> bytes:
-    """Return a file whose trailer's Info names an object past its Size (7.5.5, 14.3.3)."""
-    trailer = "<< /Size {size} /Root 1 0 R /Info 12 0 R >>"
-    return document(pages(""), header=b"%PDF-1.7\n", eol=b" \n", trailer=trailer)
+    """Return a file whose trailer's Info is past its Size (7.5.5, 14.3.3)."""
+    return write(pages(""), "<< /Size {size} /Root 1 0 R /Info 12 0 R >>")
 
 
 def info_generation() -> bytes:
-    """Return a file whose Info names generation 0 of object 3, a page in use at 1 (7.3.10)."""
-    out = bytearray(b"%PDF-1.7\n")
+    """Return a file whose Info is generation 0 of page 3, in use at 1 (7.3.10)."""
+    out = bytearray(V17)
     offsets = objects(out, pages("")[:2])
     offsets.append(len(out))
     out += b"3 1 obj\n<< /Type /Page /Parent 2 0 R /Resources << >> >>\nendobj\n"
@@ -38,8 +47,7 @@ def info_generation() -> bytes:
 
 
 def language() -> bytes:
-    """Return a file whose Info strings hold language escapes (7.9.2.2.1) and zone offsets
-    without apostrophes (7.9.4)."""
+    """Return Info strings with language escapes (7.9.2.2.1) and bare zones (7.9.4)."""
     info = (
         "<< /Title <FEFF001B656E001B00480069>"
         " /Author <FEFF001B656E5553001B00410042>"
@@ -48,38 +56,36 @@ def language() -> bytes:
         " /ModDate (D:20240101120000-0800) >>"
     )
     trailer = "<< /Size {size} /Root 1 0 R /Info 4 0 R >>"
-    return document([*pages(""), info], header=b"%PDF-2.0\n", eol=b" \n", trailer=trailer)
+    return write([*pages(""), info], trailer, b"%PDF-2.0\n")
 
 
 def rotate_real() -> bytes:
     """Return pages whose Rotate is a real: 90.0, -90.0 and 45.0 (7.7.3.3)."""
-    bodies = pages("/Rotate 90.0", "/Rotate -90.0", "/Rotate 45.0")
-    return document(bodies, header=b"%PDF-1.7\n", eol=b" \n", trailer=TRAILER)
+    return write(pages("/Rotate 90.0", "/Rotate -90.0", "/Rotate 45.0"))
 
 
 def parent_direct() -> bytes:
-    """Return a page whose Parent is a direct node, with a note, and one whose Parent is an
-    integer (7.7.3.4)."""
-    direct = "/Parent << /Type /Pages /Rotate 90 /MediaBox [0 0 200 100] >> /Annots [5 0 R]"
-    bodies = [*pages(direct, "/Parent 7"), NOTE]
+    """Return a noted page under a direct Parent, one under an integer (7.7.3.4)."""
+    node = "<< /Type /Pages /Rotate 90 /MediaBox [0 0 200 100] >>"
+    bodies = [*pages(f"/Parent {node} /Annots [5 0 R]", "/Parent 7"), NOTE]
     bodies[2] = bodies[2].replace("/Parent 2 0 R ", "", 1)
     bodies[3] = bodies[3].replace("/Parent 2 0 R ", "", 1)
-    return document(bodies, header=b"%PDF-1.7\n", eol=b" \n", trailer=TRAILER)
+    return write(bodies)
 
 
 def user_unit_huge() -> bytes:
     """Return a page whose UserUnit is 10 to the 13 (14.11.2), with a note."""
-    bodies = [*pages("/MediaBox [0 0 200 100] /UserUnit 10000000000000 /Annots [4 0 R]"), NOTE]
-    return document(bodies, header=b"%PDF-1.7\n", eol=b" \n", trailer=TRAILER)
+    unit = "/UserUnit 10000000000000"
+    return write([*pages(f"/MediaBox [0 0 200 100] {unit} /Annots [4 0 R]"), NOTE])
 
 
 def xfa_form() -> bytes:
     """Return a dynamic XFA form: no fields, its form in XFA (12.7.3, 12.7.9)."""
     bodies = pages("")
-    bodies[0] = "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [] /XFA 4 0 R >> >>"
-    xdp = b'<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"/>'
-    bodies.append(stream("<< ", xdp))
-    return document(bodies, header=b"%PDF-1.7\n", eol=b" \n", trailer=TRAILER)
+    form = "/AcroForm << /Fields [] /XFA 4 0 R >>"
+    bodies[0] = f"<< /Type /Catalog /Pages 2 0 R {form} >>"
+    bodies.append(stream("<< ", b'<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"/>'))
+    return write(bodies)
 
 
 def files() -> dict[str, bytes]:
