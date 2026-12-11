@@ -132,8 +132,10 @@ impl Bits<'_> {
     }
 
     /// Passes restart marker `expected` (E.2.4); returns how many intervals were lost before the one found, which
-    /// is then kept for later. As libjpeg does, an earlier marker is passed over and a far one taken as due.
-    fn restart(&mut self, expected: u8) -> Result<u8, PdfError> {
+    /// is then kept for later, and whether another was found. As libjpeg does, an earlier marker is passed over and
+    /// a far one taken as due.
+    fn restart(&mut self, expected: u8) -> Result<(u8, bool), PdfError> {
+        let mut other = false;
         loop {
             let found = match self.marker.take() {
                 Some(marker) => Some(marker),
@@ -146,13 +148,13 @@ impl Bits<'_> {
             match marker.wrapping_sub(0xD0).wrapping_sub(expected) & 7 {
                 ahead @ (1 | 2) => {
                     self.marker = Some(marker);
-                    return Ok(ahead);
+                    return Ok((ahead, true));
                 }
-                6 | 7 => {}
-                _ => {
+                6 | 7 => other = true,
+                distance => {
                     self.count = 0;
                     self.stopped = false;
-                    return Ok(0);
+                    return Ok((0, other || distance != 0));
                 }
             }
         }
@@ -266,11 +268,11 @@ impl<'data> Scan<'data> {
             if self.lost > 0 {
                 self.lost = self.lost.saturating_sub(1);
             } else {
-                let ahead = self.bits.restart(self.expected)?;
+                let (ahead, other) = self.bits.restart(self.expected)?;
                 self.expected = self.expected.wrapping_add(ahead.max(1)) & 7;
                 self.empty = ahead > 0;
                 self.lost = ahead.saturating_sub(1);
-                if self.empty && self.damage.is_none() {
+                if other && self.damage.is_none() {
                     self.damage = Some(self.bits.input.malformed());
                 }
             }
