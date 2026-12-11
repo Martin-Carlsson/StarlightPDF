@@ -18,6 +18,9 @@ use starlightpdf::input::{BytesSourceOptions, Source};
 use starlightpdf::output::{MemorySinkOptions, Sink};
 use starlightpdf::rendering::RenderOptions;
 
+/// The grey levels of the quarters of [`quarters_codestream`].
+const QUARTERS: [u8; 4] = [0x28, 0x80, 0xC8, 0xFF];
+
 /// What a test returns.
 type Outcome = Result<(), Box<dyn Error>>;
 
@@ -84,12 +87,11 @@ fn rendered(jpeg: Vec<u8>, [width, height]: [u8; 2]) -> Result<Image, Box<dyn Er
     Ok(image)
 }
 
-/// A one-page PDF of 100 x 100 points that the grey image of `width` x `height`, `filter` and `data`, fills.
-fn filled_page(filter: &str, [width, height]: [u32; 2], data: &[u8]) -> Vec<u8> {
+/// A one-page PDF of 100 x 100 points that the JPX image of 32 x 32, `entries` and `data`, fills.
+fn filled_page(entries: &str, data: &[u8]) -> Vec<u8> {
     let content = "100 0 0 100 0 0 cm /I Do";
     let image = format!(
-        "<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceGray /BitsPerComponent \
-         8 /Filter /{filter} /Length {} >>\nstream\n",
+        "<< /Type /XObject /Subtype /Image /Width 32 /Height 32 {entries} /Filter /JPXDecode /Length {} >>\nstream\n",
         data.len()
     );
     let objects: [Vec<u8>; 5] = [
@@ -131,6 +133,44 @@ fn rendered_file(file: Vec<u8>) -> Result<Image, Box<dyn Error>> {
     let sink = Sink::in_memory(&MemorySinkOptions::default())?;
     page.render(&sink, None, &RenderOptions::default())?;
     Ok(Image::read(&sink.take_bytes()?)?)
+}
+
+/// The codestream of a 32 x 32 grey image in quarters of [`QUARTERS`], from the corpus.
+fn quarters_codestream() -> Result<Vec<u8>, Box<dyn Error>> {
+    let corpus = fs::read(format!(
+        "{}/../tests/corpus/render/image-filter-jpx.pdf",
+        env!("CARGO_MANIFEST_DIR")
+    ))?;
+    let start = corpus
+        .windows(4)
+        .position(|window| window == [0xFF, 0x4F, 0xFF, 0x51])
+        .ok_or("no codestream")?;
+    let tail = corpus.get(start..).ok_or("no codestream")?;
+    let end = tail
+        .windows(10)
+        .position(|window| window == b"\nendstream")
+        .ok_or("no end")?;
+    Ok(tail.get(..end).ok_or("no codestream")?.to_vec())
+}
+
+/// The colour of each quarter of a render of 100 x 100 pixels.
+fn quarters(image: &Image) -> [[u8; 3]; 4] {
+    [(25, 25), (75, 25), (25, 75), (75, 75)].map(|(x, y)| {
+        let pixel = image.pixel(x, y).unwrap_or_default();
+        [0, 1, 2].map(|channel| pixel.get(channel).copied().unwrap_or_default())
+    })
+}
+
+/// A JP2 box of `kind` around `body` (ITU-T T.800, I.4).
+fn jp2_box(kind: [u8; 4], body: &[u8]) -> Vec<u8> {
+    let length = u32::try_from(body.len().saturating_add(8)).unwrap_or(u32::MAX);
+    let mut bytes = Vec::new();
+    for shift in [24_u32, 16, 8, 0] {
+        bytes.push(u8::try_from(length.wrapping_shr(shift) & 0xFF).unwrap_or_default());
+    }
+    bytes.extend(kind);
+    bytes.extend(body);
+    bytes
 }
 
 /// The grey level of each pixel of row `y` at the columns `x`.
@@ -218,20 +258,8 @@ fn dct_lost_restart_keeps_later_intervals_in_place() -> Outcome {
 /// its main header renders as it does without them, its quarters grey 28, 80, C8 and FF.
 #[test]
 fn jpx_packet_lengths_in_the_main_header_are_ignored() -> Outcome {
-    let corpus = fs::read(format!(
-        "{}/../tests/corpus/render/image-filter-jpx.pdf",
-        env!("CARGO_MANIFEST_DIR")
-    ))?;
-    let start = corpus
-        .windows(4)
-        .position(|window| window == [0xFF, 0x4F, 0xFF, 0x51])
-        .ok_or("no codestream")?;
-    let tail = corpus.get(start..).ok_or("no codestream")?;
-    let end = tail
-        .windows(10)
-        .position(|window| window == b"\nendstream")
-        .ok_or("no end")?;
-    let plain = tail.get(..end).ok_or("no codestream")?;
+    let codestream = quarters_codestream()?;
+    let plain = codestream.as_slice();
     // The ends of the main header's segments after SOC, up to SOT (A.4).
     let mut ends = Vec::new();
     let mut at = 2_usize;
@@ -260,19 +288,41 @@ fn jpx_packet_lengths_in_the_main_header_are_ignored() -> Outcome {
     .collect::<Option<Vec<_>>>()
     .ok_or("short codestream")?
     .concat();
-    let want = rendered_file(filled_page("JPXDecode", [32, 32], plain))?;
-    let have = rendered_file(filled_page("JPXDecode", [32, 32], &lengths))?;
-    let quarters = |image: &Image| {
-        [(25, 25), (75, 25), (25, 75), (75, 75)].map(|(x, y)| levels(image, y, [x]))
-    };
-    let grey = [0x28, 0x80, 0xC8, 0xFF].map(|level| vec![Some(level)]);
-    if quarters(&want) != grey || have.samples != want.samples {
+    let grey = "/ColorSpace /DeviceGray /BitsPerComponent 8";
+    let want = rendered_file(filled_page(grey, plain))?;
+    let have = rendered_file(filled_page(grey, &lengths))?;
+    if quarters(&want) != QUARTERS.map(|level| [level; 3]) || have.samples != want.samples {
         return Err(format!(
             "quarters {:?} with PLM, {:?} without",
             quarters(&have),
             quarters(&want)
         )
         .into());
+    }
+    Ok(())
+}
+
+/// A palette without a component mapping makes each of its columns a channel indexed by component 0 (ITU-T T.800,
+/// I.5.3.4, I.5.3.5): index v of an sRGB image (I.5.3.3) is the colour v, 255 - v, v >> 1.
+#[test]
+fn jpx_palette_columns_are_channels() -> Outcome {
+    let mut palette = vec![1, 0, 3, 7, 7, 7];
+    for index in 0..=255_u8 {
+        palette.extend([index, 255 - index, index >> 1_u32]);
+    }
+    let header = [
+        jp2_box(*b"colr", &[1, 0, 0, 0, 0, 0, 16]),
+        jp2_box(*b"pclr", &palette),
+    ]
+    .concat();
+    let file = [
+        jp2_box(*b"jp2h", &header),
+        jp2_box(*b"jp2c", &quarters_codestream()?),
+    ]
+    .concat();
+    let found = quarters(&rendered_file(filled_page("", &file))?);
+    if found != QUARTERS.map(|index| [index, 255 - index, index >> 1_u32]) {
+        return Err(format!("quarters {found:?}").into());
     }
     Ok(())
 }
