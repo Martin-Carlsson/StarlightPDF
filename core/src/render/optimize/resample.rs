@@ -763,7 +763,12 @@ impl Sampled<'_> {
             let more = channels.saturating_add(1);
             Some(Shrink::weighted(objects, more, self.from, self.to)?)
         } else {
-            Some(Shrink::new(objects, (channels, self.nearest), self.from, self.to)?)
+            Some(Shrink::new(
+                objects,
+                (channels, self.nearest),
+                self.from,
+                self.to,
+            )?)
         };
         let (mut opaque, mut colours) = if weighted.is_some() {
             let more = samples(width, channels.saturating_add(1)).ok_or_else(|| self.limit())?;
@@ -866,7 +871,12 @@ impl Shrink {
             let start = index.saturating_mul(wide);
             let end = start.saturating_add(wide);
             let first = end.min(edge).saturating_sub(start);
-            spread(&mut self.across, (column, self.channels, self.opacity), pixel, first);
+            spread(
+                &mut self.across,
+                (column, self.channels, self.opacity),
+                pixel,
+                first,
+            );
             if end >= edge {
                 let second = end.saturating_sub(edge);
                 column = column.saturating_add(1);

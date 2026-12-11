@@ -85,7 +85,8 @@ impl Change for Subset {
                     .written(run, (entries, data), first)?
                     .map(|(changed, bytes)| (changed, Arc::from(bytes)));
                 if known.is_none() {
-                    let _before: Option<bool> = self.losing.borrow_mut().insert(first, found.is_some());
+                    let _before: Option<bool> =
+                        self.losing.borrow_mut().insert(first, found.is_some());
                 }
                 found
             }
@@ -139,8 +140,7 @@ impl Subset {
                     .values()
                     .fold(bytes.len(), |sum, pair| sum.saturating_add(pair.1.len()));
                 if total <= SPOOL && run.objects.fits_room(size(total)).is_ok() {
-                    let _before: Option<Made> =
-                        held.insert(first, (changed, Arc::from(bytes)));
+                    let _before: Option<Made> = held.insert(first, (changed, Arc::from(bytes)));
                 }
             }
             made

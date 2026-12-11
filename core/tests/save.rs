@@ -1312,7 +1312,10 @@ fn a_mesh_greyed_along_a_line_names_its_function_once() -> Result<(), String> {
         file.get(&mesh, "ColorSpace") == name("DeviceGray"),
         "the mesh is not grey",
     )?;
-    ensure(file.get(&mesh, "Function") != Value::Null, "no grey function")
+    ensure(
+        file.get(&mesh, "Function") != Value::Null,
+        "no grey function",
+    )
 }
 
 /// A Gray save at 16 pixels an inch of an RGB image of 64 x 64 drawn over 1 in on 2 pages, the
@@ -1339,7 +1342,9 @@ fn every_grey_image_is_downsampled() -> Result<(), String> {
         .collect();
     ensure(sizes.len() == 2, "not an image for each page")?;
     ensure(
-        sizes.iter().all(|size| *size == [number("16"), number("16")]),
+        sizes
+            .iter()
+            .all(|size| *size == [number("16"), number("16")]),
         "an image is not 16 x 16",
     )
 }

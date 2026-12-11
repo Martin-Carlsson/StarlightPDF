@@ -136,7 +136,12 @@ impl Images {
         let stored = stream::length(objects, data.clone())?;
         let (space, mut beside, whole, (opacity, held)) =
             own.map_or((None, 0, None, (false, None)), |made| {
-                (made.space, made.beside, Some(made.whole), (made.opacity, made.mask))
+                (
+                    made.space,
+                    made.beside,
+                    Some(made.whole),
+                    (made.opacity, made.mask),
+                )
             });
         if jpx {
             beside = beside.saturating_add(JPX_ENTRIES);
