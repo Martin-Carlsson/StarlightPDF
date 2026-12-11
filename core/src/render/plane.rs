@@ -3,7 +3,7 @@
 use alloc::rc::Rc;
 use core::cell::Cell;
 
-use crate::render::OPERATION;
+use crate::render::allocate;
 use crate::render::geometry::Area;
 use crate::{ErrorCode, PdfError};
 
@@ -43,6 +43,8 @@ pub(crate) struct Planes {
     count: Rc<Cell<(u64, u64)>>,
     /// Whether planes only count.
     measure: bool,
+    /// The operation that renders, which errors name.
+    operation: &'static str,
 }
 
 impl<T> Drop for Plane<T> {
@@ -59,7 +61,7 @@ impl<T: Copy> Plane<T> {
             .width()
             .checked_mul(size_of::<T>())
             .and_then(|bytes| u64::try_from(bytes).ok())
-            .ok_or_else(|| PdfError::new(ErrorCode::LimitExceeded, OPERATION))?;
+            .ok_or_else(|| PdfError::new(ErrorCode::LimitExceeded, planes.operation))?;
         planes.hold(size);
         Ok(Self {
             area,
@@ -78,7 +80,7 @@ impl<T: Copy> Plane<T> {
 
     /// A plane of `fill` over `area`.
     pub(crate) fn new(planes: &Planes, area: Area, fill: T) -> Result<Self, PdfError> {
-        let limit = || PdfError::new(ErrorCode::LimitExceeded, OPERATION);
+        let limit = || PdfError::new(ErrorCode::LimitExceeded, planes.operation);
         let size = area
             .width()
             .checked_mul(size_of::<T>())
@@ -87,10 +89,7 @@ impl<T: Copy> Plane<T> {
         let mut values = Vec::new();
         if !planes.measure {
             let count = area.width().checked_mul(area.height()).ok_or_else(limit)?;
-            values
-                .try_reserve_exact(count)
-                .map_err(|_error| PdfError::new(ErrorCode::BudgetExceeded, OPERATION))?;
-            values.resize(count, fill);
+            allocate::refill(&mut values, (count, fill), planes.operation)?;
         }
         planes.hold(size);
         Ok(Self {
@@ -130,12 +129,18 @@ impl Planes {
         self.measure
     }
 
-    /// No planes yet; with `measure`, they only count.
-    pub(crate) fn new(measure: bool) -> Self {
+    /// No planes yet of `operation`; with `measure`, they only count.
+    pub(crate) fn new(measure: bool, operation: &'static str) -> Self {
         Self {
             count: Rc::new(Cell::new((0, 0))),
             measure,
+            operation,
         }
+    }
+
+    /// The operation that renders.
+    pub(crate) const fn operation(&self) -> &'static str {
+        self.operation
     }
 
     /// The most bytes per row alive at once.
@@ -182,15 +187,16 @@ impl Spans {
     }
 
     /// Room for the runs of `rows` rows of `width` columns, all a row can have, so that finding
-    /// them never allocates.
-    pub(crate) fn reserve(&mut self, rows: usize, width: usize) -> Result<(), PdfError> {
+    /// them never allocates; `operation` asks.
+    pub(crate) fn reserve(
+        &mut self,
+        (rows, width): (usize, usize),
+        operation: &'static str,
+    ) -> Result<(), PdfError> {
         let most = most_runs(width);
-        let failed = |_error| PdfError::new(ErrorCode::BudgetExceeded, OPERATION);
-        self.found.try_reserve_exact(most).map_err(failed)?;
-        self.rows.try_reserve_exact(rows).map_err(failed)?;
-        self.runs
-            .try_reserve_exact(rows.saturating_mul(most))
-            .map_err(failed)
+        allocate::reserve(&mut self.found, most, operation)?;
+        allocate::reserve(&mut self.rows, rows, operation)?;
+        allocate::reserve(&mut self.runs, rows.saturating_mul(most), operation)
     }
 
     /// The runs of row `index`, from the top; none where not known.

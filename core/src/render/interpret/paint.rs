@@ -14,6 +14,7 @@ use crate::render::interpret::state::{Fill, Patterned, Selected, Tint};
 use crate::render::interpret::{Run, name_operand, numbers, pixel_edged};
 use crate::render::job::Job;
 use crate::render::path::Path;
+use crate::render::plane::Plane;
 use crate::render::surface::{Clip, Composite, Group, Shape, Solid};
 use crate::render::{blend, colour, shading, tiling};
 use crate::{ErrorCode, PdfError};
@@ -166,13 +167,13 @@ pub(crate) fn fill(run: &mut Run<'_, '_>, shape: Shape<'_>, which: Which) -> Res
 }
 
 /// Fills as `rule` says, then strokes, both at once as a knockout group where transparency
-/// shows it (11.7.4.4).
+/// shows it (11.7.4.4); what was filled, by which rule.
 fn marks(
     run: &mut Run<'_, '_>,
     path: &Path,
     rule: Option<Rule>,
     stroked: bool,
-) -> Result<(), PdfError> {
+) -> Result<Option<(Rule, Plane<u8>)>, PdfError> {
     let job = run.job;
     let area = run.surface.area().intersect(run.state.clip.area);
     let inside = path.bounds().intersect(area);
@@ -195,17 +196,18 @@ fn marks(
     } else {
         None
     };
-    let filled = rule.map_or(Ok(()), |chosen| {
+    let filled = rule.map_or(Ok(None), |chosen| {
         let cover = path.fill(job, chosen, inside)?;
         let shape = Shape {
             area: cover.area,
             cover: Some(&cover),
         };
-        fill(run, shape, Which::Fill)
+        fill(run, shape, Which::Fill)?;
+        Ok(Some((chosen, cover)))
     });
-    let result = filled.and_then(|()| {
+    let result = filled.and_then(|kept| {
         if !stroked {
-            return Ok(());
+            return Ok(kept);
         }
         let cover = match outline {
             Some(found) => found,
@@ -215,13 +217,16 @@ fn marks(
             area: cover.area,
             cover: Some(&cover),
         };
-        fill(run, shape, Which::Stroke)
+        fill(run, shape, Which::Stroke)?;
+        Ok(kept)
     });
-    if grouped {
-        let how = plain(area);
-        ended(run, result, &how)
-    } else {
-        result
+    if !grouped {
+        return result;
+    }
+    let how = plain(area);
+    match result {
+        Ok(found) => ended(run, Ok(()), &how).map(|()| found),
+        Err(error) => ended(run, Err(error), &how).map(|()| None),
     }
 }
 
@@ -330,26 +335,34 @@ pub(crate) fn painted(
         _ => None,
     };
     let stroked = matches!(name, b"B" | b"B*" | b"b" | b"b*" | b"s" | b"S");
-    let result = if run.hidden > 0 {
-        Ok(())
+    let painting = if run.hidden > 0 {
+        Ok(None)
     } else {
         marks(run, &path, rule, stroked)
+    };
+    let (result, filled) = match painting {
+        Ok(found) => (Ok(()), found),
+        Err(error) => (Err(error), None),
     };
     if let Some(clipping) = clip {
         let inside = path
             .bounds()
             .intersect(run.surface.area())
             .intersect(run.state.clip.area);
-        let cover = if boxed {
-            None
+        run.state.clip = if boxed {
+            let shape = Shape {
+                area: inside,
+                cover: None,
+            };
+            run.state.clip.within(job, shape)?
         } else {
-            Some(path.fill(job, clipping, inside)?)
+            // The same rule fills the same, the clip being set after painting.
+            let cover = match filled {
+                Some((chosen, plane)) if chosen == clipping => plane,
+                Some(_) | None => path.fill(job, clipping, inside)?,
+            };
+            run.state.clip.cut(job, inside, cover)?
         };
-        let shape = Shape {
-            area: inside,
-            cover: cover.as_ref(),
-        };
-        run.state.clip = run.state.clip.within(job, shape)?;
     }
     result
 }

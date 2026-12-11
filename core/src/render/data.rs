@@ -1,6 +1,6 @@
 //! Typed entries, resources and stream data (ISO 32000-2:2020, 7.3, 7.4, 7.8.3).
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::{Rc, Weak};
 use core::cell::{OnceCell, RefCell};
 use core::ops::Deref;
@@ -13,7 +13,7 @@ use crate::render::geometry::Matrix;
 use crate::render::job::{self, Job, Pace};
 use crate::render::lent::Yielding;
 use crate::render::text::Font;
-use crate::render::{OPERATION, function};
+use crate::render::{allocate, function};
 use crate::store::OBJECT;
 use crate::stream::{self, Opened};
 use crate::{ErrorCode, PdfError};
@@ -59,6 +59,9 @@ const GROWN: u64 = 0x10_0000;
 
 /// Bytes read at a time.
 const STEP: usize = 4096;
+
+/// The most numbers of streams known to open as content.
+const OPENED: usize = 4096;
 
 /// A category of resources (7.8.3).
 #[derive(Clone, Copy)]
@@ -195,11 +198,20 @@ pub(crate) type Reopen<'data> = dyn Fn() -> Result<Box<dyn Pull + 'data>, PdfErr
 pub(crate) struct Streams {
     /// Their data.
     held: BTreeMap<u32, Rc<[u8]>>,
+    /// Streams of any size that opened as content.
+    opened: BTreeSet<u32>,
     /// The bytes held.
     size: usize,
     /// Larger streams held whole for the passes after the first, kept while there is room; none
     /// where there was no room.
     whole: Yielding<BTreeMap<u32, Option<Rc<Bytes>>>>,
+}
+
+impl Streams {
+    /// Whether the stream `number` opened as content.
+    pub(crate) fn opened(&self, number: u32) -> bool {
+        self.opened.contains(&number)
+    }
 }
 
 impl AsRef<[u8]> for Bytes {
@@ -512,6 +524,19 @@ pub(crate) const fn pairs(value: &Object) -> Option<&Dictionary> {
     }
 }
 
+/// The data of `stream` as content, whose data must not end at an image filter, its bytes
+/// counted as work; a new reader at each call.
+pub(crate) fn content<'doc>(
+    job: &Job<'doc>,
+    stream: &Resolved,
+) -> Result<Box<dyn Pull + 'doc>, PdfError> {
+    let found = coded(job, stream)?;
+    if found.image.is_some() {
+        return Err(job.objects.malformed());
+    }
+    Ok(found.data)
+}
+
 /// The data of `stream` up to an image filter, with that filter, its bytes counted as work; a
 /// new reader at each call.
 pub(crate) fn coded<'doc>(job: &Job<'doc>, stream: &Resolved) -> Result<Opened<'doc>, PdfError> {
@@ -611,9 +636,8 @@ fn gathered(
         if length > held {
             let grown = held.saturating_mul(2).max(STEP).min(ceiling).max(length);
             job.fits(wide(grown))?;
-            bytes
-                .try_reserve_exact(grown.saturating_sub(bytes.len()))
-                .map_err(|_error| PdfError::new(ErrorCode::BudgetExceeded, OPERATION))?;
+            let extra = grown.saturating_sub(bytes.len());
+            allocate::reserve(&mut bytes, extra, job.objects.operation())?;
         }
         bytes.extend_from_slice(scratch.get(..count).unwrap_or_default());
     }
@@ -754,30 +778,31 @@ pub(crate) fn open<'doc>(
         job.spend(u64::try_from(held.len()).unwrap_or(u64::MAX))?;
         return Ok(Box::new(Held::new(Rc::clone(held))));
     }
-    let mut found = coded(job, stream)?;
-    if found.image.is_some() {
-        return Err(job.objects.malformed());
-    }
+    let mut data = content(job, stream)?;
     let Some(key) = number else {
         let lent = staged(job, stream, 0)?;
         return Ok(Box::new(Resumed {
             _lent: lent,
             head: Held::new(Vec::new()),
-            rest: found.data,
+            rest: data,
         }));
     };
-    let (bytes, ended) = match gathered(job, &mut found.data, job::STREAM, 0) {
+    if streams.opened.len() >= OPENED {
+        streams.opened.clear();
+    }
+    let _new: bool = streams.opened.insert(key);
+    let (bytes, ended) = match gathered(job, &mut data, job::STREAM, 0) {
         Ok(read) => read,
         // Damaged: read again, so its user keeps what comes before the damage, its stages counted.
         Err(error) if error.code() == ErrorCode::Malformed => {
             // The first reader goes before the second comes, and what it held is free again.
-            drop(found);
+            drop(data);
             job.recount()?;
             let lent = staged(job, stream, 0)?;
             return Ok(Box::new(Resumed {
                 _lent: lent,
                 head: Held::new(Vec::new()),
-                rest: coded(job, stream)?.data,
+                rest: content(job, stream)?,
             }));
         }
         Err(error) => return Err(error),
@@ -788,7 +813,7 @@ pub(crate) fn open<'doc>(
         return Ok(Box::new(Resumed {
             _lent: lent,
             head: Held::new(bytes),
-            rest: found.data,
+            rest: data,
         }));
     }
     // Each entry counts its bookkeeping too, so that many empty streams are bounded as well.
@@ -839,16 +864,10 @@ pub(crate) fn kept<'doc>(
             job.spend(wide(held.0.len()) >> 2_u32)?;
             return Ok(Box::new(Held::new(held)));
         }
-        Some(None) => return Ok(coded(job, stream)?.data),
+        Some(None) => return content(job, stream),
         None => {}
     }
-    let again = || {
-        let found = coded(job, stream)?;
-        if found.image.is_some() {
-            return Err(job.objects.malformed());
-        }
-        Ok(found.data)
-    };
+    let again = || content(job, stream);
     let read = all(job, &mut again()?, &again, (job.objects.decoded_limit(), 0));
     // Kept for the bands, given up when what comes later needs the room. Without room, or damaged,
     // it is read anew in every pass, so that its user keeps what comes before the damage.
@@ -866,18 +885,18 @@ pub(crate) fn kept<'doc>(
         // Small: read again is cheap, and recording it would cost as much.
         Ok(Err(small)) => return Ok(Box::new(Held::new(small))),
         Ok(Ok(held)) => Some(held),
-        // Damaged: read again in each pass, as small data is, recording nothing.
-        Err(error) if error.code() == ErrorCode::Malformed => return Ok(coded(job, stream)?.data),
+        // Damaged: read anew in each pass, as small data is, recording nothing.
+        Err(error) if error.code() == ErrorCode::Malformed => return content(job, stream),
         Err(error) if error.code() == ErrorCode::LimitExceeded => None,
         Err(error) => return Err(error),
     };
     streams.whole.offer(job);
     let _none: Option<Option<Rc<Bytes>>> =
         streams.whole.entries_mut().insert(number, entry.clone());
-    match entry {
-        Some(held) => Ok(Box::new(Held::new(held))),
-        None => Ok(coded(job, stream)?.data),
-    }
+    entry.map_or_else(
+        || content(job, stream),
+        |held| Ok(Box::new(Held::new(held))),
+    )
 }
 
 /// The colour space `value`, followed through references; a stored array too long for one is

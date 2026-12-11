@@ -2,12 +2,12 @@
 //!
 //! A pixel's value is the same whichever area around it is gathered, so bands do not show.
 
-use crate::render::OPERATION;
+use crate::PdfError;
+use crate::render::allocate;
 use crate::render::fixed::{Fixed, quotient, saturated};
 use crate::render::geometry::{Area, Point};
 use crate::render::job::Job;
 use crate::render::plane::{Plane, Spans};
-use crate::{ErrorCode, PdfError};
 
 /// The area of a whole pixel in a cell, once per winding.
 const FULL: u32 = 0x2_0000;
@@ -35,11 +35,11 @@ pub(crate) enum Rule {
 
 /// The coverage of an area, as it is gathered.
 pub(crate) struct Coverage {
-    /// Counts the bytes a row of all cells would take, which those touched never pass by more
-    /// than a row.
-    _counted: Plane<i64>,
     /// The area.
     area: Area,
+    /// Counts the bytes a row of all cells would take, which those touched never pass by more
+    /// than a row.
+    counted: Plane<i64>,
     /// Each row's runs of cells that edges touched, apart and in order.
     rows: Vec<Vec<Run>>,
 }
@@ -182,7 +182,7 @@ impl Coverage {
         let skipped = usize::try_from(within.left.saturating_sub(self.area.left)).unwrap_or(0);
         let width = within.width();
         let mut spans = Spans::default();
-        spans.reserve(within.height(), width)?;
+        spans.reserve((within.height(), width), job.planes.operation())?;
         for row in within.top..within.bottom {
             let runs = usize::try_from(row.saturating_sub(self.area.top))
                 .ok()
@@ -264,7 +264,7 @@ impl Coverage {
         }
         Ok(Self {
             area,
-            _counted: counted,
+            counted,
             rows,
         })
     }
@@ -284,6 +284,7 @@ impl Coverage {
                 column(until).saturating_add(2).min(width),
             )
         };
+        let operation = self.counted.planes.operation();
         let index = usize::try_from(row.saturating_sub(self.area.top)).unwrap_or(usize::MAX);
         let Some(runs) = self.rows.get_mut(index) else {
             return Ok((0, &mut [], 0));
@@ -346,16 +347,12 @@ impl Coverage {
             if size > cells.capacity() {
                 moved = cells.len();
             }
-            cells
-                .try_reserve_exact(size.saturating_sub(cells.len()))
-                .map_err(|_error| PdfError::new(ErrorCode::BudgetExceeded, OPERATION))?;
+            let extra = size.saturating_sub(cells.len());
+            allocate::reserve(cells, extra, operation)?;
             cells.resize(size, 0);
         } else {
             let mut grown = Vec::new();
-            grown
-                .try_reserve_exact(size)
-                .map_err(|_error| PdfError::new(ErrorCode::BudgetExceeded, OPERATION))?;
-            grown.resize(size, 0);
+            allocate::refill(&mut grown, (size, 0), operation)?;
             for (begins, cells) in runs.drain(first..last) {
                 moved = moved.saturating_add(cells.len());
                 let at = begins.saturating_sub(start);

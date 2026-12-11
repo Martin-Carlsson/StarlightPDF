@@ -1260,7 +1260,7 @@ pub(super) fn inline(
     if matches!(given(b"ImageMask"), Object::Boolean(true)) {
         return Ok(None);
     }
-    let held: Arc<[u8]> = Arc::from(stored);
+    let held = stored;
     let listed: Dictionary = entries
         .iter()
         .filter(|pair| pair.0 != b"Length")

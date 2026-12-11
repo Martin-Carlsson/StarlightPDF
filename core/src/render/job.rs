@@ -6,7 +6,6 @@ use core::cell::{Cell, RefCell};
 
 use crate::overlay::{Overlay, Reading};
 use crate::progress::Progress;
-use crate::render::OPERATION;
 use crate::render::data::Known;
 use crate::render::geometry::{Area, Matrix};
 use crate::render::lent::Lent;
@@ -90,6 +89,8 @@ pub(crate) struct Pace<'doc> {
     pub done: Cell<u64>,
     /// The image's rows, once known.
     pub height: Cell<u64>,
+    /// The operation that reads, which errors name.
+    pub operation: &'static str,
     /// The document as it was when the render began.
     pub overlay: Reading,
     /// The caller's callback.
@@ -141,19 +142,20 @@ impl<'run> Pace<'run> {
         Ok(())
     }
 
-    /// The pace of reading `overlay`'s objects doing at most `work` in `bounds`, told to
-    /// `progress`.
+    /// The pace of `operation` reading `overlay`'s objects doing at most `work` in `bounds`, told
+    /// to `progress`.
     pub(crate) fn new(
         bounds: &'run Bounds,
         overlay: &Arc<Overlay>,
         progress: Option<&'run dyn Progress>,
-        work: u64,
+        (work, operation): (u64, &'static str),
     ) -> Self {
         bounds.work.set(work);
         Self {
             checkpoint: Cell::new(work.saturating_sub(WORK_STEP)),
             done: Cell::new(0),
             height: Cell::new(0),
+            operation,
             overlay: Reading::new(overlay),
             progress,
             work: &bounds.work,
@@ -166,9 +168,9 @@ impl<'run> Pace<'run> {
         if let Some(callback) = self.progress
             && !callback.update(self.done.get(), self.height.get())
         {
-            return Err(PdfError::new(ErrorCode::Cancelled, OPERATION));
+            return Err(PdfError::new(ErrorCode::Cancelled, self.operation));
         }
-        self.overlay.fresh(OPERATION)
+        self.overlay.fresh(self.operation)
     }
 }
 

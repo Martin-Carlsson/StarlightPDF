@@ -1017,7 +1017,7 @@ pub(crate) fn coder<'out>(
                 Box::new(move |bytes: &[u8]| out(bytes)),
                 (wide, high),
                 channels,
-                level,
+                (level, None),
             )?,
             samples: zeroed(objects, resized)?,
         })

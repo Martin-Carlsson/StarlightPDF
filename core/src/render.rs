@@ -1,6 +1,7 @@
 //! Rendering a page to an image in bands: a pass without pixels, which picks the band height, then
 //! each band replays the content (ISO 32000-2:2020, 8, 9, 11, 12.5).
 
+mod allocate;
 mod blend;
 mod codec;
 mod colour;
@@ -81,6 +82,8 @@ struct Asked {
 
 /// The image's pixels and the map onto them.
 struct Frame {
+    /// Pixels per inch, rounded; none where the page has no area.
+    density: Option<u32>,
     /// The map from default user space to pixels.
     device: Matrix,
     /// The crop box has no area, so the image is white.
@@ -194,7 +197,21 @@ fn frame(shown: &Display, asked: &Asked) -> Option<Frame> {
         }
     };
     let limit = if asked.jpeg { JPEG_SIDE } else { SIDE };
+    // An inch is 72 points of `unit` over `SCALE`, each `SCALE` over `unit` units of user space.
+    let density = match asked.fit {
+        _ if empty => None,
+        Some(fit) => quotient(
+            i128::from(fit)
+                .checked_mul(POINTS)?
+                .checked_mul(SCALE)?
+                .checked_mul(SCALE)?,
+            longer.checked_mul(shown.unit)?,
+        )
+        .and_then(|found| u32::try_from(found.max(1)).ok()),
+        None => Some(asked.resolution),
+    };
     (width.max(height) <= limit).then_some(Frame {
+        density,
         device: device(shown, scale)?,
         empty,
         height,
@@ -262,7 +279,7 @@ pub(crate) fn page(
     let bounds = Bounds::default();
     // Paced and charged from the first read, the page's preparation too.
     let start = work_limit(unbounded.decoded_limit(), 0);
-    let pace = Pace::new(&bounds, target.overlay, progress, start);
+    let pace = Pace::new(&bounds, target.overlay, progress, (start, OPERATION));
     let objects = unbounded.within(&bounds).paced(&pace);
     let reading = Reading::new(target.overlay);
     let value = if reading.is_changed() {
@@ -303,7 +320,7 @@ pub(crate) fn page(
         overlay: reading,
         pace: &pace,
         page: image,
-        planes: Planes::new(true),
+        planes: Planes::new(true, OPERATION),
         refused: Cell::new(false),
         sharing: Cell::new(false),
         usage: options.usage,
@@ -318,8 +335,9 @@ pub(crate) fn page(
     // limit again, the pixels' allowance left out.
     let replayed = ready.saturating_sub(bounds.work.get());
     let mut replays = work_limit(objects.decoded_limit(), 0);
-    job.planes = Planes::new(false);
+    job.planes = Planes::new(false, OPERATION);
     let settings = Settings {
+        density: sized.density,
         gray: asked.gray,
         height: sized.height,
         jpeg: asked.jpeg,

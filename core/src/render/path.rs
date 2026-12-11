@@ -3,7 +3,8 @@
 use alloc::rc::Rc;
 use core::cell::RefCell;
 
-use crate::render::OPERATION;
+use crate::PdfError;
+use crate::render::allocate;
 use crate::render::coverage::{Coverage, Rule};
 use crate::render::fixed::{Fixed, quotient, saturated};
 use crate::render::geometry::{Area, Matrix, Point};
@@ -11,7 +12,6 @@ use crate::render::job::Job;
 use crate::render::math;
 use crate::render::plane::Plane;
 use crate::render::stroke::{self, Pen, Stroker, Style};
-use crate::{ErrorCode, PdfError};
 
 /// Work of finding the pieces of a curve.
 const CURVE_WORK: u64 = 24;
@@ -352,8 +352,9 @@ impl Path {
         if let Some(streamed) = self.streamed.as_mut() {
             return streamed.get_mut().event(job, event);
         }
-        room(&mut self.points, count)?;
-        room(&mut self.verbs, 1)?;
+        let operation = job.objects.operation();
+        allocate::grow(&mut self.points, count, (HELD, operation))?;
+        allocate::grow(&mut self.verbs, 1, (HELD, operation))?;
         self.verbs.push(verb);
         match event {
             Event::Close => {}
@@ -425,20 +426,4 @@ impl Streamed {
         self.fill.event(job, event)?;
         self.stroke.event(job, event)
     }
-}
-
-/// Makes room for `extra` more, never past [`HELD`].
-fn room<T>(values: &mut Vec<T>, extra: usize) -> Result<(), PdfError> {
-    let needed = values.len().saturating_add(extra);
-    if needed <= values.capacity() {
-        return Ok(());
-    }
-    let wanted = values
-        .capacity()
-        .saturating_mul(2)
-        .clamp(16, HELD)
-        .max(needed);
-    values
-        .try_reserve_exact(wanted.saturating_sub(values.len()))
-        .map_err(|_error| PdfError::new(ErrorCode::BudgetExceeded, OPERATION))
 }

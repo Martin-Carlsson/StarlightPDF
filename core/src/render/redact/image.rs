@@ -204,7 +204,7 @@ pub(super) fn inline(
 ) -> Result<Option<ObjectId>, PdfError> {
     let (dictionary, stored, _named) = inline::taken(run, operations)?;
     let entries = data::pairs(&dictionary).cloned().unwrap_or_default();
-    let mut image = Object::Stream(entries, Data::Bytes(Arc::from(stored)));
+    let mut image = Object::Stream(entries, Data::Bytes(stored));
     image.set(b"Type", Some(name(b"XObject")));
     image.set(b"Subtype", Some(name(b"Image")));
     let found = data::made(run.job, image, None)?;

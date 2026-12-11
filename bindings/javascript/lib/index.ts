@@ -453,7 +453,7 @@ export interface DrawImageOptions {
 export interface RenderOptions {
   /** A `ColorSpace` name; unset: `Rgb`. */
   readonly colorSpace?: string;
-  /** The longer side in pixels, 1 to 65,536; overrides `resolution`. */
+  /** The longer side in pixels, 1 to 65,536; overrides `resolution`. A JPEG side past 65,535 fails `LimitExceeded`. */
   readonly fit?: number;
   /** A `RasterFormat` name; unset: `Png`. */
   readonly format?: string;
