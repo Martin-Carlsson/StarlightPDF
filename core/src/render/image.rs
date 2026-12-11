@@ -70,7 +70,7 @@ enum Coding {
 struct Drawn<'data> {
     /// The image; none while there is only its size to count.
     main: Option<Part<'data>>,
-    /// Its own mask outranks the soft mask of the state.
+    /// Its soft mask outranks the soft mask of the state (11.6.5.3).
     masked: bool,
     /// What it is.
     role: Role,
@@ -93,7 +93,7 @@ struct Header {
     /// Its colour space, where it gives one.
     space: Option<Rc<Space>>,
     /// JPX data is decoded whole: it holds indices, whose means would be other colours, or is
-    /// taken texel by texel with a mask.
+    /// taken texel by texel with a mask or keyed by its samples (8.9.6.4).
     whole: bool,
 }
 
@@ -116,6 +116,8 @@ struct Masks<'data> {
     matte: Vec<Fixed>,
     /// The mask image.
     part: Option<Part<'data>>,
+    /// That image is `SMask`.
+    soft: bool,
 }
 
 /// One image to sample: an image or the mask of one.
@@ -144,7 +146,7 @@ struct Reach<'walks> {
 struct Raster {
     /// The shape.
     cover: Plane<u8>,
-    /// Its own mask outranks the soft mask of the state.
+    /// Its soft mask outranks the soft mask of the state (11.6.5.3).
     masked: bool,
     /// The colour and the opacity; none for a stencil.
     pixels: Option<Plane<[u8; 4]>>,
@@ -392,7 +394,9 @@ impl Header {
             indices = space.as_ref().is_some_and(|found: &Rc<Space>| {
                 found.default_decode(0, 1) != found.default_decode(0, 3)
             });
-            whole = indices || !matches!(*data::entry(job, owner, b"SMask")?.value(), Object::Null);
+            whole = indices
+                || !matches!(*data::entry(job, owner, b"SMask")?.value(), Object::Null)
+                || matches!(*data::entry(job, owner, b"Mask")?.value(), Object::Array(_));
         }
         let declared = if coding == Coding::Dct {
             None
@@ -675,16 +679,7 @@ impl Unpacked<'_> {
             0
         };
         let given = header.space.as_ref();
-        let mut alpha = made.alpha;
-        if alpha.is_none() {
-            let known = given.map(|space| space.components()).or(made.colours);
-            let extra = known.map_or_else(
-                || count == 2 || count == 5 || (inside > 0 && count == 4),
-                |wanted| wanted < count,
-            );
-            alpha = extra.then(|| count.saturating_sub(1));
-        }
-        let colours = count.saturating_sub(usize::from(alpha.is_some()));
+        let (alpha, colours) = channels(given, Some(made), (count, inside), true);
         let fitting = fitted(given, colours);
         let implied = made
             .space
@@ -784,6 +779,29 @@ fn blank(job: &Job<'_>, view: &View, role: Role) -> Result<Raster, PdfError> {
     })
 }
 
+/// Of an image's `count` components, which `made` decodes to, the channel that is no colour and
+/// the colours: of JPX data where its file names none, the last where the space `given`, else the
+/// data, names fewer colours, or where `count` and `inside` (`SMaskInData`) suggest (7.4.9).
+fn channels(
+    given: Option<&Rc<Space>>,
+    made: Option<&Decoded>,
+    (count, inside): (usize, i64),
+    jpx: bool,
+) -> (Option<usize>, usize) {
+    let mut alpha = made.and_then(|image| image.alpha);
+    if jpx && alpha.is_none() {
+        let known = given
+            .map(|space| space.components())
+            .or_else(|| made?.colours);
+        let extra = known.map_or_else(
+            || count == 2 || count == 5 || (inside > 0 && count == 4),
+            |wanted| wanted < count,
+        );
+        alpha = extra.then(|| count.saturating_sub(1));
+    }
+    (alpha, count.saturating_sub(usize::from(alpha.is_some())))
+}
+
 /// How a colour image's samples become paint, and whether its own opacity counts; `None` where
 /// its space marks nothing.
 fn coloured(
@@ -798,19 +816,7 @@ fn coloured(
     let jpx = header.coding == Coding::Jpx;
     let decoded = source.decoded.as_deref();
     let given = header.space.clone();
-    let mut alpha = decoded.and_then(|image| image.alpha);
-    if jpx && alpha.is_none() {
-        let known = given
-            .as_ref()
-            .map(|space| space.components())
-            .or_else(|| decoded?.colours);
-        let extra = known.map_or_else(
-            || count == 2 || count == 5 || (inside > 0 && count == 4),
-            |wanted| wanted < count,
-        );
-        alpha = extra.then(|| count.saturating_sub(1));
-    }
-    let colours = count.saturating_sub(usize::from(alpha.is_some()));
+    let (alpha, colours) = channels(given.as_ref(), decoded, (count, inside), jpx);
     let fitting = fitted(given.as_ref(), colours);
     let implied = fitting.is_none();
     if implied && given.is_some() {
@@ -1014,6 +1020,7 @@ where
         },
         matte: Vec::new(),
         part: None,
+        soft: false,
     };
     let Some(drawn) = prepared(run, (owner, &header), source, masks)? else {
         return Ok(None);
@@ -1058,6 +1065,7 @@ fn masking<'doc>(
         key: Vec::new(),
         matte: Vec::new(),
         part: None,
+        soft: false,
     };
     let soft = data::entry(job, owner, b"SMask")?;
     let hard = data::entry(job, owner, b"Mask")?;
@@ -1073,6 +1081,7 @@ fn masking<'doc>(
         if let Some(part) = job.tolerate(read, "11.6.5.3", UNUSABLE_MASK)? {
             found.part = part;
             if found.part.is_some() {
+                found.soft = true;
                 let matte = function::numbers(job, soft.value(), b"Matte");
                 found.matte = job
                     .tolerate(matte, "11.6.5.3", "a soft mask's Matte cannot be used")?
@@ -1186,7 +1195,8 @@ fn prepared<'data>(
             }
         }
     }
-    drawn.masked = drawn.veil.is_some() || how.opacity || !how.key.is_empty();
+    // Only these, not a colour key or `Mask`, replace it (8.9.5, Table 87).
+    drawn.masked = masks.soft || how.opacity;
     drawn.main = Some(Part {
         samples: Samples::colour(job, layout, decode, how)?,
         source: from,

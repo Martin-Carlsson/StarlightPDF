@@ -14,6 +14,7 @@ import document
 import fallback
 import fn
 import malformed
+import masks
 import mesh
 import redact
 import xref
@@ -35,6 +36,7 @@ def main() -> None:
         fallback.files(),
         fn.files(),
         malformed.files(),
+        masks.files(),
         mesh.files(),
         redact.files(),
         xref.files(),

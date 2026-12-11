@@ -39,6 +39,8 @@ const UNUSABLE: &str = "a shading cannot be used";
 struct Common<'shading> {
     /// The pixels it may paint.
     area: Area,
+    /// Its `Function`, kept by the caches of spaces.
+    function: Option<Rc<Function>>,
     /// The intent.
     intent: Intent,
     /// The map from its space to pixels.
@@ -86,17 +88,13 @@ pub(crate) struct Steps {
 impl Common<'_> {
     /// Its function of `inputs`, which gives a value per component; none without `Function`.
     fn function(&self, job: &Job<'_>, inputs: usize) -> Result<Option<Rc<Function>>, PdfError> {
-        let value = data::entry(job, self.owner.value(), b"Function")?;
-        if matches!(*value.value(), Object::Null) {
+        let Some(function) = self.function.as_ref() else {
             return Ok(None);
-        }
-        let function = Function::read(job, &value)?;
-        if !fits(&function, inputs, &self.space) {
+        };
+        if !fits(function, inputs, &self.space) {
             return Err(job.objects.malformed());
         }
-        // Counted while the shading draws.
-        job.lend(&function, function.bytes())?;
-        Ok(Some(function))
+        Ok(Some(Rc::clone(function)))
     }
 }
 
@@ -304,6 +302,7 @@ fn painted(
             .area
             .intersect(how.clip.area)
             .intersect(run.surface.area()),
+        function: run.caches.spaces.shading_function(job, shading)?,
         intent: run.state.intent,
         matrix,
         owner: shading,

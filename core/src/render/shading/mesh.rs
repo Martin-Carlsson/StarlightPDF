@@ -807,7 +807,7 @@ pub(super) fn read(
     }
     let ends = layout.decode.get(2).copied().unwrap_or_default();
     let mut canvas = Canvas {
-        converter: Converter::new(job, &common.space, common.intent)?,
+        converter: Converter::smooth(job, &common.space, common.intent)?,
         entering: Vec::new(),
         leaving: Vec::new(),
         pixels,

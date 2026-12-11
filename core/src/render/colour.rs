@@ -18,8 +18,14 @@ use crate::{ErrorCode, PdfError, pull};
 /// The bytes the caches hold.
 const CACHE: u64 = 0x10_0000;
 
-/// The entries of a converter.
+/// The last of the steps a smooth converter takes each component's range in, as a ramp does.
+const STEPS: i64 = 4095;
+
+/// The most entries of a converter.
 const CONVERTED: usize = 4096;
+
+/// The entries of a converter at first; they double as it misses.
+const CONVERTED_FIRST: usize = 64;
 
 /// The inputs a converter holds.
 const CONVERTER_INPUTS: usize = 0x4000;
@@ -61,8 +67,13 @@ pub(crate) struct Converter {
     intent: Intent,
     /// What gave each slot's colour, a colour after the other.
     keys: Vec<Fixed>,
+    /// The misses since the slots were made.
+    misses: usize,
     /// The space.
     space: Rc<Space>,
+    /// Each component is taken to the nearest of [`STEPS`], so that colours that vary
+    /// continuously repeat.
+    stepped: bool,
 }
 
 /// `DeviceGray`.
@@ -92,6 +103,8 @@ pub(crate) enum Intent {
 
 /// What resolving one space needs.
 struct Resolver<'run, 'doc> {
+    /// The scope's defaults it took; none where one has no object of its own.
+    defaults: Option<Defaults>,
     /// The job.
     job: &'run Job<'doc>,
     /// The resources the space is used with.
@@ -133,6 +146,10 @@ struct Held {
 /// [`calibration`] gives them.
 pub(crate) type CalRgb = ([Fixed; 3], [[Fixed; 3]; 3]);
 
+/// The scope's default spaces resolving one took, by components: none where there was none, else
+/// its object's number (8.6.5.6).
+type Defaults = Vec<(usize, Option<u32>)>;
+
 /// Profiles by number and components; `None` when unusable.
 type Profiles = BTreeMap<(u32, usize), Option<Rc<icc::Profile>>>;
 
@@ -141,8 +158,9 @@ type Profiles = BTreeMap<(u32, usize), Option<Rc<icc::Profile>>>;
 pub(crate) struct Spaces {
     /// Gamma curves, by the bits of gamma.
     curves: Yielding<BTreeMap<i64, Rc<cie::Curve>>>,
-    /// Tint transformations.
-    functions: Yielding<BTreeMap<u32, Rc<Function>>>,
+    /// Tint transformations and shadings' functions, by the number of the function, or of the
+    /// shading whose function it is (`true`).
+    functions: Yielding<BTreeMap<(u32, bool), Rc<Function>>>,
     /// The bytes the caches hold, reset as they give way.
     held: Yielding<Held>,
     /// Keeping as Gray's caches do: an entry larger than [`CACHE`] alone stays as smaller ones
@@ -153,6 +171,8 @@ pub(crate) struct Spaces {
     kept: Option<Rc<Self>>,
     /// Profiles by number and components; `None` when unusable.
     profiles: Yielding<Profiles>,
+    /// Spaces by object number, and the defaults they took; none while keeping.
+    resolved: Yielding<BTreeMap<u32, (Rc<Space>, Defaults)>>,
 }
 
 /// A Separation or `DeviceN` space through its tint transformation (8.6.6.4, 8.6.6.5).
@@ -313,6 +333,32 @@ impl Convert for Whole {
 }
 
 impl Converter {
+    /// Holds `slots` colours, as many as it missed, so few for a small image; those held stay.
+    fn grow(&mut self, job: &Job<'_>, slots: usize) -> Result<(), PdfError> {
+        let count = self.space.components();
+        job.spend(u64::try_from(slots).unwrap_or(u64::MAX))?;
+        let inputs = slots.saturating_mul(count);
+        let mut keys = room(inputs)?;
+        keys.resize(inputs, Fixed::default());
+        let mut colours = room(slots)?;
+        colours.resize(slots, None);
+        let old = mem::take(&mut self.colours).into_iter();
+        for (given, colour) in self.keys.chunks_exact(count.max(1)).zip(old) {
+            let at = slot(given, slots);
+            let start = at.saturating_mul(count);
+            if let (Some(key), Some(kept)) = (
+                keys.get_mut(start..start.saturating_add(count)),
+                colours.get_mut(at),
+            ) && colour.is_some()
+            {
+                key.copy_from_slice(given);
+                *kept = colour;
+            }
+        }
+        (self.keys, self.colours, self.misses) = (keys, colours, 0);
+        Ok(())
+    }
+
     /// Converts colours of `space` with `intent`.
     pub(crate) fn new(job: &Job<'_>, space: &Rc<Space>, intent: Intent) -> Result<Self, PdfError> {
         job.spend(1)?;
@@ -320,7 +366,9 @@ impl Converter {
             colours: Vec::new(),
             intent,
             keys: Vec::new(),
+            misses: 0,
             space: Rc::clone(space),
+            stepped: false,
         })
     }
 
@@ -330,29 +378,34 @@ impl Converter {
             return self.space.rgb(job, values, self.intent);
         }
         let count = self.space.components();
-        let given = values.get(..count).ok_or_else(|| job.objects.malformed())?;
-        if self.colours.is_empty() {
-            let most = CONVERTER_INPUTS
-                .checked_div(count)
-                .unwrap_or(1)
-                .min(CONVERTED);
-            let inputs = most.saturating_mul(count);
-            self.keys = room(inputs)?;
-            self.keys.resize(inputs, Fixed::default());
-            self.colours = room(most)?;
-            self.colours.resize(most, None);
+        let mut stepped = [Fixed::default(); VALUES];
+        let given = if self.stepped {
+            let (Some(slots), Some(given)) = (stepped.get_mut(..count), values.get(..count)) else {
+                return Err(job.objects.malformed());
+            };
+            for ((slot, &value), &range) in slots.iter_mut().zip(given).zip(&self.space.ranges) {
+                *slot = step(value, range);
+            }
+            &*slots
+        } else {
+            values.get(..count).ok_or_else(|| job.objects.malformed())?
+        };
+        let most = CONVERTER_INPUTS
+            .checked_div(count)
+            .unwrap_or(1)
+            .min(CONVERTED);
+        let held = self.colours.len();
+        if held == 0 || (self.misses >= held && held < most) {
+            self.grow(
+                job,
+                held.saturating_mul(2)
+                    .clamp(CONVERTED_FIRST.min(most), most),
+            )?;
         }
-        let hash = given.iter().fold(0_u64, |hash, value| {
-            let bits = value.bits();
-            // The magnitude and, apart from it, the sign.
-            let part = bits.unsigned_abs() ^ u64::from(bits < 0).rotate_right(1);
-            (hash.rotate_left(29) ^ part).wrapping_mul(GOLDEN)
-        });
-        let slots = u64::try_from(self.colours.len()).unwrap_or(0);
-        let slot = usize::try_from((hash >> 32_u32).saturating_mul(slots) >> 32_u32).unwrap_or(0);
-        let start = slot.saturating_mul(count);
+        let at = slot(given, self.colours.len());
+        let start = at.saturating_mul(count);
         let place = start..start.saturating_add(count);
-        let known = self.colours.get(slot).copied().flatten();
+        let known = self.colours.get(at).copied().flatten();
         // Hashing and comparing take each component.
         let compared = u64::try_from(count >> 2_u32).unwrap_or(u64::MAX);
         if let Some(found) = known
@@ -362,16 +415,29 @@ impl Converter {
             return Ok(found);
         }
         job.spend(MISS_WORK.saturating_add(compared))?;
+        self.misses = self.misses.saturating_add(1);
         let found = self.space.rgb(job, given, self.intent)?;
-        if let (Some(key), Some(colour)) = (self.keys.get_mut(place), self.colours.get_mut(slot)) {
+        if let (Some(key), Some(colour)) = (self.keys.get_mut(place), self.colours.get_mut(at)) {
             key.copy_from_slice(given);
             *colour = Some(found);
         }
         Ok(found)
     }
+
+    /// Converts colours of `space` with `intent` that vary continuously, each component in the
+    /// steps of its range a ramp takes.
+    pub(crate) fn smooth(
+        job: &Job<'_>,
+        space: &Rc<Space>,
+        intent: Intent,
+    ) -> Result<Self, PdfError> {
+        let mut converter = Self::new(job, space, intent)?;
+        converter.stepped = true;
+        Ok(converter)
+    }
 }
 
-impl Resolver<'_, '_> {
+impl<'run, 'doc> Resolver<'run, 'doc> {
     /// `CalGray` or `CalRGB`, the latter when `colours`, of the dictionary `owner` (8.6.5.2, 8.6.5.3).
     fn calibrated(&mut self, owner: &Object, colours: bool) -> Result<Rc<Space>, PdfError> {
         let job = self.job;
@@ -426,7 +492,7 @@ impl Resolver<'_, '_> {
             let base = data::space(job, items.get(2).ok_or_else(broken)?)?;
             let alternate = self.space(&base, depth.saturating_add(1), substitute)?;
             let value = data::resolve(job, items.get(3).ok_or_else(broken)?)?;
-            let tint = self.spaces.function(job, &value)?;
+            let tint = self.spaces.tint(job, &value)?;
             let fits = tint.inputs() <= count && tint.outputs() >= alternate.components();
             if !fits || alternate.indexed {
                 return Err(broken());
@@ -448,14 +514,24 @@ impl Resolver<'_, '_> {
         substitute: bool,
     ) -> Result<Rc<Space>, PdfError> {
         let job = self.job;
-        let key: &[u8] = match components {
-            1 => b"DefaultGray",
-            3 => b"DefaultRGB",
-            4 => b"DefaultCMYK",
-            _ => return Err(job.objects.malformed()),
+        let key = default_key(components).ok_or_else(|| job.objects.malformed())?;
+        let named = if substitute {
+            data::named(job, self.scope, Category::ColorSpace, key)?
+        } else {
+            None
         };
-        if substitute && let Some(value) = data::named(job, self.scope, Category::ColorSpace, key)?
-        {
+        if substitute {
+            match named.as_ref().map(Resolved::id) {
+                Some(None) => self.defaults = None,
+                other => {
+                    let number = other.flatten().map(|id| id.number);
+                    if let Some(taken) = self.defaults.as_mut() {
+                        taken.push((components, number));
+                    }
+                }
+            }
+        }
+        if let Some(value) = named {
             let found = self.space(&value, depth.saturating_add(1), false);
             let message = "a default colour space cannot be used";
             if let Some(space) = job.tolerate(found, "8.6.5.6", message)? {
@@ -583,6 +659,16 @@ impl Resolver<'_, '_> {
         ranges.extend(bounds);
         let linear = cie::Linear::new(white, &cie::diagonal(white)).ok_or_else(broken)?;
         self.kept(Space::new(ranges, Rc::new(cie::Lab { linear })), 0)
+    }
+
+    /// Resolves spaces used with `scope`.
+    const fn new(job: &'run Job<'doc>, scope: &'run Scope, spaces: &'run mut Spaces) -> Self {
+        Self {
+            defaults: Some(Vec::new()),
+            job,
+            scope,
+            spaces,
+        }
     }
 
     /// The space `value` names or holds, `depth` spaces down.
@@ -789,23 +875,25 @@ impl Spaces {
         self.kept.as_deref().and_then(&get).or_else(|| get(self))
     }
 
-    /// The tint transformation `value`.
-    fn function(&mut self, job: &Job<'_>, value: &Resolved) -> Result<Rc<Function>, PdfError> {
-        let key = value.id().map(|id| id.number);
-        if let Some(found) = key.and_then(|number| {
-            self.found(|spaces| spaces.functions.entries().get(&number).cloned())
-        }) {
+    /// The function `value`, kept as `key`.
+    fn function(
+        &mut self,
+        job: &Job<'_>,
+        value: &Resolved,
+        key: Option<(u32, bool)>,
+    ) -> Result<Rc<Function>, PdfError> {
+        if let Some(found) = key
+            .and_then(|known| self.found(|spaces| spaces.functions.entries().get(&known).cloned()))
+        {
             return Ok(found);
         }
         let made = Function::read(job, value)?;
         job.lend(&made, made.bytes())?;
-        if let Some(number) = key {
+        if let Some(known) = key {
             self.make_room(job, made.bytes());
             self.functions.offer(job);
-            let _none: Option<Rc<Function>> = self
-                .functions
-                .entries_mut()
-                .insert(number, Rc::clone(&made));
+            let _none: Option<Rc<Function>> =
+                self.functions.entries_mut().insert(known, Rc::clone(&made));
         }
         Ok(made)
     }
@@ -875,6 +963,7 @@ impl Spaces {
             self.curves.entries_mut().clear();
             self.functions.entries_mut().clear();
             self.profiles.entries_mut().clear();
+            self.resolved.entries_mut().clear();
             held.bytes = 0;
         }
         held.bytes = held.bytes.saturating_add(size);
@@ -933,6 +1022,23 @@ impl Spaces {
         self.evict(false);
     }
 
+    /// The `Function` of the shading `shading`; none without one (8.7.4.5.1).
+    pub(crate) fn shading_function(
+        &mut self,
+        job: &Job<'_>,
+        shading: &Resolved,
+    ) -> Result<Option<Rc<Function>>, PdfError> {
+        let value = data::entry(job, shading.value(), b"Function")?;
+        if matches!(*value.value(), Object::Null) {
+            return Ok(None);
+        }
+        let key = value
+            .id()
+            .map(|id| (id.number, false))
+            .or_else(|| shading.id().map(|id| (id.number, true)));
+        self.function(job, &value, key).map(Some)
+    }
+
     /// Keeps `value` of `size` bytes as `key` of `entries`, of its caches, where they hold none.
     fn take_in<K, V>(&self, entries: &Yielding<BTreeMap<K, V>>, key: K, size: u64, value: V)
     where
@@ -943,6 +1049,44 @@ impl Spaces {
         }
         self.keep_room(size);
         let _none: Option<V> = entries.entries_mut().insert(key, value);
+    }
+
+    /// The tint transformation `value`.
+    fn tint(&mut self, job: &Job<'_>, value: &Resolved) -> Result<Rc<Function>, PdfError> {
+        let key = value.id().map(|id| (id.number, false));
+        self.function(job, value, key)
+    }
+}
+
+/// The slot of the colour `given` among `slots`.
+fn slot(given: &[Fixed], slots: usize) -> usize {
+    let hash = given.iter().fold(0_u64, |hash, value| {
+        let bits = value.bits();
+        // The magnitude and, apart from it, the sign.
+        let part = bits.unsigned_abs() ^ u64::from(bits < 0).rotate_right(1);
+        (hash.rotate_left(29) ^ part).wrapping_mul(GOLDEN)
+    });
+    let wide = u64::try_from(slots).unwrap_or(0);
+    usize::try_from((hash >> 32_u32).saturating_mul(wide) >> 32_u32).unwrap_or(0)
+}
+
+/// `value` within `range`, at the nearest of its [`STEPS`].
+fn step(value: Fixed, [low, high]: [Fixed; 2]) -> Fixed {
+    let (from, to) = (i128::from(low.bits()), i128::from(high.bits()));
+    let span = to.saturating_sub(from);
+    let at = i128::from(value.clamp(low, high).bits()).saturating_sub(from);
+    let index = quotient(at.saturating_mul(i128::from(STEPS)), span).unwrap_or(0);
+    let moved = quotient(span.saturating_mul(index), i128::from(STEPS)).unwrap_or(0);
+    Fixed::from_bits(saturated(from.saturating_add(moved)))
+}
+
+/// The key of the default space of `components` in a scope's `ColorSpace` (8.6.5.6).
+const fn default_key(components: usize) -> Option<&'static [u8]> {
+    match components {
+        1 => Some(b"DefaultGray"),
+        3 => Some(b"DefaultRGB"),
+        4 => Some(b"DefaultCMYK"),
+        _ => None,
     }
 }
 
@@ -1005,7 +1149,7 @@ pub(crate) fn device(
     scope: &Scope,
     components: usize,
 ) -> Result<Rc<Space>, PdfError> {
-    Resolver { job, scope, spaces }.device(components, 0, true)
+    Resolver::new(job, scope, spaces).device(components, 0, true)
 }
 
 /// Fails where [`device`] with `scope` fails for `components`, without warning (8.6.5.6).
@@ -1015,16 +1159,11 @@ pub(crate) fn default_read(
     scope: &Scope,
     components: usize,
 ) -> Result<(), PdfError> {
-    let key: &[u8] = match components {
-        1 => b"DefaultGray",
-        3 => b"DefaultRGB",
-        4 => b"DefaultCMYK",
-        _ => return Err(job.objects.malformed()),
-    };
+    let key = default_key(components).ok_or_else(|| job.objects.malformed())?;
     let Some(value) = data::named(job, scope, Category::ColorSpace, key)? else {
         return Ok(());
     };
-    let found = Resolver { job, scope, spaces }.space(&value, 1, false);
+    let found = Resolver::new(job, scope, spaces).space(&value, 1, false);
     // Else warned, the device space taken.
     let strict = job.objects.strict();
     match found {
@@ -1127,12 +1266,42 @@ fn calibrating(
     Ok((gammas, linear))
 }
 
-/// The space `value` names or holds; never `Pattern`.
+/// The space `value` names or holds; never `Pattern`. One of an object of its own is kept, while
+/// the scope has the defaults it took.
 pub(crate) fn resolve(
     job: &Job<'_>,
     spaces: &mut Spaces,
     scope: &Scope,
     value: &Resolved,
 ) -> Result<Rc<Space>, PdfError> {
-    Resolver { job, scope, spaces }.space(value, 0, true)
+    let key = value
+        .id()
+        .map(|id| id.number)
+        .filter(|_number| !spaces.keeping && spaces.kept.is_none());
+    if let Some(number) = key {
+        let known = spaces.resolved.entries().get(&number).cloned();
+        if let Some((space, defaults)) = known {
+            let mut same = true;
+            for &(components, taken) in &defaults {
+                let name = default_key(components).ok_or_else(|| job.objects.malformed())?;
+                let found = data::named(job, scope, Category::ColorSpace, name)?;
+                same &= found.map(|default| default.id().map(|id| id.number)) == taken.map(Some);
+            }
+            if same {
+                return Ok(space);
+            }
+        }
+    }
+    let mut resolver = Resolver::new(job, scope, spaces);
+    let space = resolver.space(value, 0, true)?;
+    if let Some((number, defaults)) = key.zip(resolver.defaults) {
+        let size = space.bytes(spaces);
+        spaces.make_room(job, size);
+        spaces.resolved.offer(job);
+        let _old: Option<(Rc<Space>, Defaults)> = spaces
+            .resolved
+            .entries_mut()
+            .insert(number, (Rc::clone(&space), defaults));
+    }
+    Ok(space)
 }
