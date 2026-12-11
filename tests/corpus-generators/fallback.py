@@ -90,8 +90,9 @@ FACES = " ".join(
 )
 
 
-# In LATIN's order, fonts not standard that pick its faces: by an alias Acrobat documents
-# (PDF Reference 1.7, Appendix H), else their name, FontWeight or ItalicAngle, Flags of no style.
+# In LATIN's order, fonts not standard that pick its faces: by an alias Acrobat
+# documents (PDF Reference 1.7, Appendix H), else their name, FontWeight or
+# ItalicAngle, Flags of no style.
 STYLED = [
     "CourierNew",
     "CourierNew,Bold",
