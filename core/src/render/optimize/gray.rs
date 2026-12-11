@@ -1642,7 +1642,7 @@ impl Gray {
         // What it keeps gives way to any job of the save short of room.
         let weak: Weak<Recalled> = Rc::downgrade(&recalled);
         let reused: Weak<dyn Yield> = weak;
-        *bounds.reused.borrow_mut() = Some(reused);
+        let checks = Checks::joined(bounds, reused);
         let mut copies = Copies::new();
         let mut added = Vec::new();
         for (&number, found) in &mut walked.drawn {
@@ -1678,7 +1678,7 @@ impl Gray {
             alike: RefCell::default(),
             arrays: walked.arrays,
             categories: walked.categories,
-            checks: Checks::default(),
+            checks,
             colourful: RefCell::default(),
             copies,
             digests: RefCell::default(),

@@ -3,7 +3,7 @@
 //! 7.10.4, 8.7.4.5).
 
 use alloc::collections::{BTreeMap, BTreeSet};
-use alloc::rc::Rc;
+use alloc::rc::{Rc, Weak};
 use alloc::sync::Arc;
 use core::cell::{Cell, RefCell};
 use core::mem::take;
@@ -21,7 +21,7 @@ use crate::render::fixed::{Fixed, byte, quotient, saturated};
 use crate::render::function::calculator::{STACK, token};
 use crate::render::function::{self, Function, VALUES, elementary};
 use crate::render::job::{Job, work_limit};
-use crate::render::lent::{self, Yield};
+use crate::render::lent::Yield;
 use crate::render::optimize::gray::{
     Behind, GRAY, Resources, background, chain_end, content_bytes, defaulted, drawn_on, grey, rank,
     readable, real, standing,
@@ -29,7 +29,7 @@ use crate::render::optimize::gray::{
 use crate::render::optimize::resample::deflated;
 use crate::render::optimize::{counted, kept};
 use crate::render::shading::{RAMP_LAST, fits, mesh_decode, ramp_input, widths};
-use crate::store::{CACHES, Objects};
+use crate::store::{Bounds, CACHES, Objects};
 use crate::writer::{ADDED, OBJECT, Rewrite, digest, digits, highest_first, since, size, unmade};
 use crate::{ErrorCode, PdfError};
 
@@ -168,11 +168,14 @@ pub(super) struct Checks {
     left: Cell<u64>,
 }
 
-/// The function and grey program read last, read again without the reading where room allows,
-/// its work charged again; counted as what the save's changes hold, and given way to a job using
-/// them that is short of room.
+/// The function and grey program read last, each holding no reference and of no stream decoded
+/// through a filter, read again without the reading where room allows, its work charged again;
+/// counted as what the save's changes hold, and given way to any job of the save short of room
+/// where [`Checks::joined`] tells the save so.
 #[derive(Default)]
 struct Kept {
+    /// What the save keeps beside it for reuse, which gives way with it.
+    beside: Option<Weak<dyn Yield>>,
     /// The bytes counted.
     counted: Cell<u64>,
     /// The grey program made last, as [`Programmed`] tells.
@@ -246,7 +249,7 @@ impl Kept {
     }
 
     /// Recounts what it holds in `objects`: where past the decoded limit beside what the save's
-    /// changes hold, the grey program gives way, then the function.
+    /// changes hold, or where not joined, the grey program gives way, then the function.
     fn recount(&self, objects: Objects<'_>) {
         let (Ok(mut read), Ok(mut program)) =
             (self.read.try_borrow_mut(), self.program.try_borrow_mut())
@@ -254,7 +257,12 @@ impl Kept {
             return;
         };
         let beside = objects.holding().saturating_sub(self.counted.get());
-        let room = objects.decoded_limit().saturating_sub(beside);
+        // None where no job of the save can have it give way.
+        let room = if self.beside.is_some() {
+            objects.decoded_limit().saturating_sub(beside)
+        } else {
+            0
+        };
         let weight = |function: Option<&Read>, made: Option<&Programmed>| {
             let one = function.map_or(0, |found| found.1.bytes());
             let other = made.and_then(|found| found.1.as_ref()).map_or(0, |found| {
@@ -271,15 +279,13 @@ impl Kept {
         self.count(objects, weight(read.as_ref(), program.as_ref()));
     }
 
-    /// Lets `job` have it give way where short of room, and asks the room `again` tells of a read
-    /// beside all held: none where it is short.
-    fn reused(self: &Rc<Self>, job: &Job<'_>, (work, room): Again) -> Result<bool, PdfError> {
+    /// Asks in `job` the room `again` tells of a read beside all held, then charges its work:
+    /// none where short of either.
+    fn reused(job: &Job<'_>, (work, room): Again) -> Result<bool, PdfError> {
         if job.work.get() < work {
             // The work left would stop a read part way: read, as it stops.
             return Ok(false);
         }
-        let kept: Rc<dyn Yield> = Rc::<Self>::clone(self);
-        lent::offer(job, &kept);
         match job.fits(room) {
             Ok(()) => {
                 job.spend(work)?;
@@ -293,6 +299,9 @@ impl Kept {
 
 impl Yield for Kept {
     fn give_way(&self, job: &Job<'_>) {
+        if let Some(beside) = self.beside.as_ref().and_then(Weak::upgrade) {
+            beside.give_way(job);
+        }
         if let (Ok(mut read), Ok(mut program)) =
             (self.read.try_borrow_mut(), self.program.try_borrow_mut())
         {
@@ -309,6 +318,22 @@ impl Checks {
         work <= self.left.get()
     }
 
+    /// Ones whose kept function and program give way, with what the save keeps beside, `beside`,
+    /// to any job of the save of `bounds` short of room.
+    pub(super) fn joined(bounds: &Bounds, beside: Weak<dyn Yield>) -> Self {
+        let kept = Rc::new(Kept {
+            beside: Some(beside),
+            ..Kept::default()
+        });
+        let weak: Weak<Kept> = Rc::downgrade(&kept);
+        let reused: Weak<dyn Yield> = weak;
+        *bounds.reused.borrow_mut() = Some(reused);
+        Self {
+            kept,
+            left: Cell::new(CHECKING),
+        }
+    }
+
     /// [`programmed`] of `function` as `greying` greys it, in `job`.
     fn programmed(
         &self,
@@ -316,7 +341,7 @@ impl Checks {
         function: &Resolved,
         greying: &Greying,
     ) -> Result<Option<Program>, PdfError> {
-        let Some(id) = function.id().filter(|_| unreferring(function.value())) else {
+        let Some(id) = function.id().filter(|_| plain(function.value())) else {
             return Ok(programmed(job, function, greying)?.map(|found| found.0));
         };
         let known = self
@@ -327,7 +352,7 @@ impl Checks {
             .filter(|found| found.0.0 == id && found.0.1 == *greying)
             .map(|found| (found.1.as_ref().map(|made| made.0.clone()), found.2));
         if let Some((program, again)) = known
-            && self.kept.reused(job, again)?
+            && Kept::reused(job, again)?
         {
             return Ok(program);
         }
@@ -335,11 +360,15 @@ impl Checks {
         let found = programmed(job, function, greying)?;
         let work = before.saturating_sub(job.work.get());
         let program = found.as_ref().map(|made| made.0.clone());
-        // Its source and the program, each as read, and the program read.
+        // Its source and the program, each with its entries and as read, and the program read.
         let room = found.as_ref().map_or(0, |made| {
             let source = size(made.0.1).saturating_mul(2);
             let read = streamed(&made.0.0).saturating_mul(2);
-            source.saturating_add(read).saturating_add(made.1.bytes())
+            let entries = data::size(function.value()).saturating_add(data::size(&made.0.0));
+            source
+                .saturating_add(read)
+                .saturating_add(entries)
+                .saturating_add(made.1.bytes())
         });
         let entry = ((id, greying.clone()), found, (work, room));
         if let Ok(mut slot) = self.kept.program.try_borrow_mut() {
@@ -351,7 +380,7 @@ impl Checks {
 
     /// [`Function::read`] of `function` in `job`.
     fn read(&self, job: &Job<'_>, function: &Resolved) -> Result<Rc<Function>, PdfError> {
-        let Some(id) = function.id().filter(|_| unreferring(function.value())) else {
+        let Some(id) = function.id().filter(|_| plain(function.value())) else {
             return Function::read(job, function);
         };
         let known = self
@@ -362,15 +391,19 @@ impl Checks {
             .filter(|found| found.0 == id)
             .map(|found| (Rc::clone(&found.1), found.2));
         if let Some((read, again)) = known
-            && self.kept.reused(job, again)?
+            && Kept::reused(job, again)?
         {
             return Ok(read);
         }
         let before = job.work.get();
         let read = Function::read(job, function)?;
         let work = before.saturating_sub(job.work.get());
-        // What it keeps, as read, and a calculator's source, the most read.
-        let room = read.bytes().saturating_mul(2).saturating_add(SOURCE);
+        // What it keeps, as read, its entries and a calculator's source, the most read.
+        let room = read
+            .bytes()
+            .saturating_mul(2)
+            .saturating_add(data::size(function.value()))
+            .saturating_add(SOURCE);
         if let Ok(mut slot) = self.kept.read.try_borrow_mut() {
             *slot = Some((id, Rc::clone(&read), (work, room)));
         }
@@ -390,7 +423,7 @@ impl Checks {
             .filter(|found| same(&found.0.0, made))
             .map(|found| (Rc::clone(&found.1), found.2));
         if let Some((read, again)) = known
-            && self.kept.reused(job, again)?
+            && Kept::reused(job, again)?
         {
             return Ok(read);
         }
@@ -1893,9 +1926,10 @@ fn programmed(
     let before = job.work.get();
     let parsed = read(job, &candidate)?;
     let work = before.saturating_sub(job.work.get());
-    // The program as read, and read.
+    // The program with its entries, as read, and read.
     let room = streamed(&candidate)
         .saturating_mul(2)
+        .saturating_add(data::size(&candidate))
         .saturating_add(parsed.bytes());
     Ok((parsed.outputs() == 1).then_some(((candidate, source.len(), exact), parsed, (work, room))))
 }
@@ -2761,6 +2795,30 @@ fn unreferring(value: &Object) -> bool {
         | Object::Real(_)
         | Object::String(_) => true,
     }
+}
+
+/// Whether `value` holds no reference and, a stream, has its data in memory or the file and no
+/// filter, so that reading it takes alike wherever it is read and holds nothing beside its data
+/// (7.3.8, 7.3.10).
+fn plain(value: &Object) -> bool {
+    let filtered = match *value {
+        Object::Stream(ref entries, ref data) => {
+            matches!(*data, Data::Produced(_))
+                || entries
+                    .iter()
+                    .any(|pair| pair.0 == b"Filter" && !matches!(pair.1, Object::Null))
+        }
+        Object::Array(_)
+        | Object::Boolean(_)
+        | Object::Dictionary(_)
+        | Object::Integer(_)
+        | Object::Name(_)
+        | Object::Null
+        | Object::Real(_)
+        | Object::Reference(_)
+        | Object::String(_) => false,
+    };
+    !filtered && unreferring(value)
 }
 
 /// Whether `one` and `other` are a stream of the same data and alike entries.
