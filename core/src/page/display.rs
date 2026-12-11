@@ -207,7 +207,7 @@ pub(crate) fn inherited(
         if let Some(&(_, Object::Reference(id))) = link {
             // A tree has no cycle (7.7.3.4): an ancestor met again ends the walk.
             if !visited.insert((id.number, id.generation)) {
-                objects.deviation("7.7.3.4", CYCLE, None)?;
+                objects.deviation("7.7.3.4", CYCLE, None, None)?;
                 return Ok(Object::Null);
             }
         }

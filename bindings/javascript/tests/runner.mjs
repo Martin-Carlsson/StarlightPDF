@@ -2,7 +2,7 @@
 import { decode, inflate, pixel, unlzw } from "./decode.mjs";
 
 /**
- * @import { Api, Boundary, Document, DrawImageOptions, InfoDictionary, ObjectId, Page, RenderOptions, ResourcePolicy, SaveOptions, SaveReport, Sink, Source, SplitOptions } from "./api.mts"
+ * @import { Api, Boundary, Document, DrawImageOptions, InfoDictionary, ObjectId, Page, PdfError, RenderOptions, ResourcePolicy, SaveOptions, SaveReport, Sink, Source, SplitOptions } from "./api.mts"
  * @typedef {object} Environment Where case files come from and case positions go.
  * @property {(path: string) => Promise<Uint8Array>} bytes The bytes of the file at `path`.
  * @property {(path: string) => Promise<Source | string>} file A source over the file at `path`, or the outcome.
@@ -2287,6 +2287,18 @@ async function redact(api, environment, file, args, expected) {
   return redactRead(api, applied, given, expected);
 }
 
+/** `error`'s code, then its known object number and offset if `expected` gives either. @type {(error: PdfError, expected: string) => string} */
+function failed(error, expected) {
+  if (!/^\S+ (?:object|offset)=/u.test(expected)) {
+    return error.code;
+  }
+  const details = /** @type {const} */ ([
+    ["object", error.objectNumber],
+    ["offset", error.offset],
+  ]);
+  return error.code + details.map(([key, value]) => (value === null ? "" : ` ${key}=${value}`)).join("");
+}
+
 /**
  * Why `operation` on `args` does not give `expected`, or undefined.
  * @param {Api} api
@@ -2326,7 +2338,7 @@ async function check(api, environment, operation, args, expected) {
     if (!(error instanceof api.PdfError)) {
       return `${operation}: ${error instanceof Error ? error.message : String(error)}`;
     }
-    actual = error.code;
+    actual = failed(error, expected);
   }
   return actual === expected ? undefined : `${operation}: expected '${expected}', got '${actual}'`;
 }

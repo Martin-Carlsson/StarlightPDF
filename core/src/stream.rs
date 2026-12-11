@@ -132,6 +132,10 @@ impl Input for Feeder<'_> {
         }
         Ok(filled)
     }
+
+    fn in_source(&self) -> bool {
+        false
+    }
 }
 
 impl Pull for Box<dyn Pull + '_> {
@@ -611,6 +615,11 @@ pub(crate) fn stored_data(
     store: Objects<'_>,
     id: ObjectId,
 ) -> Result<Option<Stored<'_>>, PdfError> {
+    stored_unnumbered(store, id).map_err(|error| error.in_object(id.number))
+}
+
+/// [`stored_data`], its errors without the object number.
+fn stored_unnumbered(store: Objects<'_>, id: ObjectId) -> Result<Option<Stored<'_>>, PdfError> {
     let Some(mut reader) = store.located(id)? else {
         return Ok(None);
     };
@@ -622,7 +631,7 @@ pub(crate) fn stored_data(
         return Ok(None);
     }
     reader.seek(after);
-    let (start, length) = store.extent(&mut reader, dictionary, true)?;
+    let (start, length) = store.extent(&mut reader, dictionary, true, Some(id.number))?;
     let known = store.security().is_none().then_some(length);
     Ok(Some((
         stored(store, Some(id), start, length, dictionary, Indirect::Any)?,
@@ -654,6 +663,16 @@ pub(crate) fn write(
     decode: bool,
     sink: &Sink,
 ) -> Result<(), PdfError> {
+    write_unnumbered(store, id, decode, sink).map_err(|error| error.in_object(id.number))
+}
+
+/// [`write`], its errors without the object number.
+fn write_unnumbered(
+    store: Objects<'_>,
+    id: ObjectId,
+    decode: bool,
+    sink: &Sink,
+) -> Result<(), PdfError> {
     let operation = store.operation();
     let invalid = || PdfError::new(ErrorCode::InvalidArgument, operation);
     let mut reader = store.located(id)?.ok_or_else(invalid)?;
@@ -666,7 +685,7 @@ pub(crate) fn write(
         return Err(invalid());
     }
     reader.seek(after);
-    let (start, length) = store.extent(&mut reader, dictionary, true)?;
+    let (start, length) = store.extent(&mut reader, dictionary, true, Some(id.number))?;
     let mut data = stored(store, Some(id), start, length, dictionary, Indirect::Any)?;
     if decode {
         data = chain(store, data, dictionary, Indirect::Any)?;

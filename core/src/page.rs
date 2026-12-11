@@ -171,7 +171,7 @@ impl Page {
         let media = if let Some(found) = self.rectangle(objects, b"MediaBox", true)? {
             found
         } else {
-            objects.deviation("7.7.3.3", "MediaBox missing", None)?;
+            objects.deviation("7.7.3.3", "MediaBox missing", None, None)?;
             LETTER
         };
         let crop = self
@@ -485,7 +485,7 @@ impl Page {
         if let Some(found) = degrees.and_then(|value| u16::try_from(value).ok()) {
             return Ok(found);
         }
-        objects.deviation("7.7.3.3", "Rotate not a multiple of 90", None)?;
+        objects.deviation("7.7.3.3", "Rotate not a multiple of 90", None, None)?;
         Ok(0)
     }
 
@@ -1060,7 +1060,7 @@ fn held(
             Some(Object::Reference(parent)) if inherit => {
                 // A tree has no cycle (7.7.3.4): an ancestor met again ends the walk.
                 if !visited.insert((parent.number, parent.generation)) {
-                    objects.deviation("7.7.3.4", display::CYCLE, None)?;
+                    objects.deviation("7.7.3.4", display::CYCLE, None, None)?;
                     return Ok(None);
                 }
                 node = Object::Reference(parent);
@@ -1118,7 +1118,7 @@ fn inherited(objects: Objects<'_>, id: ObjectId, key: &[u8]) -> Result<Option<Va
             Some(Value::Reference(parent)) => {
                 // A tree has no cycle (7.7.3.4): an ancestor met again ends the walk.
                 if !visited.insert((parent.number, parent.generation)) {
-                    objects.deviation("7.7.3.4", display::CYCLE, None)?;
+                    objects.deviation("7.7.3.4", display::CYCLE, None, None)?;
                     return Ok(None);
                 }
                 node = parent;

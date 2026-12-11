@@ -35,7 +35,9 @@ while IFS= read -r path || [ -n "${path}" ]; do
   esac
   case ${path} in
     bindings/python/requirements-dev.txt | tests/corpus-generators/* | tests/corpus/optimize/gray-mesh-* | \
-      tests/corpus/optimize/gray-fn-* | tests/corpus/redact/* | tests/corpus/page-count/xref-stream-index-overlap.pdf)
+      tests/corpus/optimize/gray-fn-* | tests/corpus/redact/* | tests/corpus/page-count/xref-stream-index-overlap.pdf | \
+      tests/corpus/objects/header-malformed.pdf | tests/corpus/objects/object-stream-member-malformed.pdf | \
+      tests/corpus/repair/rebuilt-malformed.pdf | tests/corpus/page-count/xref-subsection-past-u32.pdf)
       select_areas corpus
       ;;
     *) ;;

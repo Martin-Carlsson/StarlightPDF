@@ -432,7 +432,7 @@ fn call(operation: &str, args: &[&str], expected: &str) -> Result<String, String
     if operation == "header_version" {
         return Ok(
             starlightpdf::header_version(&read(operation, args)?).map_or_else(
-                |error| String::from(error.code().name()),
+                |error| failed(&error, expected),
                 |version| format!("{}.{}", version.major, version.minor),
             ),
         );
@@ -484,9 +484,26 @@ fn call(operation: &str, args: &[&str], expected: &str) -> Result<String, String
     };
     match result {
         Ok(value) => Ok(value),
-        Err(Failure::Pdf(error)) => Ok(String::from(error.code().name())),
+        Err(Failure::Pdf(error)) => Ok(failed(&error, expected)),
         Err(Failure::Case(why)) => Err(format!("{operation}: {why}")),
     }
+}
+
+/// `error`'s code, followed by its known ` object=N` and ` offset=O` when `expected` gives either.
+fn failed(error: &PdfError, expected: &str) -> String {
+    let code = error.code().name();
+    if !expected.split_once(' ').is_some_and(|(_, details)| {
+        details.starts_with("object=") || details.starts_with("offset=")
+    }) {
+        return String::from(code);
+    }
+    let object = error
+        .object_number()
+        .map_or_else(String::new, |number| format!(" object={number}"));
+    let offset = error
+        .offset()
+        .map_or_else(String::new, |offset| format!(" offset={offset}"));
+    format!("{code}{object}{offset}")
 }
 
 /// The color space `value` names: `DeviceGray`, `DeviceRGB`, `DeviceCMYK`, `ICCBased N`, or

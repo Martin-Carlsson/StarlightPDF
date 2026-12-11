@@ -200,6 +200,10 @@ impl Input for Replaying<'_, '_> {
     ) -> Result<usize, PdfError> {
         self.0.fill(offset, buffer, operation)
     }
+
+    fn in_source(&self) -> bool {
+        false
+    }
 }
 
 impl<'data> Sequence<'data> {

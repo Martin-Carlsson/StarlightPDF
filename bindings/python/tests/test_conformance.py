@@ -2109,6 +2109,16 @@ class SuiteError(Exception):
     """A case failed."""
 
 
+def failed(error: starlightpdf.PdfError, expected: str) -> str:
+    """`error`'s code, then its known object number and offset if `expected` has any."""
+    if not re.match(r"\S+ (?:object|offset)=", expected):
+        return error.code
+    details = (("object", error.object_number), ("offset", error.offset))
+    return error.code + "".join(
+        f" {key}={value}" for key, value in details if value is not None
+    )
+
+
 def check(operation: str, args: list[str], expected: str) -> str | None:
     """Return why `operation` on `args` does not give `expected`, or None."""
     if not {operation} & (OPERATIONS.keys() | RENDERS.keys() | REDACTIONS.keys()):
@@ -2123,7 +2133,7 @@ def check(operation: str, args: list[str], expected: str) -> str | None:
         else:
             actual = OPERATIONS[operation](args)
     except starlightpdf.PdfError as error:
-        actual = error.code
+        actual = failed(error, expected)
     except (IndexError, OSError, OverflowError, TypeError, ValueError) as error:
         return f"{operation}: {error}"
     if actual != expected:
