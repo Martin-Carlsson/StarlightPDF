@@ -13,8 +13,8 @@ use starlightpdf::rendering::RenderOptions;
 /// The samples of a sampled function: one input, three outputs of 8 bits.
 const SAMPLES: usize = 0x1_0000;
 
-/// The pixels a smooth shading fills.
-const PIXELS: u64 = 200 * 200;
+/// A quarter of the pixels a smooth shading fills.
+const QUARTER: u64 = 100 * 100;
 
 /// A stream object of `entries` and `data`.
 fn stream(entries: &str, data: &[u8]) -> Vec<u8> {
@@ -46,12 +46,12 @@ fn pdf(side: u32, resources: &str, content: &str, objects: &[Vec<u8>]) -> Vec<u8
         file.extend_from_slice(object);
         file.extend_from_slice(b"\nendobj\n");
     }
-    let size = objects.len().saturating_add(5);
+    let count = objects.len().saturating_add(5);
     let start = file.len();
-    file.extend_from_slice(format!("xref\n0 {size}\n").as_bytes());
+    file.extend_from_slice(format!("xref\n0 {count}\n").as_bytes());
     file.extend(table);
     file.extend_from_slice(
-        format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n").as_bytes(),
+        format!("trailer\n<< /Size {count} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n").as_bytes(),
     );
     file
 }
@@ -93,7 +93,7 @@ fn axial(count: usize) -> Vec<u8> {
 
 /// A page of 200 x 200 points in a Separation space whose tint transformation runs `steps` more operators
 /// (8.6.6.4, 7.10.5): with `fills` none, a function-based shading of x + y / 1000 fills it, a value per pixel; else
-/// that many fills of a colour each.
+/// that many fills, up to 2, of a colour each.
 fn tinted(steps: usize, fills: usize) -> Vec<u8> {
     let program = format!("{{ {}dup dup }}", "1 mul ".repeat(steps));
     let space = "[/Separation /Spot /DeviceRGB 6 0 R]";
@@ -103,10 +103,11 @@ fn tinted(steps: usize, fills: usize) -> Vec<u8> {
         );
         ("/Shading << /S 5 0 R >>", "/S sh".to_owned(), shading)
     } else {
-        let painted: String = (1..=fills)
-            .map(|fill| format!("0.{fill} scn 0 0 200 200 re f "))
-            .collect();
-        let content = format!("/C cs {painted}");
+        let painted = ["0.1 scn 0 0 200 200 re f ", "0.2 scn 0 0 200 200 re f "];
+        let content = format!(
+            "/C cs {}",
+            painted.get(..fills).unwrap_or_default().concat()
+        );
         ("/ColorSpace << /C 5 0 R >>", content, space.to_owned())
     };
     pdf(
@@ -150,7 +151,7 @@ fn smooth_shading_converts_each_step_once() -> Result<(), Box<dyn Error>> {
     let (read, shaded) = (longer(1)?, longer(0)?);
     let run = longer(2)?.saturating_sub(read);
     let converted = shaded.saturating_sub(read);
-    if converted > run.saturating_mul(PIXELS / 4) {
+    if converted > run.saturating_mul(QUARTER) {
         return Err(format!("{converted} units more shaded, {run} per colour").into());
     }
     Ok(())
