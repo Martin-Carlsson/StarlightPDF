@@ -37,21 +37,56 @@ def copied() -> bytes:
     )
 
 
-# Probability estimates: Qe, next index after an MPS, after an LPS, whether an LPS swaps the
-# MPS (ITU-T T.800, Table C.2).
+# Probability estimates: Qe, next index after an MPS, after an LPS, whether an LPS
+# swaps the MPS (ITU-T T.800, Table C.2).
 QE = (
-    (0x5601, 1, 1, 1), (0x3401, 2, 6, 0), (0x1801, 3, 9, 0), (0x0AC1, 4, 12, 0),
-    (0x0521, 5, 29, 0), (0x0221, 38, 33, 0), (0x5601, 7, 6, 1), (0x5401, 8, 14, 0),
-    (0x4801, 9, 14, 0), (0x3801, 10, 14, 0), (0x3001, 11, 17, 0), (0x2401, 12, 18, 0),
-    (0x1C01, 13, 20, 0), (0x1601, 29, 21, 0), (0x5601, 15, 14, 1), (0x5401, 16, 14, 0),
-    (0x5101, 17, 15, 0), (0x4801, 18, 16, 0), (0x3801, 19, 17, 0), (0x3401, 20, 18, 0),
-    (0x3001, 21, 19, 0), (0x2801, 22, 19, 0), (0x2401, 23, 20, 0), (0x2201, 24, 21, 0),
-    (0x1C01, 25, 22, 0), (0x1801, 26, 23, 0), (0x1601, 27, 24, 0), (0x1401, 28, 25, 0),
-    (0x1201, 29, 26, 0), (0x1101, 30, 27, 0), (0x0AC1, 31, 28, 0), (0x09C1, 32, 29, 0),
-    (0x08A1, 33, 30, 0), (0x0521, 34, 31, 0), (0x0441, 35, 32, 0), (0x02A1, 36, 33, 0),
-    (0x0221, 37, 34, 0), (0x0141, 38, 35, 0), (0x0111, 39, 36, 0), (0x0085, 40, 37, 0),
-    (0x0049, 41, 38, 0), (0x0025, 42, 39, 0), (0x0015, 43, 40, 0), (0x0009, 44, 41, 0),
-    (0x0005, 45, 42, 0), (0x0001, 45, 43, 0), (0x5601, 46, 46, 0),
+    (0x5601, 1, 1, 1),
+    (0x3401, 2, 6, 0),
+    (0x1801, 3, 9, 0),
+    (0x0AC1, 4, 12, 0),
+    (0x0521, 5, 29, 0),
+    (0x0221, 38, 33, 0),
+    (0x5601, 7, 6, 1),
+    (0x5401, 8, 14, 0),
+    (0x4801, 9, 14, 0),
+    (0x3801, 10, 14, 0),
+    (0x3001, 11, 17, 0),
+    (0x2401, 12, 18, 0),
+    (0x1C01, 13, 20, 0),
+    (0x1601, 29, 21, 0),
+    (0x5601, 15, 14, 1),
+    (0x5401, 16, 14, 0),
+    (0x5101, 17, 15, 0),
+    (0x4801, 18, 16, 0),
+    (0x3801, 19, 17, 0),
+    (0x3401, 20, 18, 0),
+    (0x3001, 21, 19, 0),
+    (0x2801, 22, 19, 0),
+    (0x2401, 23, 20, 0),
+    (0x2201, 24, 21, 0),
+    (0x1C01, 25, 22, 0),
+    (0x1801, 26, 23, 0),
+    (0x1601, 27, 24, 0),
+    (0x1401, 28, 25, 0),
+    (0x1201, 29, 26, 0),
+    (0x1101, 30, 27, 0),
+    (0x0AC1, 31, 28, 0),
+    (0x09C1, 32, 29, 0),
+    (0x08A1, 33, 30, 0),
+    (0x0521, 34, 31, 0),
+    (0x0441, 35, 32, 0),
+    (0x02A1, 36, 33, 0),
+    (0x0221, 37, 34, 0),
+    (0x0141, 38, 35, 0),
+    (0x0111, 39, 36, 0),
+    (0x0085, 40, 37, 0),
+    (0x0049, 41, 38, 0),
+    (0x0025, 42, 39, 0),
+    (0x0015, 43, 40, 0),
+    (0x0009, 44, 41, 0),
+    (0x0005, 45, 42, 0),
+    (0x0001, 45, 43, 0),
+    (0x5601, 46, 46, 0),
 )
 
 
@@ -129,16 +164,21 @@ def box(kind: bytes, body: bytes) -> bytes:
 
 
 def jpx(bits: int, tiles: Sequence[Sequence[bool]], alpha: int) -> bytes:
-    """Return a JP2 file of 1 row of grey with `alpha` (1 opacity, 2 premultiplied), a tile a
-    pixel of `bits`, each sample its lowest where `tiles` says, else its middle: 0 levels,
-    reversible, one code-block of one pass (ITU-T T.800, A, B.10, D; ISO/IEC 15444-1, I.5)."""
+    """Return a JP2 file of 1 row of grey with `alpha`, a tile a pixel of `bits`.
+
+    `alpha` is 1 for opacity, 2 for premultiplied; each sample is its lowest where
+    `tiles` says, else its middle: 0 levels, reversible, one code-block of one pass
+    (ITU-T T.800, A, B.10, D; ISO/IEC 15444-1, I.5).
+    """
     width = len(tiles)
     lowest = MQ()
-    # Significant by context 0, from state 4; negative by context 9, sign XOR 0 (D.3.1, D.3.2).
+    # Significant by context 0, from state 4; negative by context 9, sign XOR 0
+    # (D.3.1, D.3.2).
     lowest.encode(0, 1, 4)
     lowest.encode(9, 1, 0)
     data = lowest.flush()
-    # Included, no missing bit-plane, 1 pass, Lblock 3 bits of length (B.10.2 to B.10.7).
+    # Included, no missing bit-plane, 1 pass, Lblock 3 bits of length
+    # (B.10.2 to B.10.7).
     packet = bytes([0b11100000 | len(data)]) + data
     siz = (38 + 3 * 2).to_bytes(2, "big") + bytes(2)
     for value in (width, 1, 0, 0, 1, 1, 0, 0):
@@ -149,13 +189,15 @@ def jpx(bits: int, tiles: Sequence[Sequence[bool]], alpha: int) -> bytes:
     code += b"\xff\x5c\x00\x04\x20" + bytes([bits << 3])
     for index, lows in enumerate(tiles):
         body = b"".join(packet if low else b"\x00" for low in lows)
-        sot = index.to_bytes(2, "big") + (14 + len(body)).to_bytes(4, "big") + b"\x00\x01"
+        sot = index.to_bytes(2, "big") + (14 + len(body)).to_bytes(4, "big")
+        sot += b"\x00\x01"
         code += b"\xff\x90\x00\x0a" + sot + b"\xff\x93" + body
     code += b"\xff\xd9"
     ihdr = (1).to_bytes(4, "big") + width.to_bytes(4, "big") + b"\x00\x02"
     ihdr += bytes([bits - 1, 7, 0, 0])
     colr = b"\x01\x00\x00" + (17).to_bytes(4, "big")
-    cdef = b"\x00\x02" + b"\x00\x00\x00\x00\x00\x01" + b"\x00\x01" + bytes([0, alpha, 0, 0])
+    cdef = b"\x00\x02" + b"\x00\x00\x00\x00\x00\x01" + b"\x00\x01"
+    cdef += bytes([0, alpha, 0, 0])
     header = box(b"ihdr", ihdr) + box(b"colr", colr) + box(b"cdef", cdef)
     return b"".join(
         (
@@ -168,10 +210,13 @@ def jpx(bits: int, tiles: Sequence[Sequence[bool]], alpha: int) -> bytes:
 
 
 def alpha(mode: int, under: bytes) -> bytes:
-    """Return a page of 1 in drawing `under`, then 32 x 1 JPX grey pixels of 1 bit, by turns
-    white and opaque, then black and transparent, with opacity (`mode` 1) or premultiplied by
-    it (2)."""
-    image = "<< /Type /XObject /Subtype /Image /Width 32 /Height 1 /Filter /JPXDecode "
+    """Return a page of 1 in drawing `under`, then 32 x 1 JPX grey pixels of 1 bit.
+
+    By turns white and opaque, then black and transparent, with opacity (`mode` 1)
+    or premultiplied by it (2).
+    """
+    image = "<< /Type /XObject /Subtype /Image /Width 32 /Height 1 "
+    image += "/Filter /JPXDecode "
     image += f"/SMaskInData {mode} "
     page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Contents 4 0 R "
     return pdf(
