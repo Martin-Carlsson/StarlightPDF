@@ -6,6 +6,7 @@ mod dedup;
 mod objstm;
 mod xref_stream;
 
+#[cfg(feature = "rendering")]
 pub(crate) use compress::RATIO;
 
 use alloc::collections::{BTreeMap, BTreeSet};
