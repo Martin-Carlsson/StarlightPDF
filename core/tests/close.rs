@@ -57,6 +57,7 @@ fn closed_document_fails_every_call() -> Result<(), Box<dyn Error>> {
         code(document.catalog()),
         code(document.dropped_warnings()),
         code(document.encryption()),
+        code(document.has_changes()),
         code(document.info_dictionary()),
         code(document.insert_blank_page(&InsertBlankPageOptions::default())),
         code(document.object(&object)),
@@ -71,6 +72,7 @@ fn closed_document_fails_every_call() -> Result<(), Box<dyn Error>> {
         code(page.add_annotation(None, &AddAnnotationOptions::default())),
         code(page.annotations()),
         code(page.boundary(&BoundaryOptions::default())),
+        code(page.id()),
         code(page.render(&sink, None, &RenderOptions::default())),
         code(page.rotation()),
         code(annotation.info()),
@@ -79,7 +81,7 @@ fn closed_document_fails_every_call() -> Result<(), Box<dyn Error>> {
         code(warnings.next()),
         code(parts.next()),
     ];
-    if count == 2 && codes == [Some(ErrorCode::DocumentClosed); 25] {
+    if count == 2 && codes == [Some(ErrorCode::DocumentClosed); 27] {
         Ok(())
     } else {
         Err(format!("{count} pages, {codes:?}").into())

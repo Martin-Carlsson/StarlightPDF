@@ -1220,6 +1220,24 @@ fn emptied_info_is_left_out() -> Result<(), String> {
     )
 }
 
+/// An info dictionary set where `Info` names another generation of an object in use, here the
+/// page, takes a number of its own: the page stays in its tree (ISO 32000-2:2020, 7.3.10, 14.3.3).
+#[test]
+fn info_set_over_another_generation_keeps_that_object() -> Result<(), String> {
+    let document = open(&corpus("info/info-generation.pdf"))?;
+    let mut options = SetInfoDictionaryOptions::default();
+    options.title = Some(String::from("T"));
+    document
+        .set_info_dictionary(&options)
+        .map_err(|error| failure(&error))?;
+    let file = parse(&save(&document)?)?;
+    let page = first_page(&file)?;
+    ensure(
+        page.get(b"Type".as_slice()) == Some(&name("Page")),
+        "the page left its tree",
+    )
+}
+
 /// A dictionary of tens of thousands of keys, each repeated, saves each key once with its last
 /// value (ISO 32000-2:2020, 7.3.7).
 #[test]
@@ -1447,6 +1465,41 @@ fn split_keeps_links_within_a_part() -> Result<(), String> {
             ]),
         "destination of the second page's GoTo action",
     )
+}
+
+/// With `allow_loss`, a `GoTo` action to a page in another part gives way to its next action,
+/// so no part holds one without its required `D` (ISO 32000-2:2020, 12.6.2, 12.6.4.2 Table 202).
+#[test]
+fn allow_loss_leaves_no_goto_action_without_destination() -> Result<(), String> {
+    /// Whether `value` holds a `GoTo` action without `D`.
+    fn bare(value: &Value) -> bool {
+        match *value {
+            Value::Array(ref items) => items.iter().any(bare),
+            Value::Dictionary(ref entries) => {
+                entries.get(b"S".as_slice()) == Some(&name("GoTo"))
+                    && !entries.contains_key(b"D".as_slice())
+                    || entries.values().any(bare)
+            }
+            Value::Bool(_)
+            | Value::Name(_)
+            | Value::Null
+            | Value::Number(_)
+            | Value::Reference(_)
+            | Value::String(_) => false,
+        }
+    }
+    let mut options = by_pages(1);
+    options.allow_loss = true;
+    let saved = parts("split/outside-actions.pdf", &options)?;
+    ensure(saved.len() == 3, "not three parts")?;
+    for bytes in &saved {
+        let file = parse(bytes)?;
+        ensure(
+            !file.objects.values().any(|object| bare(&object.value)),
+            "a GoTo action without D",
+        )?;
+    }
+    Ok(())
 }
 
 /// Every part carries the output condition, the profile bytes and the shown layer on (ISO

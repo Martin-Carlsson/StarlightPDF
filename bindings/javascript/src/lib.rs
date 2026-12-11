@@ -178,7 +178,7 @@ pub struct Annotation(annotations::Annotation);
 
 #[wasm_bindgen]
 impl Annotation {
-    /// Removes the annotation and its popup from the page.
+    /// Removes the annotation and its popup from the page; a popup or a form field's widget fails `InvalidArgument`.
     ///
     /// # Errors
     ///

@@ -563,14 +563,10 @@ impl Document {
         if !self.overlay.is_changed() {
             return objects.catalog();
         }
-        match Object::Dictionary(self.overlay.trailer(objects)?).take(b"Root") {
-            Some(Object::Reference(root))
-                if matches!(self.overlay.resolve(objects, root)?, Object::Dictionary(_)) =>
-            {
-                Ok(root)
-            }
-            Some(_) | None => Err(objects.malformed()),
-        }
+        self.overlay
+            .catalog(objects)?
+            .0
+            .ok_or_else(|| objects.malformed())
     }
 
     /// Invalidates the document, its clones, pages and annotations: each later call fails with
@@ -669,11 +665,9 @@ impl Document {
 
     /// A new document with no pages.
     ///
-    /// Not implemented: fails with [`ErrorCode::NotImplemented`].
-    ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::InvalidArgument`].
+    /// [`ErrorCode::InvalidArgument`].
     pub fn create(
         policy: Option<&ResourcePolicy>,
         options: &CreateOptions,
@@ -845,18 +839,15 @@ impl Document {
         ))
     }
 
-    /// Whether there are unsaved changes.
-    ///
-    /// Not implemented: fails with [`ErrorCode::NotImplemented`].
+    /// Whether the document differs from its source: an edit, or made by [`Self::create`] or a
+    /// split.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::DocumentClosed`].
+    /// [`ErrorCode::DocumentClosed`].
     pub fn has_changes(&self) -> Result<bool, PdfError> {
-        Err(PdfError::new(
-            ErrorCode::NotImplemented,
-            "Document::has_changes",
-        ))
+        self.overlay.ensure_open("Document::has_changes")?;
+        Ok(self.overlay.is_changed())
     }
 
     /// Reads form values or annotations from FDF, XFDF, XML or JSON.
@@ -906,10 +897,24 @@ impl Document {
         let entry = Object::Dictionary(trailer.clone())
             .take(b"Info")
             .unwrap_or(Object::Null);
-        let id = if let Object::Reference(found) = entry {
-            Some(found)
-        } else {
-            None
+        // Reused only as the dictionary in use under that number (7.3.10).
+        let id = match entry {
+            Object::Reference(found)
+                if self.overlay.generation(objects, found.number)? == Some(found.generation)
+                    && matches!(self.overlay.resolve(objects, found)?, Object::Dictionary(_)) =>
+            {
+                Some(found)
+            }
+            Object::Array(_)
+            | Object::Boolean(_)
+            | Object::Dictionary(_)
+            | Object::Integer(_)
+            | Object::Name(_)
+            | Object::Null
+            | Object::Real(_)
+            | Object::Reference(_)
+            | Object::Stream(..)
+            | Object::String(_) => None,
         };
         let info = match self.overlay.direct(objects, entry)? {
             found @ Object::Dictionary(_) => found,
@@ -989,11 +994,7 @@ impl Document {
         }
         let objects = self.store.objects(INSERT);
         let overlay = &*self.overlay;
-        let trailer = Object::Dictionary(overlay.trailer(objects)?);
-        let Some(Object::Reference(root)) = trailer.take(b"Root") else {
-            return Err(objects.malformed());
-        };
-        let Some(Object::Reference(top)) = overlay.resolve(objects, root)?.take(b"Pages") else {
+        let Some(Object::Reference(top)) = overlay.catalog(objects)?.1.take(b"Pages") else {
             return Err(objects.malformed());
         };
         let node = overlay.resolve(objects, top)?;
@@ -1227,9 +1228,7 @@ impl Document {
         let objects = self.store.objects(COUNT);
         let overlay = &*self.overlay;
         let count = if overlay.is_changed() {
-            let trailer = Object::Dictionary(overlay.trailer(objects)?);
-            let catalog = overlay.entry(objects, &trailer, b"Root")?;
-            let pages = overlay.entry(objects, &catalog, b"Pages")?;
+            let pages = overlay.entry(objects, &overlay.catalog(objects)?.1, b"Pages")?;
             match overlay.entry(objects, &pages, b"Count")? {
                 Object::Integer(found) => Some(found),
                 Object::Array(_)
@@ -1773,11 +1772,11 @@ impl Document {
     /// dictionary, output intents and layers; links between its pages lead to them
     /// (ISO 32000-2:2020, 7.7.3, 8.11.4, 12.3.2, 14.3.3, 14.11.5).
     ///
-    /// Encryption, form fields, a structure tree, bookmarks, attachments, document scripts,
-    /// threads, associated files, any other catalog entry a part neither keeps nor rewrites, and
-    /// a link or a page's or annotation's `GoTo` action to a page in another part fail with
-    /// [`ErrorCode::LossRefused`] unless `allow_loss`, which leaves them out, the action's
-    /// destination only; such a link keeps its appearance. So does an open
+    /// Encryption, form fields, an XFA form, a structure tree, bookmarks, attachments, document
+    /// scripts, threads, associated files, any other catalog entry a part neither keeps nor
+    /// rewrites, and a link or a page's or annotation's `GoTo` action to a page in another part
+    /// fail with [`ErrorCode::LossRefused`] unless `allow_loss`, which leaves them out, such an
+    /// action giving way to its next one; such a link keeps its appearance. So does an open
     /// action other than a destination or a `GoTo` action without a next one; one to a page in
     /// another part is view state, left out. A `count` of 0 and `starts` empty, not
     /// ascending or past the last page fail with [`ErrorCode::InvalidArgument`];
@@ -1947,11 +1946,12 @@ impl Document {
         self.overlay.ensure_open(VERSION)?;
         let objects = self.store.objects(VERSION);
         let header = objects.version();
-        let trailer = Object::Dictionary(self.overlay.trailer(objects)?);
-        let Some(Object::Reference(root)) = trailer.take(b"Root") else {
-            return Ok(header);
+        // A file without a catalog opens; its header tells.
+        let catalog = match self.overlay.catalog(objects) {
+            Ok(found) => found.1,
+            Err(error) if error.code() == ErrorCode::Malformed => return Ok(header),
+            Err(error) => return Err(error),
         };
-        let catalog = self.overlay.resolve(objects, root)?;
         let named = match self.overlay.entry(objects, &catalog, b"Version")? {
             Object::Name(name) => match *name.as_slice() {
                 [major @ (b'1' | b'2'), b'.', minor @ b'0'..=b'9'] => Some(Version {
@@ -2100,7 +2100,8 @@ impl Parts {
 }
 
 /// The page tree nodes from `top` down to the one a page inserted before the page at `index`, or
-/// after the last, goes into, and its place among that node's kids (ISO 32000-2:2020, 7.7.3.2).
+/// after the last, goes into, and its place among that node's kids, found as
+/// [`Document::page`] finds the page (ISO 32000-2:2020, 7.7.3.2).
 fn place(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -2110,40 +2111,16 @@ fn place(
     if index == page::count(objects, overlay, &top.1)? {
         return last(objects, overlay, vec![top]);
     }
-    let mut path = vec![top];
-    let mut left = index;
-    'descend: loop {
-        if path.len() > usize::try_from(objects.depth_limit()).unwrap_or(usize::MAX) {
-            return Err(PdfError::new(ErrorCode::LimitExceeded, objects.operation()));
-        }
-        let node = path.last().map_or(Object::Null, |entry| entry.1.clone());
-        let Object::Array(kids) = overlay.entry(objects, &node, b"Kids")? else {
-            return Err(objects.malformed());
-        };
-        let length = kids.len();
-        for (position, kid) in kids.into_iter().enumerate() {
-            let Object::Reference(id) = kid else {
-                return Err(objects.malformed());
-            };
-            let child = overlay.resolve(objects, id)?;
-            let pages = page::count(objects, overlay, &child)?;
-            if left < pages {
-                if child.get(b"Kids").is_none() {
-                    return Ok((path, position));
-                }
-                if path.iter().any(|entry| entry.0 == id) {
-                    return Err(objects.malformed());
-                }
-                path.push((id, child));
-                continue 'descend;
-            }
-            left = left.saturating_sub(pages);
-        }
-        if left > 0 {
-            return Err(objects.malformed());
-        }
-        return Ok((path, length));
+    let (_, ids, stops) = page::descend(objects, overlay, index)?;
+    if ids.first() != Some(&top.0) {
+        return Err(objects.malformed());
     }
+    let position = stops.last().ok_or_else(|| objects.malformed())?.index();
+    let mut path = vec![top];
+    for id in ids.into_iter().skip(1) {
+        path.push((id, overlay.resolve(objects, id)?));
+    }
+    Ok((path, position))
 }
 
 /// Whether page `id` has a redaction mark among its annotations (ISO 32000-2:2020, 12.5.6.23).
