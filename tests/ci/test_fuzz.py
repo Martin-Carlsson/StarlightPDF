@@ -1,7 +1,8 @@
 """Runs `sh ci/fuzz.sh AREA` in a git repository whose `main` holds a corpus.
 
-A `cargo` stub replays each seed as libFuzzer does, taking the milliseconds the
-seed's content names, and prints the arguments of a fuzzing run.
+A `cargo` stub runs each seed as libFuzzer does, taking the milliseconds the
+seed's content names, or crashing on one that reads `crash`, and prints the
+arguments of a fuzzing run.
 """
 
 import os
@@ -22,7 +23,8 @@ ENV = {
     "GIT_COMMITTER_EMAIL": "t@example.invalid",
 }
 ENV.pop("BASE", None)
-# libFuzzer's lines when given files, per seed; fuzzing runs print their arguments.
+# libFuzzer's lines when given files, per seed; a fuzzing run loads the seeds in
+# its directories, reporting one of 5 s or more, then prints its arguments.
 CARGO = """#!/bin/sh
 case " $* " in
   *" fuzz run "*) ;;
@@ -32,13 +34,29 @@ while [ "$1" != run ]; do shift; done
 shift 2
 for arg in "$@"; do
   case ${arg} in
-    -runs=*) echo "Fuzzing: $*" >&2 && exit 0 ;;
+    -runs=*)
+      for dir in "$@"; do
+        [ "${dir}" = -- ] && break
+        [ -d "${dir}" ] || continue
+        for file in $(find "${dir}" -type f); do
+          ms=$(cat "${file}")
+          [ "${ms}" = crash ] && echo "==1== ERROR: libFuzzer: deadly signal" >&2 && exit 1
+          [ "${ms}" -lt 5000 ] || echo "Slowest unit: 5 s:" >&2
+        done
+      done
+      echo "#3 INITED" >&2
+      echo "Fuzzing: $*" >&2
+      exit 0
+      ;;
   esac
 done
 for arg in "$@"; do
   [ "${arg}" = -- ] && break
   echo "Running: ${arg}" >&2
-  echo "Executed ${arg} in $(cat "${arg}") ms" >&2
+  ms=$(cat "${arg}")
+  [ "${ms}" = crash ] && echo "==1== ERROR: libFuzzer: deadly signal" >&2 && exit 1
+  [ "${ms}" -le 5000 ] || { echo "==1== ERROR: libFuzzer: timeout after 5 seconds" >&2; exit 1; }
+  echo "Executed ${arg} in ${ms} ms" >&2
 done
 """
 # Run in the repository: main, pushed to $REMOTE if origin, then branch work.
@@ -61,7 +79,7 @@ MAIN = {
     "tests/corpus/alpha/slow": "1600",
     "tests/corpus/beta/edited": "412",
 }
-TABLE = "# os: linux\narea all target 10\n"
+TABLE = "# os: linux\narea * target 10\n"
 BINS = '[package]\nname = "fuzzing"\n\n[[bin]]\nname = "target"\npath = "t.rs"\n'
 
 
@@ -145,20 +163,35 @@ def fuzzing_runs(out: str) -> list[str]:
 
 
 class Fuzz(unittest.TestCase):
-    """Replay times per seed and the 1 s limit on new or changed corpus files."""
+    """Seeds run once, the 1 s limit on new or changed corpus files and the 5 s on all."""
 
     def assert_named(self, out: str, name: str, ms: str) -> None:
         """Assert some line of `out` names corpus file `name` and `ms`."""
         lines = out.splitlines()
         self.assertTrue(any(name in line and ms in line for line in lines), out)
 
-    def test_replay_prints_each_seed_time(self) -> None:
-        """Each seed's replay time is printed; an unchanged file may exceed 1 s."""
-        code, out, corpus = fuzz({"tests/corpus/gamma/added": "905"})
+    def test_new_seeds_replay_alone(self) -> None:
+        """Only new or changed seeds run alone, each named with its time.
+
+        Every seed, an unchanged one past 1 s too, runs once in the fuzzing run.
+        """
+        code, out, _ = fuzz({"tests/corpus/gamma/added": "905"})
         self.assertEqual(code, 0, out)
-        for name, ms in corpus.items():
-            with self.subTest(name):
-                self.assert_named(out, name, ms)
+        self.assert_named(out, "tests/corpus/gamma/added", "905")
+        alone = [line for line in out.splitlines() if line.endswith(" ms")]
+        self.assertEqual(1, len(alone), out)
+
+    def test_failing_seed_named(self) -> None:
+        """A seed that fails, or takes 5 s, in the fuzzing run fails it, named."""
+        cases = {
+            "crashes": ("tests/corpus/alpha/kept", "crash"),
+            "slow": ("tests/corpus/alpha/kept", "5400"),
+        }
+        for case, (name, ms) in cases.items():
+            with self.subTest(case):
+                code, out, _ = fuzz({name: ms})
+                self.assertNotEqual(code, 0, out)
+                self.assertIn(f"seed {name}", out)
 
     def test_slow_new_or_changed_file_fails(self) -> None:
         """A new or changed file replaying over 1 s fails, naming it and its time."""
@@ -208,7 +241,7 @@ class Fuzz(unittest.TestCase):
         cases = {
             "target in no area": {"fuzz/Cargo.toml": extra},
             "area runs no target": {
-                "ci/fuzz-areas.txt": f"{TABLE}other all missing 5\n"
+                "ci/fuzz-areas.txt": f"{TABLE}other * missing 5\n"
             },
         }
         for case, files in cases.items():
@@ -222,10 +255,25 @@ class Fuzz(unittest.TestCase):
         code, out, _ = fuzz({}, area="nowhere")
         self.assertNotEqual(code, 0, out)
         # Three files: shard 4, every fourth by size from the fourth, has none.
-        shard = {"ci/fuzz-areas.txt": "# os: linux\narea save-4 target 10\n"}
+        shard = {"ci/fuzz-areas.txt": "# os: linux\narea *:4/4 target 10\n"}
         code, out, _ = fuzz(shard)
         self.assertNotEqual(code, 0, out)
         self.assertIn("no seeds", out)
+
+    def test_seeds_by_glob_and_shard(self) -> None:
+        """A row's globs and shard choose its seeds, by size."""
+        rows = {
+            "beta/*,*/kept": ["alpha/kept", "beta/edited"],
+            # By size: kept 2, edited 3, slow 4 bytes; shard 2 of 2 has the second.
+            "*:2/2": ["beta/edited"],
+        }
+        for seeds, names in rows.items():
+            with self.subTest(seeds):
+                table = {"ci/fuzz-areas.txt": f"# os: linux\narea {seeds} target 10\n"}
+                code, out, _ = fuzz(table)
+                self.assertEqual(code, 0, out)
+                (run,) = fuzzing_runs(out)
+                self.assertIn(f"-runs={len(names) + 10}", run)
 
 
 if __name__ == "__main__":

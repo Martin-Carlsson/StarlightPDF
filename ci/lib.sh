@@ -23,6 +23,31 @@ need() {
   exit 1
 }
 
+# Prints each line of stdin, "SIZE PATH" with PATH under tests/corpus, whose path a glob of seed set $1 of
+# ci/fuzz-areas.txt matches.
+seeded() {
+  awk -v set="${1%:*}" '
+    BEGIN {
+      n = split(set, globs, ",")
+      # Each glob as an anchored regular expression.
+      for (i = 1; i <= n; i++) {
+        re = "^"
+        for (j = 1; j <= length(globs[i]); j++) {
+          c = substr(globs[i], j, 1)
+          if (c == "*") re = re ".*"
+          else if (index("\\^$.[]|()+?{}", c)) re = re "\\" c
+          else re = re c
+        }
+        globs[i] = re "$"
+      }
+    }
+    {
+      path = $0
+      sub(/^[0-9]+ /, "", path)
+      for (i = 1; i <= n; i++) if (path ~ globs[i]) { print; next }
+    }'
+}
+
 # Fails unless Node.js is 24 or newer.
 need_node_24() {
   node -e 'if (parseInt(process.versions.node, 10) < 24) process.exit(1)' || {

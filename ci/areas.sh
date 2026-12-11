@@ -2,6 +2,8 @@
 # Changed paths on stdin, one per line; prints the areas to run, sorted.
 set -eu
 cd "$(dirname "$0")/.."
+# shellcheck source=ci/lib.sh
+. ci/lib.sh
 tmp=$(mktemp -d)
 trap 'rm -rf "${tmp}"' EXIT
 
@@ -20,12 +22,13 @@ select_every() {
   fi
   selected=${selected}$(cat "${tmp}/every")${nl}
 }
-# Selects the fuzz areas seeded by seed sets $1 and on of ci/fuzz-areas.txt, or by any for '*'.
+# Selects every fuzz area of ci/fuzz-areas.txt.
 select_fuzz() {
-  awk -v sets=" $* " '!/^#/ && NF && (sets == " * " || index(sets, " " $2 " ")) { print $1 }' ci/fuzz-areas.txt \
-    >"${tmp}/fuzz"
+  awk '!/^#/ && NF { print $1 }' ci/fuzz-areas.txt >"${tmp}/fuzz"
   selected=${selected}$(cat "${tmp}/fuzz")${nl}
 }
+# Corpus files changed, "0 PATH" under tests/corpus, for the fuzz areas they seed.
+: >"${tmp}/corpus"
 while IFS= read -r path || [ -n "${path}" ]; do
   select_areas licenses
   case ${path} in
@@ -70,11 +73,11 @@ while IFS= read -r path || [ -n "${path}" ]; do
     ci/mypy.sh) select_areas corpus python ;;
     ci/shellcheck.sh) select_areas shell workflows ;;
     ci/fuzz.sh)
-      select_fuzz '*'
+      select_fuzz
       select_areas ci-fuzz
       ;;
     ci/fuzz-areas.txt)
-      select_fuzz '*'
+      select_fuzz
       select_areas ci-areas
       ;;
     ci/lints.sh) select_areas core fuzz javascript memory python ;;
@@ -99,7 +102,7 @@ while IFS= read -r path || [ -n "${path}" ]; do
     Cargo.lock)
       select_areas advisories audits ci-dependencies core memory memory-pages dependencies dependency-licenses \
         javascript javascript-main-thread javascript-node javascript-worker python website
-      select_fuzz '*'
+      select_fuzz
       ;;
     deny.toml) select_areas advisories dependencies dependency-licenses website-dependencies ;;
     supply-chain/*) select_areas audits ;;
@@ -111,43 +114,39 @@ while IFS= read -r path || [ -n "${path}" ]; do
     bindings/python/*) select_areas python ;;
     LICENSE) select_areas javascript javascript-main-thread javascript-node javascript-worker python website ;;
     tests/ci/* | tests/corpus-generators/*) ;;
-    # Render PDFs seed only the whole corpus; its images also the file targets.
-    tests/corpus/render/*.png | tests/corpus/render/*.jpg)
-      select_areas core memory memory-pages javascript javascript-main-thread javascript-node javascript-worker python
-      select_fuzz all files files-no-optimize
-      ;;
-    tests/corpus/render/*)
-      select_areas core memory memory-pages javascript javascript-main-thread javascript-node javascript-worker python
-      select_fuzz all
-      ;;
     core/tests/conformance/inflate.rs) select_areas core fuzz fuzz-redact ;;
     core/tests/*) select_areas core ;;
     tests/memory/*) select_areas memory memory-pages ;;
     core/*)
       select_areas core memory memory-pages javascript javascript-main-thread javascript-node javascript-worker python \
         website
-      select_fuzz '*'
+      select_fuzz
       ;;
     tests/corpus/*)
       select_areas core memory memory-pages javascript javascript-main-thread javascript-node javascript-worker python
-      select_fuzz '*'
+      printf '0 %s\n' "${path#tests/corpus/}" >>"${tmp}/corpus"
       ;;
     .cargo/*)
       select_areas audits core memory memory-pages dependency-licenses javascript javascript-main-thread \
         javascript-node javascript-worker python website
-      select_fuzz '*'
+      select_fuzz
       ;;
     tests/* | ci/*)
       select_areas core memory memory-pages javascript javascript-main-thread javascript-node javascript-worker python
       ;;
-    fuzz/*) select_fuzz '*' ;;
+    fuzz/*) select_fuzz ;;
     */*) ;;
     *.toml)
       select_areas core memory memory-pages javascript javascript-main-thread javascript-node javascript-worker python \
         website
-      select_fuzz '*'
+      select_fuzz
       ;;
     *) ;;
   esac
 done
+awk '!/^#/ && NF { print $1, $2 }' ci/fuzz-areas.txt >"${tmp}/sets"
+while read -r a seeds; do
+  seeded "${seeds}" <"${tmp}/corpus" >"${tmp}/held"
+  if [ -s "${tmp}/held" ]; then select_areas "${a}"; fi
+done <"${tmp}/sets"
 printf '%s' "${selected}" | awk 'NF' | LC_ALL=C sort -u

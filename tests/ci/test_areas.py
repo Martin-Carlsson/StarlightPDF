@@ -28,6 +28,16 @@ FUZZ = {
     "fuzz-shading",
     "fuzz-structure",
 }
+# Fuzz areas whose seeds are every PDF of the corpus.
+PDF_FUZZ = {
+    "fuzz-redact",
+    "fuzz-render",
+    "fuzz-save",
+    "fuzz-save-2",
+    "fuzz-save-3",
+    "fuzz-save-4",
+    "fuzz-structure",
+}
 JAVASCRIPT = {
     "javascript",
     "javascript-main-thread",
@@ -130,26 +140,18 @@ class AreasTest(unittest.TestCase):
             "ci/dependencies.sh": {"ci-dependencies", "dependencies", "licenses"},
             "ci/workflows.sh": {"ci-workflows", "licenses", "workflows"},
             ".claude-plugin/marketplace.json": {"licenses", "mods"},
-            "tests/corpus/fonts/new.pdf": {"core", "corpus", *FUZZ, "licenses"},
+            "tests/corpus/fonts/new.pdf": {"core", "corpus", *PDF_FUZZ, "licenses"},
             "tests/corpus/header/empty.pdf": {
                 "core",
                 "memory",
                 "memory-pages",
-                *FUZZ,
+                *PDF_FUZZ,
+                "fuzz-files",
                 *JAVASCRIPT,
                 "python",
                 "licenses",
             },
-            "tests/corpus/render/dct-baseline.jpg": {
-                "fuzz",
-                "fuzz-files",
-                "fuzz-fonts",
-                "fuzz-redact",
-                "fuzz-render",
-                "fuzz-shading",
-                "fuzz-structure",
-                "licenses",
-            },
+            "tests/corpus/render/dct-baseline.jpg": {"fuzz", "fuzz-files", "licenses"},
             "tests/conformance/open.tsv": {"core", *JAVASCRIPT, "python", "licenses"},
             "tests/corpus/optimize/gray-fn-domain-defect.pdf": {"core", "corpus"},
             "tests/corpus/optimize/gray-mesh-bits.pdf": {"core", "corpus"},
@@ -277,20 +279,18 @@ class AreasTest(unittest.TestCase):
         others = (p for p in paths if p not in own and not p.startswith("ci/check/"))
         self.assertEqual(self.accepted(), areas(*others))
 
-    def test_render_corpus_skips_file_fuzzing(self) -> None:
-        """A render PDF selects fuzz-render, not the file targets it does not seed."""
-        render = areas("tests/corpus/render/text-cff.pdf")
-        corpus = {"fuzz", "fuzz-fonts", "fuzz-redact", "fuzz-render", "fuzz-shading"}
-        self.assertLessEqual({*corpus, "licenses"}, render)
-        files = {
-            "fuzz-files",
-            "fuzz-structure",
-            "fuzz-save",
-            "fuzz-save-2",
-            "fuzz-save-3",
-            "fuzz-save-4",
+    def test_corpus_file_selects_the_fuzz_areas_it_seeds(self) -> None:
+        """A corpus file selects the fuzz areas whose seeds hold it, and only those."""
+        cases = {
+            "tests/corpus/render/text-cff.pdf": PDF_FUZZ,
+            "tests/corpus/render/cmap.txt": {"fuzz"},
+            "tests/corpus/render/shading-coons.bin": {"fuzz-shading"},
+            "tests/corpus/render/font-truetype.ttf": {"fuzz-fonts"},
+            "tests/corpus/.gitattributes": set(),
         }
-        self.assertEqual(set(), files & render)
+        for path, expected in cases.items():
+            with self.subTest(path=path):
+                self.assertEqual(expected, FUZZ & areas(path))
 
     def test_licenses_alone(self) -> None:
         """Prose selects only licenses."""

@@ -16,6 +16,7 @@ import fn
 import malformed
 import mesh
 import redact
+import seeds
 import xref
 
 
@@ -37,6 +38,7 @@ def main() -> None:
         malformed.files(),
         mesh.files(),
         redact.files(),
+        seeds.files(),
         xref.files(),
     ):
         for name, data in family.items():
