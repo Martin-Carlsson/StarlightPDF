@@ -13,6 +13,8 @@ import content
 import document
 import fallback
 import fn
+import gray
+import images
 import malformed
 import masks
 import mesh
@@ -37,6 +39,8 @@ def main() -> None:
         document.files(),
         fallback.files(),
         fn.files(),
+        gray.files(),
+        images.files(),
         malformed.files(),
         masks.files(),
         mesh.files(),

@@ -3,6 +3,7 @@
 //! 7.10.4, 8.7.4.5).
 
 use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::rc::{Rc, Weak};
 use alloc::sync::Arc;
 use core::cell::{Cell, RefCell};
 use core::mem::take;
@@ -13,12 +14,14 @@ use crate::document::Optimization;
 use crate::objects::ObjectId;
 use crate::overlay::{Data, Dictionary, Object};
 use crate::predictor::MAX_COLUMNS;
+use crate::render::allocate;
 use crate::render::colour::{self, CalRgb, Intent, Space, Spaces};
 use crate::render::data::{self, Resolved, Scope};
 use crate::render::fixed::{Fixed, byte, quotient, saturated};
 use crate::render::function::calculator::{STACK, token};
 use crate::render::function::{self, Function, VALUES, elementary};
 use crate::render::job::{Job, work_limit};
+use crate::render::lent::Yield;
 use crate::render::optimize::gray::{
     Behind, GRAY, Resources, background, chain_end, content_bytes, defaulted, drawn_on, grey, rank,
     readable, real, standing,
@@ -26,7 +29,7 @@ use crate::render::optimize::gray::{
 use crate::render::optimize::resample::deflated;
 use crate::render::optimize::{counted, kept};
 use crate::render::shading::{RAMP_LAST, fits, mesh_decode, ramp_input, widths};
-use crate::store::{CACHES, Objects};
+use crate::store::{Bounds, CACHES, Objects};
 use crate::writer::{ADDED, OBJECT, Rewrite, digest, digits, highest_first, since, size, unmade};
 use crate::{ErrorCode, PdfError};
 
@@ -57,6 +60,10 @@ const ROUNDING: i64 = 1 << 16;
 /// The bytes a slot of the list of objects written once takes: the boxes of its bytes and of its
 /// streams' data (the 64-bit size).
 const SLOT: u64 = 32;
+
+/// The most bytes a read holds of a calculator's source beside what it keeps: 64 KiB, grown to
+/// twice as it is read (7.10.5).
+const SOURCE: u64 = 0x2_0000;
 
 /// The fewest steps of the last place written a domain takes (7.3.3).
 const STEPS: i128 = 10_000;
@@ -128,6 +135,7 @@ type Packed = (Box<[u8]>, Box<[Data]>);
 
 /// How a space's colours turn grey where a program tells it: `DeviceRGB` or `DeviceCMYK` that no
 /// default space stands for, or `CalRGB` (8.6.4.3, 8.6.4.4, 8.6.5.3).
+#[derive(Clone, PartialEq, Eq)]
 pub(super) enum Greying {
     /// `CalRGB`, as [`colour::calibration`] reads it.
     Calibrated(CalRgb),
@@ -151,8 +159,45 @@ type Spare = Option<(Vec<u16>, usize)>;
 type Tones = ([u32; 2], Vec<u16>);
 
 /// The work a save has left to check costly programs in `DeviceCMYK` that may fail and to convert
-/// the colours of meshes: [`CHECKING`] at first, shared by every shading of the save.
-pub(super) struct Checks(Cell<u64>);
+/// the colours of meshes: [`CHECKING`] at first, shared by every shading of the save; and what
+/// [`Kept`] keeps.
+pub(super) struct Checks {
+    /// What is kept.
+    kept: Rc<Kept>,
+    /// The work left.
+    left: Cell<u64>,
+}
+
+/// The function and grey program read last, each holding no reference and of no stream decoded
+/// through a filter, read again without the reading where room allows, its work charged again;
+/// counted as what the save's changes hold, and given way to any job of the save short of room
+/// where [`Checks::joined`] tells the save so.
+#[derive(Default)]
+struct Kept {
+    /// What the save keeps beside it for reuse, which gives way with it.
+    beside: Option<Weak<dyn Yield>>,
+    /// The bytes counted.
+    counted: Cell<u64>,
+    /// The grey program made last, as [`Programmed`] tells.
+    program: RefCell<Option<Programmed>>,
+    /// The function read last, as [`Read`] tells.
+    read: RefCell<Option<Read>>,
+}
+
+/// The work a read took and the room it asks at most: the bytes it keeps, and what it holds
+/// beside them as it reads, as far as told.
+type Again = (u64, u64);
+
+/// A function holding no reference, by the id it was reached by, read, as [`Again`] tells.
+type Read = (ObjectId, Rc<Function>, Again);
+
+/// The grey program [`programmed`] made of the function of an id, holding no reference, as
+/// `Greying` greys it, read as [`holds`] reads it, each as [`Again`] tells.
+type Programmed = (
+    (ObjectId, Greying),
+    Option<(Program, Rc<Function>, Again)>,
+    Again,
+);
 
 /// [`Checks`], as a check takes it.
 type Checking<'checks> = &'checks Checks;
@@ -186,14 +231,203 @@ pub(super) struct Packing {
 
 impl Default for Checks {
     fn default() -> Self {
-        Self(Cell::new(CHECKING))
+        Self {
+            kept: Rc::default(),
+            left: Cell::new(CHECKING),
+        }
+    }
+}
+
+impl Kept {
+    /// Counts `bytes` as what it holds, in `objects`.
+    fn count(&self, objects: Objects<'_>, bytes: u64) {
+        let before = self.counted.replace(bytes);
+        if let Some(bounds) = objects.bounds() {
+            let held = bounds.holding.get().saturating_sub(before);
+            bounds.set_holding(held.saturating_add(bytes));
+        }
+    }
+
+    /// Recounts what it holds in `objects`: where past the decoded limit beside what the save's
+    /// changes hold, or where not joined, the grey program gives way, then the function.
+    fn recount(&self, objects: Objects<'_>) {
+        let (Ok(mut read), Ok(mut program)) =
+            (self.read.try_borrow_mut(), self.program.try_borrow_mut())
+        else {
+            return;
+        };
+        let beside = objects.holding().saturating_sub(self.counted.get());
+        // None where no job of the save can have it give way.
+        let room = if self.beside.is_some() {
+            objects.decoded_limit().saturating_sub(beside)
+        } else {
+            0
+        };
+        let weight = |function: Option<&Read>, made: Option<&Programmed>| {
+            let one = function.map_or(0, |found| found.1.bytes());
+            let other = made.and_then(|found| found.1.as_ref()).map_or(0, |found| {
+                streamed(&found.0.0).saturating_add(found.1.bytes())
+            });
+            one.saturating_add(other)
+        };
+        if weight(read.as_ref(), program.as_ref()) > room {
+            *program = None;
+        }
+        if weight(read.as_ref(), program.as_ref()) > room {
+            *read = None;
+        }
+        self.count(objects, weight(read.as_ref(), program.as_ref()));
+    }
+
+    /// Asks in `job` the room `again` tells of a read beside all held, then charges its work:
+    /// none where short of either.
+    fn reused(job: &Job<'_>, (work, room): Again) -> Result<bool, PdfError> {
+        if job.work.get() < work {
+            // The work left would stop a read part way: read, as it stops.
+            return Ok(false);
+        }
+        match job.fits(room) {
+            Ok(()) => {
+                job.spend(work)?;
+                Ok(true)
+            }
+            Err(error) if error.code() == ErrorCode::LimitExceeded => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+impl Yield for Kept {
+    fn give_way(&self, job: &Job<'_>) {
+        if let Some(beside) = self.beside.as_ref().and_then(Weak::upgrade) {
+            beside.give_way(job);
+        }
+        if let (Ok(mut read), Ok(mut program)) =
+            (self.read.try_borrow_mut(), self.program.try_borrow_mut())
+        {
+            *read = None;
+            *program = None;
+            self.count(job.objects, 0);
+        }
     }
 }
 
 impl Checks {
     /// Whether `work` is within what it has left.
     pub(super) const fn holds(&self, work: u64) -> bool {
-        work <= self.0.get()
+        work <= self.left.get()
+    }
+
+    /// Ones whose kept function and program give way, with what the save keeps beside, `beside`,
+    /// to any job of the save of `bounds` short of room.
+    pub(super) fn joined(bounds: &Bounds, beside: Weak<dyn Yield>) -> Self {
+        let kept = Rc::new(Kept {
+            beside: Some(beside),
+            ..Kept::default()
+        });
+        let weak: Weak<Kept> = Rc::downgrade(&kept);
+        let reused: Weak<dyn Yield> = weak;
+        *bounds.reused.borrow_mut() = Some(reused);
+        Self {
+            kept,
+            left: Cell::new(CHECKING),
+        }
+    }
+
+    /// [`programmed`] of `function` as `greying` greys it, in `job`.
+    fn programmed(
+        &self,
+        job: &Job<'_>,
+        function: &Resolved,
+        greying: &Greying,
+    ) -> Result<Option<Program>, PdfError> {
+        let Some(id) = function.id().filter(|_| plain(function.value())) else {
+            return Ok(programmed(job, function, greying)?.map(|found| found.0));
+        };
+        let known = self
+            .kept
+            .program
+            .borrow()
+            .as_ref()
+            .filter(|found| found.0.0 == id && found.0.1 == *greying)
+            .map(|found| (found.1.as_ref().map(|made| made.0.clone()), found.2));
+        if let Some((program, again)) = known
+            && Kept::reused(job, again)?
+        {
+            return Ok(program);
+        }
+        let before = job.work.get();
+        let found = programmed(job, function, greying)?;
+        let work = before.saturating_sub(job.work.get());
+        let program = found.as_ref().map(|made| made.0.clone());
+        // Its source and the program, each with its entries and as read, and the program read.
+        let room = found.as_ref().map_or(0, |made| {
+            let source = size(made.0.1).saturating_mul(2);
+            let read = streamed(&made.0.0).saturating_mul(2);
+            let entries = data::size(function.value()).saturating_add(data::size(&made.0.0));
+            source
+                .saturating_add(read)
+                .saturating_add(entries)
+                .saturating_add(made.1.bytes())
+        });
+        let entry = ((id, greying.clone()), found, (work, room));
+        if let Ok(mut slot) = self.kept.program.try_borrow_mut() {
+            *slot = Some(entry);
+        }
+        self.kept.recount(job.objects);
+        Ok(program)
+    }
+
+    /// [`Function::read`] of `function` in `job`.
+    fn read(&self, job: &Job<'_>, function: &Resolved) -> Result<Rc<Function>, PdfError> {
+        let Some(id) = function.id().filter(|_| plain(function.value())) else {
+            return Function::read(job, function);
+        };
+        let known = self
+            .kept
+            .read
+            .borrow()
+            .as_ref()
+            .filter(|found| found.0 == id)
+            .map(|found| (Rc::clone(&found.1), found.2));
+        if let Some((read, again)) = known
+            && Kept::reused(job, again)?
+        {
+            return Ok(read);
+        }
+        let before = job.work.get();
+        let read = Function::read(job, function)?;
+        let work = before.saturating_sub(job.work.get());
+        // What it keeps, as read, its entries and a calculator's source, the most read.
+        let room = read
+            .bytes()
+            .saturating_mul(2)
+            .saturating_add(data::size(function.value()))
+            .saturating_add(SOURCE);
+        if let Ok(mut slot) = self.kept.read.try_borrow_mut() {
+            *slot = Some((id, Rc::clone(&read), (work, room)));
+        }
+        self.kept.recount(job.objects);
+        Ok(read)
+    }
+
+    /// `made` read as [`holds`] reads it in `job`: where it is the grey program made last, as
+    /// read then.
+    fn reread(&self, job: &Job<'_>, made: &Object) -> Result<Rc<Function>, PdfError> {
+        let known = self
+            .kept
+            .program
+            .borrow()
+            .as_ref()
+            .and_then(|found| found.1.as_ref())
+            .filter(|found| same(&found.0.0, made))
+            .map(|found| (Rc::clone(&found.1), found.2));
+        if let Some((read, again)) = known
+            && Kept::reused(job, again)?
+        {
+            return Ok(read);
+        }
+        read(job, made)
     }
 }
 
@@ -572,7 +806,7 @@ pub(super) fn shading(
 /// its data laid out as it reads it (8.6.6.4, 8.7.4.5).
 pub(super) fn paints(
     job: &Job<'_>,
-    (spaces, resources): (&mut Spaces, &Resources),
+    (spaces, resources, checks): (&mut Spaces, &Resources, &Checks),
     owner: &Object,
 ) -> Result<bool, PdfError> {
     let kind = match *data::entry(job, owner, b"ShadingType")?.value() {
@@ -609,7 +843,7 @@ pub(super) fn paints(
         return Ok(kind > 3);
     }
     let inputs = if kind == 1 { 2 } else { 1 };
-    Ok(kept(Function::read(job, &function))?.is_some_and(|read| fits(&read, inputs, &space)))
+    Ok(kept(checks.read(job, &function))?.is_some_and(|read| fits(&read, inputs, &space)))
 }
 
 /// Whether the shading `entries`, drawn with `resources` and `intent`, stays as it is, its checks
@@ -828,7 +1062,7 @@ fn flated(flate: bool, mut entries: Dictionary, bytes: &Arc<[u8]>) -> Object {
         listed.push((b"Columns".to_vec(), Object::Integer(count)));
         let parameters = Object::Dictionary(listed);
         let mut text = String::new();
-        parameters.clone().syntax(&mut text);
+        parameters.syntax(&mut text);
         // `/DecodeParms ` and the dictionary.
         let beside = size(text.len()).saturating_add(13);
         if let Some(coded) = deflated(&row)
@@ -953,7 +1187,8 @@ fn fewest(
     // Written in full, so that its samples lie at the ramp's points.
     let span = Object::Array(ordered(low, high).map(|end| number(end, PLACES)).to_vec());
     let ramped = eights(span.clone(), &rising);
-    let bound = written(&ramped, packing).min(most.unwrap_or(u64::MAX));
+    let eight = written(&ramped, packing);
+    let bound = eight.min(most.unwrap_or(u64::MAX));
     for power in 0..=RAMP_LAST.ilog2() {
         let pieces = 1_i64 << power;
         let tones = (0..=pieces).map(|index| between(&rising, index, pieces));
@@ -962,11 +1197,11 @@ fn fewest(
         if written(&made, packing) >= bound {
             break;
         }
-        if kept(holds(job, &made, points(given, greys)))? == Some(true) {
+        if kept(holds((job, None), &made, points(given, greys)))? == Some(true) {
             return Ok(Some((made, false)));
         }
     }
-    if most.is_some_and(|other| written(&ramped, packing) >= other) {
+    if most.is_some_and(|other| eight >= other) {
         return Ok(None);
     }
     // Each 8-bit sample in 16 bits: a domain too narrow mixes neighbours read back.
@@ -974,7 +1209,7 @@ fn fewest(
         .iter()
         .map(|&tone| u16::from(byte(tone)).saturating_mul(0x101))
         .collect();
-    if kept(holds(job, &ramped, points(given, &own)))? == Some(true) {
+    if kept(holds((job, None), &ramped, points(given, &own)))? == Some(true) {
         return Ok(Some((ramped, false)));
     }
     // With the shading's `Domain` [0 1] too, each sample lies at its ramp point (8.7.4.5.3,
@@ -993,7 +1228,7 @@ pub(super) fn fitted(
     job: &Job<'_>,
     (given, greys): ([Fixed; 2], &[u16]),
     packing: Packing,
-) -> Result<Object, PdfError> {
+) -> Result<Option<Object>, PdfError> {
     let [low, high] = given;
     let ends = if high < low {
         [greys.last(), greys.first()]
@@ -1002,25 +1237,56 @@ pub(super) fn fitted(
     }
     .map(|found| found.copied().unwrap_or_default());
     let line = exponential(ordered(low, high), ends, Object::Integer(1));
-    let mut tried: Vec<(u64, Object)> = line
+    let tried: Vec<(Object, bool)> = line
         .into_iter()
         .chain(lined(given, greys))
-        .map(|made| (written(&made, packing), made))
+        .map(|made| (made, false))
         .collect();
-    tried.sort_by_key(|pair| pair.0);
-    let mut chosen = None;
-    for (bytes, made) in tried {
-        // One the room or work left cannot check is not taken.
-        if kept(holds(job, &made, points(given, greys)))? == Some(true) {
-            chosen = Some((bytes, made));
+    let [chosen, _] = smallest((job, None), (given, greys), &tried, (packing, false))?;
+    let most = chosen.map(|pair| pair.0);
+    let fewer = fewest(job, (given, greys), (most, false), packing)?;
+    let found = || {
+        let (_, index) = chosen?;
+        tried.into_iter().nth(index).map(|pair| pair.0)
+    };
+    Ok(fewer.map(|pair| pair.0).or_else(found))
+}
+
+/// Of `tried`, each with whether alike for each shading sharing its function, the smallest written
+/// as `packing` tells that holds at the renderer's ramp points over `given`, `greys` the greys
+/// there, and, where `shared`, the smallest alike that does: each its bytes and index.
+fn smallest(
+    (job, checks): (&Job<'_>, Option<&Checks>),
+    (given, greys): ([Fixed; 2], &[u16]),
+    tried: &[(Object, bool)],
+    (packing, shared): (Packing, bool),
+) -> Result<[Option<(u64, usize)>; 2], PdfError> {
+    let mut order: Vec<(u64, usize)> = tried
+        .iter()
+        .enumerate()
+        .map(|(index, found)| (written(&found.0, packing), index))
+        .collect();
+    order.sort_unstable();
+    let (mut best, mut alike) = (None, None);
+    for &(bytes, index) in &order {
+        if best.is_some() && (alike.is_some() || !shared) {
             break;
         }
+        let Some(&(ref made, same)) = tried.get(index) else {
+            continue;
+        };
+        if best.is_some() && !same {
+            continue;
+        }
+        // One the room or work left cannot check is not taken.
+        if kept(holds((job, checks), made, points(given, greys)))? == Some(true) {
+            best = best.or(Some((bytes, index)));
+            if same {
+                alike = alike.or(Some((bytes, index)));
+            }
+        }
     }
-    let most = chosen.as_ref().map(|pair| pair.0);
-    if let Some((made, _)) = fewest(job, (given, greys), (most, false), packing)? {
-        return Ok(made);
-    }
-    Ok(chosen.map_or(Object::Null, |pair| pair.1))
+    Ok([best, alike])
 }
 
 /// A sampled function over `domain` giving `tones` in 8 bits, a ramp's (7.10.2).
@@ -1091,7 +1357,7 @@ fn gridded(
     checking: Checking<'_>,
 ) -> Result<Option<Fit>, PdfError> {
     // One that cannot be read stays.
-    let parsed = kept(Function::read(job, function))?;
+    let parsed = kept(checking.read(job, function))?;
     let Some(read) = parsed.filter(|each| fits(each, 2, space)) else {
         return Ok(None);
     };
@@ -1102,7 +1368,7 @@ fn gridded(
     // none in `CalRGB`, which costs a render more than the source (7.10.5).
     let program = match greying {
         Some(ref found @ (Greying::Cmyk | Greying::Rgb)) => {
-            kept(programmed(job, function, found))?.flatten()
+            kept(checking.programmed(job, function, found))?.flatten()
         }
         Some(Greying::Calibrated(_)) | None => None,
     };
@@ -1156,7 +1422,9 @@ fn gridded(
             other => other?,
         };
         let held = match checking_program {
-            Some((ref made, _)) => kept(matched(job, made, domain, &found))? == Some(true),
+            Some((ref made, _)) => {
+                kept(matched((job, checking), made, domain, &found))? == Some(true)
+            }
             None => false,
         };
         Ok((found, held))
@@ -1185,7 +1453,7 @@ fn gridded(
 /// Whether `made`, a function of two inputs, gives each of the greys of a grid, as [`Tones`] tells,
 /// over `domain`, within [`TOLERANCE`].
 fn matched(
-    job: &Job<'_>,
+    (job, checks): (&Job<'_>, &Checks),
     made: &Object,
     [across, down]: [[Fixed; 2]; 2],
     &(pieces, ref tones): &Tones,
@@ -1195,7 +1463,7 @@ fn matched(
         (0..=columns).map(move |column| [at(across, column, columns), at(down, row, rows)])
     });
     holds(
-        job,
+        (job, Some(checks)),
         made,
         inputs.zip(tones.iter().map(|&tone| i64::from(tone))),
     )
@@ -1215,13 +1483,9 @@ fn doubled(pieces: [u32; 2], axis: usize) -> [u32; 2] {
 /// function (7.10.2).
 fn lattice(job: &Job<'_>, source: &Resolved) -> Result<Option<Lattice>, PdfError> {
     let owner = source.value();
-    if !typed(job, owner, 0)? {
+    let Some(linear) = linear(job, owner)? else {
         return Ok(None);
-    }
-    let linear = matches!(
-        *data::entry(job, owner, b"Order")?.value(),
-        Object::Integer(1) | Object::Null
-    );
+    };
     let encoded = !matches!(*data::entry(job, owner, b"Encode")?.value(), Object::Null);
     if !linear || encoded || !matches!(*owner, Object::Stream(..)) {
         return Ok(None);
@@ -1403,13 +1667,14 @@ fn excess(coarse: &[u16], fine: &[u16], pieces: [u32; 2], axis: usize) -> u64 {
             .unwrap_or(usize::MAX)
             .saturating_add(1)
     });
-    let get = |column: usize, row: usize| {
-        i64::from(
-            coarse
-                .get(row.saturating_mul(columns).saturating_add(column))
-                .copied()
-                .unwrap_or_default(),
-        )
+    // A row of `coarse`, empty past its end.
+    let line = |row: usize| -> &[u16] {
+        coarse
+            .get(row.saturating_mul(columns)..)
+            .unwrap_or_default()
+    };
+    let get = |samples: &[u16], column: usize| {
+        i64::from(samples.get(column).copied().unwrap_or_default())
     };
     let across = axis == 0;
     let width = if across {
@@ -1417,18 +1682,25 @@ fn excess(coarse: &[u16], fine: &[u16], pieces: [u32; 2], axis: usize) -> u64 {
     } else {
         columns
     };
-    fine.iter().enumerate().fold(0_u64, |sum, (at, &tone)| {
-        let row = at.checked_div(width).unwrap_or_default();
-        let column = at.checked_rem(width).unwrap_or_default();
-        let [first, second] = if across {
-            [get(column >> 1_u32, row), get(column.div_ceil(2), row)]
+    let mut sum = 0_u64;
+    for (row, tones) in fine.chunks(width.max(1)).enumerate() {
+        let (upper, lower) = if across {
+            (line(row), line(row))
         } else {
-            [get(column, row >> 1_u32), get(column, row.div_ceil(2))]
+            (line(row >> 1_u32), line(row.div_ceil(2)))
         };
-        let mixed = first.saturating_add(second).saturating_add(1) >> 1_u32;
-        let off = i64::from(tone).saturating_sub(mixed).abs();
-        sum.saturating_add(u64::try_from(off.saturating_sub(TOLERANCE)).unwrap_or(0))
-    })
+        for (column, &tone) in tones.iter().enumerate() {
+            let [first, second] = if across {
+                [get(upper, column >> 1_u32), get(lower, column.div_ceil(2))]
+            } else {
+                [get(upper, column), get(lower, column)]
+            };
+            let mixed = first.saturating_add(second).saturating_add(1) >> 1_u32;
+            let off = i64::from(tone).saturating_sub(mixed).abs();
+            sum = sum.saturating_add(u64::try_from(off.saturating_sub(TOLERANCE)).unwrap_or(0));
+        }
+    }
+    sum
 }
 
 /// `value` as a number, to `places` after the point.
@@ -1548,13 +1820,13 @@ pub(super) fn greying(
 /// its own, no deeper, then its outputs clipped to their `Range`s and greyed as the renderer does,
 /// as [`Program`] tells; none for another function, one that cannot be read so, or one in
 /// `DeviceRGB` or `CalRGB` with a `Range` low end above 0, which, failing, it would give where the
-/// program gives 0. In `DeviceCMYK` it gives 0 where the source gives its low ends' grey (7.10.5,
-/// 8.6.4.3, 8.6.4.4, 8.6.5.3, 10.4.2.2).
+/// program gives 0. In `DeviceCMYK` it gives 0 where the source gives its low ends' grey. With it,
+/// it read and the work that took (7.10.5, 8.6.4.3, 8.6.4.4, 8.6.5.3, 10.4.2.2).
 fn programmed(
     job: &Job<'_>,
     function: &Resolved,
     greying: &Greying,
-) -> Result<Option<Program>, PdfError> {
+) -> Result<Option<(Program, Rc<Function>, Again)>, PdfError> {
     let owner = function.value();
     if !typed(job, owner, 4)? {
         return Ok(None);
@@ -1651,8 +1923,15 @@ fn programmed(
     ];
     let candidate = Object::Stream(entries, Data::Bytes(Arc::from(program)));
     // As the renderer reads it.
-    let parsed = Function::read(job, &data::made(job, candidate.clone(), None)?)?;
-    Ok((parsed.outputs() == 1).then_some((candidate, source.len(), exact)))
+    let before = job.work.get();
+    let parsed = read(job, &candidate)?;
+    let work = before.saturating_sub(job.work.get());
+    // The program with its entries, as read, and read.
+    let room = streamed(&candidate)
+        .saturating_mul(2)
+        .saturating_add(data::size(&candidate))
+        .saturating_add(parsed.bytes());
+    Ok((parsed.outputs() == 1).then_some(((candidate, source.len(), exact), parsed, (work, room))))
 }
 
 /// The grey of `drawn`, a function, its space and intent, at each of the renderer's ramp points
@@ -1771,7 +2050,7 @@ fn unread(
             let at = ramp_input(given, step);
             few.push(([at], i64::from(tone(job, drawn, &[at])?)));
         }
-        holds(job, made, few)
+        holds((job, Some(checking)), made, few)
     }))?;
     Ok(held != Some(false))
 }
@@ -1802,7 +2081,7 @@ pub(super) fn checked<T, F>(job: &Job<'_>, checks: Checking<'_>, task: F) -> Res
 where
     F: FnOnce() -> Result<T, PdfError>,
 {
-    let most = checks.0.get();
+    let most = checks.left.get();
     let (before, checkpoint) = (job.work.get(), &job.pace.checkpoint);
     let (hidden, mark) = (before.saturating_sub(most), checkpoint.get());
     job.work.set(before.min(most));
@@ -1814,7 +2093,7 @@ where
     checkpoint.set(mark.min(checkpoint.get().saturating_add(hidden)));
     // Less than it has, where the job had less.
     let spent = before.min(most).saturating_sub(left);
-    checks.0.set(most.saturating_sub(spent));
+    checks.left.set(most.saturating_sub(spent));
     found
 }
 
@@ -1838,7 +2117,7 @@ fn single(
         *pairs.get(2).ok_or_else(|| job.objects.malformed())?
     };
     // One that cannot be read stays.
-    let parsed = kept(Function::read(job, function))?;
+    let parsed = kept(checking.read(job, function))?;
     let Some(read) = parsed.filter(|each| fits(each, 1, space)) else {
         return Ok(None);
     };
@@ -1846,7 +2125,7 @@ fn single(
         return Ok(Some(Fit::judged()));
     }
     let program = match greying {
-        Some(ref found) => kept(programmed(job, function, found))?.flatten(),
+        Some(ref found) => kept(checking.programmed(job, function, found))?.flatten(),
         None => None,
     };
     let drawn = (&*read, space, intent);
@@ -1887,32 +2166,12 @@ fn single(
     let line = exponential(whole, ends, power.unwrap_or(Object::Integer(1)));
     tried.extend(line.map(|made| (made, own == Some(whole))));
     tried.extend(lined(given, &greys).map(|made| (made, own == Some(whole))));
-    let mut order: Vec<(u64, usize)> = tried
-        .iter()
-        .enumerate()
-        .map(|(index, found)| (written(&found.0, packing), index))
-        .collect();
-    order.sort_unstable();
-    // The smallest that holds and, where shared, the smallest alike that does.
-    let (mut best, mut alike) = (None, None);
-    for &(bytes, index) in &order {
-        if best.is_some() && (alike.is_some() || !shared) {
-            break;
-        }
-        let Some(&(ref made, same)) = tried.get(index) else {
-            continue;
-        };
-        if best.is_some() && !same {
-            continue;
-        }
-        // One the room or work left cannot check is not taken.
-        if kept(holds(job, made, points(given, &greys)))? == Some(true) {
-            best = best.or(Some((bytes, index)));
-            if same {
-                alike = alike.or(Some((bytes, index)));
-            }
-        }
-    }
+    let [best, alike] = smallest(
+        (job, Some(checking)),
+        (given, &greys),
+        &tried,
+        (packing, shared),
+    )?;
     let chosen = if shared { alike.or(best) } else { best };
     // Over its own domain, samples are alike too.
     let sampled = own == Some(whole);
@@ -1942,6 +2201,19 @@ fn exponent(job: &Job<'_>, owner: &Object) -> Result<Option<Object>, PdfError> {
     }
     let found = data::entry(job, owner, b"N")?;
     Ok((!matches!(*found.value(), Object::Null)).then(|| found.value().clone()))
+}
+
+/// Whether the sampled function `owner` mixes its samples linearly; none for another function
+/// (7.10.2).
+fn linear(job: &Job<'_>, owner: &Object) -> Result<Option<bool>, PdfError> {
+    if !typed(job, owner, 0)? {
+        return Ok(None);
+    }
+    let order = data::entry(job, owner, b"Order")?;
+    Ok(Some(matches!(
+        *order.value(),
+        Object::Integer(1) | Object::Null
+    )))
 }
 
 /// Whether the `FunctionType` of `owner`, resolved, is `kind` (7.3.10, 7.10.1).
@@ -2145,39 +2417,54 @@ fn tones(
         }
         return Err(error);
     }
-    // The grey at a sample the grid half as fine has, the same input.
-    let copied = |column: u64, row: u64| {
-        known.iter().flatten().find_map(|&(coarse, axis)| {
-            let (place, other, wide) = if axis == 0 {
-                (column, row, columns >> 1_u32)
-            } else {
-                (row, column, columns)
-            };
-            if place & 1 != 0 {
-                return None;
-            }
-            let (left, line) = if axis == 0 {
-                (place >> 1_u32, other)
-            } else {
-                (other, place >> 1_u32)
-            };
-            let index = line
-                .saturating_mul(wide.saturating_add(1))
-                .saturating_add(left);
-            coarse.get(usize::try_from(index).ok()?).copied()
-        })
-    };
     let before = job.work.get();
-    let mut found = Vec::with_capacity(usize::try_from(count).unwrap_or_default());
+    let mut found = Vec::new();
+    allocate::reserve(
+        &mut found,
+        usize::try_from(count).unwrap_or_default(),
+        job.objects.operation(),
+    )?;
     let mut read = 0_u64;
+    let width = usize::try_from(columns).unwrap_or(usize::MAX);
     for row in 0..=rows {
-        for column in 0..=columns {
-            if let Some(tone) = copied(column, row) {
+        // Of each grid half as fine, the greys of this row it has, and whether only every other
+        // column's: none where it has none.
+        let lines = known.map(|grid| {
+            let (coarse, axis) = grid?;
+            let (line, wide, halved) = if axis == 0 {
+                (row, columns >> 1_u32, true)
+            } else if row & 1 == 0 {
+                (row >> 1_u32, columns, false)
+            } else {
+                return None;
+            };
+            let start = line.saturating_mul(wide.saturating_add(1));
+            Some((coarse.get(usize::try_from(start).ok()?..)?, halved))
+        });
+        // The whole row, where the first grid has it.
+        if let [Some((line, false)), _] = lines
+            && let Some(whole) = line.get(..=width)
+        {
+            found.extend_from_slice(whole);
+            continue;
+        }
+        let input = at(down, row, rows);
+        for (column, place) in (0..=columns).zip(0_usize..) {
+            let copied = lines.iter().flatten().find_map(|&(line, halved)| {
+                if halved {
+                    (place & 1 == 0)
+                        .then(|| line.get(place >> 1_u32))
+                        .flatten()
+                        .copied()
+                } else {
+                    line.get(place).copied()
+                }
+            });
+            if let Some(tone) = copied {
                 found.push(tone);
                 continue;
             }
-            let input = [at(across, column, columns), at(down, row, rows)];
-            found.push(tone(job, drawn, &input)?);
+            found.push(tone(job, drawn, &[at(across, column, columns), input])?);
             read = read.saturating_add(1);
         }
     }
@@ -2196,7 +2483,7 @@ pub(super) fn written(made: &Object, packing: Packing) -> u64 {
         made.clone()
     };
     let mut text = String::new();
-    stored.clone().syntax(&mut text);
+    stored.syntax(&mut text);
     let Object::Stream(_, Data::Bytes(ref bytes)) = stored else {
         // Deflated alone, about as with others.
         let packed = packing.objects.then(|| deflated(text.as_bytes())).flatten();
@@ -2221,13 +2508,9 @@ fn grid(
     (space, intent): (&Space, Intent),
 ) -> Result<Option<Vec<Object>>, PdfError> {
     let owner = source.value();
-    if !typed(job, owner, 0)? {
+    let Some(linear) = linear(job, owner)? else {
         return Ok(None);
-    }
-    let linear = matches!(
-        *data::entry(job, owner, b"Order")?.value(),
-        Object::Integer(1) | Object::Null
-    );
+    };
     let Object::Stream(ref listed, ref stored) = *owner else {
         return Ok(None);
     };
@@ -2311,11 +2594,18 @@ fn quantized(tone: u16, bits: u32) -> (u64, i64) {
 
 /// Whether the function `made` gives the grey of each of `points` at its input within
 /// [`TOLERANCE`].
-fn holds<P, const N: usize>(job: &Job<'_>, made: &Object, points: P) -> Result<bool, PdfError>
+fn holds<P, const N: usize>(
+    (job, checks): (&Job<'_>, Option<&Checks>),
+    made: &Object,
+    points: P,
+) -> Result<bool, PdfError>
 where
     P: IntoIterator<Item = ([Fixed; N], i64)>,
 {
-    let read = Function::read(job, &data::made(job, made.clone(), None)?)?;
+    let read = match checks {
+        Some(found) => found.reread(job, made)?,
+        None => read(job, made)?,
+    };
     let mut outputs = [Fixed::default(); VALUES];
     for (input, tone) in points {
         read.evaluate(job, &input, &mut outputs)?;
@@ -2488,4 +2778,67 @@ fn unpacked_pairs(bytes: &mut &[u8], data: &mut Iter<'_, Data>) -> Option<Dictio
         entries.push((key, unpacked(bytes, data)?));
     }
     Some(entries)
+}
+
+/// Whether `value` holds no reference, so that reading it takes alike wherever it is read (7.3.10).
+fn unreferring(value: &Object) -> bool {
+    match *value {
+        Object::Array(ref items) => items.iter().all(unreferring),
+        Object::Dictionary(ref entries) | Object::Stream(ref entries, _) => {
+            entries.iter().all(|pair| unreferring(&pair.1))
+        }
+        Object::Reference(_) => false,
+        Object::Boolean(_)
+        | Object::Integer(_)
+        | Object::Name(_)
+        | Object::Null
+        | Object::Real(_)
+        | Object::String(_) => true,
+    }
+}
+
+/// Whether `value` holds no reference and, a stream, has its data in memory or the file and no
+/// filter, so that reading it takes alike wherever it is read and holds nothing beside its data
+/// (7.3.8, 7.3.10).
+fn plain(value: &Object) -> bool {
+    let filtered = match *value {
+        Object::Stream(ref entries, ref data) => {
+            matches!(*data, Data::Produced(_))
+                || entries
+                    .iter()
+                    .any(|pair| pair.0 == b"Filter" && !matches!(pair.1, Object::Null))
+        }
+        Object::Array(_)
+        | Object::Boolean(_)
+        | Object::Dictionary(_)
+        | Object::Integer(_)
+        | Object::Name(_)
+        | Object::Null
+        | Object::Real(_)
+        | Object::Reference(_)
+        | Object::String(_) => false,
+    };
+    !filtered && unreferring(value)
+}
+
+/// Whether `one` and `other` are a stream of the same data and alike entries.
+fn same(one: &Object, other: &Object) -> bool {
+    let (
+        &Object::Stream(ref first, Data::Bytes(ref data)),
+        &Object::Stream(ref second, Data::Bytes(ref again)),
+    ) = (one, other)
+    else {
+        return false;
+    };
+    let text = |entries: &Dictionary| {
+        let mut made = String::new();
+        Object::Dictionary(entries.clone()).syntax(&mut made);
+        made
+    };
+    Arc::ptr_eq(data, again) && text(first) == text(second)
+}
+
+/// `made` as the renderer reads it in `job`.
+fn read(job: &Job<'_>, made: &Object) -> Result<Rc<Function>, PdfError> {
+    Function::read(job, &data::made(job, made.clone(), None)?)
 }

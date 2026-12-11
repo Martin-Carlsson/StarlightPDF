@@ -3,7 +3,7 @@
 mod gradient;
 mod mesh;
 
-pub(crate) use mesh::{NET, decode as mesh_decode, widths};
+pub(crate) use mesh::{NET, STEP_WORK, decode as mesh_decode, widths};
 
 use alloc::rc::Rc;
 

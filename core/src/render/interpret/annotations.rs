@@ -98,8 +98,8 @@ fn one(run: &mut Run<'_, '_>, annotation: &Object) -> Result<(), PdfError> {
     xobject::form(run, stream, "12.5.5")
 }
 
-/// The map of the box `from` onto `onto`; none when either has no area.
-fn placement(from: [Fixed; 4], onto: [Fixed; 4]) -> Option<Matrix> {
+/// The map of the box `from` onto `onto`; none when either has no area (12.5.5).
+pub(crate) fn placement(from: [Fixed; 4], onto: [Fixed; 4]) -> Option<Matrix> {
     let [left, bottom, right, top] = from;
     let [to_left, to_bottom, to_right, to_top] = onto;
     if left == right || bottom == top || to_left == to_right || to_bottom == to_top {

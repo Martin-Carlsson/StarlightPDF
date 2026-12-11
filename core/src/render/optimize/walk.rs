@@ -16,8 +16,8 @@ use crate::part::Leaves;
 use crate::progress::Progress;
 use crate::pull::Pull;
 use crate::render::data::{self, Category, Resolved, Scope};
-use crate::render::fixed::Fixed;
 use crate::render::geometry::{Area, Matrix};
+use crate::render::interpret::annotations::placement;
 use crate::render::interpret::content::{Ending, Joined, Operations, Track};
 use crate::render::interpret::state::{Fill, Patterned, Selected, State};
 use crate::render::interpret::{self, Caches, Run, inline, name_operand, state};
@@ -135,7 +135,7 @@ pub(super) struct Keys {
 
 /// A page's content streams as its walk reads them.
 struct Listed<'page> {
-    /// Where the page's first operation begins.
+    /// Where the page's first operation run begins (7.8.2).
     first: Option<u64>,
     /// Where the operation looked up last begins, and the place of the stream that holds it.
     found: Option<(u64, usize)>,
@@ -188,6 +188,8 @@ pub(super) struct Spanned {
     pub last: usize,
     /// It is longer than [`LONGEST`], and no inline image.
     pub long: bool,
+    /// It ran: it is not malformed (7.8.2).
+    pub ran: bool,
     /// That one's data goes on after it.
     pub rest: bool,
 }
@@ -312,7 +314,7 @@ impl Keys {
     /// taken (7.3).
     fn direct(&mut self, job: &Job<'_>, value: &Object) -> Result<Given, PdfError> {
         let mut text = String::new();
-        value.clone().syntax(&mut text);
+        value.syntax(&mut text);
         job.spend(u64::try_from(text.len()).unwrap_or(u64::MAX))?;
         let found = digest(text.as_bytes());
         let next = u32::try_from(self.digests.len()).unwrap_or(u32::MAX);
@@ -639,7 +641,7 @@ impl Listed<'_> {
     }
 
     /// The streams the operation from `begun` to `after` lies in, `long` or not.
-    fn spanned(&mut self, (begun, after): (u64, u64), long: bool) -> Spanned {
+    fn spanned(&mut self, (begun, after): (u64, u64), (long, ran): (bool, bool)) -> Spanned {
         let first = self.holding(begun);
         let last = self.told.saturating_sub(1).max(first);
         let track = self.track.borrow();
@@ -648,19 +650,20 @@ impl Listed<'_> {
             first,
             last,
             long,
+            ran,
             rest: end.is_none_or(|found| *found > after),
         }
     }
 
     /// Tells `visit` of each stream not told that the content read reaches before `reached`,
-    /// the operation from `begun` in progress there, `ops` before it, under the saved states
-    /// `saved` (7.8.2).
+    /// the operation from `begun` in progress there, run where `runs`, `ops` before it, under
+    /// the saved states `saved` (7.8.2).
     fn tell<V>(
         &mut self,
         run: &Run<'_, '_>,
         visit: &mut V,
         saved: &[State],
-        (begun, reached, ops): (u64, u64, usize),
+        (begun, reached, ops, runs): (u64, u64, usize, bool),
     ) -> Result<(), PdfError>
     where
         V: Visit,
@@ -670,7 +673,12 @@ impl Listed<'_> {
             let spans = &track.borrow().spans;
             spans.get(place)?.first().copied()
         };
-        let opening = *self.first.get_or_insert(begun);
+        // Those up to the first operation run begin with the colours content begins with.
+        let opening = if runs {
+            *self.first.get_or_insert(begun)
+        } else {
+            self.first.unwrap_or(u64::MAX)
+        };
         loop {
             let Some(start) = first(self.told).filter(|found| *found < reached) else {
                 return Ok(());
@@ -1295,28 +1303,6 @@ pub(super) fn painting(name: &[u8], state: &State) -> [bool; 2] {
     }
 }
 
-/// The map of the box `from` onto `onto`; none when either has no area (12.5.5).
-fn placement(from: [Fixed; 4], onto: [Fixed; 4]) -> Option<Matrix> {
-    let [left, bottom, right, top] = from;
-    let [to_left, to_bottom, to_right, to_top] = onto;
-    if left == right || bottom == top || to_left == to_right || to_bottom == to_top {
-        return None;
-    }
-    let wide = to_right.minus(to_left).over(right.minus(left))?;
-    let tall = to_top.minus(to_bottom).over(top.minus(bottom))?;
-    let none = Fixed::default();
-    Some(Matrix {
-        terms: [
-            wide,
-            none,
-            none,
-            tall,
-            to_left.minus(left.times(wide)),
-            to_bottom.minus(bottom.times(tall)),
-        ],
-    })
-}
-
 /// Walks the page `dictionary` of `run`: its content streams `items` as one, then its
 /// annotations' appearances (7.8.2, 12.5.5).
 fn read<V>(
@@ -1499,6 +1485,18 @@ pub(super) fn stated(
     Ok(())
 }
 
+/// What counts the operands `operations` holds past [`interpret::OPERANDS_LENT`] while alive, as the
+/// renderer does: they stay while their operator runs, and content it nests runs inside.
+pub(super) fn lend(job: &Job<'_>, operations: &Operations<'_>) -> Result<Option<Rc<()>>, PdfError> {
+    let held = operations.held();
+    if held <= interpret::OPERANDS_LENT {
+        return Ok(None);
+    }
+    let token = Rc::new(());
+    job.lend(&token, u64::try_from(held).unwrap_or(u64::MAX))?;
+    Ok(Some(token))
+}
+
 /// Runs the operator `name` as far as the walk needs, `visit` told of it first.
 fn step<V>(
     run: &mut Run<'_, '_>,
@@ -1510,11 +1508,7 @@ where
     V: Visit,
 {
     let job = run.job;
-    let all = matches!(name, b"sc" | b"SC" | b"scn" | b"SCN");
-    let taken = interpret::arity(name).and_then(|count| {
-        let surplus = operands.len().checked_sub(count)?;
-        operands.get(if all { 0 } else { surplus }..)
-    });
+    let taken = takes(name, operands);
     visit.operator(run, name, taken)?;
     let Some(given) = taken else {
         return Ok(());
@@ -1564,6 +1558,17 @@ where
     }
     // Once an inline image's data is read past.
     painted(run, visit, painting(name, &run.state))
+}
+
+/// The operands of `name` the renderer takes of `operands`: all for `sc`, `SC`, `scn` and `SCN`,
+/// else as many as it has, the last; none where fewer or it is unknown (7.8.2, 8.6.8).
+pub(super) fn takes<'operands>(
+    name: &[u8],
+    operands: &'operands [Object],
+) -> Option<&'operands [Object]> {
+    let surplus = operands.len().checked_sub(interpret::arity(name)?)?;
+    let all = matches!(name, b"sc" | b"SC" | b"scn" | b"SCN");
+    operands.get(if all { 0 } else { surplus }..)
 }
 
 /// Whether `font` is a Type 3 font (9.6.4).
@@ -1628,38 +1633,38 @@ where
                 Some(None) => u64::MAX,
                 Some(Some(_)) | None => operations.input().position(),
             };
-            page.tell(run, visit, &frame.saved, (begun, reached, ops))?;
+            let runs = matches!(next, Some(Some(_)));
+            page.tell(run, visit, &frame.saved, (begun, reached, ops, runs))?;
         }
         let name = match next {
             Some(Some(name)) => name,
             None if malformed => {
-                // Its streams are rewritten together or not at all, as a long operation's are;
-                // the colours content begins with are set at the first operation run.
-                if ops > 0
-                    && let Some(page) = listed.as_mut()
-                {
+                // Its streams are rewritten together or not at all, as a long operation's are.
+                if let Some(page) = listed.as_mut() {
                     let after = operations.input().position();
-                    visit.spanned(Some(page.spanned((begun, after), true)));
+                    visit.spanned(Some(page.spanned((begun, after), (true, false))));
                 }
                 continue;
             }
             Some(None) | None => break,
         };
         job.spend(job::OPERATOR_WORK)?;
+        let lent = lend(job, &operations)?;
         let stepped = step(
             run,
             visit,
             (frame, &mut operations),
             (name.bytes(), &operands),
         );
+        drop(lent);
         let message = "an operator or its objects are malformed";
         let _done: Option<()> = tolerated(job, visit, stepped, "7.8.2", message)?;
         if let Some(page) = listed.as_mut() {
             // An inline image's data may reach streams after.
             let after = operations.input().position();
-            page.tell(run, visit, &frame.saved, (begun, after, ops))?;
+            page.tell(run, visit, &frame.saved, (begun, after, ops, true))?;
             let long = name.bytes() != b"BI" && after.saturating_sub(begun) > LONGEST;
-            visit.spanned(Some(page.spanned((begun, after), long)));
+            visit.spanned(Some(page.spanned((begun, after), (long, true))));
         }
         ops = ops.saturating_add(1);
     }

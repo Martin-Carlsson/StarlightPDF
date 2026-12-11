@@ -33,6 +33,9 @@ const TAGS: u32 = 308_915_776;
 /// The fewest bytes a reference takes: `1 0 R` (7.3.10).
 const REFERENCE: u64 = 5;
 
+/// A program's dictionary and data as written.
+type Made = (Dictionary, Arc<[u8]>);
+
 /// Where in a font or font descriptor its name is, the name and the program it names.
 type Naming = (usize, Vec<u8>, ObjectId);
 
@@ -40,8 +43,10 @@ type Naming = (usize, Vec<u8>, ObjectId);
 pub(crate) struct Subset {
     /// The program kept for each merged one, by number.
     kept: RefCell<BTreeMap<u32, u32>>,
-    /// Whether each program kept, by number, loses glyphs.
+    /// Whether each program kept, by number, loses glyphs, decided once: its names and data agree.
     losing: RefCell<BTreeMap<u32, bool>>,
+    /// The programs that lose glyphs, by number, as written, until written.
+    made: RefCell<BTreeMap<u32, Made>>,
     /// Per program kept that content lists or shows, by number, the most bytes tagging its names
     /// adds and its subset's tag, once read.
     names: RefCell<Option<BTreeMap<u32, (u64, u32)>>>,
@@ -69,8 +74,28 @@ impl Change for Subset {
             return Ok(tagged.map(|made| (made, Body::Kept(data.clone()))));
         }
         let first = olds.first().map_or(0, |old| self.first(*old));
-        let made = self.written(run, (entries, data), first)?;
-        Ok(made.map(|(changed, bytes)| (changed, Body::Kept(Data::Bytes(Arc::from(bytes))))))
+        let held = self.made.borrow_mut().remove(&first);
+        if let Some((_, ref bytes)) = held {
+            let holding = run.bounds.holding.get();
+            run.bounds
+                .set_holding(holding.saturating_sub(size(bytes.len())));
+        }
+        let decided = self.losing.borrow().get(&first).copied();
+        let made = match (decided, held) {
+            (Some(false), _) => None,
+            (_, Some(found)) => Some(found),
+            (known, None) => {
+                let found = self
+                    .written(run, (entries, data), first)?
+                    .map(|(changed, bytes)| (changed, Arc::from(bytes)));
+                if known.is_none() {
+                    let _before: Option<bool> =
+                        self.losing.borrow_mut().insert(first, found.is_some());
+                }
+                found
+            }
+        };
+        Ok(made.map(|(changed, bytes)| (changed, Body::Kept(Data::Bytes(bytes)))))
     }
 
     fn merged(&self, kept: &dyn Fn(u32) -> Option<u32>) -> Result<(), PdfError> {
@@ -110,7 +135,21 @@ impl Subset {
         let decided = if !shown || self.whole.iter().any(alike) {
             false
         } else if let Object::Stream(entries, data) = run.overlay.resolve(run.objects, id)? {
-            self.written(run, (&entries, &data), first)?.is_some()
+            // Subset only where held, counted, until written: its names and data agree.
+            let found = self.written(run, (&entries, &data), first)?;
+            found.is_some_and(|(changed, bytes)| {
+                let length = size(bytes.len());
+                let fits = run.objects.fits_room(length).is_ok();
+                if fits {
+                    let holding = run.bounds.holding.get();
+                    run.bounds.set_holding(holding.saturating_add(length));
+                    let _before: Option<Made> = self
+                        .made
+                        .borrow_mut()
+                        .insert(first, (changed, Arc::from(bytes)));
+                }
+                fits
+            })
         } else {
             false
         };
@@ -147,6 +186,7 @@ impl Subset {
             walk::glyphs((store, bounds), overlay, progress)?.map(|(used, whole)| Self {
                 kept: RefCell::default(),
                 losing: RefCell::default(),
+                made: RefCell::default(),
                 names: RefCell::default(),
                 overlay: Arc::clone(overlay),
                 used,

@@ -1,6 +1,9 @@
 //! Colours viewers take from annotation, outline item and interactive form dictionaries, grey
 //! (ISO 32000-2:2020, 10.4.2.2, 12.3.3, 12.5.2, 12.5.6.19, 12.7.4.3).
 
+use alloc::borrow::Cow;
+
+use crate::objects::ObjectId;
 use crate::overlay::{Dictionary, Object};
 use crate::render::fixed::Fixed;
 use crate::render::optimize::gray::{decimal, grey, real};
@@ -100,6 +103,17 @@ fn device(values: &[Fixed]) -> Option<[u16; 3]> {
     }
 }
 
+/// `value`, read with `read` where a reference; none where it cannot be read (7.3.10).
+fn direct<'value>(
+    value: &'value Object,
+    read: &dyn Fn(ObjectId) -> Option<Object>,
+) -> Option<Cow<'value, Object>> {
+    if let Object::Reference(id) = *value {
+        return read(id).map(Cow::Owned);
+    }
+    Some(Cow::Borrowed(value))
+}
+
 /// `items` with each that `turn` changes changed, copied from the first change; none where none
 /// changes.
 fn changed<T>(items: &[T], mut turn: impl FnMut(&T) -> Option<T>) -> Option<Vec<T>>
@@ -120,14 +134,14 @@ where
 
 /// `object` with the colours viewers take from it grey: of a dictionary, an annotation's `C` and
 /// `IC`, an outline item's `C`, the `BG` and `BC` of appearance characteristics, those `DA` sets,
-/// and so in `MK`, `AcroForm` and annotations given directly in `Annots`; of an array, each
-/// annotation given directly; none where none changes (12.3.3, 12.5.2, 12.5.6.19, 12.7.3,
-/// 12.7.4.3).
-pub(super) fn greyed(object: &Object) -> Option<Object> {
+/// each given by reference read with `read` and written in place, and so in `MK`, `AcroForm` and
+/// annotations given directly in `Annots`; of an array, each annotation given directly; none where
+/// none changes (7.3.10, 12.3.3, 12.5.2, 12.5.6.19, 12.7.3, 12.7.4.3).
+pub(super) fn greyed(object: &Object, read: &dyn Fn(ObjectId) -> Option<Object>) -> Option<Object> {
     if let Object::Array(ref items) = *object {
         let annotation = |item: &Object| {
             matches!(*item, Object::Dictionary(ref entries) if annotated(entries))
-                .then(|| greyed(item))
+                .then(|| greyed(item, read))
                 .flatten()
         };
         return changed(items, annotation).map(Object::Array);
@@ -140,13 +154,15 @@ pub(super) fn greyed(object: &Object) -> Option<Object> {
     // A soft mask's backdrop is greyed as drawn (11.6.5.2).
     let (annotation, masked) = (annotated(entries), has(b"S"));
     changed(entries, |pair| {
+        // Read only for a key it greys.
+        let value = || direct(&pair.1, read);
         match pair.0.as_slice() {
-            b"C" | b"IC" if annotation => array(&pair.1, 1),
+            b"C" | b"IC" if annotation => array(value()?.as_ref(), 1),
             // In DeviceRGB (12.3.3).
-            b"C" if outline => array(&pair.1, 3),
-            b"BC" | b"BG" if !masked => array(&pair.1, 1),
-            b"DA" => appearance(&pair.1),
-            b"AcroForm" | b"Annots" | b"MK" => greyed(&pair.1),
+            b"C" if outline => array(value()?.as_ref(), 3),
+            b"BC" | b"BG" if !masked => array(value()?.as_ref(), 1),
+            b"DA" => appearance(value()?.as_ref()),
+            b"AcroForm" | b"Annots" | b"MK" => greyed(&pair.1, read),
             _ => None,
         }
         .map(|turned| (pair.0.clone(), turned))

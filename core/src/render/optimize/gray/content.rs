@@ -14,6 +14,7 @@ use crate::objects::ObjectId;
 use crate::overlay::{Data, Dictionary, Object, Overlay};
 use crate::progress::Progress;
 use crate::pull::Pull;
+use crate::render::allocate;
 use crate::render::colour::{self, Intent, Space, Spaces};
 use crate::render::data::{self, Category, Resolved, Scope};
 use crate::render::fixed::Fixed;
@@ -32,7 +33,7 @@ use crate::render::optimize::gray::{
 };
 use crate::render::optimize::resample::{Coding, Packed, SPOOL};
 use crate::render::optimize::walk::{
-    Begun, GLYPH_WORK, Inheritance, LONGEST, begins, procedural, stated, work, working,
+    Begun, GLYPH_WORK, Inheritance, LONGEST, begins, lend, procedural, stated, takes, work, working,
 };
 use crate::render::text::{self, Font};
 use crate::store::{CACHES, Objects};
@@ -536,6 +537,8 @@ struct Window {
     given: u64,
     /// The last byte given is a regular character, which one written next would join (7.2.3).
     joined: bool,
+    /// Counts the room of `bytes` held whole, till it shrinks again.
+    lent: Option<Rc<()>>,
     /// The offset of the first of `bytes`.
     start: u64,
     /// Every byte read is held: an inline image's.
@@ -784,7 +787,7 @@ impl Origins {
         source: &Source,
     ) -> Result<Option<Vec<u8>>, PdfError> {
         let objects = run.job.objects;
-        let stroking = name.first().is_some_and(u8::is_ascii_uppercase);
+        let stroking = side(name).unwrap_or_default();
         let side = |state: &State| {
             if stroking {
                 state.stroke_space.clone()
@@ -1368,20 +1371,17 @@ impl Recalled {
             .decoded_limit()
             .saturating_add(CACHES)
             .saturating_sub(base);
-        let count = recent.len();
-        let (mut total, mut older, mut large) = (0_u64, 0_u64, false);
-        for at in (0..count).rev() {
-            let Some(found) = recent.get_mut(at) else {
-                continue;
-            };
+        let (mut total, mut older, mut large, mut last) = (0_u64, 0_u64, false, true);
+        // The latest first, dropped in one pass.
+        recent.reverse();
+        recent.retain_mut(|found| {
             let used = found.used();
             let larger = found.bytes() > RECALLED;
+            let alone = mem::take(&mut last) || larger;
             // One larger alone: the one read last, unless a job uses another.
             if larger && large && !used {
-                drop(recent.remove(at));
-                continue;
+                return false;
             }
-            let alone = at.saturating_add(1) == count || larger;
             let fits = |more: u64| {
                 total.saturating_add(more) <= room
                     && (alone || older.saturating_add(more) <= RECALLED)
@@ -1389,8 +1389,7 @@ impl Recalled {
             if !used && !fits(found.bytes()) {
                 // Without its scope where that fits.
                 if found.scope.is_none() || !fits(found.bytes.saturating_add(ENTRY)) {
-                    drop(recent.remove(at));
-                    continue;
+                    return false;
                 }
                 found.scope = None;
             }
@@ -1400,7 +1399,9 @@ impl Recalled {
             if !alone {
                 older = older.saturating_add(cost);
             }
-        }
+            true
+        });
+        recent.reverse();
         let mut kept = self.kept.try_borrow_mut().ok();
         let shelved =
             |held: &Option<RefMut<'_, Kept>>| held.as_ref().map_or(0, |found| found.bytes());
@@ -2227,12 +2228,29 @@ impl Window {
         let length = self.bytes.len().saturating_add(fresh.len());
         if self.whole {
             job.reserve(size(length))?;
+            let room = self.bytes.capacity();
+            if length > room {
+                // Counted, beside as much again the image's reader holds of it.
+                let most = usize::try_from(job.objects.decoded_limit()).unwrap_or(usize::MAX);
+                let grown = room.saturating_add(room >> 1).min(most).max(length);
+                job.fits(size(grown).saturating_mul(2))?;
+                let token = Rc::new(());
+                job.lend(&token, size(grown))?;
+                let extra = grown.saturating_sub(self.bytes.len());
+                allocate::reserve(&mut self.bytes, extra, job.objects.operation())?;
+                self.lent = Some(token);
+            }
         }
         self.bytes.extend_from_slice(fresh);
-        if !self.whole && length > HELD.saturating_mul(2) {
-            let cut = length.saturating_sub(HELD);
-            drop(self.bytes.drain(..cut));
-            self.start = self.start.saturating_add(size(cut));
+        if !self.whole {
+            if length > HELD.saturating_mul(2) {
+                let cut = length.saturating_sub(HELD);
+                drop(self.bytes.drain(..cut));
+                self.start = self.start.saturating_add(size(cut));
+            }
+            if self.lent.take().is_some() {
+                self.bytes.shrink_to(HELD.saturating_mul(2));
+            }
         }
         Ok(())
     }
@@ -2245,10 +2263,12 @@ fn anew(
     name: &[u8],
     out: &mut dyn FnMut(&[u8]) -> Result<(), PdfError>,
 ) -> Result<(), PdfError> {
+    let mut text = String::new();
     for operand in operands {
-        let mut text = String::new();
-        operand.clone().syntax(&mut text);
+        operand.syntax(&mut text);
         text.push(' ');
+    }
+    if !text.is_empty() {
         out(text.as_bytes())?;
     }
     out(name)
@@ -2297,7 +2317,10 @@ where
 }
 
 /// Whether `one` and `other` are the same object, or both none.
-fn shared<T>(one: Option<&Rc<T>>, other: Option<&Rc<T>>) -> bool {
+pub(super) fn shared<T>(one: Option<&Rc<T>>, other: Option<&Rc<T>>) -> bool
+where
+    T: ?Sized,
+{
     match (one, other) {
         (Some(left), Some(right)) => Rc::ptr_eq(left, right),
         (None, None) => true,
@@ -2325,21 +2348,38 @@ pub(super) fn change<'run>(
     let coding = if allowed { Coding::Flate } else { Coding::Lzw };
     let objects = run.objects;
     let room = usize::try_from(objects.decoded_limit()).map_or(SPOOL, |limit| limit.min(SPOOL));
-    let (mut plain, mut coded, mut held) = (0_u64, 0_u64, Some(Vec::new()));
+    let (mut plain, mut coded) = (0_u64, 0_u64);
+    // Both held while they fit `room` together, the plain let go first.
+    let bare = RefCell::new(Some(Vec::new()));
+    let held = RefCell::new(Some(Vec::new()));
+    let filled = |found: &RefCell<Option<Vec<u8>>>| found.borrow().as_ref().map_or(0, Vec::len);
+    let fits = |more: usize| more <= room && objects.fits_room(size(more)).is_ok();
     let mut counted = |bytes: &[u8]| {
         coded = coded.saturating_add(size(bytes.len()));
-        held = held.take().and_then(|mut kept: Vec<u8>| {
-            let length = kept.len().saturating_add(bytes.len());
-            (length <= room && objects.fits_room(size(length)).is_ok()).then(|| {
-                kept.extend_from_slice(bytes);
-                kept
-            })
+        let more = filled(&held).saturating_add(bytes.len());
+        if !fits(more.saturating_add(filled(&bare))) {
+            *bare.borrow_mut() = None;
+        }
+        let mut kept = held.borrow_mut();
+        *kept = kept.take().filter(|_| fits(more)).map(|mut found| {
+            found.extend_from_slice(bytes);
+            found
         });
         Ok(())
     };
     let mut packed = Packed::thorough(coding, &mut counted);
     let measured = made.emit(&mut |bytes| {
         plain = plain.saturating_add(size(bytes.len()));
+        let more = filled(&bare).saturating_add(bytes.len());
+        let mut kept = bare.borrow_mut();
+        *kept = kept
+            .take()
+            .filter(|_| fits(more.saturating_add(filled(&held))))
+            .map(|mut found| {
+                found.extend_from_slice(bytes);
+                found
+            });
+        drop(kept);
         packed.write(bytes)
     });
     if readable(measured)?.is_none_or(|outcome| outcome != Outcome::Changed) {
@@ -2358,11 +2398,13 @@ pub(super) fn change<'run>(
     if let Some(name) = made.coding.filter() {
         written.push((b"Filter".to_vec(), Object::Name(name.to_vec())));
     }
-    if made.coding == Coding::Plain {
-        return Ok(Some((written, Body::Made(plain, Box::new(made)))));
-    }
-    let body = held.map_or_else(
-        || Body::Made(coded, Box::new(made)),
+    let (kept, length) = if made.coding == Coding::Plain {
+        (bare.into_inner(), plain)
+    } else {
+        (held.into_inner(), coded)
+    };
+    let body = kept.map_or_else(
+        || Body::Made(length, Box::new(made)),
         |bytes| Body::Kept(Data::Bytes(Arc::from(bytes))),
     );
     Ok(Some((written, body)))
@@ -2472,7 +2514,7 @@ pub(super) fn colour(
     {
         return Ok(None);
     }
-    let stroking = name.first().is_some_and(u8::is_ascii_uppercase);
+    let stroking = side(name).unwrap_or_default();
     let state: &State = &run.state;
     let (fill, selected) = if stroking {
         (&state.stroke, &state.stroke_space)
@@ -2557,27 +2599,27 @@ pub(super) fn form(
 
 /// `gs` or `ri` of `operands` run as far as colour needs: the rendering intent it sets, which
 /// converts the colours again (8.4.5, 8.6.5.8); what follows it: the `g`, `G`, `scn` or `SCN`
-/// of each colour whose grey that changes, none where none.
+/// of each colour whose grey that changes, none where none; and the colours before.
 pub(super) fn intent(
     run: &mut Run<'_, '_>,
     name: &[u8],
     operands: &[Object],
-) -> Result<Option<Vec<u8>>, PdfError> {
-    let before = [run.state.fill.clone(), run.state.stroke.clone()];
-    if name == b"gs" {
-        let job = run.job;
+) -> Result<(Option<Vec<u8>>, [Fill; 2]), PdfError> {
+    regreying(run, |set| {
+        if name != b"gs" {
+            return state::operator(set, &mut Vec::new(), name, operands);
+        }
+        let job = set.job;
         let key = name_operand(job, operands, 0)?;
-        if let Some(found) = data::named(job, &run.scope, Category::ExtGState, key)? {
+        if let Some(found) = data::named(job, &set.scope, Category::ExtGState, key)? {
             // As the walk sets it.
-            let font = stated(run, found.id(), data::stored(found.value(), b"Font"));
+            let font = stated(set, found.id(), data::stored(found.value(), b"Font"));
             let message = "a graphics state parameter is malformed";
             let _set: Option<()> = job.tolerate(font, "8.4.5", message)?;
-            state::parameter(run, found.id(), b"RI", data::stored(found.value(), b"RI"))?;
+            state::parameter(set, found.id(), b"RI", data::stored(found.value(), b"RI"))?;
         }
-    } else {
-        state::operator(run, &mut Vec::new(), name, operands)?;
-    }
-    regreyed(run, &before)
+        Ok(())
+    })
 }
 
 /// Runs a page's content from and up to where `begun` tells on `run`, its saved states in
@@ -2624,10 +2666,12 @@ fn joined(
         let read = operations.next(job, &mut operands);
         let Some(next) = job.tolerate(read, "7.8.2", "an operand is malformed")? else {
             let [start, end, _] = span();
-            let to = operations.input().position();
-            window
-                .borrow_mut()
-                .pass((operations.begun(), to), [start, end], &mut put)?;
+            let (at, to) = (operations.begun(), operations.input().position());
+            window.borrow_mut().pass((at, to), [start, end], &mut put)?;
+            // Left out where it lies in the stream.
+            if at < end && start < to {
+                outcome = Outcome::Changed;
+            }
             if to >= end {
                 break;
             }
@@ -2720,9 +2764,7 @@ fn ends(job: &Job<'_>, pairs: &[(Vec<u8>, Object)]) -> Result<Vec<(ObjectId, usi
 /// default space may change (8.6.5.6); the `g` or `G` of each whose grey that changes, none
 /// where none.
 pub(super) fn opening(run: &mut Run<'_, '_>) -> Result<Option<Vec<u8>>, PdfError> {
-    let before = [run.state.fill.clone(), run.state.stroke.clone()];
-    paint::retint(run)?;
-    regreyed(run, &before)
+    regreying(run, paint::retint).map(|(text, _before)| text)
 }
 
 /// Runs the operation `name` of `operands`, begun at offset `from`, read by `operations`,
@@ -2741,6 +2783,7 @@ fn operate(
 ) -> Result<bool, PdfError> {
     let job = run.job;
     job.spend(job::OPERATOR_WORK)?;
+    let _lent = lend(job, operations)?;
     let message = "an operator or its objects are malformed";
     let mut set = if first {
         job.tolerate(opening(run), "8.6.5.6", message)?.flatten()
@@ -2769,8 +2812,7 @@ fn operate(
         (name, operands, written.as_deref()),
     );
     // As the renderer takes it: one short of operands it passes over (7.8.2).
-    let ran =
-        stepped.is_ok() && interpret::arity(name).is_some_and(|count| operands.len() >= count);
+    let ran = stepped.is_ok() && takes(name, operands).is_some();
     let tolerated = job.tolerate(stepped, "7.8.2", message)?.flatten();
     let after = operations.input().position();
     let [start, end, next] = span();
@@ -2844,6 +2886,17 @@ fn operate(
     }
     held.skip(after);
     Ok(changes)
+}
+
+/// What `work` on `run` changes of its colours' greys, as [`regreyed`] tells, and the colours
+/// before.
+fn regreying<F>(run: &mut Run<'_, '_>, work: F) -> Result<(Option<Vec<u8>>, [Fill; 2]), PdfError>
+where
+    F: FnOnce(&mut Run<'_, '_>) -> Result<(), PdfError>,
+{
+    let before = [run.state.fill.clone(), run.state.stroke.clone()];
+    work(run)?;
+    Ok((regreyed(run, &before)?, before))
 }
 
 /// What sets the colours of `run` that paint another grey than `before`, the fill's and the
@@ -2964,15 +3017,10 @@ fn step(
     operations: &mut Operations<'_>,
     (name, operands, written): (&[u8], &[Object], Option<&[Object]>),
 ) -> Result<Option<Replaced>, PdfError> {
-    let Some(count) = interpret::arity(name) else {
+    let Some(given) = takes(name, operands) else {
         return Ok(None);
     };
-    let Some(surplus) = operands.len().checked_sub(count) else {
-        return Ok(None);
-    };
-    let all = matches!(name, b"sc" | b"SC" | b"scn" | b"SCN");
-    let from = if all { 0 } else { surplus };
-    let given = operands.get(from..).unwrap_or_default();
+    let from = operands.len().saturating_sub(given.len());
     let output = written.map_or(given, |found| found.get(from..).unwrap_or_default());
     match name {
         b"q" => {
@@ -2997,8 +3045,8 @@ fn step(
             Ok(None)
         }
         b"gs" | b"ri" => {
-            let before = [run.state.fill.clone(), run.state.stroke.clone()];
-            let Some(after) = intent(run, name, given)? else {
+            let (set, before) = intent(run, name, given)?;
+            let Some(after) = set else {
                 return Ok(None);
             };
             if own.lazy {
@@ -3017,8 +3065,7 @@ fn step(
             text.extend_from_slice(&after);
             Ok(Some(Replaced::Text(text)))
         }
-        b"cs" | b"CS" | b"g" | b"G" | b"k" | b"K" | b"rg" | b"RG" | b"sc" | b"SC" | b"scn"
-        | b"SCN" => {
+        _ if let Some(stroking) = side(name) => {
             let made = colour(run, name, given)?.map(|text| {
                 // A pattern named again.
                 let key = |found: &[Object]| found.last().and_then(data::name).map(<[u8]>::to_vec);
@@ -3029,7 +3076,7 @@ fn step(
             });
             // Not where dropped.
             if made.as_ref().is_none_or(|text| !text.is_empty()) {
-                own.set(&run.state, name.first().is_some_and(u8::is_ascii_uppercase));
+                own.set(&run.state, stroking);
             }
             Ok(made.map(Replaced::Text))
         }
@@ -3253,11 +3300,9 @@ fn repatterned(text: Vec<u8>, (old, new): (&[u8], &[u8]), name: &[u8]) -> Vec<u8
 
 /// Whether the colour operator `name` strokes; none for another operator (8.6.8).
 pub(super) fn side(name: &[u8]) -> Option<bool> {
-    matches!(
-        name,
-        b"cs" | b"CS" | b"g" | b"G" | b"k" | b"K" | b"rg" | b"RG" | b"sc" | b"SC" | b"scn" | b"SCN"
-    )
-    .then(|| name.first().is_some_and(u8::is_ascii_uppercase))
+    COLOURING
+        .contains(&name)
+        .then(|| name.first().is_some_and(u8::is_ascii_uppercase))
 }
 
 /// Whether the colours must be set before the operator `name`, which may paint with them: a path

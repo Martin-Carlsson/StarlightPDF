@@ -27,7 +27,7 @@ use crate::render::surface::{Clip, Group, Shape, Surface};
 use crate::render::{colour, coverage, image, shading, text, tiling};
 
 /// The bytes of an operator's operands held uncounted while it runs: nesting keeps a few levels'.
-const OPERANDS_LENT: usize = 0x4000;
+pub(crate) const OPERANDS_LENT: usize = 0x4000;
 
 /// The most numbers of streams within others held.
 const SERIALS: usize = 4096;

@@ -41,6 +41,29 @@ const GRAY_BOUND: usize = 1_703_936;
 /// Most bytes saving the file of [`inline_image_file`] with every colour grey may hold at once; measured 340,825.
 const GRAY_INLINE_BOUND: usize = 0x6_0000;
 
+/// Bytes of the inline image of [`held_inline_file`]: 6 MiB.
+const HELD_INLINE: usize = 0x60_0000;
+
+/// The decoded limit of [`gray_inline_held_twice_is_counted`]: 8 MiB.
+const HELD_INLINE_LIMIT: u64 = 0x80_0000;
+
+/// Most bytes turning grey [`held_inline_file`] under [`HELD_INLINE_LIMIT`] may hold at once beyond a plain save's
+/// peak: the limit and its caches of 2 MiB.
+const HELD_INLINE_BOUND: usize = 0xA0_0000;
+
+/// Forms [`nested_operands_file`] nests, within the nesting limit of 32.
+const NESTED_FORMS: usize = 24;
+
+/// Bytes of the string each form of [`nested_operands_file`] but the last holds: 960 KiB.
+const NESTED_PAD: usize = 0xF_0000;
+
+/// The decoded limit of [`gray_nested_operands_are_counted`]: 8 MiB.
+const NESTED_LIMIT: u64 = 0x80_0000;
+
+/// Most bytes turning grey [`nested_operands_file`] under [`NESTED_LIMIT`] may hold at once beyond a plain save's
+/// peak: the limit, its caches of 2 MiB and the 1 MiB of operands an operation may read before they count.
+const NESTED_BOUND: usize = 0xB0_0000;
+
 /// Samples a side of the inline image of [`inline_image_file`].
 const SIDE: usize = 0x1000;
 
@@ -1697,6 +1720,105 @@ fn gray_streams_are_bounded() {
 #[test]
 fn gray_inline_is_bounded() {
     grey_within(inline_image_file(), GRAY_INLINE_BOUND);
+}
+
+/// A file of one page drawing an inline 8-bit Separation image of [`HELD_INLINE`] zeros in a deflated content stream
+/// (ISO 32000-2:2020, 8.6.6.4, 8.9.7).
+fn held_inline_file() -> Made<Vec<u8>> {
+    let mut content = b"q 100 0 0 100 0 0 cm BI /W 2048 /H 3072 /CS /CS0 /BPC 8 ID ".to_vec();
+    content.resize(content.len().saturating_add(HELD_INLINE), 0);
+    content.extend_from_slice(b"\nEI Q");
+    let data = zlib(&content)?;
+    let space = "/Separation /Spot /DeviceRGB << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >>";
+    assembled(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /ColorSpace << /CS0 [{space}] >> >> \
+             /Contents 4 0 R >>"
+        )
+        .into_bytes(),
+        [
+            format!("<< /Length {} /Filter /FlateDecode >>\nstream\n", data.len()).as_bytes(),
+            &data,
+            b"\nendstream",
+        ]
+        .concat(),
+    ])
+}
+
+/// Turning grey [`held_inline_file`] under [`HELD_INLINE_LIMIT`], 4/3 of its image, fails, as the rewrite and the
+/// image's reader each hold the image, holding no more than [`HELD_INLINE_BOUND`] beyond what a plain save holds
+/// (ISO 32000-2:2020, 8.9.7, 10.4.2.2).
+#[test]
+fn gray_inline_held_twice_is_counted() {
+    let mut options = SaveOptions::default();
+    options.color_space = Some(ColorSpace::Gray);
+    limited_within(
+        held_inline_file(),
+        HELD_INLINE_LIMIT,
+        &options,
+        HELD_INLINE_BOUND,
+        Err(ErrorCode::LimitExceeded),
+    );
+}
+
+/// A file of one page drawing a chain of [`NESTED_FORMS`] forms, each holding a string of [`NESTED_PAD`] bytes beside
+/// the `Do` of the next, deflated, the last filling in colour (ISO 32000-2:2020, 7.8.2, 8.10.1).
+fn nested_operands_file() -> Made<Vec<u8>> {
+    let deflated = |dictionary: &str, content: &[u8]| -> Made<Vec<u8>> {
+        let data = zlib(content)?;
+        Ok([
+            format!(
+                "<< {dictionary} /Filter /FlateDecode /Length {} >>\nstream\n",
+                data.len()
+            )
+            .as_bytes(),
+            &data,
+            b"\nendstream",
+        ]
+        .concat())
+    };
+    let mut bodies = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /XObject << /F 5 0 R >> >> \
+          /Contents 4 0 R >>"
+            .to_vec(),
+        deflated("", b"/F Do")?,
+    ];
+    let mut padded = b"(".to_vec();
+    padded.resize(NESTED_PAD.saturating_add(1), b'a');
+    padded.extend_from_slice(b") /F Do");
+    for number in (5_usize..).take(NESTED_FORMS) {
+        let next = number.saturating_add(1);
+        let form = "/Type /XObject /Subtype /Form /BBox [0 0 100 100]";
+        bodies.push(if next < NESTED_FORMS.saturating_add(5) {
+            deflated(
+                &format!("{form} /Resources << /XObject << /F {next} 0 R >> >>"),
+                &padded,
+            )?
+        } else {
+            deflated(form, b"0 0 1 rg 0 0 100 100 re f")?
+        });
+    }
+    assembled(&bodies)
+}
+
+/// Turning grey [`nested_operands_file`] under [`NESTED_LIMIT`], less than the strings its forms hold while those
+/// after them run, fails as a render does, holding no more than [`NESTED_BOUND`] beyond what a plain save holds
+/// (ISO 32000-2:2020, 7.8.2, 8.10.1).
+#[test]
+fn gray_nested_operands_are_counted() {
+    let mut options = SaveOptions::default();
+    options.color_space = Some(ColorSpace::Gray);
+    limited_within(
+        nested_operands_file(),
+        NESTED_LIMIT,
+        &options,
+        NESTED_BOUND,
+        Err(ErrorCode::LimitExceeded),
+    );
 }
 
 /// Turning grey a page whose comment and whose one operation each take [`OPERANDS`] bytes, of which the renderer

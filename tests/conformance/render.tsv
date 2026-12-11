@@ -1060,6 +1060,21 @@ render_bytes	tests/corpus/render/image-mask-in-data-premultiplied.pdf	saved	imag
 render_file	tests/corpus/render/image-mask-in-data-premultiplied.pdf	saved	image_resolution=11	same~1
 render_bytes	tests/corpus/optimize/images-jpx-icc.pdf	saved	image_resolution=11	same
 render_file	tests/corpus/optimize/images-jpx-icc.pdf	saved	image_resolution=11	same
+# 7.4.9, 11.6.5.3, 8.9.5.1: 32 x 1 JPX pixels of 1 bit, by turns white and opaque, then black and transparent, with
+#   opacity (SMaskInData 1) or premultiplied by it (2): white, then what is under; resized to 1 x 1 at 1 per inch, colour
+#   weighted by opacity, white at half opacity, over white they stay white, grey too (10.4.2.2)
+render_bytes	tests/corpus/optimize/images-jpx-alpha-black.pdf	72x72 1,36=ffffff 3,36=000000
+render_bytes	tests/corpus/optimize/images-jpx-alpha.pdf	72x72 18,36=ffffff 54,36=ffffff
+render_bytes	tests/corpus/optimize/images-jpx-alpha.pdf	saved	image_resolution=1	same~1
+render_file	tests/corpus/optimize/images-jpx-alpha.pdf	saved	image_resolution=1	same~1
+render_bytes	tests/corpus/optimize/images-jpx-alpha.pdf	saved	color_space=Gray	image_resolution=1	grey~1
+render_file	tests/corpus/optimize/images-jpx-alpha.pdf	saved	color_space=Gray	image_resolution=1	grey~1
+render_bytes	tests/corpus/optimize/images-jpx-premultiplied-black.pdf	72x72 1,36=ffffff 3,36=000000
+render_bytes	tests/corpus/optimize/images-jpx-premultiplied.pdf	72x72 18,36=ffffff 54,36=ffffff
+render_bytes	tests/corpus/optimize/images-jpx-premultiplied.pdf	saved	image_resolution=1	same~1
+render_file	tests/corpus/optimize/images-jpx-premultiplied.pdf	saved	image_resolution=1	same~1
+render_bytes	tests/corpus/optimize/images-jpx-premultiplied.pdf	saved	color_space=Gray	image_resolution=1	grey~1
+render_file	tests/corpus/optimize/images-jpx-premultiplied.pdf	saved	color_space=Gray	image_resolution=1	grey~1
 render_bytes	tests/corpus/optimize/images-jpx-mask.pdf	saved	image_resolution=11	same
 render_file	tests/corpus/optimize/images-jpx-mask.pdf	saved	image_resolution=11	same
 # ITU-T T.81, B.2.2; 10.4.2.2: so the 65,536 x 1 RGB image turns grey
@@ -1235,6 +1250,26 @@ render_file	tests/corpus/optimize/gray-content-lazy.pdf	saved	color_space=Gray	g
 #   the stream after
 render_bytes	tests/corpus/optimize/gray-long-stop.pdf	saved	color_space=Gray	grey~2
 render_file	tests/corpus/optimize/gray-long-stop.pdf	saved	color_space=Gray	grey~2
+# 7.2.4, 7.3.7, 7.8.2, 10.4.2.2: and where 140,001 bytes of comment come before that dictionary, in one stream on page 1
+#   and the first of two on page 2; a green fill after it
+render_bytes	tests/corpus/optimize/gray-comment-stop.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-comment-stop.pdf	saved	color_space=Gray	grey~2
+# 7.2.4, 7.3.7, 7.8.2, 10.4.2.2: and where that dictionary begins the content, split over two streams, alone in the
+#   first on page 1 and after 140,001 bytes of comment on page 2; a green fill, then a blue one, after it
+render_bytes	tests/corpus/optimize/gray-split-malformed.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-split-malformed.pdf	saved	color_space=Gray	grey~2
+# 7.3.7, 7.8.2, 10.4.2.2: and where that dictionary follows a red fill, its operation ending in the second stream, at
+#   its end, in the third, and past an array, then a string, open over 140,000 bytes, a page each; a fill after it
+render_bytes	tests/corpus/optimize/gray-across-malformed.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-across-malformed.pdf	saved	color_space=Gray	grey~2
+# 7.8.2, 8.6.5.6, 10.4.2.2: and where it begins the content and ends a stream before the first operation run, which
+#   fills in the initial colour, red through the page's DefaultGray, then in blue
+render_bytes	tests/corpus/optimize/gray-across-opening.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-across-opening.pdf	saved	color_space=Gray	grey~2
+# 12.5.2, 12.7.4.3, 10.4.2.2: color_space=Gray turns grey gray-annotation-references.pdf's annotations, their colours
+#   given by reference
+render_bytes	tests/corpus/optimize/gray-annotation-references.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-annotation-references.pdf	saved	color_space=Gray	grey~2
 # 7.8.2, 10.4.2.2: color_space=Gray turns grey a red re of 65,536 bytes and one of 65,537, its operands 1s and its own
 #   four, in one content stream on pages 1 and 2 and split over two after 30,000 bytes on pages 3 and 4, the end of the
 #   first read as one byte of white space; a blue fill after each
@@ -2007,6 +2042,7 @@ render_bytes	tests/corpus/optimize/gray-long-kept.pdf	saved	color_space=Gray	gre
 render_bytes	tests/corpus/optimize/gray-mesh-junk-limit.pdf	saved	color_space=Gray	grey~2
 render_bytes	tests/corpus/optimize/gray-mesh-limit.pdf	saved	color_space=Gray	grey~2
 render_bytes	tests/corpus/optimize/gray-mesh-line-fit.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-mesh-line-null.pdf	saved	color_space=Gray	grey~2
 render_bytes	tests/corpus/optimize/gray-mesh-size-line.pdf	saved	color_space=Gray	grey~2
 render_bytes	tests/corpus/optimize/gray-mesh-size-split-cmyk.pdf	saved	color_space=Gray	grey~2
 render_bytes	tests/corpus/optimize/gray-mesh-strict-flag.pdf	saved	color_space=Gray	grey~2

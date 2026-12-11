@@ -23,9 +23,10 @@ use crate::render::optimize::gray::{
     GRAY, Lazy, Resources, defaulted, grey, lookups, rank, readable, space, standing, streamed,
     toned,
 };
+use crate::render::optimize::images::device_name;
 use crate::render::optimize::resample::{
-    Coding, JPEG_SIDE, Resampled, Shrink, Source, cheapest, coder, jpeg_quality, sample, soft,
-    stride, zeroed,
+    Coding, JPEG_SIDE, Resampled, Shrink, Source, cheapest, coder, fewest, jpeg_quality, level,
+    sample, soft, stride, taken, zeroed,
 };
 use crate::store::Objects;
 use crate::stream;
@@ -434,6 +435,15 @@ impl Tones {
         })
     }
 
+    /// The opacity of the pixel `column` of the row `raw` among 255; 255 without (7.4.9).
+    fn opacity(&self, raw: &[u8], column: usize) -> u16 {
+        self.alpha.map_or(255, |alpha| {
+            let count = self.components.saturating_add(1);
+            let at = column.saturating_mul(count).saturating_add(alpha);
+            level(sample(raw, at, self.bits), self.bits)
+        })
+    }
+
     /// The grey of the pixel `column` of the row `raw` as unfiltered data holds it, its colours
     /// in `values`, under `veil` where given, and whether its colour key masks it (11.6.5.3).
     fn pixel(
@@ -569,7 +579,7 @@ fn accepted(run: &mut Run<'_, '_>, image: &Object) -> Result<bool, PdfError> {
 }
 
 /// Appends the inline image entry `key` of `value` to `text`, its key abbreviated (8.9.7).
-fn appended(text: &mut String, key: &[u8], value: Object) {
+fn appended(text: &mut String, key: &[u8], value: &Object) {
     let short: &[u8] = match key {
         b"BitsPerComponent" => b"BPC",
         b"ColorSpace" => b"CS",
@@ -968,8 +978,7 @@ fn rekeyed<'run>(
     let listed = listing(key);
     let beside = listed.iter().find(|pair| pair.0 == made.coding);
     let most = first.map_or(u64::MAX, |length| {
-        let taken = length.saturating_add(digits(length));
-        taken.saturating_add(beside.map_or(0, |pair| pair.1))
+        taken(length, beside.map_or(0, |pair| pair.1))
     });
     let shape = (made.components, made.depth, made.cut);
     let (to, given) = (made.to, (made.objects, made.progress));
@@ -1148,11 +1157,8 @@ fn family(run: &mut Run<'_, '_>, image: &Object) -> Result<(Resolved, Option<Vec
     if unpacked.jpx {
         return Ok((data::resolved(job, Object::Null)?, None));
     }
-    let device: &[u8] = match colours {
-        1 => b"DeviceGray",
-        3 => b"DeviceRGB",
-        4 => b"DeviceCMYK",
-        _ => return Ok((found, name)),
+    let Some(device) = device_name(colours) else {
+        return Ok((found, name));
     };
     let space = data::resolved(job, Object::Name(device.to_vec()))?;
     Ok((space, Some(device.to_vec())))
@@ -1209,14 +1215,14 @@ fn head(
     (coding, hex, length): (Coding, bool, u64),
 ) -> Vec<u8> {
     let mut text = format!("BI /W {columns} /H {rows}");
-    appended(&mut text, b"ColorSpace", short(space.clone()));
+    appended(&mut text, b"ColorSpace", &short(space.clone()));
     appended(
         &mut text,
         b"BitsPerComponent",
-        Object::Integer(i64::from(bits)),
+        &Object::Integer(i64::from(bits)),
     );
     if let Some(found) = mask {
-        appended(&mut text, b"Mask", found.clone());
+        appended(&mut text, b"Mask", found);
     }
     if smooth {
         text.push_str(" /I true");
@@ -1229,9 +1235,9 @@ fn head(
         Coding::Plain => hex.then_some(b"AHx".as_slice()),
     };
     if let Some(name) = filter {
-        appended(&mut text, b"Filter", Object::Name(name.to_vec()));
+        appended(&mut text, b"Filter", &Object::Name(name.to_vec()));
         if let Some(given) = coding.parameters(u64::from(columns), (1, bits)) {
-            appended(&mut text, b"DecodeParms", given);
+            appended(&mut text, b"DecodeParms", &given);
         }
         text.push_str(" /L ");
         text.push_str(&length.to_string());
@@ -1511,20 +1517,17 @@ fn matted(
 fn cost(entries: &Dictionary, length: u64) -> u64 {
     let mut text = String::new();
     Object::Dictionary(entries.clone()).syntax(&mut text);
-    size(text.len())
-        .saturating_add(digits(length))
-        .saturating_add(length)
+    taken(length, size(text.len()))
 }
 
 /// The fewest bytes the samples of 8 bits of an image of `sides`, cut after `held` pixels where
-/// given, take coded losslessly, deflated where `deflates`, else with LZW: deflated 1,032 to 1 at
-/// most, 258 bytes taking two bits at least (RFC 1951, 3.2.5); with LZW less than 4,096 to 1, each
-/// code of 9 bits at least standing for fewer than 4,096 bytes (7.4.4.2).
+/// given, take coded losslessly, deflated where `deflates`, else with LZW, as [`fewest`] says.
 fn least(([wide, high], held): Extent, deflates: bool) -> u64 {
-    let most = if deflates { 1032 } else { 4096 };
-    held.unwrap_or_else(|| plain(u64::from(wide), 8).saturating_mul(u64::from(high)))
-        .checked_div(most)
-        .unwrap_or_default()
+    let coding = if deflates { Coding::Flate } else { Coding::Lzw };
+    fewest(
+        held.unwrap_or_else(|| plain(u64::from(wide), 8).saturating_mul(u64::from(high))),
+        coding,
+    )
 }
 
 /// The bytes a row of `columns` samples of `bits` takes, padded (8.9.5.2).
@@ -1595,7 +1598,7 @@ fn restated(
         } else {
             value
         };
-        appended(&mut text, &key, given);
+        appended(&mut text, &key, &given);
     }
     text.push_str(" ID ");
     Inline {
@@ -1671,12 +1674,26 @@ fn sized(
     each: &mut dyn FnMut(&[u16]) -> Result<(), PdfError>,
 ) -> Result<Option<u64>, PdfError> {
     let Some(to) = shape.to else {
-        return values(run, (image, found), shape, each);
+        return values(run, (image, found), (shape, false), each);
     };
     let from = [found.columns, found.height];
     let nearest = shape.key != Key::None || shape.depth.is_some();
+    // Greys are weighted by opacity (11.6.5.3).
+    if found.opacity && found.alpha.is_some() && !nearest {
+        let objects = run.job.objects;
+        let mut shrink = Shrink::weighted(objects, 2, from, to)?;
+        let mut greys = zeroed::<u16>(objects, usize::try_from(to[0]).unwrap_or(usize::MAX))?;
+        return values(run, (image, found), (shape, true), &mut |row| {
+            shrink.add(row, &mut |made: &[u16]| {
+                for (slot, pair) in greys.iter_mut().zip(made.chunks(2)) {
+                    *slot = pair.first().copied().unwrap_or(0);
+                }
+                each(&greys)
+            })
+        });
+    }
     let mut shrink = Shrink::new(run.job.objects, (1, nearest), from, to)?;
-    values(run, (image, found), shape, &mut |row| {
+    values(run, (image, found), (shape, false), &mut |row| {
         shrink.add(row, &mut *each)
     })
 }
@@ -1774,21 +1791,22 @@ fn tabled(run: &mut Run<'_, '_>, image: &Object, keyed: bool) -> Result<Option<S
 fn values(
     run: &mut Run<'_, '_>,
     (image, found): (&Resolved, &mut Unpacked<'_>),
-    shape: Shape,
+    (shape, weighted): (Shape, bool),
     each: &mut dyn FnMut(&[u16]) -> Result<(), PdfError>,
 ) -> Result<Option<u64>, PdfError> {
     let job = run.job;
     let mut tones = Tones::new(run, image.value(), found, shape.key != Key::None)?;
     let mut veil = veiled(run, image, found)?;
     // Of few bits a pixel, its grey is looked up from its combination of samples (8.6.6.3).
-    let table = if shape.depth.is_none() && veil.is_none() {
+    let table = if shape.depth.is_none() && veil.is_none() && !weighted {
         tones.lookup(job)?
     } else {
         None
     };
     let width = usize::try_from(found.columns).map_err(|_error| job.limit())?;
     let mut greys = zeroed::<u8>(job.objects, width)?;
-    let mut row = zeroed::<u16>(job.objects, width)?;
+    let pixel = if weighted { 2 } else { 1 };
+    let mut row = zeroed::<u16>(job.objects, width.saturating_mul(pixel))?;
     let mut raw = Vec::new();
     for index in 0..found.height {
         let present = found.rows.row(job, index, &mut raw)?;
@@ -1806,12 +1824,20 @@ fn values(
             }
         } else {
             tones.row(job, (&raw, shape.key), veil.as_ref(), &mut greys)?;
-            for (value, tone) in row.iter_mut().zip(&greys) {
-                *value = u16::from(*tone);
+            for (column, (values, tone)) in row.chunks_mut(pixel).zip(&greys).enumerate() {
+                for (at, value) in values.iter_mut().enumerate() {
+                    *value = if at == 0 {
+                        u16::from(*tone)
+                    } else {
+                        tones.opacity(&raw, column)
+                    };
+                }
             }
         }
         if present < found.columns {
-            let held = usize::try_from(present).unwrap_or(usize::MAX);
+            let held = usize::try_from(present)
+                .unwrap_or(usize::MAX)
+                .saturating_mul(pixel);
             if let Some(part) = row.get(..held).filter(|part| !part.is_empty()) {
                 each(part)?;
             }
