@@ -2,6 +2,7 @@
 
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
+use core::cell::Cell;
 
 use crate::font_program::encoding::{self, Base};
 use crate::font_program::{Fault, Outline, Program, Table};
@@ -74,10 +75,12 @@ pub(crate) struct Cache {
     cmaps: Yielding<Vec<(Vec<u8>, Rc<Cmap>)>>,
     /// Fallback faces.
     faces: Yielding<Vec<(Face, Rc<Embedded>)>>,
-    /// Outlines by program and glyph.
-    outlines: BTreeMap<(Source, u32), Rc<Traced>>,
+    /// Outlines by program and glyph, each with when it was last used and its bytes.
+    outlines: BTreeMap<(Source, u32), (Rc<Traced>, u64, u64)>,
     /// Their bytes.
     outlines_held: u64,
+    /// The outlines asked for, which date their use.
+    outlines_used: u64,
     /// Programs by stream; none: it cannot be used.
     programs: Yielding<Kept<Option<Rc<Embedded>>>>,
     /// What dictionaries give, by theirs.
@@ -185,6 +188,8 @@ struct Tables {
     /// The encoding of a simple TrueType font with a program, read only for
     /// `Font::alternates`.
     encoding: Option<Encoding>,
+    /// What `Font::extent` found.
+    extent: Cell<Option<[Fixed; 2]>>,
     /// The face that stands in for a simple font not embedded whose advances are known.
     face: Option<Face>,
     /// That program's stream.
@@ -310,8 +315,10 @@ impl Cache {
         glyph: u32,
     ) -> Result<Rc<Traced>, PdfError> {
         let key = embedded.source.map(|source| (source, glyph));
-        if let Some(found) = key.and_then(|known| self.outlines.get(&known)) {
-            return Ok(Rc::clone(found));
+        self.outlines_used = self.outlines_used.saturating_add(1);
+        if let Some(found) = key.and_then(|known| self.outlines.get_mut(&known)) {
+            found.1 = self.outlines_used;
+            return Ok(Rc::clone(&found.0));
         }
         let mut traced = Traced::default();
         match embedded.program.outline(glyph, &mut traced) {
@@ -332,11 +339,26 @@ impl Cache {
             && size <= OUTLINES
         {
             if self.outlines_held.saturating_add(size) > OUTLINES {
-                self.outlines.clear();
-                self.outlines_held = 0;
+                // The least recently used go until half the room is free.
+                job.spend(u64::try_from(self.outlines.len()).unwrap_or(u64::MAX))?;
+                let mut ages: Vec<_> = self
+                    .outlines
+                    .iter()
+                    .map(|(at, entry)| (entry.1, *at))
+                    .collect();
+                ages.sort_unstable();
+                for (_, at) in ages {
+                    if self.outlines_held <= OUTLINES >> 1_u32 {
+                        break;
+                    }
+                    if let Some(gone) = self.outlines.remove(&at) {
+                        self.outlines_held = self.outlines_held.saturating_sub(gone.2);
+                    }
+                }
             }
             self.outlines_held = self.outlines_held.saturating_add(size);
-            let _none: Option<Rc<Traced>> = self.outlines.insert(known, Rc::clone(&made));
+            let entry = (Rc::clone(&made), self.outlines_used, size);
+            let _none: Option<(Rc<Traced>, u64, u64)> = self.outlines.insert(known, entry);
         }
         Ok(made)
     }
@@ -604,23 +626,12 @@ impl Font {
     /// Descent and ascent, in text space units of size 1: the descriptor's, else its `FontBBox`'s
     /// bottom and top, in thousandths; drawing does not read them (9.8.1).
     pub(crate) fn extent(&self, job: &Job<'_>) -> Result<[Fixed; 2], PdfError> {
-        let Some(given) = self.tables.descriptor.as_ref() else {
-            let [_, bottom, _, top] = self.tables.bbox.unwrap_or_default();
-            return Ok([bottom, top].map(|value| {
-                let units = Fixed::from_i64(i64::from(value));
-                units.over(THOUSAND).unwrap_or_default()
-            }));
-        };
-        let descriptor = data::resolve(job, given)?;
-        let number = |key: &[u8]| -> Result<Option<Fixed>, PdfError> {
-            let found = data::entry(job, descriptor.value(), key)?;
-            Ok(Fixed::from_object(found.value()).and_then(|value| value.over(THOUSAND)))
-        };
-        if let (Some(descent), Some(ascent)) = (number(b"Descent")?, number(b"Ascent")?) {
-            return Ok([descent, ascent]);
+        if let Some(found) = self.tables.extent.get() {
+            return Ok(found);
         }
-        let [_, bottom, _, top] = bounds(job, descriptor.value())?.unwrap_or_default();
-        Ok([bottom, top].map(|value| value.over(THOUSAND).unwrap_or_default()))
+        let found = self.read_extent(job)?;
+        self.tables.extent.set(Some(found));
+        Ok(found)
     }
 
     /// The number of the stream of the program it lists.
@@ -739,6 +750,27 @@ impl Font {
     /// Its procedures, as a Type 3 font.
     pub(crate) fn procedures(&self) -> Option<&Procedures> {
         self.tables.procedures.as_ref()
+    }
+
+    /// Reads what [`Font::extent`] gives.
+    fn read_extent(&self, job: &Job<'_>) -> Result<[Fixed; 2], PdfError> {
+        let Some(given) = self.tables.descriptor.as_ref() else {
+            let [_, bottom, _, top] = self.tables.bbox.unwrap_or_default();
+            return Ok([bottom, top].map(|value| {
+                let units = Fixed::from_i64(i64::from(value));
+                units.over(THOUSAND).unwrap_or_default()
+            }));
+        };
+        let descriptor = data::resolve(job, given)?;
+        let number = |key: &[u8]| -> Result<Option<Fixed>, PdfError> {
+            let found = data::entry(job, descriptor.value(), key)?;
+            Ok(Fixed::from_object(found.value()).and_then(|value| value.over(THOUSAND)))
+        };
+        if let (Some(descent), Some(ascent)) = (number(b"Descent")?, number(b"Ascent")?) {
+            return Ok([descent, ascent]);
+        }
+        let [_, bottom, _, top] = bounds(job, descriptor.value())?.unwrap_or_default();
+        Ok([bottom, top].map(|value| value.over(THOUSAND).unwrap_or_default()))
     }
 }
 
