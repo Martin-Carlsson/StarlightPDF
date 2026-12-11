@@ -90,8 +90,14 @@ render_bytes	tests/corpus/render/annotation-appearance-without-state.pdf	read=wa
 #   membership by P or VE, which wins; sections, nested ones, XObjects and annotations.
 render_bytes	tests/corpus/render/layer-hidden.pdf	100x100 10,12=ffffff 30,12=ff0000 50,12=ffffff 70,12=ffffff 90,12=ff0000 10,37=ffffff 30,37=ffffff 50,37=ffffff 70,37=ff0000 90,37=ffffff 10,62=ff0000 30,62=ffffff 50,62=ffffff 70,62=ff0000 90,62=ffffff 10,87=ff0000 30,87=ffffff 50,87=0000ff 70,87=ff0000 90,87=ff0000
 render_bytes	tests/corpus/render/layer-hidden.pdf	usage=Print	100x100 10,12=ffffff 30,12=ff0000 50,12=ffffff 70,12=ffffff 90,12=ff0000 10,37=ffffff 30,37=ffffff 50,37=ffffff 70,37=ff0000 90,37=ffffff 10,62=ff0000 30,62=ffffff 50,62=ffffff 70,62=ff0000 90,62=ffffff 10,87=ff0000 30,87=ffffff 50,87=0000ff 70,87=ff0000 90,87=ff0000
-# ISO 32000-2:2020, 8.11.4.3: BaseState, then ON, then OFF. The usage applications of AS are not applied.
+# ISO 32000-2:2020, 8.11.4.3: BaseState, then ON, then OFF. The usage applications of AS apply to printing only
+#   (8.11.4.4): there the first group's PrintState OFF hides it.
 render_bytes	tests/corpus/render/layer-hidden-base.pdf	100x100 16,50=ff0000 49,50=ffffff 82,50=ffffff
+render_bytes	tests/corpus/render/layer-hidden-base.pdf	usage=Print	100x100 16,50=ffffff 49,50=ffffff 82,50=ffffff
+# ISO 32000-2:2020, 8.11.4.4: printing, a usage application of AS for the event and category Print sets each group it
+#   lists to its PrintState: one OFF shows, one ON is hidden.
+render_bytes	tests/corpus/render/layer-print-state.pdf	100x100 25,50=ffffff 75,50=00ff00
+render_bytes	tests/corpus/render/layer-print-state.pdf	usage=Print	100x100 25,50=ff0000 75,50=ffffff
 # ISO 32000-2:2020, 8.11.2.3: a visibility expression whose operands are itself and numbers is unusable, so like an
 #   absent one it has no effect: the content in it is drawn.
 render_bytes	tests/corpus/render/layer-visibility-self-referring.pdf	100x100 5,95=0000ff 50,50=ffffff

@@ -88,7 +88,8 @@ names!(PrintScaling {
 pub struct RenderOptions {
     /// The color space.
     pub color_space: ColorSpace,
-    /// The longer side in pixels, 1 to 65,536; overrides `resolution`.
+    /// The longer side in pixels, 1 to 65,536; overrides `resolution`. A JPEG side past 65,535
+    /// fails `LimitExceeded`.
     pub fit: Option<u32>,
     /// The image format.
     pub format: RasterFormat,
@@ -109,7 +110,7 @@ pub enum RenderUsage {
     /// On screen.
     #[default]
     Display,
-    /// Annotations as printed.
+    /// Annotations and optional content as printed.
     Print,
 }
 
