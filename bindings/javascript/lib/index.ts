@@ -517,7 +517,7 @@ export class Annotation {
 
   private constructor() {}
 
-  /** Removes the annotation and its popup from the page. */
+  /** Removes the annotation and its popup from the page; a popup or a form field's widget fails `InvalidArgument`. */
   async delete(): Promise<void> {
     return call("deleteAnnotation", handles.get(this) ?? 0);
   }

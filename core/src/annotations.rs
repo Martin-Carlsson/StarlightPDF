@@ -72,7 +72,9 @@ pub struct Annotation {
 }
 
 impl Annotation {
-    /// Removes the annotation and its popup from the page.
+    /// Removes the annotation and its popup from the page; a popup or a form field's widget,
+    /// which its parent or field names, is [`ErrorCode::InvalidArgument`] (ISO 32000-2:2020,
+    /// 12.5.6.14, 12.7.4.1).
     ///
     /// # Errors
     ///
@@ -85,6 +87,12 @@ impl Annotation {
         let objects = self.store.objects(DELETE);
         let (mut page, mut annots, at) = self.listed(objects)?;
         let removed = self.overlay.direct(objects, annots.remove(at))?;
+        if matches!(
+            self.overlay.entry(objects, &removed, b"Subtype")?,
+            Object::Name(subtype) if matches!(kind(&subtype), AnnotationKind::Popup | AnnotationKind::Widget)
+        ) {
+            return Err(PdfError::new(ErrorCode::InvalidArgument, DELETE));
+        }
         if let Some(Object::Reference(popup)) = removed.get(b"Popup") {
             annots.retain(|item| !matches!(*item, Object::Reference(id) if id == popup));
         }
