@@ -5,9 +5,10 @@ extern crate alloc;
 use alloc::sync::Arc;
 use std::path::PathBuf;
 
-use starlightpdf::document::{Document, OpenOptions};
+use starlightpdf::document::{Document, OpenOptions, SaveOptions};
 use starlightpdf::input::{BytesSourceOptions, Source};
 use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
+use starlightpdf::output::{MemorySinkOptions, Sink};
 use starlightpdf::{ErrorCode, PdfError};
 
 /// Sets one option.
@@ -65,7 +66,7 @@ fn page_count(depth: usize, policy: Option<&ResourcePolicy>) -> Result<u32, Erro
 
 #[test]
 fn new_accepts_no_options_or_only_depth_limit() {
-    for depth_limit in [None, Some(1), Some(8), Some(u32::MAX)] {
+    for depth_limit in [None, Some(1), Some(8), Some(1024)] {
         assert_eq!(
             policy(depth_limit)
                 .map(|_| ())
@@ -77,11 +78,12 @@ fn new_accepts_no_options_or_only_depth_limit() {
 }
 
 #[test]
-fn new_rejects_zero_limits_and_unimplemented_options() {
-    let zeros: [(&str, Setter); 3] = [
-        ("decoded_limit", |options| options.decoded_limit = Some(0)),
-        ("depth_limit", |options| options.depth_limit = Some(0)),
-        ("object_limit", |options| options.object_limit = Some(0)),
+fn new_rejects_zero_or_too_deep_limits_and_unimplemented_options() {
+    let zeros: [(&str, Setter); 4] = [
+        ("decoded_limit 0", |options| options.decoded_limit = Some(0)),
+        ("depth_limit 0", |options| options.depth_limit = Some(0)),
+        ("depth_limit 1025", |options| options.depth_limit = Some(1025)),
+        ("object_limit 0", |options| options.object_limit = Some(0)),
     ];
     for (name, set) in zeros {
         let mut options = ResourcePolicyOptions::default();
@@ -91,7 +93,7 @@ fn new_rejects_zero_limits_and_unimplemented_options() {
                 .map(|_| ())
                 .map_err(|error| error.code()),
             Err(ErrorCode::InvalidArgument),
-            "{name} 0"
+            "{name}"
         );
     }
     let others: [(&str, Setter); 5] = [
@@ -146,6 +148,20 @@ fn default_depth_reads_256_levels_and_fails_at_257() {
             .map_err(|error| error.code()),
         Ok(expected),
         "256 and 257 levels with depth_limit unset"
+    );
+}
+
+#[test]
+fn deepest_depth_limit_saves_its_deepest_object() {
+    let saved = policy(Some(1024)).and_then(|deepest| {
+        let document = Document::open(&nested(1024)?, Some(&deepest), &OpenOptions::default())?;
+        let sink = Sink::in_memory(&MemorySinkOptions::default())?;
+        let _report = document.save(&sink, None, &SaveOptions::default())?;
+        Ok(sink.take_bytes()?.len())
+    });
+    assert!(
+        saved.is_ok_and(|bytes| bytes > 1024),
+        "1,024 levels saved under limit 1,024"
     );
 }
 
