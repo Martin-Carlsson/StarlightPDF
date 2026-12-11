@@ -21,6 +21,7 @@ use crate::render::fixed::{Fixed, byte, quotient, saturated};
 use crate::render::function::calculator::{STACK, token};
 use crate::render::function::{self, Function, VALUES, elementary};
 use crate::render::job::{Job, work_limit};
+use crate::render::lent::{self, Yield};
 use crate::render::optimize::gray::{
     Behind, GRAY, Resources, background, chain_end, content_bytes, defaulted, drawn_on, grey, rank,
     readable, real, standing,
@@ -59,6 +60,10 @@ const ROUNDING: i64 = 1 << 16;
 /// The bytes a slot of the list of objects written once takes: the boxes of its bytes and of its
 /// streams' data (the 64-bit size).
 const SLOT: u64 = 32;
+
+/// The most bytes a read holds of a calculator's source beside what it keeps: 64 KiB, grown to
+/// twice as it is read (7.10.5).
+const SOURCE: u64 = 0x2_0000;
 
 /// The fewest steps of the last place written a domain takes (7.3.3).
 const STEPS: i128 = 10_000;
@@ -115,8 +120,6 @@ pub(super) struct Written(RefCell<Made>);
 struct Made {
     /// The bytes the save holds beside them that give no way: the walk's.
     beside: u64,
-    /// The data of a stream digested last, and its digest.
-    hashed: Option<(Arc<[u8]>, [u8; 32])>,
     /// The bytes they take.
     held: u64,
     /// The bytes greys left in the object being made take, until the next is.
@@ -156,26 +159,41 @@ type Spare = Option<(Vec<u16>, usize)>;
 type Tones = ([u32; 2], Vec<u16>);
 
 /// The work a save has left to check costly programs in `DeviceCMYK` that may fail and to convert
-/// the colours of meshes: [`CHECKING`] at first, shared by every shading of the save; and the
-/// function and grey program read last, read again without the work, which is charged again.
+/// the colours of meshes: [`CHECKING`] at first, shared by every shading of the save; and what
+/// [`Kept`] keeps.
 pub(super) struct Checks {
+    /// What is kept.
+    kept: Rc<Kept>,
     /// The work left.
     left: Cell<u64>,
+}
+
+/// The function and grey program read last, read again without the reading where room allows,
+/// its work charged again; counted as what the save's changes hold, and given way to a job using
+/// them that is short of room.
+#[derive(Default)]
+struct Kept {
+    /// The bytes counted.
+    counted: Cell<u64>,
     /// The grey program made last, as [`Programmed`] tells.
     program: RefCell<Option<Programmed>>,
     /// The function read last, as [`Read`] tells.
     read: RefCell<Option<Read>>,
 }
 
-/// A function holding no reference, by the id it was reached by, read, and the work that took.
-type Read = (ObjectId, Rc<Function>, u64);
+/// The work a read took and the room it asks at most: the bytes it keeps, and what it holds
+/// beside them as it reads, as far as told.
+type Again = (u64, u64);
+
+/// A function holding no reference, by the id it was reached by, read, as [`Again`] tells.
+type Read = (ObjectId, Rc<Function>, Again);
 
 /// The grey program [`programmed`] made of the function of an id, holding no reference, as
-/// `Greying` greys it, read as [`holds`] reads it, the work of that and of all.
+/// `Greying` greys it, read as [`holds`] reads it, each as [`Again`] tells.
 type Programmed = (
     (ObjectId, Greying),
-    Option<(Program, Rc<Function>, u64)>,
-    u64,
+    Option<(Program, Rc<Function>, Again)>,
+    Again,
 );
 
 /// [`Checks`], as a check takes it.
@@ -211,9 +229,76 @@ pub(super) struct Packing {
 impl Default for Checks {
     fn default() -> Self {
         Self {
+            kept: Rc::default(),
             left: Cell::new(CHECKING),
-            program: RefCell::default(),
-            read: RefCell::default(),
+        }
+    }
+}
+
+impl Kept {
+    /// Counts `bytes` as what it holds, in `objects`.
+    fn count(&self, objects: Objects<'_>, bytes: u64) {
+        let before = self.counted.replace(bytes);
+        if let Some(bounds) = objects.bounds() {
+            let held = bounds.holding.get().saturating_sub(before);
+            bounds.set_holding(held.saturating_add(bytes));
+        }
+    }
+
+    /// Recounts what it holds in `objects`: where past the decoded limit beside what the save's
+    /// changes hold, the grey program gives way, then the function.
+    fn recount(&self, objects: Objects<'_>) {
+        let (Ok(mut read), Ok(mut program)) =
+            (self.read.try_borrow_mut(), self.program.try_borrow_mut())
+        else {
+            return;
+        };
+        let beside = objects.holding().saturating_sub(self.counted.get());
+        let room = objects.decoded_limit().saturating_sub(beside);
+        let weight = |function: Option<&Read>, made: Option<&Programmed>| {
+            let one = function.map_or(0, |found| found.1.bytes());
+            let other = made.and_then(|found| found.1.as_ref()).map_or(0, |found| {
+                streamed(&found.0.0).saturating_add(found.1.bytes())
+            });
+            one.saturating_add(other)
+        };
+        if weight(read.as_ref(), program.as_ref()) > room {
+            *program = None;
+        }
+        if weight(read.as_ref(), program.as_ref()) > room {
+            *read = None;
+        }
+        self.count(objects, weight(read.as_ref(), program.as_ref()));
+    }
+
+    /// Lets `job` have it give way where short of room, and asks the room `again` tells of a read
+    /// beside all held: none where it is short.
+    fn reused(self: &Rc<Self>, job: &Job<'_>, (work, room): Again) -> Result<bool, PdfError> {
+        if job.work.get() < work {
+            // The work left would stop a read part way: read, as it stops.
+            return Ok(false);
+        }
+        let kept: Rc<dyn Yield> = Rc::<Self>::clone(self);
+        lent::offer(job, &kept);
+        match job.fits(room) {
+            Ok(()) => {
+                job.spend(work)?;
+                Ok(true)
+            }
+            Err(error) if error.code() == ErrorCode::LimitExceeded => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+impl Yield for Kept {
+    fn give_way(&self, job: &Job<'_>) {
+        if let (Ok(mut read), Ok(mut program)) =
+            (self.read.try_borrow_mut(), self.program.try_borrow_mut())
+        {
+            *read = None;
+            *program = None;
+            self.count(job.objects, 0);
         }
     }
 }
@@ -235,34 +320,32 @@ impl Checks {
             return Ok(programmed(job, function, greying)?.map(|found| found.0));
         };
         let known = self
+            .kept
             .program
             .borrow()
             .as_ref()
             .filter(|found| found.0.0 == id && found.0.1 == *greying)
-            .map(|found| {
-                (
-                    found
-                        .1
-                        .as_ref()
-                        .map(|made| (made.0.clone(), Rc::clone(&made.1))),
-                    found.2,
-                )
-            });
-        // Where the work left would stop it part way, read as it stops.
-        if let Some((program, work)) = known
-            && job.work.get() >= work
+            .map(|found| (found.1.as_ref().map(|made| made.0.clone()), found.2));
+        if let Some((program, again)) = known
+            && self.kept.reused(job, again)?
         {
-            job.spend(work)?;
-            if let Some(ref made) = program {
-                job.fits(made.1.bytes())?;
-            }
-            return Ok(program.map(|made| made.0));
+            return Ok(program);
         }
         let before = job.work.get();
         let found = programmed(job, function, greying)?;
         let work = before.saturating_sub(job.work.get());
         let program = found.as_ref().map(|made| made.0.clone());
-        *self.program.borrow_mut() = Some(((id, greying.clone()), found, work));
+        // Its source and the program, each as read, and the program read.
+        let room = found.as_ref().map_or(0, |made| {
+            let source = size(made.0.1).saturating_mul(2);
+            let read = streamed(&made.0.0).saturating_mul(2);
+            source.saturating_add(read).saturating_add(made.1.bytes())
+        });
+        let entry = ((id, greying.clone()), found, (work, room));
+        if let Ok(mut slot) = self.kept.program.try_borrow_mut() {
+            *slot = Some(entry);
+        }
+        self.kept.recount(job.objects);
         Ok(program)
     }
 
@@ -272,22 +355,26 @@ impl Checks {
             return Function::read(job, function);
         };
         let known = self
+            .kept
             .read
             .borrow()
             .as_ref()
             .filter(|found| found.0 == id)
             .map(|found| (Rc::clone(&found.1), found.2));
-        if let Some((read, work)) = known
-            && job.work.get() >= work
+        if let Some((read, again)) = known
+            && self.kept.reused(job, again)?
         {
-            job.spend(work)?;
-            job.fits(read.bytes())?;
             return Ok(read);
         }
         let before = job.work.get();
         let read = Function::read(job, function)?;
         let work = before.saturating_sub(job.work.get());
-        *self.read.borrow_mut() = Some((id, Rc::clone(&read), work));
+        // What it keeps, as read, and a calculator's source, the most read.
+        let room = read.bytes().saturating_mul(2).saturating_add(SOURCE);
+        if let Ok(mut slot) = self.kept.read.try_borrow_mut() {
+            *slot = Some((id, Rc::clone(&read), (work, room)));
+        }
+        self.kept.recount(job.objects);
         Ok(read)
     }
 
@@ -295,17 +382,16 @@ impl Checks {
     /// read then.
     fn reread(&self, job: &Job<'_>, made: &Object) -> Result<Rc<Function>, PdfError> {
         let known = self
+            .kept
             .program
             .borrow()
             .as_ref()
             .and_then(|found| found.1.as_ref())
             .filter(|found| same(&found.0.0, made))
             .map(|found| (Rc::clone(&found.1), found.2));
-        if let Some((read, work)) = known
-            && job.work.get() >= work
+        if let Some((read, again)) = known
+            && self.kept.reused(job, again)?
         {
-            job.spend(work)?;
-            job.fits(read.bytes())?;
             return Ok(read);
         }
         read(job, made)
@@ -450,56 +536,6 @@ impl<'save> Share<'save> {
     }
 }
 
-impl Made {
-    /// The digest of `made` as written, then of the data of each stream in it held in memory,
-    /// that of the data digested last not again (7.3).
-    fn digest(&mut self, made: &Object) -> [u8; 32] {
-        let mut text = String::new();
-        made.clone().syntax(&mut text);
-        let mut joined = text.into_bytes();
-        self.digests(made, &mut joined);
-        sha256(&joined)
-    }
-
-    /// Appends to `bytes` the digest of the data of each stream in `made` held in memory.
-    fn digests(&mut self, made: &Object, bytes: &mut Vec<u8>) {
-        match *made {
-            Object::Array(ref items) => {
-                for item in items {
-                    self.digests(item, bytes);
-                }
-            }
-            Object::Dictionary(ref entries) => {
-                for pair in entries {
-                    self.digests(&pair.1, bytes);
-                }
-            }
-            Object::Stream(ref entries, ref found) => {
-                if let Data::Bytes(ref shared) = *found {
-                    let known = self
-                        .hashed
-                        .as_ref()
-                        .filter(|last| Arc::ptr_eq(&last.0, shared))
-                        .map(|last| last.1);
-                    let hashed = known.unwrap_or_else(|| sha256(shared));
-                    self.hashed = Some((Arc::clone(shared), hashed));
-                    bytes.extend_from_slice(&hashed);
-                }
-                for pair in entries {
-                    self.digests(&pair.1, bytes);
-                }
-            }
-            Object::Boolean(_)
-            | Object::Integer(_)
-            | Object::Name(_)
-            | Object::Null
-            | Object::Real(_)
-            | Object::Reference(_)
-            | Object::String(_) => {}
-        }
-    }
-}
-
 impl Written {
     /// None yet, beside `beside` bytes the save holds that give no way.
     pub(super) fn beside(beside: u64) -> Self {
@@ -594,8 +630,8 @@ impl Written {
             cleaned = found;
             &cleaned
         };
+        let digest = digest(made);
         let mut held = self.0.borrow_mut();
-        let digest = held.digest(made);
         if let Some(&found) = held.places.get(&digest) {
             return Some(found);
         }
@@ -1414,8 +1450,11 @@ fn doubled(pieces: [u32; 2], axis: usize) -> [u32; 2] {
 /// function (7.10.2).
 fn lattice(job: &Job<'_>, source: &Resolved) -> Result<Option<Lattice>, PdfError> {
     let owner = source.value();
-    if !linear(job, owner)? || !matches!(*data::entry(job, owner, b"Encode")?.value(), Object::Null)
-    {
+    let Some(linear) = linear(job, owner)? else {
+        return Ok(None);
+    };
+    let encoded = !matches!(*data::entry(job, owner, b"Encode")?.value(), Object::Null);
+    if !linear || encoded || !matches!(*owner, Object::Stream(..)) {
         return Ok(None);
     }
     let Some([left, right, bottom, top]) = data::numbers(job, owner, b"Domain")? else {
@@ -1754,7 +1793,7 @@ fn programmed(
     job: &Job<'_>,
     function: &Resolved,
     greying: &Greying,
-) -> Result<Option<(Program, Rc<Function>, u64)>, PdfError> {
+) -> Result<Option<(Program, Rc<Function>, Again)>, PdfError> {
     let owner = function.value();
     if !typed(job, owner, 4)? {
         return Ok(None);
@@ -1854,7 +1893,11 @@ fn programmed(
     let before = job.work.get();
     let parsed = read(job, &candidate)?;
     let work = before.saturating_sub(job.work.get());
-    Ok((parsed.outputs() == 1).then_some(((candidate, source.len(), exact), parsed, work)))
+    // The program as read, and read.
+    let room = streamed(&candidate)
+        .saturating_mul(2)
+        .saturating_add(parsed.bytes());
+    Ok((parsed.outputs() == 1).then_some(((candidate, source.len(), exact), parsed, (work, room))))
 }
 
 /// The grey of `drawn`, a function, its space and intent, at each of the renderer's ramp points
@@ -2126,13 +2169,17 @@ fn exponent(job: &Job<'_>, owner: &Object) -> Result<Option<Object>, PdfError> {
     Ok((!matches!(*found.value(), Object::Null)).then(|| found.value().clone()))
 }
 
-/// Whether `owner` is a sampled function, a stream, mixing its samples linearly (7.10.2).
-fn linear(job: &Job<'_>, owner: &Object) -> Result<bool, PdfError> {
-    if !matches!(*owner, Object::Stream(..)) || !typed(job, owner, 0)? {
-        return Ok(false);
+/// Whether the sampled function `owner` mixes its samples linearly; none for another function
+/// (7.10.2).
+fn linear(job: &Job<'_>, owner: &Object) -> Result<Option<bool>, PdfError> {
+    if !typed(job, owner, 0)? {
+        return Ok(None);
     }
     let order = data::entry(job, owner, b"Order")?;
-    Ok(matches!(*order.value(), Object::Integer(1) | Object::Null))
+    Ok(Some(matches!(
+        *order.value(),
+        Object::Integer(1) | Object::Null
+    )))
 }
 
 /// Whether the `FunctionType` of `owner`, resolved, is `kind` (7.3.10, 7.10.1).
@@ -2427,10 +2474,13 @@ fn grid(
     (space, intent): (&Space, Intent),
 ) -> Result<Option<Vec<Object>>, PdfError> {
     let owner = source.value();
+    let Some(linear) = linear(job, owner)? else {
+        return Ok(None);
+    };
     let Object::Stream(ref listed, ref stored) = *owner else {
         return Ok(None);
     };
-    if !linear(job, owner)? || data::numbers::<2>(job, owner, b"Domain")?.is_none() {
+    if !linear || data::numbers::<2>(job, owner, b"Domain")?.is_none() {
         return Ok(None);
     }
     let &[size] = function::numbers(job, owner, b"Size")?.as_slice() else {
