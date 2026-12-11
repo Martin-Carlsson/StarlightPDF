@@ -324,9 +324,17 @@ fn passed(
     operations: &mut content::Operations<'_>,
     error: PdfError,
 ) -> Result<PdfError, PdfError> {
-    if error.code() != ErrorCode::Malformed || job.objects.strict() || !operations.data(job)? {
-        return Ok(error);
+    if error.code() == ErrorCode::Malformed && !job.objects.strict() && operations.data(job)? {
+        over(job, operations)?;
     }
+    Ok(error)
+}
+
+/// Passes over an inline image's data, after `ID`, up to its `EI` found by scanning (8.9.7).
+pub(crate) fn over(
+    job: &Job<'_>,
+    operations: &mut content::Operations<'_>,
+) -> Result<(), PdfError> {
     let spend = |units: u64| job.spend(units);
     let mut data = Data {
         end: End::Scan,
@@ -334,8 +342,7 @@ fn passed(
         reader: operations.input(),
         spend: &spend,
     };
-    data.close(job)?;
-    Ok(error)
+    data.close(job)
 }
 
 /// `None` when the data ends before `ahead`, `last` being the byte before: an `EI` that content,

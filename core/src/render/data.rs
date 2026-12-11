@@ -63,9 +63,6 @@ const STEP: usize = 4096;
 /// The most numbers of streams known to open as content.
 const OPENED: usize = 4096;
 
-/// The most entries of a category of resources searched in order; more are indexed by name.
-const SEARCHED: usize = 32;
-
 /// A category of resources (7.8.3).
 #[derive(Clone, Copy)]
 pub(crate) enum Category {
@@ -151,9 +148,6 @@ pub(crate) struct Scope {
     pub chained: OnceCell<Vec<(ObjectId, usize)>>,
     /// Fonts given directly, by name, so that each is read once.
     pub fonts: RefCell<Vec<(Vec<u8>, Rc<Font>)>>,
-    /// Per category of more than [`SEARCHED`] entries, their places in the order of their
-    /// names, the first of a name first; once built.
-    pub indexes: [OnceCell<Rc<[u32]>>; 7],
     /// The resource dictionary.
     pub resources: Resolved,
 }
@@ -412,7 +406,6 @@ impl Scope {
             categories: <[OnceCell<Resolved>; 7]>::default(),
             chained: OnceCell::new(),
             fonts: RefCell::default(),
-            indexes: <[OnceCell<Rc<[u32]>>; 7]>::default(),
             resources,
         }
     }
@@ -674,52 +667,6 @@ pub(crate) fn matrix(job: &Job<'_>, owner: &Object, key: &[u8]) -> Result<Matrix
     Ok(numbers(job, owner, key)?.map_or_else(Matrix::identity, |terms| Matrix { terms }))
 }
 
-/// The index of the category `category` of `scope`, its `entries`: built once, sorted stably by
-/// name, its work charged and its bytes lent.
-fn indexed(
-    job: &Job<'_>,
-    scope: &Scope,
-    category: Category,
-    entries: &[(Vec<u8>, Object)],
-) -> Result<Rc<[u32]>, PdfError> {
-    let [
-        spaces,
-        states,
-        fonts,
-        patterns,
-        properties,
-        shadings,
-        xobjects,
-    ] = scope.indexes.each_ref();
-    let cell = match category {
-        Category::ColorSpace => spaces,
-        Category::ExtGState => states,
-        Category::Font => fonts,
-        Category::Pattern => patterns,
-        Category::Properties => properties,
-        Category::Shading => shadings,
-        Category::XObject => xobjects,
-    };
-    if let Some(found) = cell.get() {
-        return Ok(Rc::clone(found));
-    }
-    let count = entries.len();
-    let bytes = wide(count).saturating_mul(4);
-    job.fits(bytes)?;
-    let compared = wide(count).saturating_mul(u64::from(count.ilog2()).saturating_add(1));
-    job.spend(compared)?;
-    let mut places: Vec<u32> = (0..u32::try_from(count).map_err(|_error| job.limit())?).collect();
-    let name = |place: &u32| {
-        entries
-            .get(usize::try_from(*place).unwrap_or(usize::MAX))
-            .map_or(&[][..], |pair| pair.0.as_slice())
-    };
-    places.sort_by(|first, second| name(first).cmp(name(second)));
-    let made: Rc<[u32]> = Rc::from(places);
-    job.lend(&made, bytes)?;
-    Ok(Rc::clone(cell.get_or_init(|| made)))
-}
-
 /// The resource `name` of `category`; `None` when missing.
 pub(crate) fn named(
     job: &Job<'_>,
@@ -729,25 +676,8 @@ pub(crate) fn named(
 ) -> Result<Option<Resolved>, PdfError> {
     let held = listed(job, scope, category)?;
     let entries = pairs(&held.value).map_or(&[][..], Vec::as_slice);
-    let pair = if entries.len() > SEARCHED {
-        let index = indexed(job, scope, category, entries)?;
-        // A comparison per halving.
-        job.spend(u64::from(entries.len().ilog2()).saturating_add(1))?;
-        let key = |place: &u32| {
-            entries
-                .get(usize::try_from(*place).unwrap_or(usize::MAX))
-                .map_or(&[][..], |pair| pair.0.as_slice())
-        };
-        let at = index.partition_point(|place| key(place) < name);
-        index
-            .get(at)
-            .and_then(|place| entries.get(usize::try_from(*place).ok()?))
-            .filter(|pair| pair.0 == name)
-    } else {
-        job.spend(wide(entries.len()))?;
-        entries.iter().find(|pair| pair.0 == name)
-    };
-    let Some(listed) = pair else {
+    job.spend(wide(entries.len()))?;
+    let Some(listed) = entries.iter().find(|listed| listed.0 == name) else {
         return Ok(None);
     };
     let found = if matches!(category, Category::ColorSpace) {
@@ -943,15 +873,9 @@ pub(crate) fn kept<'doc>(
         // Small: read again is cheap, and recording it would cost as much.
         Ok(Err(small)) => return Ok(Box::new(Held::new(small))),
         Ok(Ok(held)) => Some(held),
-        // Damaged or without room: read anew in each pass, not whole first.
-        Err(error)
-            if matches!(
-                error.code(),
-                ErrorCode::LimitExceeded | ErrorCode::Malformed
-            ) =>
-        {
-            None
-        }
+        // Damaged: read anew in each pass, as small data is, recording nothing.
+        Err(error) if error.code() == ErrorCode::Malformed => return content(job, stream),
+        Err(error) if error.code() == ErrorCode::LimitExceeded => None,
         Err(error) => return Err(error),
     };
     streams.whole.offer(job);

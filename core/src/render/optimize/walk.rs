@@ -1632,7 +1632,17 @@ where
         }
         let name = match next {
             Some(Some(name)) => name,
-            None if malformed => continue,
+            None if malformed => {
+                // Its streams are rewritten together or not at all, as a long operation's are;
+                // the colours content begins with are set at the first operation run.
+                if ops > 0
+                    && let Some(page) = listed.as_mut()
+                {
+                    let after = operations.input().position();
+                    visit.spanned(Some(page.spanned((begun, after), true)));
+                }
+                continue;
+            }
             Some(None) | None => break,
         };
         job.spend(job::OPERATOR_WORK)?;

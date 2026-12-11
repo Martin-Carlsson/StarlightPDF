@@ -51,6 +51,11 @@ def files() -> dict[str, bytes]:
                 "<< /Type /OCG /Name (B) /Usage << /Print << /PrintState /OFF >> >> >>",
             ),
         ),
+        # The malformed operation ends at BI: its image goes too, data holding (.
+        "render/inline-after-malformed.pdf": page(
+            b"[(x) bogus] BI /W 2 /H 2 /BPC 8 /CS /G ID \x00(\xff\xff EI "
+            b"0 0 1 rg 0 0 100 100 re f",
+        ),
         # The key 7 is no name; the data holds ( and the page is then filled blue.
         "render/inline-entries-malformed.pdf": page(
             b"BI /W 2 /H 2 /BPC 8 /CS /G 7 ID \x00(\xff\xff EI "

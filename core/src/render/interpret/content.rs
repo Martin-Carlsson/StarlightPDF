@@ -6,6 +6,7 @@ use crate::overlay::{Dictionary, Object};
 use crate::pull::Pull;
 use crate::render::OPERATION;
 use crate::render::data::{self, Resolved};
+use crate::render::interpret::inline;
 use crate::render::job::{self, Job};
 use crate::stream::Feeder;
 use crate::syntax::{Keyword, Reader, Token, is_white_space};
@@ -466,7 +467,13 @@ impl<'data> Operations<'data> {
                     | Keyword::Reference
                     | Keyword::Stream
                     | Keyword::Trailer,
-                ) if open == 0 => break,
+                ) if open == 0 => {
+                    // An inline image it ends at is passed over too.
+                    if self.reader.word() == b"BI" && self.data(job)? {
+                        inline::over(job, self)?;
+                    }
+                    break;
+                }
                 Token::Integer(_)
                 | Token::Keyword(_)
                 | Token::Name(_)

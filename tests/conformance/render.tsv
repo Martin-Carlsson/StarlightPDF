@@ -256,6 +256,8 @@ render_bytes	tests/corpus/render/image-inline-no-length.pdf	100x100 12,25=202020
 # ISO 32000-2:2020, 8.9.7: an inline image whose dictionary is malformed is passed over to its EI, its data not read as
 #   content.
 render_bytes	tests/corpus/render/inline-entries-malformed.pdf	100x100 50,50=0000ff
+# ISO 32000-2:2020, 7.8.2, 8.9.7: an operation with a malformed operand that ends at BI is passed over with its image.
+render_bytes	tests/corpus/render/inline-after-malformed.pdf	100x100 50,50=0000ff
 # ISO 32000-2:2020, 7.4.2 to 7.4.5: ASCIIHex, ASCII85, LZW, Flate, RunLength; also chained, with a predictor (7.4.4.4).
 render_bytes	tests/corpus/render/image-filter-ascii-hex.pdf	100x100 25,25=ff0000 75,25=0000ff 25,75=00ff00 75,75=000000
 render_bytes	tests/corpus/render/image-filter-ascii85.pdf	100x100 25,25=ff0000 75,25=0000ff 25,75=00ff00 75,75=000000
