@@ -74,26 +74,84 @@ test("once the page's worker fails to load, every call rejects", async () => {
   deepEqual((await browse(await installed(), scenario("broken"))).result, ["Io", "Io"]);
 });
 
-test("a number outside the core's integer type rejects with RangeError instead of wrapping", async () => {
+test("an integer the core's type cannot hold fails InvalidArgument naming the operation; a non-integer TypeError", async () => {
   const { api } = await installed();
   const document = await api.Document.open(await api.Source.fromBytes(await corpus(NESTED)));
+  const page = await document.page({ index: 0 });
   const sink = await api.Sink.inMemory();
-  const calls: readonly (() => Promise<unknown>)[] = [
-    async () => api.ResourcePolicy.create({ decodedLimit: -1 }),
-    async () => api.ResourcePolicy.create({ objectLimit: 2 ** 53 }),
-    async () => api.ResourcePolicy.create({ warningLimit: 2 ** 32 }),
-    async () => document.object({ id: { generation: 65_536, number: 1 } }),
-    async () => document.object({ id: { generation: 0, number: -1 } }),
-    async () => document.page({ index: 0.5 }),
-    async () => document.streamData(sink, { id: { generation: 0, number: 2 ** 32 } }),
-  ];
-  for (const [index, made] of calls.entries()) {
-    const reason: unknown = await made().then(
-      () => undefined,
-      (error: unknown) => error,
+  /** The rejection's code and operation, or its class. */
+  const fate = async (call: Promise<unknown>): Promise<unknown> =>
+    call.then(
+      () => "resolved",
+      (reason: unknown) => (reason instanceof api.PdfError ? [reason.code, reason.operation] : reason?.constructor),
     );
-    ok(reason instanceof RangeError, `call ${String(index)}: ${String(reason)}`);
-  }
+  const outside = [
+    [await fate(api.ResourcePolicy.create({ decodedLimit: -1 })), "ResourcePolicy.create"],
+    [await fate(api.ResourcePolicy.create({ objectLimit: 2 ** 64 })), "ResourcePolicy.create"],
+    [await fate(api.ResourcePolicy.create({ depthLimit: 2 ** 32 })), "ResourcePolicy.create"],
+    [await fate(document.object({ id: { generation: 65_536, number: 1 } })), "Document.object"],
+    [await fate(document.object({ id: { generation: 0, number: -1 } })), "Document.object"],
+    [await fate(document.page({ index: -1 })), "Document.page"],
+    [await fate(document.page({ index: 2 ** 32 })), "Document.page"],
+    [await fate(document.streamData(sink, { id: { generation: 0, number: 2 ** 32 } })), "Document.streamData"],
+    [await fate(page.render(sink, null, { quality: 256 })), "Page.render"],
+    [await fate(document.save(sink, null, { version: [1, 256] })), "Document.save"],
+  ];
+  deepEqual(
+    outside.map(([got]) => got),
+    outside.map(([, operation]) => ["InvalidArgument", operation]),
+  );
+  deepEqual(
+    [await fate(document.page({ index: 0.5 })), await fate(page.render(sink, null, { quality: Number.NaN }))],
+    [TypeError, TypeError],
+  );
+});
+
+test("a failing ResourcePolicy.create names ResourcePolicy.create", async () => {
+  const { api } = await installed();
+  const error: unknown = await api.ResourcePolicy.create({ decodedLimit: 0 }).then(
+    () => undefined,
+    (reason: unknown) => reason,
+  );
+  ok(error instanceof api.PdfError, String(error));
+  equal(error.operation, "ResourcePolicy.create");
+});
+
+test("await using closes a document: later calls on it, its pages and its cursors fail DocumentClosed", async () => {
+  const { api } = await installed();
+  const [closed, page] = await (async () => {
+    await using document = await api.Document.open(await api.Source.fromBytes(await corpus(NESTED)));
+    return [document, await document.page({ index: 0 })] as const;
+  })();
+  /** The rejection's code. */
+  const code = async (call: Promise<unknown>): Promise<unknown> =>
+    call.then(
+      () => "resolved",
+      (reason: unknown) => (reason instanceof api.PdfError ? reason.code : String(reason)),
+    );
+  const listed = async (): Promise<number> => {
+    let count = 0;
+    for await (const _ of closed.warnings()) {
+      count += 1;
+    }
+    return count;
+  };
+  // A cursor never iterated leaves no unhandled rejection.
+  closed.warnings();
+  deepEqual(
+    [await code(closed.pageCount()), await code(page.rotation()), await code(listed()), await code(closed.close())],
+    ["DocumentClosed", "DocumentClosed", "DocumentClosed", "resolved"],
+  );
+});
+
+test("Source.fromBlob in Node.js, which cannot read a Blob synchronously, fails Unsupported", async () => {
+  const { api } = await installed();
+  const error: unknown = await api.Source.fromBlob(new Blob([(await corpus(NESTED)).slice()])).then(
+    () => undefined,
+    (reason: unknown) => reason,
+  );
+  ok(error instanceof api.PdfError, String(error));
+  deepEqual([error.code, error.operation], ["Unsupported", "Source.fromBlob"]);
 });
 
 test("a progress callback that answers anything but true cancels, in Node, a worker and on a page's main thread", async () => {

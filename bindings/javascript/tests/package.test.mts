@@ -84,7 +84,7 @@ test("the package holds a module with rendering and one without", async () => {
 
   const bytes = await corpus("tests/corpus/render/output-colours.pdf");
   const shown = await (await without.api.Document.open(await without.api.Source.fromBytes(bytes))).page({ index: 0 });
-  for (const options of [{}, { quality: 0 }, { format: "Tiff" }]) {
+  for (const options of [{}, { quality: 0 }, { format: "Tiff" }] as const) {
     const error: unknown = await shown.render(await without.api.Sink.inMemory(), null, options).then(
       () => undefined,
       (reason: unknown) => reason,

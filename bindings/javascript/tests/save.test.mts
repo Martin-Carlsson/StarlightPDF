@@ -36,6 +36,24 @@ test("save and streamData rethrow what a callback throws", async () => {
   equal(await reason(streams.streamData(failing, { id: { generation: 0, number: 3 } })), thrown);
 });
 
+test("concurrent operations on one append sink each reject with their own error", async () => {
+  const { api } = await installed();
+  const open = async (path: string) => api.Document.open(await api.Source.fromBytes(await corpus(path)));
+  const [pages, streams] = [await open(NESTED), await open("tests/corpus/streams/filters.pdf")];
+  const thrown = new Error("append");
+  const failing = await api.Sink.fromAppend(() => {
+    throw thrown;
+  });
+  // Object 1 is no stream: the second fails on its own, writing nothing.
+  const [saved, streamed] = await Promise.allSettled([
+    pages.save(failing),
+    streams.streamData(failing, { id: { generation: 0, number: 1 } }),
+  ]);
+  const reason = (settled: PromiseSettledResult<unknown>): unknown =>
+    settled.status === "rejected" && settled.reason instanceof api.PdfError ? settled.reason.code : settled;
+  deepEqual([saved.status === "rejected" && saved.reason === thrown, reason(streamed)], [true, "InvalidArgument"]);
+});
+
 test("an imageQuality out of 1 to 100, 256 or -1, fails InvalidArgument", async () => {
   const { api } = await installed();
   const document = await api.Document.open(await api.Source.fromBytes(await corpus(NESTED)));
