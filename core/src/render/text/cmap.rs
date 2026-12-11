@@ -268,6 +268,10 @@ impl Cmap {
 }
 
 impl<P: Pull> Pull for Charged<'_, '_, P> {
+    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
+        Ok(0)
+    }
+
     fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
         let count = self.data.pull(buf)?;
         self.job.spend(u64::try_from(count).unwrap_or(u64::MAX))?;

@@ -115,6 +115,8 @@ impl Input for Feeder<'_> {
         if offset < self.end {
             return Err(PdfError::new(ErrorCode::Malformed, operation));
         }
+        let passed = self.data.pass(offset.saturating_sub(self.end))?;
+        self.end = self.end.saturating_add(passed);
         let mut scratch = [0; STEP];
         while self.end < offset {
             let wanted = usize::try_from(offset.saturating_sub(self.end)).unwrap_or(STEP);
@@ -139,12 +141,21 @@ impl Input for Feeder<'_> {
 }
 
 impl Pull for Box<dyn Pull + '_> {
+    fn pass(&mut self, count: u64) -> Result<u64, PdfError> {
+        (**self).pass(count)
+    }
+
     fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
         (**self).pull(buf)
     }
 }
 
 impl Pull for Limited<'_> {
+    // Bytes passed are neither decoded nor read.
+    fn pass(&mut self, count: u64) -> Result<u64, PdfError> {
+        self.data.pass(count)
+    }
+
     fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
         let count = self.data.pull(buf)?;
         let bytes = u64::try_from(count).unwrap_or(u64::MAX);
@@ -158,6 +169,13 @@ impl Pull for Limited<'_> {
 }
 
 impl Pull for Raw<'_> {
+    fn pass(&mut self, count: u64) -> Result<u64, PdfError> {
+        let passed = count.min(self.remaining);
+        self.position = self.position.saturating_add(passed);
+        self.remaining = self.remaining.saturating_sub(passed);
+        Ok(passed)
+    }
+
     fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
         let wanted = usize::try_from(self.remaining)
             .unwrap_or(usize::MAX)

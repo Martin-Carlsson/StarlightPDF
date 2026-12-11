@@ -31,6 +31,8 @@ pub(crate) type Out<'out> = Box<dyn FnMut(&[u8]) -> Result<(), PdfError> + 'out>
 /// What to write.
 #[derive(Clone, Copy)]
 pub(crate) struct Settings {
+    /// Pixels per inch, where known.
+    pub density: Option<u32>,
     /// Grey, not RGB.
     pub gray: bool,
     /// Rows.
@@ -65,7 +67,7 @@ impl<'sink> Encoder<'sink> {
                 Box::new(move |bytes: &[u8]| sink.write(bytes, OPERATION)),
                 (settings.width, settings.height),
                 channels(settings.gray),
-                settings.quality,
+                (settings.quality, settings.density),
             )?)
         } else {
             Box::new(Png::new(sink, settings)?)

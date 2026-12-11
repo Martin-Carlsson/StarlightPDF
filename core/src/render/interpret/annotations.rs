@@ -40,8 +40,9 @@ pub(crate) fn draw(run: &mut Run<'_, '_>, dictionary: &Resolved) -> Result<(), P
         return job.warn("12.5.2", message);
     };
     let initial = Box::new(run.state.clone());
-    for item in items {
+    for (index, item) in (0_u64..).zip(items) {
         job.spend(job::NESTING_WORK)?;
+        run.caches.at = index;
         let drawn = data::resolve(job, item).and_then(|annotation| one(run, annotation.value()));
         run.state.clone_from(&initial);
         let _drawn: Option<()> = job.tolerate(

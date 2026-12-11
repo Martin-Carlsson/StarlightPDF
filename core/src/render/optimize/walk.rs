@@ -803,7 +803,7 @@ where
     let unbounded = store.objects(OPERATION);
     let restored = Restored::new(bounds);
     let most = work(unbounded);
-    let pace = Pace::new(bounds, overlay, progress, most);
+    let pace = Pace::new(bounds, overlay, progress, (most, OPERATION));
     pace.height.set(u64::from(overlay.next().saturating_sub(1)));
     let objects = unbounded.within(bounds).paced(&pace);
     let mut leaves = match Leaves::new(objects, overlay) {
@@ -1038,7 +1038,7 @@ pub(super) fn job<'job>(
         overlay: Reading::new(overlay),
         pace,
         page: Area::default(),
-        planes: Planes::new(true),
+        planes: Planes::new(true, objects.operation()),
         refused: Cell::new(false),
         sharing: Cell::new(false),
         usage: RenderUsage::Display,
@@ -1610,8 +1610,11 @@ where
     let mut ops = 0_usize;
     loop {
         let read = operations.next(job, &mut operands);
-        let damaged = "a content stream is damaged";
-        let next = tolerated(job, visit, read, "7.8.2", damaged)?;
+        // The renderer passes over a malformed operation.
+        let malformed = read
+            .as_ref()
+            .is_err_and(|error| error.code() == ErrorCode::Malformed);
+        let next = tolerated(job, visit, read, "7.8.2", "an operand is malformed")?;
         let begun = match next {
             Some(Some(name)) => begins(&mut operations, name.bytes()),
             Some(None) | None => operations.begun(),
@@ -1624,8 +1627,20 @@ where
             };
             page.tell(run, visit, &frame.saved, (begun, reached, ops))?;
         }
-        let Some(Some(name)) = next else {
-            break;
+        let name = match next {
+            Some(Some(name)) => name,
+            None if malformed => {
+                // Its streams are rewritten together or not at all, as a long operation's are;
+                // the colours content begins with are set at the first operation run.
+                if ops > 0
+                    && let Some(page) = listed.as_mut()
+                {
+                    let after = operations.input().position();
+                    visit.spanned(Some(page.spanned((begun, after), true)));
+                }
+                continue;
+            }
+            Some(None) | None => break,
         };
         job.spend(job::OPERATOR_WORK)?;
         let lent = lend(job, &operations)?;
@@ -1680,7 +1695,7 @@ where
     let own = Bounds::default();
     let bounds = objects.bounds().unwrap_or(&own);
     let restored = Restored::new(bounds);
-    let pace = Pace::new(bounds, overlay, progress, units);
+    let pace = Pace::new(bounds, overlay, progress, (units, objects.operation()));
     let paced = objects.within(bounds).paced(&pace);
     if let Some(found) = bounds.room.get() {
         // Within a job, what it and those around it hold: all but the room it found.

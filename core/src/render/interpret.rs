@@ -9,6 +9,7 @@ pub(crate) mod paint;
 pub(crate) mod state;
 pub(crate) mod xobject;
 
+use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 
 use crate::PdfError;
@@ -28,9 +29,18 @@ use crate::render::{colour, coverage, image, shading, text, tiling};
 /// The bytes of an operator's operands held uncounted while it runs: nesting keeps a few levels'.
 pub(crate) const OPERANDS_LENT: usize = 0x4000;
 
+/// The most numbers of streams within others held.
+const SERIALS: usize = 4096;
+
+/// What numbers a stream begun within another: the number of that one, where in it the operator
+/// that began it begins, and its object's number and generation.
+type Begun = (u64, u64, u32, u16);
+
 /// What a render keeps across passes and bands.
 #[derive(Default)]
 pub(crate) struct Caches<'doc> {
+    /// Where the operator being run begins in its stream; an annotation's index.
+    pub at: u64,
     /// How many streams within others began, which numbers them.
     pub begun: u64,
     /// Fonts.
@@ -41,6 +51,8 @@ pub(crate) struct Caches<'doc> {
     pub knocks: text::Knocks,
     /// Visibility of optional content.
     pub layers: layers::Layers,
+    /// The numbers of streams begun within others, the same in every pass.
+    pub serials: BTreeMap<Begun, u64>,
     /// Colour spaces.
     pub spaces: colour::Spaces,
     /// Small streams.
@@ -110,6 +122,20 @@ impl Caches<'_> {
         self.begun = self.begun.saturating_add(1);
         self.begun
     }
+
+    /// The number of the stream `begun` tells: the same in each pass, so that what it draws is
+    /// found again.
+    fn serial(&mut self, begun: Begun) -> u64 {
+        if let Some(known) = self.serials.get(&begun) {
+            return *known;
+        }
+        let made = self.number();
+        if self.serials.len() >= SERIALS {
+            self.serials.clear();
+        }
+        let _none: Option<u64> = self.serials.insert(begun, made);
+        made
+    }
 }
 
 /// How many operands the operator `name` takes, the colour setters at least; `None` when it is no
@@ -143,16 +169,10 @@ fn clipped(run: &Run<'_, '_>, bounds: [Fixed; 4]) -> Result<Clip, PdfError> {
         return run.state.clip.within(job, Shape { area, cover: None });
     }
     let cover = rectangle(run, &matrix, bounds, area)?;
-    run.state.clip.within(
-        job,
-        Shape {
-            area,
-            cover: Some(&cover),
-        },
-    )
+    run.state.clip.cut(job, area, cover)
 }
 
-/// Runs one stream's operations, keeping what was drawn before damage (7.8.2).
+/// Runs one stream's operations, passing over those malformed (7.8.2).
 fn execute(run: &mut Run<'_, '_>, data: Box<dyn Pull + '_>) -> Result<(), PdfError> {
     let job = run.job;
     // Boxed: content nests, and the stack is small on WebAssembly.
@@ -162,10 +182,15 @@ fn execute(run: &mut Run<'_, '_>, data: Box<dyn Pull + '_>) -> Result<(), PdfErr
     let mut operands = Vec::new();
     loop {
         let read = operations.next(job, &mut operands);
-        let Some(Some(name)) = job.tolerate(read, "7.8.2", "a content stream is damaged")? else {
+        // A malformed operation is passed over.
+        let Some(next) = job.tolerate(read, "7.8.2", "an operand is malformed")? else {
+            continue;
+        };
+        let Some(name) = next else {
             break;
         };
         job.spend(job::OPERATOR_WORK)?;
+        run.caches.at = operations.begun();
         // Its operands stay while it runs, and content it nests runs inside: counted, past a few.
         let held = operations.held();
         let lent = if held > OPERANDS_LENT {
@@ -231,12 +256,19 @@ pub(crate) fn nested(run: &mut Run<'_, '_>, content: &Content) -> Result<(), Pdf
             .is_empty()
     {
         // What cannot be opened fails in every band, as in the pass without pixels.
-        return match data::coded(job, &content.stream)?.image {
-            Some(_) => Err(job.objects.malformed()),
-            None => Ok(()),
-        };
+        if id.is_some_and(|found| run.caches.streams.opened(found.number)) {
+            return Ok(());
+        }
+        return data::content(job, &content.stream).map(|_data| ());
     }
     let opened = data::open(job, &mut run.caches.streams, &content.stream)?;
+    // An annotation's has no parent.
+    let caller = run
+        .state
+        .parent
+        .as_ref()
+        .map_or(u64::MAX, |parent| parent.serial);
+    let at = run.caches.at;
     let saved = Box::new(run.state.clone());
     let (hidden, locked, scope) = (run.hidden, run.locked_color, Rc::clone(&run.scope));
     run.state.matrix = matrix;
@@ -258,7 +290,12 @@ pub(crate) fn nested(run: &mut Run<'_, '_>, content: &Content) -> Result<(), Pdf
             run.state.clip = inner;
         }
         retint(run)?;
-        let serial = content.serial.unwrap_or_else(|| run.caches.number());
+        let serial = content.serial.unwrap_or_else(|| match id {
+            Some(object) => run
+                .caches
+                .serial((caller, at, object.number, object.generation)),
+            None => run.caches.number(),
+        });
         run.state.begin(run.active.len(), serial);
         execute(run, opened)
     });
@@ -266,6 +303,7 @@ pub(crate) fn nested(run: &mut Run<'_, '_>, content: &Content) -> Result<(), Pdf
         let _ended: Option<(ObjectId, &str)> = run.active.pop();
     }
     run.depth = run.depth.saturating_sub(1);
+    run.caches.at = at;
     (run.hidden, run.locked_color, run.scope) = (hidden, locked, scope);
     run.state = *saved;
     result

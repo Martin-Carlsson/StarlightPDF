@@ -9,6 +9,8 @@ import re
 import sys
 import zlib
 
+import content
+import document
 import fallback
 import fn
 import gray
@@ -30,6 +32,8 @@ def main() -> None:
     if not re.fullmatch(r"[0-9.]+", zlib.ZLIB_RUNTIME_VERSION):
         sys.exit(f"generate.py: needs classic zlib, not {zlib.ZLIB_RUNTIME_VERSION}")
     for family in (
+        content.files(),
+        document.files(),
         fallback.files(),
         fn.files(),
         gray.files(),

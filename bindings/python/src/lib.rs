@@ -322,7 +322,7 @@ struct Annotation(annotations::Annotation);
 
 #[pymethods]
 impl Annotation {
-    /// Removes the annotation and its popup from the page.
+    /// Removes the annotation and its popup from the page; a popup or a form field's widget fails `InvalidArgument`.
     fn delete(&self, py: Python<'_>) -> PyResult<()> {
         py.detach(|| self.0.delete(&DeleteAnnotationOptions::default()))
             .map_err(|error| to_py(&error))

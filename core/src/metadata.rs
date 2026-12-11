@@ -81,6 +81,8 @@ pub(crate) fn iso_date(text: &str) -> Option<String> {
             let minutes = match *offset.get(2..)? {
                 [] | [b'\''] => 0,
                 [b'\'', _, _] | [b'\'', _, _, b'\''] => digits(offset.get(3..5)?)?,
+                // Without apostrophes, as viewers read it (pdf.js).
+                [_, _] => digits(offset.get(2..4)?)?,
                 _ => return None,
             };
             if hours > 23 || minutes > 59 {
@@ -125,21 +127,49 @@ pub(crate) fn pdf_date(text: &str) -> Option<String> {
         .then(|| format!("D:{year:04}{month:02}{day:02}{hour:02}{minute:02}{second:02}{zone}"))
 }
 
-/// Text string `bytes` as text: UTF-16BE or UTF-8 after their byte order marks, else
-/// `PDFDocEncoding`; a code with no character becomes U+FFFD (ISO 32000-2:2020, 7.9.2.2, Annex D).
+/// `items` without language escapes: `escape`, a language code, a country code or none and
+/// `escape`, each code `code` items (ISO 32000-2:2020, 7.9.2.2.1).
+fn unescaped<T>(items: &[T], escape: T, code: usize) -> Vec<T>
+where
+    T: Copy + PartialEq,
+{
+    let mut kept = Vec::with_capacity(items.len());
+    let mut at = 0_usize;
+    while let Some(&item) = items.get(at) {
+        // The closing escape's offset, past one code or two.
+        let close = [code, code.saturating_mul(2)]
+            .map(|codes| codes.saturating_add(1))
+            .into_iter()
+            .find(|&offset| {
+                item == escape && items.get(at.saturating_add(offset)) == Some(&escape)
+            });
+        if let Some(offset) = close {
+            at = at.saturating_add(offset);
+        } else {
+            kept.push(item);
+        }
+        at = at.saturating_add(1);
+    }
+    kept
+}
+
+/// Text string `bytes` as text: UTF-16BE or UTF-8 after their byte order marks, their language
+/// escapes left out, else `PDFDocEncoding`; a code with no character becomes U+FFFD
+/// (ISO 32000-2:2020, 7.9.2.2, Annex D).
 pub(crate) fn text(bytes: &[u8]) -> String {
     if let Some(utf16) = bytes.strip_prefix(&[0xFE, 0xFF]) {
-        let units = utf16
+        let units: Vec<u16> = utf16
             .as_chunks::<2>()
             .0
             .iter()
-            .map(|&[high, low]| u16::from(high).wrapping_shl(8) | u16::from(low));
-        return char::decode_utf16(units)
+            .map(|&[high, low]| u16::from(high).wrapping_shl(8) | u16::from(low))
+            .collect();
+        return char::decode_utf16(unescaped(&units, 0x1B, 1))
             .map(|unit| unit.unwrap_or(char::REPLACEMENT_CHARACTER))
             .collect();
     }
     if let Some(utf8) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
-        return String::from_utf8_lossy(utf8).into_owned();
+        return String::from_utf8_lossy(&unescaped(utf8, 0x1B, 2)).into_owned();
     }
     bytes
         .iter()

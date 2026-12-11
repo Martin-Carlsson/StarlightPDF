@@ -453,7 +453,7 @@ export interface DrawImageOptions {
 export interface RenderOptions {
   /** A `ColorSpace` name; unset: `Rgb`. */
   readonly colorSpace?: string;
-  /** The longer side in pixels, 1 to 65,536; overrides `resolution`. */
+  /** The longer side in pixels, 1 to 65,536; overrides `resolution`. A JPEG side past 65,535 fails `LimitExceeded`. */
   readonly fit?: number;
   /** A `RasterFormat` name; unset: `Png`. */
   readonly format?: string;
@@ -517,7 +517,7 @@ export class Annotation {
 
   private constructor() {}
 
-  /** Removes the annotation and its popup from the page. */
+  /** Removes the annotation and its popup from the page; a popup or a form field's widget fails `InvalidArgument`. */
   async delete(): Promise<void> {
     return call("deleteAnnotation", handles.get(this) ?? 0);
   }

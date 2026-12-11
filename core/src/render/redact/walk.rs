@@ -98,8 +98,6 @@ pub(super) struct Found {
     pub edits: Vec<Edit>,
     /// The `StructParent` keys of the forms a mark touched in it (14.7.5.3).
     pub elements: Vec<i64>,
-    /// Where damage ended its operations, which its copy ends at.
-    pub end: Option<u64>,
     /// Where it paints, when measured.
     pub ink: Ink,
     /// The property lists in resources a mark touched in it and the forms it draws.
@@ -257,7 +255,7 @@ pub(super) fn corners(matrix: &Matrix, corners: [Fixed; 4]) -> Vec<Point> {
 }
 
 /// `data`, the bytes `from` up to `to` of what `found` walked, with the edits begun there made,
-/// cut where damage ended it, Flate-coded within `room` bytes. Its edits from `first` on begin at
+/// Flate-coded within `room` bytes. Its edits from `first` on begin at
 /// `from` or later; those before, written where they begin, reach `reach`.
 pub(super) fn emit(
     job: &job::Job<'_>,
@@ -270,20 +268,16 @@ pub(super) fn emit(
     let mut reader = content::Ending::new(job, data);
     let rest = found.edits.get(first..).unwrap_or_default();
     let mut edits = rest.iter().take_while(|edit| edit.from < to).peekable();
-    let end = found.end.unwrap_or(u64::MAX);
     let (mut out, mut buffer, mut plain) = (Vec::new(), vec![0; 0x4000], Vec::new());
     let mut deflate = Deflate::new(&mut out);
     // What those begun before replace is skipped here.
     let (mut at, mut skipped) = (from, from.max(reach));
-    'read: loop {
+    loop {
         let count = reader.pull(&mut buffer)?;
         if count == 0 {
             break;
         }
         for byte in buffer.get(..count).unwrap_or_default() {
-            if at >= end {
-                break 'read;
-            }
             while let Some(edit) = edits.next_if(|edit| edit.from <= at) {
                 plain.push(b'\n');
                 plain.extend_from_slice(edit.text.as_bytes());
@@ -997,13 +991,19 @@ pub(super) fn stream(
         text: None,
     });
     let mut operands = Vec::new();
-    let mut from = 0_u64;
     loop {
         let read = operations.next(job, &mut operands);
-        let Some(next) = job.tolerate(read, "7.8.2", "a content stream is damaged")? else {
-            frame.found.end = Some(from);
-            frame.found.damaged = true;
-            break;
+        let Some(next) = job.tolerate(read, "7.8.2", "an operand is malformed")? else {
+            // The renderer passes over it; its copy leaves it out.
+            let to = operations.input().position();
+            if mode == Mode::Rewrite {
+                frame.found.edits.push(Edit {
+                    from: operations.begun(),
+                    text: String::new(),
+                    to,
+                });
+            }
+            continue;
         };
         let Some(name) = next else {
             break;
@@ -1039,7 +1039,6 @@ pub(super) fn stream(
                 to,
             });
         }
-        from = to;
     }
     frame.found.damaged |= job.damaged.replace(outer);
     frame.found.marked = frame.marked.len();

@@ -1,6 +1,7 @@
 //! Rendering a page to an image in bands: a pass without pixels, which picks the band height, then
 //! each band replays the content (ISO 32000-2:2020, 8, 9, 11, 12.5).
 
+mod allocate;
 mod blend;
 mod codec;
 mod colour;
@@ -25,7 +26,6 @@ mod surface;
 mod text;
 mod tiling;
 
-use alloc::collections::BTreeSet;
 use alloc::sync::Arc;
 use core::cell::{Cell, RefCell};
 
@@ -33,7 +33,7 @@ use crate::images::RasterFormat;
 use crate::objects::ObjectId;
 use crate::output::Sink;
 use crate::overlay::{Object, Overlay, Reading};
-use crate::page::display::{CYCLE, Display, SCALE, display};
+use crate::page::display::{DEEP, Display, ROTATE, SCALE, display, nearest};
 use crate::progress::Progress;
 use crate::render::data::Resolved;
 use crate::render::fixed::{Fixed, quotient, saturated};
@@ -47,11 +47,6 @@ use crate::rendering::{ColorSpace, RenderOptions};
 use crate::store::{Bounds, Objects, Store};
 use crate::syntax::Value;
 use crate::{ErrorCode, PdfError};
-
-pub(crate) use function::room;
-
-/// The deviation of a page tree deeper than is read.
-const DEEP: &str = "a page tree is deeper than this implementation reads";
 
 /// The most pixels of a side of a JPEG (ITU-T T.81, B.2.2).
 const JPEG_SIDE: u32 = 0xFFFF;
@@ -87,6 +82,8 @@ struct Asked {
 
 /// The image's pixels and the map onto them.
 struct Frame {
+    /// Pixels per inch, rounded; none where the page has no area.
+    density: Option<u32>,
     /// The map from default user space to pixels.
     device: Matrix,
     /// The crop box has no area, so the image is white.
@@ -200,7 +197,21 @@ fn frame(shown: &Display, asked: &Asked) -> Option<Frame> {
         }
     };
     let limit = if asked.jpeg { JPEG_SIDE } else { SIDE };
+    // An inch is 72 points of `unit` over `SCALE`, each `SCALE` over `unit` units of user space.
+    let density = match asked.fit {
+        _ if empty => None,
+        Some(fit) => quotient(
+            i128::from(fit)
+                .checked_mul(POINTS)?
+                .checked_mul(SCALE)?
+                .checked_mul(SCALE)?,
+            longer.checked_mul(shown.unit)?,
+        )
+        .and_then(|found| u32::try_from(found.max(1)).ok()),
+        None => Some(asked.resolution),
+    };
     (width.max(height) <= limit).then_some(Frame {
+        density,
         device: device(shown, scale)?,
         empty,
         height,
@@ -210,37 +221,14 @@ fn frame(shown: &Display, asked: &Asked) -> Option<Frame> {
 
 /// The entries of the stored page `id` that rendering reads, those inherited taken from its
 /// nearest ancestor that has them (ISO 32000-2:2020, 7.7.3.4); others are not read.
-fn stored(objects: Objects<'_>, id: ObjectId) -> Result<Object, PdfError> {
+fn stored(objects: Objects<'_>, overlay: &Overlay, id: ObjectId) -> Result<Object, PdfError> {
     let page = objects.dictionary(Some(Value::Reference(id)))?;
     let own = [&b"Annots"[..], b"Contents", b"Group", b"UserUnit"];
     let mut entries = objects.owned_entries(id, page, &own)?;
     for key in [&b"CropBox"[..], b"MediaBox", b"Resources", b"Rotate"] {
-        let (mut node, mut at) = (id, page);
-        let mut visited = BTreeSet::from([(id.number, id.generation)]);
-        let mut levels = 0..=objects.depth_limit();
-        loop {
-            // Deeper than read: a cap of this implementation (7.7.3.4).
-            if levels.next().is_none() {
-                if objects.strict() {
-                    return Err(PdfError::new(ErrorCode::LimitExceeded, OPERATION));
-                }
-                objects.deviation("7.7.3.4", DEEP, None, None)?;
-                break;
-            }
-            let found = objects.owned_entry(node, at, key)?;
-            if let Some(value) = found.filter(|value| !matches!(value, Object::Null)) {
-                entries.push((key.to_vec(), value));
-                break;
-            }
-            let Some(Value::Reference(parent)) = objects.get(at, b"Parent")? else {
-                break;
-            };
-            // A tree has no cycle (7.7.3.4): an ancestor met again ends the walk.
-            if !visited.insert((parent.number, parent.generation)) {
-                objects.deviation("7.7.3.4", CYCLE, None, None)?;
-                break;
-            }
-            (node, at) = (parent, objects.dictionary(Some(Value::Reference(parent)))?);
+        // As written: a reference is read when used.
+        if let Some((written, _)) = nearest(objects, overlay, &Object::Reference(id), key, true)? {
+            entries.push((key.to_vec(), written));
         }
     }
     Ok(Object::Dictionary(entries))
@@ -269,7 +257,7 @@ fn measure<'doc>(
 fn flawed(job: &Job<'_>, shown: &Display) -> Result<(), PdfError> {
     for (bad, message) in [
         (shown.missing_media, "MediaBox missing"),
-        (shown.bad_rotate, "Rotate not a multiple of 90"),
+        (shown.bad_rotate, ROTATE),
         (shown.bad_unit, "UserUnit not a positive number"),
     ] {
         if bad {
@@ -291,13 +279,13 @@ pub(crate) fn page(
     let bounds = Bounds::default();
     // Paced and charged from the first read, the page's preparation too.
     let start = work_limit(unbounded.decoded_limit(), 0);
-    let pace = Pace::new(&bounds, target.overlay, progress, start);
+    let pace = Pace::new(&bounds, target.overlay, progress, (start, OPERATION));
     let objects = unbounded.within(&bounds).paced(&pace);
     let reading = Reading::new(target.overlay);
     let value = if reading.is_changed() {
         reading.resolve(objects, target.id)?
     } else {
-        stored(objects, target.id)?
+        stored(objects, &reading, target.id)?
     };
     if !matches!(value, Object::Dictionary(_)) {
         return Err(objects.malformed());
@@ -332,7 +320,7 @@ pub(crate) fn page(
         overlay: reading,
         pace: &pace,
         page: image,
-        planes: Planes::new(true),
+        planes: Planes::new(true, OPERATION),
         refused: Cell::new(false),
         sharing: Cell::new(false),
         usage: options.usage,
@@ -347,8 +335,9 @@ pub(crate) fn page(
     // limit again, the pixels' allowance left out.
     let replayed = ready.saturating_sub(bounds.work.get());
     let mut replays = work_limit(objects.decoded_limit(), 0);
-    job.planes = Planes::new(false);
+    job.planes = Planes::new(false, OPERATION);
     let settings = Settings {
+        density: sized.density,
         gray: asked.gray,
         height: sized.height,
         jpeg: asked.jpeg,

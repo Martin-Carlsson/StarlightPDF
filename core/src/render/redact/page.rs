@@ -58,6 +58,10 @@ struct Parts<'run, 'doc, 'ends> {
 }
 
 impl Pull for Parts<'_, '_, '_> {
+    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
+        Ok(0)
+    }
+
     fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
         if buf.is_empty() {
             return Ok(0);
@@ -118,6 +122,7 @@ pub(crate) fn apply(
             || u64::from(count),
             |listed| u64::try_from(listed.len()).unwrap_or(u64::MAX),
         )),
+        operation: OPERATION,
         overlay: Reading::new(overlay),
         progress,
         work: &bounds.work,
@@ -195,7 +200,7 @@ fn job<'job>(
         overlay: Reading::new(overlay),
         pace,
         page: Area::default(),
-        planes: Planes::new(true),
+        planes: Planes::new(true, OPERATION),
         refused: Cell::new(false),
         sharing: Cell::new(false),
         usage: RenderUsage::Display,

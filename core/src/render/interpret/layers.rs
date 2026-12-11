@@ -9,6 +9,7 @@ use crate::overlay::Object;
 use crate::render::data::{self, Category, Resolved};
 use crate::render::interpret::Run;
 use crate::render::job::Job;
+use crate::rendering::RenderUsage;
 use crate::syntax::Value;
 
 /// How deep a visibility expression nests, the policy permitting.
@@ -37,6 +38,8 @@ struct Configuration {
     off: BTreeSet<u32>,
     /// `ON`.
     on: BTreeSet<u32>,
+    /// When printing, the states the usage applications of `AS` set (8.11.4.4).
+    printed: BTreeMap<u32, bool>,
 }
 
 /// The visibility found, by object number.
@@ -64,7 +67,11 @@ impl Configuration {
             let size = intent.len().saturating_add(size_of::<Vec<u8>>());
             total.saturating_add(u64::try_from(size).unwrap_or(u64::MAX))
         });
-        let numbers = self.on.len().saturating_add(self.off.len());
+        let numbers = self
+            .on
+            .len()
+            .saturating_add(self.off.len())
+            .saturating_add(self.printed.len());
         u64::try_from(numbers)
             .unwrap_or(u64::MAX)
             .saturating_mul(NODE)
@@ -100,11 +107,17 @@ fn configuration(job: &Job<'_>) -> Result<Configuration, PdfError> {
         return Ok(Configuration::default());
     }
     let base = data::entry(job, chosen.value(), b"BaseState")?;
+    let printed = if job.usage == RenderUsage::Print {
+        printed(job, chosen.value())?
+    } else {
+        BTreeMap::new()
+    };
     Ok(Configuration {
         base_off: matches!(base.value(), Object::Name(name) if name == b"OFF"),
         intents: intents(job, chosen.value())?,
         off: numbered(job, chosen.value(), b"OFF")?,
         on: numbered(job, chosen.value(), b"ON")?,
+        printed,
     })
 }
 
@@ -164,8 +177,13 @@ fn group(job: &Job<'_>, configuration: &Configuration, found: &Resolved) -> Resu
     let Some(number) = found.id().map(|id| id.number) else {
         return Ok(true);
     };
-    let off = configuration.off.contains(&number)
-        || (configuration.base_off && !configuration.on.contains(&number));
+    let off = configuration.printed.get(&number).map_or_else(
+        || {
+            configuration.off.contains(&number)
+                || (configuration.base_off && !configuration.on.contains(&number))
+        },
+        |on| !on,
+    );
     if !off {
         return Ok(true);
     }
@@ -311,6 +329,53 @@ fn numbered(job: &Job<'_>, owner: &Object, key: &[u8]) -> Result<BTreeSet<u32>, 
         numbers.extend(data::resolve(job, item)?.id().map(|id| id.number));
     }
     Ok(numbers)
+}
+
+/// The states that the usage applications of `configured`'s `AS` for printing set: each group
+/// listed whose `Usage` gives a `PrintState` where `Category` names `Print` (8.11.4.4).
+fn printed(job: &Job<'_>, configured: &Object) -> Result<BTreeMap<u32, bool>, PdfError> {
+    let mut states = BTreeMap::new();
+    let listed = data::entry(job, configured, b"AS")?;
+    for application in data::items(listed.value()).unwrap_or_default() {
+        job.spend(1)?;
+        let found = data::resolve(job, application)?;
+        let owner = found.value();
+        let event = data::entry(job, owner, b"Event")?;
+        let category = data::entry(job, owner, b"Category")?;
+        let named = |wanted: &[u8]| {
+            data::items(category.value())
+                .unwrap_or_default()
+                .iter()
+                .any(|item| data::name(item) == Some(wanted))
+        };
+        if data::name(event.value()) != Some(b"Print") || !named(b"Print") {
+            continue;
+        }
+        let groups = data::entry(job, owner, b"OCGs")?;
+        for item in data::items(groups.value()).unwrap_or_default() {
+            job.spend(1)?;
+            let group = data::resolve(job, item)?;
+            let Some(number) = group.id().map(|id| id.number) else {
+                continue;
+            };
+            let usage = data::entry(job, group.value(), b"Usage")?;
+            let print = data::entry(job, usage.value(), b"Print")?;
+            let state = data::entry(job, print.value(), b"PrintState")?;
+            let on = match data::name(state.value()) {
+                Some(b"ON") => true,
+                Some(b"OFF") => false,
+                Some(_) | None => continue,
+            };
+            job.fits(
+                u64::try_from(states.len())
+                    .unwrap_or(u64::MAX)
+                    .saturating_add(1)
+                    .saturating_mul(NODE),
+            )?;
+            let _before: Option<bool> = states.insert(number, on);
+        }
+    }
+    Ok(states)
 }
 
 /// Whether `membership`, a group or a membership dictionary, is visible by default (8.11.4).

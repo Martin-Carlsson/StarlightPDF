@@ -5,7 +5,7 @@ use super::{Cursor, Image, Profile, READ, STEP, exif, malformed};
 use crate::inflate::Inflate;
 use crate::input::Source;
 use crate::predictor::Predictor;
-use crate::pull::{Held, Pull, fill, number};
+use crate::pull::{self, Held, Pull, fill, number};
 use crate::{ErrorCode, PdfError};
 
 /// The CRC-32 of each byte (Annex D), made once.
@@ -143,6 +143,10 @@ pub(super) struct Rows {
 }
 
 impl Pull for Idat {
+    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
+        Ok(0)
+    }
+
     fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
         while self.left == 0 {
             let mut header = [0; 8];
@@ -169,6 +173,10 @@ impl Pull for Idat {
 }
 
 impl Pull for Rows {
+    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
+        Ok(0)
+    }
+
     fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
         if self.served >= self.converted.len() && !self.fetch()? {
             return Ok(0);
@@ -575,22 +583,17 @@ impl Rows {
 
 /// A zeroed buffer of `length` bytes.
 fn buffer(length: u64) -> Result<Vec<u8>, PdfError> {
-    let mut bytes = reserved(length)?;
-    bytes.resize(usize::try_from(length).unwrap_or_default(), 0);
-    Ok(bytes)
+    pull::filled(size(length)?, 0, READ)
 }
 
 /// An empty buffer with room for `length` bytes.
 fn reserved(length: u64) -> Result<Vec<u8>, PdfError> {
-    let size = usize::try_from(length)
-        .ok()
-        .ok_or_else(|| PdfError::new(ErrorCode::LimitExceeded, READ))?;
-    let mut bytes = Vec::new();
-    bytes
-        .try_reserve_exact(size)
-        .ok()
-        .ok_or_else(|| PdfError::new(ErrorCode::BudgetExceeded, READ))?;
-    Ok(bytes)
+    pull::room(size(length)?, READ)
+}
+
+/// `length` as a size in memory.
+fn size(length: u64) -> Result<usize, PdfError> {
+    usize::try_from(length).map_err(|_error| PdfError::new(ErrorCode::LimitExceeded, READ))
 }
 
 /// Reads a chunk's data of `length` bytes after its type `kind`, checking its CRC (5.3); returns

@@ -386,6 +386,10 @@ struct Numbered<'store> {
 }
 
 impl Pull for Numbered<'_> {
+    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
+        Ok(0)
+    }
+
     fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
         self.data
             .pull(buf)
@@ -611,6 +615,10 @@ impl<'store> Piecewise<'store> {
 }
 
 impl Pull for Piecewise<'_> {
+    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
+        Ok(0)
+    }
+
     fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
         if !self.alone {
             match self.more {
@@ -2109,7 +2117,6 @@ impl<'store> Objects<'store> {
     /// The value of `key` of the dictionary at `dictionary` in object `id`, read into memory as
     /// [`Objects::owned`] reads it; the other entries are passed over unread, so a large one takes no
     /// memory (ISO 32000-2:2020, 7.3.7).
-    #[cfg(feature = "rendering")]
     pub(crate) fn owned_entry(
         self,
         id: ObjectId,

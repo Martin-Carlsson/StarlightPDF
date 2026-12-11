@@ -7,7 +7,7 @@ use alloc::sync::Arc;
 use core::iter;
 
 use super::Page;
-use super::display::{Affine, SCALE, decimal, display, fixed, inherited, streams};
+use super::display::{Affine, SCALE, decimal, display, fixed, inherited, product, streams};
 use crate::drawing::DrawImageOptions;
 use crate::input::Source;
 use crate::objects::ObjectId;
@@ -98,9 +98,10 @@ pub(super) fn draw(
     }
     let objects = page.store.objects(DRAW);
     let overlay = &*page.overlay;
-    let mut dictionary = overlay.resolve(objects, page.id)?;
+    let numbered = |error: PdfError| error.in_object(page.id.number);
+    let mut dictionary = overlay.resolve(objects, page.id).map_err(numbered)?;
     if !matches!(dictionary, Object::Dictionary(_)) {
-        return Err(objects.malformed());
+        return Err(numbered(objects.malformed()));
     }
     let image = raster::read(source, options.format, objects.decoded_limit())?;
     if image.dropped_profile() {
@@ -121,14 +122,17 @@ pub(super) fn draw(
         orientation,
         size,
         (left, top),
-        display(objects, overlay, &dictionary)?.matrix,
+        display(objects, overlay, &dictionary)
+            .map_err(numbered)?
+            .matrix,
     )
     .ok_or_else(|| PdfError::new(ErrorCode::LimitExceeded, DRAW))?;
     let mut resources = dictionary_entries(
         objects,
         overlay,
-        inherited(objects, overlay, &dictionary, b"Resources")?,
-    )?;
+        inherited(objects, overlay, &dictionary, b"Resources").map_err(numbered)?,
+    )
+    .map_err(numbered)?;
     let held = resources
         .iter()
         .find(|entry| entry.0 == b"XObject")
@@ -258,11 +262,6 @@ fn place(
         dx.checked_add(apply(m11, m21, x0, y0)?)?,
         dy.checked_add(apply(m12, m22, x0, y0)?)?,
     ])
-}
-
-/// The fixed-point product of `left` and `right`.
-fn product(left: i128, right: i128) -> Option<i128> {
-    left.checked_mul(right)?.checked_div(SCALE)
 }
 
 /// Adds `image` as an image `XObject`, with its soft mask and ICC profile, its data read from the

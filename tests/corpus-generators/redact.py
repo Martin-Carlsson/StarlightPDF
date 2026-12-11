@@ -963,6 +963,16 @@ FILES: dict[str, list[str | bytes]] = {
         content(b"0 0 1 rg 10 10 20 20 re f BT 50 60 Td (OPERATORSECRET) TJ ET"),
         "<< /Type /Annot /Subtype /Redact /Rect [40 40 100 100] >>",
     ],
+    "redact/operand-malformed.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << >> /Contents 4 0 R /Annots [5 0 R]"),
+        content(
+            b"0 0 1 rg 10 10 20 20 re f BT 50 60 Td [(OPERANDSECRET) bogus] TJ ET "
+            b"1 0 0 rg 150 150 30 30 re f",
+        ),
+        "<< /Type /Annot /Subtype /Redact /Rect [40 40 100 100] >>",
+    ],
     "redact/pages-count-low.pdf": [
         CATALOG,
         "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 1 >>",
