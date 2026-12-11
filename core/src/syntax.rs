@@ -88,20 +88,24 @@ impl Signed {
         self.signature |= name == b"ByteRange";
     }
 
-    /// `token`, its value, unless taken: `Contents`' string, written into `out` as stored.
-    fn value(&mut self, token: Token, out: &mut String) -> Option<Token> {
-        if self.contents
+    /// `token`, a value of `owner`'s where given, unless taken: `Contents`' string, written into
+    /// `out` as stored.
+    fn value(owner: Option<&mut Self>, token: Token, out: &mut String) -> Option<Token> {
+        let Some(found) = owner else {
+            return Some(token);
+        };
+        if found.contents
             && let Token::String(bytes) = token
         {
             let start = out.len();
             write_string(out, &bytes);
-            self.stored.push((start..out.len(), bytes));
+            found.stored.push((start..out.len(), bytes));
             return None;
         }
-        if self.typed
+        if found.typed
             && let Token::Name(ref name) = token
         {
-            self.signature |= matches!(name.as_slice(), b"Sig" | b"DocTimeStamp");
+            found.signature |= matches!(name.as_slice(), b"Sig" | b"DocTimeStamp");
         }
         Some(token)
     }
@@ -1281,17 +1285,9 @@ where
                     | Token::String(_) => return Err(self.malformed()),
                 }
             } else {
-                let unwritten = match dictionaries
-                    .last_mut()
-                    .filter(|_| top == Some(Frame::Value))
-                {
-                    Some(found) => found.value(token, &mut out),
-                    None => Some(token),
-                };
-                if top == Some(Frame::Value) {
-                    let _closed = frames.pop();
-                }
-                let Some(item) = unwritten else {
+                let closed = (top == Some(Frame::Value)).then(|| frames.pop());
+                let owner = dictionaries.last_mut().filter(|_| closed.is_some());
+                let Some(item) = Signed::value(owner, token, &mut out) else {
                     continue;
                 };
                 match item {

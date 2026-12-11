@@ -148,7 +148,7 @@ pub(crate) struct Handler {
 
 /// How a crypt filter decrypts (ISO 32000-2:2020, 7.6.6, Table 25).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Method {
+pub(crate) enum Method {
     /// AES-128 (`AESV2`).
     Aes128,
     /// AES-256 (`AESV3`).
@@ -428,9 +428,51 @@ impl Handler {
             .to_vec()
     }
 
+    /// The bytes stream `id`'s `length` stored bytes from `start` decrypt to with `method`: as
+    /// many but for AES, whose IV and padding they lose, read from its last block
+    /// (ISO 32000-2:2020, 7.6.3.1).
+    pub(crate) fn plain_length(
+        &self,
+        objects: Objects<'_>,
+        id: ObjectId,
+        method: Method,
+        (start, length): (u64, u64),
+    ) -> Result<u64, PdfError> {
+        let operation = objects.operation();
+        let key = match method {
+            Method::Identity | Method::Rc4 => return Ok(length),
+            Method::Aes128 => self.object_key(id, true),
+            Method::Aes256 => self.key.clone(),
+        };
+        let size = u64::try_from(BLOCK).unwrap_or(u64::MAX);
+        let blocks = length.checked_div(size).unwrap_or_default();
+        let Some(before) = blocks.checked_sub(2) else {
+            return Ok(0);
+        };
+        let mut last = [0; 2 * BLOCK];
+        let at = start.saturating_add(before.saturating_mul(size));
+        if objects.source().read(at, &mut last, operation)? < last.len() {
+            return Err(PdfError::new(ErrorCode::Malformed, operation));
+        }
+        let aes = Aes::new(&key).ok_or_else(|| PdfError::new(ErrorCode::Malformed, operation))?;
+        let (previous, cipher) = last.as_chunks_mut::<BLOCK>().0.split_at_mut(1);
+        if let Some(iv) = previous.first_mut() {
+            aes.decrypt_cbc(iv, cipher);
+        }
+        let pad = cipher
+            .first()
+            .and_then(|block| block.last())
+            .map_or(0, |&byte| usize::from(byte));
+        let padding = if (1..=BLOCK).contains(&pad) { pad } else { 0 };
+        Ok(blocks
+            .saturating_sub(1)
+            .saturating_mul(size)
+            .saturating_sub(u64::try_from(padding).unwrap_or_default()))
+    }
+
     /// Stream `id`'s stored data, dictionary at `dictionary`, decrypted with crypt filter `crypt`,
     /// else `EFF` for an embedded file, else `StmF`; cross-reference streams, and metadata ones
-    /// if `EncryptMetadata` is false, are not (ISO 32000-2:2020, 7.5.8.2, 7.6.2, 7.6.6).
+    /// if `EncryptMetadata` is false, are not; and how (ISO 32000-2:2020, 7.5.8.2, 7.6.2, 7.6.6).
     pub(crate) fn stream<'data>(
         &self,
         objects: Objects<'_>,
@@ -438,18 +480,18 @@ impl Handler {
         dictionary: At,
         crypt: Option<&[u8]>,
         data: Box<dyn Pull + 'data>,
-    ) -> Result<Box<dyn Pull + 'data>, PdfError> {
+    ) -> Result<(Box<dyn Pull + 'data>, Method), PdfError> {
         let kind = objects.get(dictionary, b"Type")?;
         let is = |name: &[u8]| kind.as_ref().is_some_and(|found| found.is_name(name));
         if is(b"XRef") || (!self.metadata && is(b"Metadata")) {
-            return Ok(data);
+            return Ok((data, Method::Identity));
         }
         let used = match crypt {
             Some(name) => method(objects, self.filters, name)?,
             None if is(b"EmbeddedFile") => self.embedded,
             None => self.stream,
         };
-        self.decrypt(id, used, data, objects.operation())
+        Ok((self.decrypt(id, used, data, objects.operation())?, used))
     }
 
     /// String `bytes` of object `id`, decrypted with `StrF` (ISO 32000-2:2020, 7.6.3.1).
