@@ -93,7 +93,7 @@ struct Header {
     /// Its colour space, where it gives one.
     space: Option<Rc<Space>>,
     /// JPX data is decoded whole: it holds indices, whose means would be other colours, or is
-    /// taken texel by texel with a mask.
+    /// taken texel by texel with a mask or keyed by its samples (8.9.6.4).
     whole: bool,
 }
 
@@ -394,7 +394,9 @@ impl Header {
             indices = space.as_ref().is_some_and(|found: &Rc<Space>| {
                 found.default_decode(0, 1) != found.default_decode(0, 3)
             });
-            whole = indices || !matches!(*data::entry(job, owner, b"SMask")?.value(), Object::Null);
+            whole = indices
+                || !matches!(*data::entry(job, owner, b"SMask")?.value(), Object::Null)
+                || matches!(*data::entry(job, owner, b"Mask")?.value(), Object::Array(_));
         }
         let declared = if coding == Coding::Dct {
             None

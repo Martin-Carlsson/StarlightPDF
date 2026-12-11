@@ -122,6 +122,11 @@ fn filled_page(entries: &str, data: &[u8]) -> Vec<u8> {
 
 /// The first page of `file`, rendered to PNG at 72 dpi.
 fn rendered_file(file: Vec<u8>) -> Result<Image, Box<dyn Error>> {
+    rendered_with(file, &RenderOptions::default())
+}
+
+/// The first page of `file`, rendered to PNG with `render`.
+fn rendered_with(file: Vec<u8>, render: &RenderOptions) -> Result<Image, Box<dyn Error>> {
     let mut options = BytesSourceOptions::default();
     options.bytes = Arc::new(file);
     let document = Document::open(
@@ -131,7 +136,7 @@ fn rendered_file(file: Vec<u8>) -> Result<Image, Box<dyn Error>> {
     )?;
     let page = document.page(&PageOptions::default())?;
     let sink = Sink::in_memory(&MemorySinkOptions::default())?;
-    page.render(&sink, None, &RenderOptions::default())?;
+    page.render(&sink, None, render)?;
     Ok(Image::read(&sink.take_bytes()?)?)
 }
 
@@ -323,6 +328,31 @@ fn jpx_palette_columns_are_channels() -> Outcome {
     let found = quarters(&rendered_file(filled_page("", &file))?);
     if found != QUARTERS.map(|index| [index, 255 - index, index >> 1_u32]) {
         return Err(format!("quarters {found:?}").into());
+    }
+    Ok(())
+}
+
+/// A colour key masks the samples themselves (ISO 32000-2:2020, 8.9.6.4), not the means of a lower resolution: drawn
+/// at 16 x 16, keying the grey 28 hides that whole quarter, and the others keep their grey.
+#[test]
+fn jpx_colour_key_masks_whole_resolution_samples() -> Outcome {
+    let entries = "/ColorSpace /DeviceGray /BitsPerComponent 8 /Mask [40 40]";
+    let mut options = RenderOptions::default();
+    options.fit = Some(16);
+    let image = rendered_with(filled_page(entries, &quarters_codestream()?), &options)?;
+    let [_, right, lower_left, lower_right] = QUARTERS;
+    for y in 0..16 {
+        let row = levels(&image, y, 0..16);
+        let [keyed, other] = if y < 8 {
+            [0xFF, right]
+        } else {
+            [lower_left, lower_right]
+        };
+        let mut wanted = vec![Some(keyed); 8];
+        wanted.extend([Some(other); 8]);
+        if row != wanted {
+            return Err(format!("row {y}: {row:?}").into());
+        }
     }
     Ok(())
 }
