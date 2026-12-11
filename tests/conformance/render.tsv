@@ -714,6 +714,8 @@ render_bytes	tests/corpus/render/bundled-cmaps-reread.pdf	decoded_limit=1300000	
 # ISO 32000-2:2020, 9.7.4, 9.9: a composite font not embedded fails where it would paint or clip.
 render_bytes	tests/corpus/render/text-not-embedded-composite.pdf	Unsupported
 render_bytes	tests/corpus/render/composite-not-embedded-clip.pdf	Unsupported
+# ISO 32000-2:2020, 9.6.2.1: so does an embedded simple font without Widths, whose glyphs' places are not known.
+render_bytes	tests/corpus/redact/text-widths-absent.pdf	Unsupported
 # ISO 32000-2:2020, 9.3.6 and 8.11.3: invisible or hidden text paints nothing, so its font is not needed.
 render_bytes	tests/corpus/render/text-mode-3-not-embedded.pdf	100x100 90,10=ff0000 20,20=ffffff 20,80=ffffff
 # ISO 32000-2:2020, 9.3.6 and Annex D: space and nonbreakingspace paint nothing, so their font need not be embedded.

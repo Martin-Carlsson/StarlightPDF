@@ -205,7 +205,7 @@ pub(super) fn show(
         if bytes.is_empty() {
             continue;
         }
-        if !shown.has_glyphs() || !shown.is_readable() {
+        if !shown.has_glyphs() || !shown.is_readable() || !shown.is_measured() {
             return Err(job.unsupported());
         }
         let mut kept = Vec::new();
