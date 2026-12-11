@@ -546,7 +546,24 @@ impl Surface {
         if wanted.is_empty() || open.intersect(wanted) == wanted {
             return Ok(());
         }
-        let wider = open.joined(wanted);
+        let joined = open.joined(wanted);
+        // At least twice as wide or high where it grows, so that glyph after glyph copies its
+        // pixels a few times, not once each.
+        let (across, down) = (
+            open.right.saturating_sub(open.left),
+            open.bottom.saturating_sub(open.top),
+        );
+        let wider = Area {
+            bottom: joined.bottom.max(grown(open.bottom, joined.bottom, down)),
+            left: joined
+                .left
+                .min(grown(open.left, joined.left, across.saturating_neg())),
+            right: joined.right.max(grown(open.right, joined.right, across)),
+            top: joined
+                .top
+                .min(grown(open.top, joined.top, down.saturating_neg())),
+        }
+        .intersect(bound);
         // Growing fills every pixel.
         let pixels = wider.width().saturating_mul(wider.height());
         job.spend(u64::try_from(pixels >> 2_u32).unwrap_or(u64::MAX))?;
@@ -688,6 +705,15 @@ fn ends<T>(values: &[T], marked: impl Fn(&T) -> bool) -> Option<(usize, usize)> 
     let first = values.iter().position(&marked)?;
     let last = values.iter().rposition(&marked)?;
     Some((first, last))
+}
+
+/// A side at `side` that `reached` moves: moved `step` further, at least; else where it is.
+const fn grown(side: i32, reached: i32, step: i32) -> i32 {
+    if reached == side {
+        side
+    } else {
+        side.saturating_add(step)
+    }
 }
 
 /// `below` less the share `share`, plus the premultiplied `above`.
