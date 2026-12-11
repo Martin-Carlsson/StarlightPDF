@@ -2164,30 +2164,17 @@ impl Window {
     }
 
     /// Leaves out the operation from offset `at` up to `to`, which the renderer passes over as
-    /// malformed, giving what is before it in `span`; one across an end of `span` stays, as the
-    /// stream beside keeps its part, a dictionary whose key is no name in place of what of it was
-    /// let go unread (7.3.7, 7.8.2).
+    /// malformed, giving what is before it in `span` (7.8.2).
     fn pass(
         &mut self,
         (at, to): (u64, u64),
         span: [u64; 2],
         out: &mut dyn FnMut(&[u8]) -> Result<(), PdfError>,
     ) -> Result<(), PdfError> {
-        let [first, end] = span;
         self.give(at, span, out)?;
-        if first <= at && to <= end {
-            // What follows its operator is no regular character, which joins nothing.
-            self.skip(to);
-            return Ok(());
-        }
-        let begin = at.max(first);
-        if self.start > begin && begin < end {
-            self.part(out)?;
-            out(b"<<0>>")?;
-            self.joined = false;
-        }
-        self.skip(begin.max(self.start));
-        self.give(to, span, out)
+        // What follows its operator is no regular character, which joins nothing.
+        self.skip(to);
+        Ok(())
     }
 
     /// Where in `bytes` offset `at` is.
@@ -2679,10 +2666,12 @@ fn joined(
         let read = operations.next(job, &mut operands);
         let Some(next) = job.tolerate(read, "7.8.2", "an operand is malformed")? else {
             let [start, end, _] = span();
-            let to = operations.input().position();
-            window
-                .borrow_mut()
-                .pass((operations.begun(), to), [start, end], &mut put)?;
+            let (at, to) = (operations.begun(), operations.input().position());
+            window.borrow_mut().pass((at, to), [start, end], &mut put)?;
+            // Left out where it lies in the stream.
+            if at < end && start < to {
+                outcome = Outcome::Changed;
+            }
             if to >= end {
                 break;
             }

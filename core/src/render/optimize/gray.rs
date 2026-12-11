@@ -3330,8 +3330,9 @@ impl Visit for Walk {
         }
         self.open = self.open.max(ended);
         self.wide = wide && self.open <= found.last;
-        // The colours content begins with are set where its first operation begins.
-        if self.opening.replace(false) == Some(true)
+        // The colours content begins with are set where the first operation run begins.
+        if found.ran
+            && self.opening.replace(false) == Some(true)
             && let Some(slot) = self.placed.get_mut(found.first)
         {
             slot.fate = Fate::Rewritten;

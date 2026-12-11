@@ -66,9 +66,36 @@ def split() -> bytes:
     return document(bodies, header=header, eol=b" \n", trailer=trailer)
 
 
+def across() -> bytes:
+    """Return pages each of a red fill, then `<<0>>`, malformed, across streams (7.3.7, 7.8.2).
+
+    It ends in the second stream, its end; in the third; past an array, then a string, each
+    open over 140,000 bytes; a fill after it.
+    """
+    red, after = b"1 0 0 rg 0 0 50 50 re f ", b"100 100 50 50 re f\n"
+    pages = [
+        [red + b"<<0", b">> 0 1 0 rg", after],
+        [red + b"<<0", b">> 0", b"1 0 rg", after],
+        [red + b"[" + b"1 " * 70_000 + b"<<0", b">> ] 0 1 0 rg " + after],
+        [red + b"<<0 (" + b"a" * 140_000, b"a) >> 0 1 0 rg " + after],
+    ]
+    kids, bodies, number = [], [], 3 + len(pages)
+    for streams in pages:
+        listed = " ".join(f"{n} 0 R" for n in range(number, number + len(streams)))
+        kids.append(f"<< /Type /Page /Parent 2 0 R /Contents [{listed}] /Resources << >> >>")
+        bodies += [flate("<< /Filter /FlateDecode ", data) for data in streams]
+        number += len(streams)
+    refs = " ".join(f"{n} 0 R" for n in range(3, 3 + len(pages)))
+    tree = f"<< /Type /Pages /Kids [{refs}] /Count {len(pages)} /MediaBox [0 0 200 200] >>"
+    every: list[str | bytes] = ["<< /Type /Catalog /Pages 2 0 R >>", tree, *kids, *bodies]
+    header, trailer = b"%PDF-1.7\n" + BINARY, "<< /Size {size} /Root 1 0 R >>"
+    return document(every, header=header, eol=b" \n", trailer=trailer)
+
+
 def files() -> dict[str, bytes]:
     """Return each file by its path under tests/corpus."""
     return {
+        "optimize/gray-across-malformed.pdf": across(),
         "optimize/gray-annotation-references.pdf": referred(),
         "optimize/gray-comment-stop.pdf": stop(),
         "optimize/gray-split-malformed.pdf": split(),

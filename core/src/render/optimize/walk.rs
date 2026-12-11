@@ -190,6 +190,8 @@ pub(super) struct Spanned {
     pub long: bool,
     /// That one's data goes on after it.
     pub rest: bool,
+    /// It ran: it is not malformed (7.8.2).
+    pub ran: bool,
 }
 
 /// How a stream walked is reached.
@@ -639,7 +641,7 @@ impl Listed<'_> {
     }
 
     /// The streams the operation from `begun` to `after` lies in, `long` or not.
-    fn spanned(&mut self, (begun, after): (u64, u64), long: bool) -> Spanned {
+    fn spanned(&mut self, (begun, after): (u64, u64), (long, ran): (bool, bool)) -> Spanned {
         let first = self.holding(begun);
         let last = self.told.saturating_sub(1).max(first);
         let track = self.track.borrow();
@@ -648,6 +650,7 @@ impl Listed<'_> {
             first,
             last,
             long,
+            ran,
             rest: end.is_none_or(|found| *found > after),
         }
     }
@@ -1630,13 +1633,10 @@ where
         let name = match next {
             Some(Some(name)) => name,
             None if malformed => {
-                // Its streams are rewritten together or not at all, as a long operation's are;
-                // the colours content begins with are set at the first operation run.
-                if ops > 0
-                    && let Some(page) = listed.as_mut()
-                {
+                // Its streams are rewritten together or not at all, as a long operation's are.
+                if let Some(page) = listed.as_mut() {
                     let after = operations.input().position();
-                    visit.spanned(Some(page.spanned((begun, after), true)));
+                    visit.spanned(Some(page.spanned((begun, after), (true, false))));
                 }
                 continue;
             }
@@ -1658,7 +1658,7 @@ where
             let after = operations.input().position();
             page.tell(run, visit, &frame.saved, (begun, after, ops))?;
             let long = name.bytes() != b"BI" && after.saturating_sub(begun) > LONGEST;
-            visit.spanned(Some(page.spanned((begun, after), long)));
+            visit.spanned(Some(page.spanned((begun, after), (long, true))));
         }
         ops = ops.saturating_add(1);
     }
