@@ -429,6 +429,21 @@ def files() -> dict[str, bytes]:
                 grid(10, 8, 65535, lambda i, j: [40 + 37 * (10 * j + i) % 176] * 4),
             ),
         ),
+        # Colours on a line whose grey bends where Decode clamps at 1.
+        "line-null": one(
+            "100 100",
+            "<< ",
+            mesh(
+                shading(
+                    4,
+                    RGB,
+                    "8 8",
+                    "0 100 0 100 0 2 0 2 0 2",
+                    "/BitsPerFlag 8 /Function null",
+                ),
+                "0 0 0 0 0 0  0 255 0 255 255 255  0 0 255 128 128 128",
+            ),
+        ),
         "line-limit": one(
             "20 20",
             "<< ",

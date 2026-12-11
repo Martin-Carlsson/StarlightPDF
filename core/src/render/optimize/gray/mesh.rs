@@ -2716,7 +2716,7 @@ fn quarters(patch: &Patch) -> [Patch; 4] {
 }
 
 /// Of the mesh dictionary `entries`, those its data turned grey keeps: not those of its colours,
-/// coordinates or filters, nor, where it is `parted`, of its layout.
+/// coordinates or filters, nor its null `Function`, nor, where it is `parted`, of its layout.
 fn uncoloured(entries: &Dictionary, parted: bool) -> Dictionary {
     entries
         .iter()
@@ -2733,6 +2733,7 @@ fn uncoloured(entries: &Dictionary, parted: bool) -> Dictionary {
                     | b"Decode"
                     | b"DecodeParms"
                     | b"Filter"
+                    | b"Function"
             );
             !(dropped || (parted && laid))
         })

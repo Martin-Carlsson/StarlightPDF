@@ -647,7 +647,10 @@ impl Lexer<'_> {
                         Token::DictionaryEnd => break,
                         Token::Name(key) => {
                             let next = self.token().ok_or("dictionary without value")?;
-                            let _old = entries.insert(key, self.value(next)?);
+                            // No key twice (7.3.7).
+                            if entries.insert(key, self.value(next)?).is_some() {
+                                return Err(String::from("dictionary key repeated"));
+                            }
                         }
                         Token::ArrayEnd
                         | Token::ArrayStart
@@ -1269,6 +1272,29 @@ fn a_repeated_key_keeps_its_last_value() -> Result<(), String> {
         }),
         "a key lost its last value",
     )
+}
+
+/// A Gray save of a mesh whose `Function` is null, its colours on a line whose grey bends, writes
+/// a grey function, its key once (ISO 32000-2:2020, 7.3.7, 8.7.4.5.5).
+#[cfg(feature = "rendering")]
+#[test]
+fn a_mesh_greyed_along_a_line_names_its_function_once() -> Result<(), String> {
+    let document = open(&corpus("optimize/gray-mesh-line-null.pdf"))?;
+    let mut options = SaveOptions::default();
+    options.color_space = Some(starlightpdf::rendering::ColorSpace::Gray);
+    let sink = Sink::in_memory(&MemorySinkOptions::default()).map_err(|error| failure(&error))?;
+    let _report = document
+        .save(&sink, None, &options)
+        .map_err(|error| failure(&error))?;
+    let file = parse(&sink.take_bytes().map_err(|error| failure(&error))?)?;
+    let resources = file.dictionary(file.get(&first_page(&file)?, "Resources"))?;
+    let shadings = file.dictionary(file.get(&resources, "Shading"))?;
+    let mesh = file.dictionary(file.get(&shadings, "Sh0"))?;
+    ensure(
+        file.get(&mesh, "ColorSpace") == name("DeviceGray"),
+        "the mesh is not grey",
+    )?;
+    ensure(file.get(&mesh, "Function") != Value::Null, "no grey function")
 }
 
 /// An Info added to a file whose trailer `Size` is below its objects' numbers takes no number in
