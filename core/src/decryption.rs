@@ -2,7 +2,6 @@
 //! (ISO 32000-2:2020, 7.6.2 to 7.6.4).
 
 use core::fmt::{self, Debug, Formatter};
-use core::slice;
 
 use crate::crypto::aes::Aes;
 use crate::crypto::md5::Md5;
@@ -17,6 +16,9 @@ use crate::{ErrorCode, PdfError};
 
 /// The AES block size.
 const BLOCK: usize = 16;
+
+/// Ciphertext bytes an AES stream reads at a time.
+const CHUNK: usize = 4096;
 
 /// The padding string (ISO 32000-2:2020, 7.6.4.3.2, Algorithm 2 step a).
 const PAD: [u8; 32] = [
@@ -83,22 +85,22 @@ const PERMISSIONS: [Permission; 7] = [
     Permission::PrintHighQuality,
 ];
 
-/// AES-CBC data decrypted a block at a time, the IV first and the last block's padding removed
-/// (ISO 32000-2:2020, 7.6.3.1).
+/// AES-CBC data decrypted [`CHUNK`] bytes at a time, the IV first and the last block's padding
+/// removed; a partial last block is dropped (ISO 32000-2:2020, 7.6.3.1).
 struct AesData<'data> {
     /// The cipher.
     aes: Aes,
+    /// Ciphertext read and not decrypted: the last whole block waits for what follows.
+    cipher: Vec<u8>,
     /// The ciphertext.
     data: Box<dyn Pull + 'data>,
-    /// The end of the bytes in `ready`.
-    end: usize,
-    /// The last block decrypted, released once another follows.
-    held: Option<[u8; BLOCK]>,
+    /// Whether `data` has ended.
+    ended: bool,
+    /// Plaintext ready from `start`.
+    plain: Vec<u8>,
     /// The previous ciphertext block; none before the IV is read.
     previous: Option<[u8; BLOCK]>,
-    /// Plaintext ready.
-    ready: [u8; BLOCK],
-    /// The next byte in `ready`.
+    /// The next byte in `plain`.
     start: usize,
 }
 
@@ -170,45 +172,62 @@ impl<'data> AesData<'data> {
     const fn new(aes: Aes, data: Box<dyn Pull + 'data>) -> Self {
         Self {
             aes,
+            cipher: Vec::new(),
             data,
-            end: 0,
-            held: None,
+            ended: false,
+            plain: Vec::new(),
             previous: None,
-            ready: [0; BLOCK],
             start: 0,
         }
     }
 
     /// Readies the next plaintext; false at the end. Invalid padding is kept.
     fn refill(&mut self) -> Result<bool, PdfError> {
-        loop {
-            let mut block = [0; BLOCK];
-            if !read_block(&mut *self.data, &mut block)? {
-                let Some(last) = self.held.take() else {
-                    return Ok(false);
+        while !self.ended {
+            let before = self.cipher.len();
+            self.cipher.resize(before.saturating_add(CHUNK), 0);
+            let count = self
+                .data
+                .pull(self.cipher.get_mut(before..).unwrap_or_default())?;
+            self.cipher.truncate(before.saturating_add(count));
+            self.ended = count == 0;
+            if self.previous.is_none() {
+                let Some(&iv) = self.cipher.first_chunk::<BLOCK>() else {
+                    continue;
                 };
-                let pad = usize::from(last.last().copied().unwrap_or_default());
-                self.ready = last;
-                self.start = 0;
-                self.end = if (1..=BLOCK).contains(&pad) {
-                    BLOCK.saturating_sub(pad)
-                } else {
-                    BLOCK
-                };
-                return Ok(self.end > 0);
+                self.previous = Some(iv);
+                drop(self.cipher.drain(..BLOCK));
             }
-            let Some(previous) = self.previous.as_mut() else {
-                self.previous = Some(block);
+            let held = self.cipher.len();
+            let whole = held.saturating_sub(held.checked_rem(BLOCK).unwrap_or_default());
+            let taken = if self.ended {
+                whole
+            } else {
+                whole.saturating_sub(BLOCK)
+            };
+            let (Some(previous), Some(blocks)) =
+                (self.previous.as_mut(), self.cipher.get(..taken))
+            else {
                 continue;
             };
-            self.aes.decrypt_cbc(previous, slice::from_mut(&mut block));
-            if let Some(released) = self.held.replace(block) {
-                self.ready = released;
-                self.start = 0;
-                self.end = BLOCK;
+            self.plain.clear();
+            self.plain.extend_from_slice(blocks);
+            drop(self.cipher.drain(..taken));
+            self.start = 0;
+            self.aes
+                .decrypt_cbc(previous, self.plain.as_chunks_mut::<BLOCK>().0);
+            if self.ended {
+                let pad = usize::from(self.plain.last().copied().unwrap_or_default());
+                if (1..=BLOCK).contains(&pad) {
+                    self.plain
+                        .truncate(self.plain.len().saturating_sub(pad));
+                }
+            }
+            if !self.plain.is_empty() {
                 return Ok(true);
             }
         }
+        Ok(false)
     }
 }
 
@@ -452,10 +471,10 @@ impl Pull for AesData<'_> {
     fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
         let mut written: usize = 0;
         while let Some(rest) = buf.get_mut(written..).filter(|rest| !rest.is_empty()) {
-            if self.start >= self.end && !self.refill()? {
+            if self.start >= self.plain.len() && !self.refill()? {
                 break;
             }
-            let ready = self.ready.get(self.start..self.end).unwrap_or_default();
+            let ready = self.plain.get(self.start..).unwrap_or_default();
             let count = ready.len().min(rest.len());
             for (slot, byte) in rest.iter_mut().zip(ready) {
                 *slot = *byte;
@@ -710,18 +729,6 @@ pub(crate) fn pdf_doc(password: &str) -> Option<Vec<u8>> {
                 .map(|&(_, byte)| byte),
         })
         .collect()
-}
-
-/// Fills `block` from `data`; whether it filled.
-fn read_block(data: &mut dyn Pull, block: &mut [u8; BLOCK]) -> Result<bool, PdfError> {
-    let mut filled: usize = 0;
-    while let Some(rest) = block.get_mut(filled..).filter(|rest| !rest.is_empty()) {
-        match data.pull(rest)? {
-            0 => return Ok(false),
-            count => filled = filled.saturating_add(count),
-        }
-    }
-    Ok(true)
 }
 
 /// The file encryption key `wrapped` (`OE` or `UE`) holds, decrypted with `key` by AES-256-CBC
