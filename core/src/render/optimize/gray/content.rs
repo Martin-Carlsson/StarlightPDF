@@ -2243,9 +2243,10 @@ impl Window {
             job.reserve(size(length))?;
             let room = self.bytes.capacity();
             if length > room {
-                // Beside what else is held, as the image's reader holds it too.
+                // Counted, beside as much again the image's reader holds of it.
                 let most = usize::try_from(job.objects.decoded_limit()).unwrap_or(usize::MAX);
                 let grown = room.saturating_add(room >> 1).min(most).max(length);
+                job.fits(size(grown).saturating_mul(2))?;
                 let token = Rc::new(());
                 job.lend(&token, size(grown))?;
                 let extra = grown.saturating_sub(self.bytes.len());
