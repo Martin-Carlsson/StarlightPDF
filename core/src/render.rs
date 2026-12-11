@@ -88,6 +88,8 @@ struct Asked {
 
 /// The image's pixels and the map onto them.
 struct Frame {
+    /// Pixels per inch, rounded; none where the page has no area.
+    density: Option<u32>,
     /// The map from default user space to pixels.
     device: Matrix,
     /// The crop box has no area, so the image is white.
@@ -201,7 +203,21 @@ fn frame(shown: &Display, asked: &Asked) -> Option<Frame> {
         }
     };
     let limit = if asked.jpeg { JPEG_SIDE } else { SIDE };
+    // An inch is 72 points of `unit` over `SCALE`, each `SCALE` over `unit` units of user space.
+    let density = match asked.fit {
+        _ if empty => None,
+        Some(fit) => quotient(
+            i128::from(fit)
+                .checked_mul(POINTS)?
+                .checked_mul(SCALE)?
+                .checked_mul(SCALE)?,
+            longer.checked_mul(shown.unit)?,
+        )
+        .and_then(|found| u32::try_from(found.max(1)).ok()),
+        None => Some(asked.resolution),
+    };
     (width.max(height) <= limit).then_some(Frame {
+        density,
         device: device(shown, scale)?,
         empty,
         height,
@@ -350,6 +366,7 @@ pub(crate) fn page(
     let mut replays = work_limit(objects.decoded_limit(), 0);
     job.planes = Planes::new(false, OPERATION);
     let settings = Settings {
+        density: sized.density,
         gray: asked.gray,
         height: sized.height,
         jpeg: asked.jpeg,

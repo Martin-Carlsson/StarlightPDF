@@ -78,6 +78,22 @@ impl<'sink> Png<'sink> {
         data.extend_from_slice(&[8, colour, 0, 0, 0]);
         let mut start = SIGNATURE.to_vec();
         chunk(*b"IHDR", &data, &mut start);
+        if let Some(inch) = settings.density {
+            // Pixels per metre, an inch being 0.0254 m (11.3.5.3).
+            let metre = word(
+                u32::try_from(
+                    u64::from(inch)
+                        .saturating_mul(10_000)
+                        .saturating_add(127)
+                        .checked_div(254)
+                        .unwrap_or_default(),
+                )
+                .unwrap_or(u32::MAX),
+            );
+            let mut physical = [metre, metre].concat();
+            physical.push(1);
+            chunk(*b"pHYs", &physical, &mut start);
+        }
         sink.write(&start, OPERATION)?;
         let mut out = IDAT.to_vec();
         let deflate = Deflate::new(&mut out);
