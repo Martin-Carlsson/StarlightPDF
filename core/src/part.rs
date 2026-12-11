@@ -366,8 +366,7 @@ impl Pages {
     pub(crate) fn read(objects: Objects<'_>, overlay: &Overlay) -> Result<Self, PdfError> {
         let malformed = || objects.malformed();
         let limit = || PdfError::new(ErrorCode::LimitExceeded, OPERATION);
-        let trailer = Object::Dictionary(overlay.trailer(objects)?);
-        let catalog = overlay.entry(objects, &trailer, b"Root")?;
+        let catalog = overlay.catalog(objects)?.1;
         let Some(Object::Reference(top)) = catalog.get(b"Pages") else {
             return Err(malformed());
         };
@@ -1496,8 +1495,7 @@ pub(crate) fn refuse(
             .entry(objects, object, key)
             .map(|found| !matches!(found, Object::Null))
     };
-    let trailer = Object::Dictionary(overlay.trailer(objects)?);
-    let Object::Dictionary(catalog) = overlay.entry(objects, &trailer, b"Root")? else {
+    let Object::Dictionary(catalog) = overlay.catalog(objects)?.1 else {
         return Err(objects.malformed());
     };
     let mut lost = encrypted;

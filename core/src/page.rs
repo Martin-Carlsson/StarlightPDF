@@ -1021,9 +1021,11 @@ pub(crate) fn descend(
     index: u64,
 ) -> Result<(ObjectId, Vec<ObjectId>, Vec<Stop>), PdfError> {
     let kept = overlay.descent(objects.rebuilt());
-    let trailer = Object::Dictionary(overlay.trailer(objects)?);
-    let catalog = overlay.entry(objects, &trailer, b"Root")?;
-    let mut link = catalog.take(b"Pages").unwrap_or(Object::Null);
+    let mut link = overlay
+        .catalog(objects)?
+        .1
+        .take(b"Pages")
+        .unwrap_or(Object::Null);
     // The nodes descended through; the root, when direct, is not among them.
     let mut path = Vec::new();
     let mut stops: Vec<Stop> = Vec::new();

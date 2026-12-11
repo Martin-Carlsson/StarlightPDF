@@ -453,11 +453,10 @@ pub(crate) fn check(
     overlay: &Overlay,
     allowed: bool,
 ) -> Result<Vec<String>, PdfError> {
-    let Some(Object::Reference(root)) = Object::Dictionary(overlay.trailer(objects)?).get(b"Root")
-    else {
+    // Written by reference (7.5.5).
+    let (Some(_), catalog) = overlay.catalog(objects)? else {
         return Err(objects.malformed());
     };
-    let catalog = overlay.resolve(objects, root)?;
     let tree = overlay.entry(objects, &catalog, b"Pages")?;
     match overlay.entry(objects, &tree, b"Count")? {
         Object::Integer(count) if count > 0 => {}

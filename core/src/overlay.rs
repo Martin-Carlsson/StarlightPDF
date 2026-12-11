@@ -265,6 +265,22 @@ impl Overlay {
         })
     }
 
+    /// The catalog, the trailer's `Root` through references, and its id when indirect; one not a
+    /// dictionary is malformed (ISO 32000-2:2020, 7.5.5, 7.7.2).
+    pub(crate) fn catalog(
+        &self,
+        objects: Objects<'_>,
+    ) -> Result<(Option<ObjectId>, Object), PdfError> {
+        let root = Object::Dictionary(self.trailer(objects)?)
+            .take(b"Root")
+            .unwrap_or(Object::Null);
+        let (catalog, id) = self.ended(objects, root)?;
+        if !matches!(catalog, Object::Dictionary(_)) {
+            return Err(objects.malformed());
+        }
+        Ok((id, catalog))
+    }
+
     /// The changes made, which [`Self::keep_descent`] takes.
     pub(crate) fn changes(&self) -> u64 {
         self.edits().changes

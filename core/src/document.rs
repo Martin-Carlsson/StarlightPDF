@@ -560,14 +560,10 @@ impl Document {
         if !self.overlay.is_changed() {
             return objects.catalog();
         }
-        match Object::Dictionary(self.overlay.trailer(objects)?).take(b"Root") {
-            Some(Object::Reference(root))
-                if matches!(self.overlay.resolve(objects, root)?, Object::Dictionary(_)) =>
-            {
-                Ok(root)
-            }
-            Some(_) | None => Err(objects.malformed()),
-        }
+        self.overlay
+            .catalog(objects)?
+            .0
+            .ok_or_else(|| objects.malformed())
     }
 
     /// Invalidates the document, its clones, pages and annotations: each later call fails with
@@ -995,11 +991,7 @@ impl Document {
         }
         let objects = self.store.objects(INSERT);
         let overlay = &*self.overlay;
-        let trailer = Object::Dictionary(overlay.trailer(objects)?);
-        let Some(Object::Reference(root)) = trailer.take(b"Root") else {
-            return Err(objects.malformed());
-        };
-        let Some(Object::Reference(top)) = overlay.resolve(objects, root)?.take(b"Pages") else {
+        let Some(Object::Reference(top)) = overlay.catalog(objects)?.1.take(b"Pages") else {
             return Err(objects.malformed());
         };
         let node = overlay.resolve(objects, top)?;
@@ -1233,9 +1225,7 @@ impl Document {
         let objects = self.store.objects(COUNT);
         let overlay = &*self.overlay;
         let count = if overlay.is_changed() {
-            let trailer = Object::Dictionary(overlay.trailer(objects)?);
-            let catalog = overlay.entry(objects, &trailer, b"Root")?;
-            let pages = overlay.entry(objects, &catalog, b"Pages")?;
+            let pages = overlay.entry(objects, &overlay.catalog(objects)?.1, b"Pages")?;
             match overlay.entry(objects, &pages, b"Count")? {
                 Object::Integer(found) => Some(found),
                 Object::Array(_)
@@ -1953,11 +1943,7 @@ impl Document {
         self.overlay.ensure_open(VERSION)?;
         let objects = self.store.objects(VERSION);
         let header = objects.version();
-        let trailer = Object::Dictionary(self.overlay.trailer(objects)?);
-        let Some(Object::Reference(root)) = trailer.take(b"Root") else {
-            return Ok(header);
-        };
-        let catalog = self.overlay.resolve(objects, root)?;
+        let catalog = self.overlay.catalog(objects)?.1;
         let named = match self.overlay.entry(objects, &catalog, b"Version")? {
             Object::Name(name) => match *name.as_slice() {
                 [major @ (b'1' | b'2'), b'.', minor @ b'0'..=b'9'] => Some(Version {
