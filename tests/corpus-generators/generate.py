@@ -11,6 +11,7 @@ import zlib
 
 import fallback
 import fn
+import gray
 import images
 import malformed
 import mesh
@@ -31,6 +32,7 @@ def main() -> None:
     for family in (
         fallback.files(),
         fn.files(),
+        gray.files(),
         images.files(),
         malformed.files(),
         mesh.files(),

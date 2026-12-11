@@ -180,11 +180,11 @@ impl Object {
 
     /// The object in canonical PDF syntax, as [`Document::object`](crate::document::Document::object)
     /// gives it; a stream as its dictionary (ISO 32000-2:2020, 7.3).
-    pub(crate) fn syntax(self, out: &mut String) {
-        match self {
-            Self::Array(items) => {
+    pub(crate) fn syntax(&self, out: &mut String) {
+        match *self {
+            Self::Array(ref items) => {
                 out.push('[');
-                for (at, item) in items.into_iter().enumerate() {
+                for (at, item) in items.iter().enumerate() {
                     if at > 0 {
                         out.push(' ');
                     }
@@ -193,18 +193,18 @@ impl Object {
                 out.push(']');
             }
             Self::Boolean(flag) => out.push_str(if flag { "true" } else { "false" }),
-            Self::Dictionary(entries) | Self::Stream(entries, _) => {
+            Self::Dictionary(ref entries) | Self::Stream(ref entries, _) => {
                 out.push_str("<<");
-                for (key, value) in entries {
+                for pair in entries {
                     out.push(' ');
-                    write_name(out, &key);
+                    write_name(out, &pair.0);
                     out.push(' ');
-                    value.syntax(out);
+                    pair.1.syntax(out);
                 }
                 out.push_str(" >>");
             }
             Self::Integer(number) => out.push_str(&number.to_string()),
-            Self::Name(bytes) => write_name(out, &bytes),
+            Self::Name(ref bytes) => write_name(out, bytes),
             Self::Null => out.push_str("null"),
             Self::Real(number) => write_real(out, number),
             Self::Reference(id) => {
@@ -213,7 +213,7 @@ impl Object {
                 out.push_str(&id.generation.to_string());
                 out.push_str(" R");
             }
-            Self::String(bytes) => write_string(out, &bytes),
+            Self::String(ref bytes) => write_string(out, bytes),
         }
     }
 

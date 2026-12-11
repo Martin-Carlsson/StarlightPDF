@@ -1230,6 +1230,14 @@ render_file	tests/corpus/optimize/gray-content-lazy.pdf	saved	color_space=Gray	g
 #   after
 render_bytes	tests/corpus/optimize/gray-long-stop.pdf	saved	color_space=Gray	grey~2
 render_file	tests/corpus/optimize/gray-long-stop.pdf	saved	color_space=Gray	grey~2
+# 7.2.4, 7.3.7, 7.8.2, 10.4.2.2: and where 140,001 bytes of comment come before that dictionary, in one stream on page 1
+#   and the first of two on page 2; a green fill after it
+render_bytes	tests/corpus/optimize/gray-comment-stop.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-comment-stop.pdf	saved	color_space=Gray	grey~2
+# 12.5.2, 12.7.4.3, 10.4.2.2: color_space=Gray turns grey gray-annotation-references.pdf's annotations, their colours
+#   given by reference
+render_bytes	tests/corpus/optimize/gray-annotation-references.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-annotation-references.pdf	saved	color_space=Gray	grey~2
 # 7.8.2, 10.4.2.2: color_space=Gray turns grey a red re of 65,536 bytes and one of 65,537, its operands 1s and its own
 #   four, in one content stream on pages 1 and 2 and split over two after 30,000 bytes on pages 3 and 4, the end of the
 #   first read as one byte of white space; a blue fill after each

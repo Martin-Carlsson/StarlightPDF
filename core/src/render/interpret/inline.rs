@@ -1,5 +1,7 @@
 //! Inline images (ISO 32000-2:2020, 8.9.7).
 
+use alloc::rc::Rc;
+
 use crate::overlay::Object;
 use crate::pull::Pull;
 use crate::render::data::{self, Category};
@@ -204,15 +206,27 @@ pub(crate) fn taken(
         operations,
         &mut |reading, dictionary, data, _known, named| {
             let job = reading.job;
-            let (mut held, mut buffer) = (Vec::new(), [0; WINDOW]);
+            let (mut held, mut buffer, mut lent) = (Vec::new(), [0; WINDOW], None);
             loop {
                 let count = data.pull(&mut buffer)?;
                 if count == 0 {
                     break;
                 }
-                job.reserve(u64::try_from(held.len().saturating_add(count)).unwrap_or(u64::MAX))?;
+                let length = held.len().saturating_add(count);
+                job.reserve(u64::try_from(length).unwrap_or(u64::MAX))?;
+                if length > held.capacity() {
+                    // Counted with all lent while read.
+                    let most = usize::try_from(job.objects.decoded_limit()).unwrap_or(usize::MAX);
+                    let grown = held.capacity().saturating_mul(2).min(most).max(length);
+                    let token = Rc::new(());
+                    job.lend(&token, u64::try_from(grown).unwrap_or(u64::MAX))?;
+                    held.try_reserve_exact(grown.saturating_sub(held.len()))
+                        .map_err(|_error| job.limit())?;
+                    lent = Some(token);
+                }
                 held.extend_from_slice(buffer.get(..count).unwrap_or_default());
             }
+            drop(lent);
             found = Some((dictionary.clone(), held, named.map(<[u8]>::to_vec)));
             Ok(())
         },

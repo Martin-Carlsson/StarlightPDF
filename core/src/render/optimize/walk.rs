@@ -16,8 +16,8 @@ use crate::part::Leaves;
 use crate::progress::Progress;
 use crate::pull::Pull;
 use crate::render::data::{self, Category, Resolved, Scope};
-use crate::render::fixed::Fixed;
 use crate::render::geometry::{Area, Matrix};
+use crate::render::interpret::annotations::placement;
 use crate::render::interpret::content::{Ending, Joined, Operations, Track};
 use crate::render::interpret::state::{Fill, Patterned, Selected, State};
 use crate::render::interpret::{self, Caches, Run, inline, name_operand, state};
@@ -312,7 +312,7 @@ impl Keys {
     /// taken (7.3).
     fn direct(&mut self, job: &Job<'_>, value: &Object) -> Result<Given, PdfError> {
         let mut text = String::new();
-        value.clone().syntax(&mut text);
+        value.syntax(&mut text);
         job.spend(u64::try_from(text.len()).unwrap_or(u64::MAX))?;
         let found = digest(text.as_bytes());
         let next = u32::try_from(self.digests.len()).unwrap_or(u32::MAX);
@@ -1295,28 +1295,6 @@ pub(super) fn painting(name: &[u8], state: &State) -> [bool; 2] {
     }
 }
 
-/// The map of the box `from` onto `onto`; none when either has no area (12.5.5).
-fn placement(from: [Fixed; 4], onto: [Fixed; 4]) -> Option<Matrix> {
-    let [left, bottom, right, top] = from;
-    let [to_left, to_bottom, to_right, to_top] = onto;
-    if left == right || bottom == top || to_left == to_right || to_bottom == to_top {
-        return None;
-    }
-    let wide = to_right.minus(to_left).over(right.minus(left))?;
-    let tall = to_top.minus(to_bottom).over(top.minus(bottom))?;
-    let none = Fixed::default();
-    Some(Matrix {
-        terms: [
-            wide,
-            none,
-            none,
-            tall,
-            to_left.minus(left.times(wide)),
-            to_bottom.minus(bottom.times(tall)),
-        ],
-    })
-}
-
 /// Walks the page `dictionary` of `run`: its content streams `items` as one, then its
 /// annotations' appearances (7.8.2, 12.5.5).
 fn read<V>(
@@ -1499,6 +1477,18 @@ pub(super) fn stated(
     Ok(())
 }
 
+/// What counts the operands `operations` holds past [`interpret::OPERANDS_LENT`] while alive, as the
+/// renderer does: they stay while their operator runs, and content it nests runs inside.
+pub(super) fn lend(job: &Job<'_>, operations: &Operations<'_>) -> Result<Option<Rc<()>>, PdfError> {
+    let held = operations.held();
+    if held <= interpret::OPERANDS_LENT {
+        return Ok(None);
+    }
+    let token = Rc::new(());
+    job.lend(&token, u64::try_from(held).unwrap_or(u64::MAX))?;
+    Ok(Some(token))
+}
+
 /// Runs the operator `name` as far as the walk needs, `visit` told of it first.
 fn step<V>(
     run: &mut Run<'_, '_>,
@@ -1510,11 +1500,7 @@ where
     V: Visit,
 {
     let job = run.job;
-    let all = matches!(name, b"sc" | b"SC" | b"scn" | b"SCN");
-    let taken = interpret::arity(name).and_then(|count| {
-        let surplus = operands.len().checked_sub(count)?;
-        operands.get(if all { 0 } else { surplus }..)
-    });
+    let taken = takes(name, operands);
     visit.operator(run, name, taken)?;
     let Some(given) = taken else {
         return Ok(());
@@ -1564,6 +1550,17 @@ where
     }
     // Once an inline image's data is read past.
     painted(run, visit, painting(name, &run.state))
+}
+
+/// The operands of `name` the renderer takes of `operands`: all for `sc`, `SC`, `scn` and `SCN`,
+/// else as many as it has, the last; none where fewer or it is unknown (7.8.2, 8.6.8).
+pub(super) fn takes<'operands>(
+    name: &[u8],
+    operands: &'operands [Object],
+) -> Option<&'operands [Object]> {
+    let surplus = operands.len().checked_sub(interpret::arity(name)?)?;
+    let all = matches!(name, b"sc" | b"SC" | b"scn" | b"SCN");
+    operands.get(if all { 0 } else { surplus }..)
 }
 
 /// Whether `font` is a Type 3 font (9.6.4).
@@ -1631,12 +1628,14 @@ where
             break;
         };
         job.spend(job::OPERATOR_WORK)?;
+        let lent = lend(job, &operations)?;
         let stepped = step(
             run,
             visit,
             (frame, &mut operations),
             (name.bytes(), &operands),
         );
+        drop(lent);
         let message = "an operator or its objects are malformed";
         let _done: Option<()> = tolerated(job, visit, stepped, "7.8.2", message)?;
         if let Some(page) = listed.as_mut() {
