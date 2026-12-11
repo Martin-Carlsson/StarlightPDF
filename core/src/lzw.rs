@@ -257,6 +257,10 @@ impl<P: Pull> Lzw<P> {
 }
 
 impl<P: Pull> Pull for Lzw<P> {
+    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
+        Ok(0)
+    }
+
     fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
         let mut filled = 0_usize;
         for slot in buf.iter_mut() {

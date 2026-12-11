@@ -2050,12 +2050,20 @@ impl Recoloured<'_> {
 }
 
 impl Pull for Shared<'_, '_, '_> {
+    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
+        Ok(0)
+    }
+
     fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
         self.0.borrow_mut().pull(buf)
     }
 }
 
 impl Pull for Tee<'_, '_, '_> {
+    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
+        Ok(0)
+    }
+
     fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
         let count = self.data.pull(buf)?;
         self.window

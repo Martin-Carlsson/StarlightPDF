@@ -143,6 +143,10 @@ pub(super) struct Rows {
 }
 
 impl Pull for Idat {
+    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
+        Ok(0)
+    }
+
     fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
         while self.left == 0 {
             let mut header = [0; 8];
@@ -169,6 +173,10 @@ impl Pull for Idat {
 }
 
 impl Pull for Rows {
+    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
+        Ok(0)
+    }
+
     fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
         if self.served >= self.converted.len() && !self.fetch()? {
             return Ok(0);

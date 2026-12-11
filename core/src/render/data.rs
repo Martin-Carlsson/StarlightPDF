@@ -250,6 +250,10 @@ impl Deref for Bytes {
 }
 
 impl Pull for Chunked {
+    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
+        Ok(0)
+    }
+
     fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
         let mut filled = 0;
         while let Some(part) = self.chunks.parts.get(self.part) {
@@ -270,6 +274,10 @@ impl Pull for Chunked {
 }
 
 impl Pull for Paced<'_> {
+    fn pass(&mut self, count: u64) -> Result<u64, PdfError> {
+        self.data.pass(count)
+    }
+
     fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
         let count = self.data.pull(buf)?;
         self.pace.check()?;
@@ -278,6 +286,10 @@ impl Pull for Paced<'_> {
 }
 
 impl Pull for Resumed<'_> {
+    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
+        Ok(0)
+    }
+
     fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
         match self.head.pull(buf)? {
             0 => self.rest.pull(buf),

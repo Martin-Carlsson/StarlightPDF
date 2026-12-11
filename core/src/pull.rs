@@ -30,6 +30,16 @@ pub(crate) struct Held<B> {
 
 /// A source of bytes read on demand.
 pub(crate) trait Pull {
+    /// Passes over up to `count` bytes where that reads nothing and so costs nothing; returns how many, 0 where it
+    /// cannot.
+    ///
+    /// # Errors
+    ///
+    /// Whatever the source fails with, unchanged.
+    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
+        Ok(0)
+    }
+
     /// Fills up to `buf.len()` bytes and returns how many; returns 0 only at the end of the data.
     ///
     /// # Errors
@@ -83,6 +93,13 @@ impl<B> Pull for Held<B>
 where
     B: Deref<Target: AsRef<[u8]>>,
 {
+    fn pass(&mut self, count: u64) -> Result<u64, PdfError> {
+        let left = (*self.bytes).as_ref().len().saturating_sub(self.position);
+        let passed = usize::try_from(count).unwrap_or(usize::MAX).min(left);
+        self.position = self.position.saturating_add(passed);
+        Ok(u64::try_from(passed).unwrap_or(u64::MAX))
+    }
+
     fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
         let mut rest = (*self.bytes)
             .as_ref()
@@ -95,12 +112,22 @@ where
 }
 
 impl<P: Pull + ?Sized> Pull for &mut P {
+    fn pass(&mut self, count: u64) -> Result<u64, PdfError> {
+        (**self).pass(count)
+    }
+
     fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
         (**self).pull(buf)
     }
 }
 
 impl Pull for &[u8] {
+    fn pass(&mut self, count: u64) -> Result<u64, PdfError> {
+        let passed = usize::try_from(count).unwrap_or(usize::MAX).min(self.len());
+        *self = self.get(passed..).unwrap_or_default();
+        Ok(u64::try_from(passed).unwrap_or(u64::MAX))
+    }
+
     fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
         let count = self.len().min(buf.len());
         let (head, rest) = self.split_at_checked(count).unwrap_or_default();

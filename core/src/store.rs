@@ -386,6 +386,10 @@ struct Numbered<'store> {
 }
 
 impl Pull for Numbered<'_> {
+    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
+        Ok(0)
+    }
+
     fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
         self.data
             .pull(buf)
@@ -611,6 +615,10 @@ impl<'store> Piecewise<'store> {
 }
 
 impl Pull for Piecewise<'_> {
+    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
+        Ok(0)
+    }
+
     fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
         if !self.alone {
             match self.more {

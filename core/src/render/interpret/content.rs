@@ -136,6 +136,10 @@ impl<'run, 'doc, 'data> Ending<'run, 'doc, 'data> {
 }
 
 impl Pull for Ending<'_, '_, '_> {
+    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
+        Ok(0)
+    }
+
     fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
         if self.ended {
             return Ok(0);
@@ -152,6 +156,10 @@ impl Pull for Ending<'_, '_, '_> {
 }
 
 impl Pull for Joined<'_, '_> {
+    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
+        Ok(0)
+    }
+
     fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
         if buf.is_empty() {
             return Ok(0);

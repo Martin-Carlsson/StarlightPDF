@@ -56,6 +56,10 @@ struct Parts<'run, 'doc, 'ends> {
 }
 
 impl Pull for Parts<'_, '_, '_> {
+    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
+        Ok(0)
+    }
+
     fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
         if buf.is_empty() {
             return Ok(0);

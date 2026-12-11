@@ -706,7 +706,7 @@ impl<'data> Input<'data> {
     fn at(open: &Open<'_, 'data>, start: u64, operation: &'static str) -> Result<Self, PdfError> {
         let mut data = open()?;
         let mut buffer = [0; STEP];
-        let mut left = start;
+        let mut left = start.saturating_sub(data.pass(start)?);
         while left > 0 {
             let wanted = usize::try_from(left).unwrap_or(STEP).min(STEP);
             let count = data.pull(buffer.get_mut(..wanted).unwrap_or_default())?;
