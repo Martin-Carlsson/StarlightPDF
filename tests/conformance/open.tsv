@@ -27,6 +27,15 @@ open_file	tests/corpus/header/version-1-dot.pdf	InvalidHeader
 open_file	tests/corpus/header/version-1.10.pdf	InvalidHeader
 open_file	tests/corpus/header/no-eol.pdf	InvalidHeader
 open_file	tests/corpus/header/missing.pdf	Io
+# 7.5.2: a header followed by white space before its end-of-line marker opens, as viewers allow, but not when strict
+open_bytes	tests/corpus/header/space-before-eol.pdf	ok
+open_file	tests/corpus/header/space-before-eol.pdf	ok
+open_bytes	tests/corpus/header/space-before-eol.pdf	strict	Malformed
+open_file	tests/corpus/header/space-before-eol.pdf	strict	Malformed
+open_bytes	tests/corpus/header/tab-before-eol.pdf	ok
+open_file	tests/corpus/header/tab-before-eol.pdf	ok
+open_bytes	tests/corpus/header/tab-before-eol.pdf	strict	Malformed
+open_file	tests/corpus/header/tab-before-eol.pdf	strict	Malformed
 # Repair: 7.5.2 (bytes before header), 7.5.5 (startxref), 7.5.4 (xref table)
 open_bytes	tests/corpus/repair/leading-bytes.pdf	ok
 open_file	tests/corpus/repair/leading-bytes.pdf	ok

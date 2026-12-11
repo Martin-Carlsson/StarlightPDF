@@ -1,6 +1,6 @@
 """Corpus files of syntax a reader accepts (ISO 32000-2:2020, 7.3, 7.5)."""
 
-from pdf import BINARY, objects
+from pdf import BINARY, document, objects
 from xref import FREE, TREE, used
 
 DATA = b"0 0 m 100 100 l S"
@@ -32,6 +32,16 @@ def length_packed() -> bytes:
     return bytes(out)
 
 
+def header(start: bytes) -> bytes:
+    """Return a one-page file whose header is `start` (7.5.2)."""
+    trailer = "<< /Size {size} /Root 1 0 R >>"
+    return document(TREE, header=start, eol=b" \n", trailer=trailer)
+
+
 def files() -> dict[str, bytes]:
     """Return each file by its path under tests/corpus."""
-    return {"streams/length-in-object-stream.pdf": length_packed()}
+    return {
+        "header/space-before-eol.pdf": header(b"%PDF-1.4 \n"),
+        "header/tab-before-eol.pdf": header(b"%PDF-1.7\t\r\n"),
+        "streams/length-in-object-stream.pdf": length_packed(),
+    }

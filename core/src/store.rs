@@ -3181,19 +3181,26 @@ impl Store {
         if let Ok(version) = parse_header(read, OPEN) {
             return Ok(version);
         }
-        let found = (1..count).find_map(|start| {
+        let found = (0..count).find_map(|start| {
             read.get(start..)
-                .and_then(|rest| parse_header(rest, OPEN).ok())
-                .map(|version| (start, version))
+                .and_then(loose_header)
+                .map(|(version, unended)| (start, version, unended))
         });
-        let (start, version) =
+        let (start, version, unended) =
             found.ok_or_else(|| PdfError::new(ErrorCode::InvalidHeader, OPEN))?;
-        self.objects(OPEN).deviation(
-            "7.5.2",
-            "bytes before the header",
-            None,
-            u64::try_from(start).ok(),
-        )?;
+        let objects = self.objects(OPEN);
+        let at = u64::try_from(start).ok();
+        if start > 0 {
+            objects.deviation("7.5.2", "bytes before the header", None, at)?;
+        }
+        if unended {
+            objects.deviation(
+                "7.5.2",
+                "header not ended by an end-of-line marker",
+                None,
+                at,
+            )?;
+        }
         Ok(version)
     }
 
@@ -3339,6 +3346,23 @@ impl Store {
             .kept
             .clone()
     }
+}
+
+/// The version of the header at the start of `bytes`, ended by an end-of-line marker, or, with
+/// `true`, by another byte but a digit, as viewers allow (ISO 32000-2:2020, 7.5.2).
+fn loose_header(bytes: &[u8]) -> Option<(Version, bool)> {
+    if let Ok(version) = parse_header(bytes, OPEN) {
+        return Some((version, false));
+    }
+    let (start, after) = bytes.split_at_checked(8)?;
+    if after.first().is_none_or(u8::is_ascii_digit) {
+        return None;
+    }
+    let mut header = start.to_vec();
+    header.push(b'\n');
+    parse_header(&header, OPEN)
+        .ok()
+        .map(|version| (version, true))
 }
 
 /// Whether `entries` are a signature dictionary's: its `Type` `Sig` or `DocTimeStamp`, or with a
