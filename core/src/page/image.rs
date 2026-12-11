@@ -7,7 +7,7 @@ use alloc::sync::Arc;
 use core::iter;
 
 use super::Page;
-use super::display::{Affine, SCALE, decimal, display, fixed, inherited, streams};
+use super::display::{Affine, SCALE, decimal, display, fixed, inherited, product, streams};
 use crate::drawing::DrawImageOptions;
 use crate::input::Source;
 use crate::objects::ObjectId;
@@ -262,11 +262,6 @@ fn place(
         dx.checked_add(apply(m11, m21, x0, y0)?)?,
         dy.checked_add(apply(m12, m22, x0, y0)?)?,
     ])
-}
-
-/// The fixed-point product of `left` and `right`.
-fn product(left: i128, right: i128) -> Option<i128> {
-    left.checked_mul(right)?.checked_div(SCALE)
 }
 
 /// Adds `image` as an image `XObject`, with its soft mask and ICC profile, its data read from the

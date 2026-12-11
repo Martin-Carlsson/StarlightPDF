@@ -358,6 +358,11 @@ fn node_entries(
     })
 }
 
+/// The fixed-point product of `left` and `right`.
+pub(crate) fn product(left: i128, right: i128) -> Option<i128> {
+    left.checked_mul(right)?.checked_div(SCALE)
+}
+
 /// The rectangle `value`, normalized to `[left, bottom, right, top]`; `None` when null
 /// (ISO 32000-2:2020, 7.9.5).
 fn rectangle(

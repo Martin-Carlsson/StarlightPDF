@@ -8,7 +8,7 @@ use crate::input::Source;
 use crate::objects::ObjectId;
 use crate::output::Sink;
 use crate::overlay::{Object, Overlay};
-use crate::page::display::{Affine, SCALE, decimal, display, fixed, units};
+use crate::page::display::{Affine, SCALE, decimal, display, fixed, product, units};
 use crate::store::{Objects, Store};
 use crate::{ErrorCode, PdfError};
 
@@ -857,11 +857,6 @@ fn page_dictionary(
     } else {
         Err(objects.malformed())
     }
-}
-
-/// The fixed-point product of `left` and `right`.
-fn product(left: i128, right: i128) -> Option<i128> {
-    left.checked_mul(right)?.checked_div(SCALE)
 }
 
 /// Whether the direct objects `first` and `second` are equal; streams never are.
