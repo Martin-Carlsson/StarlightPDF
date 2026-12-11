@@ -1467,6 +1467,41 @@ fn split_keeps_links_within_a_part() -> Result<(), String> {
     )
 }
 
+/// With `allow_loss`, a `GoTo` action to a page in another part gives way to its next action,
+/// so no part holds one without its required `D` (ISO 32000-2:2020, 12.6.2, 12.6.4.2 Table 202).
+#[test]
+fn allow_loss_leaves_no_goto_action_without_destination() -> Result<(), String> {
+    /// Whether `value` holds a `GoTo` action without `D`.
+    fn bare(value: &Value) -> bool {
+        match *value {
+            Value::Array(ref items) => items.iter().any(bare),
+            Value::Dictionary(ref entries) => {
+                entries.get(b"S".as_slice()) == Some(&name("GoTo"))
+                    && !entries.contains_key(b"D".as_slice())
+                    || entries.values().any(bare)
+            }
+            Value::Bool(_)
+            | Value::Name(_)
+            | Value::Null
+            | Value::Number(_)
+            | Value::Reference(_)
+            | Value::String(_) => false,
+        }
+    }
+    let mut options = by_pages(1);
+    options.allow_loss = true;
+    let saved = parts("split/outside-actions.pdf", &options)?;
+    ensure(saved.len() == 3, "not three parts")?;
+    for bytes in &saved {
+        let file = parse(bytes)?;
+        ensure(
+            !file.objects.values().any(|object| bare(&object.value)),
+            "a GoTo action without D",
+        )?;
+    }
+    Ok(())
+}
+
 /// Every part carries the output condition, the profile bytes and the shown layer on (ISO
 /// 32000-2:2020, 8.11.4, 14.11.5); the conformance suite covers the rest.
 #[test]

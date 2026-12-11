@@ -623,6 +623,18 @@ impl Part {
         Ok(false)
     }
 
+    /// Whether `object` is a `GoTo` action to a page outside the part (ISO 32000-2:2020,
+    /// 12.6.4.2).
+    fn astray_goto(&self, objects: Objects<'_>, object: &Object) -> Result<bool, PdfError> {
+        if object.get(b"D").is_none() {
+            return Ok(false);
+        }
+        let Some(destination) = goto(objects, &self.source, object)? else {
+            return Ok(false);
+        };
+        Ok(matches!(self.aim(objects, destination)?, Some((_, true))))
+    }
+
     /// The new catalog: the page tree, the carried entries, the page labels from the part's
     /// first page and an open action into the part, one leading elsewhere left out; `MarkInfo`
     /// goes with the structure tree (ISO 32000-2:2020, 7.7.2, 12.3.2, 12.4.2, 14.7.1).
@@ -660,7 +672,9 @@ impl Part {
         Ok(entries)
     }
 
-    /// `object` without references to pages and page tree nodes outside the part.
+    /// `object` without references to pages and page tree nodes outside the part; a `GoTo` action
+    /// to a page outside it is its next action, or null without one (ISO 32000-2:2020, 12.6.2,
+    /// 12.6.4.2).
     fn clean(&self, objects: Objects<'_>, object: Object) -> Result<Object, PdfError> {
         Ok(match object {
             Object::Reference(id) if self.outside(id.number) => Object::Null,
@@ -670,6 +684,9 @@ impl Part {
                     .map(|item| self.clean(objects, item))
                     .collect::<Result<_, _>>()?,
             ),
+            Object::Dictionary(_) if self.astray_goto(objects, &object)? => {
+                self.clean(objects, object.take(b"Next").unwrap_or(Object::Null))?
+            }
             Object::Dictionary(entries) => Object::Dictionary(self.entries(objects, entries)?),
             Object::Stream(entries, data) => Object::Stream(self.entries(objects, entries)?, data),
             other @ (Object::Boolean(_)
@@ -857,15 +874,15 @@ impl Part {
         Ok(labels)
     }
 
-    /// `entries` with a destination named or to a page of the part made explicit, a `GoTo`
-    /// action to a page outside it without `D`, a link to one without `Dest` and `A`, a widget
-    /// without its field (ISO 32000-2:2020, 12.3.2, 12.5.6.5, 12.6.4.2, 12.7.4.1).
+    /// `entries` with a destination named or to a page of the part made explicit, a link to one
+    /// outside it without `Dest` and `A`, a widget without its field (ISO 32000-2:2020, 12.3.2,
+    /// 12.5.6.5, 12.6.4.2, 12.7.4.1).
     fn link(&self, objects: Objects<'_>, entries: Dictionary) -> Result<Dictionary, PdfError> {
         let mut object = Object::Dictionary(entries);
         if let Some(destination) = goto(objects, &self.source, &object)?
-            && let Some((explicit, outside)) = self.aim(objects, destination)?
+            && let Some((explicit, false)) = self.aim(objects, destination)?
         {
-            object.set(b"D", (!outside).then_some(explicit));
+            object.set(b"D", Some(explicit));
         }
         let lost = self.lost(objects, &object)?;
         if lost {
@@ -1478,8 +1495,8 @@ const fn reference(number: u32) -> Object {
 }
 
 /// Fails with [`ErrorCode::LossRefused`] when a part of the document of `objects` and `overlay`
-/// would lose its encryption, when `encrypted`, or an entry of its catalog: form fields, a
-/// structure tree, bookmarks, name trees but destinations, threads, associated files,
+/// would lose its encryption, when `encrypted`, or an entry of its catalog: form fields or an XFA
+/// form, a structure tree, bookmarks, name trees but destinations, threads, associated files,
 /// document actions, an open action other than a destination or a `GoTo` action without a next
 /// one, or any other entry a part neither keeps nor rewrites (ISO 32000-2:2020, 7.6, 7.7.2,
 /// 7.7.4, 12.3.3, 12.4.3, 12.6.2, 12.6.3, 12.7, 14.7, 14.13).
@@ -1513,10 +1530,13 @@ pub(crate) fn refuse(
                 | Object::Stream(..)
                 | Object::String(_) => false,
             },
-            b"AcroForm" => matches!(
-                overlay.entry(objects, &overlay.direct(objects, value)?, b"Fields")?,
-                Object::Array(items) if !items.is_empty()
-            ),
+            b"AcroForm" => {
+                let form = overlay.direct(objects, value)?;
+                matches!(
+                    overlay.entry(objects, &form, b"Fields")?,
+                    Object::Array(items) if !items.is_empty()
+                ) || held(&form, b"XFA")?
+            }
             b"Names" => match overlay.direct(objects, value)? {
                 Object::Dictionary(trees) => {
                     let mut other = false;

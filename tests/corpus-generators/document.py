@@ -1,6 +1,6 @@
-"""Corpus files of the information dictionary and of page attributes (7.7.3.3, 7.7.3.4, 14.3.3)."""
+"""Corpus files of the information dictionary, page attributes and forms (7.7.3.3, 7.7.3.4, 12.7, 14.3.3)."""
 
-from pdf import document, objects
+from pdf import document, objects, stream
 
 TRAILER = "<< /Size {size} /Root 1 0 R >>"
 NOTE = "<< /Type /Annot /Subtype /Text /Rect [10 20 30 40] >>"
@@ -73,6 +73,15 @@ def user_unit_huge() -> bytes:
     return document(bodies, header=b"%PDF-1.7\n", eol=b" \n", trailer=TRAILER)
 
 
+def xfa_form() -> bytes:
+    """Return a dynamic XFA form: no fields, its form in XFA (12.7.3, 12.7.9)."""
+    bodies = pages("")
+    bodies[0] = "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [] /XFA 4 0 R >> >>"
+    xdp = b'<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"/>'
+    bodies.append(stream("<< ", xdp))
+    return document(bodies, header=b"%PDF-1.7\n", eol=b" \n", trailer=TRAILER)
+
+
 def files() -> dict[str, bytes]:
     """Return each file by its path under tests/corpus."""
     return {
@@ -82,4 +91,5 @@ def files() -> dict[str, bytes]:
         "pages/parent-direct.pdf": parent_direct(),
         "pages/rotate-real.pdf": rotate_real(),
         "pages/user-unit-huge.pdf": user_unit_huge(),
+        "split/xfa-form.pdf": xfa_form(),
     }

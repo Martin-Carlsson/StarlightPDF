@@ -1779,11 +1779,11 @@ impl Document {
     /// dictionary, output intents and layers; links between its pages lead to them
     /// (ISO 32000-2:2020, 7.7.3, 8.11.4, 12.3.2, 14.3.3, 14.11.5).
     ///
-    /// Encryption, form fields, a structure tree, bookmarks, attachments, document scripts,
-    /// threads, associated files, any other catalog entry a part neither keeps nor rewrites, and
-    /// a link or a page's or annotation's `GoTo` action to a page in another part fail with
-    /// [`ErrorCode::LossRefused`] unless `allow_loss`, which leaves them out, the action's
-    /// destination only; such a link keeps its appearance. So does an open
+    /// Encryption, form fields, an XFA form, a structure tree, bookmarks, attachments, document
+    /// scripts, threads, associated files, any other catalog entry a part neither keeps nor
+    /// rewrites, and a link or a page's or annotation's `GoTo` action to a page in another part
+    /// fail with [`ErrorCode::LossRefused`] unless `allow_loss`, which leaves them out, such an
+    /// action giving way to its next one; such a link keeps its appearance. So does an open
     /// action other than a destination or a `GoTo` action without a next one; one to a page in
     /// another part is view state, left out. A `count` of 0 and `starts` empty, not
     /// ascending or past the last page fail with [`ErrorCode::InvalidArgument`];

@@ -51,6 +51,11 @@ split_bytes	tests/corpus/split/form-fields.pdf	by=Pages	count=1	LossRefused
 split_file	tests/corpus/split/form-fields.pdf	by=Pages	count=1	LossRefused
 split_bytes	tests/corpus/split/form-fields.pdf	by=Pages	count=1	allow_loss	1 1
 split_file	tests/corpus/split/form-fields.pdf	by=Pages	count=1	allow_loss	1 1
+# 12.7.9: a dynamic XFA form, its fields in XFA only
+split_bytes	tests/corpus/split/xfa-form.pdf	by=Pages	count=1	LossRefused
+split_file	tests/corpus/split/xfa-form.pdf	by=Pages	count=1	LossRefused
+split_bytes	tests/corpus/split/xfa-form.pdf	by=Pages	count=1	allow_loss	1
+split_file	tests/corpus/split/xfa-form.pdf	by=Pages	count=1	allow_loss	1
 # 14.7: a structure tree
 split_bytes	tests/corpus/split/structure-tree.pdf	by=Pages	count=1	LossRefused
 split_file	tests/corpus/split/structure-tree.pdf	by=Pages	count=1	LossRefused
