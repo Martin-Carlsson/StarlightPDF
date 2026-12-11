@@ -48,8 +48,6 @@ use crate::store::{Bounds, Objects, Store};
 use crate::syntax::Value;
 use crate::{ErrorCode, PdfError};
 
-pub(crate) use function::room;
-
 /// The deviation of a page tree deeper than is read.
 const DEEP: &str = "a page tree is deeper than this implementation reads";
 

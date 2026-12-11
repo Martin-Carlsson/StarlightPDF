@@ -541,6 +541,10 @@ impl<'work, P: Pull> Inflate<'work, P> {
 }
 
 impl<P: Pull> Pull for Inflate<'_, P> {
+    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
+        Ok(0)
+    }
+
     fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
         if let Some((code, ref mut pending)) = self.failed {
             return Err(pending

@@ -449,6 +449,10 @@ impl Handler {
 }
 
 impl Pull for AesData<'_> {
+    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
+        Ok(0)
+    }
+
     fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
         let mut written: usize = 0;
         while let Some(rest) = buf.get_mut(written..).filter(|rest| !rest.is_empty()) {
@@ -468,6 +472,10 @@ impl Pull for AesData<'_> {
 }
 
 impl Pull for Rc4Data<'_> {
+    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
+        Ok(0)
+    }
+
     fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
         let count = self.data.pull(buf)?;
         self.rc4.apply(buf.get_mut(..count).unwrap_or_default());

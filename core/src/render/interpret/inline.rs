@@ -53,6 +53,10 @@ enum End {
 }
 
 impl Pull for Data<'_, '_> {
+    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
+        Ok(0)
+    }
+
     fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
         let mut filled = 0_usize;
         while filled < buf.len() {

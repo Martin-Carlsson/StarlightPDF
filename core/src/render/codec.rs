@@ -9,7 +9,7 @@ pub(crate) mod jbig2;
 pub(crate) mod jpx;
 mod symbols;
 
-use crate::render::function::room;
+use crate::render::OPERATION;
 use crate::render::job::Job;
 use crate::{PdfError, pull};
 
@@ -134,9 +134,12 @@ fn charged(job: &Job<'_>, bytes: u64) -> Result<(), PdfError> {
 
 /// `bytes` bytes of `value`.
 fn filled(job: &Job<'_>, bytes: u64, value: u8) -> Result<Vec<u8>, PdfError> {
-    let mut found = reserved(job, bytes)?;
-    found.resize(usize::try_from(bytes).map_err(|_error| job.limit())?, value);
-    Ok(found)
+    charged(job, bytes)?;
+    pull::filled(
+        usize::try_from(bytes).map_err(|_error| job.limit())?,
+        value,
+        OPERATION,
+    )
 }
 
 /// The most bytes a codec may take.
@@ -152,7 +155,10 @@ pub(crate) fn readable(job: &Job<'_>) -> u64 {
 /// Room for `bytes` bytes.
 fn reserved(job: &Job<'_>, bytes: u64) -> Result<Vec<u8>, PdfError> {
     charged(job, bytes)?;
-    room(usize::try_from(bytes).map_err(|_error| job.limit())?)
+    pull::room(
+        usize::try_from(bytes).map_err(|_error| job.limit())?,
+        OPERATION,
+    )
 }
 
 /// A count of bytes or items as a budget holds it.
