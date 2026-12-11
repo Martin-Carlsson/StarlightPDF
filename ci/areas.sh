@@ -1,24 +1,37 @@
 #!/bin/sh
 # Changed paths on stdin, one per line; prints the areas to run, sorted.
 set -eu
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d)
+trap 'rm -rf "${tmp}"' EXIT
 
 nl='
 '
 selected=
-areas='advisories audits core corpus dependencies dependency-licenses fuzz fuzz-files fuzz-fonts fuzz-redact fuzz-render
-  fuzz-save fuzz-save-2 fuzz-save-3 fuzz-save-4 fuzz-shading fuzz-structure hook javascript javascript-main-thread
-  javascript-node javascript-worker licenses memory memory-pages mods python ruff shell website website-advisories
-  website-dependencies workflows'
 # Selects the areas $1 and on.
 select_areas() {
   for a; do selected=${selected}${a}${nl}; done
 }
+# Selects every area.
+select_every() {
+  if ! [ -f "${tmp}/every" ]; then
+    sh ci/check.sh --list >"${tmp}/list"
+    awk '{ print $1 }' "${tmp}/list" >"${tmp}/every"
+  fi
+  selected=${selected}$(cat "${tmp}/every")${nl}
+}
+# Selects the fuzz areas seeded by seed sets $1 and on of ci/fuzz-areas.txt, or by any for '*'.
+select_fuzz() {
+  awk -v sets=" $* " '!/^#/ && NF && (sets == " * " || index(sets, " " $2 " ")) { print $1 }' ci/fuzz-areas.txt \
+    >"${tmp}/fuzz"
+  selected=${selected}$(cat "${tmp}/fuzz")${nl}
+}
 while IFS= read -r path || [ -n "${path}" ]; do
   select_areas licenses
   case ${path} in
-    .github/workflows/*) select_areas workflows ;;
+    .github/workflows/* | .github/actionlint.yaml) select_areas workflows ;;
     .claude/skills/build/hook.sh | .claude/skills/build/hook.test.sh) select_areas hook ;;
-    .claude/mods/*) select_areas mods ;;
+    .claude/mods/* | .claude-plugin/*) select_areas mods ;;
     Cargo.toml | core/Cargo.toml | bindings/javascript/Cargo.toml)
       select_areas audits dependencies dependency-licenses website
       ;;
@@ -34,99 +47,105 @@ while IFS= read -r path || [ -n "${path}" ]; do
     *) ;;
   esac
   case ${path} in
-    bindings/python/requirements-dev.txt | tests/corpus-generators/* | tests/corpus/optimize/gray-mesh-* | \
-      tests/corpus/optimize/gray-fn-* | tests/corpus/redact/* | tests/corpus/render/bundled-* | \
-      tests/corpus/page-count/xref-stream-index-overlap.pdf | \
-      tests/corpus/objects/header-malformed.pdf | tests/corpus/objects/object-stream-member-malformed.pdf | \
-      tests/corpus/repair/rebuilt-malformed.pdf | tests/corpus/page-count/xref-subsection-past-u32.pdf)
-      select_areas corpus
-      ;;
+    bindings/python/requirements-dev.txt | tests/corpus-generators/* | tests/corpus/*) select_areas corpus ;;
     *) ;;
   esac
   case ${path} in
-    README.md) select_areas dependencies website-dependencies ;;
+    README.md) select_areas ci-dependencies dependencies website-dependencies ;;
     website/package.json) select_areas website website-dependencies ;;
     website/pnpm-lock.yaml) select_areas website website-advisories website-dependencies ;;
     website/*) select_areas website ;;
-    *.md | REUSE.toml | ci/licenses.sh | ci/areas.sh | ci/bundled_data.py | ruff.toml) ;;
-    ci/dependencies.sh) select_areas dependencies ;;
-    ci/website-dependencies.py) select_areas website-dependencies ;;
+    *.md | REUSE.toml | ci/bundled_data.py | ruff.toml) ;;
+    ci/licenses.sh | LICENSES/*) select_areas ci-licenses ;;
+    ci/dependencies.sh) select_areas ci-dependencies dependencies ;;
+    ci/python-dependencies.py) select_areas ci-python-dependencies dependencies ;;
+    ci/website-dependencies.py | ci/check/website-dependencies.sh)
+      select_areas ci-website-dependencies website-dependencies
+      ;;
     ci/wasm-package.sh) select_areas javascript javascript-main-thread javascript-node javascript-worker website ;;
-    ci/notices.py) select_areas javascript javascript-main-thread javascript-node javascript-worker python website ;;
+    ci/notices.py)
+      select_areas ci-notices javascript javascript-main-thread javascript-node javascript-worker python website
+      ;;
     ci/javascript-package.sh) select_areas javascript javascript-main-thread javascript-node javascript-worker ;;
-    ci/workflows.sh) select_areas workflows ;;
+    ci/workflows.sh) select_areas ci-workflows workflows ;;
     ci/mypy.sh) select_areas corpus python ;;
     ci/shellcheck.sh) select_areas shell workflows ;;
     ci/fuzz.sh)
-      select_areas fuzz fuzz-fonts fuzz-files fuzz-structure fuzz-redact fuzz-render fuzz-shading fuzz-save fuzz-save-2 \
-        fuzz-save-3 fuzz-save-4
+      select_fuzz '*'
+      select_areas ci-fuzz
+      ;;
+    ci/fuzz-areas.txt)
+      select_fuzz '*'
+      select_areas ci-areas
       ;;
     ci/lints.sh) select_areas core fuzz javascript memory python ;;
-    ci/check.sh | ci/setup.sh | .github/workflows/ci.yml)
-      for a in ${areas}; do select_areas "${a}"; done
-      ;;
-    ci/check/fuzz-save.sh) select_areas fuzz-save fuzz-save-2 fuzz-save-3 fuzz-save-4 ;;
+    # The area map, its areas and what every area runs.
+    ci/areas.sh | ci/check.sh | ci/lib.sh | ci/setup.sh | .github/workflows/ci.yml) select_every ;;
     ci/check/*.sh)
-      path=${path#ci/check/}
-      for a in ${areas}; do
-        if [ "${a}" = "${path%.sh}" ]; then select_areas "${a}"; fi
-      done
+      if [ -f "${path}" ]; then
+        path=${path#ci/check/}
+        select_areas "${path%.sh}"
+      fi
+      ;;
+    tests/ci/test_*.py)
+      if [ -f "${path}" ]; then
+        path=${path#tests/ci/test_}
+        name=$(printf '%s' "${path%.py}" | tr _ -)
+        select_areas "ci-${name}"
+      fi
       ;;
     Cargo.lock)
-      select_areas advisories audits core memory memory-pages dependencies dependency-licenses fuzz fuzz-fonts \
-        fuzz-files fuzz-structure fuzz-redact fuzz-render fuzz-shading fuzz-save fuzz-save-2 fuzz-save-3 fuzz-save-4 \
+      select_areas advisories audits ci-dependencies core memory memory-pages dependencies dependency-licenses \
         javascript javascript-main-thread javascript-node javascript-worker python website
+      select_fuzz '*'
       ;;
-    deny.toml) select_areas advisories dependency-licenses website-dependencies ;;
+    deny.toml) select_areas advisories dependencies dependency-licenses website-dependencies ;;
     supply-chain/*) select_areas audits ;;
     bindings/javascript/Cargo.toml | bindings/javascript/package.json | bindings/javascript/tsconfig.json | bindings/javascript/lib/* | bindings/javascript/node.d.ts | bindings/javascript/src/* | bindings/javascript/tests/api.mts | bindings/javascript/tests/harness.mts)
       select_areas javascript javascript-main-thread javascript-node javascript-worker website
       ;;
     bindings/javascript/*) select_areas javascript javascript-main-thread javascript-node javascript-worker ;;
+    bindings/python/requirements-dev.txt) select_areas dependencies python ;;
     bindings/python/*) select_areas python ;;
     LICENSE) select_areas javascript javascript-main-thread javascript-node javascript-worker python website ;;
-    tests/ci/test_notices.py) select_areas python ;;
     tests/ci/* | tests/corpus-generators/*) ;;
+    # Render PDFs seed only the whole corpus; its images also the file targets.
     tests/corpus/render/*.png | tests/corpus/render/*.jpg)
-      select_areas core memory memory-pages fuzz fuzz-fonts fuzz-files fuzz-structure fuzz-redact fuzz-render \
-        fuzz-shading javascript javascript-main-thread javascript-node javascript-worker python
+      select_areas core memory memory-pages javascript javascript-main-thread javascript-node javascript-worker python
+      select_fuzz all files files-no-optimize
       ;;
     tests/corpus/render/*)
-      select_areas core memory memory-pages fuzz fuzz-fonts fuzz-redact fuzz-render fuzz-shading javascript \
-        javascript-main-thread javascript-node javascript-worker python
+      select_areas core memory memory-pages javascript javascript-main-thread javascript-node javascript-worker python
+      select_fuzz all
       ;;
     core/tests/conformance/inflate.rs) select_areas core fuzz fuzz-redact ;;
     core/tests/*) select_areas core ;;
     tests/memory/*) select_areas memory memory-pages ;;
     core/*)
-      select_areas core memory memory-pages fuzz fuzz-fonts fuzz-files fuzz-structure fuzz-redact fuzz-render \
-        fuzz-shading fuzz-save fuzz-save-2 fuzz-save-3 fuzz-save-4 javascript javascript-main-thread javascript-node \
-        javascript-worker python website
+      select_areas core memory memory-pages javascript javascript-main-thread javascript-node javascript-worker python \
+        website
+      select_fuzz '*'
       ;;
     tests/corpus/*)
-      select_areas core memory memory-pages fuzz fuzz-fonts fuzz-files fuzz-structure fuzz-redact fuzz-render \
-        fuzz-shading fuzz-save fuzz-save-2 fuzz-save-3 fuzz-save-4 javascript javascript-main-thread javascript-node \
-        javascript-worker python
+      select_areas core memory memory-pages javascript javascript-main-thread javascript-node javascript-worker python
+      select_fuzz '*'
       ;;
     .cargo/*)
-      select_areas audits core memory memory-pages dependency-licenses fuzz fuzz-fonts fuzz-files fuzz-structure \
-        fuzz-redact fuzz-render fuzz-shading fuzz-save fuzz-save-2 fuzz-save-3 fuzz-save-4 javascript \
-        javascript-main-thread javascript-node javascript-worker python website
+      select_areas audits core memory memory-pages dependency-licenses javascript javascript-main-thread \
+        javascript-node javascript-worker python website
+      select_fuzz '*'
       ;;
     tests/* | ci/*)
       select_areas core memory memory-pages javascript javascript-main-thread javascript-node javascript-worker python
       ;;
-    fuzz/*)
-      select_areas fuzz fuzz-fonts fuzz-files fuzz-structure fuzz-redact fuzz-render fuzz-shading fuzz-save fuzz-save-2 \
-        fuzz-save-3 fuzz-save-4
-      ;;
+    fuzz/*) select_fuzz '*' ;;
     */*) ;;
     *.toml)
-      select_areas core memory memory-pages fuzz fuzz-fonts fuzz-files fuzz-structure fuzz-redact fuzz-render \
-        fuzz-shading fuzz-save fuzz-save-2 fuzz-save-3 fuzz-save-4 javascript javascript-main-thread javascript-node \
-        javascript-worker python website
+      select_areas core memory memory-pages javascript javascript-main-thread javascript-node javascript-worker python \
+        website
+      select_fuzz '*'
       ;;
     *) ;;
   esac
 done
-printf '%s' "${selected}" | LC_ALL=C sort -u
+printf '%s' "${selected}" | awk 'NF' | LC_ALL=C sort -u

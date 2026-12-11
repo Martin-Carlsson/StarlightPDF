@@ -1,4 +1,5 @@
 #!/bin/sh
+# os: linux
 set -eu
 cd "$(dirname "$0")/../.."
 test -s website/pnpm-lock.yaml || { echo 'website/pnpm-lock.yaml is missing or empty' >&2; exit 1; }

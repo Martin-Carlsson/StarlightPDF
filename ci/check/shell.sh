@@ -1,4 +1,5 @@
 #!/bin/sh
+# os: linux
 set -eu
 cd "$(dirname "$0")/../.."
 tmp=$(mktemp -d)

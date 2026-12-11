@@ -1,12 +1,12 @@
 #!/bin/sh
+# os: linux
 set -eu
 cd "$(dirname "$0")/../.."
 # ruff (MIT): the standard Python linter and formatter; large to write here.
 ruff=target/bin/ruff
-[ -x "${ruff}" ] || {
-  echo 'ruff is missing: run sh ci/setup.sh ruff' >&2
-  exit 1
-}
+# shellcheck source=ci/lib.sh
+. ci/lib.sh
+need "${ruff}" ruff
 tmp=$(mktemp -d target/ruff.XXXXXX)
 trap 'rm -rf "${tmp}"' EXIT
 py=${tmp}/licenses.py

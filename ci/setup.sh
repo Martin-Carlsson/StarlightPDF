@@ -2,6 +2,8 @@
 # Installs the tools and fetches the data of the given CI areas, or of every area, so their checks need no network; CI runs this too.
 set -eu
 cd "$(dirname "$0")/.."
+# shellcheck source=ci/lib.sh
+. ci/lib.sh
 if [ "$#" = 0 ]; then
   for a in $(echo ci/check.sh | sh ci/areas.sh); do set -- "$@" "${a}"; done
 fi
@@ -62,14 +64,7 @@ tool() {
 
 # Runs the first Python at 3.11 or newer with arguments $@.
 py() {
-  for p in python3 python; do
-    if "${p}" -c 'import sys; sys.exit(sys.version_info < (3, 11))' >/dev/null 2>&1; then
-      "${p}" "$@"
-      return
-    fi
-  done
-  echo 'Python 3.11 or newer not found' >&2
-  exit 1
+  "$(python_311)" "$@"
 }
 
 # Every npm package, by exact version, a check runs with npx --offline.
@@ -78,9 +73,11 @@ npx_cache() {
 }
 
 for area; do
+  # A fuzz area of ci/fuzz-areas.txt sets up as fuzz.
+  if awk -v a="${area}" '$1 == a { found = 1 } END { exit !found }' ci/fuzz-areas.txt; then area=fuzz; fi
   case ${area} in
-    advisories | audits | core | dependencies | dependency-licenses | fuzz | fuzz-* | javascript | javascript-* | memory | \
-      memory-pages | python | website)
+    advisories | audits | ci-notices | core | dependencies | dependency-licenses | fuzz | javascript | javascript-* | \
+      memory | memory-pages | python | website)
       # rust-toolchain.toml's.
       rustup toolchain install --no-self-update
       cargo fetch --locked
@@ -107,10 +104,13 @@ for area; do
       sed -nE 's/^ *(fetch|cargo install --locked) ([^ ]+@[^ ]+).*/\2/p' ci/setup.sh | while IFS= read -r crate; do
         cargo info "${crate}" </dev/null >/dev/null
       done
+      py -I ci/python-dependencies.py fetch
       ;;
-    fuzz | fuzz-*)
+    fuzz)
       cargo install --locked cargo-fuzz@0.13.2
-      rustup toolchain install --no-self-update --profile minimal nightly-2026-11-12
+      # ci/fuzz.sh's nightly.
+      nightly=$(sed -n "s/^nightly='\(.*\)'$/\1/p" ci/fuzz.sh)
+      rustup toolchain install --no-self-update --profile minimal "${nightly:?}"
       ;;
     javascript | javascript-* | website)
       rustup target add wasm32-unknown-unknown
@@ -175,7 +175,7 @@ for area; do
       (cd website && npx --offline -y pnpm@12.23.0 audit --audit-level low) >target/website-advisories.txt 2>&1 || status=$?
       echo "${status}" >target/website-advisories.status
       ;;
-    website-dependencies) python3 -I ci/website-dependencies.py fetch ;;
+    website-dependencies) py -I ci/website-dependencies.py fetch ;;
     *) ;;
   esac
 done

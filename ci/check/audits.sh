@@ -1,10 +1,10 @@
 #!/bin/sh
+# os: linux
 set -eu
 cd "$(dirname "$0")/../.."
-command -v cargo-vet >/dev/null 2>&1 || [ -x "${CARGO_HOME:-${HOME}/.cargo}/bin/cargo-vet" ] || {
-  echo 'cargo-vet is missing: run sh ci/setup.sh' >&2
-  exit 1
-}
+# shellcheck source=ci/lib.sh
+. ci/lib.sh
+need cargo-vet audits
 if grep -Eq '^\[\[?exemptions' supply-chain/config.toml; then
   echo 'supply-chain/config.toml: exemptions are not allowed' >&2
   exit 1

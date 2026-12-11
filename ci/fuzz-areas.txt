@@ -1,0 +1,17 @@
+# Fuzz areas, which ci/fuzz.sh runs: AREA SEEDS then TARGET MUTATIONS pairs, a count of inputs past the seeds, not a
+# time; each area within CI's 10 minutes. Seeds: all, the corpus; files, but the render corpus's PDFs, which only
+# renders parse; files-no-optimize, also without the optimize corpus, made for save; save-N, shard N of 4 of files
+# without the render corpus, every fourth file by size.
+# os: linux
+fuzz all cmap 1500 content 500 dct 2000 function 1500 icc 1500 image-codec 1000 jbig2-symbols 1500
+fuzz-files files-no-optimize encrypted-open 25000
+fuzz-files files filters 40000 header-version 1000000 jpeg 150000 png 180000 xref-stream-flate 20000
+fuzz-fonts all font-cff 1500 font-opentype 1500 font-subset 1500 font-truetype 1500 font-type1 1500 font-type3 1500
+fuzz-redact all redact 1000
+fuzz-render all render-file 1000
+fuzz-save save-1 save 1100
+fuzz-save-2 save-2 save 1100
+fuzz-save-3 save-3 save 1100
+fuzz-save-4 save-4 save 1100
+fuzz-shading all shading 1000
+fuzz-structure files page-count 45000 rebuild 10500
