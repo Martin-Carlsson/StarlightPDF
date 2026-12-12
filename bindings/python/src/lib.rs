@@ -37,16 +37,6 @@ use starlightpdf::{
     output, page,
 };
 
-/// Core record `$record` with the fields the table sets, the rest default. Every option record this binding fills
-/// is built here or by `keywords!`, where `tests/test_options.py` holds it to the core's fields.
-macro_rules! record {
-    ($record:ident { $($field:ident: $value:expr),* $(,)? }) => {{
-        let mut made = $record::default();
-        $(made.$field = $value;)*
-        made
-    }};
-}
-
 /// Core record `$record` from the keyword arguments `$keywords`, each named as its field, which `$key` holds in
 /// the field's `$value`; a `TypeError` for a keyword the table lacks. See `record!`.
 macro_rules! keywords {
@@ -68,6 +58,16 @@ create_exception!(
     "Every failure; carries `code`, `number`, `message`, `operation`, `offset`, `object_number` and `io_cause`, `None` when unknown."
 );
 
+/// Core record `$record` with the fields the table sets, the rest default. Every option record this binding fills
+/// is built here or by `keywords!`, where `tests/test_options.py` holds it to the core's fields.
+macro_rules! record {
+    ($record:ident { $($field:ident: $value:expr),* $(,)? }) => {{
+        let mut made = $record::default();
+        $(made.$field = $value;)*
+        made
+    }};
+}
+
 /// A [`Deviation`]'s fields.
 const DEVIATION: &[&str] = &["clause", "message", "object_number", "offset", "page"];
 
@@ -76,294 +76,31 @@ const INFO: &[&str] = &[
     "title", "author", "subject", "keywords", "creator", "producer", "created", "modified",
 ];
 
-/// A caller's `bytes`.
-struct Bytes(PyBackedBytes);
-
-impl ReadAt for Bytes {
-    fn read_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<usize> {
-        let rest = usize::try_from(offset)
-            .ok()
-            .and_then(|start| self.0.get(start..))
-            .unwrap_or_default();
-        let count = rest.len().min(buffer.len());
-        buffer
-            .iter_mut()
-            .zip(rest)
-            .for_each(|(byte, source)| *byte = *source);
-        Ok(count)
-    }
-
-    fn size(&self) -> io::Result<u64> {
-        u64::try_from(self.0.len()).map_err(io::Error::other)
-    }
-}
-
-/// A caller's callable, and what it raised.
-struct Callback {
-    /// The callable.
-    callable: Py<PyAny>,
-    /// What it raised, for the operation that called it to raise instead.
-    raised: Mutex<Option<PyErr>>,
-}
-
-impl Append for Callback {
-    fn append(&self, bytes: &[u8]) -> io::Result<()> {
-        Python::attach(|py| {
-            self.callable
-                .call1(py, (PyBytes::new(py, bytes),))
-                .map(drop)
-        })
-        .map_err(|error| {
-            self.keep(error);
-            io::Error::other("the callable raised")
-        })
-    }
-}
-
-impl Callback {
-    /// Keeps `error` for [`Self::take`].
-    fn keep(&self, error: PyErr) {
-        *self.raised.lock().unwrap_or_else(PoisonError::into_inner) = Some(error);
-    }
-
-    /// A callback over `callable`.
-    const fn new(callable: Py<PyAny>) -> Self {
-        Self {
-            callable,
-            raised: Mutex::new(None),
-        }
-    }
-
-    /// Takes what it raised.
-    fn take(&self) -> Option<PyErr> {
-        self.raised
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
-    }
-}
-
-impl Progress for Callback {
-    /// Goes on only when the callable returns `True`, as in JavaScript.
-    fn update(&self, done: u64, total: u64) -> bool {
-        Python::attach(|py| {
-            self.callable
-                .call1(py, (done, total))
-                .map(|answer| answer.is(PyBool::new(py, true).as_any()))
-        })
-        .unwrap_or_else(|error| {
-            self.keep(error);
-            false
-        })
-    }
-}
-
-/// Keyword arguments a method takes as `**options`.
-struct Keywords<'py>(Option<Bound<'py, PyDict>>);
-
-impl<'py> Keywords<'py> {
-    /// The value of `key`, or `default` when not given.
-    fn get<T>(&self, key: &str, default: T) -> PyResult<T>
-    where
-        T: FromPyObjectOwned<'py>,
-    {
-        self.0
-            .as_ref()
-            .map(|given| given.get_item(key))
-            .transpose()?
-            .flatten()
-            .map_or(Ok(default), |found| found.extract().map_err(Into::into))
-    }
-
-    /// The integer `key` of `operation`, or `None` when not given; see [`whole`].
-    fn integer<T>(&self, key: &str, operation: &str) -> PyResult<Option<T>>
-    where
-        T: FromPyObjectOwned<'py>,
-    {
-        self.get::<Option<Bound<'py, PyAny>>>(key, None)?
-            .map(|found| whole(&found, operation, key))
-            .transpose()
-    }
-
-    /// `given`, failing with `TypeError` on a key not in `known`.
-    fn new(given: Option<Bound<'py, PyDict>>, known: &[&str]) -> PyResult<Self> {
-        for key in given.iter().flat_map(PyDictMethods::keys) {
-            let name: String = key.extract()?;
-            if !known.contains(&name.as_str()) {
-                return Err(PyTypeError::new_err(format!(
-                    "unexpected keyword argument '{name}'"
-                )));
-            }
-        }
-        Ok(Self(given))
-    }
-}
-
-/// Input with a size and reads at an offset.
+/// An annotation on a page.
 #[pyclass(frozen, module = "starlightpdf")]
-struct Source(input::Source);
+struct Annotation(annotations::Annotation);
 
 #[pymethods]
-impl Source {
-    /// A source over `bytes`, shared, not copied.
-    #[staticmethod]
-    fn from_bytes(bytes: Bound<'_, PyBytes>) -> PyResult<Self> {
-        let read_at: Arc<dyn ReadAt> = Arc::new(Bytes(PyBackedBytes::from(bytes)));
-        input::Source::from_read_at(&read_at, &ReadAtSourceOptions::default())
-            .map(Self)
+impl Annotation {
+    /// Removes the annotation and its popup from the page; a popup or a form field's widget fails `InvalidArgument`.
+    fn delete(&self, py: Python<'_>) -> PyResult<()> {
+        py.detach(|| self.0.delete(&DeleteAnnotationOptions::default()))
             .map_err(|error| to_py(&error))
     }
 
-    /// A source over a file, opened now.
-    #[staticmethod]
-    fn from_file(py: Python<'_>, file: PathBuf) -> PyResult<Self> {
-        let options = record!(FileSourceOptions { file: file });
-        py.detach(|| input::Source::from_file(&options))
-            .map(Self)
-            .map_err(|error| to_py(&error))
-    }
-}
-
-/// Output that only appends.
-#[pyclass(frozen, module = "starlightpdf")]
-struct Sink(Sinking);
-
-/// What a [`Sink`] writes to.
-enum Sinking {
-    /// The caller's callable; each call gets its own core sink over it.
-    Append(Py<PyAny>),
-    /// A core sink.
-    Core(output::Sink),
-}
-
-#[pymethods]
-impl Sink {
-    /// A sink that calls `append` with each write's bytes.
-    #[staticmethod]
-    const fn from_append(append: Py<PyAny>) -> Self {
-        Self(Sinking::Append(append))
-    }
-
-    /// A sink over a file, replaced only when a save succeeds.
-    #[staticmethod]
-    fn from_file(file: PathBuf) -> PyResult<Self> {
-        let options = record!(FileSinkOptions { file: file });
-        output::Sink::from_file(&options)
-            .map(|sink| Self(Sinking::Core(sink)))
-            .map_err(|error| to_py(&error))
-    }
-
-    /// A sink that holds its bytes in memory, for `take_bytes`.
-    #[staticmethod]
-    fn in_memory() -> PyResult<Self> {
-        output::Sink::in_memory(&MemorySinkOptions::default())
-            .map(|sink| Self(Sinking::Core(sink)))
-            .map_err(|error| to_py(&error))
-    }
-
-    /// Takes the bytes appended so far, copied into `bytes`, leaving the sink empty.
-    fn take_bytes<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
-        target(py, self)?
-            .0
-            .take_bytes()
-            .map(|bytes| PyBytes::new(py, &bytes))
-            .map_err(|error| to_py(&error))
-    }
-}
-
-/// Limits shared by the documents opened with it.
-#[pyclass(frozen, module = "starlightpdf")]
-struct ResourcePolicy(limits::ResourcePolicy);
-
-#[pymethods]
-impl ResourcePolicy {
-    /// A policy; `None` means a safe library default.
-    #[new]
-    #[pyo3(signature = (*, decoded_limit = None, depth_limit = None, object_limit = None, warning_limit = None))]
-    fn new(
-        decoded_limit: Option<&Bound<'_, PyAny>>,
-        depth_limit: Option<&Bound<'_, PyAny>>,
-        object_limit: Option<&Bound<'_, PyAny>>,
-        warning_limit: Option<&Bound<'_, PyAny>>,
-    ) -> PyResult<Self> {
-        /// The operation.
-        const NEW: &str = "ResourcePolicy.new";
-        let options = record!(ResourcePolicyOptions {
-            decoded_limit: maybe_whole(decoded_limit, NEW, "decoded_limit")?,
-            depth_limit: maybe_whole(depth_limit, NEW, "depth_limit")?,
-            object_limit: maybe_whole(object_limit, NEW, "object_limit")?,
-            warning_limit: maybe_whole(warning_limit, NEW, "warning_limit")?,
-        });
-        limits::ResourcePolicy::new(&options)
-            .map(Self)
-            .map_err(|error| to_py(&error))
-    }
-}
-
-/// An indirect object's number and generation.
-#[pyclass(eq, frozen, module = "starlightpdf")]
-#[derive(Eq, PartialEq)]
-struct ObjectId(objects::ObjectId);
-
-#[pymethods]
-impl ObjectId {
-    /// The hash of `(number, generation)`.
-    fn __hash__(slf: &Bound<'_, Self>) -> PyResult<isize> {
-        hashed(slf, &["number", "generation"])
-    }
-
-    /// `ObjectId(number=N, generation=G)`.
-    fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
-        shown(slf, "ObjectId", &["number", "generation"])
-    }
-
-    /// The generation number.
+    /// Its kind, place, colour and quadrilaterals.
     #[getter]
-    const fn generation(&self) -> u16 {
-        self.0.generation
-    }
-
-    /// An object id.
-    #[new]
-    fn new(number: &Bound<'_, PyAny>, generation: &Bound<'_, PyAny>) -> PyResult<Self> {
-        /// The operation.
-        const NEW: &str = "ObjectId.new";
-        let mut id = objects::ObjectId::default();
-        id.number = whole(number, NEW, "number")?;
-        id.generation = whole(generation, NEW, "generation")?;
-        Ok(Self(id))
-    }
-
-    /// The object number.
-    #[getter]
-    const fn number(&self) -> u32 {
-        self.0.number
-    }
-}
-
-/// A rectangle in default user space, y up.
-#[pyclass(eq, frozen, module = "starlightpdf")]
-#[derive(PartialEq)]
-struct Rect {
-    /// The height.
-    #[pyo3(get)]
-    height: f64,
-    /// The width.
-    #[pyo3(get)]
-    width: f64,
-    /// The left edge.
-    #[pyo3(get)]
-    x: f64,
-    /// The bottom edge.
-    #[pyo3(get)]
-    y: f64,
-}
-
-#[pymethods]
-impl Rect {
-    /// `Rect(x=X, y=Y, width=W, height=H)`.
-    fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
-        shown(slf, "Rect", &["x", "y", "width", "height"])
+    fn info(&self, py: Python<'_>) -> PyResult<AnnotationInfo> {
+        let found = py.detach(|| self.0.info()).map_err(|error| to_py(&error))?;
+        Ok(AnnotationInfo {
+            color: found.color,
+            height: found.height,
+            kind: found.kind.name(),
+            quads: found.quads,
+            width: found.width,
+            x: found.x,
+            y: found.y,
+        })
     }
 }
 
@@ -406,34 +143,6 @@ impl AnnotationInfo {
     }
 }
 
-/// An annotation on a page.
-#[pyclass(frozen, module = "starlightpdf")]
-struct Annotation(annotations::Annotation);
-
-#[pymethods]
-impl Annotation {
-    /// Removes the annotation and its popup from the page; a popup or a form field's widget fails `InvalidArgument`.
-    fn delete(&self, py: Python<'_>) -> PyResult<()> {
-        py.detach(|| self.0.delete(&DeleteAnnotationOptions::default()))
-            .map_err(|error| to_py(&error))
-    }
-
-    /// Its kind, place, colour and quadrilaterals.
-    #[getter]
-    fn info(&self, py: Python<'_>) -> PyResult<AnnotationInfo> {
-        let found = py.detach(|| self.0.info()).map_err(|error| to_py(&error))?;
-        Ok(AnnotationInfo {
-            color: found.color,
-            height: found.height,
-            kind: found.kind.name(),
-            quads: found.quads,
-            width: found.width,
-            x: found.x,
-            y: found.y,
-        })
-    }
-}
-
 /// A page's annotations, iterated.
 #[pyclass(frozen, module = "starlightpdf")]
 struct Annotations(annotations::Annotations);
@@ -454,162 +163,85 @@ impl Annotations {
     }
 }
 
-/// A page.
-#[pyclass(frozen, module = "starlightpdf")]
-struct Page(page::Page);
+/// A caller's `bytes`.
+struct Bytes(PyBackedBytes);
 
-#[pymethods]
-impl Page {
-    /// Adds an annotation; only `kind="Redact"` is implemented.
-    #[pyo3(signature = (data, **keywords))]
-    fn add_annotation(
-        &self,
-        py: Python<'_>,
-        data: Option<&Source>,
-        keywords: Option<Bound<'_, PyDict>>,
-    ) -> PyResult<Annotation> {
-        let options = keywords!(keywords, |given, key| AddAnnotationOptions {
-            color: given.get(key, String::new())?,
-            height: given.get(key, 0.0_f64)?,
-            kind: value(&given.get(key, String::from("Note"))?)?,
-            quads: given.get(key, Vec::new())?,
-            width: given.get(key, 0.0_f64)?,
-            x: given.get(key, 0.0_f64)?,
-            y: given.get(key, 0.0_f64)?,
-        });
-        py.detach(|| self.0.add_annotation(data.map(|each| &each.0), &options))
-            .map(Annotation)
-            .map_err(|error| to_py(&error))
+impl ReadAt for Bytes {
+    fn read_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<usize> {
+        let rest = usize::try_from(offset)
+            .ok()
+            .and_then(|start| self.0.get(start..))
+            .unwrap_or_default();
+        let count = rest.len().min(buffer.len());
+        buffer
+            .iter_mut()
+            .zip(rest)
+            .for_each(|(byte, source)| *byte = *source);
+        Ok(count)
     }
 
-    /// The annotations, links included.
-    #[getter]
-    fn annotations(&self, py: Python<'_>) -> PyResult<Annotations> {
-        py.detach(|| self.0.annotations())
-            .map(Annotations)
-            .map_err(|error| to_py(&error))
+    fn size(&self) -> io::Result<u64> {
+        u64::try_from(self.0.len()).map_err(io::Error::other)
+    }
+}
+
+/// A caller's callable, and what it raised.
+struct Callback {
+    /// The callable.
+    callable: Py<PyAny>,
+    /// What it raised, for the operation that called it to raise instead.
+    raised: Mutex<Option<PyErr>>,
+}
+
+impl Callback {
+    /// Keeps `error` for [`Self::take`].
+    fn keep(&self, error: PyErr) {
+        *self.raised.lock().unwrap_or_else(PoisonError::into_inner) = Some(error);
     }
 
-    /// The boundary `kind`: `"Art"`, `"Bleed"`, `"Crop"`, `"Media"` or `"Trim"`.
-    #[pyo3(signature = (*, kind = "Crop"))]
-    fn boundary(&self, py: Python<'_>, kind: &str) -> PyResult<Rect> {
-        let options = record!(BoundaryOptions { kind: value(kind)? });
-        py.detach(|| self.0.boundary(&options))
-            .map(|rect| Rect {
-                height: rect.height,
-                width: rect.width,
-                x: rect.x,
-                y: rect.y,
-            })
-            .map_err(|error| to_py(&error))
+    /// A callback over `callable`.
+    const fn new(callable: Py<PyAny>) -> Self {
+        Self {
+            callable,
+            raised: Mutex::new(None),
+        }
     }
 
-    /// Draws `image`, `mask` its soft mask, in `layer`, of which none can exist yet; `x`, `y` in points from the
-    /// top-left.
-    #[pyo3(signature = (image, mask = None, layer = None, **keywords))]
-    fn draw_image(
-        &self,
-        py: Python<'_>,
-        image: &Source,
-        mask: Option<&Source>,
-        layer: Option<&Bound<'_, PyNone>>,
-        keywords: Option<Bound<'_, PyDict>>,
-    ) -> PyResult<()> {
-        let _: Option<&Bound<'_, PyNone>> = layer;
-        let options = keywords!(keywords, |given, key| DrawImageOptions {
-            format: given
-                .get::<Option<String>>(key, None)?
-                .map(|format| value(&format))
-                .transpose()?,
-            frame: given.integer(key, "Page.draw_image")?.unwrap_or(0),
-            height: given.get(key, None)?,
-            ignore_orientation: given.get(key, false)?,
-            opacity: given.get(key, None)?,
-            width: given.get(key, None)?,
-            x: given.get(key, 0.0_f64)?,
-            y: given.get(key, 0.0_f64)?,
-        });
-        py.detach(|| {
-            self.0
-                .draw_image(&image.0, mask.map(|each| &each.0), None, &options)
+    /// Takes what it raised.
+    fn take(&self) -> Option<PyErr> {
+        self.raised
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
+}
+
+impl Append for Callback {
+    fn append(&self, bytes: &[u8]) -> io::Result<()> {
+        Python::attach(|py| {
+            self.callable
+                .call1(py, (PyBytes::new(py, bytes),))
+                .map(drop)
         })
-        .map_err(|error| to_py(&error))
-    }
-
-    /// The page object's id.
-    #[getter]
-    fn id(&self, py: Python<'_>) -> PyResult<ObjectId> {
-        py.detach(|| self.0.id())
-            .map(ObjectId)
-            .map_err(|error| to_py(&error))
-    }
-
-    /// Writes the page as displayed to `sink` as an image; `progress(done, total)`, a `total` of 0
-    /// meaning not yet known, returns `True` to go on; anything else cancels.
-    /// `hidden_layers` must be empty, as no layer can exist yet.
-    #[pyo3(signature = (sink, progress = None, **keywords))]
-    fn render(
-        &self,
-        py: Python<'_>,
-        sink: &Sink,
-        progress: Option<Py<PyAny>>,
-        keywords: Option<Bound<'_, PyDict>>,
-    ) -> PyResult<()> {
-        /// The operation.
-        const RENDER: &str = "Page.render";
-        let options = keywords!(keywords, |given, key| RenderOptions {
-            color_space: value(&given.get(key, String::from("Rgb"))?)?,
-            fit: given.integer(key, RENDER)?,
-            format: value(&given.get(key, String::from("Png"))?)?,
-            quality: given.integer(key, RENDER)?,
-            resolution: given.integer(key, RENDER)?,
-            usage: value(&given.get(key, String::from("Display"))?)?,
-            hidden_layers: no_layers(given.get(key, None)?, RENDER)?,
-        });
-        let callback = progress.map(Callback::new);
-        let (target, raising) = target(py, sink)?;
-        let result = py.detach(|| {
-            self.0.render(
-                &target,
-                callback.as_ref().map::<&dyn Progress, _>(|each| each),
-                &options,
-            )
-        });
-        checked(result, &[callback.as_ref(), raising.as_deref()])
-    }
-
-    /// The rotation in degrees clockwise: 0, 90, 180 or 270.
-    #[getter]
-    fn rotation(&self, py: Python<'_>) -> PyResult<u16> {
-        py.detach(|| self.0.rotation())
-            .map_err(|error| to_py(&error))
+        .map_err(|error| {
+            self.keep(error);
+            io::Error::other("the callable raised")
+        })
     }
 }
 
-/// How a document is protected.
-#[pyclass(eq, frozen, module = "starlightpdf")]
-#[derive(Eq, PartialEq)]
-struct Encryption {
-    /// Certificate-based rather than password-based.
-    #[pyo3(get)]
-    certificate: bool,
-    /// The algorithm: `"Aes128"`, `"Aes256"`, `"Rc4"` or `"Unencrypted"`.
-    #[pyo3(get)]
-    cipher: &'static str,
-    /// What is denied, by permission name.
-    #[pyo3(get)]
-    restrictions: Vec<&'static str>,
-}
-
-#[pymethods]
-impl Encryption {
-    /// `Encryption(cipher=..., certificate=..., restrictions=...)`.
-    fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
-        shown(
-            slf,
-            "Encryption",
-            &["cipher", "certificate", "restrictions"],
-        )
+impl Progress for Callback {
+    /// Goes on only when the callable returns `True`, as in JavaScript.
+    fn update(&self, done: u64, total: u64) -> bool {
+        Python::attach(|py| {
+            self.callable
+                .call1(py, (done, total))
+                .map(|answer| answer.is(PyBool::new(py, true).as_any()))
+        })
+        .unwrap_or_else(|error| {
+            self.keep(error);
+            false
+        })
     }
 }
 
@@ -671,88 +303,6 @@ impl Deviations {
                     page: deviation.page,
                 })
             })
-            .map_err(|error| to_py(&error))
-    }
-}
-
-/// The document information dictionary; an absent entry is empty.
-#[pyclass(eq, frozen, module = "starlightpdf")]
-#[derive(Eq, PartialEq)]
-struct InfoDictionary {
-    /// The author.
-    #[pyo3(get)]
-    author: String,
-    /// The creation date, ISO 8601.
-    #[pyo3(get)]
-    created: String,
-    /// The application that created the original.
-    #[pyo3(get)]
-    creator: String,
-    /// Keywords.
-    #[pyo3(get)]
-    keywords: String,
-    /// The last modification date, ISO 8601.
-    #[pyo3(get)]
-    modified: String,
-    /// The application that wrote the PDF.
-    #[pyo3(get)]
-    producer: String,
-    /// The subject.
-    #[pyo3(get)]
-    subject: String,
-    /// The title.
-    #[pyo3(get)]
-    title: String,
-}
-
-#[pymethods]
-impl InfoDictionary {
-    /// The hash of its entries.
-    fn __hash__(slf: &Bound<'_, Self>) -> PyResult<isize> {
-        hashed(slf, INFO)
-    }
-
-    /// `InfoDictionary(title=..., ...)`.
-    fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
-        shown(slf, "InfoDictionary", INFO)
-    }
-}
-
-/// What a save did.
-#[pyclass(eq, frozen, module = "starlightpdf")]
-#[derive(Eq, PartialEq)]
-struct SaveReport {
-    /// Fields of signatures the save invalidated.
-    #[pyo3(get)]
-    broken_signatures: Vec<String>,
-    /// Bytes written.
-    #[pyo3(get)]
-    length: u64,
-}
-
-#[pymethods]
-impl SaveReport {
-    /// `SaveReport(length=..., broken_signatures=...)`.
-    fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
-        shown(slf, "SaveReport", &["length", "broken_signatures"])
-    }
-}
-
-/// Documents, iterated.
-#[pyclass(frozen, module = "starlightpdf")]
-struct Documents(document::Documents);
-
-#[pymethods]
-impl Documents {
-    /// Itself.
-    const fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
-        slf
-    }
-
-    /// The next document.
-    fn __next__(&self, py: Python<'_>) -> PyResult<Option<Document>> {
-        py.detach(|| self.0.next())
-            .map(|found| found.map(|document| Document { document }))
             .map_err(|error| to_py(&error))
     }
 }
@@ -1083,6 +633,456 @@ impl Document {
     }
 }
 
+/// Documents, iterated.
+#[pyclass(frozen, module = "starlightpdf")]
+struct Documents(document::Documents);
+
+#[pymethods]
+impl Documents {
+    /// Itself.
+    const fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    /// The next document.
+    fn __next__(&self, py: Python<'_>) -> PyResult<Option<Document>> {
+        py.detach(|| self.0.next())
+            .map(|found| found.map(|document| Document { document }))
+            .map_err(|error| to_py(&error))
+    }
+}
+
+/// How a document is protected.
+#[pyclass(eq, frozen, module = "starlightpdf")]
+#[derive(Eq, PartialEq)]
+struct Encryption {
+    /// Certificate-based rather than password-based.
+    #[pyo3(get)]
+    certificate: bool,
+    /// The algorithm: `"Aes128"`, `"Aes256"`, `"Rc4"` or `"Unencrypted"`.
+    #[pyo3(get)]
+    cipher: &'static str,
+    /// What is denied, by permission name.
+    #[pyo3(get)]
+    restrictions: Vec<&'static str>,
+}
+
+#[pymethods]
+impl Encryption {
+    /// `Encryption(cipher=..., certificate=..., restrictions=...)`.
+    fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
+        shown(
+            slf,
+            "Encryption",
+            &["cipher", "certificate", "restrictions"],
+        )
+    }
+}
+
+/// The document information dictionary; an absent entry is empty.
+#[pyclass(eq, frozen, module = "starlightpdf")]
+#[derive(Eq, PartialEq)]
+struct InfoDictionary {
+    /// The author.
+    #[pyo3(get)]
+    author: String,
+    /// The creation date, ISO 8601.
+    #[pyo3(get)]
+    created: String,
+    /// The application that created the original.
+    #[pyo3(get)]
+    creator: String,
+    /// Keywords.
+    #[pyo3(get)]
+    keywords: String,
+    /// The last modification date, ISO 8601.
+    #[pyo3(get)]
+    modified: String,
+    /// The application that wrote the PDF.
+    #[pyo3(get)]
+    producer: String,
+    /// The subject.
+    #[pyo3(get)]
+    subject: String,
+    /// The title.
+    #[pyo3(get)]
+    title: String,
+}
+
+#[pymethods]
+impl InfoDictionary {
+    /// The hash of its entries.
+    fn __hash__(slf: &Bound<'_, Self>) -> PyResult<isize> {
+        hashed(slf, INFO)
+    }
+
+    /// `InfoDictionary(title=..., ...)`.
+    fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
+        shown(slf, "InfoDictionary", INFO)
+    }
+}
+
+/// Keyword arguments a method takes as `**options`.
+struct Keywords<'py>(Option<Bound<'py, PyDict>>);
+
+impl<'py> Keywords<'py> {
+    /// The value of `key`, or `default` when not given.
+    fn get<T>(&self, key: &str, default: T) -> PyResult<T>
+    where
+        T: FromPyObjectOwned<'py>,
+    {
+        self.0
+            .as_ref()
+            .map(|given| given.get_item(key))
+            .transpose()?
+            .flatten()
+            .map_or(Ok(default), |found| found.extract().map_err(Into::into))
+    }
+
+    /// The integer `key` of `operation`, or `None` when not given; see [`whole`].
+    fn integer<T>(&self, key: &str, operation: &str) -> PyResult<Option<T>>
+    where
+        T: FromPyObjectOwned<'py>,
+    {
+        self.get::<Option<Bound<'py, PyAny>>>(key, None)?
+            .map(|found| whole(&found, operation, key))
+            .transpose()
+    }
+
+    /// `given`, failing with `TypeError` on a key not in `known`.
+    fn new(given: Option<Bound<'py, PyDict>>, known: &[&str]) -> PyResult<Self> {
+        for key in given.iter().flat_map(PyDictMethods::keys) {
+            let name: String = key.extract()?;
+            if !known.contains(&name.as_str()) {
+                return Err(PyTypeError::new_err(format!(
+                    "unexpected keyword argument '{name}'"
+                )));
+            }
+        }
+        Ok(Self(given))
+    }
+}
+
+/// An indirect object's number and generation.
+#[pyclass(eq, frozen, module = "starlightpdf")]
+#[derive(Eq, PartialEq)]
+struct ObjectId(objects::ObjectId);
+
+#[pymethods]
+impl ObjectId {
+    /// The hash of `(number, generation)`.
+    fn __hash__(slf: &Bound<'_, Self>) -> PyResult<isize> {
+        hashed(slf, &["number", "generation"])
+    }
+
+    /// `ObjectId(number=N, generation=G)`.
+    fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
+        shown(slf, "ObjectId", &["number", "generation"])
+    }
+
+    /// The generation number.
+    #[getter]
+    const fn generation(&self) -> u16 {
+        self.0.generation
+    }
+
+    /// An object id.
+    #[new]
+    fn new(number: &Bound<'_, PyAny>, generation: &Bound<'_, PyAny>) -> PyResult<Self> {
+        /// The operation.
+        const NEW: &str = "ObjectId.new";
+        let mut id = objects::ObjectId::default();
+        id.number = whole(number, NEW, "number")?;
+        id.generation = whole(generation, NEW, "generation")?;
+        Ok(Self(id))
+    }
+
+    /// The object number.
+    #[getter]
+    const fn number(&self) -> u32 {
+        self.0.number
+    }
+}
+
+/// A page.
+#[pyclass(frozen, module = "starlightpdf")]
+struct Page(page::Page);
+
+#[pymethods]
+impl Page {
+    /// Adds an annotation; only `kind="Redact"` is implemented.
+    #[pyo3(signature = (data, **keywords))]
+    fn add_annotation(
+        &self,
+        py: Python<'_>,
+        data: Option<&Source>,
+        keywords: Option<Bound<'_, PyDict>>,
+    ) -> PyResult<Annotation> {
+        let options = keywords!(keywords, |given, key| AddAnnotationOptions {
+            color: given.get(key, String::new())?,
+            height: given.get(key, 0.0_f64)?,
+            kind: value(&given.get(key, String::from("Note"))?)?,
+            quads: given.get(key, Vec::new())?,
+            width: given.get(key, 0.0_f64)?,
+            x: given.get(key, 0.0_f64)?,
+            y: given.get(key, 0.0_f64)?,
+        });
+        py.detach(|| self.0.add_annotation(data.map(|each| &each.0), &options))
+            .map(Annotation)
+            .map_err(|error| to_py(&error))
+    }
+
+    /// The annotations, links included.
+    #[getter]
+    fn annotations(&self, py: Python<'_>) -> PyResult<Annotations> {
+        py.detach(|| self.0.annotations())
+            .map(Annotations)
+            .map_err(|error| to_py(&error))
+    }
+
+    /// The boundary `kind`: `"Art"`, `"Bleed"`, `"Crop"`, `"Media"` or `"Trim"`.
+    #[pyo3(signature = (*, kind = "Crop"))]
+    fn boundary(&self, py: Python<'_>, kind: &str) -> PyResult<Rect> {
+        let options = record!(BoundaryOptions { kind: value(kind)? });
+        py.detach(|| self.0.boundary(&options))
+            .map(|rect| Rect {
+                height: rect.height,
+                width: rect.width,
+                x: rect.x,
+                y: rect.y,
+            })
+            .map_err(|error| to_py(&error))
+    }
+
+    /// Draws `image`, `mask` its soft mask, in `layer`, of which none can exist yet; `x`, `y` in points from the
+    /// top-left.
+    #[pyo3(signature = (image, mask = None, layer = None, **keywords))]
+    fn draw_image(
+        &self,
+        py: Python<'_>,
+        image: &Source,
+        mask: Option<&Source>,
+        layer: Option<&Bound<'_, PyNone>>,
+        keywords: Option<Bound<'_, PyDict>>,
+    ) -> PyResult<()> {
+        let _: Option<&Bound<'_, PyNone>> = layer;
+        let options = keywords!(keywords, |given, key| DrawImageOptions {
+            format: given
+                .get::<Option<String>>(key, None)?
+                .map(|format| value(&format))
+                .transpose()?,
+            frame: given.integer(key, "Page.draw_image")?.unwrap_or(0),
+            height: given.get(key, None)?,
+            ignore_orientation: given.get(key, false)?,
+            opacity: given.get(key, None)?,
+            width: given.get(key, None)?,
+            x: given.get(key, 0.0_f64)?,
+            y: given.get(key, 0.0_f64)?,
+        });
+        py.detach(|| {
+            self.0
+                .draw_image(&image.0, mask.map(|each| &each.0), None, &options)
+        })
+        .map_err(|error| to_py(&error))
+    }
+
+    /// The page object's id.
+    #[getter]
+    fn id(&self, py: Python<'_>) -> PyResult<ObjectId> {
+        py.detach(|| self.0.id())
+            .map(ObjectId)
+            .map_err(|error| to_py(&error))
+    }
+
+    /// Writes the page as displayed to `sink` as an image; `progress(done, total)`, a `total` of 0
+    /// meaning not yet known, returns `True` to go on; anything else cancels.
+    /// `hidden_layers` must be empty, as no layer can exist yet.
+    #[pyo3(signature = (sink, progress = None, **keywords))]
+    fn render(
+        &self,
+        py: Python<'_>,
+        sink: &Sink,
+        progress: Option<Py<PyAny>>,
+        keywords: Option<Bound<'_, PyDict>>,
+    ) -> PyResult<()> {
+        /// The operation.
+        const RENDER: &str = "Page.render";
+        let options = keywords!(keywords, |given, key| RenderOptions {
+            color_space: value(&given.get(key, String::from("Rgb"))?)?,
+            fit: given.integer(key, RENDER)?,
+            format: value(&given.get(key, String::from("Png"))?)?,
+            quality: given.integer(key, RENDER)?,
+            resolution: given.integer(key, RENDER)?,
+            usage: value(&given.get(key, String::from("Display"))?)?,
+            hidden_layers: no_layers(given.get(key, None)?, RENDER)?,
+        });
+        let callback = progress.map(Callback::new);
+        let (target, raising) = target(py, sink)?;
+        let result = py.detach(|| {
+            self.0.render(
+                &target,
+                callback.as_ref().map::<&dyn Progress, _>(|each| each),
+                &options,
+            )
+        });
+        checked(result, &[callback.as_ref(), raising.as_deref()])
+    }
+
+    /// The rotation in degrees clockwise: 0, 90, 180 or 270.
+    #[getter]
+    fn rotation(&self, py: Python<'_>) -> PyResult<u16> {
+        py.detach(|| self.0.rotation())
+            .map_err(|error| to_py(&error))
+    }
+}
+
+/// A rectangle in default user space, y up.
+#[pyclass(eq, frozen, module = "starlightpdf")]
+#[derive(PartialEq)]
+struct Rect {
+    /// The height.
+    #[pyo3(get)]
+    height: f64,
+    /// The width.
+    #[pyo3(get)]
+    width: f64,
+    /// The left edge.
+    #[pyo3(get)]
+    x: f64,
+    /// The bottom edge.
+    #[pyo3(get)]
+    y: f64,
+}
+
+#[pymethods]
+impl Rect {
+    /// `Rect(x=X, y=Y, width=W, height=H)`.
+    fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
+        shown(slf, "Rect", &["x", "y", "width", "height"])
+    }
+}
+
+/// Limits shared by the documents opened with it.
+#[pyclass(frozen, module = "starlightpdf")]
+struct ResourcePolicy(limits::ResourcePolicy);
+
+#[pymethods]
+impl ResourcePolicy {
+    /// A policy; `None` means a safe library default.
+    #[new]
+    #[pyo3(signature = (*, decoded_limit = None, depth_limit = None, object_limit = None, warning_limit = None))]
+    fn new(
+        decoded_limit: Option<&Bound<'_, PyAny>>,
+        depth_limit: Option<&Bound<'_, PyAny>>,
+        object_limit: Option<&Bound<'_, PyAny>>,
+        warning_limit: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Self> {
+        /// The operation.
+        const NEW: &str = "ResourcePolicy.new";
+        let options = record!(ResourcePolicyOptions {
+            decoded_limit: maybe_whole(decoded_limit, NEW, "decoded_limit")?,
+            depth_limit: maybe_whole(depth_limit, NEW, "depth_limit")?,
+            object_limit: maybe_whole(object_limit, NEW, "object_limit")?,
+            warning_limit: maybe_whole(warning_limit, NEW, "warning_limit")?,
+        });
+        limits::ResourcePolicy::new(&options)
+            .map(Self)
+            .map_err(|error| to_py(&error))
+    }
+}
+
+/// What a save did.
+#[pyclass(eq, frozen, module = "starlightpdf")]
+#[derive(Eq, PartialEq)]
+struct SaveReport {
+    /// Fields of signatures the save invalidated.
+    #[pyo3(get)]
+    broken_signatures: Vec<String>,
+    /// Bytes written.
+    #[pyo3(get)]
+    length: u64,
+}
+
+#[pymethods]
+impl SaveReport {
+    /// `SaveReport(length=..., broken_signatures=...)`.
+    fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
+        shown(slf, "SaveReport", &["length", "broken_signatures"])
+    }
+}
+
+/// Output that only appends.
+#[pyclass(frozen, module = "starlightpdf")]
+struct Sink(Sinking);
+
+#[pymethods]
+impl Sink {
+    /// A sink that calls `append` with each write's bytes.
+    #[staticmethod]
+    const fn from_append(append: Py<PyAny>) -> Self {
+        Self(Sinking::Append(append))
+    }
+
+    /// A sink over a file, replaced only when a save succeeds.
+    #[staticmethod]
+    fn from_file(file: PathBuf) -> PyResult<Self> {
+        let options = record!(FileSinkOptions { file: file });
+        output::Sink::from_file(&options)
+            .map(|sink| Self(Sinking::Core(sink)))
+            .map_err(|error| to_py(&error))
+    }
+
+    /// A sink that holds its bytes in memory, for `take_bytes`.
+    #[staticmethod]
+    fn in_memory() -> PyResult<Self> {
+        output::Sink::in_memory(&MemorySinkOptions::default())
+            .map(|sink| Self(Sinking::Core(sink)))
+            .map_err(|error| to_py(&error))
+    }
+
+    /// Takes the bytes appended so far, copied into `bytes`, leaving the sink empty.
+    fn take_bytes<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
+        target(py, self)?
+            .0
+            .take_bytes()
+            .map(|bytes| PyBytes::new(py, &bytes))
+            .map_err(|error| to_py(&error))
+    }
+}
+
+/// What a [`Sink`] writes to.
+enum Sinking {
+    /// The caller's callable; each call gets its own core sink over it.
+    Append(Py<PyAny>),
+    /// A core sink.
+    Core(output::Sink),
+}
+
+/// Input with a size and reads at an offset.
+#[pyclass(frozen, module = "starlightpdf")]
+struct Source(input::Source);
+
+#[pymethods]
+impl Source {
+    /// A source over `bytes`, shared, not copied.
+    #[staticmethod]
+    fn from_bytes(bytes: Bound<'_, PyBytes>) -> PyResult<Self> {
+        let read_at: Arc<dyn ReadAt> = Arc::new(Bytes(PyBackedBytes::from(bytes)));
+        input::Source::from_read_at(&read_at, &ReadAtSourceOptions::default())
+            .map(Self)
+            .map_err(|error| to_py(&error))
+    }
+
+    /// A source over a file, opened now.
+    #[staticmethod]
+    fn from_file(py: Python<'_>, file: PathBuf) -> PyResult<Self> {
+        let options = record!(FileSourceOptions { file: file });
+        py.detach(|| input::Source::from_file(&options))
+            .map(Self)
+            .map_err(|error| to_py(&error))
+    }
+}
+
 /// A sink over `callable`, and the callback keeping what it raises.
 fn appending(callable: Py<PyAny>) -> PyResult<(output::Sink, Arc<Callback>)> {
     let callback = Arc::new(Callback::new(callable));
@@ -1115,6 +1115,15 @@ fn checked<T>(
         .map_or_else(|| result.map_err(|error| to_py(&error)), Err)
 }
 
+/// The hash of the tuple of `slf`'s `fields`.
+fn hashed<T>(slf: &Bound<'_, T>, fields: &[&str]) -> PyResult<isize> {
+    let values = fields
+        .iter()
+        .map(|field| slf.as_any().getattr(*field))
+        .collect::<PyResult<Vec<_>>>()?;
+    PyTuple::new(slf.py(), values)?.hash()
+}
+
 /// Calls `starlightpdf::header_version`.
 #[pyfunction]
 fn header_version(data: &[u8]) -> PyResult<(u8, u8)> {
@@ -1123,44 +1132,35 @@ fn header_version(data: &[u8]) -> PyResult<(u8, u8)> {
         .map_err(|error| to_py(&error))
 }
 
+/// The `starlightpdf` module.
+#[pymodule(name = "starlightpdf")]
+fn init(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add("PdfError", module.py().get_type::<PdfError>())?;
+    module.add_class::<Annotation>()?;
+    module.add_class::<AnnotationInfo>()?;
+    module.add_class::<Annotations>()?;
+    module.add_class::<Deviation>()?;
+    module.add_class::<Deviations>()?;
+    module.add_class::<Document>()?;
+    module.add_class::<Documents>()?;
+    module.add_class::<Encryption>()?;
+    module.add_class::<InfoDictionary>()?;
+    module.add_class::<ObjectId>()?;
+    module.add_class::<Page>()?;
+    module.add_class::<Rect>()?;
+    module.add_class::<ResourcePolicy>()?;
+    module.add_class::<SaveReport>()?;
+    module.add_class::<Sink>()?;
+    module.add_class::<Source>()?;
+    module.add_function(wrap_pyfunction!(capabilities, module)?)?;
+    module.add_function(wrap_pyfunction!(header_version, module)?)?;
+    module.add_function(wrap_pyfunction!(library_version, module)?)
+}
+
 /// Calls `starlightpdf::library_version`.
 #[pyfunction]
 const fn library_version() -> &'static str {
     starlightpdf::library_version()
-}
-
-/// A `PdfError` with these details.
-fn pdf_error(
-    code: ErrorCode,
-    operation: &str,
-    message: &str,
-    offset: Option<u64>,
-    object_number: Option<u32>,
-    io_cause: Option<io::ErrorKind>,
-) -> PyErr {
-    Python::attach(|py| {
-        let raised = PdfError::new_err(format!("{operation}: {message}"));
-        let value = raised.value(py);
-        let cause = io_cause.map(|kind| PyErr::from(io::Error::from(kind)).into_value(py));
-        value
-            .setattr("code", code.name())
-            .and_then(|()| value.setattr("number", code.number()))
-            .and_then(|()| value.setattr("message", message))
-            .and_then(|()| value.setattr("operation", operation))
-            .and_then(|()| value.setattr("offset", offset))
-            .and_then(|()| value.setattr("object_number", object_number))
-            .and_then(|()| value.setattr("io_cause", cause))
-            .map_or_else(|failure| failure, |()| raised)
-    })
-}
-
-/// The hash of the tuple of `slf`'s `fields`.
-fn hashed<T>(slf: &Bound<'_, T>, fields: &[&str]) -> PyResult<isize> {
-    let values = fields
-        .iter()
-        .map(|field| slf.as_any().getattr(*field))
-        .collect::<PyResult<Vec<_>>>()?;
-    PyTuple::new(slf.py(), values)?.hash()
 }
 
 /// `given`, if any, as a `T`; see [`whole`].
@@ -1217,15 +1217,29 @@ fn out_of_range(operation: &str, name: &str) -> PyErr {
     )
 }
 
-/// The core sink for one call over `sink`, and for an append sink the callback keeping what
-/// that call's callable raised, so calls sharing `sink` never take each other's exception.
-fn target(py: Python<'_>, sink: &Sink) -> PyResult<(output::Sink, Option<Arc<Callback>>)> {
-    match sink.0 {
-        Sinking::Append(ref append) => {
-            appending(append.clone_ref(py)).map(|(each, callback)| (each, Some(callback)))
-        }
-        Sinking::Core(ref core) => Ok((core.clone(), None)),
-    }
+/// A `PdfError` with these details.
+fn pdf_error(
+    code: ErrorCode,
+    operation: &str,
+    message: &str,
+    offset: Option<u64>,
+    object_number: Option<u32>,
+    io_cause: Option<io::ErrorKind>,
+) -> PyErr {
+    Python::attach(|py| {
+        let raised = PdfError::new_err(format!("{operation}: {message}"));
+        let value = raised.value(py);
+        let cause = io_cause.map(|kind| PyErr::from(io::Error::from(kind)).into_value(py));
+        value
+            .setattr("code", code.name())
+            .and_then(|()| value.setattr("number", code.number()))
+            .and_then(|()| value.setattr("message", message))
+            .and_then(|()| value.setattr("operation", operation))
+            .and_then(|()| value.setattr("offset", offset))
+            .and_then(|()| value.setattr("object_number", object_number))
+            .and_then(|()| value.setattr("io_cause", cause))
+            .map_or_else(|failure| failure, |()| raised)
+    })
 }
 
 /// `ClassName(field=repr, ...)` of `slf`'s `fields`.
@@ -1236,6 +1250,17 @@ fn shown<T>(slf: &Bound<'_, T>, name: &str, fields: &[&str]) -> PyResult<String>
         parts.push(format!("{field}={found}"));
     }
     Ok(format!("{name}({})", parts.join(", ")))
+}
+
+/// The core sink for one call over `sink`, and for an append sink the callback keeping what
+/// that call's callable raised, so calls sharing `sink` never take each other's exception.
+fn target(py: Python<'_>, sink: &Sink) -> PyResult<(output::Sink, Option<Arc<Callback>>)> {
+    match sink.0 {
+        Sinking::Append(ref append) => {
+            appending(append.clone_ref(py)).map(|(each, callback)| (each, Some(callback)))
+        }
+        Sinking::Core(ref core) => Ok((core.clone(), None)),
+    }
 }
 
 /// A `PdfError` carrying `error`'s details, its operation spelled as in Python.
@@ -1303,29 +1328,4 @@ where
         .iter()
         .map(|each| whole(each, operation, name))
         .collect()
-}
-
-/// The `starlightpdf` module.
-#[pymodule(name = "starlightpdf")]
-fn init(module: &Bound<'_, PyModule>) -> PyResult<()> {
-    module.add("PdfError", module.py().get_type::<PdfError>())?;
-    module.add_class::<Annotation>()?;
-    module.add_class::<AnnotationInfo>()?;
-    module.add_class::<Annotations>()?;
-    module.add_class::<Deviation>()?;
-    module.add_class::<Deviations>()?;
-    module.add_class::<Document>()?;
-    module.add_class::<Documents>()?;
-    module.add_class::<Encryption>()?;
-    module.add_class::<InfoDictionary>()?;
-    module.add_class::<ObjectId>()?;
-    module.add_class::<Page>()?;
-    module.add_class::<Rect>()?;
-    module.add_class::<ResourcePolicy>()?;
-    module.add_class::<SaveReport>()?;
-    module.add_class::<Sink>()?;
-    module.add_class::<Source>()?;
-    module.add_function(wrap_pyfunction!(capabilities, module)?)?;
-    module.add_function(wrap_pyfunction!(header_version, module)?)?;
-    module.add_function(wrap_pyfunction!(library_version, module)?)
 }
