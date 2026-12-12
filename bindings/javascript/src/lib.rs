@@ -6,11 +6,18 @@ extern crate alloc;
 
 /// Core record `$record` from a JavaScript options object, each field from the option named as it in camel case,
 /// which `$key` holds in the field's `$value`. See `record!`.
+///
+/// The name is a constant: an allocation per option would shift what the allocator places where, and WebAssembly
+/// memory never shrinks.
 macro_rules! options {
     (|$key:ident| $record:ident { $($field:ident: $value:expr),* $(,)? }) => {{
         let mut made = $record::default();
         $({
-            let $key: &str = &camel_case(stringify!($field));
+            /// The option's name, in bytes.
+            const NAME: ([u8; NAME_BYTES], usize) = camel_name(stringify!($field));
+            /// The option's name.
+            const KEY: &str = name_text(&NAME);
+            let $key: &str = KEY;
             made.$field = $value;
         })*
         made
@@ -69,6 +76,9 @@ extern "C" {
     #[wasm_bindgen(catch)]
     fn update(id: u32, done: u64, total: u64) -> Result<bool, JsValue>;
 }
+
+/// Most bytes of an option's name.
+const NAME_BYTES: usize = 32;
 
 /// Bytes of an input read at once, so the core's many small reads seldom call into JavaScript.
 const WINDOW: usize = 0x4000;
@@ -911,6 +921,39 @@ fn camel_case(operation: &str) -> String {
         .collect()
 }
 
+/// Field `field` in camel case, as its option is named: the bytes and how many are used.
+///
+/// # Panics
+///
+/// For a name over [`NAME_BYTES`], which in a constant fails the build.
+const fn camel_name(field: &str) -> ([u8; NAME_BYTES], usize) {
+    let mut name = [0; NAME_BYTES];
+    let mut free: &mut [u8] = &mut name;
+    let mut rest = field.as_bytes();
+    let (mut upper, mut used) = (false, 0_usize);
+    while let Some((&letter, others)) = rest.split_first() {
+        rest = others;
+        if letter == b'_' {
+            upper = true;
+            continue;
+        }
+        // A compile error where the table expands.
+        assert!(!free.is_empty(), "an option name over NAME_BYTES");
+        let Some((first, after)) = free.split_first_mut() else {
+            break;
+        };
+        *first = if upper {
+            letter.to_ascii_uppercase()
+        } else {
+            letter
+        };
+        free = after;
+        upper = false;
+        used = used.saturating_add(1);
+    }
+    (name, used)
+}
+
 /// Calls `starlightpdf::capabilities`; each capability's name.
 #[wasm_bindgen(unchecked_return_type = "import(\"../index.js\").Capability[]")]
 #[must_use]
@@ -1085,6 +1128,17 @@ fn list(options: &JsValue, key: &str) -> Result<Vec<JsValue>, JsValue> {
                 .ok_or_else(|| wrong(key, "an array"))
         },
     )
+}
+
+/// The text of `name`, from [`camel_name`].
+const fn name_text(name: &'static ([u8; NAME_BYTES], usize)) -> &'static str {
+    let Some((text, _)) = name.0.split_at_checked(name.1) else {
+        return "";
+    };
+    match str::from_utf8(text) {
+        Ok(found) => found,
+        Err(_) => "",
+    }
 }
 
 /// The values the strings of array `key` of `options` name.
