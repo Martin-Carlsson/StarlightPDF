@@ -3,9 +3,9 @@
 
 use core::array::from_fn;
 
-use crate::render::fixed::quotient;
 use crate::render::function::VALUES;
 use crate::render::optimize::gray::mesh::{Corner, at};
+use crate::render::shading::raised;
 
 /// The corners of each of [`quarters`] among a patch's nine points: its corners at u and v 0 0,
 /// 0 1, 1 1 and 1 0, then at 0 1/2, 1/2 1, 1 1/2, 1/2 0 and 1/2 1/2.
@@ -195,33 +195,9 @@ pub(super) fn quarters(patch: &Patch) -> [Patch; 4] {
 /// Puts in `points`, a Coons patch's in the stream's order, the four inner ones its edges imply,
 /// as the renderer does (8.7.4.5.7).
 pub(super) fn raise(points: &mut [[i128; 2]; 16]) {
-    let edge = *points;
-    for (corner, slot) in (0..12_usize).step_by(3).zip(points.iter_mut().skip(12)) {
-        let on = |offset: usize| {
-            corner
-                .saturating_add(offset)
-                .checked_rem(12)
-                .and_then(|index| edge.get(index))
-                .copied()
-                .unwrap_or_default()
-        };
-        let terms = [
-            (-4_i128, on(0)),
-            (6, on(1)),
-            (6, on(11)),
-            (-2, on(3)),
-            (-2, on(9)),
-            (3, on(4)),
-            (3, on(8)),
-            (-1, on(6)),
-        ];
-        let mut sums = [0_i128; 2];
-        for (weight, point) in terms {
-            for (sum, value) in sums.iter_mut().zip(point) {
-                *sum = sum.saturating_add(weight.saturating_mul(value));
-            }
-        }
-        *slot = sums.map(|sum| quotient(sum, 9).unwrap_or_default());
+    let found = raised(points.as_slice());
+    for (slot, point) in points.iter_mut().skip(12).zip(found) {
+        *slot = point;
     }
 }
 

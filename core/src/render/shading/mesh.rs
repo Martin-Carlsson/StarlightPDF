@@ -389,32 +389,9 @@ impl Patch {
 
     /// Takes the four points of a Coons patch that its edges imply (8.7.4.5.8).
     fn raise(&mut self) {
-        let edge = self.points;
-        for (corner, slot) in (0..ROUND)
-            .step_by(3)
-            .zip(self.points.iter_mut().skip(ROUND))
-        {
-            let at = |offset: usize| {
-                let index = wrapped(corner.saturating_add(offset), ROUND);
-                edge.get(index).copied().unwrap_or_default().map(i128::from)
-            };
-            let terms = [
-                (-4_i128, at(0)),
-                (6, at(1)),
-                (6, at(11)),
-                (-2, at(3)),
-                (-2, at(9)),
-                (3, at(4)),
-                (3, at(8)),
-                (-1, at(6)),
-            ];
-            let mut sums = [0_i128; 2];
-            for (weight, point) in terms {
-                for (sum, value) in sums.iter_mut().zip(point) {
-                    *sum = sum.saturating_add(weight.saturating_mul(value));
-                }
-            }
-            *slot = sums.map(|sum| saturated(quotient(sum, 9).unwrap_or_default()));
+        let edge = self.points.map(|point| point.map(i128::from));
+        for (slot, found) in self.points.iter_mut().skip(ROUND).zip(raised(&edge)) {
+            *slot = found.map(saturated);
         }
     }
 
@@ -910,6 +887,36 @@ pub(crate) fn widths(job: &Job<'_>, owner: &Object, kind: i64) -> Result<Option<
 /// Where `vertex` is.
 const fn spot(vertex: &[i64]) -> Option<[i64; 2]> {
     vertex.first_chunk::<2>().copied()
+}
+
+/// The four inner points of a Coons patch that its edges, the first 12 of `edge` in the stream's
+/// order, imply (8.7.4.5.7).
+pub(crate) fn raised(edge: &[[i128; 2]]) -> [[i128; 2]; 4] {
+    let mut found = [[0_i128; 2]; 4];
+    for (corner, slot) in (0..ROUND).step_by(3).zip(&mut found) {
+        let at = |offset: usize| {
+            let index = wrapped(corner.saturating_add(offset), ROUND);
+            edge.get(index).copied().unwrap_or_default()
+        };
+        let terms = [
+            (-4_i128, at(0)),
+            (6, at(1)),
+            (6, at(11)),
+            (-2, at(3)),
+            (-2, at(9)),
+            (3, at(4)),
+            (3, at(8)),
+            (-1, at(6)),
+        ];
+        let mut sums = [0_i128; 2];
+        for (weight, point) in terms {
+            for (sum, value) in sums.iter_mut().zip(point) {
+                *sum = sum.saturating_add(weight.saturating_mul(value));
+            }
+        }
+        *slot = sums.map(|sum| quotient(sum, 9).unwrap_or_default());
+    }
+    found
 }
 
 /// `index` around a ring of `length`.
