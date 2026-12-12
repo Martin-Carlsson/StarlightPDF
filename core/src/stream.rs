@@ -25,64 +25,22 @@ pub(crate) const FILTERS: usize = 16;
 /// Bytes discarded or read at a time.
 const STEP: usize = 4096;
 
+impl Pull for Box<dyn Pull + '_> {
+    fn pass(&mut self, count: u64) -> Result<u64, PdfError> {
+        (**self).pass(count)
+    }
+
+    fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
+        (**self).pull(buf)
+    }
+}
+
 /// Decoded stream data as bytes at an offset that only moves forward.
 pub(crate) struct Feeder<'data> {
     /// The data.
     data: Box<dyn Pull + 'data>,
     /// The offset of the next byte to pull.
     end: u64,
-}
-
-/// Stream data opened up to an image filter.
-#[cfg(feature = "rendering")]
-pub(crate) struct Opened<'store> {
-    /// The data, the filters before an image filter undone.
-    pub data: Box<dyn Pull + 'store>,
-    /// The bytes its reader holds whole.
-    pub held: u64,
-    /// The image filter left and its parameters.
-    pub image: Option<(Vec<u8>, Object)>,
-}
-
-/// A filter's integer parameter by key, or the default given.
-type Parameter<'lookup> = dyn Fn(&[u8], i64) -> Result<i64, PdfError> + 'lookup;
-
-/// A stream's stored bytes and, when known, their count.
-pub(crate) type Stored<'data> = (Box<dyn Pull + 'data>, Option<u64>);
-
-/// Which indirect references a stream's `Filter` and `DecodeParms` may hold.
-#[derive(Clone, Copy)]
-enum Indirect {
-    /// Any.
-    Any,
-    /// None.
-    Never,
-    /// Those to objects outside object streams.
-    Outside,
-}
-
-/// Data that fails with [`ErrorCode::LimitExceeded`] past a count of bytes or the work left.
-struct Limited<'data> {
-    /// The data.
-    data: Box<dyn Pull + 'data>,
-    /// Bytes still allowed.
-    left: u64,
-    /// The operation errors name.
-    operation: &'static str,
-    /// The work left, a unit a byte, where it is bounded.
-    work: Option<Meter<'data>>,
-}
-
-/// The raw bytes of a stream.
-struct Raw<'source> {
-    /// The operation errors name.
-    operation: &'static str,
-    /// The offset of the next byte.
-    position: u64,
-    /// Bytes left.
-    remaining: u64,
-    /// The source.
-    source: Reads<'source>,
 }
 
 impl<'data> Feeder<'data> {
@@ -141,14 +99,27 @@ impl Input for Feeder<'_> {
     }
 }
 
-impl Pull for Box<dyn Pull + '_> {
-    fn pass(&mut self, count: u64) -> Result<u64, PdfError> {
-        (**self).pass(count)
-    }
+/// Which indirect references a stream's `Filter` and `DecodeParms` may hold.
+#[derive(Clone, Copy)]
+enum Indirect {
+    /// Any.
+    Any,
+    /// None.
+    Never,
+    /// Those to objects outside object streams.
+    Outside,
+}
 
-    fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
-        (**self).pull(buf)
-    }
+/// Data that fails with [`ErrorCode::LimitExceeded`] past a count of bytes or the work left.
+struct Limited<'data> {
+    /// The data.
+    data: Box<dyn Pull + 'data>,
+    /// Bytes still allowed.
+    left: u64,
+    /// The operation errors name.
+    operation: &'static str,
+    /// The work left, a unit a byte, where it is bounded.
+    work: Option<Meter<'data>>,
 }
 
 impl Pull for Limited<'_> {
@@ -172,6 +143,32 @@ impl Pull for Limited<'_> {
     }
 }
 
+/// Stream data opened up to an image filter.
+#[cfg(feature = "rendering")]
+pub(crate) struct Opened<'store> {
+    /// The data, the filters before an image filter undone.
+    pub data: Box<dyn Pull + 'store>,
+    /// The bytes its reader holds whole.
+    pub held: u64,
+    /// The image filter left and its parameters.
+    pub image: Option<(Vec<u8>, Object)>,
+}
+
+/// A filter's integer parameter by key, or the default given.
+type Parameter<'lookup> = dyn Fn(&[u8], i64) -> Result<i64, PdfError> + 'lookup;
+
+/// The raw bytes of a stream.
+struct Raw<'source> {
+    /// The operation errors name.
+    operation: &'static str,
+    /// The offset of the next byte.
+    position: u64,
+    /// Bytes left.
+    remaining: u64,
+    /// The source.
+    source: Reads<'source>,
+}
+
 impl Pull for Raw<'_> {
     fn pass(&mut self, count: u64) -> Result<u64, PdfError> {
         let passed = count.min(self.remaining);
@@ -193,6 +190,21 @@ impl Pull for Raw<'_> {
         self.remaining = self.remaining.saturating_sub(step);
         Ok(count)
     }
+}
+
+/// A stream's stored bytes and, when known, their count.
+pub(crate) type Stored<'data> = (Box<dyn Pull + 'data>, Option<u64>);
+
+/// Stream data `data` as stored, read from the start (ISO 32000-2:2020, 7.3.8).
+pub(crate) fn as_stored<'store>(
+    store: Objects<'store>,
+    data: &Data,
+) -> Result<Box<dyn Pull + 'store>, PdfError> {
+    Ok(match *data {
+        Data::Bytes(ref bytes) => Box::new(Held::new(Arc::clone(bytes))),
+        Data::Produced(ref producer) => producer.reader(),
+        Data::Stored(id) => stored_data(store, id)?.ok_or_else(|| store.malformed())?.0,
+    })
 }
 
 /// `data` with the filters of the stream whose dictionary is at `dictionary` undone, each stage at
@@ -618,18 +630,6 @@ fn stored<'store>(
     };
     let (data, method) = handler.stream(store, object, dictionary, crypt.as_deref(), raw)?;
     Ok((data, Some(method)))
-}
-
-/// Stream data `data` as stored, read from the start (ISO 32000-2:2020, 7.3.8).
-pub(crate) fn as_stored<'store>(
-    store: Objects<'store>,
-    data: &Data,
-) -> Result<Box<dyn Pull + 'store>, PdfError> {
-    Ok(match *data {
-        Data::Bytes(ref bytes) => Box::new(Held::new(Arc::clone(bytes))),
-        Data::Produced(ref producer) => producer.reader(),
-        Data::Stored(id) => stored_data(store, id)?.ok_or_else(|| store.malformed())?.0,
-    })
 }
 
 /// The stored bytes of stream `id`, decrypted, and their count, known without decrypting them;

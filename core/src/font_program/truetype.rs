@@ -41,63 +41,6 @@ pub(crate) struct Font {
     units: Option<u16>,
 }
 
-/// The positions of `cmap` subtables.
-#[derive(Clone, Copy, Default)]
-struct Maps {
-    /// Macintosh Roman.
-    roman: Option<usize>,
-    /// Windows symbol.
-    symbol: Option<usize>,
-    /// Unicode.
-    unicode: Option<usize>,
-}
-
-/// A point of a glyph.
-#[derive(Clone, Copy)]
-struct Point {
-    /// Its place, with 16 fraction bits.
-    at: [i32; 2],
-    /// Whether it is on the curve.
-    on: bool,
-}
-
-/// The tables the library reads.
-#[derive(Default)]
-struct Tables {
-    /// `cmap`.
-    cmap: Option<Span>,
-    /// `CFF`.
-    compact: Option<Span>,
-    /// `glyf`.
-    glyf: Option<Span>,
-    /// `head`.
-    head: Option<Span>,
-    /// `loca`.
-    loca: Option<Span>,
-    /// `maxp`.
-    maxp: Option<Span>,
-    /// `post`.
-    post: Option<Span>,
-}
-
-/// Gathers one glyph.
-struct Walk<'font> {
-    /// The program.
-    bytes: &'font [u8],
-    /// The components taken.
-    components: u32,
-    /// The contours read.
-    contours: usize,
-    /// The position past each contour.
-    ends: Vec<usize>,
-    /// The font.
-    font: &'font Font,
-    /// The points each component's placing moved, counted once per level.
-    moved: usize,
-    /// The points, in font units.
-    points: Vec<Point>,
-}
-
 impl Font {
     /// Each glyph a viewer may choose for `code`, named `name`: by the code through each `cmap`,
     /// and by the name through each `cmap` and `post` (ISO 32000-2:2020, 9.6.5.4).
@@ -303,6 +246,17 @@ impl Font {
     }
 }
 
+/// The positions of `cmap` subtables.
+#[derive(Clone, Copy, Default)]
+struct Maps {
+    /// Macintosh Roman.
+    roman: Option<usize>,
+    /// Windows symbol.
+    symbol: Option<usize>,
+    /// Unicode.
+    unicode: Option<usize>,
+}
+
 impl Maps {
     /// The subtables of `cmap` to use.
     fn read(bytes: &[u8], cmap: Span) -> Self {
@@ -349,6 +303,34 @@ impl Maps {
     }
 }
 
+/// A point of a glyph.
+#[derive(Clone, Copy)]
+struct Point {
+    /// Its place, with 16 fraction bits.
+    at: [i32; 2],
+    /// Whether it is on the curve.
+    on: bool,
+}
+
+/// The tables the library reads.
+#[derive(Default)]
+struct Tables {
+    /// `cmap`.
+    cmap: Option<Span>,
+    /// `CFF`.
+    compact: Option<Span>,
+    /// `glyf`.
+    glyf: Option<Span>,
+    /// `head`.
+    head: Option<Span>,
+    /// `loca`.
+    loca: Option<Span>,
+    /// `maxp`.
+    maxp: Option<Span>,
+    /// `post`.
+    post: Option<Span>,
+}
+
 impl Tables {
     /// The table directory.
     fn read(bytes: &[u8]) -> Option<Self> {
@@ -374,6 +356,24 @@ impl Tables {
         }
         Some(tables)
     }
+}
+
+/// Gathers one glyph.
+struct Walk<'font> {
+    /// The program.
+    bytes: &'font [u8],
+    /// The components taken.
+    components: u32,
+    /// The contours read.
+    contours: usize,
+    /// The position past each contour.
+    ends: Vec<usize>,
+    /// The font.
+    font: &'font Font,
+    /// The points each component's placing moved, counted once per level.
+    moved: usize,
+    /// The points, in font units.
+    points: Vec<Point>,
 }
 
 impl<'font> Walk<'font> {
@@ -535,6 +535,20 @@ fn arguments(data: &[u8], at: usize, flags: u16) -> Option<([i64; 2], usize)> {
         };
     }
     Some((pair, second.checked_add(width)?))
+}
+
+/// The cubic of the quadratic from `from` by `pull` to `to`.
+fn cubic(from: [i64; 2], pull: [i64; 2], to: [i64; 2]) -> [[i32; 2]; 3] {
+    let ([x0, y0], [x1, y1], [x2, y2]) = (from, pull, to);
+    let toward = |end: i64, by: i64| {
+        let twice = i128::from(by.saturating_sub(end)).saturating_mul(2);
+        coordinate(end.saturating_add(quotient(twice, 3).map_or(0, saturated)))
+    };
+    [
+        [toward(x0, x1), toward(y0, y1)],
+        [toward(x2, x1), toward(y2, y1)],
+        to.map(coordinate),
+    ]
 }
 
 /// A point's step along one axis and the bytes after it.
@@ -764,19 +778,5 @@ fn transformed(linear: [i64; 4], vector: [i64; 2]) -> [i64; 2] {
     [
         times(xx, across).saturating_add(times(xy, up)),
         times(yx, across).saturating_add(times(yy, up)),
-    ]
-}
-
-/// The cubic of the quadratic from `from` by `pull` to `to`.
-fn cubic(from: [i64; 2], pull: [i64; 2], to: [i64; 2]) -> [[i32; 2]; 3] {
-    let ([x0, y0], [x1, y1], [x2, y2]) = (from, pull, to);
-    let toward = |end: i64, by: i64| {
-        let twice = i128::from(by.saturating_sub(end)).saturating_mul(2);
-        coordinate(end.saturating_add(quotient(twice, 3).map_or(0, saturated)))
-    };
-    [
-        [toward(x0, x1), toward(y0, y1)],
-        [toward(x2, x1), toward(y2, y1)],
-        to.map(coordinate),
     ]
 }

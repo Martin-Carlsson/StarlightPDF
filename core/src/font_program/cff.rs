@@ -16,9 +16,6 @@ const DICTS: usize = 0x4_0000;
 /// Operands a DICT holds.
 const OPERANDS: usize = 48;
 
-/// Local subroutines and where they start, when given.
-type Routines = (Index, Option<usize>);
-
 /// What the library needs of a DICT: of each operator its last entry, of each entry its first
 /// [`OPERANDS`] operands.
 #[derive(Default)]
@@ -43,66 +40,6 @@ struct Dict {
     routines: Option<usize>,
     /// `FDSelect`.
     select: Option<usize>,
-}
-
-/// A CFF font.
-pub(crate) struct Font {
-    /// Each id of the charset with its glyph, sorted: SIDs, or CIDs when keyed.
-    charset: Vec<[u16; 2]>,
-    /// The glyph of each code.
-    codes: Vec<u16>,
-    /// The global subroutines.
-    globals: Index,
-    /// The charstrings.
-    glyphs: Index,
-    /// Each font DICT's part; one when not keyed.
-    groups: Vec<Group>,
-    /// Whether CID-keyed.
-    keyed: bool,
-    /// The glyphs by name; none when keyed.
-    names: Names,
-    /// `FDSelect`'s position.
-    select: Option<usize>,
-    /// Where it lies in the program.
-    span: Span,
-    /// The Top DICT.
-    top: Dict,
-}
-
-/// What a glyph takes from its font DICT.
-#[derive(Clone, Copy)]
-struct Group {
-    /// The whole `FontMatrix`, when one is given.
-    matrix: Option<[i64; 6]>,
-    /// The Private DICT read: its length and position.
-    private: Option<[usize; 2]>,
-    /// The local subroutines.
-    routines: Index,
-    /// Where they start, when the Private DICT gives them.
-    subrs: Option<usize>,
-}
-
-/// An INDEX (TN 5176, 5).
-#[derive(Clone, Copy, Default)]
-struct Index {
-    /// How many objects it has.
-    count: u16,
-    /// The byte before the objects.
-    data: usize,
-    /// The offsets' position.
-    offsets: usize,
-    /// The bytes of an offset.
-    width: usize,
-}
-
-/// A glyph's surroundings while its charstring runs.
-struct View<'font> {
-    /// The font's bytes.
-    data: &'font [u8],
-    /// The font.
-    font: &'font Font,
-    /// The local subroutines.
-    routines: Index,
 }
 
 impl Dict {
@@ -142,6 +79,30 @@ impl Dict {
             _ => {}
         }
     }
+}
+
+/// A CFF font.
+pub(crate) struct Font {
+    /// Each id of the charset with its glyph, sorted: SIDs, or CIDs when keyed.
+    charset: Vec<[u16; 2]>,
+    /// The glyph of each code.
+    codes: Vec<u16>,
+    /// The global subroutines.
+    globals: Index,
+    /// The charstrings.
+    glyphs: Index,
+    /// Each font DICT's part; one when not keyed.
+    groups: Vec<Group>,
+    /// Whether CID-keyed.
+    keyed: bool,
+    /// The glyphs by name; none when keyed.
+    names: Names,
+    /// `FDSelect`'s position.
+    select: Option<usize>,
+    /// Where it lies in the program.
+    span: Span,
+    /// The Top DICT.
+    top: Dict,
 }
 
 impl Font {
@@ -284,6 +245,32 @@ impl Font {
     }
 }
 
+/// What a glyph takes from its font DICT.
+#[derive(Clone, Copy)]
+struct Group {
+    /// The whole `FontMatrix`, when one is given.
+    matrix: Option<[i64; 6]>,
+    /// The Private DICT read: its length and position.
+    private: Option<[usize; 2]>,
+    /// The local subroutines.
+    routines: Index,
+    /// Where they start, when the Private DICT gives them.
+    subrs: Option<usize>,
+}
+
+/// An INDEX (TN 5176, 5).
+#[derive(Clone, Copy, Default)]
+struct Index {
+    /// How many objects it has.
+    count: u16,
+    /// The byte before the objects.
+    data: usize,
+    /// The offsets' position.
+    offsets: usize,
+    /// The bytes of an offset.
+    width: usize,
+}
+
 impl Index {
     /// The bytes of the object `index`.
     fn object(self, data: &[u8], index: usize) -> Option<&[u8]> {
@@ -330,6 +317,19 @@ impl Index {
             .ok_or(Fault::Broken)?;
         Ok((index, end))
     }
+}
+
+/// Local subroutines and where they start, when given.
+type Routines = (Index, Option<usize>);
+
+/// A glyph's surroundings while its charstring runs.
+struct View<'font> {
+    /// The font's bytes.
+    data: &'font [u8],
+    /// The font.
+    font: &'font Font,
+    /// The local subroutines.
+    routines: Index,
 }
 
 impl Source for View<'_> {

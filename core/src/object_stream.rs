@@ -17,6 +17,9 @@ const REFUSED: usize = 4096;
 /// The most object streams read in order at once: each holds two readers.
 const SEQUENCES: usize = 4;
 
+/// `First` and each member's number and offset after it.
+pub(crate) type Listed = (u64, Vec<(u32, u64)>);
+
 /// An object stream's decoded data read on once, its last bytes kept, so that a member's reads
 /// get what reading it again from the start gets, a failure where that meets one included.
 struct Replay<'data> {
@@ -30,8 +33,76 @@ struct Replay<'data> {
     kept: VecDeque<u8>,
 }
 
+impl Replay<'_> {
+    /// The bytes at `offset` into `buffer`, as a reader of the data from its start fills it: a
+    /// failure before the buffer's end fails, an end before `offset` gives none.
+    fn fill(
+        &mut self,
+        offset: u64,
+        buffer: &mut [u8],
+        operation: &'static str,
+    ) -> Result<usize, PdfError> {
+        let wanted = offset.saturating_add(u64::try_from(buffer.len()).unwrap_or(u64::MAX));
+        let mut step = [0_u8; 0x1000];
+        while self.end < wanted && self.ended.is_none() {
+            match self.data.pull(&mut step) {
+                Ok(0) => self.ended = Some((self.end, None)),
+                Ok(count) => {
+                    self.kept.extend(step.get(..count).unwrap_or_default());
+                    while self.kept.len() > KEPT {
+                        let _first: Option<u8> = self.kept.pop_front();
+                    }
+                    self.end = self
+                        .end
+                        .saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
+                }
+                Err(error) => self.ended = Some((self.end, Some(error.code()))),
+            }
+        }
+        if let Some((at, Some(code))) = self.ended
+            && at < wanted
+        {
+            return Err(PdfError::new(code, operation));
+        }
+        if offset >= self.end {
+            return Ok(0);
+        }
+        let base = self
+            .end
+            .saturating_sub(u64::try_from(self.kept.len()).unwrap_or(u64::MAX));
+        // Given up already: read anew.
+        let skip = usize::try_from(
+            offset
+                .checked_sub(base)
+                .ok_or_else(|| PdfError::new(ErrorCode::Malformed, operation))?,
+        )
+        .unwrap_or(usize::MAX);
+        let mut count = 0_usize;
+        for (slot, byte) in buffer.iter_mut().zip(self.kept.iter().skip(skip)) {
+            *slot = *byte;
+            count = count.saturating_add(1);
+        }
+        Ok(count)
+    }
+}
+
 /// A member's reads of a [`Replay`].
 pub(crate) struct Replaying<'run, 'data>(&'run mut Replay<'data>);
+
+impl Input for Replaying<'_, '_> {
+    fn fill(
+        &mut self,
+        offset: u64,
+        buffer: &mut [u8],
+        operation: &'static str,
+    ) -> Result<usize, PdfError> {
+        self.0.fill(offset, buffer, operation)
+    }
+
+    fn in_source(&self) -> bool {
+        false
+    }
+}
 
 /// The members of one object stream read in index order, each from where the one before ended,
 /// with what reading it again from the start gives, so that reading them all decodes it twice,
@@ -49,6 +120,65 @@ pub(crate) struct Sequence<'data> {
     pairs: Reader<Feeder<'data>>,
     /// Its object number.
     stream: u32,
+}
+
+impl<'data> Sequence<'data> {
+    /// A reader at object `number`, at `index` in it, that reads what one from its start would;
+    /// none where that is before the last read, or its object starts before where the pairs read
+    /// so far start.
+    pub(crate) fn member(
+        &mut self,
+        objects: Objects<'_>,
+        number: u32,
+        index: u32,
+    ) -> Result<Option<Reader<Replaying<'_, 'data>>>, PdfError> {
+        let malformed = || objects.malformed();
+        let wanted = u64::from(index);
+        if wanted >= self.count {
+            return Err(malformed());
+        }
+        if wanted < self.next {
+            return Ok(None);
+        }
+        let mut offset = 0;
+        while self.next <= wanted {
+            let (Token::Integer(found), Token::Integer(at)) =
+                (self.pairs.token()?, self.pairs.token()?)
+            else {
+                return Err(malformed());
+            };
+            if self.next == wanted {
+                if u32::try_from(found) != Ok(number) {
+                    return Err(malformed());
+                }
+                offset = u64::try_from(at).ok().ok_or_else(malformed)?;
+            }
+            self.next = self.next.saturating_add(1);
+        }
+        objects.charge(&mut self.pairs)?;
+        let start = self.first.checked_add(offset).ok_or_else(malformed)?;
+        // A reader from the start would go on from the pairs' window: from it where it holds the
+        // object, else from the object, never back.
+        let (at, filled) = self.pairs.window();
+        if start < at {
+            return Ok(None);
+        }
+        let held = at.saturating_add(u64::try_from(filled).unwrap_or(u64::MAX));
+        let mut reader = if start < held {
+            let mut primed = Reader::new(Replaying(&mut self.data), at, objects.operation());
+            primed.prime()?;
+            primed
+        } else {
+            Reader::new(Replaying(&mut self.data), start, objects.operation())
+        };
+        reader.seek(start);
+        Ok(Some(reader))
+    }
+
+    /// Whether it reads object stream `number`.
+    pub(crate) const fn reads(&self, number: u32) -> bool {
+        self.stream == number
+    }
 }
 
 /// The members of a few object streams read in order, as their reads interleave; the least
@@ -135,160 +265,6 @@ impl<'data> Sequences<'data> {
     }
 }
 
-/// `First` and each member's number and offset after it.
-pub(crate) type Listed = (u64, Vec<(u32, u64)>);
-
-impl Replay<'_> {
-    /// The bytes at `offset` into `buffer`, as a reader of the data from its start fills it: a
-    /// failure before the buffer's end fails, an end before `offset` gives none.
-    fn fill(
-        &mut self,
-        offset: u64,
-        buffer: &mut [u8],
-        operation: &'static str,
-    ) -> Result<usize, PdfError> {
-        let wanted = offset.saturating_add(u64::try_from(buffer.len()).unwrap_or(u64::MAX));
-        let mut step = [0_u8; 0x1000];
-        while self.end < wanted && self.ended.is_none() {
-            match self.data.pull(&mut step) {
-                Ok(0) => self.ended = Some((self.end, None)),
-                Ok(count) => {
-                    self.kept.extend(step.get(..count).unwrap_or_default());
-                    while self.kept.len() > KEPT {
-                        let _first: Option<u8> = self.kept.pop_front();
-                    }
-                    self.end = self
-                        .end
-                        .saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
-                }
-                Err(error) => self.ended = Some((self.end, Some(error.code()))),
-            }
-        }
-        if let Some((at, Some(code))) = self.ended
-            && at < wanted
-        {
-            return Err(PdfError::new(code, operation));
-        }
-        if offset >= self.end {
-            return Ok(0);
-        }
-        let base = self
-            .end
-            .saturating_sub(u64::try_from(self.kept.len()).unwrap_or(u64::MAX));
-        // Given up already: read anew.
-        let skip = usize::try_from(
-            offset
-                .checked_sub(base)
-                .ok_or_else(|| PdfError::new(ErrorCode::Malformed, operation))?,
-        )
-        .unwrap_or(usize::MAX);
-        let mut count = 0_usize;
-        for (slot, byte) in buffer.iter_mut().zip(self.kept.iter().skip(skip)) {
-            *slot = *byte;
-            count = count.saturating_add(1);
-        }
-        Ok(count)
-    }
-}
-
-impl Input for Replaying<'_, '_> {
-    fn fill(
-        &mut self,
-        offset: u64,
-        buffer: &mut [u8],
-        operation: &'static str,
-    ) -> Result<usize, PdfError> {
-        self.0.fill(offset, buffer, operation)
-    }
-
-    fn in_source(&self) -> bool {
-        false
-    }
-}
-
-impl<'data> Sequence<'data> {
-    /// A reader at object `number`, at `index` in it, that reads what one from its start would;
-    /// none where that is before the last read, or its object starts before where the pairs read
-    /// so far start.
-    pub(crate) fn member(
-        &mut self,
-        objects: Objects<'_>,
-        number: u32,
-        index: u32,
-    ) -> Result<Option<Reader<Replaying<'_, 'data>>>, PdfError> {
-        let malformed = || objects.malformed();
-        let wanted = u64::from(index);
-        if wanted >= self.count {
-            return Err(malformed());
-        }
-        if wanted < self.next {
-            return Ok(None);
-        }
-        let mut offset = 0;
-        while self.next <= wanted {
-            let (Token::Integer(found), Token::Integer(at)) =
-                (self.pairs.token()?, self.pairs.token()?)
-            else {
-                return Err(malformed());
-            };
-            if self.next == wanted {
-                if u32::try_from(found) != Ok(number) {
-                    return Err(malformed());
-                }
-                offset = u64::try_from(at).ok().ok_or_else(malformed)?;
-            }
-            self.next = self.next.saturating_add(1);
-        }
-        objects.charge(&mut self.pairs)?;
-        let start = self.first.checked_add(offset).ok_or_else(malformed)?;
-        // A reader from the start would go on from the pairs' window: from it where it holds the
-        // object, else from the object, never back.
-        let (at, filled) = self.pairs.window();
-        if start < at {
-            return Ok(None);
-        }
-        let held = at.saturating_add(u64::try_from(filled).unwrap_or(u64::MAX));
-        let mut reader = if start < held {
-            let mut primed = Reader::new(Replaying(&mut self.data), at, objects.operation());
-            primed.prime()?;
-            primed
-        } else {
-            Reader::new(Replaying(&mut self.data), start, objects.operation())
-        };
-        reader.seek(start);
-        Ok(Some(reader))
-    }
-
-    /// Whether it reads object stream `number`.
-    pub(crate) const fn reads(&self, number: u32) -> bool {
-        self.stream == number
-    }
-}
-
-/// The members of object stream `stream`, whose dictionary is at `dictionary`, read in order
-/// from `pairs` and `data`, each its decoded data.
-pub(crate) fn sequence<'data>(
-    objects: Objects<'_>,
-    (pairs, data): (Box<dyn Pull + 'data>, Box<dyn Pull + 'data>),
-    dictionary: At,
-    stream: u32,
-) -> Result<Sequence<'data>, PdfError> {
-    let (first, count) = counts(objects, dictionary)?;
-    Ok(Sequence {
-        count,
-        data: Replay {
-            data,
-            end: 0,
-            ended: None,
-            kept: VecDeque::new(),
-        },
-        first,
-        next: 0,
-        pairs: Reader::new(Feeder::new(pairs), 0, objects.operation()),
-        stream,
-    })
-}
-
 /// `First` and `N` of the object stream whose dictionary is at `dictionary`.
 pub(crate) fn counts(objects: Objects<'_>, dictionary: At) -> Result<(u64, u64), PdfError> {
     let non_negative = |key: &[u8]| {
@@ -300,33 +276,6 @@ pub(crate) fn counts(objects: Objects<'_>, dictionary: At) -> Result<(u64, u64),
             .ok_or_else(|| objects.malformed())
     };
     Ok((non_negative(b"First")?, non_negative(b"N")?))
-}
-
-/// The object numbers the object stream whose dictionary is at `dictionary` and whose decoded
-/// data is `data` holds, in index order; more than `limit` is [`ErrorCode::LimitExceeded`].
-pub(crate) fn numbers(
-    objects: Objects<'_>,
-    data: Box<dyn Pull + '_>,
-    dictionary: At,
-    limit: u64,
-) -> Result<Vec<u32>, PdfError> {
-    let (_, count) = counts(objects, dictionary)?;
-    if count > limit {
-        return Err(PdfError::new(ErrorCode::LimitExceeded, objects.operation()));
-    }
-    let mut reader = Reader::new(Feeder::new(data), 0, objects.operation());
-    let mut numbers = Vec::new();
-    for _ in 0..count {
-        let (Token::Integer(number), Token::Integer(_)) = (reader.token()?, reader.token()?) else {
-            return Err(objects.malformed());
-        };
-        numbers.push(
-            u32::try_from(number)
-                .ok()
-                .ok_or_else(|| objects.malformed())?,
-        );
-    }
-    Ok(numbers)
 }
 
 /// A reader at object `number`, at `index` in the object stream whose `First` and `N` are
@@ -394,4 +343,55 @@ pub(crate) fn members(
     }
     objects.charge(&mut reader)?;
     Ok(Some((first, members)))
+}
+
+/// The object numbers the object stream whose dictionary is at `dictionary` and whose decoded
+/// data is `data` holds, in index order; more than `limit` is [`ErrorCode::LimitExceeded`].
+pub(crate) fn numbers(
+    objects: Objects<'_>,
+    data: Box<dyn Pull + '_>,
+    dictionary: At,
+    limit: u64,
+) -> Result<Vec<u32>, PdfError> {
+    let (_, count) = counts(objects, dictionary)?;
+    if count > limit {
+        return Err(PdfError::new(ErrorCode::LimitExceeded, objects.operation()));
+    }
+    let mut reader = Reader::new(Feeder::new(data), 0, objects.operation());
+    let mut numbers = Vec::new();
+    for _ in 0..count {
+        let (Token::Integer(number), Token::Integer(_)) = (reader.token()?, reader.token()?) else {
+            return Err(objects.malformed());
+        };
+        numbers.push(
+            u32::try_from(number)
+                .ok()
+                .ok_or_else(|| objects.malformed())?,
+        );
+    }
+    Ok(numbers)
+}
+
+/// The members of object stream `stream`, whose dictionary is at `dictionary`, read in order
+/// from `pairs` and `data`, each its decoded data.
+pub(crate) fn sequence<'data>(
+    objects: Objects<'_>,
+    (pairs, data): (Box<dyn Pull + 'data>, Box<dyn Pull + 'data>),
+    dictionary: At,
+    stream: u32,
+) -> Result<Sequence<'data>, PdfError> {
+    let (first, count) = counts(objects, dictionary)?;
+    Ok(Sequence {
+        count,
+        data: Replay {
+            data,
+            end: 0,
+            ended: None,
+            kept: VecDeque::new(),
+        },
+        first,
+        next: 0,
+        pairs: Reader::new(Feeder::new(pairs), 0, objects.operation()),
+        stream,
+    })
 }

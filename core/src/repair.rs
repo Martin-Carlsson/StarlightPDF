@@ -12,17 +12,17 @@ use core::mem;
 use crate::syntax::{At, Reader, Value, is_regular, is_white_space, matching, word};
 use crate::{ErrorCode, PdfError};
 
+/// Bytes after a match a chunk must hold to judge it.
+const AHEAD: usize = 16;
+
 /// Bytes kept before each chunk, for reading `number generation` back from `obj`.
 const BEHIND: usize = 64;
-
-/// Bytes read at a time.
-const CHUNK: usize = 0x1_0000;
 
 /// Work of a byte that may start a word, where work is bounded.
 const CANDIDATE_WORK: u64 = 2;
 
-/// Bytes after a match a chunk must hold to judge it.
-const AHEAD: usize = 16;
+/// Bytes read at a time.
+const CHUNK: usize = 0x1_0000;
 
 /// Trailer candidates kept, the last found.
 const TRAILERS: usize = 16;
@@ -139,16 +139,12 @@ pub(crate) enum Trailer {
     Stream(u64, ObjectId),
 }
 
-/// Whether `bytes` holds `word` at `at` as a whole token: delimited before (unless `word` starts
-/// with `/`) and after.
-fn token_at(bytes: &[u8], at: usize, word: &[u8], file_start: bool) -> bool {
-    let after = at.saturating_add(word.len());
-    bytes.get(at..after) == Some(word)
-        && bytes.get(after).is_none_or(|byte| !is_regular(*byte))
-        && (word.first() == Some(&b'/')
-            || at.checked_sub(1).map_or(file_start, |before| {
-                bytes.get(before).is_some_and(|byte| !is_regular(*byte))
-            }))
+/// The id of `entry`.
+const fn id_of(entry: XrefEntry) -> ObjectId {
+    ObjectId {
+        generation: entry.generation,
+        number: entry.number,
+    }
 }
 
 /// The objects of object streams `streams`, each placed where its stream is, at most `limit`;
@@ -328,12 +324,16 @@ pub(crate) fn scan(objects: Objects<'_>, limit: u64) -> Result<Found, PdfError> 
     }
 }
 
-/// The id of `entry`.
-const fn id_of(entry: XrefEntry) -> ObjectId {
-    ObjectId {
-        generation: entry.generation,
-        number: entry.number,
-    }
+/// Whether `bytes` holds `word` at `at` as a whole token: delimited before (unless `word` starts
+/// with `/`) and after.
+fn token_at(bytes: &[u8], at: usize, word: &[u8], file_start: bool) -> bool {
+    let after = at.saturating_add(word.len());
+    bytes.get(at..after) == Some(word)
+        && bytes.get(after).is_none_or(|byte| !is_regular(*byte))
+        && (word.first() == Some(&b'/')
+            || at.checked_sub(1).map_or(file_start, |before| {
+                bytes.get(before).is_some_and(|byte| !is_regular(*byte))
+            }))
 }
 
 /// The last of `trailers` that is a dictionary with `Root`, else the last that is a dictionary.

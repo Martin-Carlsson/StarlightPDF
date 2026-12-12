@@ -9,21 +9,21 @@ use crate::{ErrorCode, PdfError};
 /// Bytes one stream may decode to unless a policy sets it: 1 GiB.
 const DEFAULT_DECODED_LIMIT: u64 = 0x4000_0000;
 
-/// Bytes of held work unless a policy sets it: 1 GiB.
-const DEFAULT_MEMORY_BUDGET: u64 = 0x4000_0000;
-
 /// Nesting depth of arrays and dictionaries unless a policy sets one.
 const DEFAULT_DEPTH_LIMIT: u32 = 256;
 
-/// The deepest nesting a policy may set: reading and writing recurse once per level, so more could
-/// overflow a 2 MiB thread stack.
-const MAX_DEPTH_LIMIT: u32 = 1024;
+/// Bytes of held work unless a policy sets it: 1 GiB.
+const DEFAULT_MEMORY_BUDGET: u64 = 0x4000_0000;
 
 /// Objects per document unless a policy sets it: 16,777,216.
 const DEFAULT_OBJECT_LIMIT: u64 = 0x0100_0000;
 
 /// Warnings kept per document unless a policy sets it.
 const DEFAULT_WARNING_LIMIT: u32 = 1_000;
+
+/// The deepest nesting a policy may set: reading and writing recurse once per level, so more could
+/// overflow a 2 MiB thread stack.
+const MAX_DEPTH_LIMIT: u32 = 1024;
 
 /// Bytes a [`Ledger`] takes from the budget at least, where they fit, so that few reads take twice.
 const STEP: u64 = 0x1_0000;
@@ -37,52 +37,6 @@ pub(crate) struct Ledger<'policy> {
     policy: &'policy Policy,
     /// Bytes taken from the budget.
     taken: u64,
-}
-
-/// The limits of a policy.
-#[derive(Debug)]
-struct Limits {
-    /// Bytes of held work.
-    budget: u64,
-    /// Bytes one stream may decode to.
-    decoded: u64,
-    /// Nesting depth of arrays and dictionaries.
-    depth: u32,
-    /// Objects per document.
-    objects: u64,
-    /// Bytes of `budget` taken, by every document opened with the policy.
-    taken: AtomicU64,
-    /// Warnings kept per document.
-    warnings: u32,
-    /// Work units an operation may take at most.
-    #[cfg(all(feature = "work-count", feature = "rendering"))]
-    work: Option<u64>,
-}
-
-/// A document's limits: its resource policy's, else the defaults with a memory budget of its own.
-#[derive(Debug)]
-pub(crate) struct Policy {
-    /// The resource policy it was opened with.
-    given: Option<ResourcePolicy>,
-    /// Bytes of the default budget taken, opened without one.
-    taken: AtomicU64,
-}
-
-/// Limits shared by the documents opened with it.
-#[derive(Clone, Debug)]
-pub struct ResourcePolicy {
-    /// The limits.
-    limits: Arc<Limits>,
-}
-
-impl Drop for Ledger<'_> {
-    fn drop(&mut self) {
-        let _was = self
-            .policy
-            .budget()
-            .1
-            .fetch_sub(self.taken, Ordering::Relaxed);
-    }
 }
 
 impl Ledger<'_> {
@@ -121,6 +75,45 @@ impl Ledger<'_> {
             .saturating_sub(self.held)
             .saturating_add(self.policy.free())
     }
+}
+
+impl Drop for Ledger<'_> {
+    fn drop(&mut self) {
+        let _was = self
+            .policy
+            .budget()
+            .1
+            .fetch_sub(self.taken, Ordering::Relaxed);
+    }
+}
+
+/// The limits of a policy.
+#[derive(Debug)]
+struct Limits {
+    /// Bytes of held work.
+    budget: u64,
+    /// Bytes one stream may decode to.
+    decoded: u64,
+    /// Nesting depth of arrays and dictionaries.
+    depth: u32,
+    /// Objects per document.
+    objects: u64,
+    /// Bytes of `budget` taken, by every document opened with the policy.
+    taken: AtomicU64,
+    /// Warnings kept per document.
+    warnings: u32,
+    /// Work units an operation may take at most.
+    #[cfg(all(feature = "work-count", feature = "rendering"))]
+    work: Option<u64>,
+}
+
+/// A document's limits: its resource policy's, else the defaults with a memory budget of its own.
+#[derive(Debug)]
+pub(crate) struct Policy {
+    /// The resource policy it was opened with.
+    given: Option<ResourcePolicy>,
+    /// Bytes of the default budget taken, opened without one.
+    taken: AtomicU64,
 }
 
 impl Policy {
@@ -192,6 +185,13 @@ impl Policy {
             .and_then(|found| found.limits.work)
             .unwrap_or(u64::MAX)
     }
+}
+
+/// Limits shared by the documents opened with it.
+#[derive(Clone, Debug)]
+pub struct ResourcePolicy {
+    /// The limits.
+    limits: Arc<Limits>,
 }
 
 impl ResourcePolicy {

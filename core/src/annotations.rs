@@ -499,17 +499,6 @@ enum Key {
     Indirect(ObjectId),
 }
 
-/// A page's `Annots` as read, what [`kept`] gave then, and its display matrix once computed.
-#[derive(Debug)]
-struct Listing {
-    /// The items.
-    annots: Vec<Object>,
-    /// What [`kept`] gave when read.
-    kept: Option<(u64, bool)>,
-    /// The page's display matrix, once computed.
-    matrix: Mutex<Option<Affine>>,
-}
-
 /// How a line ends.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
@@ -528,6 +517,17 @@ names!(LineEnding {
     OpenArrow,
     Plain
 });
+
+/// A page's `Annots` as read, what [`kept`] gave then, and its display matrix once computed.
+#[derive(Debug)]
+struct Listing {
+    /// The items.
+    annots: Vec<Object>,
+    /// What [`kept`] gave when read.
+    kept: Option<(u64, bool)>,
+    /// The page's display matrix, once computed.
+    matrix: Mutex<Option<Affine>>,
+}
 
 /// Options for [`Annotation::set_info`]; `None` leaves a property unchanged.
 #[derive(Clone, Debug, Default)]
@@ -670,24 +670,6 @@ fn bounds(points: &[i128]) -> [i128; 4] {
         found = [left.min(x), bottom.min(y), right.max(x), top.max(y)];
     }
     found
-}
-
-/// Whether the quadrilateral `quad`, four points, has an area: they are not all on one line.
-fn spread(quad: &[i128]) -> bool {
-    let &[first, second, third, fourth] = quad.as_chunks::<2>().0 else {
-        return false;
-    };
-    let crossed = |[ax, ay]: [i128; 2], [bx, by]: [i128; 2], [cx, cy]: [i128; 2]| {
-        let along = bx.checked_sub(ax)?.checked_mul(cy.checked_sub(ay)?)?;
-        along.checked_sub(by.checked_sub(ay)?.checked_mul(cx.checked_sub(ax)?)?)
-    };
-    [
-        crossed(first, second, third),
-        crossed(first, second, fourth),
-        crossed(first, third, fourth),
-    ]
-    .iter()
-    .any(|found| *found != Some(0))
 }
 
 /// The components, in fixed point, of the colour `text`: `#rgb`, `#rrggbb` or `device-cmyk()`
@@ -870,6 +852,11 @@ fn page_dictionary(
     }
 }
 
+/// The fixed-point `units` as a float, from their shortest decimal.
+fn real(units: i128) -> f64 {
+    decimal(units).parse().unwrap_or_default()
+}
+
 /// Whether the direct objects `first` and `second` are equal; streams never are.
 pub(crate) fn same(first: &Object, second: &Object) -> bool {
     match *first {
@@ -891,9 +878,22 @@ pub(crate) fn same(first: &Object, second: &Object) -> bool {
     }
 }
 
-/// The fixed-point `units` as a float, from their shortest decimal.
-fn real(units: i128) -> f64 {
-    decimal(units).parse().unwrap_or_default()
+/// Whether the quadrilateral `quad`, four points, has an area: they are not all on one line.
+fn spread(quad: &[i128]) -> bool {
+    let &[first, second, third, fourth] = quad.as_chunks::<2>().0 else {
+        return false;
+    };
+    let crossed = |[ax, ay]: [i128; 2], [bx, by]: [i128; 2], [cx, cy]: [i128; 2]| {
+        let along = bx.checked_sub(ax)?.checked_mul(cy.checked_sub(ay)?)?;
+        along.checked_sub(by.checked_sub(ay)?.checked_mul(cx.checked_sub(ax)?)?)
+    };
+    [
+        crossed(first, second, third),
+        crossed(first, second, fourth),
+        crossed(first, third, fourth),
+    ]
+    .iter()
+    .any(|found| *found != Some(0))
 }
 
 /// The x, y pairs `points` mapped by `matrix`, or with `inverse` by its inverse.

@@ -7,10 +7,6 @@ use crate::font_program::cff::subset::Rebuilt;
 use crate::font_program::truetype::subset::Tables;
 use crate::font_program::{Kind, Program, cff, truetype};
 
-/// Gives an empty buffer that a program rebuilt of so many bytes fits in, charged beside its
-/// source.
-pub(crate) type Room<'room> = dyn Fn(usize) -> Result<Vec<u8>, PdfError> + 'room;
-
 /// The `CFF ` table of an OpenType program, made anew.
 struct Compact<'made, 'font>(&'made Rebuilt<'font>);
 
@@ -23,6 +19,10 @@ impl Tables for Compact<'_, '_> {
         self.0.write(out)
     }
 }
+
+/// Gives an empty buffer that a program rebuilt of so many bytes fits in, charged beside its
+/// source.
+pub(crate) type Room<'room> = dyn Fn(usize) -> Result<Vec<u8>, PdfError> + 'room;
 
 /// The TrueType or CFF `program` keeping the glyphs of `used`, `.notdef` and the parts of
 /// those, the others empty, in one buffer `room` gives, `spend` taking the steps finding the

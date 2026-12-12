@@ -19,9 +19,6 @@ const SYMBOLS: usize = 256;
 /// The most code tables of one image: each costs far more than its bytes to set up.
 const TABLES: u32 = 512;
 
-/// The scans found and the damage that ended the search.
-type Indexed<'data> = (Vec<Option<Scan<'data>>>, Option<PdfError>);
-
 /// What the markers have set so far (B.2).
 pub(super) struct Header {
     /// The codes for AC, by number.
@@ -46,16 +43,6 @@ pub(super) struct Header {
     pub quant: [Option<[u16; 64]>; 4],
     /// The code tables set up.
     pub tables: u32,
-}
-
-/// The data of one reader and where it stands.
-pub(super) struct Input<'data> {
-    /// The data.
-    pub data: Buffered<Box<dyn Pull + 'data>>,
-    /// The offset of the next byte.
-    pub offset: u64,
-    /// The operation errors name.
-    pub operation: &'static str,
 }
 
 impl Header {
@@ -369,6 +356,19 @@ impl Header {
             }
         }
     }
+}
+
+/// The scans found and the damage that ended the search.
+type Indexed<'data> = (Vec<Option<Scan<'data>>>, Option<PdfError>);
+
+/// The data of one reader and where it stands.
+pub(super) struct Input<'data> {
+    /// The data.
+    pub data: Buffered<Box<dyn Pull + 'data>>,
+    /// The offset of the next byte.
+    pub offset: u64,
+    /// The operation errors name.
+    pub operation: &'static str,
 }
 
 impl<'data> Input<'data> {

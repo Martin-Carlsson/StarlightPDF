@@ -60,18 +60,6 @@ pub(crate) struct Section {
     runs: Box<[Run]>,
 }
 
-/// The subsections of a cross-reference stream, read from its `Index` on demand.
-struct Subsections<'store> {
-    /// `0 Size` when there is no `Index`.
-    default: Option<(u64, u64)>,
-    /// The objects, which its tokens are charged to.
-    objects: Objects<'store>,
-    /// The operation errors name.
-    operation: &'static str,
-    /// A reader in `Index`.
-    reader: Option<Reader<Located<'store>>>,
-}
-
 impl Section {
     /// The bytes it holds.
     pub(crate) fn bytes(&self) -> usize {
@@ -172,6 +160,18 @@ impl Section {
     }
 }
 
+/// The subsections of a cross-reference stream, read from its `Index` on demand.
+struct Subsections<'store> {
+    /// `0 Size` when there is no `Index`.
+    default: Option<(u64, u64)>,
+    /// The objects, which its tokens are charged to.
+    objects: Objects<'store>,
+    /// The operation errors name.
+    operation: &'static str,
+    /// A reader in `Index`.
+    reader: Option<Reader<Located<'store>>>,
+}
+
 impl<'store> Subsections<'store> {
     /// The next subsection: its first object number and its count; `None` after the last.
     fn next(&mut self) -> Result<Option<(u64, u64)>, PdfError> {
@@ -253,6 +253,54 @@ pub(crate) fn declared(objects: Objects<'_>, dictionary: At) -> Result<(u64, u64
         }
     }
     Ok((total, size))
+}
+
+/// `runs`, of rows `width` bytes each, sorted and cut where they overlap, the later kept; past
+/// `bytes` of runs, [`ErrorCode::LimitExceeded`].
+fn disjoint(
+    runs: Vec<Run>,
+    width: usize,
+    bytes: usize,
+    operation: &'static str,
+) -> Result<Vec<Run>, PdfError> {
+    // Numbers taken by later runs: from, to.
+    let mut taken = BTreeMap::<u64, u64>::new();
+    let mut kept = Vec::new();
+    for run in runs.into_iter().rev() {
+        let end = run.first.saturating_add(run.count);
+        let mut piece = |from: u64, to: u64| {
+            if from < to {
+                reserve(&mut kept, 1, bytes, operation)?;
+                let skipped = usize::try_from(from.saturating_sub(run.first)).unwrap_or(usize::MAX);
+                kept.push(Run {
+                    at: run
+                        .at
+                        .map(|at| at.saturating_add(skipped.saturating_mul(width))),
+                    count: to.saturating_sub(from),
+                    first: from,
+                });
+            }
+            Ok::<(), PdfError>(())
+        };
+        let over: Vec<(u64, u64)> = taken
+            .range(..end)
+            .rev()
+            .map(|(&from, &to)| (from, to))
+            .take_while(|&(_, to)| to > run.first)
+            .collect();
+        let (mut low, mut high, mut gap) = (run.first, end, end);
+        for (from, to) in over {
+            piece(to, gap)?;
+            gap = from;
+            low = low.min(from);
+            high = high.max(to);
+            let _gone = taken.remove(&from);
+        }
+        piece(run.first, gap)?;
+        let _old = taken.insert(low, high);
+    }
+    kept.sort_unstable_by_key(|run| run.first);
+    Ok(kept)
 }
 
 /// The entry of object `number`, the next `widths` bytes of `data`; a type but 1 or 2 is free
@@ -424,54 +472,6 @@ pub(crate) fn hold(
         rows: rows.into_boxed_slice(),
         runs: runs.into_boxed_slice(),
     })
-}
-
-/// `runs`, of rows `width` bytes each, sorted and cut where they overlap, the later kept; past
-/// `bytes` of runs, [`ErrorCode::LimitExceeded`].
-fn disjoint(
-    runs: Vec<Run>,
-    width: usize,
-    bytes: usize,
-    operation: &'static str,
-) -> Result<Vec<Run>, PdfError> {
-    // Numbers taken by later runs: from, to.
-    let mut taken = BTreeMap::<u64, u64>::new();
-    let mut kept = Vec::new();
-    for run in runs.into_iter().rev() {
-        let end = run.first.saturating_add(run.count);
-        let mut piece = |from: u64, to: u64| {
-            if from < to {
-                reserve(&mut kept, 1, bytes, operation)?;
-                let skipped = usize::try_from(from.saturating_sub(run.first)).unwrap_or(usize::MAX);
-                kept.push(Run {
-                    at: run
-                        .at
-                        .map(|at| at.saturating_add(skipped.saturating_mul(width))),
-                    count: to.saturating_sub(from),
-                    first: from,
-                });
-            }
-            Ok::<(), PdfError>(())
-        };
-        let over: Vec<(u64, u64)> = taken
-            .range(..end)
-            .rev()
-            .map(|(&from, &to)| (from, to))
-            .take_while(|&(_, to)| to > run.first)
-            .collect();
-        let (mut low, mut high, mut gap) = (run.first, end, end);
-        for (from, to) in over {
-            piece(to, gap)?;
-            gap = from;
-            low = low.min(from);
-            high = high.max(to);
-            let _gone = taken.remove(&from);
-        }
-        piece(run.first, gap)?;
-        let _old = taken.insert(low, high);
-    }
-    kept.sort_unstable_by_key(|run| run.first);
-    Ok(kept)
 }
 
 /// Makes room in `items` for `more` more, growing it at most twofold and to at most `bytes`; past

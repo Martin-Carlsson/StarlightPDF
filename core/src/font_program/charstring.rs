@@ -18,6 +18,17 @@ const STACK: usize = 96;
 /// Numbers and operators of one glyph.
 const STEPS: u32 = 0x1_0000;
 
+/// An accented character made of two others (`seac`).
+#[derive(Clone, Copy)]
+struct Accented {
+    /// The accent's code.
+    accent: u8,
+    /// The base's code.
+    base: u8,
+    /// The accent's origin.
+    offset: [i64; 2],
+}
+
 /// Which language a charstring is in.
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) enum Dialect {
@@ -40,26 +51,6 @@ enum Flow<'code> {
     Return,
     /// The next operator, past a mask of this many bytes.
     Skip(usize),
-}
-
-/// What a charstring needs of its program.
-pub(crate) trait Source {
-    /// The charstring of `code` in `StandardEncoding`.
-    fn component(&self, code: u8) -> Option<&[u8]>;
-
-    /// The subroutine `index`, as the operand gives it.
-    fn routine(&self, global: bool, index: i64) -> Option<&[u8]>;
-}
-
-/// An accented character made of two others (`seac`).
-#[derive(Clone, Copy)]
-struct Accented {
-    /// The accent's code.
-    accent: u8,
-    /// The base's code.
-    base: u8,
-    /// The accent's origin.
-    offset: [i64; 2],
 }
 
 /// The state of one glyph.
@@ -627,6 +618,15 @@ impl<'code> Machine<'code, '_> {
     fn take(&mut self) -> Result<i64, Fault> {
         self.stack.pop().ok_or(Fault::Broken)
     }
+}
+
+/// What a charstring needs of its program.
+pub(crate) trait Source {
+    /// The charstring of `code` in `StandardEncoding`.
+    fn component(&self, code: u8) -> Option<&[u8]>;
+
+    /// The subroutine `index`, as the operand gives it.
+    fn routine(&self, global: bool, index: i64) -> Option<&[u8]>;
 }
 
 /// The end of an accented character of the codes `base` and `accent`.

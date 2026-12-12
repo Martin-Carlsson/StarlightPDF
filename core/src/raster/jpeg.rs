@@ -18,6 +18,77 @@ struct Frame {
     width: u32,
 }
 
+/// Records ICC segment `sequence` of `count`, of `body` bytes with its data at `offset`.
+fn add_part(
+    icc: &mut Vec<Option<(u64, u64)>>,
+    sequence: u8,
+    count: u8,
+    offset: u64,
+    body: u64,
+) -> Result<(), PdfError> {
+    if icc.is_empty() {
+        icc.resize(usize::from(count), None);
+    }
+    let length = body.saturating_sub(ICC_HEADER);
+    let slot = usize::from(sequence)
+        .checked_sub(1)
+        .filter(|_| icc.len() == usize::from(count))
+        .and_then(|index| icc.get_mut(index))
+        .ok_or_else(malformed)?;
+    if slot.replace((offset, length)).is_some() {
+        return Err(malformed());
+    }
+    Ok(())
+}
+
+/// The marker after fill bytes (B.1.1.2); fails at the end or on other bytes.
+fn next_marker(cursor: &mut Cursor<'_>) -> Result<u8, PdfError> {
+    if cursor.byte()? != Some(0xFF) {
+        return Err(malformed());
+    }
+    loop {
+        match cursor.byte()? {
+            Some(0xFF) => {}
+            Some(0) | None => return Err(malformed()),
+            Some(marker) => return Ok(marker),
+        }
+    }
+}
+
+/// Parses a frame header (B.2.2) of 8-bit samples and 1, 3 or 4 components.
+fn parse_frame(head: &[u8]) -> Result<Frame, PdfError> {
+    let Some((
+        &[
+            precision,
+            height_high,
+            height_low,
+            width_high,
+            width_low,
+            components,
+        ],
+        specs,
+    )) = head.split_first_chunk::<6>()
+    else {
+        return Err(malformed());
+    };
+    if specs.len() != usize::from(components).saturating_mul(3) || components == 0 {
+        return Err(malformed());
+    }
+    let width = number(&[width_high, width_low]);
+    if width == 0 {
+        return Err(malformed());
+    }
+    let height = number(&[height_high, height_low]);
+    if precision != 8 || height == 0 || !matches!(components, 1 | 3 | 4) {
+        return Err(PdfError::new(ErrorCode::Unsupported, READ));
+    }
+    Ok(Frame {
+        components,
+        height,
+        width,
+    })
+}
+
 /// Reads the JPEG in `source` through its first scan header; its ICC profile may hold at most
 /// `limit` bytes.
 pub(super) fn read(source: &Source, limit: u64) -> Result<Image, PdfError> {
@@ -119,76 +190,5 @@ pub(super) fn read(source: &Source, limit: u64) -> Result<Image, PdfError> {
         profile,
         source: source.clone(),
         width: found.width,
-    })
-}
-
-/// Records ICC segment `sequence` of `count`, of `body` bytes with its data at `offset`.
-fn add_part(
-    icc: &mut Vec<Option<(u64, u64)>>,
-    sequence: u8,
-    count: u8,
-    offset: u64,
-    body: u64,
-) -> Result<(), PdfError> {
-    if icc.is_empty() {
-        icc.resize(usize::from(count), None);
-    }
-    let length = body.saturating_sub(ICC_HEADER);
-    let slot = usize::from(sequence)
-        .checked_sub(1)
-        .filter(|_| icc.len() == usize::from(count))
-        .and_then(|index| icc.get_mut(index))
-        .ok_or_else(malformed)?;
-    if slot.replace((offset, length)).is_some() {
-        return Err(malformed());
-    }
-    Ok(())
-}
-
-/// The marker after fill bytes (B.1.1.2); fails at the end or on other bytes.
-fn next_marker(cursor: &mut Cursor<'_>) -> Result<u8, PdfError> {
-    if cursor.byte()? != Some(0xFF) {
-        return Err(malformed());
-    }
-    loop {
-        match cursor.byte()? {
-            Some(0xFF) => {}
-            Some(0) | None => return Err(malformed()),
-            Some(marker) => return Ok(marker),
-        }
-    }
-}
-
-/// Parses a frame header (B.2.2) of 8-bit samples and 1, 3 or 4 components.
-fn parse_frame(head: &[u8]) -> Result<Frame, PdfError> {
-    let Some((
-        &[
-            precision,
-            height_high,
-            height_low,
-            width_high,
-            width_low,
-            components,
-        ],
-        specs,
-    )) = head.split_first_chunk::<6>()
-    else {
-        return Err(malformed());
-    };
-    if specs.len() != usize::from(components).saturating_mul(3) || components == 0 {
-        return Err(malformed());
-    }
-    let width = number(&[width_high, width_low]);
-    if width == 0 {
-        return Err(malformed());
-    }
-    let height = number(&[height_high, height_low]);
-    if precision != 8 || height == 0 || !matches!(components, 1 | 3 | 4) {
-        return Err(PdfError::new(ErrorCode::Unsupported, READ));
-    }
-    Ok(Frame {
-        components,
-        height,
-        width,
     })
 }

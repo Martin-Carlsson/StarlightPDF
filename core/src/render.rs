@@ -162,6 +162,20 @@ fn device(shown: &Display, scale: i128) -> Option<Matrix> {
     })
 }
 
+/// Warns of what is wrong in the boxes and display entries `shown` gives (7.7.3.3).
+fn flawed(job: &Job<'_>, shown: &Display) -> Result<(), PdfError> {
+    for (bad, message) in [
+        (shown.missing_media, "MediaBox missing"),
+        (shown.bad_rotate, ROTATE),
+        (shown.bad_unit, "UserUnit not a positive number"),
+    ] {
+        if bad {
+            job.warn("7.7.3.3", message)?;
+        }
+    }
+    Ok(())
+}
+
 /// The image of the page `shown`: one factor for both sides, each rounded to the nearest pixel, at
 /// least 1; `None` past what a render may be.
 fn frame(shown: &Display, asked: &Asked) -> Option<Frame> {
@@ -219,21 +233,6 @@ fn frame(shown: &Display, asked: &Asked) -> Option<Frame> {
     })
 }
 
-/// The entries of the stored page `id` that rendering reads, those inherited taken from its
-/// nearest ancestor that has them (ISO 32000-2:2020, 7.7.3.4); others are not read.
-fn stored(objects: Objects<'_>, overlay: &Overlay, id: ObjectId) -> Result<Object, PdfError> {
-    let page = objects.dictionary(Some(Value::Reference(id)))?;
-    let own = [&b"Annots"[..], b"Contents", b"Group", b"UserUnit"];
-    let mut entries = objects.owned_entries(id, page, &own)?;
-    for key in [&b"CropBox"[..], b"MediaBox", b"Resources", b"Rotate"] {
-        // As written: a reference is read when used.
-        if let Some((written, _)) = nearest(objects, overlay, &Object::Reference(id), key, true)? {
-            entries.push((key.to_vec(), written));
-        }
-    }
-    Ok(Object::Dictionary(entries))
-}
-
 /// The pass that measures: the rows of a band whose planes fit [`BAND`].
 fn measure<'doc>(
     job: &Job<'doc>,
@@ -251,20 +250,6 @@ fn measure<'doc>(
     }
     let rows = BAND.checked_div(peak).unwrap_or(BAND_ROWS);
     Ok(u32::try_from(rows.clamp(1, BAND_ROWS)).unwrap_or(1))
-}
-
-/// Warns of what is wrong in the boxes and display entries `shown` gives (7.7.3.3).
-fn flawed(job: &Job<'_>, shown: &Display) -> Result<(), PdfError> {
-    for (bad, message) in [
-        (shown.missing_media, "MediaBox missing"),
-        (shown.bad_rotate, ROTATE),
-        (shown.bad_unit, "UserUnit not a positive number"),
-    ] {
-        if bad {
-            job.warn("7.7.3.3", message)?;
-        }
-    }
-    Ok(())
 }
 
 /// Renders the page `target` to `sink` as `options` say; the caller finishes the sink.
@@ -372,4 +357,19 @@ pub(crate) fn page(
         top = bottom;
     }
     encoder.finish()
+}
+
+/// The entries of the stored page `id` that rendering reads, those inherited taken from its
+/// nearest ancestor that has them (ISO 32000-2:2020, 7.7.3.4); others are not read.
+fn stored(objects: Objects<'_>, overlay: &Overlay, id: ObjectId) -> Result<Object, PdfError> {
+    let page = objects.dictionary(Some(Value::Reference(id)))?;
+    let own = [&b"Annots"[..], b"Contents", b"Group", b"UserUnit"];
+    let mut entries = objects.owned_entries(id, page, &own)?;
+    for key in [&b"CropBox"[..], b"MediaBox", b"Resources", b"Rotate"] {
+        // As written: a reference is read when used.
+        if let Some((written, _)) = nearest(objects, overlay, &Object::Reference(id), key, true)? {
+            entries.push((key.to_vec(), written));
+        }
+    }
+    Ok(Object::Dictionary(entries))
 }

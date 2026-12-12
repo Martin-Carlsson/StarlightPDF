@@ -25,14 +25,6 @@ pub trait Append: Send + Sync {
 #[non_exhaustive]
 pub struct AppendSinkOptions;
 
-/// A file written beside its target, then renamed over it.
-struct FileTarget {
-    /// The file written, while a write is under way, and its path.
-    pending: Mutex<Option<(File, PathBuf)>>,
-    /// The target, symbolic links resolved.
-    target: PathBuf,
-}
-
 /// Options for [`Sink::from_file`].
 #[derive(Clone, Debug, Default)]
 #[non_exhaustive]
@@ -41,37 +33,12 @@ pub struct FileSinkOptions {
     pub file: PathBuf,
 }
 
-/// Bytes held in memory.
-struct Memory(Mutex<Vec<u8>>);
-
-/// Options for [`Sink::in_memory`].
-#[derive(Clone, Copy, Debug, Default)]
-#[non_exhaustive]
-pub struct MemorySinkOptions;
-
-/// Output that only appends.
-#[derive(Clone)]
-pub struct Sink {
-    /// The output.
-    append: Arc<dyn Append>,
-    /// The output, when it is a file.
-    file: Option<Arc<FileTarget>>,
-    /// The output, when it is in memory.
-    memory: Option<Arc<Memory>>,
-}
-
-impl Append for FileTarget {
-    fn append(&self, bytes: &[u8]) -> io::Result<()> {
-        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
-        if pending.is_none() {
-            *pending = Some(self.temporary()?);
-        }
-        let written = pending
-            .as_mut()
-            .map_or(Ok(()), |&mut (ref mut file, _)| file.write_all(bytes));
-        drop(pending);
-        written
-    }
+/// A file written beside its target, then renamed over it.
+struct FileTarget {
+    /// The file written, while a write is under way, and its path.
+    pending: Mutex<Option<(File, PathBuf)>>,
+    /// The target, symbolic links resolved.
+    target: PathBuf,
 }
 
 impl FileTarget {
@@ -132,6 +99,23 @@ impl FileTarget {
     }
 }
 
+impl Append for FileTarget {
+    fn append(&self, bytes: &[u8]) -> io::Result<()> {
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        if pending.is_none() {
+            *pending = Some(self.temporary()?);
+        }
+        let written = pending
+            .as_mut()
+            .map_or(Ok(()), |&mut (ref mut file, _)| file.write_all(bytes));
+        drop(pending);
+        written
+    }
+}
+
+/// Bytes held in memory.
+struct Memory(Mutex<Vec<u8>>);
+
 impl Append for Memory {
     fn append(&self, bytes: &[u8]) -> io::Result<()> {
         let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
@@ -143,10 +127,20 @@ impl Append for Memory {
     }
 }
 
-impl Debug for Sink {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Sink").finish_non_exhaustive()
-    }
+/// Options for [`Sink::in_memory`].
+#[derive(Clone, Copy, Debug, Default)]
+#[non_exhaustive]
+pub struct MemorySinkOptions;
+
+/// Output that only appends.
+#[derive(Clone)]
+pub struct Sink {
+    /// The output.
+    append: Arc<dyn Append>,
+    /// The output, when it is a file.
+    file: Option<Arc<FileTarget>>,
+    /// The output, when it is in memory.
+    memory: Option<Arc<Memory>>,
 }
 
 impl Sink {
@@ -242,6 +236,12 @@ impl Sink {
         self.append
             .append(bytes)
             .map_err(|error| PdfError::io(&error, operation))
+    }
+}
+
+impl Debug for Sink {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Sink").finish_non_exhaustive()
     }
 }
 

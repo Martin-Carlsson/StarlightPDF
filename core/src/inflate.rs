@@ -4,22 +4,18 @@ use crate::pull::Pull;
 use crate::store::Meter;
 use crate::{ErrorCode, PdfError};
 
+/// The Adler-32 modulus (RFC 1950, 8.2).
+const ADLER_MOD: u32 = 0xFFF1;
+
+/// Bytes summed before the Adler-32 sums are reduced: the most that cannot overflow 32 bits
+/// (RFC 1950, 9).
+const ADLER_RUN: usize = 5552;
+
 /// Work of a compressed block's header, which may bring no output.
 const BLOCK_WORK: u64 = 256;
 
-/// Work of a stored block's header, which may bring no output.
-const STORED_WORK: u64 = 4;
-
-/// Base lengths of length symbols 257 to 285 (RFC 1951, 3.2.5).
-const LENGTH_BASE: [u16; 29] = [
-    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131,
-    163, 195, 227, 258,
-];
-
-/// Extra bits of length symbols 257 to 285 (RFC 1951, 3.2.5).
-const LENGTH_EXTRA: [u8; 29] = [
-    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
-];
+/// The read buffer's size.
+const BUFFER: usize = 0x1000;
 
 /// Base distances of distance symbols 0 to 29 (RFC 1951, 3.2.5).
 const DISTANCE_BASE: [u16; 30] = [
@@ -33,6 +29,20 @@ const DISTANCE_EXTRA: [u8; 30] = [
     13,
 ];
 
+/// Bits the fast table of a [`Huffman`] code resolves at once.
+const FAST: u32 = 9;
+
+/// Base lengths of length symbols 257 to 285 (RFC 1951, 3.2.5).
+const LENGTH_BASE: [u16; 29] = [
+    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131,
+    163, 195, 227, 258,
+];
+
+/// Extra bits of length symbols 257 to 285 (RFC 1951, 3.2.5).
+const LENGTH_EXTRA: [u8; 29] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
+];
+
 /// The error operation name.
 const OPERATION: &str = "inflate";
 
@@ -41,21 +51,11 @@ const ORDER: [usize; 19] = [
     16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
 ];
 
+/// Work of a stored block's header, which may bring no output.
+const STORED_WORK: u64 = 4;
+
 /// The window size (RFC 1951, 2).
 const WINDOW: usize = 0x8000;
-
-/// The Adler-32 modulus (RFC 1950, 8.2).
-const ADLER_MOD: u32 = 0xFFF1;
-
-/// Bytes summed before the Adler-32 sums are reduced: the most that cannot overflow 32 bits
-/// (RFC 1950, 9).
-const ADLER_RUN: usize = 5552;
-
-/// Bits the fast table of a [`Huffman`] code resolves at once.
-const FAST: u32 = 9;
-
-/// The read buffer's size.
-const BUFFER: usize = 0x1000;
 
 /// Adler-32 (RFC 1950, 8.2).
 #[derive(Clone, Copy, Debug)]
@@ -335,30 +335,6 @@ impl Huffman {
             left == 0,
         ))
     }
-}
-
-/// Where decoding is.
-#[derive(Clone, Copy, Debug)]
-enum State {
-    /// At a block header.
-    Block,
-    /// Inside a compressed block.
-    Codes,
-    /// Past the end.
-    Done,
-    /// At the zlib header.
-    Header,
-    /// Copying a match.
-    Match {
-        /// The distance back.
-        distance: u16,
-        /// The bytes left to copy.
-        length: u16,
-    },
-    /// Copying this many bytes of a stored block.
-    Stored(u16),
-    /// At the Adler-32.
-    Trailer,
 }
 
 /// A zlib stream decoded on demand (RFC 1950, RFC 1951).
@@ -717,6 +693,30 @@ impl<P: Pull> Pull for Inflate<'_, P> {
             }
         }
     }
+}
+
+/// Where decoding is.
+#[derive(Clone, Copy, Debug)]
+enum State {
+    /// At a block header.
+    Block,
+    /// Inside a compressed block.
+    Codes,
+    /// Past the end.
+    Done,
+    /// At the zlib header.
+    Header,
+    /// Copying a match.
+    Match {
+        /// The distance back.
+        distance: u16,
+        /// The bytes left to copy.
+        length: u16,
+    },
+    /// Copying this many bytes of a stored block.
+    Stored(u16),
+    /// At the Adler-32.
+    Trailer,
 }
 
 /// The error for any defect in the stream.

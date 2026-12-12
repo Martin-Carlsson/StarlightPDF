@@ -95,230 +95,6 @@ pub(crate) const EXPERT_SUBSET: [(u16, u16); 23] = [
 /// CFF's `ISOAdobe` charset, as a run of SIDs.
 pub(crate) const ISO_ADOBE: [(u16, u16); 1] = [(0, 229)];
 
-/// `MacExpertEncoding` from code 32 (Table D.4); a hyphen where it has none.
-const MAC_EXPERT: [&str; 220] = [
-    "space",
-    "exclamsmall",
-    "Hungarumlautsmall",
-    "centoldstyle",
-    "dollaroldstyle",
-    "dollarsuperior",
-    "ampersandsmall",
-    "Acutesmall",
-    "parenleftsuperior",
-    "parenrightsuperior",
-    "twodotenleader",
-    "onedotenleader",
-    "comma",
-    "hyphen",
-    "period",
-    "fraction",
-    "zerooldstyle",
-    "oneoldstyle",
-    "twooldstyle",
-    "threeoldstyle",
-    "fouroldstyle",
-    "fiveoldstyle",
-    "sixoldstyle",
-    "sevenoldstyle",
-    "eightoldstyle",
-    "nineoldstyle",
-    "colon",
-    "semicolon",
-    "-",
-    "threequartersemdash",
-    "-",
-    "questionsmall",
-    "-",
-    "-",
-    "-",
-    "-",
-    "Ethsmall",
-    "-",
-    "-",
-    "onequarter",
-    "onehalf",
-    "threequarters",
-    "oneeighth",
-    "threeeighths",
-    "fiveeighths",
-    "seveneighths",
-    "onethird",
-    "twothirds",
-    "-",
-    "-",
-    "-",
-    "-",
-    "-",
-    "-",
-    "ff",
-    "fi",
-    "fl",
-    "ffi",
-    "ffl",
-    "parenleftinferior",
-    "-",
-    "parenrightinferior",
-    "Circumflexsmall",
-    "hypheninferior",
-    "Gravesmall",
-    "Asmall",
-    "Bsmall",
-    "Csmall",
-    "Dsmall",
-    "Esmall",
-    "Fsmall",
-    "Gsmall",
-    "Hsmall",
-    "Ismall",
-    "Jsmall",
-    "Ksmall",
-    "Lsmall",
-    "Msmall",
-    "Nsmall",
-    "Osmall",
-    "Psmall",
-    "Qsmall",
-    "Rsmall",
-    "Ssmall",
-    "Tsmall",
-    "Usmall",
-    "Vsmall",
-    "Wsmall",
-    "Xsmall",
-    "Ysmall",
-    "Zsmall",
-    "colonmonetary",
-    "onefitted",
-    "rupiah",
-    "Tildesmall",
-    "-",
-    "-",
-    "asuperior",
-    "centsuperior",
-    "-",
-    "-",
-    "-",
-    "-",
-    "Aacutesmall",
-    "Agravesmall",
-    "Acircumflexsmall",
-    "Adieresissmall",
-    "Atildesmall",
-    "Aringsmall",
-    "Ccedillasmall",
-    "Eacutesmall",
-    "Egravesmall",
-    "Ecircumflexsmall",
-    "Edieresissmall",
-    "Iacutesmall",
-    "Igravesmall",
-    "Icircumflexsmall",
-    "Idieresissmall",
-    "Ntildesmall",
-    "Oacutesmall",
-    "Ogravesmall",
-    "Ocircumflexsmall",
-    "Odieresissmall",
-    "Otildesmall",
-    "Uacutesmall",
-    "Ugravesmall",
-    "Ucircumflexsmall",
-    "Udieresissmall",
-    "-",
-    "eightsuperior",
-    "fourinferior",
-    "threeinferior",
-    "sixinferior",
-    "eightinferior",
-    "seveninferior",
-    "Scaronsmall",
-    "-",
-    "centinferior",
-    "twoinferior",
-    "-",
-    "Dieresissmall",
-    "-",
-    "Caronsmall",
-    "osuperior",
-    "fiveinferior",
-    "-",
-    "commainferior",
-    "periodinferior",
-    "Yacutesmall",
-    "-",
-    "dollarinferior",
-    "-",
-    "-",
-    "Thornsmall",
-    "-",
-    "nineinferior",
-    "zeroinferior",
-    "Zcaronsmall",
-    "AEsmall",
-    "Oslashsmall",
-    "questiondownsmall",
-    "oneinferior",
-    "Lslashsmall",
-    "-",
-    "-",
-    "-",
-    "-",
-    "-",
-    "-",
-    "Cedillasmall",
-    "-",
-    "-",
-    "-",
-    "-",
-    "-",
-    "OEsmall",
-    "figuredash",
-    "hyphensuperior",
-    "-",
-    "-",
-    "-",
-    "-",
-    "exclamdownsmall",
-    "-",
-    "Ydieresissmall",
-    "-",
-    "onesuperior",
-    "twosuperior",
-    "threesuperior",
-    "foursuperior",
-    "fivesuperior",
-    "sixsuperior",
-    "sevensuperior",
-    "ninesuperior",
-    "zerosuperior",
-    "-",
-    "esuperior",
-    "rsuperior",
-    "tsuperior",
-    "-",
-    "-",
-    "isuperior",
-    "ssuperior",
-    "dsuperior",
-    "-",
-    "-",
-    "-",
-    "-",
-    "-",
-    "lsuperior",
-    "Ogoneksmall",
-    "Brevesmall",
-    "Macronsmall",
-    "bsuperior",
-    "nsuperior",
-    "msuperior",
-    "commasuperior",
-    "periodsuperior",
-    "Dotaccentsmall",
-    "Ringsmall",
-];
-
 /// The 258 Macintosh glyph names of `post`.
 const MACINTOSH: [&str; 258] = [
     ".notdef",
@@ -581,6 +357,230 @@ const MACINTOSH: [&str; 258] = [
     "dcroat",
 ];
 
+/// `MacExpertEncoding` from code 32 (Table D.4); a hyphen where it has none.
+const MAC_EXPERT: [&str; 220] = [
+    "space",
+    "exclamsmall",
+    "Hungarumlautsmall",
+    "centoldstyle",
+    "dollaroldstyle",
+    "dollarsuperior",
+    "ampersandsmall",
+    "Acutesmall",
+    "parenleftsuperior",
+    "parenrightsuperior",
+    "twodotenleader",
+    "onedotenleader",
+    "comma",
+    "hyphen",
+    "period",
+    "fraction",
+    "zerooldstyle",
+    "oneoldstyle",
+    "twooldstyle",
+    "threeoldstyle",
+    "fouroldstyle",
+    "fiveoldstyle",
+    "sixoldstyle",
+    "sevenoldstyle",
+    "eightoldstyle",
+    "nineoldstyle",
+    "colon",
+    "semicolon",
+    "-",
+    "threequartersemdash",
+    "-",
+    "questionsmall",
+    "-",
+    "-",
+    "-",
+    "-",
+    "Ethsmall",
+    "-",
+    "-",
+    "onequarter",
+    "onehalf",
+    "threequarters",
+    "oneeighth",
+    "threeeighths",
+    "fiveeighths",
+    "seveneighths",
+    "onethird",
+    "twothirds",
+    "-",
+    "-",
+    "-",
+    "-",
+    "-",
+    "-",
+    "ff",
+    "fi",
+    "fl",
+    "ffi",
+    "ffl",
+    "parenleftinferior",
+    "-",
+    "parenrightinferior",
+    "Circumflexsmall",
+    "hypheninferior",
+    "Gravesmall",
+    "Asmall",
+    "Bsmall",
+    "Csmall",
+    "Dsmall",
+    "Esmall",
+    "Fsmall",
+    "Gsmall",
+    "Hsmall",
+    "Ismall",
+    "Jsmall",
+    "Ksmall",
+    "Lsmall",
+    "Msmall",
+    "Nsmall",
+    "Osmall",
+    "Psmall",
+    "Qsmall",
+    "Rsmall",
+    "Ssmall",
+    "Tsmall",
+    "Usmall",
+    "Vsmall",
+    "Wsmall",
+    "Xsmall",
+    "Ysmall",
+    "Zsmall",
+    "colonmonetary",
+    "onefitted",
+    "rupiah",
+    "Tildesmall",
+    "-",
+    "-",
+    "asuperior",
+    "centsuperior",
+    "-",
+    "-",
+    "-",
+    "-",
+    "Aacutesmall",
+    "Agravesmall",
+    "Acircumflexsmall",
+    "Adieresissmall",
+    "Atildesmall",
+    "Aringsmall",
+    "Ccedillasmall",
+    "Eacutesmall",
+    "Egravesmall",
+    "Ecircumflexsmall",
+    "Edieresissmall",
+    "Iacutesmall",
+    "Igravesmall",
+    "Icircumflexsmall",
+    "Idieresissmall",
+    "Ntildesmall",
+    "Oacutesmall",
+    "Ogravesmall",
+    "Ocircumflexsmall",
+    "Odieresissmall",
+    "Otildesmall",
+    "Uacutesmall",
+    "Ugravesmall",
+    "Ucircumflexsmall",
+    "Udieresissmall",
+    "-",
+    "eightsuperior",
+    "fourinferior",
+    "threeinferior",
+    "sixinferior",
+    "eightinferior",
+    "seveninferior",
+    "Scaronsmall",
+    "-",
+    "centinferior",
+    "twoinferior",
+    "-",
+    "Dieresissmall",
+    "-",
+    "Caronsmall",
+    "osuperior",
+    "fiveinferior",
+    "-",
+    "commainferior",
+    "periodinferior",
+    "Yacutesmall",
+    "-",
+    "dollarinferior",
+    "-",
+    "-",
+    "Thornsmall",
+    "-",
+    "nineinferior",
+    "zeroinferior",
+    "Zcaronsmall",
+    "AEsmall",
+    "Oslashsmall",
+    "questiondownsmall",
+    "oneinferior",
+    "Lslashsmall",
+    "-",
+    "-",
+    "-",
+    "-",
+    "-",
+    "-",
+    "Cedillasmall",
+    "-",
+    "-",
+    "-",
+    "-",
+    "-",
+    "OEsmall",
+    "figuredash",
+    "hyphensuperior",
+    "-",
+    "-",
+    "-",
+    "-",
+    "exclamdownsmall",
+    "-",
+    "Ydieresissmall",
+    "-",
+    "onesuperior",
+    "twosuperior",
+    "threesuperior",
+    "foursuperior",
+    "fivesuperior",
+    "sixsuperior",
+    "sevensuperior",
+    "ninesuperior",
+    "zerosuperior",
+    "-",
+    "esuperior",
+    "rsuperior",
+    "tsuperior",
+    "-",
+    "-",
+    "isuperior",
+    "ssuperior",
+    "dsuperior",
+    "-",
+    "-",
+    "-",
+    "-",
+    "-",
+    "lsuperior",
+    "Ogoneksmall",
+    "Brevesmall",
+    "Macronsmall",
+    "bsuperior",
+    "nsuperior",
+    "msuperior",
+    "commasuperior",
+    "periodsuperior",
+    "Dotaccentsmall",
+    "Ringsmall",
+];
+
 /// Mac OS Roman from code 128.
 const MAC_OS: &[&str] = MACINTOSH.split_at(98).1.split_at(128).0;
 
@@ -741,6 +741,27 @@ const OTHERS: [(&str, u16); 149] = [
     ("onedotenleader", 0x2024),
     ("twodotenleader", 0x2025),
 ];
+
+/// The work of one look-up by name: the bytes of the lists as text, which it once scanned, a
+/// space before each word, a colon and four digits in each of `OTHERS` too.
+pub(crate) const SCANNED: usize = {
+    let mut sum = 0_usize;
+    let mut lists: &[&[&str]] = &[&STRINGS, &WIN_ANSI, MAC_OS, &MAC_EXPERT];
+    while let [list, ref more @ ..] = *lists {
+        let mut words = list;
+        while let [word, ref rest @ ..] = *words {
+            sum = sum.saturating_add(word.len()).saturating_add(1);
+            words = rest;
+        }
+        lists = more;
+    }
+    let mut others = OTHERS.as_slice();
+    while let [(word, _), ref rest @ ..] = *others {
+        sum = sum.saturating_add(word.len()).saturating_add(6);
+        others = rest;
+    }
+    sum
+};
 
 /// `StandardEncoding`, as runs (first code, count, first SID).
 pub(crate) const STANDARD_ENCODING: [(u8, u8, u16); 14] = [
@@ -1288,27 +1309,6 @@ const WIN_ANSI: [&str; 129] = [
     "ydieresis",
 ];
 
-/// The work of one look-up by name: the bytes of the lists as text, which it once scanned, a
-/// space before each word, a colon and four digits in each of `OTHERS` too.
-pub(crate) const SCANNED: usize = {
-    let mut sum = 0_usize;
-    let mut lists: &[&[&str]] = &[&STRINGS, &WIN_ANSI, MAC_OS, &MAC_EXPERT];
-    while let [list, ref more @ ..] = *lists {
-        let mut words = list;
-        while let [word, ref rest @ ..] = *words {
-            sum = sum.saturating_add(word.len()).saturating_add(1);
-            words = rest;
-        }
-        lists = more;
-    }
-    let mut others = OTHERS.as_slice();
-    while let [(word, _), ref rest @ ..] = *others {
-        sum = sum.saturating_add(word.len()).saturating_add(6);
-        others = rest;
-    }
-    sum
-};
-
 /// A predefined encoding (Annex D).
 #[derive(Clone, Copy)]
 pub(crate) enum Base {
@@ -1320,26 +1320,6 @@ pub(crate) enum Base {
     Standard,
     /// `WinAnsiEncoding`.
     WinAnsi,
-}
-
-/// Where a glyph's name is.
-#[derive(Clone, Copy)]
-pub(crate) enum Label {
-    /// In the program: position and length.
-    Held(u32, u8),
-    /// In a standard list.
-    Listed(u16),
-}
-
-/// Glyphs by name.
-#[derive(Default)]
-pub(crate) struct Names {
-    /// Each name and its glyph, sorted by name.
-    entries: Vec<(Label, u16)>,
-    /// The standard list.
-    list: &'static [&'static str],
-    /// The work sorting took: its comparisons, each of the longest name.
-    work: u64,
 }
 
 impl Base {
@@ -1374,6 +1354,15 @@ impl Base {
     }
 }
 
+/// Where a glyph's name is.
+#[derive(Clone, Copy)]
+pub(crate) enum Label {
+    /// In the program: position and length.
+    Held(u32, u8),
+    /// In a standard list.
+    Listed(u16),
+}
+
 impl Label {
     /// The name in `span`; `None` over 255 bytes, which no name has.
     pub(crate) fn held(span: Span) -> Option<Self> {
@@ -1393,6 +1382,17 @@ impl Label {
         };
         found.unwrap_or_default()
     }
+}
+
+/// Glyphs by name.
+#[derive(Default)]
+pub(crate) struct Names {
+    /// Each name and its glyph, sorted by name.
+    entries: Vec<(Label, u16)>,
+    /// The standard list.
+    list: &'static [&'static str],
+    /// The work sorting took: its comparisons, each of the longest name.
+    work: u64,
 }
 
 impl Names {

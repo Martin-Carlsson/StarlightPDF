@@ -7,12 +7,12 @@ std::thread_local! {
     static SPENT: Cell<u64> = const { Cell::new(0) };
 }
 
-/// What [`crate::work_spent`] tells.
-pub(crate) fn spent() -> u64 {
-    SPENT.get()
-}
-
 /// Adds `units` to [`spent`].
 pub(crate) fn charge(units: u64) {
     SPENT.set(SPENT.get().saturating_add(units));
+}
+
+/// What [`crate::work_spent`] tells.
+pub(crate) fn spent() -> u64 {
+    SPENT.get()
 }

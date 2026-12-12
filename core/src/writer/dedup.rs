@@ -46,52 +46,6 @@ struct Map {
     parts: [Part; PARTS],
 }
 
-/// Per object merged its number and that of the one kept, in order of either: 12 bytes each.
-#[derive(Default)]
-pub(super) struct Merged {
-    /// Places in `by_old` in order of the one kept, then the merged.
-    by_kept: Vec<u32>,
-    /// Merged, then kept.
-    by_old: Vec<(u32, u32)>,
-}
-
-/// A table of a [`Map`].
-#[derive(Default)]
-struct Part {
-    /// Values held.
-    count: usize,
-    /// The slots, 0 when free.
-    slots: Vec<u64>,
-}
-
-/// Reads objects, members of object streams read on, and merges those written alike.
-struct Reader<'run, 'call> {
-    /// Per object merged, by number above 32 bits, the one kept.
-    merged: Map,
-    /// The objects walked whose references are not all added.
-    open: Set,
-    /// The objects reached without passing one [`candidate`] names.
-    reached: Set,
-    /// What is written.
-    run: &'call Rewrite<'run>,
-    /// The objects walked: of those reached, those [`candidate`] does not name, then those added.
-    seen: Set,
-    /// The numbers below which objects are written.
-    size: u32,
-    /// The objects kept, by the hash of their text and data.
-    table: Map,
-    /// The objects read.
-    written: Written<'run>,
-}
-
-/// Object numbers.
-enum Set {
-    /// One bit per number.
-    Dense(Vec<u64>),
-    /// The numbers.
-    Sparse(BTreeSet<u32>),
-}
-
 impl Map {
     /// The bits of a key kept.
     const fn above(&self) -> u64 {
@@ -146,6 +100,15 @@ impl Map {
     }
 }
 
+/// Per object merged its number and that of the one kept, in order of either: 12 bytes each.
+#[derive(Default)]
+pub(super) struct Merged {
+    /// Places in `by_old` in order of the one kept, then the merged.
+    by_kept: Vec<u32>,
+    /// Merged, then kept.
+    by_old: Vec<(u32, u32)>,
+}
+
 impl Merged {
     /// The number of the object kept for merged object `old`.
     pub(super) fn kept(&self, old: u32) -> Option<u32> {
@@ -198,6 +161,35 @@ impl Merged {
             .take_while(move |pair| pair.1 == kept)
             .map(|pair| pair.0)
     }
+}
+
+/// A table of a [`Map`].
+#[derive(Default)]
+struct Part {
+    /// Values held.
+    count: usize,
+    /// The slots, 0 when free.
+    slots: Vec<u64>,
+}
+
+/// Reads objects, members of object streams read on, and merges those written alike.
+struct Reader<'run, 'call> {
+    /// Per object merged, by number above 32 bits, the one kept.
+    merged: Map,
+    /// The objects walked whose references are not all added.
+    open: Set,
+    /// The objects reached without passing one [`candidate`] names.
+    reached: Set,
+    /// What is written.
+    run: &'call Rewrite<'run>,
+    /// The objects walked: of those reached, those [`candidate`] does not name, then those added.
+    seen: Set,
+    /// The numbers below which objects are written.
+    size: u32,
+    /// The objects kept, by the hash of their text and data.
+    table: Map,
+    /// The objects read.
+    written: Written<'run>,
 }
 
 impl Reader<'_, '_> {
@@ -471,6 +463,14 @@ impl Reader<'_, '_> {
         }
         Ok(())
     }
+}
+
+/// Object numbers.
+enum Set {
+    /// One bit per number.
+    Dense(Vec<u64>),
+    /// The numbers.
+    Sparse(BTreeSet<u32>),
 }
 
 impl Set {

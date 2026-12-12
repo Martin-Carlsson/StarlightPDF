@@ -67,127 +67,6 @@ struct Chunks {
     transparency: Option<Vec<u8>>,
 }
 
-/// The IDAT data, read chunk by chunk.
-pub(super) struct Idat {
-    /// Bytes left in the current chunk.
-    left: u64,
-    /// The offset of the next chunk.
-    next: u64,
-    /// The offset of the next byte.
-    position: u64,
-    /// The source.
-    source: Source,
-}
-
-/// Takes a decoded row of a pass, with its index in the pass.
-type EachRow<'each> = dyn FnMut(Pass, u32, &[u8]) -> Result<(), PdfError> + 'each;
-
-/// A pass of the image's rows.
-#[derive(Clone, Copy)]
-struct Pass {
-    /// The first column.
-    column: u32,
-    /// The log2 of the column step.
-    column_shift: u32,
-    /// Rows.
-    height: u32,
-    /// The first row.
-    row: u32,
-    /// The log2 of the row step.
-    row_shift: u32,
-    /// Columns.
-    width: u32,
-}
-
-/// A PNG's layout.
-#[derive(Clone, Debug)]
-pub(super) struct Png {
-    /// The tRNS alpha per palette entry (11.3.2.1).
-    alpha: Option<Vec<u8>>,
-    /// The bit depth.
-    bits: u8,
-    /// The colour type.
-    color: u8,
-    /// Written decoded, not as the IDAT data.
-    decoded: bool,
-    /// Rows.
-    height: u32,
-    /// The offset of the first IDAT chunk.
-    idat: u64,
-    /// Adam7 interlaced.
-    interlaced: bool,
-    /// The tRNS colour key: grey, or red, green and blue (11.3.2.1).
-    key: Option<[u16; 3]>,
-    /// Columns.
-    width: u32,
-}
-
-/// An image's colour samples or soft mask, unfiltered, read in order.
-pub(super) struct Rows {
-    /// The row being served.
-    converted: Vec<u8>,
-    /// The unfiltered data; none before the first pull.
-    data: Option<Box<dyn Pull>>,
-    /// Rows left.
-    left: u32,
-    /// The soft mask, not the colour samples.
-    mask: bool,
-    /// The layout.
-    png: Png,
-    /// The row as stored, unfiltered.
-    raw: Vec<u8>,
-    /// How much of `converted` is served.
-    served: usize,
-    /// The file.
-    source: Source,
-}
-
-impl Pull for Idat {
-    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
-        Ok(0)
-    }
-
-    fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
-        while self.left == 0 {
-            let mut header = [0; 8];
-            let count = self.source.read(self.next, &mut header, READ)?;
-            if header.get(4..count) != Some(b"IDAT") {
-                return Ok(0);
-            }
-            self.left = u64::from(number(header.get(..4).unwrap_or_default()));
-            self.position = self.next.saturating_add(8);
-            self.next = self.position.saturating_add(self.left).saturating_add(4);
-        }
-        let wanted = usize::try_from(self.left)
-            .unwrap_or(usize::MAX)
-            .min(buf.len());
-        let Some(part) = buf.get_mut(..wanted).filter(|part| !part.is_empty()) else {
-            return Ok(0);
-        };
-        let count = self.source.read(self.position, part, READ)?;
-        let step = u64::try_from(count).unwrap_or(0);
-        self.position = self.position.saturating_add(step);
-        self.left = self.left.saturating_sub(step);
-        Ok(count)
-    }
-}
-
-impl Pull for Rows {
-    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
-        Ok(0)
-    }
-
-    fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
-        if self.served >= self.converted.len() && !self.fetch()? {
-            return Ok(0);
-        }
-        let mut rest = self.converted.get(self.served..).unwrap_or_default();
-        let count = rest.pull(buf)?;
-        self.served = self.served.saturating_add(count);
-        Ok(count)
-    }
-}
-
 impl Chunks {
     /// Takes chunk `kind` at `at`, of `length` bytes, its first bytes `data`, of the image `png`;
     /// `false` at IEND.
@@ -281,6 +160,91 @@ impl Chunks {
         }
         Ok(true)
     }
+}
+
+/// Takes a decoded row of a pass, with its index in the pass.
+type EachRow<'each> = dyn FnMut(Pass, u32, &[u8]) -> Result<(), PdfError> + 'each;
+
+/// The IDAT data, read chunk by chunk.
+pub(super) struct Idat {
+    /// Bytes left in the current chunk.
+    left: u64,
+    /// The offset of the next chunk.
+    next: u64,
+    /// The offset of the next byte.
+    position: u64,
+    /// The source.
+    source: Source,
+}
+
+impl Pull for Idat {
+    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
+        Ok(0)
+    }
+
+    fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
+        while self.left == 0 {
+            let mut header = [0; 8];
+            let count = self.source.read(self.next, &mut header, READ)?;
+            if header.get(4..count) != Some(b"IDAT") {
+                return Ok(0);
+            }
+            self.left = u64::from(number(header.get(..4).unwrap_or_default()));
+            self.position = self.next.saturating_add(8);
+            self.next = self.position.saturating_add(self.left).saturating_add(4);
+        }
+        let wanted = usize::try_from(self.left)
+            .unwrap_or(usize::MAX)
+            .min(buf.len());
+        let Some(part) = buf.get_mut(..wanted).filter(|part| !part.is_empty()) else {
+            return Ok(0);
+        };
+        let count = self.source.read(self.position, part, READ)?;
+        let step = u64::try_from(count).unwrap_or(0);
+        self.position = self.position.saturating_add(step);
+        self.left = self.left.saturating_sub(step);
+        Ok(count)
+    }
+}
+
+/// A pass of the image's rows.
+#[derive(Clone, Copy)]
+struct Pass {
+    /// The first column.
+    column: u32,
+    /// The log2 of the column step.
+    column_shift: u32,
+    /// Rows.
+    height: u32,
+    /// The first row.
+    row: u32,
+    /// The log2 of the row step.
+    row_shift: u32,
+    /// Columns.
+    width: u32,
+}
+
+/// A PNG's layout.
+#[derive(Clone, Debug)]
+pub(super) struct Png {
+    /// The tRNS alpha per palette entry (11.3.2.1).
+    alpha: Option<Vec<u8>>,
+    /// The bit depth.
+    bits: u8,
+    /// The colour type.
+    color: u8,
+    /// Written decoded, not as the IDAT data.
+    decoded: bool,
+    /// Rows.
+    height: u32,
+    /// The offset of the first IDAT chunk.
+    idat: u64,
+    /// Adam7 interlaced.
+    interlaced: bool,
+    /// The tRNS colour key: grey, or red, green and blue (11.3.2.1).
+    key: Option<[u16; 3]>,
+    /// Columns.
+    width: u32,
 }
 
 impl Png {
@@ -530,6 +494,26 @@ impl Png {
     }
 }
 
+/// An image's colour samples or soft mask, unfiltered, read in order.
+pub(super) struct Rows {
+    /// The row being served.
+    converted: Vec<u8>,
+    /// The unfiltered data; none before the first pull.
+    data: Option<Box<dyn Pull>>,
+    /// Rows left.
+    left: u32,
+    /// The soft mask, not the colour samples.
+    mask: bool,
+    /// The layout.
+    png: Png,
+    /// The row as stored, unfiltered.
+    raw: Vec<u8>,
+    /// How much of `converted` is served.
+    served: usize,
+    /// The file.
+    source: Source,
+}
+
 impl Rows {
     /// Makes the next row into `converted`; `false` at the end, which fails unless the data
     /// holds exactly the image.
@@ -581,19 +565,25 @@ impl Rows {
     }
 }
 
+impl Pull for Rows {
+    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
+        Ok(0)
+    }
+
+    fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
+        if self.served >= self.converted.len() && !self.fetch()? {
+            return Ok(0);
+        }
+        let mut rest = self.converted.get(self.served..).unwrap_or_default();
+        let count = rest.pull(buf)?;
+        self.served = self.served.saturating_add(count);
+        Ok(count)
+    }
+}
+
 /// A zeroed buffer of `length` bytes.
 fn buffer(length: u64) -> Result<Vec<u8>, PdfError> {
     pull::filled(size(length)?, 0, READ)
-}
-
-/// An empty buffer with room for `length` bytes.
-fn reserved(length: u64) -> Result<Vec<u8>, PdfError> {
-    pull::room(size(length)?, READ)
-}
-
-/// `length` as a size in memory.
-fn size(length: u64) -> Result<usize, PdfError> {
-    usize::try_from(length).map_err(|_error| PdfError::new(ErrorCode::LimitExceeded, READ))
 }
 
 /// Reads a chunk's data of `length` bytes after its type `kind`, checking its CRC (5.3); returns
@@ -645,6 +635,17 @@ const fn crc_of(index: u32) -> u32 {
         bit = bit.wrapping_add(1);
     }
     value
+}
+
+/// Bytes of chunk `kind` kept to parse.
+const fn keep(kind: &[u8]) -> usize {
+    match kind {
+        b"PLTE" => 768,
+        b"tRNS" => 256,
+        b"iCCP" => 81,
+        b"eXIf" => EXIF_HEAD,
+        _ => 0,
+    }
 }
 
 /// Parses IHDR's data (11.2.2).
@@ -700,17 +701,6 @@ fn parse_header(data: &[u8]) -> Result<Png, PdfError> {
         key: None,
         width,
     })
-}
-
-/// Bytes of chunk `kind` kept to parse.
-const fn keep(kind: &[u8]) -> usize {
-    match kind {
-        b"PLTE" => 768,
-        b"tRNS" => 256,
-        b"iCCP" => 81,
-        b"eXIf" => EXIF_HEAD,
-        _ => 0,
-    }
 }
 
 /// Sets pixel `index` of `bits` bits, packed from the most significant bit, to `value`.
@@ -814,6 +804,11 @@ pub(super) fn read(source: &Source, limit: u64) -> Result<Image, PdfError> {
     })
 }
 
+/// An empty buffer with room for `length` bytes.
+fn reserved(length: u64) -> Result<Vec<u8>, PdfError> {
+    pull::room(size(length)?, READ)
+}
+
 /// Pixel or sample `index` of `bits` bits, packed from the most significant bit.
 fn sample(row: &[u8], index: u32, bits: u32) -> Option<u16> {
     let bit = usize::try_from(index.checked_mul(bits)?).ok()?;
@@ -826,4 +821,9 @@ fn sample(row: &[u8], index: u32, bits: u32) -> Option<u16> {
         .checked_sub(bits)?
         .checked_sub(u32::try_from(bit & 7).ok()?)?;
     Some(high.wrapping_shr(shift) & u16::MAX.wrapping_shr(16_u32.wrapping_sub(bits)))
+}
+
+/// `length` as a size in memory.
+fn size(length: u64) -> Result<usize, PdfError> {
+    usize::try_from(length).map_err(|_error| PdfError::new(ErrorCode::LimitExceeded, READ))
 }

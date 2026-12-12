@@ -14,50 +14,23 @@ const EOD: u16 = 257;
 /// The first code the table assigns.
 const FIRST: u16 = 258;
 
-/// The table's size: every 12-bit code.
-const TABLE: usize = 0x1000;
-
-/// The error operation name.
-const OPERATION: &str = "LZWDecode";
-
 /// The code the encoder's table clears at: one short of what 12 bits hold, as other encoders keep.
 #[cfg(feature = "rendering")]
 const FULL: u16 = 4094;
 
-/// Spreads the encoder's strings over its slots (Knuth's multiplicative hash).
-#[cfg(feature = "rendering")]
-const SPREAD: u32 = 0x9E37_79B1;
+/// The error operation name.
+const OPERATION: &str = "LZWDecode";
 
 /// The slots of the encoder's table: a power of 2 over twice its codes.
 #[cfg(feature = "rendering")]
 const SLOTS: usize = 0x2000;
 
-/// Decodes `LZWDecode` data; the end of the data counts as the EOD code.
-#[derive(Debug)]
-pub(crate) struct Lzw<P> {
-    /// Unread input bits, the last `count` of them.
-    bits: u32,
-    /// How many bits `bits` holds.
-    count: u32,
-    /// The EOD code was read.
-    done: bool,
-    /// 1 to widen codes one code early, else 0.
-    early: u16,
-    /// Each code's first byte.
-    first: Vec<u8>,
-    /// The input.
-    input: Buffered<P>,
-    /// Each code's last byte.
-    last: Vec<u8>,
-    /// The next code the table assigns.
-    next: u16,
-    /// Each code's string without its last byte, as a code.
-    prefix: Vec<u16>,
-    /// The string of the previous code, unless the table was just cleared.
-    previous: Option<u16>,
-    /// The current code's string, reversed; served from the end.
-    string: Vec<u8>,
-}
+/// Spreads the encoder's strings over its slots (Knuth's multiplicative hash).
+#[cfg(feature = "rendering")]
+const SPREAD: u32 = 0x9E37_79B1;
+
+/// The table's size: every 12-bit code.
+const TABLE: usize = 0x1000;
 
 /// Bytes being coded as `LZWDecode` data, codes widened one code early as `EarlyChange` 1 reads
 /// them (7.4.4.2).
@@ -162,6 +135,33 @@ impl Encoder {
             self.current = Some(u16::from(byte));
         }
     }
+}
+
+/// Decodes `LZWDecode` data; the end of the data counts as the EOD code.
+#[derive(Debug)]
+pub(crate) struct Lzw<P> {
+    /// Unread input bits, the last `count` of them.
+    bits: u32,
+    /// How many bits `bits` holds.
+    count: u32,
+    /// The EOD code was read.
+    done: bool,
+    /// 1 to widen codes one code early, else 0.
+    early: u16,
+    /// Each code's first byte.
+    first: Vec<u8>,
+    /// The input.
+    input: Buffered<P>,
+    /// Each code's last byte.
+    last: Vec<u8>,
+    /// The next code the table assigns.
+    next: u16,
+    /// Each code's string without its last byte, as a code.
+    prefix: Vec<u16>,
+    /// The string of the previous code, unless the table was just cleared.
+    previous: Option<u16>,
+    /// The current code's string, reversed; served from the end.
+    string: Vec<u8>,
 }
 
 impl<P: Pull> Lzw<P> {

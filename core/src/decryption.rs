@@ -71,69 +71,6 @@ struct AesData<'data> {
     start: usize,
 }
 
-/// The entries of an `Encrypt` dictionary that authenticate a password, and the file identifier.
-struct Entries {
-    /// The first element of the trailer's `ID`.
-    id: Vec<u8>,
-    /// Bytes of the file encryption key, revisions 2 to 4.
-    length: usize,
-    /// `EncryptMetadata`.
-    metadata: bool,
-    /// `O`.
-    owner: Vec<u8>,
-    /// `OE`.
-    owner_key: Vec<u8>,
-    /// `P` as 32 bits.
-    permissions: u32,
-    /// `R`.
-    revision: i64,
-    /// `U`.
-    user: Vec<u8>,
-    /// `UE`.
-    user_key: Vec<u8>,
-}
-
-/// A document's standard security handler, authenticated.
-pub(crate) struct Handler {
-    /// The `Encrypt` dictionary's id, when indirect; its strings are not encrypted.
-    dictionary: Option<ObjectId>,
-    /// The method of embedded file streams.
-    embedded: Method,
-    /// What is reported.
-    encryption: Encryption,
-    /// The `CF` dictionary.
-    filters: Option<At>,
-    /// The file encryption key.
-    key: Vec<u8>,
-    /// Whether metadata streams are encrypted.
-    metadata: bool,
-    /// The method of streams.
-    stream: Method,
-    /// The method of strings.
-    string: Method,
-}
-
-/// How a crypt filter decrypts (ISO 32000-2:2020, 7.6.6, Table 25).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Method {
-    /// AES-128 (`AESV2`).
-    Aes128,
-    /// AES-256 (`AESV3`).
-    Aes256,
-    /// None.
-    Identity,
-    /// RC4 (`V2`).
-    Rc4,
-}
-
-/// RC4 data decrypted.
-struct Rc4Data<'data> {
-    /// The ciphertext.
-    data: Box<dyn Pull + 'data>,
-    /// The keystream.
-    rc4: Rc4,
-}
-
 impl<'data> AesData<'data> {
     /// Decrypts `data` with `aes`.
     const fn new(aes: Aes, data: Box<dyn Pull + 'data>) -> Self {
@@ -194,6 +131,51 @@ impl<'data> AesData<'data> {
         }
         Ok(false)
     }
+}
+
+impl Pull for AesData<'_> {
+    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
+        Ok(0)
+    }
+
+    fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
+        let mut written: usize = 0;
+        while let Some(rest) = buf.get_mut(written..).filter(|rest| !rest.is_empty()) {
+            if self.start >= self.plain.len() && !self.refill()? {
+                break;
+            }
+            let ready = self.plain.get(self.start..).unwrap_or_default();
+            let count = ready.len().min(rest.len());
+            for (slot, byte) in rest.iter_mut().zip(ready) {
+                *slot = *byte;
+            }
+            self.start = self.start.saturating_add(count);
+            written = written.saturating_add(count);
+        }
+        Ok(written)
+    }
+}
+
+/// The entries of an `Encrypt` dictionary that authenticate a password, and the file identifier.
+struct Entries {
+    /// The first element of the trailer's `ID`.
+    id: Vec<u8>,
+    /// Bytes of the file encryption key, revisions 2 to 4.
+    length: usize,
+    /// `EncryptMetadata`.
+    metadata: bool,
+    /// `O`.
+    owner: Vec<u8>,
+    /// `OE`.
+    owner_key: Vec<u8>,
+    /// `P` as 32 bits.
+    permissions: u32,
+    /// `R`.
+    revision: i64,
+    /// `U`.
+    user: Vec<u8>,
+    /// `UE`.
+    user_key: Vec<u8>,
 }
 
 impl Entries {
@@ -347,10 +329,24 @@ impl Entries {
     }
 }
 
-impl Debug for Handler {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Handler").finish_non_exhaustive()
-    }
+/// A document's standard security handler, authenticated.
+pub(crate) struct Handler {
+    /// The `Encrypt` dictionary's id, when indirect; its strings are not encrypted.
+    dictionary: Option<ObjectId>,
+    /// The method of embedded file streams.
+    embedded: Method,
+    /// What is reported.
+    encryption: Encryption,
+    /// The `CF` dictionary.
+    filters: Option<At>,
+    /// The file encryption key.
+    key: Vec<u8>,
+    /// Whether metadata streams are encrypted.
+    metadata: bool,
+    /// The method of streams.
+    stream: Method,
+    /// The method of strings.
+    string: Method,
 }
 
 impl Handler {
@@ -496,27 +492,31 @@ impl Handler {
     }
 }
 
-impl Pull for AesData<'_> {
-    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
-        Ok(0)
+impl Debug for Handler {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Handler").finish_non_exhaustive()
     }
+}
 
-    fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
-        let mut written: usize = 0;
-        while let Some(rest) = buf.get_mut(written..).filter(|rest| !rest.is_empty()) {
-            if self.start >= self.plain.len() && !self.refill()? {
-                break;
-            }
-            let ready = self.plain.get(self.start..).unwrap_or_default();
-            let count = ready.len().min(rest.len());
-            for (slot, byte) in rest.iter_mut().zip(ready) {
-                *slot = *byte;
-            }
-            self.start = self.start.saturating_add(count);
-            written = written.saturating_add(count);
-        }
-        Ok(written)
-    }
+/// How a crypt filter decrypts (ISO 32000-2:2020, 7.6.6, Table 25).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Method {
+    /// AES-128 (`AESV2`).
+    Aes128,
+    /// AES-256 (`AESV3`).
+    Aes256,
+    /// None.
+    Identity,
+    /// RC4 (`V2`).
+    Rc4,
+}
+
+/// RC4 data decrypted.
+struct Rc4Data<'data> {
+    /// The ciphertext.
+    data: Box<dyn Pull + 'data>,
+    /// The keystream.
+    rc4: Rc4,
 }
 
 impl Pull for Rc4Data<'_> {
@@ -550,6 +550,54 @@ fn allows(bits: u32, revision: i64, permission: Permission) -> bool {
 fn apply(key: &[u8], data: &mut [u8]) {
     if let Some(mut rc4) = Rc4::new(key) {
         rc4.apply(data);
+    }
+}
+
+/// The file encryption key for `password` and the permissions granted, revisions 2 to 6, the
+/// `Perms` of the `Encrypt` dictionary in object `number` checked; a wrong password is
+/// [`ErrorCode::InvalidPassword`], a `U` too short to authenticate any
+/// [`ErrorCode::Malformed`] (ISO 32000-2:2020, 7.6.4, Table 21).
+fn authenticate(
+    objects: Objects<'_>,
+    entries: &Entries,
+    password: &str,
+    (perms, number): (&[u8], Option<u32>),
+) -> Result<(Vec<u8>, u32), PdfError> {
+    let malformed = || PdfError {
+        object_number: number,
+        ..objects.malformed()
+    };
+    let least = match entries.revision {
+        2 => 32,
+        3 | 4 => BLOCK,
+        _ => 48,
+    };
+    if entries.user.len() < least {
+        return Err(malformed());
+    }
+    let key = if entries.revision >= 5 {
+        entries.modern_key(password, malformed)?
+    } else {
+        pdf_doc(password).and_then(|bytes| entries.legacy_key(&bytes))
+    }
+    .ok_or_else(|| PdfError::new(ErrorCode::InvalidPassword, objects.operation()))?;
+    let permissions = if entries.revision == 6 {
+        permitted(objects, &key, perms, entries.permissions, number)?
+    } else {
+        entries.permissions
+    };
+    Ok((key, permissions))
+}
+
+/// The UTF-8 bytes to try for `password`, each cut to [`PASSWORD_LIMIT`]: its `SASLprep` form as
+/// a query, then the password as typed where that differs or is prohibited, as writers that skip
+/// `SASLprep` hash it (ISO 32000-2:2020, 7.6.4.3.3, Algorithm 2.A steps a and b).
+fn candidates(password: &str) -> Vec<Vec<u8>> {
+    let cut = |bytes: &[u8]| bytes.get(..PASSWORD_LIMIT).unwrap_or(bytes).to_vec();
+    let typed = cut(password.as_bytes());
+    match query(password).map(|prepared| cut(prepared.as_bytes())) {
+        Some(prepared) if prepared != typed => vec![prepared, typed],
+        Some(_) | None => vec![typed],
     }
 }
 
@@ -757,40 +805,13 @@ pub(crate) fn open(
     }))
 }
 
-/// The file encryption key for `password` and the permissions granted, revisions 2 to 6, the
-/// `Perms` of the `Encrypt` dictionary in object `number` checked; a wrong password is
-/// [`ErrorCode::InvalidPassword`], a `U` too short to authenticate any
-/// [`ErrorCode::Malformed`] (ISO 32000-2:2020, 7.6.4, Table 21).
-fn authenticate(
-    objects: Objects<'_>,
-    entries: &Entries,
-    password: &str,
-    (perms, number): (&[u8], Option<u32>),
-) -> Result<(Vec<u8>, u32), PdfError> {
-    let malformed = || PdfError {
-        object_number: number,
-        ..objects.malformed()
-    };
-    let least = match entries.revision {
-        2 => 32,
-        3 | 4 => BLOCK,
-        _ => 48,
-    };
-    if entries.user.len() < least {
-        return Err(malformed());
+/// `password` padded or cut to 32 bytes (ISO 32000-2:2020, 7.6.4.3.2, Algorithm 2 step a).
+fn padded(password: &[u8]) -> [u8; 32] {
+    let mut out = [0; 32];
+    for (slot, byte) in out.iter_mut().zip(password.iter().chain(&PAD)) {
+        *slot = *byte;
     }
-    let key = if entries.revision >= 5 {
-        entries.modern_key(password, malformed)?
-    } else {
-        pdf_doc(password).and_then(|bytes| entries.legacy_key(&bytes))
-    }
-    .ok_or_else(|| PdfError::new(ErrorCode::InvalidPassword, objects.operation()))?;
-    let permissions = if entries.revision == 6 {
-        permitted(objects, &key, perms, entries.permissions, number)?
-    } else {
-        entries.permissions
-    };
-    Ok((key, permissions))
+    out
 }
 
 /// The permissions `Perms` holds, decrypted with `key`, where its bytes 9 to 11 are `adb`, else
@@ -821,27 +842,6 @@ fn permitted(
         objects.deviation("7.6.4.3.3", "Perms does not match P", number, None)?;
     }
     Ok(found.unwrap_or(declared))
-}
-
-/// `password` padded or cut to 32 bytes (ISO 32000-2:2020, 7.6.4.3.2, Algorithm 2 step a).
-fn padded(password: &[u8]) -> [u8; 32] {
-    let mut out = [0; 32];
-    for (slot, byte) in out.iter_mut().zip(password.iter().chain(&PAD)) {
-        *slot = *byte;
-    }
-    out
-}
-
-/// The UTF-8 bytes to try for `password`, each cut to [`PASSWORD_LIMIT`]: its `SASLprep` form as
-/// a query, then the password as typed where that differs or is prohibited, as writers that skip
-/// `SASLprep` hash it (ISO 32000-2:2020, 7.6.4.3.3, Algorithm 2.A steps a and b).
-fn candidates(password: &str) -> Vec<Vec<u8>> {
-    let cut = |bytes: &[u8]| bytes.get(..PASSWORD_LIMIT).unwrap_or(bytes).to_vec();
-    let typed = cut(password.as_bytes());
-    match query(password).map(|prepared| cut(prepared.as_bytes())) {
-        Some(prepared) if prepared != typed => vec![prepared, typed],
-        Some(_) | None => vec![typed],
-    }
 }
 
 /// `password` prepared by `SASLprep` as a query, its unassigned code points kept (RFC 4013, 2;

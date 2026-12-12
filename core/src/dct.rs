@@ -26,17 +26,6 @@ pub(crate) const ZIGZAG: [u8; 64] = [
     52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
 ];
 
-/// What a frame header declares.
-#[derive(Clone, Copy)]
-pub(crate) struct Frame {
-    /// Components.
-    pub components: u8,
-    /// Rows.
-    pub height: u32,
-    /// Columns.
-    pub width: u32,
-}
-
 /// What a decoder may take.
 pub(crate) struct Bounds<'bounds> {
     /// The error past a cap of its own: of tables or scans.
@@ -47,35 +36,6 @@ pub(crate) struct Bounds<'bounds> {
     pub limit: u64,
     /// What the stages before this one hold for each scan's reader of its data.
     pub stages: u64,
-}
-
-/// Opens the data from its start.
-pub(crate) type Open<'open, 'data> = dyn Fn() -> Result<Box<dyn Pull + 'data>, PdfError> + 'open;
-
-/// A decoder that gives one row at a time.
-pub(crate) struct Decoder<'data> {
-    /// The components.
-    components: Vec<Component>,
-    /// Damage that cost detail only; it fails the last row.
-    damage: Option<PdfError>,
-    /// The frame.
-    frame: Frame,
-    /// The next row.
-    given: u32,
-    /// The bytes held.
-    held: u64,
-    /// The next row within the MCU row.
-    line: usize,
-    /// The MCU rows decoded.
-    rows: usize,
-    /// The largest sampling factors, across and down.
-    sampling: [usize; 2],
-    /// The scans, less those damaged.
-    scans: Vec<Option<Scan<'data>>>,
-    /// Whether the colour transform applies.
-    transformed: bool,
-    /// The MCUs across.
-    units: usize,
 }
 
 /// One component's place in the frame and its blocks of the current MCU row.
@@ -168,6 +128,32 @@ impl Component {
             .unwrap_or_default();
         idct::upsampled(source, slots, step, (self.horizontal, most_across));
     }
+}
+
+/// A decoder that gives one row at a time.
+pub(crate) struct Decoder<'data> {
+    /// The components.
+    components: Vec<Component>,
+    /// Damage that cost detail only; it fails the last row.
+    damage: Option<PdfError>,
+    /// The frame.
+    frame: Frame,
+    /// The next row.
+    given: u32,
+    /// The bytes held.
+    held: u64,
+    /// The next row within the MCU row.
+    line: usize,
+    /// The MCU rows decoded.
+    rows: usize,
+    /// The largest sampling factors, across and down.
+    sampling: [usize; 2],
+    /// The scans, less those damaged.
+    scans: Vec<Option<Scan<'data>>>,
+    /// Whether the colour transform applies.
+    transformed: bool,
+    /// The MCUs across.
+    units: usize,
 }
 
 impl<'data> Decoder<'data> {
@@ -342,6 +328,20 @@ impl<'data> Decoder<'data> {
         u64::try_from(self.scans.len()).unwrap_or(u64::MAX)
     }
 }
+
+/// What a frame header declares.
+#[derive(Clone, Copy)]
+pub(crate) struct Frame {
+    /// Components.
+    pub components: u8,
+    /// Rows.
+    pub height: u32,
+    /// Columns.
+    pub width: u32,
+}
+
+/// Opens the data from its start.
+pub(crate) type Open<'open, 'data> = dyn Fn() -> Result<Box<dyn Pull + 'data>, PdfError> + 'open;
 
 /// The coefficients `first` to `last` in zig-zag order, as a mask.
 fn coefficients([first, last]: [usize; 2]) -> u64 {

@@ -1,5 +1,41 @@
 //! SHA-256, SHA-384 and SHA-512 (FIPS 180-4).
 
+/// SHA-256's initial hash value (FIPS 180-4, 5.3.3).
+const H256: [u32; 8] = [
+    0x6A09_E667,
+    0xBB67_AE85,
+    0x3C6E_F372,
+    0xA54F_F53A,
+    0x510E_527F,
+    0x9B05_688C,
+    0x1F83_D9AB,
+    0x5BE0_CD19,
+];
+
+/// SHA-384's initial hash value (FIPS 180-4, 5.3.4).
+const H384: [u64; 8] = [
+    0xCBBB_9D5D_C105_9ED8,
+    0x629A_292A_367C_D507,
+    0x9159_015A_3070_DD17,
+    0x152F_ECD8_F70E_5939,
+    0x6733_2667_FFC0_0B31,
+    0x8EB4_4A87_6858_1511,
+    0xDB0C_2E0D_64F9_8FA7,
+    0x47B5_481D_BEFA_4FA4,
+];
+
+/// SHA-512's initial hash value (FIPS 180-4, 5.3.5).
+const H512: [u64; 8] = [
+    0x6A09_E667_F3BC_C908,
+    0xBB67_AE85_84CA_A73B,
+    0x3C6E_F372_FE94_F82B,
+    0xA54F_F53A_5F1D_36F1,
+    0x510E_527F_ADE6_82D1,
+    0x9B05_688C_2B3E_6C1F,
+    0x1F83_D9AB_FB41_BD6B,
+    0x5BE0_CD19_137E_2179,
+];
+
 /// SHA-256's constants (FIPS 180-4, 4.2.2).
 const K256: [u32; 64] = [
     0x428A_2F98,
@@ -150,42 +186,6 @@ const K512: [u64; 80] = [
     0x597F_299C_FC65_7E2A,
     0x5FCB_6FAB_3AD6_FAEC,
     0x6C44_198C_4A47_5817,
-];
-
-/// SHA-256's initial hash value (FIPS 180-4, 5.3.3).
-const H256: [u32; 8] = [
-    0x6A09_E667,
-    0xBB67_AE85,
-    0x3C6E_F372,
-    0xA54F_F53A,
-    0x510E_527F,
-    0x9B05_688C,
-    0x1F83_D9AB,
-    0x5BE0_CD19,
-];
-
-/// SHA-384's initial hash value (FIPS 180-4, 5.3.4).
-const H384: [u64; 8] = [
-    0xCBBB_9D5D_C105_9ED8,
-    0x629A_292A_367C_D507,
-    0x9159_015A_3070_DD17,
-    0x152F_ECD8_F70E_5939,
-    0x6733_2667_FFC0_0B31,
-    0x8EB4_4A87_6858_1511,
-    0xDB0C_2E0D_64F9_8FA7,
-    0x47B5_481D_BEFA_4FA4,
-];
-
-/// SHA-512's initial hash value (FIPS 180-4, 5.3.5).
-const H512: [u64; 8] = [
-    0x6A09_E667_F3BC_C908,
-    0xBB67_AE85_84CA_A73B,
-    0x3C6E_F372_FE94_F82B,
-    0xA54F_F53A_5F1D_36F1,
-    0x510E_527F_ADE6_82D1,
-    0x9B05_688C_2B3E_6C1F,
-    0x1F83_D9AB_FB41_BD6B,
-    0x5BE0_CD19_137E_2179,
 ];
 
 /// Passes each block of `data`, padded, to `compress` (FIPS 180-4, 5.1).

@@ -100,6 +100,19 @@ pub struct SetXmpOptions {
     pub xmp: String,
 }
 
+/// The number ASCII digits `bytes` spell; `None` for any other byte.
+fn digits(bytes: &[u8]) -> Option<u32> {
+    bytes.iter().try_fold(0_u32, |value, &byte| {
+        byte.is_ascii_digit()
+            .then(|| {
+                value
+                    .checked_mul(10)?
+                    .checked_add(u32::from(byte.wrapping_sub(b'0')))
+            })
+            .flatten()
+    })
+}
+
 /// The ISO 8601 date of PDF date `text`, omitted fields at their defaults; `None` when it is not
 /// one (ISO 32000-2:2020, 7.9.4).
 pub(crate) fn iso_date(text: &str) -> Option<String> {
@@ -170,30 +183,20 @@ pub(crate) fn pdf_date(text: &str) -> Option<String> {
         .then(|| format!("D:{year:04}{month:02}{day:02}{hour:02}{minute:02}{second:02}{zone}"))
 }
 
-/// `items` without language escapes: `escape`, a language code, a country code or none and
-/// `escape`, each code `code` items (ISO 32000-2:2020, 7.9.2.2.1).
-fn unescaped<T>(items: &[T], escape: T, code: usize) -> Vec<T>
-where
-    T: Copy + PartialEq,
-{
-    let mut kept = Vec::with_capacity(items.len());
-    let mut at = 0_usize;
-    while let Some(&item) = items.get(at) {
-        // The closing escape's offset, past one code or two.
-        let close = [code, code.saturating_mul(2)]
-            .map(|codes| codes.saturating_add(1))
-            .into_iter()
-            .find(|&offset| {
-                item == escape && items.get(at.saturating_add(offset)) == Some(&escape)
-            });
-        if let Some(offset) = close {
-            at = at.saturating_add(offset);
-        } else {
-            kept.push(item);
-        }
-        at = at.saturating_add(1);
-    }
-    kept
+/// `password` in `PDFDocEncoding`; none if a character has no code (ISO 32000-2:2020, Annex D).
+pub(crate) fn pdf_doc(password: &str) -> Option<Vec<u8>> {
+    password
+        .chars()
+        .map(|character| match u32::from(character) {
+            code @ (0x09 | 0x0A | 0x0D | 0x20..=0x7E | 0xA1..=0xAC | 0xAE..=0xFF) => {
+                u8::try_from(code).ok()
+            }
+            _ => PDF_DOC
+                .iter()
+                .find(|&&(found, _)| found == character)
+                .map(|&(_, byte)| byte),
+        })
+        .collect()
 }
 
 /// Text string `bytes` as text: UTF-16BE or UTF-8 after their byte order marks, their language
@@ -243,17 +246,30 @@ pub(crate) fn text_string(text: &str) -> Vec<u8> {
     bytes
 }
 
-/// The number ASCII digits `bytes` spell; `None` for any other byte.
-fn digits(bytes: &[u8]) -> Option<u32> {
-    bytes.iter().try_fold(0_u32, |value, &byte| {
-        byte.is_ascii_digit()
-            .then(|| {
-                value
-                    .checked_mul(10)?
-                    .checked_add(u32::from(byte.wrapping_sub(b'0')))
-            })
-            .flatten()
-    })
+/// `items` without language escapes: `escape`, a language code, a country code or none and
+/// `escape`, each code `code` items (ISO 32000-2:2020, 7.9.2.2.1).
+fn unescaped<T>(items: &[T], escape: T, code: usize) -> Vec<T>
+where
+    T: Copy + PartialEq,
+{
+    let mut kept = Vec::with_capacity(items.len());
+    let mut at = 0_usize;
+    while let Some(&item) = items.get(at) {
+        // The closing escape's offset, past one code or two.
+        let close = [code, code.saturating_mul(2)]
+            .map(|codes| codes.saturating_add(1))
+            .into_iter()
+            .find(|&offset| {
+                item == escape && items.get(at.saturating_add(offset)) == Some(&escape)
+            });
+        if let Some(offset) = close {
+            at = at.saturating_add(offset);
+        } else {
+            kept.push(item);
+        }
+        at = at.saturating_add(1);
+    }
+    kept
 }
 
 /// Whether the fields name a time of day on a day of the Gregorian calendar (ISO 8601).
@@ -266,20 +282,4 @@ const fn valid([year, month, day]: [u32; 3], hour: u32, minute: u32, second: u32
         _ => 31,
     };
     matches!(month, 1..=12) && day >= 1 && day <= days && hour < 24 && minute < 60 && second < 60
-}
-
-/// `password` in `PDFDocEncoding`; none if a character has no code (ISO 32000-2:2020, Annex D).
-pub(crate) fn pdf_doc(password: &str) -> Option<Vec<u8>> {
-    password
-        .chars()
-        .map(|character| match u32::from(character) {
-            code @ (0x09 | 0x0A | 0x0D | 0x20..=0x7E | 0xA1..=0xAC | 0xAE..=0xFF) => {
-                u8::try_from(code).ok()
-            }
-            _ => PDF_DOC
-                .iter()
-                .find(|&&(found, _)| found == character)
-                .map(|&(_, byte)| byte),
-        })
-        .collect()
 }

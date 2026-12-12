@@ -30,12 +30,12 @@ const BLANK: Vertex = Vertex {
 /// The message for data the renderer stops in.
 const DAMAGED: &str = "a mesh shading's data is damaged";
 
-/// Work of a number read or written.
-const FIELD_WORK: u64 = 4;
-
 /// The bits of a coordinate, matrix term or `Decode` end past which it may be clamped to the
 /// fixed-point range, or overflow a hull test: an item with one meets every mark.
 const FAR: i128 = 1 << 62_u32;
+
+/// Work of a number read or written.
+const FIELD_WORK: u64 = 4;
 
 /// Half of the last bit a product keeps.
 const HALF: i128 = 1 << 31_u32;

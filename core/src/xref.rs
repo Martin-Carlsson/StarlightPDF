@@ -14,14 +14,14 @@ const ENTRY_LEN: u64 = 20;
 /// Bytes of an entry before its end-of-line marker (ISO 32000-2:2020, 7.5.4).
 const FIELDS: usize = 18;
 
-/// The keyword a section starts with (ISO 32000-2:2020, 7.5.4).
-const XREF: &[u8] = b"xref";
-
 /// The keyword before the newest section's offset (ISO 32000-2:2020, 7.5.5).
 const STARTXREF: &[u8] = b"startxref";
 
 /// Bytes from the end searched for [`STARTXREF`].
 const TAIL_LEN: u64 = 1024;
+
+/// The keyword a section starts with (ISO 32000-2:2020, 7.5.4).
+const XREF: &[u8] = b"xref";
 
 /// Detects a loop in the `Prev` chain in constant memory (Brent's algorithm).
 struct Chain {
@@ -31,26 +31,6 @@ struct Chain {
     saved: u64,
     /// Steps since `saved` moved.
     steps: u64,
-}
-
-/// What a section holds for a request.
-enum Lookup {
-    /// The entry asked for.
-    Entry(XrefEntry),
-    /// No such entry: the section's trailer, its entries, declared or, for [`Want::Count`], in
-    /// use, and one more than the highest object number it declares.
-    Trailer(At, u64, u64),
-}
-
-/// What is asked of a section.
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum Want {
-    /// Its entries in use, counted.
-    Count,
-    /// The entry of an object.
-    Entry(u32),
-    /// Its trailer and declared entries.
-    Trailer,
 }
 
 impl Chain {
@@ -78,14 +58,36 @@ impl Chain {
     }
 }
 
-/// The non-negative integer at `key` of `trailer`, when present.
-fn offset_at(objects: Objects<'_>, trailer: At, key: &[u8]) -> Result<Option<u64>, PdfError> {
-    objects.get(trailer, key)?.map_or(Ok(None), |found| {
-        found
-            .integer()
-            .and_then(|offset| u64::try_from(offset).ok())
-            .map(Some)
-            .ok_or_else(|| objects.malformed())
+/// What a section holds for a request.
+enum Lookup {
+    /// The entry asked for.
+    Entry(XrefEntry),
+    /// No such entry: the section's trailer, its entries, declared or, for [`Want::Count`], in
+    /// use, and one more than the highest object number it declares.
+    Trailer(At, u64, u64),
+}
+
+/// What is asked of a section.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Want {
+    /// Its entries in use, counted.
+    Count,
+    /// The entry of an object.
+    Entry(u32),
+    /// Its trailer and declared entries.
+    Trailer,
+}
+
+/// The value of ASCII decimal `digits`.
+fn decimal(digits: &[u8]) -> Option<u64> {
+    digits.iter().try_fold(0_u64, |value, digit| {
+        if digit.is_ascii_digit() {
+            value
+                .checked_mul(10)?
+                .checked_add(u64::from(digit.wrapping_sub(b'0')))
+        } else {
+            None
+        }
     })
 }
 
@@ -131,19 +133,27 @@ pub(crate) fn entry(
     }
 }
 
+/// Whether `read` bytes of an entry end as an entry `step` bytes long does: 20, with an
+/// end-of-line marker of two bytes, or 19 or 21, of one or three (ISO 32000-2:2020, 7.5.4).
+fn fits(bytes: &[u8; 21], read: usize, step: u64) -> bool {
+    let end = bytes.get(FIELDS..read).unwrap_or_default();
+    let eol = |byte: &u8| matches!(byte, b'\r' | b'\n');
+    match step {
+        19 => end.first().is_some_and(eol),
+        20 => matches!(*end, [b' ', b'\r' | b'\n', ..] | [b'\r', b'\n', ..]),
+        21 => end.get(..3).is_some_and(|marker| {
+            marker.len() == 3
+                && marker.iter().all(|&byte| is_white_space(byte))
+                && marker.iter().any(eol)
+        }),
+        _ => false,
+    }
+}
+
 /// The entries in use the sections along the `Prev` chain from `newest` hold, an object
 /// counted once per section that lists it.
 pub(crate) fn in_use(objects: Objects<'_>, newest: u64) -> Result<u64, PdfError> {
     walk_for(objects, newest, Want::Count).map(|(_, used, _)| used)
-}
-
-/// Whether a cross-reference table, not a stream, starts at `offset` (ISO 32000-2:2020, 7.5.4).
-fn is_table(objects: Objects<'_>, offset: u64) -> Result<bool, PdfError> {
-    let mut keyword = [0; XREF.len()];
-    let read = objects
-        .source()
-        .read(offset, &mut keyword, objects.operation())?;
-    Ok(read == keyword.len() && keyword.as_slice() == XREF)
 }
 
 /// Whether a cross-reference table or stream starts at `offset` (ISO 32000-2:2020, 7.5.4 and 7.5.8).
@@ -163,6 +173,15 @@ pub(crate) fn is_section(objects: Objects<'_>, offset: u64) -> Result<bool, PdfE
     Ok(object_header(&mut reader, objects)?.is_some())
 }
 
+/// Whether a cross-reference table, not a stream, starts at `offset` (ISO 32000-2:2020, 7.5.4).
+fn is_table(objects: Objects<'_>, offset: u64) -> Result<bool, PdfError> {
+    let mut keyword = [0; XREF.len()];
+    let read = objects
+        .source()
+        .read(offset, &mut keyword, objects.operation())?;
+    Ok(read == keyword.len() && keyword.as_slice() == XREF)
+}
+
 /// `error`, or [`ErrorCode::Malformed`] unless it is that, [`ErrorCode::Io`] or the operation's
 /// end: cancelled, past its budget, or past the work of a render.
 fn malformed_unless_io(error: PdfError, objects: Objects<'_>) -> PdfError {
@@ -177,6 +196,22 @@ fn malformed_unless_io(error: PdfError, objects: Objects<'_>) -> PdfError {
     } else {
         PdfError::new(ErrorCode::Malformed, objects.operation())
     }
+}
+
+/// The bytes each of the `entries` of the subsection at `start` takes, measured on its first
+/// (ISO 32000-2:2020, 7.5.4).
+fn measure(objects: Objects<'_>, start: u64, entries: u64) -> Result<u64, PdfError> {
+    if entries == 0 {
+        return Ok(ENTRY_LEN);
+    }
+    let mut bytes = [0; 21];
+    let read = objects
+        .source()
+        .read(start, &mut bytes, objects.operation())?;
+    stride(&bytes, read, entries == 1).ok_or_else(|| PdfError {
+        offset: Some(start),
+        ..objects.malformed()
+    })
 }
 
 /// `number generation obj` right at the reader, the start of an indirect object
@@ -207,51 +242,14 @@ where
     }
 }
 
-/// Whether `read` bytes of an entry end as an entry `step` bytes long does: 20, with an
-/// end-of-line marker of two bytes, or 19 or 21, of one or three (ISO 32000-2:2020, 7.5.4).
-fn fits(bytes: &[u8; 21], read: usize, step: u64) -> bool {
-    let end = bytes.get(FIELDS..read).unwrap_or_default();
-    let eol = |byte: &u8| matches!(byte, b'\r' | b'\n');
-    match step {
-        19 => end.first().is_some_and(eol),
-        20 => matches!(*end, [b' ', b'\r' | b'\n', ..] | [b'\r', b'\n', ..]),
-        21 => end.get(..3).is_some_and(|marker| {
-            marker.len() == 3
-                && marker.iter().all(|&byte| is_white_space(byte))
-                && marker.iter().any(eol)
-        }),
-        _ => false,
-    }
-}
-
-/// The bytes each entry of a subsection takes, as `read` bytes of its first measure, `alone` where
-/// it is the only one, so that white space may follow it; none where no length fits
-/// (ISO 32000-2:2020, 7.5.4).
-fn stride(bytes: &[u8; 21], read: usize, alone: bool) -> Option<u64> {
-    let white = |at: usize| at < read && bytes.get(at).copied().is_some_and(is_white_space);
-    let next = |step: u64| usize::try_from(step).is_ok_and(|at| alone || !white(at));
-    [
-        ENTRY_LEN,
-        ENTRY_LEN.saturating_sub(1),
-        ENTRY_LEN.saturating_add(1),
-    ]
-    .into_iter()
-    .find(|&step| fits(bytes, read, step) && (step > ENTRY_LEN || next(step)))
-}
-
-/// The bytes each of the `entries` of the subsection at `start` takes, measured on its first
-/// (ISO 32000-2:2020, 7.5.4).
-fn measure(objects: Objects<'_>, start: u64, entries: u64) -> Result<u64, PdfError> {
-    if entries == 0 {
-        return Ok(ENTRY_LEN);
-    }
-    let mut bytes = [0; 21];
-    let read = objects
-        .source()
-        .read(start, &mut bytes, objects.operation())?;
-    stride(&bytes, read, entries == 1).ok_or_else(|| PdfError {
-        offset: Some(start),
-        ..objects.malformed()
+/// The non-negative integer at `key` of `trailer`, when present.
+fn offset_at(objects: Objects<'_>, trailer: At, key: &[u8]) -> Result<Option<u64>, PdfError> {
+    objects.get(trailer, key)?.map_or(Ok(None), |found| {
+        found
+            .integer()
+            .and_then(|offset| u64::try_from(offset).ok())
+            .map(Some)
+            .ok_or_else(|| objects.malformed())
     })
 }
 
@@ -416,91 +414,6 @@ fn section(objects: Objects<'_>, offset: u64, want: Want) -> Result<Lookup, PdfE
     }
 }
 
-/// The entry of object `number` in the table at `offset`, else its trailer; unless its first
-/// subsection has it, the subsections held where they fit, so that later lookups read only their
-/// entry (ISO 32000-2:2020, 7.5.4).
-fn table_entry(objects: Objects<'_>, offset: u64, number: u32) -> Result<Lookup, PdfError> {
-    let malformed = || objects.malformed();
-    let room = objects.section_room();
-    let mut places: Option<Vec<Place>> = Some(Vec::new());
-    let mut found = None;
-    let mut first_read = true;
-    let mut reader = Reader::new(
-        objects.source(),
-        offset.saturating_add(u64::try_from(XREF.len()).unwrap_or_default()),
-        objects.operation(),
-    );
-    let ended = loop {
-        objects.charge(&mut reader)?;
-        let first = match reader.token()? {
-            Token::Keyword(Keyword::Trailer) => {
-                let trailer = reader
-                    .head(objects.depth_limit())?
-                    .dictionary()
-                    .ok_or_else(malformed)?;
-                objects.charge(&mut reader)?;
-                break Some(trailer);
-            }
-            Token::Integer(first) => u64::try_from(first).ok().ok_or_else(malformed)?,
-            Token::ArrayEnd
-            | Token::ArrayStart
-            | Token::DictionaryEnd
-            | Token::DictionaryStart
-            | Token::Keyword(_)
-            | Token::Name(_)
-            | Token::Real(_)
-            | Token::Reference(_)
-            | Token::String(_) => return Err(malformed()),
-        };
-        let Token::Integer(count) = reader.token()? else {
-            return Err(malformed());
-        };
-        let entries = u64::try_from(count).ok().ok_or_else(malformed)?;
-        reader.skip_white_space()?;
-        let start = reader.position();
-        let step = measure(objects, start, entries)?;
-        let end = entries
-            .checked_mul(step)
-            .and_then(|len| start.checked_add(len))
-            .ok_or_else(malformed)?;
-        if found.is_none()
-            && let Some(index) = u64::from(number)
-                .checked_sub(first)
-                .filter(|index| *index < entries)
-        {
-            found = Some((index.saturating_mul(step).saturating_add(start), step));
-        }
-        if let Some(list) = places.as_mut().filter(|_| entries > 0) {
-            if list.len().saturating_add(1).saturating_mul(PLACE) > room {
-                places = None;
-            } else {
-                list.push((first, entries, start, step));
-            }
-        }
-        // Not held, the first subsection that has it wins, as when held; found in the first, a
-        // lookup reads no other, and holding would cost more than it saves.
-        if found.is_some() && (places.is_none() || first_read) {
-            break None;
-        }
-        first_read = false;
-        reader.seek(end);
-    };
-    if let (Some(trailer), Some(list)) = (ended, places) {
-        let links = (
-            offset_at(objects, trailer, b"XRefStm")?,
-            offset_at(objects, trailer, b"Prev")?,
-        );
-        if let Some(held) = Section::table(trailer, links, list) {
-            let _held = objects.keep_section(offset, held);
-        }
-    }
-    match (found, ended) {
-        (Some((at, step)), _) => read_entry(objects, at, Some(number), step).map(Lookup::Entry),
-        (None, Some(trailer)) => Ok(Lookup::Trailer(trailer, 0, 0)),
-        (None, None) => Err(malformed()),
-    }
-}
-
 /// The offset of the newest section, from `startxref` in the last 1 KiB (ISO 32000-2:2020, 7.5.5).
 pub(crate) fn startxref(objects: Objects<'_>) -> Result<u64, PdfError> {
     let malformed = || objects.malformed();
@@ -589,6 +502,106 @@ fn stream_section(objects: Objects<'_>, offset: u64, want: Want) -> Result<Looku
     Ok(found.map_or(Lookup::Trailer(dictionary, 0, 0), Lookup::Entry))
 }
 
+/// The bytes each entry of a subsection takes, as `read` bytes of its first measure, `alone` where
+/// it is the only one, so that white space may follow it; none where no length fits
+/// (ISO 32000-2:2020, 7.5.4).
+fn stride(bytes: &[u8; 21], read: usize, alone: bool) -> Option<u64> {
+    let white = |at: usize| at < read && bytes.get(at).copied().is_some_and(is_white_space);
+    let next = |step: u64| usize::try_from(step).is_ok_and(|at| alone || !white(at));
+    [
+        ENTRY_LEN,
+        ENTRY_LEN.saturating_sub(1),
+        ENTRY_LEN.saturating_add(1),
+    ]
+    .into_iter()
+    .find(|&step| fits(bytes, read, step) && (step > ENTRY_LEN || next(step)))
+}
+
+/// The entry of object `number` in the table at `offset`, else its trailer; unless its first
+/// subsection has it, the subsections held where they fit, so that later lookups read only their
+/// entry (ISO 32000-2:2020, 7.5.4).
+fn table_entry(objects: Objects<'_>, offset: u64, number: u32) -> Result<Lookup, PdfError> {
+    let malformed = || objects.malformed();
+    let room = objects.section_room();
+    let mut places: Option<Vec<Place>> = Some(Vec::new());
+    let mut found = None;
+    let mut first_read = true;
+    let mut reader = Reader::new(
+        objects.source(),
+        offset.saturating_add(u64::try_from(XREF.len()).unwrap_or_default()),
+        objects.operation(),
+    );
+    let ended = loop {
+        objects.charge(&mut reader)?;
+        let first = match reader.token()? {
+            Token::Keyword(Keyword::Trailer) => {
+                let trailer = reader
+                    .head(objects.depth_limit())?
+                    .dictionary()
+                    .ok_or_else(malformed)?;
+                objects.charge(&mut reader)?;
+                break Some(trailer);
+            }
+            Token::Integer(first) => u64::try_from(first).ok().ok_or_else(malformed)?,
+            Token::ArrayEnd
+            | Token::ArrayStart
+            | Token::DictionaryEnd
+            | Token::DictionaryStart
+            | Token::Keyword(_)
+            | Token::Name(_)
+            | Token::Real(_)
+            | Token::Reference(_)
+            | Token::String(_) => return Err(malformed()),
+        };
+        let Token::Integer(count) = reader.token()? else {
+            return Err(malformed());
+        };
+        let entries = u64::try_from(count).ok().ok_or_else(malformed)?;
+        reader.skip_white_space()?;
+        let start = reader.position();
+        let step = measure(objects, start, entries)?;
+        let end = entries
+            .checked_mul(step)
+            .and_then(|len| start.checked_add(len))
+            .ok_or_else(malformed)?;
+        if found.is_none()
+            && let Some(index) = u64::from(number)
+                .checked_sub(first)
+                .filter(|index| *index < entries)
+        {
+            found = Some((index.saturating_mul(step).saturating_add(start), step));
+        }
+        if let Some(list) = places.as_mut().filter(|_| entries > 0) {
+            if list.len().saturating_add(1).saturating_mul(PLACE) > room {
+                places = None;
+            } else {
+                list.push((first, entries, start, step));
+            }
+        }
+        // Not held, the first subsection that has it wins, as when held; found in the first, a
+        // lookup reads no other, and holding would cost more than it saves.
+        if found.is_some() && (places.is_none() || first_read) {
+            break None;
+        }
+        first_read = false;
+        reader.seek(end);
+    };
+    if let (Some(trailer), Some(list)) = (ended, places) {
+        let links = (
+            offset_at(objects, trailer, b"XRefStm")?,
+            offset_at(objects, trailer, b"Prev")?,
+        );
+        if let Some(held) = Section::table(trailer, links, list) {
+            let _held = objects.keep_section(offset, held);
+        }
+    }
+    match (found, ended) {
+        (Some((at, step)), _) => read_entry(objects, at, Some(number), step).map(Lookup::Entry),
+        (None, Some(trailer)) => Ok(Lookup::Trailer(trailer, 0, 0)),
+        (None, None) => Err(malformed()),
+    }
+}
+
 /// The newest trailer, the entries the sections along the `Prev` chain from `newest` declare
 /// and one more than the highest object number they declare, whatever a trailer's `Size` says
 /// (ISO 32000-2:2020, 7.5.4, 7.5.6 and 7.5.8).
@@ -625,17 +638,4 @@ fn walk_for(objects: Objects<'_>, newest: u64, want: Want) -> Result<(At, u64, u
             None => return Ok((newest_trailer, total, size)),
         }
     }
-}
-
-/// The value of ASCII decimal `digits`.
-fn decimal(digits: &[u8]) -> Option<u64> {
-    digits.iter().try_fold(0_u64, |value, digit| {
-        if digit.is_ascii_digit() {
-            value
-                .checked_mul(10)?
-                .checked_add(u64::from(digit.wrapping_sub(b'0')))
-        } else {
-            None
-        }
-    })
 }

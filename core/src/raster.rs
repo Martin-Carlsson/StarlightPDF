@@ -35,72 +35,6 @@ struct Cursor<'source> {
     source: &'source Source,
 }
 
-/// The filter of an image's stored data.
-pub(crate) enum Filter {
-    /// `DCTDecode` (ISO 32000-2:2020, 7.4.8).
-    Dct,
-    /// `FlateDecode` with `DecodeParms` `Predictor` 15, these `Colors`, `BitsPerComponent` of
-    /// [`Image::bits`] and `Columns` of [`Image::width`] (7.4.4.4).
-    Png {
-        /// `Colors`.
-        colors: u8,
-    },
-}
-
-/// An image file read for drawing; its data stays in the source until written.
-#[derive(Debug)]
-pub(crate) struct Image {
-    /// Bits per component.
-    bits: u8,
-    /// Components of the base colour space.
-    components: u8,
-    /// A profile not of the colour space was left out.
-    dropped_profile: bool,
-    /// Rows.
-    height: u32,
-    /// Stored values are inverted.
-    inverted: bool,
-    /// Bytes of stored data.
-    length: u64,
-    /// Exif orientation, 1 to 8.
-    orientation: u8,
-    /// The `Indexed` lookup table of RGB entries.
-    palette: Option<Vec<u8>>,
-    /// The PNG's layout; `None`: the data is the whole file.
-    png: Option<png::Png>,
-    /// The ICC profile.
-    profile: Option<Profile>,
-    /// The file.
-    source: Source,
-    /// Columns.
-    width: u32,
-}
-
-/// An embedded ICC profile (ICC.1:2010), stored in ranges of the file.
-#[derive(Debug)]
-pub(crate) struct Profile {
-    /// Stored as zlib data.
-    compressed: bool,
-    /// Bytes stored.
-    length: u64,
-    /// Offsets and lengths of its stored bytes, in order.
-    parts: Vec<(u64, u64)>,
-}
-
-/// Ranges of a source, read in order.
-struct Ranges {
-    /// Bytes left in the current range.
-    left: u64,
-    /// The offset of the next byte.
-    offset: u64,
-    /// The operation errors name.
-    operation: &'static str,
-    /// The ranges after the current one.
-    parts: IntoIter<(u64, u64)>,
-    /// The source.
-    source: Source,
-}
-
 impl<'source> Cursor<'source> {
     /// The next byte, or `None` at the end.
     fn byte(&mut self) -> Result<Option<u8>, PdfError> {
@@ -161,6 +95,47 @@ impl<'source> Cursor<'source> {
             }
         }
     }
+}
+
+/// The filter of an image's stored data.
+pub(crate) enum Filter {
+    /// `DCTDecode` (ISO 32000-2:2020, 7.4.8).
+    Dct,
+    /// `FlateDecode` with `DecodeParms` `Predictor` 15, these `Colors`, `BitsPerComponent` of
+    /// [`Image::bits`] and `Columns` of [`Image::width`] (7.4.4.4).
+    Png {
+        /// `Colors`.
+        colors: u8,
+    },
+}
+
+/// An image file read for drawing; its data stays in the source until written.
+#[derive(Debug)]
+pub(crate) struct Image {
+    /// Bits per component.
+    bits: u8,
+    /// Components of the base colour space.
+    components: u8,
+    /// A profile not of the colour space was left out.
+    dropped_profile: bool,
+    /// Rows.
+    height: u32,
+    /// Stored values are inverted.
+    inverted: bool,
+    /// Bytes of stored data.
+    length: u64,
+    /// Exif orientation, 1 to 8.
+    orientation: u8,
+    /// The `Indexed` lookup table of RGB entries.
+    palette: Option<Vec<u8>>,
+    /// The PNG's layout; `None`: the data is the whole file.
+    png: Option<png::Png>,
+    /// The ICC profile.
+    profile: Option<Profile>,
+    /// The file.
+    source: Source,
+    /// Columns.
+    width: u32,
 }
 
 impl Image {
@@ -264,6 +239,17 @@ impl Image {
     }
 }
 
+/// An embedded ICC profile (ICC.1:2010), stored in ranges of the file.
+#[derive(Debug)]
+pub(crate) struct Profile {
+    /// Stored as zlib data.
+    compressed: bool,
+    /// Bytes stored.
+    length: u64,
+    /// Offsets and lengths of its stored bytes, in order.
+    parts: Vec<(u64, u64)>,
+}
+
 impl Profile {
     /// Whether the profile is for `components` components; fails unless one that is decodes within
     /// `limit` bytes.
@@ -309,6 +295,20 @@ impl Profile {
     pub(crate) const fn length(&self) -> u64 {
         self.length
     }
+}
+
+/// Ranges of a source, read in order.
+struct Ranges {
+    /// Bytes left in the current range.
+    left: u64,
+    /// The offset of the next byte.
+    offset: u64,
+    /// The operation errors name.
+    operation: &'static str,
+    /// The ranges after the current one.
+    parts: IntoIter<(u64, u64)>,
+    /// The source.
+    source: Source,
 }
 
 impl Ranges {

@@ -17,15 +17,15 @@ const CHUNK: usize = 512;
 #[cfg(feature = "rendering")]
 const LOOKAHEAD: usize = 256;
 
+/// Bytes [`Reader::named`] keeps.
+#[cfg(feature = "rendering")]
+pub(crate) const NAMED: usize = 16;
+
 /// Bytes kept of a name read in passing; longer names keep one more, so match no key.
 const NAME_LIMIT: usize = 127;
 
 /// Bytes of a number or keyword; longer ones are [`ErrorCode::Malformed`] outside content.
 const RUN_LIMIT: usize = 255;
-
-/// Bytes [`Reader::named`] keeps.
-#[cfg(feature = "rendering")]
-pub(crate) const NAMED: usize = 16;
 
 /// Bytes [`Reader::word`] keeps.
 #[cfg(feature = "rendering")]
@@ -40,6 +40,23 @@ pub(crate) struct At {
     packed: Option<u32>,
 }
 
+impl At {
+    /// A place in the source or, with `packed`, in that object stream's data.
+    pub(crate) const fn new(offset: u64, packed: Option<u32>) -> Self {
+        Self { offset, packed }
+    }
+
+    /// The offset of its first byte.
+    pub(crate) const fn offset(self) -> u64 {
+        self.offset
+    }
+
+    /// The object stream holding it.
+    pub(crate) const fn packed(self) -> Option<u32> {
+        self.packed
+    }
+}
+
 /// A container being skipped or written.
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Frame {
@@ -51,65 +68,22 @@ enum Frame {
     Value,
 }
 
-/// A dictionary being written: whether it is a signature dictionary, and its `Contents` strings,
-/// written as stored, to decrypt at its end unless it is one (ISO 32000-2:2020, 7.6.2, 12.8.1).
-#[derive(Default)]
-struct Signed {
-    /// Whether the value next is `Contents`'.
-    contents: bool,
-    /// Whether it is a signature dictionary.
-    signature: bool,
-    /// Its `Contents` strings: where their text is in the output, and their bytes.
-    stored: Vec<(Range<usize>, Vec<u8>)>,
-    /// Whether the value next is `Type`'s.
-    typed: bool,
-}
+/// Bytes at an offset.
+pub(crate) trait Input {
+    /// Fills `buffer` from `offset`, stopping early at the end; returns the count read.
+    ///
+    /// # Errors
+    ///
+    /// Whatever the bytes' source fails with; `operation` names the operation.
+    fn fill(
+        &mut self,
+        offset: u64,
+        buffer: &mut [u8],
+        operation: &'static str,
+    ) -> Result<usize, PdfError>;
 
-impl Signed {
-    /// Writes into `out` its `Contents` strings through `strings`, unless a signature dictionary's.
-    fn end(
-        self,
-        out: &mut String,
-        strings: &mut dyn FnMut(Vec<u8>) -> Result<Vec<u8>, PdfError>,
-    ) -> Result<(), PdfError> {
-        if !self.signature {
-            for (place, bytes) in self.stored.into_iter().rev() {
-                let mut text = String::new();
-                write_string(&mut text, &strings(bytes)?);
-                out.replace_range(place, &text);
-            }
-        }
-        Ok(())
-    }
-
-    /// Takes key `name`, whose value is next.
-    fn key(&mut self, name: &[u8]) {
-        self.contents = name == b"Contents";
-        self.typed = name == b"Type";
-        self.signature |= name == b"ByteRange";
-    }
-
-    /// `token`, a value of `owner`'s where given, unless taken: `Contents`' string, written into
-    /// `out` as stored.
-    fn value(owner: Option<&mut Self>, token: Token, out: &mut String) -> Option<Token> {
-        let Some(found) = owner else {
-            return Some(token);
-        };
-        if found.contents
-            && let Token::String(bytes) = token
-        {
-            let start = out.len();
-            write_string(out, &bytes);
-            found.stored.push((start..out.len(), bytes));
-            return None;
-        }
-        if found.typed
-            && let Token::Name(ref name) = token
-        {
-            found.signature |= matches!(name.as_slice(), b"Sig" | b"DocTimeStamp");
-        }
-        Some(token)
-    }
+    /// Whether its offsets are the source's: not those of decoded data.
+    fn in_source(&self) -> bool;
 }
 
 /// A keyword the library tells apart (ISO 32000-2:2020, 7.3).
@@ -145,22 +119,29 @@ pub(crate) struct Located<'data> {
     source: Reads<'data>,
 }
 
-/// Bytes at an offset.
-pub(crate) trait Input {
-    /// Fills `buffer` from `offset`, stopping early at the end; returns the count read.
-    ///
-    /// # Errors
-    ///
-    /// Whatever the bytes' source fails with; `operation` names the operation.
+impl<'data> Located<'data> {
+    /// The source, or, with `packed`, that object stream's decoded data.
+    pub(crate) const fn new(source: Reads<'data>, packed: Option<Feeder<'data>>) -> Self {
+        Self { packed, source }
+    }
+}
+
+impl Input for Located<'_> {
     fn fill(
         &mut self,
         offset: u64,
         buffer: &mut [u8],
         operation: &'static str,
-    ) -> Result<usize, PdfError>;
+    ) -> Result<usize, PdfError> {
+        match self.packed.as_mut() {
+            Some(feeder) => feeder.fill(offset, buffer, operation),
+            None => self.source.read(offset, buffer, operation),
+        }
+    }
 
-    /// Whether its offsets are the source's: not those of decoded data.
-    fn in_source(&self) -> bool;
+    fn in_source(&self) -> bool {
+        self.packed.is_none()
+    }
 }
 
 /// What a string or name past a reader's keep limit does.
@@ -218,154 +199,6 @@ pub(crate) struct Reader<I> {
     /// The first bytes of the last keyword run in content and their count.
     #[cfg(feature = "rendering")]
     word: ([u8; WORD], usize),
-}
-
-/// A token, or a reference read as one (ISO 32000-2:2020, 7.2 and 7.3.10).
-#[derive(Debug, PartialEq)]
-pub(crate) enum Token {
-    /// `]`.
-    ArrayEnd,
-    /// `[`.
-    ArrayStart,
-    /// `>>`.
-    DictionaryEnd,
-    /// `<<`.
-    DictionaryStart,
-    /// An integer.
-    Integer(i64),
-    /// A keyword.
-    Keyword(Keyword),
-    /// A name, `#` escapes decoded.
-    Name(Vec<u8>),
-    /// A real.
-    Real(f64),
-    /// `number generation R`, from [`Reader::item`] only.
-    Reference(ObjectId),
-    /// A string's bytes, escapes decoded; empty unless kept.
-    String(Vec<u8>),
-}
-
-/// A direct object; arrays and dictionaries are read again where they start (ISO 32000-2:2020, 7.3).
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Value {
-    /// An array.
-    Array(At),
-    /// A boolean.
-    Boolean(bool),
-    /// A dictionary.
-    Dictionary(At),
-    /// An integer.
-    Integer(i64),
-    /// A name.
-    Name(Vec<u8>),
-    /// The null object.
-    Null,
-    /// A real.
-    Real(f64),
-    /// An indirect reference.
-    Reference(ObjectId),
-    /// A string's bytes.
-    String(Vec<u8>),
-}
-
-impl At {
-    /// A place in the source or, with `packed`, in that object stream's data.
-    pub(crate) const fn new(offset: u64, packed: Option<u32>) -> Self {
-        Self { offset, packed }
-    }
-
-    /// The offset of its first byte.
-    pub(crate) const fn offset(self) -> u64 {
-        self.offset
-    }
-
-    /// The object stream holding it.
-    pub(crate) const fn packed(self) -> Option<u32> {
-        self.packed
-    }
-}
-
-impl Value {
-    /// Where the array starts, when this is one.
-    pub(crate) const fn array(&self) -> Option<At> {
-        if let Self::Array(at) = *self {
-            Some(at)
-        } else {
-            None
-        }
-    }
-
-    /// Where the dictionary starts, when this is one.
-    pub(crate) const fn dictionary(&self) -> Option<At> {
-        if let Self::Dictionary(at) = *self {
-            Some(at)
-        } else {
-            None
-        }
-    }
-
-    /// The integer, when this is one.
-    pub(crate) const fn integer(&self) -> Option<i64> {
-        if let Self::Integer(value) = *self {
-            Some(value)
-        } else {
-            None
-        }
-    }
-
-    /// Whether this is the name `name`.
-    pub(crate) fn is_name(&self, name: &[u8]) -> bool {
-        matches!(self, Self::Name(found) if found.as_slice() == name)
-    }
-
-    /// The reference, when this is one.
-    pub(crate) const fn reference(&self) -> Option<ObjectId> {
-        if let Self::Reference(id) = *self {
-            Some(id)
-        } else {
-            None
-        }
-    }
-}
-
-impl Input for Reads<'_> {
-    fn fill(
-        &mut self,
-        offset: u64,
-        buffer: &mut [u8],
-        operation: &'static str,
-    ) -> Result<usize, PdfError> {
-        self.read(offset, buffer, operation)
-    }
-
-    fn in_source(&self) -> bool {
-        true
-    }
-}
-
-impl Input for Located<'_> {
-    fn fill(
-        &mut self,
-        offset: u64,
-        buffer: &mut [u8],
-        operation: &'static str,
-    ) -> Result<usize, PdfError> {
-        match self.packed.as_mut() {
-            Some(feeder) => feeder.fill(offset, buffer, operation),
-            None => self.source.read(offset, buffer, operation),
-        }
-    }
-
-    fn in_source(&self) -> bool {
-        self.packed.is_none()
-    }
-}
-
-impl<'data> Located<'data> {
-    /// The source, or, with `packed`, that object stream's decoded data.
-    pub(crate) const fn new(source: Reads<'data>, packed: Option<Feeder<'data>>) -> Self {
-        Self { packed, source }
-    }
 }
 
 impl<I> Reader<I>
@@ -1405,24 +1238,177 @@ where
     }
 }
 
-/// The bytes of `word` that equal `byte`, each as its top bit, by arithmetic alone.
-pub(crate) fn matching(word: u64, byte: u8) -> u64 {
-    const LOW: u64 = 0x7F7F_7F7F_7F7F_7F7F;
-    let differ = word ^ 0x0101_0101_0101_0101_u64.wrapping_mul(u64::from(byte));
-    !((differ & LOW).wrapping_add(LOW) | differ | LOW)
+impl Input for Reads<'_> {
+    fn fill(
+        &mut self,
+        offset: u64,
+        buffer: &mut [u8],
+        operation: &'static str,
+    ) -> Result<usize, PdfError> {
+        self.read(offset, buffer, operation)
+    }
+
+    fn in_source(&self) -> bool {
+        true
+    }
+}
+
+/// A dictionary being written: whether it is a signature dictionary, and its `Contents` strings,
+/// written as stored, to decrypt at its end unless it is one (ISO 32000-2:2020, 7.6.2, 12.8.1).
+#[derive(Default)]
+struct Signed {
+    /// Whether the value next is `Contents`'.
+    contents: bool,
+    /// Whether it is a signature dictionary.
+    signature: bool,
+    /// Its `Contents` strings: where their text is in the output, and their bytes.
+    stored: Vec<(Range<usize>, Vec<u8>)>,
+    /// Whether the value next is `Type`'s.
+    typed: bool,
+}
+
+impl Signed {
+    /// Writes into `out` its `Contents` strings through `strings`, unless a signature dictionary's.
+    fn end(
+        self,
+        out: &mut String,
+        strings: &mut dyn FnMut(Vec<u8>) -> Result<Vec<u8>, PdfError>,
+    ) -> Result<(), PdfError> {
+        if !self.signature {
+            for (place, bytes) in self.stored.into_iter().rev() {
+                let mut text = String::new();
+                write_string(&mut text, &strings(bytes)?);
+                out.replace_range(place, &text);
+            }
+        }
+        Ok(())
+    }
+
+    /// Takes key `name`, whose value is next.
+    fn key(&mut self, name: &[u8]) {
+        self.contents = name == b"Contents";
+        self.typed = name == b"Type";
+        self.signature |= name == b"ByteRange";
+    }
+
+    /// `token`, a value of `owner`'s where given, unless taken: `Contents`' string, written into
+    /// `out` as stored.
+    fn value(owner: Option<&mut Self>, token: Token, out: &mut String) -> Option<Token> {
+        let Some(found) = owner else {
+            return Some(token);
+        };
+        if found.contents
+            && let Token::String(bytes) = token
+        {
+            let start = out.len();
+            write_string(out, &bytes);
+            found.stored.push((start..out.len(), bytes));
+            return None;
+        }
+        if found.typed
+            && let Token::Name(ref name) = token
+        {
+            found.signature |= matches!(name.as_slice(), b"Sig" | b"DocTimeStamp");
+        }
+        Some(token)
+    }
+}
+
+/// A token, or a reference read as one (ISO 32000-2:2020, 7.2 and 7.3.10).
+#[derive(Debug, PartialEq)]
+pub(crate) enum Token {
+    /// `]`.
+    ArrayEnd,
+    /// `[`.
+    ArrayStart,
+    /// `>>`.
+    DictionaryEnd,
+    /// `<<`.
+    DictionaryStart,
+    /// An integer.
+    Integer(i64),
+    /// A keyword.
+    Keyword(Keyword),
+    /// A name, `#` escapes decoded.
+    Name(Vec<u8>),
+    /// A real.
+    Real(f64),
+    /// `number generation R`, from [`Reader::item`] only.
+    Reference(ObjectId),
+    /// A string's bytes, escapes decoded; empty unless kept.
+    String(Vec<u8>),
+}
+
+/// A direct object; arrays and dictionaries are read again where they start (ISO 32000-2:2020, 7.3).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Value {
+    /// An array.
+    Array(At),
+    /// A boolean.
+    Boolean(bool),
+    /// A dictionary.
+    Dictionary(At),
+    /// An integer.
+    Integer(i64),
+    /// A name.
+    Name(Vec<u8>),
+    /// The null object.
+    Null,
+    /// A real.
+    Real(f64),
+    /// An indirect reference.
+    Reference(ObjectId),
+    /// A string's bytes.
+    String(Vec<u8>),
+}
+
+impl Value {
+    /// Where the array starts, when this is one.
+    pub(crate) const fn array(&self) -> Option<At> {
+        if let Self::Array(at) = *self {
+            Some(at)
+        } else {
+            None
+        }
+    }
+
+    /// Where the dictionary starts, when this is one.
+    pub(crate) const fn dictionary(&self) -> Option<At> {
+        if let Self::Dictionary(at) = *self {
+            Some(at)
+        } else {
+            None
+        }
+    }
+
+    /// The integer, when this is one.
+    pub(crate) const fn integer(&self) -> Option<i64> {
+        if let Self::Integer(value) = *self {
+            Some(value)
+        } else {
+            None
+        }
+    }
+
+    /// Whether this is the name `name`.
+    pub(crate) fn is_name(&self, name: &[u8]) -> bool {
+        matches!(self, Self::Name(found) if found.as_slice() == name)
+    }
+
+    /// The reference, when this is one.
+    pub(crate) const fn reference(&self) -> Option<ObjectId> {
+        if let Self::Reference(id) = *self {
+            Some(id)
+        } else {
+            None
+        }
+    }
 }
 
 /// The value of a hexadecimal digit.
 pub(crate) fn hex_value(byte: u8) -> Option<u8> {
     let value = char::from(byte).to_digit(16)?;
     u8::try_from(value).ok()
-}
-
-/// Eight bytes as a word, the first most significant: one load, not eight.
-pub(crate) fn word(group: [u8; 8]) -> u64 {
-    group
-        .into_iter()
-        .fold(0, |word, byte| (word << 8_u8) | u64::from(byte))
 }
 
 /// Whether `byte` is a regular character (ISO 32000-2:2020, 7.2.3).
@@ -1439,6 +1425,13 @@ pub(crate) const fn is_white_space(byte: u8) -> bool {
     matches!(byte, 0 | b'\t' | b'\n' | 0x0C | b'\r' | b' ')
 }
 
+/// The bytes of `word` that equal `byte`, each as its top bit, by arithmetic alone.
+pub(crate) fn matching(word: u64, byte: u8) -> u64 {
+    const LOW: u64 = 0x7F7F_7F7F_7F7F_7F7F;
+    let differ = word ^ 0x0101_0101_0101_0101_u64.wrapping_mul(u64::from(byte));
+    !((differ & LOW).wrapping_add(LOW) | differ | LOW)
+}
+
 /// Appends the hexadecimal digits of `byte`, uppercase when `upper`.
 fn push_hex(out: &mut String, byte: u8, upper: bool) {
     for nibble in [byte.wrapping_shr(4), byte & 0x0F] {
@@ -1449,6 +1442,13 @@ fn push_hex(out: &mut String, byte: u8, upper: bool) {
             digit
         });
     }
+}
+
+/// Eight bytes as a word, the first most significant: one load, not eight.
+pub(crate) fn word(group: [u8; 8]) -> u64 {
+    group
+        .into_iter()
+        .fold(0, |word, byte| (word << 8_u8) | u64::from(byte))
 }
 
 /// Appends `name` in canonical syntax: `#xx` for bytes outside `!` to `~` and delimiters

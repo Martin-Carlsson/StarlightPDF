@@ -20,34 +20,6 @@ pub(crate) struct Buffered<P> {
     position: usize,
 }
 
-/// Bytes held, read in order.
-pub(crate) struct Held<B> {
-    /// The bytes.
-    bytes: B,
-    /// The next unread byte.
-    position: usize,
-}
-
-/// A source of bytes read on demand.
-pub(crate) trait Pull {
-    /// Passes over up to `count` bytes where that reads nothing and so costs nothing; returns how many, 0 where it
-    /// cannot.
-    ///
-    /// # Errors
-    ///
-    /// Whatever the source fails with, unchanged.
-    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
-        Ok(0)
-    }
-
-    /// Fills up to `buf.len()` bytes and returns how many; returns 0 only at the end of the data.
-    ///
-    /// # Errors
-    ///
-    /// Whatever the source fails with, unchanged.
-    fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError>;
-}
-
 impl<P: Pull> Buffered<P> {
     /// The next byte, or `None` at the end of the data.
     pub(crate) fn byte(&mut self) -> Result<Option<u8>, PdfError> {
@@ -72,6 +44,14 @@ impl<P: Pull> Buffered<P> {
             position: 0,
         }
     }
+}
+
+/// Bytes held, read in order.
+pub(crate) struct Held<B> {
+    /// The bytes.
+    bytes: B,
+    /// The next unread byte.
+    position: usize,
 }
 
 impl<B> Held<B>
@@ -132,6 +112,26 @@ impl Pull for &[u8] {
         *self = rest;
         Ok(count)
     }
+}
+
+/// A source of bytes read on demand.
+pub(crate) trait Pull {
+    /// Passes over up to `count` bytes where that reads nothing and so costs nothing; returns how many, 0 where it
+    /// cannot.
+    ///
+    /// # Errors
+    ///
+    /// Whatever the source fails with, unchanged.
+    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
+        Ok(0)
+    }
+
+    /// Fills up to `buf.len()` bytes and returns how many; returns 0 only at the end of the data.
+    ///
+    /// # Errors
+    ///
+    /// Whatever the source fails with, unchanged.
+    fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError>;
 }
 
 /// Pulls until `out` is full or the data ends; returns the count.

@@ -10,75 +10,11 @@ use crate::PdfError;
 /// Bits that index the table of short codes.
 const FAST: u32 = 9;
 
-/// The longest code (C.2).
-const LONGEST: u32 = 16;
-
 /// The last coefficient of a block.
 const LAST: usize = 63;
 
-/// How a scan codes its blocks.
-#[derive(Clone, Copy)]
-pub(super) enum Coding {
-    /// Bands of AC coefficients, high bits first (G.1.2.2): the first and the last coefficient, and the point
-    /// transform.
-    AcFirst([usize; 2], u32),
-    /// The next bit of a band (G.1.2.3): the first and the last coefficient, and the point transform.
-    AcRefine([usize; 2], u32),
-    /// DC coefficients, high bits first (G.1.2.1).
-    DcFirst(u32),
-    /// The next bit of the DC coefficients.
-    DcRefine(u32),
-    /// Whole blocks (F.2.2).
-    Sequential,
-}
-
-/// A component of a scan.
-pub(super) struct Part {
-    /// The AC code.
-    ac: Option<Rc<Table>>,
-    /// The frame's component.
-    component: usize,
-    /// The DC code.
-    dc: Option<Rc<Table>>,
-    /// The DC prediction.
-    predictor: i32,
-}
-
-/// One scan, read an MCU row at a time.
-pub(super) struct Scan<'data> {
-    /// The data.
-    bits: Bits<'data>,
-    /// The coding.
-    coding: Coding,
-    /// Damage that cost an interval.
-    damage: Option<PdfError>,
-    /// Whether the current interval's data was lost.
-    empty: bool,
-    /// The number of the restart marker due, 0 to 7.
-    expected: u8,
-    /// The restart interval, 0 for none.
-    interval: u32,
-    /// MCUs left before the next restart.
-    left: u32,
-    /// Intervals lost after the current one.
-    lost: u8,
-    /// The components.
-    parts: Vec<Part>,
-    /// The blocks left of an end-of-band run.
-    run: u32,
-}
-
-/// A Huffman code (Annex C).
-pub(super) struct Table {
-    /// Symbol and length of each short code by the bits that begin it, 0 for none.
-    fast: [u16; 512],
-    /// Per length, the end of its codes aligned to 16 bits.
-    limits: [u32; 16],
-    /// Per length, what turns a code into the index of its symbol.
-    offsets: [u32; 16],
-    /// The symbols by code.
-    symbols: Vec<u8>,
-}
+/// The longest code (C.2).
+const LONGEST: u32 = 16;
 
 /// The bits of entropy-coded data, up to a marker.
 struct Bits<'data> {
@@ -198,6 +134,34 @@ impl Bits<'_> {
     }
 }
 
+/// How a scan codes its blocks.
+#[derive(Clone, Copy)]
+pub(super) enum Coding {
+    /// Bands of AC coefficients, high bits first (G.1.2.2): the first and the last coefficient, and the point
+    /// transform.
+    AcFirst([usize; 2], u32),
+    /// The next bit of a band (G.1.2.3): the first and the last coefficient, and the point transform.
+    AcRefine([usize; 2], u32),
+    /// DC coefficients, high bits first (G.1.2.1).
+    DcFirst(u32),
+    /// The next bit of the DC coefficients.
+    DcRefine(u32),
+    /// Whole blocks (F.2.2).
+    Sequential,
+}
+
+/// A component of a scan.
+pub(super) struct Part {
+    /// The AC code.
+    ac: Option<Rc<Table>>,
+    /// The frame's component.
+    component: usize,
+    /// The DC code.
+    dc: Option<Rc<Table>>,
+    /// The DC prediction.
+    predictor: i32,
+}
+
 impl Part {
     /// The part of `component`, with its codes.
     pub(super) const fn new(
@@ -212,6 +176,30 @@ impl Part {
             predictor: 0,
         }
     }
+}
+
+/// One scan, read an MCU row at a time.
+pub(super) struct Scan<'data> {
+    /// The data.
+    bits: Bits<'data>,
+    /// The coding.
+    coding: Coding,
+    /// Damage that cost an interval.
+    damage: Option<PdfError>,
+    /// Whether the current interval's data was lost.
+    empty: bool,
+    /// The number of the restart marker due, 0 to 7.
+    expected: u8,
+    /// The restart interval, 0 for none.
+    interval: u32,
+    /// MCUs left before the next restart.
+    left: u32,
+    /// Intervals lost after the current one.
+    lost: u8,
+    /// The components.
+    parts: Vec<Part>,
+    /// The blocks left of an end-of-band run.
+    run: u32,
 }
 
 impl<'data> Scan<'data> {
@@ -349,6 +337,18 @@ impl<'data> Scan<'data> {
     pub(super) const fn take_damage(&mut self) -> Option<PdfError> {
         self.damage.take()
     }
+}
+
+/// A Huffman code (Annex C).
+pub(super) struct Table {
+    /// Symbol and length of each short code by the bits that begin it, 0 for none.
+    fast: [u16; 512],
+    /// Per length, the end of its codes aligned to 16 bits.
+    limits: [u32; 16],
+    /// Per length, what turns a code into the index of its symbol.
+    offsets: [u32; 16],
+    /// The symbols by code.
+    symbols: Vec<u8>,
 }
 
 impl Table {

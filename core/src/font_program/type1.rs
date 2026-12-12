@@ -11,11 +11,11 @@ use crate::syntax::{hex_value, is_regular, is_white_space};
 /// The key of a charstring (Type 1 Font Format, 7.2).
 const CHARSTRING_KEY: u16 = 4330;
 
-/// The bytes a subroutine takes in its map, its share of a node with it: about twice the entry.
-const ENTRY: usize = 2 * size_of::<(usize, Span)>();
-
 /// The key of the eexec part.
 const EEXEC_KEY: u16 = 55_665;
+
+/// The bytes a subroutine takes in its map, its share of a node with it: about twice the entry.
+const ENTRY: usize = 2 * size_of::<(usize, Span)>();
 
 /// Glyphs, and subroutines, of one program; `.notdef` may come on top.
 const MOST: usize = 0xFFFE;
@@ -32,42 +32,6 @@ pub(crate) struct Font {
     names: Names,
     /// The decrypted subroutines, by index.
     routines: BTreeMap<usize, Span>,
-}
-
-/// What the part before eexec gives.
-struct Header {
-    /// The predefined encoding.
-    base: Base,
-    /// Each code's name.
-    codes: Vec<Option<Span>>,
-    /// Whether the program lists its own codes.
-    listed: bool,
-    /// The `FontMatrix`.
-    matrix: [i64; 6],
-}
-
-/// What the eexec part gives.
-struct Private {
-    /// Each glyph's name and charstring.
-    glyphs: Vec<(Span, Span)>,
-    /// The subroutines, by index.
-    routines: BTreeMap<usize, Span>,
-    /// Bytes to drop from each charstring; negative means it is plain.
-    skip: i64,
-}
-
-/// Reads tokens of PostScript.
-struct Scanner {
-    /// The next unread byte.
-    at: usize,
-}
-
-/// A glyph's surroundings while its charstring runs.
-struct View<'font> {
-    /// The program's bytes.
-    bytes: &'font [u8],
-    /// The font.
-    font: &'font Font,
 }
 
 impl Font {
@@ -168,6 +132,18 @@ impl Font {
     }
 }
 
+/// What the part before eexec gives.
+struct Header {
+    /// The predefined encoding.
+    base: Base,
+    /// Each code's name.
+    codes: Vec<Option<Span>>,
+    /// Whether the program lists its own codes.
+    listed: bool,
+    /// The `FontMatrix`.
+    matrix: [i64; 6],
+}
+
 impl Header {
     /// Reads up to eexec; `None` without one.
     fn read(bytes: &[u8], scanner: &mut Scanner) -> Option<Self> {
@@ -244,6 +220,16 @@ impl Header {
     }
 }
 
+/// What the eexec part gives.
+struct Private {
+    /// Each glyph's name and charstring.
+    glyphs: Vec<(Span, Span)>,
+    /// The subroutines, by index.
+    routines: BTreeMap<usize, Span>,
+    /// Bytes to drop from each charstring; negative means it is plain.
+    skip: i64,
+}
+
 impl Private {
     /// Reads `lenIV`, `Subrs` and `CharStrings`, and decrypts each charstring in place.
     fn read(bytes: &mut [u8], scanner: &mut Scanner) -> Result<Self, Fault> {
@@ -315,6 +301,12 @@ impl Private {
     }
 }
 
+/// Reads tokens of PostScript.
+struct Scanner {
+    /// The next unread byte.
+    at: usize,
+}
+
 impl Scanner {
     /// Skips blanks and comments.
     fn skip(&mut self, bytes: &[u8]) {
@@ -373,6 +365,14 @@ impl Scanner {
             bytes.len(),
         ))
     }
+}
+
+/// A glyph's surroundings while its charstring runs.
+struct View<'font> {
+    /// The program's bytes.
+    bytes: &'font [u8],
+    /// The font.
+    font: &'font Font,
 }
 
 impl Source for View<'_> {

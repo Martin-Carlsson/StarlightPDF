@@ -11,27 +11,17 @@ use crate::pull::number;
 use crate::render::fixed::{quotient, saturated};
 use crate::writer::highest_first;
 
-/// Work of a glyph a program's reading lists.
-const GLYPH_WORK: u64 = 16;
-
 /// The bytes a program's fixed tables take, about.
 const BESIDE: u64 = 0x2000;
+
+/// Work of a glyph a program's reading lists.
+const GLYPH_WORK: u64 = 16;
 
 /// One, with 16 fraction bits.
 const ONE: i64 = 0x1_0000;
 
 /// The `FontMatrix` of a program that gives none: a thousandth.
 const THOUSANDTH: [i64; 6] = [4_294_967, 0, 0, 4_294_967, 0, 0];
-
-/// A program's format and what was read of it.
-enum Kind {
-    /// A bare CFF font.
-    Cff(cff::Font),
-    /// An sfnt, and its CFF table where that holds the glyphs.
-    Sfnt(truetype::Font, Option<cff::Font>),
-    /// A Type 1 font.
-    Type1(type1::Font),
-}
 
 /// Why a program or a glyph cannot be used.
 pub(crate) enum Fault {
@@ -41,15 +31,14 @@ pub(crate) enum Fault {
     Limit,
 }
 
-/// A character set of a `cmap` table.
-#[derive(Clone, Copy)]
-pub(crate) enum Table {
-    /// Macintosh Roman (1, 0).
-    MacRoman,
-    /// Windows symbol (3, 0).
-    Symbol,
-    /// Unicode.
-    Unicode,
+/// A program's format and what was read of it.
+enum Kind {
+    /// A bare CFF font.
+    Cff(cff::Font),
+    /// An sfnt, and its CFF table where that holds the glyphs.
+    Sfnt(truetype::Font, Option<cff::Font>),
+    /// A Type 1 font.
+    Type1(type1::Font),
 }
 
 /// Receives an outline, in font units with 16 fraction bits; quadratic curves arrive as cubics.
@@ -73,15 +62,6 @@ pub(crate) struct Program {
     bytes: Vec<u8>,
     /// What it is.
     kind: Kind,
-}
-
-/// Where a piece of a program lies.
-#[derive(Clone, Copy, Default)]
-pub(crate) struct Span {
-    /// Its first byte.
-    at: u32,
-    /// Its length.
-    length: u32,
 }
 
 impl Program {
@@ -234,6 +214,15 @@ impl Program {
     }
 }
 
+/// Where a piece of a program lies.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Span {
+    /// Its first byte.
+    at: u32,
+    /// Its length.
+    length: u32,
+}
+
 impl Span {
     /// The span of `length` bytes from `at`, cut at `end`.
     fn clipped(at: usize, length: usize, end: usize) -> Self {
@@ -259,6 +248,17 @@ impl Span {
     fn start(self) -> usize {
         size(self.at)
     }
+}
+
+/// A character set of a `cmap` table.
+#[derive(Clone, Copy)]
+pub(crate) enum Table {
+    /// Macintosh Roman (1, 0).
+    MacRoman,
+    /// Windows symbol (3, 0).
+    Symbol,
+    /// Unicode.
+    Unicode,
 }
 
 /// `value` saturated to what an outline carries.

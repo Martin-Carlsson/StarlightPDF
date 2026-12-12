@@ -352,26 +352,6 @@ pub struct PdfError {
     unended: bool,
 }
 
-impl Display for PdfError {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: {}", self.operation, self.message)
-    }
-}
-
-impl Error for PdfError {
-    fn cause(&self) -> Option<&dyn Error> {
-        None
-    }
-
-    fn description(&self) -> &str {
-        self.message.as_str()
-    }
-
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        None
-    }
-}
-
 impl PdfError {
     /// The stable code.
     #[must_use]
@@ -464,6 +444,26 @@ impl PdfError {
     }
 }
 
+impl Display for PdfError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.operation, self.message)
+    }
+}
+
+impl Error for PdfError {
+    fn cause(&self) -> Option<&dyn Error> {
+        None
+    }
+
+    fn description(&self) -> &str {
+        self.message.as_str()
+    }
+
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        None
+    }
+}
+
 /// A PDF version.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
@@ -502,13 +502,6 @@ pub const fn library_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
-/// Work units the calling thread has charged against work limits so far. For tests only; outside semver.
-#[cfg(feature = "work-count")]
-#[must_use]
-pub fn work_spent() -> u64 {
-    work::spent()
-}
-
 /// [`header_version`], failing as `operation`.
 fn parse_header(bytes: &[u8], operation: &'static str) -> Result<Version, PdfError> {
     match *bytes {
@@ -529,4 +522,11 @@ fn parse_header(bytes: &[u8], operation: &'static str) -> Result<Version, PdfErr
         }),
         _ => Err(PdfError::new(ErrorCode::InvalidHeader, operation)),
     }
+}
+
+/// Work units the calling thread has charged against work limits so far. For tests only; outside semver.
+#[cfg(feature = "work-count")]
+#[must_use]
+pub fn work_spent() -> u64 {
+    work::spent()
 }

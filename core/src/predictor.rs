@@ -5,17 +5,17 @@ use core::mem::swap;
 use crate::pull::Pull;
 use crate::{ErrorCode, PdfError};
 
-/// The error operation name.
-const OPERATION: &str = "predictor";
-
-/// The most pixels a row may hold.
-pub(crate) const MAX_COLUMNS: u64 = 0x1_0000;
+/// Bytes a row grows by as its data arrives.
+const GROWTH: usize = 4096;
 
 /// The most components a pixel may hold: a `DeviceN` space's most (ISO 32000-2:2020, Annex C).
 const MAX_COLORS: u64 = 32;
 
-/// Bytes a row grows by as its data arrives.
-const GROWTH: usize = 4096;
+/// The most pixels a row may hold.
+pub(crate) const MAX_COLUMNS: u64 = 0x1_0000;
+
+/// The error operation name.
+const OPERATION: &str = "predictor";
 
 /// Undoes a predictor.
 #[derive(Debug)]
