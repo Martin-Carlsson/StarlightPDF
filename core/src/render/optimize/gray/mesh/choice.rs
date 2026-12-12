@@ -226,7 +226,7 @@ fn refined(
 
 /// What [`Mesh::surveyed`] tells of `made` within the work `checks` has left; the default past a
 /// job's work; none where it cannot be read.
-pub(super) fn surveyed(
+fn surveyed(
     run: &Rewrite<'_>,
     made: &Mesh<'_>,
     checks: &Checks,

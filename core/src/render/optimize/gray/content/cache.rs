@@ -105,7 +105,7 @@ struct Scoped {
 /// What [`Recalled`] keeps, by what uses hold tell: at most [`RECALLED`] bytes beside one entry
 /// larger alone.
 #[derive(Default)]
-pub(super) struct Kept {
+struct Kept {
     /// The entry larger alone.
     large: Option<Box<Shelf>>,
     /// The others.

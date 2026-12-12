@@ -1,5 +1,6 @@
 //! Grey functions of one input fitted to greys within a tolerance: exponential, stitched straight
-//! pieces or samples, the fewest bytes written that hold (ISO 32000-2:2020, 7.10.2, 7.10.3, 7.10.4).
+//! pieces or samples, the fewest bytes written that hold (ISO 32000-2:2020, 7.10.2, 7.10.3,
+//! 7.10.4).
 
 use crate::PdfError;
 use crate::overlay::Object;
@@ -274,7 +275,7 @@ pub(super) fn lined(given: [Fixed; 2], greys: &[u16]) -> Option<Object> {
 
 /// The ends, among `knots`, of straight pieces from `start` to `end` within [`TOLERANCE`] of the
 /// knots they pass, each as long as it may be: the slopes those allow, as fractions, narrowed.
-pub(super) fn lines(knots: &[(u64, i64)], start: usize, end: usize) -> Vec<usize> {
+fn lines(knots: &[(u64, i64)], start: usize, end: usize) -> Vec<usize> {
     let mut ends = vec![start];
     let mut from = start;
     while let Some(&(origin, base)) = knots.get(from)
