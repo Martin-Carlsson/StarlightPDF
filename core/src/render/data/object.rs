@@ -10,14 +10,14 @@ use crate::render::job::{self, Job};
 use crate::store::OBJECT;
 use crate::{ErrorCode, PdfError};
 
-/// Work of each part of an object copied.
-const PART_WORK: u64 = 16;
-
 /// The most work of copying one object kept resolved.
 const KNOWN: u64 = 4096;
 
 /// The work of copying all that are kept.
 const KNOWN_ALL: u64 = 0x1_0000;
+
+/// Work of each part of an object copied.
+const PART_WORK: u64 = 16;
 
 /// A larger object resolved, while something holds it.
 struct Alive {
@@ -42,15 +42,6 @@ pub(crate) struct Known {
     size: u64,
     /// How many larger ones there are when those gone are next dropped.
     sweep: usize,
-}
-
-/// What copying an object takes.
-#[derive(Default)]
-struct Weight {
-    /// The bytes it holds.
-    bytes: u64,
-    /// The work.
-    work: u64,
 }
 
 impl Known {
@@ -98,6 +89,15 @@ impl Known {
     }
 }
 
+/// What copying an object takes.
+#[derive(Default)]
+struct Weight {
+    /// The bytes it holds.
+    bytes: u64,
+    /// The work.
+    work: u64,
+}
+
 impl Weight {
     /// Counts `count` bytes of a string, name or key.
     fn add(&mut self, count: usize) {
@@ -110,6 +110,31 @@ impl Weight {
     const fn part(&mut self) {
         self.bytes = self.bytes.saturating_add(OBJECT);
         self.work = self.work.saturating_add(PART_WORK);
+    }
+}
+
+/// `value` with the room of each of its parts cut to what it holds, as [`size`] counts it.
+pub(crate) fn compact(value: &mut Object) {
+    match *value {
+        Object::Array(ref mut items) => {
+            items.shrink_to_fit();
+            for item in items {
+                compact(item);
+            }
+        }
+        Object::Dictionary(ref mut entries) | Object::Stream(ref mut entries, _) => {
+            entries.shrink_to_fit();
+            for pair in entries {
+                pair.0.shrink_to_fit();
+                compact(&mut pair.1);
+            }
+        }
+        Object::Name(ref mut bytes) | Object::String(ref mut bytes) => bytes.shrink_to_fit(),
+        Object::Boolean(_)
+        | Object::Integer(_)
+        | Object::Null
+        | Object::Real(_)
+        | Object::Reference(_) => {}
     }
 }
 
@@ -139,15 +164,6 @@ pub(crate) fn followed(job: &Job<'_>, found: &Resolved) -> Result<Resolved, PdfE
     }
 }
 
-/// What refers to `id`.
-pub(crate) fn reference(id: ObjectId) -> Resolved {
-    Resolved {
-        bytes: OBJECT,
-        id: Some(id),
-        value: Rc::new(Object::Reference(id)),
-    }
-}
-
 /// `value`, reached by `id`, and the work of copying it, which is taken; a large one counts
 /// against the decoded limit while alive.
 fn held(job: &Job<'_>, value: Object, id: Option<ObjectId>) -> Result<(Resolved, u64), PdfError> {
@@ -166,6 +182,24 @@ fn held(job: &Job<'_>, value: Object, id: Option<ObjectId>) -> Result<(Resolved,
     Ok((found, weight.work))
 }
 
+/// `value`, reached by `id`, shared and counted as what is resolved is.
+pub(crate) fn made(
+    job: &Job<'_>,
+    value: Object,
+    id: Option<ObjectId>,
+) -> Result<Resolved, PdfError> {
+    held(job, value, id).map(|found| found.0)
+}
+
+/// What refers to `id`.
+pub(crate) fn reference(id: ObjectId) -> Resolved {
+    Resolved {
+        bytes: OBJECT,
+        id: Some(id),
+        value: Rc::new(Object::Reference(id)),
+    }
+}
+
 /// `value`, followed through references, which count as work; a direct one is checked against the
 /// decoded limit before it is copied.
 pub(crate) fn resolve(job: &Job<'_>, value: &Object) -> Result<Resolved, PdfError> {
@@ -174,72 +208,6 @@ pub(crate) fn resolve(job: &Job<'_>, value: &Object) -> Result<Resolved, PdfErro
     }
     job.fits(size(value))?;
     resolved(job, value.clone())
-}
-
-/// `value` with the room of each of its parts cut to what it holds, as [`size`] counts it.
-pub(crate) fn compact(value: &mut Object) {
-    match *value {
-        Object::Array(ref mut items) => {
-            items.shrink_to_fit();
-            for item in items {
-                compact(item);
-            }
-        }
-        Object::Dictionary(ref mut entries) | Object::Stream(ref mut entries, _) => {
-            entries.shrink_to_fit();
-            for pair in entries {
-                pair.0.shrink_to_fit();
-                compact(&mut pair.1);
-            }
-        }
-        Object::Name(ref mut bytes) | Object::String(ref mut bytes) => bytes.shrink_to_fit(),
-        Object::Boolean(_)
-        | Object::Integer(_)
-        | Object::Null
-        | Object::Real(_)
-        | Object::Reference(_) => {}
-    }
-}
-
-/// `value`, given directly, shared with what holds and counts it.
-pub(crate) fn sharing(value: Rc<Object>) -> Resolved {
-    Resolved {
-        bytes: size(&value),
-        id: None,
-        value,
-    }
-}
-
-/// About the bytes the dictionary `entries` holds, as [`size`] counts them.
-pub(crate) fn sized(entries: &Dictionary) -> u64 {
-    entries.iter().fold(OBJECT, |total, pair| {
-        total
-            .saturating_add(wide(pair.0.len()))
-            .saturating_add(size(&pair.1))
-    })
-}
-
-/// About the bytes `value` holds, as copying it counts them; a stream's bytes are shared, not
-/// copied.
-pub(crate) fn size(value: &Object) -> u64 {
-    // Allocated only for parts.
-    let (mut pending, mut next) = (Vec::new(), Some(value));
-    let mut total = 0_u64;
-    while let Some(item) = next.take().or_else(|| pending.pop()) {
-        total = total.saturating_add(OBJECT);
-        if let Some(parts) = items(item) {
-            pending.extend(parts);
-        } else if let Some(listed) = pairs(item) {
-            for pair in listed {
-                total = total.saturating_add(wide(pair.0.len()));
-                pending.push(&pair.1);
-            }
-        } else {
-            let own = name(item).or_else(|| text(item)).map_or(0, <[u8]>::len);
-            total = total.saturating_add(wide(own));
-        }
-    }
-    total
 }
 
 /// `value`, followed through references, which count as work.
@@ -267,6 +235,47 @@ pub(crate) fn resolved(job: &Job<'_>, value: Object) -> Result<Resolved, PdfErro
     let (found, work) = held(job, object, id)?;
     job.known.borrow_mut().keep(key, &found, work);
     Ok(found)
+}
+
+/// `value`, given directly, shared with what holds and counts it.
+pub(crate) fn sharing(value: Rc<Object>) -> Resolved {
+    Resolved {
+        bytes: size(&value),
+        id: None,
+        value,
+    }
+}
+
+/// About the bytes `value` holds, as copying it counts them; a stream's bytes are shared, not
+/// copied.
+pub(crate) fn size(value: &Object) -> u64 {
+    // Allocated only for parts.
+    let (mut pending, mut next) = (Vec::new(), Some(value));
+    let mut total = 0_u64;
+    while let Some(item) = next.take().or_else(|| pending.pop()) {
+        total = total.saturating_add(OBJECT);
+        if let Some(parts) = items(item) {
+            pending.extend(parts);
+        } else if let Some(listed) = pairs(item) {
+            for pair in listed {
+                total = total.saturating_add(wide(pair.0.len()));
+                pending.push(&pair.1);
+            }
+        } else {
+            let own = name(item).or_else(|| text(item)).map_or(0, <[u8]>::len);
+            total = total.saturating_add(wide(own));
+        }
+    }
+    total
+}
+
+/// About the bytes the dictionary `entries` holds, as [`size`] counts them.
+pub(crate) fn sized(entries: &Dictionary) -> u64 {
+    entries.iter().fold(OBJECT, |total, pair| {
+        total
+            .saturating_add(wide(pair.0.len()))
+            .saturating_add(size(&pair.1))
+    })
 }
 
 /// `value` again, the work and bytes of copying it added to `weight`; it nests as far as objects
@@ -306,13 +315,4 @@ fn weighed(value: Object, weight: &mut Weight) -> Object {
         | Object::Real(_)
         | Object::Reference(_)) => other,
     }
-}
-
-/// `value`, reached by `id`, shared and counted as what is resolved is.
-pub(crate) fn made(
-    job: &Job<'_>,
-    value: Object,
-    id: Option<ObjectId>,
-) -> Result<Resolved, PdfError> {
-    held(job, value, id).map(|found| found.0)
 }

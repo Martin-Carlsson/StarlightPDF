@@ -25,9 +25,6 @@ const DECODING: [&[u8]; 7] = [
     b"Length",
 ];
 
-/// The bytes one decoding stage left open holds: its window and buffers.
-const STAGE: u64 = 0xC000;
-
 /// Bytes counted for the bookkeeping of one stream held, beside its data.
 const ENTRY: usize = 64;
 
@@ -35,41 +32,30 @@ const ENTRY: usize = 64;
 /// measured first.
 const GROWN: u64 = 0x10_0000;
 
-/// Bytes read at a time.
-const STEP: usize = 4096;
-
 /// The most numbers of streams known to open as content.
 const OPENED: usize = 4096;
 
-/// A stream's data, which checks progress as it is read.
-struct Paced<'doc> {
-    /// Alive while the bytes its reader holds are counted.
-    _lent: Option<Rc<()>>,
-    /// The data.
-    data: Box<dyn Pull + 'doc>,
-    /// The progress.
-    pace: &'doc Pace<'doc>,
-}
+/// The bytes one decoding stage left open holds: its window and buffers.
+const STAGE: u64 = 0xC000;
 
-/// The start of a stream read ahead, then the rest of it.
-struct Resumed<'doc> {
-    /// Alive while what it holds is counted: its start and its decoding stages.
-    _lent: Option<Rc<()>>,
-    /// The start.
-    head: Held<Vec<u8>>,
-    /// The rest.
-    rest: Box<dyn Pull + 'doc>,
-}
+/// Bytes read at a time.
+const STEP: usize = 4096;
 
 /// Bytes shared apart from their count, so that what watches them does not keep them.
 pub(crate) struct Bytes(Vec<u8>);
 
-/// Bytes held in parts, each allocated once.
-pub(crate) struct Chunks {
-    /// The bytes held.
-    length: usize,
-    /// The parts.
-    parts: Vec<Vec<u8>>,
+impl AsRef<[u8]> for Bytes {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl Deref for Bytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
 }
 
 /// [`Chunks`] read in order.
@@ -82,44 +68,6 @@ pub(crate) struct Chunked {
     part: usize,
 }
 
-/// Data read to its end.
-enum Read {
-    /// Held, grown to at most [`GROWN`] bytes.
-    Grown(Vec<u8>),
-    /// Longer, measured: its size.
-    Measured(usize),
-}
-
-/// Opens data again from its start.
-pub(crate) type Reopen<'data> = dyn Fn() -> Result<Box<dyn Pull + 'data>, PdfError> + 'data;
-
-/// Small streams, decoded, by object number.
-#[derive(Default)]
-pub(crate) struct Streams {
-    /// Their data.
-    held: BTreeMap<u32, Rc<[u8]>>,
-    /// Streams of any size that opened as content.
-    opened: BTreeSet<u32>,
-    /// The bytes held.
-    size: usize,
-    /// Larger streams held whole for the passes after the first, kept while there is room; none
-    /// where there was no room.
-    whole: Yielding<BTreeMap<u32, Option<Rc<Bytes>>>>,
-}
-
-impl Streams {
-    /// Whether the stream `number` opened as content.
-    pub(crate) fn opened(&self, number: u32) -> bool {
-        self.opened.contains(&number)
-    }
-}
-
-impl AsRef<[u8]> for Bytes {
-    fn as_ref(&self) -> &[u8] {
-        &self.0
-    }
-}
-
 impl Chunked {
     /// Reads `chunks` from the first.
     pub(crate) const fn new(chunks: Rc<Chunks>) -> Self {
@@ -128,36 +76,6 @@ impl Chunked {
             chunks,
             part: 0,
         }
-    }
-}
-
-impl Chunks {
-    /// The bytes they take.
-    pub(crate) fn bytes(&self) -> u64 {
-        self.parts.iter().map(|part| wide(part.capacity())).fold(
-            wide(size_of_val(self.parts.as_slice())),
-            u64::saturating_add,
-        )
-    }
-
-    /// Them as one, shared and counted while alive.
-    pub(crate) fn joined(&self, job: &Job<'_>) -> Result<Rc<Bytes>, PdfError> {
-        job.fits(wide(self.length))?;
-        let mut all = allocate::room(self.length, OPERATION)?;
-        for part in &self.parts {
-            all.extend_from_slice(part);
-        }
-        let shared = Rc::new(Bytes(all));
-        job.lend(&shared, wide(self.length))?;
-        Ok(shared)
-    }
-}
-
-impl Deref for Bytes {
-    type Target = [u8];
-
-    fn deref(&self) -> &[u8] {
-        &self.0
     }
 }
 
@@ -185,6 +103,46 @@ impl Pull for Chunked {
     }
 }
 
+/// Bytes held in parts, each allocated once.
+pub(crate) struct Chunks {
+    /// The bytes held.
+    length: usize,
+    /// The parts.
+    parts: Vec<Vec<u8>>,
+}
+
+impl Chunks {
+    /// The bytes they take.
+    pub(crate) fn bytes(&self) -> u64 {
+        self.parts.iter().map(|part| wide(part.capacity())).fold(
+            wide(size_of_val(self.parts.as_slice())),
+            u64::saturating_add,
+        )
+    }
+
+    /// Them as one, shared and counted while alive.
+    pub(crate) fn joined(&self, job: &Job<'_>) -> Result<Rc<Bytes>, PdfError> {
+        job.fits(wide(self.length))?;
+        let mut all = allocate::room(self.length, OPERATION)?;
+        for part in &self.parts {
+            all.extend_from_slice(part);
+        }
+        let shared = Rc::new(Bytes(all));
+        job.lend(&shared, wide(self.length))?;
+        Ok(shared)
+    }
+}
+
+/// A stream's data, which checks progress as it is read.
+struct Paced<'doc> {
+    /// Alive while the bytes its reader holds are counted.
+    _lent: Option<Rc<()>>,
+    /// The data.
+    data: Box<dyn Pull + 'doc>,
+    /// The progress.
+    pace: &'doc Pace<'doc>,
+}
+
 impl Pull for Paced<'_> {
     fn pass(&mut self, count: u64) -> Result<u64, PdfError> {
         self.data.pass(count)
@@ -195,6 +153,27 @@ impl Pull for Paced<'_> {
         self.pace.check()?;
         Ok(count)
     }
+}
+
+/// Data read to its end.
+enum Read {
+    /// Held, grown to at most [`GROWN`] bytes.
+    Grown(Vec<u8>),
+    /// Longer, measured: its size.
+    Measured(usize),
+}
+
+/// Opens data again from its start.
+pub(crate) type Reopen<'data> = dyn Fn() -> Result<Box<dyn Pull + 'data>, PdfError> + 'data;
+
+/// The start of a stream read ahead, then the rest of it.
+struct Resumed<'doc> {
+    /// Alive while what it holds is counted: its start and its decoding stages.
+    _lent: Option<Rc<()>>,
+    /// The start.
+    head: Held<Vec<u8>>,
+    /// The rest.
+    rest: Box<dyn Pull + 'doc>,
 }
 
 impl Pull for Resumed<'_> {
@@ -210,17 +189,82 @@ impl Pull for Resumed<'_> {
     }
 }
 
-/// The data of `stream` as content, whose data must not end at an image filter, its bytes
-/// counted as work; a new reader at each call.
-pub(crate) fn content<'doc>(
-    job: &Job<'doc>,
-    stream: &Resolved,
-) -> Result<Box<dyn Pull + 'doc>, PdfError> {
-    let found = coded(job, stream)?;
-    if found.image.is_some() {
-        return Err(job.objects.malformed());
+/// Small streams, decoded, by object number.
+#[derive(Default)]
+pub(crate) struct Streams {
+    /// Their data.
+    held: BTreeMap<u32, Rc<[u8]>>,
+    /// Streams of any size that opened as content.
+    opened: BTreeSet<u32>,
+    /// The bytes held.
+    size: usize,
+    /// Larger streams held whole for the passes after the first, kept while there is room; none
+    /// where there was no room.
+    whole: Yielding<BTreeMap<u32, Option<Rc<Bytes>>>>,
+}
+
+impl Streams {
+    /// Whether the stream `number` opened as content.
+    pub(crate) fn opened(&self, number: u32) -> bool {
+        self.opened.contains(&number)
     }
-    Ok(found.data)
+}
+
+/// All of `data` after `spare` zeros, charged to the decoded limit; `again` opens it anew. More
+/// than `most` bytes fail as [`past`] tells.
+pub(crate) fn all(
+    job: &Job<'_>,
+    data: &mut dyn Pull,
+    again: &Reopen<'_>,
+    (most, spare): (u64, usize),
+) -> Result<Vec<u8>, PdfError> {
+    match read(job, data, (most, spare))? {
+        Read::Grown(mut bytes) => {
+            // Doubling left up to as much again unused: a copy of at most `GROWN` bytes.
+            bytes.shrink_to_fit();
+            Ok(bytes)
+        }
+        Read::Measured(size) => {
+            let mut found = allocate::room(size, OPERATION)?;
+            found.resize(size, 0);
+            filled(job, again, found.get_mut(spare..).unwrap_or_default())?;
+            Ok(found)
+        }
+    }
+}
+
+/// All of `data` in parts of at most [`GROWN`] bytes, read once, each part charged to the decoded
+/// limit beside those before; more than `most` bytes fail as [`past`] tells.
+pub(crate) fn chunked(job: &Job<'_>, data: &mut dyn Pull, most: u64) -> Result<Chunks, PdfError> {
+    let (first, ended) = gathered(job, data, most.min(GROWN), 0)?;
+    let (mut length, mut held) = (first.len(), wide(first.capacity()));
+    let mut parts = vec![first];
+    if ended {
+        return Ok(Chunks { length, parts });
+    }
+    if most <= GROWN {
+        return Err(past(job, most));
+    }
+    let size = usize::try_from(GROWN).map_err(|_error| job.limit())?;
+    loop {
+        job.fits(held.saturating_add(GROWN))?;
+        let mut part = allocate::room(size, OPERATION)?;
+        part.resize(size, 0);
+        let count = pull::fill(data, &mut part)?;
+        if count == 0 {
+            break;
+        }
+        part.truncate(count);
+        (length, held) = (length.saturating_add(count), held.saturating_add(GROWN));
+        if wide(length) > most {
+            return Err(past(job, most));
+        }
+        parts.push(part);
+        if count < size {
+            break;
+        }
+    }
+    Ok(Chunks { length, parts })
 }
 
 /// The data of `stream` up to an image filter, with that filter, its bytes counted as work; a
@@ -267,6 +311,28 @@ pub(crate) fn coded<'doc>(job: &Job<'doc>, stream: &Resolved) -> Result<Opened<'
     Ok(opened)
 }
 
+/// The data of `stream` as content, whose data must not end at an image filter, its bytes
+/// counted as work; a new reader at each call.
+pub(crate) fn content<'doc>(
+    job: &Job<'doc>,
+    stream: &Resolved,
+) -> Result<Box<dyn Pull + 'doc>, PdfError> {
+    let found = coded(job, stream)?;
+    if found.image.is_some() {
+        return Err(job.objects.malformed());
+    }
+    Ok(found.data)
+}
+
+/// Fills `room` from the start of the data `again` opens.
+fn filled(job: &Job<'_>, again: &Reopen<'_>, room: &mut [u8]) -> Result<(), PdfError> {
+    if pull::fill(&mut again()?, room)? < room.len() {
+        // It was longer when measured.
+        return Err(job.objects.malformed());
+    }
+    Ok(())
+}
+
 /// `data` after `spare` zeros, up to its end or one byte past `most`; whether it ended. The
 /// room doubles, each counted, so that what grows is copied, at most `most` bytes.
 fn gathered(
@@ -300,6 +366,59 @@ fn gathered(
         }
         bytes.extend_from_slice(scratch.get(..count).unwrap_or_default());
     }
+}
+
+/// The data of `stream`, held whole and lent for the render's later passes where it is over
+/// [`job::STREAM`] bytes and fits beside all else held and `beside` bytes more, so that each band
+/// reads it without decoding it again; read anew otherwise.
+pub(crate) fn kept<'doc>(
+    job: &Job<'doc>,
+    streams: &mut Streams,
+    stream: &Resolved,
+    beside: u64,
+) -> Result<Box<dyn Pull + 'doc>, PdfError> {
+    let Some(number) = stream.id.map(|id| id.number) else {
+        return open(job, streams, stream);
+    };
+    let known = streams.whole.entries().get(&number).cloned();
+    match known {
+        Some(Some(held)) => {
+            job.spend(wide(held.0.len()) >> 2_u32)?;
+            return Ok(Box::new(Held::new(held)));
+        }
+        Some(None) => return content(job, stream),
+        None => {}
+    }
+    let again = || content(job, stream);
+    let read = all(job, &mut again()?, &again, (job.objects.decoded_limit(), 0));
+    // Kept for the bands, given up when what comes later needs the room. Without room, or damaged,
+    // it is read anew in every pass, so that its user keeps what comes before the damage.
+    let kept = read.and_then(|bytes| {
+        let held = Rc::new(Bytes(bytes));
+        if wide(held.0.len()) <= job::STREAM {
+            return Ok(Err(held));
+        }
+        let size = wide(held.0.capacity().saturating_add(ENTRY));
+        job.fits(size.saturating_add(beside))?;
+        job.lend(&held, size)?;
+        Ok(Ok(held))
+    });
+    let entry = match kept {
+        // Small: read again is cheap, and recording it would cost as much.
+        Ok(Err(small)) => return Ok(Box::new(Held::new(small))),
+        Ok(Ok(held)) => Some(held),
+        // Damaged: read anew in each pass, as small data is, recording nothing.
+        Err(error) if error.code() == ErrorCode::Malformed => return content(job, stream),
+        Err(error) if error.code() == ErrorCode::LimitExceeded => None,
+        Err(error) => return Err(error),
+    };
+    streams.whole.offer(job);
+    let _none: Option<Option<Rc<Bytes>>> =
+        streams.whole.entries_mut().insert(number, entry.clone());
+    entry.map_or_else(
+        || content(job, stream),
+        |held| Ok(Box::new(Held::new(held))),
+    )
 }
 
 /// The decoded data of `stream`, its bytes counted as work; small streams are cached by object
@@ -365,155 +484,6 @@ pub(crate) fn open<'doc>(
     Ok(Box::new(Held::new(shared)))
 }
 
-/// A token lent for what a reader of `stream` left open holds: `head` bytes read ahead and a
-/// window and buffers for each of its filters.
-fn staged(job: &Job<'_>, stream: &Resolved, head: usize) -> Result<Option<Rc<()>>, PdfError> {
-    let filters = entry(job, &stream.value, b"Filter")?;
-    let count = items(&filters.value).map_or_else(
-        || usize::from(name(&filters.value).is_some()),
-        <[Object]>::len,
-    );
-    let bytes = wide(head).saturating_add(wide(count).saturating_mul(STAGE));
-    if bytes == 0 {
-        return Ok(None);
-    }
-    let token = Rc::new(());
-    job.lend(&token, bytes)?;
-    Ok(Some(token))
-}
-
-/// The data of `stream`, held whole and lent for the render's later passes where it is over
-/// [`job::STREAM`] bytes and fits beside all else held and `beside` bytes more, so that each band
-/// reads it without decoding it again; read anew otherwise.
-pub(crate) fn kept<'doc>(
-    job: &Job<'doc>,
-    streams: &mut Streams,
-    stream: &Resolved,
-    beside: u64,
-) -> Result<Box<dyn Pull + 'doc>, PdfError> {
-    let Some(number) = stream.id.map(|id| id.number) else {
-        return open(job, streams, stream);
-    };
-    let known = streams.whole.entries().get(&number).cloned();
-    match known {
-        Some(Some(held)) => {
-            job.spend(wide(held.0.len()) >> 2_u32)?;
-            return Ok(Box::new(Held::new(held)));
-        }
-        Some(None) => return content(job, stream),
-        None => {}
-    }
-    let again = || content(job, stream);
-    let read = all(job, &mut again()?, &again, (job.objects.decoded_limit(), 0));
-    // Kept for the bands, given up when what comes later needs the room. Without room, or damaged,
-    // it is read anew in every pass, so that its user keeps what comes before the damage.
-    let kept = read.and_then(|bytes| {
-        let held = Rc::new(Bytes(bytes));
-        if wide(held.0.len()) <= job::STREAM {
-            return Ok(Err(held));
-        }
-        let size = wide(held.0.capacity().saturating_add(ENTRY));
-        job.fits(size.saturating_add(beside))?;
-        job.lend(&held, size)?;
-        Ok(Ok(held))
-    });
-    let entry = match kept {
-        // Small: read again is cheap, and recording it would cost as much.
-        Ok(Err(small)) => return Ok(Box::new(Held::new(small))),
-        Ok(Ok(held)) => Some(held),
-        // Damaged: read anew in each pass, as small data is, recording nothing.
-        Err(error) if error.code() == ErrorCode::Malformed => return content(job, stream),
-        Err(error) if error.code() == ErrorCode::LimitExceeded => None,
-        Err(error) => return Err(error),
-    };
-    streams.whole.offer(job);
-    let _none: Option<Option<Rc<Bytes>>> =
-        streams.whole.entries_mut().insert(number, entry.clone());
-    entry.map_or_else(
-        || content(job, stream),
-        |held| Ok(Box::new(Held::new(held))),
-    )
-}
-
-/// At most `most` bytes of `stream`'s data up to an image filter, charged to the decoded limit,
-/// and whether that is all.
-pub(crate) fn start(
-    job: &Job<'_>,
-    stream: &Resolved,
-    most: u64,
-) -> Result<(Vec<u8>, bool), PdfError> {
-    let (mut bytes, ended) = gathered(job, &mut coded(job, stream)?.data, most, 0)?;
-    bytes.truncate(usize::try_from(most).unwrap_or(usize::MAX));
-    bytes.shrink_to_fit();
-    Ok((bytes, ended))
-}
-
-/// All of `data` after `spare` zeros, charged to the decoded limit; `again` opens it anew. More
-/// than `most` bytes fail as [`past`] tells.
-pub(crate) fn all(
-    job: &Job<'_>,
-    data: &mut dyn Pull,
-    again: &Reopen<'_>,
-    (most, spare): (u64, usize),
-) -> Result<Vec<u8>, PdfError> {
-    match read(job, data, (most, spare))? {
-        Read::Grown(mut bytes) => {
-            // Doubling left up to as much again unused: a copy of at most `GROWN` bytes.
-            bytes.shrink_to_fit();
-            Ok(bytes)
-        }
-        Read::Measured(size) => {
-            let mut found = allocate::room(size, OPERATION)?;
-            found.resize(size, 0);
-            filled(job, again, found.get_mut(spare..).unwrap_or_default())?;
-            Ok(found)
-        }
-    }
-}
-
-/// All of `data` in parts of at most [`GROWN`] bytes, read once, each part charged to the decoded
-/// limit beside those before; more than `most` bytes fail as [`past`] tells.
-pub(crate) fn chunked(job: &Job<'_>, data: &mut dyn Pull, most: u64) -> Result<Chunks, PdfError> {
-    let (first, ended) = gathered(job, data, most.min(GROWN), 0)?;
-    let (mut length, mut held) = (first.len(), wide(first.capacity()));
-    let mut parts = vec![first];
-    if ended {
-        return Ok(Chunks { length, parts });
-    }
-    if most <= GROWN {
-        return Err(past(job, most));
-    }
-    let size = usize::try_from(GROWN).map_err(|_error| job.limit())?;
-    loop {
-        job.fits(held.saturating_add(GROWN))?;
-        let mut part = allocate::room(size, OPERATION)?;
-        part.resize(size, 0);
-        let count = pull::fill(data, &mut part)?;
-        if count == 0 {
-            break;
-        }
-        part.truncate(count);
-        (length, held) = (length.saturating_add(count), held.saturating_add(GROWN));
-        if wide(length) > most {
-            return Err(past(job, most));
-        }
-        parts.push(part);
-        if count < size {
-            break;
-        }
-    }
-    Ok(Chunks { length, parts })
-}
-
-/// Fills `room` from the start of the data `again` opens.
-fn filled(job: &Job<'_>, again: &Reopen<'_>, room: &mut [u8]) -> Result<(), PdfError> {
-    if pull::fill(&mut again()?, room)? < room.len() {
-        // It was longer when measured.
-        return Err(job.objects.malformed());
-    }
-    Ok(())
-}
-
 /// The error of data longer than `most` bytes: [`ErrorCode::LimitExceeded`], or below the decoded
 /// limit, where `most` is a cap of this implementation, [`Job::capped`]'s.
 fn past(job: &Job<'_>, most: u64) -> PdfError {
@@ -566,6 +536,36 @@ pub(crate) fn shared(
     let found = Rc::new(Bytes(all(job, data, again, (most, 0))?));
     job.lend(&found, wide(found.0.capacity()))?;
     Ok(found)
+}
+
+/// A token lent for what a reader of `stream` left open holds: `head` bytes read ahead and a
+/// window and buffers for each of its filters.
+fn staged(job: &Job<'_>, stream: &Resolved, head: usize) -> Result<Option<Rc<()>>, PdfError> {
+    let filters = entry(job, &stream.value, b"Filter")?;
+    let count = items(&filters.value).map_or_else(
+        || usize::from(name(&filters.value).is_some()),
+        <[Object]>::len,
+    );
+    let bytes = wide(head).saturating_add(wide(count).saturating_mul(STAGE));
+    if bytes == 0 {
+        return Ok(None);
+    }
+    let token = Rc::new(());
+    job.lend(&token, bytes)?;
+    Ok(Some(token))
+}
+
+/// At most `most` bytes of `stream`'s data up to an image filter, charged to the decoded limit,
+/// and whether that is all.
+pub(crate) fn start(
+    job: &Job<'_>,
+    stream: &Resolved,
+    most: u64,
+) -> Result<(Vec<u8>, bool), PdfError> {
+    let (mut bytes, ended) = gathered(job, &mut coded(job, stream)?.data, most, 0)?;
+    bytes.truncate(usize::try_from(most).unwrap_or(usize::MAX));
+    bytes.shrink_to_fit();
+    Ok((bytes, ended))
 }
 
 /// All of `stream`'s data up to an image filter after `spare` zeros, for what needs random

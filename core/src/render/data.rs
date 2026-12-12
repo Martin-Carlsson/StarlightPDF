@@ -110,6 +110,16 @@ pub(crate) fn array(
     Ok(found)
 }
 
+/// The value of `key` of `owner`, resolved; null when missing.
+pub(crate) fn entry(job: &Job<'_>, owner: &Object, key: &[u8]) -> Result<Resolved, PdfError> {
+    let listed = pairs(owner).map_or(&[][..], Vec::as_slice);
+    job.spend(wide(listed.len()))?;
+    listed
+        .iter()
+        .find(|pair| pair.0 == key)
+        .map_or_else(|| resolved(job, Object::Null), |pair| resolve(job, &pair.1))
+}
+
 /// The items of `value` when it is an array, borrowed.
 pub(crate) fn items(value: &Object) -> Option<&[Object]> {
     match *value {
@@ -126,6 +136,11 @@ pub(crate) fn items(value: &Object) -> Option<&[Object]> {
     }
 }
 
+/// The matrix `key` of `owner`; the identity when missing.
+pub(crate) fn matrix(job: &Job<'_>, owner: &Object, key: &[u8]) -> Result<Matrix, PdfError> {
+    Ok(numbers(job, owner, key)?.map_or_else(Matrix::identity, |terms| Matrix { terms }))
+}
+
 /// The name `value` is, borrowed.
 pub(crate) fn name(value: &Object) -> Option<&[u8]> {
     match *value {
@@ -140,61 +155,6 @@ pub(crate) fn name(value: &Object) -> Option<&[u8]> {
         | Object::Stream(..)
         | Object::String(_) => None,
     }
-}
-
-/// The string `value` is, borrowed.
-pub(crate) fn text(value: &Object) -> Option<&[u8]> {
-    match *value {
-        Object::String(ref bytes) => Some(bytes),
-        Object::Array(_)
-        | Object::Boolean(_)
-        | Object::Dictionary(_)
-        | Object::Integer(_)
-        | Object::Name(_)
-        | Object::Null
-        | Object::Real(_)
-        | Object::Reference(_)
-        | Object::Stream(..) => None,
-    }
-}
-
-/// The value of `key` of `owner` as it is stored, unresolved; null when missing.
-pub(crate) fn stored<'owner>(owner: &'owner Object, key: &[u8]) -> &'owner Object {
-    let listed = pairs(owner).map_or(&[][..], Vec::as_slice);
-    listed
-        .iter()
-        .find(|pair| pair.0 == key)
-        .map_or(&NULL, |pair| &pair.1)
-}
-
-/// The entries of `value` when it is a dictionary or stream, borrowed.
-pub(crate) const fn pairs(value: &Object) -> Option<&Dictionary> {
-    match *value {
-        Object::Dictionary(ref listed) | Object::Stream(ref listed, _) => Some(listed),
-        Object::Array(_)
-        | Object::Boolean(_)
-        | Object::Integer(_)
-        | Object::Name(_)
-        | Object::Null
-        | Object::Real(_)
-        | Object::Reference(_)
-        | Object::String(_) => None,
-    }
-}
-
-/// The value of `key` of `owner`, resolved; null when missing.
-pub(crate) fn entry(job: &Job<'_>, owner: &Object, key: &[u8]) -> Result<Resolved, PdfError> {
-    let listed = pairs(owner).map_or(&[][..], Vec::as_slice);
-    job.spend(wide(listed.len()))?;
-    listed
-        .iter()
-        .find(|pair| pair.0 == key)
-        .map_or_else(|| resolved(job, Object::Null), |pair| resolve(job, &pair.1))
-}
-
-/// The matrix `key` of `owner`; the identity when missing.
-pub(crate) fn matrix(job: &Job<'_>, owner: &Object, key: &[u8]) -> Result<Matrix, PdfError> {
-    Ok(numbers(job, owner, key)?.map_or_else(Matrix::identity, |terms| Matrix { terms }))
 }
 
 /// The `COUNT` numbers of the array `key` of `owner`; `None` when null.
@@ -216,6 +176,46 @@ pub(crate) fn numbers<const COUNT: usize>(
             .ok_or_else(|| job.objects.malformed())?;
     }
     Ok(Some(found))
+}
+
+/// The entries of `value` when it is a dictionary or stream, borrowed.
+pub(crate) const fn pairs(value: &Object) -> Option<&Dictionary> {
+    match *value {
+        Object::Dictionary(ref listed) | Object::Stream(ref listed, _) => Some(listed),
+        Object::Array(_)
+        | Object::Boolean(_)
+        | Object::Integer(_)
+        | Object::Name(_)
+        | Object::Null
+        | Object::Real(_)
+        | Object::Reference(_)
+        | Object::String(_) => None,
+    }
+}
+
+/// The value of `key` of `owner` as it is stored, unresolved; null when missing.
+pub(crate) fn stored<'owner>(owner: &'owner Object, key: &[u8]) -> &'owner Object {
+    let listed = pairs(owner).map_or(&[][..], Vec::as_slice);
+    listed
+        .iter()
+        .find(|pair| pair.0 == key)
+        .map_or(&NULL, |pair| &pair.1)
+}
+
+/// The string `value` is, borrowed.
+pub(crate) fn text(value: &Object) -> Option<&[u8]> {
+    match *value {
+        Object::String(ref bytes) => Some(bytes),
+        Object::Array(_)
+        | Object::Boolean(_)
+        | Object::Dictionary(_)
+        | Object::Integer(_)
+        | Object::Name(_)
+        | Object::Null
+        | Object::Real(_)
+        | Object::Reference(_)
+        | Object::Stream(..) => None,
+    }
 }
 
 /// A count of bytes as the decoded limit counts them.
