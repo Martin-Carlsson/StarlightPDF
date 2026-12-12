@@ -101,6 +101,10 @@ impl Cmap {
 
     /// The predefined `CMap` `name`, its bundled program read with `cache`; `None` when it is
     /// not known (9.7.5.2).
+    ///
+    /// # Errors
+    ///
+    /// As [`Reading::all`] on the bundled program: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when it does not fit or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
     pub(super) fn named(
         job: &Job<'_>,
         cache: &mut Cache,
@@ -129,6 +133,10 @@ impl Cmap {
 
     /// The CID and the length of the code that starts `bytes` (9.7.6.2, 9.7.6.3); `None` when it
     /// is cut short.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
     pub(super) fn next(
         &self,
         job: &Job<'_>,
@@ -175,6 +183,10 @@ impl Cmap {
     }
 
     /// The `CMap` in `stream`; `None` when it uses one not known.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or, under strict, a damaged `CMap` or one without a codespace, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Io`](crate::ErrorCode::Io) when the file cannot be read, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
     pub(super) fn read(run: &mut Run<'_, '_>, stream: &Resolved) -> Result<Option<Self>, PdfError> {
         let Some(mut cmap) = Self::used(run, stream, 0)? else {
             return Ok(None);
@@ -191,6 +203,10 @@ impl Cmap {
     }
 
     /// The `CMap` in `stream` over those it uses, `depth` down.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) under strict past [`DEPTH`] levels of `UseCMap`; [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or, under strict, a damaged `CMap`, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Io`](crate::ErrorCode::Io) when the file cannot be read, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
     fn used(run: &mut Run<'_, '_>, stream: &Resolved, depth: u8) -> Result<Option<Self>, PdfError> {
         let job = run.job;
         let owner = stream.value();
@@ -319,6 +335,10 @@ struct Reading {
 
 impl Reading {
     /// Reads the program in `input` to its end, the `CMaps` it uses read with `cache`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for damaged syntax or, under strict, a malformed range, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`, and the errors of `input`.
     fn all(&mut self, job: &Job<'_>, cache: &mut Cache, input: Feeder<'_>) -> Result<(), PdfError> {
         let mut reader = Reader::new(input, 0, OPERATION);
         reader.set_content();
@@ -357,6 +377,10 @@ impl Reading {
 
     /// Counts one range more and takes its work; fails unless two map entries more fit beside
     /// all that is held, as a range may split another.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) under strict past [`RANGES`] ranges, else [`ErrorCode::Malformed`](crate::ErrorCode::Malformed); [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) also when they do not fit or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
     fn counted(&mut self, job: &Job<'_>) -> Result<(), PdfError> {
         self.cmap.count = self.cmap.count.saturating_add(1);
         if self.cmap.count > RANGES {
@@ -368,6 +392,10 @@ impl Reading {
 
     /// Takes the keyword that starts with `word`, after `name`, the `CMaps` it uses read with
     /// `cache`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Reading::used`] for `usecmap`: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) under strict past the ranges kept, else [`ErrorCode::Malformed`](crate::ErrorCode::Malformed); [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) also when they do not fit or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
     fn keyword(
         &mut self,
         job: &Job<'_>,
@@ -406,6 +434,10 @@ impl Reading {
     }
 
     /// Takes the CID `value` of the codes before it.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) under strict for a malformed range, else as [`Reading::counted`]: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) under strict past [`RANGES`] ranges, else [`ErrorCode::Malformed`](crate::ErrorCode::Malformed); [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) also when they do not fit or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
     fn number(&mut self, job: &Job<'_>, value: i64) -> Result<(), PdfError> {
         if !matches!(self.section, Section::Cid | Section::Missing) {
             return Ok(());
@@ -430,6 +462,10 @@ impl Reading {
     }
 
     /// Takes the code `bytes`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) under strict for a malformed range; [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) under strict past [`SPACES`] codespace ranges, else [`ErrorCode::Malformed`](crate::ErrorCode::Malformed); [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) also when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
     fn string(&mut self, job: &Job<'_>, bytes: &[u8]) -> Result<(), PdfError> {
         if self.section == Section::Other {
             return Ok(());
@@ -463,6 +499,10 @@ impl Reading {
 
     /// Uses the predefined `CMap` `name`, read with `cache`: takes its codespace and ranges
     /// (9.7.5.3).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) under strict past [`SPACES`] codespace ranges or [`RANGES`] ranges, else [`ErrorCode::Malformed`](crate::ErrorCode::Malformed); [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) also when they do not fit or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
     fn used(
         &mut self,
         job: &Job<'_>,

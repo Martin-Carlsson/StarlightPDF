@@ -124,6 +124,10 @@ impl Font {
 
     /// Descent and ascent, in text space units of size 1: the descriptor's, else its `FontBBox`'s
     /// bottom and top, in thousandths; drawing does not read them (9.8.1).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an unknown filter of an object stream, [`ErrorCode::Io`] when the file cannot be read, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`] as `Job::spend`.
     pub(crate) fn extent(&self, job: &Job<'_>) -> Result<[Fixed; 2], PdfError> {
         if let Some(found) = self.tables.extent.get() {
             return Ok(found);
@@ -189,6 +193,10 @@ impl Font {
     }
 
     /// What the code that starts `bytes` is; `None` when it is cut short.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] when the work runs out, [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`] as `Job::spend`.
     pub(crate) fn next(&self, job: &Job<'_>, bytes: &[u8]) -> Result<Option<Code>, PdfError> {
         if let Some(composite) = self.tables.composite.as_ref() {
             return composite.code(job, bytes);
@@ -218,6 +226,10 @@ impl Font {
     }
 
     /// The outline of the glyph `code` selects and its map to text space; none marks nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] under strict for a glyph name not resolved or a broken glyph; [`ErrorCode::LimitExceeded`] under strict for a glyph past this implementation's limits, or when the work runs out; [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`] as `Job::spend`.
     pub(crate) fn outline(
         &self,
         job: &Job<'_>,
@@ -251,6 +263,10 @@ impl Font {
     }
 
     /// Reads what [`Font::extent`] gives.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an unknown filter of an object stream, [`ErrorCode::Io`] when the file cannot be read, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`] as `Job::spend`.
     fn read_extent(&self, job: &Job<'_>) -> Result<[Fixed; 2], PdfError> {
         let Some(given) = self.tables.descriptor.as_ref() else {
             let [_, bottom, _, top] = self.tables.bbox.unwrap_or_default();
@@ -387,6 +403,10 @@ impl Traced {
     }
 
     /// Draws it into `path` under `matrix`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past the work or decoded limit, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`] as `Job::spend`.
     pub(super) fn draw(
         &self,
         job: &Job<'_>,
@@ -461,6 +481,10 @@ enum Verb {
 
 /// The `FontBBox` of `owner`; none where absent or malformed, which drawing does not need, so
 /// it is not warned of (9.6.4, 9.8.1).
+///
+/// # Errors
+///
+/// [`ErrorCode::Unsupported`] for an unknown filter of an object stream, [`ErrorCode::Io`] when the file cannot be read, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`] as `Job::spend`.
 pub(super) fn bounds(job: &Job<'_>, owner: &Object) -> Result<Option<[Fixed; 4]>, PdfError> {
     match data::numbers(job, owner, b"FontBBox") {
         Err(error) if error.code() == ErrorCode::Malformed => Ok(None),
@@ -469,6 +493,10 @@ pub(super) fn bounds(job: &Job<'_>, owner: &Object) -> Result<Option<[Fixed; 4]>
 }
 
 /// The program's stream the descriptor of `owner` lists, and whether as Type 1's.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an unknown filter of an object stream, [`ErrorCode::Io`] when the file cannot be read, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`] as `Job::spend`.
 fn file(job: &Job<'_>, owner: &Object) -> Result<Option<(Resolved, bool)>, PdfError> {
     let descriptor = data::entry(job, owner, b"FontDescriptor")?;
     for key in [b"FontFile".as_slice(), b"FontFile2", b"FontFile3"] {
@@ -481,12 +509,20 @@ fn file(job: &Job<'_>, owner: &Object) -> Result<Option<(Resolved, bool)>, PdfEr
 }
 
 /// Takes the work of looking up the names of 256 codes, at eight bytes scanned a unit.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] when the work runs out, [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`] as `Job::spend`.
 pub(super) fn looked_up(job: &Job<'_>) -> Result<(), PdfError> {
     let scanned = u64::try_from(encoding::SCANNED).unwrap_or(u64::MAX);
     job.spend(scanned.saturating_mul(256) >> 3_u32)
 }
 
 /// What the font `owner` gives, its program, and whether that can be found again.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged font or, under strict, a deviation, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Io`] when the file cannot be read, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`] as `Job::spend`.
 fn made(
     run: &mut Run<'_, '_>,
     owner: &Object,

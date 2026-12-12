@@ -44,6 +44,10 @@ pub(crate) struct Cache {
 
 impl Cache {
     /// The predefined `CMap` `name`, read once a render; none when it is not known (9.7.5.2).
+    ///
+    /// # Errors
+    ///
+    /// As [`Cmap::named`]: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when it does not fit or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
     pub(in crate::render::text) fn cmap(
         &mut self,
         job: &Job<'_>,
@@ -71,6 +75,10 @@ impl Cache {
     }
 
     /// The fallback face `face`, read once a render; none when it cannot be used.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the face does not fit or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`; under strict, those of [`parsed`] for a face that cannot be used.
     pub(super) fn face(
         &mut self,
         job: &Job<'_>,
@@ -96,6 +104,10 @@ impl Cache {
 
     /// The program in `file`, a stream or a reference to it; one that cannot be used is a
     /// warning and none.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or, under strict, program, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Io`](crate::ErrorCode::Io) when the file cannot be read, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
     pub(super) fn program(
         &mut self,
         job: &Job<'_>,
@@ -123,6 +135,10 @@ impl Cache {
     }
 
     /// The outline of `glyph` in `embedded`; a broken one is a warning and empty.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) under strict for an outline past this implementation's limits, [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) under strict for a broken one; [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) also when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
     pub(super) fn traced(
         &mut self,
         job: &Job<'_>,
@@ -243,6 +259,10 @@ impl<T> Default for Kept<T> {
 type Source = Result<u32, Face>;
 
 /// The font `font` (9.6, 9.7).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged font or one that is no dictionary or, under strict, a deviation, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Io`](crate::ErrorCode::Io) when the file cannot be read, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
 pub(in crate::render::text) fn load(
     run: &mut Run<'_, '_>,
     font: &Resolved,
@@ -299,6 +319,10 @@ fn most(job: &Job<'_>) -> u64 {
 
 /// The program in `bytes`, from `source`, and the bytes it holds; one that cannot be used is a
 /// warning and none.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) under strict for a program past this implementation's limits, [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) under strict for one that cannot be used; [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) also when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
 fn parsed(
     job: &Job<'_>,
     source: Option<Source>,

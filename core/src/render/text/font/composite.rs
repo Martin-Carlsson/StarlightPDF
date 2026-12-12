@@ -37,6 +37,10 @@ pub(super) struct Composite {
 
 impl Composite {
     /// What the code that starts `bytes` is; `None` when it is cut short.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
     pub(super) fn code(&self, job: &Job<'_>, bytes: &[u8]) -> Result<Option<Code>, PdfError> {
         let Some(cmap) = self.cmap.as_ref() else {
             return Ok(None);
@@ -79,6 +83,10 @@ impl Composite {
     }
 
     /// The Type 0 font `owner` and its `CIDFont`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged font or, under strict, a deviation, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Io`](crate::ErrorCode::Io) when the file cannot be read, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
     pub(super) fn read(
         run: &mut Run<'_, '_>,
         owner: &Object,
@@ -157,6 +165,10 @@ impl Composite {
 
 /// The ranges of `W` or `W2` of `owner`, `COUNT` numbers to a CID, counted beside `held`
 /// bytes (9.7.4.3).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) under strict for malformed widths, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter of an object stream, [`ErrorCode::Io`](crate::ErrorCode::Io) when the file cannot be read, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
 fn spans<const COUNT: usize>(
     job: &Job<'_>,
     (owner, key): (&Object, &[u8]),
@@ -169,6 +181,10 @@ fn spans<const COUNT: usize>(
 }
 
 /// Fills `ranges` from `key` of `owner` up to what is malformed.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or malformed widths, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter of an object stream, [`ErrorCode::Io`](crate::ErrorCode::Io) when the file cannot be read, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
 fn spread<const COUNT: usize>(
     job: &Job<'_>,
     (owner, key): (&Object, &[u8]),

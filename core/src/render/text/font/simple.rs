@@ -69,6 +69,10 @@ impl Encoding {
     }
 
     /// The encoding of the font `owner`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or, under strict, an unknown or malformed encoding; [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) under strict past [`DIFFERENCES`] items; [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter of an object stream, [`ErrorCode::Io`](crate::ErrorCode::Io) when the file cannot be read, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
     pub(in crate::render::text) fn read(job: &Job<'_>, owner: &Object) -> Result<Self, PdfError> {
         let listed = data::entry(job, owner, b"Encoding")?;
         let mut encoding = Self {
@@ -109,6 +113,10 @@ impl Encoding {
     }
 
     /// Takes the `Differences` (9.6.5.1).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) under strict for malformed `Differences`; [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
     fn take(&mut self, job: &Job<'_>, items: &[Resolved]) -> Result<(), PdfError> {
         if items.is_empty() {
             return Ok(());
@@ -215,6 +223,10 @@ impl Standard {
 }
 
 /// The `Flags` of `descriptor`, 0 where absent (9.8.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or, under strict, `Flags` that are no integer, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter of an object stream, [`ErrorCode::Io`](crate::ErrorCode::Io) when the file cannot be read, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
 fn flags(job: &Job<'_>, descriptor: &Object) -> Result<i64, PdfError> {
     let listed = data::entry(job, descriptor, b"Flags")?;
     match *listed.value() {
@@ -284,6 +296,10 @@ fn glyphs(program: &Program, encoding: &Encoding, symbolic: Option<bool>) -> Vec
 
 /// Each code's advance: the width in `standard` of the names `program` gives the glyph `glyphs`
 /// gives it; none where they have no width, or more than one (9.6.2.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
 fn metered(
     job: &Job<'_>,
     program: &Program,
@@ -318,6 +334,10 @@ fn metered(
 }
 
 /// The `MissingWidth` of the descriptor of `owner`, 0 without one (9.8.1).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter of an object stream, [`ErrorCode::Io`](crate::ErrorCode::Io) when the file cannot be read, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
 pub(super) fn missing(job: &Job<'_>, owner: &Object) -> Result<Fixed, PdfError> {
     let descriptor = data::entry(job, owner, b"FontDescriptor")?;
     let found = data::entry(job, descriptor.value(), b"MissingWidth")?;
@@ -360,6 +380,10 @@ fn resolves(encoding: &Encoding, code: u8) -> bool {
 
 /// Takes a simple font's widths and glyphs from `embedded`, its program; gives the program
 /// its glyphs are drawn from, which for one not embedded is a fallback face.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or, under strict, a deviation in the font, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter of an object stream, [`ErrorCode::Io`](crate::ErrorCode::Io) when the file cannot be read, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
 pub(super) fn simple(
     run: &mut Run<'_, '_>,
     owner: &Object,
@@ -449,8 +473,13 @@ pub(super) fn simple(
 }
 
 /// Takes the glyphs of a simple font not embedded, `name` of `descriptor`, and the metrics
-/// `standard`, from a fallback face where its advances are known; its codes named by its
-/// encoding, else the built-in one (9.6.5.2, 9.8.2). Gives the face.
+/// `standard`, from a fallback face where its advances are known.
+///
+/// Its codes are named by its encoding, else the built-in one (9.6.5.2, 9.8.2). Gives the face.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or, under strict, a deviation, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter of an object stream, [`ErrorCode::Io`](crate::ErrorCode::Io) when the file cannot be read, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
 fn substituted(
     run: &mut Run<'_, '_>,
     (name, descriptor): (&[u8], &Object),
@@ -524,6 +553,10 @@ fn untagged(name: &[u8]) -> &[u8] {
 /// Each code's width from `Widths` and `FirstChar`, `fallback` outside them, none where an entry
 /// is no number; none without `Widths` or an integral `FirstChar`, or where `Widths` is malformed
 /// (9.6.2.1).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or, under strict, malformed `Widths` or `FirstChar`, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter of an object stream, [`ErrorCode::Io`](crate::ErrorCode::Io) when the file cannot be read, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
 pub(super) fn widths(
     job: &Job<'_>,
     owner: &Object,
