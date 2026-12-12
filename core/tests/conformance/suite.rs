@@ -1,0 +1,52 @@
+//! A test per suite file.
+
+use super::run_file;
+
+/// A test per suite file, named for it, `boundary.tsv` by `boundary_tsv`, so that libtest runs them in parallel, and
+/// `TESTS`, their names.
+macro_rules! suites {
+    ($($test:ident),+ $(,)?) => {
+        /// The name of the test of each suite file.
+        pub(super) const TESTS: &[&str] = &[$(stringify!($test)),+];
+
+        $(
+            #[doc = concat!("Every case of the suite file `", stringify!($test), "` names passes.")]
+            ///
+            /// # Errors
+            ///
+            /// If the suite file cannot be read, has no case to run, or a case fails or disagrees with another.
+            #[test]
+            fn $test() -> Result<(), String> {
+                run_file(stringify!($test))
+            }
+        )+
+    };
+}
+
+suites!(
+    boundary_tsv,
+    catalog_tsv,
+    close_tsv,
+    create_tsv,
+    draw_image_tsv,
+    dropped_warnings_tsv,
+    encryption_tsv,
+    has_changes_tsv,
+    header_version_tsv,
+    image_tsv,
+    info_tsv,
+    insert_blank_page_tsv,
+    object_tsv,
+    open_tsv,
+    page_count_tsv,
+    page_id_tsv,
+    page_tsv,
+    redact_tsv,
+    render_tsv,
+    rotation_tsv,
+    save_tsv,
+    split_tsv,
+    stream_data_tsv,
+    version_tsv,
+    warnings_tsv,
+);

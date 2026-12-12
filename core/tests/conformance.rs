@@ -14,6 +14,8 @@ mod redact;
 mod render;
 #[path = "conformance/sfnt.rs"]
 mod sfnt;
+#[path = "conformance/suite.rs"]
+mod suite;
 
 use alloc::collections::BTreeSet;
 use alloc::sync::Arc;
@@ -50,29 +52,6 @@ use starlightpdf::progress::Progress;
 use starlightpdf::rendering::ColorSpace;
 use starlightpdf::security::{Cipher, Permission};
 use starlightpdf::{ErrorCode, PdfError, Version};
-
-/// A test per suite file, named for it, `boundary.tsv` by `boundary_tsv`, so that libtest runs them in parallel, and
-/// `tests`, their names.
-macro_rules! suites {
-    ($($test:ident),+ $(,)?) => {
-        /// The name of the test of each suite file.
-        const fn tests() -> &'static [&'static str] {
-            &[$(stringify!($test)),+]
-        }
-
-        $(
-            #[doc = concat!("Every case of the suite file `", stringify!($test), "` names passes.")]
-            ///
-            /// # Errors
-            ///
-            /// If the suite file cannot be read, has no case to run, or a case fails or disagrees with another.
-            #[test]
-            fn $test() -> Result<(), String> {
-                run_file(stringify!($test))
-            }
-        )+
-    };
-}
 
 /// Each `box=` value's boundary.
 const BOXES: [(&str, Boundary); 5] = [
@@ -808,7 +787,7 @@ fn every_gray_file_has_saved_render_case() -> Result<(), String> {
 #[test]
 fn every_suite_file_has_its_test() -> Result<(), String> {
     let found: Vec<String> = suites()?.into_iter().map(|pair| pair.0).collect();
-    let mut listed: Vec<String> = tests().iter().map(|test| suite_name(test)).collect();
+    let mut listed: Vec<String> = suite::TESTS.iter().map(|test| suite_name(test)).collect();
     listed.sort_unstable();
     if found == listed {
         Ok(())
@@ -887,7 +866,7 @@ fn filter_names_a_suite_file() -> Result<(), String> {
         Some(case)
             if !case
                 .rsplit_once(':')
-                .is_some_and(|pair| tests().iter().any(|test| suite_name(test) == pair.0)) =>
+                .is_some_and(|pair| suite::TESTS.iter().any(|test| suite_name(test) == pair.0)) =>
         {
             Err(format!("no case matches {case}"))
         }
@@ -1996,34 +1975,6 @@ fn run_file(own: &str) -> Result<(), String> {
     let text = fs::read_to_string(&file).map_err(|err| format!("{file}: {err}"))?;
     run(&[(name.as_str(), &text)], only.as_deref())
 }
-
-suites!(
-    boundary_tsv,
-    catalog_tsv,
-    close_tsv,
-    create_tsv,
-    draw_image_tsv,
-    dropped_warnings_tsv,
-    encryption_tsv,
-    has_changes_tsv,
-    header_version_tsv,
-    image_tsv,
-    info_tsv,
-    insert_blank_page_tsv,
-    object_tsv,
-    open_tsv,
-    page_count_tsv,
-    page_id_tsv,
-    page_tsv,
-    redact_tsv,
-    render_tsv,
-    rotation_tsv,
-    save_tsv,
-    split_tsv,
-    stream_data_tsv,
-    version_tsv,
-    warnings_tsv,
-);
 
 /// Saves `document` to memory with `options`, letting `cancel` progress calls through when given.
 ///
