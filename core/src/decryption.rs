@@ -7,6 +7,7 @@ use crate::crypto::aes::Aes;
 use crate::crypto::md5::Md5;
 use crate::crypto::rc4::Rc4;
 use crate::crypto::sha2::{sha256, sha384, sha512};
+use crate::metadata::pdf_doc;
 use crate::objects::ObjectId;
 use crate::pull::Pull;
 use crate::security::{Cipher, Encryption, Permission};
@@ -28,51 +29,6 @@ const PAD: [u8; 32] = [
 
 /// Bytes of a revision 5 or 6 password used (ISO 32000-2:2020, 7.6.4.3.3).
 const PASSWORD_LIMIT: usize = 127;
-
-/// The characters of `PDFDocEncoding` codes 0x18 to 0x1F and 0x80 to 0xA0 other than Latin-1's
-/// (ISO 32000-2:2020, Annex D, Table D.2).
-pub(crate) const PDF_DOC: [(char, u8); 40] = [
-    ('\u{2D8}', 0x18),
-    ('\u{2C7}', 0x19),
-    ('\u{2C6}', 0x1A),
-    ('\u{2D9}', 0x1B),
-    ('\u{2DD}', 0x1C),
-    ('\u{2DB}', 0x1D),
-    ('\u{2DA}', 0x1E),
-    ('\u{2DC}', 0x1F),
-    ('\u{2022}', 0x80),
-    ('\u{2020}', 0x81),
-    ('\u{2021}', 0x82),
-    ('\u{2026}', 0x83),
-    ('\u{2014}', 0x84),
-    ('\u{2013}', 0x85),
-    ('\u{192}', 0x86),
-    ('\u{2044}', 0x87),
-    ('\u{2039}', 0x88),
-    ('\u{203A}', 0x89),
-    ('\u{2212}', 0x8A),
-    ('\u{2030}', 0x8B),
-    ('\u{201E}', 0x8C),
-    ('\u{201C}', 0x8D),
-    ('\u{201D}', 0x8E),
-    ('\u{2018}', 0x8F),
-    ('\u{2019}', 0x90),
-    ('\u{201A}', 0x91),
-    ('\u{2122}', 0x92),
-    ('\u{FB01}', 0x93),
-    ('\u{FB02}', 0x94),
-    ('\u{141}', 0x95),
-    ('\u{152}', 0x96),
-    ('\u{160}', 0x97),
-    ('\u{178}', 0x98),
-    ('\u{17D}', 0x99),
-    ('\u{131}', 0x9A),
-    ('\u{142}', 0x9B),
-    ('\u{153}', 0x9C),
-    ('\u{161}', 0x9D),
-    ('\u{17E}', 0x9E),
-    ('\u{20AC}', 0xA0),
-];
 
 /// The permissions, in declaration order.
 const PERMISSIONS: [Permission; 7] = [
@@ -848,22 +804,6 @@ fn padded(password: &[u8]) -> [u8; 32] {
         *slot = *byte;
     }
     out
-}
-
-/// `password` in `PDFDocEncoding`; none if a character has no code (ISO 32000-2:2020, Annex D).
-pub(crate) fn pdf_doc(password: &str) -> Option<Vec<u8>> {
-    password
-        .chars()
-        .map(|character| match u32::from(character) {
-            code @ (0x09 | 0x0A | 0x0D | 0x20..=0x7E | 0xA1..=0xAC | 0xAE..=0xFF) => {
-                u8::try_from(code).ok()
-            }
-            _ => PDF_DOC
-                .iter()
-                .find(|&&(found, _)| found == character)
-                .map(|&(_, byte)| byte),
-        })
-        .collect()
 }
 
 /// The file encryption key `wrapped` (`OE` or `UE`) holds, decrypted with `key` by AES-256-CBC
