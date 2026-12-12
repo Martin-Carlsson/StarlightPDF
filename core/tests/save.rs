@@ -5,6 +5,8 @@ extern crate alloc;
 
 #[path = "support/pdf.rs"]
 pub mod pdf;
+#[path = "support/syntax.rs"]
+mod syntax;
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::sync::Arc;
@@ -477,55 +479,9 @@ impl Lexer<'_> {
 
     /// A literal string's bytes, after its `(` (7.3.4.2).
     fn literal(&mut self) -> Vec<u8> {
-        let mut out = Vec::new();
-        let mut depth = 0_u32;
-        while let Some(byte) = self.byte() {
-            self.bump();
-            match byte {
-                b'\\' => {
-                    let Some(escaped) = self.byte() else { break };
-                    self.bump();
-                    match escaped {
-                        b'n' => out.push(b'\n'),
-                        b'r' => out.push(b'\r'),
-                        b't' => out.push(b'\t'),
-                        b'b' => out.push(8),
-                        b'f' => out.push(12),
-                        b'0'..=b'7' => {
-                            let mut code = u32::from(escaped.wrapping_sub(b'0'));
-                            for _ in 0..2_u8 {
-                                let Some(digit @ b'0'..=b'7') = self.byte() else {
-                                    break;
-                                };
-                                self.bump();
-                                code = code
-                                    .wrapping_mul(8)
-                                    .wrapping_add(u32::from(digit.wrapping_sub(b'0')));
-                            }
-                            out.push(u8::try_from(code & 0xFF).unwrap_or_default());
-                        }
-                        b'\r' => {
-                            if self.byte() == Some(b'\n') {
-                                self.bump();
-                            }
-                        }
-                        b'\n' => {}
-                        other => out.push(other),
-                    }
-                }
-                b')' if depth == 0 => break,
-                b')' => {
-                    depth = depth.saturating_sub(1);
-                    out.push(byte);
-                }
-                b'(' => {
-                    depth = depth.saturating_add(1);
-                    out.push(byte);
-                }
-                other => out.push(other),
-            }
-        }
-        out
+        let (string, rest) = syntax::literal(self.bytes.get(self.at..).unwrap_or_default());
+        self.at = self.bytes.len().saturating_sub(rest.len());
+        string
     }
 
     /// A name's bytes, after its `/` (7.3.5).

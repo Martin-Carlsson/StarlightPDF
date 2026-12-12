@@ -10,6 +10,8 @@ mod file;
 #[path = "../../core/tests/conformance/inflate.rs"]
 mod inflate;
 mod policy;
+#[path = "../../core/tests/support/syntax.rs"]
+mod syntax;
 
 use alloc::sync::Arc;
 
@@ -114,34 +116,17 @@ fn strings(bytes: &[u8]) -> Vec<Vec<u8>> {
     let mut rest = bytes;
     while let Some((&first, tail)) = rest.split_first() {
         rest = match first {
-            b'(' => literal(tail, &mut found),
+            b'(' => {
+                let (string, after) = syntax::literal(tail);
+                found.push(string);
+                after
+            }
             b'<' if tail.first() == Some(&b'<') => tail.get(1..).unwrap_or_default(),
             b'<' => hex(tail, &mut found),
             _ => tail,
         };
     }
     found
-}
-
-/// Pushes the literal string whose `(` precedes `rest` to `found` and returns what follows it.
-fn literal<'data>(mut rest: &'data [u8], found: &mut Vec<Vec<u8>>) -> &'data [u8] {
-    let mut string = Vec::new();
-    let mut depth = 0_usize;
-    while let Some((&byte, tail)) = rest.split_first() {
-        rest = tail;
-        match byte {
-            b')' if depth == 0 => break,
-            b'\\' => rest = escaped(rest, &mut string),
-            b'(' => depth = depth.saturating_add(1),
-            b')' => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-        if byte != b'\\' {
-            string.push(byte);
-        }
-    }
-    found.push(string);
-    rest
 }
 
 /// Pushes the hex string whose `<` precedes `rest` to `found` and returns what follows it.
@@ -165,38 +150,6 @@ fn hex<'data>(mut rest: &'data [u8], found: &mut Vec<Vec<u8>>) -> &'data [u8] {
             .collect(),
     );
     rest
-}
-
-/// Pushes to `string` what the escape at the start of `rest` stands for and returns what follows it.
-fn escaped<'data>(rest: &'data [u8], string: &mut Vec<u8>) -> &'data [u8] {
-    let Some((&byte, after)) = rest.split_first() else {
-        return rest;
-    };
-    let octal = rest
-        .iter()
-        .take(3)
-        .take_while(|digit| matches!(digit, b'0'..=b'7'))
-        .count();
-    if octal > 0 {
-        let (digits, tail) = rest.split_at(octal);
-        string.push(
-            digits
-                .iter()
-                .fold(0_u8, |sum, &digit| sum.wrapping_shl(3) | (digit & 7)),
-        );
-        return tail;
-    }
-    match byte {
-        b'n' => string.push(b'\n'),
-        b'r' => string.push(b'\r'),
-        b't' => string.push(b'\t'),
-        b'b' => string.push(8),
-        b'f' => string.push(12),
-        b'\r' => return after.strip_prefix(b"\n").unwrap_or(after),
-        b'\n' => {}
-        other => string.push(other),
-    }
-    after
 }
 
 /// Where `needle` first occurs in `bytes` at or after `from`.
