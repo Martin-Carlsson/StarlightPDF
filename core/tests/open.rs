@@ -3,14 +3,19 @@
 extern crate alloc;
 
 use alloc::sync::Arc;
+use core::error::Error;
 use core::sync::atomic::{AtomicUsize, Ordering};
+use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::PathBuf;
 
 use starlightpdf::arrange::InsertBlankPageOptions;
-use starlightpdf::document::{CreateOptions, Document, OpenOptions};
+use starlightpdf::document::{CreateOptions, Document, OpenOptions, PageOptions};
 use starlightpdf::drawing::DrawImageOptions;
-use starlightpdf::input::{FileSourceOptions, ReadAt, ReadAtSourceOptions, Source};
+use starlightpdf::input::{
+    BytesSourceOptions, FileSourceOptions, ReadAt, ReadAtSourceOptions, Source,
+};
+use starlightpdf::page::{Boundary, BoundaryOptions, Rect};
 use starlightpdf::{ErrorCode, PdfError};
 
 /// The corpus directory of header files.
@@ -26,8 +31,14 @@ const HEADER: &[u8] = b"%PDF-2.0\n";
 /// its first and last 4 KiB: each of those ends served at most twice. A rebuild reads it all.
 const SERVED_BOUND: usize = 0x4000;
 
+/// Most bytes `Trickle` serves per read.
+const TRICKLE: usize = 7;
+
 /// An error's code and I/O cause.
 type Failure = (ErrorCode, Option<ErrorKind>);
+
+/// Each page's media and crop boxes.
+type Boxes = Vec<[Rect; 2]>;
 
 /// Fails every read.
 struct Failing;
@@ -40,6 +51,14 @@ struct Header {
     size: usize,
     /// The last bytes.
     tail: Vec<u8>,
+}
+
+/// `bytes`, at most `TRICKLE` per read, reporting `extra` bytes past them.
+struct Trickle {
+    /// The data.
+    bytes: Vec<u8>,
+    /// Bytes reported past the data.
+    extra: u64,
 }
 
 impl ReadAt for Failing {
@@ -70,6 +89,29 @@ impl ReadAt for Header {
 
     fn size(&self) -> io::Result<u64> {
         u64::try_from(self.size).map_err(io::Error::other)
+    }
+}
+
+impl ReadAt for Trickle {
+    fn read_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<usize> {
+        let rest = usize::try_from(offset)
+            .ok()
+            .and_then(|start| self.bytes.get(start..))
+            .unwrap_or_default();
+        let count = rest.len().min(buffer.len()).min(TRICKLE);
+        buffer
+            .iter_mut()
+            .zip(rest)
+            .take(count)
+            .for_each(|(byte, served)| *byte = *served);
+        Ok(count)
+    }
+
+    fn size(&self) -> io::Result<u64> {
+        u64::try_from(self.bytes.len())
+            .map_err(io::Error::other)?
+            .checked_add(self.extra)
+            .ok_or_else(|| io::Error::other("size"))
     }
 }
 
@@ -123,6 +165,57 @@ fn open(made: Result<Source, PdfError>) -> Result<Result<(), Failure>, Failure> 
                 .map(drop)
                 .map_err(|error| (error.code(), error.io_cause()))
         })
+}
+
+/// Each page's media and crop boxes in `source`; the code of a failure.
+fn boxes(source: &Source) -> Result<Boxes, ErrorCode> {
+    let boxed = || -> Result<Boxes, PdfError> {
+        let document = Document::open(source, None, &OpenOptions::default())?;
+        let mut all = Vec::new();
+        for index in 0..document.page_count()? {
+            let mut chosen = PageOptions::default();
+            chosen.index = index;
+            let page = document.page(&chosen)?;
+            let [mut media, crop] = [BoundaryOptions::default(); 2];
+            media.kind = Boundary::Media;
+            all.push([page.boundary(&media)?, page.boundary(&crop)?]);
+        }
+        Ok(all)
+    };
+    boxed().map_err(|error| error.code())
+}
+
+/// The boxes of `pages/nested-tree.pdf` from its bytes, and through `Trickle` reporting `extra`
+/// bytes past them.
+fn trickled(extra: u64) -> Result<[Result<Boxes, ErrorCode>; 2], Box<dyn Error>> {
+    let bytes = fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../tests/corpus/pages/nested-tree.pdf"
+    ))?;
+    let mut whole = BytesSourceOptions::default();
+    whole.bytes = Arc::new(bytes.clone());
+    let read_at: Arc<dyn ReadAt> = Arc::new(Trickle { bytes, extra });
+    Ok([
+        boxes(&Source::from_bytes(&whole)?),
+        boxes(&Source::from_read_at(
+            &read_at,
+            &ReadAtSourceOptions::default(),
+        )?),
+    ])
+}
+
+/// A `ReadAt` may serve fewer bytes than asked (`ReadAt::read_at`): reads in pieces give the
+/// same pages as one, also where the size claims 1 KiB more, as of a file cut after it was
+/// measured: the data is intact, so repair (ISO 32000-2:2020, 7.5.4) finds every object.
+#[test]
+fn short_reads_give_the_same_pages() {
+    for extra in [0, 1024] {
+        let found = trickled(extra).map_err(|error| error.to_string());
+        assert!(
+            matches!(&found, Ok([Ok(whole), Ok(pieces)]) if !whole.is_empty() && whole == pieces),
+            "{extra} bytes past the data: {found:?}"
+        );
+    }
 }
 
 #[test]

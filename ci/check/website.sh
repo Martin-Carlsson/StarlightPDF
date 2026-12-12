@@ -1,15 +1,12 @@
 #!/bin/sh
+# os: linux
 set -eu
 cd "$(dirname "$0")/../.."
-command -v wasm-bindgen >/dev/null 2>&1 || [ -x "${CARGO_HOME:-${HOME}/.cargo}/bin/wasm-bindgen" ] || {
-  echo 'wasm-bindgen is missing: run sh ci/setup.sh website' >&2
-  exit 1
-}
-node -e 'if (parseInt(process.versions.node, 10) < 24) process.exit(1)' || {
-  echo 'Node.js 24 or newer not found' >&2
-  exit 1
-}
-sh ci/wasm-package.sh target/website
+# shellcheck source=ci/lib.sh
+. ci/lib.sh
+need wasm-bindgen website
+need_node_24
+sh ci/wasm-package.sh target/website without-rendering
 cd website
 # pnpm (MIT): installs the website's packages; blocks install scripts.
 npx --offline -y pnpm@12.23.0 install --frozen-lockfile --offline

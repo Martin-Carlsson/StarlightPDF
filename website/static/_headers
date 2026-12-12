@@ -1,0 +1,8 @@
+/*
+  Content-Security-Policy: frame-ancestors 'self'
+  Referrer-Policy: no-referrer
+  Strict-Transport-Security: max-age=31536000
+  X-Content-Type-Options: nosniff
+
+/_app/immutable/*
+  Cache-Control: public, max-age=31536000, immutable

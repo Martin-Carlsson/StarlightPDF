@@ -29,6 +29,16 @@ annotate_bytes	tests/corpus/redact/annotations-direct.pdf	index=0	delete=0,1	Not
 annotate_file	tests/corpus/redact/annotations-direct.pdf	index=0	delete=0,1	Note 40,20,10,10
 annotate_bytes	tests/corpus/redact/annotations-direct.pdf	index=0	delete=0,0	StaleHandle
 annotate_file	tests/corpus/redact/annotations-direct.pdf	index=0	delete=0,0	StaleHandle
+# A popup and a form field's widget are not deleted on their own: their parent or field names them (12.5.6.14,
+#   12.7.4.1)
+annotate_bytes	tests/corpus/redact/annotations.pdf	index=0	delete=2	InvalidArgument
+annotate_file	tests/corpus/redact/annotations.pdf	index=0	delete=3	InvalidArgument
+# 7.7.3.4: a note on a page turned by a Parent written directly is listed as on the turned page
+annotate_bytes	tests/corpus/pages/parent-direct.pdf	index=0	Note 20,10,20,20
+annotate_file	tests/corpus/pages/parent-direct.pdf	index=0	Note 20,10,20,20
+# 14.11.2: a UserUnit so large that a displayed point is no unit counts as 1
+annotate_bytes	tests/corpus/pages/user-unit-huge.pdf	index=0	Note 10,60,20,20
+annotate_file	tests/corpus/pages/user-unit-huge.pdf	index=0	Note 10,60,20,20
 # A mark needs a positive size or quadrilaterals of 8 finite numbers each, each with an area, and a valid colour.
 annotate_bytes	tests/corpus/redact/no-marks.pdf	index=0	kind=Redact	x=10	y=20	width=0	height=30	InvalidArgument
 annotate_bytes	tests/corpus/redact/no-marks.pdf	index=0	kind=Redact	x=10	y=20	width=-5	height=30	InvalidArgument
@@ -79,6 +89,11 @@ redact_bytes	tests/corpus/redact/text-type3.pdf	marks=0@15,65,90,10;0@105,125,90
 redact_bytes	tests/corpus/redact/text-type3-width.pdf	read=text	bytes=4e454152474f4e45	absent
 redact_file	tests/corpus/redact/text-type3-width.pdf	read=text	bytes=4e454152474f4e45	absent
 redact_bytes	tests/corpus/redact/text-type3-width.pdf	read=text	bytes=4641524b455054	present
+# Two fonts sharing a glyph procedure each run it with their own resources: the second's reaches 20 em (9.6.4).
+redact_bytes	tests/corpus/redact/text-type3-shared.pdf	marks=0@215,95,45,15	read=text	bytes=534543524554	absent
+# One without resources, shown in another's glyph procedure, runs with that font's: there it reaches 20 em, under the mark,
+#   so the text showing it fails (9.6.4).
+redact_bytes	tests/corpus/redact/text-type3-nested.pdf	marks=0@215,95,45,15	read=ok	Unsupported
 # Text that clips, all of it under the mark, leaves the clip empty (9.3.6).
 redact_bytes	tests/corpus/redact/text-clip.pdf	marks=0@5,85,110,20	read=pixels	index=0	same
 redact_file	tests/corpus/redact/text-clip.pdf	marks=0@5,85,110,20	read=pixels	index=0	same
@@ -96,6 +111,9 @@ redact_bytes	tests/corpus/redact/text-show-malformed.pdf	marks=0@15,38,80,25;1@1
 # An operator that cannot be read, and an XObject neither image nor form, which no reader draws, go from a redacted page (7.8.2, 8.8).
 redact_bytes	tests/corpus/redact/operator-malformed.pdf	read=text	bytes=4f50455241544f52534543524554	absent
 redact_file	tests/corpus/redact/operator-malformed.pdf	read=text	bytes=4f50455241544f52534543524554	absent
+# An operation with a malformed operand, which the renderer passes over, goes from a redacted page; what follows it stays (7.8.2).
+redact_bytes	tests/corpus/redact/operand-malformed.pdf	read=text	bytes=4f504552414e44534543524554	absent
+redact_bytes	tests/corpus/redact/operand-malformed.pdf	read=pixels	index=0	except=40,40,60,60	same
 redact_bytes	tests/corpus/redact/xobject-untyped.pdf	read=text	bytes=554e5459504544534543524554	absent
 redact_file	tests/corpus/redact/xobject-untyped.pdf	read=text	bytes=554e5459504544534543524554	absent
 # A stroked glyph reaches half the line width past its box (9.3.6).
@@ -147,6 +165,11 @@ redact_bytes	tests/corpus/redact/content-replaced.pdf	marks=0@10,50,40,40;1@10,5
 redact_file	tests/corpus/redact/content-replaced.pdf	marks=0@10,50,40,40;1@10,50,40,40	read=text	bytes=504945434553454352455431	absent
 redact_bytes	tests/corpus/redact/content-replaced.pdf	marks=0@10,50,40,40;1@10,50,40,40	read=text	bytes=534841524544434f4e54454e5431	present
 redact_bytes	tests/corpus/redact/content-replaced.pdf	marks=0@10,50,40,40;1@10,50,40,40	read=pixels	index=2	same
+# So is what describes a redacted page, or a form or image a mark copies: private data, metadata, associated files, OPI,
+#   a reference XObject's target and point data; and the associated files of marked content and structure elements a mark
+#   touches (8.10.4, 14.3.2, 14.5, 14.11.7, 14.13).
+redact_bytes	tests/corpus/redact/private-data.pdf	marks=0@60,0,140,200	read=ok	ok
+redact_file	tests/corpus/redact/private-data.pdf	marks=0@60,0,140,200	read=painted	index=0	images=1 inline=0
 # An operator split between content streams is changed whole; the streams no mark changes stay (7.8.2).
 redact_bytes	tests/corpus/redact/content-split.pdf	marks=0@10,50,40,40	read=points	index=0	0
 redact_file	tests/corpus/redact/content-split.pdf	marks=0@10,50,40,40	read=points	index=0	0
@@ -368,6 +391,13 @@ redact_file	tests/corpus/redact/mark-rect.pdf	read=annotations	index=0	none
 redact_bytes	tests/corpus/redact/mark-quads.pdf	read=render	index=0	200x200 15,95=ffffff 95,95=000000 95,135=ffffff
 redact_bytes	tests/corpus/redact/mark-quads.pdf	read=annotations	index=0	none
 redact_bytes	tests/corpus/redact/rotated.pdf	marks=0@75,45,20,100@00ff00	read=render	index=0	160x200 85,95=00ff00 125,55=000000 30,30=ffffff
+# A mark's overlay appearance takes the place of its IC, its origin at the lower-left corner of Rect (12.5.6.23).
+redact_bytes	tests/corpus/redact/mark-overlay.pdf	read=render	index=0	200x200 100,125=0000ff 55,145=0000ff 45,145=ffffff 100,95=ffffff 70,130=0000ff
+# One that would draw what a mark removed fails (12.5.6.23).
+redact_bytes	tests/corpus/redact/mark-overlay-original.pdf	read=ok	Unsupported
+# One whose resources name what a mark removed, but whose content draws none of it, does not.
+redact_bytes	tests/corpus/redact/mark-overlay-shared.pdf	read=render	index=0	200x200 40,80=0000ff 100,100=ffffff
+redact_bytes	tests/corpus/redact/mark-overlay-shared.pdf	read=text	bytes=494d414745534543524554	absent
 # Marked content left open, here of a hidden layer, is closed before the fill (14.6, 8.11.3).
 redact_bytes	tests/corpus/redact/marked-open.pdf	marks=0@50,50,100,100@ff0000	read=render	index=0	200x200 100,100=ff0000
 redact_file	tests/corpus/redact/marked-open.pdf	marks=0@50,50,100,100@ff0000	read=render	index=0	200x200 100,100=ff0000
@@ -430,6 +460,25 @@ redact_bytes	tests/corpus/redact/standard-afm-widths.pdf	marks=0@15,101,81,29	st
 redact_bytes	tests/corpus/redact/fallback-not-embedded.pdf	marks=0@15,90,60,30	read=text	bytes=534543524554	absent
 redact_bytes	tests/corpus/redact/fallback-not-embedded.pdf	marks=0@15,90,60,30	read=text	bytes=4b454550	present
 redact_bytes	tests/corpus/redact/fallback-without-widths.pdf	marks=0@15,90,60,30	read=ok	Unsupported
+# As do malformed Widths, and an embedded or Type 3 font without them, whose glyphs other readers place by the program
+#   (9.6.2.1, 9.6.4); an embedded standard font without them advances by its own widths: Helvetica's A is 667 (9.6.2.2).
+redact_bytes	tests/corpus/redact/text-widths-malformed.pdf	marks=0@58,90,70,30	read=ok	Unsupported
+redact_bytes	tests/corpus/redact/text-widths-absent.pdf	marks=0@58,90,70,30	read=ok	Unsupported
+redact_bytes	tests/corpus/redact/text-type3-widths-absent.pdf	marks=0@58,90,70,30	read=ok	Unsupported
+redact_bytes	tests/corpus/redact/text-widths-standard.pdf	marks=0@50,90,50,30	read=text	bytes=534543524554	absent
+redact_bytes	tests/corpus/redact/text-widths-standard.pdf	marks=0@50,90,50,30	read=text	bytes=4b454550	present
+# By the glyph its program selects, here by its own encoding: W, 944; a code whose glyph has no standard width fails (9.6.2.2,
+#   9.6.5.2).
+redact_bytes	tests/corpus/redact/standard-built-in.pdf	marks=0@58,90,70,30	read=text	bytes=4b45455053	absent
+redact_bytes	tests/corpus/redact/standard-built-in.pdf	marks=0@58,90,70,30	read=text	bytes=4b454550	present
+redact_bytes	tests/corpus/redact/standard-built-in.pdf	marks=1@58,90,70,30	read=ok	Unsupported
+# Widths that give a code no number fail only text that shows it; a FirstChar that is no integer leaves them unusable, an
+#   integral real does not (9.6.2.1).
+redact_bytes	tests/corpus/redact/text-widths-null.pdf	marks=0@61,90,70,30	read=text	bytes=4b454550	present
+redact_bytes	tests/corpus/redact/text-widths-null.pdf	marks=1@61,90,70,30	read=ok	Unsupported
+redact_bytes	tests/corpus/redact/text-widths-first.pdf	marks=0@61,90,70,30	read=text	bytes=736563726574	absent
+redact_bytes	tests/corpus/redact/text-widths-first.pdf	marks=0@61,90,70,30	read=text	bytes=6b656570	present
+redact_bytes	tests/corpus/redact/text-widths-first.pdf	marks=1@61,90,70,30	read=ok	Unsupported
 # So is text in an embedded Type 0 font of a predefined CMap, by its code space ranges: 90ms-RKSJ-H (12.5.6.23, 9.7.5.2).
 redact_bytes	tests/corpus/redact/predefined-cmap.pdf	marks=0@15,90,50,30	read=text	bytes=8260534543	absent
 redact_bytes	tests/corpus/redact/predefined-cmap.pdf	marks=0@15,90,50,30	read=text	bytes=4b454550	present
@@ -441,6 +490,24 @@ redact_bytes	tests/corpus/redact/image-unreadable.pdf	marks=0@62,15,43,90	read=o
 redact_file	tests/corpus/redact/image-unreadable.pdf	marks=0@62,15,43,90	read=ok	Unsupported
 redact_bytes	tests/corpus/redact/image-unreadable.pdf	marks=1@10,10,100,100	read=painted	index=1	images=0 inline=0
 redact_bytes	tests/corpus/redact/pattern-text.pdf	marks=0@80,0,40,200	read=ok	Unsupported
+# So is a mesh shading painted under a mark, by sh or as a pattern, and a tiling pattern that paints no whole cell outside
+#   the marks, or steps 0: clipping would leave what they paint there in the file (8.7.3.1, 8.7.4.5.5, 12.5.6.23).
+redact_bytes	tests/corpus/redact/shading-mesh.pdf	marks=0@80,80,40,40	read=ok	Unsupported
+redact_bytes	tests/corpus/redact/shading-mesh.pdf	marks=1@80,80,40,40	read=ok	Unsupported
+redact_bytes	tests/corpus/redact/pattern-once.pdf	marks=0@80,80,40,40	read=ok	Unsupported
+redact_bytes	tests/corpus/redact/pattern-hidden.pdf	marks=0@0,0,150,200	read=ok	Unsupported
+redact_bytes	tests/corpus/redact/pattern-hidden.pdf	marks=1@80,80,40,40	read=ok	Unsupported
+# A cell counts only where it surely shows: in a rectangle filled within rectangle clips and the crop box, under no soft
+#   mask, of a pattern not turned (8.5.4, 8.7.3.1, 8.9.6.2, 8.10.1, 9.3.6, 11.6.5.2, 14.11.2).
+redact_bytes	tests/corpus/redact/pattern-unproven.pdf	marks=0@100,60,40,40	read=ok	Unsupported
+redact_file	tests/corpus/redact/pattern-unproven.pdf	marks=0@100,60,40,40	read=ok	Unsupported
+redact_bytes	tests/corpus/redact/pattern-unproven.pdf	marks=1@0,90,100,20	read=ok	Unsupported
+redact_bytes	tests/corpus/redact/pattern-unproven.pdf	marks=2@20,80,30,40	read=ok	Unsupported
+redact_bytes	tests/corpus/redact/pattern-unproven.pdf	marks=3@50,50,50,100	read=ok	Unsupported
+redact_bytes	tests/corpus/redact/pattern-unproven.pdf	marks=4@100,60,40,40	read=ok	Unsupported
+redact_bytes	tests/corpus/redact/pattern-unproven.pdf	marks=5@100,60,40,40	read=ok	Unsupported
+redact_bytes	tests/corpus/redact/pattern-unproven.pdf	marks=6@100,0,100,100	read=ok	Unsupported
+redact_bytes	tests/corpus/redact/pattern-unproven.pdf	marks=7@20,80,40,40	read=ok	Unsupported
 # So is one a cell paints with, a soft mask a cell sets, and one that paints text or a stencil mask under a mark (8.7.3.1, 8.9.6.2, 11.6.5.2).
 redact_bytes	tests/corpus/redact/pattern-reached.pdf	marks=0@80,0,40,200	read=ok	Unsupported
 redact_file	tests/corpus/redact/pattern-reached.pdf	marks=0@80,0,40,200	read=ok	Unsupported

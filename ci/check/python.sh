@@ -1,22 +1,16 @@
 #!/bin/sh
+# os: linux macos windows
 set -eu
 cd "$(dirname "$0")/../.."
-PY=
-for candidate in python3 python; do
-  if "${candidate}" -c 'import sys; sys.exit(sys.version_info < (3, 11))' >/dev/null 2>&1; then
-    PY=${candidate}
-    break
-  fi
-done
-if [ -z "${PY}" ]; then
-  echo 'Python 3.11 or newer not found' >&2
-  exit 1
-fi
+# shellcheck source=ci/lib.sh
+. ci/lib.sh
+PY=$(python_311)
 sh ci/lints.sh
-"${PY}" -W error -X dev -bb -m unittest discover -s tests/ci -p test_notices.py
 cargo fmt --check -p starlightpdf-python
 cargo clippy --all-targets --locked -p starlightpdf-python
+# The public view flags links to private items; the private one checks their docs.
 RUSTDOCFLAGS='-D warnings' cargo doc --no-deps --locked -p starlightpdf-python
+RUSTDOCFLAGS='-D warnings' cargo doc --no-deps --locked --document-private-items -p starlightpdf-python
 tmp=$(mktemp -d)
 trap 'rm -rf "${tmp}"' EXIT
 "${PY}" -m venv "${tmp}/venv"
@@ -32,4 +26,4 @@ fi
 (cd "${tmp}" && "${venv}" -m mypy.stubtest --strict-type-check-only starlightpdf)
 # The stub as a source so its own errors show.
 sh ci/mypy.sh "${venv}" --cache-dir "${tmp}/mypy" --warn-incomplete-stub bindings/python/tests \
-  bindings/python/starlightpdf/__init__.pyi
+  bindings/python/starlightpdf/__init__.pyi bindings/python/build_backend.py

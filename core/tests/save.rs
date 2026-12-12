@@ -25,6 +25,8 @@ use starlightpdf::input::{BytesSourceOptions, FileSourceOptions, Source};
 use starlightpdf::metadata::SetInfoDictionaryOptions;
 use starlightpdf::output::{Append, AppendSinkOptions, FileSinkOptions, MemorySinkOptions, Sink};
 use starlightpdf::progress::Progress;
+#[cfg(feature = "rendering")]
+use starlightpdf::rendering::ColorSpace;
 use starlightpdf::{ErrorCode, PdfError};
 
 /// The corpus directory.
@@ -647,7 +649,10 @@ impl Lexer<'_> {
                         Token::DictionaryEnd => break,
                         Token::Name(key) => {
                             let next = self.token().ok_or("dictionary without value")?;
-                            let _old = entries.insert(key, self.value(next)?);
+                            // No key twice (7.3.7).
+                            if entries.insert(key, self.value(next)?).is_some() {
+                                return Err(String::from("dictionary key repeated"));
+                            }
                         }
                         Token::ArrayEnd
                         | Token::ArrayStart
@@ -1220,6 +1225,24 @@ fn emptied_info_is_left_out() -> Result<(), String> {
     )
 }
 
+/// An info dictionary set where `Info` names another generation of an object in use, here the
+/// page, takes a number of its own: the page stays in its tree (ISO 32000-2:2020, 7.3.10, 14.3.3).
+#[test]
+fn info_set_over_another_generation_keeps_that_object() -> Result<(), String> {
+    let document = open(&corpus("info/info-generation.pdf"))?;
+    let mut options = SetInfoDictionaryOptions::default();
+    options.title = Some(String::from("T"));
+    document
+        .set_info_dictionary(&options)
+        .map_err(|error| failure(&error))?;
+    let file = parse(&save(&document)?)?;
+    let page = first_page(&file)?;
+    ensure(
+        page.get(b"Type".as_slice()) == Some(&name("Page")),
+        "the page left its tree",
+    )
+}
+
 /// A dictionary of tens of thousands of keys, each repeated, saves each key once with its last
 /// value (ISO 32000-2:2020, 7.3.7).
 #[test]
@@ -1268,6 +1291,63 @@ fn a_repeated_key_keeps_its_last_value() -> Result<(), String> {
             page.get(format!("K{key}").as_bytes()) == Some(&number(&(key + 1).to_string()))
         }),
         "a key lost its last value",
+    )
+}
+
+/// A Gray save of a mesh whose `Function` is null, its colours on a line whose grey bends, writes
+/// a grey function, its key once (ISO 32000-2:2020, 7.3.7, 8.7.4.5.5).
+#[cfg(feature = "rendering")]
+#[test]
+fn a_mesh_greyed_along_a_line_names_its_function_once() -> Result<(), String> {
+    let document = open(&corpus("optimize/gray-mesh-line-null.pdf"))?;
+    let mut options = SaveOptions::default();
+    options.color_space = Some(ColorSpace::Gray);
+    let sink = Sink::in_memory(&MemorySinkOptions::default()).map_err(|error| failure(&error))?;
+    let _report = document
+        .save(&sink, None, &options)
+        .map_err(|error| failure(&error))?;
+    let file = parse(&sink.take_bytes().map_err(|error| failure(&error))?)?;
+    let resources = file.dictionary(file.get(&first_page(&file)?, "Resources"))?;
+    let shadings = file.dictionary(file.get(&resources, "Shading"))?;
+    let mesh = file.dictionary(file.get(&shadings, "Sh0"))?;
+    ensure(
+        file.get(&mesh, "ColorSpace") == name("DeviceGray"),
+        "the mesh is not grey",
+    )?;
+    ensure(
+        file.get(&mesh, "Function") != Value::Null,
+        "no grey function",
+    )
+}
+
+/// A Gray save at 16 pixels an inch of an RGB image of 64 x 64 drawn over 1 in on 2 pages, the
+/// second under a `CalRGB` `DefaultRGB`, writes each image it holds, the one that page draws grey
+/// otherwise too, at 16 x 16 (ISO 32000-2:2020, 8.6.5.6, 8.9.5.1, 10.4.2.2).
+#[cfg(feature = "rendering")]
+#[test]
+fn every_grey_image_is_downsampled() -> Result<(), String> {
+    let document = open(&corpus("optimize/images-gray-copy.pdf"))?;
+    let mut options = SaveOptions::default();
+    options.color_space = Some(ColorSpace::Gray);
+    options.image_resolution = Some(16);
+    let sink = Sink::in_memory(&MemorySinkOptions::default()).map_err(|error| failure(&error))?;
+    let _report = document
+        .save(&sink, None, &options)
+        .map_err(|error| failure(&error))?;
+    let file = parse(&sink.take_bytes().map_err(|error| failure(&error))?)?;
+    let sizes: Vec<[Value; 2]> = file
+        .objects
+        .values()
+        .filter_map(|object| object.value.dictionary())
+        .filter(|entries| file.get(entries, "Subtype") == name("Image"))
+        .map(|entries| [file.get(&entries, "Width"), file.get(&entries, "Height")])
+        .collect();
+    ensure(sizes.len() == 2, "not an image for each page")?;
+    ensure(
+        sizes
+            .iter()
+            .all(|size| *size == [number("16"), number("16")]),
+        "an image is not 16 x 16",
     )
 }
 
@@ -1447,6 +1527,41 @@ fn split_keeps_links_within_a_part() -> Result<(), String> {
             ]),
         "destination of the second page's GoTo action",
     )
+}
+
+/// With `allow_loss`, a `GoTo` action to a page in another part gives way to its next action,
+/// so no part holds one without its required `D` (ISO 32000-2:2020, 12.6.2, 12.6.4.2 Table 202).
+#[test]
+fn allow_loss_leaves_no_goto_action_without_destination() -> Result<(), String> {
+    /// Whether `value` holds a `GoTo` action without `D`.
+    fn bare(value: &Value) -> bool {
+        match *value {
+            Value::Array(ref items) => items.iter().any(bare),
+            Value::Dictionary(ref entries) => {
+                entries.get(b"S".as_slice()) == Some(&name("GoTo"))
+                    && !entries.contains_key(b"D".as_slice())
+                    || entries.values().any(bare)
+            }
+            Value::Bool(_)
+            | Value::Name(_)
+            | Value::Null
+            | Value::Number(_)
+            | Value::Reference(_)
+            | Value::String(_) => false,
+        }
+    }
+    let mut options = by_pages(1);
+    options.allow_loss = true;
+    let saved = parts("split/outside-actions.pdf", &options)?;
+    ensure(saved.len() == 3, "not three parts")?;
+    for bytes in &saved {
+        let file = parse(bytes)?;
+        ensure(
+            !file.objects.values().any(|object| bare(&object.value)),
+            "a GoTo action without D",
+        )?;
+    }
+    Ok(())
 }
 
 /// Every part carries the output condition, the profile bytes and the shown layer on (ISO

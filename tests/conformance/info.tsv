@@ -95,3 +95,19 @@ info_file	tests/corpus/info/title-only.pdf	set_author=A	saved	key=modified	none
 # 7.5.4, 7.5.5, 14.3.3: an Info added under a trailer Size below the objects the table declares takes no number in use
 info_bytes	tests/corpus/save/small-size.pdf	set_title=Small	saved	key=title	Small
 info_file	tests/corpus/save/small-size.pdf	set_title=Small	saved	key=title	Small
+# 7.5.5, 14.3.3: an Info named past the trailer's Size is not reused, so no later object takes its number
+info_bytes	tests/corpus/info/info-past-size.pdf	set_title=T	saved	key=title	T
+info_file	tests/corpus/info/info-past-size.pdf	set_title=T	saved	key=title	T
+# 7.9.2.2.1: a language escape, U+001B, a language code, a country code or none and U+001B, is not text, in UTF-16BE
+#   and in UTF-8
+info_bytes	tests/corpus/info/language-escape.pdf	key=title	Hi
+info_file	tests/corpus/info/language-escape.pdf	key=title	Hi
+info_bytes	tests/corpus/info/language-escape.pdf	key=author	AB
+info_file	tests/corpus/info/language-escape.pdf	key=author	AB
+info_bytes	tests/corpus/info/language-escape.pdf	key=subject	Ok
+info_file	tests/corpus/info/language-escape.pdf	key=subject	Ok
+# 7.9.4: an offset's minutes without apostrophes, as viewers (pdf.js) read them
+info_bytes	tests/corpus/info/language-escape.pdf	key=created	2024-01-01T12:00:00+05:30
+info_file	tests/corpus/info/language-escape.pdf	key=created	2024-01-01T12:00:00+05:30
+info_bytes	tests/corpus/info/language-escape.pdf	key=modified	2024-01-01T12:00:00-08:00
+info_file	tests/corpus/info/language-escape.pdf	key=modified	2024-01-01T12:00:00-08:00

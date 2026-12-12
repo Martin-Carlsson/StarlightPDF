@@ -222,7 +222,7 @@ names!(Capability {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum ErrorCode {
-    /// Work held in memory outgrew the resource policy's budget, and temporary storage was off or full.
+    /// Work held in memory outgrew the resource policy's memory budget, and temporary storage was off or full.
     BudgetExceeded,
     /// The document is in use by a conflicting call, such as one made from its own progress callback.
     Busy,
@@ -242,7 +242,7 @@ pub enum ErrorCode {
     InvalidPassword,
     /// Reading the source or writing the sink failed; see [`PdfError::io_cause`].
     Io,
-    /// Input exceeded a resource policy limit: decoded data, nesting depth or object count.
+    /// Input exceeded a resource policy limit, such as decoded data, nesting depth or object count, or a work limit.
     LimitExceeded,
     /// The operation would drop content it cannot preserve, and its options do not allow loss.
     LossRefused,

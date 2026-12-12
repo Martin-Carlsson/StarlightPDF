@@ -3,6 +3,7 @@
 import pathlib
 import tempfile
 import unittest
+from typing import cast
 
 import starlightpdf
 
@@ -48,6 +49,23 @@ class Save(unittest.TestCase):
         with self.assertRaises(ValueError) as caught:
             document.save(starlightpdf.Sink.in_memory(), progress)
         self.assertIs(caught.exception, raised)
+
+    def test_progress_answering_other_than_true_cancels(self) -> None:
+        """Only `True` goes on; `None`, `1` or `"yes"` cancels, as in JavaScript."""
+        document = starlightpdf.Document.open(
+            starlightpdf.Source.from_bytes(bytes=NESTED.read_bytes())
+        )
+        codes: list[str] = []
+        for answer in (None, 1, "yes"):
+
+            def progress(_done: int, _total: int, answer: object = answer) -> bool:
+                return cast("bool", answer)
+
+            with self.assertRaises(starlightpdf.PdfError) as caught:
+                document.save(starlightpdf.Sink.in_memory(), progress)
+            codes.append(caught.exception.code)
+        expected = ["Cancelled"] * 3
+        self.assertEqual(codes, expected)
 
     def test_image_quality_out_of_range(self) -> None:
         """An `image_quality` out of 1 to 100, 256 or -1, fails `InvalidArgument`."""

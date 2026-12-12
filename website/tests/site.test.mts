@@ -1,4 +1,5 @@
-// Serves website/build to headless Chrome, as the deployed site is: no COOP or COEP headers.
+// Serves website/build to headless Chrome as Cloudflare does (wrangler.jsonc): the headers of build/_headers, no COOP
+// or COEP, and 404.html for an unknown path.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { access, mkdtemp, readFile, rm } from "node:fs/promises";
@@ -6,7 +7,7 @@ import { createServer, type IncomingMessage } from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join, resolve, sep } from "node:path";
 import { it } from "node:test";
-import { chrome, SWITCHES } from "../../bindings/javascript/tests/harness.mts";
+import { chrome, SWITCHES } from "../../bindings/javascript/tests/chrome.mts";
 
 const SITE = resolve(import.meta.dirname, "..", "build");
 const CARGO = resolve(import.meta.dirname, "..", "..", "Cargo.toml");
@@ -16,6 +17,7 @@ const OK = 200;
 const NO_CONTENT = 204;
 const NOT_FOUND = 404;
 const HTML = "text/html; charset=utf-8";
+const HEADER = /^\s+(?<name>[^:]+):\s*(?<value>.*)$/u;
 const VERSION = /^\[workspace\.package\]\n(?:[^[\n][^\n]*\n)*?version\s*=\s*"(?<version>[^"]+)"/mu;
 
 const TYPES = new Map([
@@ -24,6 +26,7 @@ const TYPES = new Map([
   [".css", "text/css"],
   [".wasm", "application/wasm"],
   [".json", "application/json"],
+  [".ico", "image/x-icon"],
 ]);
 
 const ROUTES = new Map([
@@ -43,6 +46,30 @@ interface Reply {
 }
 
 const MISSING: Reply = { body: "", status: NOT_FOUND, type: "text/plain" };
+
+/** A path pattern of build/_headers, a trailing `*` matching any rest, and its headers. */
+type Rule = readonly [pattern: string, headers: [string, string][]];
+
+async function headerRules(): Promise<Rule[]> {
+  const rules: Rule[] = [];
+  const lines = (await readFile(join(SITE, "_headers"), "utf8")).split("\n");
+  for (const line of lines) {
+    const { name, value } = HEADER.exec(line)?.groups ?? {};
+    if (name !== undefined && value !== undefined) {
+      rules.at(-1)?.[1].push([name.toLowerCase(), value]);
+    } else if (line.trim() !== "") {
+      rules.push([line.trim(), []]);
+    }
+  }
+  return rules;
+}
+
+function headersFor(path: string, rules: Rule[]): Record<string, string> {
+  const matching = rules.filter(
+    ([pattern]) => path === pattern || (pattern.endsWith("*") && path.startsWith(pattern.slice(0, -1))),
+  );
+  return Object.fromEntries(matching.flatMap(([, headers]) => headers));
+}
 
 /** Page-side helpers; `run` is the scenario, which throws to fail. */
 function harness(run: string): string {
@@ -68,6 +95,36 @@ const open = (path) =>
     frame.src = path;
     document.body.append(frame);
   });
+// Whether the page has a title, its icon's status and the CSP violations it reported. A blocked eval proves a CSP
+// is in force, and its report, delivered after those buffered before it, that all have arrived.
+const inspect = async (frame) => {
+  const win = frame.contentWindow;
+  const reports = [];
+  const observer = new win.ReportingObserver((found) => reports.push(...found), {
+    buffered: true,
+    types: ["csp-violation"],
+  });
+  observer.observe();
+  let evaluated = true;
+  try {
+    win.eval("0");
+  } catch {
+    evaluated = false;
+  }
+  if (evaluated) {
+    throw new Error(win.location.pathname + " allows eval: no CSP in force");
+  }
+  await until("the report of the blocked eval", () => reports.some(({ body }) => body.blockedURL === "eval"));
+  observer.disconnect();
+  const icon = win.document.querySelector('link[rel="icon"]');
+  return {
+    icon: icon && (await fetch(icon.href)).status,
+    titled: win.document.title.trim() !== "",
+    violations: reports
+      .filter(({ body }) => body.blockedURL !== "eval")
+      .map(({ body }) => body.effectiveDirective + " " + body.blockedURL),
+  };
+};
 const run = async () => {
 ${run}
 };
@@ -98,7 +155,7 @@ async function file(path: string): Promise<Reply> {
   try {
     return { body: await readFile(found), status: OK, type: TYPES.get(extname(found)) ?? "application/octet-stream" };
   } catch {
-    return MISSING;
+    return { body: await readFile(join(SITE, "404.html")), status: NOT_FOUND, type: HTML };
   }
 }
 
@@ -127,10 +184,14 @@ async function answer(request: IncomingMessage, run: string, report: (body: unkn
 async function serve(run: string) {
   const served: Served[] = [];
   const reported = Promise.withResolvers<unknown>();
+  const rules = await headerRules();
   const server = createServer((request, response) => {
     answer(request, run, reported.resolve).then(({ body, status, type }) => {
-      served.push({ path: pathOf(request), status });
-      response.writeHead(status, { "cache-control": "no-store", "content-type": type }).end(body);
+      const path = pathOf(request);
+      served.push({ path, status });
+      response
+        .writeHead(status, { "cache-control": "no-store", "content-type": type, ...headersFor(path, rules) })
+        .end(body);
     }, reported.reject);
   });
   await new Promise<void>((done) => {
@@ -191,18 +252,21 @@ it("the tool page shows the version reported by the WebAssembly module", { timeo
   const version = await workspaceVersion();
   const { report, served } = await browse(
     `const frame = await open("/");
-return until("a version number in the page text", () => {
-  const text = frame.contentDocument?.body?.innerText ?? "";
-  return /\\d+\\.\\d+\\.\\d+/u.test(text) && text;
-});`,
+const text = await until("a version number in the page text", () => {
+  const found = frame.contentDocument?.body?.innerText ?? "";
+  return /\\d+\\.\\d+\\.\\d+/u.test(found) && found;
+});
+return { ...(await inspect(frame)), text };`,
     async (origin) => {
       const html = await (await fetch(`${origin}/`)).text();
       assert.ok(html.length > 0, "index.html is empty");
       assert.ok(!html.includes(version), `the prerendered index.html holds ${version}`);
     },
   );
-  const { text, ...rest } = report as { text?: string };
+  const { text: page, ...rest } = report as { text?: { text?: string } };
+  const { text, ...inspected } = page ?? {};
   assert.deepEqual(rest, { ok: true });
+  assert.deepEqual(inspected, { icon: OK, titled: true, violations: [] });
   assert.ok(text?.includes(version), `expected version ${version} in the page text; found ${JSON.stringify(text)}`);
   assert.ok(
     served.some(({ path, status }) => path.endsWith(".wasm") && status === OK),
@@ -230,4 +294,27 @@ it("the links between the tool and the documentation load a full page", { timeou
   }
 }`);
   assert.deepEqual(report, { ok: true });
+});
+
+it("the documentation and an unknown path have a title and an icon, and break no CSP rule", {
+  timeout: LIMIT,
+}, async () => {
+  const { report, served } = await browse(`const pages = {};
+for (const path of ["/docs", "/missing"]) {
+  const frame = await open(path);
+  await until("a heading on " + path, () => frame.contentDocument.querySelector("h1"));
+  pages[path] = await inspect(frame);
+}
+return pages;`);
+  assert.deepEqual(report, {
+    ok: true,
+    text: {
+      "/docs": { icon: OK, titled: true, violations: [] },
+      "/missing": { icon: OK, titled: true, violations: [] },
+    },
+  });
+  assert.ok(
+    served.some(({ path, status }) => path === "/missing" && status === NOT_FOUND),
+    `/missing did not answer ${NOT_FOUND}`,
+  );
 });

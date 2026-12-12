@@ -9,9 +9,7 @@
 pub(crate) mod display;
 mod image;
 
-use alloc::collections::BTreeSet;
 use alloc::sync::Arc;
-use core::cell::Cell;
 
 use crate::annotations::{self, AddAnnotationOptions, Annotation, Annotations};
 use crate::drawing::{
@@ -31,7 +29,7 @@ use crate::render::{self, Subject};
 use crate::rendering::{ExportVectorOptions, RenderOptions};
 use crate::shapes::Shapes;
 use crate::store::{Bounds, Descent, Objects, Store};
-use crate::syntax::{At, Token, Value};
+use crate::syntax::{At, Located, Reader, Token, Value};
 use crate::{ErrorCode, PdfError};
 
 /// The media box of a page without one: US Letter, as viewers show it.
@@ -91,6 +89,29 @@ pub struct Matrix {
     pub m21: f64,
     /// Scale of y into y'.
     pub m22: f64,
+}
+
+/// The kids of a page tree node, read in order from a place.
+enum Kids<'store> {
+    /// Those of the root node written in the catalog, and the index of the next.
+    Direct(Vec<Object>, usize),
+    /// Those of a node the overlay holds, and the index of the next.
+    Held(ObjectId, usize),
+    /// Those of a node read in place: the node, its `Kids` array, a reader at the next and its
+    /// index.
+    Stored(At, At, Box<Reader<Located<'store>>>, usize),
+}
+
+/// A page tree node a lookup through the overlay read: the catalog's root written there, one the
+/// overlay holds, by number, or one read in place, by its `Kids` array.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Node {
+    /// The root written in the catalog.
+    Direct,
+    /// A node the overlay holds.
+    Held(u32),
+    /// A node read in place, and its `Kids` array.
+    Stored(At, At),
 }
 
 /// A page; it follows the page when others move, and fails with [`ErrorCode::StaleHandle`] once deleted.
@@ -168,10 +189,11 @@ impl Page {
         const BOUNDARY: &str = "Page::boundary";
         self.overlay.ensure_open(BOUNDARY)?;
         let objects = self.store.objects(BOUNDARY);
+        let number = self.id.number;
         let media = if let Some(found) = self.rectangle(objects, b"MediaBox", true)? {
             found
         } else {
-            objects.deviation("7.7.3.3", "MediaBox missing", None, None)?;
+            objects.deviation("7.7.3.3", "MediaBox missing", Some(number), None)?;
             LETTER
         };
         let crop = self
@@ -316,15 +338,14 @@ impl Page {
         ))
     }
 
-    /// The page's object.
-    ///
-    /// Not implemented: fails with [`ErrorCode::NotImplemented`].
+    /// The page's object, for [`Document::object`](crate::document::Document::object).
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    /// [`ErrorCode::DocumentClosed`].
     pub fn id(&self) -> Result<ObjectId, PdfError> {
-        Err(PdfError::new(ErrorCode::NotImplemented, "Page::id"))
+        self.overlay.ensure_open("Page::id")?;
+        Ok(self.id)
     }
 
     /// The images drawn on the page.
@@ -374,29 +395,22 @@ impl Page {
         self.id
     }
 
-    /// The rectangle `key` of the page, `inherit`ed or its own, normalized; through the overlay
-    /// when it holds changes (ISO 32000-2:2020, 7.7.3.4, 7.9.5).
+    /// The rectangle `key` of the page, `inherit`ed or its own, normalized (ISO 32000-2:2020,
+    /// 7.7.3.4, 7.9.5).
     fn rectangle(
         &self,
         objects: Objects<'_>,
         key: &[u8],
         inherit: bool,
     ) -> Result<Option<[f64; 4]>, PdfError> {
-        if self.overlay.is_changed() {
-            return held(objects, &self.overlay, self.id, key, inherit)?
-                .map(|found| held_rectangle(objects, &self.overlay, found))
-                .transpose();
+        let page = Object::Reference(self.id);
+        let found = display::attribute(objects, &self.overlay, &page, key, inherit)?;
+        if matches!(found, Object::Null) {
+            return Ok(None);
         }
-        let found = if inherit {
-            inherited(objects, self.id, key)?
-        } else {
-            own(
-                objects,
-                objects.dictionary(Some(Value::Reference(self.id)))?,
-                key,
-            )?
-        };
-        found.map(|value| rectangle(objects, &value)).transpose()
+        held_rectangle(objects, &self.overlay, found)
+            .map(Some)
+            .map_err(|error| error.in_object(self.id.number))
     }
 
     /// Rasterizes the page with its annotations and fields, as displayed, on opaque white. Sides
@@ -451,7 +465,8 @@ impl Page {
     }
 
     /// The rotation in degrees clockwise: `Rotate`, inherited, as 0, 90, 180 or 270
-    /// (ISO 32000-2:2020, 7.7.3.3); one not a multiple of 90 is 0, with a warning unless strict.
+    /// (ISO 32000-2:2020, 7.7.3.3); a real multiple of 90 is that integer and one not a multiple
+    /// of 90 is 0, each with a warning unless strict.
     ///
     /// # Errors
     ///
@@ -461,32 +476,12 @@ impl Page {
         const ROTATION: &str = "Page::rotation";
         self.overlay.ensure_open(ROTATION)?;
         let objects = self.store.objects(ROTATION);
-        let rotate = if self.overlay.is_changed() {
-            held(objects, &self.overlay, self.id, b"Rotate", true)?.map(|found| match found {
-                Object::Integer(value) => Some(value),
-                Object::Array(_)
-                | Object::Boolean(_)
-                | Object::Dictionary(_)
-                | Object::Name(_)
-                | Object::Null
-                | Object::Real(_)
-                | Object::Reference(_)
-                | Object::Stream(..)
-                | Object::String(_) => None,
-            })
-        } else {
-            inherited(objects, self.id, b"Rotate")?.map(|found| found.integer())
-        };
-        let degrees = rotate.map_or(Some(0), |found| {
-            found
-                .filter(|value| value.checked_rem(90) == Some(0))?
-                .checked_rem_euclid(360)
-        });
-        if let Some(found) = degrees.and_then(|value| u16::try_from(value).ok()) {
-            return Ok(found);
+        let (degrees, wrong) =
+            display::rotation(objects, &self.overlay, &Object::Reference(self.id))?;
+        if wrong {
+            objects.deviation("7.7.3.3", display::ROTATE, Some(self.id.number), None)?;
         }
-        objects.deviation("7.7.3.3", "Rotate not a multiple of 90", None, None)?;
-        Ok(0)
+        Ok(u16::try_from(degrees).unwrap_or_default())
     }
 
     /// Scales the page and its content.
@@ -632,6 +627,135 @@ impl Page {
             ErrorCode::NotImplemented,
             "Page::user_space_matrix",
         ))
+    }
+}
+
+/// Where a lookup through the overlay stopped in a node (ISO 32000-2:2020, 7.7.3.2).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Stop {
+    /// The pages of the kids before the kid taken.
+    before: u64,
+    /// The kid's index in `Kids`.
+    index: usize,
+    /// The node.
+    node: Node,
+    /// Where the kid is, as [`Kids::place`] gives it.
+    place: u64,
+}
+
+impl Stop {
+    /// The index in `Kids` of the kid taken.
+    pub(crate) const fn index(self) -> usize {
+        self.index
+    }
+}
+
+impl<'store> Kids<'store> {
+    /// The index of the next kid.
+    const fn index(&self) -> usize {
+        match *self {
+            Self::Direct(_, at) | Self::Held(_, at) | Self::Stored(.., at) => at,
+        }
+    }
+
+    /// The next kid, a reference; none after the last; anything else is malformed.
+    fn next(
+        &mut self,
+        objects: Objects<'store>,
+        overlay: &Overlay,
+    ) -> Result<Option<ObjectId>, PdfError> {
+        let kid = match *self {
+            Self::Direct(ref items, ref mut at) => {
+                let found = items.get(*at).cloned();
+                *at = at.saturating_add(1);
+                found
+            }
+            Self::Held(id, ref mut at) => {
+                let found = overlay.kid(objects, id, *at)?;
+                *at = at.saturating_add(1);
+                found
+            }
+            Self::Stored(_, _, ref mut reader, ref mut at) => {
+                *at = at.saturating_add(1);
+                return match reader.item()? {
+                    Token::Reference(id) => Ok(Some(id)),
+                    Token::ArrayEnd => Ok(None),
+                    Token::ArrayStart
+                    | Token::DictionaryEnd
+                    | Token::DictionaryStart
+                    | Token::Integer(_)
+                    | Token::Keyword(_)
+                    | Token::Name(_)
+                    | Token::Real(_)
+                    | Token::String(_) => Err(objects.malformed()),
+                };
+            }
+        };
+        match kid {
+            Some(Object::Reference(id)) => Ok(Some(id)),
+            None => Ok(None),
+            Some(_) => Err(objects.malformed()),
+        }
+    }
+
+    /// The node.
+    const fn node(&self) -> Node {
+        match *self {
+            Self::Direct(..) => Node::Direct,
+            Self::Held(id, _) => Node::Held(id.number),
+            Self::Stored(node, kids, ..) => Node::Stored(node, kids),
+        }
+    }
+
+    /// The kids of node `id`, held by `overlay` or read in place from their start; `Kids` not
+    /// read again where `kept` is the node read in place.
+    fn open(
+        objects: Objects<'store>,
+        overlay: &Overlay,
+        id: ObjectId,
+        kept: Option<Node>,
+    ) -> Result<Self, PdfError> {
+        if overlay.holds(id.number) {
+            return Ok(Self::Held(id, 0));
+        }
+        let node = objects.dictionary(Some(Value::Reference(id)))?;
+        let kids = match kept {
+            Some(Node::Stored(at, kids)) if at == node => kids,
+            Some(_) | None => match objects.get(node, b"Kids")? {
+                // An array the overlay holds is read through it.
+                Some(Value::Reference(array)) if overlay.holds(array.number) => {
+                    return Ok(Self::Held(id, 0));
+                }
+                Some(Value::Reference(array)) => objects.resolve(array)?.array(),
+                found => found.as_ref().and_then(Value::array),
+            }
+            .ok_or_else(|| objects.malformed())?,
+        };
+        let mut reader = objects.reader(kids)?;
+        if reader.token()? != Token::ArrayStart {
+            return Err(objects.malformed());
+        }
+        Ok(Self::Stored(node, kids, Box::new(reader), 0))
+    }
+
+    /// Where the next kid is: its index, or its place in the source.
+    fn place(&self) -> u64 {
+        match *self {
+            Self::Direct(_, at) | Self::Held(_, at) => u64::try_from(at).unwrap_or(u64::MAX),
+            Self::Stored(_, _, ref reader, _) => reader.position(),
+        }
+    }
+
+    /// Goes on from the kid `stop` took.
+    fn seek(&mut self, objects: Objects<'store>, stop: &Stop) -> Result<(), PdfError> {
+        match *self {
+            Self::Direct(_, ref mut at) | Self::Held(_, ref mut at) => *at = stop.index,
+            Self::Stored(_, kids, ref mut reader, ref mut at) => {
+                **reader = objects.reader(At::new(stop.place, kids.packed()))?;
+                *at = stop.index;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -821,14 +945,17 @@ pub(crate) fn find(
 ) -> Result<Page, PdfError> {
     // Object streams kept decoded while kids are read, the last in the store for later lookups:
     // each would be decoded again (7.5.7).
-    let bounds = Bounds {
-        unpacking: true,
-        work: Cell::new(u64::MAX),
-        ..Bounds::default()
-    };
+    let bounds = Bounds::lookups();
     let objects = store.objects("Document::page").unchecked().within(&bounds);
     let found = if overlay.is_changed() {
-        find_held(objects, (store, overlay), index)
+        let (changes, rebuilt) = (overlay.changes(), objects.rebuilt());
+        descend(objects, overlay, u64::from(index)).map(|(page, _, stops)| {
+            // Not where reading recorded a deviation, as reading again records it again.
+            if bounds.warned.borrow().is_empty() {
+                overlay.keep_descent(changes, rebuilt, stops);
+            }
+            Page::new(page, store, overlay)
+        })
     } else {
         find_stored(objects, (store, overlay), index).map(|(page, rebuilt, descent)| {
             objects.keep_descent(rebuilt, descent);
@@ -882,59 +1009,148 @@ pub(crate) fn count(
     }
 }
 
-/// [`find`] through `overlay`.
-fn find_held(
+/// The page at `index` through `overlay`, the nodes descended through to it, and where it
+/// stopped in each; past the last page is [`ErrorCode::InvalidArgument`]. Kids before where the
+/// last lookup kept stopped are not read again while the overlay does not change, as they give
+/// what they gave then. A node the overlay does not hold is read in place, one it holds an item
+/// of `Kids` at a time, and of each kid only `Kids` and `Count` (ISO 32000-2:2020, 7.7.3).
+pub(crate) fn descend(
     objects: Objects<'_>,
-    (store, overlay): (&Arc<Store>, &Arc<Overlay>),
-    index: u32,
-) -> Result<Page, PdfError> {
-    let trailer = Object::Dictionary(overlay.trailer(objects)?);
-    let catalog = overlay.entry(objects, &trailer, b"Root")?;
-    let mut path: Vec<u32> = match catalog.get(b"Pages") {
-        Some(Object::Reference(id)) => vec![id.number],
-        Some(_) | None => Vec::new(),
-    };
-    let mut node = overlay.entry(objects, &catalog, b"Pages")?;
-    let mut left = u64::from(index);
+    overlay: &Overlay,
+    index: u64,
+) -> Result<(ObjectId, Vec<ObjectId>, Vec<Stop>), PdfError> {
+    let kept = overlay.descent(objects.rebuilt());
+    let mut link = overlay
+        .catalog(objects)?
+        .1
+        .take(b"Pages")
+        .unwrap_or(Object::Null);
+    // The nodes descended through; the root, when direct, is not among them.
+    let mut path = Vec::new();
+    let mut stops: Vec<Stop> = Vec::new();
+    let mut left = index;
     for depth in 0..objects.depth_limit() {
-        let Object::Array(kids) = overlay.entry(objects, &node, b"Kids")? else {
-            return Err(objects.malformed());
-        };
-        let mut below = None;
-        for kid in kids {
-            let Object::Reference(id) = kid else {
-                return Err(objects.malformed());
-            };
-            let child = overlay.resolve(objects, id)?;
-            if !matches!(child, Object::Dictionary(_)) {
-                return Err(objects.malformed());
+        let level = stops.len();
+        let mut kids = match link {
+            Object::Reference(id) => {
+                path.push(id);
+                Kids::open(objects, overlay, id, kept.get(level).map(|stop| stop.node))
+                    .map_err(|error| error.in_object(id.number))?
             }
-            let pages = count(objects, overlay, &child)?;
-            if child.get(b"Kids").is_none() && left == 0 {
-                return Ok(Page::new(id, store, overlay));
+            Object::Dictionary(_) if depth == 0 => {
+                let Object::Array(items) = overlay.entry(objects, &link, b"Kids")? else {
+                    return Err(objects.malformed());
+                };
+                Kids::Direct(items, 0)
+            }
+            Object::Array(_)
+            | Object::Boolean(_)
+            | Object::Dictionary(_)
+            | Object::Integer(_)
+            | Object::Name(_)
+            | Object::Null
+            | Object::Real(_)
+            | Object::Stream(..)
+            | Object::String(_) => return Err(objects.malformed()),
+        };
+        let node = kids.node();
+        // Kept stops hold only while every node above is the one kept.
+        let mut before = if let Some(stop) = kept.get(level)
+            && stop.node == node
+            && kept.get(..level) == Some(stops.as_slice())
+            && left >= stop.before
+        {
+            kids.seek(objects, stop)?;
+            left = left.saturating_sub(stop.before);
+            stop.before
+        } else {
+            0
+        };
+        loop {
+            let (place, at) = (kids.place(), kids.index());
+            let numbered = |error: PdfError| match path.last() {
+                Some(parent) => error.in_object(parent.number),
+                None => error,
+            };
+            let Some(kid) = kids.next(objects, overlay).map_err(numbered)? else {
+                return Err(if depth == 0 {
+                    PdfError::new(ErrorCode::InvalidArgument, objects.operation())
+                } else {
+                    numbered(objects.malformed())
+                });
+            };
+            let (tree, pages) =
+                kid_pages(objects, overlay, kid).map_err(|error| error.in_object(kid.number))?;
+            let stop = Stop {
+                before,
+                index: at,
+                node,
+                place,
+            };
+            if !tree && left == 0 {
+                stops.push(stop);
+                return Ok((kid, path, stops));
             }
             if left < pages {
-                if path.contains(&id.number) {
-                    return Err(objects.malformed());
+                if path.iter().any(|id| id.number == kid.number) {
+                    return Err(objects.malformed().in_object(kid.number));
                 }
-                path.push(id.number);
-                below = Some(child);
+                stops.push(stop);
+                link = Object::Reference(kid);
                 break;
             }
             left = left.saturating_sub(pages);
+            before = before.saturating_add(pages);
         }
-        node = match below {
-            Some(found) => found,
-            None if depth == 0 => {
-                return Err(PdfError::new(
-                    ErrorCode::InvalidArgument,
-                    objects.operation(),
-                ));
-            }
-            None => return Err(objects.malformed()),
-        };
     }
     Err(PdfError::new(ErrorCode::LimitExceeded, objects.operation()))
+}
+
+/// Whether the kid `id` of a page tree node is a node, read through `overlay`, and the pages under
+/// it: its `Count`, 1 for a page; one not a dictionary is malformed (ISO 32000-2:2020, 7.7.3.2).
+fn kid_pages(
+    objects: Objects<'_>,
+    overlay: &Overlay,
+    id: ObjectId,
+) -> Result<(bool, u64), PdfError> {
+    if overlay.holds(id.number) {
+        let Some((generation, kid)) =
+            overlay.get_entries(objects, id.number, &[b"Kids", b"Count"])?
+        else {
+            return Err(objects.malformed());
+        };
+        if generation != id.generation || !matches!(kid, Object::Dictionary(_)) {
+            return Err(objects.malformed());
+        }
+        return Ok((kid.get(b"Kids").is_some(), count(objects, overlay, &kid)?));
+    }
+    let child = objects.dictionary(Some(Value::Reference(id)))?;
+    if objects.get(child, b"Kids")?.is_none() {
+        return Ok((false, 1));
+    }
+    let pages = match objects.get(child, b"Count")? {
+        // A count the overlay holds is read through it.
+        Some(Value::Reference(held)) if overlay.holds(held.number) => {
+            match overlay.direct(objects, Object::Reference(held))? {
+                Object::Integer(found) => Some(found),
+                Object::Array(_)
+                | Object::Boolean(_)
+                | Object::Dictionary(_)
+                | Object::Name(_)
+                | Object::Null
+                | Object::Real(_)
+                | Object::Reference(_)
+                | Object::Stream(..)
+                | Object::String(_) => None,
+            }
+        }
+        Some(Value::Reference(stored)) => objects.resolve(stored)?.integer(),
+        found => found.as_ref().and_then(Value::integer),
+    };
+    pages
+        .and_then(|found| u64::try_from(found).ok())
+        .map(|found| (true, found))
+        .ok_or_else(|| objects.malformed())
 }
 
 /// [`find`] in the stored document's tree, whether the store was rebuilt when it began, and where
@@ -1005,15 +1221,24 @@ fn find_stored(
                 | Token::Keyword(_)
                 | Token::Name(_)
                 | Token::Real(_)
-                | Token::String(_) => return Err(objects.malformed()),
+                | Token::String(_) => {
+                    let error = objects.malformed();
+                    return Err(match path.last() {
+                        Some(node) => error.in_object(node.number),
+                        None => error,
+                    });
+                }
             };
-            let child = objects.dictionary(Some(Value::Reference(kid)))?;
-            let pages = if objects.get(child, b"Kids")?.is_some() {
-                match own(objects, child, b"Count")? {
+            let numbered = |error: PdfError| error.in_object(kid.number);
+            let child = objects
+                .dictionary(Some(Value::Reference(kid)))
+                .map_err(numbered)?;
+            let pages = if objects.get(child, b"Kids").map_err(numbered)?.is_some() {
+                match own(objects, child, b"Count").map_err(numbered)? {
                     Some(Value::Integer(count)) => u64::try_from(count).ok(),
                     Some(_) | None => None,
                 }
-                .ok_or_else(|| objects.malformed())?
+                .ok_or_else(|| numbered(objects.malformed()))?
             } else if left == 0 {
                 descent.push((dictionary, kids, place, before));
                 return Ok((Page::new(kid, store, overlay), rebuilt, descent));
@@ -1022,7 +1247,7 @@ fn find_stored(
             };
             if left < pages {
                 if path.contains(&kid) {
-                    return Err(objects.malformed());
+                    return Err(numbered(objects.malformed()));
                 }
                 path.push(kid);
                 descent.push((dictionary, kids, place, before));
@@ -1033,42 +1258,6 @@ fn find_stored(
             before = before.saturating_add(pages);
         }
     }
-}
-
-/// The value of `key` in page `id`, or with `inherit` in the nearest ancestor that has it,
-/// through `overlay`; null is none, a node not a dictionary malformed (ISO 32000-2:2020, 7.3.10,
-/// 7.7.3.4).
-fn held(
-    objects: Objects<'_>,
-    overlay: &Overlay,
-    id: ObjectId,
-    key: &[u8],
-    inherit: bool,
-) -> Result<Option<Object>, PdfError> {
-    let mut node = Object::Reference(id);
-    let mut visited = BTreeSet::from([(id.number, id.generation)]);
-    for _ in 0..=objects.depth_limit() {
-        node = overlay.direct(objects, node)?;
-        if !matches!(node, Object::Dictionary(_)) {
-            return Err(objects.malformed());
-        }
-        let found = overlay.entry(objects, &node, key)?;
-        if !matches!(found, Object::Null) {
-            return Ok(Some(found));
-        }
-        match node.get(b"Parent") {
-            Some(Object::Reference(parent)) if inherit => {
-                // A tree has no cycle (7.7.3.4): an ancestor met again ends the walk.
-                if !visited.insert((parent.number, parent.generation)) {
-                    objects.deviation("7.7.3.4", display::CYCLE, None, None)?;
-                    return Ok(None);
-                }
-                node = Object::Reference(parent);
-            }
-            Some(_) | None => return Ok(None),
-        }
-    }
-    Err(PdfError::new(ErrorCode::LimitExceeded, objects.operation()))
 }
 
 /// The rectangle array `value`, its elements direct or indirect, through `overlay`, corners
@@ -1104,31 +1293,6 @@ fn held_rectangle(
     Ok([x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)])
 }
 
-/// The value of `key` in the page tree node `id` or the nearest ancestor that has it
-/// (ISO 32000-2:2020, 7.7.3.4).
-fn inherited(objects: Objects<'_>, id: ObjectId, key: &[u8]) -> Result<Option<Value>, PdfError> {
-    let mut node = id;
-    let mut visited = BTreeSet::from([(id.number, id.generation)]);
-    for _ in 0..=objects.depth_limit() {
-        let dictionary = objects.dictionary(Some(Value::Reference(node)))?;
-        if let Some(found) = own(objects, dictionary, key)? {
-            return Ok(Some(found));
-        }
-        match objects.get(dictionary, b"Parent")? {
-            Some(Value::Reference(parent)) => {
-                // A tree has no cycle (7.7.3.4): an ancestor met again ends the walk.
-                if !visited.insert((parent.number, parent.generation)) {
-                    objects.deviation("7.7.3.4", display::CYCLE, None, None)?;
-                    return Ok(None);
-                }
-                node = parent;
-            }
-            Some(_) | None => return Ok(None),
-        }
-    }
-    Err(PdfError::new(ErrorCode::LimitExceeded, objects.operation()))
-}
-
 /// The value of `key` in `dictionary`, resolved; null is none (ISO 32000-2:2020, 7.3.7).
 fn own(objects: Objects<'_>, dictionary: At, key: &[u8]) -> Result<Option<Value>, PdfError> {
     let found = match objects.get(dictionary, key)? {
@@ -1147,44 +1311,6 @@ fn rect(rectangle: [f64; 4]) -> Rect {
         x: left,
         y: bottom,
     }
-}
-
-/// The rectangle array `value`, corners normalized to `[left, bottom, right, top]`, its
-/// elements direct or indirect (ISO 32000-2:2020, 7.3.6 and 7.9.5).
-fn rectangle(objects: Objects<'_>, value: &Value) -> Result<[f64; 4], PdfError> {
-    let mut reader = objects.reader(value.array().ok_or_else(|| objects.malformed())?)?;
-    drop(reader.token()?);
-    let mut numbers = [0.0_f64; 4];
-    for number in &mut numbers {
-        *number = match reader.item()? {
-            Token::Integer(integer) => integer.to_string().parse().ok(),
-            Token::Real(real) => Some(real),
-            Token::Reference(id) => match objects.resolve(id)? {
-                Value::Integer(integer) => integer.to_string().parse().ok(),
-                Value::Real(real) => Some(real),
-                Value::Array(_)
-                | Value::Boolean(_)
-                | Value::Dictionary(_)
-                | Value::Name(_)
-                | Value::Null
-                | Value::Reference(_)
-                | Value::String(_) => None,
-            },
-            Token::ArrayEnd
-            | Token::ArrayStart
-            | Token::DictionaryEnd
-            | Token::DictionaryStart
-            | Token::Keyword(_)
-            | Token::Name(_)
-            | Token::String(_) => None,
-        }
-        .ok_or_else(|| objects.malformed())?;
-    }
-    if reader.token()? != Token::ArrayEnd {
-        return Err(objects.malformed());
-    }
-    let [x0, y0, x1, y1] = numbers;
-    Ok([x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)])
 }
 
 /// `high` less `low`, not above it, exact from their shortest decimals and then rounded once.

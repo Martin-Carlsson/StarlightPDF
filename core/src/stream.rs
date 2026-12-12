@@ -5,6 +5,7 @@ use alloc::sync::Arc;
 
 use crate::ascii_hex::AsciiHex;
 use crate::ascii85::Ascii85;
+use crate::decryption::Method;
 use crate::inflate::Inflate;
 use crate::input::Reads;
 use crate::lzw::Lzw;
@@ -14,7 +15,7 @@ use crate::overlay::{Data, Dictionary, Object, Overlay};
 use crate::predictor::Predictor;
 use crate::pull::{Held, Pull};
 use crate::run_length::RunLength;
-use crate::store::{Meter, Objects};
+use crate::store::{Lengths, Meter, Objects};
 use crate::syntax::{At, Input, Keyword, Token, Value};
 use crate::{ErrorCode, PdfError};
 
@@ -115,6 +116,8 @@ impl Input for Feeder<'_> {
         if offset < self.end {
             return Err(PdfError::new(ErrorCode::Malformed, operation));
         }
+        let passed = self.data.pass(offset.saturating_sub(self.end))?;
+        self.end = self.end.saturating_add(passed);
         let mut scratch = [0; STEP];
         while self.end < offset {
             let wanted = usize::try_from(offset.saturating_sub(self.end)).unwrap_or(STEP);
@@ -139,12 +142,24 @@ impl Input for Feeder<'_> {
 }
 
 impl Pull for Box<dyn Pull + '_> {
+    fn pass(&mut self, count: u64) -> Result<u64, PdfError> {
+        (**self).pass(count)
+    }
+
     fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
         (**self).pull(buf)
     }
 }
 
 impl Pull for Limited<'_> {
+    // Bytes passed count toward the limit, but not as work: they are neither decoded nor read.
+    fn pass(&mut self, count: u64) -> Result<u64, PdfError> {
+        let passed = self.data.pass(count)?;
+        let limit = || PdfError::new(ErrorCode::LimitExceeded, self.operation);
+        self.left = self.left.checked_sub(passed).ok_or_else(limit)?;
+        Ok(passed)
+    }
+
     fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
         let count = self.data.pull(buf)?;
         let bytes = u64::try_from(count).unwrap_or(u64::MAX);
@@ -158,6 +173,13 @@ impl Pull for Limited<'_> {
 }
 
 impl Pull for Raw<'_> {
+    fn pass(&mut self, count: u64) -> Result<u64, PdfError> {
+        let passed = count.min(self.remaining);
+        self.position = self.position.saturating_add(passed);
+        self.remaining = self.remaining.saturating_sub(passed);
+        Ok(passed)
+    }
+
     fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
         let wanted = usize::try_from(self.remaining)
             .unwrap_or(usize::MAX)
@@ -248,7 +270,7 @@ pub(crate) fn decoder<'store>(
     };
     chain(
         store,
-        stored(store, id, start, length, dictionary, indirect)?,
+        stored(store, id, start, length, dictionary, indirect)?.0,
         dictionary,
         indirect,
     )
@@ -334,7 +356,7 @@ pub(crate) fn filters(
 }
 
 /// Writes `data`, of a stream held in memory whose dictionary is `entries`, to `sink`, decoded
-/// when `decode` by its filters resolved through `overlay`; the source's stream as [`write`]
+/// when `decode` by its filters resolved through `overlay`; the source's stream as [`write()`]
 /// writes it (ISO 32000-2:2020, 7.3.8, 7.4).
 pub(crate) fn held(
     store: Objects<'_>,
@@ -557,7 +579,7 @@ pub(crate) fn staged<'data>(
 
 /// The stored bytes of stream `id`, decrypted unless `id` is none, whose data is `length` bytes
 /// at `start` and dictionary at `dictionary`, with the crypt filter its first `Crypt` filter
-/// names, else the default (ISO 32000-2:2020, 7.4.10 and 7.6).
+/// names, else the default, and how, where decrypted (ISO 32000-2:2020, 7.4.10 and 7.6).
 fn stored<'store>(
     store: Objects<'store>,
     id: Option<ObjectId>,
@@ -565,7 +587,7 @@ fn stored<'store>(
     length: u64,
     dictionary: At,
     indirect: Indirect,
-) -> Result<Box<dyn Pull + 'store>, PdfError> {
+) -> Result<(Box<dyn Pull + 'store>, Option<Method>), PdfError> {
     let raw = Box::new(Raw {
         operation: store.operation(),
         position: start,
@@ -573,7 +595,7 @@ fn stored<'store>(
         source: store.source(),
     });
     let (Some(object), Some(handler)) = (id, store.security()) else {
-        return Ok(raw);
+        return Ok((raw, None));
     };
     let first = |key: &[u8]| -> Result<Option<Value>, PdfError> {
         Ok(entries(store, store.get(dictionary, key)?, indirect, 1)?
@@ -594,7 +616,8 @@ fn stored<'store>(
     } else {
         None
     };
-    handler.stream(store, object, dictionary, crypt.as_deref(), raw)
+    let (data, method) = handler.stream(store, object, dictionary, crypt.as_deref(), raw)?;
+    Ok((data, Some(method)))
 }
 
 /// Stream data `data` as stored, read from the start (ISO 32000-2:2020, 7.3.8).
@@ -609,8 +632,8 @@ pub(crate) fn as_stored<'store>(
     })
 }
 
-/// The stored bytes of stream `id`, decrypted, and their count when known without reading them:
-/// when not decrypted; `None` when `id` is not a stream (ISO 32000-2:2020, 7.3.8, 7.6).
+/// The stored bytes of stream `id`, decrypted, and their count, known without decrypting them;
+/// `None` when `id` is not a stream (ISO 32000-2:2020, 7.3.8, 7.6).
 pub(crate) fn stored_data(
     store: Objects<'_>,
     id: ObjectId,
@@ -631,12 +654,13 @@ fn stored_unnumbered(store: Objects<'_>, id: ObjectId) -> Result<Option<Stored<'
         return Ok(None);
     }
     reader.seek(after);
-    let (start, length) = store.extent(&mut reader, dictionary, true, Some(id.number))?;
-    let known = store.security().is_none().then_some(length);
-    Ok(Some((
-        stored(store, Some(id), start, length, dictionary, Indirect::Any)?,
-        known,
-    )))
+    let (start, length) = store.extent(&mut reader, dictionary, Lengths::Any, Some(id.number))?;
+    let (data, method) = stored(store, Some(id), start, length, dictionary, Indirect::Any)?;
+    let known = match (method, store.security()) {
+        (Some(used), Some(handler)) => handler.plain_length(store, id, used, (start, length))?,
+        (Some(_) | None, _) => length,
+    };
+    Ok(Some((data, Some(known))))
 }
 
 /// `stored`, the data as stored of a stream or inline image whose dictionary is `entries`, as
@@ -666,7 +690,7 @@ pub(crate) fn write(
     write_unnumbered(store, id, decode, sink).map_err(|error| error.in_object(id.number))
 }
 
-/// [`write`], its errors without the object number.
+/// [`write()`], its errors without the object number.
 fn write_unnumbered(
     store: Objects<'_>,
     id: ObjectId,
@@ -685,8 +709,8 @@ fn write_unnumbered(
         return Err(invalid());
     }
     reader.seek(after);
-    let (start, length) = store.extent(&mut reader, dictionary, true, Some(id.number))?;
-    let mut data = stored(store, Some(id), start, length, dictionary, Indirect::Any)?;
+    let (start, length) = store.extent(&mut reader, dictionary, Lengths::Any, Some(id.number))?;
+    let mut data = stored(store, Some(id), start, length, dictionary, Indirect::Any)?.0;
     if decode {
         data = chain(store, data, dictionary, Indirect::Any)?;
     }

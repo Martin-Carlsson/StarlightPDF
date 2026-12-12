@@ -325,6 +325,23 @@ impl Ranges {
 }
 
 impl Pull for Ranges {
+    fn pass(&mut self, count: u64) -> Result<u64, PdfError> {
+        let mut passed = 0_u64;
+        while passed < count {
+            if self.left == 0 {
+                let Some((offset, length)) = self.parts.next() else {
+                    break;
+                };
+                (self.offset, self.left) = (offset, length);
+            }
+            let step = count.saturating_sub(passed).min(self.left);
+            self.offset = self.offset.saturating_add(step);
+            self.left = self.left.saturating_sub(step);
+            passed = passed.saturating_add(step);
+        }
+        Ok(passed)
+    }
+
     fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
         while self.left == 0 {
             let Some((offset, length)) = self.parts.next() else {

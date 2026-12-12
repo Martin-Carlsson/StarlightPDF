@@ -12,6 +12,7 @@ import tempfile
 import tomllib
 import zipfile
 from pathlib import Path
+from typing import NotRequired, TypedDict, cast
 
 HERE = Path(__file__).resolve().parent
 LIBRARY = {"darwin": ".dylib", "win32": ".dll"}.get(sys.platform, ".so")
@@ -20,13 +21,21 @@ TAG = "cp311-abi3-" + re.sub(r"[-.]", "_", sysconfig.get_platform())
 NOTICES = "THIRD-PARTY-NOTICES.txt"
 
 
+class _Message(TypedDict):
+    """A line of cargo's JSON messages; a compiler-artifact one has all keys."""
+
+    reason: str
+    target: NotRequired[dict[str, list[str]]]
+    filenames: NotRequired[list[str]]
+
+
 def _library() -> Path:
     env = {
         **os.environ,
         "PYO3_PYTHON": sys.executable,
         "PYO3_BUILD_EXTENSION_MODULE": "1",
     }
-    link = []
+    link: list[str] = []
     if sys.platform == "darwin":
         link = ["-C", "link-arg=-undefined", "-C", "link-arg=dynamic_lookup"]
     run = subprocess.run(  # noqa: S603 arguments are literals
@@ -47,7 +56,7 @@ def _library() -> Path:
         check=True,
     )
     for line in run.stdout.splitlines():
-        message = json.loads(line)
+        message = cast("_Message", json.loads(line))
         if (
             message["reason"] == "compiler-artifact"
             and "cdylib" in message["target"]["crate_types"]
@@ -88,14 +97,17 @@ def _digest(data: bytes) -> str:
 
 def build_wheel(
     wheel_directory: str,
-    config_settings: dict[str, str | list[str]] | None = None,  # noqa: ARG001 PEP 517 hook signature
-    metadata_directory: str | None = None,  # noqa: ARG001 PEP 517 hook signature
+    config_settings: dict[str, str | list[str]] | None = None,
+    metadata_directory: str | None = None,
 ) -> str:
     """Build the wheel into `wheel_directory`; return its name."""
+    del config_settings, metadata_directory  # PEP 517 names them; unused
     with (HERE / "pyproject.toml").open("rb") as f:
-        requires = tomllib.load(f)["project"]["requires-python"]
+        project: dict[str, dict[str, object]] = tomllib.load(f)
+    requires = project["project"]["requires-python"]
     with (HERE.parents[1] / "Cargo.toml").open("rb") as f:
-        package = tomllib.load(f)["workspace"]["package"]
+        cargo: dict[str, dict[str, dict[str, object]]] = tomllib.load(f)
+    package = cargo["workspace"]["package"]
     version = package["version"]
     info = f"starlightpdf-{version}.dist-info"
     files = {

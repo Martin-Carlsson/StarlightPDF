@@ -6,6 +6,9 @@ mod dedup;
 mod objstm;
 mod xref_stream;
 
+#[cfg(feature = "rendering")]
+pub(crate) use compress::RATIO;
+
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::sync::Arc;
 use core::cell::Cell;
@@ -17,13 +20,13 @@ use crate::crypto::sha2::sha256;
 use crate::document::Optimization;
 use crate::metadata::text;
 use crate::object_stream::Sequences;
-use crate::objects::{ObjectId, XrefKind};
+use crate::objects::ObjectId;
 use crate::output::Sink;
-use crate::overlay::{Data, Dictionary, Object, Overlay};
+use crate::overlay::{Data, Dictionary, Object, Overlay, stored_generation};
 use crate::progress::Progress;
-use crate::pull::Pull;
+use crate::pull::Pull as _;
 use crate::store::{Bounds, Objects};
-use crate::stream::stored_data;
+use crate::stream;
 use crate::syntax::{is_regular, write_real};
 use crate::writer::dedup::Merged;
 use crate::{ErrorCode, PdfError, Version};
@@ -442,11 +445,10 @@ pub(crate) fn check(
     overlay: &Overlay,
     allowed: bool,
 ) -> Result<Vec<String>, PdfError> {
-    let Some(Object::Reference(root)) = Object::Dictionary(overlay.trailer(objects)?).get(b"Root")
-    else {
+    // Written by reference (7.5.5).
+    let (Some(_), catalog) = overlay.catalog(objects)? else {
         return Err(objects.malformed());
     };
-    let catalog = overlay.resolve(objects, root)?;
     let tree = overlay.entry(objects, &catalog, b"Pages")?;
     match overlay.entry(objects, &tree, b"Count")? {
         Object::Integer(count) if count > 0 => {}
@@ -745,10 +747,8 @@ fn source<'store>(
     number: u32,
     sequence: &mut Sequences<'store>,
 ) -> Result<Object, PdfError> {
-    let generation = match run.objects.within(run.bounds).entry(number)? {
-        Some(entry) if entry.kind == XrefKind::InUse => entry.generation,
-        Some(entry) if entry.kind == XrefKind::Compressed => 0,
-        Some(_) | None => return Ok(Object::Null),
+    let Some(generation) = stored_generation(run.objects.within(run.bounds), number)? else {
+        return Ok(Object::Null);
     };
     run.objects
         .owned_in(ObjectId { generation, number }, sequence, Some(run.bounds))
@@ -1044,16 +1044,9 @@ fn write(
             made.write(&mut |bytes| give(out, bytes))?;
             length
         }
-        Body::Kept(Data::Stored(id)) => {
-            let objects = run.objects;
-            let (mut stored, known) = stored_data(objects, id)?.ok_or_else(malformed)?;
-            let length = if let Some(found) = known {
-                found
-            } else {
-                let counted = count(&mut *stored)?;
-                stored = stored_data(objects, id)?.ok_or_else(malformed)?.0;
-                counted
-            };
+        Body::Kept(kept @ Data::Stored(_)) => {
+            let length = stream::length(run.objects, kept.clone())?;
+            let mut stored = stream::as_stored(run.objects, &kept)?;
             head(out, length)?;
             let mut buffer = vec![0; CHUNK];
             loop {
@@ -1152,18 +1145,6 @@ pub(crate) fn measure(made: &dyn Make) -> Result<u64, PdfError> {
         Ok(())
     })?;
     Ok(total)
-}
-
-/// The bytes left in `data`, read through.
-fn count(data: &mut dyn Pull) -> Result<u64, PdfError> {
-    let mut buffer = vec![0; CHUNK];
-    let mut total = 0_u64;
-    loop {
-        match data.pull(&mut buffer)? {
-            0 => return Ok(total),
-            pulled => total = total.saturating_add(size(pulled)),
-        }
-    }
 }
 
 /// Writes name `bytes` after its `/`: `#xx` for bytes outside `!` to `~`, delimiters and `#`

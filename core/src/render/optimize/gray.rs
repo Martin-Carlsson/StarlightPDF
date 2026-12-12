@@ -833,7 +833,7 @@ impl Gray {
     /// wherever the resources walked name `id`, is no larger than given in each (7.3.10).
     fn alone(&self, run: &Rewrite<'_>, id: ObjectId, turned: &Object) -> bool {
         let mut text = String::new();
-        turned.clone().syntax(&mut text);
+        turned.syntax(&mut text);
         let given = size(text.len());
         let uses = u64::from(
             self.named
@@ -1642,7 +1642,7 @@ impl Gray {
         // What it keeps gives way to any job of the save short of room.
         let weak: Weak<Recalled> = Rc::downgrade(&recalled);
         let reused: Weak<dyn Yield> = weak;
-        *bounds.reused.borrow_mut() = Some(reused);
+        let checks = Checks::joined(bounds, reused);
         let mut copies = Copies::new();
         let mut added = Vec::new();
         for (&number, found) in &mut walked.drawn {
@@ -1678,7 +1678,7 @@ impl Gray {
             alike: RefCell::default(),
             arrays: walked.arrays,
             categories: walked.categories,
-            checks: Checks::default(),
+            checks,
             colourful: RefCell::default(),
             copies,
             digests: RefCell::default(),
@@ -2136,7 +2136,18 @@ impl Gray {
         } else {
             None
         };
-        if let Some(found) = annotation::greyed(grey.as_ref().unwrap_or(object)) {
+        let failed = Cell::new(None);
+        let read = |id: ObjectId| {
+            readable(self.overlay.resolve(objects, id)).unwrap_or_else(|error| {
+                failed.set(Some(error));
+                None
+            })
+        };
+        let turned = annotation::greyed(grey.as_ref().unwrap_or(object), &read);
+        if let Some(error) = failed.into_inner() {
+            return Err(error);
+        }
+        if let Some(found) = turned {
             grey = Some(found);
         }
         if let (Some(found), Some(first)) = (grey.as_mut(), self.made(run)) {
@@ -2378,6 +2389,13 @@ impl Gray {
         let counts = self.functions.borrow();
         let shared = |counted: u64| counts.get(&counted).is_some_and(|&uses| uses > 1);
         (shared(key), shared(spanned(key, entries)))
+    }
+
+    /// Objects `olds` of `run`, each copy as the object it copies.
+    pub(crate) fn sources(&self, run: &Rewrite<'_>, olds: &[u32]) -> Vec<u32> {
+        olds.iter()
+            .map(|&old| self.copied(run, old).map_or(old, |found| found.0))
+            .collect()
     }
 
     /// The use content stream `number` of `objects` is written as: where references in its first
@@ -2832,7 +2850,7 @@ impl Source {
 impl Began {
     /// Whether it is `other`: of the same streams, with the same resources, from a state alike.
     fn alike(&self, other: &Self) -> bool {
-        shared_items(self.items.as_ref(), other.items.as_ref())
+        content::shared(self.items.as_ref(), other.items.as_ref())
             && self.source.alike(&other.source)
             && self.start.alike(&other.start)
     }
@@ -3149,7 +3167,10 @@ impl Visit for Walk {
                     .job
                     .tolerate(content::intent(run, name, given), "7.8.2", message);
                 before.onto(&mut run.state);
-                set.map(Option::flatten)
+                set.map(|found| {
+                    let (text, _before) = found?;
+                    text
+                })
             }
             Some(given) if name == b"Do" && run.depth == 0 => {
                 let room = Saved::depth(self.states.as_ref()) < job::SAVED;
@@ -3309,8 +3330,9 @@ impl Visit for Walk {
         }
         self.open = self.open.max(ended);
         self.wide = wide && self.open <= found.last;
-        // The colours content begins with are set where its first operation begins.
-        if self.opening.replace(false) == Some(true)
+        // The colours content begins with are set where the first operation run begins.
+        if found.ran
+            && self.opening.replace(false) == Some(true)
             && let Some(slot) = self.placed.get_mut(found.first)
         {
             slot.fate = Fate::Rewritten;
@@ -4615,7 +4637,7 @@ fn identity(job: &Job<'_>, id: ObjectId) -> Result<Option<u64>, PdfError> {
         return Ok(None);
     };
     let mut text = String::new();
-    found.value().clone().syntax(&mut text);
+    found.value().syntax(&mut text);
     let mut bytes = text.into_bytes();
     if let Object::Stream(_, ref stored) = *found.value() {
         let Some(digest) = kept(digested(job.objects, stored))? else {
@@ -4635,7 +4657,7 @@ fn spanned(key: u64, entries: &[(Vec<u8>, Object)]) -> u64 {
         .filter(|pair| matches!(pair.0.as_slice(), b"ColorSpace" | b"Domain" | b"Decode"))
     {
         Object::Name(pair.0.clone()).syntax(&mut text);
-        pair.1.clone().syntax(&mut text);
+        pair.1.syntax(&mut text);
     }
     head(&sha256(text.as_bytes()))
 }
@@ -4804,15 +4826,6 @@ const fn kind(key: &[u8]) -> Category {
 /// `at`, a place, as 32 bits; [`u32::MAX`] past them.
 fn narrow(at: usize) -> u32 {
     u32::try_from(at).unwrap_or(u32::MAX)
-}
-
-/// Whether `one` and `other` are the same streams, or none.
-fn shared_items(one: Option<&Rc<[Object]>>, other: Option<&Rc<[Object]>>) -> bool {
-    match (one, other) {
-        (Some(left), Some(right)) => Rc::ptr_eq(left, right),
-        (None, None) => true,
-        (Some(_), None) | (None, Some(_)) => false,
-    }
 }
 
 /// Writes `value` to `out`, then a space.
@@ -5098,7 +5111,7 @@ fn unshaded(
     } else {
         shade::stays(job, (&mut *spaces, resources, intent), (entries, checks))?
     };
-    Ok(stays && readable(shade::paints(job, (spaces, resources), object))? == Some(true))
+    Ok(stays && readable(shade::paints(job, (spaces, resources, checks), object))? == Some(true))
 }
 
 /// What a page's content stream becomes, `earlier` so far, when an operation in it makes it

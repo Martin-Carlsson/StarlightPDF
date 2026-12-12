@@ -21,13 +21,12 @@ ENV = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"
 def rows() -> dict[str, str]:
     """Return the license of each crates.io row in the README's Dependencies section."""
     section = (ROOT / "README.md").read_text().split("\n### Dependencies\n", 1)[1]
-    return dict(
-        re.findall(
-            r"^\| (\S+) \| ([^|]+) \| [^|]*\(https://crates\.io/crates/",
-            section,
-            re.MULTILINE,
-        )
+    found: list[tuple[str, str]] = re.findall(
+        r"^\| (\S+) \| ([^|]+) \| [^|]*\(https://crates\.io/crates/",
+        section,
+        re.MULTILINE,
     )
+    return dict(found)
 
 
 ROWS = rows()
@@ -35,8 +34,10 @@ ROWS = rows()
 
 def package() -> tuple[str, str]:
     """Return the name and Cargo.lock lines of a crates.io package with a README row."""
-    lock = tomllib.loads((ROOT / "Cargo.lock").read_text())["package"]
-    p = next(p for p in lock if p["name"] in ROWS and "source" in p)
+    lock: dict[str, list[dict[str, str]]] = tomllib.loads(
+        (ROOT / "Cargo.lock").read_text()
+    )
+    p = next(p for p in lock["package"] if p["name"] in ROWS and "source" in p)
     return p["name"], "".join(
         f'{k} = "{p[k]}"\n' for k in ("name", "version", "source")
     )
@@ -62,7 +63,7 @@ def drop_row(root: pathlib.Path) -> None:
     )
 
 
-CASES = {
+CASES: dict[str, Callable[[pathlib.Path], object]] = {
     "package from git": lambda r: edit(
         r / "Cargo.lock",
         LINES,

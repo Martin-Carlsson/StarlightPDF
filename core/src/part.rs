@@ -8,8 +8,9 @@ use core::mem;
 use std::sync::{Mutex, PoisonError};
 
 use crate::object_stream::Sequences;
-use crate::objects::{ObjectId, XrefKind};
-use crate::overlay::{Dictionary, Object, Overlay, Reading, View};
+use crate::objects::ObjectId;
+use crate::overlay::{Dictionary, Object, Overlay, Reading, View, stored_generation};
+use crate::page::display::nearest;
 use crate::store::{Objects, Store};
 use crate::syntax::{At, Token, Value};
 use crate::{ErrorCode, PdfError};
@@ -365,8 +366,7 @@ impl Pages {
     pub(crate) fn read(objects: Objects<'_>, overlay: &Overlay) -> Result<Self, PdfError> {
         let malformed = || objects.malformed();
         let limit = || PdfError::new(ErrorCode::LimitExceeded, OPERATION);
-        let trailer = Object::Dictionary(overlay.trailer(objects)?);
-        let catalog = overlay.entry(objects, &trailer, b"Root")?;
+        let catalog = overlay.catalog(objects)?.1;
         let Some(Object::Reference(top)) = catalog.get(b"Pages") else {
             return Err(malformed());
         };
@@ -490,37 +490,16 @@ impl Part {
     fn actions(
         &self,
         objects: Objects<'_>,
-        mut actions: Vec<Object>,
+        actions: Vec<Object>,
         (keys, seen): (&mut Vec<Vec<u8>>, &mut BTreeSet<u32>),
     ) -> Result<(), PdfError> {
         let source = &*self.source;
-        while let Some(held) = actions.pop() {
-            if let Object::Reference(id) = held
-                && !seen.insert(id.number)
-            {
-                continue;
+        let _: bool = self.gotos(objects, actions, seen, &mut |destination| {
+            if let Object::String(key) = source.direct(objects, destination)? {
+                keys.push(key);
             }
-            match source.direct(objects, held)? {
-                Object::Array(more) => actions.extend(more.into_iter().rev()),
-                action @ Object::Dictionary(_) => {
-                    if let Some(Object::String(key)) = goto(objects, source, &action)?
-                        .map(|found| source.direct(objects, found))
-                        .transpose()?
-                    {
-                        keys.push(key);
-                    }
-                    actions.extend(action.get(b"Next"));
-                }
-                Object::Boolean(_)
-                | Object::Integer(_)
-                | Object::Name(_)
-                | Object::Null
-                | Object::Real(_)
-                | Object::Reference(_)
-                | Object::Stream(..)
-                | Object::String(_) => {}
-            }
-        }
+            Ok(false)
+        })?;
         Ok(())
     }
 
@@ -550,53 +529,33 @@ impl Part {
         Ok(Some((Object::Array(items), self.outside(page.number))))
     }
 
-    /// The attributes the page tree node `start`, a page's parent, and its ancestors give the
-    /// page; a node not a dictionary is malformed (ISO 32000-2:2020, 7.3.10, 7.7.3.4).
-    fn ancestors(&self, objects: Objects<'_>, start: ObjectId) -> Result<Dictionary, PdfError> {
+    /// The attributes `parent`, a page's parent, and its ancestors give the page, as written, each
+    /// from the nearest that has it (ISO 32000-2:2020, 7.7.3.4).
+    fn ancestors(&self, objects: Objects<'_>, parent: &Object) -> Result<Dictionary, PdfError> {
         let last = || {
             self.pages
                 .inherited
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
         };
+        let start = target(parent).map(|id| id.number);
         let cached = last()
             .as_ref()
-            .filter(|entry| entry.0 == start.number)
+            .filter(|entry| Some(entry.0) == start)
             .map(|entry| entry.1.clone());
         if let Some(found) = cached {
             return Ok(found);
         }
         let mut found = Dictionary::new();
-        let mut node = Object::Reference(start);
-        let mut visited = BTreeSet::from([(start.number, start.generation)]);
-        for _ in 0..=objects.depth_limit() {
-            let dictionary = self.source.direct(objects, node)?;
-            if !matches!(dictionary, Object::Dictionary(_)) {
-                return Err(objects.malformed());
+        for key in INHERITED {
+            if let Some((written, _)) = nearest(objects, &self.source, parent, key, true)? {
+                found.push((key.to_vec(), written));
             }
-            for key in INHERITED {
-                if !found.iter().any(|entry| entry.0 == key)
-                    && let Some(value) = dictionary.get(key)
-                    && self.present(objects, &value)?
-                {
-                    found.push((key.to_vec(), value));
-                }
-            }
-            // A tree has no cycle (7.7.3.4): an ancestor met again ends the walk.
-            let up = match dictionary.take(b"Parent") {
-                Some(Object::Reference(parent))
-                    if visited.insert((parent.number, parent.generation)) =>
-                {
-                    parent
-                }
-                Some(_) | None => {
-                    *last() = Some((start.number, found.clone()));
-                    return Ok(found);
-                }
-            };
-            node = Object::Reference(up);
         }
-        Err(PdfError::new(ErrorCode::LimitExceeded, OPERATION))
+        if let Some(number) = start {
+            *last() = Some((number, found.clone()));
+        }
+        Ok(found)
     }
 
     /// Whether a `GoTo` action of `holder`, an annotation or a page, in its `A` or `AA` or after
@@ -608,38 +567,22 @@ impl Part {
         holder: &Object,
         seen: &mut BTreeSet<u32>,
     ) -> Result<bool, PdfError> {
-        let source = &*self.source;
-        let mut actions: Vec<Object> = holder.get(b"A").into_iter().collect();
-        if let Object::Dictionary(triggers) = source.entry(objects, holder, b"AA")? {
-            actions.extend(triggers.into_iter().map(|entry| entry.1));
+        let actions = triggered(objects, &self.source, holder)?;
+        self.gotos(objects, actions, seen, &mut |destination| {
+            Ok(matches!(self.aim(objects, destination)?, Some((_, true))))
+        })
+    }
+
+    /// Whether `object` is a `GoTo` action to a page outside the part (ISO 32000-2:2020,
+    /// 12.6.4.2).
+    fn astray_goto(&self, objects: Objects<'_>, object: &Object) -> Result<bool, PdfError> {
+        if object.get(b"D").is_none() {
+            return Ok(false);
         }
-        while let Some(held) = actions.pop() {
-            if let Object::Reference(id) = held
-                && !seen.insert(id.number)
-            {
-                continue;
-            }
-            match source.direct(objects, held)? {
-                Object::Array(more) => actions.extend(more),
-                action @ Object::Dictionary(_) => {
-                    if let Some(destination) = goto(objects, source, &action)?
-                        && let Some((_, true)) = self.aim(objects, destination)?
-                    {
-                        return Ok(true);
-                    }
-                    actions.extend(action.get(b"Next"));
-                }
-                Object::Boolean(_)
-                | Object::Integer(_)
-                | Object::Name(_)
-                | Object::Null
-                | Object::Real(_)
-                | Object::Reference(_)
-                | Object::Stream(..)
-                | Object::String(_) => {}
-            }
-        }
-        Ok(false)
+        let Some(destination) = goto(objects, &self.source, object)? else {
+            return Ok(false);
+        };
+        Ok(matches!(self.aim(objects, destination)?, Some((_, true))))
     }
 
     /// The new catalog: the page tree, the carried entries, the page labels from the part's
@@ -679,7 +622,9 @@ impl Part {
         Ok(entries)
     }
 
-    /// `object` without references to pages and page tree nodes outside the part.
+    /// `object` without references to pages and page tree nodes outside the part; a `GoTo` action
+    /// to a page outside it is its next action, or null without one (ISO 32000-2:2020, 12.6.2,
+    /// 12.6.4.2).
     fn clean(&self, objects: Objects<'_>, object: Object) -> Result<Object, PdfError> {
         Ok(match object {
             Object::Reference(id) if self.outside(id.number) => Object::Null,
@@ -689,6 +634,15 @@ impl Part {
                     .map(|item| self.clean(objects, item))
                     .collect::<Result<_, _>>()?,
             ),
+            Object::Dictionary(_) if self.astray_goto(objects, &object)? => {
+                // An action is a dictionary (Table 166, 194): of several next, the first, the
+                // rest lost as allowed.
+                let next = match object.take(b"Next") {
+                    Some(Object::Array(items)) => items.into_iter().next(),
+                    other => other,
+                };
+                self.clean(objects, next.unwrap_or(Object::Null))?
+            }
             Object::Dictionary(entries) => Object::Dictionary(self.entries(objects, entries)?),
             Object::Stream(entries, data) => Object::Stream(self.entries(objects, entries)?, data),
             other @ (Object::Boolean(_)
@@ -744,6 +698,47 @@ impl Part {
             .into_iter()
             .map(|(key, value)| Ok((key, self.clean(objects, value)?)))
             .collect()
+    }
+
+    /// Gives `visit` the destination of each `GoTo` action among `actions` and the actions after
+    /// them, in order, each action object once by `seen`, until it returns true; whether it did
+    /// (ISO 32000-2:2020, 12.6.2, 12.6.4.2).
+    fn gotos(
+        &self,
+        objects: Objects<'_>,
+        mut actions: Vec<Object>,
+        seen: &mut BTreeSet<u32>,
+        visit: &mut dyn FnMut(Object) -> Result<bool, PdfError>,
+    ) -> Result<bool, PdfError> {
+        let source = &*self.source;
+        actions.reverse();
+        while let Some(held) = actions.pop() {
+            if let Object::Reference(id) = held
+                && !seen.insert(id.number)
+            {
+                continue;
+            }
+            match source.direct(objects, held)? {
+                Object::Array(more) => actions.extend(more.into_iter().rev()),
+                action @ Object::Dictionary(_) => {
+                    if let Some(destination) = goto(objects, source, &action)?
+                        && visit(destination)?
+                    {
+                        return Ok(true);
+                    }
+                    actions.extend(action.get(b"Next"));
+                }
+                Object::Boolean(_)
+                | Object::Integer(_)
+                | Object::Name(_)
+                | Object::Null
+                | Object::Real(_)
+                | Object::Reference(_)
+                | Object::Stream(..)
+                | Object::String(_) => {}
+            }
+        }
+        Ok(false)
     }
 
     /// The kid of `kids` whose `Limits` hold `key`, searched by them, and its last key; the
@@ -876,15 +871,15 @@ impl Part {
         Ok(labels)
     }
 
-    /// `entries` with a destination named or to a page of the part made explicit, a `GoTo`
-    /// action to a page outside it without `D`, a link to one without `Dest` and `A`, a widget
-    /// without its field (ISO 32000-2:2020, 12.3.2, 12.5.6.5, 12.6.4.2, 12.7.4.1).
+    /// `entries` with a destination named or to a page of the part made explicit, a link to one
+    /// outside it without `Dest` and `A`, a widget without its field (ISO 32000-2:2020, 12.3.2,
+    /// 12.5.6.5, 12.6.4.2, 12.7.4.1).
     fn link(&self, objects: Objects<'_>, entries: Dictionary) -> Result<Dictionary, PdfError> {
         let mut object = Object::Dictionary(entries);
         if let Some(destination) = goto(objects, &self.source, &object)?
-            && let Some((explicit, outside)) = self.aim(objects, destination)?
+            && let Some((explicit, false)) = self.aim(objects, destination)?
         {
-            object.set(b"D", (!outside).then_some(explicit));
+            object.set(b"D", Some(explicit));
         }
         let lost = self.lost(objects, &object)?;
         if lost {
@@ -969,11 +964,7 @@ impl Part {
         {
             gathered.0.push(key);
         }
-        let mut actions: Vec<Object> = holder.get(b"A").into_iter().collect();
-        if let Object::Dictionary(triggers) = source.entry(objects, holder, b"AA")? {
-            actions.extend(triggers.into_iter().map(|entry| entry.1));
-        }
-        self.actions(objects, actions, gathered)
+        self.actions(objects, triggered(objects, source, holder)?, gathered)
     }
 
     /// A part of `pages`, those from `first` to before `end`, of the document of `source` and
@@ -1143,7 +1134,7 @@ impl Part {
         let parent = all
             .iter()
             .find(|entry| entry.0 == b"Parent")
-            .and_then(|entry| target(&entry.1));
+            .map_or(Object::Null, |entry| entry.1.clone());
         let mut entries = Vec::with_capacity(all.len());
         for entry in all {
             if !(matches!(entry.0.as_slice(), b"B" | b"Parent")
@@ -1153,12 +1144,12 @@ impl Part {
             }
         }
         // A new node is the parent of a page already rewritten, then edited.
-        if let Some(up) = parent.filter(|up| self.locate(up.number).is_none())
+        if target(&parent).is_none_or(|up| self.locate(up.number).is_none())
             && INHERITED
                 .iter()
                 .any(|key| !entries.iter().any(|entry| entry.0 == *key))
         {
-            for (key, value) in self.ancestors(objects, up)? {
+            for (key, value) in self.ancestors(objects, &parent)? {
                 if !entries.iter().any(|entry| entry.0 == key) {
                     entries.push((key, value));
                 }
@@ -1191,6 +1182,8 @@ impl Part {
         } else {
             self.actions(objects, vec![action], (&mut keys, &mut seen))?;
         }
+        // Listed only where read again: a list held costs 8 bytes a page, and nodes built in order
+        // walk the tree once, each from where the last walk stopped (7.7.3.2).
         let mut listed = Vec::new();
         if self.pages.annotated {
             let mut walked = self
@@ -1203,6 +1196,9 @@ impl Part {
                 (self.first, self.end),
                 &mut walked,
                 &mut |id| {
+                    listed
+                        .try_reserve(1)
+                        .map_err(|_error| PdfError::new(ErrorCode::BudgetExceeded, OPERATION))?;
                     listed.push(id);
                     let page = self.source.resolve(objects, id)?;
                     self.names(objects, &page, (&mut keys, &mut seen))?;
@@ -1272,10 +1268,8 @@ impl Part {
         if number >= self.stored {
             return Ok(None);
         }
-        let generation = match objects.entry(number)? {
-            Some(entry) if entry.kind == XrefKind::InUse => entry.generation,
-            Some(entry) if entry.kind == XrefKind::Compressed => 0,
-            Some(_) | None => return Ok(None),
+        let Some(generation) = stored_generation(objects, number)? else {
+            return Ok(None);
         };
         Ok(Some((
             generation,
@@ -1494,8 +1488,8 @@ const fn reference(number: u32) -> Object {
 }
 
 /// Fails with [`ErrorCode::LossRefused`] when a part of the document of `objects` and `overlay`
-/// would lose its encryption, when `encrypted`, or an entry of its catalog: form fields, a
-/// structure tree, bookmarks, name trees but destinations, threads, associated files,
+/// would lose its encryption, when `encrypted`, or an entry of its catalog: form fields or an XFA
+/// form, a structure tree, bookmarks, name trees but destinations, threads, associated files,
 /// document actions, an open action other than a destination or a `GoTo` action without a next
 /// one, or any other entry a part neither keeps nor rewrites (ISO 32000-2:2020, 7.6, 7.7.2,
 /// 7.7.4, 12.3.3, 12.4.3, 12.6.2, 12.6.3, 12.7, 14.7, 14.13).
@@ -1509,8 +1503,7 @@ pub(crate) fn refuse(
             .entry(objects, object, key)
             .map(|found| !matches!(found, Object::Null))
     };
-    let trailer = Object::Dictionary(overlay.trailer(objects)?);
-    let Object::Dictionary(catalog) = overlay.entry(objects, &trailer, b"Root")? else {
+    let Object::Dictionary(catalog) = overlay.catalog(objects)?.1 else {
         return Err(objects.malformed());
     };
     let mut lost = encrypted;
@@ -1529,10 +1522,13 @@ pub(crate) fn refuse(
                 | Object::Stream(..)
                 | Object::String(_) => false,
             },
-            b"AcroForm" => matches!(
-                overlay.entry(objects, &overlay.direct(objects, value)?, b"Fields")?,
-                Object::Array(items) if !items.is_empty()
-            ),
+            b"AcroForm" => {
+                let form = overlay.direct(objects, value)?;
+                matches!(
+                    overlay.entry(objects, &form, b"Fields")?,
+                    Object::Array(items) if !items.is_empty()
+                ) || held(&form, b"XFA")?
+            }
             b"Names" => match overlay.direct(objects, value)? {
                 Object::Dictionary(trees) => {
                     let mut other = false;
@@ -1594,4 +1590,18 @@ fn kind(objects: Objects<'_>, overlay: &Overlay, id: ObjectId) -> Result<(bool, 
         objects.get(dictionary, b"Kids")?.is_some(),
         objects.get(dictionary, b"Annots")?.is_some() || objects.get(dictionary, b"AA")?.is_some(),
     ))
+}
+
+/// The actions `holder`, an annotation or a page, of the document of `objects` and `overlay` runs:
+/// its `A` and the values of its `AA` (ISO 32000-2:2020, 12.6.2, 12.6.3).
+fn triggered(
+    objects: Objects<'_>,
+    overlay: &Overlay,
+    holder: &Object,
+) -> Result<Vec<Object>, PdfError> {
+    let mut actions: Vec<Object> = holder.get(b"A").into_iter().collect();
+    if let Object::Dictionary(triggers) = overlay.entry(objects, holder, b"AA")? {
+        actions.extend(triggers.into_iter().map(|entry| entry.1));
+    }
+    Ok(actions)
 }

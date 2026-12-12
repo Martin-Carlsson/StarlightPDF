@@ -8,13 +8,13 @@
 use alloc::rc::Rc;
 use core::mem;
 
-use hayro_jpeg2000::{DecodeSettings, DecodedImage, DecoderContext, Image};
+use hayro_jpeg2000::{ComponentData, DecodeSettings, DecodedImage, DecoderContext, Image};
 
-use crate::PdfError;
 use crate::render::codec::boxes::{self, CHANNELS, Channel, START};
 use crate::render::codec::{self, Held, Info, Reader};
 use crate::render::fixed::Fixed;
 use crate::render::job::Job;
+use crate::{PdfError, pull};
 
 /// The bytes of the decoder's fixed state.
 const BASE: u64 = 0x4_0000;
@@ -82,6 +82,8 @@ struct Frame {
     damaged: bool,
     /// Each component's depth.
     depths: Vec<u8>,
+    /// The main header has PLM segments, which the decoder does not take.
+    lengths: bool,
     /// Pixels times components, at full resolution.
     samples: u64,
     /// The decoder's work besides the samples'.
@@ -94,6 +96,8 @@ struct Main {
     bitplanes: u8,
     /// The entries of progression changes.
     changes: usize,
+    /// It has PLM segments.
+    lengths: bool,
     /// The bytes of packed packet headers.
     packed: u64,
     /// The tile every one starts from.
@@ -509,7 +513,13 @@ pub(crate) fn decode(
     let malformed = || job.objects.malformed();
     // The boxes the decoder reads go just before the codestream, in place: no copy is made.
     let end = at.saturating_add(ROOM).saturating_add(length);
-    let wrapped = data.get_mut(at..end).ok_or_else(malformed)?;
+    let mut wrapped = data.get_mut(at..end).ok_or_else(malformed)?;
+    if frame.lengths {
+        let kept = without_lengths(wrapped.get_mut(ROOM..).unwrap_or_default());
+        wrapped = wrapped
+            .get_mut(..ROOM.saturating_add(kept))
+            .ok_or_else(malformed)?;
+    }
     wrapped
         .get_mut(..ROOM)
         .ok_or_else(malformed)?
@@ -553,23 +563,41 @@ fn arranged(
     if stride == 0 || channels.is_empty() {
         return Err(job.objects.malformed());
     }
+    // A looked-up channel's table and its component's samples.
+    let lookups: Vec<Option<(&[u8], &[f32])>> = channels
+        .iter()
+        .map(|channel| {
+            let samples = parts.get(channel.component).map(ComponentData::samples);
+            channel
+                .table
+                .as_deref()
+                .map(|table| (table, samples.unwrap_or_default()))
+        })
+        .collect();
     let pixels = stored.chunks_exact(stride);
     let total = codec::wide(pixels.len()).saturating_mul(codec::wide(channels.len()));
     let mut found = codec::filled(job, total, 0)?;
     let outputs = found.chunks_exact_mut(channels.len());
     for (index, (pixel, out)) in pixels.zip(outputs).enumerate() {
-        for (channel, slot) in channels.iter().zip(out.iter_mut()) {
-            *slot = channel.table.as_deref().map_or_else(
-                || pixel.get(channel.component).copied().unwrap_or_default(),
-                |table| {
-                    let sample = parts
-                        .get(channel.component)
-                        .and_then(|part| part.samples().get(index));
+        // The component last looked up and its index: a palette's channels share one.
+        let mut looked: Option<(usize, usize)> = None;
+        for ((channel, lookup), slot) in channels.iter().zip(&lookups).zip(out.iter_mut()) {
+            let component = channel.component;
+            *slot = match *lookup {
+                None => pixel.get(component).copied().unwrap_or_default(),
+                Some((table, samples)) => {
+                    let place = match looked {
+                        Some((last, place)) if last == component => place,
+                        _ => {
+                            let place = samples.get(index).map_or(0, |value| nearest(*value));
+                            looked = Some((component, place));
+                            place
+                        }
+                    };
                     let last = table.len().saturating_sub(1);
-                    let place = sample.map_or(0, |value| nearest(*value)).min(last);
-                    table.get(place).copied().unwrap_or_default()
-                },
-            );
+                    table.get(place.min(last)).copied().unwrap_or_default()
+                }
+            };
         }
     }
     Ok(found)
@@ -577,8 +605,8 @@ fn arranged(
 
 /// The error of a marker the decoder does not read: one of the standard's is unsupported.
 fn foreign(job: &Job<'_>, code: u8) -> PdfError {
-    // CAP, PLM and CPF, and the markers of extensions (ISO/IEC 15444-2, -15).
-    if matches!(code, 0x50 | 0x57 | 0x59 | 0x70..=0x79) {
+    // CAP and CPF, and the markers of extensions (ISO/IEC 15444-2, -15).
+    if matches!(code, 0x50 | 0x59 | 0x70..=0x79) {
         job.unsupported()
     } else {
         job.objects.malformed()
@@ -635,8 +663,9 @@ fn guard(job: &Job<'_>, stream: &[u8]) -> Result<Frame, PdfError> {
         bitplanes: main.bitplanes.max(walked.bitplanes),
         bytes,
         damaged: walked.damaged || held.iter().any(|tile| tile.parts == 0),
-        samples: pixels.saturating_mul(count),
         depths: size.depths,
+        lengths: main.lengths,
+        samples: pixels.saturating_mul(count),
         work: totals.work,
     })
 }
@@ -664,6 +693,7 @@ fn main_header(job: &Job<'_>, reader: &mut Reader<'_>, count: usize) -> Result<M
     let mut default = None;
     let mut overrides = vec![None; count];
     let (mut quantized, mut changes, mut packed) = (false, 0_usize, 0_u64);
+    let mut lengths = false;
     let (mut bitplanes, mut shifted) = (0_u8, 0_u8);
     loop {
         let code = marker(reader).ok_or_else(malformed)?;
@@ -686,6 +716,11 @@ fn main_header(job: &Job<'_>, reader: &mut Reader<'_>, count: usize) -> Result<M
             0x55 | 0x63 | 0x64 => {
                 let _body: &[u8] = segment(reader).ok_or_else(malformed)?;
             }
+            // Only information (A.7.2): removed before decoding.
+            0x57 => {
+                let _body: &[u8] = segment(reader).ok_or_else(malformed)?;
+                lengths = true;
+            }
             0x60 => {
                 let body = segment(reader).ok_or_else(malformed)?;
                 packed = packed
@@ -704,6 +739,7 @@ fn main_header(job: &Job<'_>, reader: &mut Reader<'_>, count: usize) -> Result<M
     Ok(Main {
         bitplanes: bitplanes.saturating_add(shifted).min(BITPLANES),
         changes,
+        lengths,
         packed,
         tile: Tile {
             changes: 0,
@@ -1137,4 +1173,32 @@ fn uniform(main: &Tile, tiles: &[Tile]) -> bool {
                 .zip(&main.styles)
                 .all(|(own, shared)| own.reversible == shared.reversible)
     })
+}
+
+/// Removes the PLM segments from the main header of `stream`, which the guard walked, moving what follows back;
+/// returns the bytes left.
+fn without_lengths(stream: &mut [u8]) -> usize {
+    // After SOC, up to SOT.
+    let (mut read, mut write) = (2_usize, 2_usize);
+    while let Some(&[0xFF, code, high, low]) = stream.get(read..).and_then(<[u8]>::first_chunk) {
+        if code == 0x90 {
+            break;
+        }
+        let size = if (0x30..=0x3F).contains(&code) {
+            2
+        } else {
+            usize::try_from(pull::number(&[high, low]))
+                .unwrap_or(usize::MAX)
+                .saturating_add(2)
+        };
+        let next = read.saturating_add(size).min(stream.len());
+        if code != 0x57 {
+            stream.copy_within(read..next, write);
+            write = write.saturating_add(next.saturating_sub(read));
+        }
+        read = next;
+    }
+    let removed = read.saturating_sub(write);
+    stream.copy_within(read.., write);
+    stream.len().saturating_sub(removed)
 }

@@ -41,3 +41,23 @@ rotation_file	tests/corpus/split/inherited-behind-null.pdf	by=Pages	count=1	part
 # 7.3.10, 7.7.3.4: a page's Parent refers to an integer, not a page tree node, so its part is not written
 rotation_bytes	tests/corpus/split/parent-not-dictionary.pdf	by=Pages	count=1	part=0	index=0	Malformed
 rotation_file	tests/corpus/split/parent-not-dictionary.pdf	by=Pages	count=1	part=0	index=0	Malformed
+# 7.7.3.3: Rotate is an integer; a real multiple of 90 turns the page all the same, as viewers (pdf.js, pdfium) show
+#   it, with a warning, and one not a multiple of 90 is 0
+rotation_bytes	tests/corpus/pages/rotate-real.pdf	index=0	90
+rotation_file	tests/corpus/pages/rotate-real.pdf	index=0	90
+rotation_bytes	tests/corpus/pages/rotate-real.pdf	index=1	270
+rotation_file	tests/corpus/pages/rotate-real.pdf	index=1	270
+rotation_bytes	tests/corpus/pages/rotate-real.pdf	index=2	0
+rotation_file	tests/corpus/pages/rotate-real.pdf	index=2	0
+rotation_bytes	tests/corpus/pages/rotate-real.pdf	strict	index=0	Malformed
+rotation_file	tests/corpus/pages/rotate-real.pdf	strict	index=0	Malformed
+# 7.7.3.4: a Parent written directly, not by reference, is a node all the same, as viewers read it, before and after a
+#   save; one that is no dictionary is malformed
+rotation_bytes	tests/corpus/pages/parent-direct.pdf	index=0	90
+rotation_file	tests/corpus/pages/parent-direct.pdf	index=0	90
+rotation_bytes	tests/corpus/pages/parent-direct.pdf	saved	index=0	90
+rotation_file	tests/corpus/pages/parent-direct.pdf	saved	index=0	90
+rotation_bytes	tests/corpus/pages/parent-direct.pdf	index=1	Malformed object=4
+rotation_file	tests/corpus/pages/parent-direct.pdf	index=1	Malformed object=4
+rotation_bytes	tests/corpus/pages/parent-direct.pdf	by=Pages	count=1	part=0	index=0	90
+rotation_file	tests/corpus/pages/parent-direct.pdf	by=Pages	count=1	part=0	index=0	90

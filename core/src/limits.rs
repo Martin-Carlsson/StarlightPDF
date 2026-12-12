@@ -11,6 +11,10 @@ const DEFAULT_DECODED_LIMIT: u64 = 0x4000_0000;
 /// Nesting depth of arrays and dictionaries unless a policy sets one.
 const DEFAULT_DEPTH_LIMIT: u32 = 256;
 
+/// The deepest nesting a policy may set: reading and writing recurse once per level, so more could
+/// overflow a 2 MiB thread stack.
+const MAX_DEPTH_LIMIT: u32 = 1024;
+
 /// Objects per document unless a policy sets it: 16,777,216.
 const DEFAULT_OBJECT_LIMIT: u64 = 0x0100_0000;
 
@@ -28,6 +32,9 @@ struct Limits {
     objects: u64,
     /// Warnings kept per document.
     warnings: u32,
+    /// Work units an operation may take at most.
+    #[cfg(all(feature = "work-count", feature = "rendering"))]
+    work: Option<u64>,
 }
 
 /// Limits shared by the documents opened with it.
@@ -51,6 +58,8 @@ impl ResourcePolicy {
                 depth: DEFAULT_DEPTH_LIMIT,
                 objects: DEFAULT_OBJECT_LIMIT,
                 warnings: DEFAULT_WARNING_LIMIT,
+                #[cfg(all(feature = "work-count", feature = "rendering"))]
+                work: None,
             }),
         }
     }
@@ -64,7 +73,8 @@ impl ResourcePolicy {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::InvalidArgument`].
+    /// [`ErrorCode::NotImplemented`]; [`ErrorCode::InvalidArgument`] for a limit of 0 or a
+    /// `depth_limit` over 1,024.
     pub fn new(options: &ResourcePolicyOptions) -> Result<Self, PdfError> {
         /// The operation.
         const NEW: &str = "ResourcePolicy::new";
@@ -80,8 +90,13 @@ impl ResourcePolicy {
             options.decoded_limit,
             options.depth_limit.map(u64::from),
             options.object_limit,
+            #[cfg(feature = "work-count")]
+            options.work_limit,
         ]
         .contains(&Some(0))
+            || options
+                .depth_limit
+                .is_some_and(|depth| depth > MAX_DEPTH_LIMIT)
         {
             return Err(PdfError::new(ErrorCode::InvalidArgument, NEW));
         }
@@ -91,6 +106,8 @@ impl ResourcePolicy {
                 depth: options.depth_limit.unwrap_or(DEFAULT_DEPTH_LIMIT),
                 objects: options.object_limit.unwrap_or(DEFAULT_OBJECT_LIMIT),
                 warnings: options.warning_limit.unwrap_or(DEFAULT_WARNING_LIMIT),
+                #[cfg(all(feature = "work-count", feature = "rendering"))]
+                work: options.work_limit,
             }),
         })
     }
@@ -103,6 +120,12 @@ impl ResourcePolicy {
     /// Warnings kept per document.
     pub(crate) fn warning_limit(&self) -> u32 {
         self.limits.warnings
+    }
+
+    /// Work units an operation may take at most, beside its own limit.
+    #[cfg(all(feature = "work-count", feature = "rendering"))]
+    pub(crate) fn work_limit(&self) -> u64 {
+        self.limits.work.unwrap_or(u64::MAX)
     }
 }
 
@@ -120,7 +143,7 @@ pub struct ResourcePolicyOptions {
     pub concurrency: Option<u32>,
     /// Bytes one stream may decode to; `None`: 1 GiB.
     pub decoded_limit: Option<u64>,
-    /// Nesting depth of objects; `None`: 256.
+    /// Nesting depth of objects, at most 1,024; `None`: 256.
     pub depth_limit: Option<u32>,
     /// Bytes of held work (overlay, bookkeeping, buffers) before spilling or failing.
     ///
@@ -138,4 +161,8 @@ pub struct ResourcePolicyOptions {
     pub temporary_quota: Option<u64>,
     /// Warnings recorded per document; `None`: 1,000.
     pub warning_limit: Option<u32>,
+    /// Work units each operation with a work limit may take at most, beside that limit; `None`:
+    /// no more bound. For tests only; outside semver.
+    #[cfg(feature = "work-count")]
+    pub work_limit: Option<u64>,
 }

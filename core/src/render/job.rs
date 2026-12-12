@@ -6,7 +6,6 @@ use core::cell::{Cell, RefCell};
 
 use crate::overlay::{Overlay, Reading};
 use crate::progress::Progress;
-use crate::render::OPERATION;
 use crate::render::data::Known;
 use crate::render::geometry::{Area, Matrix};
 use crate::render::lent::Lent;
@@ -90,6 +89,8 @@ pub(crate) struct Pace<'doc> {
     pub done: Cell<u64>,
     /// The image's rows, once known.
     pub height: Cell<u64>,
+    /// The operation that reads, which errors name.
+    pub operation: &'static str,
     /// The document as it was when the render began.
     pub overlay: Reading,
     /// The caller's callback.
@@ -141,19 +142,20 @@ impl<'run> Pace<'run> {
         Ok(())
     }
 
-    /// The pace of reading `overlay`'s objects doing at most `work` in `bounds`, told to
-    /// `progress`.
+    /// The pace of `operation` reading `overlay`'s objects doing at most `work` in `bounds`, told
+    /// to `progress`.
     pub(crate) fn new(
         bounds: &'run Bounds,
         overlay: &Arc<Overlay>,
         progress: Option<&'run dyn Progress>,
-        work: u64,
+        (work, operation): (u64, &'static str),
     ) -> Self {
         bounds.work.set(work);
         Self {
             checkpoint: Cell::new(work.saturating_sub(WORK_STEP)),
             done: Cell::new(0),
             height: Cell::new(0),
+            operation,
             overlay: Reading::new(overlay),
             progress,
             work: &bounds.work,
@@ -166,9 +168,9 @@ impl<'run> Pace<'run> {
         if let Some(callback) = self.progress
             && !callback.update(self.done.get(), self.height.get())
         {
-            return Err(PdfError::new(ErrorCode::Cancelled, OPERATION));
+            return Err(PdfError::new(ErrorCode::Cancelled, self.operation));
         }
-        self.overlay.fresh(OPERATION)
+        self.overlay.fresh(self.operation)
     }
 }
 
@@ -311,10 +313,27 @@ impl Job<'_> {
     }
 }
 
-/// The work of a render of `pixels` under a limit of `decoded` bytes.
-pub(crate) fn work_limit(decoded: u64, pixels: u64) -> u64 {
-    WORK_BASE
-        .saturating_add(decoded.saturating_mul(WORK_FACTOR))
-        .min(WORK_MOST)
-        .saturating_add(pixels.min(WORK_PIXELS).saturating_mul(WORK_PIXEL))
+/// The work of a render of `pixels` reading `objects`, under their decoded limit.
+pub(crate) fn work_limit(objects: Objects<'_>, pixels: u64) -> u64 {
+    let decoded = objects.decoded_limit();
+    allowed(
+        objects,
+        WORK_BASE
+            .saturating_add(decoded.saturating_mul(WORK_FACTOR))
+            .min(WORK_MOST)
+            .saturating_add(pixels.min(WORK_PIXELS).saturating_mul(WORK_PIXEL)),
+    )
+}
+
+/// `work`, at most what the policy `objects` were opened with allows an operation.
+#[cfg(feature = "work-count")]
+pub(crate) fn allowed(objects: Objects<'_>, work: u64) -> u64 {
+    work.min(objects.work_limit())
+}
+
+/// `work`, at most what the policy `objects` were opened with allows an operation.
+#[cfg(not(feature = "work-count"))]
+pub(crate) const fn allowed(objects: Objects<'_>, work: u64) -> u64 {
+    let _: Objects<'_> = objects;
+    work
 }

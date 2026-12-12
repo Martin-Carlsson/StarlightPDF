@@ -6,6 +6,10 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# A push to a pull request cancels its older run; other runs finish.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 defaults:
   run:
     shell: bash
@@ -14,11 +18,10 @@ env:
 jobs:
   changes:
     name: Find the areas to check
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     outputs:
-      areas: ${{ steps.areas.outputs.areas }}
-      changed: ${{ steps.areas.outputs.changed }}
+      matrix: ${{ steps.areas.outputs.matrix }}
       date: ${{ steps.date.outputs.date }}
     steps:
       - name: Find the nightly date
@@ -32,84 +35,41 @@ jobs:
           git config core.autocrlf false
           git fetch -q --depth=2 "${URL}" "${GITHUB_SHA}"
           git checkout -q --detach FETCH_HEAD
-      - name: List changed files and their areas
+      - name: List the areas of the changed files and their systems
         id: areas
         run: |
           if [[ "${GITHUB_EVENT_NAME}" = pull_request ]]; then
-            changed=$(git -c core.quotePath=false diff --no-renames --name-only HEAD^ HEAD)
+            git -c core.quotePath=false diff --no-renames --name-only HEAD^ HEAD >"${RUNNER_TEMP}/changed"
           else
-            changed=$(git -c core.quotePath=false ls-files)
+            git -c core.quotePath=false ls-files >"${RUNNER_TEMP}/changed"
           fi
-          areas=$(printf '%s' "${changed}" | sh ci/areas.sh)
-          printf 'changed<<END-%s\n%s\nEND-%s\n' "${GITHUB_RUN_ID}" "${changed}" "${GITHUB_RUN_ID}" >>"${GITHUB_OUTPUT}"
-          json=$(printf '%s' "${areas}" | awk 'NR > 1 { printf "," } { printf "\"%s\"", $0 }')
-          echo "areas=[${json}]" >>"${GITHUB_OUTPUT}"
+          sh ci/areas.sh <"${RUNNER_TEMP}/changed" >"${RUNNER_TEMP}/areas"
+          sh ci/check.sh --list >"${RUNNER_TEMP}/systems"
+          # {"include":[{"area":AREA,"os":RUNNER},...]}, empty for no areas; runner images pinned, bumped deliberately.
+          matrix=$(awk '
+            BEGIN { runner["linux"] = "ubuntu-26.04"; runner["macos"] = "macos-26"; runner["windows"] = "windows-2025-vs2026" }
+            FILENAME == ARGV[1] { systems[$1] = $0; next }
+            !($1 in systems) { print "no area " $1 > "/dev/stderr"; bad = 1; exit }
+            {
+              n = split(systems[$1], s, " ")
+              for (i = 2; i <= n; i++) jobs = jobs (jobs == "" ? "" : ",") "{\"area\":\"" $1 "\",\"os\":\"" runner[s[i]] "\"}"
+            }
+            END { if (bad) exit 1; if (jobs != "") print "{\"include\":[" jobs "]}" }
+          ' "${RUNNER_TEMP}/systems" "${RUNNER_TEMP}/areas")
+          echo "matrix=${matrix}" >>"${GITHUB_OUTPUT}"
   check:
     name: Check ${{ matrix.area }} on ${{ matrix.os }}
     needs: changes
-    if: needs.changes.outputs.areas != '[]'
+    if: needs.changes.outputs.matrix != ''
     strategy:
       fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-        area: ${{ fromJSON(needs.changes.outputs.areas) }}
-        exclude:
-          - { os: macos-latest, area: advisories }
-          - { os: windows-latest, area: advisories }
-          - { os: macos-latest, area: audits }
-          - { os: windows-latest, area: audits }
-          - { os: windows-latest, area: corpus }
-          - { os: macos-latest, area: dependency-licenses }
-          - { os: windows-latest, area: dependency-licenses }
-          - { os: macos-latest, area: licenses }
-          - { os: windows-latest, area: licenses }
-          - { os: macos-latest, area: dependencies }
-          - { os: windows-latest, area: dependencies }
-          - { os: macos-latest, area: workflows }
-          - { os: windows-latest, area: workflows }
-          - { os: windows-latest, area: hook }
-          - { os: macos-latest, area: mods }
-          - { os: windows-latest, area: mods }
-          - { os: macos-latest, area: fuzz }
-          - { os: windows-latest, area: fuzz }
-          - { os: macos-latest, area: fuzz-files }
-          - { os: windows-latest, area: fuzz-files }
-          - { os: macos-latest, area: fuzz-fonts }
-          - { os: windows-latest, area: fuzz-fonts }
-          - { os: macos-latest, area: fuzz-redact }
-          - { os: windows-latest, area: fuzz-redact }
-          - { os: macos-latest, area: fuzz-render }
-          - { os: windows-latest, area: fuzz-render }
-          - { os: macos-latest, area: fuzz-save }
-          - { os: windows-latest, area: fuzz-save }
-          - { os: macos-latest, area: fuzz-save-2 }
-          - { os: windows-latest, area: fuzz-save-2 }
-          - { os: macos-latest, area: fuzz-save-3 }
-          - { os: windows-latest, area: fuzz-save-3 }
-          - { os: macos-latest, area: fuzz-save-4 }
-          - { os: windows-latest, area: fuzz-save-4 }
-          - { os: macos-latest, area: fuzz-shading }
-          - { os: windows-latest, area: fuzz-shading }
-          - { os: macos-latest, area: fuzz-structure }
-          - { os: windows-latest, area: fuzz-structure }
-          - os: macos-latest
-            area: ruff
-          - os: windows-latest
-            area: ruff
-          - { os: macos-latest, area: shell }
-          - { os: windows-latest, area: shell }
-          - { os: macos-latest, area: website }
-          - { os: windows-latest, area: website }
-          - { os: macos-latest, area: website-advisories }
-          - { os: windows-latest, area: website-advisories }
-          - { os: macos-latest, area: website-dependencies }
-          - { os: windows-latest, area: website-dependencies }
+      matrix: ${{ fromJSON(needs.changes.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     env:
       AREA: ${{ matrix.area }}
-      # Only licenses reads it; in every job's environment it would pass Windows' limit.
-      CHANGED: ${{ matrix.area == 'licenses' && needs.changes.outputs.changed || null }}
+      # The commit checked against: a pull request's base, else this one.
+      BASE: ${{ github.event_name == 'pull_request' && 'HEAD^' || 'HEAD' }}
     steps:
       - name: Check out
         run: |
@@ -142,7 +102,7 @@ jobs:
     name: All checks pass
     needs: [changes, check]
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     env:
       CHANGES: ${{ needs.changes.result }}
@@ -158,7 +118,7 @@ jobs:
     name: Tag the nightly
     needs: [changes, check]
     if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     outputs:
       tagged: ${{ steps.tag.outputs.tagged }}
@@ -186,7 +146,7 @@ jobs:
     name: Deploy the website
     needs: [check, tag]
     if: needs.tag.outputs.tagged == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       - name: Check out
@@ -209,7 +169,7 @@ jobs:
     name: Report a failed nightly
     needs: [changes, check, deploy]
     if: failure() && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       issues: write

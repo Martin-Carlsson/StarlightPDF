@@ -6,7 +6,6 @@ use alloc::rc::Rc;
 use alloc::sync::Arc;
 use core::cell::{Cell, RefCell};
 
-use crate::PdfError;
 use crate::objects::ObjectId;
 use crate::overlay::{Data, Object, Overlay, Reading};
 use crate::page;
@@ -14,14 +13,14 @@ use crate::page::display;
 use crate::part::Leaves;
 use crate::progress::Progress;
 use crate::pull::Pull;
-use crate::render::data::{self, Scope};
+use crate::render::data::{self, Category, Scope};
 use crate::render::fixed::Fixed;
 use crate::render::geometry::{Area, Matrix, Point};
 use crate::render::interpret::annotations::{NO_ROTATE, upright};
 use crate::render::interpret::content::Joined;
 use crate::render::interpret::state::State;
 use crate::render::interpret::{Caches, Run};
-use crate::render::job::{Job, Pace, WORK_STEP, work_limit};
+use crate::render::job::{Job, Pace, WORK_STEP, allowed, work_limit};
 use crate::render::plane::Planes;
 use crate::render::redact::marks::{self, Mark, Marks};
 use crate::render::redact::shared::{self, Ids, Released, held};
@@ -31,6 +30,8 @@ use crate::render::redact::walk::{self, Context, Found, Mode};
 use crate::render::surface::Surface;
 use crate::rendering::RenderUsage;
 use crate::store::{Bounds, Objects, Store};
+use crate::syntax::write_name;
+use crate::{ErrorCode, PdfError};
 
 /// Work of a page the last pass reads, beyond that of one redacted.
 const SCAN_WORK: u64 = 0x1000;
@@ -38,8 +39,9 @@ const SCAN_WORK: u64 = 0x1000;
 /// The operation errors name.
 const OPERATION: &str = "Document::apply_redactions";
 
-/// What walking a page's content found, its streams where changed, and its streams.
-type Walked = (Found, Option<Vec<Object>>, Vec<Object>);
+/// What walking a page's content found, its streams where changed, its streams, and the content
+/// that draws the marks' overlays.
+type Walked = (Found, Option<Vec<Object>>, Vec<Object>, String);
 
 /// Content streams read as [`Joined`] reads them, noting where each ends.
 struct Parts<'run, 'doc, 'ends> {
@@ -56,6 +58,10 @@ struct Parts<'run, 'doc, 'ends> {
 }
 
 impl Pull for Parts<'_, '_, '_> {
+    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
+        Ok(0)
+    }
+
     fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
         if buf.is_empty() {
             return Ok(0);
@@ -107,7 +113,10 @@ pub(crate) fn apply(
     let bounds = Bounds::default();
     // A page's content may be read twice: walked, then copied.
     let decoded = unbounded.decoded_limit();
-    let work = work_limit(decoded, 0).saturating_add(decoded.saturating_mul(2));
+    let work = allowed(
+        unbounded,
+        work_limit(unbounded, 0).saturating_add(decoded.saturating_mul(2)),
+    );
     bounds.work.set(work);
     let pace = Pace {
         checkpoint: Cell::new(work.saturating_sub(WORK_STEP)),
@@ -116,6 +125,7 @@ pub(crate) fn apply(
             || u64::from(count),
             |listed| u64::try_from(listed.len()).unwrap_or(u64::MAX),
         )),
+        operation: OPERATION,
         overlay: Reading::new(overlay),
         progress,
         work: &bounds.work,
@@ -193,7 +203,7 @@ fn job<'job>(
         overlay: Reading::new(overlay),
         pace,
         page: Area::default(),
-        planes: Planes::new(true),
+        planes: Planes::new(true, OPERATION),
         refused: Cell::new(false),
         sharing: Cell::new(false),
         usage: RenderUsage::Display,
@@ -452,6 +462,29 @@ fn rectangle(
     })
 }
 
+/// What of default user space the page `dictionary` shows: its crop box within its media box, US
+/// Letter without one; nothing where they cannot be read (7.7.3.3, 14.11.2).
+fn visible(job: &Job<'_>, dictionary: &Object) -> Result<[Fixed; 4], PdfError> {
+    let (objects, reading) = (job.objects, &*job.overlay);
+    let mut boxes = Vec::new();
+    for key in [&b"MediaBox"[..], b"CropBox"] {
+        let found = display::inherited(objects, reading, dictionary, key)
+            .map(|value| Object::Dictionary(vec![(key.to_vec(), value)]))
+            .and_then(|held| data::numbers::<4>(job, &held, key));
+        match found {
+            Ok(read) => boxes.push(read.map(|[one, two, three, four]| {
+                [one.min(three), two.min(four), one.max(three), two.max(four)]
+            })),
+            Err(error) if error.code() == ErrorCode::Malformed => return Ok([Fixed::default(); 4]),
+            Err(error) => return Err(error),
+        }
+    }
+    let letter = [0, 0, 612, 792].map(Fixed::from_i64);
+    let media = boxes.first().copied().flatten().unwrap_or(letter);
+    let crop = boxes.get(1).copied().flatten().unwrap_or(media);
+    Ok(walk::clipped(Some(media), crop))
+}
+
 /// Walks the content of the page `id`, `dictionary`, for what `marks` meet: what it found, the
 /// content rewritten when changed, and its streams; sets the resources a copy adds, and adds what
 /// it touched and draws as it is to `released`.
@@ -510,12 +543,30 @@ fn content(
         job,
         read: 0,
     });
-    let found = walk::stream(&mut run, &mut cx, parts, Mode::Rewrite, false)?;
+    let held = Some(visible(job, dictionary)?);
+    let mut found = walk::stream(&mut run, &mut cx, parts, Mode::Rewrite, (false, held))?;
     let (rewritten, replaced) = if found.changed() {
         rewrite(job, cx.stage, (&found, &items, &ends.into_inner()))?
     } else {
         (None, Vec::new())
     };
+    // Each overlay with its origin at its mark's corner (12.5.6.23).
+    let mut overlays = String::new();
+    for &(shown, corner) in marks.list().iter().filter_map(|mark| mark.overlay.as_ref()) {
+        let name = walk::fresh(&run, &mut found.named, Category::XObject)?;
+        overlays.push_str("q 1 0 0 1");
+        for value in [corner.across, corner.down] {
+            overlays.push(' ');
+            marks::decimal(&mut overlays, value);
+        }
+        overlays.push_str(" cm ");
+        write_name(&mut overlays, &name);
+        overlays.push_str(" Do Q\n");
+        found
+            .added
+            .push((b"XObject", name, Object::Reference(shown)));
+        released.overlay(shown, Rc::clone(&run.scope));
+    }
     released.add(id, (&found, &replaced), &cx.drawn);
     if !found.added.is_empty() || !found.removed.is_empty() {
         let shown = shared::appearances(job, kept)?;
@@ -523,18 +574,20 @@ fn content(
         let made = walk::resources_with(&mut run, (&scope, &shown), &found, &cx.measured)?;
         dictionary.set(b"Resources", Some(made));
     }
-    Ok((found, rewritten, items))
+    Ok((found, rewritten, items, overlays))
 }
 
 /// Sets the `Contents` of the page `dictionary`: `rewritten` where changed, else its `items`,
-/// then the fill of `marks` in default user space where one has a colour (12.5.6.23).
+/// then the fill of `marks` in default user space where one has a colour, and `overlays`
+/// (12.5.6.23).
 fn filled(
     (job, stage): (&Job<'_>, &mut Stage),
     dictionary: &mut Object,
     (found, rewritten, items): (&Found, Option<Vec<Object>>, Vec<Object>),
-    marks: &[Mark],
+    (marks, overlays): (&[Mark], &str),
 ) -> Result<(), PdfError> {
-    let fill = marks::fill(marks);
+    let mut fill = marks::fill(marks);
+    fill.push_str(overlays);
     let stream = |bytes: Vec<u8>| Object::Stream(Vec::new(), Data::Bytes(Arc::from(bytes)));
     let mut middle = match rewritten {
         Some(made) => made,
@@ -586,20 +639,26 @@ fn rewrite(
     if found.damaged || ends.len() != items.len() {
         let listing = data::made(job, Object::Array(items.to_vec()), None)?;
         let all = Box::new(Joined::new(job, listing));
-        let bytes = walk::emit(job, all, (found, 0, u64::MAX), stage.room(job))?;
+        let bytes = walk::emit(job, all, (found, 0, u64::MAX), (0, 0), stage.room(job))?;
         return Ok((Some(vec![add(stage, bytes)?]), items.to_vec()));
     }
     let (mut made, mut replaced) = (Vec::new(), Vec::new());
     let (mut next, mut reach, mut from) = (0, 0, 0);
     for (item, &to) in items.iter().zip(ends) {
         job.spend(1)?;
-        let mut reached = reach > from;
+        let (mut reached, first, before) = (reach > from, next, reach);
         while let Some(edit) = found.edits.get(next).filter(|edit| edit.from < to) {
             (reached, reach, next) = (true, reach.max(edit.to), next.saturating_add(1));
         }
         if reached {
             let data = Box::new(part(job, item)?);
-            let bytes = walk::emit(job, data, (found, from, to), stage.room(job))?;
+            let bytes = walk::emit(
+                job,
+                data,
+                (found, from, to),
+                (first, before),
+                stage.room(job),
+            )?;
             made.push(add(stage, bytes)?);
             replaced.push(item.clone());
         } else {
@@ -673,13 +732,16 @@ fn redact(
         b"Annots",
         (!kept.left.is_empty()).then_some(Object::Array(kept.left)),
     );
-    dictionary.set(b"Thumb", None);
-    let (found, rewritten, items) = walked;
+    // What describes the page as it was goes with its thumbnail (14.3.2, 14.5, 14.13).
+    for key in [b"AF".as_slice(), b"Metadata", b"PieceInfo", b"Thumb"] {
+        dictionary.set(key, None);
+    }
+    let (found, rewritten, items, overlays) = walked;
     filled(
         (job, stage),
         &mut dictionary,
         (&found, rewritten, items),
-        marks.list(),
+        (marks.list(), &overlays),
     )?;
     stage.set(job, id, dictionary)?;
     Ok(true)

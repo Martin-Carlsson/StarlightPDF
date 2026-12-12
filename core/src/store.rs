@@ -7,6 +7,7 @@ use alloc::rc::Weak;
 use alloc::sync::Arc;
 use core::cell::{Cell, RefCell};
 use core::fmt::{self, Debug, Formatter};
+use core::mem::take;
 use core::ptr;
 use std::collections::HashSet;
 use std::sync::{Mutex, PoisonError, RwLock};
@@ -18,13 +19,13 @@ use crate::limits::ResourcePolicy;
 use crate::object_stream::{self, Sequences};
 use crate::objects::{ObjectId, XrefEntry, XrefKind};
 use crate::overlay::{Data, Object};
-use crate::pull::{Held, Pull};
+use crate::pull::Pull;
 #[cfg(feature = "rendering")]
 use crate::render::lent::Yield;
 use crate::repair;
 use crate::security::{Cipher, Encryption};
 use crate::stream::{Feeder, decoder};
-use crate::syntax::{At, Input, Keyword, Located, Reader, Token, Value};
+use crate::syntax::{At, Input, Keyword, Located, Reader, Token, Value, is_white_space};
 #[cfg(feature = "work-count")]
 use crate::work;
 use crate::xref;
@@ -53,6 +54,10 @@ const LAZY: usize = 4096;
 /// The most bytes of object streams a render keeps decoded, and of what page lookups keep in the
 /// store.
 const CONTAINERS: usize = 0x40_0000;
+
+/// Bytes past a place where an object stream is read that what the store keeps of it must hold,
+/// short of its end, for the read to use it: more than an object's reader fills at once.
+const AHEAD: u64 = 0x1000;
 
 /// Bytes caches may hold beyond the decoded limit, so that small entries do not count.
 pub(crate) const CACHES: u64 = 0x20_0000;
@@ -119,6 +124,9 @@ pub(crate) struct Bounds {
     /// In a Gray save, the work its conversions may still take, beside the walk's; none elsewhere.
     #[cfg(feature = "rendering")]
     pub pooled: Cell<Option<u64>>,
+    /// In page lookups, the object stream read last and the place read in it: what the store
+    /// keeps of one too long to keep whole starts there.
+    pub read: Cell<Option<(u32, u64)>>,
     /// In a save, what its changes keep for reuse, which gives way to any of its jobs short of
     /// room.
     #[cfg(feature = "rendering")]
@@ -156,6 +164,15 @@ impl Bounds {
         let grown = room.saturating_add(u64::try_from(freed).unwrap_or(u64::MAX));
         let more = share(limit, Some(grown)).saturating_sub(share(limit, Some(room)));
         (more > 0).then_some((more, grown))
+    }
+
+    /// The bounds of page lookups: unlimited work, unpacking.
+    pub(crate) fn lookups() -> Self {
+        Self {
+            unpacking: true,
+            work: Cell::new(u64::MAX),
+            ..Self::default()
+        }
     }
 
     /// The most bytes of object streams kept decoded in all: in a save, beside what its changes
@@ -365,7 +382,7 @@ impl Decoded {
 }
 
 /// Where an object stream is.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct Extent {
     /// Where its dictionary is.
     dictionary: At,
@@ -386,6 +403,10 @@ struct Numbered<'store> {
 }
 
 impl Pull for Numbered<'_> {
+    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
+        Ok(0)
+    }
+
     fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
         self.data
             .pull(buf)
@@ -480,14 +501,16 @@ pub(crate) struct Decoders<'store> {
 /// Where a save holds [`Decoders`].
 pub(crate) type Resumes<'store> = Rc<RefCell<Decoders<'store>>>;
 
-/// An object stream the store keeps decoded whole, with its members' places
+/// An object stream the store keeps decoded, whole or from a place on, with its members' places
 /// (ISO 32000-2:2020, 7.5.7).
 #[derive(Debug)]
 struct Unpacked {
-    /// Its data decoded.
+    /// Its data decoded from `start`.
     data: Arc<[u8]>,
-    /// Where its dictionary is.
-    dictionary: At,
+    /// Whether `data` runs to the end of the data decoded.
+    ends: bool,
+    /// Where it is.
+    extent: Extent,
     /// `First`.
     first: u64,
     /// Each member's number and offset after `First`.
@@ -496,6 +519,78 @@ struct Unpacked {
     number: u32,
     /// Whether the store was rebuilt when it was read.
     rebuilt: bool,
+    /// Where `data` starts in the data decoded.
+    start: u64,
+}
+
+impl Unpacked {
+    /// Whether a read from `place` on is of what is kept: where that ends before the data does,
+    /// [`AHEAD`] bytes at least.
+    fn holds(&self, place: u64) -> bool {
+        place.checked_sub(self.start).is_some_and(|at| {
+            let length = u64::try_from(self.data.len()).unwrap_or(u64::MAX);
+            self.ends || at.saturating_add(AHEAD) <= length
+        })
+    }
+
+    /// Whether it is all the data decoded.
+    const fn whole(&self) -> bool {
+        self.ends && self.start == 0
+    }
+}
+
+/// An object stream's data from a place on, read from what the store keeps of it, then decoded
+/// again from its start past that (ISO 32000-2:2020, 7.5.7).
+struct Windowed<'store> {
+    /// The decoder past what is kept, once read there.
+    decoder: Option<Box<dyn Pull + 'store>>,
+    /// What is kept.
+    found: Arc<Unpacked>,
+    /// The objects that decode it again.
+    objects: Objects<'store>,
+    /// The next unread byte of what is kept.
+    position: u64,
+}
+
+impl Pull for Windowed<'_> {
+    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
+        Ok(0)
+    }
+
+    fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
+        if let Some(decoder) = self.decoder.as_mut() {
+            return decoder.pull(buf);
+        }
+        let kept = self
+            .position
+            .checked_sub(self.found.start)
+            .and_then(|at| usize::try_from(at).ok())
+            .and_then(|at| self.found.data.get(at..))
+            .unwrap_or_default();
+        if !kept.is_empty() || self.found.ends || buf.is_empty() {
+            let mut held = kept;
+            let count = held.pull(buf)?;
+            self.position = self
+                .position
+                .saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
+            return Ok(count);
+        }
+        // Past what is kept: decoded again as far as here.
+        let mut decoder = self.objects.unpack(self.found.extent)?;
+        let mut scratch = [0_u8; 4096];
+        let mut at = 0_u64;
+        while at < self.position {
+            let wanted = usize::try_from(self.position.saturating_sub(at))
+                .unwrap_or(usize::MAX)
+                .min(scratch.len());
+            let count = decoder.pull(scratch.get_mut(..wanted).unwrap_or_default())?;
+            if count == 0 {
+                return Ok(0);
+            }
+            at = at.saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
+        }
+        self.decoder.insert(decoder).pull(buf)
+    }
 }
 
 /// An object stream read whole, or why not.
@@ -611,6 +706,10 @@ impl<'store> Piecewise<'store> {
 }
 
 impl Pull for Piecewise<'_> {
+    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
+        Ok(0)
+    }
+
     fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
         if !self.alone {
             match self.more {
@@ -670,6 +769,8 @@ struct Indexed {
     complete: bool,
     /// Its keys, each once, in the order first found.
     keys: [Option<Key>; KEYS],
+    /// Its bytes, at most [`u32::MAX`].
+    length: u32,
 }
 
 /// A key of a dictionary and its value.
@@ -704,6 +805,17 @@ enum Kept {
     Real(f64),
     /// An indirect reference.
     Reference(ObjectId),
+}
+
+/// Where a stream's `Length` may be (ISO 32000-2:2020, 7.3.8.2, 7.5.7).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Lengths {
+    /// In an object stream too.
+    Any,
+    /// In the file body: an object stream's own.
+    Body,
+    /// Direct only.
+    Direct,
 }
 
 /// What reports progress and staleness as work is taken.
@@ -757,6 +869,9 @@ struct Sections {
     bytes: usize,
     /// The sections, by offset.
     held: BTreeMap<u64, Arc<Section>>,
+    /// Sections past the room or the decoded limit, by offset, at most [`LAZY`]: the most room
+    /// each failed with, so that no less decodes it again.
+    refused: BTreeMap<u64, usize>,
 }
 
 /// A document's shared state: its source, limits, where its objects are and its warnings.
@@ -804,6 +919,9 @@ pub(crate) struct Store {
     warning_limit: u32,
     /// The deviations tolerated.
     warnings: Mutex<Warnings>,
+    /// Work units an operation may take at most, beside its own limit.
+    #[cfg(all(feature = "work-count", feature = "rendering"))]
+    work_limit: u64,
 }
 
 /// Deviations tolerated.
@@ -816,7 +934,7 @@ struct Warnings {
 }
 
 impl Indexed {
-    /// Adds key `name` with `value`, which starts at `start`; a key longer than any looked up is
+    /// Adds key `name` with `value`, which starts at `start`; a key longer than [`KEY_BYTES`] is
     /// left out. False when there are too many keys.
     fn add(&mut self, name: &[u8], start: u64, value: &Value) -> bool {
         let mut bytes = [0; KEY_BYTES];
@@ -848,9 +966,9 @@ impl Indexed {
     }
 
     /// The value of `key` when this is the whole dictionary at `at`, [`Kept::Absent`] when it has
-    /// none.
+    /// none; `None` for a key too long to be kept.
     fn find(&self, at: At, key: &[u8]) -> Option<Kept> {
-        (self.at == at && self.complete).then(|| {
+        (self.at == at && self.complete && key.len() <= KEY_BYTES).then(|| {
             self.keys
                 .iter()
                 .flatten()
@@ -940,11 +1058,9 @@ impl<'store> Objects<'store> {
 
     /// [`Self::container`], its errors without the object number.
     fn container_unnumbered(self, number: u32) -> Result<(Box<dyn Pull + 'store>, At), PdfError> {
-        if let Some(found) = self.unpacked(number) {
-            return Ok((
-                Box::new(Held::new(Arc::clone(&found.data))),
-                found.dictionary,
-            ));
+        if let Some(found) = self.unpacked(number).filter(|found| found.holds(0)) {
+            let dictionary = found.extent.dictionary;
+            return Ok((self.windowed(found, 0), dictionary));
         }
         if let Some(bounds) = self.bounds {
             let mut kept = bounds.containers.borrow_mut();
@@ -971,7 +1087,7 @@ impl<'store> Objects<'store> {
             .value(self.depth_limit())?
             .dictionary()
             .ok_or_else(|| self.malformed())?;
-        let (start, length) = self.extent(&mut reader, dictionary, true, Some(number))?;
+        let (start, length) = self.extent(&mut reader, dictionary, Lengths::Body, Some(number))?;
         let extent = Extent {
             dictionary,
             id,
@@ -1122,11 +1238,11 @@ impl<'store> Objects<'store> {
                 ..self.malformed()
             });
         }
-        if let Some(bounds) = self.bounds {
-            // A render reads again for every band, whose count is not the document's.
-            if !bounds.warned.borrow_mut().insert((clause, message)) {
-                return Ok(());
-            }
+        // A render reads again for every band, whose count is not the document's.
+        if let Some(bounds) = self.bounds
+            && !bounds.warned.borrow_mut().insert((clause, message))
+        {
+            return Ok(());
         }
         let mut warnings = self
             .store
@@ -1301,14 +1417,13 @@ impl<'store> Objects<'store> {
     }
 
     /// The offset and length of the data of the stream in object `number`, where known, whose
-    /// dictionary `reader` has just read; `indirect_length` allows a `Length` that refers to an
-    /// object. A wrong or missing `Length` is a deviation: the data then ends before `endstream`
-    /// (ISO 32000-2:2020, 7.3.8).
+    /// dictionary `reader` has just read, its `Length` where `lengths` allows. A wrong or missing
+    /// `Length` is a deviation: the data then ends before `endstream` (ISO 32000-2:2020, 7.3.8).
     pub(crate) fn extent<I>(
         self,
         reader: &mut Reader<I>,
         dictionary: At,
-        indirect_length: bool,
+        lengths: Lengths,
         number: Option<u32>,
     ) -> Result<(u64, u64), PdfError>
     where
@@ -1325,7 +1440,9 @@ impl<'store> Objects<'store> {
         }
         let length = match self.get(dictionary, b"Length")? {
             Some(Value::Integer(value)) => u64::try_from(value).ok(),
-            Some(Value::Reference(id)) if indirect_length => self.length(id)?,
+            Some(Value::Reference(id)) if lengths != Lengths::Direct => {
+                self.length(id, lengths == Lengths::Any)?
+            }
             Some(_) | None => None,
         };
         let size = self.source().size(self.operation)?;
@@ -1644,11 +1761,15 @@ impl<'store> Objects<'store> {
             at: dictionary,
             complete: true,
             keys: Default::default(),
+            length: 0,
         };
         let mut found = None;
         loop {
             match reader.token()? {
                 Token::DictionaryEnd => {
+                    indexed.length =
+                        u32::try_from(reader.position().saturating_sub(dictionary.offset()))
+                            .unwrap_or(u32::MAX);
                     // Not kept when the entries were rebuilt meanwhile: `dictionary` may then be
                     // another; locks taken in `set_rebuilt`'s order.
                     let current = self
@@ -1801,24 +1922,57 @@ impl<'store> Objects<'store> {
                 continue;
             };
             let pieces = found.data.borrow();
-            let bytes = unpacked_bytes(pieces.length, members.len());
-            if !pieces.complete || bytes > most || self.unpacked(*number).is_some() {
+            let listed = unpacked_bytes(0, members.len());
+            let held = self.unpacked(*number);
+            if !pieces.complete || listed >= most || held.as_ref().is_some_and(|old| old.whole()) {
                 continue;
             }
+            // Too long to keep whole: from where it was read last, as far as fits.
+            let start = if unpacked_bytes(pieces.length, members.len()) > most {
+                match bounds.read.get() {
+                    Some((read, place)) if read == *number => place,
+                    Some(_) | None => continue,
+                }
+            } else {
+                0
+            };
+            if held.is_some_and(|old| old.holds(start)) {
+                continue;
+            }
+            let from = usize::try_from(start)
+                .unwrap_or(usize::MAX)
+                .min(pieces.length);
+            let until = from
+                .saturating_add(most.saturating_sub(listed))
+                .min(pieces.length);
+            let mut data = Vec::new();
+            if data.try_reserve_exact(until.saturating_sub(from)).is_err() {
+                continue;
+            }
+            for (piece, at) in pieces.parts.iter().zip((0_usize..).step_by(PIECE)) {
+                let begin = from.saturating_sub(at).min(piece.len());
+                let end = until.saturating_sub(at).min(piece.len());
+                data.extend_from_slice(piece.get(begin..end).unwrap_or_default());
+            }
             let unpacked = Arc::new(Unpacked {
-                data: pieces.parts.concat().into(),
-                dictionary: found.extent.dictionary,
+                data: data.into(),
+                ends: until == pieces.length,
+                extent: found.extent,
                 first,
                 members: members.clone(),
                 number: *number,
                 rebuilt: kept.rebuilt,
+                start: u64::try_from(from).unwrap_or(u64::MAX),
             });
             drop(pieces);
-            self.store
+            let mut store = self
+                .store
                 .unpacked
                 .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push_back(unpacked);
+                .unwrap_or_else(PoisonError::into_inner);
+            store.retain(|old| old.number != *number || old.rebuilt != kept.rebuilt);
+            store.push_back(unpacked);
+            drop(store);
             self.fit_unpacked();
         }
     }
@@ -1833,13 +1987,31 @@ impl<'store> Objects<'store> {
         })
     }
 
-    /// The integer `Length` of a stream in object `id`, in use and not in an object stream;
-    /// `None` when it is not (ISO 32000-2:2020, 7.3.8.2).
-    fn length(self, id: ObjectId) -> Result<Option<u64>, PdfError> {
-        let value = self.located(id).and_then(|found| {
-            found.map_or(Ok(Value::Null), |mut reader| {
-                reader.value(self.depth_limit())
-            })
+    /// The bytes of the dictionary at `dictionary`, at most [`u32::MAX`], when [`Self::get`] read
+    /// it last.
+    pub(crate) fn last_length(self, dictionary: At) -> Option<u32> {
+        self.store
+            .dictionary
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .filter(|indexed| indexed.at == dictionary)
+            .map(|indexed| indexed.length)
+    }
+
+    /// The integer `Length` of a stream in object `id`, in use, in an object stream only when
+    /// `packed`; `None` when it is not (ISO 32000-2:2020, 7.3.8.2, 7.5.7).
+    fn length(self, id: ObjectId, packed: bool) -> Result<Option<u64>, PdfError> {
+        let depth = self.depth_limit();
+        let value = self.located(id).and_then(|found| match found {
+            Some(mut reader) => reader.value(depth),
+            None if packed => match self.entry(id.number)? {
+                Some(entry) if entry.kind == XrefKind::Compressed && id.generation == 0 => {
+                    self.packed(entry, id.number, None)?.value(depth)
+                }
+                Some(_) | None => Ok(Value::Null),
+            },
+            None => Ok(Value::Null),
         });
         match value {
             Ok(found) => Ok(found.integer().and_then(|bytes| u64::try_from(bytes).ok())),
@@ -2109,7 +2281,6 @@ impl<'store> Objects<'store> {
     /// The value of `key` of the dictionary at `dictionary` in object `id`, read into memory as
     /// [`Objects::owned`] reads it; the other entries are passed over unread, so a large one takes no
     /// memory (ISO 32000-2:2020, 7.3.7).
-    #[cfg(feature = "rendering")]
     pub(crate) fn owned_entry(
         self,
         id: ObjectId,
@@ -2319,17 +2490,20 @@ impl<'store> Objects<'store> {
                     .ok_or_else(|| self.malformed())?,
                 Some(_) | None => return Err(self.malformed()),
             };
-            let place = usize::try_from(start).unwrap_or(usize::MAX);
-            let data = Held::at(Arc::clone(&found.data), place);
-            let mut reader = Reader::new(Feeder::at(Box::new(data), start), start, self.operation);
-            reader.set_place(Some(entry.stream));
-            self.bound(&mut reader);
-            return Ok(reader);
+            self.read_at(entry.stream, start);
+            if found.holds(start) {
+                let data = self.windowed(found, start);
+                let mut reader = Reader::new(Feeder::at(data, start), start, self.operation);
+                reader.set_place(Some(entry.stream));
+                self.bound(&mut reader);
+                return Ok(reader);
+            }
         }
         let (data, dictionary) = self.container(entry.stream)?;
         if let Some((held, start)) = self.member_start(entry, number, resumes)? {
             // Its members' places are known: only its own object is read.
             drop(data);
+            self.read_at(entry.stream, start);
             let mut reader = Reader::new(Feeder::at(Box::new(held), start), start, self.operation);
             reader.set_place(Some(entry.stream));
             self.bound(&mut reader);
@@ -2470,15 +2644,33 @@ impl<'store> Objects<'store> {
             Token::DictionaryStart => {
                 let below = inner()?;
                 let mut entries: Vec<(Vec<u8>, Object)> = Vec::new();
+                // A signature dictionary's `Contents` is not encrypted (7.6.2).
+                let mut stored = false;
                 loop {
                     self.room(reader);
                     match reader.item()? {
-                        Token::DictionaryEnd => break Object::Dictionary(last_values(entries)),
+                        Token::DictionaryEnd => {
+                            if stored && !signature(&entries) {
+                                for entry in &mut entries {
+                                    if let (b"Contents", &mut Object::String(ref mut bytes)) =
+                                        (entry.0.as_slice(), &mut entry.1)
+                                    {
+                                        *bytes = strings(take(bytes))?;
+                                    }
+                                }
+                            }
+                            break Object::Dictionary(last_values(entries));
+                        }
                         Token::Name(key) => {
                             self.hold(key.len())?;
                             self.room(reader);
                             let item = reader.item()?;
-                            let value = self.read(reader, item, below, strings)?;
+                            let value = if key == b"Contents" && matches!(item, Token::String(_)) {
+                                stored = true;
+                                self.read(reader, item, below, &mut Ok)?
+                            } else {
+                                self.read(reader, item, below, strings)?
+                            };
                             entries.push((key, value));
                         }
                         Token::ArrayEnd
@@ -2520,20 +2712,26 @@ impl<'store> Objects<'store> {
         })
     }
 
+    /// Records, in page lookups, that object stream `number` is read at `place`.
+    fn read_at(self, number: u32, place: u64) {
+        if let Some(bounds) = self.bounds.filter(|found| found.unpacking) {
+            bounds.read.set(Some((number, place)));
+        }
+    }
+
     /// A reader at `at`.
     pub(crate) fn reader(self, at: At) -> Result<Reader<Located<'store>>, PdfError> {
         let packed = at
             .packed()
             .map(|number| {
-                self.unpacked(number).map_or_else(
-                    || self.container(number).map(|(data, _)| Feeder::new(data)),
-                    // Read from `at` on.
-                    |found| {
-                        let place = usize::try_from(at.offset()).unwrap_or(usize::MAX);
-                        let data = Held::at(Arc::clone(&found.data), place);
-                        Ok(Feeder::at(Box::new(data), at.offset()))
-                    },
-                )
+                self.read_at(number, at.offset());
+                self.unpacked(number)
+                    .filter(|found| found.holds(at.offset()))
+                    .map_or_else(
+                        || self.container(number).map(|(data, _)| Feeder::new(data)),
+                        // Read from `at` on.
+                        |found| Ok(Feeder::at(self.windowed(found, at.offset()), at.offset())),
+                    )
             })
             .transpose()?;
         let input = Located::new(self.source(), packed);
@@ -2546,6 +2744,34 @@ impl<'store> Objects<'store> {
     /// Whether the entries were rebuilt.
     pub(crate) fn rebuilt(self) -> bool {
         self.store.is_rebuilt()
+    }
+
+    /// Records that the cross-reference stream at `offset` failed with `room`, past it or the
+    /// decoded limit.
+    pub(crate) fn refuse_section(self, offset: u64, room: usize) {
+        let mut sections = self
+            .store
+            .sections
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if sections.refused.len() >= LAZY {
+            sections.refused.clear();
+        }
+        let most = sections.refused.entry(offset).or_default();
+        *most = room.max(*most);
+        drop(sections);
+    }
+
+    /// Whether the cross-reference stream at `offset` failed with as much room as `room` or more,
+    /// so that it fails again.
+    pub(crate) fn refused_section(self, offset: u64, room: usize) -> bool {
+        self.store
+            .sections
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .refused
+            .get(&offset)
+            .is_some_and(|most| room <= *most)
     }
 
     /// Keeps what a lookup of object `number` found, where an operation keeps it, so that it is
@@ -2982,6 +3208,16 @@ impl<'store> Objects<'store> {
         }
     }
 
+    /// A reader of what the store keeps of an object stream, `found`, from `place` on.
+    fn windowed(self, found: Arc<Unpacked>, place: u64) -> Box<dyn Pull + 'store> {
+        Box::new(Windowed {
+            decoder: None,
+            found,
+            objects: self,
+            position: place,
+        })
+    }
+
     /// `entries`, sorted by number, with the objects of those object streams `streams` that
     /// `entries` places where they are added up to the object limit, read through `entries`
     /// (ISO 32000-2:2020, 7.5.7).
@@ -3039,6 +3275,12 @@ impl<'store> Objects<'store> {
             }),
             None => None,
         }
+    }
+
+    /// Work units an operation may take at most, beside its own limit.
+    #[cfg(all(feature = "work-count", feature = "rendering"))]
+    pub(crate) const fn work_limit(self) -> u64 {
+        self.store.work_limit
     }
 }
 
@@ -3113,6 +3355,8 @@ impl Store {
             version,
             warning_limit: limits.warning_limit(),
             warnings: Mutex::default(),
+            #[cfg(all(feature = "work-count", feature = "rendering"))]
+            work_limit: limits.work_limit(),
         })
     }
 
@@ -3144,19 +3388,26 @@ impl Store {
         if let Ok(version) = parse_header(read, OPEN) {
             return Ok(version);
         }
-        let found = (1..count).find_map(|start| {
+        let found = (0..count).find_map(|start| {
             read.get(start..)
-                .and_then(|rest| parse_header(rest, OPEN).ok())
-                .map(|version| (start, version))
+                .and_then(loose_header)
+                .map(|(version, unended)| (start, version, unended))
         });
-        let (start, version) =
+        let (start, version, unended) =
             found.ok_or_else(|| PdfError::new(ErrorCode::InvalidHeader, OPEN))?;
-        self.objects(OPEN).deviation(
-            "7.5.2",
-            "bytes before the header",
-            None,
-            u64::try_from(start).ok(),
-        )?;
+        let objects = self.objects(OPEN);
+        let at = u64::try_from(start).ok();
+        if start > 0 {
+            objects.deviation("7.5.2", "bytes before the header", None, at)?;
+        }
+        if unended {
+            objects.deviation(
+                "7.5.2",
+                "header not ended by an end-of-line marker",
+                None,
+                at,
+            )?;
+        }
         Ok(version)
     }
 
@@ -3166,6 +3417,21 @@ impl Store {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .is_some()
+    }
+
+    /// `read` of the objects, read for `operation` as page lookups read them: object streams kept
+    /// decoded while read, the last in the store for later lookups, as each call would decode them
+    /// again from their start (ISO 32000-2:2020, 7.5.7).
+    pub(crate) fn looked_up<T>(
+        &self,
+        operation: &'static str,
+        read: impl FnOnce(Objects<'_>) -> T,
+    ) -> T {
+        let bounds = Bounds::lookups();
+        let objects = self.objects(operation).unchecked().within(&bounds);
+        let found = read(objects);
+        objects.keep_unpacked();
+        found
     }
 
     /// The objects, read for `operation`.
@@ -3210,6 +3476,8 @@ impl Store {
             version: Version::default(),
             warning_limit: limits.warning_limit(),
             warnings: Mutex::default(),
+            #[cfg(all(feature = "work-count", feature = "rendering"))]
+            work_limit: limits.work_limit(),
         };
         store.version = store.header()?;
         let counted = store
@@ -3302,6 +3570,41 @@ impl Store {
             .kept
             .clone()
     }
+}
+
+/// The version of the header at the start of `bytes`, ended by an end-of-line marker, or, with
+/// `true`, by white space before one, as viewers allow (ISO 32000-2:2020, 7.5.2).
+fn loose_header(bytes: &[u8]) -> Option<(Version, bool)> {
+    if let Ok(version) = parse_header(bytes, OPEN) {
+        return Some((version, false));
+    }
+    let (start, after) = bytes.split_at_checked(8)?;
+    let eol = |byte: &u8| matches!(byte, b'\r' | b'\n');
+    let blank = after
+        .iter()
+        .take_while(|byte| is_white_space(**byte) && !eol(byte))
+        .count();
+    if blank == 0 || !after.get(blank).is_some_and(eol) {
+        return None;
+    }
+    let mut header = start.to_vec();
+    header.push(b'\n');
+    parse_header(&header, OPEN)
+        .ok()
+        .map(|version| (version, true))
+}
+
+/// Whether `entries` are a signature dictionary's: its `Type` `Sig` or `DocTimeStamp`, or with a
+/// `ByteRange` (ISO 32000-2:2020, 12.8.1).
+fn signature(entries: &[(Vec<u8>, Object)]) -> bool {
+    entries.iter().any(|entry| match entry.0.as_slice() {
+        b"ByteRange" => true,
+        b"Type" => matches!(
+            entry.1,
+            Object::Name(ref name) if matches!(name.as_slice(), b"Sig" | b"DocTimeStamp")
+        ),
+        _ => false,
+    })
 }
 
 /// `entries` with each key once, at its last value's place and with that value

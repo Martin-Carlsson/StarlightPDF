@@ -2,11 +2,17 @@
 import { deepEqual } from "node:assert/strict";
 import { test } from "node:test";
 import { node, suites } from "./conformance.mts";
-import { installed } from "./harness.mts";
+import { installed, withoutRendering } from "./harness.mts";
 import { run } from "./runner.mjs";
 
 test("conformance passes in Node.js", async () => {
   const { api } = await installed();
+  deepEqual(await run(api, node(api), await suites(), process.env["STARLIGHTPDF_CASE"]), []);
+});
+
+// Save, render and redact cases that need rendering pass on CapabilityMissing with the document unchanged.
+test("conformance passes in Node.js without rendering", async () => {
+  const { api } = await withoutRendering(await installed());
   deepEqual(await run(api, node(api), await suites(), process.env["STARLIGHTPDF_CASE"]), []);
 });
 
@@ -20,6 +26,38 @@ test("the conformance runner reports as the other runners do", async (context) =
     deepEqual(await check(["s.tsv", "open_bytes\ttests/corpus/header/version-1.7.pdf\tnope\tok\n"]), [
       "s.tsv:1: open_bytes: bad argument 'nope'",
     ]);
+  });
+  await context.test("a bad value fails before the file is read", async () => {
+    const missing = "tests/corpus/missing.pdf";
+    const cases = [
+      `save_file\t${missing}\tmode=Bogus\tIo`,
+      `page_file\t${missing}\tindex=-1\tIo`,
+      `page_count_file\t${missing}\tsaved\trecipients=abc\tIo`,
+      `redact_file\t${missing}\tpages=0,,1\tread=ok\tIo`,
+      // Past the core's u32, u16 and u64 within 2^53 - 1; at their ends they pass.
+      `page_file\t${missing}\tindex=4294967296\tIo`,
+      `object_file\t${missing}\tid=4 65536\tIo`,
+      `open_file\t${missing}\tdecoded_limit=9007199254740992\tIo`,
+      `page_file\t${missing}\tindex=4294967295\tIo`,
+      `object_file\t${missing}\tid=4 65535\tIo`,
+      `open_file\t${missing}\tdecoded_limit=9007199254740991\tIo`,
+      "",
+    ].join("\n");
+    deepEqual(await check(["s.tsv", cases]), [
+      "s.tsv:1: save_file: bad argument 'mode=Bogus'",
+      "s.tsv:2: page_file: bad argument 'index=-1'",
+      "s.tsv:3: page_count_file: bad argument 'recipients=abc'",
+      "s.tsv:4: redact_file: bad argument 'pages=0,,1'",
+      "s.tsv:5: page_file: bad argument 'index=4294967296'",
+      "s.tsv:6: object_file: bad argument 'id=4 65536'",
+      "s.tsv:7: open_file: bad argument 'decoded_limit=9007199254740992'",
+    ]);
+  });
+  // Rust's {:.4} and Python's :.4f round an exact tie to even.
+  await context.test("a number on a tie rounds to even", async () => {
+    const mark =
+      "annotate_bytes\ttests/corpus/redact/no-marks.pdf\tindex=0\tkind=Redact\tx=1.03125\ty=0\twidth=1\theight=1";
+    deepEqual(await check(["s.tsv", `${mark}\tRedact 1.0312,0,1,1\n`]), []);
   });
   await context.test("a suite without cases fails", async () => {
     deepEqual(await check(["s.tsv", "# operation\targuments\texpected\n"]), ["no cases"]);

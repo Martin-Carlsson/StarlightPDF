@@ -90,8 +90,14 @@ render_bytes	tests/corpus/render/annotation-appearance-without-state.pdf	read=wa
 #   membership by P or VE, which wins; sections, nested ones, XObjects and annotations.
 render_bytes	tests/corpus/render/layer-hidden.pdf	100x100 10,12=ffffff 30,12=ff0000 50,12=ffffff 70,12=ffffff 90,12=ff0000 10,37=ffffff 30,37=ffffff 50,37=ffffff 70,37=ff0000 90,37=ffffff 10,62=ff0000 30,62=ffffff 50,62=ffffff 70,62=ff0000 90,62=ffffff 10,87=ff0000 30,87=ffffff 50,87=0000ff 70,87=ff0000 90,87=ff0000
 render_bytes	tests/corpus/render/layer-hidden.pdf	usage=Print	100x100 10,12=ffffff 30,12=ff0000 50,12=ffffff 70,12=ffffff 90,12=ff0000 10,37=ffffff 30,37=ffffff 50,37=ffffff 70,37=ff0000 90,37=ffffff 10,62=ff0000 30,62=ffffff 50,62=ffffff 70,62=ff0000 90,62=ffffff 10,87=ff0000 30,87=ffffff 50,87=0000ff 70,87=ff0000 90,87=ff0000
-# ISO 32000-2:2020, 8.11.4.3: BaseState, then ON, then OFF. The usage applications of AS are not applied.
+# ISO 32000-2:2020, 8.11.4.3: BaseState, then ON, then OFF. The usage applications of AS apply to printing only
+#   (8.11.4.4): there the first group's PrintState OFF hides it.
 render_bytes	tests/corpus/render/layer-hidden-base.pdf	100x100 16,50=ff0000 49,50=ffffff 82,50=ffffff
+render_bytes	tests/corpus/render/layer-hidden-base.pdf	usage=Print	100x100 16,50=ffffff 49,50=ffffff 82,50=ffffff
+# ISO 32000-2:2020, 8.11.4.4: printing, a usage application of AS for the event and category Print sets each group it
+#   lists to its PrintState: one OFF shows, one ON is hidden.
+render_bytes	tests/corpus/render/layer-print-state.pdf	100x100 25,50=ffffff 75,50=00ff00
+render_bytes	tests/corpus/render/layer-print-state.pdf	usage=Print	100x100 25,50=ff0000 75,50=ffffff
 # ISO 32000-2:2020, 8.11.2.3: a visibility expression whose operands are itself and numbers is unusable, so like an
 #   absent one it has no effect: the content in it is drawn.
 render_bytes	tests/corpus/render/layer-visibility-self-referring.pdf	100x100 5,95=0000ff 50,50=ffffff
@@ -238,6 +244,11 @@ render_bytes	tests/corpus/render/image-mask-colour-key.pdf	100x100 12,50=ff0000 
 render_bytes	tests/corpus/render/image-mask-soft.pdf	100x100 25,25=ff0000 75,25=660099~1 25,75=0000ff 75,75=ff0000
 render_file	tests/corpus/render/image-mask-soft.pdf	100x100 25,25=ff0000 75,25=660099~1 25,75=0000ff 75,75=ff0000
 render_bytes	tests/corpus/render/image-mask-soft-matte.pdf	100x100 50,50=660099~1
+# ISO 32000-2:2020, 8.9.5 (Table 87, SMask), 11.6.5.3: only an image's SMask overrides the soft mask of the state, here
+#   hiding the left half; a colour key or explicit Mask masks within it.
+render_bytes	tests/corpus/render/image-mask-colour-key-under-soft.pdf	100x100 25,25=ffffff 75,25=00ff00 25,75=ffffff 75,75=ffffff
+render_bytes	tests/corpus/render/image-mask-explicit-under-soft.pdf	100x100 25,25=ffffff 75,25=00ff00 25,75=ffffff 75,75=0000ff
+render_bytes	tests/corpus/render/image-mask-soft-under-soft.pdf	100x100 25,25=ff0000 75,25=00ff00 25,75=0000ff 75,75=ff0000
 # ISO 32000-2:2020, 7.4.9: SMaskInData 0 ignores the opacity channel, 1 uses it, 2 says the colour is premultiplied.
 render_bytes	tests/corpus/render/image-mask-in-data.pdf	100x100 25,50=ff0000 75,50=bfbfff~1
 render_file	tests/corpus/render/image-mask-in-data.pdf	100x100 25,50=ff0000 75,50=bfbfff~1
@@ -247,6 +258,11 @@ render_bytes	tests/corpus/render/image-mask-in-data-ignored.pdf	100x100 25,50=ff
 render_bytes	tests/corpus/render/image-inline.pdf	100x100 25,25=ff0000 75,25=0000ff 25,75=00ff00 75,75=0000ff
 render_bytes	tests/corpus/render/image-inline-forms.pdf	100x100 16,16=ff0000 49,16=00ff00 82,16=0000ff 16,49=ffff00 49,49=ff00ff 82,49=00ff00 16,82=00ffff 49,82=000000 82,82=333333
 render_bytes	tests/corpus/render/image-inline-no-length.pdf	100x100 12,25=202020 37,25=454545 62,25=494949 87,25=202020 50,75=ff0000
+# ISO 32000-2:2020, 8.9.7: an inline image whose dictionary is malformed is passed over to its EI, its data not read as
+#   content.
+render_bytes	tests/corpus/render/inline-entries-malformed.pdf	100x100 50,50=0000ff
+# ISO 32000-2:2020, 7.8.2, 8.9.7: an operation with a malformed operand that ends at BI is passed over with its image.
+render_bytes	tests/corpus/render/inline-after-malformed.pdf	100x100 50,50=0000ff
 # ISO 32000-2:2020, 7.4.2 to 7.4.5: ASCIIHex, ASCII85, LZW, Flate, RunLength; also chained, with a predictor (7.4.4.4).
 render_bytes	tests/corpus/render/image-filter-ascii-hex.pdf	100x100 25,25=ff0000 75,25=0000ff 25,75=00ff00 75,75=000000
 render_bytes	tests/corpus/render/image-filter-ascii85.pdf	100x100 25,25=ff0000 75,25=0000ff 25,75=00ff00 75,75=000000
@@ -270,6 +286,8 @@ render_file	tests/corpus/render/image-filter-dct.pdf	100x100 25,12=cc3366~3 75,1
 render_bytes	tests/corpus/render/image-filter-dct-ac.pdf	100x100 3,6=aaaaaa~1 45,6=1f1f1f~1 15,93=c3c3c3~1 33,43=535353~1 55,6=aaaaaa~2 97,6=1f1f1f~2 67,93=c3c3c3~2 85,43=535353~2
 # ISO 32000-2:2020, 7.4.8: four components, plain and YCCK by the Adobe marker; stored inverted, put right by Decode.
 render_bytes	tests/corpus/render/image-filter-dct-cmyk.pdf	100x100 25,25=00ffff~1 75,25=996633~1 25,75=00ffff~2 75,75=996633~2
+# ITU-T T.81, F.1.2.3: a restart marker one behind, then EOI, is read as libjpeg reads it: the MCU after it is lost, 0 (128).
+render_bytes	tests/corpus/render/image-dct-restart-behind.pdf	100x100 25,50=404040~1 75,50=808080
 # ISO 32000-2:2020, 7.4.9; ITU-T T.800: a lossless codestream.
 render_bytes	tests/corpus/render/image-filter-jpx.pdf	100x100 25,25=282828 75,25=808080 25,75=c8c8c8 75,75=ffffff
 render_file	tests/corpus/render/image-filter-jpx.pdf	100x100 25,25=282828 75,25=808080 25,75=c8c8c8 75,75=ffffff
@@ -282,6 +300,9 @@ render_bytes	tests/corpus/render/image-decoded-limit.pdf	100x100 50,50=000000
 render_bytes	tests/corpus/render/image-decoded-limit-ccitt.pdf	decoded_limit=100000	LimitExceeded
 render_bytes	tests/corpus/render/image-decoded-limit-jbig2.pdf	decoded_limit=1000000	LimitExceeded
 render_bytes	tests/corpus/render/image-decoded-limit-dct.pdf	decoded_limit=100000	LimitExceeded
+# Bytes a JPEG scan's reader passes count too: 200,000 bytes of comments between scans, read in parts under 150,000.
+render_bytes	tests/corpus/render/image-dct-scans-past-limit.pdf	100x100 50,50=808080
+render_bytes	tests/corpus/render/image-dct-scans-past-limit.pdf	decoded_limit=150000	LimitExceeded
 render_bytes	tests/corpus/render/image-decoded-limit-jpx.pdf	decoded_limit=1000000	LimitExceeded
 render_bytes	tests/corpus/render/image-decoded-limit-jpx-declared.pdf	LimitExceeded
 render_bytes	tests/corpus/render/image-decoded-limit-jbig2-declared.pdf	decoded_limit=1000000	LimitExceeded
@@ -323,13 +344,17 @@ render_bytes	tests/corpus/render/text-type3-glyph-missing.pdf	100x100 25,50=ff00
 render_bytes	tests/corpus/render/text-type3-glyph-missing.pdf	read=warnings	ISO 32000-2:2020, 9.6.4
 # Adobe TN 5176, 4, Table 3: a reserved Top DICT operator, 22, is ignored with its operand.
 render_bytes	tests/corpus/render/text-cff-reserved-operator.pdf	100x100 50,50=ff0000 13,50=ff0000 86,50=ff0000 4,50=ffffff 50,4=ffffff 50,96=ffffff
-# A font entry of the wrong type warns and its default is used: DW (9.7.4.3), FirstChar (9.6.2.1), Flags (9.8.2).
+# A font entry of the wrong type warns and its default is used: DW (9.7.4.3), Flags (9.8.2); FirstChar's, or none, leaves
+#   Widths unusable and warns, so its text fails where it paints (9.6.2.1). Widths that give a code no number fail only
+#   text that shows it.
 render_bytes	tests/corpus/render/text-dw-wrong-type.pdf	100x100 50,50=ff0000 13,50=ff0000 86,50=ff0000 4,50=ffffff 50,4=ffffff 50,96=ffffff
 render_bytes	tests/corpus/render/text-dw-wrong-type.pdf	read=warnings	ISO 32000-2:2020, 9.7.4.3
-render_bytes	tests/corpus/render/text-first-char-wrong-type.pdf	100x100 50,50=ff0000 13,50=ff0000 86,50=ff0000 4,50=ffffff 50,4=ffffff 50,96=ffffff
-render_bytes	tests/corpus/render/text-first-char-wrong-type.pdf	read=warnings	ISO 32000-2:2020, 9.6.2.1
+render_bytes	tests/corpus/render/text-first-char-wrong-type.pdf	Unsupported
+render_bytes	tests/corpus/redact/text-widths-first.pdf	index=2	read=warnings	ISO 32000-2:2020, 9.6.2.1;ISO 32000-2:2020, 9.6.2.1
 render_bytes	tests/corpus/render/text-flags-wrong-type.pdf	100x100 50,50=ff0000 13,50=ff0000 86,50=ff0000 4,50=ffffff 50,4=ffffff 50,96=ffffff
 render_bytes	tests/corpus/render/text-flags-wrong-type.pdf	read=warnings	ISO 32000-2:2020, 9.8.2
+render_bytes	tests/corpus/redact/text-widths-null.pdf	200x200 25,96=000000 65,96=000000
+render_bytes	tests/corpus/redact/text-widths-null.pdf	index=1	Unsupported
 # An RGB image of 1,500,000 x 1 samples, rows of 4.5 MB, past the implementation's 4 MiB a row: it warns and is not
 #   drawn, the rest of the page is; strict fails LimitExceeded.
 render_bytes	tests/corpus/render/image-row-over-cap.pdf	100x100 25,50=0000ff 75,50=0000ff
@@ -437,9 +462,9 @@ render_bytes	tests/corpus/render/image-inline-white-space.pdf	decoded_limit=1000
 # ISO 32000-2:2020, 8.9.7: inline ASCIIHex data of 900,000 bytes with EI every 3 bytes, read 20 times under a decoded limit
 #   of 1,000,000: each EI it looks past costs work, LimitExceeded.
 render_bytes	tests/corpus/render/image-inline-dense-ei.pdf	decoded_limit=1000000	LimitExceeded
-# ISO 32000-2:2020, 7.5.4: 5,000 empty cross-reference subsections, read again for each of 800 absent objects the page
-#   draws, under a decoded limit of 1,000,000: each subsection read costs work, LimitExceeded.
-render_bytes	tests/corpus/render/render-xref-subsections-charged.pdf	decoded_limit=1000000	LimitExceeded
+# ISO 32000-2:2020, 7.5.4: 5,000 empty cross-reference subsections, read once and held, not again for each of 800 absent
+#   objects the page draws after filling it red, under a decoded limit of 1,000,000: it renders red.
+render_bytes	tests/corpus/render/render-xref-subsections-charged.pdf	decoded_limit=1000000	100x100 50,50=ff0000
 # ISO 32000-2:2020, 7.10.5: a calculator function that rolls 97 numbers 100 times, shading the page under a decoded
 #   limit of 100,000: each roll costs the numbers it moves, LimitExceeded.
 render_bytes	tests/corpus/render/function-calculator-roll-charged.pdf	decoded_limit=100000	LimitExceeded
@@ -650,6 +675,9 @@ render_bytes	tests/corpus/render/text-encoding-truetype-unresolved.pdf	100x100 2
 render_bytes	tests/corpus/render/text-encoding-truetype-unresolved.pdf	read=warnings	ISO 32000-2:2020, 9.6.5.4
 render_bytes	tests/corpus/render/text-encoding-truetype-unresolved.pdf	strict	Malformed
 render_bytes	tests/corpus/render/text-encoding-truetype.pdf	read=warnings	none
+# ISO 32000-2:2020, 9.6.5.4 leaves open a symbolic font whose only cmap is (3,1); as other readers, code 0x41 is U+F041
+#   there, here the square 0.1..0.9 x 0..0.8 em.
+render_bytes	tests/corpus/render/text-truetype-symbol-unicode.pdf	strict	100x100 50,50=ff0000 20,50=ffffff 80,50=ffffff 50,20=ffffff 50,80=ffffff
 # ISO 32000-2:2020, 9.3.2: character spacing.
 render_bytes	tests/corpus/render/text-char-spacing.pdf	100x100 22,50=ff0000 77,50=ff0000 47,50=ffffff
 # ISO 32000-2:2020, 9.3.3: word spacing applies to the single-byte code 32 only.
@@ -692,6 +720,10 @@ render_bytes	tests/corpus/render/fallback-flags.pdf	600x340 27,182=0000ff 60,260
 #   Helvetica, serif for Times, bold, italic, both or neither as the name says. Pixels from those bundled faces' outlines of
 #   I, read apart from the library, tell each from the other 11.
 render_bytes	tests/corpus/render/bundled-faces.pdf	980x530 44,59=ffffff 137,149=0000ff 383,137=0000ff 500,167=ffffff 632,77=0000ff 872,95=0000ff 38,199=ffffff 50,199=0000ff 278,199=0000ff 518,337=ffffff 587,202=0000ff 818,199=0000ff 20,504=ffffff 26,507=0000ff 41,381=0000ff 260,378=0000ff 260,504=0000ff 500,507=0000ff 563,402=ffffff 725,504=0000ff
+# ISO 32000-2:2020, 9.6.2.2, 9.8.2: so does a font named as Acrobat's aliases of them (PDF Reference 1.7, Appendix H),
+#   or one whose Flags say no style and whose name, FontWeight (600 or more) or ItalicAngle (not 0) says bold or italic:
+#   in bundled-faces.pdf's places, the same pixels.
+render_bytes	tests/corpus/render/bundled-styles.pdf	980x530 44,59=ffffff 137,149=0000ff 383,137=0000ff 500,167=ffffff 632,77=0000ff 872,95=0000ff 38,199=ffffff 50,199=0000ff 278,199=0000ff 518,337=ffffff 587,202=0000ff 818,199=0000ff 20,504=ffffff 26,507=0000ff 41,381=0000ff 260,378=0000ff 260,504=0000ff 500,507=0000ff 563,402=ffffff 725,504=0000ff
 # ISO 32000-2:2020, 9.3.6: a glyph the bundled face lacks, Ccaron, fails where it would paint or clip.
 render_bytes	tests/corpus/render/fallback-missing-glyph.pdf	Unsupported
 render_bytes	tests/corpus/render/fallback-missing-glyph-clip.pdf	Unsupported
@@ -714,6 +746,8 @@ render_bytes	tests/corpus/render/bundled-cmaps-reread.pdf	decoded_limit=1300000	
 # ISO 32000-2:2020, 9.7.4, 9.9: a composite font not embedded fails where it would paint or clip.
 render_bytes	tests/corpus/render/text-not-embedded-composite.pdf	Unsupported
 render_bytes	tests/corpus/render/composite-not-embedded-clip.pdf	Unsupported
+# ISO 32000-2:2020, 9.6.2.1: so does an embedded simple font without Widths, whose glyphs' places are not known.
+render_bytes	tests/corpus/redact/text-widths-absent.pdf	Unsupported
 # ISO 32000-2:2020, 9.3.6 and 8.11.3: invisible or hidden text paints nothing, so its font is not needed.
 render_bytes	tests/corpus/render/text-mode-3-not-embedded.pdf	100x100 90,10=ff0000 20,20=ffffff 20,80=ffffff
 # ISO 32000-2:2020, 9.3.6 and Annex D: space and nonbreakingspace paint nothing, so their font need not be embedded.
@@ -824,6 +858,10 @@ render_bytes	tests/corpus/render/warning-unknown-operator.pdf	100x100 50,50=ff00
 render_bytes	tests/corpus/render/warning-unknown-operator.pdf	read=warnings	ISO 32000-2:2020, 7.8.2
 render_bytes	tests/corpus/render/warning-unknown-operator.pdf	strict	Malformed
 render_bytes	tests/corpus/render/warning-compatibility-section.pdf	strict	100x100 50,50=ff0000
+# ISO 32000-2:2020, 7.8.2: an operation with a malformed operand, a keyword or a closer in an array or dictionary or a
+#   bad hexadecimal digit, warns and is passed over, and the rest is drawn; strict fails.
+render_bytes	tests/corpus/render/content-operand-malformed.pdf	100x100 25,25=ff0000 75,25=00ff00 25,75=0000ff 75,75=000000
+render_bytes	tests/corpus/render/content-operand-malformed.pdf	strict	Malformed
 # ISO 32000-2:2020, 7.8.3: a missing resource warns and the rest is drawn; strict fails.
 render_bytes	tests/corpus/render/warning-missing-resource.pdf	100x100 50,50=ff0000 5,5=ffffff
 render_bytes	tests/corpus/render/warning-missing-resource.pdf	read=warnings	ISO 32000-2:2020, 7.8.3
@@ -851,6 +889,9 @@ render_bytes	tests/corpus/render/transparency-smask-luminosity.pdf	read=warnings
 # ISO 32000-2:2020, 7.5.7, 7.5.8, 7.4.4, 9.9: the lossless options change no pixel
 render_bytes	tests/corpus/optimize/objects.pdf	saved	optimizations=ObjectStreams	same
 render_file	tests/corpus/optimize/objects.pdf	saved	optimizations=ObjectStreams	same
+# A progress callback returning false cancels the save
+render_bytes	tests/corpus/optimize/objects.pdf	saved	cancel	Cancelled
+render_file	tests/corpus/optimize/objects.pdf	saved	cancel	Cancelled
 render_bytes	tests/corpus/optimize/streams.pdf	saved	optimizations=CompressStreams	same
 render_file	tests/corpus/optimize/streams.pdf	saved	optimizations=CompressStreams	same
 render_bytes	tests/corpus/optimize/subset-truetype.pdf	saved	optimizations=SubsetFonts	same
@@ -1031,6 +1072,21 @@ render_bytes	tests/corpus/render/image-mask-in-data-premultiplied.pdf	saved	imag
 render_file	tests/corpus/render/image-mask-in-data-premultiplied.pdf	saved	image_resolution=11	same~1
 render_bytes	tests/corpus/optimize/images-jpx-icc.pdf	saved	image_resolution=11	same
 render_file	tests/corpus/optimize/images-jpx-icc.pdf	saved	image_resolution=11	same
+# 7.4.9, 11.6.5.3, 8.9.5.1: 32 x 1 JPX pixels of 1 bit, by turns white and opaque, then black and transparent, with
+#   opacity (SMaskInData 1) or premultiplied by it (2): white, then what is under; resized to 1 x 1 at 1 per inch, colour
+#   weighted by opacity, white at half opacity, over white they stay white, grey too (10.4.2.2)
+render_bytes	tests/corpus/optimize/images-jpx-alpha-black.pdf	72x72 1,36=ffffff 3,36=000000
+render_bytes	tests/corpus/optimize/images-jpx-alpha.pdf	72x72 18,36=ffffff 54,36=ffffff
+render_bytes	tests/corpus/optimize/images-jpx-alpha.pdf	saved	image_resolution=1	same~1
+render_file	tests/corpus/optimize/images-jpx-alpha.pdf	saved	image_resolution=1	same~1
+render_bytes	tests/corpus/optimize/images-jpx-alpha.pdf	saved	color_space=Gray	image_resolution=1	grey~1
+render_file	tests/corpus/optimize/images-jpx-alpha.pdf	saved	color_space=Gray	image_resolution=1	grey~1
+render_bytes	tests/corpus/optimize/images-jpx-premultiplied-black.pdf	72x72 1,36=ffffff 3,36=000000
+render_bytes	tests/corpus/optimize/images-jpx-premultiplied.pdf	72x72 18,36=ffffff 54,36=ffffff
+render_bytes	tests/corpus/optimize/images-jpx-premultiplied.pdf	saved	image_resolution=1	same~1
+render_file	tests/corpus/optimize/images-jpx-premultiplied.pdf	saved	image_resolution=1	same~1
+render_bytes	tests/corpus/optimize/images-jpx-premultiplied.pdf	saved	color_space=Gray	image_resolution=1	grey~1
+render_file	tests/corpus/optimize/images-jpx-premultiplied.pdf	saved	color_space=Gray	image_resolution=1	grey~1
 render_bytes	tests/corpus/optimize/images-jpx-mask.pdf	saved	image_resolution=11	same
 render_file	tests/corpus/optimize/images-jpx-mask.pdf	saved	image_resolution=11	same
 # ITU-T T.81, B.2.2; 10.4.2.2: so the 65,536 x 1 RGB image turns grey
@@ -1118,8 +1174,8 @@ render_bytes	tests/corpus/optimize/gray-inline-ei.pdf	saved	color_space=Gray	gre
 render_file	tests/corpus/optimize/gray-inline-ei.pdf	saved	color_space=Gray	grey~2
 # 7.8.2, 10.4.2.2: color_space=Gray reads the content streams of a page as one, as the renderer does: a dash array
 #   split between two of them, on page 1, and a TJ array, on page 2; operands at the end of one whose Flate data has a
-#   wrong Adler-32 checksum (RFC 1950, 2.2), which rg takes in the next, on page 3; and an end at q inside an array,
-#   nothing after it drawn, on page 4
+#   wrong Adler-32 checksum (RFC 1950, 2.2), which rg takes in the next, on page 3; and q inside an array, its operation
+#   passed over, on page 4
 render_bytes	tests/corpus/optimize/gray-joined-streams.pdf	saved	color_space=Gray	grey~2
 render_file	tests/corpus/optimize/gray-joined-streams.pdf	saved	color_space=Gray	grey~2
 # 7.8.2, 10.4.2.2: color_space=Gray turns grey an rg whose operands lie in the three content streams before its own,
@@ -1201,11 +1257,31 @@ render_file	tests/corpus/optimize/gray-content-split.pdf	saved	color_space=Gray	
 #   ri, the first changing the fill's grey only, the second the stroke's only
 render_bytes	tests/corpus/optimize/gray-content-lazy.pdf	saved	color_space=Gray	grey~2
 render_file	tests/corpus/optimize/gray-content-lazy.pdf	saved	color_space=Gray	grey~2
-# 7.3.7, 7.8.2, 10.4.2.2: color_space=Gray stops the content where the renderer does: at a dictionary whose key is no
-#   name after 40,000 operands, 80,000 bytes, in one stream on page 1 and over two on page 2; a green fill in the stream
-#   after
+# 7.3.7, 7.8.2, 10.4.2.2: color_space=Gray passes over an operation as the renderer does: one with a dictionary whose
+#   key is no name after 40,000 operands, 80,000 bytes, in one stream on page 1 and over two on page 2; a green fill in
+#   the stream after
 render_bytes	tests/corpus/optimize/gray-long-stop.pdf	saved	color_space=Gray	grey~2
 render_file	tests/corpus/optimize/gray-long-stop.pdf	saved	color_space=Gray	grey~2
+# 7.2.4, 7.3.7, 7.8.2, 10.4.2.2: and where 140,001 bytes of comment come before that dictionary, in one stream on page 1
+#   and the first of two on page 2; a green fill after it
+render_bytes	tests/corpus/optimize/gray-comment-stop.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-comment-stop.pdf	saved	color_space=Gray	grey~2
+# 7.2.4, 7.3.7, 7.8.2, 10.4.2.2: and where that dictionary begins the content, split over two streams, alone in the
+#   first on page 1 and after 140,001 bytes of comment on page 2; a green fill, then a blue one, after it
+render_bytes	tests/corpus/optimize/gray-split-malformed.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-split-malformed.pdf	saved	color_space=Gray	grey~2
+# 7.3.7, 7.8.2, 10.4.2.2: and where that dictionary follows a red fill, its operation ending in the second stream, at
+#   its end, in the third, and past an array, then a string, open over 140,000 bytes, a page each; a fill after it
+render_bytes	tests/corpus/optimize/gray-across-malformed.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-across-malformed.pdf	saved	color_space=Gray	grey~2
+# 7.8.2, 8.6.5.6, 10.4.2.2: and where it begins the content and ends a stream before the first operation run, which
+#   fills in the initial colour, red through the page's DefaultGray, then in blue
+render_bytes	tests/corpus/optimize/gray-across-opening.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-across-opening.pdf	saved	color_space=Gray	grey~2
+# 12.5.2, 12.7.4.3, 10.4.2.2: color_space=Gray turns grey gray-annotation-references.pdf's annotations, their colours
+#   given by reference
+render_bytes	tests/corpus/optimize/gray-annotation-references.pdf	saved	color_space=Gray	grey~2
+render_file	tests/corpus/optimize/gray-annotation-references.pdf	saved	color_space=Gray	grey~2
 # 7.8.2, 10.4.2.2: color_space=Gray turns grey a red re of 65,536 bytes and one of 65,537, its operands 1s and its own
 #   four, in one content stream on pages 1 and 2 and split over two after 30,000 bytes on pages 3 and 4, the end of the
 #   first read as one byte of white space; a blue fill after each
@@ -1978,6 +2054,7 @@ render_bytes	tests/corpus/optimize/gray-long-kept.pdf	saved	color_space=Gray	gre
 render_bytes	tests/corpus/optimize/gray-mesh-junk-limit.pdf	saved	color_space=Gray	grey~2
 render_bytes	tests/corpus/optimize/gray-mesh-limit.pdf	saved	color_space=Gray	grey~2
 render_bytes	tests/corpus/optimize/gray-mesh-line-fit.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-mesh-line-null.pdf	saved	color_space=Gray	grey~2
 render_bytes	tests/corpus/optimize/gray-mesh-size-line.pdf	saved	color_space=Gray	grey~2
 render_bytes	tests/corpus/optimize/gray-mesh-size-split-cmyk.pdf	saved	color_space=Gray	grey~2
 render_bytes	tests/corpus/optimize/gray-mesh-strict-flag.pdf	saved	color_space=Gray	grey~2

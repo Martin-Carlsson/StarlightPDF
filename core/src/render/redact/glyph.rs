@@ -12,7 +12,7 @@ use crate::render::geometry::{Matrix, Point};
 use crate::render::interpret::Run;
 use crate::render::job;
 use crate::render::redact::cut;
-use crate::render::redact::marks::{self, Marks};
+use crate::render::redact::marks::{self, Mark, Marks};
 use crate::render::redact::walk::{self, Context, Ink, Mode};
 use crate::render::stroke::Join;
 use crate::render::text::font::{Code, THOUSAND};
@@ -71,7 +71,7 @@ fn boxed(
             area: procedures.bounds(),
         };
         if let Some(id) = procedures.stream(code.selector) {
-            ink.merge(procedure(run, cx, procedures, id)?);
+            ink.merge(procedure(run, cx, (procedures, shown.id()), id)?);
         }
         if ink.all {
             return Ok(None);
@@ -112,17 +112,28 @@ fn boxed(
     Ok(Some(walk::corners(&user.then(&run.state.matrix), area)))
 }
 
-/// Where the glyph procedure `id` of `procedures` paints, in glyph space, measured once for each
-/// line width and miter limit its strokes start with (8.4.3.2, 9.6.4).
+/// Where the glyph procedure `id` of `procedures`, of the font `font`, paints, in glyph space,
+/// measured once for each line width and miter limit its strokes start with and resources it runs
+/// with, where those are known (8.4.3.2, 9.6.4).
 fn procedure(
     run: &mut Run<'_, '_>,
     cx: &mut Context<'_>,
-    procedures: &Procedures,
+    (procedures, font): (&Procedures, Option<ObjectId>),
     id: ObjectId,
 ) -> Result<Ink, PdfError> {
     let style = &run.state.style;
-    let key = (id.number, style.width.bits(), style.miter.bits());
-    if let Some(found) = cx.procedures.get(&key) {
+    let place = match procedures.resources() {
+        Some(own) if !own.same(&run.scope.resources) => own
+            .id()
+            .map(|found| (found, 1))
+            .or_else(|| font.map(|found| (found, 3))),
+        _ => cx.place,
+    };
+    let key = place.map(|(found, kind)| {
+        let at = (found.number, kind);
+        (id.number, at, style.width.bits(), style.miter.bits())
+    });
+    if let Some(found) = key.and_then(|known| cx.procedures.get(&known)) {
         return Ok(*found);
     }
     let job = run.job;
@@ -148,7 +159,9 @@ fn procedure(
     // Counted by its stack: see job::NESTING.
     run.depth = run.depth.saturating_add(2);
     run.active.push((id, "9.6.4"));
-    let result = walk::stream(run, cx, opened, Mode::Measure, false);
+    let outer = mem::replace(&mut cx.place, place);
+    let result = walk::stream(run, cx, opened, Mode::Measure, (false, None));
+    cx.place = outer;
     let _ended: Option<(ObjectId, &str)> = run.active.pop();
     run.depth = run.depth.saturating_sub(2);
     (run.state, run.scope) = (*saved, scope);
@@ -160,7 +173,9 @@ fn procedure(
         }
         Err(error) => return Err(error),
     };
-    let _old: Option<Ink> = cx.procedures.insert(key, ink);
+    if let Some(known) = key {
+        let _old: Option<Ink> = cx.procedures.insert(known, ink);
+    }
     Ok(ink)
 }
 
@@ -218,6 +233,10 @@ pub(super) fn show(
                 remains = true;
                 break;
             };
+            // Its advance, so where what follows is, is not known.
+            if !code.measured {
+                return Err(job.unsupported());
+            }
             let shape = boxed(run, cx, block, &shown, &code)?;
             ink.add(shape.as_deref());
             let meets = match marks {
@@ -266,7 +285,8 @@ pub(super) fn show(
     if !removed {
         return Ok((None, ink, remains));
     }
-    patterned(run, &shown)?;
+    let listed = marks.map_or(&[][..], Marks::list);
+    patterned(run, (listed, &shown))?;
     Ok((Some(written(pieces)), ink, remains))
 }
 
@@ -285,8 +305,9 @@ fn blank(job: &job::Job<'_>, shown: &Font, code: &Code) -> Result<Vec<u8>, PdfEr
 }
 
 /// Fails [`crate::ErrorCode::Unsupported`] where a pattern paints glyphs of `shown` in the
-/// current mode and its cell shows text or images (8.7.3.1, 9.3.6).
-fn patterned(run: &mut Run<'_, '_>, shown: &Font) -> Result<(), PdfError> {
+/// current mode under `marks`, as [`cut::cell`] does where what a glyph surely paints is not
+/// known (8.7.3.1, 9.3.6).
+fn patterned(run: &mut Run<'_, '_>, (marks, shown): (&[Mark], &Font)) -> Result<(), PdfError> {
     let mode = run.state.text.mode;
     let procedural = shown.procedures().is_some() && !matches!(mode, 3 | 7);
     let paints = [
@@ -295,7 +316,7 @@ fn patterned(run: &mut Run<'_, '_>, shown: &Font) -> Result<(), PdfError> {
     ];
     for (used, paint) in paints {
         if used || procedural {
-            cut::cell(run, &paint)?;
+            cut::cell(run, (marks, &paint), None)?;
         }
     }
     Ok(())

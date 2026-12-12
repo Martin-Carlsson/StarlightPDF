@@ -48,8 +48,8 @@ All logic is written once, in a Rust core crate. Four interfaces expose it:
 | Interface | Tool | For |
 | --- | --- | --- |
 | C API | `extern "C"`, cbindgen header | Most listed languages |
-| Native bindings | PyO3, napi-rs, UniFFI | Python (PyO3), Node.js (napi-rs), Swift and Kotlin (UniFFI) |
-| WebAssembly | wasm-bindgen | JavaScript in the browser |
+| Native bindings | PyO3, UniFFI | Python (PyO3), Swift and Kotlin (UniFFI) |
+| WebAssembly | wasm-bindgen | JavaScript (Node.js, Deno, Bun, browser) |
 | Command line | Standalone command-line tool | Everything else |
 
 CI builds prebuilt binaries per platform and publishes them to each package registry.
@@ -62,7 +62,7 @@ Design decisions are recorded in [`.architecture-decisions/`](.architecture-deci
 
 - 👨‍💻 **Open and parse:** from file, stream or memory; password-protected files; lazy loading of large files
 - 👨‍💻 **Document info:** page count, PDF version, page sizes, fonts used, embedded files, encryption status
-- 💤 **Metadata:** read title, author, subject, keywords, dates; XMP metadata
+- 👨‍💻 **Metadata:** read title, author, subject, keywords, dates; XMP metadata
 - 👨‍💻 **Structure access:** raw objects, streams, cross-reference table, document catalog
 - 💤 **Validation:** check a file against the PDF specification and report errors
 - 👨‍💻 **Repair:** recover damaged or malformed files, rebuild the cross-reference table
@@ -73,7 +73,7 @@ Design decisions are recorded in [`.architecture-decisions/`](.architecture-deci
 - 💤 **Layout analysis:** words, lines, paragraphs, columns, headings
 - 💤 **Tables:** detect and extract to rows and columns
 - 💤 **Images:** extract embedded images in original format, or convert on export to PNG, JPEG, TIFF, HEIC/HEIF
-- 💤 **Other content:** vector graphics, attachments, links, bookmarks, form data, annotations, embedded fonts
+- 👨‍💻 **Other content:** vector graphics, attachments, links, bookmarks, form data, annotations, embedded fonts
 - 💤 **Conversion out:** to Markdown, HTML, XML, JSON, Word, Excel, plain text
 - 💤 **OCR:** recognize text in scanned pages, add a searchable text layer
 - 💤 **Search:** find text, regular expressions, return hit positions
@@ -81,7 +81,7 @@ Design decisions are recorded in [`.architecture-decisions/`](.architecture-deci
 ### Page operations
 
 - 👨‍💻 **Combine and divide:** merge files, split by page, range, size or bookmark, extract pages
-- 💤 **Arrange:** reorder, delete, duplicate, insert blank pages, insert pages from other files
+- 👨‍💻 **Arrange:** reorder, delete, duplicate, insert blank pages, insert pages from other files
 - 💤 **Transform:** rotate, crop, resize, scale, change page boxes (media, crop, bleed, trim, art)
 - 💤 **Imposition:** N-up (several pages per sheet), booklets, posters, tiling
 - 💤 **Superimpose:** place one page over or under another (letterheads, backgrounds)
@@ -91,8 +91,8 @@ Design decisions are recorded in [`.architecture-decisions/`](.architecture-deci
 - 💤 **Text:** fonts, sizes, colors, alignment, wrapping, right-to-left and vertical scripts, CJK
 - 💤 **Fonts:** standard fonts, TrueType and OpenType embedding, subsetting, fallback
 - 💤 **Graphics:** lines, shapes, paths, curves, fills, gradients, patterns, transparency, blend modes, clipping
-- 💤 **Images:** masks and transparency, and these formats:
-  - 💤 Common raster: JPEG, PNG, GIF, BMP, TIFF
+- 👨‍💻 **Images:** masks and transparency, and these formats:
+  - 👨‍💻 Common raster: JPEG, PNG, GIF, BMP, TIFF
   - 💤 Modern raster: WebP, HEIC/HEIF, AVIF, JPEG XL, JPEG 2000
   - 💤 Vector: SVG, EPS, EMF, WMF
   - 💤 Scanning and fax: JBIG2, CCITT Group 3 and 4, multi-page TIFF
@@ -100,19 +100,19 @@ Design decisions are recorded in [`.architecture-decisions/`](.architecture-deci
   - 💤 Professional and print: PSD, OpenEXR, Radiance HDR, DPX
   - 💤 Medical: DICOM
   - 💤 Legacy and other: ICO, TGA, PCX, PNM (PBM, PGM, PPM), XBM, XPM, DDS, QOI
-- 💤 **Image handling:** EXIF orientation, ICC color profiles, HDR and 10-bit to standard conversion, multi-image files (HEIF sequences, multi-page TIFF), Live Photo stills
+- 👨‍💻 **Image handling:** EXIF orientation, ICC color profiles, HDR and 10-bit to standard conversion, multi-image files (HEIF sequences, multi-page TIFF), Live Photo stills
 - 💤 **Layout engine:** paragraphs, tables, lists, columns, automatic page breaks, headers, footers, page numbers
 - 💤 **Generators:** table of contents, barcodes, QR codes, charts
 - 💤 **Conversion in:** from HTML and CSS, Markdown, Office documents, templates, and images (JPEG, PNG, TIFF, HEIC/HEIF), including many images into one PDF
 
 ### Editing existing content
 
-- 💤 **Add:** text, images and shapes on existing pages
+- 👨‍💻 **Add:** text, images and shapes on existing pages
 - 💤 **Stamps:** watermarks, headers, footers, page numbers, Bates numbering
 - 💤 **Change:** find and replace text, replace or remove images, edit vector objects
 - 👨‍💻 **Redaction:** permanently remove content, not just cover it
 - 💤 **Flatten:** merge annotations, form fields, layers or transparency into the page
-- 💤 **Metadata:** write or strip document info and XMP
+- 👨‍💻 **Metadata:** write or strip document info and XMP
 
 ### Navigation and interactivity
 
@@ -126,8 +126,8 @@ Design decisions are recorded in [`.architecture-decisions/`](.architecture-deci
 
 - 💤 **Markup:** highlight, underline, strikeout, squiggly
 - 💤 **Notes and shapes:** sticky notes, free text, lines, arrows, rectangles, ink
-- 💤 **Other types:** stamps, file attachments, redaction marks, popups
-- 💤 **Management:** read, add, edit, delete, flatten, import and export (FDF, XFDF), appearance generation
+- 👨‍💻 **Other types:** stamps, file attachments, redaction marks, popups
+- 👨‍💻 **Management:** read, add, edit, delete, flatten, import and export (FDF, XFDF), appearance generation
 
 ### Forms
 
@@ -270,16 +270,16 @@ Danish law. Copenhagen City Court.
 | shellcheck | [GPL-3.0](https://github.com/koalaman/shellcheck/blob/HEAD/LICENSE) | [Repository](https://github.com/koalaman/shellcheck), [Homepage](https://www.shellcheck.net) | CI tool; lints the shell scripts and workflow run: scripts. The standard tool. Checks only run it; never shipped. |
 | prettier | [MIT](https://github.com/prettier/prettier/blob/HEAD/LICENSE) | [Repository](https://github.com/prettier/prettier), [npm](https://www.npmjs.com/package/prettier), [Homepage](https://prettier.io) | CI tool; formats the mods and the JavaScript binding. The standard tool. |
 | ruff | [MIT](https://github.com/astral-sh/ruff/blob/HEAD/LICENSE) | [Repository](https://github.com/astral-sh/ruff), [PyPI](https://pypi.org/project/ruff/), [Homepage](https://docs.astral.sh/ruff) | CI tool; lints and formats the Python. The standard tool, and large to write here. |
-| mypy | [MIT](https://github.com/python/mypy/blob/HEAD/LICENSE) | [Repository](https://github.com/python/mypy), [PyPI](https://pypi.org/project/mypy/), [Homepage](https://www.mypy-lang.org) | CI tool; type-checks the Python binding's stub and tests. The standard tool, and large to write here. Needs typing_extensions (PSF-2.0) and pathspec (MPL-2.0), allowed as checks only run them; never shipped. |
-| typescript | [Apache-2.0](https://github.com/microsoft/TypeScript/blob/HEAD/LICENSE.txt) | [Repository](https://github.com/microsoft/TypeScript), [npm](https://www.npmjs.com/package/typescript), [Homepage](https://www.typescriptlang.org/) | CI tool; compiles the JavaScript binding (7.0.2) and type-checks it and its tests, and locally the mods. The standard tool. Website, only runs: 7.1.0-beta behind `svelte-check --tsgo-experimental-api`, and 6.0.3, which `svelte-check` and SvelteKit require. |
+| mypy | [MIT](https://github.com/python/mypy/blob/HEAD/LICENSE) | [Repository](https://github.com/python/mypy), [PyPI](https://pypi.org/project/mypy/), [Homepage](https://www.mypy-lang.org) | CI tool; type-checks the Python binding's stub and tests. The standard tool, and large to write here. Needs ast-serialize (MIT), librt (MIT), mypy-extensions (MIT), typing_extensions (PSF-2.0) and pathspec (MPL-2.0), the last two allowed as checks only run them; never shipped. |
+| typescript | [Apache-2.0](https://github.com/microsoft/TypeScript/blob/HEAD/LICENSE.txt) | [Repository](https://github.com/microsoft/TypeScript), [npm](https://www.npmjs.com/package/typescript), [Homepage](https://www.typescriptlang.org/) | CI tool; compiles the JavaScript binding (7.0.2) and type-checks it and its tests, and locally the mods. The standard tool. Website, only runs: 7.1.0-beta, which type-checks the tests and runs behind `svelte-check --tsgo-experimental-api`, and 6.0.3, which `svelte-check` and SvelteKit require. |
 | svelte | MIT | [Repository](https://github.com/sveltejs/svelte), [npm](https://www.npmjs.com/package/svelte), [Homepage](https://svelte.dev) | Website: the UI framework; large to write here. |
 | @sveltejs/kit | MIT | [Repository](https://github.com/sveltejs/kit), [npm](https://www.npmjs.com/package/@sveltejs/kit), [Homepage](https://svelte.dev/docs/kit) | Website: routing and prerendering; Svelte's standard app framework. |
 | @ui-sdk/svelte | Apache-2.0 | [Repository](https://github.com/vercel-labs/ui), [npm](https://www.npmjs.com/package/@ui-sdk/svelte), [Homepage](https://ui-sdk.dev) | Website: accessible component behaviours; risky to write here. Beta. |
 | @ui-sdk/core | Apache-2.0 | [Repository](https://github.com/vercel-labs/ui), [npm](https://www.npmjs.com/package/@ui-sdk/core), [Homepage](https://ui-sdk.dev) | Website: needed by @ui-sdk/svelte. Beta. |
 | @mdsvex/render | MIT | [Repository](https://github.com/pngwn/MDsveX), [npm](https://www.npmjs.com/package/@mdsvex/render) | Website: renders the documentation's Markdown; large to write here. |
-| @mdsvex/parse | MIT | [Repository](https://github.com/pngwn/MDsveX), [npm](https://www.npmjs.com/package/@mdsvex/parse) | Website: parses the documentation's Markdown; needed by @mdsvex/render. |
+| @mdsvex/parse | MIT | [Repository](https://github.com/pngwn/MDsveX), [npm](https://www.npmjs.com/package/@mdsvex/parse) | Website: parses the documentation's Markdown for @mdsvex/render. |
 | tailwindcss | MIT | [Repository](https://github.com/tailwindlabs/tailwindcss), [npm](https://www.npmjs.com/package/tailwindcss), [Homepage](https://tailwindcss.com) | Website: utility CSS generated at build; the standard tool. |
-| @tailwindcss/vite | MIT | [Repository](https://github.com/tailwindlabs/tailwindcss), [npm](https://www.npmjs.com/package/@tailwindcss/vite), [Homepage](https://tailwindcss.com) | Website: runs tailwindcss in Vite; needed by tailwindcss. |
+| @tailwindcss/vite | MIT | [Repository](https://github.com/tailwindlabs/tailwindcss), [npm](https://www.npmjs.com/package/@tailwindcss/vite), [Homepage](https://tailwindcss.com) | Website: runs tailwindcss in Vite; Tailwind's standard Vite integration. |
 | vite | MIT | [Repository](https://github.com/vitejs/vite), [npm](https://www.npmjs.com/package/vite), [Homepage](https://vite.dev) | Website, only runs: the bundler; SvelteKit requires it. |
 | @sveltejs/vite-plugin-svelte | MIT | [Repository](https://github.com/sveltejs/vite-plugin-svelte), [npm](https://www.npmjs.com/package/@sveltejs/vite-plugin-svelte) | Website, only runs: compiles Svelte in Vite; SvelteKit requires it. |
 | @sveltejs/adapter-static | MIT | [Repository](https://github.com/sveltejs/kit), [npm](https://www.npmjs.com/package/@sveltejs/adapter-static), [Homepage](https://svelte.dev/docs/kit/adapter-static) | Website, only runs: writes the prerendered site as static files. |

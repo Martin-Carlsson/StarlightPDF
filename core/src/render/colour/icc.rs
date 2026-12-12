@@ -638,12 +638,12 @@ impl Profile {
             absolute: absolute.and_then(linear).ok_or_else(|| parser.broken())?,
             bytes: parser.held,
             relative: linear(relative).ok_or_else(|| parser.broken())?,
-            work,
             transforms: [
                 Rc::clone(&usual),
                 colorimetric.unwrap_or_else(|| Rc::clone(&usual)),
                 saturation.unwrap_or(usual),
             ],
+            work,
         })
     }
 

@@ -17,11 +17,16 @@ use crate::render::redact::cut;
 use crate::render::redact::marks::{self, Mark};
 use crate::render::redact::stage::Stage;
 
-/// Work of a sample tested against the marks.
+/// Work of a sample's area, beside testing it against the marks.
 const CELL_WORK: u64 = 8;
 
-/// Keys a copy leaves out: its data is new, and no alternate keeps the samples (7.3.8.2, 8.9.5.4).
-const LEFT_OUT: [&[u8]; 9] = [
+/// Work of testing a sample's area against one area of a mark.
+const OVERLAP_WORK: u64 = 48;
+
+/// Keys a copy leaves out: its data is new, no alternate keeps the samples, and what describes
+/// the original goes (7.3.8.2, 8.9.5.4, 14.3.2, 14.11.7, 14.13).
+const LEFT_OUT: [&[u8]; 13] = [
+    b"AF",
     b"Alternates",
     b"DL",
     b"DecodeParms",
@@ -30,6 +35,9 @@ const LEFT_OUT: [&[u8]; 9] = [
     b"FFilter",
     b"Filter",
     b"Length",
+    b"Metadata",
+    b"OPI",
+    b"PtData",
     b"SMaskInData",
 ];
 
@@ -109,7 +117,7 @@ fn covered(
     for (from, to) in across(&near) {
         for column in from..to.min(present) {
             job.spend(CELL_WORK)?;
-            if meets(&near, column, &cell(matrix, size, column, row)) {
+            if meets(job, &near, column, &cell(matrix, size, column, row))? {
                 each(column);
                 count = count.saturating_add(1);
             }
@@ -199,7 +207,7 @@ pub(super) fn inline(
 ) -> Result<Option<ObjectId>, PdfError> {
     let (dictionary, stored, _named) = inline::taken(run, operations)?;
     let entries = data::pairs(&dictionary).cloned().unwrap_or_default();
-    let mut image = Object::Stream(entries, Data::Bytes(Arc::from(stored)));
+    let mut image = Object::Stream(entries, Data::Bytes(stored));
     image.set(b"Type", Some(name(b"XObject")));
     image.set(b"Subtype", Some(name(b"Image")));
     let found = data::made(run.job, image, None)?;
@@ -300,10 +308,21 @@ fn masked(
 }
 
 /// Whether the area of a span of `spans` holding `column` meets `shape`.
-fn meets(spans: &[&Span<'_>], column: u32, shape: &[Point]) -> bool {
-    spans
-        .iter()
-        .any(|&&(span, area)| span[0] <= column && column < span[1] && marks::overlap(area, shape))
+fn meets(
+    job: &Job<'_>,
+    spans: &[&Span<'_>],
+    column: u32,
+    shape: &[Point],
+) -> Result<bool, PdfError> {
+    for &&(span, area) in spans {
+        if span[0] <= column && column < span[1] {
+            job.spend(OVERLAP_WORK)?;
+            if marks::overlap(area, shape) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// The largest sample of `bits`.
@@ -336,9 +355,10 @@ pub(super) fn painted(
     let job = run.job;
     let owner = found.value();
     let stencil = flagged(job, owner)?;
+    // What a stencil mask surely paints is not known.
     if stencil {
         let paint = run.state.fill.clone();
-        cut::cell(run, &paint)?;
+        cut::cell(run, (marks, &paint), None)?;
     }
     let matrix = run.state.matrix;
     // It paints nothing where colour may not be given or it has no area (8.7.3.3).
@@ -776,7 +796,7 @@ fn whole(
         }
         for column in 0..columns {
             job.spend(CELL_WORK)?;
-            if !meets(&near, column, &cell(matrix, size, column, row)) {
+            if !meets(job, &near, column, &cell(matrix, size, column, row))? {
                 return Ok(false);
             }
         }

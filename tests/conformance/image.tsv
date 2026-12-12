@@ -151,6 +151,25 @@ image_bytes	tests/corpus/optimize/images-jpx-icc.pdf	saved	image_resolution=11	n
 image_file	tests/corpus/optimize/images-jpx-icc.pdf	saved	image_resolution=11	name=I	read=size	16 16
 image_bytes	tests/corpus/optimize/images-jpx-icc.pdf	saved	image_resolution=11	name=I	read=color_space	ICCBased 1
 image_file	tests/corpus/optimize/images-jpx-icc.pdf	saved	image_resolution=11	name=I	read=color_space	ICCBased 1
+# 7.4.9, 11.6.5.2, 11.6.5.3, 8.9.5.1: 32 x 1 JPX pixels of 1 bit, by turns white and opaque, then black and transparent,
+#   with opacity (SMaskInData 1) or premultiplied by it (2), at 1 per inch become 1 x 1: white, weighted by opacity, 255,
+#   and a soft mask of their mean opacity, 127.5 rounded, 128; grey too (10.4.2.2)
+image_bytes	tests/corpus/optimize/images-jpx-alpha-black.pdf	saved	image_resolution=1	name=I	read=samples_sha256	a8100ae6aa1940d0b663bb31cd466142ebbdbd5187131b92d93818987832eb89
+image_bytes	tests/corpus/optimize/images-jpx-alpha-black.pdf	saved	image_resolution=1	name=I	read=mask_samples_sha256	76be8b528d0075f7aae98d6fa57a6d3c83ae480a8469e668d7b0af968995ac71
+image_file	tests/corpus/optimize/images-jpx-alpha-black.pdf	saved	image_resolution=1	name=I	read=samples_sha256	a8100ae6aa1940d0b663bb31cd466142ebbdbd5187131b92d93818987832eb89
+image_file	tests/corpus/optimize/images-jpx-alpha-black.pdf	saved	image_resolution=1	name=I	read=mask_samples_sha256	76be8b528d0075f7aae98d6fa57a6d3c83ae480a8469e668d7b0af968995ac71
+image_bytes	tests/corpus/optimize/images-jpx-alpha-black.pdf	saved	color_space=Gray	image_resolution=1	name=I	read=samples_sha256	a8100ae6aa1940d0b663bb31cd466142ebbdbd5187131b92d93818987832eb89
+image_bytes	tests/corpus/optimize/images-jpx-alpha-black.pdf	saved	color_space=Gray	image_resolution=1	name=I	read=mask_samples_sha256	76be8b528d0075f7aae98d6fa57a6d3c83ae480a8469e668d7b0af968995ac71
+image_file	tests/corpus/optimize/images-jpx-alpha-black.pdf	saved	color_space=Gray	image_resolution=1	name=I	read=samples_sha256	a8100ae6aa1940d0b663bb31cd466142ebbdbd5187131b92d93818987832eb89
+image_file	tests/corpus/optimize/images-jpx-alpha-black.pdf	saved	color_space=Gray	image_resolution=1	name=I	read=mask_samples_sha256	76be8b528d0075f7aae98d6fa57a6d3c83ae480a8469e668d7b0af968995ac71
+image_bytes	tests/corpus/optimize/images-jpx-premultiplied-black.pdf	saved	image_resolution=1	name=I	read=samples_sha256	a8100ae6aa1940d0b663bb31cd466142ebbdbd5187131b92d93818987832eb89
+image_bytes	tests/corpus/optimize/images-jpx-premultiplied-black.pdf	saved	image_resolution=1	name=I	read=mask_samples_sha256	76be8b528d0075f7aae98d6fa57a6d3c83ae480a8469e668d7b0af968995ac71
+image_file	tests/corpus/optimize/images-jpx-premultiplied-black.pdf	saved	image_resolution=1	name=I	read=samples_sha256	a8100ae6aa1940d0b663bb31cd466142ebbdbd5187131b92d93818987832eb89
+image_file	tests/corpus/optimize/images-jpx-premultiplied-black.pdf	saved	image_resolution=1	name=I	read=mask_samples_sha256	76be8b528d0075f7aae98d6fa57a6d3c83ae480a8469e668d7b0af968995ac71
+image_bytes	tests/corpus/optimize/images-jpx-premultiplied-black.pdf	saved	color_space=Gray	image_resolution=1	name=I	read=samples_sha256	a8100ae6aa1940d0b663bb31cd466142ebbdbd5187131b92d93818987832eb89
+image_bytes	tests/corpus/optimize/images-jpx-premultiplied-black.pdf	saved	color_space=Gray	image_resolution=1	name=I	read=mask_samples_sha256	76be8b528d0075f7aae98d6fa57a6d3c83ae480a8469e668d7b0af968995ac71
+image_file	tests/corpus/optimize/images-jpx-premultiplied-black.pdf	saved	color_space=Gray	image_resolution=1	name=I	read=samples_sha256	a8100ae6aa1940d0b663bb31cd466142ebbdbd5187131b92d93818987832eb89
+image_file	tests/corpus/optimize/images-jpx-premultiplied-black.pdf	saved	color_space=Gray	image_resolution=1	name=I	read=mask_samples_sha256	76be8b528d0075f7aae98d6fa57a6d3c83ae480a8469e668d7b0af968995ac71
 # 8.9.5.1, 11.6.5.2: an RGB image of 32 x 32 over 100 points and its JPX soft mask halve at 11 per inch
 image_bytes	tests/corpus/optimize/images-jpx-mask.pdf	saved	image_resolution=11	name=I	read=size	16 16
 image_file	tests/corpus/optimize/images-jpx-mask.pdf	saved	image_resolution=11	name=I	read=size	16 16

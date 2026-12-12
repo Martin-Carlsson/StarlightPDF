@@ -1,6 +1,7 @@
 //! Redaction marks: their areas and interior colours (ISO 32000-2:2020, 12.5.2, 12.5.6.23).
 
 use crate::PdfError;
+use crate::objects::ObjectId;
 use crate::overlay::{Object, Overlay};
 use crate::render::fixed::Fixed;
 use crate::render::geometry::Point;
@@ -37,6 +38,8 @@ pub(super) struct Mark {
     pub areas: Vec<Vec<Point>>,
     /// `IC`; empty leaves the area empty.
     pub color: Vec<Fixed>,
+    /// `RO` and the lower-left corner of `Rect`, where it is drawn instead of `IC`.
+    pub overlay: Option<(ObjectId, Point)>,
 }
 
 impl Marks {
@@ -339,31 +342,60 @@ pub(super) fn read(job: &Job<'_>, annotation: &Object) -> Result<Option<Mark>, P
     if quads.is_some() && areas.is_empty() {
         job.warn("12.5.6.23", "a mark's QuadPoints cover no area")?;
     }
-    if areas.is_empty() {
-        let rect = numbers(
-            objects,
-            overlay,
-            annotation.get(b"Rect").unwrap_or(Object::Null),
-        )?;
-        let Some(&[left, bottom, right, top]) = rect.as_deref() else {
-            job.warn("12.5.2", "a mark has neither a valid Rect nor QuadPoints")?;
-            return Ok(None);
-        };
-        areas.push(rectangle([
+    let rect = numbers(
+        objects,
+        overlay,
+        annotation.get(b"Rect").unwrap_or(Object::Null),
+    )?;
+    let corners = match rect.as_deref() {
+        Some(&[left, bottom, right, top]) => Some([
             left.min(right),
             bottom.min(top),
             left.max(right),
             bottom.max(top),
-        ]));
+        ]),
+        _ => None,
+    };
+    if areas.is_empty() {
+        let Some(found) = corners else {
+            job.warn("12.5.2", "a mark has neither a valid Rect nor QuadPoints")?;
+            return Ok(None);
+        };
+        areas.push(rectangle(found));
     }
-    let color = numbers(
-        objects,
-        overlay,
-        annotation.get(b"IC").unwrap_or(Object::Null),
-    )?;
+    let shown = match annotation.get(b"RO") {
+        Some(Object::Reference(id))
+            if matches!(
+                overlay.direct(objects, Object::Reference(id))?,
+                Object::Stream(..)
+            ) =>
+        {
+            Some(id)
+        }
+        _ => None,
+    };
+    let [left, bottom, _, _] = corners.unwrap_or_default();
+    let placed = shown.filter(|_id| corners.is_some()).map(|id| {
+        let corner = Point {
+            across: left,
+            down: bottom,
+        };
+        (id, corner)
+    });
+    // The overlay takes the place of IC (12.5.6.23).
+    let color = if placed.is_some() {
+        None
+    } else {
+        numbers(
+            objects,
+            overlay,
+            annotation.get(b"IC").unwrap_or(Object::Null),
+        )?
+    };
     Ok(Some(Mark {
         areas,
         color: color.unwrap_or_default(),
+        overlay: placed,
     }))
 }
 
@@ -376,7 +408,7 @@ pub(super) fn rectangle(corners: [Fixed; 4]) -> Vec<Point> {
 }
 
 /// The box of `points`: left, bottom, right and top; none where there are none.
-fn extent(points: &[Point]) -> Option<[Fixed; 4]> {
+pub(super) fn extent(points: &[Point]) -> Option<[Fixed; 4]> {
     points.iter().fold(None, |held, point| {
         Some(walk::joined(
             held,

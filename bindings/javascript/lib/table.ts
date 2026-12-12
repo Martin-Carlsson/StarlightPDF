@@ -20,9 +20,9 @@ export type Callback<A extends unknown[]> = ((...args: A) => boolean) | Remote;
 const THREW = 2;
 
 /** Each kind of entry, by id. */
-export const inputs = new Map<number, Blob | Uint8Array>();
-export const appends = new Map<number, Callback<[Uint8Array]>>();
-export const updates = new Map<number, Callback<[number, number]>>();
+export const inputs: Map<number, Blob | Uint8Array> = new Map();
+export const appends: Map<number, Callback<[Uint8Array]>> = new Map();
+export const updates: Map<number, Callback<[number, number]>> = new Map();
 let last = 0;
 
 /** Adds `entry` to `kind`; its id. */

@@ -9,11 +9,19 @@ import re
 import sys
 import zlib
 
+import content
+import document
 import fallback
 import fn
+import gray
+import images
 import malformed
+import masks
 import mesh
+import parse
 import redact
+import security
+import seeds
 import xref
 
 
@@ -28,11 +36,19 @@ def main() -> None:
     if not re.fullmatch(r"[0-9.]+", zlib.ZLIB_RUNTIME_VERSION):
         sys.exit(f"generate.py: needs classic zlib, not {zlib.ZLIB_RUNTIME_VERSION}")
     for family in (
+        content.files(),
+        document.files(),
         fallback.files(),
         fn.files(),
+        gray.files(),
+        images.files(),
         malformed.files(),
+        masks.files(),
         mesh.files(),
+        parse.files(),
         redact.files(),
+        security.files(),
+        seeds.files(),
         xref.files(),
     ):
         for name, data in family.items():

@@ -1,9 +1,14 @@
 #!/bin/sh
+# os: linux
+# The fuzz area of ci/fuzz-areas.txt, then lints of the fuzz crate, once for every fuzz area.
 set -eu
 cd "$(dirname "$0")/../.."
-command -v cargo-fuzz >/dev/null 2>&1 || [ -x "${CARGO_HOME:-${HOME}/.cargo}/bin/cargo-fuzz" ] || {
-  echo 'cargo-fuzz is missing: run sh ci/setup.sh' >&2
-  exit 1
-}
-sh ci/fuzz.sh tests/corpus cmap 2850 content 1850 dct 3350 function 2850 icc 2850 image-codec 2350 jbig2-symbols 2850
+# shellcheck source=ci/lib.sh
+. ci/lib.sh
+need cargo-fuzz fuzz
+# Fuzzing first, so a planted fault is a finding.
+sh ci/fuzz.sh fuzz
 sh ci/lints.sh
+cargo fmt --check -p starlightpdf-fuzz
+cargo clippy --all-targets --locked -p starlightpdf-fuzz
+RUSTDOCFLAGS='-D warnings' cargo doc --no-deps --locked --document-private-items -p starlightpdf-fuzz

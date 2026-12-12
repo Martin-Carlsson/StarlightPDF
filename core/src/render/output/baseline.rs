@@ -24,8 +24,8 @@ const AC_VALUES: [u8; 162] = [
     0xF9, 0xFA,
 ];
 
-/// The JFIF segment: version 1.02, square pixels, no thumbnail (T.871, 10.1).
-const APP0: &[u8] = b"JFIF\0\x01\x02\0\0\x01\0\x01\0\0";
+/// The JFIF segment: version 1.02, no units, square pixels, no thumbnail (T.871, 10.1).
+const APP0: [u8; 14] = *b"JFIF\0\x01\x02\0\0\x01\0\x01\0\0";
 
 /// The Adobe segment: version 100, no flags, transform 0: CMYK as given (Adobe Technical Note
 /// 5116).
@@ -221,12 +221,12 @@ impl<'sink> Baseline<'sink> {
     }
 
     /// Writes to `sink` the segments before the scan of `width` by `height` pixels of 1, 3 or 4
-    /// `samples`, grey, RGB or CMYK, at `quality` (B.2).
+    /// `samples`, grey, RGB or CMYK, at `quality` and `density` pixels per inch where given (B.2).
     pub(crate) fn new(
         sink: Out<'sink>,
         (width, height): (u32, u32),
         samples: usize,
-        quality: u8,
+        (quality, density): (u8, Option<u32>),
     ) -> Result<Self, PdfError> {
         let limit = |_error| PdfError::new(ErrorCode::LimitExceeded, OPERATION);
         let high = u16::try_from(height).map_err(limit)?;
@@ -244,14 +244,21 @@ impl<'sink> Baseline<'sink> {
             steps: &CHROMA_STEPS,
         };
         let mut out = vec![0xFF, 0xD8];
+        let jfif = density.map_or(APP0, |inch| {
+            // Dots per inch, as far as two bytes hold.
+            let [upper, lower] = pair(u16::try_from(inch).unwrap_or(u16::MAX));
+            [
+                b'J', b'F', b'I', b'F', 0, 1, 2, 1, upper, lower, upper, lower, 0, 0,
+            ]
+        });
         // JFIF holds grey or YCbCr alone (T.871, 6.1).
         let selectors: &[u8] = match samples {
             1 => {
-                segment(&mut out, 0xE0, APP0);
+                segment(&mut out, 0xE0, &jfif);
                 &[0]
             }
             3 => {
-                segment(&mut out, 0xE0, APP0);
+                segment(&mut out, 0xE0, &jfif);
                 &[0, 1, 1]
             }
             _ => {

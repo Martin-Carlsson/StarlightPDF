@@ -11,7 +11,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "=0.4.13" # libFuzzer runtime: the standard coverage-guided fuzzer for Rust; large to write here.
-starlightpdf = { path = "../core" }
+starlightpdf = { path = "../core", features = ["work-count"] }
 
 [[bin]]
 name = "encrypted-open"

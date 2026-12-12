@@ -5,11 +5,11 @@
 
 use alloc::rc::Rc;
 
+use crate::PdfError;
 use crate::render::geometry::Area;
 use crate::render::job::Job;
 use crate::render::plane::Plane;
-use crate::render::{OPERATION, blend, fixed};
-use crate::{ErrorCode, PdfError};
+use crate::render::{allocate, blend, fixed};
 
 /// Work of a pixel composited by a blend mode other than `Normal`.
 const BLEND_WORK: u64 = 4;
@@ -208,6 +208,28 @@ impl Paint for Solid {
 }
 
 impl Clip {
+    /// This clip within `area` and `cover` too: `cover` itself where nothing masks it yet.
+    pub(crate) fn cut(
+        &self,
+        job: &Job<'_>,
+        area: Area,
+        cover: Plane<u8>,
+    ) -> Result<Self, PdfError> {
+        if self.mask.is_none() && self.area.intersect(area).intersect(cover.area) == cover.area {
+            return Ok(Self {
+                area: cover.area,
+                mask: Some(Rc::new(cover)),
+            });
+        }
+        self.within(
+            job,
+            Shape {
+                area,
+                cover: Some(&cover),
+            },
+        )
+    }
+
     /// This clip within `shape` too.
     pub(crate) fn within(&self, job: &Job<'_>, shape: Shape<'_>) -> Result<Self, PdfError> {
         let area = self.area.intersect(shape.area);
@@ -393,6 +415,7 @@ impl Surface {
         }
         let blending = how.blend != blend::Mode::Normal && !top.isolated;
         let (mut samples, mut under, mut runs) = (Vec::new(), Vec::new(), Vec::new());
+        let operation = job.objects.operation();
         let each = if how.blend == blend::Mode::Normal {
             MARK_WORK
         } else {
@@ -407,8 +430,8 @@ impl Surface {
                 plane.spans.row(index)
             });
             runs.clear();
-            runs.try_reserve(known.map_or(1, <[(i32, i32)]>::len))
-                .map_err(|_error| PdfError::new(ErrorCode::BudgetExceeded, OPERATION))?;
+            let wanted = known.map_or(1, <[(i32, i32)]>::len);
+            allocate::grow(&mut runs, wanted, (usize::MAX, operation))?;
             if let Some(found) = known {
                 job.spend(1)?;
                 for &(first, last) in found {
@@ -445,10 +468,10 @@ impl Surface {
                         .saturating_add(looked)
                         .saturating_add(RUN_WORK),
                 )?;
-                refill(&mut samples, span.width(), Sample::default())?;
+                allocate::refill(&mut samples, (span.width(), Sample::default()), operation)?;
                 paint.row(job, row, left, &mut samples)?;
                 if blending {
-                    refill(&mut under, span.width(), [0; 4])?;
+                    allocate::refill(&mut under, (span.width(), [0; 4]), operation)?;
                     backdrop(job, below, row, left, &mut under)?;
                 }
                 let marks = Marks {
@@ -545,7 +568,24 @@ impl Surface {
         if wanted.is_empty() || open.intersect(wanted) == wanted {
             return Ok(());
         }
-        let wider = open.joined(wanted);
+        let joined = open.joined(wanted);
+        // At least twice as wide or high where it grows, so that glyph after glyph copies its
+        // pixels a few times, not once each.
+        let (across, down) = (
+            open.right.saturating_sub(open.left),
+            open.bottom.saturating_sub(open.top),
+        );
+        let wider = Area {
+            bottom: joined.bottom.max(grown(open.bottom, joined.bottom, down)),
+            left: joined
+                .left
+                .min(grown(open.left, joined.left, across.saturating_neg())),
+            right: joined.right.max(grown(open.right, joined.right, across)),
+            top: joined
+                .top
+                .min(grown(open.top, joined.top, down.saturating_neg())),
+        }
+        .intersect(bound);
         // Growing fills every pixel.
         let pixels = wider.width().saturating_mul(wider.height());
         job.spend(u64::try_from(pixels >> 2_u32).unwrap_or(u64::MAX))?;
@@ -689,6 +729,15 @@ fn ends<T>(values: &[T], marked: impl Fn(&T) -> bool) -> Option<(usize, usize)> 
     Some((first, last))
 }
 
+/// A side at `side` that `reached` moves: moved `step` further, at least; else where it is.
+const fn grown(side: i32, reached: i32, step: i32) -> i32 {
+    if reached == side {
+        side
+    } else {
+        side.saturating_add(step)
+    }
+}
+
 /// `below` less the share `share`, plus the premultiplied `above`.
 fn join(below: [u16; 4], share: u16, above: [u16; 4]) -> [u16; 4] {
     if share == u16::MAX {
@@ -744,19 +793,6 @@ fn premultiplied(color: [u16; 3], alpha: u16) -> [u16; 4] {
     }
     let [red_part, green_part, blue_part] = color.map(|part| fixed::unit(part, alpha));
     [red_part, green_part, blue_part, alpha]
-}
-
-/// Makes `values` `count` times `fill`, failing where memory does.
-fn refill<T>(values: &mut Vec<T>, count: usize, fill: T) -> Result<(), PdfError>
-where
-    T: Copy,
-{
-    values.clear();
-    values
-        .try_reserve_exact(count)
-        .map_err(|_error| PdfError::new(ErrorCode::BudgetExceeded, OPERATION))?;
-    values.resize(count, fill);
-    Ok(())
 }
 
 /// The colour of a premultiplied pixel.

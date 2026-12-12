@@ -1,10 +1,20 @@
 """Checks which areas ci/areas.sh selects for changed paths."""
 
 import pathlib
+import shutil
 import subprocess
+import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+# Files every area depends on.
+OWN = (
+    "ci/areas.sh",
+    "ci/check.sh",
+    "ci/lib.sh",
+    "ci/setup.sh",
+    ".github/workflows/ci.yml",
+)
 FUZZ = {
     "fuzz",
     "fuzz-files",
@@ -16,6 +26,16 @@ FUZZ = {
     "fuzz-save-3",
     "fuzz-save-4",
     "fuzz-shading",
+    "fuzz-structure",
+}
+# Fuzz areas whose seeds are every PDF of the corpus.
+PDF_FUZZ = {
+    "fuzz-redact",
+    "fuzz-render",
+    "fuzz-save",
+    "fuzz-save-2",
+    "fuzz-save-3",
+    "fuzz-save-4",
     "fuzz-structure",
 }
 JAVASCRIPT = {
@@ -40,16 +60,24 @@ def areas(*paths: str) -> set[str]:
     return set(out.split())
 
 
+def systems(root: pathlib.Path = ROOT) -> dict[str, list[str]]:
+    """Return the systems of each area `sh ci/check.sh --list` prints in `root`."""
+    out = subprocess.run(
+        ["sh", "ci/check.sh", "--list"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    return {area: os for area, *os in map(str.split, out.splitlines())}
+
+
 class AreasTest(unittest.TestCase):
     """Areas selected for changed paths."""
 
     def accepted(self) -> set[str]:
-        """Return the areas ci/check.sh accepts."""
-        run = subprocess.run(
-            ["sh", "ci/check.sh"], cwd=ROOT, capture_output=True, text=True, check=False
-        )
-        self.assertEqual(2, run.returncode)
-        return set(run.stderr.strip().removeprefix("usage: sh ci/check.sh ").split("|"))
+        """Return the areas ci/check.sh lists."""
+        return set(systems())
 
     def test_includes(self) -> None:
         """Each path selects at least its areas."""
@@ -109,27 +137,21 @@ class AreasTest(unittest.TestCase):
                 "dependency-licenses",
                 "licenses",
             },
-            "ci/dependencies.sh": {"dependencies", "licenses"},
-            "ci/workflows.sh": {"licenses", "workflows"},
+            "ci/dependencies.sh": {"ci-dependencies", "dependencies", "licenses"},
+            "ci/workflows.sh": {"ci-workflows", "licenses", "workflows"},
+            ".claude-plugin/marketplace.json": {"licenses", "mods"},
+            "tests/corpus/fonts/new.pdf": {"core", "corpus", *PDF_FUZZ, "licenses"},
             "tests/corpus/header/empty.pdf": {
                 "core",
                 "memory",
                 "memory-pages",
-                *FUZZ,
+                *PDF_FUZZ,
+                "fuzz-files",
                 *JAVASCRIPT,
                 "python",
                 "licenses",
             },
-            "tests/corpus/render/dct-baseline.jpg": {
-                "fuzz",
-                "fuzz-files",
-                "fuzz-fonts",
-                "fuzz-redact",
-                "fuzz-render",
-                "fuzz-shading",
-                "fuzz-structure",
-                "licenses",
-            },
+            "tests/corpus/render/dct-baseline.jpg": {"fuzz", "fuzz-files", "licenses"},
             "tests/conformance/open.tsv": {"core", *JAVASCRIPT, "python", "licenses"},
             "tests/corpus/optimize/gray-fn-domain-defect.pdf": {"core", "corpus"},
             "tests/corpus/optimize/gray-mesh-bits.pdf": {"core", "corpus"},
@@ -141,7 +163,11 @@ class AreasTest(unittest.TestCase):
             "bindings/javascript/src/lib.rs": {*JAVASCRIPT, "licenses", "website"},
             "bindings/javascript/package.json": {*JAVASCRIPT, "licenses", "website"},
             "bindings/javascript/node.d.ts": {*JAVASCRIPT, "licenses", "website"},
-            "bindings/javascript/tests/api.mts": {*JAVASCRIPT, "licenses", "website"},
+            "bindings/javascript/tests/chrome.mts": {
+                *JAVASCRIPT,
+                "licenses",
+                "website",
+            },
             "ci/wasm-package.sh": {*JAVASCRIPT, "licenses", "shell", "website"},
             "ci/licenses.sh": {"licenses", "ruff", "shell"},
             "tests/ci/test_areas.py": {"licenses", "ruff"},
@@ -154,12 +180,21 @@ class AreasTest(unittest.TestCase):
     def test_exact(self) -> None:
         """Each path selects exactly its areas."""
         cases = {
-            "ci/areas.sh": {"licenses", "shell"},
             "ci/bundled_data.py": {"licenses", "ruff"},
-            "tests/ci/test_notices.py": {"licenses", "python", "ruff"},
-            "ci/mypy.sh": {"corpus", "licenses", "python", "shell"},
+            "tests/ci/test_notices.py": {"ci-areas", "ci-notices", "licenses", "ruff"},
+            "tests/ci/test_fuzz.py": {"ci-areas", "ci-fuzz", "licenses", "ruff"},
+            "tests/ci/test_removed.py": {"ci-areas", "licenses", "ruff"},
+            "REUSE.toml": {"ci-licenses", "licenses"},
+            "ci/fuzz-areas.txt": {*FUZZ, "ci-areas", "licenses"},
+            "ci/mypy.sh": {"corpus", "licenses", "python", "ruff", "shell"},
             "tests/corpus-generators/generate.py": {"corpus", "licenses", "ruff"},
-            "bindings/python/requirements-dev.txt": {"corpus", "licenses", "python"},
+            "bindings/python/requirements-dev.txt": {
+                "corpus",
+                "dependencies",
+                "licenses",
+                "python",
+                "ruff",
+            },
             "core/tests/open.rs": {"core", "licenses"},
             "core/tests/conformance/inflate.rs": {
                 "core",
@@ -171,6 +206,7 @@ class AreasTest(unittest.TestCase):
             "supply-chain/audits.toml": {"audits", "licenses"},
             "deny.toml": {
                 "advisories",
+                "dependencies",
                 "dependency-licenses",
                 "licenses",
                 "website-dependencies",
@@ -191,9 +227,16 @@ class AreasTest(unittest.TestCase):
                 "website",
             },
             "ci/shellcheck.sh": {"licenses", "shell", "workflows"},
-            "ci/fuzz.sh": {*FUZZ, "licenses", "shell"},
+            "ci/fuzz.sh": {*FUZZ, "ci-fuzz", "licenses", "shell"},
             "ci/javascript-package.sh": {*JAVASCRIPT, "licenses", "shell"},
-            "ci/notices.py": {*JAVASCRIPT, "licenses", "python", "ruff", "website"},
+            "ci/notices.py": {
+                *JAVASCRIPT,
+                "ci-notices",
+                "licenses",
+                "python",
+                "ruff",
+                "website",
+            },
             "ci/lints.sh": {
                 "core",
                 "fuzz",
@@ -202,6 +245,14 @@ class AreasTest(unittest.TestCase):
                 "memory",
                 "python",
                 "shell",
+            },
+            "clippy.toml": {
+                "core",
+                "fuzz",
+                "javascript",
+                "licenses",
+                "memory",
+                "python",
             },
             "ci/new.sh": {
                 "core",
@@ -212,19 +263,23 @@ class AreasTest(unittest.TestCase):
                 "python",
                 "shell",
             },
-            "ci/check/removed.sh": {"licenses", "shell"},
+            "ci/check/removed.sh": {"ci-areas", "licenses", "shell"},
         }
-        for area in self.accepted():
-            cases[f"ci/check/{area}.sh"] = {area, "licenses", "shell"}
-        save = {"fuzz-save", "fuzz-save-2", "fuzz-save-3", "fuzz-save-4"}
-        cases["ci/check/fuzz-save.sh"] = {*save, "licenses", "shell"}
+        for script in (ROOT / "ci" / "check").glob("*.sh"):
+            cases[f"ci/check/{script.name}"] = {
+                script.stem,
+                "ci-areas",
+                "licenses",
+                "shell",
+            }
+        cases["ci/check/website-dependencies.sh"].add("ci-website-dependencies")
         for path, expected in cases.items():
             with self.subTest(path=path):
                 self.assertEqual(expected, areas(path))
 
     def test_all(self) -> None:
-        """CI's own files select every accepted area."""
-        for path in ("ci/check.sh", "ci/setup.sh", ".github/workflows/ci.yml"):
+        """The area map and what every area runs select every area."""
+        for path in OWN:
             with self.subTest(path=path):
                 self.assertEqual(self.accepted(), areas(path))
 
@@ -233,28 +288,41 @@ class AreasTest(unittest.TestCase):
         paths = subprocess.run(
             ["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True
         ).stdout.split("\n")
-        own = {"", "ci/check.sh", "ci/setup.sh", ".github/workflows/ci.yml"}
+        own = {"", *OWN}
         others = (p for p in paths if p not in own and not p.startswith("ci/check/"))
         self.assertEqual(self.accepted(), areas(*others))
 
-    def test_render_corpus_skips_file_fuzzing(self) -> None:
-        """A render PDF selects fuzz-render, not the file targets it does not seed."""
-        render = areas("tests/corpus/render/text-cff.pdf")
-        corpus = {"fuzz", "fuzz-fonts", "fuzz-redact", "fuzz-render", "fuzz-shading"}
-        self.assertLessEqual({*corpus, "licenses"}, render)
-        files = {
-            "fuzz-files",
-            "fuzz-structure",
-            "fuzz-save",
-            "fuzz-save-2",
-            "fuzz-save-3",
-            "fuzz-save-4",
+    def test_corpus_file_selects_the_fuzz_areas_it_seeds(self) -> None:
+        """A corpus file selects the fuzz areas whose seeds hold it, and only those."""
+        cases = {
+            "tests/corpus/render/text-cff.pdf": PDF_FUZZ,
+            "tests/corpus/render/cmap.txt": {"fuzz"},
+            "tests/corpus/render/shading-coons.bin": {"fuzz-shading"},
+            "tests/corpus/render/font-truetype.ttf": {"fuzz-fonts"},
+            "tests/corpus/.gitattributes": set(),
         }
-        self.assertEqual(set(), files & render)
+        for path, expected in cases.items():
+            with self.subTest(path=path):
+                self.assertEqual(expected, FUZZ & areas(path))
+
+    def test_unknown_selects_every_area(self) -> None:
+        """A path no rule names selects every area; one listed as needing none, none."""
+        for path in ("new/lib.rs", "core-two/src/lib.rs", "new.txt"):
+            with self.subTest(path=path):
+                self.assertEqual(self.accepted(), areas(path))
+        for path in (
+            ".architecture-decisions/figure.png",
+            ".claude/settings.json",
+            ".github/ISSUE_TEMPLATE/config.yml",
+            "assets/logo.png",
+            ".gitignore",
+        ):
+            with self.subTest(path=path):
+                self.assertSetEqual({"licenses"}, areas(path))
 
     def test_licenses_alone(self) -> None:
         """Prose selects only licenses."""
-        self.assertEqual({"licenses"}, areas("GLOSSARY.md"))
+        self.assertSetEqual({"licenses"}, areas("GLOSSARY.md"))
 
     def test_binding_without_core(self) -> None:
         """A binding alone skips core, fuzz and the other binding."""
@@ -263,11 +331,37 @@ class AreasTest(unittest.TestCase):
             with self.subTest(binding=binding):
                 skipped = every - own
                 path = f"bindings/{binding}/src/lib.rs"
-                self.assertEqual(set(), skipped & areas(path))
+                self.assertSetEqual(set(), skipped & areas(path))
+
+    def test_systems(self) -> None:
+        """Each area runs on its systems; one naming none fails to list."""
+        listed = systems()
+        want: dict[str, list[str]] = {
+            "core": ["linux", "macos", "windows"],
+            "fuzz-save": ["linux"],
+            "ci-areas": ["linux"],
+        }
+        for area, os in want.items():
+            self.assertEqual(os, listed[area])
+        broken = {"no line": "", "unknown system": "# os: linux beos\n"}
+        for case, line in broken.items():
+            with self.subTest(case), tempfile.TemporaryDirectory() as tmp:
+                root = pathlib.Path(tmp)
+                shutil.copytree(ROOT / "ci", root / "ci")
+                script = root / "ci" / "check" / "core.sh"
+                text = script.read_text().replace("# os: linux macos windows\n", line)
+                script.write_text(text)
+                run = subprocess.run(
+                    ["sh", "ci/check.sh", "--list"],
+                    cwd=root,
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertNotEqual(0, run.returncode)
 
     def test_no_paths(self) -> None:
         """No paths select nothing."""
-        self.assertEqual(set(), areas())
+        self.assertSetEqual(set(), areas())
 
 
 if __name__ == "__main__":

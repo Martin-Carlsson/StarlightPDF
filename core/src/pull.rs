@@ -2,7 +2,7 @@
 
 use core::ops::Deref;
 
-use crate::PdfError;
+use crate::{ErrorCode, PdfError};
 
 /// The read buffer's size.
 const BUFFER: usize = 0x1000;
@@ -30,6 +30,16 @@ pub(crate) struct Held<B> {
 
 /// A source of bytes read on demand.
 pub(crate) trait Pull {
+    /// Passes over up to `count` bytes where that reads nothing and so costs nothing; returns how many, 0 where it
+    /// cannot.
+    ///
+    /// # Errors
+    ///
+    /// Whatever the source fails with, unchanged.
+    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
+        Ok(0)
+    }
+
     /// Fills up to `buf.len()` bytes and returns how many; returns 0 only at the end of the data.
     ///
     /// # Errors
@@ -68,11 +78,6 @@ impl<B> Held<B>
 where
     B: Deref<Target: AsRef<[u8]>>,
 {
-    /// Reads `bytes` from the one at `position`.
-    pub(crate) const fn at(bytes: B, position: usize) -> Self {
-        Self { bytes, position }
-    }
-
     /// Reads `bytes` from the first.
     pub(crate) const fn new(bytes: B) -> Self {
         Self { bytes, position: 0 }
@@ -83,6 +88,13 @@ impl<B> Pull for Held<B>
 where
     B: Deref<Target: AsRef<[u8]>>,
 {
+    fn pass(&mut self, count: u64) -> Result<u64, PdfError> {
+        let left = (*self.bytes).as_ref().len().saturating_sub(self.position);
+        let passed = usize::try_from(count).unwrap_or(usize::MAX).min(left);
+        self.position = self.position.saturating_add(passed);
+        Ok(u64::try_from(passed).unwrap_or(u64::MAX))
+    }
+
     fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
         let mut rest = (*self.bytes)
             .as_ref()
@@ -95,12 +107,22 @@ where
 }
 
 impl<P: Pull + ?Sized> Pull for &mut P {
+    fn pass(&mut self, count: u64) -> Result<u64, PdfError> {
+        (**self).pass(count)
+    }
+
     fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
         (**self).pull(buf)
     }
 }
 
 impl Pull for &[u8] {
+    fn pass(&mut self, count: u64) -> Result<u64, PdfError> {
+        let passed = usize::try_from(count).unwrap_or(usize::MAX).min(self.len());
+        *self = self.get(passed..).unwrap_or_default();
+        Ok(u64::try_from(passed).unwrap_or(u64::MAX))
+    }
+
     fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
         let count = self.len().min(buf.len());
         let (head, rest) = self.split_at_checked(count).unwrap_or_default();
@@ -124,9 +146,28 @@ pub(crate) fn fill(data: &mut dyn Pull, out: &mut [u8]) -> Result<usize, PdfErro
     Ok(filled)
 }
 
+/// `count` copies of `value`, failing as [`room`] does.
+pub(crate) fn filled<T>(count: usize, value: T, operation: &'static str) -> Result<Vec<T>, PdfError>
+where
+    T: Clone,
+{
+    let mut list = room(count, operation)?;
+    list.resize(count, value);
+    Ok(list)
+}
+
 /// The big-endian number in `bytes`.
 pub(crate) fn number(bytes: &[u8]) -> u32 {
     bytes.iter().fold(0, |value: u32, byte| {
         value.wrapping_shl(8) | u32::from(*byte)
     })
+}
+
+/// An empty list with room for `count`, sized by the file; `BudgetExceeded`, failing as `operation`, where memory
+/// is short.
+pub(crate) fn room<T>(count: usize, operation: &'static str) -> Result<Vec<T>, PdfError> {
+    let mut list = Vec::new();
+    list.try_reserve_exact(count)
+        .map_err(|_error| PdfError::new(ErrorCode::BudgetExceeded, operation))?;
+    Ok(list)
 }

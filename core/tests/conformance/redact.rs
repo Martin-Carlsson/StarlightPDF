@@ -1,7 +1,7 @@
 //! The annotate and redact cases: redaction marks, and what applying them leaves (ISO 32000-2:2020, 12.5.6.23).
 
 use starlightpdf::annotations::{AddAnnotationOptions, AnnotationKind, DeleteAnnotationOptions};
-use starlightpdf::document::{Document, PageOptions, SaveOptions};
+use starlightpdf::document::{CloseOptions, Document, PageOptions, SaveOptions};
 use starlightpdf::edit::ApplyRedactionsOptions;
 use starlightpdf::objects::ObjectId;
 use starlightpdf::output::{MemorySinkOptions, Sink};
@@ -13,14 +13,14 @@ use starlightpdf::{ErrorCode, PdfError};
 use crate::decode::{Image, inflate};
 use crate::render::{is_code, matched, pixels};
 use crate::{
-    After, Case, Failure, MODES, OPEN, Object, entry, filter, hex, lookup, name, number, object_at,
-    open, parse, parse_object, reopen, resolve, round, save_bytes, sha256, source, stream_bytes,
-    string_bytes, tokens, twice, unhex,
+    After, Case, Failure, MODES, OPEN, Object, decimal, entry, failed, filter, hex, integer,
+    lookup, name, number, object_at, open, parse, parse_object, reopen, resolve, round, save_bytes,
+    sha256, source, stream_bytes, string_bytes, tokens, twice, unhex,
 };
 
 /// The keys of an annotate case besides those of open.
-const ANNOTATE: [&str; 10] = [
-    "color", "delete", "height", "index", "kind", "quads", "saved", "width", "x", "y",
+const ANNOTATE: [&str; 11] = [
+    "closed", "color", "delete", "height", "index", "kind", "quads", "saved", "width", "x", "y",
 ];
 
 /// Deepest nesting of forms whose points are counted.
@@ -70,8 +70,8 @@ const READS: [(&str, bool); 11] = [
 ];
 
 /// The keys of a redact case besides those of open.
-const REDACT: [&str; 9] = [
-    "bytes", "cancel", "do", "except", "index", "marks", "mode", "pages", "read",
+const REDACT: [&str; 10] = [
+    "bytes", "cancel", "closed", "do", "except", "index", "marks", "mode", "pages", "read",
 ];
 
 /// White-space bytes (ISO 32000-2:2020, 7.2.3).
@@ -110,6 +110,8 @@ struct Request {
     bytes: Vec<u8>,
     /// `cancel` (0) or `cancel=N`: the progress calls let through.
     cancel: Option<u64>,
+    /// `closed`: close the document right before the first annotation call, or the redaction.
+    closed: bool,
     /// `delete=`.
     delete: Vec<usize>,
     /// `except=`.
@@ -221,23 +223,21 @@ impl Request {
             return None;
         }
         self.seen.push(String::from(key));
-        let real = |text: &str| text.parse::<f64>().ok().filter(|found| found.is_finite());
+        let real = |text: &str| decimal(text).filter(|found| found.is_finite());
         match (key, value) {
             ("saved", None) => {}
             ("cancel", None) => self.cancel = Some(0),
-            ("cancel", Some(count)) => self.cancel = Some(count.parse().ok()?),
+            ("cancel", Some(count)) => self.cancel = Some(integer(count)?),
+            ("closed", None) => self.closed = true,
             ("color", Some(colour)) => colour.clone_into(&mut self.adding().color),
             ("delete", Some(at)) => {
-                self.delete = at
-                    .split(',')
-                    .map(|nth| nth.parse().ok())
-                    .collect::<Option<_>>()?;
+                self.delete = at.split(',').map(integer).collect::<Option<_>>()?;
             }
             ("height", Some(text)) => self.adding().height = real(text)?,
             ("width", Some(text)) => self.adding().width = real(text)?,
             ("x", Some(text)) => self.adding().x = real(text)?,
             ("y", Some(text)) => self.adding().y = real(text)?,
-            ("index", Some(text)) => self.index = text.parse().ok()?,
+            ("index", Some(text)) => self.index = integer(text)?,
             ("kind", Some("Redact")) => self.adding().kind = AnnotationKind::Redact,
             ("quads", Some(text)) => {
                 self.adding().quads = text.split(',').map(real).collect::<Option<Vec<f64>>>()?;
@@ -247,7 +247,7 @@ impl Request {
                 self.bytes = unhex(text)
                     .filter(|_found| pairs && text.bytes().all(|byte| byte.is_ascii_hexdigit()))?;
             }
-            ("do", Some(at)) => self.image = at.parse().ok()?,
+            ("do", Some(at)) => self.image = integer(at)?,
             ("except", Some(text)) => {
                 self.except = text
                     .split(';')
@@ -260,11 +260,7 @@ impl Request {
             ("mode", Some(text)) => self.save.mode = lookup(&MODES, text)?,
             ("pages", Some("")) => self.pages = Some(Vec::new()),
             ("pages", Some(text)) => {
-                self.pages = Some(
-                    text.split(',')
-                        .map(|item| item.parse().ok())
-                        .collect::<Option<Vec<u32>>>()?,
-                );
+                self.pages = Some(text.split(',').map(integer).collect::<Option<Vec<u32>>>()?);
             }
             ("read", Some(text)) => {
                 READS.iter().any(|pair| pair.0 == text).then_some(())?;
@@ -425,16 +421,20 @@ pub(crate) fn call(
     });
     match result {
         Ok(value) => Ok(value),
-        Err(Failure::Pdf(error)) => Ok(String::from(error.code().name())),
+        Err(Failure::Pdf(error)) => Ok(failed(&error, expected)),
         Err(Failure::Case(why)) => Err(format!("{operation}: {why}")),
     }
 }
 
-/// Adds and deletes as `request` says, saving after when `saved`; the annotations of page `index=`.
+/// Adds and deletes as `request` says, saving after when `saved`; the annotations of page `index=`. With `closed`,
+/// closes the document after getting the page.
 fn annotated(document: &Document, request: &Request, case: &Case) -> Result<String, Failure> {
     let mut at = PageOptions::default();
     at.index = request.index;
     let page = document.page(&at)?;
+    if request.closed {
+        document.close(&CloseOptions::default())?;
+    }
     if let Some(adding) = request.options.as_ref() {
         drop(page.add_annotation(None, adding)?);
     }
@@ -666,7 +666,7 @@ fn joined(values: &[f64]) -> String {
 /// The mark `page@x,y,w,h[@rrggbb]`.
 fn mark(text: &str) -> Option<Mark> {
     let mut parts = text.split('@');
-    let page = parts.next()?.parse().ok()?;
+    let page = integer(parts.next()?)?;
     let place = places(parts.next()?)?;
     let colour = match parts.next() {
         Some(digits)
@@ -798,7 +798,7 @@ fn real(token: &str) -> Result<f64, Failure> {
 fn places(text: &str) -> Option<[f64; 4]> {
     let values = text
         .split(',')
-        .map(|item| item.parse::<f64>().ok().filter(|found| found.is_finite()))
+        .map(|item| decimal(item).filter(|found| found.is_finite()))
         .collect::<Option<Vec<f64>>>()?;
     let [x, y, width, height] = *values.as_slice() else {
         return None;
@@ -907,7 +907,7 @@ fn read(
 }
 
 /// Adds `request`'s marks to `document`, applies them, saves, reopens and reads; a failed apply gives its code, with
-/// `changed` unless the document is as before.
+/// `changed` unless the document is as before. With `closed`, closes it before applying and gives `ok` or the code.
 fn redacted(
     document: &Document,
     request: &Request,
@@ -944,6 +944,11 @@ fn redacted(
     let stop = counted.as_ref().map(|after| -> &dyn Progress { after });
     let mut options = ApplyRedactionsOptions::default();
     options.pages.clone_from(&request.pages);
+    if request.closed {
+        document.close(&CloseOptions::default())?;
+        document.apply_redactions(stop, &options)?;
+        return Ok(String::from("ok"));
+    }
     if let Err(error) = document.apply_redactions(stop, &options) {
         let kept = save_bytes(document, &SaveOptions::default(), None)? == before
             && survey(document)?.0 == listed;

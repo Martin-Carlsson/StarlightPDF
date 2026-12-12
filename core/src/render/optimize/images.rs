@@ -10,7 +10,7 @@ use crate::render::fixed::Fixed;
 use crate::render::image::{floored, unpacked};
 use crate::render::optimize::gray::run_on;
 use crate::render::optimize::resample::{
-    Coding, JPEG_SIDE, Resampled, Sampled, Whole, deflated, jpeg_quality, soft,
+    Coding, JPEG_SIDE, Resampled, Sampled, Whole, deflated, jpeg_quality, opaque, soft,
 };
 use crate::render::optimize::survey::{self, Survey, Use};
 use crate::render::optimize::walk::within;
@@ -55,6 +55,8 @@ struct Decoded<'run> {
     beside: u64,
     /// What it holds.
     found: Image,
+    /// The soft mask its opacity is, where its data holds it, read where resized (7.4.9).
+    mask: Mask,
     /// Its data holds its opacity (7.4.9).
     opacity: bool,
     /// The space of JPX data's colours where the dictionary's does not stand.
@@ -62,6 +64,9 @@ struct Decoded<'run> {
     /// Its data, read whole.
     whole: Whole<'run>,
 }
+
+/// A soft mask's entries and samples.
+type Mask = Option<(Dictionary, Vec<u8>)>;
 
 /// What an image's dictionary says.
 #[derive(Clone, Copy)]
@@ -113,7 +118,8 @@ impl Images {
         let last = filters.last().map(|filter| filter.0.as_slice());
         let jpx = last == Some(b"JPXDecode".as_slice());
         let own = if jpx || matches!(last, Some(b"CCITTFaxDecode" | b"JBIG2Decode")) {
-            let Some(made) = self.decoded(run, (entries, data), (found, jpx))? else {
+            let to = resized.then_some(size);
+            let Some(made) = self.decoded(run, (entries, data), (found, jpx, to))? else {
                 return Ok(None);
             };
             found = made.found;
@@ -128,21 +134,20 @@ impl Images {
             return Ok(None);
         }
         let stored = stream::length(objects, data.clone())?;
-        let (space, mut beside, whole, opacity) = own.map_or((None, 0, None, false), |made| {
-            (made.space, made.beside, Some(made.whole), made.opacity)
-        });
-        if jpx {
-            beside = beside.saturating_add(JPX_ENTRIES);
-        }
+        let (space, mut beside, whole, (opacity, held)) =
+            own.map_or((None, 0, None, (false, None)), |made| {
+                (
+                    made.space,
+                    made.beside,
+                    Some(made.whole),
+                    (made.opacity, made.mask),
+                )
+            });
         // Opacity in JPX data becomes a soft mask of the image's size (11.6.5.2).
         let mask = if opacity {
-            let image = Object::Stream(entries.clone(), data.clone());
-            let to = resized.then_some(size);
-            let read = soft((objects, run.progress), &self.overlay, &image, to);
-            let Some((levels, samples)) = kept(read)?.flatten() else {
+            let Some((stream, cost)) = self.masked(run, (entries, data), held)? else {
                 return Ok(None);
             };
-            let (stream, cost) = added(levels, samples);
             beside = beside.saturating_add(SMASK).saturating_add(cost);
             Some(stream)
         } else {
@@ -163,7 +168,7 @@ impl Images {
             from: found.size,
             nearest: found.nearest,
             objects,
-            overlay,
+            overlay: Arc::clone(&self.overlay),
             progress: run.progress,
             to: size,
             whole,
@@ -196,23 +201,30 @@ impl Images {
     }
 
     /// The image `found`, of `entries` and `data`, as its data decodes, JPX when `jpx`, else CCITT
-    /// or JBIG2. None for one that stays: of another size than its dictionary's, or one whose data
-    /// holds an ICC profile before PDF 1.3 or opacity before 1.4 (7.4.6, 7.4.7, 7.4.9, 8.6.5.5,
-    /// 11.6.5.2).
+    /// or JBIG2, its opacity a soft mask resized `to` where given. None for one that stays: of
+    /// another size than its dictionary's, or one whose data holds an ICC profile before PDF 1.3
+    /// or opacity before 1.4 (7.4.6, 7.4.7, 7.4.9, 8.6.5.5, 11.6.5.2).
     fn decoded<'run>(
         &self,
         run: &Rewrite<'run>,
         (entries, data): (&Dictionary, &Data),
-        (found, jpx): (Image, bool),
+        (found, jpx, to): (Image, bool, Option<[u32; 2]>),
     ) -> Result<Option<Decoded<'run>>, PdfError> {
         let mut whole = Whole {
             alpha: None,
             image: Object::Stream(entries.clone(), data.clone()),
+            opacity: false,
             overlay: Arc::clone(&self.overlay),
             premultiplied: false,
             progress: run.progress,
         };
-        let read = whole.read(run.objects, |_job, unpacked| {
+        // Resized, it changes: its soft mask is read as it decodes, not decoded again (11.6.5.2).
+        let read = whole.read(run.objects, |job, mut unpacked| {
+            let mask = if unpacked.opacity && to.is_some() {
+                opaque(job, &mut unpacked, to)?
+            } else {
+                None
+            };
             Ok((
                 (unpacked.alpha, unpacked.bits, unpacked.components),
                 (
@@ -220,10 +232,10 @@ impl Images {
                     unpacked.opacity,
                     !unpacked.matte.is_empty(),
                 ),
-                (unpacked.profile, [unpacked.columns, unpacked.height]),
+                (unpacked.profile, [unpacked.columns, unpacked.height], mask),
             ))
         });
-        let Some(((alpha, depth, count), (device, opacity, premultiplied), (profile, size))) =
+        let Some(((alpha, depth, count), (device, opacity, premultiplied), (profile, size, mask))) =
             kept(read)?
         else {
             return Ok(None);
@@ -234,12 +246,13 @@ impl Images {
         else {
             return Ok(None);
         };
-        let named: Option<&[u8]> = match (jpx && device, components) {
-            (false, _) => None,
-            (true, 1) => Some(b"DeviceGray"),
-            (true, 3) => Some(b"DeviceRGB"),
-            (true, 4) => Some(b"DeviceCMYK"),
-            (true, _) => return Ok(None),
+        let named = if jpx && device {
+            let Some(name) = device_name(usize::from(components)) else {
+                return Ok(None);
+            };
+            Some(name)
+        } else {
+            None
         };
         let fits = if jpx {
             named.is_some() || profile.is_some() || components == found.components
@@ -249,11 +262,11 @@ impl Images {
         // ICCBased is PDF 1.3, a soft mask 1.4.
         let late =
             (profile.is_some() && !since(run.version, 3)) || (opacity && !since(run.version, 4));
-        if !fits || late || size != found.size {
+        if !fits || late || size != found.size || (opacity && to.is_some() && mask.is_none()) {
             return Ok(None);
         }
         // A profile's components are its colours', which the renderer checked against it.
-        let (space, beside) = profile.map_or_else(
+        let (space, mut beside) = profile.map_or_else(
             || (named.map(|name| Object::Name(name.to_vec())), 0),
             |bytes| {
                 let counted = vec![(b"N".to_vec(), Object::Integer(i64::from(components)))];
@@ -262,7 +275,11 @@ impl Images {
                 (Some(Object::Array(based)), ICC.saturating_add(cost))
             },
         );
+        if jpx {
+            beside = beside.saturating_add(JPX_ENTRIES);
+        }
         whole.alpha = alpha;
+        whole.opacity = opacity;
         whole.premultiplied = premultiplied;
         Ok(Some(Decoded {
             beside,
@@ -271,6 +288,7 @@ impl Images {
                 components,
                 ..found
             },
+            mask,
             opacity,
             space,
             whole,
@@ -296,6 +314,25 @@ impl Images {
         }
         let asked = (self.quality, true, size != found.size);
         jpeg_quality((run.objects, run.overlay), read, asked)
+    }
+
+    /// The soft mask the opacity in the JPX data of the image `entries` and `data` is: `held`, else
+    /// read at its size; and the most bytes it takes written. None where it cannot be read
+    /// (11.6.5.2).
+    fn masked(
+        &self,
+        run: &Rewrite<'_>,
+        (entries, data): (&Dictionary, &Data),
+        held: Mask,
+    ) -> Result<Option<(Object, u64)>, PdfError> {
+        let read = if held.is_some() {
+            held
+        } else {
+            let image = Object::Stream(entries.clone(), data.clone());
+            let given = (run.objects, run.progress);
+            kept(soft(given, &self.overlay, &image, None))?.flatten()
+        };
+        Ok(read.map(|(levels, samples)| added(levels, samples)))
     }
 
     /// How the images of the document of `store` and `overlay`, walked in `bounds`, are made
@@ -467,6 +504,16 @@ fn image(
         nearest: indexed || matches!(entry(b"Mask")?, Object::Array(_)),
         size: [width, height],
     }))
+}
+
+/// The device space of `count` colours (8.6.4).
+pub(super) const fn device_name(count: usize) -> Option<&'static [u8]> {
+    match count {
+        1 => Some(b"DeviceGray"),
+        3 => Some(b"DeviceRGB"),
+        4 => Some(b"DeviceCMYK"),
+        _ => None,
+    }
 }
 
 /// The pixels a side drawn `length` points long takes at `resolution` an inch, rounded up; at

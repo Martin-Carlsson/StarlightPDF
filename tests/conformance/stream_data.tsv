@@ -17,6 +17,9 @@ stream_data_bytes	tests/corpus/streams/filters.pdf	id=3 0	decode	4254202f4631203
 stream_data_file	tests/corpus/streams/filters.pdf	id=3 0	decode	4254202f4631203132205466202873746f7265642920546a204554
 stream_data_bytes	tests/corpus/streams/filters.pdf	id=5 0	decode	empty
 stream_data_file	tests/corpus/streams/filters.pdf	id=5 0	decode	empty
+# 7.3.8.2, 7.5.7: a Length in an object stream, which only an object stream's own Length may not be in
+stream_data_bytes	tests/corpus/streams/length-in-object-stream.pdf	strict	id=4 0	302030206d2031303020313030206c2053
+stream_data_file	tests/corpus/streams/length-in-object-stream.pdf	strict	id=4 0	302030206d2031303020313030206c2053
 # 7.3.8.2: without decode a filtered stream gives its stored bytes
 stream_data_bytes	tests/corpus/streams/filters.pdf	id=10 0	78daf348cdc9c9d75170cb492c495504001eff044e
 stream_data_file	tests/corpus/streams/filters.pdf	id=10 0	78daf348cdc9c9d75170cb492c495504001eff044e
@@ -119,6 +122,10 @@ stream_data_bytes	tests/corpus/encryption/r6-aes-256.pdf	password=user	id=5 0	42
 stream_data_file	tests/corpus/encryption/r6-aes-256.pdf	password=user	id=5 0	4254202f463120323420546620373220373030205464202853656372657420706167652920546a204554
 stream_data_bytes	tests/corpus/encryption/r6-empty-user-password.pdf	id=5 0	4254202f463120323420546620373220373030205464202853656372657420706167652920546a204554
 stream_data_file	tests/corpus/encryption/r6-empty-user-password.pdf	id=5 0	4254202f463120323420546620373220373030205464202853656372657420706167652920546a204554
+# 7.6.3.1: an AESV2 stream decrypting to 8,192 bytes, past the 4 KiB read at a time, its last block all padding;
+#   the SHA-256 (FIPS 180-4) of "000 0 m S\n" to "818 0 m S\n" and "819 0"
+stream_data_bytes	tests/corpus/encryption/r4-aes-128-long.pdf	password=user	id=4 0	sha256	fe69d1e8e323515f8da4003ddc30bd04458488b0ffca283c12338e7e3448b1c8
+stream_data_file	tests/corpus/encryption/r4-aes-128-long.pdf	password=user	id=4 0	sha256	fe69d1e8e323515f8da4003ddc30bd04458488b0ffca283c12338e7e3448b1c8
 # 7.6.2 then 7.4.4: decrypted before FlateDecode
 stream_data_bytes	tests/corpus/encryption/r3-rc4-128.pdf	password=user	id=5 0	decode	4254202f463120323420546620373220373030205464202853656372657420706167652920546a204554
 stream_data_file	tests/corpus/encryption/r3-rc4-128.pdf	password=user	id=5 0	decode	4254202f463120323420546620373220373030205464202853656372657420706167652920546a204554

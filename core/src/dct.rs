@@ -6,8 +6,7 @@ mod idct;
 
 use alloc::rc::Rc;
 
-use crate::pull::{Buffered, Pull, number};
-use crate::render::room;
+use crate::pull::{Buffered, Pull, filled, number};
 use crate::{ErrorCode, PdfError};
 use entropy::{Coding, Part, Scan, Table};
 
@@ -229,24 +228,46 @@ impl<'data> Decoder<'data> {
             component.blocks.fill([0; 64]);
             component.ready = None;
         }
-        for slot in &mut self.scans {
-            let Some(scan) = slot.as_mut() else {
+        for index in 0..self.scans.len() {
+            let Some(scan) = self.scans.get_mut(index).and_then(Option::as_mut) else {
                 continue;
             };
-            match scan.row(&mut self.components, self.rows, self.units) {
-                Ok(()) => {}
+            let found = match scan.row(&mut self.components, self.rows, self.units) {
+                Ok(()) => scan.take_damage(),
                 Err(error) if error.code() == ErrorCode::Malformed && scan.is_detail() => {
-                    *slot = None;
-                    if self.damage.is_none() {
-                        self.damage = Some(error);
-                    }
+                    self.drop_scan(index);
+                    Some(error)
                 }
                 Err(error) => return Err(error),
+            };
+            if self.damage.is_none() {
+                self.damage = found;
             }
         }
         self.rows = self.rows.saturating_add(1);
         self.line = 0;
         Ok(())
+    }
+
+    /// Drops scan `index` and the later refinements of its band, whose bits follow its coefficients (G.1.2.3).
+    fn drop_scan(&mut self, index: usize) {
+        let Some(dropped) = self.scans.get_mut(index).and_then(Option::take) else {
+            return;
+        };
+        let Some((component, mut lost)) = dropped.band() else {
+            return;
+        };
+        for slot in self.scans.iter_mut().skip(index.saturating_add(1)) {
+            if let Some(later) = slot.as_ref()
+                && later.is_refinement()
+                && let Some((part, band)) = later.band()
+                && part == component
+                && band & lost != 0
+            {
+                lost |= band;
+                *slot = None;
+            }
+        }
     }
 
     /// The frame.
@@ -299,7 +320,9 @@ impl<'data> Decoder<'data> {
         if header.components.iter().any(|one| one.quant.is_none()) {
             return Err(damage.unwrap_or_else(|| PdfError::new(ErrorCode::Malformed, operation)));
         }
+        let transformed = header.transformed(transform, frame.components);
         Ok(Self {
+            components: header.components,
             damage,
             frame,
             given: 0,
@@ -308,9 +331,8 @@ impl<'data> Decoder<'data> {
             rows: 0,
             sampling,
             scans,
-            transformed: header.transformed(transform, frame.components),
+            transformed,
             units,
-            components: header.components,
         })
     }
 
@@ -386,9 +408,9 @@ impl Header {
         fits(bytes)?;
         for component in &mut self.components {
             let blocks = component.stride.saturating_mul(component.vertical);
-            component.blocks = filled(blocks, [0; 64])?;
+            component.blocks = filled(blocks, [0; 64], self.operation)?;
             let samples = component.across.saturating_mul(BLOCK.saturating_mul(BLOCK));
-            component.samples = filled(samples, 0)?;
+            component.samples = filled(samples, 0, self.operation)?;
         }
         Ok(bytes)
     }
@@ -567,9 +589,9 @@ impl Header {
             (0, 0, _) => Coding::DcRefine(shift),
             (1..=63, 1..=63, _) if start <= end && *count == 1 => {
                 if high == 0 {
-                    Coding::AcFirst { band, low: shift }
+                    Coding::AcFirst(band, shift)
                 } else {
-                    Coding::AcRefine { band, low: shift }
+                    Coding::AcRefine(band, shift)
                 }
             }
             _ => return Err(self.malformed()),
@@ -577,8 +599,7 @@ impl Header {
         let covered = if !self.progressive {
             ALL
         } else if low == 0 {
-            ALL.wrapping_shr(63_u32.saturating_sub(u32::from(end)))
-                & ALL.wrapping_shl(u32::from(start))
+            coefficients(band)
         } else {
             0
         };
@@ -685,7 +706,7 @@ impl<'data> Input<'data> {
     fn at(open: &Open<'_, 'data>, start: u64, operation: &'static str) -> Result<Self, PdfError> {
         let mut data = open()?;
         let mut buffer = [0; STEP];
-        let mut left = start;
+        let mut left = start.saturating_sub(data.pass(start)?);
         while left > 0 {
             let wanted = usize::try_from(left).unwrap_or(STEP).min(STEP);
             let count = data.pull(buffer.get_mut(..wanted).unwrap_or_default())?;
@@ -797,12 +818,8 @@ impl<'data> Input<'data> {
     }
 }
 
-/// `count` copies of `value`.
-fn filled<T>(count: usize, value: T) -> Result<Vec<T>, PdfError>
-where
-    T: Clone,
-{
-    let mut values = room(count)?;
-    values.resize(count, value);
-    Ok(values)
+/// The coefficients `first` to `last` in zig-zag order, as a mask.
+fn coefficients([first, last]: [usize; 2]) -> u64 {
+    let [from, to] = [first, last].map(|at| u32::try_from(at).unwrap_or(u32::MAX));
+    ALL.wrapping_shr(63_u32.saturating_sub(to)) & ALL.wrapping_shl(from)
 }

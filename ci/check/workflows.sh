@@ -1,12 +1,12 @@
 #!/bin/sh
+# os: linux
 set -eu
 cd "$(dirname "$0")/../.."
 # actionlint (MIT): the standard workflow linter; large to write here. It runs shellcheck on run: scripts,
 # with 7 checks off: missing sourced files, and false positives from its ${{ }} placeholders and env:.
-[ -x target/bin/actionlint ] || {
-  echo 'actionlint is missing: run sh ci/setup.sh workflows' >&2
-  exit 1
-}
+# shellcheck source=ci/lib.sh
+. ci/lib.sh
+need target/bin/actionlint workflows
 tmp=$(mktemp -d)
 trap 'rm -rf "${tmp}"' EXIT
 sh ci/shellcheck.sh "${tmp}"

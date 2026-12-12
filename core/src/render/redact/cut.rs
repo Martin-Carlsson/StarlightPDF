@@ -3,18 +3,18 @@
 
 use alloc::collections::BTreeSet;
 use alloc::rc::Rc;
-use core::mem;
+use core::{iter, mem};
 
 use crate::overlay::Object;
 use crate::render::data::{self, Category, Resolved, Scope};
 use crate::render::fixed::{Fixed, quotient, saturated};
 use crate::render::geometry::{Matrix, Point};
-use crate::render::interpret::state::Fill;
+use crate::render::interpret::state::{Fill, Patterned};
 use crate::render::interpret::{Run, content, numbers};
 use crate::render::job::{self, Job};
 use crate::render::math;
 use crate::render::path::Curve;
-use crate::render::redact::marks::{self, Marks};
+use crate::render::redact::marks::{self, Mark, Marks};
 use crate::render::redact::shared;
 use crate::render::stroke::{self, Join, Style};
 use crate::render::text::Font;
@@ -35,6 +35,9 @@ const HELD: usize = 0x8000;
 
 /// One.
 const ONE: Fixed = Fixed::from_i64(1);
+
+/// Cells of a tiling pattern: the first and last column, then row.
+type Cells = ((i64, i64), (i64, i64));
 
 /// What a path draws from the point before.
 #[derive(Clone, Copy)]
@@ -461,16 +464,29 @@ const fn between(from: Point, to: Point) -> Point {
     }
 }
 
-/// Fails [`crate::ErrorCode::Unsupported`] where `paint` is a tiling pattern whose cell shows
-/// text or images, which cutting the cells out would leave in the file (8.7.3).
-pub(super) fn cell(run: &mut Run<'_, '_>, paint: &Fill) -> Result<(), PdfError> {
+/// Fails [`crate::ErrorCode::Unsupported`] where `paint`, surely painting the box `area` of
+/// default user space, none where nothing is known, is a shading pattern of a mesh, or a tiling
+/// pattern whose cell shows text or images or may show only under `marks`: clipping would leave
+/// what they paint there in the file (8.7.3, 8.7.4.5.5, 12.5.6.23).
+pub(super) fn cell(
+    run: &mut Run<'_, '_>,
+    (marks, paint): (&[Mark], &Fill),
+    area: Option<[Fixed; 4]>,
+) -> Result<(), PdfError> {
     let Fill::Pattern(ref found) = *paint else {
         return Ok(());
     };
     let job = run.job;
     let pattern = data::followed(job, &found.pattern)?;
+    let kind = data::entry(job, pattern.value(), b"PatternType")?;
+    let shading = data::entry(job, pattern.value(), b"Shading")?;
+    let kept = if matches!(*kind.value(), Object::Integer(2)) {
+        meshed(job, shading.value())?
+    } else {
+        hidden(job, (found, &pattern), (marks, area))?
+    };
     let scope = Rc::clone(&run.scope);
-    if shows(run, &pattern, &scope, 0, &mut BTreeSet::new())? {
+    if kept || shows(run, &pattern, &scope, 0, &mut BTreeSet::new())? {
         return Err(job.unsupported());
     }
     Ok(())
@@ -606,6 +622,13 @@ fn excluded(out: &mut String, areas: &[Vec<Point>], inverse: &Matrix) {
         polygon(out, area);
         out.push_str(" W* n");
     }
+}
+
+/// Whether `matrix` maps upright rectangles to upright rectangles.
+pub(super) fn upright(matrix: &Matrix) -> bool {
+    let [aa, bb, cc, dd, _, _] = matrix.terms;
+    let none = Fixed::default();
+    (bb == none && cc == none) || (aa == none && dd == none)
 }
 
 /// Whether `point` is inside `area`, not on its edge.
@@ -762,12 +785,19 @@ fn polygon(out: &mut String, corners: &[Point]) {
 }
 
 /// `sh` of the shading `key`, clipped out of the areas of `marks` that meet `clip`, none being
-/// anywhere (8.7.4.2).
+/// anywhere; fails [`crate::ErrorCode::Unsupported`] for a mesh, whose data clipping would keep
+/// (8.7.4.2, 8.7.4.5.5, 12.5.6.23).
 pub(super) fn shading(
     run: &Run<'_, '_>,
     (marks, clip): (&Marks, Option<&[Point]>),
     key: &[u8],
 ) -> Result<String, PdfError> {
+    let job = run.job;
+    if let Some(found) = data::named(job, &run.scope, Category::Shading, key)?
+        && meshed(job, found.value())?
+    {
+        return Err(job.unsupported());
+    }
     let inverse = run
         .state
         .matrix
@@ -914,6 +944,123 @@ fn streamed(
             return Ok(true);
         }
     }
+}
+
+/// Whether `shading` is a mesh, whose data holds what it paints where (8.7.4.5.5 to 8.7.4.5.8).
+fn meshed(job: &Job<'_>, shading: &Object) -> Result<bool, PdfError> {
+    let kind = data::entry(job, shading, b"ShadingType")?;
+    Ok(matches!(*kind.value(), Object::Integer(4..=7)))
+}
+
+/// Whether what a cell of the tiling pattern `pattern`, as `found` selected it, paints may show
+/// only under `marks`: no whole cell lies within `area`, a box of default user space it surely
+/// paints, clear of the box of each mark's area; none where the pattern space is turned or
+/// nothing is known (8.7.3.1).
+fn hidden(
+    job: &Job<'_>,
+    (found, pattern): (&Patterned, &Resolved),
+    (marks, area): (&[Mark], Option<[Fixed; 4]>),
+) -> Result<bool, PdfError> {
+    let Some(painted) = area else {
+        return Ok(true);
+    };
+    let owner = pattern.value();
+    let base = found
+        .parent
+        .as_ref()
+        .map_or_else(Matrix::identity, |parent| parent.matrix);
+    let matrix = data::matrix(job, owner, b"Matrix")?.then(&base);
+    // A pattern that cannot be drawn paints nothing.
+    let Some(inverse) = matrix.inverse() else {
+        return Ok(false);
+    };
+    // Turned, the box of `area` in pattern space holds cells it does not paint.
+    if !upright(&matrix) {
+        return Ok(true);
+    }
+    let step = |key: &[u8]| -> Result<Option<Fixed>, PdfError> {
+        let given = Fixed::from_object(data::entry(job, owner, key)?.value());
+        Ok(given
+            .map(|value| value.max(Fixed::default().minus(value)))
+            .filter(|value| *value != Fixed::default()))
+    };
+    let bounds = match data::numbers::<4>(job, owner, b"BBox") {
+        Err(error) if error.code() == ErrorCode::Malformed => None,
+        other => other?,
+    };
+    let (Some(across), Some(up), Some([one, two, three, four])) =
+        (step(b"XStep")?, step(b"YStep")?, bounds)
+    else {
+        return Ok(true);
+    };
+    let (cell_across, cell_up) = (
+        (one.min(three), one.max(three)),
+        (two.min(four), two.max(four)),
+    );
+    // Cell `n` spans `start + n * step` to `end + n * step`.
+    let ceiling = |value: Fixed| Fixed::default().minus(value).floor().saturating_neg();
+    let inside = |(low, high): (Fixed, Fixed), (start, end): (Fixed, Fixed), period: Fixed| {
+        let first = ceiling(low.minus(start).over(period)?);
+        let last = high.minus(end).over(period)?.floor();
+        (first <= last).then_some((first, last))
+    };
+    let [left, bottom, right, top] = inverse.extent(painted);
+    let (Some(columns), Some(rows)) = (
+        inside((left, right), cell_across, across),
+        inside((bottom, top), cell_up, up),
+    ) else {
+        return Ok(true);
+    };
+    let met = |(low, high): (Fixed, Fixed), (start, end): (Fixed, Fixed), period: Fixed| {
+        let first = ceiling(low.minus(end).over(period)?);
+        let last = high.minus(start).over(period)?.floor();
+        Some((first, last))
+    };
+    let mut blocked = Vec::new();
+    for polygon in marks.iter().flat_map(|mark| &mark.areas) {
+        job.spend(1)?;
+        let Some(boxed) = marks::extent(polygon) else {
+            continue;
+        };
+        let [low_across, low_up, high_across, high_up] = inverse.extent(boxed);
+        // Where it cannot be told, every cell.
+        let span = |given: Option<(i64, i64)>, (first, last): (i64, i64)| {
+            given.map_or((first, last), |(from, to)| (from.max(first), to.min(last)))
+        };
+        let (from, to) = span(met((low_across, high_across), cell_across, across), columns);
+        let (below, above) = span(met((low_up, high_up), cell_up, up), rows);
+        if from <= to && below <= above {
+            blocked.push(((from, to), (below, above)));
+        }
+    }
+    Ok(!clear(job, (columns, rows), &blocked)?)
+}
+
+/// Whether a cell of `columns` by `rows` lies outside every range of `blocked`, by columns then
+/// rows: one does where one does in the first column or a column just past a range.
+fn clear(job: &Job<'_>, (columns, rows): Cells, blocked: &[Cells]) -> Result<bool, PdfError> {
+    let starts =
+        iter::once(columns.0).chain(blocked.iter().map(|found| found.0.1.saturating_add(1)));
+    for column in starts.filter(|column| *column <= columns.1) {
+        job.spend(u64::try_from(blocked.len()).unwrap_or(u64::MAX))?;
+        let mut spans: Vec<(i64, i64)> = blocked
+            .iter()
+            .filter(|found| found.0.0 <= column && column <= found.0.1)
+            .map(|found| found.1)
+            .collect();
+        spans.sort_unstable();
+        let mut row = rows.0;
+        for (from, to) in spans {
+            if from > row {
+                break;
+            }
+            row = row.max(to.saturating_add(1));
+        }
+        if row <= rows.1 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Each side of `polygon`: a corner and the next.

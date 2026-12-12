@@ -79,7 +79,7 @@ impl Paint for Axial {
         let (none, one) = (Fixed::default(), Fixed::from_i64(1));
         let [before, after] = self.extend;
         let mut steps = Steps::new(&self.lookup, row, left);
-        for sample in out.iter_mut() {
+        for sample in &mut *out {
             let part = steps.advance().across;
             if (part < none && !before) || (part > one && !after) {
                 continue;
@@ -113,7 +113,7 @@ impl Paint for Computed {
         job.spend(u64::try_from(out.len()).unwrap_or(u64::MAX))?;
         let [across_low, across_high, down_low, down_high] = self.domain;
         let mut steps = Steps::new(&self.lookup, row, left);
-        for sample in out.iter_mut() {
+        for sample in &mut *out {
             let at = steps.advance();
             if at.across < across_low
                 || at.across > across_high
@@ -141,7 +141,7 @@ impl Paint for Radial {
         let pixels = u64::try_from(out.len()).unwrap_or(u64::MAX);
         job.spend(pixels.saturating_mul(RADIAL_WORK))?;
         let mut steps = Steps::new(&self.lookup, row, left);
-        for sample in out.iter_mut() {
+        for sample in &mut *out {
             let at = steps.advance();
             if let Some(part) = self.part([at.across, at.down]) {
                 *sample = solid(self.ramp.colour(job, part)?);
@@ -257,12 +257,14 @@ fn computed(job: &Job<'_>, common: &Common<'_>) -> Result<Box<dyn Paint>, PdfErr
     let Some(lookup) = matrix.then(&common.matrix).inverse() else {
         return Ok(Box::new(Blank));
     };
+    let converter = Converter::smooth(job, &common.space, common.intent)?;
+    let values = vec![none; function.outputs()];
     Ok(Box::new(Computed {
-        converter: Converter::new(job, &common.space, common.intent)?,
+        converter,
         domain,
-        values: vec![none; function.outputs()],
         function,
         lookup,
+        values,
     }))
 }
 

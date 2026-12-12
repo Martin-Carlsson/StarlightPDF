@@ -6,13 +6,13 @@ pub(crate) mod elementary;
 use alloc::rc::Rc;
 use core::slice;
 
+use crate::PdfError;
 use crate::overlay::Object;
 use crate::pull;
 use crate::render::OPERATION;
 use crate::render::data::{self, Resolved};
 use crate::render::fixed::{Fixed, quotient, saturated};
 use crate::render::job::{Job, RESOLVE_WORK};
-use crate::{ErrorCode, PdfError};
 
 /// How deep stitching nests.
 const DEPTH: u8 = 8;
@@ -565,11 +565,12 @@ impl Reader<'_, '_> {
             .ok_or_else(|| job.objects.malformed())?;
         // Each part clips to its own domain.
         let open = [Fixed::from_bits(i64::MIN), Fixed::from_bits(i64::MAX)];
+        let outputs = parts.len();
         Ok(Function {
             bytes: 0,
             domain: vec![open; inputs],
-            outputs: parts.len(),
             kind: Box::new(Several { parts }),
+            outputs,
             range: Vec::new(),
         })
     }
@@ -779,8 +780,5 @@ pub(crate) fn pairs(job: &Job<'_>, values: &[Fixed]) -> Result<Vec<[Fixed; 2]>, 
 
 /// An empty list with room for `count`, sized by the file.
 pub(crate) fn room<T>(count: usize) -> Result<Vec<T>, PdfError> {
-    let mut list = Vec::new();
-    list.try_reserve_exact(count)
-        .map_err(|_error| PdfError::new(ErrorCode::BudgetExceeded, OPERATION))?;
-    Ok(list)
+    pull::room(count, OPERATION)
 }

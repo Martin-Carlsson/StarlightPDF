@@ -254,6 +254,11 @@ save_file	tests/corpus/page-count/one-page.pdf	break_signatures	ok
 # a progress callback returning false cancels
 save_bytes	tests/corpus/page-count/one-page.pdf	cancel	Cancelled
 save_file	tests/corpus/page-count/one-page.pdf	cancel	Cancelled
+# and so in a save that reads its size, layout or warnings
+save_bytes	tests/corpus/page-count/one-page.pdf	cancel	read=size	Cancelled
+save_file	tests/corpus/page-count/one-page.pdf	cancel	read=size	Cancelled
+save_bytes	tests/corpus/page-count/one-page.pdf	cancel	read=layout	Cancelled
+save_file	tests/corpus/page-count/one-page.pdf	cancel	read=layout	Cancelled
 # 7.5.4, 7.5.5: a trailer Size past the objects the table declares is not trusted and sizes no table
 save_bytes	tests/corpus/save/huge-size.pdf	ok
 save_file	tests/corpus/save/huge-size.pdf	ok

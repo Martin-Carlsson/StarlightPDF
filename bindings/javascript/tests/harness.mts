@@ -1,6 +1,6 @@
 // Installs the packed package into a temporary directory and serves it to headless Chrome.
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
@@ -8,6 +8,7 @@ import { delimiter, dirname, extname, join, relative, resolve, sep } from "node:
 import { after } from "node:test";
 import { pathToFileURL } from "node:url";
 import type { Api } from "./api.mts";
+import { chrome, SWITCHES } from "./chrome.mts";
 
 /** The repository root. */
 export const ROOT = resolve(import.meta.dirname, "..", "..", "..");
@@ -30,20 +31,6 @@ const TYPES = new Map([
   [".mjs", "text/javascript"],
   [".wasm", "application/wasm"],
 ]);
-
-/** Chrome's switches: headless, and no network or prompts of its own; no sandbox of its own, which cannot start inside the checks' network sandbox. */
-export const SWITCHES = [
-  "--headless=new",
-  "--no-sandbox",
-  "--no-first-run",
-  "--no-default-browser-check",
-  "--disable-background-networking",
-  "--disable-component-update",
-  "--disable-default-apps",
-  "--disable-extensions",
-  "--disable-sync",
-  "--use-mock-keychain",
-];
 
 /** The package as installed from its tarball. */
 export interface Installed {
@@ -108,9 +95,12 @@ export async function exec(
 /** npm's script `name` (`npm-cli.js` or `npx-cli.js`) shipped with this Node.js. */
 export function npm(name: string): string {
   const bin = dirname(process.execPath);
+  const launcher = join(bin, "npm");
   const found = [
     join(bin, "node_modules", "npm", "bin", name),
     join(bin, "..", "lib", "node_modules", "npm", "bin", name),
+    // Homebrew: a link to npm installed apart from Node.js.
+    ...(existsSync(launcher) ? [join(dirname(realpathSync(launcher)), name)] : []),
   ].find((path) => existsSync(path));
   if (found === undefined) {
     throw new Error(`no npm beside ${process.execPath}`);
@@ -177,25 +167,6 @@ export async function installed(): Promise<Installed> {
 /** The bytes of the repository file at `path`. */
 export async function corpus(path: string): Promise<Uint8Array> {
   return new Uint8Array(await readFile(join(ROOT, path)));
-}
-
-/** Google Chrome: `CHROME`, else where it installs on Linux, macOS or Windows. */
-export function chrome(): string {
-  const env = process.env;
-  const found = [
-    env["CHROME"],
-    "/usr/bin/google-chrome",
-    "/usr/bin/google-chrome-stable",
-    "/opt/google/chrome/chrome",
-    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-    ...[env["PROGRAMFILES"], env["PROGRAMFILES(X86)"], env["LOCALAPPDATA"]].map((base) =>
-      base === undefined ? undefined : join(base, "Google", "Chrome", "Application", "chrome.exe"),
-    ),
-  ].find((path) => path !== undefined && existsSync(path));
-  if (found === undefined) {
-    throw new Error("Google Chrome not found; set CHROME to its executable");
-  }
-  return found;
 }
 
 /**

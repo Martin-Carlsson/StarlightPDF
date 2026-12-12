@@ -1,18 +1,11 @@
 #!/bin/sh
+# os: linux macos
 # The corpus files that tests/corpus-generators claims equal what it writes, and it type checks.
 set -eu
 cd "$(dirname "$0")/../.."
-PY=
-for candidate in python3 python; do
-  if "${candidate}" -c 'import sys; sys.exit(sys.version_info < (3, 11))' >/dev/null 2>&1; then
-    PY=${candidate}
-    break
-  fi
-done
-if [ -z "${PY}" ]; then
-  echo 'Python 3.11 or newer not found' >&2
-  exit 1
-fi
+# shellcheck source=ci/lib.sh
+. ci/lib.sh
+PY=$(python_311)
 tmp=$(mktemp -d)
 trap 'rm -rf "${tmp}"' EXIT
 mkdir "${tmp}/out"

@@ -6,7 +6,6 @@ use alloc::rc::Rc;
 use alloc::sync::Arc;
 use core::mem;
 
-use crate::PdfError;
 use crate::deflate::Deflate;
 use crate::objects::ObjectId;
 use crate::overlay::{Data, Object};
@@ -25,6 +24,7 @@ use crate::render::redact::structure::{self, Level};
 use crate::render::redact::{glyph, image};
 use crate::render::text::{self, Block};
 use crate::syntax::write_name;
+use crate::{ErrorCode, PdfError};
 
 /// The bytes of an operator's operands held uncounted while it runs.
 const OPERANDS_LENT: usize = 0x4000;
@@ -32,8 +32,10 @@ const OPERANDS_LENT: usize = 0x4000;
 /// The resource categories copies replace entries of.
 const REPLACED: [&[u8]; 3] = [b"ExtGState", b"Properties", b"XObject"];
 
-/// Keys of a stream copy leaves out: its data is new (7.3.8.2).
-const UNFILTERED: [&[u8]; 7] = [
+/// Keys of a stream copy leaves out: its data is new, and what describes or holds the original
+/// goes (7.3.8.2, 8.10.4, 14.3.2, 14.5, 14.11.7, 14.13).
+const UNFILTERED: [&[u8]; 13] = [
+    b"AF",
     b"DL",
     b"DecodeParms",
     b"F",
@@ -41,6 +43,11 @@ const UNFILTERED: [&[u8]; 7] = [
     b"FFilter",
     b"Filter",
     b"Length",
+    b"Metadata",
+    b"OPI",
+    b"PieceInfo",
+    b"PtData",
+    b"Ref",
 ];
 
 /// What a walk needs beside the run.
@@ -55,9 +62,9 @@ pub(super) struct Context<'cx> {
     pub parents: Option<i64>,
     /// Where the resources of the stream walked are.
     pub place: shared::Place,
-    /// Where each glyph procedure paints, in glyph space, by its stream's number and the line
-    /// width and miter limit it starts with.
-    pub procedures: BTreeMap<(u32, i64, i64), Ink>,
+    /// Where each glyph procedure paints, in glyph space, by its stream's number, where its
+    /// resources are, and the line width and miter limit it starts with.
+    pub procedures: BTreeMap<(u32, (u32, u8), i64, i64), Ink>,
     /// What is changed.
     pub stage: &'cx mut Stage,
 }
@@ -93,8 +100,6 @@ pub(super) struct Found {
     pub edits: Vec<Edit>,
     /// The `StructParent` keys of the forms a mark touched in it (14.7.5.3).
     pub elements: Vec<i64>,
-    /// Where damage ended its operations, which its copy ends at.
-    pub end: Option<u64>,
     /// Where it paints, when measured.
     pub ink: Ink,
     /// The property lists in resources a mark touched in it and the forms it draws.
@@ -133,6 +138,8 @@ struct Frame {
     clips: (bool, bool),
     /// What it found.
     found: Found,
+    /// A box of default user space the clip surely keeps, empty where none is known; none: all.
+    held: Option<[Fixed; 4]>,
     /// It runs within marked content that structure keeps.
     inside: bool,
     /// The marked-content levels open.
@@ -147,8 +154,10 @@ struct Frame {
     pieces: Vec<(u64, u64)>,
     /// The resources it uses copies of, by category and name.
     replaced: Vec<(&'static [u8], Vec<u8>)>,
-    /// The saved states and their clips.
-    saved: Vec<(State, Option<[Fixed; 4]>)>,
+    /// The saved states, their clips and what those surely keep.
+    saved: Vec<(State, [Option<[Fixed; 4]>; 2])>,
+    /// The path's box where it is one rectangle in default user space.
+    solid: Option<[Fixed; 4]>,
     /// Where the operator run is.
     span: (u64, u64),
     /// The text object.
@@ -252,33 +261,29 @@ pub(super) fn corners(matrix: &Matrix, corners: [Fixed; 4]) -> Vec<Point> {
 }
 
 /// `data`, the bytes `from` up to `to` of what `found` walked, with the edits begun there made,
-/// cut where damage ended it, Flate-coded within `room` bytes.
+/// Flate-coded within `room` bytes. Its edits from `first` on begin at
+/// `from` or later; those before, written where they begin, reach `reach`.
 pub(super) fn emit(
     job: &job::Job<'_>,
     data: Box<dyn Pull + '_>,
     (found, from, to): (&Found, u64, u64),
+    (first, reach): (usize, u64),
     room: u64,
 ) -> Result<Vec<u8>, PdfError> {
     let outer = job.damaged.get();
     let mut reader = content::Ending::new(job, data);
-    let mut edits = found.edits.iter().filter(|edit| edit.from < to).peekable();
-    let end = found.end.unwrap_or(u64::MAX);
+    let rest = found.edits.get(first..).unwrap_or_default();
+    let mut edits = rest.iter().take_while(|edit| edit.from < to).peekable();
     let (mut out, mut buffer, mut plain) = (Vec::new(), vec![0; 0x4000], Vec::new());
     let mut deflate = Deflate::new(&mut out);
-    let (mut at, mut skipped) = (from, from);
-    // Those begun before are written there; what they replace is skipped here.
-    while let Some(edit) = edits.next_if(|edit| edit.from < from) {
-        skipped = skipped.max(edit.to);
-    }
-    'read: loop {
+    // What those begun before replace is skipped here.
+    let (mut at, mut skipped) = (from, from.max(reach));
+    loop {
         let count = reader.pull(&mut buffer)?;
         if count == 0 {
             break;
         }
         for byte in buffer.get(..count).unwrap_or_default() {
-            if at >= end {
-                break 'read;
-            }
             while let Some(edit) = edits.next_if(|edit| edit.from <= at) {
                 plain.push(b'\n');
                 plain.extend_from_slice(edit.text.as_bytes());
@@ -320,7 +325,11 @@ fn drawn(run: &Run<'_, '_>, frame: &mut Frame, made: ObjectId) -> Result<String,
 
 /// A name of `category` that `run`'s resources lack, numbered past `named`, which becomes its
 /// number.
-fn fresh(run: &Run<'_, '_>, named: &mut u32, category: Category) -> Result<Vec<u8>, PdfError> {
+pub(super) fn fresh(
+    run: &Run<'_, '_>,
+    named: &mut u32,
+    category: Category,
+) -> Result<Vec<u8>, PdfError> {
     let job = run.job;
     while let Some(number) = named.checked_add(1) {
         *named = number;
@@ -370,9 +379,18 @@ fn form(
     let resources = data::entry(job, owner, b"Resources")?;
     let own_parents = structure::key(job, owner, b"StructParents")?;
     let element = structure::key(job, owner, b"StructParent")?;
+    let bounds = match data::numbers::<4>(job, owner, b"BBox") {
+        Err(error) if error.code() == ErrorCode::Malformed => None,
+        other => other?,
+    };
     let opened = data::open(job, &mut run.caches.streams, found)?;
     let (saved, scope) = (Box::new(run.state.clone()), Rc::clone(&run.scope));
     run.state.matrix = matrix.then(&run.state.matrix);
+    // It clips to its box (8.10.2).
+    let boxed = bounds
+        .filter(|_| cut::upright(&run.state.matrix))
+        .map(|[one, two, three, four]| run.state.matrix.extent([one, two, three, four]));
+    let held = clipped(frame.held, boxed.unwrap_or_default());
     let place = cx.place;
     if !matches!(*resources.value(), Object::Null) && !resources.same(&run.scope.resources) {
         cx.place = shared::own_place(&resources, id);
@@ -383,7 +401,7 @@ fn form(
     run.depth = run.depth.saturating_add(1);
     run.active.extend(id.map(|reached| (reached, "8.10.1")));
     let parents = mem::replace(&mut cx.parents, own_parents);
-    let result = stream(run, cx, opened, frame.mode, frame.kept());
+    let result = stream(run, cx, opened, frame.mode, (frame.kept(), Some(held)));
     (cx.parents, cx.place) = (parents, place);
     if id.is_some() {
         let _ended: Option<(ObjectId, &str)> = run.active.pop();
@@ -411,7 +429,13 @@ fn form(
     }
     frame.found.elements.extend(element);
     let reopened = data::open(job, &mut run.caches.streams, found)?;
-    let bytes = emit(job, reopened, (&walked, 0, u64::MAX), cx.stage.room(job))?;
+    let bytes = emit(
+        job,
+        reopened,
+        (&walked, 0, u64::MAX),
+        (0, 0),
+        cx.stage.room(job),
+    )?;
     let own = resources_with(run, (&inner, &[]), &walked, &cx.measured)?;
     let made = cx.stage.add(job, copied(owner, bytes, own))?;
     if let Some(reached) = id {
@@ -444,6 +468,10 @@ fn graphics(
             job.tolerate(done, "8.4.5", "a graphics state parameter is malformed")?;
     }
     let mask = data::entry(job, found.value(), b"SMask")?;
+    // Where a soft mask may hide it is not known.
+    if !matches!(*mask.value(), Object::Null | Object::Name(_)) {
+        frame.held = Some([Fixed::default(); 4]);
+    }
     let group = data::entry(job, mask.value(), b"G")?;
     let walked = if frame.mode == Mode::Rewrite && matches!(*group.value(), Object::Stream(..)) {
         // As the renderer, which then has no soft mask.
@@ -601,12 +629,14 @@ fn painted(
 ) -> Result<Option<String>, PdfError> {
     let outline = mem::take(&mut frame.outline);
     let pieces = mem::take(&mut frame.pieces);
+    let solid = frame.solid.take();
     let Some(area) = frame.path.take() else {
         frame.clipping = false;
         return Ok(None);
     };
     if mem::take(&mut frame.clipping) {
         frame.clip = Some(frame.clip.map_or(area, |clip| intersected(clip, area)));
+        frame.held = Some(clipped(frame.held, solid.unwrap_or_default()));
     }
     let stroked = matches!(name, b"b" | b"B" | b"b*" | b"B*" | b"s" | b"S");
     let inked = if stroked {
@@ -626,12 +656,18 @@ fn painted(
     if name != b"n" {
         touched(run, frame)?;
         let filled = !matches!(name, b"S" | b"s");
+        // A fill surely paints its rectangle where the clip surely keeps it; a stroke, nothing known.
         let paints = [
-            filled.then(|| run.state.fill.clone()),
-            stroked.then(|| run.state.stroke.clone()),
+            filled.then(|| {
+                (
+                    run.state.fill.clone(),
+                    solid.map(|found| clipped(frame.held, found)),
+                )
+            }),
+            stroked.then(|| (run.state.stroke.clone(), None)),
         ];
-        for paint in paints.iter().flatten() {
-            cut::cell(run, paint)?;
+        for &(ref paint, surely) in paints.iter().flatten() {
+            cut::cell(run, (cx.marks.list(), paint), surely)?;
         }
     }
     let text = cut::path(run, (cx.marks, &shape), outline, name)?;
@@ -658,6 +694,11 @@ fn intersected(first: [Fixed; 4], second: [Fixed; 4]) -> [Fixed; 4] {
     ]
 }
 
+/// `area` within `held`, a box a clip surely keeps, none being all.
+pub(super) fn clipped(held: Option<[Fixed; 4]>, area: [Fixed; 4]) -> [Fixed; 4] {
+    held.map_or(area, |found| intersected(found, area))
+}
+
 /// A path construction operator `name`: its points widen the path's box (8.5.2).
 fn path(
     run: &Run<'_, '_>,
@@ -676,6 +717,15 @@ fn path(
             vec![x, y, right, y, right, top, x, top]
         }
         _ => Vec::new(),
+    };
+    let matrix = run.state.matrix;
+    frame.solid = match *given.as_slice() {
+        [left, bottom, right, _, _, top, _, _]
+            if name == b"re" && frame.path.is_none() && cut::upright(&matrix) =>
+        {
+            Some(matrix.extent([left, bottom, right, top]))
+        }
+        _ => None,
     };
     if frame.mode == Mode::Rewrite {
         frame.outline.add(job, &run.state.matrix, name, operands)?;
@@ -826,6 +876,10 @@ fn showing(
         vec![string.clone()]
     };
     let marks = (frame.mode == Mode::Rewrite).then_some(cx.marks);
+    // What a glyph clip keeps is not known.
+    if run.state.text.mode >= 4 {
+        frame.held = Some([Fixed::default(); 4]);
+    }
     let clipping = run.state.text.mode >= 4
         && run
             .state
@@ -877,11 +931,13 @@ fn step(
             if frame.saved.len() >= job::SAVED >> run.depth.min(6) {
                 return Err(job.capped());
             }
-            frame.saved.push((run.state.clone(), frame.clip));
+            frame
+                .saved
+                .push((run.state.clone(), [frame.clip, frame.held]));
         }
         b"Q" => {
-            if let Some((saved, clip)) = frame.saved.pop() {
-                (run.state, frame.clip) = (saved, clip);
+            if let Some((saved, [clip, held])) = frame.saved.pop() {
+                (run.state, frame.clip, frame.held) = (saved, clip, held);
             } else {
                 frame.found.stray = frame.found.stray.saturating_add(1);
                 job.warn("8.4.2", "Q without q")?;
@@ -952,13 +1008,14 @@ fn step(
     Ok(None)
 }
 
-/// Walks the content `data`, within marked content structure keeps when `inside`.
+/// Walks the content `data`, within marked content structure keeps when `inside`, its clip surely
+/// keeping `surely`, a box of default user space, none being all.
 pub(super) fn stream(
     run: &mut Run<'_, '_>,
     cx: &mut Context<'_>,
     data: Box<dyn Pull + '_>,
     mode: Mode,
-    inside: bool,
+    (inside, surely): (bool, Option<[Fixed; 4]>),
 ) -> Result<Found, PdfError> {
     let job = run.job;
     let outer = job.damaged.replace(false);
@@ -970,6 +1027,7 @@ pub(super) fn stream(
         clipping: false,
         clips: (false, false),
         found: Found::default(),
+        held: surely,
         inside,
         marked: Vec::new(),
         mode,
@@ -978,17 +1036,24 @@ pub(super) fn stream(
         pieces: Vec::new(),
         replaced: Vec::new(),
         saved: Vec::new(),
+        solid: None,
         span: (0, 0),
         text: None,
     });
     let mut operands = Vec::new();
-    let mut from = 0_u64;
     loop {
         let read = operations.next(job, &mut operands);
-        let Some(next) = job.tolerate(read, "7.8.2", "a content stream is damaged")? else {
-            frame.found.end = Some(from);
-            frame.found.damaged = true;
-            break;
+        let Some(next) = job.tolerate(read, "7.8.2", "an operand is malformed")? else {
+            // The renderer passes over it; its copy leaves it out.
+            let to = operations.input().position();
+            if mode == Mode::Rewrite {
+                frame.found.edits.push(Edit {
+                    from: operations.begun(),
+                    text: String::new(),
+                    to,
+                });
+            }
+            continue;
         };
         let Some(name) = next else {
             break;
@@ -1024,7 +1089,6 @@ pub(super) fn stream(
                 to,
             });
         }
-        from = to;
     }
     frame.found.damaged |= job.damaged.replace(outer);
     frame.found.marked = frame.marked.len();

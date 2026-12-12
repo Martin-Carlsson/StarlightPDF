@@ -1,0 +1,31 @@
+# Fuzz areas, which ci/fuzz.sh runs: AREA SEEDS then TARGET MUTATIONS pairs, a count of inputs past the seeds, not a
+# time; each area within CI's 10 minutes. SEEDS: the corpus files, under tests/corpus, that a comma-separated glob
+# matches, * any text; with :K/N, shard K of N, every Nth by size from the Kth, each K of 1 to N once per target.
+# os: linux
+fuzz render/cmap*.txt cmap 3000
+fuzz render/content*.txt content 2000
+fuzz *.jpg dct 3000
+fuzz render/function*.txt function 3500
+fuzz render/icc-*.icc icc 3500
+fuzz render/image-codec-*.bin image-codec 2500
+fuzz render/jbig2-symbols-*.bin jbig2-symbols 3500
+fuzz-files encryption/*.pdf,*encrypt*.pdf encrypted-open 25000
+fuzz-files streams/filters-*.bin filters 40000
+fuzz-files header/*.pdf header-version 1000000
+fuzz-files *.jpg jpeg 150000
+fuzz-files *.png png 180000
+fuzz-files streams/xref-stream-flate.bin xref-stream-flate 20000
+fuzz-fonts render/*.cff font-cff 4000
+fuzz-fonts render/*.otf,render/*.ttf font-opentype 3500
+fuzz-fonts render/*.cff,render/*.otf,render/*.ttf font-subset 3500
+fuzz-fonts render/*.ttf font-truetype 3500
+fuzz-fonts render/*.pfa font-type1 3500
+fuzz-fonts render/font-type3*.txt font-type3 3000
+fuzz-redact *.pdf,render/content*.txt redact 2000
+fuzz-render *.pdf render-file 3000
+fuzz-save *.pdf:1/4 save 1100
+fuzz-save-2 *.pdf:2/4 save 1100
+fuzz-save-3 *.pdf:3/4 save 1100
+fuzz-save-4 *.pdf:4/4 save 1100
+fuzz-shading render/shading-*.bin shading 5000
+fuzz-structure *.pdf page-count 45000 rebuild 12000

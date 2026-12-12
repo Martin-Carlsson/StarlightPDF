@@ -176,6 +176,79 @@ fn render_writes_baseline_jpeg() -> Outcome {
     Ok(())
 }
 
+/// The number `bytes` give, most significant first.
+#[cfg(feature = "rendering")]
+fn number(bytes: &[u8]) -> u64 {
+    bytes
+        .iter()
+        .fold(0_u64, |sum, &byte| sum.wrapping_shl(8) | u64::from(byte))
+}
+
+/// The pixels per inch across and down a PNG's `pHYs` and a JPEG's JFIF segment give: per metre over 0.0254 m,
+/// rounded, then dots per inch; none where they give none (W3C PNG, 11.3.5.3; ITU-T T.871, 10.1).
+#[cfg(feature = "rendering")]
+fn density(file: &[u8]) -> Result<Option<(u64, u64)>, Box<dyn Error>> {
+    if file.starts_with(&[0xFF, 0xD8]) {
+        let found = segments(file)?;
+        let jfif = found
+            .iter()
+            .find(|segment| segment.0 == 0xE0)
+            .ok_or("no JFIF segment")?
+            .1;
+        let dots = jfif.get(8..12).ok_or("a short JFIF segment")?;
+        let (across, down) = dots.split_at(2);
+        return Ok((jfif.get(7) == Some(&1)).then(|| (number(across), number(down))));
+    }
+    let mut rest = file.get(8..).ok_or("no PNG signature")?;
+    while let Some((length, after)) = rest.split_first_chunk::<4>() {
+        let size = usize::try_from(number(length))?;
+        let (kind, tail) = after.split_first_chunk::<4>().ok_or("a short chunk")?;
+        let data = tail.get(..size).ok_or("a short chunk")?;
+        if kind == b"pHYs" {
+            if data.get(8) != Some(&1) {
+                return Err("pHYs not in metres".into());
+            }
+            // An inch is 0.0254 m.
+            let inch = |metre: &[u8]| {
+                number(metre)
+                    .saturating_mul(254)
+                    .saturating_add(5_000)
+                    .checked_div(10_000)
+            };
+            let across = inch(data.get(..4).ok_or("a short pHYs")?);
+            let down = inch(data.get(4..8).ok_or("a short pHYs")?);
+            return Ok(across.zip(down));
+        }
+        rest = tail.get(size.saturating_add(4)..).ok_or("a short chunk")?;
+    }
+    Ok(None)
+}
+
+/// PNG and JPEG output carry the pixels per inch the render chose: `resolution`, else what `fit` makes of the page, a
+/// 100-point side at 50 pixels being 36 (W3C PNG, 11.3.5.3; ITU-T T.871, 10.1).
+#[cfg(feature = "rendering")]
+#[test]
+fn render_records_its_density() -> Outcome {
+    let (_document, shown) = page(COLOURS)?;
+    for format in [RasterFormat::Png, RasterFormat::Jpeg] {
+        for (resolution, fit, inch) in [
+            (None, None, 72),
+            (Some(150), None, 150),
+            (None, Some(50), 36),
+        ] {
+            let mut options = RenderOptions::default();
+            options.format = format;
+            options.resolution = resolution;
+            options.fit = fit;
+            let found = density(&rendered(&shown, &options)?)?;
+            if found != Some((inch, inch)) {
+                return Err(format!("{format:?} {resolution:?} {fit:?}: {found:?}").into());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// `quality` sets the quantisation (ITU-T T.81, B.2.4.1): finer as it rises, 85 when unset.
 #[cfg(feature = "rendering")]
 #[test]

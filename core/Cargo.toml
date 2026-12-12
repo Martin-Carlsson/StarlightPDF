@@ -12,7 +12,7 @@ categories.workspace = true
 [features]
 default = ["rendering"]
 rendering = ["dep:hayro-ccitt", "dep:hayro-jbig2", "dep:hayro-jpeg2000"]
-# Test only, outside semver: adds `work_spent`.
+# Test only, outside semver: adds `work_spent` and `ResourcePolicyOptions::work_limit`.
 work-count = []
 
 [dependencies]

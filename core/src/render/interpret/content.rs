@@ -2,15 +2,16 @@
 
 use core::cell::RefCell;
 
-use crate::PdfError;
 use crate::overlay::{Dictionary, Object};
 use crate::pull::Pull;
 use crate::render::OPERATION;
 use crate::render::data::{self, Resolved};
+use crate::render::interpret::inline;
 use crate::render::job::{self, Job};
 use crate::stream::Feeder;
-use crate::syntax::{Keyword, Reader, Token};
+use crate::syntax::{Keyword, Reader, Token, is_white_space};
 use crate::writer::size;
+use crate::{ErrorCode, PdfError};
 
 /// The room past a string or name it may keep beside twice its bytes.
 const SPARE: usize = 0x1000;
@@ -73,6 +74,8 @@ pub(crate) struct Operations<'data> {
     begun: u64,
     /// The bytes of the operands held.
     held: usize,
+    /// The arrays and dictionaries open.
+    open: u32,
     /// The tokens.
     reader: Reader<Feeder<'data>>,
     /// The bytes each operand counts.
@@ -136,6 +139,10 @@ impl<'run, 'doc, 'data> Ending<'run, 'doc, 'data> {
 }
 
 impl Pull for Ending<'_, '_, '_> {
+    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
+        Ok(0)
+    }
+
     fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
         if self.ended {
             return Ok(0);
@@ -152,6 +159,10 @@ impl Pull for Ending<'_, '_, '_> {
 }
 
 impl Pull for Joined<'_, '_> {
+    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
+        Ok(0)
+    }
+
     fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
         if buf.is_empty() {
             return Ok(0);
@@ -248,6 +259,38 @@ impl<'data> Operations<'data> {
         self.begun
     }
 
+    /// Passes over what is left of an inline image's entries: whether its data follows, at `ID`
+    /// and one white space; else `EI` or the end came first (8.9.7).
+    pub(crate) fn data(&mut self, job: &Job<'_>) -> Result<bool, PdfError> {
+        loop {
+            job.spend(OPERAND_WORK)?;
+            let token = match self.reader.next_token() {
+                Ok(Some(token)) => token,
+                Ok(None) => return Ok(false),
+                // Each takes a byte at least.
+                Err(error) if error.code() == ErrorCode::Malformed => continue,
+                Err(error) => return Err(error),
+            };
+            let _dropped: bool = self.reader.dropped();
+            if matches!(token, Token::Keyword(Keyword::Other)) {
+                match self.reader.word() {
+                    b"ID" => break,
+                    b"EI" => return Ok(false),
+                    _ => {}
+                }
+            }
+        }
+        if self
+            .reader
+            .lookahead(1)?
+            .first()
+            .is_some_and(|byte| is_white_space(*byte))
+        {
+            let _space: usize = self.reader.take(&mut [0])?;
+        }
+        Ok(true)
+    }
+
     /// The bytes the operator's operands hold.
     pub(crate) const fn held(&self) -> usize {
         self.held
@@ -267,7 +310,7 @@ impl<'data> Operations<'data> {
 
     /// An inline image's entries, read up to `ID` (8.9.7).
     pub(crate) fn image_entries(&mut self, job: &Job<'_>) -> Result<Dictionary, PdfError> {
-        self.held = 0;
+        (self.held, self.open) = (0, 0);
         let depth = job.objects.depth_limit().min(DEPTH);
         let mut entries = Vec::new();
         loop {
@@ -303,6 +346,7 @@ impl<'data> Operations<'data> {
         Self {
             begun: 0,
             held: 0,
+            open: 0,
             reader,
             weights: Vec::new(),
         }
@@ -323,7 +367,13 @@ impl<'data> Operations<'data> {
         let mut warned = false;
         self.reader.skip_space()?;
         self.begun = self.reader.position();
-        while let Some(token) = self.reader.next_token()? {
+        self.open = 0;
+        loop {
+            let token = match self.reader.next_token() {
+                Ok(Some(token)) => token,
+                Ok(None) => return Ok(None),
+                Err(error) => return Err(self.skipped(job, operands, error)?),
+            };
             match token {
                 Token::Keyword(
                     Keyword::EndObj
@@ -351,7 +401,10 @@ impl<'data> Operations<'data> {
                 | Token::Reference(_)
                 | Token::String(_) => {
                     let before = self.held;
-                    let value = self.value(job, token, depth)?;
+                    let value = match self.value(job, token, depth) {
+                        Ok(value) => value,
+                        Err(error) => return Err(self.skipped(job, operands, error)?),
+                    };
                     if self.reader.dropped() {
                         self.held = before;
                         let _dropped: Option<()> =
@@ -383,11 +436,76 @@ impl<'data> Operations<'data> {
                 }
             }
         }
-        Ok(None)
+    }
+
+    /// `error`, of an operation's operands, after the rest of the operation, its operator
+    /// included, where lenient and `error` is malformed: so that the next operation follows
+    /// (7.8.2). Its start stays [`Self::begun`].
+    fn skipped(
+        &mut self,
+        job: &Job<'_>,
+        operands: &mut Vec<Object>,
+        error: PdfError,
+    ) -> Result<PdfError, PdfError> {
+        operands.clear();
+        self.weights.clear();
+        self.held = 0;
+        if error.code() != ErrorCode::Malformed || job.objects.strict() {
+            return Ok(error);
+        }
+        let mut open = self.open;
+        loop {
+            job.spend(OPERAND_WORK)?;
+            let token = match self.reader.next_token() {
+                Ok(Some(token)) => token,
+                Ok(None) => break,
+                // Each takes a byte at least.
+                Err(again) if again.code() == ErrorCode::Malformed => continue,
+                Err(again) => return Err(again),
+            };
+            let _dropped: bool = self.reader.dropped();
+            match token {
+                Token::ArrayStart | Token::DictionaryStart => open = open.saturating_add(1),
+                Token::ArrayEnd | Token::DictionaryEnd => open = open.saturating_sub(1),
+                Token::Keyword(
+                    Keyword::EndObj
+                    | Keyword::EndStream
+                    | Keyword::Obj
+                    | Keyword::Other
+                    | Keyword::Reference
+                    | Keyword::Stream
+                    | Keyword::Trailer,
+                ) if open == 0 => {
+                    // An inline image it ends at is passed over too.
+                    if self.reader.word() == b"BI" && self.data(job)? {
+                        inline::over(job, self)?;
+                    }
+                    break;
+                }
+                Token::Integer(_)
+                | Token::Keyword(_)
+                | Token::Name(_)
+                | Token::Real(_)
+                | Token::Reference(_)
+                | Token::String(_) => {}
+            }
+        }
+        Ok(error)
     }
 
     /// The value that starts with `token`, nesting at most `depth` deep.
     fn value(&mut self, job: &Job<'_>, token: Token, depth: u32) -> Result<Object, PdfError> {
+        // What is open, for skipping it where malformed.
+        match token {
+            Token::ArrayStart | Token::DictionaryStart => self.open = self.open.saturating_add(1),
+            Token::ArrayEnd | Token::DictionaryEnd => self.open = self.open.saturating_sub(1),
+            Token::Integer(_)
+            | Token::Keyword(_)
+            | Token::Name(_)
+            | Token::Real(_)
+            | Token::Reference(_)
+            | Token::String(_) => {}
+        }
         self.hold(job, 0)?;
         let below = || depth.checked_sub(1).ok_or_else(|| job.capped());
         Ok(match token {
@@ -397,6 +515,7 @@ impl<'data> Operations<'data> {
                 loop {
                     let item = self.reader.token()?;
                     if item == Token::ArrayEnd {
+                        self.open = self.open.saturating_sub(1);
                         break Object::Array(items);
                     }
                     items.push(self.value(job, item, inner)?);
@@ -407,17 +526,25 @@ impl<'data> Operations<'data> {
                 let mut entries = Vec::new();
                 loop {
                     match self.reader.token()? {
-                        Token::DictionaryEnd => break Object::Dictionary(entries),
+                        Token::DictionaryEnd => {
+                            self.open = self.open.saturating_sub(1);
+                            break Object::Dictionary(entries);
+                        }
                         Token::Name(read) => {
                             let key = trimmed(read);
                             self.hold(job, key.capacity())?;
                             let item = self.reader.token()?;
                             entries.push((key, self.value(job, item, inner)?));
                         }
-                        Token::ArrayEnd
-                        | Token::ArrayStart
-                        | Token::DictionaryStart
-                        | Token::Integer(_)
+                        Token::ArrayEnd => {
+                            self.open = self.open.saturating_sub(1);
+                            return Err(job.objects.malformed());
+                        }
+                        Token::ArrayStart | Token::DictionaryStart => {
+                            self.open = self.open.saturating_add(1);
+                            return Err(job.objects.malformed());
+                        }
+                        Token::Integer(_)
                         | Token::Keyword(_)
                         | Token::Real(_)
                         | Token::Reference(_)
@@ -470,11 +597,7 @@ fn begun<'doc>(job: &Job<'doc>, item: Object) -> Result<Option<Box<dyn Pull + 'd
     if matches!(*stream.value(), Object::Null) {
         return Ok(None);
     }
-    let opened = data::coded(job, &stream)?;
-    if opened.image.is_some() {
-        return Err(job.objects.malformed());
-    }
-    Ok(Some(opened.data))
+    data::content(job, &stream).map(Some)
 }
 
 /// `bytes`, given up the room past them where it is more than they take: so one dropped holds

@@ -4,10 +4,11 @@
 use starlightpdf::ErrorCode;
 use starlightpdf::document::{Document, Optimization, SaveOptions};
 use starlightpdf::output::{MemorySinkOptions, Sink};
+use starlightpdf::progress::Progress;
 use starlightpdf::security::Cipher;
 
 use crate::decode::inflate;
-use crate::{Failure, Object, entry, filter, parse_object, save_bytes, tokens};
+use crate::{After, Failure, Object, entry, failed, filter, parse_object, save_bytes, tokens};
 
 /// The expected value of a save no larger than one with the same options but `color_space`.
 const PLAIN: &str = "no-larger-than-plain";
@@ -226,15 +227,19 @@ fn object(saved: &[u8], body: usize) -> Result<(usize, Top), Failure> {
 
 /// `no-larger` when a save with `options` writes no more bytes than one with the defaults, else `larger by N`; where
 /// `expected` is `no-larger-than-plain`, that when it writes no more than one with `options` but `color_space`, else
-/// `larger than plain by N`. Each save's report must count the bytes it wrote.
+/// `larger than plain by N`. Each save's report must count the bytes it wrote; those with `options` let `cancel`
+/// progress calls through when given.
 pub(crate) fn size(
     document: &Document,
     options: &SaveOptions,
+    cancel: Option<u64>,
     expected: &str,
 ) -> Result<String, Failure> {
-    let written = |given: &SaveOptions| -> Result<u64, Failure> {
+    let written = |given: &SaveOptions, stop: Option<u64>| -> Result<u64, Failure> {
         let sink = Sink::in_memory(&MemorySinkOptions::default())?;
-        let report = document.save(&sink, None, given)?;
+        let counted = stop.map(After::onward);
+        let progress = counted.as_ref().map(|after| -> &dyn Progress { after });
+        let report = document.save(&sink, progress, given)?;
         let bytes = u64::try_from(sink.take_bytes()?.len()).unwrap_or(u64::MAX);
         if bytes == report.length {
             Ok(bytes)
@@ -245,17 +250,17 @@ pub(crate) fn size(
             )))
         }
     };
-    let shrunk = written(options)?;
+    let shrunk = written(options, cancel)?;
     if expected == PLAIN {
         let mut plain = options.clone();
         plain.color_space = None;
-        let other = written(&plain)?;
+        let other = written(&plain, cancel)?;
         return Ok(match shrunk.checked_sub(other) {
             Some(more) if more > 0 => format!("larger than plain by {more}"),
             Some(_) | None => String::from(PLAIN),
         });
     }
-    let plain = written(&SaveOptions::default())?;
+    let plain = written(&SaveOptions::default(), None)?;
     Ok(match shrunk.checked_sub(plain) {
         Some(more) if more > 0 => format!("larger by {more}"),
         Some(_) | None => String::from("no-larger"),
@@ -285,6 +290,6 @@ pub(crate) fn without_rendering(
                 )))
             }
         }
-        Err(error) => Ok(String::from(error.code().name())),
+        Err(error) => Ok(failed(&error, expected)),
     }
 }

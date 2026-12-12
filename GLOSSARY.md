@@ -89,5 +89,13 @@ A `Redact` annotation: an area whose content `apply_redactions` removes for good
 _Avoid_: redaction annotation, redaction box
 
 **Resource policy**:
-The limits passed at open: cache, decoded data, nesting depth, object count, warning count, concurrency and temporary storage. Documents opened with the same policy share its budget.
+The limits passed at open: cache, decoded data, nesting depth, object count, warning count, memory budget, concurrency and temporary storage. Documents opened with the same policy share its memory budget.
 _Avoid_: configuration
+
+**Memory budget**:
+The bytes of held work (overlay, bookkeeping, buffers) a resource policy allows; past it, work spills to temporary storage or fails `BudgetExceeded`.
+_Avoid_: memory limit
+
+**Deviation**:
+A place where input breaks a standard, with the clause it breaks. `warnings` lists those tolerated; `validate` reports all.
+_Avoid_: violation, issue

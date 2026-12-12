@@ -1,0 +1,44 @@
+%PDF-2.0
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /Fm 6 0 R >> >> /Contents 4 0 R /Annots [5 0 R] >>
+endobj
+4 0 obj
+<< /Length 6 >>
+stream
+/Fm Do
+endstream
+endobj
+5 0 obj
+<< /Type /Annot /Subtype /Redact /Rect [10 90 120 120] /RO 6 0 R /P 3 0 R >>
+endobj
+6 0 obj
+<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources << /Font << /F 7 0 R >> >> /Length 76 >>
+stream
+0 g BT /F 10 Tf 20 100 Td (OVERLAIDSECRET) Tj ET 0 0 1 rg 150 150 20 20 re f
+endstream
+endobj
+7 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000121 00000 n 
+0000000266 00000 n 
+0000000321 00000 n 
+0000000413 00000 n 
+0000000627 00000 n 
+trailer
+<< /Size 8 /Root 1 0 R /ID [<000102030405060708090a0b0c0d0e0f> <000102030405060708090a0b0c0d0e0f>] >>
+startxref
+697
+%%EOF

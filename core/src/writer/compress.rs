@@ -15,7 +15,7 @@ const PACE: u64 = 0x10_0000;
 
 /// The most bytes deflate packs into one: 258 in a match of two bits at least (RFC 1951, 3.2.5,
 /// 3.2.7).
-const RATIO: u64 = 1032;
+pub(crate) const RATIO: u64 = 1032;
 
 /// The filters undone before compressing: those that only expand or pack worse (7.4.2 to 7.4.5).
 const UNDONE: [&[u8]; 4] = [

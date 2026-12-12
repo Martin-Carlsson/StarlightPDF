@@ -1,6 +1,7 @@
 //! Tokens and objects read from bytes, and objects written in canonical syntax
 //! (ISO 32000-2:2020, 7.2 and 7.3).
 
+use core::ops::Range;
 use core::str::from_utf8;
 
 use crate::input::Reads;
@@ -47,6 +48,67 @@ enum Frame {
     Key,
     /// A dictionary awaiting a value.
     Value,
+}
+
+/// A dictionary being written: whether it is a signature dictionary, and its `Contents` strings,
+/// written as stored, to decrypt at its end unless it is one (ISO 32000-2:2020, 7.6.2, 12.8.1).
+#[derive(Default)]
+struct Signed {
+    /// Whether the value next is `Contents`'.
+    contents: bool,
+    /// Whether it is a signature dictionary.
+    signature: bool,
+    /// Its `Contents` strings: where their text is in the output, and their bytes.
+    stored: Vec<(Range<usize>, Vec<u8>)>,
+    /// Whether the value next is `Type`'s.
+    typed: bool,
+}
+
+impl Signed {
+    /// Writes into `out` its `Contents` strings through `strings`, unless a signature dictionary's.
+    fn end(
+        self,
+        out: &mut String,
+        strings: &mut dyn FnMut(Vec<u8>) -> Result<Vec<u8>, PdfError>,
+    ) -> Result<(), PdfError> {
+        if !self.signature {
+            for (place, bytes) in self.stored.into_iter().rev() {
+                let mut text = String::new();
+                write_string(&mut text, &strings(bytes)?);
+                out.replace_range(place, &text);
+            }
+        }
+        Ok(())
+    }
+
+    /// Takes key `name`, whose value is next.
+    fn key(&mut self, name: &[u8]) {
+        self.contents = name == b"Contents";
+        self.typed = name == b"Type";
+        self.signature |= name == b"ByteRange";
+    }
+
+    /// `token`, a value of `owner`'s where given, unless taken: `Contents`' string, written into
+    /// `out` as stored.
+    fn value(owner: Option<&mut Self>, token: Token, out: &mut String) -> Option<Token> {
+        let Some(found) = owner else {
+            return Some(token);
+        };
+        if found.contents
+            && let Token::String(bytes) = token
+        {
+            let start = out.len();
+            write_string(out, &bytes);
+            found.stored.push((start..out.len(), bytes));
+            return None;
+        }
+        if found.typed
+            && let Token::Name(ref name) = token
+        {
+            found.signature |= matches!(name.as_slice(), b"Sig" | b"DocTimeStamp");
+        }
+        Some(token)
+    }
 }
 
 /// A keyword the library tells apart (ISO 32000-2:2020, 7.3).
@@ -712,6 +774,7 @@ where
         Self {
             begun: position,
             content: false,
+            filled: 0,
             input,
             keep: false,
             keep_limit: usize::MAX,
@@ -722,9 +785,8 @@ where
             operation,
             place: At::new(0, None),
             position,
-            read: 0,
-            filled: 0,
             pushed: [None, None],
+            read: 0,
             start: 0,
             window: [0; CHUNK],
             #[cfg(feature = "rendering")]
@@ -1178,8 +1240,8 @@ where
         self.word.0.get(..self.word.1).unwrap_or_default()
     }
 
-    /// The next value in canonical syntax, its strings through `strings`; nesting at most
-    /// `depth_limit` deep.
+    /// The next value in canonical syntax, its strings through `strings` but a signature
+    /// dictionary's `Contents` (ISO 32000-2:2020, 7.6.2); nesting at most `depth_limit` deep.
     pub(crate) fn write(
         &mut self,
         depth_limit: u32,
@@ -1189,6 +1251,7 @@ where
         self.keep = true;
         let mut out = String::new();
         let mut frames = Vec::new();
+        let mut dictionaries: Vec<Signed> = Vec::new();
         let mut open = true;
         loop {
             let token = self.item()?;
@@ -1201,9 +1264,14 @@ where
                 match token {
                     Token::DictionaryEnd => {
                         let _closed = frames.pop();
+                        let ended = dictionaries.pop().unwrap_or_default();
+                        ended.end(&mut out, strings)?;
                         out.push_str(">>");
                     }
                     Token::Name(name) => {
+                        if let Some(found) = dictionaries.last_mut() {
+                            found.key(&name);
+                        }
                         write_name(&mut out, &name);
                         frames.push(Frame::Value);
                     }
@@ -1217,10 +1285,12 @@ where
                     | Token::String(_) => return Err(self.malformed()),
                 }
             } else {
-                if top == Some(Frame::Value) {
-                    let _closed = frames.pop();
-                }
-                match token {
+                let closed = (top == Some(Frame::Value)).then(|| frames.pop());
+                let owner = dictionaries.last_mut().filter(|_| closed.is_some());
+                let Some(item) = Signed::value(owner, token, &mut out) else {
+                    continue;
+                };
+                match item {
                     Token::ArrayEnd if top == Some(Frame::Array) => {
                         let _closed = frames.pop();
                         out.push(']');
@@ -1235,6 +1305,7 @@ where
                     }
                     Token::DictionaryStart => {
                         frames.push(Frame::Key);
+                        dictionaries.push(Signed::default());
                         out.push_str("<<");
                     }
                     Token::Integer(value) => out.push_str(&value.to_string()),

@@ -1,14 +1,17 @@
-//! Decodes arbitrary data through the two filters and the parameters its first two bytes choose.
+//! Decodes arbitrary data through the two filters and the parameters its first two bytes choose, and strictly too
+//! for one length in five.
 
 #![no_main]
 
 extern crate alloc;
 
+mod policy;
+
 use alloc::sync::Arc;
 
 use starlightpdf::document::{Document, OpenOptions};
 use starlightpdf::input::{BytesSourceOptions, Source};
-use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
+use starlightpdf::limits::ResourcePolicy;
 use starlightpdf::objects::StreamDataOptions;
 use starlightpdf::output::{MemorySinkOptions, Sink};
 
@@ -63,22 +66,22 @@ libfuzzer_sys::fuzz_target!(|data: &[u8]| {
     file.extend_from_slice(AFTER_DATA);
     let mut source = BytesSourceOptions::default();
     source.bytes = Arc::new(file);
-    let mut limits = ResourcePolicyOptions::default();
-    limits.decoded_limit = Some(1 << 20);
+    let limits = policy::limits();
     let mut options = StreamDataOptions::default();
     options.decode = true;
     options.id.number = 3;
-    drop(
-        Source::from_bytes(&source)
-            .and_then(|made| {
-                Document::open(
-                    &made,
-                    Some(&ResourcePolicy::new(&limits)?),
-                    &OpenOptions::default(),
-                )
-            })
-            .and_then(|document| {
-                document.stream_data(&Sink::in_memory(&MemorySinkOptions::default())?, &options)
-            }),
-    );
+    let modes = if data.len().is_multiple_of(5) { 2 } else { 1 };
+    for strict in [false, true].into_iter().take(modes) {
+        let mut opening = OpenOptions::default();
+        opening.strict = strict;
+        drop(
+            Source::from_bytes(&source)
+                .and_then(|made| {
+                    Document::open(&made, Some(&ResourcePolicy::new(&limits)?), &opening)
+                })
+                .and_then(|document| {
+                    document.stream_data(&Sink::in_memory(&MemorySinkOptions::default())?, &options)
+                }),
+        );
+    }
 });

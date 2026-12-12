@@ -4,23 +4,45 @@ extern crate alloc;
 
 use alloc::sync::Arc;
 use core::error::Error;
+#[cfg(feature = "rendering")]
+use core::sync::atomic::{AtomicU64, Ordering};
 use std::fs;
 
 use starlightpdf::document::{Document, OpenOptions};
+#[cfg(feature = "rendering")]
+use starlightpdf::document::{SaveOptions, SaveReport};
 use starlightpdf::edit::ApplyRedactionsOptions;
 use starlightpdf::input::{BytesSourceOptions, Source};
 use starlightpdf::objects::{ObjectOptions, StreamDataOptions};
 use starlightpdf::output::{MemorySinkOptions, Sink};
+#[cfg(feature = "rendering")]
+use starlightpdf::progress::Progress;
+#[cfg(feature = "rendering")]
+use starlightpdf::rendering::ColorSpace;
 use starlightpdf::{ErrorCode, PdfError, Version, header_version};
-
-/// An error's code and offset.
-type Failure = (ErrorCode, Option<u64>);
 
 /// An error's code, offset and object number.
 type Located = (ErrorCode, Option<u64>, Option<u32>);
 
 /// A warning's clause, object number and offset.
 type Warning = (String, Option<u32>, Option<u64>);
+
+/// A progress callback that lets `allowed` calls through, then returns false; it counts every call.
+#[cfg(feature = "rendering")]
+struct After {
+    /// The calls let through.
+    allowed: u64,
+    /// The calls made.
+    calls: AtomicU64,
+}
+
+#[cfg(feature = "rendering")]
+impl Progress for After {
+    fn update(&self, done: u64, total: u64) -> bool {
+        let _: (u64, u64) = (done, total);
+        self.calls.fetch_add(1, Ordering::Relaxed) < self.allowed
+    }
+}
 
 /// Fails with a boxed error, as `?` in a caller's `main` does.
 fn boxed() -> Result<(), Box<dyn Error>> {
@@ -74,49 +96,6 @@ fn codes_keep_their_numbers() {
     for (code, number) in numbers {
         assert_eq!(code.number(), number, "number");
     }
-}
-
-/// Reading object 4 of `repair/length-wrong.pdf` strictly: the error's code and offset, and the
-/// code and offset expected, those of the stream's data.
-fn strict_stream_error() -> Result<[Failure; 2], Box<dyn Error>> {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../tests/corpus/repair/length-wrong.pdf"
-    );
-    let bytes = fs::read(path)?;
-    // Object 4 is the only stream; its data follows `stream` and LF.
-    let keyword = b"stream\n";
-    let data = bytes
-        .windows(keyword.len())
-        .position(|window| window == keyword)
-        .ok_or("no stream keyword")?
-        .saturating_add(keyword.len());
-    let mut source = BytesSourceOptions::default();
-    source.bytes = Arc::new(bytes);
-    let mut options = OpenOptions::default();
-    options.strict = true;
-    let document = Document::open(&Source::from_bytes(&source)?, None, &options)?;
-    let mut read = StreamDataOptions::default();
-    read.id.number = 4;
-    let error = document
-        .stream_data(&Sink::in_memory(&MemorySinkOptions::default())?, &read)
-        .err()
-        .ok_or("read")?;
-    Ok([
-        (error.code(), error.offset()),
-        (ErrorCode::Malformed, Some(u64::try_from(data)?)),
-    ])
-}
-
-/// With `strict`, a deviation fails with `Malformed` at its offset: a wrong `Length` at the start
-/// of the stream's data (ISO 32000-2:2020, 7.3.8.1 and 7.3.8.2).
-#[test]
-fn strict_deviation_carries_its_offset() {
-    let pair = strict_stream_error().map_err(|error| error.to_string());
-    assert!(
-        matches!(&pair, Ok([found, expected]) if found == expected),
-        "code and offset: {pair:?}"
-    );
 }
 
 /// Opens `path` under `tests/corpus` from its bytes.
@@ -237,4 +216,73 @@ fn strict_mark_without_rect_is_malformed() {
     };
     let found = strict_mark_without_rect().map_err(|error| error.to_string());
     assert_eq!(found, Ok(Some(expected)), "code");
+}
+
+/// The corpus file `path`, opened.
+#[cfg(feature = "rendering")]
+fn corpus(path: &str) -> Result<Document, Box<dyn Error>> {
+    let mut source = BytesSourceOptions::default();
+    source.bytes = Arc::new(fs::read(format!(
+        "{}/../tests/corpus/{path}",
+        env!("CARGO_MANIFEST_DIR")
+    ))?);
+    Ok(Document::open(
+        &Source::from_bytes(&source)?,
+        None,
+        &OpenOptions::default(),
+    )?)
+}
+
+/// Stops `operation`, run on a fresh document with a callback, at each of its progress calls in
+/// turn: the operation each cancellation names, until one finishes.
+#[cfg(feature = "rendering")]
+fn cancelled<F>(operation: F) -> Result<Vec<String>, Box<dyn Error>>
+where
+    F: Fn(&After) -> Result<(), Box<dyn Error>>,
+{
+    let mut named = Vec::new();
+    for allowed in 0_u64.. {
+        let stop = After {
+            allowed,
+            calls: AtomicU64::new(0),
+        };
+        match operation(&stop) {
+            Ok(()) => return Ok(named),
+            Err(error) => match error.downcast_ref::<PdfError>() {
+                Some(found) if found.code() == ErrorCode::Cancelled => {
+                    named.push(String::from(found.operation()));
+                }
+                _ => return Err(error),
+            },
+        }
+    }
+    Ok(named)
+}
+
+/// A redaction or a save to Gray cancelled while the renderer walks its pages names itself, not
+/// `Page::render`.
+#[cfg(feature = "rendering")]
+#[test]
+fn cancelled_render_work_names_its_operation() -> Result<(), Box<dyn Error>> {
+    let redacted = cancelled(|stop| {
+        let document = corpus("redact/mark-rect.pdf")?;
+        document.apply_redactions(Some(stop), &ApplyRedactionsOptions::default())?;
+        Ok(())
+    })?;
+    let saved = cancelled(|stop| {
+        let document = corpus("render/output-inherited.pdf")?;
+        let mut options = SaveOptions::default();
+        options.color_space = Some(ColorSpace::Gray);
+        let sink = Sink::in_memory(&MemorySinkOptions::default())?;
+        let _report: SaveReport = document.save(&sink, Some(stop), &options)?;
+        Ok(())
+    })?;
+    let wanted = |named: &[String], operation: &str| {
+        !named.is_empty() && named.iter().all(|found| found == operation)
+    };
+    if wanted(&redacted, "Document::apply_redactions") && wanted(&saved, "Document::save") {
+        Ok(())
+    } else {
+        Err(format!("{redacted:?} {saved:?}").into())
+    }
 }

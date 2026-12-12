@@ -199,8 +199,8 @@ impl Grid {
         };
         Some(Self {
             height: i32::try_from(height).ok()?,
-            matrix: pattern.matrix.then(&inverse(corner.across, corner.down)?),
             lookup: inverse(nearest(corner.across), nearest(corner.down))?,
+            matrix: pattern.matrix.then(&inverse(corner.across, corner.down)?),
             width: i32::try_from(width).ok()?,
         })
     }
@@ -217,7 +217,7 @@ impl Paint for Repeated {
         let cell = &*self.cell;
         let (width, height) = (i64::from(cell.width), i64::from(cell.height));
         let mut steps = Steps::new(&self.lookup, row, left);
-        for sample in out.iter_mut() {
+        for sample in &mut *out {
             let at = steps.advance();
             let column = at.across.floor().checked_rem_euclid(width).unwrap_or(0);
             let line = at.down.floor().checked_rem_euclid(height).unwrap_or(0);

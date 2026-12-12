@@ -73,7 +73,7 @@ const ROW: usize = 0x8_0000;
 const PIXEL_WORK: u64 = 3;
 
 /// Work of a step of geometry for each number it takes, as it multiplies and divides widely.
-const STEP_WORK: u64 = 3;
+pub(crate) const STEP_WORK: u64 = 3;
 
 /// Work of a triangle, even one that is not seen.
 const TRIANGLE_WORK: u64 = 8;
@@ -807,7 +807,7 @@ pub(super) fn read(
     }
     let ends = layout.decode.get(2).copied().unwrap_or_default();
     let mut canvas = Canvas {
-        converter: Converter::new(job, &common.space, common.intent)?,
+        converter: Converter::smooth(job, &common.space, common.intent)?,
         entering: Vec::new(),
         leaving: Vec::new(),
         pixels,

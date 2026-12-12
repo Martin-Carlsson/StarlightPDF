@@ -9,10 +9,10 @@ use core::str::FromStr;
 use std::io::{self, ErrorKind};
 use std::sync::{Mutex, PoisonError};
 
-use js_sys::{Array, BigInt, Error, Number, Object, RangeError, Reflect, TypeError, Uint8Array};
+use js_sys::{Array, BigInt, Error, Number, Object, Reflect, TypeError, Uint8Array};
 use starlightpdf::annotations::{AddAnnotationOptions, DeleteAnnotationOptions};
 use starlightpdf::arrange::{InsertBlankPageOptions, SplitOptions};
-use starlightpdf::document::{CreateOptions, OpenOptions, PageOptions, SaveOptions};
+use starlightpdf::document::{CloseOptions, CreateOptions, OpenOptions, PageOptions, SaveOptions};
 use starlightpdf::drawing::DrawImageOptions;
 use starlightpdf::edit::ApplyRedactionsOptions;
 use starlightpdf::input::{ReadAt, ReadAtSourceOptions};
@@ -178,7 +178,7 @@ pub struct Annotation(annotations::Annotation);
 
 #[wasm_bindgen]
 impl Annotation {
-    /// Removes the annotation and its popup from the page.
+    /// Removes the annotation and its popup from the page; a popup or a form field's widget fails `InvalidArgument`.
     ///
     /// # Errors
     ///
@@ -239,19 +239,19 @@ pub struct Deviations(compliance::Deviations);
 
 #[wasm_bindgen]
 impl Deviations {
-    /// The next deviation, `offset` a `BigInt`; `null` after the last.
+    /// The next deviation, `offset` a `BigInt`; `undefined` after the last.
     ///
     /// # Errors
     ///
     /// The core's, as details.
     #[wasm_bindgen(
-        unchecked_return_type = "{ clause: string; message: string; objectNumber: number | null; offset: bigint | null; page: number | null } | null"
+        unchecked_return_type = "{ clause: string; message: string; objectNumber: number | null; offset: bigint | null; page: number | null } | undefined"
     )]
     pub fn next(&self) -> Result<JsValue, JsValue> {
         self.0
             .next()
             .map_err(|error| to_js(&error))?
-            .map_or(Ok(JsValue::NULL), |deviation| {
+            .map_or(Ok(JsValue::UNDEFINED), |deviation| {
                 record([
                     ("clause", deviation.clause.into()),
                     ("message", deviation.message.into()),
@@ -301,7 +301,7 @@ impl Document {
     ///
     /// # Errors
     ///
-    /// The core's, as details; a `TypeError` or `RangeError` for a wrong option.
+    /// The core's, as details; `InvalidArgument` for an integer out of range; a `TypeError` for a wrong option.
     #[wasm_bindgen(js_name = applyRedactions)]
     pub fn apply_redactions(
         &self,
@@ -316,7 +316,7 @@ impl Document {
             Some(
                 items
                     .iter()
-                    .map(|page| integer(page, "pages"))
+                    .map(|page| integer(page, "pages", "Document.applyRedactions"))
                     .collect::<Result<_, _>>()?,
             )
         } else {
@@ -337,11 +337,21 @@ impl Document {
     /// The core's, as details.
     #[wasm_bindgen(unchecked_return_type = "{ generation: number; number: number }")]
     pub fn catalog(&self) -> Result<JsValue, JsValue> {
-        let id = self.0.catalog().map_err(|error| to_js(&error))?;
-        record([
-            ("generation", id.generation.into()),
-            ("number", id.number.into()),
-        ])
+        self.0
+            .catalog()
+            .map_err(|error| to_js(&error))
+            .and_then(id_record)
+    }
+
+    /// Closes the document: later calls on it and its pages fail `DocumentClosed`.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details.
+    pub fn close(&self) -> Result<(), JsValue> {
+        self.0
+            .close(&CloseOptions::default())
+            .map_err(|error| to_js(&error))
     }
 
     /// A new document with no pages, with `policy`, which it takes (see `ResourcePolicy::share`), and
@@ -349,10 +359,10 @@ impl Document {
     ///
     /// # Errors
     ///
-    /// The core's, as details; a `TypeError` or `RangeError` for a wrong option.
+    /// The core's, as details; `InvalidArgument` for an integer out of range; a `TypeError` for a wrong option.
     pub fn create(policy: Option<ResourcePolicy>, options: &JsValue) -> Result<Self, JsValue> {
         let mut made = CreateOptions::default();
-        made.version = version(options)?;
+        made.version = version(options, "Document.create")?;
         let core_policy = policy.map(|held| held.0);
         document::Document::create(core_policy.as_ref(), &made)
             .map(Self)
@@ -375,7 +385,7 @@ impl Document {
     ///
     /// The core's, as details.
     #[wasm_bindgen(
-        unchecked_return_type = "{ certificate: boolean; cipher: string; restrictions: string[] }"
+        unchecked_return_type = "{ certificate: boolean; cipher: import(\"../index.js\").Cipher; restrictions: import(\"../index.js\").Permission[] }"
     )]
     pub fn encryption(&self) -> Result<JsValue, JsValue> {
         let found = self.0.encryption().map_err(|error| to_js(&error))?;
@@ -389,6 +399,16 @@ impl Document {
             ("cipher", found.cipher.name().into()),
             ("restrictions", restrictions.into()),
         ])
+    }
+
+    /// Whether the document differs from its source.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details.
+    #[wasm_bindgen(js_name = hasChanges)]
+    pub fn has_changes(&self) -> Result<bool, JsValue> {
+        self.0.has_changes().map_err(|error| to_js(&error))
     }
 
     /// The document information dictionary; an absent entry empty.
@@ -418,12 +438,12 @@ impl Document {
     ///
     /// # Errors
     ///
-    /// The core's, as details; a `TypeError` or `RangeError` for a wrong option.
+    /// The core's, as details; `InvalidArgument` for an integer out of range; a `TypeError` for a wrong option.
     #[wasm_bindgen(js_name = insertBlankPage)]
     pub fn insert_blank_page(&self, options: &JsValue) -> Result<Page, JsValue> {
         let mut made = InsertBlankPageOptions::default();
         made.height = real(options, "height")?;
-        made.index = whole(options, "index")?;
+        made.index = whole(options, "index", "Document.insertBlankPage")?;
         made.width = real(options, "width")?;
         self.0
             .insert_blank_page(&made)
@@ -431,14 +451,14 @@ impl Document {
             .map_err(|error| to_js(&error))
     }
 
-    /// Object `number` `generation` as PDF syntax.
+    /// Object `id`, `{ generation, number }`, as PDF syntax.
     ///
     /// # Errors
     ///
-    /// The core's, as details.
-    pub fn object(&self, number: u32, generation: u16) -> Result<String, JsValue> {
+    /// The core's, as details; `InvalidArgument` for an integer out of range; a `TypeError` for a wrong `id`.
+    pub fn object(&self, id: &JsValue) -> Result<String, JsValue> {
         let mut options = ObjectOptions::default();
-        options.id = object_id(number, generation);
+        options.id = object_id(id, "Document.object")?;
         self.0.object(&options).map_err(|error| to_js(&error))
     }
 
@@ -466,10 +486,10 @@ impl Document {
     ///
     /// # Errors
     ///
-    /// The core's, as details.
-    pub fn page(&self, index: u32) -> Result<Page, JsValue> {
+    /// The core's, as details; `InvalidArgument` for an integer out of range; a `TypeError` for no integer.
+    pub fn page(&self, index: &JsValue) -> Result<Page, JsValue> {
         let mut options = PageOptions::default();
-        options.index = index;
+        options.index = integer(index, "index", "Document.page")?;
         self.0
             .page(&options)
             .map(Page)
@@ -491,7 +511,7 @@ impl Document {
     ///
     /// # Errors
     ///
-    /// The core's, as details; a `TypeError` or `RangeError` for a wrong option.
+    /// The core's, as details; `InvalidArgument` for an integer out of range; a `TypeError` for a wrong option.
     #[wasm_bindgen(unchecked_return_type = "{ brokenSignatures: string[]; length: bigint }")]
     pub fn save(
         &self,
@@ -546,15 +566,15 @@ impl Document {
     ///
     /// # Errors
     ///
-    /// The core's, as details; a `TypeError` or `RangeError` for a wrong option.
+    /// The core's, as details; `InvalidArgument` for an integer out of range; a `TypeError` for a wrong option.
     pub fn split(&self, options: &JsValue) -> Result<Documents, JsValue> {
         let mut made = SplitOptions::default();
         made.allow_loss = flag(options, "allowLoss", false)?;
         made.by = choice(options, "by")?.unwrap_or_default();
-        made.count = whole(options, "count")?.unwrap_or_default();
+        made.count = whole(options, "count", "Document.split")?.unwrap_or_default();
         made.starts = list(options, "starts")?
             .iter()
-            .map(|start| integer(start, "starts"))
+            .map(|start| integer(start, "starts", "Document.split"))
             .collect::<Result<_, _>>()?;
         self.0
             .split(&made)
@@ -562,24 +582,30 @@ impl Document {
             .map_err(|error| to_js(&error))
     }
 
-    /// Writes the data of stream `number` `generation` to `sink`, decoded if `decode`.
+    /// Writes the data of stream `id`, `{ generation, number }`, to `sink`, decoded if `decode`.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details; `InvalidArgument` for an integer out of range; a `TypeError` for a wrong `id`.
+    #[wasm_bindgen(js_name = streamData)]
+    pub fn stream_data(&self, sink: &Sink, id: &JsValue, decode: bool) -> Result<(), JsValue> {
+        let mut options = StreamDataOptions::default();
+        options.decode = decode;
+        options.id = object_id(id, "Document.streamData")?;
+        self.0
+            .stream_data(&sink.0, &options)
+            .map_err(|error| to_js(&error))
+    }
+
+    /// The effective version, `[major, minor]`.
     ///
     /// # Errors
     ///
     /// The core's, as details.
-    #[wasm_bindgen(js_name = streamData)]
-    pub fn stream_data(
-        &self,
-        sink: &Sink,
-        number: u32,
-        generation: u16,
-        decode: bool,
-    ) -> Result<(), JsValue> {
-        let mut options = StreamDataOptions::default();
-        options.decode = decode;
-        options.id = object_id(number, generation);
+    pub fn version(&self) -> Result<Vec<u8>, JsValue> {
         self.0
-            .stream_data(&sink.0, &options)
+            .version()
+            .map(|found| vec![found.major, found.minor])
             .map_err(|error| to_js(&error))
     }
 
@@ -608,7 +634,7 @@ impl Page {
     ///
     /// # Errors
     ///
-    /// The core's, as details; a `TypeError` or `RangeError` for a wrong option.
+    /// The core's, as details; a `TypeError` for a wrong option.
     #[wasm_bindgen(js_name = addAnnotation)]
     pub fn add_annotation(
         &self,
@@ -674,7 +700,7 @@ impl Page {
     ///
     /// # Errors
     ///
-    /// The core's, as details; a `TypeError` or `RangeError` for a wrong option.
+    /// The core's, as details; `InvalidArgument` for an integer out of range; a `TypeError` for a wrong option.
     #[wasm_bindgen(js_name = drawImage)]
     pub fn draw_image(
         &self,
@@ -684,7 +710,7 @@ impl Page {
     ) -> Result<(), JsValue> {
         let mut made = DrawImageOptions::default();
         made.format = choice(options, "format")?;
-        made.frame = whole(options, "frame")?.unwrap_or_default();
+        made.frame = whole(options, "frame", "Page.drawImage")?.unwrap_or_default();
         made.height = real(options, "height")?;
         made.ignore_orientation = flag(options, "ignoreOrientation", false)?;
         made.opacity = real(options, "opacity")?;
@@ -697,13 +723,26 @@ impl Page {
             .map_err(|error| to_js(&error))
     }
 
+    /// The page's object.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details.
+    #[wasm_bindgen(unchecked_return_type = "{ generation: number; number: number }")]
+    pub fn id(&self) -> Result<JsValue, JsValue> {
+        self.0
+            .id()
+            .map_err(|error| to_js(&error))
+            .and_then(id_record)
+    }
+
     /// Renders to `sink`, reporting to callback `progress` of the JavaScript table, with the `RenderOptions` fields
     /// of `options`.
     ///
     /// # Errors
     ///
-    /// The core's, as details; `NotImplemented` for hidden layers; a `TypeError` or `RangeError` for a wrong
-    /// option.
+    /// The core's, as details; `NotImplemented` for hidden layers; `InvalidArgument` for an integer out of range; a
+    /// `TypeError` for a wrong option.
     pub fn render(
         &self,
         sink: &Sink,
@@ -744,23 +783,24 @@ pub struct ResourcePolicy(limits::ResourcePolicy);
 
 #[wasm_bindgen]
 impl ResourcePolicy {
-    /// A policy with these limits; `undefined` for the default.
+    /// A policy with the limits `decodedLimit`, `depthLimit`, `objectLimit` and `warningLimit` of `options`;
+    /// `undefined` for the default.
     ///
     /// # Errors
     ///
-    /// The core's, as details.
-    pub fn create(
-        decoded_limit: Option<u64>,
-        object_limit: Option<u64>,
-        warning_limit: Option<u32>,
-    ) -> Result<Self, JsValue> {
-        let mut options = ResourcePolicyOptions::default();
-        options.decoded_limit = decoded_limit;
-        options.object_limit = object_limit;
-        options.warning_limit = warning_limit;
-        limits::ResourcePolicy::new(&options)
+    /// The core's, as details, its operation `ResourcePolicy.create`; `InvalidArgument` for an integer out of range;
+    /// a `TypeError` for a wrong option.
+    pub fn create(options: &JsValue) -> Result<Self, JsValue> {
+        /// The operation, as JavaScript names it.
+        const CREATE: &str = "ResourcePolicy.create";
+        let mut made = ResourcePolicyOptions::default();
+        made.decoded_limit = whole(options, "decodedLimit", CREATE)?;
+        made.depth_limit = whole(options, "depthLimit", CREATE)?;
+        made.object_limit = whole(options, "objectLimit", CREATE)?;
+        made.warning_limit = whole(options, "warningLimit", CREATE)?;
+        limits::ResourcePolicy::new(&made)
             .map(Self)
-            .map_err(|error| to_js(&error))
+            .map_err(|error| details(&error, CREATE))
     }
 
     /// The same policy, for `Document::open` to take.
@@ -818,7 +858,7 @@ impl Sink {
 /// # Errors
 ///
 /// The core's, as details.
-#[wasm_bindgen]
+#[wasm_bindgen(unchecked_return_type = "import(\"../index.js\").Capability[]")]
 pub fn capabilities() -> Result<Vec<String>, JsValue> {
     starlightpdf::capabilities()
         .map(|found| {
@@ -890,6 +930,11 @@ fn camel_case(operation: &str) -> String {
 
 /// A plain object of `error`'s details, its operation in JavaScript's casing; `offset` a `BigInt`.
 fn to_js(error: &starlightpdf::PdfError) -> JsValue {
+    details(error, &camel_case(error.operation()))
+}
+
+/// A plain object of `error`'s details, failing in JavaScript's `operation`; `offset` a `BigInt`.
+fn details(error: &starlightpdf::PdfError, operation: &str) -> JsValue {
     // This binding's reads fail with these two kinds only.
     let io_cause = error.io_cause().map(|kind| {
         if kind == ErrorKind::NotFound {
@@ -902,7 +947,7 @@ fn to_js(error: &starlightpdf::PdfError) -> JsValue {
         ("code", error.code().name().into()),
         ("number", error.code().number().into()),
         ("message", error.message().into()),
-        ("operation", camel_case(error.operation()).into()),
+        ("operation", operation.into()),
         (
             "offset",
             error.offset().map_or(JsValue::NULL, JsValue::from),
@@ -939,17 +984,35 @@ fn flag(options: &JsValue, key: &str, unset: bool) -> Result<bool, JsValue> {
     })
 }
 
-/// `value`, option `key`, as an unsigned integer that fits `T`; a `RangeError` otherwise.
-fn integer<T>(value: &JsValue, key: &str) -> Result<T, JsValue>
+/// A plain object of `id`'s fields.
+fn id_record(id: ObjectId) -> Result<JsValue, JsValue> {
+    record([
+        ("generation", id.generation.into()),
+        ("number", id.number.into()),
+    ])
+}
+
+/// `value`, `key` of JavaScript's `operation`, as an unsigned integer `T`: a `TypeError` for no integer,
+/// `InvalidArgument` for one `T` cannot hold.
+fn integer<T>(value: &JsValue, key: &str, operation: &str) -> Result<T, JsValue>
 where
     T: TryFrom<u64>,
 {
-    Number::is_safe_integer(value)
-        .then(|| BigInt::new(value).ok())
-        .flatten()
+    if !Number::is_integer(value) {
+        return Err(wrong(key, "an integer"));
+    }
+    BigInt::new(value)
+        .ok()
         .and_then(|big| u64::try_from(big).ok())
-        .and_then(|whole| T::try_from(whole).ok())
-        .ok_or_else(|| RangeError::new(&format!("{key} must be an integer in range")).into())
+        .and_then(|held| T::try_from(held).ok())
+        .ok_or_else(|| {
+            let shown = value.as_f64().unwrap_or_default();
+            refusal(
+                ErrorCode::InvalidArgument,
+                operation,
+                &format!("{key} {shown} is out of range"),
+            )
+        })
 }
 
 /// The error a read or callback threw as an I/O error.
@@ -995,12 +1058,20 @@ where
         .collect()
 }
 
-/// Object `number` `generation`.
-fn object_id(number: u32, generation: u16) -> ObjectId {
-    let mut id = ObjectId::default();
-    id.generation = generation;
-    id.number = number;
-    id
+/// Object id `{ generation, number }` of JavaScript's `operation`.
+fn object_id(id: &JsValue, operation: &str) -> Result<ObjectId, JsValue> {
+    let mut made = ObjectId::default();
+    made.generation = needed(id, "generation", operation)?;
+    made.number = needed(id, "number", operation)?;
+    Ok(made)
+}
+
+/// Unsigned integer `key` of `options` of JavaScript's `operation`; a `TypeError` when undefined.
+fn needed<T>(options: &JsValue, key: &str, operation: &str) -> Result<T, JsValue>
+where
+    T: TryFrom<u64>,
+{
+    whole(options, key, operation)?.ok_or_else(|| wrong(key, "an integer"))
 }
 
 /// The value `name`, given as `key`, names; a `TypeError` for none.
@@ -1011,16 +1082,6 @@ where
     name.parse().map_err(|error: starlightpdf::PdfError| {
         TypeError::new(&format!("{key}: {}", error.message())).into()
     })
-}
-
-/// Option `imageQuality` of `options`; 0, which the core refuses, for an integer a `u8` can't hold.
-fn quality(options: &JsValue) -> Result<Option<u8>, JsValue> {
-    field(options, "imageQuality")?
-        .map(|value| {
-            integer(&value, "imageQuality")
-                .or_else(|error| Number::is_integer(&value).then_some(0).ok_or(error))
-        })
-        .transpose()
 }
 
 /// Number `key` of `options`; `None` when undefined.
@@ -1055,17 +1116,19 @@ fn refusal(code: ErrorCode, operation: &str, message: &str) -> JsValue {
 
 /// The `RenderOptions` fields of `options`; `NotImplemented` for hidden layers, as none can be made yet.
 fn render_options(options: &JsValue) -> Result<RenderOptions, JsValue> {
+    /// The operation, as JavaScript names it.
+    const RENDER: &str = "Page.render";
     let mut made = RenderOptions::default();
     made.color_space = choice(options, "colorSpace")?.unwrap_or_default();
-    made.fit = whole(options, "fit")?;
+    made.fit = whole(options, "fit", RENDER)?;
     made.format = choice(options, "format")?.unwrap_or_default();
-    made.quality = whole(options, "quality")?;
-    made.resolution = whole(options, "resolution")?;
+    made.quality = whole(options, "quality", RENDER)?;
+    made.resolution = whole(options, "resolution", RENDER)?;
     made.usage = choice(options, "usage")?.unwrap_or_default();
     if count(options, "hiddenLayers")? > 0 {
         return Err(refusal(
             ErrorCode::NotImplemented,
-            "Page.render",
+            RENDER,
             "no implementation yet",
         ));
     }
@@ -1074,13 +1137,15 @@ fn render_options(options: &JsValue) -> Result<RenderOptions, JsValue> {
 
 /// The `SaveOptions` fields of `options`.
 fn save_options(options: &JsValue) -> Result<SaveOptions, JsValue> {
+    /// The operation, as JavaScript names it.
+    const SAVE: &str = "Document.save";
     let mut made = SaveOptions::default();
     made.allow_loss = flag(options, "allowLoss", false)?;
     made.break_signatures = flag(options, "breakSignatures", false)?;
     made.cipher = choice(options, "cipher")?;
     made.color_space = choice(options, "colorSpace")?;
-    made.image_quality = quality(options)?;
-    made.image_resolution = whole(options, "imageResolution")?;
+    made.image_quality = whole(options, "imageQuality", SAVE)?;
+    made.image_resolution = whole(options, "imageResolution", SAVE)?;
     made.mode = choice(options, "mode")?.unwrap_or_default();
     made.optimizations = names(options, "optimizations")?;
     made.owner_password = text(options, "ownerPassword")?.unwrap_or_default();
@@ -1096,7 +1161,7 @@ fn save_options(options: &JsValue) -> Result<SaveOptions, JsValue> {
     made.restrictions = names(options, "restrictions")?;
     made.standards = names(options, "standards")?;
     made.user_password = text(options, "userPassword")?.unwrap_or_default();
-    made.version = version(options)?;
+    made.version = version(options, SAVE)?;
     Ok(made)
 }
 
@@ -1107,8 +1172,8 @@ fn text(options: &JsValue, key: &str) -> Result<Option<String>, JsValue> {
         .transpose()
 }
 
-/// Version `[major, minor]` of `options`; `None` when undefined.
-fn version(options: &JsValue) -> Result<Option<Version>, JsValue> {
+/// Version `[major, minor]` of `options` of JavaScript's `operation`; `None` when undefined.
+fn version(options: &JsValue, operation: &str) -> Result<Option<Version>, JsValue> {
     field(options, "version")?
         .map(|value| {
             let parts = value
@@ -1116,20 +1181,20 @@ fn version(options: &JsValue) -> Result<Option<Version>, JsValue> {
                 .filter(|parts| parts.length() == 2)
                 .ok_or_else(|| wrong("version", "[major, minor]"))?;
             let mut made = Version::default();
-            made.major = integer(&parts.get(0), "version")?;
-            made.minor = integer(&parts.get(1), "version")?;
+            made.major = integer(&parts.get(0), "version", operation)?;
+            made.minor = integer(&parts.get(1), "version", operation)?;
             Ok(made)
         })
         .transpose()
 }
 
-/// Unsigned integer `key` of `options`; `None` when undefined.
-fn whole<T>(options: &JsValue, key: &str) -> Result<Option<T>, JsValue>
+/// Unsigned integer `key` of `options` of JavaScript's `operation`; `None` when undefined.
+fn whole<T>(options: &JsValue, key: &str, operation: &str) -> Result<Option<T>, JsValue>
 where
     T: TryFrom<u64>,
 {
     field(options, key)?
-        .map(|value| integer(&value, key))
+        .map(|value| integer(&value, key, operation))
         .transpose()
 }
 

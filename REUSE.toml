@@ -12,7 +12,7 @@ SPDX-FileCopyrightText = "Copyright 2026 Martin Carlsson"
 SPDX-License-Identifier = "Apache-2.0"
 
 [[annotations]]
-path = ["assets/logo.svg", "assets/logo.png", "favicon.ico"]
+path = ["assets/logo.svg", "assets/logo.png", "favicon.ico", "website/static/favicon.ico"]
 SPDX-FileCopyrightText = "Copyright 2013 Google, Inc."
 SPDX-License-Identifier = "Apache-2.0"
 

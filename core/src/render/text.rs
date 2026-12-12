@@ -359,7 +359,7 @@ fn mark(
     if flat(&space.then(&text.matrix).then(&run.state.matrix)) {
         return Ok(());
     }
-    if text.lost || !shown.has_glyphs() || shown.lacks(code) {
+    if text.lost || !shown.has_glyphs() || !code.measured || shown.lacks(code) {
         return if !shown.is_embedded() && shown.is_blank(code) {
             Ok(())
         } else {
@@ -553,9 +553,9 @@ fn show(run: &mut Run<'_, '_>, text: &mut Block, bytes: &[u8]) -> Result<(), Pdf
         }
         let moved = [code.advance, code.rise, divisor, spacing];
         advance(text, settings, vertical, moved);
+        text.lost |= !code.measured && settings.size != Fixed::default();
         rest = rest.get(code.length..).unwrap_or_default();
     }
-    text.lost |= !shown.is_measured() && run.state.text.size != Fixed::default();
     Ok(())
 }
 

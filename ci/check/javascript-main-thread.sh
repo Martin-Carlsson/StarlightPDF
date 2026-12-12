@@ -1,4 +1,5 @@
 #!/bin/sh
+# os: linux macos windows
 # The conformance suite on a browser page's main thread.
 set -eu
 cd "$(dirname "$0")/../.."

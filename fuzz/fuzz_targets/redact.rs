@@ -1,6 +1,6 @@
 //! Marks the middle of the first page for redaction, applies the marks and saves the document. Input starting
 //! `%PDF-` is the whole file; any other is page content after a token drawn inside the mark, which must then be
-//! gone from the saved file (ISO 32000-2:2020, 12.5.6.23).
+//! gone from the saved file (ISO 32000-2:2020, 12.5.6.23). A file of one length in five is also opened strictly.
 
 #![no_main]
 
@@ -9,6 +9,7 @@ extern crate alloc;
 mod file;
 #[path = "../../core/tests/conformance/inflate.rs"]
 mod inflate;
+mod policy;
 
 use alloc::sync::Arc;
 
@@ -19,7 +20,7 @@ use starlightpdf::annotations::{AddAnnotationOptions, AnnotationKind};
 use starlightpdf::document::{Document, OpenOptions, PageOptions, SaveOptions};
 use starlightpdf::edit::ApplyRedactionsOptions;
 use starlightpdf::input::{BytesSourceOptions, Source};
-use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
+use starlightpdf::limits::ResourcePolicy;
 use starlightpdf::output::{MemorySinkOptions, Sink};
 use starlightpdf::page::BoundaryOptions;
 use starlightpdf::security::Cipher;
@@ -30,18 +31,33 @@ const TOKEN: &[u8] = b"SECRET";
 /// Most bytes one scan inflates in all, failed inflates included; past it, a stream stops after a symbol or stored block.
 const INFLATED: usize = 1_usize << 22_u32;
 
-/// Opens `bytes`.
-fn open(bytes: Vec<u8>) -> Result<Document, PdfError> {
+/// Opens `bytes`, strictly if `strict`.
+fn open(bytes: Vec<u8>, strict: bool) -> Result<Document, PdfError> {
+    let mut options = OpenOptions::default();
+    options.strict = strict;
     let mut source = BytesSourceOptions::default();
     source.bytes = Arc::new(bytes);
-    let mut limits = ResourcePolicyOptions::default();
-    limits.decoded_limit = Some(1_u64 << 20_u32);
+    let mut limits = policy::limits();
     limits.object_limit = Some(1_u64 << 16_u32);
     Document::open(
         &Source::from_bytes(&source)?,
         Some(&ResourcePolicy::new(&limits)?),
-        &OpenOptions::default(),
+        &options,
     )
+}
+
+/// `file` opened, and for one length in five also opened strictly, redacted and saved; the files saved.
+fn redacted(file: &[u8]) -> Vec<Vec<u8>> {
+    let modes = if file.len().is_multiple_of(5) { 2 } else { 1 };
+    [false, true]
+        .into_iter()
+        .take(modes)
+        .filter_map(|strict| {
+            open(file.to_vec(), strict)
+                .and_then(|document| redact(&document))
+                .ok()
+        })
+        .collect()
 }
 
 /// Marks the middle half of the first page, applies every mark and saves decrypted to memory.
@@ -270,20 +286,17 @@ fn unescaped(bytes: &[u8]) -> Vec<u8> {
 
 libfuzzer_sys::fuzz_target!(|data: &[u8]| {
     if data.starts_with(b"%PDF-") {
-        if let Ok(document) = open(data.to_vec()) {
-            drop(redact(&document));
-        }
+        drop(redacted(data));
         return;
     }
     // Redaction re-encodes an inline image the mark meets in part, whose kept samples may then decode to the token.
     if holds(data) || find(&unescaped(data), TOKEN, 0).is_some() || find(data, b"BI", 0).is_some() {
         return;
     }
-    let Ok(Ok(saved)) = open(page(data)).map(|document| redact(&document)) else {
-        return;
-    };
-    assert!(
-        !holds(&saved),
-        "text drawn only under a redaction mark is in the saved file"
-    );
+    for saved in redacted(&page(data)) {
+        assert!(
+            !holds(&saved),
+            "text drawn only under a redaction mark is in the saved file"
+        );
+    }
 });

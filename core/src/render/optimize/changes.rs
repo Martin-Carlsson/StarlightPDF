@@ -78,11 +78,16 @@ impl Changes {
         entries: &Dictionary,
         data: &Data,
     ) -> Result<Option<(Dictionary, Body<'run>)>, PdfError> {
+        // A copy Gray makes is drawn as the image it copies.
+        let sources = self
+            .gray
+            .as_ref()
+            .map_or_else(|| olds.to_vec(), |found| found.sources(run, olds));
         if let Some(found) = self.gray.as_ref() {
             // Samples turned grey are resized as they are; a space turned grey, after, as the
             // source's entries plan it, then referred to.
             let to = match self.images.as_ref() {
-                Some(images) => images.size(run, olds, entries)?,
+                Some(images) => images.size(run, &sources, entries)?,
                 None => None,
             };
             let changed = match found.change(run, olds, (entries, data), to) {
@@ -98,7 +103,7 @@ impl Changes {
                 let resized = if let Some(images) = self.images.as_ref()
                     && let Body::Kept(ref kept) = body
                 {
-                    images.change(run, olds, (entries, &greyed), kept)?
+                    images.change(run, &sources, (entries, &greyed), kept)?
                 } else {
                     None
                 };
@@ -110,7 +115,7 @@ impl Changes {
         }
         self.images.as_ref().map_or_else(
             || Ok(None),
-            |found| found.change(run, olds, (entries, entries), data),
+            |found| found.change(run, &sources, (entries, entries), data),
         )
     }
 

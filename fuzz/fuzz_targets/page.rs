@@ -2,12 +2,14 @@
 
 #[path = "file.rs"]
 mod file;
+#[path = "policy.rs"]
+mod policy;
 
 use alloc::sync::Arc;
 
 use starlightpdf::document::{Document, OpenOptions, PageOptions};
 use starlightpdf::input::{BytesSourceOptions, Source};
-use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
+use starlightpdf::limits::ResourcePolicy;
 use starlightpdf::output::{MemorySinkOptions, Sink};
 use starlightpdf::rendering::RenderOptions;
 
@@ -15,8 +17,8 @@ use file::file;
 pub(crate) use file::stream;
 
 /// Renders a page of `content` with `resources` at 32 pixels, and for one input in 16 also a strip of it a pixel
-/// wide and 2100 tall, which takes three bands; `objects` are numbered from 5. Returns the clauses each render
-/// warned of.
+/// wide and 2100 tall, which takes three bands; `objects` are numbered from 5. One input in five also opens
+/// strictly and renders again. Returns the clauses each render warned of.
 pub(crate) fn render(content: &[u8], resources: &str, objects: Vec<Vec<u8>>) -> Vec<Vec<String>> {
     let mut all = vec![
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
@@ -40,28 +42,34 @@ pub(crate) fn render(content: &[u8], resources: &str, objects: Vec<Vec<u8>>) -> 
     }
     let file = file(&all);
     let pages = if file.len().is_multiple_of(16) { 2 } else { 1 };
+    let modes = if file.len().is_multiple_of(5) { 2 } else { 1 };
     let mut source = BytesSourceOptions::default();
     source.bytes = Arc::new(file);
-    let mut limits = ResourcePolicyOptions::default();
-    limits.decoded_limit = Some(1_u64 << 20_u32);
+    let limits = policy::limits();
     let mut rendered = Vec::new();
-    let Ok(document) = Source::from_bytes(&source).and_then(|made| {
-        Document::open(
-            &made,
-            Some(&ResourcePolicy::new(&limits)?),
-            &OpenOptions::default(),
-        )
-    }) else {
-        return rendered;
-    };
+    for strict in [false, true].into_iter().take(modes) {
+        let mut opening = OpenOptions::default();
+        opening.strict = strict;
+        if let Ok(document) = Source::from_bytes(&source)
+            .and_then(|made| Document::open(&made, Some(&ResourcePolicy::new(&limits)?), &opening))
+        {
+            rendered.extend(shown(&document, pages));
+        }
+    }
+    rendered
+}
+
+/// Renders the first `pages` pages of `document`; the clauses each render warned of.
+fn shown(document: &Document, pages: usize) -> Vec<Vec<String>> {
+    let mut rendered = Vec::new();
     let mut seen = 0;
     for (index, fit) in [(0, 32), (1, 2100)].into_iter().take(pages) {
         let mut chosen = PageOptions::default();
         chosen.index = index;
         let mut options = RenderOptions::default();
         options.fit = Some(fit);
-        drop(document.page(&chosen).and_then(|shown| {
-            shown.render(
+        drop(document.page(&chosen).and_then(|page| {
+            page.render(
                 &Sink::in_memory(&MemorySinkOptions::default())?,
                 None,
                 &options,
