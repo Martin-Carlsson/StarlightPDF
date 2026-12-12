@@ -102,6 +102,10 @@ struct Header {
 
 impl Header {
     /// Decodes `encoded`, which `again` opens anew, held whole, toward what `view` shows.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for damaged data or, under strict, data not of its `Width` and `Height`, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     fn decode(
         &self,
         job: &Job<'_>,
@@ -113,6 +117,10 @@ impl Header {
     }
 
     /// Decodes `encoded`, which `again` opens anew, whole, JPX data toward `toward`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for damaged data or data not JPX, fax or JBIG2, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     fn held(
         &self,
         job: &Job<'_>,
@@ -146,6 +154,10 @@ impl Header {
     }
 
     /// The image `held` decodes to.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for an unusable size or, under strict, data not of its `Width` and `Height` or an unusable profile, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     fn made(&self, job: &Job<'_>, held: codec::Held) -> Result<Decoded, PdfError> {
         let size = self.size();
         let colored = self.role == Role::Colour && self.space.is_none();
@@ -161,6 +173,10 @@ impl Header {
     }
 
     /// Reads the dictionary `owner` of an image of `role` whose last filter is `filter`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged dictionary or colour space, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     fn read(
         run: &mut Run<'_, '_>,
         owner: &Object,
@@ -236,6 +252,10 @@ impl Header {
 
     /// The source of the image `XObject` `stream` whose data opened as `samples`; `None` where
     /// nothing can be decoded, or not in the pass that measures.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged image, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     fn source<'doc>(
         &self,
         job: &Job<'doc>,
@@ -412,6 +432,10 @@ struct Raster {
 
 impl Raster {
     /// Paints it: a stencil with the fill colour, the rest as it is.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a pattern that cannot be used, under strict, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     fn paint(self, run: &mut Run<'_, '_>) -> Result<(), PdfError> {
         let shape = Shape {
             area: self.cover.area,
@@ -513,6 +537,10 @@ impl View {
 }
 
 /// The planes of an image, nothing in them.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if a plane's size overflows or work runs out, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
 fn blank(job: &Job<'_>, view: &View, role: Role) -> Result<Raster, PdfError> {
     if !job.planes.measuring() {
         // Clearing and sampling each pixel.
@@ -533,8 +561,10 @@ fn blank(job: &Job<'_>, view: &View, role: Role) -> Result<Raster, PdfError> {
 }
 
 /// Of an image's `count` components, which `made` decodes to, the channel that is no colour and
-/// the colours: of JPX data where its file names none, the last where the space `given`, else the
-/// data, names fewer colours, or where `count` and `inside` (`SMaskInData`) suggest (7.4.9).
+/// the colours.
+///
+/// That channel, of JPX data where its file names none: the last where the space `given`, else
+/// the data, names fewer colours, or where `count` and `inside` (`SMaskInData`) suggest (7.4.9).
 fn channels(
     given: Option<&Rc<Space>>,
     made: Option<&Decoded>,
@@ -557,6 +587,10 @@ fn channels(
 
 /// How a colour image's samples become paint, and whether its own opacity counts; `None` where
 /// its space marks nothing.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged colour space or entry, or under strict a colour space not of its data, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn coloured(
     run: &mut Run<'_, '_>,
     owner: &Object,
@@ -609,6 +643,10 @@ fn coloured(
 
 /// What `Decode` of `owner` maps each component to, else `usual`, one pair a component: of
 /// fewer pairs, none counts (8.9.5.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) under strict for an unusable `Decode`, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object stream in an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 pub(crate) fn decode_pairs(
     job: &Job<'_>,
     owner: &Object,
@@ -630,6 +668,10 @@ pub(crate) fn decode_pairs(
 }
 
 /// The map `Decode` of `owner` gives, else `usual`; JPX data ignores it but as a mask (7.4.9).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) under strict for an unusable `Decode`, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object stream in an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn decoding(
     job: &Job<'_>,
     owner: &Object,
@@ -644,6 +686,10 @@ fn decoding(
 }
 
 /// The bits per sample of `owner`, which are its own.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or `BitsPerComponent`, under strict also a mask's other than 1, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object stream in an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn depth(job: &Job<'_>, owner: &Object, role: Role) -> Result<u32, PdfError> {
     let value = data::entry(job, owner, b"BitsPerComponent")?;
     let found = Fixed::from_object(value.value()).map(Fixed::floor);
@@ -659,6 +705,10 @@ fn depth(job: &Job<'_>, owner: &Object, role: Role) -> Result<u32, PdfError> {
 }
 
 /// Paints the image `image`.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for an image that cannot be drawn or a pattern that cannot be used, under strict, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 pub(crate) fn draw(run: &mut Run<'_, '_>, image: &Resolved) -> Result<(), PdfError> {
     let job = run.job;
     let Some(view) = View::new(run) else {
@@ -671,6 +721,10 @@ pub(crate) fn draw(run: &mut Run<'_, '_>, image: &Resolved) -> Result<(), PdfErr
 }
 
 /// Paints the inline image of `dictionary` whose data as stored `data` gives.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for an image that cannot be drawn or a pattern that cannot be used, under strict, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 pub(crate) fn draw_inline(
     run: &mut Run<'_, '_>,
     dictionary: &Object,
@@ -693,6 +747,10 @@ pub(crate) fn fitted(given: Option<&Rc<Space>>, colours: usize) -> Option<&Rc<Sp
 }
 
 /// Whether the key `key` of `owner` is true.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object stream in an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn flagged(job: &Job<'_>, owner: &Object, key: &[u8]) -> Result<bool, PdfError> {
     data::entry(job, owner, key).map(|found| matches!(*found.value(), Object::Boolean(true)))
 }
@@ -703,6 +761,10 @@ pub(crate) fn floored(value: &Object) -> Option<u32> {
 }
 
 /// An inline image on the band's pixels (8.9.7); it keeps no decoder.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged image or a JBIG2 or JPX one, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 // Its frame is gone before a stencil's pattern nests content.
 #[inline(never)]
 fn inline<'data, 'doc>(
@@ -787,6 +849,10 @@ where
 
 /// Inline data, read once in parts, counted while alive; each band reads it again, as it reads its
 /// content again.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past [`codec::readable`] bytes ([`ErrorCode::Malformed`](crate::ErrorCode::Malformed) outside strict where that is below the decoded limit), past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, and the errors of reading `data`: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn inline_data(job: &Job<'_>, data: &mut dyn Pull) -> Result<Rc<Chunks>, PdfError> {
     let chunks = Rc::new(data::chunked(job, data, codec::readable(job))?);
     job.lend(&chunks, chunks.bytes())?;
@@ -799,6 +865,10 @@ pub(crate) fn intended(value: &Object, current: Intent) -> Intent {
 }
 
 /// The ranges of a colour key in `Mask` (8.9.6.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or, under strict, an unusable `Mask`, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object stream in an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn keyed(job: &Job<'_>, owner: &Object) -> Result<Vec<[i64; 2]>, PdfError> {
     let value = data::entry(job, owner, b"Mask")?;
     if !matches!(*value.value(), Object::Array(_)) {
@@ -818,6 +888,10 @@ fn keyed(job: &Job<'_>, owner: &Object) -> Result<Vec<[i64; 2]>, PdfError> {
 
 /// The masks beside the image `owner`: a soft one, else the opacity in its data, else an
 /// explicit one or a colour key (11.6.4.3).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged entry or, under strict, a mask or `Matte` that cannot be used, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn masking<'doc>(
     run: &mut Run<'_, 'doc>,
     view: &View,
@@ -887,6 +961,10 @@ pub(crate) fn next_band(images: &mut Images<'_>, top: i32) {
 
 /// What the rows of `source` mean and the masks that count with them; `None` where nothing is
 /// painted.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged colour space or entry, or under strict a colour key, `Matte` or `SMaskInData` that cannot be used, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn prepared<'data>(
     run: &mut Run<'_, '_>,
     (owner, header): (&Object, &Header),
@@ -964,6 +1042,10 @@ fn prepared<'data>(
 }
 
 /// `drawn` on the band's pixels; decoders are taken from `cache` and kept there.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for damaged data or a failing tint transform, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn rastered<'doc, 'data>(
     job: &Job<'doc>,
     view: &View,
@@ -1008,6 +1090,10 @@ where
 }
 
 /// What the image `owner` is; `None` where colour may not be given (8.7.3.3, 9.6.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or, under strict, colour where colour may not be given, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object stream in an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn role(run: &Run<'_, '_>, owner: &Object) -> Result<Option<Role>, PdfError> {
     if flagged(run.job, owner, b"ImageMask")? {
         return Ok(Some(Role::Cutout));
@@ -1023,6 +1109,10 @@ fn role(run: &Run<'_, '_>, owner: &Object) -> Result<Option<Role>, PdfError> {
 }
 
 /// Takes `main` and the mask of its size beside it to `target`.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for damaged data or a failing tint transform, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn sampled<'doc, 'data>(
     job: &Job<'doc>,
     view: &View,
@@ -1068,6 +1158,10 @@ where
 }
 
 /// The samples of a mask.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or, under strict, a mask of several components or an unusable `Decode`, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object stream in an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn shared(
     job: &Job<'_>,
     owner: &Object,
@@ -1083,12 +1177,20 @@ fn shared(
 }
 
 /// The side `key` of `owner`.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or a side that is no number or below 0, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object stream in an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn side(job: &Job<'_>, owner: &Object, key: &[u8]) -> Result<u32, PdfError> {
     floored(data::entry(job, owner, key)?.value()).ok_or_else(|| job.objects.malformed())
 }
 
 /// The windows the stages that decode `owner`'s data hold, at least one; their predictors' rows
 /// (7.4.4.4) may be `most` of them.
+///
+/// # Errors
+///
+/// As [`Job::capped`] past `most` windows, else [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object stream in an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn stages(job: &Job<'_>, owner: &Object, most: u64) -> Result<u64, PdfError> {
     // The filters are at most the 16 that one stream may chain.
     let filters = data::entry(job, owner, b"Filter")?;
@@ -1124,6 +1226,10 @@ fn stages(job: &Job<'_>, owner: &Object, most: u64) -> Result<u64, PdfError> {
 }
 
 /// An image `XObject` on the band's pixels.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged image, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 // Its frame is gone before a stencil's pattern nests content.
 #[inline(never)]
 fn stored(
@@ -1153,6 +1259,10 @@ fn stored(
 }
 
 /// The mask image `mask` of `role`; `None` as [`Header::source`] gives it.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged mask, one not a stream, or a `Mask` not an image mask, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn subsidiary<'doc>(
     run: &mut Run<'_, 'doc>,
     view: &View,

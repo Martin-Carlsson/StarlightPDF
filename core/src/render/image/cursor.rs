@@ -62,6 +62,10 @@ impl<'data> Cursor<'data> {
     }
 
     /// A decoder of the JPEG `open` gives with `parameters`, kept as of `stages` where given.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for damaged JPEG data, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or JPEG process, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     pub(super) fn jpeg(
         job: &Job<'_>,
         open: &dct::Open<'_, 'data>,
@@ -152,6 +156,10 @@ impl<'data> Cursor<'data> {
     }
 
     /// Reads row `index`, not above the last.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for damaged JPEG data or, under strict, damaged or short data, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     pub(super) fn seek(&mut self, job: &Job<'_>, index: u32) -> Result<(), PdfError> {
         if self.at == Some(index) {
             return Ok(());
@@ -208,6 +216,10 @@ impl<'doc> Cursors<'doc> {
     }
 
     /// Holds of what `from` gives the texels of `window`, for the page rows above `until`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a row short of its window or, under strict, damaged or short data, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     pub(super) fn hold(
         &mut self,
         job: &Job<'_>,
@@ -364,6 +376,10 @@ pub(super) struct Decoded {
 
 impl Decoded {
     /// What `held` is; `colored` when the dictionary gives no space, so the data's counts.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for an unusable size or, under strict, profile, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
     pub(super) fn new(job: &Job<'_>, held: codec::Held, colored: bool) -> Result<Self, PdfError> {
         let info = held.info;
         job.reserve(u64::try_from(held.data.len()).unwrap_or(u64::MAX))?;
@@ -584,6 +600,10 @@ struct Plain<'data> {
 
 impl Plain<'_> {
     /// Pulls into `out`; 0 at the end or at damage, which is warned.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for damaged or short data, under strict, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     fn pulled(&mut self, job: &Job<'_>, out: &mut [u8]) -> Result<usize, PdfError> {
         if self.ended {
             return Ok(0);
@@ -685,6 +705,10 @@ impl Reach<'_> {
 
     /// The decoder to read the band's rows from. A turned image's decoding would start again at
     /// each band, so it fills a swath for as many bands as may be held.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for damaged JPEG data or, under strict, damaged or short data, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     pub(super) fn cursor<'doc, 'data>(
         &self,
         job: &Job<'doc>,
@@ -725,7 +749,7 @@ trait Rows {
     ///
     /// # Errors
     ///
-    /// Whatever decoding fails with, but damage, which is warned.
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for damaged JPEG data or, under strict, damaged or short data (damage is otherwise warned), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     fn read(
         &mut self,
         job: &Job<'_>,
@@ -766,6 +790,10 @@ impl<'data> Source<'data> {
     }
 
     /// The decoder to read from row `first` on: one kept, else one at the start.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for damaged JPEG data or a source with neither decoder nor stream, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     fn opened<'doc>(
         self,
         job: &Job<'doc>,

@@ -26,6 +26,10 @@ pub(crate) struct Rows<'data> {
 impl Rows<'_> {
     /// Reads row `index` into `out`, of its bytes per row, 0 past its data; rows come in order.
     /// The pixels its data holds whole.
+    ///
+    /// # Errors
+    ///
+    /// As [`Cursor::seek`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for damaged JPEG data or, under strict, damaged or short data, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     pub(crate) fn row(
         &mut self,
         job: &Job<'_>,
@@ -90,6 +94,10 @@ pub(crate) struct Unpacked<'data> {
 impl Unpacked<'_> {
     /// Takes how the colours of JPX data `made`, which `header` reads, are named, its channel
     /// beside them, and whether YCC becomes RGB (7.4.9, 8.9.5), as `coloured` reads them.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object stream in an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     fn coloured(
         &mut self,
         job: &Job<'_>,
@@ -135,6 +143,10 @@ impl Unpacked<'_> {
 
 /// The samples of the image `image`, a soft mask when `soft`, as unfiltered data holds them, held
 /// whole only where its decoder gives them so; YCC that JPX data implies becomes RGB.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged image, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 pub(crate) fn unpacked<'doc>(
     run: &mut Run<'_, 'doc>,
     image: &Resolved,

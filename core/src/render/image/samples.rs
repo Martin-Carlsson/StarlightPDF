@@ -73,6 +73,10 @@ struct Colours {
 
 impl Colours {
     /// The texel at `column` of `row` under `veil`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Converter::rgb`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for too few values or a failing tint transform, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when work runs out, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
     fn cell(
         &mut self,
         job: &Job<'_>,
@@ -110,6 +114,10 @@ impl Colours {
     }
 
     /// The colour of the samples read, of opacity `alpha`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Converter::rgb`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for too few values or a failing tint transform, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when work runs out, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
     fn color(&mut self, job: &Job<'_>, decode: &Decode, alpha: u16) -> Result<[u16; 3], PdfError> {
         if self.how.ycc {
             full_colour(&mut self.raw);
@@ -174,6 +182,10 @@ impl Decode {
     }
 
     /// The map of samples of `bits` to `ranges`, one per component.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     pub(super) fn new(bits: u32, ranges: Vec<[Fixed; 2]>) -> Result<Self, PdfError> {
         let most = largest(bits);
         let width = if bits > 8 {
@@ -225,6 +237,10 @@ pub(super) struct Layout {
 
 impl Layout {
     /// The layout of an image of `size`, checked against the decoded limit.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a size or components of 0 or bits other than 1, 2, 4, 8 or 16, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the decoded limit, and as [`Job::capped`] for a row over [`ROW`] bytes or a side past [`i32::MAX`].
     pub(super) fn new(
         job: &Job<'_>,
         size: [u32; 2],
@@ -302,6 +318,10 @@ pub(super) struct Samples {
 impl Samples {
     /// The texels `from` to `to` of `row`, unveiled, as how many there are of each cell, when
     /// they are single bits of one plain sample; `None` otherwise.
+    ///
+    /// # Errors
+    ///
+    /// As [`Samples::unveiled`]: [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, and as converting colours: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for too few values or a failing tint transform, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when work runs out, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     pub(super) fn bits(
         &mut self,
         job: &Job<'_>,
@@ -325,6 +345,10 @@ impl Samples {
     }
 
     /// The texel at `column` of `row`, its data as far as it came, under `veil`; `None` past it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Converter::rgb`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for too few values or a failing tint transform, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when work runs out, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
     pub(super) fn cell(
         &mut self,
         job: &Job<'_>,
@@ -350,6 +374,10 @@ impl Samples {
     }
 
     /// The samples of an image in colour.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when work runs out, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
     pub(super) fn colour(
         job: &Job<'_>,
         layout: Layout,
@@ -400,6 +428,10 @@ impl Samples {
 
     /// The texel at `column` of `row`, unveiled; those of one sample of up to 8 bits are kept by
     /// value.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, else as [`Samples::cell`].
     pub(super) fn unveiled(
         &mut self,
         job: &Job<'_>,

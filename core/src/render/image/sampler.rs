@@ -342,7 +342,7 @@ pub(super) trait Texels {
     ///
     /// # Errors
     ///
-    /// Whatever converting them fails with.
+    /// As converting colours: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for too few values or a failing tint transform, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when work runs out, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     fn bits(
         &mut self,
         job: &Job<'_>,
@@ -353,14 +353,14 @@ pub(super) trait Texels {
     ///
     /// # Errors
     ///
-    /// Whatever converting it fails with.
+    /// As converting colours: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for too few values or a failing tint transform, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when work runs out, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     fn cell(&mut self, job: &Job<'_>, column: u32) -> Result<Option<Cell>, PdfError>;
 
     /// Reads row `row`, not above the last.
     ///
     /// # Errors
     ///
-    /// Whatever reading it fails with.
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for damaged JPEG data or, under strict, damaged or short data, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     fn read(&mut self, job: &Job<'_>, row: u32) -> Result<(), PdfError>;
 
     /// The work of reading a texel to average.
@@ -444,6 +444,10 @@ impl Walks {
     }
 
     /// Fills `marks` with the blocks `low` to `high` across of block `block` down.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for damaged data, a failing tint transform or, under strict, short data, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     fn gather(
         &self,
         job: &Job<'_>,
@@ -513,6 +517,10 @@ impl Walks {
     }
 
     /// The walks over `area` of an image `placed` of `size`; `None` where it has no pixel.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when work runs out, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
     pub(super) fn new(
         job: &Job<'_>,
         placed: &Placed,
@@ -565,6 +573,10 @@ impl Walks {
     }
 
     /// Writes every pixel to `target` from `texels`, whose rows it reads once, in order.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for damaged data, a failing tint transform or, under strict, short data, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     pub(super) fn sample(
         mut self,
         job: &Job<'_>,
