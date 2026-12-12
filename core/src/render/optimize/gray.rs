@@ -3,6 +3,7 @@
 //! content drawn otherwise elsewhere is copied there (ISO 32000-2:2020, 8.6, 10.4.2.2).
 
 mod annotation;
+mod budget;
 mod content;
 mod dictionaries;
 mod mesh;
