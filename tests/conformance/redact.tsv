@@ -91,6 +91,9 @@ redact_file	tests/corpus/redact/text-type3-width.pdf	read=text	bytes=4e454152474
 redact_bytes	tests/corpus/redact/text-type3-width.pdf	read=text	bytes=4641524b455054	present
 # Two fonts sharing a glyph procedure each run it with their own resources: the second's reaches 20 em (9.6.4).
 redact_bytes	tests/corpus/redact/text-type3-shared.pdf	marks=0@215,95,45,15	read=text	bytes=534543524554	absent
+# One without resources, shown in another's glyph procedure, runs with that font's: there it reaches 20 em, under the mark,
+#   so the text showing it fails (9.6.4).
+redact_bytes	tests/corpus/redact/text-type3-nested.pdf	marks=0@215,95,45,15	read=ok	Unsupported
 # Text that clips, all of it under the mark, leaves the clip empty (9.3.6).
 redact_bytes	tests/corpus/redact/text-clip.pdf	marks=0@5,85,110,20	read=pixels	index=0	same
 redact_file	tests/corpus/redact/text-clip.pdf	marks=0@5,85,110,20	read=pixels	index=0	same
@@ -162,8 +165,9 @@ redact_bytes	tests/corpus/redact/content-replaced.pdf	marks=0@10,50,40,40;1@10,5
 redact_file	tests/corpus/redact/content-replaced.pdf	marks=0@10,50,40,40;1@10,50,40,40	read=text	bytes=504945434553454352455431	absent
 redact_bytes	tests/corpus/redact/content-replaced.pdf	marks=0@10,50,40,40;1@10,50,40,40	read=text	bytes=534841524544434f4e54454e5431	present
 redact_bytes	tests/corpus/redact/content-replaced.pdf	marks=0@10,50,40,40;1@10,50,40,40	read=pixels	index=2	same
-# So is what describes a redacted page, or a form or image a mark copies: private data, metadata, associated files and OPI;
-#   and the associated files of marked content and structure elements a mark touches (14.3.2, 14.5, 14.11.7, 14.13).
+# So is what describes a redacted page, or a form or image a mark copies: private data, metadata, associated files, OPI,
+#   a reference XObject's target and point data; and the associated files of marked content and structure elements a mark
+#   touches (8.10.4, 14.3.2, 14.5, 14.11.7, 14.13).
 redact_bytes	tests/corpus/redact/private-data.pdf	marks=0@60,0,140,200	read=ok	ok
 redact_file	tests/corpus/redact/private-data.pdf	marks=0@60,0,140,200	read=painted	index=0	images=1 inline=0
 # An operator split between content streams is changed whole; the streams no mark changes stay (7.8.2).
@@ -389,6 +393,8 @@ redact_bytes	tests/corpus/redact/mark-quads.pdf	read=annotations	index=0	none
 redact_bytes	tests/corpus/redact/rotated.pdf	marks=0@75,45,20,100@00ff00	read=render	index=0	160x200 85,95=00ff00 125,55=000000 30,30=ffffff
 # A mark's overlay appearance takes the place of its IC, its origin at the lower-left corner of Rect (12.5.6.23).
 redact_bytes	tests/corpus/redact/mark-overlay.pdf	read=render	index=0	200x200 100,125=0000ff 55,145=0000ff 45,145=ffffff 100,95=ffffff 70,130=0000ff
+# One that would draw what a mark removed fails (12.5.6.23).
+redact_bytes	tests/corpus/redact/mark-overlay-original.pdf	read=ok	Unsupported
 # Marked content left open, here of a hidden layer, is closed before the fill (14.6, 8.11.3).
 redact_bytes	tests/corpus/redact/marked-open.pdf	marks=0@50,50,100,100@ff0000	read=render	index=0	200x200 100,100=ff0000
 redact_file	tests/corpus/redact/marked-open.pdf	marks=0@50,50,100,100@ff0000	read=render	index=0	200x200 100,100=ff0000
@@ -458,6 +464,18 @@ redact_bytes	tests/corpus/redact/text-widths-absent.pdf	marks=0@58,90,70,30	read
 redact_bytes	tests/corpus/redact/text-type3-widths-absent.pdf	marks=0@58,90,70,30	read=ok	Unsupported
 redact_bytes	tests/corpus/redact/text-widths-standard.pdf	marks=0@50,90,50,30	read=text	bytes=534543524554	absent
 redact_bytes	tests/corpus/redact/text-widths-standard.pdf	marks=0@50,90,50,30	read=text	bytes=4b454550	present
+# By the glyph its program selects, here by its own encoding: W, 944; a code whose glyph has no standard width fails (9.6.2.2,
+#   9.6.5.2).
+redact_bytes	tests/corpus/redact/standard-built-in.pdf	marks=0@58,90,70,30	read=text	bytes=4b45455053	absent
+redact_bytes	tests/corpus/redact/standard-built-in.pdf	marks=0@58,90,70,30	read=text	bytes=4b454550	present
+redact_bytes	tests/corpus/redact/standard-built-in.pdf	marks=1@58,90,70,30	read=ok	Unsupported
+# Widths that give a code no number fail only text that shows it; a FirstChar that is no integer leaves them unusable, an
+#   integral real does not (9.6.2.1).
+redact_bytes	tests/corpus/redact/text-widths-null.pdf	marks=0@61,90,70,30	read=text	bytes=4b454550	present
+redact_bytes	tests/corpus/redact/text-widths-null.pdf	marks=1@61,90,70,30	read=ok	Unsupported
+redact_bytes	tests/corpus/redact/text-widths-first.pdf	marks=0@61,90,70,30	read=text	bytes=736563726574	absent
+redact_bytes	tests/corpus/redact/text-widths-first.pdf	marks=0@61,90,70,30	read=text	bytes=6b656570	present
+redact_bytes	tests/corpus/redact/text-widths-first.pdf	marks=1@61,90,70,30	read=ok	Unsupported
 # So is text in an embedded Type 0 font of a predefined CMap, by its code space ranges: 90ms-RKSJ-H (12.5.6.23, 9.7.5.2).
 redact_bytes	tests/corpus/redact/predefined-cmap.pdf	marks=0@15,90,50,30	read=text	bytes=8260534543	absent
 redact_bytes	tests/corpus/redact/predefined-cmap.pdf	marks=0@15,90,50,30	read=text	bytes=4b454550	present
@@ -469,11 +487,13 @@ redact_bytes	tests/corpus/redact/image-unreadable.pdf	marks=0@62,15,43,90	read=o
 redact_file	tests/corpus/redact/image-unreadable.pdf	marks=0@62,15,43,90	read=ok	Unsupported
 redact_bytes	tests/corpus/redact/image-unreadable.pdf	marks=1@10,10,100,100	read=painted	index=1	images=0 inline=0
 redact_bytes	tests/corpus/redact/pattern-text.pdf	marks=0@80,0,40,200	read=ok	Unsupported
-# So is a mesh shading painted under a mark, by sh or as a pattern, and a tiling cell that does not repeat across what it
-#   paints: clipping would leave what they paint there in the file (8.7.3.1, 8.7.4.5.5, 12.5.6.23).
+# So is a mesh shading painted under a mark, by sh or as a pattern, and a tiling pattern that paints no whole cell outside
+#   the marks, or steps 0: clipping would leave what they paint there in the file (8.7.3.1, 8.7.4.5.5, 12.5.6.23).
 redact_bytes	tests/corpus/redact/shading-mesh.pdf	marks=0@80,80,40,40	read=ok	Unsupported
 redact_bytes	tests/corpus/redact/shading-mesh.pdf	marks=1@80,80,40,40	read=ok	Unsupported
 redact_bytes	tests/corpus/redact/pattern-once.pdf	marks=0@80,80,40,40	read=ok	Unsupported
+redact_bytes	tests/corpus/redact/pattern-hidden.pdf	marks=0@0,0,150,200	read=ok	Unsupported
+redact_bytes	tests/corpus/redact/pattern-hidden.pdf	marks=1@80,80,40,40	read=ok	Unsupported
 # So is one a cell paints with, a soft mask a cell sets, and one that paints text or a stencil mask under a mark (8.7.3.1, 8.9.6.2, 11.6.5.2).
 redact_bytes	tests/corpus/redact/pattern-reached.pdf	marks=0@80,0,40,200	read=ok	Unsupported
 redact_file	tests/corpus/redact/pattern-reached.pdf	marks=0@80,0,40,200	read=ok	Unsupported

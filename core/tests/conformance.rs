@@ -20,14 +20,16 @@ use alloc::sync::Arc;
 use core::fmt::Write as _;
 use core::mem;
 use core::num::NonZero;
-use core::str::FromStr;
+use core::panic::AssertUnwindSafe;
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::collections::HashMap;
 use std::env;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write as _};
+use std::panic;
 use std::path::{Path, PathBuf};
+use std::sync::{Condvar, Mutex, PoisonError};
 use std::thread;
 
 use starlightpdf::arrange::{InsertBlankPageOptions, SplitBy, SplitOptions};
@@ -192,6 +194,12 @@ const READS: [&str; 12] = [
     "samples_sha256",
     "size",
 ];
+
+/// Signalled when a case stops running.
+static FREED: Condvar = Condvar::new();
+
+/// The positions of the cases running across the suite files' tests.
+static RUNNING: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// The repository root, against which case paths resolve.
 const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
@@ -826,7 +834,7 @@ fn created(case: &Case) -> Result<String, Failure> {
 fn keys(family: &str) -> Option<(Vec<&'static str>, &'static [&'static str])> {
     let (own, needs): (&[&str], &[&str]) = match family {
         "open" => (&[], &[]),
-        "page_count" | "catalog" | "encryption" | "version" => (&["closed"], &[]),
+        "page_count" | "catalog" | "encryption" | "version" | "close" => (&["closed"], &[]),
         "has_changes" => {
             return Some((
                 [
@@ -840,9 +848,10 @@ fn keys(family: &str) -> Option<(Vec<&'static str>, &'static [&'static str])> {
                 &[],
             ));
         }
-        "object" => (&["id", "path"], &[]),
+        "object" => (&["closed", "id", "path"], &[]),
         "stream_data" => (
             &[
+                "closed",
                 "id",
                 "decode",
                 "filter",
@@ -874,8 +883,10 @@ fn keys(family: &str) -> Option<(Vec<&'static str>, &'static [&'static str])> {
                 &["key"],
             ));
         }
-        "save" => return Some(([OPEN.as_slice(), &SAVE, &["read"]].concat(), &[])),
-        "split" => return Some(([OPEN.as_slice(), &SPLIT].concat(), &[])),
+        "save" => {
+            return Some(([OPEN.as_slice(), &SAVE, &["closed", "read"]].concat(), &[]));
+        }
+        "split" => return Some(([OPEN.as_slice(), &SPLIT, &["closed"]].concat(), &[])),
         "insert_blank_page" => return Some((vec!["page"], &[])),
         "create" => return Some((vec!["page", "saved", "version"], &[])),
         "draw_image" => {
@@ -1148,8 +1159,8 @@ fn parse_object<'tokens>(
 }
 
 /// Opens `source` with `case`'s options, performs `family`, after `saved` or `part=` on the document saved with its
-/// save options. Without rendering, a save that needs it must fail `CapabilityMissing` with the document unchanged,
-/// and gives `expected`.
+/// save options; with `closed`, a save or split closes it first. Without rendering, a save that needs it must fail
+/// `CapabilityMissing` with the document unchanged, and gives `expected`.
 fn perform(
     family: &str,
     case: &Case,
@@ -1164,6 +1175,9 @@ fn perform(
     let saving = family == "save" || has(case, "saved") || has(case, "part");
     if saving && !cfg!(feature = "rendering") && optimize::needs_rendering(&case.save) {
         return optimize::without_rendering(&document, &case.save, expected);
+    }
+    if matches!(family, "save" | "split") {
+        shut(case, &document)?;
     }
     match family {
         "save" if has(case, "read") => {
@@ -1266,10 +1280,10 @@ fn inspect(family: &str, case: &Case, document: &Document) -> Result<String, Fai
     if matches!(family, "page" | "page_id" | "boundary" | "rotation") {
         return paged(family, case, document);
     }
-    // `warnings` and `dropped_warnings` close after their reads.
+    // `warnings` and `dropped_warnings` close after their reads, `object` and `stream_data` after reaching the object.
     if matches!(
         family,
-        "page_count" | "catalog" | "version" | "has_changes" | "encryption" | "info"
+        "page_count" | "catalog" | "version" | "has_changes" | "encryption" | "info" | "close"
     ) {
         shut(case, document)?;
     }
@@ -1284,6 +1298,10 @@ fn inspect(family: &str, case: &Case, document: &Document) -> Result<String, Fai
             Ok(format!("{}.{}", version.major, version.minor))
         }
         "has_changes" => Ok(document.has_changes()?.to_string()),
+        "close" => {
+            document.close(&CloseOptions::default())?;
+            Ok(String::from("ok"))
+        }
         "object" => {
             let mut options = object(case);
             match (has(case, "id"), has(case, "path")) {
@@ -1293,6 +1311,7 @@ fn inspect(family: &str, case: &Case, document: &Document) -> Result<String, Fai
                     return Err(Failure::Case(String::from("object takes id= or path=")));
                 }
             }
+            shut(case, document)?;
             Ok(document.object(&options)?)
         }
         "stream_data" => streamed(document, case),
@@ -1412,15 +1431,19 @@ fn save_bytes(
     sink.take_bytes()
 }
 
-/// A case's integer, `[0-9]+`; `None` for anything else or out of range.
+/// A case's integer, `[0-9]+` up to 2^53 - 1, which every runner's language holds exactly; `None` for anything else or
+/// outside `T`, the type the core takes, so that no runner passes the core a value it cannot hold.
 pub(crate) fn integer<T>(text: &str) -> Option<T>
 where
-    T: FromStr,
+    T: TryFrom<u64>,
 {
     if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
-    text.parse().ok()
+    let value: u64 = text.parse().ok()?;
+    T::try_from(value)
+        .ok()
+        .filter(|_fits| value < 1_u64 << 53_u32)
 }
 
 /// A case's real, `-?([0-9]+(\.[0-9]*)?|\.[0-9]+)`; `None` for anything else.
@@ -1695,7 +1718,7 @@ fn stream_data(document: &Document, case: &Case, decode: bool) -> Result<Vec<u8>
 /// data, decoded by the library with `decode`, inflated by the runner with `inflate` (RFC 1950, RFC 1951) or
 /// LZW-decoded by it with `unlzw` (ISO 32000-2:2020, 7.4.4.2), as hex, with `sha256` its SHA-256 as hex, with
 /// `sfnt_checksums` whether its checksums balance, or with `find=` `present` or `absent` as it holds those bytes or
-/// not, with `prefix=` as it begins with them.
+/// not, with `prefix=` as it begins with them; with `closed`, closing the document after reaching the stream.
 fn streamed(document: &Document, case: &Case) -> Result<String, Failure> {
     let id = match (has(case, "id"), has(case, "path")) {
         (true, false) => case.id,
@@ -1706,6 +1729,7 @@ fn streamed(document: &Document, case: &Case) -> Result<String, Failure> {
             )));
         }
     };
+    shut(case, document)?;
     let inflate = has(case, "inflate");
     let unlzw = has(case, "unlzw");
     if has(case, "filter") {
@@ -2059,6 +2083,25 @@ fn attempt(&(ref position, line): &(String, &str)) -> Result<(), String> {
     check(operation, &args, expected).map_err(|error| format!("{position}: {error}"))
 }
 
+/// Runs `work`, the case at `position`, once fewer than `limit` cases run across the suite files' tests, which libtest
+/// runs in parallel; its panic as an error.
+fn slot<T>(limit: usize, position: &str, work: impl FnOnce() -> T) -> thread::Result<T> {
+    let mut running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
+    while running.len() >= limit {
+        running = FREED.wait(running).unwrap_or_else(PoisonError::into_inner);
+    }
+    running.push(String::from(position));
+    drop(running);
+    let done = panic::catch_unwind(AssertUnwindSafe(work));
+    let mut left = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(at) = left.iter().position(|held| held == position) {
+        drop(left.swap_remove(at));
+    }
+    drop(left);
+    FREED.notify_one();
+    done
+}
+
 /// Runs every case, or only the one at `only` (`file:line`), printing each position first;
 /// fails naming each bad case and each disagreeing pair by `file:line`.
 fn run(suites: &[(&str, &str)], only: Option<&str>) -> Result<(), String> {
@@ -2074,17 +2117,21 @@ fn run(suites: &[(&str, &str)], only: Option<&str>) -> Result<(), String> {
     }
     let mut failures = disagreements(&chosen);
     // Cases in turn across workers, a render file's taking most of the suite's time.
-    let workers = thread::available_parallelism()
-        .map_or(1, NonZero::get)
-        .min(chosen.len());
+    let cores = thread::available_parallelism().map_or(1, NonZero::get);
+    let workers = cores.min(chosen.len());
     let mut found: Vec<(usize, String)> = thread::scope(|scope| {
         // All spawned before any is joined.
         let mut handles = Vec::new();
         for worker in 0..workers {
             let mine = chosen.iter().enumerate().skip(worker).step_by(workers);
             handles.push(scope.spawn(move || {
-                mine.filter_map(|(at, pair)| attempt(pair).err().map(|why| (at, why)))
-                    .collect::<Vec<(usize, String)>>()
+                mine.filter_map(|(at, pair)| {
+                    slot(cores, &pair.0, || attempt(pair))
+                        .unwrap_or_else(|_panic| Err(format!("{}: panicked", pair.0)))
+                        .err()
+                        .map(|why| (at, why))
+                })
+                .collect::<Vec<(usize, String)>>()
             }));
         }
         handles
@@ -2092,7 +2139,7 @@ fn run(suites: &[(&str, &str)], only: Option<&str>) -> Result<(), String> {
             .flat_map(|handle| {
                 handle
                     .join()
-                    .unwrap_or_else(|_panic| vec![(0, String::from("a case panicked"))])
+                    .unwrap_or_else(|_panic| vec![(usize::MAX, String::from("a worker panicked"))])
             })
             .collect()
     });
@@ -2362,14 +2409,26 @@ fn unknown_argument_fails() -> Result<(), String> {
     rejects("open_bytes\ttests/corpus/header/version-1.7.pdf\tnope\tok\n")
 }
 
-/// A value off the case grammar fails, and an operation reading no file with `_bytes` or `_file`, where the plain
-/// case passes.
+/// A value off the case grammar fails, an integer outside the core's type among them, and an operation reading no
+/// file with `_bytes` or `_file`, where the plain case passes.
 #[test]
 fn values_off_the_grammar_fail() -> Result<(), String> {
     let pairs = [
         (
             "page_bytes\ttests/corpus/pages/pages-direct.pdf\tindex=1\tok",
             "page_bytes\ttests/corpus/pages/pages-direct.pdf\tindex=+1\tok",
+        ),
+        (
+            "page_bytes\ttests/corpus/pages/pages-direct.pdf\tindex=4294967295\tInvalidArgument",
+            "page_bytes\ttests/corpus/pages/pages-direct.pdf\tindex=4294967296\tInvalidArgument",
+        ),
+        (
+            "object_bytes\ttests/corpus/objects/objects.pdf\tid=4 65535\tnull",
+            "object_bytes\ttests/corpus/objects/objects.pdf\tid=4 65536\tnull",
+        ),
+        (
+            "open_bytes\ttests/corpus/page-count/one-page.pdf\tdecoded_limit=9007199254740991\tok",
+            "open_bytes\ttests/corpus/page-count/one-page.pdf\tdecoded_limit=9007199254740992\tok",
         ),
         (
             "insert_blank_page\t-\tpage=200x100\t0 0 200 100",

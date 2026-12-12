@@ -152,9 +152,12 @@ impl Pull for Box<dyn Pull + '_> {
 }
 
 impl Pull for Limited<'_> {
-    // Bytes passed are neither decoded nor read.
+    // Bytes passed count toward the limit, but not as work: they are neither decoded nor read.
     fn pass(&mut self, count: u64) -> Result<u64, PdfError> {
-        self.data.pass(count)
+        let passed = self.data.pass(count)?;
+        let limit = || PdfError::new(ErrorCode::LimitExceeded, self.operation);
+        self.left = self.left.checked_sub(passed).ok_or_else(limit)?;
+        Ok(passed)
     }
 
     fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {

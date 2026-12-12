@@ -256,22 +256,28 @@ async function release(made: object): Promise<void> {
 }
 
 /**
- * A cursor's items, started now, so it lists what is there now and keeps `owner` until then; its failure rejects the
- * first `next`, never unhandled. Released when the iteration ends, else when collected.
+ * A cursor's items; each iteration owns a core cursor, released when it ends, else when collected. The first takes
+ * one started now, so it lists what is there now; each later one starts its own. A start's failure rejects its
+ * iteration's first `next`, never unhandled.
  */
 function cursor<F, T>(
   owner: object,
-  started: Promise<number>,
+  start: () => Promise<number>,
   next: (handle: number) => Promise<F | null>,
   item: (found: F) => T,
 ): AsyncIterable<T> {
-  const opened = started.then(
-    (handle) => ({ held: hold({}, handle), owner }),
-    (error: unknown) => ({ error }),
-  );
+  const begin = async (): Promise<{ held: object; owner: object } | { error: unknown }> =>
+    start().then(
+      (handle) => ({ held: hold({}, handle), owner }),
+      (error: unknown) => ({ error }),
+    );
+  let first: ReturnType<typeof begin> | null = begin();
   return {
     async *[Symbol.asyncIterator](): AsyncGenerator<T> {
-      const made = await opened;
+      // Claimed before awaiting, so two iterations never share one.
+      const claimed = first ?? begin();
+      first = null;
+      const made = await claimed;
       if ("error" in made) {
         throw made.error;
       }
@@ -732,7 +738,7 @@ export class Page {
   annotations(): AsyncIterable<Annotation> {
     return cursor(
       this,
-      call("annotations", handles.get(this) ?? 0),
+      async () => call("annotations", handles.get(this) ?? 0),
       async (handle) => call("nextAnnotation", handle),
       newAnnotation,
     );
@@ -902,7 +908,7 @@ export class Document {
   split(options: SplitOptions): AsyncIterable<Document> {
     return cursor(
       this,
-      call("split", { document: handles.get(this) ?? 0, options }),
+      async () => call("split", { document: handles.get(this) ?? 0, options }),
       async (handle) => call("nextPart", handle),
       (part) => hold(new Document(), part),
     );
@@ -927,7 +933,7 @@ export class Document {
   warnings(): AsyncIterable<Deviation> {
     return cursor(
       this,
-      call("warnings", handles.get(this) ?? 0),
+      async () => call("warnings", handles.get(this) ?? 0),
       async (handle) => call("nextWarning", handle),
       (deviation) => deviation,
     );

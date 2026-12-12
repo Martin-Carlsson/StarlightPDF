@@ -144,6 +144,51 @@ test("await using closes a document: later calls on it, its pages and its cursor
   );
 });
 
+test("a cursor's iterable lists everything on each iteration, again and two at once", async () => {
+  const { api } = await installed();
+  const open = async (path: string) => api.Document.open(await api.Source.fromBytes(await corpus(path)));
+  /** Each item's value from two iterations in turn, then from two stepped alternately. */
+  const runs = async <T,>(items: AsyncIterable<T>, value: (item: T) => Promise<unknown>): Promise<unknown[][]> => {
+    const got: unknown[][] = [];
+    for (let run = 0; run < 2; run += 1) {
+      const values: unknown[] = [];
+      for await (const item of items) {
+        values.push(await value(item));
+      }
+      got.push(values);
+    }
+    const [first, second] = [items[Symbol.asyncIterator](), items[Symbol.asyncIterator]()];
+    const [a, b]: [unknown[], unknown[]] = [[], []];
+    for (;;) {
+      const [x, y] = [await first.next(), await second.next()];
+      if (x.done === true || y.done === true) {
+        deepEqual([x.done, y.done], [true, true]);
+        break;
+      }
+      a.push(await value(x.value));
+      b.push(await value(y.value));
+    }
+    return [...got, a, b];
+  };
+  const split = await open("tests/corpus/split/pages.pdf");
+  // ISO 32000-2:2020, 7.7.3: five pages in parts of two.
+  deepEqual(
+    await runs(split.split({ by: "Pages", count: 2 }), async (part) => part.pageCount()),
+    Array(4).fill([2, 2, 1]),
+  );
+  const page = await (await open("tests/corpus/redact/annotations-direct.pdf")).page({ index: 0 });
+  deepEqual(
+    await runs(page.annotations(), async (annotation) => (await annotation.info()).kind),
+    Array(4).fill(["Note", "Note", "Note"]),
+  );
+  // 7.5.2: bytes before the header.
+  const warned = await runs((await open("tests/corpus/repair/leading-bytes.pdf")).warnings(), async (deviation) =>
+    Promise.resolve(deviation.clause),
+  );
+  ok(warned[0]?.includes("ISO 32000-2:2020, 7.5.2"));
+  deepEqual(warned, Array(4).fill(warned[0]));
+});
+
 test("Source.fromBlob in Node.js, which cannot read a Blob synchronously, fails Unsupported", async () => {
   const { api } = await installed();
   const error: unknown = await api.Source.fromBlob(new Blob([(await corpus(NESTED)).slice()])).then(

@@ -2,7 +2,7 @@
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use starlightpdf::document::{Document, PageOptions};
+use starlightpdf::document::{CloseOptions, Document, PageOptions};
 use starlightpdf::images::RasterFormat;
 use starlightpdf::output::{MemorySinkOptions, Sink};
 use starlightpdf::page::Page;
@@ -18,8 +18,9 @@ use crate::{
 };
 
 /// The keys of a render besides those of open.
-const KEYS: [&str; 9] = [
+const KEYS: [&str; 10] = [
     "cancel",
+    "closed",
     "color_space",
     "fit",
     "format",
@@ -89,6 +90,8 @@ struct After {
 struct Request<'case> {
     /// `cancel` (0) or `cancel=N`: the progress calls let through before one returns false.
     cancel: Option<u64>,
+    /// `closed`: close the document right before the render, which then fails before checking the capability.
+    closed: bool,
     /// `index=`.
     index: u32,
     /// The options.
@@ -147,6 +150,7 @@ impl<'case> Request<'case> {
         match (key, value) {
             ("cancel", None) => self.cancel = Some(0),
             ("cancel", Some(text)) => self.cancel = Some(integer(text)?),
+            ("closed", None) => self.closed = true,
             ("color_space", Some(text)) => options.color_space = lookup(&COLOR_SPACES, text)?,
             ("fit", Some(text)) => options.fit = Some(integer(text)?),
             ("format", Some(text)) => options.format = lookup(&RASTERS, text)?,
@@ -225,7 +229,7 @@ pub(crate) fn call(
     let opened = made
         .and_then(|found| open(&found, &case))
         .map_err(Failure::Pdf)
-        .and_then(|document| shown(document, &case, request.index));
+        .and_then(|document| shown(document, &case, &request));
     let (document, page) = match opened {
         Ok(found) => found,
         Err(Failure::Case(why)) => return Err(format!("{operation}: {why}")),
@@ -249,7 +253,7 @@ pub(crate) fn call(
         page.render(&sink, stop, &request.options)?;
         sink.take_bytes()
     });
-    if !cfg!(feature = "rendering") {
+    if !cfg!(feature = "rendering") && !request.closed {
         return without_rendering(operation, rendered.err(), expected);
     }
     let bytes = match rendered {
@@ -272,15 +276,22 @@ pub(crate) fn call(
     Ok(parts.join(" "))
 }
 
-/// `document`, or with `part=` that part of it, and its page `index`.
-fn shown(document: Document, case: &Case, index: u32) -> Result<(Document, Page), Failure> {
+/// `document`, or with `part=` that part of it, and its page `index=`; with `closed`, closed after getting the page.
+fn shown(
+    document: Document,
+    case: &Case,
+    request: &Request<'_>,
+) -> Result<(Document, Page), Failure> {
     let chosen = match case.part {
         Some(part) => picked(&document, case, part)?,
         None => document,
     };
     let mut options = PageOptions::default();
-    options.index = index;
+    options.index = request.index;
     let page = chosen.page(&options)?;
+    if request.closed {
+        chosen.close(&CloseOptions::default())?;
+    }
     Ok((chosen, page))
 }
 

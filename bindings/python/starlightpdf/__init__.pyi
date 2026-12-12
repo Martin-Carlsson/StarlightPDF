@@ -3,6 +3,8 @@ from collections.abc import Callable
 from types import TracebackType
 from typing import Literal, Never, Self, TypeAlias, final
 
+from typing_extensions import override
+
 __all__ = [
     "Annotation",
     "AnnotationInfo",
@@ -188,6 +190,10 @@ class ResourcePolicy:
 
 @final
 class ObjectId:
+    @override
+    def __eq__(self, other: object, /) -> bool: ...
+    @override
+    def __hash__(self) -> int: ...
     def __new__(cls, number: int, generation: int) -> Self: ...
     @property
     def number(self) -> int: ...
@@ -196,6 +202,8 @@ class ObjectId:
 
 @final
 class Rect:
+    @override
+    def __eq__(self, other: object, /) -> bool: ...
     @property
     def x(self) -> float: ...
     @property
@@ -207,6 +215,8 @@ class Rect:
 
 @final
 class AnnotationInfo:
+    @override
+    def __eq__(self, other: object, /) -> bool: ...
     @property
     def color(self) -> str: ...
     @property
@@ -285,6 +295,8 @@ class Page:
 
 @final
 class Encryption:
+    @override
+    def __eq__(self, other: object, /) -> bool: ...
     @property
     def cipher(self) -> _Cipher: ...
     @property
@@ -294,6 +306,10 @@ class Encryption:
 
 @final
 class Deviation:
+    @override
+    def __eq__(self, other: object, /) -> bool: ...
+    @override
+    def __hash__(self) -> int: ...
     @property
     def clause(self) -> str: ...
     @property
@@ -312,6 +328,10 @@ class Deviations:
 
 @final
 class InfoDictionary:
+    @override
+    def __eq__(self, other: object, /) -> bool: ...
+    @override
+    def __hash__(self) -> int: ...
     @property
     def author(self) -> str: ...
     @property
@@ -331,6 +351,8 @@ class InfoDictionary:
 
 @final
 class SaveReport:
+    @override
+    def __eq__(self, other: object, /) -> bool: ...
     @property
     def broken_signatures(self) -> list[str]: ...
     @property

@@ -34,6 +34,13 @@ test("the conformance runner reports as the other runners do", async (context) =
       `page_file\t${missing}\tindex=-1\tIo`,
       `page_count_file\t${missing}\tsaved\trecipients=abc\tIo`,
       `redact_file\t${missing}\tpages=0,,1\tread=ok\tIo`,
+      // Past the core's u32, u16 and u64 within 2^53 - 1; at their ends they pass.
+      `page_file\t${missing}\tindex=4294967296\tIo`,
+      `object_file\t${missing}\tid=4 65536\tIo`,
+      `open_file\t${missing}\tdecoded_limit=9007199254740992\tIo`,
+      `page_file\t${missing}\tindex=4294967295\tIo`,
+      `object_file\t${missing}\tid=4 65535\tIo`,
+      `open_file\t${missing}\tdecoded_limit=9007199254740991\tIo`,
       "",
     ].join("\n");
     deepEqual(await check(["s.tsv", cases]), [
@@ -41,6 +48,9 @@ test("the conformance runner reports as the other runners do", async (context) =
       "s.tsv:2: page_file: bad argument 'index=-1'",
       "s.tsv:3: page_count_file: bad argument 'recipients=abc'",
       "s.tsv:4: redact_file: bad argument 'pages=0,,1'",
+      "s.tsv:5: page_file: bad argument 'index=4294967296'",
+      "s.tsv:6: object_file: bad argument 'id=4 65536'",
+      "s.tsv:7: open_file: bad argument 'decoded_limit=9007199254740992'",
     ]);
   });
   // Rust's {:.4} and Python's :.4f round an exact tie to even.

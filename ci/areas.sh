@@ -135,13 +135,17 @@ while IFS= read -r path || [ -n "${path}" ]; do
       select_areas core memory memory-pages javascript javascript-main-thread javascript-node javascript-worker python
       ;;
     fuzz/*) select_fuzz ;;
-    */*) ;;
+    # Need no area but those above.
+    .architecture-decisions/* | .claude/* | .claude-plugin/* | .github/* | assets/* | .gitattributes | .gitignore | \
+      .mcp.json | favicon.ico) ;;
+    # Unknown: every area.
+    */*) select_every ;;
     *.toml)
       select_areas core memory memory-pages javascript javascript-main-thread javascript-node javascript-worker python \
         website
       select_fuzz
       ;;
-    *) ;;
+    *) select_every ;;
   esac
 done
 awk '!/^#/ && NF { print $1, $2 }' ci/fuzz-areas.txt >"${tmp}/sets"

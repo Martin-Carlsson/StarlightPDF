@@ -28,6 +28,37 @@ if ! awk '!/^#/ && NF && !/^[^ ]+ [^ :]+(:[1-9][0-9]*\/[1-9][0-9]*)?( [^ ]+ [0-9
   echo "${table}: each row is AREA SEEDS[:K/N] then TARGET MUTATIONS pairs, one space apart" >&2
   exit 1
 fi
+# A seed set's shards for a target, 1/1 unsharded, are K = 1 to N, each once.
+if ! awk '!/^#/ && NF {
+    set = $2
+    k = 1
+    n = 1
+    if (set ~ /:/) {
+      n = set
+      sub(/^.*\//, "", n)
+      k = set
+      sub(/^.*:/, "", k)
+      sub(/\/.*$/, "", k)
+      sub(/:.*$/, "", set)
+    }
+    for (i = 3; i < NF; i += 2) {
+      key = set " " $i
+      if ((key in of) && of[key] != n + 0) bad = 1
+      of[key] = n + 0
+      rows[key]++
+      seen[key, k + 0]++
+    }
+  }
+  END {
+    for (key in of) {
+      if (rows[key] != of[key]) bad = 1
+      for (k = 1; k <= of[key]; k++) if (seen[key, k] != 1) bad = 1
+    }
+    exit bad
+  }' "${table}"; then
+  echo "${table}: name shards 1/N to N/N of a seed set and target once each" >&2
+  exit 1
+fi
 # "seeds target mutations" per run of the area.
 awk -v a="${area}" '$1 == a { for (i = 3; i < NF; i += 2) print $2, $i, $(i + 1) }' "${table}" >"${tmp}/runs"
 if ! [ -s "${tmp}/runs" ]; then
@@ -43,10 +74,21 @@ if ! git rev-parse -q --verify "${base}^{commit}" >/dev/null; then
 fi
 git ls-tree -r "${base}" -- tests/corpus >"${tmp}/tree"
 awk '{ print $3 }' "${tmp}/tree" >"${tmp}/main"
-# libFuzzer's seed, from the commit: each explores new inputs, and a run reproduces from its commit; 0 picks at random.
-seed=$(git rev-parse HEAD)
-seed=$((0x$(printf '%.7s' "${seed}")))
+# libFuzzer's seed, SEED or from the commit: each explores new inputs, and a run reproduces from its commit and seed;
+# 0 picks at random.
+head=$(git rev-parse HEAD)
+seed=$((0x$(printf '%.7s' "${head}")))
 if [ "${seed}" = 0 ]; then seed=1; fi
+if [ -n "${SEED:-}" ]; then
+  case ${SEED} in
+    0* | *[!0-9]*) ;;
+    *) [ "${#SEED}" -gt 9 ] || seed=${SEED} ;;
+  esac
+  if [ "${seed}" != "${SEED}" ]; then
+    echo "SEED: give libFuzzer's seed, 1 to 999999999" >&2
+    exit 2
+  fi
+fi
 
 # Copies seed set $1, as ci/fuzz-areas.txt describes, to directory $2.
 copy_seeds() {
@@ -131,6 +173,7 @@ while read -r set target mutations; do
   fi
   [ ! -s "${tmp}/new" ] || replay "${target}" "${tmp}/new"
   mkdir -p "${tmp}/found-${target}"
+  echo "${target}: HEAD ${head} SEED=${seed}"
   # libFuzzer counts the seeds as runs.
   runs=$(($(wc -l <"${tmp}/files") + mutations))
   ran=0
@@ -147,6 +190,17 @@ while read -r set target mutations; do
   fi
   if [ "${ran}" != 0 ]; then
     cat "${tmp}/run" >&2
+    # The input that failed, up to 1 MiB, past every seed's size, to rebuild from the log.
+    crash=$(sed -n 's/.*Test unit written to //p' "${tmp}/run" | tail -n 1)
+    if [ -f "${crash}" ]; then
+      size=$(wc -c <"${crash}")
+      if [ "${size}" -le 1048576 ]; then
+        echo "${target}: ${crash##*/} as base64:" >&2
+        base64 <"${crash}" >&2
+      else
+        echo "${target}: ${crash##*/} is past 1 MiB to print" >&2
+      fi
+    fi
     exit 1
   fi
   grep -E -- '-runs=|INITED|^Done ' "${tmp}/run"

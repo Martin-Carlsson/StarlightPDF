@@ -74,6 +74,8 @@ pub(super) struct Released {
     lists: Ids,
     /// They, soft mask groups included.
     objects: Keys,
+    /// What the marks' overlays reach.
+    overlaid: Ids,
     /// The redacted pages.
     pages: Ids,
     /// The content with resources of its own already read.
@@ -162,6 +164,33 @@ impl Released {
             }
         }
         Ok(named)
+    }
+
+    /// Adds what the mark overlay `id` reaches (12.5.6.23).
+    pub(super) fn overlay(&mut self, job: &Job<'_>, id: ObjectId) -> Result<(), PdfError> {
+        let (objects, overlay) = (job.objects, &*job.overlay);
+        let mut next = vec![Object::Reference(id)];
+        while let Some(value) = next.pop() {
+            job.spend(1)?;
+            match value {
+                Object::Reference(found) => {
+                    if self.overlaid.insert(held(found)) {
+                        next.push(overlay.resolve(objects, found)?);
+                    }
+                }
+                Object::Array(items) => next.extend(items),
+                Object::Dictionary(pairs) | Object::Stream(pairs, _) => {
+                    next.extend(pairs.into_iter().map(|pair| pair.1));
+                }
+                Object::Boolean(_)
+                | Object::Integer(_)
+                | Object::Name(_)
+                | Object::Null
+                | Object::Real(_)
+                | Object::String(_) => {}
+            }
+        }
+        Ok(())
     }
 
     /// Reads what `resources`, at `place`, names that runs content: where it has resources of its
@@ -346,13 +375,22 @@ impl Released {
     /// Stages as null the objects that no page, template page, appearance or icon of an
     /// annotation kept or content with resources of its own draws, removes such property lists
     /// from what holds them directly and their words from the others, reading each page once; all
-    /// are drawn where the templates cannot be read (7.3.10, 7.7.4, 12.5.5).
+    /// are drawn where the templates cannot be read. Fails [`crate::ErrorCode::Unsupported`]
+    /// where a mark's overlay reaches one (7.3.10, 7.7.4, 12.5.5, 12.5.6.23).
     pub(super) fn release(
         mut self,
         run: &mut Run<'_, '_>,
         stage: &mut Stage,
     ) -> Result<(), PdfError> {
         let job = run.job;
+        // An overlay would draw what a mark removed.
+        if self
+            .objects
+            .iter()
+            .any(|found| found.1.is_none() && self.overlaid.contains(&found.0))
+        {
+            return Err(job.unsupported());
+        }
         let (objects, overlay) = (job.objects, &*job.overlay);
         let damaged = job.damaged.get();
         let wanted = mem::take(&mut self.objects);

@@ -54,20 +54,30 @@ def encrypt(data: bytes, key: int) -> bytes:
     return bytes(out)
 
 
-def program() -> bytes:
-    """Return the font file of SLTest, whose glyph A is a square."""
+def program(
+    *,
+    encoding: bytes = b"StandardEncoding",
+    glyph: str = "A",
+    advance: bytes = b"\xfa\x7c",
+) -> bytes:
+    """Return the font file of SLTest, whose glyph `glyph` is a square.
+
+    Its advance is `advance`, a charstring number (Adobe Type 1 Font Format 6.2).
+    """
     clear = (
         b"%!PS-AdobeFont-1.0: SLTest 001\n12 dict begin\n/FontName /SLTest def\n"
         b"/PaintType 0 def\n/FontType 1 def\n"
         b"/FontMatrix [0.001 0 0 0.001 0 0] readonly def\n"
-        b"/Encoding StandardEncoding def\n/FontBBox {0 0 1000 1000} readonly def\n"
+        b"/Encoding " + encoding + b" def\n/FontBBox {0 0 1000 1000} readonly def\n"
         b"currentdict end\ncurrentfile eexec\n"
     )
     # Four zero bytes, then: 0 1000 hsbw endchar.
     notdef = encrypt(b"\0\0\0\0\x8b\xfa\x7c\x0d\x0e", 4330)
-    # 100 1000 hsbw 0 vmoveto 800 hlineto 800 vlineto -800 hlineto closepath endchar
+    # 100 advance hsbw 0 vmoveto 800 hlineto 800 vlineto -800 hlineto closepath endchar
     square = encrypt(
-        b"\0\0\0\0\xef\xfa\x7c\x0d\x8b\x04\xf9\xb4\x06\xf9\xb4\x07\xfd\xb4\x06\x09\x0e",
+        b"\0\0\0\0\xef"
+        + advance
+        + b"\x0d\x8b\x04\xf9\xb4\x06\xf9\xb4\x07\xfd\xb4\x06\x09\x0e",
         4330,
     )
     private = (
@@ -78,7 +88,7 @@ def program() -> bytes:
         b"/lenIV 4 def\n2 index /CharStrings 2 dict dup begin\n"
         + f"/.notdef {len(notdef)} RD ".encode()
         + notdef
-        + f" ND\n/A {len(square)} RD ".encode()
+        + f" ND\n/{glyph} {len(square)} RD ".encode()
         + square
         + b" ND\nend\nend\nreadonly put\nnoaccess put\n"
         b"dup/FontName get exch definefont pop\nmark currentfile closefile\n"
@@ -180,6 +190,39 @@ SANS = (
     "/ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 >>"
 )
 GLYPH = content(b"1000 0 0 0 1000 1000 d1 100 100 800 800 re f")
+# Two pages, objects 3 and 4, of contents 5 and 6.
+PAIR = "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>"
+UPPER = f"/Encoding << /Differences [65{' /A' * 26}] >>"
+LOWER = f"/Encoding << /Differences [97{' /A' * 26}] >>"
+THOUSANDS = " ".join(["1000"] * 91)
+
+
+def described(name: str, file: int) -> str:
+    """Return the descriptor of the Type 1 font `name`, its program object `file`."""
+    return (
+        f"<< /Type /FontDescriptor /FontName /{name} /Flags 32 /FontBBox [0 0 1000 "
+        "1000] /ItalicAngle 0 /Ascent 800 /Descent 0 /CapHeight 800 /StemV 80 "
+        f"/FontFile {file} 0 R >>"
+    )
+
+
+def shown(text: bytes, font: bytes = b"F") -> bytes:
+    """Return content showing `text` in `font` at 10 points from 20, 100."""
+    return b"0 0 0 rg BT /%b 10 Tf 20 100 Td (%b) Tj ET" % (font, text)
+
+
+def pair(resources: str, first: bytes, second: bytes) -> list[str | bytes]:
+    """Return objects 1 to 6: pages of `resources` and contents `first`, `second`."""
+    return [
+        CATALOG,
+        PAIR,
+        page(f"/Resources << {resources} >> /Contents 5 0 R"),
+        page(f"/Resources << {resources} >> /Contents 6 0 R"),
+        content(first),
+        content(second),
+    ]
+
+
 # 20 by 20 redaction marks, 14 wide, on a 320 by 320 page.
 GRID = " ".join(
     f"<< /Type /Annot /Subtype /Redact /Rect [{x} {y} {x + 14} {y + 14}] >>"
@@ -791,6 +834,26 @@ FILES: dict[str, list[str | bytes]] = {
             b"0 0 1 rg 0 0 100 50 re f",
         ),
     ],
+    "redact/mark-overlay-original.pdf": [
+        CATALOG,
+        TREE,
+        page(
+            "/Resources << /XObject << /Fm 6 0 R >> >> /Contents 4 0 R /Annots [5 0 R]"
+        ),
+        content(b"/Fm Do"),
+        "<< /Type /Annot /Subtype /Redact /Rect [10 90 120 120] /RO 6 0 R /P 3 0 R >>",
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources << "
+                "/Font << /F 7 0 R >> >> "
+            ),
+            (
+                b"0 g BT /F 10 Tf 20 100 Td (OVERLAIDSECRET) Tj ET "
+                b"0 0 1 rg 150 150 20 20 re f"
+            ),
+        ),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ],
     "redact/mark-quads-flat.pdf": [
         CATALOG,
         TREE,
@@ -1108,6 +1171,24 @@ FILES: dict[str, list[str | bytes]] = {
             b"0 0 0 rg 20 20 160 160 re f % SECRET",
         ),
     ],
+    "redact/pattern-hidden.pdf": [
+        CATALOG,
+        PAIR,
+        page("/Resources << /Pattern << /P 7 0 R >> >> /Contents 5 0 R"),
+        page("/Resources << /Pattern << /P 8 0 R >> >> /Contents 6 0 R"),
+        content(b"/Pattern cs /P scn 0 0 200 200 re f"),
+        content(b"/Pattern cs /P scn 0 0 200 200 re f"),
+        *[
+            stream(
+                (
+                    "<< /Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 "
+                    f"/BBox [0 0 100 100] /XStep {step} /YStep 100 /Resources << >> "
+                ),
+                b"0 0 0 rg 10 10 30 80 re f % SECRET",
+            )
+            for step in (100, 0)
+        ],
+    ],
     "redact/pattern-reached.pdf": [
         CATALOG,
         "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R] /Count 4 >>",
@@ -1271,7 +1352,9 @@ FILES: dict[str, list[str | bytes]] = {
                 "/App << /LastModified (D:20260101000000Z) /Private (FORMPIECESECRET) "
                 ">> >> /Metadata 10 0 R /AF [<< /Type /Filespec /F (FORMAFSECRET) >>] "
                 "/OPI << /2.0 << /Type /OPI /Version 2.0 /F (FORMOPISECRET) /Inks "
-                "/full_color >> >> "
+                "/full_color >> >> /Ref << /F << /Type /Filespec /F (FORMREFSECRET) "
+                ">> /Page 0 >> /PtData << /Type /PtData /Subtype /Cloud /Names [/LAT] "
+                "/XPTS [[(FORMPTSECRET)]] >> "
             ),
             b"0 0 1 rg 20 60 160 20 re f",
         ),
@@ -1926,6 +2009,21 @@ FILES: dict[str, list[str | bytes]] = {
             f"/LastChar 122 /Widths [{' '.join(['1000'] * 91)}] >>"
         ),
     ],
+    "redact/standard-built-in.pdf": [
+        *pair("/Font << /F 7 0 R >>", shown(b"KEEPSECRET"), shown(b"KEEPXTEXT")),
+        (
+            "<< /Type /Font /Subtype /Type1 /BaseFont /ABCDEF+Helvetica "
+            "/FontDescriptor 8 0 R >>"
+        ),
+        described("ABCDEF+Helvetica", 9),
+        program(
+            encoding=b"256 array 0 1 255 {1 index exch /.notdef put} for "
+            + b"".join(b"dup %d /W put " % code for code in b"CEKPRST")
+            + b"readonly",
+            glyph="W",
+            advance=b"\xfa\x44",
+        ),
+    ],
     "redact/structure-copied.pdf": [
         (
             "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R /MarkInfo << "
@@ -2152,6 +2250,33 @@ FILES: dict[str, list[str | bytes]] = {
         content(b"0 0 0 RG 8 w BT /F 20 Tf 1 Tr 62 100 Td (STROKEPARTLY) Tj ET"),
         *SLTEST,
     ],
+    "redact/text-type3-nested.pdf": [
+        CATALOG,
+        TREE,
+        (
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 200] /Resources << /Font "
+            "<< /FA 5 0 R /GB 6 0 R >> /XObject << /X 9 0 R >> >> /Contents 4 0 R >>"
+        ),
+        content(
+            b"0 g BT /GB 10 Tf 20 150 Td (A) Tj ET BT /FA 10 Tf 20 100 Td (SECRET) "
+            b"Tj ET"
+        ),
+        type3(32, 122, 7).replace(
+            "/Resources << >>",
+            "/Resources << /Font << /GB 6 0 R >> /XObject << /X 10 0 R >> >>",
+        ),
+        type3(32, 122, 8).replace(" /Resources << >>", ""),
+        content(b"1000 0 d0 BT /GB 1000 Tf (A) Tj ET"),
+        content(b"1000 0 d0 /X Do"),
+        stream(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 1000 1000] ",
+            b"100 100 800 800 re f",
+        ),
+        stream(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 20000 1000] ",
+            b"0 0 20000 1000 re f",
+        ),
+    ],
     "redact/text-type3-procedure.pdf": [
         CATALOG,
         (
@@ -2259,6 +2384,33 @@ FILES: dict[str, list[str | bytes]] = {
             f"/Differences [65{' /A' * 26}] >> /FontDescriptor 6 0 R >>"
         ),
         *SLTEST[1:],
+    ],
+    "redact/text-widths-first.pdf": [
+        *pair(
+            "/Font << /F 7 0 R /G 8 0 R >>",
+            shown(b"keepsecret"),
+            shown(b"KEEPTEXT", b"G"),
+        ),
+        (
+            "<< /Type /Font /Subtype /Type1 /BaseFont /SLTest /FirstChar 32.0 "
+            f"/LastChar 122 /Widths [{THOUSANDS}] {LOWER} /FontDescriptor 9 0 R >>"
+        ),
+        (
+            "<< /Type /Font /Subtype /Type1 /BaseFont /SLTest /LastChar 122 "
+            f"/Widths [{THOUSANDS}] {UPPER} /FontDescriptor 9 0 R >>"
+        ),
+        described("SLTest", 10),
+        program(),
+    ],
+    "redact/text-widths-null.pdf": [
+        *pair("/Font << /F 7 0 R >>", shown(b"KEEPSECRET"), shown(b"KEEPZTEXT")),
+        (
+            "<< /Type /Font /Subtype /Type1 /BaseFont /SLTest /FirstChar 32 /LastChar "
+            f"122 /Widths [{' '.join(['1000'] * 58)} null {' '.join(['1000'] * 32)}] "
+            f"{UPPER} /FontDescriptor 8 0 R >>"
+        ),
+        described("SLTest", 9),
+        program(),
     ],
     "redact/text-widths-malformed.pdf": [
         CATALOG,

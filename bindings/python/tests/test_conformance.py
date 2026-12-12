@@ -102,6 +102,9 @@ PERMISSIONS = {
 STANDARDS = {"PdfA2B"}
 USAGES = {"Display", "Print"}
 INTEGER = re.compile("[0-9]+")
+# The largest values of the core's u8, u16 and u32, and of an integer every
+# runner's language holds exactly.
+U8, U16, U32, SAFE = 0xFF, 0xFFFF, 0xFFFF_FFFF, 2**53 - 1
 REAL = re.compile(r"-?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)")
 # What a whole sfnt font adds to with head's checkSumAdjustment (ISO/IEC 14496-22).
 SFNT_WHOLE = 0xB1B0AFBA
@@ -144,6 +147,7 @@ DRAW = {
 }
 RENDER = {
     "cancel",
+    "closed",
     "color_space",
     "fit",
     "format",
@@ -194,18 +198,22 @@ def header_version(path: str) -> str:
 
 def object_id(given: dict[str, str]) -> starlightpdf.ObjectId:
     """Name the object `id=` gives."""
-    number, generation = pair(given["id"], " ")
+    number, generation = pair(given["id"], " ", (U32, U16))
     return starlightpdf.ObjectId(number=number, generation=generation)
 
 
-def read_object(document: starlightpdf.Document, given: dict[str, str]) -> str:
-    """Read the object `id=` names or `path=` reaches."""
+def read_object(
+    document: starlightpdf.Document, given: dict[str, str], close: Close
+) -> str:
+    """Read the object `id=` names or `path=` reaches, after `close`."""
     if ("id" in given) == ("path" in given):
         msg = "object takes id= or path="
         raise ValueError(msg)
-    if "id" in given:
-        return document.object(object_id(given))
-    return document.object(as_id(reached(document, given["path"])))
+    found = (
+        object_id(given) if "id" in given else as_id(reached(document, given["path"]))
+    )
+    close()
+    return document.object(found)
 
 
 def reached(document: starlightpdf.Document, path: str) -> Ref:
@@ -445,8 +453,10 @@ def sfnt_checksums(font: bytes) -> str:
     return f"unbalanced {' '.join(wrong)}" if wrong else "balanced"
 
 
-def streamed(document: starlightpdf.Document, given: dict[str, str]) -> str:
-    """Read the stream `id=` names or `path=` reaches.
+def streamed(
+    document: starlightpdf.Document, given: dict[str, str], close: Close
+) -> str:
+    """Read the stream `id=` names or `path=` reaches, after `close`.
 
     Its `Filter` names with `filter`; else its stored data, decoded by the library
     with `decode`, inflated by the runner with `inflate` (RFC 1950, RFC 1951) or
@@ -456,6 +466,7 @@ def streamed(document: starlightpdf.Document, given: dict[str, str]) -> str:
     with `prefix=` as it begins with them.
     """
     found = stream_target(document, given)
+    close()
     ways = {"decode", "inflate", "unlzw"} & given.keys()
     if "filter" in given:
         if ways or {"find", "prefix", "sfnt_checksums", "sha256"} & given.keys():
@@ -542,6 +553,12 @@ def closing(
     return closed
 
 
+def close_twice(document: starlightpdf.Document) -> str:
+    """Close `document`, maybe closed already."""
+    document.close()
+    return "ok"
+
+
 def catalog(document: starlightpdf.Document) -> str:
     """Give the catalog's object number and generation."""
     found = document.catalog
@@ -578,13 +595,11 @@ READS: dict[
         set(),
         closing(lambda document: "true" if document.has_changes else "false"),
     ),
-    "object": (
-        {"id", "path"},
-        set(),
-        lambda document, given, _close: read_object(document, given),
-    ),
+    "close": ({"closed"}, set(), closing(close_twice)),
+    "object": ({"closed", "id", "path"}, set(), read_object),
     "stream_data": (
         {
+            "closed",
             "id",
             "decode",
             "filter",
@@ -597,7 +612,7 @@ READS: dict[
             "unlzw",
         },
         set(),
-        lambda document, given, _close: streamed(document, given),
+        streamed,
     ),
     "image": ({"index", "name", "path", "read"}, {"read"}, read_image),
     "page": ({"closed", "index"}, {"index"}, read_page),
@@ -611,9 +626,13 @@ READS: dict[
 }
 
 
-def integer(text: str) -> int:
-    """Read the case value `text`, `[0-9]+`."""
-    if not INTEGER.fullmatch(text):
+def integer(text: str, most: int = SAFE) -> int:
+    """Read the case value `text`, `[0-9]+` up to `most`.
+
+    `most` is the largest the core's type for it holds, so that no runner passes
+    the core a value it cannot hold.
+    """
+    if not INTEGER.fullmatch(text) or int(text) > most:
         msg = f"bad integer {text!r}"
         raise ValueError(msg)
     return int(text)
@@ -639,9 +658,9 @@ def pieces(text: str, separator: str, *, empty: bool) -> list[str]:
     return found
 
 
-def integers(text: str, *, empty: bool = True) -> list[int]:
-    """Read the comma-separated integers of `text`."""
-    return [integer(item) for item in pieces(text, ",", empty=empty)]
+def integers(text: str, *, empty: bool = True, most: int = SAFE) -> list[int]:
+    """Read the comma-separated integers of `text`, each up to `most`."""
+    return [integer(item, most) for item in pieces(text, ",", empty=empty)]
 
 
 def reals(text: str) -> list[float]:
@@ -674,13 +693,13 @@ def hex_bytes(text: str, *, empty: bool = False) -> bytes:
     return bytes.fromhex(text)
 
 
-def pair(text: str, separator: str) -> tuple[int, int]:
-    """Read the two integers of `text` around `separator`."""
+def pair(text: str, separator: str, most: tuple[int, int]) -> tuple[int, int]:
+    """Read the two integers of `text` around `separator`, up to `most`."""
     first, *rest = text.split(separator)
     if len(rest) != 1:
         msg = f"bad pair {text!r}"
         raise ValueError(msg)
-    return integer(first), integer(rest[0])
+    return integer(first, most[0]), integer(rest[0], most[1])
 
 
 class Sheet(TypedDict, total=False):
@@ -702,7 +721,7 @@ def sheet(text: str) -> Sheet:
     if size:
         found["width"], found["height"] = real_number(width), real_number(height)
     if at:
-        found["index"] = integer(index)
+        found["index"] = integer(index, U32)
     return found
 
 
@@ -717,37 +736,37 @@ VALUES: dict[str, Callable[[str], object]] = {
     "delete": functools.partial(integers, empty=False),
     "except": lambda text: [places(item) for item in pieces(text, ";", empty=False)],
     "find": hex_bytes,
-    "id": lambda text: pair(text, " "),
+    "id": lambda text: pair(text, " ", (U32, U16)),
     "key": one_of(set(INFO)),
     "marks": lambda text: [mark(item) for item in pieces(text, ";", empty=False)],
     "mode": one_of(MODES),
     "optimizations": all_of(OPTIMIZATIONS),
     "page": sheet,
-    "pages": integers,
+    "pages": functools.partial(integers, most=U32),
     "prefix": hex_bytes,
     "quads": reals,
     "recipients": functools.partial(hex_bytes, empty=True),
     "restrictions": all_of(PERMISSIONS),
     "standards": all_of(STANDARDS),
-    "starts": integers,
+    "starts": functools.partial(integers, most=U32),
     "usage": one_of(USAGES),
-    "version": lambda text: pair(text, "."),
+    "version": lambda text: pair(text, ".", (U8, U8)),
+    **dict.fromkeys(("decoded_limit", "do", "object_limit"), integer),
+    **dict.fromkeys(("image_quality", "quality"), functools.partial(integer, most=U8)),
     **dict.fromkeys(
         (
             "count",
-            *LIMITS,
-            "do",
+            "depth_limit",
             "draws",
             "fit",
             "frame",
-            "image_quality",
             "image_resolution",
             "index",
             "part",
-            "quality",
             "resolution",
+            "warning_limit",
         ),
-        integer,
+        functools.partial(integer, most=U32),
     ),
     **dict.fromkeys(
         ("height", "opacity", "page_height", "page_width", "width", "x", "y"),
@@ -893,7 +912,7 @@ SAVE_VALUES: dict[str, Callable[[str], object]] = {
     "restrictions": listed,
     "standards": listed,
     "user_password": str,
-    "version": lambda text: pair(text, "."),
+    "version": lambda text: pair(text, ".", (U8, U8)),
 }
 
 
@@ -983,27 +1002,34 @@ def picked(
     return part
 
 
+def family_given(family: str, options: list[str]) -> dict[str, str]:
+    """Return the keys and values of `options` that `family` takes."""
+    if family == "save":
+        reads = {"read": one_of({"layout", "size", "warnings"})}
+        return parse(options, OPEN | SAVE | {"closed", "read"}, set(), reads)
+    if family == "split":
+        return parse(options, OPEN | SPLIT | {"closed"}, set())
+    takes, needs, _ = READS[family]
+    reads = {"read": one_of(IMAGE_READS)}
+    given = parse(
+        options, OPEN | takes | {"saved", "part"} | SAVE | SPLIT, needs, reads
+    )
+    combine(given)
+    return given
+
+
 def perform(family: str, kind: str, args: list[str], expected: str = "") -> str:
     """Open the path first in `args` with the options after it; read as `family`.
 
     A save's `read=size` and `read=warnings` compare as `expected` says.
     """
     path, *options = args
-    if family == "save":
-        reads = {"read": one_of({"layout", "size", "warnings"})}
-        given = parse(options, OPEN | SAVE | {"read"}, set(), reads)
-    elif family == "split":
-        given = parse(options, OPEN | SPLIT, set())
-    else:
-        takes, needs, _ = READS[family]
-        reads = {"read": one_of(IMAGE_READS)}
-        given = parse(
-            options, OPEN | takes | {"saved", "part"} | SAVE | SPLIT, needs, reads
-        )
-        combine(given)
+    given = family_given(family, options)
     made = source(kind, path)
     document = open_document(made, given)
     set_info(document, given)
+    if family in {"save", "split"} and "closed" in given:
+        document.close()
     if family == "save" and "read" in given:
         return save_read(document, given, expected, made)
     if family == "save":
@@ -1299,7 +1325,10 @@ def matched(image: decode.Image, token: str) -> str:
 
 
 def render(kind: str, args: list[str], expected: str) -> str:
-    """Render the page as `args` say; its size and the pixels `expected` names."""
+    """Render the page as `args` say; its size and the pixels `expected` names.
+
+    With `closed`, the document closes after getting the page.
+    """
     path, *options = args
     if "saved" in options:
         return compared(source(kind, path), options, expected)
@@ -1308,7 +1337,7 @@ def render(kind: str, args: list[str], expected: str) -> str:
     if not all(re.fullmatch("[0-9]+", count) for count in counts):
         msg = f"bad cancel {counts!r}"
         raise ValueError(msg)
-    allowed = [int(count) for count in counts]
+    allowed = [integer(count) for count in counts]
     named = ["cancel" if arg.startswith("cancel=") else arg for arg in options]
     values = {"format": one_of(RASTERS), "read": one_of({"warnings"})}
     given = parse(named, OPEN | RENDER | {"part"} | SPLIT, set(), values)
@@ -1325,6 +1354,8 @@ def render(kind: str, args: list[str], expected: str) -> str:
     if "part" in given:
         document = picked(document, given)
     shown = document.page(index=integer(given.get("index", "0")))
+    if "closed" in given:
+        document.close()
     sink = starlightpdf.Sink.in_memory()
     stop = after(allowed[0] if allowed else 0) if "cancel" in given else None
     shown.render(sink, stop, **chosen)
@@ -1460,7 +1491,7 @@ def created(args: list[str]) -> str:
     """
     found, given = sheets(args, {"saved", "version"})
     document = (
-        starlightpdf.Document.create(version=pair(given["version"], "."))
+        starlightpdf.Document.create(version=pair(given["version"], ".", (U8, U8)))
         if "version" in given
         else starlightpdf.Document.create()
     )
@@ -1846,9 +1877,10 @@ def drawn(args: list[str]) -> str:
     return image_read(reopen(twice(document, {}), given), index, given["read"])
 
 
-ANNOTATE = {"color", "delete", "height", "index", "kind", "quads", "saved"}
+ANNOTATE = {"closed", "color", "delete", "height", "index", "kind", "quads", "saved"}
 ANNOTATE |= {"width", "x", "y"}
-REDACT = {"bytes", "cancel", "do", "except", "index", "marks", "mode", "pages", "read"}
+REDACT = {"bytes", "cancel", "closed", "do", "except", "index", "marks", "mode"}
+REDACT |= {"pages", "read"}
 # Each read= of redact, and whether it takes index=.
 REDACT_READS = {
     "annotations": True,
@@ -1949,7 +1981,7 @@ def mark(text: str) -> tuple[int, list[float], str]:
     if len(colour) > 1 or (colour and not COLOUR.fullmatch(colour[0])):
         msg = f"bad mark {text!r}"
         raise ValueError(msg)
-    return integer(page_index), places(place), f"#{colour[0]}" if colour else ""
+    return integer(page_index, U32), places(place), f"#{colour[0]}" if colour else ""
 
 
 def joined(values: list[float]) -> str:
@@ -2013,7 +2045,10 @@ MARK_VALUES: dict[str, Callable[[str], object]] = {
 
 
 def annotate(kind: str, args: list[str]) -> str:
-    """Add and delete as `args` say, saving if `saved`; page `index=`'s annotations."""
+    """Add and delete as `args` say, saving if `saved`; page `index=`'s annotations.
+
+    With `closed`, the document closes after getting the page.
+    """
     path, *options = args
     given = parse(options, OPEN | ANNOTATE, {"index"})
     adding = {"x", "y", "width", "height", "quads", "color"} & given.keys()
@@ -2023,6 +2058,8 @@ def annotate(kind: str, args: list[str]) -> str:
     document = open_document(source(kind, path), given)
     index = integer(given["index"])
     shown = document.page(index=index)
+    if "closed" in given:
+        document.close()
     if "kind" in given:
         marking = cast("MarkOptions", chosen(given, MARK_VALUES))
         shown.add_annotation(None, kind="Redact", **marking)
@@ -2474,7 +2511,10 @@ def redact_read(applied: Applied, given: dict[str, str], expected: str) -> str:
 
 
 def redact(kind: str, args: list[str], expected: str) -> str:
-    """Add the marks, apply them, save, reopen and read; or the code of a failure."""
+    """Add the marks, apply them, save, reopen and read; or the code of a failure.
+
+    With `closed`, the document closes right before applying.
+    """
     path, *options = args
     given, allowed = redact_given(options, expected)
     document = open_document(source(kind, path), given)
@@ -2489,11 +2529,13 @@ def redact(kind: str, args: list[str], expected: str) -> str:
     before = snapshot(document)
     shown = rendered(document, index) if given["read"] == "pixels" else None
     progress = bounded(allowed) if "cancel" in given else None
+    pages = integers(given["pages"]) if "pages" in given else None
+    if "closed" in given:
+        document.close()
+        document.apply_redactions(progress, pages=pages)
+        return "ok"
     try:
-        if "pages" in given:
-            document.apply_redactions(progress, pages=integers(given["pages"]))
-        else:
-            document.apply_redactions(progress)
+        document.apply_redactions(progress, pages=pages)
     except starlightpdf.PdfError as error:
         kept = snapshot(document) == before and survey(document)[0] == listed
         return error.code if kept else f"{error.code} changed"
@@ -2700,23 +2742,32 @@ class Conformance(unittest.TestCase):
         """Integers are `[0-9]+`, reals have no `_` or exponent, lists no empty item.
 
         Each failing case passes with Python's own `int` and `float`, or with
-        empty items dropped, as the passing ones show.
+        empty items dropped, as the passing ones show. An integer past the core's
+        u32, u16, or u64 within 2^53 - 1 fails too; one at its end passes.
         """
         page = "page_bytes\ttests/corpus/page-count/one-page.pdf"
         # A digit to `int`, not to the grammar.
         arabic_zero = chr(0x660)
         redact = "redact_bytes\ttests/corpus/redact/pages.pdf"
+        obj = "object_bytes\ttests/corpus/objects/objects.pdf"
+        opened = "open_bytes\ttests/corpus/page-count/one-page.pdf"
         text = (
             f"{page}\tindex=+0\tok\n"
             f"{page}\tindex={arabic_zero}\tok\n"
             "insert_blank_page\t-\tpage=1_0x1e1\t0 0 10 10\n"
             f"{redact}\tpages=0,,1\tread=ok\tok\n"
+            f"{page}\tindex=4294967296\tInvalidArgument\n"
+            f"{obj}\tid=4 65536\tnull\n"
+            f"{opened}\tdecoded_limit=9007199254740992\tok\n"
             f"{page}\tindex=0\tok\n"
             "insert_blank_page\t-\tpage=10x10.\t0 0 10 10\n"
             f"{redact}\tpages=0,1\tread=ok\tok\n"
+            f"{page}\tindex=4294967295\tInvalidArgument\n"
+            f"{obj}\tid=4 65535\tnull\n"
+            f"{opened}\tdecoded_limit=9007199254740991\tok\n"
         )
         self.assertSetEqual(
-            failures([("s.tsv", text)]), {"s.tsv:1", "s.tsv:2", "s.tsv:3", "s.tsv:4"}
+            failures([("s.tsv", text)]), {f"s.tsv:{line}" for line in range(1, 8)}
         )
 
     def test_crlf_suite_matches_lf(self) -> None:

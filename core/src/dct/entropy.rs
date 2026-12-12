@@ -132,8 +132,8 @@ impl Bits<'_> {
     }
 
     /// Passes restart marker `expected` (E.2.4); returns how many intervals were lost before the one found, which
-    /// is then kept for later, and whether another was found. As libjpeg does, an earlier marker is passed over and
-    /// a far one taken as due.
+    /// is then kept for later, and whether another was found. As libjpeg does, an earlier marker is passed over, a
+    /// far one taken as due, and another marker or the end kept, all intervals after it lost.
     fn restart(&mut self, expected: u8) -> Result<(u8, bool), PdfError> {
         let mut other = false;
         loop {
@@ -142,7 +142,8 @@ impl Bits<'_> {
                 None => self.input.marker()?,
             };
             let Some(marker @ 0xD0..=0xD7) = found else {
-                return Err(self.input.malformed());
+                self.marker = found;
+                return Ok((u8::MAX, true));
             };
             // RSTm counts modulo 8 (B.2.1).
             match marker.wrapping_sub(0xD0).wrapping_sub(expected) & 7 {
