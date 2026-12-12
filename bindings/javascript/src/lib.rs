@@ -29,6 +29,29 @@ use starlightpdf::{
 use wasm_bindgen::JsCast as _;
 use wasm_bindgen::prelude::{JsValue, wasm_bindgen};
 
+/// Core record `$record` with the fields the table sets, the rest default. Every option record this binding fills is
+/// built here or by `options!`, where `tests/options.test.mts` holds it to the core's fields.
+macro_rules! record {
+    ($record:ident { $($field:ident: $value:expr),* $(,)? }) => {{
+        let mut made = $record::default();
+        $(made.$field = $value;)*
+        made
+    }};
+}
+
+/// Core record `$record` from a JavaScript options object, each field from the option named as it in camel case,
+/// which `$key` holds in the field's `$value`. See `record!`.
+macro_rules! options {
+    (|$key:ident| $record:ident { $($field:ident: $value:expr),* $(,)? }) => {{
+        let mut made = $record::default();
+        $({
+            let $key: &str = &camel_case(stringify!($field));
+            made.$field = $value;
+        })*
+        made
+    }};
+}
+
 #[wasm_bindgen(raw_module = "../table.js")]
 extern "C" {
     /// Appends a copy of `bytes` with callback `id`.
@@ -310,18 +333,19 @@ impl Document {
     ) -> Result<(), JsValue> {
         // First, so the table forgets the callback whatever fails.
         let callback = progress.map(|id| Callback { id });
-        let mut made = ApplyRedactionsOptions::default();
-        made.pages = if field(options, "pages")?.is_some() {
-            let items = list(options, "pages")?;
-            Some(
-                items
-                    .iter()
-                    .map(|page| integer(page, "pages", "Document.applyRedactions"))
-                    .collect::<Result<_, _>>()?,
-            )
-        } else {
-            None
-        };
+        let made = options!(|key| ApplyRedactionsOptions {
+            pages: if field(options, key)?.is_some() {
+                let items = list(options, key)?;
+                Some(
+                    items
+                        .iter()
+                        .map(|page| integer(page, key, "Document.applyRedactions"))
+                        .collect::<Result<_, _>>()?,
+                )
+            } else {
+                None
+            },
+        });
         self.0
             .apply_redactions(
                 callback.as_ref().map::<&dyn Progress, _>(|held| held),
@@ -361,8 +385,9 @@ impl Document {
     ///
     /// The core's, as details; `InvalidArgument` for an integer out of range; a `TypeError` for a wrong option.
     pub fn create(policy: Option<ResourcePolicy>, options: &JsValue) -> Result<Self, JsValue> {
-        let mut made = CreateOptions::default();
-        made.version = version(options, "Document.create")?;
+        let made = options!(|key| CreateOptions {
+            version: version(options, key, "Document.create")?,
+        });
         let core_policy = policy.map(|held| held.0);
         document::Document::create(core_policy.as_ref(), &made)
             .map(Self)
@@ -441,10 +466,11 @@ impl Document {
     /// The core's, as details; `InvalidArgument` for an integer out of range; a `TypeError` for a wrong option.
     #[wasm_bindgen(js_name = insertBlankPage)]
     pub fn insert_blank_page(&self, options: &JsValue) -> Result<Page, JsValue> {
-        let mut made = InsertBlankPageOptions::default();
-        made.height = real(options, "height")?;
-        made.index = whole(options, "index", "Document.insertBlankPage")?;
-        made.width = real(options, "width")?;
+        let made = options!(|key| InsertBlankPageOptions {
+            height: real(options, key)?,
+            index: whole(options, key, "Document.insertBlankPage")?,
+            width: real(options, key)?,
+        });
         self.0
             .insert_blank_page(&made)
             .map(Page)
@@ -457,8 +483,9 @@ impl Document {
     ///
     /// The core's, as details; `InvalidArgument` for an integer out of range; a `TypeError` for a wrong `id`.
     pub fn object(&self, id: &JsValue) -> Result<String, JsValue> {
-        let mut options = ObjectOptions::default();
-        options.id = object_id(id, "Document.object")?;
+        let options = record!(ObjectOptions {
+            id: object_id(id, "Document.object")?,
+        });
         self.0.object(&options).map_err(|error| to_js(&error))
     }
 
@@ -473,9 +500,10 @@ impl Document {
         password: String,
         strict: bool,
     ) -> Result<Self, JsValue> {
-        let mut options = OpenOptions::default();
-        options.password = password;
-        options.strict = strict;
+        let options = record!(OpenOptions {
+            password: password,
+            strict: strict,
+        });
         let core_policy = policy.map(|held| held.0);
         document::Document::open(&source.0, core_policy.as_ref(), &options)
             .map(Self)
@@ -488,8 +516,9 @@ impl Document {
     ///
     /// The core's, as details; `InvalidArgument` for an integer out of range; a `TypeError` for no integer.
     pub fn page(&self, index: &JsValue) -> Result<Page, JsValue> {
-        let mut options = PageOptions::default();
-        options.index = integer(index, "index", "Document.page")?;
+        let options = record!(PageOptions {
+            index: integer(index, "index", "Document.page")?,
+        });
         self.0
             .page(&options)
             .map(Page)
@@ -548,15 +577,16 @@ impl Document {
     /// The core's, as details; a `TypeError` for a wrong option.
     #[wasm_bindgen(js_name = setInfoDictionary)]
     pub fn set_info_dictionary(&self, options: &JsValue) -> Result<(), JsValue> {
-        let mut made = SetInfoDictionaryOptions::default();
-        made.author = text(options, "author")?;
-        made.created = text(options, "created")?;
-        made.creator = text(options, "creator")?;
-        made.keywords = text(options, "keywords")?;
-        made.modified = text(options, "modified")?;
-        made.producer = text(options, "producer")?;
-        made.subject = text(options, "subject")?;
-        made.title = text(options, "title")?;
+        let made = options!(|key| SetInfoDictionaryOptions {
+            author: text(options, key)?,
+            created: text(options, key)?,
+            creator: text(options, key)?,
+            keywords: text(options, key)?,
+            modified: text(options, key)?,
+            producer: text(options, key)?,
+            subject: text(options, key)?,
+            title: text(options, key)?,
+        });
         self.0
             .set_info_dictionary(&made)
             .map_err(|error| to_js(&error))
@@ -568,14 +598,15 @@ impl Document {
     ///
     /// The core's, as details; `InvalidArgument` for an integer out of range; a `TypeError` for a wrong option.
     pub fn split(&self, options: &JsValue) -> Result<Documents, JsValue> {
-        let mut made = SplitOptions::default();
-        made.allow_loss = flag(options, "allowLoss", false)?;
-        made.by = choice(options, "by")?.unwrap_or_default();
-        made.count = whole(options, "count", "Document.split")?.unwrap_or_default();
-        made.starts = list(options, "starts")?
-            .iter()
-            .map(|start| integer(start, "starts", "Document.split"))
-            .collect::<Result<_, _>>()?;
+        let made = options!(|key| SplitOptions {
+            allow_loss: flag(options, key, false)?,
+            by: choice(options, key)?.unwrap_or_default(),
+            count: whole(options, key, "Document.split")?.unwrap_or_default(),
+            starts: list(options, key)?
+                .iter()
+                .map(|start| integer(start, key, "Document.split"))
+                .collect::<Result<_, _>>()?,
+        });
         self.0
             .split(&made)
             .map(Documents)
@@ -589,9 +620,10 @@ impl Document {
     /// The core's, as details; `InvalidArgument` for an integer out of range; a `TypeError` for a wrong `id`.
     #[wasm_bindgen(js_name = streamData)]
     pub fn stream_data(&self, sink: &Sink, id: &JsValue, decode: bool) -> Result<(), JsValue> {
-        let mut options = StreamDataOptions::default();
-        options.decode = decode;
-        options.id = object_id(id, "Document.streamData")?;
+        let options = record!(StreamDataOptions {
+            decode: decode,
+            id: object_id(id, "Document.streamData")?,
+        });
         self.0
             .stream_data(&sink.0, &options)
             .map_err(|error| to_js(&error))
@@ -641,21 +673,22 @@ impl Page {
         data: Option<Source>,
         options: &JsValue,
     ) -> Result<Annotation, JsValue> {
-        let mut made = AddAnnotationOptions::default();
-        made.color = text(options, "color")?.unwrap_or_default();
-        made.height = real(options, "height")?.unwrap_or_default();
-        made.kind = choice(options, "kind")?.unwrap_or_default();
-        made.quads = list(options, "quads")?
-            .iter()
-            .map(|value| {
-                value
-                    .as_f64()
-                    .ok_or_else(|| wrong("quads", "an array of numbers"))
-            })
-            .collect::<Result<_, _>>()?;
-        made.width = real(options, "width")?.unwrap_or_default();
-        made.x = real(options, "x")?.unwrap_or_default();
-        made.y = real(options, "y")?.unwrap_or_default();
+        let made = options!(|key| AddAnnotationOptions {
+            color: text(options, key)?.unwrap_or_default(),
+            height: real(options, key)?.unwrap_or_default(),
+            kind: choice(options, key)?.unwrap_or_default(),
+            quads: list(options, key)?
+                .iter()
+                .map(|value| {
+                    value
+                        .as_f64()
+                        .ok_or_else(|| wrong(key, "an array of numbers"))
+                })
+                .collect::<Result<_, _>>()?,
+            width: real(options, key)?.unwrap_or_default(),
+            x: real(options, key)?.unwrap_or_default(),
+            y: real(options, key)?.unwrap_or_default(),
+        });
         let core_data = data.map(|held| held.0);
         self.0
             .add_annotation(core_data.as_ref(), &made)
@@ -684,8 +717,9 @@ impl Page {
         unchecked_return_type = "{ height: number; width: number; x: number; y: number }"
     )]
     pub fn boundary(&self, kind: &str) -> Result<JsValue, JsValue> {
-        let mut options = BoundaryOptions::default();
-        options.kind = parsed("kind", kind)?;
+        let options = record!(BoundaryOptions {
+            kind: parsed("kind", kind)?,
+        });
         let rect = self.0.boundary(&options).map_err(|error| to_js(&error))?;
         record([
             ("height", rect.height.into()),
@@ -708,15 +742,16 @@ impl Page {
         mask: Option<Source>,
         options: &JsValue,
     ) -> Result<(), JsValue> {
-        let mut made = DrawImageOptions::default();
-        made.format = choice(options, "format")?;
-        made.frame = whole(options, "frame", "Page.drawImage")?.unwrap_or_default();
-        made.height = real(options, "height")?;
-        made.ignore_orientation = flag(options, "ignoreOrientation", false)?;
-        made.opacity = real(options, "opacity")?;
-        made.width = real(options, "width")?;
-        made.x = real(options, "x")?.unwrap_or_default();
-        made.y = real(options, "y")?.unwrap_or_default();
+        let made = options!(|key| DrawImageOptions {
+            format: choice(options, key)?,
+            frame: whole(options, key, "Page.drawImage")?.unwrap_or_default(),
+            height: real(options, key)?,
+            ignore_orientation: flag(options, key, false)?,
+            opacity: real(options, key)?,
+            width: real(options, key)?,
+            x: real(options, key)?.unwrap_or_default(),
+            y: real(options, key)?.unwrap_or_default(),
+        });
         let core_mask = mask.map(|held| held.0);
         self.0
             .draw_image(&image.0, core_mask.as_ref(), None, &made)
@@ -793,11 +828,12 @@ impl ResourcePolicy {
     pub fn create(options: &JsValue) -> Result<Self, JsValue> {
         /// The operation, as JavaScript names it.
         const CREATE: &str = "ResourcePolicy.create";
-        let mut made = ResourcePolicyOptions::default();
-        made.decoded_limit = whole(options, "decodedLimit", CREATE)?;
-        made.depth_limit = whole(options, "depthLimit", CREATE)?;
-        made.object_limit = whole(options, "objectLimit", CREATE)?;
-        made.warning_limit = whole(options, "warningLimit", CREATE)?;
+        let made = options!(|key| ResourcePolicyOptions {
+            decoded_limit: whole(options, key, CREATE)?,
+            depth_limit: whole(options, key, CREATE)?,
+            object_limit: whole(options, key, CREATE)?,
+            warning_limit: whole(options, key, CREATE)?,
+        });
         limits::ResourcePolicy::new(&made)
             .map(Self)
             .map_err(|error| details(&error, CREATE))
@@ -1058,6 +1094,19 @@ where
         .collect()
 }
 
+/// No layers from array `key` of `options`, counted, not copied; `NotImplemented` from JavaScript's `operation` for
+/// any, as none can be made yet.
+fn no_layers<T>(options: &JsValue, key: &str, operation: &str) -> Result<Vec<T>, JsValue> {
+    if count(options, key)? > 0 {
+        return Err(refusal(
+            ErrorCode::NotImplemented,
+            operation,
+            "no implementation yet",
+        ));
+    }
+    Ok(Vec::new())
+}
+
 /// Object id `{ generation, number }` of JavaScript's `operation`.
 fn object_id(id: &JsValue, operation: &str) -> Result<ObjectId, JsValue> {
     let mut made = ObjectId::default();
@@ -1118,51 +1167,45 @@ fn refusal(code: ErrorCode, operation: &str, message: &str) -> JsValue {
 fn render_options(options: &JsValue) -> Result<RenderOptions, JsValue> {
     /// The operation, as JavaScript names it.
     const RENDER: &str = "Page.render";
-    let mut made = RenderOptions::default();
-    made.color_space = choice(options, "colorSpace")?.unwrap_or_default();
-    made.fit = whole(options, "fit", RENDER)?;
-    made.format = choice(options, "format")?.unwrap_or_default();
-    made.quality = whole(options, "quality", RENDER)?;
-    made.resolution = whole(options, "resolution", RENDER)?;
-    made.usage = choice(options, "usage")?.unwrap_or_default();
-    if count(options, "hiddenLayers")? > 0 {
-        return Err(refusal(
-            ErrorCode::NotImplemented,
-            RENDER,
-            "no implementation yet",
-        ));
-    }
-    Ok(made)
+    Ok(options!(|key| RenderOptions {
+        color_space: choice(options, key)?.unwrap_or_default(),
+        fit: whole(options, key, RENDER)?,
+        format: choice(options, key)?.unwrap_or_default(),
+        quality: whole(options, key, RENDER)?,
+        resolution: whole(options, key, RENDER)?,
+        usage: choice(options, key)?.unwrap_or_default(),
+        hidden_layers: no_layers(options, key, RENDER)?,
+    }))
 }
 
 /// The `SaveOptions` fields of `options`.
 fn save_options(options: &JsValue) -> Result<SaveOptions, JsValue> {
     /// The operation, as JavaScript names it.
     const SAVE: &str = "Document.save";
-    let mut made = SaveOptions::default();
-    made.allow_loss = flag(options, "allowLoss", false)?;
-    made.break_signatures = flag(options, "breakSignatures", false)?;
-    made.cipher = choice(options, "cipher")?;
-    made.color_space = choice(options, "colorSpace")?;
-    made.image_quality = whole(options, "imageQuality", SAVE)?;
-    made.image_resolution = whole(options, "imageResolution", SAVE)?;
-    made.mode = choice(options, "mode")?.unwrap_or_default();
-    made.optimizations = names(options, "optimizations")?;
-    made.owner_password = text(options, "ownerPassword")?.unwrap_or_default();
-    made.recipients = field(options, "recipients")?
-        .map(|value| {
-            value
-                .dyn_ref::<Uint8Array>()
-                .map(Uint8Array::to_vec)
-                .ok_or_else(|| wrong("recipients", "a Uint8Array"))
-        })
-        .transpose()?
-        .unwrap_or_default();
-    made.restrictions = names(options, "restrictions")?;
-    made.standards = names(options, "standards")?;
-    made.user_password = text(options, "userPassword")?.unwrap_or_default();
-    made.version = version(options, SAVE)?;
-    Ok(made)
+    Ok(options!(|key| SaveOptions {
+        allow_loss: flag(options, key, false)?,
+        break_signatures: flag(options, key, false)?,
+        cipher: choice(options, key)?,
+        color_space: choice(options, key)?,
+        image_quality: whole(options, key, SAVE)?,
+        image_resolution: whole(options, key, SAVE)?,
+        mode: choice(options, key)?.unwrap_or_default(),
+        optimizations: names(options, key)?,
+        owner_password: text(options, key)?.unwrap_or_default(),
+        recipients: field(options, key)?
+            .map(|value| {
+                value
+                    .dyn_ref::<Uint8Array>()
+                    .map(Uint8Array::to_vec)
+                    .ok_or_else(|| wrong(key, "a Uint8Array"))
+            })
+            .transpose()?
+            .unwrap_or_default(),
+        restrictions: names(options, key)?,
+        standards: names(options, key)?,
+        user_password: text(options, key)?.unwrap_or_default(),
+        version: version(options, key, SAVE)?,
+    }))
 }
 
 /// String `key` of `options`; `None` when undefined.
@@ -1172,17 +1215,17 @@ fn text(options: &JsValue, key: &str) -> Result<Option<String>, JsValue> {
         .transpose()
 }
 
-/// Version `[major, minor]` of `options` of JavaScript's `operation`; `None` when undefined.
-fn version(options: &JsValue, operation: &str) -> Result<Option<Version>, JsValue> {
-    field(options, "version")?
+/// Version `[major, minor]` `key` of `options` of JavaScript's `operation`; `None` when undefined.
+fn version(options: &JsValue, key: &str, operation: &str) -> Result<Option<Version>, JsValue> {
+    field(options, key)?
         .map(|value| {
             let parts = value
                 .dyn_ref::<Array>()
                 .filter(|parts| parts.length() == 2)
-                .ok_or_else(|| wrong("version", "[major, minor]"))?;
+                .ok_or_else(|| wrong(key, "[major, minor]"))?;
             let mut made = Version::default();
-            made.major = integer(&parts.get(0), "version", operation)?;
-            made.minor = integer(&parts.get(1), "version", operation)?;
+            made.major = integer(&parts.get(0), key, operation)?;
+            made.minor = integer(&parts.get(1), key, operation)?;
             Ok(made)
         })
         .transpose()

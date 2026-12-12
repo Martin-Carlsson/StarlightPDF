@@ -37,6 +37,30 @@ use starlightpdf::{
     output, page,
 };
 
+/// Core record `$record` with the fields the table sets, the rest default. Every option record this binding fills
+/// is built here or by `keywords!`, where `tests/test_options.py` holds it to the core's fields.
+macro_rules! record {
+    ($record:ident { $($field:ident: $value:expr),* $(,)? }) => {{
+        let mut made = $record::default();
+        $(made.$field = $value;)*
+        made
+    }};
+}
+
+/// Core record `$record` from the keyword arguments `$keywords`, each named as its field, which `$key` holds in
+/// the field's `$value`; a `TypeError` for a keyword the table lacks. See `record!`.
+macro_rules! keywords {
+    ($keywords:expr, |$given:ident, $key:ident| $record:ident { $($field:ident: $value:expr),* $(,)? }) => {{
+        let $given = Keywords::new($keywords, &[$(stringify!($field)),*])?;
+        let mut made = $record::default();
+        $({
+            let $key = stringify!($field);
+            made.$field = $value;
+        })*
+        made
+    }};
+}
+
 create_exception!(
     starlightpdf,
     PdfError,
@@ -193,8 +217,7 @@ impl Source {
     /// A source over a file, opened now.
     #[staticmethod]
     fn from_file(py: Python<'_>, file: PathBuf) -> PyResult<Self> {
-        let mut options = FileSourceOptions::default();
-        options.file = file;
+        let options = record!(FileSourceOptions { file: file });
         py.detach(|| input::Source::from_file(&options))
             .map(Self)
             .map_err(|error| to_py(&error))
@@ -224,8 +247,7 @@ impl Sink {
     /// A sink over a file, replaced only when a save succeeds.
     #[staticmethod]
     fn from_file(file: PathBuf) -> PyResult<Self> {
-        let mut options = FileSinkOptions::default();
-        options.file = file;
+        let options = record!(FileSinkOptions { file: file });
         output::Sink::from_file(&options)
             .map(|sink| Self(Sinking::Core(sink)))
             .map_err(|error| to_py(&error))
@@ -266,11 +288,12 @@ impl ResourcePolicy {
     ) -> PyResult<Self> {
         /// The operation.
         const NEW: &str = "ResourcePolicy.new";
-        let mut options = ResourcePolicyOptions::default();
-        options.decoded_limit = maybe_whole(decoded_limit, NEW, "decoded_limit")?;
-        options.depth_limit = maybe_whole(depth_limit, NEW, "depth_limit")?;
-        options.object_limit = maybe_whole(object_limit, NEW, "object_limit")?;
-        options.warning_limit = maybe_whole(warning_limit, NEW, "warning_limit")?;
+        let options = record!(ResourcePolicyOptions {
+            decoded_limit: maybe_whole(decoded_limit, NEW, "decoded_limit")?,
+            depth_limit: maybe_whole(depth_limit, NEW, "depth_limit")?,
+            object_limit: maybe_whole(object_limit, NEW, "object_limit")?,
+            warning_limit: maybe_whole(warning_limit, NEW, "warning_limit")?,
+        });
         limits::ResourcePolicy::new(&options)
             .map(Self)
             .map_err(|error| to_py(&error))
@@ -445,18 +468,15 @@ impl Page {
         data: Option<&Source>,
         keywords: Option<Bound<'_, PyDict>>,
     ) -> PyResult<Annotation> {
-        let given = Keywords::new(
-            keywords,
-            &["color", "height", "kind", "quads", "width", "x", "y"],
-        )?;
-        let mut options = AddAnnotationOptions::default();
-        options.color = given.get("color", String::new())?;
-        options.height = given.get("height", 0.0_f64)?;
-        options.kind = value(&given.get("kind", String::from("Note"))?)?;
-        options.quads = given.get("quads", Vec::new())?;
-        options.width = given.get("width", 0.0_f64)?;
-        options.x = given.get("x", 0.0_f64)?;
-        options.y = given.get("y", 0.0_f64)?;
+        let options = keywords!(keywords, |given, key| AddAnnotationOptions {
+            color: given.get(key, String::new())?,
+            height: given.get(key, 0.0_f64)?,
+            kind: value(&given.get(key, String::from("Note"))?)?,
+            quads: given.get(key, Vec::new())?,
+            width: given.get(key, 0.0_f64)?,
+            x: given.get(key, 0.0_f64)?,
+            y: given.get(key, 0.0_f64)?,
+        });
         py.detach(|| self.0.add_annotation(data.map(|each| &each.0), &options))
             .map(Annotation)
             .map_err(|error| to_py(&error))
@@ -473,8 +493,7 @@ impl Page {
     /// The boundary `kind`: `"Art"`, `"Bleed"`, `"Crop"`, `"Media"` or `"Trim"`.
     #[pyo3(signature = (*, kind = "Crop"))]
     fn boundary(&self, py: Python<'_>, kind: &str) -> PyResult<Rect> {
-        let mut options = BoundaryOptions::default();
-        options.kind = value(kind)?;
+        let options = record!(BoundaryOptions { kind: value(kind)? });
         py.detach(|| self.0.boundary(&options))
             .map(|rect| Rect {
                 height: rect.height,
@@ -497,31 +516,19 @@ impl Page {
         keywords: Option<Bound<'_, PyDict>>,
     ) -> PyResult<()> {
         let _: Option<&Bound<'_, PyNone>> = layer;
-        let given = Keywords::new(
-            keywords,
-            &[
-                "format",
-                "frame",
-                "height",
-                "ignore_orientation",
-                "opacity",
-                "width",
-                "x",
-                "y",
-            ],
-        )?;
-        let mut options = DrawImageOptions::default();
-        options.format = given
-            .get::<Option<String>>("format", None)?
-            .map(|format| value(&format))
-            .transpose()?;
-        options.frame = given.integer("frame", "Page.draw_image")?.unwrap_or(0);
-        options.height = given.get("height", None)?;
-        options.ignore_orientation = given.get("ignore_orientation", false)?;
-        options.opacity = given.get("opacity", None)?;
-        options.width = given.get("width", None)?;
-        options.x = given.get("x", 0.0_f64)?;
-        options.y = given.get("y", 0.0_f64)?;
+        let options = keywords!(keywords, |given, key| DrawImageOptions {
+            format: given
+                .get::<Option<String>>(key, None)?
+                .map(|format| value(&format))
+                .transpose()?,
+            frame: given.integer(key, "Page.draw_image")?.unwrap_or(0),
+            height: given.get(key, None)?,
+            ignore_orientation: given.get(key, false)?,
+            opacity: given.get(key, None)?,
+            width: given.get(key, None)?,
+            x: given.get(key, 0.0_f64)?,
+            y: given.get(key, 0.0_f64)?,
+        });
         py.detach(|| {
             self.0
                 .draw_image(&image.0, mask.map(|each| &each.0), None, &options)
@@ -550,51 +557,15 @@ impl Page {
     ) -> PyResult<()> {
         /// The operation.
         const RENDER: &str = "Page.render";
-        let given = Keywords::new(
-            keywords,
-            &[
-                "color_space",
-                "fit",
-                "format",
-                "hidden_layers",
-                "quality",
-                "resolution",
-                "usage",
-            ],
-        )?;
-        let mut options = RenderOptions::default();
-        options.color_space = value(&given.get("color_space", String::from("Rgb"))?)?;
-        options.fit = given.integer("fit", RENDER)?;
-        options.format = value(&given.get("format", String::from("Png"))?)?;
-        options.quality = given.integer("quality", RENDER)?;
-        options.resolution = given.integer("resolution", RENDER)?;
-        options.usage = value(&given.get("usage", String::from("Display"))?)?;
-        // Counted, not copied; a list or tuple, as in JavaScript an array.
-        let hidden: Option<Bound<'_, PyAny>> = given.get("hidden_layers", None)?;
-        let count = match hidden {
-            None => 0,
-            Some(layers) => {
-                if let Ok(list) = layers.cast::<PyList>() {
-                    list.len()
-                } else if let Ok(tuple) = layers.cast::<PyTuple>() {
-                    tuple.len()
-                } else {
-                    return Err(PyTypeError::new_err(
-                        "hidden_layers must be a list or tuple",
-                    ));
-                }
-            }
-        };
-        if count > 0 {
-            return Err(pdf_error(
-                ErrorCode::NotImplemented,
-                RENDER,
-                "no implementation yet",
-                None,
-                None,
-                None,
-            ));
-        }
+        let options = keywords!(keywords, |given, key| RenderOptions {
+            color_space: value(&given.get(key, String::from("Rgb"))?)?,
+            fit: given.integer(key, RENDER)?,
+            format: value(&given.get(key, String::from("Png"))?)?,
+            quality: given.integer(key, RENDER)?,
+            resolution: given.integer(key, RENDER)?,
+            usage: value(&given.get(key, String::from("Display"))?)?,
+            hidden_layers: no_layers(given.get(key, None)?, RENDER)?,
+        });
         let callback = progress.map(Callback::new);
         let (target, raising) = target(py, sink)?;
         let result = py.detach(|| {
@@ -822,10 +793,11 @@ impl Document {
         progress: Option<Py<PyAny>>,
         pages: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<()> {
-        let mut options = ApplyRedactionsOptions::default();
-        options.pages = pages
-            .map(|given| wholes(given, "Document.apply_redactions", "pages"))
-            .transpose()?;
+        let options = record!(ApplyRedactionsOptions {
+            pages: pages
+                .map(|given| wholes(given, "Document.apply_redactions", "pages"))
+                .transpose()?,
+        });
         let callback = progress.map(Callback::new);
         let result = py.detach(|| {
             self.document.apply_redactions(
@@ -858,10 +830,11 @@ impl Document {
         policy: Option<&ResourcePolicy>,
         version: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
-        let mut options = CreateOptions::default();
-        options.version = version
-            .map(|given| to_version(given, "Document.create"))
-            .transpose()?;
+        let options = record!(CreateOptions {
+            version: version
+                .map(|given| to_version(given, "Document.create"))
+                .transpose()?,
+        });
         py.detach(|| document::Document::create(policy.map(|given| &given.0), &options))
             .map(|document| Self { document })
             .map_err(|error| to_py(&error))
@@ -924,10 +897,11 @@ impl Document {
         height: Option<f64>,
         index: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Page> {
-        let mut options = InsertBlankPageOptions::default();
-        options.height = height;
-        options.index = maybe_whole(index, "Document.insert_blank_page", "index")?;
-        options.width = width;
+        let options = record!(InsertBlankPageOptions {
+            height: height,
+            index: maybe_whole(index, "Document.insert_blank_page", "index")?,
+            width: width,
+        });
         py.detach(|| self.document.insert_blank_page(&options))
             .map(Page)
             .map_err(|error| to_py(&error))
@@ -936,8 +910,7 @@ impl Document {
     /// The object `object_id` as PDF syntax; a stream's dictionary only.
     #[pyo3(signature = (object_id, /))]
     fn object(&self, py: Python<'_>, object_id: &ObjectId) -> PyResult<String> {
-        let mut options = ObjectOptions::default();
-        options.id = object_id.0;
+        let options = record!(ObjectOptions { id: object_id.0 });
         py.detach(|| self.document.object(&options))
             .map_err(|error| to_py(&error))
     }
@@ -952,9 +925,10 @@ impl Document {
         strict: bool,
         password: &str,
     ) -> PyResult<Self> {
-        let mut options = OpenOptions::default();
-        password.clone_into(&mut options.password);
-        options.strict = strict;
+        let options = record!(OpenOptions {
+            password: password.to_owned(),
+            strict: strict,
+        });
         py.detach(|| document::Document::open(&source.0, policy.map(|given| &given.0), &options))
             .map(|document| Self { document })
             .map_err(|error| to_py(&error))
@@ -963,8 +937,9 @@ impl Document {
     /// The page at `index`, from 0.
     #[pyo3(signature = (*, index))]
     fn page(&self, py: Python<'_>, index: &Bound<'_, PyAny>) -> PyResult<Page> {
-        let mut options = PageOptions::default();
-        options.index = whole(index, "Document.page", "index")?;
+        let options = record!(PageOptions {
+            index: whole(index, "Document.page", "index")?,
+        });
         py.detach(|| self.document.page(&options))
             .map(Page)
             .map_err(|error| to_py(&error))
@@ -989,49 +964,31 @@ impl Document {
     ) -> PyResult<SaveReport> {
         /// The operation.
         const SAVE: &str = "Document.save";
-        let given = Keywords::new(
-            keywords,
-            &[
-                "allow_loss",
-                "break_signatures",
-                "cipher",
-                "color_space",
-                "image_quality",
-                "image_resolution",
-                "mode",
-                "optimizations",
-                "owner_password",
-                "recipients",
-                "restrictions",
-                "standards",
-                "user_password",
-                "version",
-            ],
-        )?;
-        let mut options = SaveOptions::default();
-        options.allow_loss = given.get("allow_loss", false)?;
-        options.break_signatures = given.get("break_signatures", false)?;
-        options.cipher = given
-            .get::<Option<String>>("cipher", None)?
-            .map(|cipher| value(&cipher))
-            .transpose()?;
-        options.color_space = given
-            .get::<Option<String>>("color_space", None)?
-            .map(|space| value(&space))
-            .transpose()?;
-        options.image_quality = given.integer("image_quality", SAVE)?;
-        options.image_resolution = given.integer("image_resolution", SAVE)?;
-        options.mode = value(&given.get("mode", String::from("Rewrite"))?)?;
-        options.optimizations = values(&given.get("optimizations", Vec::new())?)?;
-        options.owner_password = given.get("owner_password", String::new())?;
-        options.recipients = given.get("recipients", Vec::new())?;
-        options.restrictions = values(&given.get("restrictions", Vec::new())?)?;
-        options.standards = values(&given.get("standards", Vec::new())?)?;
-        options.user_password = given.get("user_password", String::new())?;
-        options.version = given
-            .get::<Option<Bound<'_, PyAny>>>("version", None)?
-            .map(|found| to_version(&found, SAVE))
-            .transpose()?;
+        let options = keywords!(keywords, |given, key| SaveOptions {
+            allow_loss: given.get(key, false)?,
+            break_signatures: given.get(key, false)?,
+            cipher: given
+                .get::<Option<String>>(key, None)?
+                .map(|cipher| value(&cipher))
+                .transpose()?,
+            color_space: given
+                .get::<Option<String>>(key, None)?
+                .map(|space| value(&space))
+                .transpose()?,
+            image_quality: given.integer(key, SAVE)?,
+            image_resolution: given.integer(key, SAVE)?,
+            mode: value(&given.get(key, String::from("Rewrite"))?)?,
+            optimizations: values(&given.get(key, Vec::new())?)?,
+            owner_password: given.get(key, String::new())?,
+            recipients: given.get(key, Vec::new())?,
+            restrictions: values(&given.get(key, Vec::new())?)?,
+            standards: values(&given.get(key, Vec::new())?)?,
+            user_password: given.get(key, String::new())?,
+            version: given
+                .get::<Option<Bound<'_, PyAny>>>(key, None)?
+                .map(|found| to_version(&found, SAVE))
+                .transpose()?,
+        });
         let callback = progress.map(Callback::new);
         let (target, raising) = target(py, sink)?;
         let result = py.detach(|| {
@@ -1054,22 +1011,16 @@ impl Document {
         py: Python<'_>,
         entries: Option<Bound<'_, PyDict>>,
     ) -> PyResult<()> {
-        let given = Keywords::new(
-            entries,
-            &[
-                "author", "created", "creator", "keywords", "modified", "producer", "subject",
-                "title",
-            ],
-        )?;
-        let mut options = SetInfoDictionaryOptions::default();
-        options.author = given.get("author", None)?;
-        options.created = given.get("created", None)?;
-        options.creator = given.get("creator", None)?;
-        options.keywords = given.get("keywords", None)?;
-        options.modified = given.get("modified", None)?;
-        options.producer = given.get("producer", None)?;
-        options.subject = given.get("subject", None)?;
-        options.title = given.get("title", None)?;
+        let options = keywords!(entries, |given, key| SetInfoDictionaryOptions {
+            author: given.get(key, None)?,
+            created: given.get(key, None)?,
+            creator: given.get(key, None)?,
+            keywords: given.get(key, None)?,
+            modified: given.get(key, None)?,
+            producer: given.get(key, None)?,
+            subject: given.get(key, None)?,
+            title: given.get(key, None)?,
+        });
         py.detach(|| self.document.set_info_dictionary(&options))
             .map_err(|error| to_py(&error))
     }
@@ -1080,16 +1031,16 @@ impl Document {
     fn split(&self, py: Python<'_>, keywords: Option<Bound<'_, PyDict>>) -> PyResult<Documents> {
         /// The operation.
         const SPLIT: &str = "Document.split";
-        let given = Keywords::new(keywords, &["allow_loss", "by", "count", "starts"])?;
-        let mut options = SplitOptions::default();
-        options.allow_loss = given.get("allow_loss", false)?;
-        options.by = value(&given.get("by", String::from("Pages"))?)?;
-        options.count = given.integer("count", SPLIT)?.unwrap_or(0);
-        options.starts = given
-            .get::<Option<Bound<'_, PyAny>>>("starts", None)?
-            .map(|found| wholes(&found, SPLIT, "starts"))
-            .transpose()?
-            .unwrap_or_default();
+        let options = keywords!(keywords, |given, key| SplitOptions {
+            allow_loss: given.get(key, false)?,
+            by: value(&given.get(key, String::from("Pages"))?)?,
+            count: given.integer(key, SPLIT)?.unwrap_or(0),
+            starts: given
+                .get::<Option<Bound<'_, PyAny>>>(key, None)?
+                .map(|found| wholes(&found, SPLIT, key))
+                .transpose()?
+                .unwrap_or_default(),
+        });
         py.detach(|| self.document.split(&options))
             .map(Documents)
             .map_err(|error| to_py(&error))
@@ -1104,9 +1055,10 @@ impl Document {
         object_id: &ObjectId,
         decode: bool,
     ) -> PyResult<()> {
-        let mut options = StreamDataOptions::default();
-        options.decode = decode;
-        options.id = object_id.0;
+        let options = record!(StreamDataOptions {
+            decode: decode,
+            id: object_id.0,
+        });
         let (target, raising) = target(py, sink)?;
         checked(
             py.detach(|| self.document.stream_data(&target, &options)),
@@ -1221,6 +1173,36 @@ where
     T: FromPyObjectOwned<'py>,
 {
     given.map(|found| whole(found, operation, name)).transpose()
+}
+
+/// No layers from `given`, counted, not copied; a `TypeError` unless a list or tuple, as in JavaScript an array,
+/// and `NotImplemented` from `operation` for any layer, as none can be made yet.
+fn no_layers<T>(given: Option<Bound<'_, PyAny>>, operation: &str) -> PyResult<Vec<T>> {
+    let count = match given {
+        None => 0,
+        Some(layers) => {
+            if let Ok(list) = layers.cast::<PyList>() {
+                list.len()
+            } else if let Ok(tuple) = layers.cast::<PyTuple>() {
+                tuple.len()
+            } else {
+                return Err(PyTypeError::new_err(
+                    "hidden_layers must be a list or tuple",
+                ));
+            }
+        }
+    };
+    if count > 0 {
+        return Err(pdf_error(
+            ErrorCode::NotImplemented,
+            operation,
+            "no implementation yet",
+            None,
+            None,
+            None,
+        ));
+    }
+    Ok(Vec::new())
 }
 
 /// `PdfError` `InvalidArgument` from `operation`: argument `name` out of range.
