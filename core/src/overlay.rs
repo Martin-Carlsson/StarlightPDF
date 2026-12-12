@@ -27,6 +27,17 @@ pub(crate) type Dictionary = Vec<(Vec<u8>, Object)>;
 /// A page tree node read from the source: its id, a key and the values of that key and `Parent`.
 type Node = (ObjectId, Vec<u8>, Option<Object>, Option<Object>);
 
+/// What page lookups and attribute reads through an overlay keep.
+#[derive(Debug, Default)]
+struct Walked {
+    /// Where the last page lookup stopped, with the changes and whether the store was rebuilt
+    /// when it began.
+    descent: Option<(u64, bool, Vec<Stop>)>,
+    /// The values of a key and `Parent` of page tree nodes read from the source, the last read
+    /// first, and whether the store was rebuilt when they were read.
+    nodes: (bool, VecDeque<Node>),
+}
+
 /// A stream's data.
 #[derive(Clone, Debug)]
 pub(crate) enum Data {
@@ -83,16 +94,15 @@ pub(crate) enum Object {
 pub(crate) struct Overlay {
     /// Whether the document was closed.
     closed: AtomicBool,
-    /// Where the last page lookup through the overlay stopped, with the changes and whether the
-    /// store was rebuilt when it began.
-    descent: Mutex<Option<(u64, bool, Vec<Stop>)>>,
     /// The state.
     edits: Mutex<Edits>,
-    /// The values of a key and `Parent` of page tree nodes read from the source, the last read
-    /// first, and whether the store was rebuilt when they were read.
-    nodes: Mutex<(bool, VecDeque<Node>)>,
     /// What objects look like through this overlay, when not as stored.
     view: Option<Box<dyn View>>,
+    /// What page lookups and attribute reads keep, made when first kept, so a document that
+    /// keeps none pays neither for it nor for its lock.
+    walked: Mutex<Option<Box<Walked>>>,
+    /// Whether `walked` was made.
+    walking: AtomicBool,
 }
 
 /// An overlay read by a split's parts, stale once it changes.
@@ -294,11 +304,15 @@ impl Overlay {
     /// Where the last page lookup stopped, kept by [`Self::keep_descent`]; empty once the overlay
     /// changed or the store's rebuilt state is no longer `rebuilt`.
     pub(crate) fn descent(&self, rebuilt: bool) -> Vec<Stop> {
+        if !self.walking.load(Ordering::Acquire) {
+            return Vec::new();
+        }
         let changes = self.changes();
-        self.descent
+        self.walked
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
+            .and_then(|walked| walked.descent.as_ref())
             .filter(|kept| kept.0 == changes && kept.1 == rebuilt)
             .map_or_else(Vec::new, |kept| kept.2.clone())
     }
@@ -531,8 +545,7 @@ impl Overlay {
     /// Keeps where a page lookup stopped, begun after `changes` changes with the store's rebuilt
     /// state `rebuilt`.
     pub(crate) fn keep_descent(&self, changes: u64, rebuilt: bool, stops: Vec<Stop>) {
-        *self.descent.lock().unwrap_or_else(PoisonError::into_inner) =
-            Some((changes, rebuilt, stops));
+        self.walk(|walked| walked.descent = Some((changes, rebuilt, stops)));
     }
 
     /// Keeps the values `entries` of `key` and `Parent` of the page tree node `id`, read from the
@@ -543,12 +556,14 @@ impl Overlay {
         (id, key): (ObjectId, &[u8]),
         entries: (Option<Object>, Option<Object>),
     ) {
-        let mut nodes = self.nodes.lock().unwrap_or_else(PoisonError::into_inner);
-        if nodes.0 != rebuilt {
-            *nodes = (rebuilt, VecDeque::new());
-        }
-        nodes.1.truncate(NODES.saturating_sub(1));
-        nodes.1.push_front((id, key.to_vec(), entries.0, entries.1));
+        self.walk(|walked| {
+            let nodes = &mut walked.nodes;
+            if nodes.0 != rebuilt {
+                *nodes = (rebuilt, VecDeque::new());
+            }
+            nodes.1.truncate(NODES.saturating_sub(1));
+            nodes.1.push_front((id, key.to_vec(), entries.0, entries.1));
+        });
     }
 
     /// The values of `key` and `Parent` of the page tree node `id` that [`Self::keep_node`] kept
@@ -560,7 +575,11 @@ impl Overlay {
         id: ObjectId,
         key: &[u8],
     ) -> Option<(Option<Object>, Option<Object>)> {
-        let mut nodes = self.nodes.lock().unwrap_or_else(PoisonError::into_inner);
+        if !self.walking.load(Ordering::Acquire) {
+            return None;
+        }
+        let mut walked = self.walked.lock().unwrap_or_else(PoisonError::into_inner);
+        let nodes = &mut walked.as_mut()?.nodes;
         if nodes.0 != rebuilt {
             return None;
         }
@@ -571,7 +590,7 @@ impl Overlay {
         let found = nodes.1.remove(at)?;
         let entries = (found.2.clone(), found.3.clone());
         nodes.1.push_front(found);
-        drop(nodes);
+        drop(walked);
         Some(entries)
     }
 
@@ -630,13 +649,13 @@ impl Overlay {
     pub(crate) fn new(next: u32) -> Self {
         Self {
             closed: AtomicBool::new(false),
-            descent: Mutex::new(None),
-            nodes: Mutex::new((false, VecDeque::new())),
             edits: Mutex::new(Edits {
                 next: next.max(1),
                 ..Edits::default()
             }),
             view: None,
+            walked: Mutex::new(None),
+            walking: AtomicBool::new(false),
         }
     }
 
@@ -738,6 +757,14 @@ impl Overlay {
     /// Whether objects are seen through a view.
     pub(crate) const fn viewed(&self) -> bool {
         self.view.is_some()
+    }
+
+    /// Changes what page lookups and attribute reads keep by `change`, made first when none is.
+    fn walk(&self, change: impl FnOnce(&mut Walked)) {
+        let mut walked = self.walked.lock().unwrap_or_else(PoisonError::into_inner);
+        change(walked.get_or_insert_with(Box::default));
+        drop(walked);
+        self.walking.store(true, Ordering::Release);
     }
 
     /// An empty overlay seen through `view`, whose first added object gets `next`.

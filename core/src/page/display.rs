@@ -18,6 +18,12 @@ pub(crate) const CYCLE: &str = "a page tree node is its own ancestor";
 /// The deviation of a `Rotate` that is not 0, 90, 180 or 270 modulo 360.
 pub(crate) const ROTATE: &str = "Rotate not an integer multiple of 90";
 
+/// Page tree nodes a walk up meets before it allocates.
+const NEAR: usize = 32;
+
+/// Bytes of a page tree node worth keeping its values read, like a flat tree's root, at least.
+const LARGE_NODE: u32 = 0x1000;
+
 /// The deviation of a page tree deeper than read.
 pub(crate) const DEEP: &str = "a page tree is deeper than this implementation reads";
 
@@ -58,6 +64,38 @@ pub(crate) struct Display {
     /// Points per unit of default user space.
     #[cfg(feature = "rendering")]
     pub unit: i128,
+}
+
+/// Page tree nodes met, the first [`NEAR`] in place: a walk up a tree of usual depth allocates
+/// nothing.
+#[derive(Default)]
+struct Met {
+    /// How many of `near` are met.
+    count: usize,
+    /// Those met after `near` filled.
+    far: BTreeSet<(u32, u16)>,
+    /// The first met.
+    near: [ObjectId; NEAR],
+}
+
+impl Met {
+    /// Whether `id` was not met before; now it is.
+    fn insert(&mut self, id: ObjectId) -> bool {
+        if self
+            .near
+            .get(..self.count)
+            .unwrap_or_default()
+            .contains(&id)
+        {
+            return false;
+        }
+        if let Some(slot) = self.near.get_mut(self.count) {
+            *slot = id;
+            self.count = self.count.saturating_add(1);
+            return true;
+        }
+        self.far.insert((id.number, id.generation))
+    }
 }
 
 /// `units` as the shortest decimal in points.
@@ -254,7 +292,7 @@ pub(crate) fn nearest(
         }
         node.get(b"Parent").unwrap_or(Object::Null)
     };
-    let mut visited = BTreeSet::new();
+    let mut visited = Met::default();
     // The object last read, which errors name.
     let mut number = None;
     let numbered = |error: PdfError, read: Option<u32>| match read {
@@ -266,7 +304,7 @@ pub(crate) fn nearest(
             Object::Null => return Ok(None),
             Object::Reference(id) => {
                 // A tree has no cycle (7.7.3.4): an ancestor met again ends the walk.
-                if !visited.insert((id.number, id.generation)) {
+                if !visited.insert(id) {
                     objects.deviation("7.7.3.4", CYCLE, Some(id.number), None)?;
                     return Ok(None);
                 }
@@ -378,8 +416,14 @@ fn node_entries(
                 objects.owned_entry(id, at, key)?,
                 objects.owned_entry(id, at, b"Parent")?,
             );
-            // Large values are read again rather than held twice.
-            if entries.0.as_ref().is_none_or(small) && entries.1.as_ref().is_none_or(small) {
+            // Large values are read again rather than held twice; a small node is read again in
+            // place for less than keeping it costs.
+            if objects
+                .last_length(at)
+                .is_some_and(|length| length >= LARGE_NODE)
+                && entries.0.as_ref().is_none_or(small)
+                && entries.1.as_ref().is_none_or(small)
+            {
                 overlay.keep_node(rebuilt, (id, key), entries.clone());
             }
             Ok(entries)

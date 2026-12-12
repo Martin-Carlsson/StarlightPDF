@@ -679,6 +679,8 @@ struct Indexed {
     complete: bool,
     /// Its keys, each once, in the order first found.
     keys: [Option<Key>; KEYS],
+    /// Its bytes, at most [`u32::MAX`].
+    length: u32,
 }
 
 /// A key of a dictionary and its value.
@@ -1665,11 +1667,15 @@ impl<'store> Objects<'store> {
             at: dictionary,
             complete: true,
             keys: Default::default(),
+            length: 0,
         };
         let mut found = None;
         loop {
             match reader.token()? {
                 Token::DictionaryEnd => {
+                    indexed.length =
+                        u32::try_from(reader.position().saturating_sub(dictionary.offset()))
+                            .unwrap_or(u32::MAX);
                     // Not kept when the entries were rebuilt meanwhile: `dictionary` may then be
                     // another; locks taken in `set_rebuilt`'s order.
                     let current = self
@@ -1852,6 +1858,18 @@ impl<'store> Objects<'store> {
             kept.renew(self.store.is_rebuilt());
             !kept.lazy.contains(&number)
         })
+    }
+
+    /// The bytes of the dictionary at `dictionary`, at most [`u32::MAX`], when [`Self::get`] read
+    /// it last.
+    pub(crate) fn last_length(self, dictionary: At) -> Option<u32> {
+        self.store
+            .dictionary
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .filter(|indexed| indexed.at == dictionary)
+            .map(|indexed| indexed.length)
     }
 
     /// The integer `Length` of a stream in object `id`, in use, in an object stream only when
