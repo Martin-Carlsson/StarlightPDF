@@ -1,6 +1,6 @@
-//! Opens arbitrary bytes, edits the document as its first bytes pick, saves it as it is and with the
-//! options they pick, reopening and saving what that wrote, then splits it into a part per page and
-//! saves each part the same way.
+//! Opens arbitrary bytes, saves the document as it is and with the options its first bytes pick,
+//! reopening and saving what that wrote, then splits it into a part per page and saves each part
+//! the same way. Those bytes may also pick doing so again after edits, and opening strictly.
 
 #![no_main]
 
@@ -32,12 +32,14 @@ const OPTIMIZATIONS: [(u8, Optimization); 4] = [
 const IMAGE: &[u8] = include_bytes!("../../tests/corpus/render/image-grey-alpha.png");
 
 /// What `picked`, the bytes before the input's first `%`, choose: the first's bits each
-/// optimization, from 16 grey, from 32 a lenient open and from 64 edits; the second the JPEG
-/// quality, the third the resolution, each none at 0; every option on, at 1, where not given.
-/// Returns the save options, whether to open strictly and whether to edit.
+/// optimization, from 16 grey, from 32 a strict open too and from 64 edits too; the second the JPEG
+/// quality, the third the resolution, each none at 0; where not given, every save option on, at 1,
+/// and neither strict nor edits. Returns the save options, whether to open strictly and whether to
+/// edit.
 fn chosen(picked: &[u8]) -> (SaveOptions, bool, bool) {
     let byte = |at: usize| picked.get(at).copied();
     let flags = byte(0).unwrap_or(u8::MAX);
+    let also = |bit: u8| byte(0).is_some_and(|given| given & bit != 0);
     let mut options = SaveOptions::default();
     options.optimizations = OPTIMIZATIONS
         .iter()
@@ -57,7 +59,7 @@ fn chosen(picked: &[u8]) -> (SaveOptions, bool, bool) {
         Some(0) => None,
         Some(pixels) => Some(u32::from(pixels)),
     };
-    (options, flags & 32 == 0, flags & 64 != 0)
+    (options, also(32), also(64))
 }
 
 /// The document in `bytes`, its decoded data and objects limited, opened strictly if `strict`.
@@ -126,6 +128,20 @@ fn saves(document: &Document, options: &SaveOptions, strict: bool) {
     );
 }
 
+/// Saves `document`, then each part split from it a page apiece, reopening strictly if `strict`.
+fn run(document: &Document, options: &SaveOptions, strict: bool) {
+    saves(document, options, strict);
+    let mut split = SplitOptions::default();
+    split.by = SplitBy::Pages;
+    split.count = 1;
+    split.allow_loss = true;
+    if let Ok(parts) = document.split(&split) {
+        while let Ok(Some(part)) = parts.next() {
+            saves(&part, options, strict);
+        }
+    }
+}
+
 libfuzzer_sys::fuzz_target!(|data: &[u8]| {
     let start = data
         .iter()
@@ -133,20 +149,14 @@ libfuzzer_sys::fuzz_target!(|data: &[u8]| {
         .unwrap_or(data.len());
     let (picked, file) = data.split_at_checked(start).unwrap_or((&[], data));
     let (options, strict, edits) = chosen(picked);
-    let Ok(document) = open(file.to_vec(), strict) else {
-        return;
-    };
-    if edits {
-        edit(&document);
-    }
-    saves(&document, &options, strict);
-    let mut split = SplitOptions::default();
-    split.by = SplitBy::Pages;
-    split.count = 1;
-    split.allow_loss = true;
-    if let Ok(parts) = document.split(&split) {
-        while let Ok(Some(part)) = parts.next() {
-            saves(&part, &options, strict);
+    if let Ok(document) = open(file.to_vec(), false) {
+        run(&document, &options, false);
+        if edits {
+            edit(&document);
+            run(&document, &options, false);
         }
+    }
+    if strict && let Ok(document) = open(file.to_vec(), true) {
+        run(&document, &options, true);
     }
 });
