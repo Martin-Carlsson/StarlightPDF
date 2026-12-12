@@ -88,10 +88,11 @@ def _digest(data: bytes) -> str:
 
 def build_wheel(
     wheel_directory: str,
-    config_settings: dict[str, str | list[str]] | None = None,  # noqa: ARG001 PEP 517 hook signature
-    metadata_directory: str | None = None,  # noqa: ARG001 PEP 517 hook signature
+    config_settings: dict[str, str | list[str]] | None = None,
+    metadata_directory: str | None = None,
 ) -> str:
     """Build the wheel into `wheel_directory`; return its name."""
+    del config_settings, metadata_directory  # PEP 517 names them; unused
     with (HERE / "pyproject.toml").open("rb") as f:
         requires = tomllib.load(f)["project"]["requires-python"]
     with (HERE.parents[1] / "Cargo.toml").open("rb") as f:

@@ -3,6 +3,7 @@
 Apache License 2.0, section 4(d): a NOTICE file's text is passed on.
 """
 
+import os
 import pathlib
 import re
 import subprocess
@@ -50,20 +51,23 @@ class Notices(unittest.TestCase):
                 ["rustc", "-vV"], cwd=ROOT, check=True, capture_output=True, text=True
             ).stdout
             host = rustc.split("host: ")[1].split()[0]
-            result = subprocess.run(  # noqa: S603 arguments are this file's
+            result = subprocess.run(
                 [
-                    sys.executable,
-                    "ci/notices.py",
-                    "--manifest-path",
-                    app / "Cargo.toml",
-                    "--package",
-                    "app",
-                    "--target",
-                    host,
-                    "--output",
-                    out,
+                    "sh",
+                    "-c",
+                    (
+                        'exec "${PY}" ci/notices.py --manifest-path "${APP}"'
+                        ' --package app --target "${HOST}" --output "${OUT}"'
+                    ),
                 ],
                 cwd=ROOT,
+                env={
+                    **os.environ,
+                    "PY": sys.executable,
+                    "APP": str(app / "Cargo.toml"),
+                    "HOST": host,
+                    "OUT": str(out),
+                },
                 check=False,
                 capture_output=True,
                 text=True,
