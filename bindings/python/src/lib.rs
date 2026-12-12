@@ -4,6 +4,30 @@
 
 extern crate alloc;
 
+/// Core record `$record` from the keyword arguments `$keywords`, each named as its field, which `$key` holds in
+/// the field's `$value`; a `TypeError` for a keyword the table lacks. See `record!`.
+macro_rules! keywords {
+    ($keywords:expr, |$given:ident, $key:ident| $record:ident { $($field:ident: $value:expr),* $(,)? }) => {{
+        let $given = Keywords::new($keywords, &[$(stringify!($field)),*])?;
+        let mut made = $record::default();
+        $({
+            let $key = stringify!($field);
+            made.$field = $value;
+        })*
+        made
+    }};
+}
+
+/// Core record `$record` with the fields the table sets, the rest default. Every option record this binding fills
+/// is built here or by `keywords!`, where `tests/test_options.py` holds it to the core's fields.
+macro_rules! record {
+    ($record:ident { $($field:ident: $value:expr),* $(,)? }) => {{
+        let mut made = $record::default();
+        $(made.$field = $value;)*
+        made
+    }};
+}
+
 use alloc::sync::Arc;
 use core::str::FromStr;
 use std::io;
@@ -37,36 +61,12 @@ use starlightpdf::{
     output, page,
 };
 
-/// Core record `$record` from the keyword arguments `$keywords`, each named as its field, which `$key` holds in
-/// the field's `$value`; a `TypeError` for a keyword the table lacks. See `record!`.
-macro_rules! keywords {
-    ($keywords:expr, |$given:ident, $key:ident| $record:ident { $($field:ident: $value:expr),* $(,)? }) => {{
-        let $given = Keywords::new($keywords, &[$(stringify!($field)),*])?;
-        let mut made = $record::default();
-        $({
-            let $key = stringify!($field);
-            made.$field = $value;
-        })*
-        made
-    }};
-}
-
 create_exception!(
     starlightpdf,
     PdfError,
     PyException,
     "Every failure; carries `code`, `number`, `message`, `operation`, `offset`, `object_number` and `io_cause`, `None` when unknown."
 );
-
-/// Core record `$record` with the fields the table sets, the rest default. Every option record this binding fills
-/// is built here or by `keywords!`, where `tests/test_options.py` holds it to the core's fields.
-macro_rules! record {
-    ($record:ident { $($field:ident: $value:expr),* $(,)? }) => {{
-        let mut made = $record::default();
-        $(made.$field = $value;)*
-        made
-    }};
-}
 
 /// A [`Deviation`]'s fields.
 const DEVIATION: &[&str] = &["clause", "message", "object_number", "offset", "page"];

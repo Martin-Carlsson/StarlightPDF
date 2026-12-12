@@ -1,5 +1,7 @@
 //! Encryption, permissions and sanitizing.
 
+use crate::names::names;
+
 /// An encryption algorithm.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]

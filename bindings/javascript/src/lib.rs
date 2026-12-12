@@ -4,6 +4,29 @@
 
 extern crate alloc;
 
+/// Core record `$record` from a JavaScript options object, each field from the option named as it in camel case,
+/// which `$key` holds in the field's `$value`. See `record!`.
+macro_rules! options {
+    (|$key:ident| $record:ident { $($field:ident: $value:expr),* $(,)? }) => {{
+        let mut made = $record::default();
+        $({
+            let $key: &str = &camel_case(stringify!($field));
+            made.$field = $value;
+        })*
+        made
+    }};
+}
+
+/// Core record `$record` with the fields the table sets, the rest default. Every option record this binding fills is
+/// built here or by `options!`, where `tests/options.test.mts` holds it to the core's fields.
+macro_rules! record {
+    ($record:ident { $($field:ident: $value:expr),* $(,)? }) => {{
+        let mut made = $record::default();
+        $(made.$field = $value;)*
+        made
+    }};
+}
+
 use alloc::sync::Arc;
 use core::str::FromStr;
 use std::io::{self, ErrorKind};
@@ -28,29 +51,6 @@ use starlightpdf::{
 };
 use wasm_bindgen::JsCast as _;
 use wasm_bindgen::prelude::{JsValue, wasm_bindgen};
-
-/// Core record `$record` from a JavaScript options object, each field from the option named as it in camel case,
-/// which `$key` holds in the field's `$value`. See `record!`.
-macro_rules! options {
-    (|$key:ident| $record:ident { $($field:ident: $value:expr),* $(,)? }) => {{
-        let mut made = $record::default();
-        $({
-            let $key: &str = &camel_case(stringify!($field));
-            made.$field = $value;
-        })*
-        made
-    }};
-}
-
-/// Core record `$record` with the fields the table sets, the rest default. Every option record this binding fills is
-/// built here or by `options!`, where `tests/options.test.mts` holds it to the core's fields.
-macro_rules! record {
-    ($record:ident { $($field:ident: $value:expr),* $(,)? }) => {{
-        let mut made = $record::default();
-        $(made.$field = $value;)*
-        made
-    }};
-}
 
 #[wasm_bindgen(raw_module = "../table.js")]
 extern "C" {

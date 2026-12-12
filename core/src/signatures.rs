@@ -7,6 +7,7 @@
 use alloc::sync::Arc;
 use core::fmt::{self, Debug, Formatter};
 
+use crate::names::names;
 use crate::{ErrorCode, PdfError};
 
 /// Options for [`Document::add_verification_data`](crate::document::Document::add_verification_data).

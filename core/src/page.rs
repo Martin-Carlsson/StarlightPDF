@@ -21,6 +21,7 @@ use crate::forms::{AddFieldOptions, Field};
 use crate::images::Images;
 use crate::input::Source;
 use crate::layers::Layer;
+use crate::names::names;
 use crate::objects::ObjectId;
 use crate::output::Sink;
 use crate::overlay::{Object, Overlay};

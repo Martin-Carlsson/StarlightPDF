@@ -28,6 +28,7 @@ use crate::limits::ResourcePolicy;
 use crate::metadata::{
     InfoDictionary, SetInfoDictionaryOptions, SetXmpOptions, iso_date, pdf_date, text, text_string,
 };
+use crate::names::names;
 use crate::navigation::{
     AddArticleOptions, AddBookmarkOptions, Articles, Bookmark, Bookmarks, DeleteLabelRangeOptions,
     Destinations, LabelRanges, Scripts, SetDestinationOptions, SetLabelRangeOptions,

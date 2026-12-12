@@ -1,7 +1,5 @@
 //! A test per suite file.
 
-use super::run_file;
-
 /// A test per suite file, named for it, `boundary.tsv` by `boundary_tsv`, so that libtest runs them in parallel, and
 /// `TESTS`, their names.
 macro_rules! suites {
@@ -22,6 +20,8 @@ macro_rules! suites {
         )+
     };
 }
+
+use super::run_file;
 
 suites!(
     boundary_tsv,

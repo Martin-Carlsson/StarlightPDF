@@ -133,8 +133,6 @@
 
 extern crate alloc;
 
-#[macro_use]
-mod names;
 pub mod analysis;
 pub mod annotations;
 pub mod arrange;
@@ -162,6 +160,7 @@ pub mod layers;
 pub mod limits;
 mod lzw;
 pub mod metadata;
+mod names;
 pub mod navigation;
 mod object_stream;
 pub mod objects;
@@ -193,6 +192,8 @@ mod xref_stream;
 use core::error::Error;
 use core::fmt::{self, Display, Formatter};
 use std::io;
+
+use crate::names::names;
 
 /// A part of the library a build can leave out.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

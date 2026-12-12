@@ -2,6 +2,7 @@
 
 use alloc::sync::Arc;
 
+use crate::names::names;
 use crate::{ErrorCode, PdfError};
 
 /// How to compare two documents.

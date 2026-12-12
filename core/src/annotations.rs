@@ -5,6 +5,7 @@ use core::str;
 use std::sync::{Mutex, PoisonError};
 
 use crate::input::Source;
+use crate::names::names;
 use crate::objects::ObjectId;
 use crate::output::Sink;
 use crate::overlay::{Object, Overlay};

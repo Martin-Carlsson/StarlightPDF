@@ -4,6 +4,7 @@ use alloc::collections::VecDeque;
 use alloc::sync::Arc;
 use std::sync::{Mutex, PoisonError};
 
+use crate::names::names;
 use crate::objects::ObjectId;
 use crate::overlay::Overlay;
 use crate::{ErrorCode, PdfError};

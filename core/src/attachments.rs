@@ -2,6 +2,7 @@
 
 use alloc::sync::Arc;
 
+use crate::names::names;
 use crate::output::Sink;
 use crate::{ErrorCode, PdfError};
 
