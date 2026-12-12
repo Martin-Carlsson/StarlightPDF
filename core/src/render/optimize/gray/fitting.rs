@@ -82,8 +82,9 @@ fn eights(domain: Object, tones: &[u16]) -> Object {
 }
 
 /// An exponential function over `over` of exponent `power` from grey `tones`' first at its start
-/// to their second at its end; none where the power is not defined at an end. It raises the input
-/// itself, so outside [0 1] `C0` and `C1` are its values at 0 and 1 (7.10.3).
+/// to their second at its end; none where the power is not defined at an end.
+///
+/// It raises the input itself, so outside [0 1] `C0` and `C1` are its values at 0 and 1 (7.10.3).
 pub(super) fn exponential(over: [Fixed; 2], tones: [u16; 2], power: Object) -> Option<Object> {
     if over == [Fixed::default(), Fixed::from_i64(1)] {
         return Some(powered(over, tones.map(real), power));
@@ -124,10 +125,20 @@ pub(super) fn exponential(over: [Fixed; 2], tones: [u16; 2], power: Object) -> O
     }
 }
 
-/// The fewest samples, 2^k + 1 over `given`, that meet `greys` at the ramp's points, else the
-/// ramp's in 8 bits where they meet their own read back there, else, for an axial or radial
-/// shading, over [0 1], its `Domain` too, with whether so, else where nothing else meets them; none
-/// unless smaller written than `most`, the smallest other that does (7.10.2, 8.7.4.5.3).
+/// The fewest samples, 2^k + 1 over `given`, that meet `greys` at the ramp's points.
+///
+/// Else the ramp's in 8 bits where they meet their own read back there, else, for an axial or
+/// radial shading, over [0 1], its `Domain` too, with whether so, else where nothing else meets
+/// them; none unless smaller written than `most`, the smallest other that does (7.10.2,
+/// 8.7.4.5.3).
+///
+/// # Errors
+///
+/// Those of [`holds`] but [`ErrorCode::Malformed`](crate::ErrorCode::Malformed),
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) and
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), which rule a function out:
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 pub(super) fn fewest(
     job: &Job<'_>,
     (given, greys): ([Fixed; 2], &[u16]),
@@ -176,9 +187,16 @@ pub(super) fn fewest(
     Ok(most.is_none().then_some((ramped, false)))
 }
 
-/// A grey function over `given` meeting `greys`, the greys at the renderer's ramp points over it:
-/// of an exponential end to end, straight pieces and the fewest samples, as [`fewest`] tells, the
+/// A grey function over `given` meeting `greys`, the greys at the renderer's ramp points over it.
+///
+/// Of an exponential end to end, straight pieces and the fewest samples, as [`fewest`] tells, the
 /// smallest written as `packing` tells that does (7.10.2 to 7.10.4, 8.7.4.5.3).
+///
+/// # Errors
+///
+/// As [`smallest`] and [`fewest`]: [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded)
+/// when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled),
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 pub(super) fn fitted(
     job: &Job<'_>,
     (given, greys): ([Fixed; 2], &[u16]),
@@ -209,6 +227,13 @@ pub(super) fn fitted(
 
 /// Whether the function `made` gives the grey of each of `points` at its input within
 /// [`TOLERANCE`].
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a function the renderer cannot read or
+/// a point it does not take, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a
+/// limit or the work, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory
+/// runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 pub(super) fn holds<P, const N: usize>(
     (job, checks): (&Job<'_>, Option<&Checks>),
     made: &Object,
@@ -233,8 +258,10 @@ where
 }
 
 /// Exponential pieces of exponent 1 between `greys`, the greys at the renderer's ramp points over
-/// `given`, stitched, each as long as [`lines`] allows; none for one piece, more than [`LINES`] or
-/// a domain too narrow for its points to differ (7.10.3, 7.10.4).
+/// `given`, stitched, each as long as [`lines`] allows.
+///
+/// None for one piece, more than [`LINES`] or a domain too narrow for its points to differ (7.10.3,
+/// 7.10.4).
 pub(super) fn lined(given: [Fixed; 2], greys: &[u16]) -> Option<Object> {
     let [low, high] = given;
     let whole = ordered(low, high);
@@ -426,8 +453,18 @@ fn rounded(value: Fixed, places: u32) -> i128 {
 }
 
 /// Of `tried`, each with whether alike for each shading sharing its function, the smallest written
-/// as `packing` tells that holds at the renderer's ramp points over `given`, `greys` the greys
-/// there, and, where `shared`, the smallest alike that does: each its bytes and index.
+/// as `packing` tells that holds at the renderer's ramp points over `given`.
+///
+/// `greys` the greys there, and, where `shared`, the smallest alike that does: each its bytes and
+/// index.
+///
+/// # Errors
+///
+/// Those of [`holds`] but [`ErrorCode::Malformed`](crate::ErrorCode::Malformed),
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) and
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), which rule a function out:
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 pub(super) fn smallest(
     (job, checks): (&Job<'_>, Option<&Checks>),
     (given, greys): ([Fixed; 2], &[u16]),

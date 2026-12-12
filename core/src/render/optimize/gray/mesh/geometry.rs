@@ -38,9 +38,10 @@ pub(super) const fn area(places: [[i128; 2]; 3]) -> i128 {
     first.saturating_sub(second)
 }
 
-/// Whether the patch of `net` may fold over itself: the coefficients of its Jacobian, the cross
-/// product of its derivatives along u and v, as a Bernstein polynomial of degree 5 in each, scaled,
-/// take both signs (8.7.4.5.7).
+/// Whether the patch of `net` may fold over itself.
+///
+/// It may where the coefficients of its Jacobian, the cross product of its derivatives along u and
+/// v, as a Bernstein polynomial of degree 5 in each, scaled, take both signs (8.7.4.5.7).
 pub(super) fn folds(net: &[[[i128; 2]; 4]; 4]) -> bool {
     const SQUARE: [i128; 3] = [1, 2, 1];
     const CUBE: [i128; 4] = [1, 3, 3, 1];

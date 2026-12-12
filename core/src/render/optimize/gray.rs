@@ -1,6 +1,7 @@
 //! Colour pages draw turned grey as it is written: content, images, shadings and the spaces that
-//! name them, each colour as the renderer shows it with the resources that draw it, weighed;
-//! content drawn otherwise elsewhere is copied there (ISO 32000-2:2020, 8.6, 10.4.2.2).
+//! name them, each colour as the renderer shows it with the resources that draw it, weighed.
+//!
+//! Content drawn otherwise elsewhere is copied there (ISO 32000-2:2020, 8.6, 10.4.2.2).
 
 mod annotation;
 mod budget;
@@ -200,10 +201,12 @@ struct Drawn {
     uses: Vec<Use>,
 }
 
-/// Of each object holding resources with default spaces, by number and whether they are it, the
-/// images, shadings and shading patterns by reference they draw, and the `Shading` and `Pattern`
-/// dictionaries by reference whose items given directly they draw, by number: it, and whether of
-/// patterns (8.6.5.6).
+/// What resources with default spaces draw, by the object holding them, by number, and whether
+/// they are it.
+///
+/// The images, shadings and shading patterns by reference they draw, and the `Shading` and
+/// `Pattern` dictionaries by reference whose items given directly they draw, by number: it, and
+/// whether of patterns (8.6.5.6).
 type Draws = BTreeMap<(u32, bool, u32), (ObjectId, bool)>;
 
 /// How colour turns grey.
@@ -324,6 +327,10 @@ impl Gray {
     /// Puts in `object`, object `old` of `run`, each resource named again whose category dictionary
     /// it holds, by the name [`Self::renamed`] gives, as that it is named again for, leading to the
     /// copies drawn otherwise; whether any (7.8.3).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Cancelled`] by the progress callback, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::LimitExceeded`] past a limit or where the copies held outgrow the decoded limit, [`ErrorCode::Io`] or [`ErrorCode::BudgetExceeded`] reading objects.
     fn add(&self, run: &Rewrite<'_>, old: u32, object: &mut Object) -> Result<bool, PdfError> {
         let Some(keys) = self.additions.get(&old) else {
             return Ok(false);
@@ -385,6 +392,10 @@ impl Gray {
     /// The use whose copy stands for content stream `number`'s use `index` of `objects`: the
     /// first asked of those it becomes alike at; none where it becomes as at the use it is written
     /// as or cannot be read. `progress` may cancel.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::digest`]: [`ErrorCode::Cancelled`] by `progress`, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] or [`ErrorCode::BudgetExceeded`] reading objects.
     fn alike(
         &self,
         (objects, progress): (Objects<'_>, Option<&dyn Progress>),
@@ -434,6 +445,10 @@ impl Gray {
     /// function may take a render's, but the work `job` shares where it does, with caches of colour
     /// spaces that read those kept first; `job`, around it, first reads what their scope keeps and
     /// counts again what it holds (7.10).
+    ///
+    /// # Errors
+    ///
+    /// `task`'s, [`ErrorCode::LimitExceeded`] past a limit or once work runs out, [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`] as [`Job::recount`], [`ErrorCode::Io`] or [`ErrorCode::BudgetExceeded`] reading the colour spaces.
     fn apart<T, F>(
         &self,
         (run, job): (&Rewrite<'_>, &Job<'_>),
@@ -468,6 +483,10 @@ impl Gray {
 
     /// Notes in `found` each reference in `object` to a reference, by number, with the number its
     /// chain ends at (7.3.10).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past the policy's objects or another limit, [`ErrorCode::Io`] or [`ErrorCode::BudgetExceeded`] reading objects, [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`] where `objects` report progress.
     fn chains(
         &self,
         objects: Objects<'_>,
@@ -505,6 +524,10 @@ impl Gray {
 
     /// Stream `olds`, the one written then those merged into it, `entries` and `data`, grey; an
     /// image resized `to` where given; none: as it is.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::changed`]: [`ErrorCode::Cancelled`] by the progress callback, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::LimitExceeded`] past a limit or once work runs out, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] reading the source, [`ErrorCode::Malformed`] for damaged content under strict.
     pub(crate) fn change<'run>(
         &self,
         run: &Rewrite<'run>,
@@ -529,6 +552,10 @@ impl Gray {
 
     /// [`Self::change`] of a stream not copied, or of a copy of an image or shading drawn as
     /// `again` tells.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Cancelled`] by the progress callback, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::LimitExceeded`] past a limit or once work runs out, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] reading the source, [`ErrorCode::Malformed`] for damaged content under strict.
     fn changed<'run>(
         &self,
         run: &Rewrite<'run>,
@@ -644,6 +671,10 @@ impl Gray {
     /// `DefaultGray` may stand for, and is painted: an image, a shading, or where `patterned` a
     /// shading pattern's, told within `job`, with `greying`, the resources turning grey and where
     /// they lie, where they draw it (8.6.5.6, 8.7.4.2).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::colours`]: [`ErrorCode::Cancelled`] by the progress callback, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::LimitExceeded`] past a limit or once work runs out, [`ErrorCode::Io`] or [`ErrorCode::BudgetExceeded`] reading objects.
     fn colourful(
         &self,
         run: &Rewrite<'_>,
@@ -657,6 +688,10 @@ impl Gray {
     }
 
     /// [`Self::colourful`], read anew.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Cancelled`] by the progress callback, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::LimitExceeded`] past a limit or once work runs out, [`ErrorCode::Io`] or [`ErrorCode::BudgetExceeded`] reading objects.
     fn colours(
         &self,
         run: &Rewrite<'_>,
@@ -702,6 +737,10 @@ impl Gray {
 
     /// How content stream `number` of `objects` is drawn at its use `index`; none for one not
     /// walked. `progress` may cancel.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::renamed`]: [`ErrorCode::Cancelled`] by `progress`, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] or [`ErrorCode::BudgetExceeded`] reading objects.
     fn context(
         &self,
         (objects, progress): (Objects<'_>, Option<&dyn Progress>),
@@ -791,6 +830,10 @@ impl Gray {
 
     /// Content stream `number`, `entries` and `data`, as drawn at its use `index`: its copy,
     /// referring to copies of what it draws otherwise.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Cancelled`] by the progress callback, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::LimitExceeded`] past a limit or once work runs out, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] reading the source, [`ErrorCode::Malformed`] for damaged content under strict.
     fn copy<'run>(
         &self,
         run: &Rewrite<'run>,
@@ -852,6 +895,10 @@ impl Gray {
 
     /// Where among the copies made the copy stands for object `number` drawn at its use `index`,
     /// of `objects`; none for its standing one. `progress` may cancel.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::digest`]: [`ErrorCode::Cancelled`] by `progress`, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] or [`ErrorCode::BudgetExceeded`] reading objects.
     fn copy_at(
         &self,
         read: (Objects<'_>, Option<&dyn Progress>),
@@ -881,6 +928,10 @@ impl Gray {
 
     /// The digest of what content stream `number` of `objects` becomes at its use `index`; zeros
     /// where it cannot be read, [`UNENDED`] where references never end. `progress` may cancel.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Cancelled`] by `progress`, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] or [`ErrorCode::BudgetExceeded`] reading objects.
     fn digest(
         &self,
         (objects, progress): (Objects<'_>, Option<&dyn Progress>),
@@ -918,6 +969,10 @@ impl Gray {
     /// as it is in colour and is painted, drawn as first drawn from that dictionary, told within
     /// `job` with `greying` as [`Self::colourful`] tells, each as [`Self::stays`] tells (8.6.5.6,
     /// 8.7.4.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Cancelled`] by the progress callback, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::LimitExceeded`] past a limit or once work runs out, [`ErrorCode::Io`] or [`ErrorCode::BudgetExceeded`] reading objects.
     fn direct(
         &self,
         run: &Rewrite<'_>,
@@ -954,6 +1009,10 @@ impl Gray {
 
     /// The resources that first draw object `number` of `objects` and the rendering intent then,
     /// as [`Self::scope`] gives them; where they are `greying`, those, read as they are, once.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::scope`]: [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`] or [`ErrorCode::LimitExceeded`] reading them, [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`] where `objects` report progress.
     fn drawing(
         &self,
         objects: Objects<'_>,
@@ -1035,6 +1094,10 @@ impl Gray {
     /// turn grey, what [`Self::keeps`] would check of what they draw that other resources draw
     /// first, `resources` unread, so that it never reads those beside them, as the render never
     /// holds two sets of resources at once (8.6.5.6).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::stays_drawn`]: [`ErrorCode::Cancelled`] by the progress callback, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::LimitExceeded`] past a limit or once work runs out, [`ErrorCode::Io`] or [`ErrorCode::BudgetExceeded`] reading objects.
     fn foresee(
         &self,
         run: &Rewrite<'_>,
@@ -1076,6 +1139,10 @@ impl Gray {
     /// a shading pattern they draw, or one others chose that they paint first, stays as it is in
     /// colour and is painted, or where what they draw is not known, their default spaces but
     /// `DefaultGray` (7.8.2, 8.6.5.6, 8.7.2, 8.7.3.3, 8.9.7).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Cancelled`] by the progress callback, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::LimitExceeded`] past a limit or once work runs out, [`ErrorCode::Io`] or [`ErrorCode::BudgetExceeded`] reading objects.
     fn keeps(
         &self,
         run: &Rewrite<'_>,
@@ -1139,6 +1206,10 @@ impl Gray {
     /// Counts in [`Self::functions`] as shared each function, by its key, that two or more
     /// shadings the category dictionary `listed` gives directly refer to, of patterns too (7.10.1,
     /// 8.7.4.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past the policy's objects.
     fn listing(&self, objects: Objects<'_>, listed: &Dictionary) -> Result<(), PdfError> {
         let mut seen = BTreeSet::new();
         for pair in listed {
@@ -1206,6 +1277,10 @@ impl Gray {
 
     /// How the document of `store` and `overlay`, walked in `bounds`, turns grey, images coded as
     /// JPEG at `quality`; `progress` may cancel.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Cancelled`] by `progress`, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] reading the source, as [`walk::document`] and [`Walk::placing`].
     pub(crate) fn new(
         (store, bounds): (&Arc<Store>, &Bounds),
         overlay: &Arc<Overlay>,
@@ -1307,6 +1382,10 @@ impl Gray {
 
     /// Object `old`, `object`, no stream, grey, or a copy it makes: the content stream copied,
     /// made grey where written; none: as it is.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::recoloured`]: [`ErrorCode::Cancelled`] by the progress callback, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::LimitExceeded`] past a limit or once work runs out, [`ErrorCode::Io`] or [`ErrorCode::BudgetExceeded`] reading objects.
     pub(crate) fn object(
         &self,
         run: &Rewrite<'_>,
@@ -1461,6 +1540,10 @@ impl Gray {
 
     /// Tells `progress` of progress as a use turns grey, but the first: each reads its content
     /// anew.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Cancelled`] when `progress` stops, as [`Self::told`].
     fn paced(&self, progress: Option<&dyn Progress>) -> Result<(), PdfError> {
         if self.rewritten.replace(true) {
             self.told(progress)?;
@@ -1471,6 +1554,10 @@ impl Gray {
     /// Whether a shading pattern other resources chose that `greying`, the resources and where
     /// they lie, paint first stays as it is in colour and is painted, told within `job` as
     /// [`Self::keeps`] tells (8.6.5.6, 8.7.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Cancelled`] by the progress callback, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::LimitExceeded`] past a limit or once work runs out, [`ErrorCode::Io`] or [`ErrorCode::BudgetExceeded`] reading objects.
     fn paints(
         &self,
         run: &Rewrite<'_>,
@@ -1524,6 +1611,10 @@ impl Gray {
 
     /// The image first drawn with the soft mask `number` of `objects`, the resources that draw it
     /// and the rendering intent then; none for no soft mask, or where it cannot be read (11.6.5.3).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`] or [`ErrorCode::LimitExceeded`] reading objects, [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`] where `objects` report progress.
     fn parent(
         &self,
         objects: Objects<'_>,
@@ -1542,6 +1633,10 @@ impl Gray {
     /// The image `entries` and `data`, of objects `olds`, of `run`, grey, resized `to` where
     /// given; none: as it is. Of a soft mask, the matte turns grey only where its image's samples
     /// do (11.6.5.3).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Cancelled`] by the progress callback, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::LimitExceeded`] past a limit or once work runs out, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] reading the source, [`ErrorCode::Malformed`] for a damaged image under strict.
     fn picture<'run>(
         &self,
         run: &Rewrite<'run>,
@@ -1576,6 +1671,10 @@ impl Gray {
 
     /// Whether the stream `entries`, of objects `olds`, is an image: of that `Subtype`, or a
     /// thumbnail or soft mask, of any (8.9.5, 11.6.5.3, 12.3.4).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`] or [`ErrorCode::LimitExceeded`] reading its `Subtype`, [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`] where `objects` report progress.
     fn pictured(
         &self,
         objects: Objects<'_>,
@@ -1591,6 +1690,10 @@ impl Gray {
 
     /// Puts in `object`, object `old` of `run`, for each content it refers to that is drawn
     /// otherwise there than where first drawn, a reference to the copy drawn so; whether any.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::digest`]: [`ErrorCode::Cancelled`] by the progress callback, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] or [`ErrorCode::BudgetExceeded`] reading objects.
     fn placed(&self, run: &Rewrite<'_>, old: u32, object: &mut Object) -> Result<bool, PdfError> {
         let Some(listed) = self.copying(old) else {
             return Ok(false);
@@ -1632,6 +1735,10 @@ impl Gray {
 
     /// Whether the samples of image `id` of `run`, which a soft mask's matte is in, are coded
     /// again grey as it is written, worked out once (11.6.5.3).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::picture`]: [`ErrorCode::Cancelled`] by the progress callback, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::LimitExceeded`] past a limit or once work runs out, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] reading the source, [`ErrorCode::Malformed`] for a damaged image under strict.
     fn recoded(&self, run: &Rewrite<'_>, id: ObjectId) -> Result<bool, PdfError> {
         if let Some(&known) = self.recoded.borrow().get(&id.number) {
             return Ok(known);
@@ -1652,6 +1759,10 @@ impl Gray {
 
     /// [`Self::object`] of object `old`, `object`, no copy; or of a copy of a shading or pattern
     /// drawn at its use `again` tells, as it tells.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Cancelled`] by the progress callback, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::LimitExceeded`] past a limit or once work runs out, [`ErrorCode::Io`] or [`ErrorCode::BudgetExceeded`] reading objects.
     fn recoloured(
         &self,
         run: &Rewrite<'_>,
@@ -1755,6 +1866,10 @@ impl Gray {
     /// where `entries` refers to one and it is still `greyed`, an array, a reference to that,
     /// written once for those alike; where an `Indexed` one gives its base or lookup by reference,
     /// that grey part so (7.3.10, 8.6.6.3).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`] or [`ErrorCode::LimitExceeded`] reading objects.
     pub(crate) fn referred<'run>(
         &self,
         run: &Rewrite<'run>,
@@ -1803,6 +1918,10 @@ impl Gray {
 
     /// `object` with each reference in it to what `targets` lists, by number and use, the copy
     /// standing for it, and to an object leading to them its copy leading to those; whether any.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::digest`]: [`ErrorCode::Cancelled`] by the progress callback, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] or [`ErrorCode::BudgetExceeded`] reading objects.
     fn relay(
         &self,
         run: &Rewrite<'_>,
@@ -1856,6 +1975,10 @@ impl Gray {
     /// the copies made what it draws otherwise stands, else their digest, with dots until no other
     /// in its category dictionary has it; none where each stands as drawn first. `progress` may
     /// cancel.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::digest`]: [`ErrorCode::Cancelled`] by `progress`, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] or [`ErrorCode::BudgetExceeded`] reading objects.
     fn renamed(
         &self,
         read: (Objects<'_>, Option<&dyn Progress>),
@@ -1909,12 +2032,20 @@ impl Gray {
     }
 
     /// The resources of `source`, shared; none where they cannot be read.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`] or [`ErrorCode::LimitExceeded`] reading them, [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`] where `objects` report progress.
     fn resources(&self, objects: Objects<'_>, source: &Source) -> Result<Rc<Object>, PdfError> {
         self.recalled.resources(objects, &self.overlay, source)
     }
 
     /// The resources that first draw `olds`, for one first drawn with default spaces, else none,
     /// and the rendering intent then.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::resources`]: [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`] or [`ErrorCode::LimitExceeded`] reading them, [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`] where `objects` report progress.
     fn scope(&self, objects: Objects<'_>, olds: &[u32]) -> Result<(Resources, Intent), PdfError> {
         olds.iter()
             .find_map(|old| self.scopes.get(old))
@@ -1926,6 +2057,10 @@ impl Gray {
 
     /// The resources `first` tells of, where they have default spaces, else none, and the
     /// rendering intent it holds.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::resources`]: [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`] or [`ErrorCode::LimitExceeded`] reading them, [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`] where `objects` report progress.
     fn scoping(
         &self,
         objects: Objects<'_>,
@@ -1979,6 +2114,10 @@ impl Gray {
     /// The use content stream `number` of `objects` is written as: where references in its first
     /// never end, so that it draws nothing either way, the first that can be read; else its first.
     /// `progress` may cancel.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::digest`]: [`ErrorCode::Cancelled`] by `progress`, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] or [`ErrorCode::BudgetExceeded`] reading objects.
     fn standing_use(
         &self,
         read: (Objects<'_>, Option<&dyn Progress>),
@@ -2005,6 +2144,10 @@ impl Gray {
 
     /// Whether the item `given` directly, drawn with `resources` and `intent`, stays as
     /// [`unshaded`] tells in `job`: a shading as [`Self::apart`] runs it (7.10, 8.7.4.3).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`] as [`Job::spend`], [`ErrorCode::LimitExceeded`] past a limit or once work runs out, [`ErrorCode::Io`] or [`ErrorCode::BudgetExceeded`] reading objects.
     fn stays(
         &self,
         (run, job): (&Rewrite<'_>, &Job<'_>),
@@ -2026,6 +2169,10 @@ impl Gray {
     /// Whether object `id` that resources `greying` draw stays as it is in colour and is painted, as
     /// [`Self::colourful`] tells, of patterns where `patterned`; for a dictionary listing those
     /// drawn given directly, as [`Self::direct`] tells (8.6.5.6, 8.7.4.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Cancelled`] by the progress callback, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::LimitExceeded`] past a limit or once work runs out, [`ErrorCode::Io`] or [`ErrorCode::BudgetExceeded`] reading objects.
     fn stays_drawn(
         &self,
         (run, job): (&Rewrite<'_>, &Job<'_>),
@@ -2043,6 +2190,10 @@ impl Gray {
 
     /// Tells `progress` of progress as an image or shading turns grey or an entry of resources is
     /// checked, but the first: each reads anew.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Cancelled`] when `progress` stops, as [`Self::told`].
     fn tick(&self, progress: Option<&dyn Progress>) -> Result<(), PdfError> {
         if self.ticked.replace(true) {
             self.told(progress)?;
@@ -2051,6 +2202,10 @@ impl Gray {
     }
 
     /// Tells `progress` of progress.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Cancelled`] when `progress` stops.
     fn told(&self, progress: Option<&dyn Progress>) -> Result<(), PdfError> {
         report(
             progress,
@@ -2097,9 +2252,11 @@ struct Lies {
 type Noted<'name> = ((u32, bool), Option<&'name [u8]>);
 
 /// Of each item drawn that a category dictionary given directly lists, by the object holding the
-/// resources listing it, whether they are it, the category and its name; of one by reference, by
-/// its number and true: for an item given directly, the resources that first draw it and the
-/// rendering intent then, none where those listing it grey it so (8.6.5.8, 8.7.2).
+/// resources listing it, whether they are it, the category and its name.
+///
+/// Of one by reference, by its number and true: for an item given directly, the resources that
+/// first draw it and the rendering intent then, none where those listing it grey it so (8.6.5.8,
+/// 8.7.2).
 type Painters = BTreeMap<(u32, bool, &'static [u8], Vec<u8>), Option<(Option<Source>, Intent)>>;
 
 /// A shading pattern that resources other than those that chose it paint first (8.7.2).
@@ -2157,6 +2314,10 @@ struct Use {
 
 /// The `Background` of the shading `owner` in `space`, grey with `intent`, as the renderer reads
 /// it (8.7.4.3).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past a limit or once work runs out, [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`] as [`Job::spend`], [`ErrorCode::Io`] or [`ErrorCode::BudgetExceeded`] reading objects.
 pub(super) fn background(
     job: &Job<'_>,
     (space, intent): (&Space, Intent),
@@ -2173,12 +2334,20 @@ pub(super) fn background(
 
 /// The id the references of `value` end at, found with work of its own beside `job`'s; none when
 /// direct or where they never end (7.3.10).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past a limit or once work runs out, [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`] as [`Job::spend`], [`ErrorCode::Io`] or [`ErrorCode::BudgetExceeded`] reading objects.
 pub(super) fn chain_end(job: &Job<'_>, value: &Object) -> Result<Option<ObjectId>, PdfError> {
     Ok(readable(ending(job, value))?.flatten())
 }
 
 /// About the bytes of content object `id` holds: its stream's data decoded too, as far as it can
 /// be read (7.3.8).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past a limit or once work runs out, [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`] as [`Job::spend`], [`ErrorCode::Io`] or [`ErrorCode::BudgetExceeded`] reading it.
 pub(super) fn content_bytes(job: &Job<'_>, id: ObjectId) -> Result<u64, PdfError> {
     let Some(read) = readable(data::resolve(job, &Object::Reference(id)))? else {
         return Ok(0);
@@ -2203,6 +2372,10 @@ pub(super) fn content_bytes(job: &Job<'_>, id: ObjectId) -> Result<u64, PdfError
 
 /// The digest of `data` of `objects` as stored, read in pieces, each digested after the digest
 /// before.
+///
+/// # Errors
+///
+/// [`ErrorCode::Io`], [`ErrorCode::Malformed`], [`ErrorCode::Unsupported`], [`ErrorCode::BudgetExceeded`] or [`ErrorCode::LimitExceeded`] reading the stored data, [`ErrorCode::Malformed`] where it is no stream, [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`] where `objects` report progress.
 fn digested(objects: Objects<'_>, data: &Data) -> Result<[u8; 32], PdfError> {
     let mut stored = as_stored(objects, data)?;
     let mut buffer = vec![0; CHUNK.saturating_add(32)];
@@ -2233,6 +2406,10 @@ fn dotted(keys: &[Vec<u8>], name: &[u8]) -> usize {
 
 /// Whether the stream of `entries` of `objects` and `overlay` is a form or a tiling pattern,
 /// content with its own resources (7.3.10, 8.7.3.1, 8.10).
+///
+/// # Errors
+///
+/// As [`listed`]: [`ErrorCode::Io`], [`ErrorCode::Malformed`], [`ErrorCode::Unsupported`] or [`ErrorCode::BudgetExceeded`] reading an entry, [`ErrorCode::LimitExceeded`] past a limit or for references that never end, [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`] where `read` reports progress.
 fn drawn(read: (Objects<'_>, &Overlay), entries: &Dictionary) -> Result<bool, PdfError> {
     let form = data::name(&listed(read, entries, b"Subtype")?) == Some(b"Form");
     Ok(form || matches!(listed(read, entries, b"PatternType")?, Object::Integer(1)))
@@ -2240,6 +2417,10 @@ fn drawn(read: (Objects<'_>, &Overlay), entries: &Dictionary) -> Result<bool, Pd
 
 /// The objects `value`, an entry of a dictionary whose references end at `end`, draws on: `end`,
 /// then where each reference in it, or in what `end` is, ends (7.3.10).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past the policy's objects, another limit or once work runs out, [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`] as [`Job::spend`], [`ErrorCode::Io`] or [`ErrorCode::BudgetExceeded`] reading objects.
 pub(super) fn drawn_on(
     job: &Job<'_>,
     value: &Object,
@@ -2262,6 +2443,10 @@ pub(super) fn drawn_on(
 }
 
 /// [`chain_end`], but an error where they never end (7.3.10).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] where they never end, past a limit or once work runs out, [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`] as [`Job::spend`], [`ErrorCode::Io`] or [`ErrorCode::BudgetExceeded`] reading objects.
 fn ending(job: &Job<'_>, value: &Object) -> Result<Option<ObjectId>, PdfError> {
     match granted(job, || job.overlay.end(job.objects, value)) {
         Err(error) if error.is_unended() => Err(error),
@@ -2284,6 +2469,10 @@ pub(super) fn head(digest: &[u8; 32]) -> u64 {
 }
 
 /// Counts `bytes` more as `held`, within the decoded limit of `objects` beside `choices`.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past that limit.
 fn held(
     objects: Objects<'_>,
     (held, choices): (&mut u64, u64),
@@ -2308,6 +2497,10 @@ const fn kind(key: &[u8]) -> Category {
 }
 
 /// [`leads`], within `depth` references and `left` read.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past the policy's objects or another limit, or for references that never end, [`ErrorCode::Io`], [`ErrorCode::Malformed`], [`ErrorCode::Unsupported`] or [`ErrorCode::BudgetExceeded`] reading objects, [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`] where `objects` report progress.
 fn lead(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -2372,6 +2565,10 @@ fn lead(
 
 /// The objects `value` in `objects` and `overlay` leads to, within three references, that lead to
 /// what `targets` lists, by number, but streams, noted in `found`; whether it leads there.
+///
+/// # Errors
+///
+/// As [`lead`]: [`ErrorCode::LimitExceeded`] past the policy's objects or another limit, or for references that never end, [`ErrorCode::Io`], [`ErrorCode::Malformed`], [`ErrorCode::Unsupported`] or [`ErrorCode::BudgetExceeded`] reading objects, [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`] where `objects` report progress.
 fn leads(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -2384,6 +2581,10 @@ fn leads(
 
 /// The value of `key` of `entries` of `objects` and `overlay`, resolved; null when missing
 /// (7.3.10).
+///
+/// # Errors
+///
+/// [`ErrorCode::Io`], [`ErrorCode::Malformed`], [`ErrorCode::Unsupported`] or [`ErrorCode::BudgetExceeded`] reading it, [`ErrorCode::LimitExceeded`] past a limit or for references that never end, [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`] where `objects` report progress.
 pub(super) fn listed(
     (objects, overlay): (Objects<'_>, &Overlay),
     entries: &Dictionary,
@@ -2394,6 +2595,10 @@ pub(super) fn listed(
 }
 
 /// Whether `entries` has `key` the name `value`, resolved in `job` (7.3.10).
+///
+/// # Errors
+///
+/// As [`data::resolve`]: [`ErrorCode::Io`], [`ErrorCode::Malformed`] or [`ErrorCode::BudgetExceeded`] reading the value, [`ErrorCode::LimitExceeded`] past a limit or once work runs out, [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`] as [`Job::spend`].
 fn named(
     job: &Job<'_>,
     entries: &Dictionary,
@@ -2411,6 +2616,10 @@ fn narrow(at: usize) -> u32 {
 
 /// What `read` tells of `key`, kept in `memo`, counted in `objects`, once known; read again where a
 /// job within it runs short of room, what `job` keeps for reuse given way.
+///
+/// # Errors
+///
+/// `read`'s, [`ErrorCode::LimitExceeded`] past the policy's objects or once work runs out, [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`] as [`Job::give_way`].
 fn once<K, F>(
     (objects, job): (Objects<'_>, &Job<'_>),
     memo: &RefCell<BTreeMap<K, bool>>,
@@ -2536,8 +2745,14 @@ fn spanned(key: u64, entries: &[(Vec<u8>, Object)]) -> u64 {
 }
 
 /// Whether `object`, a shading drawn with `resources` and `intent` in `job`, stays as it is in
-/// colour that a default space other than `DefaultGray` may stand for, and is painted, its checks
-/// taken from `checks` (8.6.5.6, 8.7.4.5).
+/// colour that a default space other than `DefaultGray` may stand for, and is painted (8.6.5.6,
+/// 8.7.4.5).
+///
+/// Its checks are taken from `checks`.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] or [`ErrorCode::Io`] reading its `ColorSpace`, [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`] as [`Job::spend`], [`ErrorCode::LimitExceeded`] past a limit or once work runs out, [`ErrorCode::BudgetExceeded`] when memory runs out.
 fn unshaded(
     job: &Job<'_>,
     (spaces, resources, intent): (&mut Spaces, &Resources, Intent),

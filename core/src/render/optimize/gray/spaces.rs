@@ -28,6 +28,16 @@ pub(super) fn decimal(tone: u16) -> String {
 }
 
 /// Whether `scope` has one of the default colour spaces `keys` (8.6.5.6).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for what cannot be read,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or the work,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as progress is checked.
 pub(super) fn defaulted(job: &Job<'_>, scope: &Scope, keys: &[&[u8]]) -> Result<bool, PdfError> {
     for key in keys {
         if data::named(job, scope, Category::ColorSpace, key)?.is_some() {
@@ -40,6 +50,14 @@ pub(super) fn defaulted(job: &Job<'_>, scope: &Scope, keys: &[&[u8]]) -> Result<
 /// Of the `ColorSpace` dictionary `value`, whether it names a default space but `DefaultGray`,
 /// read in `job` as [`data::named`] reads it, one that cannot be read named; none for no
 /// dictionary (7.3.10, 8.6.5.6).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or the work,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as progress is checked.
 pub(super) fn defaults(job: &Job<'_>, value: &Object) -> Result<Option<bool>, PdfError> {
     let Object::Dictionary(ref listed) = *value else {
         return Ok(None);
@@ -63,6 +81,14 @@ pub(super) fn defaults(job: &Job<'_>, value: &Object) -> Result<Option<bool>, Pd
 
 /// What the grey of a space with `scope` depends on beside it, digested: the default spaces and
 /// `intent` (8.6.5.6, 8.6.5.8).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or the work,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as progress is checked.
 pub(super) fn depends(job: &Job<'_>, scope: &Scope, intent: Intent) -> Result<[u8; 32], PdfError> {
     let mut text = rank(intent).to_string();
     for key in DEFAULTS {
@@ -80,6 +106,14 @@ pub(super) fn depends(job: &Job<'_>, scope: &Scope, intent: Intent) -> Result<[u
 }
 
 /// Whether `value` is a device space but `DeviceGray`, or refers to one, ending at `end` (8.6.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or the work,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as progress is checked.
 pub(super) fn device(
     job: &Job<'_>,
     value: &Object,
@@ -123,9 +157,21 @@ pub(super) fn real(tone: u16) -> Object {
     }
 }
 
-/// The colour space `value` grey, with `resources`' default spaces and `intent`: `DeviceGray`,
-/// or that as a pattern's or an `Indexed` space's base, or a `Separation` that paints nothing;
-/// none for `DeviceGray` and what cannot be read (8.6.5.6, 8.6.6.3 to 8.6.6.5, 8.7.3.3).
+/// The colour space `value` grey, with `resources`' default spaces and `intent`.
+///
+/// `DeviceGray`, or that as a pattern's or an `Indexed` space's base, or a `Separation` that
+/// paints nothing; none for `DeviceGray` and what cannot be read (8.6.5.6, 8.6.6.3 to 8.6.6.5,
+/// 8.7.3.3).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for what cannot be read,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or the work,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as progress is checked.
 pub(super) fn space(
     job: &Job<'_>,
     (spaces, resources, intent): (&mut Spaces, &Lazy<'_>, Intent),
@@ -152,6 +198,16 @@ pub(super) fn space(
 }
 
 /// [`space`] of `read`.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for what cannot be read,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or the work,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as progress is checked.
 fn space_read(
     job: &Job<'_>,
     (spaces, resources, intent): (&mut Spaces, &Lazy<'_>, Intent),
@@ -229,8 +285,20 @@ fn space_read(
 }
 
 /// `entries`, of an image or shading drawn with `resources` that stays as it is in `family`, where
-/// that is `DeviceGray`, in the `DefaultGray` that stands for it there, as the renderer takes it,
-/// which grey resources no longer hold; none where none stands (8.6.5.6).
+/// that is `DeviceGray`, in the `DefaultGray` that stands for it there.
+///
+/// That as the renderer takes it, which grey resources no longer hold; none where none stands
+/// (8.6.5.6).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for what cannot be read,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or the work,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as progress is checked.
 pub(super) fn standing(
     job: &Job<'_>,
     resources: &Resources,
@@ -274,6 +342,14 @@ fn thousandths(tone: u16) -> u32 {
 
 /// The colour `values` in `space` grey with `intent`, a number in an array; none where it cannot
 /// be read.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or the work,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as progress is checked.
 pub(super) fn toned(
     job: &Job<'_>,
     (space, intent): (&Space, Intent),

@@ -1,6 +1,7 @@
-//! Shadings turned grey: their colours read through their function and space where the renderer
-//! reads them, and fitted, or for a function of two inputs by a grid (ISO 32000-2:2020, 7.10.2,
-//! 7.10.4, 8.7.4.5).
+//! Shadings turned grey (ISO 32000-2:2020, 7.10.2, 7.10.4, 8.7.4.5).
+//!
+//! Their colours read through their function and space where the renderer reads them, and fitted,
+//! or for a function of two inputs by a grid.
 
 use alloc::rc::Rc;
 use alloc::sync::Arc;
@@ -87,8 +88,10 @@ impl Packing {
 pub(super) type Program = (Object, usize, bool);
 
 /// The digest of what the grey function of the shading `entries` of `kind` drawn with `intent`
-/// depends on beside its resources, written as `packing` tells, alike where `shared`, only judged
-/// where `judged`: its space, function, `Domain` and `Decode` (8.7.4.5).
+/// depends on beside its resources.
+///
+/// That function written as `packing` tells, alike where `shared`, only judged where `judged`: its
+/// space, function, `Domain` and `Decode` (8.7.4.5).
 fn alike(
     entries: &Dictionary,
     (kind, intent): (i64, Intent),
@@ -127,6 +130,14 @@ fn braced(source: &[u8]) -> Option<Vec<&[u8]>> {
 }
 
 /// The exponent of the exponential function `owner`; none for another (7.10.3).
+///
+/// # Errors
+///
+/// As [`data::entry`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or the work,
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported),
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io),
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn exponent(job: &Job<'_>, owner: &Object) -> Result<Option<Object>, PdfError> {
     if !matches!(*owner, Object::Dictionary(_)) || !typed(job, owner, 2)? {
         return Ok(None);
@@ -135,9 +146,10 @@ fn exponent(job: &Job<'_>, owner: &Object) -> Result<Option<Object>, PdfError> {
     Ok((!matches!(*found.value(), Object::Null)).then(|| found.value().clone()))
 }
 
-/// The stream `entries` and `bytes` as written: deflated where smaller and `flate`, which PDF 1.2
-/// allows, the samples of 8 or 16 bits of a sampled function in one row after the PNG Sub
-/// predictor where smaller still (7.4.4).
+/// The stream `entries` and `bytes` as written.
+///
+/// Deflated where smaller and `flate`, which PDF 1.2 allows, the samples of 8 or 16 bits of a
+/// sampled function in one row after the PNG Sub predictor where smaller still (7.4.4).
 pub(super) fn flated(flate: bool, mut entries: Dictionary, bytes: &Arc<[u8]>) -> Object {
     let Some(found) = flate.then(|| deflated(bytes)).flatten() else {
         return Object::Stream(entries, Data::Bytes(Arc::clone(bytes)));
@@ -184,9 +196,19 @@ pub(super) fn flated(flate: bool, mut entries: Dictionary, bytes: &Arc<[u8]>) ->
 }
 
 /// The grey of the exponential function `source`, where `greying` greys colours as a sum of their
-/// values: one of its `Domain` and `N` from the grey of its `C0` to that of its `C1`, unclipped,
-/// for `DeviceGray` to clip, exact where no value clips or all clip alike, as in a neutral colour;
+/// values.
+///
+/// One of its `Domain` and `N` from the grey of its `C0` to that of its `C1`, unclipped, for
+/// `DeviceGray` to clip, exact where no value clips or all clip alike, as in a neutral colour;
 /// none for another function or space (7.10.3, 8.6.4.3, 8.6.4.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or a `Domain`, `C0`
+/// or `C1` not numbers, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit
+/// or the work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported),
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io),
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn greyed(job: &Job<'_>, source: &Object, greying: &Greying) -> Result<Option<Object>, PdfError> {
     let Some(power) = exponent(job, source)? else {
         return Ok(None);
@@ -209,6 +231,14 @@ fn greyed(job: &Job<'_>, source: &Object, greying: &Greying) -> Result<Option<Ob
 
 /// How the colours of `family` turn grey where a program tells it, as [`Greying`] tells; none for
 /// another space or one a default space of `scope` stands for (8.6.5.6).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or a `CalRGB` without
+/// its dictionary, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or
+/// the work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported),
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io),
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 pub(super) fn greying(
     job: &Job<'_>,
     family: &Resolved,
@@ -300,6 +330,14 @@ fn kinds(words: &[&[u8]], stack: &mut Vec<bool>) -> Option<()> {
 
 /// The items of the array `key` of `owner`, each resolved; none where it is no array of
 /// numbers (7.3.10).
+///
+/// # Errors
+///
+/// As [`data::entry`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or the work,
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported),
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io),
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn numbered(job: &Job<'_>, owner: &Object, key: &[u8]) -> Result<Option<Vec<Object>>, PdfError> {
     let found = data::entry(job, owner, key)?;
     let Some(items) = data::items(found.value()) else {
@@ -323,6 +361,13 @@ pub(super) fn ordered(one: Fixed, other: Fixed) -> [Fixed; 2] {
 
 /// The greys of `function` in `space` with `intent` alike for each shading sharing it: `program`
 /// but in `CalRGB`, those [`greyed`] and [`pieced`] make where `greying` allows, and [`grid`]'s.
+///
+/// # Errors
+///
+/// Those [`readable`] passes on reading them:
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or the work,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io),
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn owned(
     job: &Job<'_>,
     (function, space, intent): (&Resolved, &Space, Intent),
@@ -345,9 +390,18 @@ fn owned(
     Ok(made)
 }
 
-/// Whether the renderer paints the shading `owner` drawn with `resources`: of a type it draws, in
-/// a space that marks, with a function that fits it where it has one, as types 1 to 3 must, a mesh
-/// its data laid out as it reads it (8.6.6.4, 8.7.4.5).
+/// Whether the renderer paints the shading `owner` drawn with `resources`.
+///
+/// Of a type it draws, in a space that marks, with a function that fits it where it has one, as
+/// types 1 to 3 must, a mesh its data laid out as it reads it (8.6.6.4, 8.7.4.5).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or space,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or the work,
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported),
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io),
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 pub(super) fn paints(
     job: &Job<'_>,
     (spaces, resources, checks): (&mut Spaces, &Resources, &Checks),
@@ -381,8 +435,18 @@ pub(super) fn paints(
 }
 
 /// The grey of the stitching function `source` of exponential pieces or stitchings of them, which
-/// `greying` greys: its `Domain`, `Bounds` and `Encode`, stitching each piece's grey as [`greyed`]
-/// tells; none for another function (7.10.3, 7.10.4).
+/// `greying` greys.
+///
+/// Its `Domain`, `Bounds` and `Encode`, stitching each piece's grey as [`greyed`] tells; none for
+/// another function (7.10.3, 7.10.4).
+///
+/// # Errors
+///
+/// As [`greyed`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or a
+/// piece's `Domain`, `C0` or `C1` not numbers, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded)
+/// past a limit or the work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported),
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io),
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn pieced(job: &Job<'_>, source: &Resolved, greying: &Greying) -> Result<Option<Object>, PdfError> {
     let owner = source.value();
     if !typed(job, owner, 3)? {
@@ -441,12 +505,21 @@ pub(super) fn plain(value: &Object) -> bool {
     !filtered && unreferring(value)
 }
 
-/// The grey of the calculator function `function` in a space that `greying` greys, as a program:
-/// its own, no deeper, then its outputs clipped to their `Range`s and greyed as the renderer does,
+/// The grey of the calculator function `function` in a space that `greying` greys, as a program.
+///
+/// Its own, no deeper, then its outputs clipped to their `Range`s and greyed as the renderer does,
 /// as [`Program`] tells; none for another function, one that cannot be read so, or one in
 /// `DeviceRGB` or `CalRGB` with a `Range` low end above 0, which, failing, it would give where the
 /// program gives 0. In `DeviceCMYK` it gives 0 where the source gives its low ends' grey. With it,
 /// it read and the work that took (7.10.5, 8.6.4.3, 8.6.4.4, 8.6.5.3, 10.4.2.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or stream or a
+/// program the renderer cannot read, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded)
+/// past a limit or the work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported),
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io),
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 pub(super) fn programmed(
     job: &Job<'_>,
     function: &Resolved,
@@ -561,6 +634,12 @@ pub(super) fn programmed(
 
 /// The grey of `drawn`, a function, its space and intent, at each of the renderer's ramp points
 /// from one of `ends` to the other (8.7.4.5.3).
+///
+/// # Errors
+///
+/// As [`tone`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for values the function or
+/// space does not take, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) once the work
+/// runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn ramp(
     job: &Job<'_>,
     drawn: (&Function, &Space, Intent),
@@ -572,8 +651,17 @@ fn ramp(
 }
 
 /// The greys at the renderer's ramp points of `drawn`, a function, its space and intent, over
-/// `given`; none where [`unread`] takes `program`, or where it is costly, in `DeviceCMYK`, where
-/// `cmyk`, and may fail, and the work `checking` has left cannot read them (8.7.4.5.3).
+/// `given`.
+///
+/// None where [`unread`] takes `program`, or where it is costly, in `DeviceCMYK`, where `cmyk`, and
+/// may fail, and the work `checking` has left cannot read them (8.7.4.5.3).
+///
+/// # Errors
+///
+/// As [`ramp`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for values the function or
+/// space does not take, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) once the work
+/// runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle);
+/// and as [`unread`].
 fn ramped(
     job: &Job<'_>,
     (drawn, given): ((&Function, &Space, Intent), [Fixed; 2]),
@@ -592,6 +680,13 @@ fn ramped(
 }
 
 /// `made` as the renderer reads it in `job`.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a function the renderer cannot read,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or the work,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 pub(super) fn read(job: &Job<'_>, made: &Object) -> Result<Rc<Function>, PdfError> {
     Function::read(job, &data::made(job, made.clone(), None)?)
 }
@@ -648,6 +743,14 @@ pub(super) fn sampled(
 }
 
 /// [`shading`], but none for one that stays in colour; where `judged`, only whether it does.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or the work,
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported),
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io),
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn shaded(
     job: &Job<'_>,
     (spaces, resources, intent): (&mut Spaces, &Resources, Intent),
@@ -741,12 +844,21 @@ fn shaded(
     Ok(Some((changed, fit.alike)))
 }
 
-/// The shading `entries`, drawn with `resources` and `intent`, grey, written as `packing` tells, its
-/// function where `shared` with others alike for each where one holds, and whether it is; none for
-/// one in `DeviceGray` that no default space stands for, a mesh without a function, or one that
+/// The shading `entries`, drawn with `resources` and `intent`, grey, written as `packing` tells.
+///
+/// Its function where `shared` with others alike for each where one holds, and whether it is; none
+/// for one in `DeviceGray` that no default space stands for, a mesh without a function, or one that
 /// cannot be read, paints nothing or the renderer refuses, but in `DeviceGray` in the
 /// `DefaultGray` that stands for it there, which grey resources no longer hold (8.6.5.6, 8.6.6.4,
 /// 8.7.4.3, 8.7.4.5).
+///
+/// # Errors
+///
+/// As [`shaded`] and [`standing`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a
+/// damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or the
+/// work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported),
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io),
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 pub(super) fn shading(
     job: &Job<'_>,
     (spaces, resources, intent): (&mut Spaces, &Resources, Intent),
@@ -773,10 +885,20 @@ pub(super) fn shading(
     Ok(found.map(|turned| (turned, false)))
 }
 
-/// The grey of `function` in `space` with `intent` for the shading `owner` of type `kind` above 1:
-/// a program `greying` makes where [`unread`] takes it, or where one in `DeviceCMYK` that may fail
+/// The grey of `function` in `space` with `intent` for the shading `owner` of type `kind` above 1.
+///
+/// A program `greying` makes where [`unread`] takes it, or where one in `DeviceCMYK` that may fail
 /// is costly and `checking` has no work left to read the ramp; else the smallest written holding
 /// at the ramp's points, alike where `shared` (7.10.5, 8.7.4.5).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, a `Domain` or
+/// `Decode` it cannot take or values the function or space does not take,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or the work,
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported),
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io),
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn single(
     job: &Job<'_>,
     (function, space, intent): (&Resolved, &Space, Intent),
@@ -872,6 +994,14 @@ fn single(
 
 /// Whether the shading `entries`, drawn with `resources` and `intent`, stays as it is, its checks
 /// taken from `checks`.
+///
+/// # Errors
+///
+/// As [`shaded`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or the work,
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported),
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io),
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 pub(super) fn stays(
     job: &Job<'_>,
     drawn: (&mut Spaces, &Resources, Intent),
@@ -928,6 +1058,12 @@ fn summed(greying: &Greying, values: &[Fixed]) -> Option<Fixed> {
 }
 
 /// The grey of the colour `function` gives at `input` in `space` with `intent`.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for values the function or space does not
+/// take, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) once the work runs out,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 pub(super) fn tone(
     job: &Job<'_>,
     (function, space, intent): (&Function, &Space, Intent),
@@ -940,24 +1076,44 @@ pub(super) fn tone(
 }
 
 /// Whether the calculator words `words` take `inputs` numbers to `outputs` numbers failing at none,
-/// as far as told: of numbers, `add`, `sub`, `mul`, `sin`, `cos`, `dup`, `exch`, `pop`, `index` of a
-/// whole number, comparisons, `and`, `or` and `ifelse` of arms holding no block that leave alike,
-/// each on what it takes, within the stack (7.10.5).
+/// as far as told.
+///
+/// Of numbers, `add`, `sub`, `mul`, `sin`, `cos`, `dup`, `exch`, `pop`, `index` of a whole number,
+/// comparisons, `and`, `or` and `ifelse` of arms holding no block that leave alike, each on what it
+/// takes, within the stack (7.10.5).
 pub(super) fn total(words: &[&[u8]], inputs: usize, outputs: usize) -> bool {
     let mut stack = vec![false; inputs];
     kinds(words, &mut stack).is_some() && stack == vec![false; outputs]
 }
 
 /// Whether the `FunctionType` of `owner`, resolved, is `kind` (7.3.10, 7.10.1).
+///
+/// # Errors
+///
+/// As [`data::entry`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or the work,
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported),
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io),
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 pub(super) fn typed(job: &Job<'_>, owner: &Object, kind: i64) -> Result<bool, PdfError> {
     let found = data::entry(job, owner, b"FunctionType")?;
     Ok(matches!(*found.value(), Object::Integer(given) if given == kind))
 }
 
 /// Whether `program`, the grey of `drawn`, a function, its space and intent, over `given`, is taken
-/// without reading the ramp: one that cannot fail where costly; one in `DeviceRGB` or `CalRGB` that
-/// may fail; one in `DeviceCMYK`, where `cmyk`, that may fail where costly and it holds at every
-/// [`SPARSE`]th ramp point and the last, or `checking` has no work left to tell (7.10.5).
+/// without reading the ramp.
+///
+/// One that cannot fail where costly; one in `DeviceRGB` or `CalRGB` that may fail; one in
+/// `DeviceCMYK`, where `cmyk`, that may fail where costly and it holds at every [`SPARSE`]th ramp
+/// point and the last, or `checking` has no work left to tell (7.10.5).
+///
+/// # Errors
+///
+/// Those of the check but [`ErrorCode::Malformed`](crate::ErrorCode::Malformed),
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) and
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), which take it:
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn unread(
     job: &Job<'_>,
     (drawn, given): ((&Function, &Space, Intent), [Fixed; 2]),
@@ -1009,9 +1165,10 @@ pub(super) fn within(job: &Job<'_>, pieces: [u32; 2], each: u64) -> bool {
     count <= GRID && count.saturating_mul(each) <= job.work.get() >> 1_u32
 }
 
-/// The bytes `made` takes written as `packing` tells: a dictionary in place, deflated in an object
-/// stream with others, or a stream as an object of its own, with its `Length`, which the syntax of
-/// a stream leaves out (7.3.8, 7.3.10, 7.5.7).
+/// The bytes `made` takes written as `packing` tells.
+///
+/// A dictionary in place, deflated in an object stream with others, or a stream as an object of its
+/// own, with its `Length`, which the syntax of a stream leaves out (7.3.8, 7.3.10, 7.5.7).
 pub(super) fn written(made: &Object, packing: Packing) -> u64 {
     let stored = if let Object::Stream(ref entries, Data::Bytes(ref bytes)) = *made {
         flated(packing.flate, entries.clone(), bytes)

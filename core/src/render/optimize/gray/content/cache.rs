@@ -129,6 +129,10 @@ pub(super) struct Recall<'job> {
 
 impl<'job> Recall<'job> {
     /// `choice` read again on `run`; a colour whose space cannot be, lost.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::space`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a malformed operation or damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, the policy's objects or out of work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for data it cannot decode, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     fn choice(&self, run: &mut Run<'_, '_>, choice: &Choice) -> Result<Selected, PdfError> {
         Ok(match *choice {
             Choice::Initial => Selected::Initial,
@@ -142,6 +146,10 @@ impl<'job> Recall<'job> {
     }
 
     /// `chosen` read again on `run` (8.6.8, 9.6.4).
+    ///
+    /// # Errors
+    ///
+    /// As running `Tf`, `gs` and `cs` again: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a malformed operation or damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, the policy's objects or out of work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for data it cannot decode, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     pub(super) fn colours(
         &self,
         run: &mut Run<'_, '_>,
@@ -163,6 +171,10 @@ impl<'job> Recall<'job> {
 
     /// The Type 3 font `typed` tells, read again on `run`, as `Tf` sets it; none where it is gone
     /// (9.3.1, 9.6.4).
+    ///
+    /// # Errors
+    ///
+    /// As running `Tf` or `gs` again: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a malformed operation or damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, the policy's objects or out of work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for data it cannot decode, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     fn font(
         &self,
         run: &mut Run<'_, '_>,
@@ -243,6 +255,10 @@ impl<'job> Recall<'job> {
     /// Keeps what `insert` adds, given the bytes of its entry, holding `bytes` beside it, as the
     /// renderer's caches keep what they read: an entry larger than [`RECALLED`] bytes alone in
     /// place of the one before, another in place of the others where they would pass them.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the policy's objects, as [`counted`].
     fn keep<F>(&self, bytes: u64, insert: F) -> Result<(), PdfError>
     where
         F: FnOnce(&mut Shelf, u64),
@@ -301,6 +317,10 @@ impl<'job> Recall<'job> {
 
     /// The resources of `source`, read in `job`, held while it runs, as [`Recalled::scope`] keeps
     /// them.
+    ///
+    /// # Errors
+    ///
+    /// As [`Recalled::resources`] and [`scoped`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, the policy's objects or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object stream in an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     fn scope(&self, job: &Job<'_>, source: &Source) -> Result<Rc<Scope>, PdfError> {
         let key = spot(source);
         if let Some(found) = self.scopes.borrow().get(&key) {
@@ -320,6 +340,10 @@ impl<'job> Recall<'job> {
 
     /// The space `pick` tells, read again on `run` as it was chosen; none where it cannot be
     /// (8.6.8).
+    ///
+    /// # Errors
+    ///
+    /// As running `cs` again: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a malformed operation or damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, the policy's objects or out of work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for data it cannot decode, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     fn space(
         &self,
         run: &mut Run<'_, '_>,
@@ -372,6 +396,10 @@ impl<'job> Recall<'job> {
 
     /// The colour `tinted` tells, read again on `run`: its values in its space read again; none
     /// where that cannot be.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::space`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a malformed operation or damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, the policy's objects or out of work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for data it cannot decode, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     fn tint(
         &self,
         run: &mut Run<'_, '_>,
@@ -399,8 +427,10 @@ impl Drop for Recall<'_> {
 }
 
 /// What the rewrites of a save read again of what uses hold, kept from one to the next as the
-/// renderer's caches keep what they read, counted once as what the save's changes hold from the
-/// end of the job that read it: a job counts only what it reads (7.8.3, 8.6.8, 9.6.4).
+/// renderer's caches keep what they read (7.8.3, 8.6.8, 9.6.4).
+///
+/// It is counted once as what the save's changes hold from the end of the job that read it: a job
+/// counts only what it reads.
 pub(in crate::render::optimize::gray) struct Recalled {
     /// The bytes it counts as what the save's changes hold.
     counted: Cell<u64>,
@@ -482,6 +512,10 @@ impl Recalled {
 
     /// The grey of a space, by `key`, the digest of what it depends on: kept, else as `made`
     /// gives it, kept within [`GREYS`] bytes (8.6).
+    ///
+    /// # Errors
+    ///
+    /// Those of `made`.
     pub(in crate::render::optimize::gray) fn greyed<F>(
         &self,
         key: [u8; 32],
@@ -508,6 +542,10 @@ impl Recalled {
 
     /// The scope of the resources kept that object `old` holds `at` its place, given directly,
     /// its colour spaces read in `job` and counted as kept, not by `job` (7.8.3).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     pub(in crate::render::optimize::gray) fn kept(
         &self,
         job: &Job<'_>,
@@ -535,6 +573,10 @@ impl Recalled {
 
     /// The resources of `source` in `objects` and `overlay`, read once while kept and shared,
     /// counted as what the save's changes hold (7.8.3).
+    ///
+    /// # Errors
+    ///
+    /// As [`resourced`]: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     pub(in crate::render::optimize::gray) fn resources(
         &self,
         objects: Objects<'_>,
@@ -571,6 +613,10 @@ impl Recalled {
 
     /// The scope of `resources` in `job`: for resources kept, the one kept, else read; for
     /// others, read anew (7.8.3).
+    ///
+    /// # Errors
+    ///
+    /// As [`scoped`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object stream in an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     pub(in crate::render::optimize::gray) fn scope(
         &self,
         job: &Job<'_>,
@@ -619,6 +665,10 @@ impl Recalled {
 
     /// What `task` gives with caches of colour spaces of its own, which read those kept first and
     /// that keep what it read as it ends (8.6).
+    ///
+    /// # Errors
+    ///
+    /// Those of `task`.
     pub(in crate::render::optimize::gray) fn spaced<T, F>(&self, task: F) -> Result<T, PdfError>
     where
         F: FnOnce(&mut Spaces) -> Result<T, PdfError>,
@@ -672,6 +722,10 @@ impl Recalled {
     /// render's work, at most what the save's pool has left, taken from it as the job starts and
     /// what is left given back as it ends: what the job keeps counts as what the save's changes
     /// hold as it ends. `progress` may cancel.
+    ///
+    /// # Errors
+    ///
+    /// Those of `task`.
     pub(in crate::render::optimize::gray) fn within<T, F>(
         &self,
         (objects, overlay, progress): (Objects<'_>, &Arc<Overlay>, Option<&dyn Progress>),

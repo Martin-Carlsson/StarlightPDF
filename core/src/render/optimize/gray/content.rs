@@ -1,6 +1,7 @@
-//! Content streams turned grey: each colour operator replaced by `g` or `G` of the grey of the
-//! colour the renderer sets, the rest copied as it is but for what the renderer does not keep
-//! (ISO 32000-2:2020, 7.8.2, 8.6.8).
+//! Content streams turned grey (ISO 32000-2:2020, 7.8.2, 8.6.8).
+//!
+//! Each colour operator is replaced by `g` or `G` of the grey of the colour the renderer sets, the
+//! rest copied as it is but for what the renderer does not keep.
 
 mod cache;
 mod rewrite;
@@ -128,9 +129,11 @@ impl Choice {
     }
 }
 
-/// What uses hold of the colours of a graphics state, in place of [`Colours`]: each colour space
-/// by what chose it in which resources, each pattern and Type 3 font by its object, read again
-/// where drawn (7.8.3, 8.6.8, 9.6.4).
+/// What uses hold of the colours of a graphics state, in place of [`Colours`] (7.8.3, 8.6.8,
+/// 9.6.4).
+///
+/// It holds each colour space by what chose it in which resources, each pattern and Type 3 font by
+/// its object, read again where drawn.
 #[derive(Clone)]
 pub(super) struct Chosen {
     /// What fills.
@@ -285,6 +288,10 @@ impl Face {
     /// Where a font given directly by name is listed, read in `job`: the `Font` dictionary of the
     /// resources that set it, by number and true where referred to, else where those lie; and its
     /// name (7.8.3, 9.6.4).
+    ///
+    /// # Errors
+    ///
+    /// As reading objects: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object stream in an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     pub(super) fn listed(&self, job: &Job<'_>) -> Result<Option<Noted<'_>>, PdfError> {
         let Typed::Named(ref name, ref source) = self.0.value else {
             return Ok(None);
@@ -305,6 +312,10 @@ impl Face {
     }
 
     /// The resources given directly in it, read in `objects` and `overlay`; null for none (9.6.4).
+    ///
+    /// # Errors
+    ///
+    /// As reading objects: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object stream in an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     pub(super) fn resources(
         &self,
         objects: Objects<'_>,
@@ -388,6 +399,10 @@ pub(super) struct Origins {
 
 impl Origins {
     /// What uses hold of `selected`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the policy's objects, as [`told`].
     fn choice(&mut self, objects: Objects<'_>, selected: &Selected) -> Result<Choice, PdfError> {
         Ok(match *selected {
             Selected::Initial => Choice::Initial,
@@ -399,6 +414,10 @@ impl Origins {
     }
 
     /// What uses hold of the colours of `state`, which `run` runs (8.6.8).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the policy's objects, as [`told`].
     pub(super) fn chosen(&mut self, run: &Run<'_, '_>, state: &State) -> Result<Chosen, PdfError> {
         let objects = run.job.objects;
         Ok(Chosen {
@@ -413,6 +432,10 @@ impl Origins {
 
     /// [`colour`](fn@colour) of `name` and `operands` run on `run` with the resources of
     /// `source`, what chose the colour it sets noted (8.6.5.6, 8.6.8).
+    ///
+    /// # Errors
+    ///
+    /// As [`colour`](fn@colour) and reading the resources: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a malformed operation or damaged object (for `sc`, `SC`, `scn` and `SCN` only under strict), [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, the policy's objects or out of work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for data it cannot decode, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     pub(super) fn colour(
         &mut self,
         run: &mut Run<'_, '_>,
@@ -479,6 +502,10 @@ impl Origins {
 
     /// The Type 3 font `run` shows, whose glyph's walk begins, as uses hold it, apart from each
     /// other walk; none where it cannot be told (9.6.4).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the policy's objects, as [`Self::font`].
     pub(super) fn face(&mut self, run: &Run<'_, '_>) -> Result<Option<Rc<Face>>, PdfError> {
         let found = self.font(run.job.objects, run.state.text.font.as_ref())?;
         Ok(found.map(|part| Rc::new(Face(part))))
@@ -486,6 +513,10 @@ impl Origins {
 
     /// What uses hold of `font` in `objects`; none for none, or for one given directly that cannot
     /// be told (9.6.4).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the policy's objects, as [`told`].
     fn font(
         &mut self,
         objects: Objects<'_>,
@@ -514,6 +545,10 @@ impl Origins {
 
     /// Notes, of a pattern that the fill, or the stroke where `stroking`, is set to, where the
     /// resources `run` runs with, those of `source`, list it, by the name `key` (7.8.3).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the policy's objects or a limit, or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     fn listing(
         &mut self,
         run: &Run<'_, '_>,
@@ -552,6 +587,10 @@ impl Origins {
     }
 
     /// What uses hold of `fill`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the policy's objects, as [`told`].
     fn paint(&mut self, objects: Objects<'_>, fill: &Fill) -> Result<Painted, PdfError> {
         Ok(match *fill {
             Fill::None => Painted::None,
@@ -571,6 +610,10 @@ impl Origins {
     /// Before the operator `name` of `operands` that `run` runs with the resources of `source`:
     /// notes the Type 3 font given directly that the operation before set, while what set it is
     /// known, then what that operator sets where it is `Tf` or `gs` (8.4.5, 9.3.1, 9.6.4).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the policy's objects, as [`told`].
     pub(super) fn settle(
         &mut self,
         run: &Run<'_, '_>,
@@ -591,6 +634,10 @@ impl Origins {
     }
 
     /// What uses hold of `tint`; of one not seen chosen, it.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the policy's objects, as [`told`].
     fn tint(
         &mut self,
         objects: Objects<'_>,
@@ -660,6 +707,10 @@ impl Painted {
     }
 
     /// What paints so, in `job`: a pattern given directly named by none (8.7.3.3).
+    ///
+    /// # Errors
+    ///
+    /// As [`data::made`]: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) out of work or past the decoded limit, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     fn recalled(&self, job: &Job<'_>) -> Result<Fill, PdfError> {
         Ok(match *self {
             Self::None => Fill::None,
@@ -945,8 +996,12 @@ impl Typed {
     }
 }
 
-/// What `held` tells of `heavy`, else `made` of it, noted: past the policy's objects
-/// [`crate::ErrorCode::LimitExceeded`]. Those let go are dropped as more are noted.
+/// What `held` tells of `heavy`, else `made` of it, noted. Those let go are dropped as more are
+/// noted.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the policy's objects, as [`counted`].
 fn told<T, U, F>(
     objects: Objects<'_>,
     held: &mut Told<T, U>,

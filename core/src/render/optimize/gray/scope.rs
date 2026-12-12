@@ -46,6 +46,16 @@ pub(super) struct Lazy<'res> {
 impl<'res> Lazy<'res> {
     /// What the grey of a space with them depends on beside it, read in `job` where not yet with
     /// `intent`, as [`depends`] digests it.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+    /// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for what cannot be read,
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or the work,
+    /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+    /// [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails,
+    /// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+    /// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as progress is checked.
     pub(super) fn context(&self, job: &Job<'_>, intent: Intent) -> Result<[u8; 32], PdfError> {
         let ranked = rank(intent);
         if let Some((known, found)) = self.context.get()
@@ -79,6 +89,16 @@ impl<'res> Lazy<'res> {
     }
 
     /// Their scope, read in `job` where not yet.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+    /// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for what cannot be read,
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or the work,
+    /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+    /// [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails,
+    /// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+    /// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as progress is checked.
     pub(super) fn scope(&self, job: &Job<'_>) -> Result<&Scope, PdfError> {
         if let Some(found) = self.scope.get() {
             return Ok(found);
@@ -106,6 +126,12 @@ pub(super) struct Resources {
 
 impl Resources {
     /// `entries`, copied once and counted in `job`, their scope read from that copy (7.8.3).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the decoded limit or the
+    /// work, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+    /// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as progress is checked.
     pub(super) fn copied(
         job: &Job<'_>,
         entries: &Dictionary,
@@ -132,6 +158,17 @@ impl Resources {
 
     /// What `work` makes on content with them in `job`, painting nothing, with the scope and caches
     /// of colour spaces kept.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+    /// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for what cannot be read,
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or the work,
+    /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+    /// [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails,
+    /// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+    /// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as progress is checked; and those
+    /// of `work`.
     pub(super) fn run<T, F>(&self, job: &Job<'_>, work: F) -> Result<T, PdfError>
     where
         F: FnOnce(&mut Run<'_, '_>) -> Result<T, PdfError>,
@@ -142,6 +179,16 @@ impl Resources {
     }
 
     /// Their scope in `job`: their own, else as [`Recalled::scope`] keeps it.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+    /// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for what cannot be read,
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or the work,
+    /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+    /// [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails,
+    /// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+    /// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as progress is checked.
     pub(super) fn scope(&self, job: &Job<'_>) -> Result<Rc<Scope>, PdfError> {
         self.own.as_ref().map_or_else(
             || self.recalled.scope(job, &self.object),
@@ -150,6 +197,10 @@ impl Resources {
     }
 
     /// What `task` gives, run in a job of `given`, as [`Recalled::within`] runs it.
+    ///
+    /// # Errors
+    ///
+    /// Those of `task`.
     pub(super) fn within<T, F>(
         &self,
         given: (Objects<'_>, &Arc<Overlay>, Option<&dyn Progress>),
@@ -226,6 +277,14 @@ impl Source {
     /// Where the walk notes what is drawn from them by name, read in `job`: as [`Self::holder`]
     /// tells; of those given directly in a Type 3 font given directly, where the font is listed, and
     /// its name (9.6.4).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or the work,
+    /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+    /// [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails,
+    /// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+    /// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as progress is checked.
     pub(super) fn noted(&self, job: &Job<'_>) -> Result<Option<Noted<'_>>, PdfError> {
         if let Self::Font(ref face) = *self
             && face.number().is_none()
@@ -251,6 +310,13 @@ impl Source {
 
 /// What tells the function `id` in `job` from others: the digest of it as stored, alike for
 /// functions alike; none where it cannot be read (7.10.1).
+///
+/// # Errors
+///
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as progress is checked.
 pub(super) fn identity(job: &Job<'_>, id: ObjectId) -> Result<Option<u64>, PdfError> {
     let Some(found) = kept(data::resolve(job, &Object::Reference(id)))? else {
         return Ok(None);
@@ -274,6 +340,14 @@ fn ids(id: ObjectId) -> usize {
 }
 
 /// The resources of `source` in `objects` and `overlay`; none where they cannot be read.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as progress is checked.
 pub(super) fn resourced(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -293,6 +367,11 @@ pub(super) fn resourced(
 }
 
 /// Runs `work` on content with the resources of `scope` in `job`, painting nothing.
+///
+/// # Errors
+///
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, and those
+/// of `work`.
 pub(super) fn run_in<T, F>(job: &Job<'_>, scope: Rc<Scope>, work: F) -> Result<T, PdfError>
 where
     F: FnOnce(&mut Run<'_, '_>) -> Result<T, PdfError>,
@@ -314,6 +393,17 @@ where
 }
 
 /// Runs `work` on content with `resources` in `job`, painting nothing.
+///
+/// # Errors
+///
+/// As [`scoped`] reads `resources`, [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for what cannot be read,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or the work,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as progress is checked; and those of
+/// `work`.
 pub(in crate::render::optimize) fn run_on<T, F>(
     job: &Job<'_>,
     resources: &Object,
@@ -327,6 +417,11 @@ where
 
 /// Runs `work` on content with the resources of `scope` and the caches of colour spaces `spaces`
 /// in `job`, painting nothing.
+///
+/// # Errors
+///
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, and those
+/// of `work`.
 pub(super) fn run_with<T, F>(
     job: &Job<'_>,
     scope: Rc<Scope>,
@@ -345,6 +440,16 @@ where
 }
 
 /// The scope of `resources`.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for what cannot be read,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or the work,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as progress is checked.
 pub(super) fn scoped(job: &Job<'_>, resources: &Object) -> Result<Scope, PdfError> {
     Ok(Scope::new(data::resolve(job, resources)?))
 }

@@ -1,7 +1,8 @@
-//! Images turned grey: their samples read as the renderer reads them, each colour weighed and
-//! coded again, opacity in JPX data a soft mask of its own; of an `Indexed` image, the table alone;
-//! of one of few bits a sample, a table of the grey of each combination of them (ISO 32000-2:2020,
-//! 7.3.10, 7.4.9, 8.6.6.3, 8.9.5, 8.9.7, 10.4.2.2, 11.6.5.3).
+//! Images turned grey (ISO 32000-2:2020, 7.3.10, 7.4.9, 8.6.6.3, 8.9.5, 8.9.7, 10.4.2.2, 11.6.5.3).
+//!
+//! Their samples read as the renderer reads them, each colour weighed and coded again, opacity in
+//! JPX data a soft mask of its own; of an `Indexed` image, the table alone; of one of few bits a
+//! sample, a table of the grey of each combination of them.
 
 use alloc::rc::Rc;
 use alloc::sync::Arc;
@@ -72,6 +73,17 @@ impl Inline {
     }
 
     /// Writes it, drawn in `run`, to `out`, then `EI`.
+    ///
+    /// # Errors
+    ///
+    /// What `out` fails with, else as [`coded`]:
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+    /// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an image that cannot be read,
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit,
+    /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+    /// [`ErrorCode::Io`](crate::ErrorCode::Io) if the source cannot be read,
+    /// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+    /// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
     pub(super) fn write(
         &self,
         run: &mut Run<'_, '_>,
@@ -298,6 +310,15 @@ struct Tones {
 impl Tones {
     /// The grey of each combination of a pixel's samples, the first component's highest, and
     /// whether its colour key masks it (8.6.6.3, 8.9.6.4).
+    ///
+    /// # Errors
+    ///
+    /// As [`Converter::rgb`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for too few
+    /// values or a failing tint transform,
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when work runs out,
+    /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+    /// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+    /// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
     fn combinations(&mut self, job: &Job<'_>) -> Result<Vec<(u8, bool)>, PdfError> {
         let count = self.components;
         let width = u32::try_from(count)
@@ -349,6 +370,15 @@ impl Tones {
 
     /// [`Self::combinations`] where a pixel's grey is its samples' alone, of 8 bits at most a
     /// pixel: neither premultiplied nor with an opacity channel; none for others (11.6.5.3).
+    ///
+    /// # Errors
+    ///
+    /// As [`Converter::rgb`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for too few
+    /// values or a failing tint transform,
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when work runs out,
+    /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+    /// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+    /// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
     fn lookup(&mut self, job: &Job<'_>) -> Result<Option<Vec<(u8, bool)>>, PdfError> {
         let width = u32::try_from(self.components)
             .unwrap_or(u32::MAX)
@@ -361,6 +391,17 @@ impl Tones {
 
     /// The rows of `image`, unpacked as `found`, its colour key read as the renderer reads it
     /// when `keyed`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a colour space not of its data's
+    /// colours, else [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+    /// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an image that cannot be read,
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit,
+    /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+    /// [`ErrorCode::Io`](crate::ErrorCode::Io) if the source cannot be read,
+    /// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+    /// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
     fn new(
         run: &mut Run<'_, '_>,
         image: &Object,
@@ -409,6 +450,15 @@ impl Tones {
 
     /// The grey of the pixel `column` of the row `raw` as unfiltered data holds it, its colours
     /// in `values`, under `veil` where given, and whether its colour key masks it (11.6.5.3).
+    ///
+    /// # Errors
+    ///
+    /// As [`Converter::rgb`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for too few
+    /// values or a failing tint transform,
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when work runs out,
+    /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+    /// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+    /// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
     fn pixel(
         &mut self,
         job: &Job<'_>,
@@ -468,6 +518,15 @@ impl Tones {
 
     /// Turns the row `raw` as unfiltered data holds it into a grey sample a pixel in `out`, one
     /// masked as `key` keeps it: for index 0, the 254 others for the greys (8.9.6.4).
+    ///
+    /// # Errors
+    ///
+    /// As [`Converter::rgb`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for too few
+    /// values or a failing tint transform,
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when work runs out,
+    /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+    /// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+    /// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
     fn row(
         &mut self,
         job: &Job<'_>,
@@ -485,6 +544,15 @@ impl Tones {
 
     /// The grey of each combination of a pixel's samples, the first component's highest, a table
     /// (8.6.6.3).
+    ///
+    /// # Errors
+    ///
+    /// As [`Converter::rgb`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for too few
+    /// values or a failing tint transform,
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when work runs out,
+    /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+    /// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+    /// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
     fn table(&mut self, job: &Job<'_>) -> Result<Vec<u8>, PdfError> {
         Ok(self
             .combinations(job)?
@@ -514,6 +582,16 @@ struct Veil<'data> {
 
 impl Veil<'_> {
     /// Reads its opacity at each pixel of its row `index` (8.9.5.2, 11.6.5.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+    /// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for its data that cannot be read,
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit,
+    /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+    /// [`ErrorCode::Io`](crate::ErrorCode::Io) if the source cannot be read,
+    /// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+    /// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
     fn read(&mut self, job: &Job<'_>, index: u32) -> Result<(), PdfError> {
         let _present: u32 = self.samples.rows.row(job, index, &mut self.raw)?;
         let bits = self.samples.bits;
@@ -533,6 +611,16 @@ impl Veil<'_> {
 
 /// Whether the renderer reads the colour key of `image`, drawn in `run`: of a pair of numbers a
 /// component (8.9.6.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an image that cannot be read,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) if the source cannot be read,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
 fn accepted(run: &mut Run<'_, '_>, image: &Object) -> Result<bool, PdfError> {
     let read = data::made(run.job, image.clone(), None)?;
     let found = image::unpacked(run, &read, false)?;
@@ -541,6 +629,16 @@ fn accepted(run: &mut Run<'_, '_>, image: &Object) -> Result<bool, PdfError> {
 
 /// Whether `image`, drawn in `run`, is drawn in a space of one component grey already: `CalGray`
 /// or `ICCBased` of a profile used, else of a grey `Alternate` (8.6.5.2, 8.6.5.5).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for its colour space that cannot be
+/// read, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) if the source cannot be read,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
 fn already(run: &mut Run<'_, '_>, image: &Object) -> Result<bool, PdfError> {
     let job = run.job;
     let (found, name) = family(run, image)?;
@@ -586,12 +684,23 @@ fn appended(text: &mut String, key: &[u8], value: &Object) {
     value.syntax(text);
 }
 
-/// The image `entries` and `data` of `run`, drawn with `resources` and `intent`, grey, resized
-/// `to` where given, coded as JPEG at `quality` where asked or where it was one, the opacity of
-/// JPX data a soft mask; of a soft mask, its matte in the space of `parent`, its image, whose
-/// samples turn grey, the resources and intent that draw it, where known; none for one grey
+/// The image `entries` and `data` of `run`, drawn with `resources` and `intent`, grey.
+///
+/// Resized `to` where given, coded as JPEG at `quality` where asked or where it was one, the
+/// opacity of JPX data a soft mask; of a soft mask, its matte in the space of `parent`, its image,
+/// whose samples turn grey, the resources and intent that draw it, where known; none for one grey
 /// already, a mask, or one that cannot be read; of one that stays in `DeviceGray`, its entries in
 /// the `DefaultGray` that stands for it there, which grey resources no longer hold (8.6.5.6).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an image that cannot be read,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) if the source cannot be read,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
 pub(super) fn change<'run>(
     run: &Rewrite<'run>,
     asked: (&Arc<Overlay>, Option<u8>, Option<[u32; 2]>),
@@ -615,8 +724,10 @@ pub(super) fn change<'run>(
 }
 
 /// Whether `bytes`, after `last`, the bytes before them, hold white space or `>`, `E`, `I` and a
-/// byte that ends a word, where a reader that scans an inline image's data for `EI` ends it;
-/// `last` now the last of them (8.9.7).
+/// byte that ends a word.
+///
+/// There a reader that scans an inline image's data for `EI` ends it; `last` now the last of them
+/// (8.9.7).
 fn closing(last: &mut [u8; 3], bytes: &[u8]) -> bool {
     let mut found = false;
     for &byte in bytes {
@@ -628,6 +739,16 @@ fn closing(last: &mut [u8; 3], bytes: &[u8]) -> bool {
 }
 
 /// Codes the rows of `image`, drawn in `run`, as `coding` and `shape` ask, to `out`.
+///
+/// # Errors
+///
+/// What `out` fails with, else [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an image that cannot be read,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) if the source cannot be read,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
 fn coded(
     run: &mut Run<'_, '_>,
     image: &Resolved,
@@ -644,9 +765,21 @@ fn coded(
 }
 
 /// Whether the image `entries` and `data` of `run` and `overlay`, drawn with `resources` and
-/// `intent`, stays as it is in colour that a default space other than `DefaultGray` may stand
-/// for, and is painted: neither a stencil mask nor in `DeviceGray`, its samples read, in a space
-/// that marks (8.6.5.6, 8.6.6.4, 8.9.5, 8.9.6.2).
+/// `intent`, stays as it is in colour and is painted.
+///
+/// That colour is one a default space other than `DefaultGray` may stand for; painted: neither a
+/// stencil mask nor in `DeviceGray`, its samples read, in a space that marks (8.6.5.6, 8.6.6.4,
+/// 8.9.5, 8.9.6.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an image that cannot be read,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) if the source cannot be read,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
 pub(super) fn colourful(
     run: &Rewrite<'_>,
     overlay: &Arc<Overlay>,
@@ -672,6 +805,16 @@ pub(super) fn colourful(
 
 /// [`change`], but none for an image that stays in colour, nor for one grey, itself or through its
 /// `DefaultGray`, that turning grey makes larger (8.6.5.2, 8.6.5.5, 8.6.5.6).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an image that cannot be read,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) if the source cannot be read,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
 fn converted<'run>(
     run: &Rewrite<'run>,
     asked: (&Arc<Overlay>, Option<u8>, Option<[u32; 2]>),
@@ -722,6 +865,17 @@ fn cost(entries: &Dictionary, length: u64) -> u64 {
 
 /// What each component's samples of `image`, unpacked as `found`, map to: `usual` for JPX data,
 /// whose own decoding stands, else its `Decode` (7.4.9, 8.9.5.2).
+///
+/// # Errors
+///
+/// As [`image::decode_pairs`], for data not JPX:
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for its `Decode` that cannot be read,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) if the source cannot be read,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
 fn decoding(
     job: &Job<'_>,
     image: &Object,
@@ -736,9 +890,14 @@ fn decoding(
 }
 
 /// Of the image whose entries `read` gives, references resolved: whether it is a stencil mask,
-/// its `Mask`, whether its samples are of 8 bits, and its columns and rows, 0 for a side that
-/// cannot be read, which the renderer draws only JPEG and JPX data of, at its own size (7.3.10,
-/// 7.4.9, 8.9.5, 8.9.6).
+/// its `Mask`, whether its samples are of 8 bits, and its columns and rows.
+///
+/// A side is 0 where it cannot be read, which the renderer draws only JPEG and JPX data of, at its
+/// own size (7.3.10, 7.4.9, 8.9.5, 8.9.6).
+///
+/// # Errors
+///
+/// What `read` fails with.
 fn described(
     read: &dyn Fn(&[u8]) -> Result<Object, PdfError>,
 ) -> Result<(bool, Object, bool, [u64; 2]), PdfError> {
@@ -753,6 +912,14 @@ fn described(
 
 /// The columns and rows of the data of `image` of `objects` and `overlay`, drawn with `resources`
 /// and `intent`; none where it cannot be read (7.4.9, 8.9.5). `progress` may cancel.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) if the source cannot be read,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
 fn dimensions(
     given: (Objects<'_>, &Arc<Overlay>, Option<&dyn Progress>),
     drawing: (&Resources, Intent),
@@ -768,6 +935,16 @@ fn dimensions(
 
 /// What `task` gives, run on content drawn with `resources` and `intent` in a job of `objects`
 /// and `overlay` that paints nothing. `progress` may cancel.
+///
+/// # Errors
+///
+/// What `task` fails with, else [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for resources that cannot be read,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) if the source cannot be read,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
 fn drawn<T, F>(
     (objects, overlay, progress): (Objects<'_>, &Arc<Overlay>, Option<&dyn Progress>),
     (resources, intent): (&Resources, Intent),
@@ -785,8 +962,17 @@ where
 }
 
 /// The columns and rows of the data of `image` of `objects` and `overlay`, drawn with `resources`
-/// and `intent`, and the pixels it holds where it ends before its last; none where it cannot be
-/// read (7.4.9, 8.9.5). `progress` may cancel.
+/// and `intent`, and the pixels it holds where it ends before its last.
+///
+/// None where it cannot be read (7.4.9, 8.9.5). `progress` may cancel.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) if the source cannot be read,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
 fn extent(
     (objects, overlay, progress): (Objects<'_>, &Arc<Overlay>, Option<&dyn Progress>),
     (resources, intent): (&Resources, Intent),
@@ -810,9 +996,20 @@ fn extra(key: Key) -> u64 {
     })
 }
 
-/// The colour space `image`, drawn in `run`, is drawn in and the name of its family: the one it
-/// names where that has its data's colours, else for JPX data none, its own standing, else the
-/// device space of as many; none for one not named (7.4.9, 8.9.5).
+/// The colour space `image`, drawn in `run`, is drawn in and the name of its family.
+///
+/// The one it names where that has its data's colours, else for JPX data none, its own standing,
+/// else the device space of as many; none for one not named (7.4.9, 8.9.5).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object that cannot be read,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) if the source cannot be read,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
 fn family(run: &mut Run<'_, '_>, image: &Object) -> Result<(Resolved, Option<Vec<u8>>), PdfError> {
     let job = run.job;
     let found = data::entry(job, image, b"ColorSpace")?;
@@ -852,8 +1049,20 @@ fn family(run: &mut Run<'_, '_>, image: &Object) -> Result<(Resolved, Option<Vec
 }
 
 /// A grey that no pixel of `image`, drawn in `run`, its data holds and its colour key leaves
-/// takes: where `shown`, that of the first pixel the key masks where free, which readers that
-/// ignore the key show, else the least; none where each is taken (8.9.5, 8.9.6.4).
+/// takes.
+///
+/// Where `shown`, that of the first pixel the key masks where free, which readers that ignore the
+/// key show, else the least; none where each is taken (8.9.5, 8.9.6.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an image that cannot be read,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) if the source cannot be read,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
 fn free(run: &mut Run<'_, '_>, image: &Resolved, shown: bool) -> Result<Option<u8>, PdfError> {
     let job = run.job;
     let mut found = image::unpacked(run, image, false)?;
@@ -884,9 +1093,10 @@ fn free(run: &mut Run<'_, '_>, image: &Resolved, shown: bool) -> Result<Option<u
     Ok(first.filter(|tone| shown && unused(tone)).or_else(least))
 }
 
-/// The entries of an inline image of `columns` and `rows`, of `space` and `bits`, masked by the
-/// colour key `mask` where given, interpolated where `smooth`, its data coded as `coding`, then
-/// as hexadecimal digits where `hex`, in `length` bytes, then `ID` (7.4.2, 8.9.6.4, 8.9.7).
+/// The entries of an inline image of `columns` and `rows`, of `space` and `bits`, then `ID`.
+///
+/// Masked by the colour key `mask` where given, interpolated where `smooth`, its data coded as
+/// `coding`, then as hexadecimal digits where `hex`, in `length` bytes (7.4.2, 8.9.6.4, 8.9.7).
 fn head(
     (columns, rows): (u32, u32),
     (space, bits, mask): (&Object, u8, Option<&Object>),
@@ -925,12 +1135,24 @@ fn head(
     text.into_bytes()
 }
 
-/// The inline image after `BI` in `operations` grey, as content: as an image `XObject` would be,
-/// deflated where `deflates` and as JPEG at `quality` where asked or where it was one, as is
-/// shortest of plain as hexadecimal digits, which hold no `I`, and the codings a reader that
-/// scans for `EI` reads whole, but plain where its data is cut; of an `Indexed` one, the name of
-/// its space where the resources turn their named spaces grey with `named`, its rendering intent;
-/// none for one grey already, a mask or one that cannot be read (7.4.2, 8.6.5.6, 8.9.7).
+/// The inline image after `BI` in `operations` grey, as content.
+///
+/// As an image `XObject` would be, deflated where `deflates` and as JPEG at `quality` where asked
+/// or where it was one, as is shortest of plain as hexadecimal digits, which hold no `I`, and the
+/// codings a reader that scans for `EI` reads whole, but plain where its data is cut; of an
+/// `Indexed` one, the name of its space where the resources turn their named spaces grey with
+/// `named`, its rendering intent; none for one grey already, a mask or one that cannot be read
+/// (7.4.2, 8.6.5.6, 8.9.7).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an image that cannot be read,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) if the source cannot be read,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
 pub(super) fn inline(
     run: &mut Run<'_, '_>,
     operations: &mut Operations<'_>,
@@ -1041,6 +1263,16 @@ pub(super) fn inline(
 }
 
 /// The rendering intent `image` is drawn with in `run`: its own, else the state's (8.6.5.8).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object that cannot be read,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) if the source cannot be read,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
 fn intent(run: &Run<'_, '_>, image: &Object) -> Result<Intent, PdfError> {
     let own = data::entry(run.job, image, b"Intent")?;
     Ok(image::intended(own.value(), run.state.intent))
@@ -1089,6 +1321,14 @@ fn keying(key: Key) -> Option<(Object, Object)> {
 /// [`layout`] of the inline image `image` drawn in `run`; none where it cannot be read or where
 /// `alone`, its data staying, takes no more bytes than its samples of 8 bits can, deflated where
 /// `deflates` (8.9.5.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) if the source cannot be read,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
 fn laid(
     run: &mut Run<'_, '_>,
     image: &Resolved,
@@ -1101,6 +1341,16 @@ fn laid(
 
 /// The columns and rows of the data of `image`, drawn in `run`, and the pixels it holds where it
 /// ends before its last, past which the renderer paints nothing (7.4.9, 8.9.5).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an image that cannot be read,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) if the source cannot be read,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
 fn layout(run: &mut Run<'_, '_>, image: &Resolved) -> Result<Extent, PdfError> {
     let job = run.job;
     let mut found = image::unpacked(run, image, false)?;
@@ -1128,6 +1378,14 @@ fn least(([wide, high], held): Extent, deflates: bool) -> u64 {
 
 /// Whether the data of `image` of `objects` and `overlay`, drawn with `resources` and `intent`,
 /// is of `sides`, its dictionary's (7.4.9, 8.9.5). `progress` may cancel.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) if the source cannot be read,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
 fn matching(
     given: (Objects<'_>, &Arc<Overlay>, Option<&dyn Progress>),
     drawing: (&Resources, Intent),
@@ -1139,10 +1397,22 @@ fn matching(
 }
 
 /// What turning the soft mask `mask`, drawn with the resources of `scope` and `intent`, grey
-/// changes: its `Matte` grey, in the space of `parent`, its image, whose samples turn grey, the
-/// resources and intent that draw it, as the renderer reads its samples, or gone where the
-/// renderer ignores it there; the image not known, in the device space of as many components, of
-/// more than one (11.6.5.3).
+/// changes.
+///
+/// Its `Matte` grey, in the space of `parent`, its image, whose samples turn grey, the resources
+/// and intent that draw it, as the renderer reads its samples, or gone where the renderer ignores
+/// it there; the image not known, in the device space of as many components, of more than one
+/// (11.6.5.3).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object that cannot be read,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) if the source cannot be read,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
 fn matted(
     job: &Job<'_>,
     (spaces, scope, intent): (&mut Spaces, &Scope, Intent),
@@ -1181,9 +1451,21 @@ fn matted(
     Ok(toned(job, drawing, &values)?.map_or(Step::Keep, |made| Step::Matte(Some(made))))
 }
 
-/// The colour space `image`, drawn in `run`, its samples unpacked as `found`, is drawn in: the
-/// one it names where that has its data's colours, else that of JPX data's profile, else the
+/// The colour space `image`, drawn in `run`, its samples unpacked as `found`, is drawn in.
+///
+/// The one it names where that has its data's colours, else that of JPX data's profile, else the
 /// device space of its colours (7.4.9, 8.9.5).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a colour space not of its data's
+/// colours or of more than [`VALUES`], else [`ErrorCode::Malformed`](crate::ErrorCode::Malformed)
+/// or [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for a colour space that cannot be
+/// read, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) if the source cannot be read,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
 fn painted(
     run: &mut Run<'_, '_>,
     image: &Object,
@@ -1229,8 +1511,20 @@ fn plain(columns: u64, bits: u8) -> u64 {
 }
 
 /// How the image `entries` and `data` of `run` and `overlay`, drawn with `resources` and
-/// `intent`, resized `toward` where given, a soft mask of `parent` where given, turns grey, as
-/// [`change`] says; none for one that stays as it is.
+/// `intent`, turns grey, as [`change`] says.
+///
+/// Resized `toward` where given, a soft mask of `parent` where given; none for one that stays as
+/// it is.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an image that cannot be read,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) if the source cannot be read,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
 fn planned(
     run: &Rewrite<'_>,
     (overlay, toward): (&Arc<Overlay>, Option<[u32; 2]>),
@@ -1327,11 +1621,21 @@ fn planned(
     Ok(Some(Plan::Samples(recoding, values)))
 }
 
-/// The entries of the image `entries` and `data` of `run` and `overlay`, drawn with `resources`
-/// and `intent`, its samples coded again as `recoding` says, resized `toward` where given, as
-/// JPEG at `quality` where asked or where it was one, the length of its data, and what makes it;
-/// none where that cannot be measured, or where its data ends early and it stays. Its samples are
-/// read once, their rows held deflated where they fit, to be coded again.
+/// The entries of the image `entries` and `data` of `run` and `overlay`, its samples coded again,
+/// the length of its data, and what makes it.
+///
+/// Drawn with `resources` and `intent`, its samples are coded as `recoding` says, resized
+/// `toward` where given, as JPEG at `quality` where asked or where it was one; none where that
+/// cannot be measured, or where its data ends early and it stays. Its samples are read once, their
+/// rows held deflated where they fit, to be coded again.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) if the source cannot be read,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
 fn recoded<'run>(
     run: &Rewrite<'run>,
     asked: (&Arc<Overlay>, Option<u8>, Option<[u32; 2]>),
@@ -1420,9 +1724,18 @@ fn recoded<'run>(
 }
 
 /// Of the rows `made` gives, `first` long coded as it chose where measured, and those rows with
-/// the colour key `key` keeps as a grey instead index 0 of 255 greys, the shorter written, each of
-/// the codings `listing` gives beside the bytes it takes: how its key stays, its coding, length
-/// and what makes it; none where neither is measured (8.9.6.4).
+/// the colour key `key` keeps as a grey instead index 0 of 255 greys, the shorter written.
+///
+/// Each of the codings `listing` gives beside the bytes it takes: how its key stays, its coding,
+/// length and what makes it; none where neither is measured (8.9.6.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) if the source cannot be read,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
 fn rekeyed<'run>(
     made: Resampled<'run, Picture<'run>>,
     (key, first): (Key, Option<u64>),
@@ -1449,9 +1762,20 @@ fn rekeyed<'run>(
 }
 
 /// The inline image of `entries`, `data` and `image`, drawn in `run`, its data staying, in
-/// `found`, its `Indexed` space grey, or by `own`, the name it gives that space, where the
-/// resources of `run` turn their named spaces grey with `named`, its rendering intent, and it names
-/// no default space (8.6.5.6, 8.9.7).
+/// `found`, its `Indexed` space grey.
+///
+/// Else by `own`, the name it gives that space, where the resources of `run` turn their named
+/// spaces grey with `named`, its rendering intent, and it names no default space (8.6.5.6, 8.9.7).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object that cannot be read,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) if the source cannot be read,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
 fn renamed(
     run: &Run<'_, '_>,
     (named, own): (Option<Intent>, Option<Vec<u8>>),
@@ -1554,9 +1878,20 @@ fn shorter(alone: Option<Inline>, made: Inline, length: u64) -> Inline {
     }
 }
 
-/// Gives each row of `image`, drawn in `run`, to `each` as `shape` asks: resized where asked, by
-/// the nearest sample where keyed or indices, else by the mean; and the pixels its data holds
-/// where it ends before its last (8.9.5).
+/// Gives each row of `image`, drawn in `run`, to `each` as `shape` asks.
+///
+/// Resized where asked, by the nearest sample where keyed or indices, else by the mean; and the
+/// pixels its data holds where it ends before its last (8.9.5).
+///
+/// # Errors
+///
+/// What `each` fails with, else [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an image that cannot be read,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) if the source cannot be read,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
 fn sized(
     run: &mut Run<'_, '_>,
     (image, found): (&Resolved, &mut Unpacked<'_>),
@@ -1590,6 +1925,14 @@ fn sized(
 
 /// Whether `image` of `objects` and `overlay`, drawn with `resources` and `intent`, has a soft
 /// mask the renderer reads (11.6.5.3). `progress` may cancel.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) if the source cannot be read,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
 fn softened(
     (objects, overlay, progress): (Objects<'_>, &Arc<Overlay>, Option<&dyn Progress>),
     (resources, intent): (&Resources, Intent),
@@ -1606,9 +1949,18 @@ fn softened(
 }
 
 /// The way the pixels of `image` of `objects` and `overlay`, drawn with `resources` and
-/// `intent`, that its colour key masks first stay unpainted where `keyed`: as a grey no other
-/// pixel takes, which is smaller, index 0 of an `Indexed` space tried after, else as that index;
-/// else none (8.9.6.4). `progress` may cancel.
+/// `intent`, that its colour key masks first stay unpainted where `keyed`.
+///
+/// As a grey no other pixel takes, which is smaller, index 0 of an `Indexed` space tried after,
+/// else as that index; else none (8.9.6.4). `progress` may cancel.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) if the source cannot be read,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
 fn stays(
     (objects, overlay, progress): (Objects<'_>, &Arc<Overlay>, Option<&dyn Progress>),
     (resources, intent): (&Resources, Intent),
@@ -1626,9 +1978,21 @@ fn stays(
 }
 
 /// What turning `image`, drawn in `run`, grey changes, as its colour space says, JPX data when
-/// `jpx`, a colour key masking it when `keyed`; of a soft mask of `parent`, its image, the
-/// resources and intent that draw it, where given, its matte alone, as the renderer reads its
-/// samples whatever its space, the greys of spaces kept by `recalled` where given (11.6.5.3).
+/// `jpx`, a colour key masking it when `keyed`.
+///
+/// Of a soft mask of `parent`, its image, the resources and intent that draw it, where given, its
+/// matte alone, as the renderer reads its samples whatever its space, the greys of spaces kept by
+/// `recalled` where given (11.6.5.3).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an image that cannot be read,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) if the source cannot be read,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
 fn step(
     run: &mut Run<'_, '_>,
     image: &Object,
@@ -1669,10 +2033,22 @@ fn step(
 }
 
 /// How `image`, drawn in `run`, turns grey where its samples are of 1, 2 or 4 bits and no matte
-/// stands on them (11.6.5.3): of one component, its space to the `Indexed` one of the grey of
-/// each value, its samples staying; of several of 1 or 2 bits, 8 at most a pixel, and unless
-/// `keyed` by a colour key, its samples to the index of each pixel's combination of them in such
-/// a space, at the fewest bits that hold it. Else none (8.6.6.3, 8.9.5.2, 8.9.6.4).
+/// stands on them (11.6.5.3).
+///
+/// Of one component, its space to the `Indexed` one of the grey of each value, its samples
+/// staying; of several of 1 or 2 bits, 8 at most a pixel, and unless `keyed` by a colour key, its
+/// samples to the index of each pixel's combination of them in such a space, at the fewest bits
+/// that hold it. Else none (8.6.6.3, 8.9.5.2, 8.9.6.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an image that cannot be read,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) if the source cannot be read,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
 fn tabled(run: &mut Run<'_, '_>, image: &Object, keyed: bool) -> Result<Option<Step>, PdfError> {
     let job = run.job;
     let given = data::entry(job, image, b"BitsPerComponent")?;
@@ -1711,9 +2087,16 @@ fn tabled(run: &mut Run<'_, '_>, image: &Object, keyed: bool) -> Result<Option<S
     Ok(Some(Step::Combined(indexed, depth)))
 }
 
-/// The codings an image of `data` and `filters` of `run`, `sides` large, is tried in: lossless,
-/// with Flate from PDF 1.2, without a predictor where its rows are `cut`, and as JPEG where
-/// [`wanted`] asks it as `asked` (7.4.4, 7.4.4.4).
+/// The codings an image of `data` and `filters` of `run`, `sides` large, is tried in.
+///
+/// Lossless, with Flate from PDF 1.2, without a predictor where its rows are `cut`, and as JPEG
+/// where [`wanted`] asks it as `asked` (7.4.4, 7.4.4.4).
+///
+/// # Errors
+///
+/// As [`jpeg_quality`], reading a JPEG's tables: [`ErrorCode::Io`](crate::ErrorCode::Io) if the
+/// source cannot be read, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when
+/// memory runs out.
 fn tried(
     run: &Rewrite<'_>,
     (data, filters): (&Data, &[(Vec<u8>, Object)]),
@@ -1732,6 +2115,16 @@ fn tried(
 
 /// [`change`], but none for an image that stays in colour, its samples coded again where that
 /// is shorter.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an image that cannot be read,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) if the source cannot be read,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
 fn turned<'run>(
     run: &Rewrite<'run>,
     (overlay, quality, toward): (&Arc<Overlay>, Option<u8>, Option<[u32; 2]>),
@@ -1780,6 +2173,16 @@ fn turned<'run>(
 
 /// Whether the image `entries` and `data` of `run` and `overlay`, drawn with `resources` and
 /// `intent`, turns grey as [`change`] says.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an image that cannot be read,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) if the source cannot be read,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
 fn turns(
     run: &Rewrite<'_>,
     overlay: &Arc<Overlay>,
@@ -1803,10 +2206,21 @@ fn turns(
     Ok(found.is_some_and(|pair| recoding.reach.ending(pair.1).is_some()))
 }
 
-/// Gives each row of `image`, drawn in `run`, its samples unpacked as `found`, to `each`: a grey
-/// a pixel, those its colour key masks masked where `shape` is keyed, or where it has a depth the
-/// index of each pixel's combination of samples; cut where its data ends, which the renderer
-/// draws alike, and then the pixels it holds (8.9.5, 8.9.6.4).
+/// Gives each row of `image`, drawn in `run`, its samples unpacked as `found`, to `each`.
+///
+/// A grey a pixel, those its colour key masks masked where `shape` is keyed, or where it has a
+/// depth the index of each pixel's combination of samples; cut where its data ends, which the
+/// renderer draws alike, and then the pixels it holds (8.9.5, 8.9.6.4).
+///
+/// # Errors
+///
+/// What `each` fails with, else [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an image that cannot be read,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) if the source cannot be read,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
 fn values(
     run: &mut Run<'_, '_>,
     (image, found): (&Resolved, &mut Unpacked<'_>),
@@ -1871,6 +2285,16 @@ fn values(
 /// The soft mask whose `Matte` the colours of `image`, drawn in `run`, its samples unpacked as
 /// `found`, are premultiplied by, as the renderer reads it; none where none is undone
 /// (11.6.5.3).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an image that cannot be read,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) if the source cannot be read,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
 fn veiled<'doc>(
     run: &mut Run<'_, 'doc>,
     image: &Resolved,
@@ -1915,8 +2339,16 @@ fn veiled<'doc>(
 }
 
 /// The quality an image of `data` and `filters` of `objects` and `overlay`, `sides` large, of 8
-/// bits a sample where `eight`, is coded at as a JPEG grey, as [`jpeg_quality`] gives it for
-/// `quality`; none for one that stays lossless, as where `exact` (ITU-T T.81, B.2.2).
+/// bits a sample where `eight`, is coded at as a JPEG grey.
+///
+/// As [`jpeg_quality`] gives it for `quality`; none for one that stays lossless, as where `exact`
+/// (ITU-T T.81, B.2.2).
+///
+/// # Errors
+///
+/// As [`jpeg_quality`], reading a JPEG's tables: [`ErrorCode::Io`](crate::ErrorCode::Io) if the
+/// source cannot be read, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when
+/// memory runs out.
 fn wanted(
     given: (Objects<'_>, &Overlay),
     read: (&Data, &[(Vec<u8>, Object)]),
@@ -1930,9 +2362,11 @@ fn wanted(
 }
 
 /// The entries of an image of `entries` whose samples are coded again as `coding` and `shape`
-/// ask, in rows of `columns`, of the columns and rows `resized` where given: grey, a colour key as
-/// it keeps it, else none of the `Mask` array where `listed`, or in `space` where given, an
-/// `Indexed` one of their combinations (8.9.5, 8.9.6.4, Table 87).
+/// ask.
+///
+/// In rows of `columns`, of the columns and rows `resized` where given: grey, a colour key as it
+/// keeps it, else none of the `Mask` array where `listed`, or in `space` where given, an `Indexed`
+/// one of their combinations (8.9.5, 8.9.6.4, Table 87).
 fn written(
     entries: &Dictionary,
     (coding, shape): (Coding, Shape),

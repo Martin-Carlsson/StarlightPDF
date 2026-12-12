@@ -1,8 +1,9 @@
-//! Meshes whose vertices hold colours, turned grey: each colour weighed into one component; where
-//! greys mixed miss the grey of colours mixed, as the renderer mixes them, a place along the line all
-//! lie on and a grey function, else every triangle, cut where its grey bends, and patch split
-//! alike; of an `Indexed` space, its table; the rest copied (ISO 32000-2:2020, 8.6.6.3, 8.7.4.5.5
-//! to 8.7.4.5.8).
+//! Meshes whose vertices hold colours, turned grey.
+//!
+//! Each colour weighed into one component; where greys mixed miss the grey of colours mixed, as the
+//! renderer mixes them, a place along the line all lie on and a grey function, else every triangle,
+//! cut where its grey bends, and patch split alike; of an `Indexed` space, its table; the rest
+//! copied (ISO 32000-2:2020, 8.6.6.3, 8.7.4.5.5 to 8.7.4.5.8).
 
 mod choice;
 mod geometry;
@@ -327,6 +328,12 @@ impl Mesh<'_> {
 
     /// [`Anchors`] in `space`, in `job`, across the colours `survey` read: at most [`ANCHORS`] points
     /// and three for each part it found, more along the components whose points lie farther apart.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::tone`]: [`ErrorCode::LimitExceeded`] past the work left, [`ErrorCode::Malformed`]
+    /// where conversion fails, [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`],
+    /// [`ErrorCode::StaleHandle`].
     fn anchored(
         &self,
         job: &Job<'_>,
@@ -414,6 +421,10 @@ impl Mesh<'_> {
 
     /// Does `check` within the work `checks` has left, which it takes; past it, the survey checks no
     /// more.
+    ///
+    /// # Errors
+    ///
+    /// Those of `check` but [`ErrorCode::LimitExceeded`], past which the survey checks no more.
     fn charged<F>(
         (job, (converter, survey, checks)): (&Job<'_>, (&mut Converter, &mut Survey, &Checks)),
         check: F,
@@ -434,6 +445,13 @@ impl Mesh<'_> {
     }
 
     /// Copies the next colour, grey, or where it lies on a line, its place along it.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] where the data ends within it or is damaged, else as [`Self::raw`]
+    /// and [`Self::tone`]: [`ErrorCode::LimitExceeded`] past a limit or the work left,
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`], [`ErrorCode::Cancelled`],
+    /// [`ErrorCode::StaleHandle`].
     fn colour(
         &self,
         job: &Job<'_>,
@@ -464,6 +482,11 @@ impl Mesh<'_> {
     }
 
     /// Its converter of colours in `space`: the one its passes share, else a new one.
+    ///
+    /// # Errors
+    ///
+    /// As [`Job::spend`]: [`ErrorCode::LimitExceeded`] past the work left,
+    /// [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn converter(&self, job: &Job<'_>, space: &Rc<Space>) -> Result<Converter, PdfError> {
         self.converter
             .take()
@@ -472,6 +495,13 @@ impl Mesh<'_> {
 
     /// Some where its colours' greys, in `space`, take at most the work `checks` has left in `job`;
     /// none past it or where it cannot be read.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged stream, or damaged data under strict,
+    /// [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::LimitExceeded`] past a limit
+    /// opening it, [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`], [`ErrorCode::Cancelled`],
+    /// [`ErrorCode::StaleHandle`].
     fn convertible(
         &self,
         job: &Job<'_>,
@@ -512,6 +542,12 @@ impl Mesh<'_> {
     }
 
     /// The next point and colour of `reading`, in their steps; none past the end.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::point`]: [`ErrorCode::Malformed`] for damaged data, [`ErrorCode::LimitExceeded`]
+    /// past the decoded limit or the work left, [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`],
+    /// [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn corner(&self, reading: &mut Reading<'_>) -> Result<Option<Corner>, PdfError> {
         let Some(place) = self.point(reading)? else {
             return Ok(None);
@@ -555,6 +591,13 @@ impl Mesh<'_> {
     /// work `checks` has left: in `DeviceCMYK`, where an ink with black reaches 0 or 1, in `CalRGB`
     /// of gamma 1, linear sRGB, or where its encoding bends, else where the grey along each
     /// component bends, the others at the middles of theirs (8.6.4, 8.6.5.3, 10.4.2.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past a limit or the work `checks` has left,
+    /// [`ErrorCode::Malformed`] for damaged resources or where conversion fails,
+    /// [`ErrorCode::Unsupported`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`],
+    /// [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn cut(
         &self,
         job: &Job<'_>,
@@ -651,6 +694,13 @@ impl Mesh<'_> {
     }
 
     /// What `task` gives with its colour space, in a job of its own.
+    ///
+    /// # Errors
+    ///
+    /// Those of `task`, and reading its resources and space, [`ErrorCode::Malformed`] for a damaged
+    /// one, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Unsupported`],
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`], [`ErrorCode::Cancelled`],
+    /// [`ErrorCode::StaleHandle`].
     fn drawn<T, F>(&self, task: F) -> Result<T, PdfError>
     where
         F: FnOnce(&Job<'_>, &Rc<Space>) -> Result<T, PdfError>,
@@ -670,6 +720,13 @@ impl Mesh<'_> {
     /// Copies the next vertex, or patch, its colours grey, its flag read as `free` tells, as
     /// [`follows`] does; `false` at the end of the data; malformed where the renderer stops, past
     /// which nothing is written.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] where the data ends within it, for a flag the renderer refuses or
+    /// damaged data, [`ErrorCode::LimitExceeded`] past a limit or the work left,
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`], [`ErrorCode::Cancelled`],
+    /// [`ErrorCode::StaleHandle`].
     fn item(
         &self,
         (job, converter): (&Job<'_>, &mut Converter),
@@ -721,6 +778,13 @@ impl Mesh<'_> {
     /// What [`Self::ramp`] reads along the line through `first` and `other` along component
     /// `axis` depends on in `job`, digested: the default spaces and intent, its space, as named,
     /// what its colours there decode to and the span of [`Self::range`] (8.6.5.6, 8.7.4.5.5).
+    ///
+    /// # Errors
+    ///
+    /// Reading its resources, [`ErrorCode::Malformed`] for damaged ones,
+    /// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Unsupported`],
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`], [`ErrorCode::Cancelled`],
+    /// [`ErrorCode::StaleHandle`].
     fn keyed(
         &self,
         job: &Job<'_>,
@@ -756,6 +820,13 @@ impl Mesh<'_> {
     }
 
     /// [`Self::triangles`] of a type 5 mesh, its row held as the renderer holds it (8.7.4.5.6).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] where the data ends within a vertex or row or is damaged,
+    /// [`ErrorCode::LimitExceeded`] where a row does not fit or past the work left,
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`], [`ErrorCode::Cancelled`],
+    /// [`ErrorCode::StaleHandle`], and those of `each`.
     fn lattice(
         &self,
         job: &Job<'_>,
@@ -819,6 +890,11 @@ impl Mesh<'_> {
     /// [`Self::range`] meeting `greys`, the ramp's there, fitted as `packing` tells; none where,
     /// over the values `used`, neighbouring ramp points miss by more than twice [`TOLERANCE`], as
     /// each pixel takes the nearer (8.7.4.5.3, 8.7.4.5.5).
+    ///
+    /// # Errors
+    ///
+    /// As [`fitted`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`],
+    /// [`ErrorCode::StaleHandle`].
     fn line(
         &self,
         job: &Job<'_>,
@@ -845,6 +921,12 @@ impl Mesh<'_> {
 
     /// Whether each part of `patch` split `level` times meets in grey the colours mixed, as
     /// [`Self::misses`] tells.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::tone`]: [`ErrorCode::LimitExceeded`] past the work left, [`ErrorCode::Malformed`]
+    /// where conversion fails, [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`],
+    /// [`ErrorCode::StaleHandle`].
     fn meets_patch(
         &self,
         (job, converter): (&Job<'_>, &mut Converter),
@@ -865,6 +947,12 @@ impl Mesh<'_> {
 
     /// Whether each part of `corners` split `level` times meets in grey the colours mixed within
     /// `tolerance`, as [`Self::misses`] tells.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::tone`]: [`ErrorCode::LimitExceeded`] past the work left, [`ErrorCode::Malformed`]
+    /// where conversion fails, [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`],
+    /// [`ErrorCode::StaleHandle`].
     fn meets_triangle(
         &self,
         (job, converter): (&Job<'_>, &mut Converter),
@@ -885,6 +973,12 @@ impl Mesh<'_> {
 
     /// Whether at any of `points`, weights in quarters over `colours`, the grey of the colours mixed
     /// misses their greys mixed by more than `tolerance`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::tone`]: [`ErrorCode::LimitExceeded`] past the work left, [`ErrorCode::Malformed`]
+    /// where conversion fails, [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`],
+    /// [`ErrorCode::StaleHandle`].
     fn misses(
         &self,
         (job, converter): (&Job<'_>, &mut Converter),
@@ -947,6 +1041,12 @@ impl Mesh<'_> {
     }
 
     /// Its data, decoded.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged stream, [`ErrorCode::Unsupported`] for an unknown
+    /// filter, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`],
+    /// [`ErrorCode::Io`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn open<'job>(&self, job: &Job<'job>) -> Result<Box<dyn Pull + 'job>, PdfError> {
         let objects = job.objects;
         let stored = as_stored(objects, &self.data)?;
@@ -992,6 +1092,13 @@ impl Mesh<'_> {
     /// Gives `each` the patches of the data of `reading`, a type 6 or 7 mesh, as the renderer draws
     /// them, in its order, and their flags, to the end; malformed where it stops (8.7.4.5.7,
     /// 8.7.4.5.8).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] where the data ends within a patch, for a flag the renderer refuses
+    /// or damaged data, [`ErrorCode::LimitExceeded`] past the decoded limit or the work left,
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`], [`ErrorCode::Cancelled`],
+    /// [`ErrorCode::StaleHandle`], and those of `each`.
     fn patches(
         &self,
         reading: &mut Reading<'_>,
@@ -1060,6 +1167,11 @@ impl Mesh<'_> {
     /// The parts [`Self::cuts`] make of the triangle `corners`, of greys `tones`, each with the
     /// greys of those mixed at its corners, each cut taking work in `job` as a renderer's step of
     /// geometry; none past `room` of them.
+    ///
+    /// # Errors
+    ///
+    /// As [`Job::spend`]: [`ErrorCode::LimitExceeded`] past the work left,
+    /// [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn pieces(
         &self,
         job: &Job<'_>,
@@ -1133,6 +1245,13 @@ impl Mesh<'_> {
     }
 
     /// The next point of `reading`, in steps of [`PLACED`] of its coordinates; none past the end.
+    ///
+    /// # Errors
+    ///
+    /// As its data decodes: [`ErrorCode::Malformed`] for damaged data,
+    /// [`ErrorCode::LimitExceeded`] past the decoded limit or the work left,
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`], [`ErrorCode::Cancelled`],
+    /// [`ErrorCode::StaleHandle`].
     fn point(&self, reading: &mut Reading<'_>) -> Result<Option<[i128; 2]>, PdfError> {
         let mut place = [0_i128; 2];
         for slot in &mut place {
@@ -1157,6 +1276,13 @@ impl Mesh<'_> {
     /// `DeviceCMYK`, each component in `DeviceRGB`, and those of its patches' colours lie on a line,
     /// so that its grey bends along one place, the colours of the least and most of the sum that
     /// spreads most, and that sum; else none (10.4.2.2).
+    ///
+    /// # Errors
+    ///
+    /// Reading its resources, space and data, [`ErrorCode::Malformed`] for damaged ones, its data
+    /// only under strict, [`ErrorCode::Unsupported`] for an unknown filter,
+    /// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`],
+    /// [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn projected(&self, job: &Job<'_>) -> Result<Option<Projection>, PdfError> {
         let scope = self.resources.scope(job)?;
         let family = data::resolve(job, &self.family)?;
@@ -1245,6 +1371,12 @@ impl Mesh<'_> {
     /// in four `level` times, the parts by v and then u, so that each edge splits as its
     /// neighbour's does: of a Coons patch, Coons patches, whose inner points their edges imply as
     /// its own do (8.7.4.5.7, 8.7.4.5.8).
+    ///
+    /// # Errors
+    ///
+    /// Those of `out`, and as [`Self::tone`]: [`ErrorCode::LimitExceeded`] past the work left,
+    /// [`ErrorCode::Malformed`] where conversion fails, [`ErrorCode::BudgetExceeded`],
+    /// [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn put_patch(
         &self,
         (job, converter): (&Job<'_>, &mut Converter),
@@ -1299,6 +1431,12 @@ impl Mesh<'_> {
 
     /// Writes the triangle `corners`, of greys `tones`, apart from those before, split in four
     /// `level` times, so that each side splits as its neighbour's does (8.7.4.5.5).
+    ///
+    /// # Errors
+    ///
+    /// Those of `out`, and as [`Self::tone`]: [`ErrorCode::LimitExceeded`] past the work left,
+    /// [`ErrorCode::Malformed`] where conversion fails, [`ErrorCode::BudgetExceeded`],
+    /// [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn put_triangle(
         &self,
         (job, converter): (&Job<'_>, &mut Converter),
@@ -1343,6 +1481,12 @@ impl Mesh<'_> {
     /// `space`, at the renderer's ramp points over what that component decodes to as
     /// [`Self::span`] tells of [`Self::range`]; none where the line has no length there
     /// (8.7.4.5.3, 8.7.4.5.5).
+    ///
+    /// # Errors
+    ///
+    /// As [`Converter::rgb`]: [`ErrorCode::LimitExceeded`] past the work left,
+    /// [`ErrorCode::Malformed`] where conversion fails, [`ErrorCode::BudgetExceeded`],
+    /// [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn ramp(
         &self,
         job: &Job<'_>,
@@ -1377,6 +1521,12 @@ impl Mesh<'_> {
     }
 
     /// The next colour of `reading`, raw, held as [`MIXED`] tells; none past the end.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::point`]: [`ErrorCode::Malformed`] for damaged data, [`ErrorCode::LimitExceeded`]
+    /// past the decoded limit or the work left, [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`],
+    /// [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn raw(&self, reading: &mut Reading<'_>) -> Result<Option<[i64; VALUES]>, PdfError> {
         let mut colour = [0_i64; VALUES];
         for slot in colour.iter_mut().take(self.decode.len()) {
@@ -1396,6 +1546,12 @@ impl Mesh<'_> {
     /// Notes in `survey` the parts [`Self::cuts`] make of the triangle `corners`, whether the grey at
     /// a corner of one misses the greys of `corners` mixed there, and how often each must be split
     /// so that its greys mixed meet, as [`Self::misses`] tells.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::tone`] and [`Self::pieces`]: [`ErrorCode::LimitExceeded`] past the work left,
+    /// [`ErrorCode::Malformed`] where conversion fails, [`ErrorCode::BudgetExceeded`],
+    /// [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn sliced(
         &self,
         (job, converter): (&Job<'_>, &mut Converter),
@@ -1498,6 +1654,13 @@ impl Mesh<'_> {
 
     /// What its triangles or patches, in `space`, show in `job`, their greys converted within the
     /// work `checks` has left.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged stream, or damaged data under strict,
+    /// [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::LimitExceeded`] past a limit
+    /// or the job's work, [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`],
+    /// [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn surveyed(
         &self,
         job: &Job<'_>,
@@ -1588,6 +1751,12 @@ impl Mesh<'_> {
     }
 
     /// The grey of `colour`, raw as [`MIXED`] tells.
+    ///
+    /// # Errors
+    ///
+    /// None under [`Self::anchors`], else as [`Converter::rgb`]: [`ErrorCode::LimitExceeded`] past
+    /// the work left, [`ErrorCode::Malformed`] where conversion fails,
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn tone(
         &self,
         job: &Job<'_>,
@@ -1604,6 +1773,13 @@ impl Mesh<'_> {
 
     /// Gives `each` the triangles of the data of `reading`, a type 4 or 5 mesh, as the renderer
     /// draws them, in its order, to the end; malformed where it stops (8.7.4.5.5, 8.7.4.5.6).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] where the data ends within a triangle, for a flag the renderer
+    /// refuses or damaged data, [`ErrorCode::LimitExceeded`] past a limit or the work left,
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`], [`ErrorCode::Cancelled`],
+    /// [`ErrorCode::StaleHandle`], and those of `each`.
     fn triangles(
         &self,
         job: &Job<'_>,
@@ -1662,6 +1838,13 @@ impl Mesh<'_> {
     }
 
     /// Writes it to `out`, its colours in `space` grey, in `job`.
+    ///
+    /// # Errors
+    ///
+    /// Those of `out`, [`ErrorCode::Malformed`] for a damaged stream, or under strict damaged data
+    /// or a lattice's last row cut short, [`ErrorCode::Unsupported`] for an unknown filter,
+    /// [`ErrorCode::LimitExceeded`] past a limit or the work left, [`ErrorCode::BudgetExceeded`],
+    /// [`ErrorCode::Io`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn written(
         &self,
         job: &Job<'_>,
@@ -2024,10 +2207,18 @@ fn beyond(survey: &Survey, bits: u32) -> [[i128; 2]; 2] {
 }
 
 /// The mesh `entries` and `data` of `run`, drawn with `resources` and `intent`, its colours in
-/// its vertices grey, of 8 bits at least, or as [`Way`] tells, deflated where smaller from PDF 1.2,
-/// or of an `Indexed` space, its table (7.4.4); none for one grey already or that cannot be read,
-/// but in `DeviceGray` in the `DefaultGray` that stands for it there, which grey resources no
-/// longer hold (8.6.5.6).
+/// its vertices grey.
+///
+/// Of 8 bits at least, or as [`Way`] tells, deflated where smaller from PDF 1.2, or of an `Indexed`
+/// space, its table (7.4.4); none for one grey already or that cannot be read, but in `DeviceGray`
+/// in the `DefaultGray` that stands for it there, which grey resources no longer hold (8.6.5.6).
+///
+/// # Errors
+///
+/// As [`greyed`]: [`ErrorCode::Malformed`] for a damaged object, or damaged data under strict,
+/// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Unsupported`],
+/// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`], [`ErrorCode::Cancelled`],
+/// [`ErrorCode::StaleHandle`].
 pub(super) fn change<'run>(
     run: &Rewrite<'run>,
     (overlay, ramps, checks): (&Arc<Overlay>, &Checked, [&Checks; 2]),
@@ -2096,6 +2287,13 @@ const fn follows(kind: i64, flag: u32, free: Option<u8>) -> Option<u8> {
 }
 
 /// [`change`], but none for a mesh that stays in colour.
+///
+/// # Errors
+///
+/// As [`read`] and [`chosen`]: [`ErrorCode::Malformed`] for a damaged object, or damaged data under
+/// strict, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Unsupported`],
+/// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`], [`ErrorCode::Cancelled`],
+/// [`ErrorCode::StaleHandle`].
 fn greyed<'run>(
     run: &Rewrite<'run>,
     (overlay, ramps, checks): (&Arc<Overlay>, &Checked, [&Checks; 2]),
@@ -2207,6 +2405,12 @@ fn greyed<'run>(
 }
 
 /// The length of `made` as `run` writes it, as [`packed`] tells.
+///
+/// # Errors
+///
+/// Writing it, [`ErrorCode::Malformed`] for damaged data under strict, [`ErrorCode::LimitExceeded`]
+/// past a limit, [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`], [`ErrorCode::Cancelled`],
+/// [`ErrorCode::StaleHandle`].
 fn measured(run: &Rewrite<'_>, made: &mut Mesh<'_>) -> Result<Option<u64>, PdfError> {
     made.flate = since(run.version, 2);
     let Some(length) = readable(strictly(run.objects, measure(&*made))?)? else {
@@ -2228,9 +2432,17 @@ fn ones(at: [usize; 2]) -> [Fixed; VALUES] {
     made
 }
 
-/// The length of `made` as `run` writes it, its colours greyed once: deflated where smaller from
-/// PDF 1.2, as it then is, its coordinates and places along a line copied in the fewest bits that
-/// hold them exactly; none where it cannot be read (7.4.4, 8.7.4.5.5).
+/// The length of `made` as `run` writes it, its colours greyed once.
+///
+/// Deflated where smaller from PDF 1.2, as it then is, its coordinates and places along a line
+/// copied in the fewest bits that hold them exactly; none where it cannot be read (7.4.4,
+/// 8.7.4.5.5).
+///
+/// # Errors
+///
+/// As [`measured`]: [`ErrorCode::Malformed`] for damaged data under strict,
+/// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`],
+/// [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
 fn packed(run: &Rewrite<'_>, made: &mut Mesh<'_>) -> Result<Option<u64>, PdfError> {
     made.bits = [made.layout.coordinate, made.along()];
     let found = measured(run, made)?;
@@ -2256,6 +2468,11 @@ fn packed(run: &Rewrite<'_>, made: &mut Mesh<'_>) -> Result<Option<u64>, PdfErro
 
 /// The greys [`Mesh::ramp`] reads of `made` along `line`; none where it reads none or runs out
 /// of a job's work.
+///
+/// # Errors
+///
+/// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`], [`ErrorCode::Cancelled`],
+/// [`ErrorCode::StaleHandle`], as [`Mesh::drawn`] and [`Mesh::ramp`] give them.
 fn ramped(
     made: &Mesh<'_>,
     line: &([i64; VALUES], [i64; VALUES], usize),
@@ -2266,9 +2483,17 @@ fn ramped(
     }
 }
 
-/// What the mesh dictionary `owner`, drawn with `resources` and `intent`, says of its data; none
-/// where it cannot be read, paints nothing or the renderer refuses it, and so stays (8.6.6.4,
+/// What the mesh dictionary `owner`, drawn with `resources` and `intent`, says of its data.
+///
+/// None where it cannot be read, paints nothing or the renderer refuses it, and so stays (8.6.6.4,
 /// 8.7.4.3, 8.7.4.5.5 to 8.7.4.5.8).
+///
+/// # Errors
+///
+/// Reading `owner` and its resources, [`ErrorCode::Malformed`] for a damaged object,
+/// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Unsupported`],
+/// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`], [`ErrorCode::Cancelled`],
+/// [`ErrorCode::StaleHandle`].
 fn read(
     job: &Job<'_>,
     (spaces, resources, intent): (&mut Spaces, &Resources, Intent),
@@ -2382,6 +2607,12 @@ fn spanned(ends: &[[Fixed; 2]; VALUES], weights: &[Fixed; VALUES]) -> [Fixed; 2]
 }
 
 /// Whether the mesh dictionary `owner`, drawn with `resources` and `intent`, stays as it is.
+///
+/// # Errors
+///
+/// As [`read`]: [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a
+/// limit, [`ErrorCode::Unsupported`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`],
+/// [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
 pub(super) fn stays(
     job: &Job<'_>,
     drawing: (&mut Spaces, &Resources, Intent),
@@ -2409,6 +2640,10 @@ fn straight(greys: &[u16]) -> bool {
 
 /// `result`, but where `objects` are strict its [`ErrorCode::Malformed`] error, as a render's
 /// fails (8.7.4.5).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`], `result`'s, where `objects` are strict.
 fn strictly<T>(
     objects: Objects<'_>,
     result: Result<T, PdfError>,
@@ -2419,9 +2654,14 @@ fn strictly<T>(
     }
 }
 
-/// Where the greys `sample` gives along `ends` bend, as [`bends`] finds them in `steps` steps, each
-/// group of bends a step or two apart found again between the steps beside it, so that it is found
-/// nearer, at most `finer` times, else kept.
+/// Where the greys `sample` gives along `ends` bend, as [`bends`] finds them in `steps` steps.
+///
+/// Each group of bends a step or two apart found again between the steps beside it, so that it is
+/// found nearer, at most `finer` times, else kept.
+///
+/// # Errors
+///
+/// Those of `sample`.
 fn turns<F>(
     ends: [Fixed; 2],
     (steps, finer): (i64, u32),

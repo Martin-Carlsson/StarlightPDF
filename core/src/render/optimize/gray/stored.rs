@@ -94,6 +94,10 @@ impl Written {
     /// Counts the grey shading `entries`, written by `run`, as held where it is until the next object
     /// is made: within the decoded limit beside what gives no way, and with those written once within
     /// the caches too, else [`ErrorCode::LimitExceeded`].
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past either limit.
     pub(super) fn left(&self, run: &Rewrite<'_>, entries: &Dictionary) -> Result<(), PdfError> {
         let streams = entries
             .iter()
@@ -103,6 +107,11 @@ impl Written {
     }
 
     /// Counts `cost` more bytes, written by `run`, as [`Self::left`] does.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past the decoded limit beside what gives no way, or with those
+    /// written once past it and the caches.
     pub(super) fn made(&self, run: &Rewrite<'_>, cost: u64) -> Result<(), PdfError> {
         let mut held = self.0.borrow_mut();
         held.left = held.left.saturating_add(cost);

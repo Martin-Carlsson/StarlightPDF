@@ -1,5 +1,7 @@
 //! Grey functions of two inputs sampled on a grid, made as fine along each side as the greys mixed
-//! need to hold, and of one input refined from a sampled function's grid (ISO 32000-2:2020, 7.10.2,
+//! need to hold.
+//!
+//! Also those of one input refined from a sampled function's grid (ISO 32000-2:2020, 7.10.2,
 //! 8.7.4.5.2).
 
 use crate::overlay::{Dictionary, Object};
@@ -97,10 +99,18 @@ fn excess(coarse: &[u16], fine: &[u16], pieces: [u32; 2], axis: usize) -> u64 {
 }
 
 /// The greys in `space` with `intent` of `source`, a sampled function of one input mixing its
-/// samples linearly, at its samples and evenly between them, each piece in 2^k, k from 0, as many
-/// as a ramp's at most: for each k, samples over its own `Domain` and `Encode` in 16 bits, and in
-/// the fewest bits that meet the greys within [`TOLERANCE`] where fewer; none for another function
-/// (7.10.2).
+/// samples linearly, at its samples and evenly between them.
+///
+/// Each piece in 2^k, k from 0, as many as a ramp's at most: for each k, samples over its own
+/// `Domain` and `Encode` in 16 bits, and in the fewest bits that meet the greys within
+/// [`TOLERANCE`] where fewer; none for another function (7.10.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] or [`ErrorCode::Unsupported`] for what cannot be read,
+/// [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when memory
+/// runs out, [`ErrorCode::Io`] when the source fails, [`ErrorCode::Cancelled`] or
+/// [`ErrorCode::StaleHandle`] as progress is checked.
 pub(super) fn grid(
     job: &Job<'_>,
     source: &Resolved,
@@ -180,12 +190,20 @@ pub(super) fn grid(
     Ok(Some(made))
 }
 
-/// The grey of `function` in `space` with `intent` for the type 1 shading `owner`: a program where
-/// `greying` makes one in `DeviceRGB`, or in `DeviceCMYK` where [`total`](super::shade::total)
-/// finds it never fails, else as [`refined`] samples it from the grid of a sampled function,
-/// [`lattice`], or from one piece over the shading's `Domain`; one in `DeviceCMYK` that may fail
-/// where it gives the greys sampled, beside a costly one sampled within the work `checking` has
-/// left, past which it is taken (7.10.2, 7.10.5, 8.7.4.5.2).
+/// The grey of `function` in `space` with `intent` for the type 1 shading `owner`.
+///
+/// A program where `greying` makes one in `DeviceRGB`, or in `DeviceCMYK` where
+/// [`total`](super::shade::total) finds it never fails, else as [`refined`] samples it from the
+/// grid of a sampled function, [`lattice`], or from one piece over the shading's `Domain`; one in
+/// `DeviceCMYK` that may fail where it gives the greys sampled, beside a costly one sampled within
+/// the work `checking` has left, past which it is taken (7.10.2, 7.10.5, 8.7.4.5.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] or [`ErrorCode::Unsupported`] for what cannot be read,
+/// [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when memory
+/// runs out, [`ErrorCode::Io`] when the source fails, [`ErrorCode::Cancelled`] or
+/// [`ErrorCode::StaleHandle`] as progress is checked.
 pub(super) fn gridded(
     job: &Job<'_>,
     (function, space, intent): (&Resolved, &Space, Intent),
@@ -288,8 +306,17 @@ pub(super) fn gridded(
 }
 
 /// The grid of `source`, a sampled function of two inputs mixing its samples linearly over its own
-/// `Domain`: that `Domain`, its pieces along each side and its `Domain` as given; none for another
-/// function (7.10.2).
+/// `Domain`.
+///
+/// That `Domain`, its pieces along each side and its `Domain` as given; none for another function
+/// (7.10.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] or [`ErrorCode::Unsupported`] for what cannot be read,
+/// [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when memory
+/// runs out, [`ErrorCode::Io`] when the source fails, [`ErrorCode::Cancelled`] or
+/// [`ErrorCode::StaleHandle`] as progress is checked.
 fn lattice(job: &Job<'_>, source: &Resolved) -> Result<Option<Lattice>, PdfError> {
     let owner = source.value();
     let Some(linear) = linear(job, owner)? else {
@@ -323,6 +350,13 @@ fn lattice(job: &Job<'_>, source: &Resolved) -> Result<Option<Lattice>, PdfError
 
 /// Whether the sampled function `owner` mixes its samples linearly; none for another function
 /// (7.10.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] or [`ErrorCode::Unsupported`] for what cannot be read,
+/// [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when memory
+/// runs out, [`ErrorCode::Io`] when the source fails, [`ErrorCode::Cancelled`] or
+/// [`ErrorCode::StaleHandle`] as progress is checked.
 fn linear(job: &Job<'_>, owner: &Object) -> Result<Option<bool>, PdfError> {
     if !typed(job, owner, 0)? {
         return Ok(None);
@@ -336,6 +370,12 @@ fn linear(job: &Job<'_>, owner: &Object) -> Result<Option<bool>, PdfError> {
 
 /// Whether `made`, a function of two inputs, gives each of the greys of a grid, as [`Tones`] tells,
 /// over `domain`, within [`TOLERANCE`].
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] or [`ErrorCode::Unsupported`] for what cannot be read or fails,
+/// [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when memory
+/// runs out, [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`] as progress is checked.
 fn matched(
     (job, checks): (&Job<'_>, &Checks),
     made: &Object,
@@ -353,12 +393,20 @@ fn matched(
     )
 }
 
-/// Along each side of the grid `coarse` of `pieces` along each over `domain` of the greys of
-/// `drawn`, a function of two inputs, its space and intent, how far mixing it there misses the grid
-/// twice as fine along that side, as [`excess`] tells, and that grid, none where [`tones`] allows
-/// none; and the most work a grey took, at least `each`. The greys of `spare`, the grid twice as
+/// Along each side of the grid `coarse`, how far mixing it misses the grid twice as fine along that
+/// side, and that grid; and the most work a grey took, at least `each`.
+///
+/// `coarse` has `pieces` along each side over `domain` of the greys of `drawn`, a function of two
+/// inputs, its space and intent; the miss is as [`excess`] tells, the grid none where [`tones`]
+/// allows none. The greys of `spare`, the grid twice as
 /// fine along the other side that the step before made along a side and left, are copied too; held,
 /// it gives way where a grid does not fit beside it, so that none fits less than without it (7.10.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] where the function fails, [`ErrorCode::LimitExceeded`] past the work,
+/// [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] or
+/// [`ErrorCode::StaleHandle`] as progress is checked.
 fn missed(
     job: &Job<'_>,
     drawn: (&Function, &Space, Intent),
@@ -397,9 +445,17 @@ fn missed(
 }
 
 /// The pieces along each side of a grid over `domain` of the greys of `drawn`, a function of two
-/// inputs, its space and intent, and those greys row by row: from `start`, doubled, one side at a
-/// time, along the side where mixing them misses the grid twice as fine along it most for each of
-/// its samples, past [`TOLERANCE`], as far as [`tones`] allows (7.10.2).
+/// inputs, its space and intent, and those greys row by row.
+///
+/// From `start`, doubled, one side at a time, along the side where mixing them misses the grid
+/// twice as fine along it most for each of its samples, past [`TOLERANCE`], as far as [`tones`]
+/// allows (7.10.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] where the grid at `start` does not fit or past the work,
+/// [`ErrorCode::Malformed`] where the function fails, [`ErrorCode::BudgetExceeded`] when memory
+/// runs out, [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`] as progress is checked.
 fn refined(
     job: &Job<'_>,
     drawn: (&Function, &Space, Intent),
@@ -444,9 +500,17 @@ fn refined(
 }
 
 /// The greys of `drawn`, a function of two inputs, its space and intent, on a grid of `pieces`
-/// along each side over `domain`, row by row, those of `known`, grids each half as fine along a side,
-/// copied, and the most work one took, at least `each`; none past [`GRID`] samples, half the work
+/// along each side over `domain`, row by row.
+///
+/// Those of `known`, grids each half as fine along a side, copied; and the most work one took, at
+/// least `each`; none past [`GRID`] samples, half the work
 /// left at `each` a grey, or the room beside `held` bytes.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] where the function fails, [`ErrorCode::LimitExceeded`] past the work,
+/// [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] or
+/// [`ErrorCode::StaleHandle`] as progress is checked.
 fn tones(
     job: &Job<'_>,
     drawn: (&Function, &Space, Intent),

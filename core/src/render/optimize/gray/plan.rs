@@ -35,8 +35,9 @@ use crate::syntax::Value;
 use crate::writer::{OPERATION, size};
 use crate::{ErrorCode, PdfError};
 
-/// The bytes a use after the first is charged beside [`USE`]: more than the 64-bit sizes of its
-/// entries in [`Gray::alike`](super::Gray::alike), 44, and
+/// The bytes a use after the first is charged beside [`USE`].
+///
+/// More than the 64-bit sizes of its entries in [`Gray::alike`](super::Gray::alike), 44, and
 /// [`Gray::standing`](super::Gray::standing), 12, in tree nodes half full, and in
 /// [`Gray::added`](super::Gray::added), 24, and [`Gray::copies`](super::Gray::copies), 16, doubled.
 const AGAIN: u64 = 232;
@@ -80,17 +81,19 @@ const LED: u64 = 8;
 const PLACE: u64 = 32;
 
 /// The bytes a copy of an object leading to a resource named again is charged beside the object's,
-/// as written whole: more than the 64-bit size of its entry in
-/// [`Gray::relayed`](super::Gray::relayed), 28, in tree nodes half full, and in
-/// [`Gray::added`](super::Gray::added), 24, doubled.
+/// as written whole.
+///
+/// More than the 64-bit size of its entry in [`Gray::relayed`](super::Gray::relayed), 28, in tree
+/// nodes half full, and in [`Gray::added`](super::Gray::added), 24, doubled.
 const RELAYED: u64 = 120;
 
-/// The bytes a resource named again is charged beside five times its name and [`DOTTED`]: more than
-/// the 64-bit sizes of its entries in [`Walk::renames`], 112, the table of what leads to it, 80,
-/// [`Gray::dotted`](super::Gray::dotted), 64, in tree nodes half full, of their targets, 16 each,
-/// its entries in [`Gray::additions`](super::Gray::additions), 16, doubled, the order they are
-/// placed in, 16, and [`Gray::paged`](super::Gray::paged), 56, and the counts of its other name,
-/// 16.
+/// The bytes a resource named again is charged beside five times its name and [`DOTTED`].
+///
+/// More than the 64-bit sizes of its entries in [`Walk::renames`], 112, the table of what leads to
+/// it, 80, [`Gray::dotted`](super::Gray::dotted), 64, in tree nodes half full, of their targets, 16
+/// each, its entries in [`Gray::additions`](super::Gray::additions), 16, doubled, the order they
+/// are placed in, 16, and [`Gray::paged`](super::Gray::paged), 56, and the counts of its other
+/// name, 16.
 const RENAME: u64 = 784;
 
 /// The bytes an object drawn is charged where noted first: more than the 64-bit size of its entry
@@ -296,6 +299,12 @@ impl Walk {
     /// which is in the resources walked, with the rendering intent `intent` as the parameters
     /// before the soft mask set it; `found` given directly by the name `key` in those resources as
     /// [`Self::given`] notes it (8.4.5, 8.6.5.6, 8.6.5.8, 11.6.5.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Malformed`] for an object that
+    /// cannot be read, [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`],
+    /// [`ErrorCode::StaleHandle`].
     fn backdrops(
         &mut self,
         run: &Run<'_, '_>,
@@ -333,6 +342,12 @@ impl Walk {
 
     /// Notes in [`Self::draws`] object `id` drawn by the resources being walked, where they have
     /// default spaces, of patterns where `patterned` (8.6.5.6).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Malformed`] for an object that
+    /// cannot be read, [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`],
+    /// [`ErrorCode::StaleHandle`].
     fn draw(
         &mut self,
         run: &Run<'_, '_>,
@@ -357,6 +372,10 @@ impl Walk {
 
     /// Notes what `painter`'s resources, with default spaces, paint first, `picked`, where they
     /// are other than those that chose it, `chooser`'s (8.6.5.6, 8.7.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past the object or decoded limit.
     fn elsewhere(
         &mut self,
         job: &Job<'_>,
@@ -382,6 +401,12 @@ impl Walk {
     /// Counts in [`Self::functions`] the function the shading `shading`, drawn first, refers to,
     /// by its key: alike for functions alike, else its number; and that key in the shading's space
     /// over its inputs (7.10.1).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past the object or decoded limit, [`ErrorCode::Io`],
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`] reading
+    /// the function.
     fn function(&mut self, job: &Job<'_>, shading: &Object) -> Result<(), PdfError> {
         let Object::Reference(id) = *data::stored(shading, b"Function") else {
             return Ok(());
@@ -411,6 +436,12 @@ impl Walk {
     /// first with `intent`: under the dictionary listing it where that is referred to, as
     /// [`Self::scoped`] does, else by where the resources walked lie, with them where `intent` is
     /// not the default; whether noted so first (7.8.3, 8.6.5.8).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Malformed`] for an object that
+    /// cannot be read, [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`],
+    /// [`ErrorCode::StaleHandle`].
     fn given(
         &mut self,
         run: &Run<'_, '_>,
@@ -441,6 +472,10 @@ impl Walk {
     }
 
     /// Counts `bytes` more as held, within the decoded limit.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past the decoded limit.
     fn hold(&mut self, job: &Job<'_>, bytes: u64) -> Result<(), PdfError> {
         held(job.objects, (&mut self.held, self.choices), bytes)?;
         self.told(job);
@@ -448,6 +483,10 @@ impl Walk {
     }
 
     /// Notes in [`Self::holding`] content stream `number` drawn at its use `index` by `holder`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past the object or decoded limit.
     fn holds(
         &mut self,
         job: &Job<'_>,
@@ -472,6 +511,10 @@ impl Walk {
 
     /// What the page walked inherits, `inherited`, its own resources read again where needed:
     /// what the page walked before inherits where alike, else it, held (7.7.3.4).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past the decoded limit.
     fn inherit(
         &mut self,
         job: &Job<'_>,
@@ -503,6 +546,11 @@ impl Walk {
 
     /// Notes `items`, the page's list of content streams: that of [`Self::last`] where alike,
     /// else it, held; the page repeated where it inherits alike too (7.7.3.3).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past the object or decoded limit, or where the page's places
+    /// cannot grow.
     fn list(&mut self, job: &Job<'_>, items: &Rc<[Object]>) -> Result<(), PdfError> {
         let Some(inherited) = self.inheriting.clone() else {
             return Ok(());
@@ -552,6 +600,11 @@ impl Walk {
     }
 
     /// Where the resources being walked lie, as [`Source::noted`] tells.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`],
+    /// [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn lister(&self, job: &Job<'_>) -> Result<Option<Noted<'_>>, PdfError> {
         let Some(source) = self.stack.last().map(|top| &top.source) else {
             return Ok(None);
@@ -562,6 +615,11 @@ impl Walk {
     /// Notes in [`Self::painters`] the resource `name` of `category`, `key` in resources, drawn:
     /// under the dictionary listing it where that is referred to, else by where the resources
     /// walked lie (7.8.3).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`],
+    /// [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn lists(
         &mut self,
         run: &Run<'_, '_>,
@@ -582,6 +640,12 @@ impl Walk {
 
     /// The `ExtGState` resource `key` set: its backdrops where first set (8.4.5, 8.6.5.6,
     /// 11.6.5.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Malformed`] for an object that
+    /// cannot be read, [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`],
+    /// [`ErrorCode::StaleHandle`].
     fn masked(&mut self, run: &Run<'_, '_>, key: &[u8]) -> Result<(), PdfError> {
         let job = run.job;
         let Some(found) = data::named(job, &run.scope, Category::ExtGState, key)? else {
@@ -600,6 +664,12 @@ impl Walk {
 
     /// The shading `key` drawn: noted with the resources that draw it, where given directly as
     /// [`Self::given`] notes it, unless colour may not be given (7.8.3, 8.7.3.3, 8.7.4.3).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Malformed`] for an object that
+    /// cannot be read, [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`],
+    /// [`ErrorCode::StaleHandle`].
     fn noted(&mut self, run: &Run<'_, '_>, key: &[u8]) -> Result<(), PdfError> {
         let job = run.job;
         if run.locked_color {
@@ -631,6 +701,10 @@ impl Walk {
 
     /// Notes `told` in [`Gray::painters`](super::Gray::painters), counted and held, with what
     /// `first` makes of its name, unless noted.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past the object or decoded limit, and `first`'s errors.
     fn painter<F>(
         &mut self,
         job: &Job<'_>,
@@ -653,6 +727,12 @@ impl Walk {
     /// Notes the shading pattern `found` drawn, its shading `shading`, with `intent`, the fill, or
     /// the stroke where `stroking`: each by reference at its use, named again where drawn otherwise
     /// than first (7.8.3, 8.7.4.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Malformed`] for an object that
+    /// cannot be read, [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`],
+    /// [`ErrorCode::StaleHandle`].
     fn patterned(
         &mut self,
         run: &Run<'_, '_>,
@@ -687,6 +767,12 @@ impl Walk {
     /// Notes the shading pattern, or the `Pattern` dictionary holding it, `id` painted first with
     /// `intent`, as [`Self::scoped`] does, and as [`Self::elsewhere`] what it is, `picked`, and
     /// what chose it, `chooser` (8.7.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Malformed`] for an object that
+    /// cannot be read, [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`],
+    /// [`ErrorCode::StaleHandle`].
     fn picked(
         &mut self,
         run: &Run<'_, '_>,
@@ -708,6 +794,11 @@ impl Walk {
     /// their category dictionaries, where they draw no other use there; else as named again, by
     /// those objects, of `objects` and `overlay`, with copies of the objects leading to them added
     /// to `added`, where among those.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`],
+    /// [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     pub(super) fn placing(
         &mut self,
         (objects, overlay): (Objects<'_>, &Overlay),
@@ -819,6 +910,11 @@ impl Walk {
     /// Notes the device spaces `drawn`, as [`ALL`] tells, drawn in by each first use being walked
     /// with the resources being walked, and the use whose default spaces for them cannot be read
     /// (8.6.5.6).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`],
+    /// [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn probe(&mut self, run: &Run<'_, '_>, drawn: u8) -> Result<(), PdfError> {
         let depth = self.stack.len();
         let holder = self.stack.last().map_or(0, |top| top.holder);
@@ -857,6 +953,11 @@ impl Walk {
     /// Notes the content stream `id` drawn as `made`: by the object whose reference to it a copy
     /// takes, where it begins and, for a page's, where it lies; `drawable` where its default spaces
     /// can be read. Its use and whether new; none for a page's noted for that page.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past the object or decoded limit, or where its uses cannot
+    /// grow.
     fn record(
         &mut self,
         job: &Job<'_>,
@@ -933,6 +1034,11 @@ impl Walk {
     /// that what `slot` of [`Frame::chose`] tells named, drawing `target`, by number and use: where
     /// its category dictionary lies, and after the first use, as named again; for a page's content,
     /// its stream then written anew (7.8.3).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`],
+    /// [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn rename(
         &mut self,
         run: &Run<'_, '_>,
@@ -1015,6 +1121,10 @@ impl Walk {
 
     /// The states saved before the page's next content stream, which the walk holds as `saved`
     /// and runs on `run`: shared with the uses before (8.4.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past the object limit.
     fn saved(&mut self, run: &Run<'_, '_>, saved: &[State]) -> Result<Option<Rc<Saved>>, PdfError> {
         if Saved::depth(self.states.as_ref()) != saved.len() {
             // Saved otherwise than told: taken as the walk holds them.
@@ -1030,6 +1140,12 @@ impl Walk {
     /// The use of the image, shading or pattern `id` drawn, its colours in `space`, with `intent`:
     /// 0 for the first, which [`Self::scoped`] notes, else one for each other way it turns grey
     /// (8.6.5.6, 8.6.5.8).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Malformed`] for an object that
+    /// cannot be read, [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`],
+    /// [`ErrorCode::StaleHandle`].
     fn scope_use(
         &mut self,
         run: &Run<'_, '_>,
@@ -1105,6 +1221,12 @@ impl Walk {
 
     /// Notes the object `id` drawn first: the rendering intent `intent`, and the resources being
     /// walked where they have default spaces (8.6.5.6, 8.6.5.8).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Malformed`] for an object that
+    /// cannot be read, [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`],
+    /// [`ErrorCode::StaleHandle`].
     fn scoped(
         &mut self,
         run: &Run<'_, '_>,
@@ -1129,6 +1251,12 @@ impl Walk {
     /// shading where it paints, with the rendering intent the content that selected it began with
     /// unless the pattern's `ExtGState` sets one, and that `ExtGState` and its soft mask where they
     /// hold a backdrop (8.6.5.8, 8.7.4.2, 11.6.5.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Malformed`] for an object that
+    /// cannot be read, [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`],
+    /// [`ErrorCode::StaleHandle`].
     fn shaded(&mut self, run: &Run<'_, '_>, stroking: bool) -> Result<(), PdfError> {
         let job = run.job;
         let paint = if stroking {
@@ -1232,6 +1360,12 @@ impl Walk {
     }
 
     /// The resources being walked, where they have default spaces, else none (8.6.5.6).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Malformed`] for an object that
+    /// cannot be read, [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`],
+    /// [`ErrorCode::StaleHandle`].
     fn source(&self, run: &Run<'_, '_>) -> Result<Option<Source>, PdfError> {
         let defaults = defaulted(run.job, &run.scope, &DEFAULTS)?;
         Ok(defaults.then(|| {
@@ -1244,6 +1378,11 @@ impl Walk {
     /// Counts in [`Self::named`] the references of the `ColorSpace` dictionary, given directly,
     /// of the resources `run` draws with, and notes in [`Self::categories`] those of their
     /// categories that hold resources by name, once for the object holding them (7.8.3).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`],
+    /// [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn tally(&mut self, run: &Run<'_, '_>) -> Result<(), PdfError> {
         let Some(top) = self.stack.last() else {
             return Ok(());
@@ -1303,6 +1442,11 @@ impl Walk {
     /// Notes the operation `name` of `operands` run in the scope walked, what it names and what it
     /// chooses of the fill's and the stroke's pattern and the font; where a page's content chose,
     /// as [`Self::chosen`] tells (7.8.3, 8.4.2, 8.6.8, 9.3.1).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`],
+    /// [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn turn(
         &mut self,
         run: &Run<'_, '_>,
@@ -1403,6 +1547,11 @@ impl Walk {
     /// resources being walked cannot be read as the renderer reads them, probed without warning
     /// once per object holding them, or Type 3 font giving them directly, the last (8.6.5.6,
     /// 9.6.4).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`],
+    /// [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn unreadable(&mut self, run: &Run<'_, '_>, families: u8) -> Result<u8, PdfError> {
         let (holder, face) = self.stack.last().map_or((0, None), |top| match top.source {
             Source::Font(ref found) => (0, Some(Rc::clone(found))),
@@ -1444,6 +1593,11 @@ impl Walk {
 
     /// Notes a new use of the content stream `id` drawn as [`Self::record`] tells: its place among
     /// the stream's, and true.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past the object or decoded limit, or where its uses cannot
+    /// grow.
     fn used(
         &mut self,
         job: &Job<'_>,
@@ -2006,6 +2160,12 @@ fn freed(chose: &[Option<Naming>]) -> u64 {
 }
 
 /// Whether object `id` of `objects` and `overlay` is an array, read without its items (7.3.6).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Malformed`] for an object that cannot be
+/// read, [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`],
+/// [`ErrorCode::StaleHandle`].
 fn is_array((objects, overlay): (Objects<'_>, &Overlay), id: ObjectId) -> Result<bool, PdfError> {
     Ok(match overlay.get(objects, id.number)? {
         Some((generation, object)) => {
@@ -2016,6 +2176,12 @@ fn is_array((objects, overlay): (Objects<'_>, &Overlay), id: ObjectId) -> Result
 }
 
 /// The category dictionary of `rename` in `objects` and `overlay`, where its place tells (7.8.3).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Malformed`] for an object that cannot be
+/// read, [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`],
+/// [`ErrorCode::StaleHandle`].
 fn listed_by(objects: Objects<'_>, overlay: &Overlay, rename: &Rename) -> Result<Object, PdfError> {
     let (number, whole) = rename.place;
     let Some(generation) = overlay.generation(objects, number)? else {

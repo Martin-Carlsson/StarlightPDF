@@ -1,6 +1,8 @@
-//! The work a save's shadings and meshes may take beside a render's: what entries of one dictionary
-//! share, and what a save has left to check costly programs and convert meshes' colours, with the
-//! functions and programs it keeps for reuse (ISO 32000-2:2020, 7.10.5, 8.7.4.5).
+//! The work a save's shadings and meshes may take beside a render's.
+//!
+//! What entries of one dictionary share, and what a save has left to check costly programs and
+//! convert meshes' colours, with the functions and programs it keeps for reuse (ISO 32000-2:2020,
+//! 7.10.5, 8.7.4.5).
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::{Rc, Weak};
@@ -21,14 +23,17 @@ use crate::store::{Bounds, Objects};
 use crate::writer::{digest, size};
 use crate::{ErrorCode, PdfError};
 
-/// Work entries of one dictionary share per byte of content of the objects they draw on first: of a
-/// calculator function, the most an operator, two bytes at least, takes, at each of a ramp's 4,096
-/// points (7.10.5, 8.7.4.5.3).
+/// Work entries of one dictionary share per byte of content of the objects they draw on first.
+///
+/// Of a calculator function, the most an operator, two bytes at least, takes, at each of a ramp's
+/// 4,096 points (7.10.5, 8.7.4.5.3).
 const BYTE_WORK: u64 = 196_608;
 
+/// A render's base work.
+///
 /// The work a save has to check costly programs in `DeviceCMYK` that may fail and convert the
 /// colours of meshes, whatever its shadings and functions, and as much again to convert meshes' own
-/// colours past it: a render's base work.
+/// colours past it.
 const CHECKING: u64 = 0x100_0000;
 
 /// The most objects a save keeps [`content_bytes`] of: the largest counted.
@@ -78,6 +83,13 @@ impl Checks {
     }
 
     /// [`programmed`] of `function` as `greying` greys it, in `job`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] or [`ErrorCode::Unsupported`] for what cannot be read,
+    /// [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when
+    /// memory runs out, [`ErrorCode::Io`] when the source fails, [`ErrorCode::Cancelled`] or
+    /// [`ErrorCode::StaleHandle`] as progress is checked.
     pub(super) fn programmed(
         &self,
         job: &Job<'_>,
@@ -122,6 +134,13 @@ impl Checks {
     }
 
     /// [`Function::read`] of `function` in `job`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] or [`ErrorCode::Unsupported`] for what cannot be read,
+    /// [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when
+    /// memory runs out, [`ErrorCode::Io`] when the source fails, [`ErrorCode::Cancelled`] or
+    /// [`ErrorCode::StaleHandle`] as progress is checked.
     pub(super) fn read(
         &self,
         job: &Job<'_>,
@@ -160,6 +179,13 @@ impl Checks {
 
     /// `made` read as [`holds`](super::shade::holds) reads it in `job`: where it is the grey
     /// program made last, as read then.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] or [`ErrorCode::Unsupported`] for what cannot be read,
+    /// [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when
+    /// memory runs out, [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`] as progress is
+    /// checked.
     pub(super) fn reread(&self, job: &Job<'_>, made: &Object) -> Result<Rc<Function>, PdfError> {
         let known = self
             .kept
@@ -188,8 +214,9 @@ impl Default for Checks {
 }
 
 /// The function and grey program read last, each holding no reference and of no stream decoded
-/// through a filter, read again without the reading where room allows, its work charged again;
-/// counted as what the save's changes hold, and given way to any job of the save short of room
+/// through a filter, read again without the reading where room allows, its work charged again.
+///
+/// Counted as what the save's changes hold, and given way to any job of the save short of room
 /// where [`Checks::joined`] tells the save so.
 #[derive(Default)]
 struct Kept {
@@ -246,6 +273,11 @@ impl Kept {
 
     /// Asks in `job` the room `again` tells of a read beside all held, then charges its work:
     /// none where short of either.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] once the work runs out, [`ErrorCode::Cancelled`] or
+    /// [`ErrorCode::StaleHandle`] as progress is checked.
     fn reused(job: &Job<'_>, (work, room): Again) -> Result<bool, PdfError> {
         if job.work.get() < work {
             // The work left would stop a read part way: read, as it stops.
@@ -317,6 +349,12 @@ impl<'save> Share<'save> {
     }
 
     /// [`content_bytes`] of `id` in `job`, as counted before where kept.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when
+    /// memory runs out, [`ErrorCode::Io`] when the source fails, [`ErrorCode::Cancelled`] or
+    /// [`ErrorCode::StaleHandle`] as progress is checked.
     fn size(&self, job: &Job<'_>, id: ObjectId) -> Result<u64, PdfError> {
         let key = (id.number, id.generation);
         if let Some(&bytes) = self.sizes.borrow().get(&key) {
@@ -343,6 +381,12 @@ impl<'save> Share<'save> {
     /// What `task` gives for the entry `value` with the work entries share left, grown first by
     /// [`BYTE_WORK`] for each byte `value` draws on first, as far as the save's pool gives it; past
     /// it, [`ErrorCode::LimitExceeded`].
+    ///
+    /// # Errors
+    ///
+    /// Those of `task`; as [`Self::widen`], [`ErrorCode::LimitExceeded`] past a limit or the work,
+    /// [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] when the source fails,
+    /// [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`] as progress is checked.
     pub(super) fn taken<T, F>(&self, job: &Job<'_>, value: &Object, task: F) -> Result<T, PdfError>
     where
         F: FnOnce() -> Result<T, PdfError>,
@@ -389,6 +433,12 @@ impl<'save> Share<'save> {
     /// [`BYTE_WORK`] for each byte of content of the objects `value` draws on first, and of it
     /// where given directly, read in `job`; one whose references end where those of one before did
     /// draws on nothing new.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when
+    /// memory runs out, [`ErrorCode::Io`] when the source fails, [`ErrorCode::Cancelled`] or
+    /// [`ErrorCode::StaleHandle`] as progress is checked.
     fn widen(&self, job: &Job<'_>, value: &Object) -> Result<u64, PdfError> {
         let end = chain_end(job, value)?;
         if end.is_some_and(|id| self.seen.borrow().contains(&digest(&Object::Reference(id)))) {
@@ -420,6 +470,10 @@ pub(super) type Sizes = RefCell<BTreeMap<(u32, u16), u64>>;
 
 /// What `task` gives in `job` with at most the work `checks` has left, which it takes from both;
 /// past it, [`ErrorCode::LimitExceeded`].
+///
+/// # Errors
+///
+/// Those of `task`, [`ErrorCode::LimitExceeded`] where it takes more work than `checks` has left.
 pub(super) fn checked<T, F>(job: &Job<'_>, checks: Checking<'_>, task: F) -> Result<T, PdfError>
 where
     F: FnOnce() -> Result<T, PdfError>,
@@ -458,9 +512,15 @@ pub(super) fn give(objects: Objects<'_>, units: u64) {
     }
 }
 
-/// What `task` gives, the work it takes in `job` beside the job's, up to the most a render gets, as
-/// a render reading a whole ramp may take it, and to what the save's pool has left, taken from it
-/// first and what is left given back; within work entries share, from that (8.7.4.5.3).
+/// What `task` gives, the work it takes in `job` beside the job's.
+///
+/// That work is up to the most a render gets, as a render reading a whole ramp may take it, and to
+/// what the save's pool has left, taken from it first and what is left given back; within work
+/// entries share, from that (8.7.4.5.3).
+///
+/// # Errors
+///
+/// Those of `task`.
 pub(super) fn granted<T, F>(job: &Job<'_>, task: F) -> Result<T, PdfError>
 where
     F: FnOnce() -> Result<T, PdfError>,

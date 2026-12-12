@@ -132,11 +132,13 @@ fn direct<'value>(
     Some(Cow::Borrowed(value))
 }
 
-/// `object` with the colours viewers take from it grey: of a dictionary, an annotation's `C` and
-/// `IC`, an outline item's `C`, the `BG` and `BC` of appearance characteristics, those `DA` sets,
-/// each given by reference read with `read` and written in place, and so in `MK`, `AcroForm` and
-/// annotations given directly in `Annots`; of an array, each annotation given directly; none where
-/// none changes (7.3.10, 12.3.3, 12.5.2, 12.5.6.19, 12.7.3, 12.7.4.3).
+/// `object` with the colours viewers take from it grey.
+///
+/// Of a dictionary, an annotation's `C` and `IC`, an outline item's `C`, the `BG` and `BC` of
+/// appearance characteristics, those `DA` sets, each given by reference read with `read` and
+/// written in place, and so in `MK`, `AcroForm` and annotations given directly in `Annots`; of an
+/// array, each annotation given directly; none where none changes (7.3.10, 12.3.3, 12.5.2,
+/// 12.5.6.19, 12.7.3, 12.7.4.3).
 pub(super) fn greyed(object: &Object, read: &dyn Fn(ObjectId) -> Option<Object>) -> Option<Object> {
     if let Object::Array(ref items) = *object {
         let annotation = |item: &Object| {

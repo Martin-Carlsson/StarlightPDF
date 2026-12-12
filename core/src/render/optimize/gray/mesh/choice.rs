@@ -1,6 +1,7 @@
-//! How a mesh's colours are written grey: surveyed as greys mixed against colours mixed, refined by
-//! cuts or halves where they bend, and settled on the smallest way that holds (ISO 32000-2:2020,
-//! 8.7.4.5.5 to 8.7.4.5.8).
+//! How a mesh's colours are written grey.
+//!
+//! Surveyed as greys mixed against colours mixed, refined by cuts or halves where they bend, and
+//! settled on the smallest way that holds (ISO 32000-2:2020, 8.7.4.5.5 to 8.7.4.5.8).
 
 use crate::overlay::Object;
 use crate::render::function::VALUES;
@@ -22,6 +23,11 @@ type Lined = (Object, Way, u64, bool, [[u32; 2]; 2], u64);
 /// Whether the greys [`ramped`] reads of `made` along `line`, held in `held`, are not
 /// [`straight`]; as `ramps` tells where the last check read alike, which it then tells of this
 /// one.
+///
+/// # Errors
+///
+/// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`], [`ErrorCode::Cancelled`],
+/// [`ErrorCode::StaleHandle`], as [`ramped`].
 fn bent(
     made: &Mesh<'_>,
     line: &([i64; VALUES], [i64; VALUES], usize),
@@ -47,10 +53,17 @@ fn bent(
     Ok(bends)
 }
 
-/// [`settled`] of `made`, written by `run`; past the work `checks` has left to convert, settled as
-/// the greys [`Mesh::anchors`] tell, which it then writes only where converting its own colours
-/// takes, or at the grid's work for each would take, more than the work `tries` has left, or a
-/// job's; none where it cannot be read.
+/// [`settled`] of `made`, written by `run`.
+///
+/// Past the work `checks` has left to convert, settled as the greys [`Mesh::anchors`] tell, which
+/// it then writes only where converting its own colours takes, or at the grid's work for each would
+/// take, more than the work `tries` has left, or a job's; none where it cannot be read.
+///
+/// # Errors
+///
+/// As [`packed`]: [`ErrorCode::Malformed`] for damaged data under strict,
+/// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`],
+/// [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
 pub(super) fn chosen(
     run: &Rewrite<'_>,
     made: &mut Mesh<'_>,
@@ -104,11 +117,18 @@ pub(super) fn chosen(
     Ok(length.map(|bytes| (None, bytes)))
 }
 
-/// `survey` of `made`, or where they hold better so, as then [`Mesh::cuts`] or [`Mesh::halving`]
-/// tell, the survey of its triangles cut where their greys bend, or of its patches split in halves
-/// only, along u or else v, where none shares an edge along one as one along the other, or of one
-/// that may fold, its colours as [`Mesh::projection`] moves them, within the work `checks` has
-/// left (8.7.4.5.5, 8.7.4.5.7).
+/// `survey` of `made`, or, where they hold better so, a survey refined.
+///
+/// As then [`Mesh::cuts`] or [`Mesh::halving`] tell: the survey of its triangles cut where their
+/// greys bend, or of its patches split in halves only, along u or else v, where none shares an edge
+/// along one as one along the other, or of one that may fold, its colours as [`Mesh::projection`]
+/// moves them, within the work `checks` has left (8.7.4.5.5, 8.7.4.5.7).
+///
+/// # Errors
+///
+/// As [`surveyed`]: [`ErrorCode::Malformed`] for damaged data under strict,
+/// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`], [`ErrorCode::Cancelled`],
+/// [`ErrorCode::StaleHandle`].
 fn refined(
     run: &Rewrite<'_>,
     made: &mut Mesh<'_>,
@@ -175,10 +195,18 @@ fn refined(
 }
 
 /// Chooses how `made`, written by `run`, writes its colours, of `initial`, as [`Way`] tells,
-/// deflated where smaller from PDF 1.2: where greys mixed miss, or the ramp along the line the
-/// colours lie on is not [`straight`], the smaller as written of that line, with its grey
-/// function, and, where they miss, a split that holds, else either, else, as past the work of a
-/// job, each its grey; that function and the length; none where it cannot be read (7.4.4).
+/// deflated where smaller from PDF 1.2.
+///
+/// Where greys mixed miss, or the ramp along the line the colours lie on is not [`straight`], the
+/// smaller as written of that line, with its grey function, and, where they miss, a split that
+/// holds, else either, else, as past the work of a job, each its grey; that function and the
+/// length; none where it cannot be read (7.4.4).
+///
+/// # Errors
+///
+/// As [`packed`]: [`ErrorCode::Malformed`] for damaged data under strict,
+/// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`],
+/// [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
 fn settled(
     run: &Rewrite<'_>,
     made: &mut Mesh<'_>,
@@ -253,9 +281,17 @@ fn settled(
 }
 
 /// Splits each of the `count` parts of `made`, its triangles cut as [`Mesh::cuts`] tell, `depth`
-/// times, or fewer, down to `least`, the most within [`POINTS`](super::POINTS) whose data, plain,
-/// is within the work of a job and `limit`: its length as `run` writes it, as
-/// [`measured`](super::measured) tells; none, it unsplit, where none is.
+/// times, or fewer, down to `least`.
+///
+/// The most within [`POINTS`](super::POINTS) whose data, plain, is within the work of a job and
+/// `limit`: its length as `run` writes it, as [`measured`](super::measured) tells; none, it
+/// unsplit, where none is.
+///
+/// # Errors
+///
+/// Writing it, [`ErrorCode::Malformed`] for damaged data under strict,
+/// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`], [`ErrorCode::Cancelled`],
+/// [`ErrorCode::StaleHandle`].
 fn split(
     run: &Rewrite<'_>,
     made: &mut Mesh<'_>,
@@ -284,6 +320,11 @@ fn split(
 
 /// What [`Mesh::surveyed`] tells of `made` within the work `checks` has left; the default past a
 /// job's work; none where it cannot be read.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for damaged data under strict, [`ErrorCode::BudgetExceeded`],
+/// [`ErrorCode::Io`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
 fn surveyed(
     run: &Rewrite<'_>,
     made: &Mesh<'_>,

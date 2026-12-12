@@ -64,6 +64,10 @@ struct Greys<'out> {
 
 impl<'out> Greys<'out> {
     /// Writes what is held.
+    ///
+    /// # Errors
+    ///
+    /// Those of the writer it was made with.
     fn flush(&self) -> Result<(), PdfError> {
         match self.held.borrow_mut().take() {
             Some((_, kept)) => (*self.out.borrow_mut())(&kept),
@@ -81,6 +85,10 @@ impl<'out> Greys<'out> {
     }
 
     /// Writes `bytes`, a grey set where [`Self::next`] tells.
+    ///
+    /// # Errors
+    ///
+    /// Those of the writer it was made with.
     fn put(&self, bytes: &[u8]) -> Result<(), PdfError> {
         let grey = self.next.take();
         let mut held = self.held.borrow_mut();
@@ -173,6 +181,10 @@ impl Own {
 
     /// What sets the colours of `run` whose grey differs from that written; none where none
     /// (8.6.8).
+    ///
+    /// # Errors
+    ///
+    /// As [`regreyed`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object stream in an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     fn unwritten(&mut self, run: &Run<'_, '_>) -> Result<Option<Vec<u8>>, PdfError> {
         self.written
             .take()
@@ -202,6 +214,10 @@ struct Recoloured<'run> {
 
 impl Recoloured<'_> {
     /// Writes it to `out`; what that gives.
+    ///
+    /// # Errors
+    ///
+    /// Those of `out`, else as [`joined`] and [`rewrite`](fn@rewrite): [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a malformed operation under strict or for damaged data, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, the policy's objects or out of work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for data it cannot decode, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     fn emit(
         &self,
         out: &mut dyn FnMut(&[u8]) -> Result<(), PdfError>,
@@ -255,6 +271,10 @@ impl Recoloured<'_> {
     }
 
     /// Its data, decoded.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged stream or filter parameters, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for a filter it cannot decode, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) through the job's paced objects.
     fn open<'job>(&self, job: &Job<'job>) -> Result<Box<dyn Pull + 'job>, PdfError> {
         let objects = job.objects;
         let stored = as_stored(objects, &self.data)?;
@@ -449,6 +469,10 @@ impl Stack<'_> {
     }
 
     /// The colours saved last, taken off, read again on `run` where saved before the rewrite.
+    ///
+    /// # Errors
+    ///
+    /// As [`Recall::colours`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a malformed operation or damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, the policy's objects or out of work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for data it cannot decode, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     fn pop(&mut self, run: &mut Run<'_, '_>) -> Result<Option<Colours>, PdfError> {
         if let Some(found) = self.own.pop() {
             return Ok(Some(found));
@@ -510,6 +534,10 @@ impl Window {
 
     /// Gives the bytes not given up to offset `to` that lie in `span` to `out`, or where some
     /// before them were let go unread a line end for them, and lets them go.
+    ///
+    /// # Errors
+    ///
+    /// Those of `out`.
     fn give(
         &mut self,
         to: u64,
@@ -538,6 +566,10 @@ impl Window {
 
     /// Writes white space to `out` where what is written next would join the last byte given
     /// (7.2.3).
+    ///
+    /// # Errors
+    ///
+    /// Those of `out`.
     fn part(&mut self, out: &mut dyn FnMut(&[u8]) -> Result<(), PdfError>) -> Result<(), PdfError> {
         if mem::take(&mut self.joined) {
             out(b" ")?;
@@ -547,6 +579,10 @@ impl Window {
 
     /// Leaves out the operation from offset `at` up to `to`, which the renderer passes over as
     /// malformed, giving what is before it in `span` (7.8.2).
+    ///
+    /// # Errors
+    ///
+    /// Those of `out`.
     fn pass(
         &mut self,
         (at, to): (u64, u64),
@@ -573,6 +609,10 @@ impl Window {
 
     /// Writes with `write` to `out` what replaces an operation; what is written next joins it
     /// where it ends in a regular character (7.2.3).
+    ///
+    /// # Errors
+    ///
+    /// Those of `write`, which passes on those of `out`.
     fn replace<F>(
         &mut self,
         out: &mut dyn FnMut(&[u8]) -> Result<(), PdfError>,
@@ -606,6 +646,10 @@ impl Window {
 
     /// Takes in `fresh`, held whole and counted in `job` while [`Self::whole`], else the oldest
     /// let go past [`HELD`] bytes.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     fn take(&mut self, job: &Job<'_>, fresh: &[u8]) -> Result<(), PdfError> {
         let length = self.bytes.len().saturating_add(fresh.len());
         if self.whole {
@@ -639,8 +683,10 @@ impl Window {
 }
 
 /// What replaces the colour operator `name` the stream runs, as `replaced`, stroking where
-/// `stroking`, the grey it painted with `before`: nothing for a grey written that the stream set
-/// and still paints with, which `own` tells and is told of (8.4.2, 8.6.8).
+/// `stroking`, the grey it painted with `before` (8.4.2, 8.6.8).
+///
+/// Nothing for a grey written that the stream set and still paints with, which `own` tells and is
+/// told of.
 fn again(
     run: &Run<'_, '_>,
     (own, stroking): (&mut Own, bool),
@@ -667,6 +713,10 @@ fn again(
 
 /// Writes the operation `name` of `operands` to `out` anew, as the renderer keeps it: no
 /// comment, and of its operands those it keeps (7.2.4, 7.8.2).
+///
+/// # Errors
+///
+/// Those of `out`.
 fn anew(
     operands: &[Object],
     name: &[u8],
@@ -685,6 +735,10 @@ fn anew(
 
 /// What `work` makes on `run` from a state anew, with the resources of `scope` and colour not
 /// locked; `run` is as before after (8.4.1).
+///
+/// # Errors
+///
+/// Those of `work`.
 pub(super) fn aside<T, F>(run: &mut Run<'_, '_>, scope: Rc<Scope>, work: F) -> Result<T, PdfError>
 where
     F: FnOnce(&mut Run<'_, '_>) -> Result<T, PdfError>,
@@ -699,8 +753,13 @@ where
 }
 
 /// The content stream `entries` and `data` of `run` and `overlay` drawn in `context`, grey,
-/// `changed` its entries grey; none where neither changes. Deflated where smaller, from PDF 1.2,
-/// else coded with LZW where smaller (7.4.4).
+/// `changed` its entries grey; none where neither changes.
+///
+/// Deflated where smaller, from PDF 1.2, else coded with LZW where smaller (7.4.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 pub(in crate::render::optimize::gray) fn change<'run>(
     run: &Rewrite<'run>,
     overlay: &Arc<Overlay>,
@@ -780,11 +839,16 @@ pub(in crate::render::optimize::gray) fn change<'run>(
     Ok(Some((written, body)))
 }
 
-/// A colour operator `name` of `operands` run; what replaces it: `g` or `G` of the grey of the
-/// colour set, for an uncoloured pattern its grey and name, or in a space that paints nothing,
-/// which turns one of one component, one operand; nothing for `sc`, `SC`, `scn` or `SCN`
-/// that the renderer refuses, whose operands a grey space might take; none where it stays
-/// (8.6.6.4, 8.6.8, 8.7.3.3).
+/// A colour operator `name` of `operands` run; what replaces it.
+///
+/// That is `g` or `G` of the grey of the colour set, for an uncoloured pattern its grey and name,
+/// or in a space that paints nothing, which turns one of one component, one operand; nothing for
+/// `sc`, `SC`, `scn` or `SCN` that the renderer refuses, whose operands a grey space might take;
+/// none where it stays (8.6.6.4, 8.6.8, 8.7.3.3).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a malformed operation or damaged object (for `sc`, `SC`, `scn` and `SCN` only under strict), [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for data it cannot decode, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 pub(super) fn colour(
     run: &mut Run<'_, '_>,
     name: &[u8],
@@ -849,8 +913,13 @@ pub(super) fn colour(
 }
 
 /// The digest of what the content stream `entries` and `data` of `objects` and `overlay`
-/// drawn in `context` becomes grey: of its data as stored where it stays; failing where
-/// references it meets never end (7.3.10). `progress` may cancel.
+/// drawn in `context` becomes grey: of its data as stored where it stays.
+///
+/// It fails where references it meets never end (7.3.10). `progress` may cancel.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) for references that never end, past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 pub(in crate::render::optimize::gray) fn digest(
     (objects, progress): (Objects<'_>, Option<&dyn Progress>),
     overlay: &Arc<Overlay>,
@@ -897,6 +966,10 @@ pub(in crate::render::optimize::gray) fn digest(
 }
 
 /// [`Scope::chained`] of `pairs`.
+///
+/// # Errors
+///
+/// As [`chain_end`]: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn ends(job: &Job<'_>, pairs: &[(Vec<u8>, Object)]) -> Result<Vec<(ObjectId, usize)>, PdfError> {
     job.fits(size(pairs.len()).saturating_mul(ENDED))?;
     let mut found = Vec::with_capacity(pairs.len());
@@ -918,9 +991,15 @@ fn ends(job: &Job<'_>, pairs: &[(Vec<u8>, Object)]) -> Result<Vec<(ObjectId, usi
     Ok(found)
 }
 
-/// `Do` of `operands`, written with `written`, a state saved where `room`: for a form whose
-/// resources give the colours still initial another grey, what sets that grey for it alone: `q`,
-/// the `g` or `G` of each, the operation and `Q`; none where none does (8.6.5.6, 8.10.1).
+/// `Do` of `operands`, written with `written`, a state saved where `room`.
+///
+/// For a form whose resources give the colours still initial another grey, what sets that grey for
+/// it alone: `q`, the `g` or `G` of each, the operation and `Q`; none where none does (8.6.5.6,
+/// 8.10.1).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a malformed operation or damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for data it cannot decode, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 pub(in crate::render::optimize::gray) fn form(
     run: &mut Run<'_, '_>,
     (operands, written): (&[Object], &[Object]),
@@ -963,8 +1042,14 @@ pub(in crate::render::optimize::gray) fn form(
 }
 
 /// `gs` or `ri` of `operands` run as far as colour needs: the rendering intent it sets, which
-/// converts the colours again (8.4.5, 8.6.5.8); what follows it: the `g`, `G`, `scn` or `SCN`
-/// of each colour whose grey that changes, none where none; and the colours before.
+/// converts the colours again (8.4.5, 8.6.5.8).
+///
+/// What follows it: the `g`, `G`, `scn` or `SCN` of each colour whose grey that changes, none where
+/// none; and the colours before.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a malformed operation or damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for data it cannot decode, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 pub(in crate::render::optimize::gray) fn intent(
     run: &mut Run<'_, '_>,
     name: &[u8],
@@ -988,10 +1073,16 @@ pub(in crate::render::optimize::gray) fn intent(
 }
 
 /// Runs a page's content from and up to where `begun` tells on `run`, its saved states in
-/// `saved`, giving the stream `begun` places grey to `out`, its inline images coded as `codings`
-/// allow, the resources named again as `renames` tells; what that gives. The content is read as
-/// the renderer reads it, the stream's part of each operation copied, or the replacement where it
-/// begins; where the content stops, the rest stays, so that it stops there again (7.8.2).
+/// `saved`, giving the stream `begun` places grey to `out`; what that gives.
+///
+/// Its inline images are coded as `codings` allow, the resources named again as `renames` tells.
+/// The content is read as the renderer reads it, the stream's part of each operation copied, or
+/// the replacement where it begins; where the content stops, the rest stays, so that it stops
+/// there again (7.8.2).
+///
+/// # Errors
+///
+/// Those of `out`, else as [`operate`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a malformed operation under strict or for damaged data, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, the policy's objects or out of work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for data it cannot decode, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn joined(
     run: &mut Run<'_, '_>,
     (saved, begun): (&mut Stack<'_>, &Begun),
@@ -1058,6 +1149,10 @@ fn joined(
 
 /// The name the resources of `run` give `pattern` by: the first referring to it directly, else the
 /// first whose references end at it; none where none does (7.3.10, 7.8.3).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object stream in an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn keyed(run: &Run<'_, '_>, pattern: &Resolved) -> Result<Option<Vec<u8>>, PdfError> {
     let Some(id) = pattern.id() else {
         return Ok(None);
@@ -1081,8 +1176,14 @@ fn keyed(run: &Run<'_, '_>, pattern: &Resolved) -> Result<Option<Vec<u8>>, PdfEr
 }
 
 /// The content stream `entries` and `data` of `objects` and `overlay` drawn in `context`, to
-/// be turned grey, its inline images deflated where `deflates`; none where its data is external
-/// or its filters cannot be read, and so stays (7.3.8.2). `progress` may cancel.
+/// be turned grey, its inline images deflated where `deflates`.
+///
+/// None where its data is external or its filters cannot be read, and so stays (7.3.8.2).
+/// `progress` may cancel.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn made<'run>(
     (objects, progress, deflates): (Objects<'run>, Option<&'run dyn Progress>, bool),
     overlay: &Arc<Overlay>,
@@ -1109,6 +1210,10 @@ fn made<'run>(
 
 /// `replaced`, what replaces the operation `name`; where none, it written with `written`, where
 /// given, as it names a resource again.
+///
+/// # Errors
+///
+/// Never: it writes only to memory.
 fn named(
     replaced: Option<Replaced>,
     (name, written): (&[u8], Option<&[Object]>),
@@ -1160,18 +1265,28 @@ fn number(value: Fixed) -> String {
 /// Content begins: its colours converted again, as the renderer converts them there, which a
 /// default space may change (8.6.5.6); the `g` or `G` of each whose grey that changes, none
 /// where none.
+///
+/// # Errors
+///
+/// As [`paint::retint`] and [`regreyed`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a malformed operation or damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for data it cannot decode, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 pub(in crate::render::optimize::gray) fn opening(
     run: &mut Run<'_, '_>,
 ) -> Result<Option<Vec<u8>>, PdfError> {
     regreying(run, paint::retint).map(|(text, _before)| text)
 }
 
-/// Runs the operation `name` of `operands`, begun at offset `from`, read by `operations`,
-/// giving it grey to `out` from `window` as far as it lies in the stream `span` gives where
-/// its data begins and ends and the next begins, the resource it names by `renamed` where given,
-/// its inline images coded as `codings` allow, the colours content begins with set before it
-/// where `first`, what was read of Type 3 glyphs in `glyphs`; whether that changes it. One longer
-/// than [`LONGEST`] is written anew (7.8.2).
+/// Runs the operation `name` of `operands`, begun at offset `from`, read by `operations`; whether
+/// that changes it.
+///
+/// It is given grey to `out` from `window` as far as it lies in the stream `span` gives where its
+/// data begins and ends and the next begins, the resource it names by `renamed` where given, its
+/// inline images coded as `codings` allow, the colours content begins with set before it where
+/// `first`, what was read of Type 3 glyphs in `glyphs`. One longer than [`LONGEST`] is written
+/// anew (7.8.2).
+///
+/// # Errors
+///
+/// Those of `out`, else as [`step`] and writing an inline image: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a malformed operation under strict or for damaged data, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, the policy's objects or out of work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for data it cannot decode, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn operate(
     run: &mut Run<'_, '_>,
     (saved, glyphs, own, codings, first): (&mut Stack<'_>, &mut Glyphs, &mut Own, Codings, bool),
@@ -1319,8 +1434,14 @@ fn refont(replaced: Option<Replaced>, shown: Option<&Renaming>) -> Option<Replac
 }
 
 /// What sets the colours of `run` that paint another grey than `before`, the fill's and the
-/// stroke's: `g` or `G`, for an uncoloured pattern its grey and name and `scn` or `SCN`; none
-/// where none does (8.6.8, 8.7.3.3).
+/// stroke's (8.6.8, 8.7.3.3).
+///
+/// That is `g` or `G`, for an uncoloured pattern its grey and name and `scn` or `SCN`; none where
+/// none does.
+///
+/// # Errors
+///
+/// As [`keyed`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object stream in an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn regreyed(run: &Run<'_, '_>, before: &[Fill; 2]) -> Result<Option<Vec<u8>>, PdfError> {
     let state = &run.state;
     let mut text = String::new();
@@ -1354,6 +1475,10 @@ fn regreyed(run: &Run<'_, '_>, before: &[Fill; 2]) -> Result<Option<Vec<u8>>, Pd
 
 /// What `work` on `run` changes of its colours' greys, as [`regreyed`] tells, and the colours
 /// before.
+///
+/// # Errors
+///
+/// Those of `work`, else as [`regreyed`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object stream in an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn regreying<F>(run: &mut Run<'_, '_>, work: F) -> Result<(Option<Vec<u8>>, [Fill; 2]), PdfError>
 where
     F: FnOnce(&mut Run<'_, '_>) -> Result<(), PdfError>,
@@ -1391,10 +1516,15 @@ fn repatterned(text: Vec<u8>, (old, new): (&[u8], &[u8]), name: &[u8]) -> Vec<u8
 }
 
 /// Runs the content `data` on `run`, its saved states in `saved`, a form's where `form`, a
-/// glyph's where `glyph`, giving it grey to `out`, its inline images coded as `codings` allow, the
-/// resources named again as `renames` tells, without the operations the renderer passes over as
-/// malformed; what that gives. Data that stops decoding ends there, as the renderer ends it
-/// (7.8.2).
+/// glyph's where `glyph`, giving it grey to `out`; what that gives.
+///
+/// Its inline images are coded as `codings` allow, the resources named again as `renames` tells,
+/// without the operations the renderer passes over as malformed. Data that stops decoding ends
+/// there, as the renderer ends it (7.8.2).
+///
+/// # Errors
+///
+/// Those of `out`, else as [`operate`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a malformed operation under strict or for damaged data, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, the policy's objects or out of work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for data it cannot decode, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn rewrite(
     run: &mut Run<'_, '_>,
     (saved, form, glyph): (&mut Stack<'_>, bool, bool),
@@ -1463,6 +1593,10 @@ where
 
 /// `name` of `operands` showing a `d1` glyph of a Type 3 font with resources of its own (9.6.4):
 /// what sets its greys before it and `run`'s after, none where alike; `glyphs` holds those read.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a malformed operation or damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, the policy's objects or out of work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for data it cannot decode, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 pub(in crate::render::optimize::gray) fn shown(
     run: &mut Run<'_, '_>,
     glyphs: &mut Glyphs,
@@ -1546,9 +1680,15 @@ fn solid(paint: &Fill) -> Option<String> {
     }
 }
 
-/// Runs the operator `name` as far as colour needs, the colours saved in `saved`, what was read
-/// of Type 3 glyphs in `glyphs`, inline images coded as `codings` allow; what replaces it, written
-/// with `written` for `operands` where given, none where it stays.
+/// Runs the operator `name` as far as colour needs; what replaces it, written with `written` for
+/// `operands` where given, none where it stays.
+///
+/// The colours saved are in `saved`, what was read of Type 3 glyphs in `glyphs`; inline images are
+/// coded as `codings` allow.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a malformed operation or damaged object, or past the states saved outside strict, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past them under strict, past a limit, the policy's objects or out of work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for data it cannot decode, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn step(
     run: &mut Run<'_, '_>,
     (saved, glyphs, own, codings): (&mut Stack<'_>, &mut Glyphs, &mut Own, Codings),
@@ -1636,6 +1776,10 @@ fn step(
 
 /// Whether the glyph procedure `id` begins with `d1`, taking the colours away, as `glyphs`
 /// holds once read; one that cannot be read does not (9.6.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, the policy's objects or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn taken(run: &mut Run<'_, '_>, glyphs: &mut Glyphs, id: ObjectId) -> Result<bool, PdfError> {
     if let Some(&known) = glyphs.get(&id.number) {
         return Ok(known);
@@ -1665,9 +1809,10 @@ fn toned(fill: &Fill) -> Option<u16> {
     }
 }
 
-/// Whether the colours must be set before the operator `name`, which may paint with them: a path
-/// before it begins, as colour may not be set within it; `q`, which saves them (8.2, 8.4.2,
-/// 8.9.6.2, 8.10.1, 9.3.6).
+/// Whether the colours must be set before the operator `name`, which may paint with them.
+///
+/// That is a path before it begins, as colour may not be set within it; `q`, which saves them (8.2,
+/// 8.4.2, 8.9.6.2, 8.10.1, 9.3.6).
 const fn uses(name: &[u8]) -> bool {
     matches!(
         name,

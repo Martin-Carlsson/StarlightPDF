@@ -26,9 +26,11 @@ use crate::store::Objects;
 use crate::writer::{Rewrite, digest, since, unmade};
 use crate::{ErrorCode, PdfError};
 
-/// What a stream written apart adds beside its data, at most: `4294967295 0 obj`, its dictionary
-/// of `Filter` and `Length`, `stream`, `endstream`, `endobj`, the line ends about them, its
-/// cross-reference entry and a reference to it (7.3.8, 7.3.10, 7.5.4).
+/// What a stream written apart adds beside its data, at most.
+///
+/// `4294967295 0 obj`, its dictionary of `Filter` and `Length`, `stream`, `endstream`, `endobj`,
+/// the line ends about them, its cross-reference entry and a reference to it (7.3.8, 7.3.10,
+/// 7.5.4).
 const APART: usize = 112;
 
 /// The categories whose items, given directly in a dictionary given directly, are greyed as first
@@ -55,6 +57,12 @@ pub(super) struct Holder<'hold, 'run> {
 
 impl<'hold> Holder<'hold, '_> {
     /// [`Gray::foresee`] of `resources` in `job`, as far as it goes: past a limit it ends.
+    ///
+    /// # Errors
+    ///
+    /// As [`Gray::foresee`] but for [`ErrorCode::LimitExceeded`]: [`ErrorCode::BudgetExceeded`]
+    /// when memory runs out, [`ErrorCode::Io`] when the source fails, [`ErrorCode::Cancelled`] or
+    /// [`ErrorCode::StaleHandle`] as progress is checked.
     fn foresee(&self, job: &Job<'_>, resources: &Resources) -> Result<(), PdfError> {
         match self
             .gray
@@ -67,6 +75,12 @@ impl<'hold> Holder<'hold, '_> {
 
     /// The resources `entries` these grey in `job`, as kept where drawn with, else from one copy,
     /// read once into `held` (7.8.3).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when
+    /// memory runs out, [`ErrorCode::Io`] when the source fails, [`ErrorCode::Cancelled`] or
+    /// [`ErrorCode::StaleHandle`] as progress is checked.
     fn held<'held>(
         &self,
         job: &Job<'_>,
@@ -89,6 +103,12 @@ impl<'hold> Holder<'hold, '_> {
     }
 
     /// What the resources `resources` in `job`, drawn with `intent`, keep of their named spaces.
+    ///
+    /// # Errors
+    ///
+    /// As [`Gray::keeps`]: [`ErrorCode::LimitExceeded`] past a limit or the work,
+    /// [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] when the source fails,
+    /// [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`] as progress is checked.
     fn keeps(&self, job: &Job<'_>, given: (&Resources, Intent)) -> Result<Kept, PdfError> {
         self.gray.keeps(self.run, (self.old, self.at), job, given)
     }
@@ -123,6 +143,13 @@ impl<'hold> Holder<'hold, '_> {
     /// greyed as then, where first drawn with these as [`item`] greys them in `job` with `spaces`
     /// and them as `held` holds them, else each in a job of its own; none for one that stays
     /// (8.6.5.8, 8.7.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] or [`ErrorCode::Unsupported`] for what cannot be read,
+    /// [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when
+    /// memory runs out, [`ErrorCode::Io`] when the source fails, [`ErrorCode::Cancelled`] or
+    /// [`ErrorCode::StaleHandle`] as progress is checked.
     fn painted(
         &self,
         (job, spaces): (&Job<'_>, &mut Spaces),
@@ -182,6 +209,10 @@ impl<'hold> Holder<'hold, '_> {
     /// past the source's nulled but where `vouched` for as only to those written: for an array or
     /// dictionary, or a name where no larger so, a reference to it, written once for those alike
     /// (7.3.10).
+    ///
+    /// # Errors
+    ///
+    /// Those of `made`, and [`ErrorCode::LimitExceeded`] past the policy's objects.
     fn shared<F>(
         &self,
         (id, context, vouched): (ObjectId, [u8; 32], bool),
@@ -297,6 +328,12 @@ pub(super) fn coloured(entries: &Dictionary) -> bool {
 
 /// The role of the dictionary `entries`, read in `job`, as they say; none for one holding no
 /// colour (8.4.5, 8.7.4.2, 8.7.4.3, 11.6.5.2, 11.6.6).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when memory
+/// runs out, [`ErrorCode::Io`] when the source fails, [`ErrorCode::Cancelled`] or
+/// [`ErrorCode::StaleHandle`] as progress is checked.
 pub(super) fn inferred(job: &Job<'_>, entries: &Dictionary) -> Result<Option<Role>, PdfError> {
     let has = |keys: &[&[u8]]| entries.iter().any(|pair| keys.contains(&pair.0.as_slice()));
     let is = |key: &[u8], value: &[u8]| -> Result<bool, PdfError> {
@@ -328,8 +365,16 @@ pub(super) fn inferred(job: &Job<'_>, entries: &Dictionary) -> Result<Option<Rol
 }
 
 /// `value`, given directly in a category dictionary, grey as [`recolour`] makes one of its own
-/// role in `job` with `resources`, `spaces` and `intent` where `holder` holds it: a shading or
-/// shading pattern as [`Gray::apart`] runs it (7.8.3, 8.7.4.2, 8.7.4.3).
+/// role in `job` with `resources`, `spaces` and `intent` where `holder` holds it.
+///
+/// A shading or shading pattern as [`Gray::apart`] runs it (7.8.3, 8.7.4.2, 8.7.4.3).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] or [`ErrorCode::Unsupported`] for what cannot be read,
+/// [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when memory
+/// runs out, [`ErrorCode::Io`] when the source fails, [`ErrorCode::Cancelled`] or
+/// [`ErrorCode::StaleHandle`] as progress is checked.
 fn item(
     job: &Job<'_>,
     (spaces, resources, intent): (&mut Spaces, &Resources, Intent),
@@ -350,9 +395,17 @@ fn item(
     })
 }
 
-/// The items of the `category` dictionary `value`, of resources `holder` holds, each grey as
-/// `painted` holds it, else where drawn as [`item`] greys it with `resources`' default spaces and
-/// `intent`; none where none changes (7.8.3, 8.6.5.8, 8.7.2).
+/// The items of the `category` dictionary `value`, of resources `holder` holds, grey.
+///
+/// Each as `painted` holds it, else where drawn as [`item`] greys it with `resources`' default
+/// spaces and `intent`; none where none changes (7.8.3, 8.6.5.8, 8.7.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] or [`ErrorCode::Unsupported`] for what cannot be read,
+/// [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when memory
+/// runs out, [`ErrorCode::Io`] when the source fails, [`ErrorCode::Cancelled`] or
+/// [`ErrorCode::StaleHandle`] as progress is checked.
 fn listed_items(
     job: &Job<'_>,
     (spaces, resources, intent): (&mut Spaces, &Resources, Intent),
@@ -402,6 +455,13 @@ fn listed_items(
 
 /// The backdrop of `entries`, drawn with `resources` and `intent`, as the renderer reads it;
 /// none: black, or none for other than a luminosity mask with one (11.6.5.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] or [`ErrorCode::Unsupported`] for what cannot be read,
+/// [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when memory
+/// runs out, [`ErrorCode::Io`] when the source fails, [`ErrorCode::Cancelled`] or
+/// [`ErrorCode::StaleHandle`] as progress is checked.
 pub(super) fn lit(
     job: &Job<'_>,
     (resources, intent): (&Resources, Intent),
@@ -418,8 +478,9 @@ pub(super) fn lit(
     })
 }
 
-/// How `run` writes the lookup of a grey `Indexed` space, in a stream's dictionary where `stream`:
-/// none, a string, where objects are packed in object streams, which deflate it with them, and it
+/// How `run` writes the lookup of a grey `Indexed` space, in a stream's dictionary where `stream`.
+///
+/// None, a string, where objects are packed in object streams, which deflate it with them, and it
 /// may lie in one; else a stream where shorter, deflated where smaller and PDF 1.2 allows it
 /// (7.4.4, 7.5.7).
 pub(super) fn lookups(run: &Rewrite<'_>, stream: bool) -> Option<bool> {
@@ -427,9 +488,17 @@ pub(super) fn lookups(run: &Rewrite<'_>, stream: bool) -> Option<bool> {
     (stream || !objects).then(|| since(run.version, 2))
 }
 
-/// The `ColorSpace` entry `value` of `resources`, which `holder` holds, as their scope reads it:
-/// their named spaces grey, but those it says they keep; what it refers to turned grey once where
+/// The `ColorSpace` entry `value` of `resources`, which `holder` holds, as their scope reads it.
+///
+/// Their named spaces grey, but those it says they keep; what it refers to turned grey once where
 /// drawn alike; none for no dictionary (7.3.10, 7.8.3, 8.6.5.6).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] or [`ErrorCode::Unsupported`] for what cannot be read,
+/// [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when memory
+/// runs out, [`ErrorCode::Io`] when the source fails, [`ErrorCode::Cancelled`] or
+/// [`ErrorCode::StaleHandle`] as progress is checked.
 fn named_spaces(
     job: &Job<'_>,
     (spaces, resources, intent): (&mut Spaces, &Resources, Intent),
@@ -477,10 +546,18 @@ fn named_spaces(
 }
 
 /// The named spaces `listed` of `resources` grey, with their default spaces and `intent`, but
-/// device spaces, those `kept` says they keep and, where the walk notes them at `walked`, those
-/// not drawn, `Indexed` lookups written as `streams` tells; what they refer to turned grey once where
-/// drawn alike, where `holder` holds them and `shares`; none where none changes (7.3.10, 8.6.4,
-/// 8.6.5.6, 8.7.3.3).
+/// device spaces and those `kept` says they keep.
+///
+/// Where the walk notes them at `walked`, those not drawn stay too; `Indexed` lookups written as
+/// `streams` tells; what they refer to turned grey once where drawn alike, where `holder` holds
+/// them and `shares`; none where none changes (7.3.10, 8.6.4, 8.6.5.6, 8.7.3.3).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] or [`ErrorCode::Unsupported`] for what cannot be read,
+/// [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when memory
+/// runs out, [`ErrorCode::Io`] when the source fails, [`ErrorCode::Cancelled`] or
+/// [`ErrorCode::StaleHandle`] as progress is checked.
 fn names(
     job: &Job<'_>,
     (spaces, resources, intent): (&mut Spaces, &Resources, Intent),
@@ -568,9 +645,17 @@ pub(super) fn ordered(dictionary: &Object) -> Vec<usize> {
 }
 
 /// `object`, a dictionary of `role`, with every colour space it holds there grey, and every
-/// shading, with `resources`' default spaces and `intent`, a luminosity mask whose backdrop the
-/// renderer refuses `None`, as it sets none then, default spaces kept where `holder`, which holds
-/// it, says; none when it holds none (11.6.5.2).
+/// shading, with `resources`' default spaces and `intent`.
+///
+/// A luminosity mask whose backdrop the renderer refuses `None`, as it sets none then; default
+/// spaces kept where `holder`, which holds it, says; none when it holds none (11.6.5.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] or [`ErrorCode::Unsupported`] for what cannot be read,
+/// [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when memory
+/// runs out, [`ErrorCode::Io`] when the source fails, [`ErrorCode::Cancelled`] or
+/// [`ErrorCode::StaleHandle`] as progress is checked.
 pub(super) fn recolour(
     job: &Job<'_>,
     (spaces, resources, intent): (&mut Spaces, &Resources, Intent),
@@ -623,11 +708,20 @@ pub(super) fn recolour(
     Ok(recoloured(job, drawn, (entries, backdrop), (found, holder))?.map(Object::Dictionary))
 }
 
-/// The dictionary `entries` of `role` with the space of a transparency group's `CS` grey, the
-/// named spaces of resources, a luminosity mask's backdrop, read as `backdrop`, and what it holds
-/// of roles known, with the default spaces of `resources`, or of `entries` where they are
-/// resources, and `intent`, default spaces kept where `holder`, which holds them, says; none when
-/// nothing changes (8.6, 8.6.5.6, 11.6.5.2, 11.6.6).
+/// The dictionary `entries` of `role`, grey.
+///
+/// Grey are the space of a transparency group's `CS`, the named spaces of resources, a luminosity
+/// mask's backdrop, read as `backdrop`, and what it holds of roles known, with the default spaces
+/// of `resources`, or of `entries` where they are resources, and `intent`; default spaces kept
+/// where `holder`, which holds them, says; none when nothing changes (8.6, 8.6.5.6, 11.6.5.2,
+/// 11.6.6).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] or [`ErrorCode::Unsupported`] for what cannot be read,
+/// [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when memory
+/// runs out, [`ErrorCode::Io`] when the source fails, [`ErrorCode::Cancelled`] or
+/// [`ErrorCode::StaleHandle`] as progress is checked.
 pub(super) fn recoloured(
     job: &Job<'_>,
     (spaces, resources, intent): (&mut Spaces, &Resources, Intent),
@@ -741,10 +835,18 @@ pub(super) fn recoloured(
 }
 
 /// The colour space `value` grey, as [`space`] gives it, with `resources`' default spaces and
-/// `intent`, an `Indexed` lookup written as `streams` tells, or as packed where written once;
-/// where `holder` holds it and `shared`, where it refers to one, turned grey once where drawn
+/// `intent`, an `Indexed` lookup written as `streams` tells, or as packed where written once.
+///
+/// Where `holder` holds it and `shared`, where it refers to one, turned grey once where drawn
 /// alike, and where an `Indexed` one gives its base or lookup by reference, that grey part written
 /// once for those alike, what else the grey depends on read into `beside` once (7.3.10).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] or [`ErrorCode::Unsupported`] for what cannot be read,
+/// [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when memory
+/// runs out, [`ErrorCode::Io`] when the source fails, [`ErrorCode::Cancelled`] or
+/// [`ErrorCode::StaleHandle`] as progress is checked.
 fn shared_space(
     job: &Job<'_>,
     (spaces, resources, intent): (&mut Spaces, &Lazy<'_>, Intent),
@@ -781,6 +883,12 @@ fn shared_space(
 
 /// The size of object `number` of `objects` and `overlay`, as [`data::size`] counts it, read once
 /// into `sizes`.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] when memory runs out,
+/// [`ErrorCode::Io`] when the source fails, [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`]
+/// as progress is checked.
 pub(super) fn sized(
     (objects, overlay): (Objects<'_>, &Overlay),
     sizes: &mut BTreeMap<u32, u64>,
