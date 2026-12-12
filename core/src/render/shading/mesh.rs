@@ -16,7 +16,7 @@ use crate::render::function::VALUES;
 use crate::render::geometry::{Area, Matrix, Point};
 use crate::render::job::Job;
 use crate::render::plane::Plane;
-use crate::render::shading::{Common, Ramp};
+use crate::render::shading::{Common, Ramp, fields};
 use crate::render::surface::{Paint, Sample};
 use crate::{ErrorCode, PdfError};
 
@@ -192,16 +192,8 @@ impl Bits<'_> {
 
     /// The next number of `width` bits, at most 32; none past the end.
     fn field(&mut self, width: u32) -> Result<Option<u32>, PdfError> {
-        while self.count < width {
-            let Some(next) = self.data.byte()? else {
-                return Ok(None);
-            };
-            self.held = self.held.wrapping_shl(8) | u64::from(next);
-            self.count = self.count.saturating_add(8);
-        }
-        self.count = self.count.saturating_sub(width);
-        let mask = u64::from(u32::MAX >> 32_u32.saturating_sub(width));
-        Ok(u32::try_from(self.held.wrapping_shr(self.count) & mask).ok())
+        let data = &mut self.data;
+        fields::field((&mut self.held, &mut self.count), width, || data.byte())
     }
 }
 

@@ -39,23 +39,15 @@ pub(crate) struct Writing {
 impl Reading<'_> {
     /// The next byte; none at the end.
     pub(crate) fn byte(&mut self) -> Result<Option<u8>, PdfError> {
-        let mut one = [0_u8];
-        let count = self.data.pull(&mut one)?;
-        Ok(one.first().copied().filter(|_byte| count > 0))
+        pulled(&mut *self.data)
     }
 
     /// The next number of `width` bits, at most 32; none past the end.
     pub(crate) fn field(&mut self, width: u32) -> Result<Option<u32>, PdfError> {
-        while self.count < width {
-            let Some(next) = self.byte()? else {
-                return Ok(None);
-            };
-            self.held = self.held.wrapping_shl(8) | u64::from(next);
-            self.count = self.count.saturating_add(8);
-        }
-        self.count = self.count.saturating_sub(width);
-        let mask = u64::from(top(width));
-        Ok(u32::try_from(self.held.wrapping_shr(self.count) & mask).ok())
+        let data = &mut self.data;
+        field((&mut self.held, &mut self.count), width, || {
+            pulled(&mut **data)
+        })
     }
 }
 
@@ -110,6 +102,35 @@ impl Writing {
                 .push(u8::try_from(self.held.wrapping_shr(self.count) & 0xFF).unwrap_or(0));
         }
     }
+}
+
+/// The next number of `width` bits, at most 32, of the `count` bits `held` and the bytes `next`
+/// gives; none past the end.
+pub(crate) fn field<F>(
+    (held, count): (&mut u64, &mut u32),
+    width: u32,
+    mut next: F,
+) -> Result<Option<u32>, PdfError>
+where
+    F: FnMut() -> Result<Option<u8>, PdfError>,
+{
+    while *count < width {
+        let Some(byte) = next()? else {
+            return Ok(None);
+        };
+        *held = held.wrapping_shl(8) | u64::from(byte);
+        *count = count.saturating_add(8);
+    }
+    *count = count.saturating_sub(width);
+    let mask = u64::from(top(width));
+    Ok(u32::try_from(held.wrapping_shr(*count) & mask).ok())
+}
+
+/// The next byte `data` gives; none at the end.
+fn pulled(data: &mut (dyn Pull + '_)) -> Result<Option<u8>, PdfError> {
+    let mut one = [0_u8];
+    let count = data.pull(&mut one)?;
+    Ok(one.first().copied().filter(|_byte| count > 0))
 }
 
 /// The most a number of `bits` holds.
