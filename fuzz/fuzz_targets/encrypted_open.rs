@@ -20,25 +20,34 @@ libfuzzer_sys::fuzz_target!(|data: &[u8]| {
     limits.decoded_limit = Some(1 << 20);
     let mut options = OpenOptions::default();
     options.password = String::from("user");
-    let modes = if data.len().is_multiple_of(5) { 2 } else { 1 };
-    for strict in [false, true].into_iter().take(modes) {
-        options.strict = strict;
-        let Ok(document) = Source::from_bytes(&source)
+    let Ok(document) = Source::from_bytes(&source)
+        .and_then(|made| Document::open(&made, Some(&ResourcePolicy::new(&limits)?), &options))
+    else {
+        return;
+    };
+    read(&document);
+    if data.len().is_multiple_of(5) {
+        options.strict = true;
+        if let Ok(checked) = Source::from_bytes(&source)
             .and_then(|made| Document::open(&made, Some(&ResourcePolicy::new(&limits)?), &options))
-        else {
-            continue;
-        };
-        for number in 1..=16 {
-            let mut object = ObjectOptions::default();
-            object.id.number = number;
-            drop(document.object(&object));
-            let mut stream = StreamDataOptions::default();
-            stream.decode = true;
-            stream.id = object.id;
-            drop(
-                Sink::in_memory(&MemorySinkOptions::default())
-                    .and_then(|sink| document.stream_data(&sink, &stream)),
-            );
+        {
+            read(&checked);
         }
     }
 });
+
+/// Reads the first objects of `document` and their decoded streams.
+fn read(document: &Document) {
+    for number in 1..=16 {
+        let mut object = ObjectOptions::default();
+        object.id.number = number;
+        drop(document.object(&object));
+        let mut stream = StreamDataOptions::default();
+        stream.decode = true;
+        stream.id = object.id;
+        drop(
+            Sink::in_memory(&MemorySinkOptions::default())
+                .and_then(|sink| document.stream_data(&sink, &stream)),
+        );
+    }
+}

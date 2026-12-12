@@ -35,7 +35,7 @@ def _library() -> Path:
         "PYO3_PYTHON": sys.executable,
         "PYO3_BUILD_EXTENSION_MODULE": "1",
     }
-    link = []
+    link: list[str] = []
     if sys.platform == "darwin":
         link = ["-C", "link-arg=-undefined", "-C", "link-arg=dynamic_lookup"]
     run = subprocess.run(  # noqa: S603 arguments are literals
