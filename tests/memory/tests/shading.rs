@@ -5,26 +5,11 @@ use core::error::Error;
 use starlightpdf_memory::pdf::{self, stream};
 use starlightpdf_memory::render_work;
 
-/// The samples of a sampled function: one input, three outputs of 8 bits.
-const SAMPLES: usize = 0x1_0000;
-
 /// A quarter of the pixels a smooth shading fills.
 const QUARTER: u64 = 100 * 100;
 
-/// A file of one page of `side` points square, its `resources`, `content` and objects 5 on (ISO 32000-2:2020, 7.5).
-fn pdf(side: u32, resources: &str, content: &str, objects: &[Vec<u8>]) -> Vec<u8> {
-    let head = [
-        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
-        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
-        format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {side} {side}] /Resources << {resources} >> \
-             /Contents 4 0 R >>"
-        )
-        .into_bytes(),
-        stream("", content.as_bytes()),
-    ];
-    pdf::file("1.7", " \n", &[head.as_slice(), objects].concat())
-}
+/// The samples of a sampled function: one input, three outputs of 8 bits.
+const SAMPLES: usize = 0x1_0000;
 
 /// A page of 8 x 8 points that `sh` paints `count` times with an axial shading whose function is sampled
 /// (7.10.2, 8.7.4.5.3).
@@ -43,6 +28,84 @@ fn axial(count: usize) -> Vec<u8> {
             stream(&entries, &samples),
         ],
     )
+}
+
+/// A colour space is read once, not at each `cs`: 64 more choices of one cost less, beyond choosing `DeviceRGB`, than
+/// reading its table each time would: a reference resolved (1,024 units) and its 768 bytes.
+#[test]
+fn colour_space_is_read_once() -> Result<(), Box<dyn Error>> {
+    let added = |chosen| -> Result<u64, Box<dyn Error>> {
+        Ok(render_work(indexed(65, chosen))?.saturating_sub(render_work(indexed(1, chosen))?))
+    };
+    let more = added(true)?.saturating_sub(added(false)?);
+    if more > 64 * (1024 + 768) {
+        return Err(format!("{more} units more for 64 choices of a table of 768 bytes").into());
+    }
+    Ok(())
+}
+
+/// A page of `count` fills, each choosing an Indexed space of 256 colours whose table is a stream (8.6.6.3), or
+/// where not `indexed` `DeviceRGB`.
+fn indexed(count: usize, indexed: bool) -> Vec<u8> {
+    let table: Vec<u8> = (0..=255_u8).flat_map(|index| [index, 0, 0]).collect();
+    let fill = if indexed {
+        "/C cs 7 sc 0 0 1 1 re f\n"
+    } else {
+        "/DeviceRGB cs 1 0 0 sc 0 0 1 1 re f\n"
+    };
+    pdf(
+        8,
+        "/ColorSpace << /C 5 0 R >>",
+        &fill.repeat(count),
+        &[
+            b"[/Indexed /DeviceRGB 255 6 0 R]".to_vec(),
+            stream("", &table),
+        ],
+    )
+}
+
+/// A file of one page of `side` points square, its `resources`, `content` and objects 5 on (ISO 32000-2:2020, 7.5).
+fn pdf(side: u32, resources: &str, content: &str, objects: &[Vec<u8>]) -> Vec<u8> {
+    let head = [
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {side} {side}] /Resources << {resources} >> \
+             /Contents 4 0 R >>"
+        )
+        .into_bytes(),
+        stream("", content.as_bytes()),
+    ];
+    pdf::file("1.7", " \n", &[head.as_slice(), objects].concat())
+}
+
+/// A shading's function is read once, not at each paint: 64 more paints cost less than reading its samples once.
+#[test]
+fn shading_function_is_read_once() -> Result<(), Box<dyn Error>> {
+    let once = render_work(axial(1))?;
+    let added = render_work(axial(65))?.saturating_sub(once);
+    let bytes = u64::try_from(SAMPLES.saturating_mul(3))?;
+    if added > bytes {
+        return Err(format!("{added} units for 64 paints of {bytes} bytes of samples").into());
+    }
+    Ok(())
+}
+
+/// A smooth shading's colours repeat in steps, as a ramp's do: over 40,000 pixels, each of its own value, a longer
+/// tint transformation costs at most as much more as running it for a quarter of them, besides reading it; with a
+/// conversion per pixel, about half.
+#[test]
+fn smooth_shading_converts_each_step_once() -> Result<(), Box<dyn Error>> {
+    let longer = |fills| -> Result<u64, Box<dyn Error>> {
+        Ok(render_work(tinted(200, fills))?.saturating_sub(render_work(tinted(0, fills))?))
+    };
+    let (read, shaded) = (longer(1)?, longer(0)?);
+    let run = longer(2)?.saturating_sub(read);
+    let converted = shaded.saturating_sub(read);
+    if converted > run.saturating_mul(QUARTER) {
+        return Err(format!("{converted} units more shaded, {run} per colour").into());
+    }
+    Ok(())
 }
 
 /// A page of 200 x 200 points in a Separation space whose tint transformation runs `steps` more operators
@@ -80,67 +143,4 @@ fn tinted(steps: usize, fills: usize) -> Vec<u8> {
             ),
         ],
     )
-}
-
-/// A shading's function is read once, not at each paint: 64 more paints cost less than reading its samples once.
-#[test]
-fn shading_function_is_read_once() -> Result<(), Box<dyn Error>> {
-    let once = render_work(axial(1))?;
-    let added = render_work(axial(65))?.saturating_sub(once);
-    let bytes = u64::try_from(SAMPLES.saturating_mul(3))?;
-    if added > bytes {
-        return Err(format!("{added} units for 64 paints of {bytes} bytes of samples").into());
-    }
-    Ok(())
-}
-
-/// A smooth shading's colours repeat in steps, as a ramp's do: over 40,000 pixels, each of its own value, a longer
-/// tint transformation costs at most as much more as running it for a quarter of them, besides reading it; with a
-/// conversion per pixel, about half.
-#[test]
-fn smooth_shading_converts_each_step_once() -> Result<(), Box<dyn Error>> {
-    let longer = |fills| -> Result<u64, Box<dyn Error>> {
-        Ok(render_work(tinted(200, fills))?.saturating_sub(render_work(tinted(0, fills))?))
-    };
-    let (read, shaded) = (longer(1)?, longer(0)?);
-    let run = longer(2)?.saturating_sub(read);
-    let converted = shaded.saturating_sub(read);
-    if converted > run.saturating_mul(QUARTER) {
-        return Err(format!("{converted} units more shaded, {run} per colour").into());
-    }
-    Ok(())
-}
-
-/// A page of `count` fills, each choosing an Indexed space of 256 colours whose table is a stream (8.6.6.3), or
-/// where not `indexed` `DeviceRGB`.
-fn indexed(count: usize, indexed: bool) -> Vec<u8> {
-    let table: Vec<u8> = (0..=255_u8).flat_map(|index| [index, 0, 0]).collect();
-    let fill = if indexed {
-        "/C cs 7 sc 0 0 1 1 re f\n"
-    } else {
-        "/DeviceRGB cs 1 0 0 sc 0 0 1 1 re f\n"
-    };
-    pdf(
-        8,
-        "/ColorSpace << /C 5 0 R >>",
-        &fill.repeat(count),
-        &[
-            b"[/Indexed /DeviceRGB 255 6 0 R]".to_vec(),
-            stream("", &table),
-        ],
-    )
-}
-
-/// A colour space is read once, not at each `cs`: 64 more choices of one cost less, beyond choosing `DeviceRGB`, than
-/// reading its table each time would: a reference resolved (1,024 units) and its 768 bytes.
-#[test]
-fn colour_space_is_read_once() -> Result<(), Box<dyn Error>> {
-    let added = |chosen| -> Result<u64, Box<dyn Error>> {
-        Ok(render_work(indexed(65, chosen))?.saturating_sub(render_work(indexed(1, chosen))?))
-    };
-    let more = added(true)?.saturating_sub(added(false)?);
-    if more > 64 * (1024 + 768) {
-        return Err(format!("{more} units more for 64 choices of a table of 768 bytes").into());
-    }
-    Ok(())
 }

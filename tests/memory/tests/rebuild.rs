@@ -15,9 +15,6 @@ use starlightpdf_memory::peak;
 /// Most bytes opening and counting the pages may hold allocated at once.
 const BOUND: usize = 67_584;
 
-/// Most bytes failing to open past the object limit may hold allocated at once.
-const LIMITED_BOUND: usize = 73_728;
-
 /// The objects, before the repeated bytes.
 const HEAD: &[u8] = b"%PDF-2.0\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
 2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n\
@@ -25,6 +22,9 @@ const HEAD: &[u8] = b"%PDF-2.0\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendo
 
 /// The keyword, repeated.
 const KEYWORD: &[u8] = b"trailer\n";
+
+/// Most bytes failing to open past the object limit may hold allocated at once.
+const LIMITED_BOUND: usize = 73_728;
 
 /// An object, repeated.
 const OBJECT: &[u8] = b"4 0 obj\nnull\nendobj\n";
@@ -82,38 +82,6 @@ impl ReadAt for Repeated {
     }
 }
 
-/// A rebuild keeps few trailer candidates, however many `trailer` keywords the file holds
-/// (ISO 32000-2:2020, 7.5.4 and 7.5.5).
-#[test]
-fn trailer_keywords_are_bounded() {
-    let read_at: Arc<dyn ReadAt> = Arc::new(Repeated { unit: KEYWORD });
-    let (count, bytes) = peak(|| {
-        Source::from_read_at(&read_at, &ReadAtSourceOptions::default())
-            .and_then(|opened| Document::open(&opened, None, &OpenOptions::default()))
-            .and_then(|document| document.page_count())
-            .map_err(|error| error.code())
-    });
-    assert_eq!(count, Ok(1), "page count");
-    assert!((1..=BOUND).contains(&bytes), "peak {bytes} bytes");
-}
-
-/// A rebuild keeps one object stream candidate per object, however many `/ObjStm` names it holds
-/// (ISO 32000-2:2020, 7.5.4 and 7.5.7).
-#[test]
-fn objstm_names_are_bounded() {
-    let read_at: Arc<dyn ReadAt> = Arc::new(Repeated {
-        unit: OBJECT_STREAM,
-    });
-    let (count, bytes) = peak(|| {
-        Source::from_read_at(&read_at, &ReadAtSourceOptions::default())
-            .and_then(|opened| Document::open(&opened, None, &OpenOptions::default()))
-            .and_then(|document| document.page_count())
-            .map_err(|error| error.code())
-    });
-    assert_eq!(count, Ok(1), "page count");
-    assert!((1..=BOUND).contains(&bytes), "peak {bytes} bytes");
-}
-
 /// A rebuild fails at the object limit, before holding the objects past it
 /// (ISO 32000-2:2020, 7.5.4).
 #[test]
@@ -133,4 +101,36 @@ fn objects_past_the_limit_are_bounded() {
     });
     assert_eq!(opened, Err(ErrorCode::LimitExceeded), "open");
     assert!((1..=LIMITED_BOUND).contains(&bytes), "peak {bytes} bytes");
+}
+
+/// A rebuild keeps one object stream candidate per object, however many `/ObjStm` names it holds
+/// (ISO 32000-2:2020, 7.5.4 and 7.5.7).
+#[test]
+fn objstm_names_are_bounded() {
+    let read_at: Arc<dyn ReadAt> = Arc::new(Repeated {
+        unit: OBJECT_STREAM,
+    });
+    let (count, bytes) = peak(|| {
+        Source::from_read_at(&read_at, &ReadAtSourceOptions::default())
+            .and_then(|opened| Document::open(&opened, None, &OpenOptions::default()))
+            .and_then(|document| document.page_count())
+            .map_err(|error| error.code())
+    });
+    assert_eq!(count, Ok(1), "page count");
+    assert!((1..=BOUND).contains(&bytes), "peak {bytes} bytes");
+}
+
+/// A rebuild keeps few trailer candidates, however many `trailer` keywords the file holds
+/// (ISO 32000-2:2020, 7.5.4 and 7.5.5).
+#[test]
+fn trailer_keywords_are_bounded() {
+    let read_at: Arc<dyn ReadAt> = Arc::new(Repeated { unit: KEYWORD });
+    let (count, bytes) = peak(|| {
+        Source::from_read_at(&read_at, &ReadAtSourceOptions::default())
+            .and_then(|opened| Document::open(&opened, None, &OpenOptions::default()))
+            .and_then(|document| document.page_count())
+            .map_err(|error| error.code())
+    });
+    assert_eq!(count, Ok(1), "page count");
+    assert!((1..=BOUND).contains(&bytes), "peak {bytes} bytes");
 }

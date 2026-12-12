@@ -11,11 +11,11 @@ use starlightpdf::edit::ApplyRedactionsOptions;
 use starlightpdf::input::{BytesSourceOptions, Source};
 use starlightpdf_memory::pdf;
 
-/// Samples along each side of the image.
-const SIDE: u32 = 100;
-
 /// Marks of the many.
 const MARKS: u32 = 64;
+
+/// Samples along each side of the image.
+const SIDE: u32 = 100;
 
 /// A file of one 400 by 400 page showing a grey image of [`SIDE`] by [`SIDE`] samples turned by 3-4-5, so that the
 /// box in samples of a level mark holds most samples the mark misses (ISO 32000-2:2020, 7.5, 8.9.4, 8.9.5).
@@ -44,6 +44,24 @@ fn pdf() -> Vec<u8> {
     pdf::file("1.7", " \n", &objects)
 }
 
+/// Each test of a sample against a mark's area is charged, so the work grows with the samples times the marks whose
+/// box holds them: [`MARKS`] marks take at least one unit per sample and mark more than one does, 14,976,847 measured,
+/// where charging only each sample took 119,983.
+#[test]
+fn redaction_charges_each_test_of_a_sample_against_a_mark() -> Result<(), Box<dyn Error>> {
+    let many = work(MARKS)?;
+    let one = work(1)?;
+    let added = many.saturating_sub(one);
+    let least = u64::from(
+        SIDE.saturating_mul(SIDE)
+            .saturating_mul(MARKS.saturating_sub(1)),
+    );
+    if added < least {
+        return Err(format!("{added} units more for {MARKS} marks, under {least}").into());
+    }
+    Ok(())
+}
+
 /// The work units applying `marks` level marks, each 1 high and across the page, 4 apart, charges.
 fn work(marks: u32) -> Result<u64, Box<dyn Error>> {
     let mut options = BytesSourceOptions::default();
@@ -68,22 +86,4 @@ fn work(marks: u32) -> Result<u64, Box<dyn Error>> {
     let start = starlightpdf::work_spent();
     document.apply_redactions(None, &ApplyRedactionsOptions::default())?;
     Ok(starlightpdf::work_spent().saturating_sub(start))
-}
-
-/// Each test of a sample against a mark's area is charged, so the work grows with the samples times the marks whose
-/// box holds them: [`MARKS`] marks take at least one unit per sample and mark more than one does, 14,976,847 measured,
-/// where charging only each sample took 119,983.
-#[test]
-fn redaction_charges_each_test_of_a_sample_against_a_mark() -> Result<(), Box<dyn Error>> {
-    let many = work(MARKS)?;
-    let one = work(1)?;
-    let added = many.saturating_sub(one);
-    let least = u64::from(
-        SIDE.saturating_mul(SIDE)
-            .saturating_mul(MARKS.saturating_sub(1)),
-    );
-    if added < least {
-        return Err(format!("{added} units more for {MARKS} marks, under {least}").into());
-    }
-    Ok(())
 }

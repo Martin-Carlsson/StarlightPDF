@@ -33,9 +33,6 @@ thread_local! {
     static TOTAL: Cell<usize> = const { Cell::new(0) };
 }
 
-/// What the steps of a test return.
-pub type Made<T> = Result<T, Box<dyn Error>>;
-
 /// Bits gathered into bytes.
 #[derive(Default)]
 struct Bits {
@@ -47,11 +44,30 @@ struct Bits {
     count: u32,
 }
 
+impl Bits {
+    /// Appends a Huffman code of `width` bits, its highest first (RFC 1951, 3.1.1).
+    fn code(&mut self, code: u16, width: u32) {
+        for place in (0..width).rev() {
+            self.push(code.wrapping_shr(place) & 1 == 1);
+        }
+    }
+
+    /// Appends a bit, into each byte's lowest first.
+    fn push(&mut self, one: bool) {
+        if one {
+            self.byte |= 1_u8.wrapping_shl(self.count);
+        }
+        self.count = self.count.saturating_add(1);
+        if self.count == 8 {
+            self.bytes.push(self.byte);
+            self.byte = 0;
+            self.count = 0;
+        }
+    }
+}
+
 /// [`System`], counting allocations on the allocating thread.
 struct Counting;
-
-/// Output dropped as written.
-struct Dropped;
 
 #[expect(
     unsafe_code,
@@ -100,86 +116,17 @@ unsafe impl GlobalAlloc for Counting {
     }
 }
 
+/// Output dropped as written.
+struct Dropped;
+
 impl Append for Dropped {
     fn append(&self, _bytes: &[u8]) -> io::Result<()> {
         Ok(())
     }
 }
 
-impl Bits {
-    /// Appends a Huffman code of `width` bits, its highest first (RFC 1951, 3.1.1).
-    fn code(&mut self, code: u16, width: u32) {
-        for place in (0..width).rev() {
-            self.push(code.wrapping_shr(place) & 1 == 1);
-        }
-    }
-
-    /// Appends a bit, into each byte's lowest first.
-    fn push(&mut self, one: bool) {
-        if one {
-            self.byte |= 1_u8.wrapping_shl(self.count);
-        }
-        self.count = self.count.saturating_add(1);
-        if self.count == 8 {
-            self.bytes.push(self.byte);
-            self.byte = 0;
-            self.count = 0;
-        }
-    }
-}
-
-/// Adds `size` bytes to the thread's count.
-fn grow(size: usize) {
-    let _ignored = HELD.try_with(|held| {
-        let (current, top) = held.get();
-        let now = current.saturating_add(size);
-        held.set((now, top.max(now)));
-    });
-    let _counted = TOTAL.try_with(|total| total.set(total.get().saturating_add(size)));
-}
-
-/// Removes `size` bytes from the thread's count.
-fn shrink(size: usize) {
-    let _ignored = HELD.try_with(|held| {
-        let (current, top) = held.get();
-        held.set((current.saturating_sub(size), top));
-    });
-}
-
-/// Runs `work` and returns its result and the most bytes it held allocated at once on this
-/// thread; frees of earlier allocations count down to zero, never below.
-pub fn peak<F, T>(work: F) -> (T, usize)
-where
-    F: FnOnce() -> T,
-{
-    HELD.set((0, 0));
-    let result = work();
-    let (_, top) = HELD.get();
-    (result, top)
-}
-
-/// Runs `work` and returns its result and the bytes it allocated on this thread still held after
-/// it; frees of earlier allocations count down to zero, never below.
-pub fn retained<F, T>(work: F) -> (T, usize)
-where
-    F: FnOnce() -> T,
-{
-    HELD.set((0, 0));
-    let result = work();
-    let (now, _) = HELD.get();
-    (result, now)
-}
-
-/// Runs `work` and returns its result and the bytes it allocated on this thread in all, each
-/// reallocation counting its new size.
-pub fn allocated<F, T>(work: F) -> (T, usize)
-where
-    F: FnOnce() -> T,
-{
-    TOTAL.set(0);
-    let result = work();
-    (result, TOTAL.get())
-}
+/// What the steps of a test return.
+pub type Made<T> = Result<T, Box<dyn Error>>;
 
 /// Adler-32 sums `(A, B)` after `count` copies of `byte` follow sums `state` (RFC 1950, 8.2):
 /// `A` gains `count × byte`, `B` gains `count × A + byte × count(count + 1)/2`.
@@ -206,6 +153,100 @@ pub fn adler_run(state: (u64, u64), byte: u8, count: u64) -> Option<(u64, u64)> 
 #[must_use]
 pub fn adler_value(state: (u64, u64)) -> Option<u32> {
     u32::try_from(state.1.checked_mul(0x0001_0000)?.checked_add(state.0)?).ok()
+}
+
+/// Runs `work` and returns its result and the bytes it allocated on this thread in all, each
+/// reallocation counting its new size.
+pub fn allocated<F, T>(work: F) -> (T, usize)
+where
+    F: FnOnce() -> T,
+{
+    TOTAL.set(0);
+    let result = work();
+    (result, TOTAL.get())
+}
+
+/// A sink dropping the output.
+///
+/// # Errors
+///
+/// As [`Sink::from_append`].
+pub fn dropped() -> Result<Sink, PdfError> {
+    let append: Arc<dyn Append> = Arc::new(Dropped);
+    Sink::from_append(&append, &AppendSinkOptions::default())
+}
+
+/// Adds `size` bytes to the thread's count.
+fn grow(size: usize) {
+    let _ignored = HELD.try_with(|held| {
+        let (current, top) = held.get();
+        let now = current.saturating_add(size);
+        held.set((now, top.max(now)));
+    });
+    let _counted = TOTAL.try_with(|total| total.set(total.get().saturating_add(size)));
+}
+
+/// Runs `work` and returns its result and the most bytes it held allocated at once on this
+/// thread; frees of earlier allocations count down to zero, never below.
+pub fn peak<F, T>(work: F) -> (T, usize)
+where
+    F: FnOnce() -> T,
+{
+    HELD.set((0, 0));
+    let result = work();
+    let (_, top) = HELD.get();
+    (result, top)
+}
+
+/// A policy of decoded limit `decoded`.
+///
+/// # Errors
+///
+/// As [`ResourcePolicy::new`].
+pub fn policy(decoded: u64) -> Result<ResourcePolicy, PdfError> {
+    let mut options = ResourcePolicyOptions::default();
+    options.decoded_limit = Some(decoded);
+    ResourcePolicy::new(&options)
+}
+
+/// The work units rendering the first page of `file` charges.
+///
+/// # Errors
+///
+/// Where opening or rendering fails.
+pub fn render_work(file: Vec<u8>) -> Made<u64> {
+    let mut options = BytesSourceOptions::default();
+    options.bytes = Arc::new(file);
+    let document = Document::open(
+        &Source::from_bytes(&options)?,
+        None,
+        &OpenOptions::default(),
+    )?;
+    let page = document.page(&PageOptions::default())?;
+    let sink = Sink::in_memory(&MemorySinkOptions::default())?;
+    let start = starlightpdf::work_spent();
+    page.render(&sink, None, &RenderOptions::default())?;
+    Ok(starlightpdf::work_spent().saturating_sub(start))
+}
+
+/// Runs `work` and returns its result and the bytes it allocated on this thread still held after
+/// it; frees of earlier allocations count down to zero, never below.
+pub fn retained<F, T>(work: F) -> (T, usize)
+where
+    F: FnOnce() -> T,
+{
+    HELD.set((0, 0));
+    let result = work();
+    let (now, _) = HELD.get();
+    (result, now)
+}
+
+/// Removes `size` bytes from the thread's count.
+fn shrink(size: usize) {
+    let _ignored = HELD.try_with(|held| {
+        let (current, top) = held.get();
+        held.set((current.saturating_sub(size), top));
+    });
 }
 
 /// `LEN` and `NLEN` of a stored block of `length` bytes, after its header (RFC 1951, 3.2.4).
@@ -282,45 +323,4 @@ pub fn zlib_runs(runs: &[(u8, u64)]) -> Made<Vec<u8>> {
             .push(u8::try_from(value.wrapping_shr(shift) & 0xFF)?);
     }
     Ok(bits.bytes)
-}
-
-/// A sink dropping the output.
-///
-/// # Errors
-///
-/// As [`Sink::from_append`].
-pub fn dropped() -> Result<Sink, PdfError> {
-    let append: Arc<dyn Append> = Arc::new(Dropped);
-    Sink::from_append(&append, &AppendSinkOptions::default())
-}
-
-/// A policy of decoded limit `decoded`.
-///
-/// # Errors
-///
-/// As [`ResourcePolicy::new`].
-pub fn policy(decoded: u64) -> Result<ResourcePolicy, PdfError> {
-    let mut options = ResourcePolicyOptions::default();
-    options.decoded_limit = Some(decoded);
-    ResourcePolicy::new(&options)
-}
-
-/// The work units rendering the first page of `file` charges.
-///
-/// # Errors
-///
-/// Where opening or rendering fails.
-pub fn render_work(file: Vec<u8>) -> Made<u64> {
-    let mut options = BytesSourceOptions::default();
-    options.bytes = Arc::new(file);
-    let document = Document::open(
-        &Source::from_bytes(&options)?,
-        None,
-        &OpenOptions::default(),
-    )?;
-    let page = document.page(&PageOptions::default())?;
-    let sink = Sink::in_memory(&MemorySinkOptions::default())?;
-    let start = starlightpdf::work_spent();
-    page.render(&sink, None, &RenderOptions::default())?;
-    Ok(starlightpdf::work_spent().saturating_sub(start))
 }
