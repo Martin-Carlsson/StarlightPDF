@@ -1,10 +1,9 @@
-// Reads the PNG and JPEG files a render writes, and zlib and LZW streams a save writes, in Node.js or a browser,
-// sharing no code with the library.
+// Reads the PNG and JPEG files a render writes, and zlib streams a save writes, in Node.js or a browser, sharing no
+// code with the library.
 //
 // Only what the writers make, so that a change to them fails here: PNG (W3C, third edition) of 8-bit grey or RGB
-// without alpha, zlib data of any block type (RFC 1951, 3.2.3), LZW data of `EarlyChange` 1 (ISO 32000-2:2020,
-// 7.4.4.2); baseline JPEG (ITU-T T.81) of 1x1 sampling without restarts, by its DC terms alone, which are each block's
-// mean (A.3.3): right where a block is flat.
+// without alpha, zlib data of any block type (RFC 1951, 3.2.3); baseline JPEG (ITU-T T.81) of 1x1 sampling without
+// restarts, by its DC terms alone, which are each block's mean (A.3.3): right where a block is flat.
 
 /**
  * @typedef {{ channels: number, height: number, jpeg: boolean, samples: Uint8Array, width: number }} Image
@@ -19,14 +18,14 @@ const SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 const POLYNOMIAL = 0xedb8_8320;
 
 /** @type {(condition: boolean, what: string) => asserts condition} */
-function need(condition, what) {
+export function need(condition, what) {
   if (!condition) {
     throw new Error(what);
   }
 }
 
 /** @type {(data: Uint8Array, at: number) => number} */
-function byte(data, at) {
+export function byte(data, at) {
   const value = data[at];
   need(value !== undefined, "the file ends early");
   return value;
@@ -244,46 +243,6 @@ export function inflate(parts) {
     "a wrong Adler-32 or bytes after the stream",
   );
   return Uint8Array.from(out);
-}
-
-/**
- * The `LZWDecode` data `data` of `EarlyChange` 1, decoded: codes of 9 to 12 bits, 256 clearing the table, 257 ending
- * the data (ISO 32000-2:2020, 7.4.4.2).
- * @type {(data: Uint8Array) => Uint8Array}
- */
-export function unlzw(data) {
-  /** The entries from 258. @type {number[][]} */
-  let table = [];
-  /** @type {number[] | undefined} */
-  let before;
-  /** @type {number[]} */
-  const out = [];
-  let at = 0;
-  for (;;) {
-    // One code early, as the decoder makes each entry a code after the encoder.
-    const width = Math.min(12, Math.max(9, (258 + table.length + 1).toString(2).length));
-    need(at + width <= data.length * 8, "LZW data without EOD");
-    let code = 0;
-    for (let step = 0; step < width; step += 1) {
-      code = code * 2 + ((byte(data, at >> 3) >> (7 - (at & 7))) & 1);
-      at += 1;
-    }
-    if (code === 256) {
-      [table, before] = [[], undefined];
-      continue;
-    }
-    if (code === 257) {
-      return Uint8Array.from(out);
-    }
-    const repeated = code === 258 + table.length && before !== undefined ? [...before, before[0] ?? 0] : undefined;
-    const string = (code < 256 ? [code] : table[code - 258]) ?? repeated;
-    need(string !== undefined, "an LZW code past the table");
-    if (before !== undefined && 258 + table.length < 4096) {
-      table.push([...before, string[0] ?? 0]);
-    }
-    out.push(...string);
-    before = string;
-  }
 }
 
 /** What filter `kind` predicts (PNG, 9.2, 9.4). @type {(kind: number, left: number, over: number, corner: number) => number} */
