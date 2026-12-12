@@ -7,7 +7,7 @@ import { createServer, type IncomingMessage } from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join, resolve, sep } from "node:path";
 import { it } from "node:test";
-import { chrome, SWITCHES } from "../../bindings/javascript/tests/harness.mts";
+import { chrome, SWITCHES } from "../../bindings/javascript/tests/chrome.mts";
 
 const SITE = resolve(import.meta.dirname, "..", "build");
 const CARGO = resolve(import.meta.dirname, "..", "..", "Cargo.toml");

@@ -1,5 +1,5 @@
 //! Opens arbitrary bytes, rebuilding a damaged file, and strictly too for one length in five, and reads its
-//! version, catalog, information dictionary, objects, first page and its annotations, and warnings.
+//! version, catalog, information dictionary, objects, first page and its first annotations, and warnings.
 
 #![no_main]
 
@@ -13,6 +13,10 @@ use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
 use starlightpdf::objects::{ObjectOptions, StreamDataOptions};
 use starlightpdf::output::{MemorySinkOptions, Sink};
 use starlightpdf::page::{Boundary, BoundaryOptions};
+
+/// The most annotations read: past the object streams the store keeps decoded, which the decoded
+/// limit bounds, each read decodes its object stream as far as its member (ISO 32000-2:2020, 7.5.7).
+const ANNOTATIONS: usize = 16;
 
 /// Reads from `document` what the target's doc names.
 fn read(document: &Document) {
@@ -48,7 +52,10 @@ fn read(document: &Document) {
         drop(page.rotation());
         drop(page.id());
         if let Ok(annotations) = page.annotations() {
-            while let Ok(Some(annotation)) = annotations.next() {
+            for _ in 0..ANNOTATIONS {
+                let Ok(Some(annotation)) = annotations.next() else {
+                    break;
+                };
                 drop(annotation.info());
             }
         }
