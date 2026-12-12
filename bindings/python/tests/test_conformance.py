@@ -1879,8 +1879,8 @@ def drawn(args: list[str]) -> str:
 
 ANNOTATE = {"closed", "color", "delete", "height", "index", "kind", "quads", "saved"}
 ANNOTATE |= {"width", "x", "y"}
-REDACT = {"bytes", "cancel", "closed", "do", "except", "index", "marks", "mode"}
-REDACT |= {"pages", "read"}
+REDACT = {"bytes", "cancel", "cipher", "closed", "do", "except", "index", "marks"}
+REDACT |= {"mode", "pages", "read"}
 # Each read= of redact, and whether it takes index=.
 REDACT_READS = {
     "annotations": True,
@@ -2446,10 +2446,10 @@ def same(applied: Applied, index: int, excluded: list[Area]) -> str:
     return "same" if differ == 0 else f"{differ} differ"
 
 
-def snapshot(document: starlightpdf.Document) -> bytes:
-    """Return the bytes `document` saves to."""
+def snapshot(document: starlightpdf.Document, given: dict[str, str]) -> bytes:
+    """Return the bytes `document` saves to with the `cipher` of `given`."""
     sink = starlightpdf.Sink.in_memory()
-    save(document, sink, {})
+    save(document, sink, {key: given[key] for key in ("cipher",) if key in given})
     return sink.take_bytes()
 
 
@@ -2526,7 +2526,7 @@ def redact(kind: str, args: list[str], expected: str) -> str:
         document.page(index=page_index).add_annotation(None, kind="Redact", **marking)
     listed, areas = survey(document)
     index = integer(given.get("index", "0"))
-    before = snapshot(document)
+    before = snapshot(document, given)
     shown = rendered(document, index) if given["read"] == "pixels" else None
     progress = bounded(allowed) if "cancel" in given else None
     pages = integers(given["pages"]) if "pages" in given else None
@@ -2537,9 +2537,9 @@ def redact(kind: str, args: list[str], expected: str) -> str:
     try:
         document.apply_redactions(progress, pages=pages)
     except starlightpdf.PdfError as error:
-        kept = snapshot(document) == before and survey(document)[0] == listed
+        kept = snapshot(document, given) == before and survey(document)[0] == listed
         return error.code if kept else f"{error.code} changed"
-    saved = twice(document, {key: given[key] for key in ("mode",) if key in given})
+    saved = twice(document, {key: given[key] for key in ("cipher", "mode") if key in given})
     kept_secret(saved)
     page_marks = areas[index] if index < len(areas) else []
     applied = Applied(reopen(saved, given), saved, page_marks, shown)

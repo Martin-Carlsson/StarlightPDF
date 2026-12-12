@@ -13,9 +13,9 @@ use starlightpdf::{ErrorCode, PdfError};
 use crate::decode::{Image, inflate};
 use crate::render::{is_code, matched, pixels};
 use crate::{
-    After, Case, Failure, MODES, OPEN, Object, decimal, entry, failed, filter, hex, integer,
-    lookup, name, number, object_at, open, parse, parse_object, reopen, resolve, round, save_bytes,
-    sha256, source, stream_bytes, string_bytes, tokens, twice, unhex,
+    After, CIPHERS, Case, Failure, MODES, OPEN, Object, decimal, entry, failed, filter, hex,
+    integer, lookup, name, number, object_at, open, parse, parse_object, reopen, resolve, round,
+    save_bytes, sha256, source, stream_bytes, string_bytes, tokens, twice, unhex,
 };
 
 /// The keys of an annotate case besides those of open.
@@ -70,8 +70,9 @@ const READS: [(&str, bool); 11] = [
 ];
 
 /// The keys of a redact case besides those of open.
-const REDACT: [&str; 10] = [
-    "bytes", "cancel", "closed", "do", "except", "index", "marks", "mode", "pages", "read",
+const REDACT: [&str; 11] = [
+    "bytes", "cancel", "cipher", "closed", "do", "except", "index", "marks", "mode", "pages",
+    "read",
 ];
 
 /// White-space bytes (ISO 32000-2:2020, 7.2.3).
@@ -258,6 +259,7 @@ impl Request {
                 self.marks = text.split(';').map(mark).collect::<Option<Vec<Mark>>>()?;
             }
             ("mode", Some(text)) => self.save.mode = lookup(&MODES, text)?,
+            ("cipher", Some(text)) => self.save.cipher = Some(lookup(&CIPHERS, text)?),
             ("pages", Some("")) => self.pages = Some(Vec::new()),
             ("pages", Some(text)) => {
                 self.pages = Some(text.split(',').map(integer).collect::<Option<Vec<u32>>>()?);
@@ -933,7 +935,10 @@ fn redacted(
             .get(usize::try_from(page).unwrap_or(usize::MAX))
             .is_some_and(|found| !found.is_empty())
     });
-    let before = save_bytes(document, &SaveOptions::default(), None)?;
+    // An encrypted source saves only decrypted.
+    let mut plain = SaveOptions::default();
+    plain.cipher = request.save.cipher;
+    let before = save_bytes(document, &plain, None)?;
     let rendering = cfg!(feature = "rendering");
     let shown_before = if request.read == "pixels" && rendering {
         Some(rendered(document, request.index)?)
@@ -950,8 +955,7 @@ fn redacted(
         return Ok(String::from("ok"));
     }
     if let Err(error) = document.apply_redactions(stop, &options) {
-        let kept = save_bytes(document, &SaveOptions::default(), None)? == before
-            && survey(document)?.0 == listed;
+        let kept = save_bytes(document, &plain, None)? == before && survey(document)?.0 == listed;
         let code = error.code();
         if !rendering && marked {
             return if code == ErrorCode::CapabilityMissing && kept {

@@ -9,7 +9,7 @@ use crate::objects::ObjectId;
 use crate::overlay::{Data, Object};
 use crate::render::colour;
 use crate::render::data::{self, Resolved};
-use crate::render::fixed::{Fixed, quotient, saturated};
+use crate::render::fixed::{Fixed, quotient};
 use crate::render::function::VALUES;
 use crate::render::geometry::{Matrix, Point};
 use crate::render::interpret::Run;
@@ -26,6 +26,13 @@ const DAMAGED: &str = "a mesh shading's data is damaged";
 
 /// Work of a number read or written.
 const FIELD_WORK: u64 = 4;
+
+/// The bits of a coordinate, matrix term or `Decode` end past which it may be clamped to the
+/// fixed-point range, or overflow a hull test: an item with one meets every mark.
+const FAR: i128 = 1 << 62_u32;
+
+/// Half of the last bit a product keeps.
+const HALF: i128 = 1 << 31_u32;
 
 /// Keys a copy leaves out: its data is new (7.3.8.2).
 const LEFT_OUT: [&[u8]; 7] = [
@@ -146,15 +153,15 @@ impl Copying<'_, '_> {
             .commit(&mut |bytes: &[u8]| put(job, out, bytes, room))
     }
 
-    /// Where `place` is in its space.
-    fn decoded(&self, place: [u32; 2]) -> [Fixed; 2] {
+    /// Where `place` is in its space, in bits, unclamped.
+    fn decoded(&self, place: [u32; 2]) -> [i128; 2] {
         let width = self.layout.coordinate;
-        let mut found = [Fixed::default(); 2];
+        let mut found = [0; 2];
         for ((slot, raw), [low, high]) in found.iter_mut().zip(place).zip(self.layout.decode) {
             let (from, to) = (i128::from(low.bits()), i128::from(high.bits()));
             let way = to.saturating_sub(from).saturating_mul(i128::from(raw));
             let moved = quotient(way, i128::from(top(width))).unwrap_or_default();
-            *slot = Fixed::from_bits(saturated(from.saturating_add(moved)));
+            *slot = from.saturating_add(moved);
         }
         found
     }
@@ -233,14 +240,46 @@ impl Copying<'_, '_> {
         Ok(())
     }
 
-    /// Whether the hull of `points`, in its space, meets a mark.
-    fn meets(&self, points: &[[Fixed; 2]]) -> Result<bool, PdfError> {
+    /// Whether the hull of `points`, in its space in bits, meets a mark; so does one that may be
+    /// clamped, where other readers draw it unclamped.
+    fn meets(&self, points: &[[i128; 2]]) -> Result<bool, PdfError> {
         let count = u64::try_from(points.len()).unwrap_or(u64::MAX);
         self.job.spend(count.saturating_mul(POINT_WORK))?;
-        let placed: Vec<Point> = points
-            .iter()
-            .map(|&[across, down]| self.matrix.apply(Point { across, down }))
-            .collect();
+        let far = |bits: i128| !(-FAR..FAR).contains(&bits);
+        let terms = self.matrix.terms.map(|term| i128::from(term.bits()));
+        let ends = self.layout.decode.iter().flatten();
+        if terms
+            .into_iter()
+            .chain(ends.map(|end| i128::from(end.bits())))
+            .any(far)
+        {
+            return Ok(true);
+        }
+        let [aa, bb, cc, dd, ee, ff] = terms;
+        let product =
+            |value: i128, term: i128| value.saturating_mul(term).saturating_add(HALF) >> 32_u32;
+        let mut placed = Vec::new();
+        for &[across, down] in points {
+            let x = product(across, aa)
+                .saturating_add(product(down, cc))
+                .saturating_add(ee);
+            let y = product(across, bb)
+                .saturating_add(product(down, dd))
+                .saturating_add(ff);
+            let (Ok(x), Ok(y)) = (i64::try_from(x), i64::try_from(y)) else {
+                return Ok(true);
+            };
+            if [across, down, i128::from(x), i128::from(y)]
+                .into_iter()
+                .any(far)
+            {
+                return Ok(true);
+            }
+            placed.push(Point {
+                across: Fixed::from_bits(x),
+                down: Fixed::from_bits(y),
+            });
+        }
         self.marks.meets(self.job, &marks::hull(placed))
     }
 
@@ -255,7 +294,7 @@ impl Copying<'_, '_> {
     /// Whether the hull of `patch`'s control points, the first `given` of them read and those a
     /// Coons patch's edges imply, meets a mark (8.7.4.5.7, 8.7.4.5.8).
     fn patched(&self, patch: &Patch, given: usize) -> Result<bool, PdfError> {
-        let mut points: Vec<[Fixed; 2]> = patch
+        let mut points: Vec<[i128; 2]> = patch
             .points
             .iter()
             .take(given)
@@ -598,8 +637,8 @@ fn put(job: &Job<'_>, out: &mut Vec<u8>, bytes: &[u8], room: u64) -> Result<(), 
 }
 
 /// The inner point of a Coons patch at its corner `corner` that its edge points `edge`, placed,
-/// imply (8.7.4.5.7).
-fn raised(edge: &[[Fixed; 2]], corner: usize) -> [Fixed; 2] {
+/// imply, in bits (8.7.4.5.7).
+fn raised(edge: &[[i128; 2]], corner: usize) -> [i128; 2] {
     let at = |offset: usize| {
         let index = corner
             .saturating_add(offset)
@@ -620,10 +659,10 @@ fn raised(edge: &[[Fixed; 2]], corner: usize) -> [Fixed; 2] {
     let mut sums = [0_i128; 2];
     for (weight, point) in terms {
         for (sum, value) in sums.iter_mut().zip(point) {
-            *sum = sum.saturating_add(weight.saturating_mul(i128::from(value.bits())));
+            *sum = sum.saturating_add(weight.saturating_mul(value));
         }
     }
-    sums.map(|sum| Fixed::from_bits(saturated(quotient(sum, 9).unwrap_or_default())))
+    sums.map(|sum| quotient(sum, 9).unwrap_or_default())
 }
 
 /// The vertex a lattice's row holds as `numbers`.

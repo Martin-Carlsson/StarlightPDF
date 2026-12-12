@@ -330,12 +330,42 @@ redact_bytes	tests/corpus/redact/mesh-tensor.pdf	marks=0@80,80,40,40;1@80,80,40,
 redact_bytes	tests/corpus/redact/mesh-tensor.pdf	marks=0@80,80,40,40;1@80,80,40,40	read=pixels	index=1	except=60,60,80,80	same
 redact_file	tests/corpus/redact/mesh-lattice.pdf	marks=0@80,80,40,40;1@80,80,40,40	read=text	bytes=485545534543	absent
 redact_file	tests/corpus/redact/mesh-coons.pdf	marks=0@80,80,40,40;1@80,80,40,40	read=pixels	index=1	except=60,60,80,80	same
-# A pattern a form fills, where the page selects it, and sh within a form that maps 0 to 200 to 40 to 140 (8.7.3.1, 8.10.1).
-redact_bytes	tests/corpus/redact/mesh-forms.pdf	marks=0@80,80,40,40;1@80,80,40,40	read=text	bytes=485545534543	absent
-redact_bytes	tests/corpus/redact/mesh-forms.pdf	marks=0@80,80,40,40;1@80,80,40,40	read=pixels	index=0	except=60,60,80,80	same
-redact_bytes	tests/corpus/redact/mesh-forms.pdf	marks=0@80,80,40,40;1@80,80,40,40	read=pixels	index=1	except=70,70,60,60	same
+# A pattern a form fills, where the page selects it; sh within a form that maps 0 to 200 to 40 to 140; a pattern a form
+#   mapping 0 to 200 to 50 to 150 selects. Each mesh's triangle under the mark in its pattern or shading space alone goes:
+#   UNDTWO (554e4454574f) and UNDTRI (554e44545249); OUTONE (4f55544f4e45), under it in the form's alone, stays (8.7.3.1, 8.10.1).
+redact_bytes	tests/corpus/redact/mesh-forms.pdf	marks=0@80,80,40,40;1@80,80,40,40;2@80,80,40,40	read=text	bytes=485545534543	absent
+redact_bytes	tests/corpus/redact/mesh-forms.pdf	marks=0@80,80,40,40;1@80,80,40,40;2@80,80,40,40	read=text	bytes=4f55544f4e45	present
+redact_bytes	tests/corpus/redact/mesh-forms.pdf	marks=0@80,80,40,40;1@80,80,40,40;2@80,80,40,40	read=text	bytes=554e4454574f	absent
+redact_bytes	tests/corpus/redact/mesh-forms.pdf	marks=0@80,80,40,40;1@80,80,40,40;2@80,80,40,40	read=text	bytes=554e44545249	absent
+redact_bytes	tests/corpus/redact/mesh-forms.pdf	marks=0@80,80,40,40;1@80,80,40,40;2@80,80,40,40	read=pixels	index=0	except=60,60,80,80	same
+redact_bytes	tests/corpus/redact/mesh-forms.pdf	marks=0@80,80,40,40;1@80,80,40,40;2@80,80,40,40	read=pixels	index=1	except=70,70,60,60	same
+redact_bytes	tests/corpus/redact/mesh-forms.pdf	marks=0@80,80,40,40;1@80,80,40,40;2@80,80,40,40	read=pixels	index=2	except=60,60,80,80	same
+# A tiling pattern a form of half the scale selects is judged in the form's space, where whole cells lie clear of the mark
+#   (8.7.3.1).
+redact_bytes	tests/corpus/redact/pattern-form.pdf	marks=0@80,80,40,40	read=pixels	index=0	same
+# A Coons patch, BULGED (42554c474544), whose edges' points lie outside the mark but whose surface and implied inner points
+#   reach under it goes; the other, PLAINP (504c41494e50), stays (8.7.4.5.7).
+redact_bytes	tests/corpus/redact/mesh-curved.pdf	marks=0@80,80,40,40	read=text	bytes=42554c474544	absent
+redact_bytes	tests/corpus/redact/mesh-curved.pdf	marks=0@80,80,40,40	read=text	bytes=504c41494e50	present
+# A triangle, FARAWY (464152415759), crossing the mark from corners past the fixed-point range goes (8.7.4.5.5).
+redact_bytes	tests/corpus/redact/mesh-far.pdf	marks=0@80,80,40,40	read=text	bytes=464152415759	absent
+# The same mesh drawn twice under a mark at different scales goes from each as that one meets it: at a quarter, all goes,
+#   and nothing paints at 85, 85; by sh and by a pattern of the same space, one copy stands for both (8.7.4.2).
+redact_bytes	tests/corpus/redact/mesh-twice.pdf	marks=0@80,80,40,40;1@80,80,40,40	read=text	bytes=485545534543	absent
+redact_bytes	tests/corpus/redact/mesh-twice.pdf	marks=0@80,80,40,40;1@80,80,40,40	read=render	index=0	200x200 85,115=ffffff
+redact_bytes	tests/corpus/redact/mesh-twice.pdf	marks=0@80,80,40,40;1@80,80,40,40	read=pixels	index=1	except=60,60,80,80	same
+# A mesh Flate-coded with a PNG predictor, and one in an RC4-encrypted file saved plain (7.4.4.4, 7.6.2).
+redact_bytes	tests/corpus/redact/mesh-predictor.pdf	marks=0@80,80,40,40	read=text	bytes=485545534543	absent
+redact_bytes	tests/corpus/redact/mesh-predictor.pdf	marks=0@80,80,40,40	read=pixels	index=0	except=60,60,80,80	same
+redact_bytes	tests/corpus/redact/mesh-encrypted.pdf	password=user	cipher=Unencrypted	marks=0@80,80,40,40	read=text	bytes=485545534543	absent
+redact_bytes	tests/corpus/redact/mesh-encrypted.pdf	password=user	cipher=Unencrypted	marks=0@80,80,40,40	read=pixels	index=0	except=60,60,80,80	same
 # A mesh whose data goes on past where the renderer stops, here SECRET, loses that too (8.7.4.5.5).
 redact_bytes	tests/corpus/redact/shading-mesh.pdf	marks=0@80,80,40,40;1@80,80,40,40	read=text	bytes=534543524554	absent
+# So does one with such data where no element meets the mark, and one whose last lattice row is short: the copy keeps the
+#   triangles the renderer draws of it, SHORTR (53484f525452) (8.7.4.5.6).
+redact_bytes	tests/corpus/redact/shading-mesh.pdf	marks=0@150,150,40,40;1@150,150,40,40	read=text	bytes=534543524554	absent
+redact_bytes	tests/corpus/redact/mesh-lattice-short.pdf	marks=0@185,185,10,10	read=text	bytes=53484f525452	present
+redact_bytes	tests/corpus/redact/mesh-lattice-short.pdf	marks=0@185,185,10,10	read=pixels	index=0	same
 # A clip wholly inside a mark keeps nothing (8.5.4); a dash set by a graphics state dictionary is cut in phase (8.4.3.6, 8.4.5).
 redact_bytes	tests/corpus/redact/path-clip-inside.pdf	marks=0@85,85,30,30	read=pixels	index=0	same
 redact_file	tests/corpus/redact/path-clip-inside.pdf	marks=0@85,85,30,30	read=pixels	index=0	same
@@ -518,13 +548,16 @@ redact_file	tests/corpus/redact/image-unreadable.pdf	marks=0@62,15,43,90	read=ok
 redact_bytes	tests/corpus/redact/image-unreadable.pdf	marks=1@10,10,100,100	read=painted	index=1	images=0 inline=0
 redact_bytes	tests/corpus/redact/pattern-text.pdf	marks=0@80,0,40,200	read=ok	Unsupported
 # So is a mesh under a mark drawn also where none meets it, on another page or the same, one a shading pattern's soft mask
-#   group draws, and one that cannot be read: what a mark meets in it would stay in the file (8.7.4.5.5, 11.6.5.2).
+#   group, a tiling cell or a Type 3 glyph draws, and one that cannot be read: what a mark meets in it would stay in the file
+#   (8.7.3.1, 8.7.4.5.5, 9.6.4, 11.6.5.2).
 redact_bytes	tests/corpus/redact/shading-mesh.pdf	marks=0@80,80,40,40	read=ok	Unsupported
 redact_bytes	tests/corpus/redact/shading-mesh.pdf	marks=1@80,80,40,40	read=ok	Unsupported
 redact_bytes	tests/corpus/redact/mesh-shared.pdf	marks=0@80,80,40,40	read=ok	Unsupported
 redact_file	tests/corpus/redact/mesh-shared.pdf	marks=0@80,80,40,40	read=ok	Unsupported
 redact_bytes	tests/corpus/redact/mesh-masked.pdf	marks=0@80,80,40,40	read=ok	Unsupported
 redact_bytes	tests/corpus/redact/mesh-unreadable.pdf	marks=0@80,80,40,40	read=ok	Unsupported
+redact_bytes	tests/corpus/redact/mesh-cell.pdf	marks=0@80,80,40,40	read=ok	Unsupported
+redact_bytes	tests/corpus/redact/mesh-glyph.pdf	marks=0@80,80,40,40	read=ok	Unsupported
 # So is a tiling pattern that paints no whole cell outside the marks, or steps 0: clipping would leave what it paints
 #   there in the file (8.7.3.1, 12.5.6.23).
 redact_bytes	tests/corpus/redact/pattern-once.pdf	marks=0@80,80,40,40	read=ok	Unsupported
