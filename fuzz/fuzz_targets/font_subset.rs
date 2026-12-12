@@ -5,12 +5,14 @@
 
 extern crate alloc;
 
+mod policy;
+
 use alloc::sync::Arc;
 
 use starlightpdf::PdfError;
 use starlightpdf::document::{Document, OpenOptions, Optimization, PageOptions, SaveOptions};
 use starlightpdf::input::{BytesSourceOptions, Source};
-use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
+use starlightpdf::limits::ResourcePolicy;
 use starlightpdf::output::{MemorySinkOptions, Sink};
 use starlightpdf::rendering::RenderOptions;
 
@@ -56,8 +58,7 @@ fn open(bytes: Vec<u8>, strict: bool) -> Result<Document, PdfError> {
     options.strict = strict;
     let mut source = BytesSourceOptions::default();
     source.bytes = Arc::new(bytes);
-    let mut limits = ResourcePolicyOptions::default();
-    limits.decoded_limit = Some(1_u64 << 20_u32);
+    let limits = policy::limits();
     Document::open(
         &Source::from_bytes(&source)?,
         Some(&ResourcePolicy::new(&limits)?),

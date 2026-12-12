@@ -9,6 +9,7 @@ extern crate alloc;
 mod file;
 #[path = "../../core/tests/conformance/inflate.rs"]
 mod inflate;
+mod policy;
 
 use alloc::sync::Arc;
 
@@ -19,7 +20,7 @@ use starlightpdf::annotations::{AddAnnotationOptions, AnnotationKind};
 use starlightpdf::document::{Document, OpenOptions, PageOptions, SaveOptions};
 use starlightpdf::edit::ApplyRedactionsOptions;
 use starlightpdf::input::{BytesSourceOptions, Source};
-use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
+use starlightpdf::limits::ResourcePolicy;
 use starlightpdf::output::{MemorySinkOptions, Sink};
 use starlightpdf::page::BoundaryOptions;
 use starlightpdf::security::Cipher;
@@ -36,8 +37,7 @@ fn open(bytes: Vec<u8>, strict: bool) -> Result<Document, PdfError> {
     options.strict = strict;
     let mut source = BytesSourceOptions::default();
     source.bytes = Arc::new(bytes);
-    let mut limits = ResourcePolicyOptions::default();
-    limits.decoded_limit = Some(1_u64 << 20_u32);
+    let mut limits = policy::limits();
     limits.object_limit = Some(1_u64 << 16_u32);
     Document::open(
         &Source::from_bytes(&source)?,

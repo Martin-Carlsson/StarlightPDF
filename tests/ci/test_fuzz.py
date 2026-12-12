@@ -3,7 +3,8 @@
 A `cargo` stub runs each seed as libFuzzer does, taking the milliseconds the
 seed's content names, or crashing on one that reads `crash`, and prints the
 arguments of a fuzzing run, which, given `CRASH`, writes it as a crash file and
-fails.
+fails; given `SLOW`, writes it as a slow unit past the seeds; and given
+`LOADED`, the content of a seed, writes that seed as a slow unit while loading.
 """
 
 import base64
@@ -48,11 +49,21 @@ for arg in "$@"; do
         exit 1
       fi
       awk '$1 >= 5000 { print "Slowest unit: 5 s:" }' "${seeds}" >&2
-      echo "#3 INITED" >&2
+      dir=fuzz/artifacts/target/
+      mkdir -p "${dir}"
+      if command -v sha1sum >/dev/null 2>&1; then sha=sha1sum; else sha=shasum; fi
+      for unit in "${LOADED-}" INITED "${SLOW-}"; do
+        if [ "${unit}" = INITED ]; then
+          echo "#3 INITED" >&2
+        elif [ -n "${unit}" ]; then
+          name=slow-unit-$(printf '%s' "${unit}" | "${sha}" | cut -d ' ' -f 1)
+          printf '%s' "${unit}" >"${dir}${name}"
+          echo "Slowest unit: 6 s:" >&2
+          echo "artifact_prefix='${dir}'; Test unit written to ${dir}${name}" >&2
+        fi
+      done
       echo "Fuzzing: $*" >&2
       if [ -n "${CRASH-}" ]; then
-        dir=fuzz/artifacts/target/
-        mkdir -p "${dir}"
         printf '%s' "${CRASH}" >"${dir}crash-1"
         echo "==1== ERROR: libFuzzer: deadly signal" >&2
         echo "artifact_prefix='${dir}'; Test unit written to ${dir}crash-1" >&2
@@ -210,6 +221,19 @@ class Fuzz(unittest.TestCase):
                 code, out, _ = fuzz({name: ms})
                 self.assertNotEqual(code, 0, out)
                 self.assertIn(f"seed {name}", out)
+
+    def test_slow_unit_named(self) -> None:
+        """A unit over 5 s in the fuzzing run fails it.
+
+        A seed slow only there is named; any other input is printed.
+        """
+        code, out, _ = fuzz({}, env={"LOADED": MAIN["tests/corpus/alpha/kept"]})
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("seed tests/corpus/alpha/kept takes over 5 s in the run", out)
+        slow = "slow mutated input"
+        code, out, _ = fuzz({}, env={"SLOW": slow})
+        self.assertNotEqual(code, 0, out)
+        self.assertIn(base64.b64encode(slow.encode()).decode(), out)
 
     def test_slow_new_or_changed_file_fails(self) -> None:
         """A new or changed file replaying over 1 s fails, naming it and its time."""

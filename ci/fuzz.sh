@@ -147,6 +147,46 @@ replay() {
   [ "${slow}" = 0 ] || exit 1
 }
 
+# Prints input file $1 as base64 where up to 1 MiB, to rebuild from the log.
+show() {
+  size=$(wc -c <"$1")
+  if [ "${size}" -le 1048576 ]; then
+    echo "${target}: ${1##*/} as base64:" >&2
+    base64 <"$1" >&2
+  else
+    echo "${target}: ${1##*/} is past 1 MiB to print" >&2
+  fi
+}
+
+# Names each input the run of ${target} wrote, slow or failing: a seed by its path, which libFuzzer names by its
+# SHA-1, any other printed.
+units() {
+  sed -n 's/.*Test unit written to //p' "${tmp}/run" >"${tmp}/units"
+  if ! [ -s "${tmp}/units" ]; then
+    echo "${target}: failed, writing no input" >&2
+    return
+  fi
+  if command -v sha1sum >/dev/null 2>&1; then sha=sha1sum; else sha=shasum; fi
+  # "SHA-1  path" per seed.
+  while IFS= read -r file; do "${sha}" "${file}"; done <"${tmp}/files" >"${tmp}/sums"
+  while IFS= read -r unit; do
+    name=${unit##*/}
+    case ${name} in
+      slow-unit-*) what='takes over 5 s' ;;
+      *) what="fails: ${name%%-*}" ;;
+    esac
+    file=$(awk -v sum="${name##*-}" '$1 == sum { sub(/^[^ ]+  /, ""); print; exit }' "${tmp}/sums")
+    if [ -n "${file}" ]; then
+      echo "${target}: seed tests/corpus/${file#"${seeds}"/} ${what} in the run, though not alone: make it faster" >&2
+    elif [ -f "${unit}" ]; then
+      echo "${target}: input ${name}, past the seeds, ${what}" >&2
+      show "${unit}"
+    else
+      echo "${target}: input ${name}, past the seeds, ${what}; not found to print" >&2
+    fi
+  done <"${tmp}/units"
+}
+
 cargo fetch --frozen
 # Each target times its new or changed seeds alone, then loads every seed once and fuzzes; new inputs go to the first
 # dir; cmp and reload off: nondeterministic.
@@ -182,25 +222,15 @@ while read -r set target mutations; do
   # The seeds' part of the run, before libFuzzer's INITED.
   sed '/INITED/q' "${tmp}/run" >"${tmp}/loaded"
   if ! grep -q INITED "${tmp}/loaded" || grep -q '^Slowest unit: ' "${tmp}/loaded"; then
-    # A seed failed or took 5 s: alone, each names itself.
+    # A seed failed or took 5 s: alone, each names itself; else the run names it.
     cat "${tmp}/run" >&2
     replay "${target}" "${tmp}/files"
-    echo "${target}: a seed failed or took 5 s, but not alone" >&2
+    units
     exit 1
   fi
-  if [ "${ran}" != 0 ]; then
+  if [ "${ran}" != 0 ] || grep -q '^Slowest unit: ' "${tmp}/run"; then
     cat "${tmp}/run" >&2
-    # The input that failed, up to 1 MiB, past every seed's size, to rebuild from the log.
-    crash=$(sed -n 's/.*Test unit written to //p' "${tmp}/run" | tail -n 1)
-    if [ -f "${crash}" ]; then
-      size=$(wc -c <"${crash}")
-      if [ "${size}" -le 1048576 ]; then
-        echo "${target}: ${crash##*/} as base64:" >&2
-        base64 <"${crash}" >&2
-      else
-        echo "${target}: ${crash##*/} is past 1 MiB to print" >&2
-      fi
-    fi
+    units
     exit 1
   fi
   grep -E -- '-runs=|INITED|^Done ' "${tmp}/run"

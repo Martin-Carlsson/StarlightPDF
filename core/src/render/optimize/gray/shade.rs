@@ -465,7 +465,7 @@ impl<'save> Share<'save> {
     /// A render's most work, as [`granted`] gives one task, in `job`, counting bytes in `sizes`.
     pub(super) fn new(job: &Job<'_>, sizes: &'save Sizes) -> Self {
         Self {
-            left: Cell::new(work_limit(job.objects.decoded_limit(), u64::MAX)),
+            left: Cell::new(work_limit(job.objects, u64::MAX)),
             seen: RefCell::default(),
             sizes,
         }
@@ -1285,7 +1285,7 @@ where
     if job.sharing.get() {
         return task();
     }
-    let most = work_limit(job.objects.decoded_limit(), u64::MAX);
+    let most = work_limit(job.objects, u64::MAX);
     let grant = pooled(job.objects).map_or(most, |left| left.min(most));
     draw(job.objects, grant);
     let (before, checkpoint) = (job.work.get(), &job.pace.checkpoint);

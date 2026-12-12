@@ -21,7 +21,7 @@ use crate::render::interpret::annotations::placement;
 use crate::render::interpret::content::{Ending, Joined, Operations, Track};
 use crate::render::interpret::state::{Fill, Patterned, Selected, State};
 use crate::render::interpret::{self, Caches, Run, inline, name_operand, state};
-use crate::render::job::{self, Job, Pace, WORK_STEP, work_limit};
+use crate::render::job::{self, Job, Pace, WORK_STEP, allowed, work_limit};
 use crate::render::lent;
 use crate::render::optimize::{counted, doubtful};
 use crate::render::plane::Planes;
@@ -1723,7 +1723,10 @@ where
 /// A render's work for a stream of `objects`.
 pub(super) fn work(objects: Objects<'_>) -> u64 {
     let decoded = objects.decoded_limit();
-    work_limit(decoded, 0).saturating_add(decoded.saturating_mul(2))
+    allowed(
+        objects,
+        work_limit(objects, 0).saturating_add(decoded.saturating_mul(2)),
+    )
 }
 
 /// `Do` of the `XObject` resource `key` (8.8).

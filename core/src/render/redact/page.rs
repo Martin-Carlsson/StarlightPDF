@@ -21,7 +21,7 @@ use crate::render::interpret::annotations::{NO_ROTATE, upright};
 use crate::render::interpret::content::Joined;
 use crate::render::interpret::state::State;
 use crate::render::interpret::{Caches, Run};
-use crate::render::job::{Job, Pace, WORK_STEP, work_limit};
+use crate::render::job::{Job, Pace, WORK_STEP, allowed, work_limit};
 use crate::render::plane::Planes;
 use crate::render::redact::marks::{self, Mark, Marks};
 use crate::render::redact::shared::{self, Ids, Released, held};
@@ -113,7 +113,10 @@ pub(crate) fn apply(
     let bounds = Bounds::default();
     // A page's content may be read twice: walked, then copied.
     let decoded = unbounded.decoded_limit();
-    let work = work_limit(decoded, 0).saturating_add(decoded.saturating_mul(2));
+    let work = allowed(
+        unbounded,
+        work_limit(unbounded, 0).saturating_add(decoded.saturating_mul(2)),
+    );
     bounds.work.set(work);
     let pace = Pace {
         checkpoint: Cell::new(work.saturating_sub(WORK_STEP)),

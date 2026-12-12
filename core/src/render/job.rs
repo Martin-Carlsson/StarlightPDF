@@ -313,10 +313,27 @@ impl Job<'_> {
     }
 }
 
-/// The work of a render of `pixels` under a limit of `decoded` bytes.
-pub(crate) fn work_limit(decoded: u64, pixels: u64) -> u64 {
-    WORK_BASE
-        .saturating_add(decoded.saturating_mul(WORK_FACTOR))
-        .min(WORK_MOST)
-        .saturating_add(pixels.min(WORK_PIXELS).saturating_mul(WORK_PIXEL))
+/// The work of a render of `pixels` reading `objects`, under their decoded limit.
+pub(crate) fn work_limit(objects: Objects<'_>, pixels: u64) -> u64 {
+    let decoded = objects.decoded_limit();
+    allowed(
+        objects,
+        WORK_BASE
+            .saturating_add(decoded.saturating_mul(WORK_FACTOR))
+            .min(WORK_MOST)
+            .saturating_add(pixels.min(WORK_PIXELS).saturating_mul(WORK_PIXEL)),
+    )
+}
+
+/// `work`, at most what the policy `objects` were opened with allows an operation.
+#[cfg(feature = "work-count")]
+pub(crate) fn allowed(objects: Objects<'_>, work: u64) -> u64 {
+    work.min(objects.work_limit())
+}
+
+/// `work`, at most what the policy `objects` were opened with allows an operation.
+#[cfg(not(feature = "work-count"))]
+pub(crate) const fn allowed(objects: Objects<'_>, work: u64) -> u64 {
+    let _: Objects<'_> = objects;
+    work
 }

@@ -559,22 +559,29 @@ fn stream_section(objects: Objects<'_>, offset: u64, want: Want) -> Result<Looku
         Lengths::Direct,
         u32::try_from(id).ok(),
     )?;
+    let room = objects.section_room();
+    if matches!(want, Want::Entry(_)) && objects.refused_section(offset, room) {
+        return Err(PdfError::new(ErrorCode::LimitExceeded, operation));
+    }
     let mut data = decoder(objects, None, start, length, dictionary, true)?;
     let Want::Entry(number) = want else {
         let used = xref_stream::count(objects, dictionary, &mut *data)?;
         return Ok(Lookup::Trailer(dictionary, used, 0));
     };
-    // Looked in for every object: held, decoded once.
+    // Looked in for every object: held, decoded once; past the room or the decoded limit, refused
+    // without decoding it again.
     let links = (
         offset_at(objects, dictionary, b"XRefStm")?,
         offset_at(objects, dictionary, b"Prev")?,
     );
-    let held = xref_stream::hold(
-        objects,
-        (dictionary, links),
-        &mut *data,
-        objects.section_room(),
-    )?;
+    let held =
+        xref_stream::hold(objects, (dictionary, links), &mut *data, room).inspect_err(|error| {
+            if error.code() == ErrorCode::LimitExceeded
+                && !objects.work().is_some_and(Meter::exhausted)
+            {
+                objects.refuse_section(offset, room);
+            }
+        })?;
     drop(data);
     let found = objects
         .keep_section(offset, held)

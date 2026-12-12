@@ -4,6 +4,8 @@
 
 extern crate alloc;
 
+mod policy;
+
 use alloc::sync::Arc;
 
 use starlightpdf::arrange::InsertBlankPageOptions;
@@ -11,14 +13,13 @@ use starlightpdf::document::{CreateOptions, Document, SaveOptions};
 use starlightpdf::drawing::DrawImageOptions;
 use starlightpdf::images::ImageFormat;
 use starlightpdf::input::{BytesSourceOptions, Source};
-use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
+use starlightpdf::limits::ResourcePolicy;
 use starlightpdf::output::{MemorySinkOptions, Sink};
 
 libfuzzer_sys::fuzz_target!(|data: &[u8]| {
     let mut source = BytesSourceOptions::default();
     source.bytes = Arc::new(data.to_vec());
-    let mut limits = ResourcePolicyOptions::default();
-    limits.decoded_limit = Some(1 << 20);
+    let limits = policy::limits();
     let mut draw = DrawImageOptions::default();
     draw.format = Some(ImageFormat::Jpeg);
     drop(ResourcePolicy::new(&limits).and_then(|policy| {

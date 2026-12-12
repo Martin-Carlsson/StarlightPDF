@@ -17,8 +17,11 @@ use crate::render::redact::cut;
 use crate::render::redact::marks::{self, Mark};
 use crate::render::redact::stage::Stage;
 
-/// Work of a sample tested against the marks.
+/// Work of a sample's area, beside testing it against the marks.
 const CELL_WORK: u64 = 8;
+
+/// Work of testing a sample's area against one area of a mark.
+const OVERLAP_WORK: u64 = 48;
 
 /// Keys a copy leaves out: its data is new, no alternate keeps the samples, and what describes
 /// the original goes (7.3.8.2, 8.9.5.4, 14.3.2, 14.11.7, 14.13).
@@ -114,7 +117,7 @@ fn covered(
     for (from, to) in across(&near) {
         for column in from..to.min(present) {
             job.spend(CELL_WORK)?;
-            if meets(&near, column, &cell(matrix, size, column, row)) {
+            if meets(job, &near, column, &cell(matrix, size, column, row))? {
                 each(column);
                 count = count.saturating_add(1);
             }
@@ -305,10 +308,21 @@ fn masked(
 }
 
 /// Whether the area of a span of `spans` holding `column` meets `shape`.
-fn meets(spans: &[&Span<'_>], column: u32, shape: &[Point]) -> bool {
-    spans
-        .iter()
-        .any(|&&(span, area)| span[0] <= column && column < span[1] && marks::overlap(area, shape))
+fn meets(
+    job: &Job<'_>,
+    spans: &[&Span<'_>],
+    column: u32,
+    shape: &[Point],
+) -> Result<bool, PdfError> {
+    for &&(span, area) in spans {
+        if span[0] <= column && column < span[1] {
+            job.spend(OVERLAP_WORK)?;
+            if marks::overlap(area, shape) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// The largest sample of `bits`.
@@ -783,7 +797,7 @@ fn whole(
         }
         for column in 0..columns {
             job.spend(CELL_WORK)?;
-            if !meets(&near, column, &cell(matrix, size, column, row)) {
+            if !meets(job, &near, column, &cell(matrix, size, column, row))? {
                 return Ok(false);
             }
         }

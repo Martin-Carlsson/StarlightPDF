@@ -2,12 +2,14 @@
 
 #[path = "file.rs"]
 mod file;
+#[path = "policy.rs"]
+mod policy;
 
 use alloc::sync::Arc;
 
 use starlightpdf::document::{Document, OpenOptions, PageOptions};
 use starlightpdf::input::{BytesSourceOptions, Source};
-use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
+use starlightpdf::limits::ResourcePolicy;
 use starlightpdf::output::{MemorySinkOptions, Sink};
 use starlightpdf::rendering::RenderOptions;
 
@@ -43,8 +45,7 @@ pub(crate) fn render(content: &[u8], resources: &str, objects: Vec<Vec<u8>>) -> 
     let modes = if file.len().is_multiple_of(5) { 2 } else { 1 };
     let mut source = BytesSourceOptions::default();
     source.bytes = Arc::new(file);
-    let mut limits = ResourcePolicyOptions::default();
-    limits.decoded_limit = Some(1_u64 << 20_u32);
+    let limits = policy::limits();
     let mut rendered = Vec::new();
     for strict in [false, true].into_iter().take(modes) {
         let mut opening = OpenOptions::default();

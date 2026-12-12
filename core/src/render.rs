@@ -278,7 +278,7 @@ pub(crate) fn page(
     let unbounded = target.store.objects(OPERATION);
     let bounds = Bounds::default();
     // Paced and charged from the first read, the page's preparation too.
-    let start = work_limit(unbounded.decoded_limit(), 0);
+    let start = work_limit(unbounded, 0);
     let pace = Pace::new(&bounds, target.overlay, progress, (start, OPERATION));
     let objects = unbounded.within(&bounds).paced(&pace);
     let reading = Reading::new(target.overlay);
@@ -294,7 +294,7 @@ pub(crate) fn page(
     let sized =
         frame(&shown, &asked).ok_or_else(|| PdfError::new(ErrorCode::LimitExceeded, OPERATION))?;
     let pixels = u64::from(sized.width).saturating_mul(u64::from(sized.height));
-    let work = work_limit(objects.decoded_limit(), pixels);
+    let work = work_limit(objects, pixels);
     let spent = start.saturating_sub(bounds.work.get());
     let ready = work
         .checked_sub(pixels.saturating_mul(OUTPUT_WORK))
@@ -334,7 +334,7 @@ pub(crate) fn page(
     // Each band may replay what measuring spent; all replays, at most the content's part of the
     // limit again, the pixels' allowance left out.
     let replayed = ready.saturating_sub(bounds.work.get());
-    let mut replays = work_limit(objects.decoded_limit(), 0);
+    let mut replays = work_limit(objects, 0);
     job.planes = Planes::new(false, OPERATION);
     let settings = Settings {
         density: sized.density,

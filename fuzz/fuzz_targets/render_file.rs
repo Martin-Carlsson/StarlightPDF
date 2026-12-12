@@ -6,12 +6,14 @@
 
 extern crate alloc;
 
+mod policy;
+
 use alloc::sync::Arc;
 
 use starlightpdf::PdfError;
 use starlightpdf::document::{Document, OpenOptions, PageOptions};
 use starlightpdf::input::{BytesSourceOptions, Source};
-use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
+use starlightpdf::limits::ResourcePolicy;
 use starlightpdf::output::{MemorySinkOptions, Sink};
 use starlightpdf::rendering::{RenderOptions, RenderUsage};
 
@@ -33,8 +35,7 @@ fn render(document: &Document, usage: RenderUsage) -> Result<(), PdfError> {
 libfuzzer_sys::fuzz_target!(|data: &[u8]| {
     let mut source = BytesSourceOptions::default();
     source.bytes = Arc::new(data.to_vec());
-    let mut limits = ResourcePolicyOptions::default();
-    limits.decoded_limit = Some(1_u64 << 20_u32);
+    let limits = policy::limits();
     let modes = if data.len().is_multiple_of(5) { 2 } else { 1 };
     for strict in [false, true].into_iter().take(modes) {
         let mut opening = OpenOptions::default();

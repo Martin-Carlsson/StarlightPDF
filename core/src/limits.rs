@@ -32,6 +32,9 @@ struct Limits {
     objects: u64,
     /// Warnings kept per document.
     warnings: u32,
+    /// Work units an operation may take at most.
+    #[cfg(feature = "work-count")]
+    work: Option<u64>,
 }
 
 /// Limits shared by the documents opened with it.
@@ -55,6 +58,8 @@ impl ResourcePolicy {
                 depth: DEFAULT_DEPTH_LIMIT,
                 objects: DEFAULT_OBJECT_LIMIT,
                 warnings: DEFAULT_WARNING_LIMIT,
+                #[cfg(feature = "work-count")]
+                work: None,
             }),
         }
     }
@@ -85,6 +90,8 @@ impl ResourcePolicy {
             options.decoded_limit,
             options.depth_limit.map(u64::from),
             options.object_limit,
+            #[cfg(feature = "work-count")]
+            options.work_limit,
         ]
         .contains(&Some(0))
             || options
@@ -99,6 +106,8 @@ impl ResourcePolicy {
                 depth: options.depth_limit.unwrap_or(DEFAULT_DEPTH_LIMIT),
                 objects: options.object_limit.unwrap_or(DEFAULT_OBJECT_LIMIT),
                 warnings: options.warning_limit.unwrap_or(DEFAULT_WARNING_LIMIT),
+                #[cfg(feature = "work-count")]
+                work: options.work_limit,
             }),
         })
     }
@@ -111,6 +120,12 @@ impl ResourcePolicy {
     /// Warnings kept per document.
     pub(crate) fn warning_limit(&self) -> u32 {
         self.limits.warnings
+    }
+
+    /// Work units an operation may take at most, beside its own limit.
+    #[cfg(feature = "work-count")]
+    pub(crate) fn work_limit(&self) -> u64 {
+        self.limits.work.unwrap_or(u64::MAX)
     }
 }
 
@@ -146,4 +161,8 @@ pub struct ResourcePolicyOptions {
     pub temporary_quota: Option<u64>,
     /// Warnings recorded per document; `None`: 1,000.
     pub warning_limit: Option<u32>,
+    /// Work units each operation with a work limit may take at most, beside that limit; `None`:
+    /// no more bound. For tests only; outside semver.
+    #[cfg(feature = "work-count")]
+    pub work_limit: Option<u64>,
 }

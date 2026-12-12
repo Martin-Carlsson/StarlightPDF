@@ -1,10 +1,12 @@
 //! Opens arbitrary bytes, saves the document as it is and with the options its first bytes pick,
-//! reopening and saving what that wrote, then splits it into a part per page and saves each part
-//! the same way. Those bytes may also pick doing so again after edits, and opening strictly.
+//! reopening and saving what that wrote, then splits it into a part per page and saves the first
+//! parts the same way. Those bytes may also pick doing so again after edits, and opening strictly.
 
 #![no_main]
 
 extern crate alloc;
+
+mod policy;
 
 use alloc::sync::Arc;
 
@@ -14,7 +16,7 @@ use starlightpdf::arrange::{InsertBlankPageOptions, SplitBy, SplitOptions};
 use starlightpdf::document::{Document, OpenOptions, Optimization, PageOptions, SaveOptions};
 use starlightpdf::drawing::DrawImageOptions;
 use starlightpdf::input::{BytesSourceOptions, Source};
-use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
+use starlightpdf::limits::ResourcePolicy;
 use starlightpdf::metadata::SetInfoDictionaryOptions;
 use starlightpdf::output::{MemorySinkOptions, Sink};
 use starlightpdf::rendering::ColorSpace;
@@ -27,6 +29,9 @@ const OPTIMIZATIONS: [(u8, Optimization); 4] = [
     (4, Optimization::ObjectStreams),
     (8, Optimization::SubsetFonts),
 ];
+
+/// The most parts split from a document that are saved: each more saves a page as the first did.
+const PARTS: usize = 2;
 
 /// An image drawn on an opened page.
 const IMAGE: &[u8] = include_bytes!("../../tests/corpus/render/image-grey-alpha.png");
@@ -66,8 +71,7 @@ fn chosen(picked: &[u8]) -> (SaveOptions, bool, bool) {
 fn open(bytes: Vec<u8>, strict: bool) -> Result<Document, PdfError> {
     let mut source = BytesSourceOptions::default();
     source.bytes = Arc::new(bytes);
-    let mut limits = ResourcePolicyOptions::default();
-    limits.decoded_limit = Some(1 << 20_u32);
+    let mut limits = policy::limits();
     limits.object_limit = Some(1 << 16_u32);
     let mut options = OpenOptions::default();
     options.strict = strict;
@@ -128,7 +132,8 @@ fn saves(document: &Document, options: &SaveOptions, strict: bool) {
     );
 }
 
-/// Saves `document`, then each part split from it a page apiece, reopening strictly if `strict`.
+/// Saves `document`, then the first [`PARTS`] parts split from it a page apiece, reopening strictly
+/// if `strict`.
 fn run(document: &Document, options: &SaveOptions, strict: bool) {
     saves(document, options, strict);
     let mut split = SplitOptions::default();
@@ -136,7 +141,10 @@ fn run(document: &Document, options: &SaveOptions, strict: bool) {
     split.count = 1;
     split.allow_loss = true;
     if let Ok(parts) = document.split(&split) {
-        while let Ok(Some(part)) = parts.next() {
+        for _ in 0..PARTS {
+            let Ok(Some(part)) = parts.next() else {
+                break;
+            };
             saves(&part, options, strict);
         }
     }

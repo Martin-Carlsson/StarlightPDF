@@ -5,11 +5,13 @@
 
 extern crate alloc;
 
+mod policy;
+
 use alloc::sync::Arc;
 
 use starlightpdf::document::{Document, OpenOptions};
 use starlightpdf::input::{BytesSourceOptions, Source};
-use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
+use starlightpdf::limits::ResourcePolicy;
 use starlightpdf::objects::StreamDataOptions;
 use starlightpdf::output::{MemorySinkOptions, Sink};
 
@@ -64,8 +66,7 @@ libfuzzer_sys::fuzz_target!(|data: &[u8]| {
     file.extend_from_slice(AFTER_DATA);
     let mut source = BytesSourceOptions::default();
     source.bytes = Arc::new(file);
-    let mut limits = ResourcePolicyOptions::default();
-    limits.decoded_limit = Some(1 << 20);
+    let limits = policy::limits();
     let mut options = StreamDataOptions::default();
     options.decode = true;
     options.id.number = 3;
