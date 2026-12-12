@@ -16,7 +16,7 @@ use std::sync::{Mutex, PoisonError, RwLock};
 use crate::compliance::Deviation;
 use crate::decryption::{self, Handler};
 use crate::input::{BytesSourceOptions, Reads, Source};
-use crate::limits::ResourcePolicy;
+use crate::limits::{Ledger, Policy, ResourcePolicy};
 use crate::object_stream::{self, Sequences};
 use crate::objects::{ObjectId, XrefEntry, XrefKind};
 use crate::overlay::{Data, Object};
@@ -959,10 +959,8 @@ struct Sections {
 pub(crate) struct Store {
     /// One more than the highest object number the cross-reference sections declare.
     declared: u64,
-    /// Bytes one stream may decode to.
+    /// Bytes one stream may decode to, as `policy` sets.
     decoded_limit: u64,
-    /// Nesting depth of arrays and dictionaries.
-    depth_limit: u32,
     /// Where the last page lookup kept stopped, whether the store was rebuilt then and the page
     /// tree root's generation and number, 0 where direct: each lookup would read every kid before
     /// again.
@@ -973,8 +971,8 @@ pub(crate) struct Store {
     endstream: Mutex<Option<(u64, Option<u64>)>>,
     /// The offset of the newest cross-reference section, read on demand unless `rebuilt`.
     newest: u64,
-    /// Objects allowed.
-    object_limit: u64,
+    /// Its limits, and the memory budget reads outside bounds are charged to.
+    policy: Policy,
     /// Entries rebuilt by scanning the file, sorted by object number.
     rebuilt: RwLock<Option<Vec<XrefEntry>>>,
     /// The entry looked up last, so reading it again needs no new lookup.
@@ -996,13 +994,8 @@ pub(crate) struct Store {
     unpacked: Mutex<VecDeque<Arc<Unpacked>>>,
     /// The header's version.
     version: Version,
-    /// Warnings kept.
-    warning_limit: u32,
     /// The deviations tolerated.
     warnings: Mutex<Warnings>,
-    /// Work units an operation may take at most, beside its own limit.
-    #[cfg(all(feature = "work-count", feature = "rendering"))]
-    work_limit: u64,
 }
 
 /// Deviations tolerated.
@@ -1091,15 +1084,19 @@ impl<'store> Objects<'store> {
         Ok(())
     }
 
-    /// Keeps a reader's strings and names within what an object may take, under bounds, so that
-    /// one fails while it grows.
+    /// Keeps a reader's strings and names within what an object may take, under bounds, else
+    /// within the room left in the memory budget, so that one fails while it grows.
     fn bound<I>(self, reader: &mut Reader<I>)
     where
         I: Input,
     {
-        if self.holds().is_some() {
-            let most = self.decoded_limit() >> 2_u32;
-            reader.set_keep_limit(usize::try_from(most).unwrap_or(usize::MAX));
+        match (self.holds(), self.bounds) {
+            (Some(_), _) => {
+                let most = self.decoded_limit() >> 2_u32;
+                reader.set_keep_limit(usize::try_from(most).unwrap_or(usize::MAX));
+            }
+            (None, None) => reader.set_budget(self.store.policy.free()),
+            (None, Some(_)) => {}
         }
     }
 
@@ -1286,8 +1283,8 @@ impl<'store> Objects<'store> {
     }
 
     /// Nesting depth of arrays and dictionaries.
-    pub(crate) const fn depth_limit(self) -> u32 {
-        self.store.depth_limit
+    pub(crate) fn depth_limit(self) -> u32 {
+        self.store.policy.depth_limit()
     }
 
     /// Whether the store is rebuilt, and where the last page lookup kept stopped, with the page
@@ -1340,7 +1337,9 @@ impl<'store> Objects<'store> {
             .warnings
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if warnings.kept.len() < usize::try_from(self.store.warning_limit).unwrap_or(usize::MAX) {
+        if warnings.kept.len()
+            < usize::try_from(self.store.policy.warning_limit()).unwrap_or(usize::MAX)
+        {
             warnings.kept.push(Deviation {
                 clause: format!("ISO 32000-2:2020, {clause}"),
                 message: String::from(message),
@@ -1768,14 +1767,18 @@ impl<'store> Objects<'store> {
             .cloned()
     }
 
-    /// Counts an object and `payload` more bytes of the object being read, under bounds.
-    fn hold(self, payload: usize) -> Result<(), PdfError> {
-        let Some(bounds) = self.holds() else {
-            return Ok(());
-        };
+    /// Counts an object and `payload` more bytes of the object being read, under bounds, else
+    /// in `ledger` outside them.
+    fn hold(self, ledger: &mut Ledger<'_>, payload: usize) -> Result<(), PdfError> {
         let bytes = u64::try_from(payload)
             .unwrap_or(u64::MAX)
             .saturating_add(OBJECT);
+        let Some(bounds) = self.holds() else {
+            return match self.bounds {
+                Some(_) => Ok(()),
+                None => ledger.hold(bytes, self.operation),
+            };
+        };
         let mut held = bounds.held.get();
         // Short only for the streams kept: they give way (7.5.7, 7.5.8).
         if held < bytes
@@ -2521,7 +2524,12 @@ impl<'store> Objects<'store> {
                 Some(found) => found.string(id, &bytes, self.operation),
                 None => Ok(bytes),
             };
-            let text = reader.write(depth, &mut strings)?;
+            let mut ledger = self.store.policy.ledger();
+            let text = reader.write(
+                depth,
+                &mut strings,
+                self.bounds.is_none().then_some(&mut ledger),
+            )?;
             match reader.next_token()? {
                 Some(Token::Keyword(Keyword::EndObj | Keyword::Stream)) => {}
                 Some(_) | None => {
@@ -2537,7 +2545,12 @@ impl<'store> Objects<'store> {
         }
         match self.entry(id.number)? {
             Some(entry) if entry.kind == XrefKind::Compressed && id.generation == 0 => {
-                self.packed(entry, id.number, None)?.write(depth, &mut Ok)
+                let mut ledger = self.store.policy.ledger();
+                self.packed(entry, id.number, None)?.write(
+                    depth,
+                    &mut Ok,
+                    self.bounds.is_none().then_some(&mut ledger),
+                )
             }
             Some(_) | None => Ok(String::from("null")),
         }
@@ -2607,8 +2620,14 @@ impl<'store> Objects<'store> {
         let mut reader = self.reader(at)?;
         reader.set_keep(true);
         let token = reader.item()?;
-        self.read(&mut reader, token, self.depth_limit(), &mut strings)
-            .map(Some)
+        self.read(
+            &mut reader,
+            token,
+            self.depth_limit(),
+            &mut strings,
+            &mut self.store.policy.ledger(),
+        )
+        .map(Some)
     }
 
     /// Object `id`, as [`Objects::owned`] reads it; a member of an object stream kept decodes on
@@ -2638,7 +2657,13 @@ impl<'store> Objects<'store> {
             };
             reader.set_keep(true);
             let token = reader.item()?;
-            let object = self.read(&mut reader, token, depth, &mut strings)?;
+            let object = self.read(
+                &mut reader,
+                token,
+                depth,
+                &mut strings,
+                &mut self.store.policy.ledger(),
+            )?;
             return Ok(match object {
                 Object::Dictionary(entries)
                     if reader.next_token()? == Some(Token::Keyword(Keyword::Stream)) =>
@@ -2680,7 +2705,13 @@ impl<'store> Objects<'store> {
                 let mut reader = self.packed(entry, id.number, resumes)?;
                 reader.set_keep(true);
                 let token = reader.item()?;
-                self.read(&mut reader, token, depth, &mut Ok)
+                self.read(
+                    &mut reader,
+                    token,
+                    depth,
+                    &mut Ok,
+                    &mut self.store.policy.ledger(),
+                )
             }
             Some(_) | None => Ok(Object::Null),
         }
@@ -2735,9 +2766,10 @@ impl<'store> Objects<'store> {
         let mut reader = self.reader(at)?;
         reader.set_keep(true);
         self.allow();
-        self.room(&mut reader);
+        let mut ledger = self.store.policy.ledger();
+        self.room(&mut reader, &ledger);
         let token = reader.item()?;
-        self.read(&mut reader, token, self.depth_limit(), &mut Ok)
+        self.read(&mut reader, token, self.depth_limit(), &mut Ok, &mut ledger)
     }
 
     /// These objects, reporting progress through `pace` as their reads take work.
@@ -2943,6 +2975,7 @@ impl<'store> Objects<'store> {
         token: Token,
         depth: u32,
         strings: &mut dyn FnMut(Vec<u8>) -> Result<Vec<u8>, PdfError>,
+        ledger: &mut Ledger<'_>,
     ) -> Result<Object, PdfError>
     where
         I: Input,
@@ -2952,19 +2985,19 @@ impl<'store> Objects<'store> {
                 .checked_sub(1)
                 .ok_or_else(|| PdfError::new(ErrorCode::LimitExceeded, self.operation))
         };
-        self.hold(0)?;
+        self.hold(ledger, 0)?;
         self.charge(reader)?;
         Ok(match token {
             Token::ArrayStart => {
                 let below = inner()?;
                 let mut items = Vec::new();
                 loop {
-                    self.room(reader);
+                    self.room(reader, ledger);
                     let item = reader.item()?;
                     if item == Token::ArrayEnd {
                         break Object::Array(items);
                     }
-                    items.push(self.read(reader, item, below, strings)?);
+                    items.push(self.read(reader, item, below, strings, ledger)?);
                 }
             }
             Token::DictionaryStart => {
@@ -2973,7 +3006,7 @@ impl<'store> Objects<'store> {
                 // A signature dictionary's `Contents` is not encrypted (7.6.2).
                 let mut stored = false;
                 loop {
-                    self.room(reader);
+                    self.room(reader, ledger);
                     match reader.item()? {
                         Token::DictionaryEnd => {
                             if stored && !signature(&entries) {
@@ -2988,14 +3021,14 @@ impl<'store> Objects<'store> {
                             break Object::Dictionary(last_values(entries));
                         }
                         Token::Name(key) => {
-                            self.hold(key.len())?;
-                            self.room(reader);
+                            self.hold(ledger, key.len())?;
+                            self.room(reader, ledger);
                             let item = reader.item()?;
                             let value = if key == b"Contents" && matches!(item, Token::String(_)) {
                                 stored = true;
-                                self.read(reader, item, below, &mut Ok)?
+                                self.read(reader, item, below, &mut Ok, ledger)?
                             } else {
-                                self.read(reader, item, below, strings)?
+                                self.read(reader, item, below, strings, ledger)?
                             };
                             entries.push((key, value));
                         }
@@ -3015,13 +3048,13 @@ impl<'store> Objects<'store> {
             Token::Keyword(Keyword::Null) => Object::Null,
             Token::Keyword(Keyword::True) => Object::Boolean(true),
             Token::Name(name) => {
-                self.hold(name.len())?;
+                self.hold(ledger, name.len())?;
                 Object::Name(name)
             }
             Token::Real(value) => Object::Real(value),
             Token::Reference(id) => Object::Reference(id),
             Token::String(bytes) => {
-                self.hold(bytes.len())?;
+                self.hold(ledger, bytes.len())?;
                 Object::String(strings(bytes)?)
             }
             Token::ArrayEnd
@@ -3141,7 +3174,7 @@ impl<'store> Objects<'store> {
             )?;
             *held = true;
         }
-        let mut found = repair::scan(objects, self.store.object_limit)?;
+        let mut found = repair::scan(objects, self.store.policy.object_limit())?;
         let entries = repair::newest(found.take_entries());
         self.store
             .set_rebuilt(objects.with_members(&entries, found.streams())?);
@@ -3198,22 +3231,27 @@ impl<'store> Objects<'store> {
     }
 
     /// Keeps a reader's next string or name within the room left for the object being read, under
-    /// bounds, so that it fails while it grows.
-    fn room<I>(self, reader: &mut Reader<I>)
+    /// bounds, else in the memory budget beside what `ledger` holds, so that it fails while it
+    /// grows.
+    fn room<I>(self, reader: &mut Reader<I>, ledger: &Ledger<'_>)
     where
         I: Input,
     {
-        if let Some(bounds) = self.holds() {
-            // Counting what the object streams kept would free: `hold` has them give way.
-            let more = bounds
-                .freeable(self.decoded_limit(), || self.unpacked_total())
-                .map_or(0, |found| found.0);
-            let left = bounds
-                .held
-                .get()
-                .saturating_add(more)
-                .saturating_sub(OBJECT);
-            reader.set_keep_limit(usize::try_from(left).unwrap_or(usize::MAX));
+        match (self.holds(), self.bounds) {
+            (_, None) => reader.set_budget(ledger.room()),
+            (Some(bounds), Some(_)) => {
+                // Counting what the object streams kept would free: `hold` has them give way.
+                let more = bounds
+                    .freeable(self.decoded_limit(), || self.unpacked_total())
+                    .map_or(0, |found| found.0);
+                let left = bounds
+                    .held
+                    .get()
+                    .saturating_add(more)
+                    .saturating_sub(OBJECT);
+                reader.set_keep_limit(usize::try_from(left).unwrap_or(usize::MAX));
+            }
+            (None, Some(_)) => {}
         }
     }
 
@@ -3296,8 +3334,14 @@ impl<'store> Objects<'store> {
         self.bound(&mut reader);
         reader.set_keep(true);
         let token = reader.item()?;
-        self.read(&mut reader, token, self.depth_limit(), &mut Ok)
-            .map(Some)
+        self.read(
+            &mut reader,
+            token,
+            self.depth_limit(),
+            &mut Ok,
+            &mut self.store.policy.ledger(),
+        )
+        .map(Some)
     }
 
     /// Sets the bytes free beside what the operation holds, where it is bounded.
@@ -3328,7 +3372,7 @@ impl<'store> Objects<'store> {
     /// past the policy's objects, whatever a trailer's `Size` declares (ISO 32000-2:2020, 7.5.5).
     pub(crate) fn slots(self, next: u32) -> Result<usize, PdfError> {
         let limit = || PdfError::new(ErrorCode::LimitExceeded, self.operation);
-        if u64::from(next) > self.store.object_limit.saturating_add(1) {
+        if u64::from(next) > self.store.policy.object_limit().saturating_add(1) {
             return Err(limit());
         }
         usize::try_from(next).map_err(|_error| limit())
@@ -3562,7 +3606,8 @@ impl<'store> Objects<'store> {
     ) -> Result<Vec<XrefEntry>, PdfError> {
         let left = self
             .store
-            .object_limit
+            .policy
+            .object_limit()
             .saturating_sub(u64::try_from(entries.len()).unwrap_or(u64::MAX));
         let newest: Vec<(u64, ObjectId)> = streams
             .iter()
@@ -3613,8 +3658,8 @@ impl<'store> Objects<'store> {
 
     /// Work units an operation may take at most, beside its own limit.
     #[cfg(all(feature = "work-count", feature = "rendering"))]
-    pub(crate) const fn work_limit(self) -> u64 {
-        self.store.work_limit
+    pub(crate) fn work_limit(self) -> u64 {
+        self.store.policy.work_limit()
     }
 }
 
@@ -3641,7 +3686,7 @@ impl Meter<'_> {
 impl Store {
     /// Fails with [`ErrorCode::LimitExceeded`] when more than the policy's objects are in use.
     fn count(&self, declared: u64) -> Result<(), PdfError> {
-        let limit = self.object_limit;
+        let limit = self.policy.object_limit();
         let rebuilt = self
             .rebuilt
             .read()
@@ -3665,16 +3710,15 @@ impl Store {
         policy: Option<&ResourcePolicy>,
         version: Version,
     ) -> Result<Self, PdfError> {
-        let limits = policy.map_or_else(ResourcePolicy::defaults, Clone::clone);
+        let limits = Policy::new(policy);
         Ok(Self {
             declared: 0,
             decoded_limit: limits.decoded_limit(),
-            depth_limit: limits.depth_limit(),
             descent: Mutex::default(),
             dictionary: Mutex::default(),
             endstream: Mutex::default(),
             newest: 0,
-            object_limit: limits.object_limit(),
+            policy: limits,
             rebuilt: RwLock::new(Some(Vec::new())),
             recent: Mutex::default(),
             repairing: Mutex::default(),
@@ -3687,10 +3731,7 @@ impl Store {
             trailer: None,
             unpacked: Mutex::default(),
             version,
-            warning_limit: limits.warning_limit(),
             warnings: Mutex::default(),
-            #[cfg(all(feature = "work-count", feature = "rendering"))]
-            work_limit: limits.work_limit(),
         })
     }
 
@@ -3788,16 +3829,15 @@ impl Store {
         strict: bool,
         password: &str,
     ) -> Result<Self, PdfError> {
-        let limits = policy.map_or_else(ResourcePolicy::defaults, Clone::clone);
+        let limits = Policy::new(policy);
         let mut store = Self {
             declared: 0,
             decoded_limit: limits.decoded_limit(),
-            depth_limit: limits.depth_limit(),
             descent: Mutex::default(),
             dictionary: Mutex::default(),
             endstream: Mutex::default(),
             newest: 0,
-            object_limit: limits.object_limit(),
+            policy: limits,
             rebuilt: RwLock::default(),
             recent: Mutex::default(),
             repairing: Mutex::default(),
@@ -3808,10 +3848,7 @@ impl Store {
             trailer: None,
             unpacked: Mutex::default(),
             version: Version::default(),
-            warning_limit: limits.warning_limit(),
             warnings: Mutex::default(),
-            #[cfg(all(feature = "work-count", feature = "rendering"))]
-            work_limit: limits.work_limit(),
         };
         store.version = store.header()?;
         let counted = store
@@ -3833,7 +3870,7 @@ impl Store {
     /// (ISO 32000-2:2020, 7.5.4 and 7.5.5).
     fn rebuild(&mut self, at_startxref: bool, password: &str) -> Result<(), PdfError> {
         self.declared = 0;
-        let mut found = repair::scan(self.objects(OPEN), self.object_limit)?;
+        let mut found = repair::scan(self.objects(OPEN), self.policy.object_limit())?;
         let entries = repair::newest(found.take_entries());
         self.trailer = repair::trailer(self.objects(OPEN).through(&entries), found.trailers())?;
         self.security = self

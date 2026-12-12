@@ -5,6 +5,7 @@ use core::ops::Range;
 use core::str::from_utf8;
 
 use crate::input::Reads;
+use crate::limits::Ledger;
 use crate::objects::ObjectId;
 use crate::stream::Feeder;
 use crate::{ErrorCode, PdfError};
@@ -178,6 +179,9 @@ enum Long {
 pub(crate) struct Reader<I> {
     /// The offset where the token read last starts.
     begun: u64,
+    /// Whether the keep limit is the room left in the memory budget, past which is
+    /// [`ErrorCode::BudgetExceeded`].
+    budget: bool,
     /// Whether content is read, whose damaged tokens are [`Keyword::Other`].
     content: bool,
     /// The bytes of `window` read.
@@ -399,6 +403,24 @@ where
         self.position = self.position.saturating_add(1);
     }
 
+    /// Holds in `ledger`, where given, what `out` holds past the `text` bytes held, which become
+    /// what it holds, and keeps strings and names within the room then left.
+    fn charge_text(
+        &mut self,
+        ledger: Option<&mut Ledger<'_>>,
+        out: &String,
+        text: &mut usize,
+    ) -> Result<(), PdfError> {
+        let Some(found) = ledger else {
+            return Ok(());
+        };
+        let more = out.capacity().saturating_sub(*text);
+        *text = out.capacity();
+        found.hold(u64::try_from(more).unwrap_or(u64::MAX), self.operation)?;
+        self.set_budget(found.room());
+        Ok(())
+    }
+
     /// The value starting with `token`; a container is skipped when `skip`, nesting at most
     /// `depth_limit` deep.
     pub(crate) fn complete(
@@ -481,7 +503,7 @@ where
         if length <= self.keep_limit {
             Ok(())
         } else if self.long == Long::Fails {
-            Err(PdfError::new(ErrorCode::LimitExceeded, self.operation))
+            Err(self.past_limit())
         } else {
             self.keep = false;
             self.long = Long::Dropped;
@@ -495,7 +517,7 @@ where
         if length <= self.keep_limit {
             Ok(())
         } else {
-            Err(PdfError::new(ErrorCode::LimitExceeded, self.operation))
+            Err(self.past_limit())
         }
     }
 
@@ -773,6 +795,7 @@ where
     pub(crate) const fn new(input: I, position: u64, operation: &'static str) -> Self {
         Self {
             begun: position,
+            budget: false,
             content: false,
             filled: 0,
             input,
@@ -830,6 +853,16 @@ where
             _ => self.regular(byte),
         }
         .map(Some)
+    }
+
+    /// The error of a string or name past the keep limit.
+    fn past_limit(&self) -> PdfError {
+        let code = if self.budget {
+            ErrorCode::BudgetExceeded
+        } else {
+            ErrorCode::LimitExceeded
+        };
+        PdfError::new(code, self.operation)
     }
 
     /// The next byte, without moving past it.
@@ -969,10 +1002,30 @@ where
         self.word.1 = count;
     }
 
+    /// Takes from `ledger`, where given, what writing `token` holds if a string: its bytes,
+    /// decrypted, and its text, at most twice as long; its bytes.
+    fn room_for(&self, ledger: Option<&mut Ledger<'_>>, token: &Token) -> Result<u64, PdfError> {
+        let Token::String(ref bytes) = *token else {
+            return Ok(0);
+        };
+        let length = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        if let Some(found) = ledger {
+            found.need(length.saturating_mul(4).saturating_add(2), self.operation)?;
+        }
+        Ok(length)
+    }
+
     /// Moves to `position`; only forward over decoded stream data.
     pub(crate) fn seek(&mut self, position: u64) {
         self.position = position;
         self.pushed = [None, None];
+    }
+
+    /// Keeps at most `room` bytes of a string or name, the room left in the memory budget; a
+    /// longer one is [`ErrorCode::BudgetExceeded`] unless dropped.
+    pub(crate) fn set_budget(&mut self, room: u64) {
+        self.keep_limit = usize::try_from(room).unwrap_or(usize::MAX);
+        self.budget = true;
     }
 
     /// Reads a content stream from now on: a stray `)`, `>`, `{` or `}`, a run too long and a
@@ -1241,11 +1294,13 @@ where
     }
 
     /// The next value in canonical syntax, its strings through `strings` but a signature
-    /// dictionary's `Contents` (ISO 32000-2:2020, 7.6.2); nesting at most `depth_limit` deep.
+    /// dictionary's `Contents` (ISO 32000-2:2020, 7.6.2); nesting at most `depth_limit` deep; what
+    /// it holds charged to `ledger`, where given.
     pub(crate) fn write(
         &mut self,
         depth_limit: u32,
         strings: &mut dyn FnMut(Vec<u8>) -> Result<Vec<u8>, PdfError>,
+        mut ledger: Option<&mut Ledger<'_>>,
     ) -> Result<String, PdfError> {
         let limit = usize::try_from(depth_limit).unwrap_or(usize::MAX);
         self.keep = true;
@@ -1253,8 +1308,12 @@ where
         let mut frames = Vec::new();
         let mut dictionaries: Vec<Signed> = Vec::new();
         let mut open = true;
+        // The bytes of `out` held.
+        let mut text = 0;
         loop {
+            self.charge_text(ledger.as_deref_mut(), &out, &mut text)?;
             let token = self.item()?;
+            let string = self.room_for(ledger.as_deref_mut(), &token)?;
             let top = frames.last().copied();
             if !open && token != Token::ArrayEnd {
                 out.push(' ');
@@ -1288,6 +1347,10 @@ where
                 let closed = (top == Some(Frame::Value)).then(|| frames.pop());
                 let owner = dictionaries.last_mut().filter(|_| closed.is_some());
                 let Some(item) = Signed::value(owner, token, &mut out) else {
+                    // Kept until its dictionary ends.
+                    if let Some(found) = ledger.as_deref_mut() {
+                        found.hold(string, self.operation)?;
+                    }
                     continue;
                 };
                 match item {
@@ -1335,6 +1398,7 @@ where
                 }
             }
             if frames.is_empty() {
+                self.charge_text(ledger.as_deref_mut(), &out, &mut text)?;
                 return Ok(out);
             }
         }
