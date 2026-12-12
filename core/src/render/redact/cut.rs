@@ -77,58 +77,6 @@ pub(super) struct Outline {
     subpaths: Vec<Subpath>,
 }
 
-/// A stroke's subpath after a cut.
-struct Piece {
-    /// What it draws, and whether each continues a curve.
-    drawn: Vec<(Drawn, bool)>,
-    /// The length along the subpath it was cut from where it starts.
-    length: Fixed,
-    /// Where it starts.
-    start: Point,
-}
-
-/// A point of a path, in default user space and as given.
-#[derive(Clone, Copy)]
-struct Place {
-    /// In default user space.
-    page: Point,
-    /// In the user space it was given in.
-    user: Point,
-}
-
-/// A segment of a path, from the point before.
-#[derive(Clone, Copy)]
-enum Step {
-    /// A curve by two control points to the last.
-    Curve([Place; 3]),
-    /// A line.
-    Line(Place),
-}
-
-/// A subpath.
-struct Subpath {
-    /// It is closed.
-    closed: bool,
-    /// Where it starts.
-    start: Place,
-    /// Its segments.
-    steps: Vec<Step>,
-}
-
-/// Walks a subpath through the areas.
-struct Walker<'areas> {
-    /// The one it is in, while in one.
-    area: usize,
-    /// The areas: convex and counterclockwise.
-    areas: &'areas [Vec<Point>],
-    /// It is in one.
-    inside: bool,
-    /// What it met.
-    items: Vec<Item>,
-    /// The length so far.
-    length: Fixed,
-}
-
 impl Outline {
     /// Adds the path construction operator `name` with `operands`, given under `matrix` (8.5.2).
     pub(super) fn add(
@@ -231,6 +179,34 @@ impl Outline {
     }
 }
 
+/// A stroke's subpath after a cut.
+struct Piece {
+    /// What it draws, and whether each continues a curve.
+    drawn: Vec<(Drawn, bool)>,
+    /// The length along the subpath it was cut from where it starts.
+    length: Fixed,
+    /// Where it starts.
+    start: Point,
+}
+
+/// A point of a path, in default user space and as given.
+#[derive(Clone, Copy)]
+struct Place {
+    /// In default user space.
+    page: Point,
+    /// In the user space it was given in.
+    user: Point,
+}
+
+/// A segment of a path, from the point before.
+#[derive(Clone, Copy)]
+enum Step {
+    /// A curve by two control points to the last.
+    Curve([Place; 3]),
+    /// A line.
+    Line(Place),
+}
+
 impl Step {
     /// Where it ends.
     const fn end(self) -> Place {
@@ -248,11 +224,35 @@ impl Step {
     }
 }
 
+/// A subpath.
+struct Subpath {
+    /// It is closed.
+    closed: bool,
+    /// Where it starts.
+    start: Place,
+    /// Its segments.
+    steps: Vec<Step>,
+}
+
 impl Subpath {
     /// Where it ends.
     fn end(&self) -> Place {
         self.steps.last().map_or(self.start, |step| step.end())
     }
+}
+
+/// Walks a subpath through the areas.
+struct Walker<'areas> {
+    /// The one it is in, while in one.
+    area: usize,
+    /// The areas: convex and counterclockwise.
+    areas: &'areas [Vec<Point>],
+    /// It is in one.
+    inside: bool,
+    /// What it met.
+    items: Vec<Item>,
+    /// The length so far.
+    length: Fixed,
 }
 
 impl Walker<'_> {
@@ -569,6 +569,33 @@ fn chorded(
     Ok(())
 }
 
+/// Whether a cell of `columns` by `rows` lies outside every range of `blocked`, by columns then
+/// rows: one does where one does in the first column or a column just past a range.
+fn clear(job: &Job<'_>, (columns, rows): Cells, blocked: &[Cells]) -> Result<bool, PdfError> {
+    let starts =
+        iter::once(columns.0).chain(blocked.iter().map(|found| found.0.1.saturating_add(1)));
+    for column in starts.filter(|column| *column <= columns.1) {
+        job.spend(u64::try_from(blocked.len()).unwrap_or(u64::MAX))?;
+        let mut spans: Vec<(i64, i64)> = blocked
+            .iter()
+            .filter(|found| found.0.0 <= column && column <= found.0.1)
+            .map(|found| found.1)
+            .collect();
+        spans.sort_unstable();
+        let mut row = rows.0;
+        for (from, to) in spans {
+            if from > row {
+                break;
+            }
+            row = row.max(to.saturating_add(1));
+        }
+        if row <= rows.1 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The fraction of the way from `start` to `end`, signed distances from a side, where it is
 /// crossed: 0 to 1.
 fn crossing(start: i128, end: i128) -> Fixed {
@@ -630,11 +657,88 @@ fn excluded(out: &mut String, areas: &[Vec<Point>], inverse: &Matrix) {
     }
 }
 
-/// Whether `matrix` maps upright rectangles to upright rectangles.
-pub(super) fn upright(matrix: &Matrix) -> bool {
-    let [aa, bb, cc, dd, _, _] = matrix.terms;
-    let none = Fixed::default();
-    (bb == none && cc == none) || (aa == none && dd == none)
+/// Whether what a cell of the tiling pattern `pattern`, as `found` selected it, paints may show
+/// only under `marks`: no whole cell lies within `area`, a box of default user space it surely
+/// paints, clear of the box of each mark's area; none where the pattern space is turned or
+/// nothing is known (8.7.3.1).
+fn hidden(
+    job: &Job<'_>,
+    (found, pattern): (&Patterned, &Resolved),
+    (marks, area): (&[Mark], Option<[Fixed; 4]>),
+) -> Result<bool, PdfError> {
+    let Some(painted) = area else {
+        return Ok(true);
+    };
+    let owner = pattern.value();
+    let base = found
+        .parent
+        .as_ref()
+        .map_or_else(Matrix::identity, |parent| parent.matrix);
+    let matrix = data::matrix(job, owner, b"Matrix")?.then(&base);
+    // A pattern that cannot be drawn paints nothing.
+    let Some(inverse) = matrix.inverse() else {
+        return Ok(false);
+    };
+    // Turned, the box of `area` in pattern space holds cells it does not paint.
+    if !upright(&matrix) {
+        return Ok(true);
+    }
+    let step = |key: &[u8]| -> Result<Option<Fixed>, PdfError> {
+        let given = Fixed::from_object(data::entry(job, owner, key)?.value());
+        Ok(given
+            .map(|value| value.max(Fixed::default().minus(value)))
+            .filter(|value| *value != Fixed::default()))
+    };
+    let bounds = match data::numbers::<4>(job, owner, b"BBox") {
+        Err(error) if error.code() == ErrorCode::Malformed => None,
+        other => other?,
+    };
+    let (Some(across), Some(up), Some([one, two, three, four])) =
+        (step(b"XStep")?, step(b"YStep")?, bounds)
+    else {
+        return Ok(true);
+    };
+    let (cell_across, cell_up) = (
+        (one.min(three), one.max(three)),
+        (two.min(four), two.max(four)),
+    );
+    // Cell `n` spans `start + n * step` to `end + n * step`.
+    let ceiling = |value: Fixed| Fixed::default().minus(value).floor().saturating_neg();
+    let inside = |(low, high): (Fixed, Fixed), (start, end): (Fixed, Fixed), period: Fixed| {
+        let first = ceiling(low.minus(start).over(period)?);
+        let last = high.minus(end).over(period)?.floor();
+        (first <= last).then_some((first, last))
+    };
+    let [left, bottom, right, top] = inverse.extent(painted);
+    let (Some(columns), Some(rows)) = (
+        inside((left, right), cell_across, across),
+        inside((bottom, top), cell_up, up),
+    ) else {
+        return Ok(true);
+    };
+    let met = |(low, high): (Fixed, Fixed), (start, end): (Fixed, Fixed), period: Fixed| {
+        let first = ceiling(low.minus(end).over(period)?);
+        let last = high.minus(start).over(period)?.floor();
+        Some((first, last))
+    };
+    let mut blocked = Vec::new();
+    for polygon in marks.iter().flat_map(|mark| &mark.areas) {
+        job.spend(1)?;
+        let Some(boxed) = marks::extent(polygon) else {
+            continue;
+        };
+        let [low_across, low_up, high_across, high_up] = inverse.extent(boxed);
+        // Where it cannot be told, every cell.
+        let span = |given: Option<(i64, i64)>, (first, last): (i64, i64)| {
+            given.map_or((first, last), |(from, to)| (from.max(first), to.min(last)))
+        };
+        let (from, to) = span(met((low_across, high_across), cell_across, across), columns);
+        let (below, above) = span(met((low_up, high_up), cell_up, up), rows);
+        if from <= to && below <= above {
+            blocked.push(((from, to), (below, above)));
+        }
+    }
+    Ok(!clear(job, (columns, rows), &blocked)?)
 }
 
 /// Whether `point` is inside `area`, not on its edge.
@@ -790,6 +894,33 @@ fn polygon(out: &mut String, corners: &[Point]) {
     out.push_str(" h");
 }
 
+/// Fails [`crate::ErrorCode::Unsupported`] where `shown` is a Type 3 font whose glyph procedure
+/// `selector` shows text or images, which removing its glyph would leave in the font (9.6.4).
+pub(super) fn procedure(
+    run: &mut Run<'_, '_>,
+    shown: &Font,
+    selector: u32,
+) -> Result<(), PdfError> {
+    let Some(procedures) = shown.procedures() else {
+        return Ok(());
+    };
+    let Some(id) = procedures.stream(selector) else {
+        return Ok(());
+    };
+    let job = run.job;
+    let found = data::resolved(job, Object::Reference(id))?;
+    let scope = procedures.resources().map_or_else(
+        || Rc::clone(&run.scope),
+        |resources| Rc::new(Scope::new(resources.clone())),
+    );
+    if matches!(*found.value(), Object::Stream(..))
+        && streamed(run, &found, &scope, 0, &mut BTreeSet::new())?
+    {
+        return Err(job.unsupported());
+    }
+    Ok(())
+}
+
 /// `sh` of the shading `key`, clipped out of the areas of `marks` that meet `clip`, none being
 /// anywhere (8.7.4.2).
 pub(super) fn shading(
@@ -836,33 +967,6 @@ fn shared(areas: &[Vec<Point>], first: usize, second: usize) -> Option<Point> {
         .or_else(|| kept.first().copied())
 }
 
-/// Fails [`crate::ErrorCode::Unsupported`] where `shown` is a Type 3 font whose glyph procedure
-/// `selector` shows text or images, which removing its glyph would leave in the font (9.6.4).
-pub(super) fn procedure(
-    run: &mut Run<'_, '_>,
-    shown: &Font,
-    selector: u32,
-) -> Result<(), PdfError> {
-    let Some(procedures) = shown.procedures() else {
-        return Ok(());
-    };
-    let Some(id) = procedures.stream(selector) else {
-        return Ok(());
-    };
-    let job = run.job;
-    let found = data::resolved(job, Object::Reference(id))?;
-    let scope = procedures.resources().map_or_else(
-        || Rc::clone(&run.scope),
-        |resources| Rc::new(Scope::new(resources.clone())),
-    );
-    if matches!(*found.value(), Object::Stream(..))
-        && streamed(run, &found, &scope, 0, &mut BTreeSet::new())?
-    {
-        return Err(job.unsupported());
-    }
-    Ok(())
-}
-
 /// Whether content that `found`, a resource, runs shows text, images or meshes, it `depth` deep,
 /// through `scope` where it has no resources of its own; damaged content may. Each stream with its
 /// own is read once, its object in `seen` (8.7.3.1, 8.7.4.5.5, 8.10.1, 11.6.5.2).
@@ -899,6 +1003,51 @@ fn shows(
         }
     }
     Ok(false)
+}
+
+/// Each side of `polygon`: a corner and the next.
+fn sides(polygon: &[Point]) -> impl Iterator<Item = (Point, Point)> {
+    polygon
+        .iter()
+        .copied()
+        .zip(polygon.iter().skip(1).chain(polygon.first()).copied())
+}
+
+/// Pieces `index` to `next` of `count` of `curve`, whose points are `corners`, as their own four
+/// points: the exact part of it (8.5.2.2).
+fn split(corners: [Point; 4], curve: &Curve, (index, next): (i64, i64), count: i64) -> [Point; 4] {
+    let part = |at: i64| {
+        if at >= count {
+            return ONE;
+        }
+        let found = quotient(i128::from(at) << 32_u32, i128::from(count)).unwrap_or_default();
+        Fixed::from_bits(saturated(found))
+    };
+    let (from, to) = (part(index), part(next));
+    let (start, finish) = (curve.step(index, count), curve.step(next, count));
+    let [zero, one, two, three] = corners;
+    let [first, second, third] = [between(zero, one), between(one, two), between(two, three)];
+    // A third of the direction at a part, as a quadratic of the control polygon's sides.
+    let slope = |at: Fixed| along(along(first, second, at), along(second, third, at), at);
+    let scaled = |vector: Point, by: Fixed| Point {
+        across: vector.across.times(by),
+        down: vector.down.times(by),
+    };
+    let span = to.minus(from);
+    let leaving = scaled(slope(from), span);
+    let arriving = scaled(slope(to), span);
+    [
+        start,
+        Point {
+            across: start.across.plus(leaving.across),
+            down: start.down.plus(leaving.down),
+        },
+        Point {
+            across: finish.across.minus(arriving.across),
+            down: finish.down.minus(arriving.down),
+        },
+        finish,
+    ]
 }
 
 /// Whether `stream`, run `depth` deep through `scope`, shows text, images or meshes, as [`shows`].
@@ -951,162 +1100,6 @@ fn streamed(
         })
     })?;
     Ok(shown)
-}
-
-/// Whether what a cell of the tiling pattern `pattern`, as `found` selected it, paints may show
-/// only under `marks`: no whole cell lies within `area`, a box of default user space it surely
-/// paints, clear of the box of each mark's area; none where the pattern space is turned or
-/// nothing is known (8.7.3.1).
-fn hidden(
-    job: &Job<'_>,
-    (found, pattern): (&Patterned, &Resolved),
-    (marks, area): (&[Mark], Option<[Fixed; 4]>),
-) -> Result<bool, PdfError> {
-    let Some(painted) = area else {
-        return Ok(true);
-    };
-    let owner = pattern.value();
-    let base = found
-        .parent
-        .as_ref()
-        .map_or_else(Matrix::identity, |parent| parent.matrix);
-    let matrix = data::matrix(job, owner, b"Matrix")?.then(&base);
-    // A pattern that cannot be drawn paints nothing.
-    let Some(inverse) = matrix.inverse() else {
-        return Ok(false);
-    };
-    // Turned, the box of `area` in pattern space holds cells it does not paint.
-    if !upright(&matrix) {
-        return Ok(true);
-    }
-    let step = |key: &[u8]| -> Result<Option<Fixed>, PdfError> {
-        let given = Fixed::from_object(data::entry(job, owner, key)?.value());
-        Ok(given
-            .map(|value| value.max(Fixed::default().minus(value)))
-            .filter(|value| *value != Fixed::default()))
-    };
-    let bounds = match data::numbers::<4>(job, owner, b"BBox") {
-        Err(error) if error.code() == ErrorCode::Malformed => None,
-        other => other?,
-    };
-    let (Some(across), Some(up), Some([one, two, three, four])) =
-        (step(b"XStep")?, step(b"YStep")?, bounds)
-    else {
-        return Ok(true);
-    };
-    let (cell_across, cell_up) = (
-        (one.min(three), one.max(three)),
-        (two.min(four), two.max(four)),
-    );
-    // Cell `n` spans `start + n * step` to `end + n * step`.
-    let ceiling = |value: Fixed| Fixed::default().minus(value).floor().saturating_neg();
-    let inside = |(low, high): (Fixed, Fixed), (start, end): (Fixed, Fixed), period: Fixed| {
-        let first = ceiling(low.minus(start).over(period)?);
-        let last = high.minus(end).over(period)?.floor();
-        (first <= last).then_some((first, last))
-    };
-    let [left, bottom, right, top] = inverse.extent(painted);
-    let (Some(columns), Some(rows)) = (
-        inside((left, right), cell_across, across),
-        inside((bottom, top), cell_up, up),
-    ) else {
-        return Ok(true);
-    };
-    let met = |(low, high): (Fixed, Fixed), (start, end): (Fixed, Fixed), period: Fixed| {
-        let first = ceiling(low.minus(end).over(period)?);
-        let last = high.minus(start).over(period)?.floor();
-        Some((first, last))
-    };
-    let mut blocked = Vec::new();
-    for polygon in marks.iter().flat_map(|mark| &mark.areas) {
-        job.spend(1)?;
-        let Some(boxed) = marks::extent(polygon) else {
-            continue;
-        };
-        let [low_across, low_up, high_across, high_up] = inverse.extent(boxed);
-        // Where it cannot be told, every cell.
-        let span = |given: Option<(i64, i64)>, (first, last): (i64, i64)| {
-            given.map_or((first, last), |(from, to)| (from.max(first), to.min(last)))
-        };
-        let (from, to) = span(met((low_across, high_across), cell_across, across), columns);
-        let (below, above) = span(met((low_up, high_up), cell_up, up), rows);
-        if from <= to && below <= above {
-            blocked.push(((from, to), (below, above)));
-        }
-    }
-    Ok(!clear(job, (columns, rows), &blocked)?)
-}
-
-/// Whether a cell of `columns` by `rows` lies outside every range of `blocked`, by columns then
-/// rows: one does where one does in the first column or a column just past a range.
-fn clear(job: &Job<'_>, (columns, rows): Cells, blocked: &[Cells]) -> Result<bool, PdfError> {
-    let starts =
-        iter::once(columns.0).chain(blocked.iter().map(|found| found.0.1.saturating_add(1)));
-    for column in starts.filter(|column| *column <= columns.1) {
-        job.spend(u64::try_from(blocked.len()).unwrap_or(u64::MAX))?;
-        let mut spans: Vec<(i64, i64)> = blocked
-            .iter()
-            .filter(|found| found.0.0 <= column && column <= found.0.1)
-            .map(|found| found.1)
-            .collect();
-        spans.sort_unstable();
-        let mut row = rows.0;
-        for (from, to) in spans {
-            if from > row {
-                break;
-            }
-            row = row.max(to.saturating_add(1));
-        }
-        if row <= rows.1 {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-/// Each side of `polygon`: a corner and the next.
-fn sides(polygon: &[Point]) -> impl Iterator<Item = (Point, Point)> {
-    polygon
-        .iter()
-        .copied()
-        .zip(polygon.iter().skip(1).chain(polygon.first()).copied())
-}
-
-/// Pieces `index` to `next` of `count` of `curve`, whose points are `corners`, as their own four
-/// points: the exact part of it (8.5.2.2).
-fn split(corners: [Point; 4], curve: &Curve, (index, next): (i64, i64), count: i64) -> [Point; 4] {
-    let part = |at: i64| {
-        if at >= count {
-            return ONE;
-        }
-        let found = quotient(i128::from(at) << 32_u32, i128::from(count)).unwrap_or_default();
-        Fixed::from_bits(saturated(found))
-    };
-    let (from, to) = (part(index), part(next));
-    let (start, finish) = (curve.step(index, count), curve.step(next, count));
-    let [zero, one, two, three] = corners;
-    let [first, second, third] = [between(zero, one), between(one, two), between(two, three)];
-    // A third of the direction at a part, as a quadratic of the control polygon's sides.
-    let slope = |at: Fixed| along(along(first, second, at), along(second, third, at), at);
-    let scaled = |vector: Point, by: Fixed| Point {
-        across: vector.across.times(by),
-        down: vector.down.times(by),
-    };
-    let span = to.minus(from);
-    let leaving = scaled(slope(from), span);
-    let arriving = scaled(slope(to), span);
-    [
-        start,
-        Point {
-            across: start.across.plus(leaving.across),
-            down: start.down.plus(leaving.down),
-        },
-        Point {
-            across: finish.across.minus(arriving.across),
-            down: finish.down.minus(arriving.down),
-        },
-        finish,
-    ]
 }
 
 /// Appends `subpaths` stroked in `style`, those cut as pieces (8.5.3.2): at once, but those
@@ -1186,6 +1179,13 @@ fn unentered(out: &mut String, subpath: &Subpath, items: &[Item], closing: bool)
     if subpath.closed {
         out.push_str(" h");
     }
+}
+
+/// Whether `matrix` maps upright rectangles to upright rectangles.
+pub(super) fn upright(matrix: &Matrix) -> bool {
+    let [aa, bb, cc, dd, _, _] = matrix.terms;
+    let none = Fixed::default();
+    (bb == none && cc == none) || (aa == none && dd == none)
 }
 
 /// What walking `subpath`, and back to its start when `closing`, meets of `areas`.

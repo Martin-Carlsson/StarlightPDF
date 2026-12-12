@@ -21,6 +21,16 @@ const TEST_WORK: u64 = 8;
 /// An area of [`Marks`]: its box, its mark and its place there.
 type Entry = ([Fixed; 4], usize, usize);
 
+/// A redaction mark.
+pub(super) struct Mark {
+    /// Its areas in default user space: convex polygons, counterclockwise.
+    pub areas: Vec<Vec<Point>>,
+    /// `IC`; empty leaves the area empty.
+    pub color: Vec<Fixed>,
+    /// `RO` and the lower-left corner of `Rect`, where it is drawn instead of `IC`.
+    pub overlay: Option<(ObjectId, Point)>,
+}
+
 /// The marks of a page, their areas in a tree of boxes halving them by turns across and up, so
 /// that finding those a shape meets tests few.
 pub(super) struct Marks {
@@ -30,16 +40,6 @@ pub(super) struct Marks {
     list: Vec<Mark>,
     /// The box of each node: the first holds all, node `n` the halves `2n + 1` and `2n + 2`.
     nodes: Vec<[Fixed; 4]>,
-}
-
-/// A redaction mark.
-pub(super) struct Mark {
-    /// Its areas in default user space: convex polygons, counterclockwise.
-    pub areas: Vec<Vec<Point>>,
-    /// `IC`; empty leaves the area empty.
-    pub color: Vec<Fixed>,
-    /// `RO` and the lower-left corner of `Rect`, where it is drawn instead of `IC`.
-    pub overlay: Option<(ObjectId, Point)>,
 }
 
 impl Marks {
@@ -208,6 +208,16 @@ pub(super) fn decimal(out: &mut String, value: Fixed) {
         out.push('.');
         out.push_str(digits.trim_end_matches('0'));
     }
+}
+
+/// The box of `points`: left, bottom, right and top; none where there are none.
+pub(super) fn extent(points: &[Point]) -> Option<[Fixed; 4]> {
+    points.iter().fold(None, |held, point| {
+        Some(walk::joined(
+            held,
+            [point.across, point.down, point.across, point.down],
+        ))
+    })
 }
 
 /// Content that fills each mark's area with its colour (8.5.3.3).
@@ -405,16 +415,6 @@ pub(super) fn rectangle(corners: [Fixed; 4]) -> Vec<Point> {
     [(left, bottom), (right, bottom), (right, top), (left, top)]
         .map(|(across, down)| Point { across, down })
         .to_vec()
-}
-
-/// The box of `points`: left, bottom, right and top; none where there are none.
-pub(super) fn extent(points: &[Point]) -> Option<[Fixed; 4]> {
-    points.iter().fold(None, |held, point| {
-        Some(walk::joined(
-            held,
-            [point.across, point.down, point.across, point.down],
-        ))
-    })
 }
 
 /// The least and most of `polygon` along `axis`.

@@ -21,9 +21,6 @@ use crate::render::redact::{cut, mesh};
 /// Work of a sample's area, beside testing it against the marks.
 const CELL_WORK: u64 = 8;
 
-/// Work of testing a sample's area against one area of a mark.
-const OVERLAP_WORK: u64 = 48;
-
 /// Keys a copy leaves out: its data is new, no alternate keeps the samples, and what describes
 /// the original goes (7.3.8.2, 8.9.5.4, 14.3.2, 14.11.7, 14.13).
 const LEFT_OUT: [&[u8]; 13] = [
@@ -42,24 +39,11 @@ const LEFT_OUT: [&[u8]; 13] = [
     b"SMaskInData",
 ];
 
+/// Work of testing a sample's area against one area of a mark.
+const OVERLAP_WORK: u64 = 48;
+
 /// The message for an image that cannot be drawn.
 const UNUSABLE: &str = "an image cannot be drawn";
-
-/// A key of a dictionary and its value; none removes it.
-type Entry = (&'static [u8], Option<Object>);
-
-/// Where samples lie: bits per sample, samples per pixel and bytes per row.
-type Packing = (u32, usize, usize);
-
-/// Gives each sample of a row a mark replaces, before a column, to a closure; how many.
-type Cover<'cover> = dyn FnMut(u32, u32, &mut dyn FnMut(u32)) -> Result<u64, PdfError> + 'cover;
-
-/// Samples coded, those of a plane beside them, and how many a mark meets.
-type Streamed = (Vec<u8>, Option<Vec<u8>>, u64);
-
-/// The columns, then the rows, a box of samples spans, past the last excluded, and the area of a
-/// mark it holds.
-type Span<'marks> = ([u32; 4], &'marks [Point]);
 
 /// Samples Flate-coded as they come.
 struct Coder {
@@ -67,22 +51,6 @@ struct Coder {
     deflate: Deflate,
     /// What it wrote.
     out: Vec<u8>,
-}
-
-/// How the samples a mark meets become transparent.
-enum Veil {
-    /// A stencil mask of the image's size is added (8.9.6.3).
-    Added,
-    /// Its explicit mask is copied (8.9.6.3).
-    Explicit(Resolved),
-    /// They take the low ends of its colour key (8.9.6.4).
-    Key(Vec<u16>),
-    /// The channel of its JPX data that is opacity becomes a soft mask (7.4.9).
-    Opacity,
-    /// Its soft mask is copied (11.6.5.3).
-    Soft(Resolved),
-    /// It is an image mask: they take this sample, which leaves the page as it is (8.9.6.2).
-    Stencil(u16),
 }
 
 impl Coder {
@@ -105,26 +73,36 @@ impl Coder {
     }
 }
 
-/// The samples of row `row` of an image of `size` under `matrix`, before column `present`, whose
-/// area meets a span of `spans`, given to `each`; how many.
-fn covered(
-    job: &Job<'_>,
-    (spans, matrix): (&[Span<'_>], &Matrix),
-    (size, row, present): ([u32; 2], u32, u32),
-    each: &mut dyn FnMut(u32),
-) -> Result<u64, PdfError> {
-    let near = at(spans, row);
-    let mut count = 0_u64;
-    for (from, to) in across(&near) {
-        for column in from..to.min(present) {
-            job.spend(CELL_WORK)?;
-            if meets(job, &near, column, &cell(matrix, size, column, row))? {
-                each(column);
-                count = count.saturating_add(1);
-            }
-        }
-    }
-    Ok(count)
+/// Gives each sample of a row a mark replaces, before a column, to a closure; how many.
+type Cover<'cover> = dyn FnMut(u32, u32, &mut dyn FnMut(u32)) -> Result<u64, PdfError> + 'cover;
+
+/// A key of a dictionary and its value; none removes it.
+type Entry = (&'static [u8], Option<Object>);
+
+/// Where samples lie: bits per sample, samples per pixel and bytes per row.
+type Packing = (u32, usize, usize);
+
+/// The columns, then the rows, a box of samples spans, past the last excluded, and the area of a
+/// mark it holds.
+type Span<'marks> = ([u32; 4], &'marks [Point]);
+
+/// Samples coded, those of a plane beside them, and how many a mark meets.
+type Streamed = (Vec<u8>, Option<Vec<u8>>, u64);
+
+/// How the samples a mark meets become transparent.
+enum Veil {
+    /// A stencil mask of the image's size is added (8.9.6.3).
+    Added,
+    /// Its explicit mask is copied (8.9.6.3).
+    Explicit(Resolved),
+    /// They take the low ends of its colour key (8.9.6.4).
+    Key(Vec<u16>),
+    /// The channel of its JPX data that is opacity becomes a soft mask (7.4.9).
+    Opacity,
+    /// Its soft mask is copied (11.6.5.3).
+    Soft(Resolved),
+    /// It is an image mask: they take this sample, which leaves the page as it is (8.9.6.2).
+    Stencil(u16),
 }
 
 /// The columns of `spans`, joined where they overlap.
@@ -191,6 +169,28 @@ fn copy(
         made.set(key, value);
     }
     stage.add(job, made)
+}
+
+/// The samples of row `row` of an image of `size` under `matrix`, before column `present`, whose
+/// area meets a span of `spans`, given to `each`; how many.
+fn covered(
+    job: &Job<'_>,
+    (spans, matrix): (&[Span<'_>], &Matrix),
+    (size, row, present): ([u32; 2], u32, u32),
+    each: &mut dyn FnMut(u32),
+) -> Result<u64, PdfError> {
+    let near = at(spans, row);
+    let mut count = 0_u64;
+    for (from, to) in across(&near) {
+        for column in from..to.min(present) {
+            job.spend(CELL_WORK)?;
+            if meets(job, &near, column, &cell(matrix, size, column, row))? {
+                each(column);
+                count = count.saturating_add(1);
+            }
+        }
+    }
+    Ok(count)
 }
 
 /// Whether `owner` is an image mask (8.9.6.2).
@@ -465,6 +465,27 @@ fn put(
     *slot = (*slot & !held) | (low.wrapping_shl(shift) & held);
 }
 
+/// Sample `component` at `column` of `row` of `samples`, packed as `packing`.
+fn sample(samples: &[u8], (bits, components, stride): Packing, place: (u32, u32, usize)) -> u16 {
+    let (column, row, component) = place;
+    let index = u64::from(column)
+        .saturating_mul(u64::try_from(components).unwrap_or(u64::MAX))
+        .saturating_add(u64::try_from(component).unwrap_or(u64::MAX));
+    let bit = index.saturating_mul(u64::from(bits));
+    let start = usize::try_from(row)
+        .unwrap_or(usize::MAX)
+        .saturating_mul(stride)
+        .saturating_add(usize::try_from(bit >> 3_u32).unwrap_or(usize::MAX));
+    let byte = |at: usize| samples.get(at).copied().unwrap_or(0);
+    if bits == 16 {
+        return u16::from(byte(start)).wrapping_shl(8) | u16::from(byte(start.saturating_add(1)));
+    }
+    let shift = 8_u32
+        .saturating_sub(bits)
+        .saturating_sub(u32::try_from(bit & 7).unwrap_or(0));
+    u16::from(byte(start).wrapping_shr(shift)) & largest(bits)
+}
+
 /// The side `key` of `owner`; 0 when it has none.
 fn side(job: &Job<'_>, owner: &Object, key: &[u8]) -> Result<u32, PdfError> {
     let found = data::entry(job, owner, key)?;
@@ -483,36 +504,6 @@ fn sizes(found: &Unpacked<'_>) -> Vec<Entry> {
             Some(Object::Integer(i64::from(found.bits))),
         ),
     ]
-}
-
-/// The colour space `found`'s copy, of `colours` samples a pixel, names in place of its own: the
-/// ICC profile or device space of JPX data, or the device space of samples whose dictionary names
-/// none (8.9.5, 7.4.9).
-fn spelled(
-    job: &Job<'_>,
-    stage: &mut Stage,
-    found: &mut Unpacked<'_>,
-    colours: usize,
-) -> Result<Option<Entry>, PdfError> {
-    if let Some(profile) = found.profile.take() {
-        let components = i64::try_from(colours).unwrap_or(i64::MAX);
-        let icc = Object::Stream(
-            vec![(b"N".to_vec(), Object::Integer(components))],
-            Data::Bytes(Arc::from(profile)),
-        );
-        let made = stage.add(job, icc)?;
-        let space = Object::Array(vec![name(b"ICCBased"), Object::Reference(made)]);
-        return Ok(Some((b"ColorSpace", Some(space))));
-    }
-    if !found.device {
-        return Ok(None);
-    }
-    let space: &[u8] = match colours {
-        1 => b"DeviceGray",
-        4 => b"DeviceCMYK",
-        _ => b"DeviceRGB",
-    };
-    Ok(Some((b"ColorSpace", Some(name(space)))))
 }
 
 /// The columns and rows of samples each mark's area may meet in an image of `size` under
@@ -563,6 +554,36 @@ fn spanned<'marks>(
         }
     }
     found
+}
+
+/// The colour space `found`'s copy, of `colours` samples a pixel, names in place of its own: the
+/// ICC profile or device space of JPX data, or the device space of samples whose dictionary names
+/// none (8.9.5, 7.4.9).
+fn spelled(
+    job: &Job<'_>,
+    stage: &mut Stage,
+    found: &mut Unpacked<'_>,
+    colours: usize,
+) -> Result<Option<Entry>, PdfError> {
+    if let Some(profile) = found.profile.take() {
+        let components = i64::try_from(colours).unwrap_or(i64::MAX);
+        let icc = Object::Stream(
+            vec![(b"N".to_vec(), Object::Integer(components))],
+            Data::Bytes(Arc::from(profile)),
+        );
+        let made = stage.add(job, icc)?;
+        let space = Object::Array(vec![name(b"ICCBased"), Object::Reference(made)]);
+        return Ok(Some((b"ColorSpace", Some(space))));
+    }
+    if !found.device {
+        return Ok(None);
+    }
+    let space: &[u8] = match colours {
+        1 => b"DeviceGray",
+        4 => b"DeviceCMYK",
+        _ => b"DeviceRGB",
+    };
+    Ok(Some((b"ColorSpace", Some(name(space)))))
 }
 
 /// The samples of `base` row by row, each sample `cover` gives `blank`, without
@@ -656,25 +677,13 @@ fn stride(columns: u32, components: usize, bits: u32) -> usize {
     usize::try_from(total.div_ceil(8)).unwrap_or(usize::MAX)
 }
 
-/// Sample `component` at `column` of `row` of `samples`, packed as `packing`.
-fn sample(samples: &[u8], (bits, components, stride): Packing, place: (u32, u32, usize)) -> u16 {
-    let (column, row, component) = place;
-    let index = u64::from(column)
-        .saturating_mul(u64::try_from(components).unwrap_or(u64::MAX))
-        .saturating_add(u64::try_from(component).unwrap_or(u64::MAX));
-    let bit = index.saturating_mul(u64::from(bits));
-    let start = usize::try_from(row)
-        .unwrap_or(usize::MAX)
-        .saturating_mul(stride)
-        .saturating_add(usize::try_from(bit >> 3_u32).unwrap_or(usize::MAX));
-    let byte = |at: usize| samples.get(at).copied().unwrap_or(0);
-    if bits == 16 {
-        return u16::from(byte(start)).wrapping_shl(8) | u16::from(byte(start.saturating_add(1)));
-    }
-    let shift = 8_u32
-        .saturating_sub(bits)
-        .saturating_sub(u32::try_from(bit & 7).unwrap_or(0));
-    u16::from(byte(start).wrapping_shr(shift)) & largest(bits)
+/// The sample of an image mask `owner` that leaves the page as it is: 1, or 0 where its
+/// `Decode` is [1 0] (8.9.6.2).
+fn unpainted(job: &Job<'_>, owner: &Object) -> Result<u16, PdfError> {
+    let decode = numbers(job, owner, b"Decode")?;
+    Ok(u16::from(
+        decode.first().is_none_or(|low| *low < Fixed::from_i64(1)),
+    ))
 }
 
 /// How the samples of the image `owner`, of `colours` samples a pixel, that a mark meets become
@@ -767,15 +776,6 @@ fn veiled(
         }
     };
     Ok(Some((key, Some(Object::Reference(made)))))
-}
-
-/// The sample of an image mask `owner` that leaves the page as it is: 1, or 0 where its
-/// `Decode` is [1 0] (8.9.6.2).
-fn unpainted(job: &Job<'_>, owner: &Object) -> Result<u16, PdfError> {
-    let decode = numbers(job, owner, b"Decode")?;
-    Ok(u16::from(
-        decode.first().is_none_or(|low| *low < Fixed::from_i64(1)),
-    ))
 }
 
 /// Whether every sample of an image of `size` under `matrix` meets a mark.

@@ -126,6 +126,66 @@ fn cleared(
     Err(job.limit())
 }
 
+/// The parent tree key `key` of `owner`, a page or a form: `StructParents` or `StructParent`
+/// (14.7.4.4).
+///
+/// # Errors
+///
+/// As reading it.
+pub(super) fn key(job: &Job<'_>, owner: &Object, key: &[u8]) -> Result<Option<i64>, PdfError> {
+    let found = data::entry(job, owner, key)?;
+    Ok(if let Object::Integer(number) = *found.value() {
+        Some(number)
+    } else {
+        None
+    })
+}
+
+/// The level `BDC` or `BMC`, `name`, with `operands` opens, its operator at `span`.
+///
+/// # Errors
+///
+/// As reading its property list.
+pub(super) fn level(
+    run: &Run<'_, '_>,
+    name: &[u8],
+    operands: &[Object],
+    span: (u64, u64),
+) -> Result<Level, PdfError> {
+    let job = run.job;
+    let tag = operands.first().and_then(data::name).unwrap_or_default();
+    let mut level = Level {
+        id: None,
+        name: None,
+        properties: None,
+        span,
+        tag: tag.to_vec(),
+        touched: false,
+    };
+    if name != b"BDC" {
+        return Ok(level);
+    }
+    let given = operands.get(1).unwrap_or(&Object::Null);
+    let found = if let Some(key) = data::name(given) {
+        level.name = Some(key.to_vec());
+        named(run, key)?
+    } else if matches!(*given, Object::Dictionary(_)) {
+        Some(data::resolve(job, given)?)
+    } else {
+        None
+    };
+    let Some(list) = found else {
+        return Ok(level);
+    };
+    if let Object::Integer(id) = *data::entry(job, list.value(), b"MCID")?.value() {
+        level.id = Some(id);
+    }
+    if worded(list.value()) {
+        level.properties = Some(list);
+    }
+    Ok(level)
+}
+
 /// Points the structure elements of the parent tree keys of each of `moved`, an object, its copy
 /// or none where it is left out, and the keys, at the copy, or no longer at it (14.7.4.3, 14.7.5).
 ///
@@ -164,6 +224,77 @@ pub(super) fn moved(
         }
     }
     Ok(())
+}
+
+/// The property list `name` of `run`'s resources; none where it is not a dictionary (14.6.2).
+///
+/// # Errors
+///
+/// As reading it.
+pub(super) fn named(run: &Run<'_, '_>, name: &[u8]) -> Result<Option<Resolved>, PdfError> {
+    let found = data::named(run.job, &run.scope, Category::Properties, name)?;
+    Ok(found.filter(|list| matches!(*list.value(), Object::Dictionary(_))))
+}
+
+/// The values of `keys` in the number tree `tree`, as stored and followed, the first where one is
+/// held twice: each node read once, and none whose limits hold none of them (7.9.7).
+fn numbers(
+    job: &Job<'_>,
+    tree: &Object,
+    keys: &BTreeSet<i64>,
+) -> Result<BTreeMap<i64, (Object, Object)>, PdfError> {
+    let (objects, overlay) = (job.objects, &*job.overlay);
+    let mut found = BTreeMap::new();
+    if keys.is_empty() {
+        return Ok(found);
+    }
+    let mut pending = vec![(tree.clone(), 0_u32)];
+    while let Some((node, depth)) = pending.pop() {
+        job.spend(NODE_WORK)?;
+        if depth > objects.depth_limit() {
+            return Err(job.limit());
+        }
+        if let Object::Array(pairs) = overlay.entry(objects, &node, b"Nums")? {
+            let mut items = pairs.into_iter();
+            while let (Some(key), Some(value)) = (items.next(), items.next()) {
+                job.spend(1)?;
+                if let Object::Integer(at) = overlay.direct(objects, key)?
+                    && keys.contains(&at)
+                    && !found.contains_key(&at)
+                {
+                    let followed = overlay.direct(objects, value.clone())?;
+                    let _new: Option<(Object, Object)> = found.insert(at, (value, followed));
+                }
+            }
+            continue;
+        }
+        let Object::Array(kids) = overlay.entry(objects, &node, b"Kids")? else {
+            continue;
+        };
+        let mut taken = Vec::new();
+        for kid in kids {
+            job.spend(1)?;
+            let child = overlay.direct(objects, kid)?;
+            let mut bounds = Vec::new();
+            if let Object::Array(limits) = overlay.entry(objects, &child, b"Limits")? {
+                for limit in limits {
+                    bounds.push(overlay.direct(objects, limit)?);
+                }
+            }
+            let held = if let [Object::Integer(low), Object::Integer(high)] = *bounds.as_slice() {
+                low <= high && keys.range(low..=high).next().is_some()
+            } else {
+                // Required, yet searched without (7.9.7).
+                job.warn("7.9.7", "a number tree node lacks Limits")?;
+                true
+            };
+            if held {
+                taken.push((child, depth.saturating_add(1)));
+            }
+        }
+        pending.extend(taken.into_iter().rev());
+    }
+    Ok(found)
 }
 
 /// The parent tree, as stored; null where none (14.7.5.4).
@@ -251,144 +382,6 @@ fn retargeted(
     Ok(changed)
 }
 
-/// The level `BDC` or `BMC`, `name`, with `operands` opens, its operator at `span`.
-///
-/// # Errors
-///
-/// As reading its property list.
-pub(super) fn level(
-    run: &Run<'_, '_>,
-    name: &[u8],
-    operands: &[Object],
-    span: (u64, u64),
-) -> Result<Level, PdfError> {
-    let job = run.job;
-    let tag = operands.first().and_then(data::name).unwrap_or_default();
-    let mut level = Level {
-        id: None,
-        name: None,
-        properties: None,
-        span,
-        tag: tag.to_vec(),
-        touched: false,
-    };
-    if name != b"BDC" {
-        return Ok(level);
-    }
-    let given = operands.get(1).unwrap_or(&Object::Null);
-    let found = if let Some(key) = data::name(given) {
-        level.name = Some(key.to_vec());
-        named(run, key)?
-    } else if matches!(*given, Object::Dictionary(_)) {
-        Some(data::resolve(job, given)?)
-    } else {
-        None
-    };
-    let Some(list) = found else {
-        return Ok(level);
-    };
-    if let Object::Integer(id) = *data::entry(job, list.value(), b"MCID")?.value() {
-        level.id = Some(id);
-    }
-    if worded(list.value()) {
-        level.properties = Some(list);
-    }
-    Ok(level)
-}
-
-/// The property list `name` of `run`'s resources; none where it is not a dictionary (14.6.2).
-///
-/// # Errors
-///
-/// As reading it.
-pub(super) fn named(run: &Run<'_, '_>, name: &[u8]) -> Result<Option<Resolved>, PdfError> {
-    let found = data::named(run.job, &run.scope, Category::Properties, name)?;
-    Ok(found.filter(|list| matches!(*list.value(), Object::Dictionary(_))))
-}
-
-/// Whether `list` says in words or files what content is.
-pub(super) fn worded(list: &Object) -> bool {
-    WORDS
-        .iter()
-        .any(|key| !matches!(*data::stored(list, key), Object::Null))
-}
-
-/// The values of `keys` in the number tree `tree`, as stored and followed, the first where one is
-/// held twice: each node read once, and none whose limits hold none of them (7.9.7).
-fn numbers(
-    job: &Job<'_>,
-    tree: &Object,
-    keys: &BTreeSet<i64>,
-) -> Result<BTreeMap<i64, (Object, Object)>, PdfError> {
-    let (objects, overlay) = (job.objects, &*job.overlay);
-    let mut found = BTreeMap::new();
-    if keys.is_empty() {
-        return Ok(found);
-    }
-    let mut pending = vec![(tree.clone(), 0_u32)];
-    while let Some((node, depth)) = pending.pop() {
-        job.spend(NODE_WORK)?;
-        if depth > objects.depth_limit() {
-            return Err(job.limit());
-        }
-        if let Object::Array(pairs) = overlay.entry(objects, &node, b"Nums")? {
-            let mut items = pairs.into_iter();
-            while let (Some(key), Some(value)) = (items.next(), items.next()) {
-                job.spend(1)?;
-                if let Object::Integer(at) = overlay.direct(objects, key)?
-                    && keys.contains(&at)
-                    && !found.contains_key(&at)
-                {
-                    let followed = overlay.direct(objects, value.clone())?;
-                    let _new: Option<(Object, Object)> = found.insert(at, (value, followed));
-                }
-            }
-            continue;
-        }
-        let Object::Array(kids) = overlay.entry(objects, &node, b"Kids")? else {
-            continue;
-        };
-        let mut taken = Vec::new();
-        for kid in kids {
-            job.spend(1)?;
-            let child = overlay.direct(objects, kid)?;
-            let mut bounds = Vec::new();
-            if let Object::Array(limits) = overlay.entry(objects, &child, b"Limits")? {
-                for limit in limits {
-                    bounds.push(overlay.direct(objects, limit)?);
-                }
-            }
-            let held = if let [Object::Integer(low), Object::Integer(high)] = *bounds.as_slice() {
-                low <= high && keys.range(low..=high).next().is_some()
-            } else {
-                // Required, yet searched without (7.9.7).
-                job.warn("7.9.7", "a number tree node lacks Limits")?;
-                true
-            };
-            if held {
-                taken.push((child, depth.saturating_add(1)));
-            }
-        }
-        pending.extend(taken.into_iter().rev());
-    }
-    Ok(found)
-}
-
-/// The parent tree key `key` of `owner`, a page or a form: `StructParents` or `StructParent`
-/// (14.7.4.4).
-///
-/// # Errors
-///
-/// As reading it.
-pub(super) fn key(job: &Job<'_>, owner: &Object, key: &[u8]) -> Result<Option<i64>, PdfError> {
-    let found = data::entry(job, owner, key)?;
-    Ok(if let Object::Integer(number) = *found.value() {
-        Some(number)
-    } else {
-        None
-    })
-}
-
 /// `list` without its words.
 pub(super) fn stripped(list: &Object) -> Object {
     let mut made = list.clone();
@@ -396,4 +389,11 @@ pub(super) fn stripped(list: &Object) -> Object {
         made.set(key, None);
     }
     made
+}
+
+/// Whether `list` says in words or files what content is.
+pub(super) fn worded(list: &Object) -> bool {
+    WORDS
+        .iter()
+        .any(|key| !matches!(*data::stored(list, key), Object::Null))
 }

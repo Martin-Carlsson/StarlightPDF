@@ -48,6 +48,20 @@ fn backward(code: &Code, size: Fixed, divisor: Fixed, spacing: Fixed) -> Option<
     thousandths.map(|found| Fixed::default().minus(found))
 }
 
+/// A code of `shown` that moves as far as `code` at size 0 and is no text: zeros as long, or
+/// the space word spacing follows (9.3.3).
+fn blank(job: &job::Job<'_>, shown: &Font, code: &Code) -> Result<Vec<u8>, PdfError> {
+    let bytes = if code.spaced {
+        vec![b' ']
+    } else {
+        vec![0; code.length]
+    };
+    match shown.next(job, &bytes)? {
+        Some(found) if found.length == code.length && found.spaced == code.spaced => Ok(bytes),
+        _ => Err(job.unsupported()),
+    }
+}
+
 /// The box of the glyph `code` of `shown` at the text matrix of `block`, in default user space;
 /// none: it may paint anywhere (9.2.4).
 fn boxed(
@@ -110,6 +124,28 @@ fn boxed(
         return Ok(Some(walk::corners(&run.state.matrix, grown)));
     }
     Ok(Some(walk::corners(&user.then(&run.state.matrix), area)))
+}
+
+/// Fails [`crate::ErrorCode::Unsupported`] where a pattern paints glyphs of `shown` in the
+/// current mode under `marks`, as [`cut::cell`] does where what a glyph surely paints is not
+/// known (8.7.3.1, 9.3.6).
+fn patterned(
+    run: &mut Run<'_, '_>,
+    (marks, shown): (&Marks, &Font),
+    (stage, decided): (&mut Stage, &mut mesh::Decided),
+) -> Result<(), PdfError> {
+    let mode = run.state.text.mode;
+    let procedural = shown.procedures().is_some() && !matches!(mode, 3 | 7);
+    let paints = [
+        (matches!(mode, 0 | 2 | 4 | 6), run.state.fill.clone()),
+        (matches!(mode, 1 | 2 | 5 | 6), run.state.stroke.clone()),
+    ];
+    for (used, paint) in paints {
+        if used || procedural {
+            cut::cell(run, (marks, &paint), None, (&mut *stage, &mut *decided))?;
+        }
+    }
+    Ok(())
 }
 
 /// Where the glyph procedure `id` of `procedures`, of the font `font`, paints, in glyph space,
@@ -283,42 +319,6 @@ pub(super) fn show(
         patterned(run, (found, &shown), (&mut *cx.stage, &mut cx.meshes))?;
     }
     Ok((Some(written(pieces)), ink, remains))
-}
-
-/// A code of `shown` that moves as far as `code` at size 0 and is no text: zeros as long, or
-/// the space word spacing follows (9.3.3).
-fn blank(job: &job::Job<'_>, shown: &Font, code: &Code) -> Result<Vec<u8>, PdfError> {
-    let bytes = if code.spaced {
-        vec![b' ']
-    } else {
-        vec![0; code.length]
-    };
-    match shown.next(job, &bytes)? {
-        Some(found) if found.length == code.length && found.spaced == code.spaced => Ok(bytes),
-        _ => Err(job.unsupported()),
-    }
-}
-
-/// Fails [`crate::ErrorCode::Unsupported`] where a pattern paints glyphs of `shown` in the
-/// current mode under `marks`, as [`cut::cell`] does where what a glyph surely paints is not
-/// known (8.7.3.1, 9.3.6).
-fn patterned(
-    run: &mut Run<'_, '_>,
-    (marks, shown): (&Marks, &Font),
-    (stage, decided): (&mut Stage, &mut mesh::Decided),
-) -> Result<(), PdfError> {
-    let mode = run.state.text.mode;
-    let procedural = shown.procedures().is_some() && !matches!(mode, 3 | 7);
-    let paints = [
-        (matches!(mode, 0 | 2 | 4 | 6), run.state.fill.clone()),
-        (matches!(mode, 1 | 2 | 5 | 6), run.state.stroke.clone()),
-    ];
-    for (used, paint) in paints {
-        if used || procedural {
-            cut::cell(run, (marks, &paint), None, (&mut *stage, &mut *decided))?;
-        }
-    }
-    Ok(())
 }
 
 /// `pieces` as a `TJ` array, moves next to each other added up.

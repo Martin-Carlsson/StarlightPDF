@@ -50,9 +50,6 @@ const UNFILTERED: [&[u8]; 13] = [
     b"Ref",
 ];
 
-/// A pattern or shading by category and name, and the copy of its mesh.
-type Renamed = (&'static [u8], Vec<u8>, shared::Id);
-
 /// What a walk needs beside the run.
 pub(super) struct Context<'cx> {
     /// The objects and property lists content draws as they are.
@@ -133,6 +130,13 @@ pub(super) struct Found {
     pub used: BTreeSet<(&'static [u8], Vec<u8>)>,
 }
 
+impl Found {
+    /// Whether its stream must be copied.
+    pub(super) const fn changed(&self) -> bool {
+        self.damaged || !self.edits.is_empty() || !self.added.is_empty()
+    }
+}
+
 /// What lasts as long as one stream.
 struct Frame {
     /// The box of the clip; none: unclipped.
@@ -174,51 +178,6 @@ struct Frame {
     text: Option<Block>,
 }
 
-/// A stream walked: what the walk needs, and what lasts as long as the stream.
-struct Walking<'walk, 'cx> {
-    /// What the walk needs.
-    cx: &'walk mut Context<'cx>,
-    /// What lasts as long as the stream.
-    frame: Box<Frame>,
-}
-
-/// Where content paints.
-#[derive(Clone, Copy, Default)]
-pub(super) struct Ink {
-    /// It may paint anywhere.
-    pub all: bool,
-    /// The box of what it paints: left, bottom, right and top.
-    pub area: Option<[Fixed; 4]>,
-}
-
-/// Whether a walk changes content or measures where it paints.
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub(super) enum Mode {
-    /// Measures.
-    Measure,
-    /// Changes what the marks meet.
-    Rewrite,
-}
-
-/// A shading pattern of a mesh `scn` or `SCN` selects.
-struct Selection {
-    /// What a copy of its mesh is made for.
-    key: mesh::Placed,
-    /// The operator and its operands before the name, written.
-    operator: (String, &'static str),
-    /// The pattern, and its name.
-    pattern: (Resolved, Vec<u8>),
-    /// Where the operator is.
-    span: (u64, u64),
-}
-
-impl Found {
-    /// Whether its stream must be copied.
-    pub(super) const fn changed(&self) -> bool {
-        self.damaged || !self.edits.is_empty() || !self.added.is_empty()
-    }
-}
-
 impl Frame {
     /// Whether the content is within marked content that structure keeps.
     fn kept(&self) -> bool {
@@ -243,6 +202,15 @@ impl Frame {
     }
 }
 
+/// Where content paints.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Ink {
+    /// It may paint anywhere.
+    pub all: bool,
+    /// The box of what it paints: left, bottom, right and top.
+    pub area: Option<[Fixed; 4]>,
+}
+
 impl Ink {
     /// Adds `shape`, none being anywhere.
     pub(super) fn add(&mut self, shape: Option<&[Point]>) {
@@ -265,6 +233,38 @@ impl Ink {
             self.area = Some(joined(self.area, area));
         }
     }
+}
+
+/// Whether a walk changes content or measures where it paints.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum Mode {
+    /// Measures.
+    Measure,
+    /// Changes what the marks meet.
+    Rewrite,
+}
+
+/// A pattern or shading by category and name, and the copy of its mesh.
+type Renamed = (&'static [u8], Vec<u8>, shared::Id);
+
+/// A shading pattern of a mesh `scn` or `SCN` selects.
+struct Selection {
+    /// What a copy of its mesh is made for.
+    key: mesh::Placed,
+    /// The operator and its operands before the name, written.
+    operator: (String, &'static str),
+    /// The pattern, and its name.
+    pattern: (Resolved, Vec<u8>),
+    /// Where the operator is.
+    span: (u64, u64),
+}
+
+/// A stream walked: what the walk needs, and what lasts as long as the stream.
+struct Walking<'walk, 'cx> {
+    /// What the walk needs.
+    cx: &'walk mut Context<'cx>,
+    /// What lasts as long as the stream.
+    frame: Box<Frame>,
 }
 
 impl content::Walker for Walking<'_, '_> {
@@ -330,6 +330,11 @@ impl content::Walker for Walking<'_, '_> {
         }
         Ok(ControlFlow::Continue(()))
     }
+}
+
+/// `area` within `held`, a box a clip surely keeps, none being all.
+pub(super) fn clipped(held: Option<[Fixed; 4]>, area: [Fixed; 4]) -> [Fixed; 4] {
+    held.map_or(area, |found| intersected(found, area))
 }
 
 /// A colour operator `name` of `operands`, run: where `scn` or `SCN` selects a shading pattern of
@@ -410,6 +415,19 @@ pub(super) fn corners(matrix: &Matrix, corners: [Fixed; 4]) -> Vec<Point> {
         .collect()
 }
 
+/// `Do` of the `XObject` `made`, under a name `frame`'s copy adds.
+fn drawn(run: &Run<'_, '_>, frame: &mut Frame, made: ObjectId) -> Result<String, PdfError> {
+    let name = fresh(run, &mut frame.found.named, Category::XObject)?;
+    let mut text = String::new();
+    write_name(&mut text, &name);
+    text.push_str(" Do");
+    frame
+        .found
+        .added
+        .push((b"XObject", name, Object::Reference(made)));
+    Ok(text)
+}
+
 /// `data`, the bytes `from` up to `to` of what `found` walked, with the edits begun there made,
 /// Flate-coded within `room` bytes. Its edits from `first` on begin at
 /// `from` or later; those before, written where they begin, reach `reach`.
@@ -460,35 +478,60 @@ pub(super) fn emit(
     Ok(out)
 }
 
-/// `Do` of the `XObject` `made`, under a name `frame`'s copy adds.
-fn drawn(run: &Run<'_, '_>, frame: &mut Frame, made: ObjectId) -> Result<String, PdfError> {
-    let name = fresh(run, &mut frame.found.named, Category::XObject)?;
-    let mut text = String::new();
-    write_name(&mut text, &name);
-    text.push_str(" Do");
-    frame
-        .found
-        .added
-        .push((b"XObject", name, Object::Reference(made)));
-    Ok(text)
-}
-
-/// A name of `category` that `run`'s resources lack, numbered past `named`, which becomes its
-/// number.
-pub(super) fn fresh(
+/// The marked-content level `level` closed: where content a mark meets is in it, its property
+/// list without its words, and its `MCID` struck (14.6, 14.7.4.4, 14.9.3 to 14.9.5).
+fn ended(
     run: &Run<'_, '_>,
-    named: &mut u32,
-    category: Category,
-) -> Result<Vec<u8>, PdfError> {
-    let job = run.job;
-    while let Some(number) = named.checked_add(1) {
-        *named = number;
-        let name = format!("Redacted{number}").into_bytes();
-        if data::named(job, &run.scope, category, &name)?.is_none() {
-            return Ok(name);
-        }
+    cx: &mut Context<'_>,
+    frame: &mut Frame,
+    level: Level,
+) -> Result<(), PdfError> {
+    let listed = match (level.name.as_deref(), level.properties.as_ref()) {
+        (Some(key), Some(list)) => listed(run, cx, key, list)?,
+        _ => None,
+    };
+    let named = level.name.map(|key| (&b"Properties"[..], key));
+    let mut rewritten = level
+        .properties
+        .filter(|_list| level.touched && frame.mode == Mode::Rewrite);
+    if level.touched
+        && let (Some(key), Some(id)) = (cx.parents, level.id)
+    {
+        frame.found.struck.push((key, id));
     }
-    Err(job.limit())
+    // Visibility goes by an optional content object, so it keeps its number (8.11.3.2, 8.11.4).
+    if let Some(list) = rewritten.as_ref()
+        && let Some(id) = list.id()
+        && level.tag == b"OC"
+    {
+        let held = cx.stage.get(run.job, id)?;
+        if structure::worded(&held) {
+            cx.stage.set(run.job, id, structure::stripped(&held))?;
+        }
+        rewritten = None;
+    }
+    let Some(list) = rewritten else {
+        let _new: Option<bool> = named.map(|entry| frame.found.used.insert(entry));
+        cx.drawn.extend(listed);
+        return Ok(());
+    };
+    frame.found.lists.extend(listed);
+    let mut text = String::new();
+    write_name(&mut text, &level.tag);
+    text.push(' ');
+    let made = structure::stripped(list.value());
+    if let Some(entry) = named {
+        frame.replaced.push(entry);
+        let name = fresh(run, &mut frame.found.named, Category::Properties)?;
+        write_name(&mut text, &name);
+        frame.found.added.push((b"Properties", name, made));
+    } else {
+        made.syntax(&mut text);
+    }
+    text.push_str(" BDC");
+    let (from, to) = level.span;
+    frame.found.edits.push(Edit { from, text, to });
+    Ok(())
 }
 
 /// The form `found` drawn: walked under its matrix (8.10.1). Where a mark meets it, its copy,
@@ -595,6 +638,24 @@ fn form(
     Ok(Copied::Made(made))
 }
 
+/// A name of `category` that `run`'s resources lack, numbered past `named`, which becomes its
+/// number.
+pub(super) fn fresh(
+    run: &Run<'_, '_>,
+    named: &mut u32,
+    category: Category,
+) -> Result<Vec<u8>, PdfError> {
+    let job = run.job;
+    while let Some(number) = named.checked_add(1) {
+        *named = number;
+        let name = format!("Redacted{number}").into_bytes();
+        if data::named(job, &run.scope, category, &name)?.is_none() {
+            return Ok(name);
+        }
+    }
+    Err(job.limit())
+}
+
 /// `gs` of the `ExtGState` resource `key`: its parameters, and its soft mask's group walked as a
 /// form, in a copy where a mark meets it or without the mask where the group cannot be walked
 /// (8.4.5, 11.6.5.2).
@@ -655,6 +716,19 @@ fn graphics(
     Ok(Some(text))
 }
 
+/// The box both `first` and `second` hold, empty where none.
+fn intersected(first: [Fixed; 4], second: [Fixed; 4]) -> [Fixed; 4] {
+    let [left, bottom, right, top] = first;
+    let [other_left, other_bottom, other_right, other_top] = second;
+    let (low_x, low_y) = (left.max(other_left), bottom.max(other_bottom));
+    [
+        low_x,
+        low_y,
+        right.min(other_right).max(low_x),
+        top.min(other_top).max(low_y),
+    ]
+}
+
 /// The least box holding `area` and `more`.
 pub(super) fn joined(area: Option<[Fixed; 4]>, more: [Fixed; 4]) -> [Fixed; 4] {
     let Some([left, bottom, right, top]) = area else {
@@ -667,62 +741,6 @@ pub(super) fn joined(area: Option<[Fixed; 4]>, more: [Fixed; 4]) -> [Fixed; 4] {
         right.max(other_right),
         top.max(other_top),
     ]
-}
-
-/// The marked-content level `level` closed: where content a mark meets is in it, its property
-/// list without its words, and its `MCID` struck (14.6, 14.7.4.4, 14.9.3 to 14.9.5).
-fn ended(
-    run: &Run<'_, '_>,
-    cx: &mut Context<'_>,
-    frame: &mut Frame,
-    level: Level,
-) -> Result<(), PdfError> {
-    let listed = match (level.name.as_deref(), level.properties.as_ref()) {
-        (Some(key), Some(list)) => listed(run, cx, key, list)?,
-        _ => None,
-    };
-    let named = level.name.map(|key| (&b"Properties"[..], key));
-    let mut rewritten = level
-        .properties
-        .filter(|_list| level.touched && frame.mode == Mode::Rewrite);
-    if level.touched
-        && let (Some(key), Some(id)) = (cx.parents, level.id)
-    {
-        frame.found.struck.push((key, id));
-    }
-    // Visibility goes by an optional content object, so it keeps its number (8.11.3.2, 8.11.4).
-    if let Some(list) = rewritten.as_ref()
-        && let Some(id) = list.id()
-        && level.tag == b"OC"
-    {
-        let held = cx.stage.get(run.job, id)?;
-        if structure::worded(&held) {
-            cx.stage.set(run.job, id, structure::stripped(&held))?;
-        }
-        rewritten = None;
-    }
-    let Some(list) = rewritten else {
-        let _new: Option<bool> = named.map(|entry| frame.found.used.insert(entry));
-        cx.drawn.extend(listed);
-        return Ok(());
-    };
-    frame.found.lists.extend(listed);
-    let mut text = String::new();
-    write_name(&mut text, &level.tag);
-    text.push(' ');
-    let made = structure::stripped(list.value());
-    if let Some(entry) = named {
-        frame.replaced.push(entry);
-        let name = fresh(run, &mut frame.found.named, Category::Properties)?;
-        write_name(&mut text, &name);
-        frame.found.added.push((b"Properties", name, made));
-    } else {
-        made.syntax(&mut text);
-    }
-    text.push_str(" BDC");
-    let (from, to) = level.span;
-    frame.found.edits.push(Edit { from, text, to });
-    Ok(())
 }
 
 /// The property list `name`, `list`, of the resources walked.
@@ -836,24 +854,6 @@ fn painted(
     Ok(Some(text))
 }
 
-/// The box both `first` and `second` hold, empty where none.
-fn intersected(first: [Fixed; 4], second: [Fixed; 4]) -> [Fixed; 4] {
-    let [left, bottom, right, top] = first;
-    let [other_left, other_bottom, other_right, other_top] = second;
-    let (low_x, low_y) = (left.max(other_left), bottom.max(other_bottom));
-    [
-        low_x,
-        low_y,
-        right.min(other_right).max(low_x),
-        top.min(other_top).max(low_y),
-    ]
-}
-
-/// `area` within `held`, a box a clip surely keeps, none being all.
-pub(super) fn clipped(held: Option<[Fixed; 4]>, area: [Fixed; 4]) -> [Fixed; 4] {
-    held.map_or(area, |found| intersected(found, area))
-}
-
 /// A path construction operator `name`: its points widen the path's box (8.5.2).
 fn path(
     run: &Run<'_, '_>,
@@ -896,6 +896,34 @@ fn path(
         ));
     }
     Ok(())
+}
+
+/// The operator of `found` selecting the copy of its pattern that the copy `made` of its mesh
+/// stands in, under a name `frame`'s copy adds (8.7.4.2).
+fn renamed(
+    run: &Run<'_, '_>,
+    frame: &mut Frame,
+    found: &Selection,
+    made: ObjectId,
+) -> Result<String, PdfError> {
+    let (ref pattern, ref label) = found.pattern;
+    let key = (&b"Pattern"[..], label.clone(), shared::held(made));
+    let name = if let Some(known) = frame.renamed.get(&key) {
+        known.clone()
+    } else {
+        let name = fresh(run, &mut frame.found.named, Category::Pattern)?;
+        let mut copy = pattern.small(run.job)?;
+        copy.set(b"Shading", Some(Object::Reference(made)));
+        frame.found.added.push((b"Pattern", name.clone(), copy));
+        let _none: Option<Vec<u8>> = frame.renamed.insert(key, name.clone());
+        name
+    };
+    let (ref before, operator) = found.operator;
+    let mut text = before.clone();
+    write_name(&mut text, &name);
+    text.push(' ');
+    text.push_str(operator);
+    Ok(text)
 }
 
 /// The resources of `scope` with what `found` adds, of the categories copies replace keeping
@@ -965,34 +993,6 @@ pub(super) fn resources_with(
     Ok(made)
 }
 
-/// The operator of `found` selecting the copy of its pattern that the copy `made` of its mesh
-/// stands in, under a name `frame`'s copy adds (8.7.4.2).
-fn renamed(
-    run: &Run<'_, '_>,
-    frame: &mut Frame,
-    found: &Selection,
-    made: ObjectId,
-) -> Result<String, PdfError> {
-    let (ref pattern, ref label) = found.pattern;
-    let key = (&b"Pattern"[..], label.clone(), shared::held(made));
-    let name = if let Some(known) = frame.renamed.get(&key) {
-        known.clone()
-    } else {
-        let name = fresh(run, &mut frame.found.named, Category::Pattern)?;
-        let mut copy = pattern.small(run.job)?;
-        copy.set(b"Shading", Some(Object::Reference(made)));
-        frame.found.added.push((b"Pattern", name.clone(), copy));
-        let _none: Option<Vec<u8>> = frame.renamed.insert(key, name.clone());
-        name
-    };
-    let (ref before, operator) = found.operator;
-    let mut text = before.clone();
-    write_name(&mut text, &name);
-    text.push(' ');
-    text.push_str(operator);
-    Ok(text)
-}
-
 /// `sh` of `operands` (8.7.4.2).
 fn sh(
     run: &mut Run<'_, '_>,
@@ -1058,29 +1058,6 @@ fn shaded(
         }
     }
     cut::shading(run, (cx.marks, clip), &name)
-}
-
-/// A text showing operator `name` (9.4.3).
-fn shown(
-    run: &mut Run<'_, '_>,
-    cx: &mut Context<'_>,
-    frame: &mut Frame,
-    name: &[u8],
-    operands: &[Object],
-) -> Result<Option<String>, PdfError> {
-    let job = run.job;
-    let Some(mut block) = frame.text.take() else {
-        job.warn("9.4.1", "a text operator outside a text object")?;
-        if frame.mode == Mode::Measure {
-            return Ok(None);
-        }
-        // Drawn nowhere here, and where others would draw it is not known.
-        touched(run, frame)?;
-        return Ok(Some(String::new()));
-    };
-    let result = showing(run, cx, frame, &mut block, (name, operands));
-    frame.text = Some(block);
-    result
 }
 
 /// A text showing operator `name` within the text object `block`, as the renderer runs it.
@@ -1153,6 +1130,29 @@ fn showing(
     before.push_str(&rewritten);
     before.push_str(" TJ");
     Ok(Some(before))
+}
+
+/// A text showing operator `name` (9.4.3).
+fn shown(
+    run: &mut Run<'_, '_>,
+    cx: &mut Context<'_>,
+    frame: &mut Frame,
+    name: &[u8],
+    operands: &[Object],
+) -> Result<Option<String>, PdfError> {
+    let job = run.job;
+    let Some(mut block) = frame.text.take() else {
+        job.warn("9.4.1", "a text operator outside a text object")?;
+        if frame.mode == Mode::Measure {
+            return Ok(None);
+        }
+        // Drawn nowhere here, and where others would draw it is not known.
+        touched(run, frame)?;
+        return Ok(Some(String::new()));
+    };
+    let result = showing(run, cx, frame, &mut block, (name, operands));
+    frame.text = Some(block);
+    result
 }
 
 /// Runs the operator `name`; what it becomes, when changed.
