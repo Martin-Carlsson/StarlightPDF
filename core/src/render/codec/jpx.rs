@@ -31,6 +31,15 @@ const WRAPPER: &[u8] =
     b"\0\0\0\x0cjP  \r\n\x87\n\0\0\0\x14ftypjp2 \0\0\0\0jp2 \0\0\0\x08jp2h\0\0\0\0jp2c";
 
 /// The pixels of `stored` as `channels` order them, indices looked up.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for no components or channels,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) for samples past the room or out
+/// of work, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) by the progress callback or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, as
+/// [`codec::filled`].
 fn arranged(
     job: &Job<'_>,
     decoded: &DecodedImage<'_>,
@@ -84,6 +93,16 @@ fn arranged(
 
 /// The samples of `data` after its first [`ROOM`] bytes, which are spare, in 8 bits, or fewer
 /// where one component has 1, 2 or 4; one of `indices` as they are.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for damaged data or, under strict, data
+/// cut short, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for what the decoder would
+/// get wrong or over 255 channels, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded)
+/// past the room or work, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when
+/// memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) by the progress callback
+/// or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, as
+/// [`guard()`] and [`boxes::layout`].
 pub(crate) fn decode(
     job: &Job<'_>,
     data: &mut [u8],
@@ -206,6 +225,15 @@ fn nearest(sample: f32) -> usize {
 }
 
 /// The samples of the one component in rows of `depth` bits.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for no component or an empty row,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) for samples past the room or out
+/// of work, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) by the progress callback or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, as
+/// [`codec::filled`].
 fn packed(
     job: &Job<'_>,
     decoded: &DecodedImage<'_>,
@@ -247,6 +275,15 @@ fn packed(
 }
 
 /// The interleaved 8-bit samples of all `components` as the decoder rounds them.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for components unlike the header's,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) for samples past the room or out
+/// of work, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) by the progress callback or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, as
+/// [`codec::filled`].
 fn stored(
     job: &Job<'_>,
     decoded: &DecodedImage<'_>,

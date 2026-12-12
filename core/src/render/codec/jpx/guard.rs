@@ -282,6 +282,12 @@ impl Totals {
     }
 
     /// Adds one resolution `level` of a component of a tile (B.5 to B.9).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a precinct exponent of 0 past
+    /// level 0, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) where stepping to the
+    /// next precinct passes [`STEP`].
     fn resolution(
         &mut self,
         job: &Job<'_>,
@@ -340,6 +346,12 @@ impl Totals {
     }
 
     /// Adds a tile over `area`, with `changes` progression changes and `bits` of data.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past [`WORK`] work or where
+    /// precincts overflow, [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a precinct
+    /// exponent of 0 past level 0, as [`Totals::resolution`].
     fn tile(
         &mut self,
         job: &Job<'_>,
@@ -426,6 +438,10 @@ where
 }
 
 /// The progression changes so far and those in `body`, which the decoder expands one by one.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past [`CHANGES`] changes.
 fn changed(job: &Job<'_>, before: usize, body: &[u8]) -> Result<usize, PdfError> {
     let total = before.saturating_add(body.len().checked_div(7).unwrap_or_default());
     if total > CHANGES {
@@ -454,6 +470,15 @@ fn foreign(job: &Job<'_>, code: u8) -> PdfError {
 }
 
 /// Walks the codestream: what decoding it takes at most, or why it is not decoded.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged codestream or an empty
+/// image, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for what the decoder lacks or
+/// tiles transformed unlike, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the
+/// room, work or sizes, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) by the progress
+/// callback or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed,
+/// as [`sized`], [`main_header`], [`tile_parts`], [`totalled`] and [`codec::charged`].
 pub(super) fn guard(job: &Job<'_>, stream: &[u8]) -> Result<Frame, PdfError> {
     let malformed = || job.objects.malformed();
     let mut reader = Reader::new(stream);
@@ -517,6 +542,13 @@ const fn length(ends: [u64; 2]) -> u64 {
 }
 
 /// The main header after SIZ (A.4.1), as the decoder reads it.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged marker segment or no COD or
+/// QCD, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for extensions or past [`LAYERS`]
+/// layers, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past [`CHANGES`] changes
+/// or [`STEP_SIZES`] step sizes, as [`style_default`], [`quantization`] and [`changed`].
 fn main_header(job: &Job<'_>, reader: &mut Reader<'_>, count: usize) -> Result<Main, PdfError> {
     let malformed = || job.objects.malformed();
     let mut default = None;
@@ -602,6 +634,11 @@ fn partitions(ends: [u64; 2], exponent: u8) -> u64 {
 
 /// Reads QCD, or QCC for a `component` (A.6.4, A.6.5), as far as the decoder does; the most bit
 /// planes it leaves (E-2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged segment or an unknown style,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past [`STEP_SIZES`] step sizes.
 fn quantization(job: &Job<'_>, reader: &mut Reader<'_>, component: bool) -> Result<u8, PdfError> {
     let malformed = || job.objects.malformed();
     let declared = usize::from(reader.short().ok_or_else(malformed)?);
@@ -662,6 +699,13 @@ fn shown(size: &Size) -> [u64; 2] {
 }
 
 /// SIZ (A.5.1), after its marker.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged or inconsistent SIZ,
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) past [`CHANNELS`] components or
+/// [`PRECISION`] bits, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past
+/// [`COORDINATE`] or [`TILES`] tiles.
 fn sized(job: &Job<'_>, reader: &mut Reader<'_>) -> Result<Size, PdfError> {
     let malformed = || job.objects.malformed();
     reader.skip(4).ok_or_else(malformed)?;
@@ -759,6 +803,11 @@ fn style_component(reader: &mut Reader<'_>) -> Option<(usize, Style)> {
 }
 
 /// COD's style, layers and whether components are transformed together (A.6.1).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged COD or no layers,
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) past [`LAYERS`] layers.
 fn style_default(job: &Job<'_>, reader: &mut Reader<'_>) -> Result<(Style, u16, bool), PdfError> {
     let malformed = || job.objects.malformed();
     let _length: u16 = reader.short().ok_or_else(malformed)?;
@@ -779,6 +828,14 @@ fn style_default(job: &Job<'_>, reader: &mut Reader<'_>) -> Result<(Style, u16, 
 }
 
 /// One marker segment of a tile-part's header.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged segment or a component past
+/// the last, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for extensions or past
+/// [`LAYERS`] layers, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past
+/// [`CHANGES`] changes or [`STEP_SIZES`] step sizes, as [`style_default`], [`quantization`] and
+/// [`changed`].
 fn tile_marker(
     job: &Job<'_>,
     reader: &mut Reader<'_>,
@@ -826,6 +883,12 @@ fn tile_marker(
 }
 
 /// Reads every tile-part's header, as each can replace a tile's styles (A.4.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged tile-part header or a tile
+/// past the last, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for extensions,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, as [`tile_marker`].
 fn tile_parts(
     job: &Job<'_>,
     reader: &mut Reader<'_>,
@@ -874,6 +937,12 @@ fn tile_parts(
 }
 
 /// The totals of all `tiles` (B.3).
+///
+/// # Errors
+///
+/// As [`Totals::tile`]: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past [`WORK`]
+/// work or where precincts overflow, [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a
+/// precinct exponent of 0 past level 0.
 fn totalled(
     job: &Job<'_>,
     size: &Size,

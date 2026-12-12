@@ -114,6 +114,11 @@ impl Segment<'_> {
 }
 
 /// The bytes of a region's body after its 17 of position and size (7.4.1), checked.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a body under 17 bytes,
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for a coloured region.
 fn body<'data>(meter: &Meter<'_, '_>, segment: &Segment<'data>) -> Result<&'data [u8], PdfError> {
     let mut reader = Reader::new(segment.body);
     let operator = reader
@@ -128,6 +133,16 @@ fn body<'data>(meter: &Meter<'_, '_>, segment: &Segment<'data>) -> Result<&'data
 }
 
 /// The samples of `data`: 0 is black.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for damaged data or, under strict, data
+/// cut short, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for what the decoder would
+/// get wrong, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the bytes or work,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) by the progress callback or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, as
+/// [`guard`].
 pub(crate) fn decode(job: &Job<'_>, data: &[u8], globals: Option<&[u8]>) -> Result<Held, PdfError> {
     let shared = globals.filter(|part| !part.is_empty());
     if guard(job, data, shared)? {
@@ -176,6 +191,16 @@ fn default_pixels(flags: u8, adaptive: &[u8]) -> bool {
 }
 
 /// Fails unless the decoder is bounded on `data` with `globals`; whether the data is cut short.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the input, segments, bytes or
+/// work, [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for segments the decoder would
+/// misread, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) by the progress callback or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, as
+/// [`walk`], [`region`] and [`symbols::dictionary`].
 fn guard(job: &Job<'_>, data: &[u8], globals: Option<&[u8]>) -> Result<bool, PdfError> {
     let mut meter = Meter::new(job, codec::most(job), WORK);
     meter.keep(BASE)?;
@@ -227,6 +252,14 @@ fn guard(job: &Job<'_>, data: &[u8], globals: Option<&[u8]>) -> Result<bool, Pdf
 }
 
 /// Meters a halftone's grid (6.6): the bytes it holds.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a short header,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past [`SIDE`] cells a side or the
+/// work, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) by the progress callback or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, as
+/// [`Meter::spend`].
 fn halftone(meter: &mut Meter<'_, '_>, largest: &Largest, body: &[u8]) -> Result<u64, PdfError> {
     let mut reader = Reader::new(body);
     let grid = reader
@@ -255,6 +288,14 @@ fn halftone(meter: &mut Meter<'_, '_>, largest: &Largest, body: &[u8]) -> Result
 }
 
 /// Meters a page information segment (7.4.8), its bitmap and the samples made of it.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a short segment,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past [`SIDE`] a side, the bytes or
+/// the work, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) by the progress callback or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, as
+/// [`Meter::keep`] and [`Meter::spend`].
 fn paged(
     meter: &mut Meter<'_, '_>,
     largest: &mut Largest,
@@ -279,6 +320,15 @@ fn paged(
 }
 
 /// Meters a pattern dictionary (7.4.4): its bitmap, patterns and shifted copies.
+///
+/// # Errors
+///
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for a width the decoder overflows,
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a bad header or size,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the bytes or work,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) by the progress callback or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, as
+/// [`Meter::keep`] and [`Meter::spend`].
 fn patterned(
     meter: &mut Meter<'_, '_>,
     largest: &mut Largest,
@@ -323,6 +373,15 @@ fn patterned(
 }
 
 /// Meters a region: the bytes it holds while it is decoded.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a bad header or row count,
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for a coloured region,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past [`SIDE`] a side, the bytes or
+/// the work, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) by the progress callback or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, as
+/// [`body`], [`halftone`] and [`Meter::hold`].
 fn region(
     meter: &mut Meter<'_, '_>,
     largest: &Largest,
@@ -385,6 +444,16 @@ fn region(
 
 /// What the dictionaries and tables of one part hold, in the decoder's order; with `outer`, the
 /// globals', the part is a page, whose text regions are metered.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a repeated segment number or a bad
+/// table, dictionary or region, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for
+/// refinement, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the bytes or
+/// work, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) by the progress callback or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, as
+/// [`Table::custom`], [`symbols::dictionary`] and [`symbols::text`].
 fn scanned(
     meter: &mut Meter<'_, '_>,
     standard: &Standard,
@@ -463,6 +532,15 @@ fn unsized_length(rest: &[u8]) -> Option<usize> {
 
 /// Reads the segments of `data` as the decoder does, at most `most`; whether it drops the last,
 /// for being cut short.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a bad reference count, a reference to
+/// no earlier segment or an unsized body without its end,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past `most` segments, the bytes or
+/// the work, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) by the progress callback or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, as
+/// [`Meter::keep`].
 fn walk<'data>(
     meter: &mut Meter<'_, '_>,
     data: &'data [u8],
