@@ -18,10 +18,10 @@ libfuzzer_sys::fuzz_target!(|data: &[u8]| {
     source.bytes = Arc::new(data.to_vec());
     let mut limits = ResourcePolicyOptions::default();
     limits.decoded_limit = Some(1 << 20);
+    let mut options = OpenOptions::default();
+    options.password = String::from("user");
     let modes = if data.len().is_multiple_of(5) { 2 } else { 1 };
     for strict in [false, true].into_iter().take(modes) {
-        let mut options = OpenOptions::default();
-        options.password = String::from("user");
         options.strict = strict;
         let Ok(document) = Source::from_bytes(&source)
             .and_then(|made| Document::open(&made, Some(&ResourcePolicy::new(&limits)?), &options))

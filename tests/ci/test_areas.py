@@ -163,7 +163,11 @@ class AreasTest(unittest.TestCase):
             "bindings/javascript/src/lib.rs": {*JAVASCRIPT, "licenses", "website"},
             "bindings/javascript/package.json": {*JAVASCRIPT, "licenses", "website"},
             "bindings/javascript/node.d.ts": {*JAVASCRIPT, "licenses", "website"},
-            "bindings/javascript/tests/chrome.mts": {*JAVASCRIPT, "licenses", "website"},
+            "bindings/javascript/tests/chrome.mts": {
+                *JAVASCRIPT,
+                "licenses",
+                "website",
+            },
             "ci/wasm-package.sh": {*JAVASCRIPT, "licenses", "shell", "website"},
             "ci/licenses.sh": {"licenses", "ruff", "shell"},
             "tests/ci/test_areas.py": {"licenses", "ruff"},

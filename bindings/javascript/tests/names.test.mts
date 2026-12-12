@@ -57,7 +57,7 @@ test("each string-literal union the package declares lists its core kind's names
   /** Each exported type alias that is only string literals, as declared. */
   const unions = new Map<string, string[]>();
   for (const [, name = "", body = ""] of declared.matchAll(/^export type (\w+) =([^;]+);/gmu)) {
-    if (/^(?:\s*\|?\s*"\w+")+\s*$/u.test(body)) {
+    if (/^\s*(?:\|\s*)?"\w+"(?:\s*\|\s*"\w+")*\s*$/u.test(body)) {
       unions.set(
         name,
         [...body.matchAll(/"(\w+)"/gu)].map(([, literal = ""]) => literal),
