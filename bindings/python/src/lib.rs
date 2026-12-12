@@ -83,12 +83,20 @@ struct Annotation(annotations::Annotation);
 #[pymethods]
 impl Annotation {
     /// Removes the annotation and its popup from the page; a popup or a form field's widget fails `InvalidArgument`.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`annotations::Annotation::delete`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     fn delete(&self, py: Python<'_>) -> PyResult<()> {
         py.detach(|| self.0.delete(&DeleteAnnotationOptions::default()))
             .map_err(|error| to_py(&error))
     }
 
     /// Its kind, place, colour and quadrilaterals.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`annotations::Annotation::info`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     #[getter]
     fn info(&self, py: Python<'_>) -> PyResult<AnnotationInfo> {
         let found = py.detach(|| self.0.info()).map_err(|error| to_py(&error))?;
@@ -134,6 +142,10 @@ struct AnnotationInfo {
 #[pymethods]
 impl AnnotationInfo {
     /// `AnnotationInfo(kind=..., ...)`.
+    ///
+    /// # Errors
+    ///
+    /// When getting or showing a field raises.
     fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
         shown(
             slf,
@@ -155,6 +167,10 @@ impl Annotations {
     }
 
     /// The next annotation.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`annotations::Annotations::next`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     fn __next__(&self) -> PyResult<Option<Annotation>> {
         self.0
             .next()
@@ -269,11 +285,19 @@ struct Deviation {
 #[pymethods]
 impl Deviation {
     /// The hash of its fields.
+    ///
+    /// # Errors
+    ///
+    /// When getting or hashing a field raises.
     fn __hash__(slf: &Bound<'_, Self>) -> PyResult<isize> {
         hashed(slf, DEVIATION)
     }
 
     /// `Deviation(clause=..., ...)`.
+    ///
+    /// # Errors
+    ///
+    /// When getting or showing a field raises.
     fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
         shown(slf, "Deviation", DEVIATION)
     }
@@ -291,6 +315,10 @@ impl Deviations {
     }
 
     /// The next deviation.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`compliance::Deviations::next`]: [`ErrorCode::DocumentClosed`].
     fn __next__(&self) -> PyResult<Option<Deviation>> {
         self.0
             .next()
@@ -322,6 +350,10 @@ impl Document {
     }
 
     /// Closes the document at the end of `with`; suppresses no exception.
+    ///
+    /// # Errors
+    ///
+    /// None, as [`Self::close`].
     #[pyo3(signature = (kind, value, traceback, /))]
     fn __exit__(
         &self,
@@ -336,6 +368,10 @@ impl Document {
 
     /// Removes the content under redaction marks, then the marks; `pages` `None` all, empty none;
     /// `progress(done, total)` returns `True` to go on; anything else cancels.
+    ///
+    /// # Errors
+    ///
+    /// The exception `progress` raised; a `TypeError` unless `pages` is a sequence of integers; else a `PdfError` from [`document::Document::apply_redactions`]: [`ErrorCode::InvalidArgument`] for a page out of range or past the last, [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`] when `progress` returns other than `True`, [`ErrorCode::CapabilityMissing`] without rendering built in, [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`] for what cannot be removed.
     #[pyo3(signature = (progress = None, *, pages = None))]
     fn apply_redactions(
         &self,
@@ -359,6 +395,10 @@ impl Document {
     }
 
     /// The catalog's id.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`document::Document::catalog`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     #[getter]
     fn catalog(&self, py: Python<'_>) -> PyResult<ObjectId> {
         py.detach(|| self.document.catalog())
@@ -367,12 +407,20 @@ impl Document {
     }
 
     /// Closes the document: later calls on it and its pages fail `DocumentClosed`.
+    ///
+    /// # Errors
+    ///
+    /// None: [`document::Document::close`] never fails.
     fn close(&self, py: Python<'_>) -> PyResult<()> {
         py.detach(|| self.document.close(&document::CloseOptions::default()))
             .map_err(|error| to_py(&error))
     }
 
     /// An empty document; `version` is `(major, minor)`, `None` 2.0.
+    ///
+    /// # Errors
+    ///
+    /// A `TypeError` unless `version` is a tuple of two integers; a `PdfError` [`ErrorCode::InvalidArgument`] for a version other than 1.0 to 1.7 or 2.0.
     #[staticmethod]
     #[pyo3(signature = (policy = None, *, version = None))]
     fn create(
@@ -391,6 +439,10 @@ impl Document {
     }
 
     /// The number of warnings beyond the policy's limit, not kept.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`document::Document::dropped_warnings`]: [`ErrorCode::DocumentClosed`].
     #[getter]
     fn dropped_warnings(&self, py: Python<'_>) -> PyResult<u64> {
         py.detach(|| self.document.dropped_warnings())
@@ -398,6 +450,10 @@ impl Document {
     }
 
     /// How the document is protected.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`document::Document::encryption`]: [`ErrorCode::DocumentClosed`].
     #[getter]
     fn encryption(&self, py: Python<'_>) -> PyResult<Encryption> {
         let found = py
@@ -415,6 +471,10 @@ impl Document {
     }
 
     /// Whether the document differs from its source: an edit, or made by `create` or `split`.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`document::Document::has_changes`]: [`ErrorCode::DocumentClosed`].
     #[getter]
     fn has_changes(&self, py: Python<'_>) -> PyResult<bool> {
         py.detach(|| self.document.has_changes())
@@ -422,6 +482,10 @@ impl Document {
     }
 
     /// The document information dictionary.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`document::Document::info_dictionary`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     #[getter]
     fn info_dictionary(&self, py: Python<'_>) -> PyResult<InfoDictionary> {
         py.detach(|| self.document.info_dictionary())
@@ -439,6 +503,10 @@ impl Document {
     }
 
     /// Inserts a page of `width` by `height` points, `None` A4, at `index`, `None` the end.
+    ///
+    /// # Errors
+    ///
+    /// A `TypeError` unless `index` is an integer; else a `PdfError` from [`document::Document::insert_blank_page`]: [`ErrorCode::InvalidArgument`] for a side not positive or an `index` past the end or out of range, [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     #[pyo3(signature = (*, width = None, height = None, index = None))]
     fn insert_blank_page(
         &self,
@@ -458,6 +526,10 @@ impl Document {
     }
 
     /// The object `object_id` as PDF syntax; a stream's dictionary only.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`document::Document::object`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     #[pyo3(signature = (object_id, /))]
     fn object(&self, py: Python<'_>, object_id: &ObjectId) -> PyResult<String> {
         let options = record!(ObjectOptions { id: object_id.0 });
@@ -466,6 +538,10 @@ impl Document {
     }
 
     /// Opens `source`.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`document::Document::open`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::InvalidHeader`], [`ErrorCode::InvalidPassword`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::Unsupported`].
     #[staticmethod]
     #[pyo3(signature = (source, policy = None, *, strict = false, password = ""))]
     fn open(
@@ -485,6 +561,10 @@ impl Document {
     }
 
     /// The page at `index`, from 0.
+    ///
+    /// # Errors
+    ///
+    /// A `TypeError` unless `index` is an integer; else a `PdfError` from [`document::Document::page`]: [`ErrorCode::InvalidArgument`], also for `index` out of range, [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     #[pyo3(signature = (*, index))]
     fn page(&self, py: Python<'_>, index: &Bound<'_, PyAny>) -> PyResult<Page> {
         let options = record!(PageOptions {
@@ -496,6 +576,10 @@ impl Document {
     }
 
     /// The number of pages.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`document::Document::page_count`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     #[getter]
     fn page_count(&self, py: Python<'_>) -> PyResult<u32> {
         py.detach(|| self.document.page_count())
@@ -504,6 +588,10 @@ impl Document {
 
     /// Writes the document to `sink`; `progress(done, total)` returns `True` to go on; anything
     /// else cancels.
+    ///
+    /// # Errors
+    ///
+    /// The exception `progress` or `sink`'s callable raised; a `TypeError` for an unknown keyword or a value of the wrong type; a `ValueError` for an unknown name; else a `PdfError` from [`document::Document::save`]: [`ErrorCode::InvalidArgument`] for a document without pages, an image quality or resolution out of range or an integer out of range, [`ErrorCode::Cancelled`] when `progress` returns other than `True`, [`ErrorCode::NotImplemented`] for options it does not implement, [`ErrorCode::CapabilityMissing`] for image or font work without rendering built in, [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::IncrementalRefused`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::SignaturesWouldBreak`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     #[pyo3(signature = (sink, progress = None, **keywords))]
     fn save(
         &self,
@@ -555,6 +643,10 @@ impl Document {
     }
 
     /// Sets the entries given; `None` keeps an entry, empty removes it.
+    ///
+    /// # Errors
+    ///
+    /// A `TypeError` for an unknown keyword or a value of the wrong type; else a `PdfError` from [`document::Document::set_info_dictionary`]: [`ErrorCode::InvalidArgument`] for a date it cannot read, [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     #[pyo3(signature = (**entries))]
     fn set_info_dictionary(
         &self,
@@ -577,6 +669,10 @@ impl Document {
 
     /// The parts: `by` `"Pages"`, `count` each, or `"Ranges"`, one from each of `starts`; after
     /// this document's next edit, they and the iterator fail `StaleHandle`.
+    ///
+    /// # Errors
+    ///
+    /// A `TypeError` for an unknown keyword or a value of the wrong type; a `ValueError` for an unknown name; else a `PdfError` from [`document::Document::split`]: [`ErrorCode::InvalidArgument`], also for an integer out of range, [`ErrorCode::NotImplemented`] for `by` `"Bookmarks"` or `"Size"`, [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::LossRefused`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     #[pyo3(signature = (**keywords))]
     fn split(&self, py: Python<'_>, keywords: Option<Bound<'_, PyDict>>) -> PyResult<Documents> {
         /// The operation.
@@ -597,6 +693,10 @@ impl Document {
     }
 
     /// Writes stream `object_id`'s stored bytes to `sink`, or with `decode` its decoded data.
+    ///
+    /// # Errors
+    ///
+    /// The exception `sink`'s callable raised; else a `PdfError` from [`document::Document::stream_data`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     #[pyo3(signature = (sink, object_id, /, *, decode = false))]
     fn stream_data(
         &self,
@@ -617,6 +717,10 @@ impl Document {
     }
 
     /// The effective version, `(major, minor)`: the header's, or the catalog's when later.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`document::Document::version`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     #[getter]
     fn version(&self, py: Python<'_>) -> PyResult<(u8, u8)> {
         py.detach(|| self.document.version())
@@ -625,6 +729,10 @@ impl Document {
     }
 
     /// The warnings kept, at most the policy's limit.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`document::Document::warnings`]: [`ErrorCode::DocumentClosed`].
     #[getter]
     fn warnings(&self, py: Python<'_>) -> PyResult<Deviations> {
         py.detach(|| self.document.warnings())
@@ -645,6 +753,10 @@ impl Documents {
     }
 
     /// The next document.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`document::Documents::next`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::LossRefused`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     fn __next__(&self, py: Python<'_>) -> PyResult<Option<Document>> {
         py.detach(|| self.0.next())
             .map(|found| found.map(|document| Document { document }))
@@ -670,6 +782,10 @@ struct Encryption {
 #[pymethods]
 impl Encryption {
     /// `Encryption(cipher=..., certificate=..., restrictions=...)`.
+    ///
+    /// # Errors
+    ///
+    /// When getting or showing a field raises.
     fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
         shown(
             slf,
@@ -712,11 +828,19 @@ struct InfoDictionary {
 #[pymethods]
 impl InfoDictionary {
     /// The hash of its entries.
+    ///
+    /// # Errors
+    ///
+    /// When getting or hashing a field raises.
     fn __hash__(slf: &Bound<'_, Self>) -> PyResult<isize> {
         hashed(slf, INFO)
     }
 
     /// `InfoDictionary(title=..., ...)`.
+    ///
+    /// # Errors
+    ///
+    /// When getting or showing a field raises.
     fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
         shown(slf, "InfoDictionary", INFO)
     }
@@ -727,6 +851,10 @@ struct Keywords<'py>(Option<Bound<'py, PyDict>>);
 
 impl<'py> Keywords<'py> {
     /// The value of `key`, or `default` when not given.
+    ///
+    /// # Errors
+    ///
+    /// When the value given cannot be extracted as a `T`.
     fn get<T>(&self, key: &str, default: T) -> PyResult<T>
     where
         T: FromPyObjectOwned<'py>,
@@ -740,6 +868,10 @@ impl<'py> Keywords<'py> {
     }
 
     /// The integer `key` of `operation`, or `None` when not given; see [`whole`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::get`] and [`whole`]: a `TypeError` for no integer, a `PdfError` [`ErrorCode::InvalidArgument`] for one a `T` cannot hold.
     fn integer<T>(&self, key: &str, operation: &str) -> PyResult<Option<T>>
     where
         T: FromPyObjectOwned<'py>,
@@ -750,6 +882,10 @@ impl<'py> Keywords<'py> {
     }
 
     /// `given`, failing with `TypeError` on a key not in `known`.
+    ///
+    /// # Errors
+    ///
+    /// A `TypeError` for a key that is not a string or not in `known`.
     fn new(given: Option<Bound<'py, PyDict>>, known: &[&str]) -> PyResult<Self> {
         for key in given.iter().flat_map(PyDictMethods::keys) {
             let name: String = key.extract()?;
@@ -771,11 +907,19 @@ struct ObjectId(objects::ObjectId);
 #[pymethods]
 impl ObjectId {
     /// The hash of `(number, generation)`.
+    ///
+    /// # Errors
+    ///
+    /// When getting or hashing a field raises.
     fn __hash__(slf: &Bound<'_, Self>) -> PyResult<isize> {
         hashed(slf, &["number", "generation"])
     }
 
     /// `ObjectId(number=N, generation=G)`.
+    ///
+    /// # Errors
+    ///
+    /// When getting or showing a field raises.
     fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
         shown(slf, "ObjectId", &["number", "generation"])
     }
@@ -787,6 +931,10 @@ impl ObjectId {
     }
 
     /// An object id.
+    ///
+    /// # Errors
+    ///
+    /// As [`whole`]: a `TypeError` for no integer, a `PdfError` [`ErrorCode::InvalidArgument`] for one out of range.
     #[new]
     fn new(number: &Bound<'_, PyAny>, generation: &Bound<'_, PyAny>) -> PyResult<Self> {
         /// The operation.
@@ -811,6 +959,10 @@ struct Page(page::Page);
 #[pymethods]
 impl Page {
     /// Adds an annotation; only `kind="Redact"` is implemented.
+    ///
+    /// # Errors
+    ///
+    /// A `TypeError` for an unknown keyword or a value of the wrong type; a `ValueError` for an unknown name; else a `PdfError` from [`page::Page::add_annotation`]: [`ErrorCode::NotImplemented`] for a kind other than `Redact`, [`ErrorCode::InvalidArgument`] for `data` or a colour, quadrilaterals or rectangle not valid, [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     #[pyo3(signature = (data, **keywords))]
     fn add_annotation(
         &self,
@@ -833,6 +985,10 @@ impl Page {
     }
 
     /// The annotations, links included.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`page::Page::annotations`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     #[getter]
     fn annotations(&self, py: Python<'_>) -> PyResult<Annotations> {
         py.detach(|| self.0.annotations())
@@ -841,6 +997,10 @@ impl Page {
     }
 
     /// The boundary `kind`: `"Art"`, `"Bleed"`, `"Crop"`, `"Media"` or `"Trim"`.
+    ///
+    /// # Errors
+    ///
+    /// A `ValueError` for an unknown `kind`; else a `PdfError` from [`page::Page::boundary`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     #[pyo3(signature = (*, kind = "Crop"))]
     fn boundary(&self, py: Python<'_>, kind: &str) -> PyResult<Rect> {
         let options = record!(BoundaryOptions { kind: value(kind)? });
@@ -856,6 +1016,10 @@ impl Page {
 
     /// Draws `image`, `mask` its soft mask, in `layer`, of which none can exist yet; `x`, `y` in points from the
     /// top-left.
+    ///
+    /// # Errors
+    ///
+    /// A `TypeError` for an unknown keyword or a value of the wrong type; a `ValueError` for an unknown name; else a `PdfError` from [`page::Page::draw_image`]: [`ErrorCode::NotImplemented`] for `mask` or `opacity`, [`ErrorCode::InvalidArgument`] for a size or place not valid, a `frame` other than 0 or an integer out of range, [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     #[pyo3(signature = (image, mask = None, layer = None, **keywords))]
     fn draw_image(
         &self,
@@ -887,6 +1051,10 @@ impl Page {
     }
 
     /// The page object's id.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`page::Page::id`]: [`ErrorCode::DocumentClosed`].
     #[getter]
     fn id(&self, py: Python<'_>) -> PyResult<ObjectId> {
         py.detach(|| self.0.id())
@@ -897,6 +1065,10 @@ impl Page {
     /// Writes the page as displayed to `sink` as an image; `progress(done, total)`, a `total` of 0
     /// meaning not yet known, returns `True` to go on; anything else cancels.
     /// `hidden_layers` must be empty, as no layer can exist yet.
+    ///
+    /// # Errors
+    ///
+    /// The exception `progress` or `sink`'s callable raised; a `TypeError` for an unknown keyword or a value of the wrong type, or `hidden_layers` not a list or tuple; a `ValueError` for an unknown name; else a `PdfError` from [`page::Page::render`]: [`ErrorCode::InvalidArgument`], also for an integer out of range, [`ErrorCode::NotImplemented`], also for any hidden layer, [`ErrorCode::Cancelled`] when `progress` returns other than `True`, [`ErrorCode::BudgetExceeded`], [`ErrorCode::CapabilityMissing`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     #[pyo3(signature = (sink, progress = None, **keywords))]
     fn render(
         &self,
@@ -929,6 +1101,10 @@ impl Page {
     }
 
     /// The rotation in degrees clockwise: 0, 90, 180 or 270.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`page::Page::rotation`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     #[getter]
     fn rotation(&self, py: Python<'_>) -> PyResult<u16> {
         py.detach(|| self.0.rotation())
@@ -957,6 +1133,10 @@ struct Rect {
 #[pymethods]
 impl Rect {
     /// `Rect(x=X, y=Y, width=W, height=H)`.
+    ///
+    /// # Errors
+    ///
+    /// When getting or showing a field raises.
     fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
         shown(slf, "Rect", &["x", "y", "width", "height"])
     }
@@ -969,6 +1149,10 @@ struct ResourcePolicy(limits::ResourcePolicy);
 #[pymethods]
 impl ResourcePolicy {
     /// A policy; `None` means a safe library default.
+    ///
+    /// # Errors
+    ///
+    /// A `TypeError` for a limit that is not an integer; a `PdfError` [`ErrorCode::InvalidArgument`] for a limit of 0 or out of range, or a `depth_limit` over 1,024.
     #[new]
     #[pyo3(signature = (*, decoded_limit = None, depth_limit = None, object_limit = None, warning_limit = None))]
     fn new(
@@ -1006,6 +1190,10 @@ struct SaveReport {
 #[pymethods]
 impl SaveReport {
     /// `SaveReport(length=..., broken_signatures=...)`.
+    ///
+    /// # Errors
+    ///
+    /// When getting or showing a field raises.
     fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
         shown(slf, "SaveReport", &["length", "broken_signatures"])
     }
@@ -1024,6 +1212,10 @@ impl Sink {
     }
 
     /// A sink over a file, replaced only when a save succeeds.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`output::Sink::from_file`]: [`ErrorCode::InvalidArgument`] for an empty path, [`ErrorCode::Io`].
     #[staticmethod]
     fn from_file(file: PathBuf) -> PyResult<Self> {
         let options = record!(FileSinkOptions { file: file });
@@ -1033,6 +1225,10 @@ impl Sink {
     }
 
     /// A sink that holds its bytes in memory, for `take_bytes`.
+    ///
+    /// # Errors
+    ///
+    /// None: [`output::Sink::in_memory`] never fails.
     #[staticmethod]
     fn in_memory() -> PyResult<Self> {
         output::Sink::in_memory(&MemorySinkOptions::default())
@@ -1041,6 +1237,10 @@ impl Sink {
     }
 
     /// Takes the bytes appended so far, copied into `bytes`, leaving the sink empty.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` [`ErrorCode::InvalidArgument`] unless the sink is in memory.
     fn take_bytes<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
         target(py, self)?
             .0
@@ -1065,6 +1265,10 @@ struct Source(input::Source);
 #[pymethods]
 impl Source {
     /// A source over `bytes`, shared, not copied.
+    ///
+    /// # Errors
+    ///
+    /// None: [`input::Source::from_read_at`] never fails.
     #[staticmethod]
     fn from_bytes(bytes: Bound<'_, PyBytes>) -> PyResult<Self> {
         let read_at: Arc<dyn ReadAt> = Arc::new(Bytes(PyBackedBytes::from(bytes)));
@@ -1074,6 +1278,10 @@ impl Source {
     }
 
     /// A source over a file, opened now.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`input::Source::from_file`]: [`ErrorCode::Io`].
     #[staticmethod]
     fn from_file(py: Python<'_>, file: PathBuf) -> PyResult<Self> {
         let options = record!(FileSourceOptions { file: file });
@@ -1084,6 +1292,10 @@ impl Source {
 }
 
 /// A sink over `callable`, and the callback keeping what it raises.
+///
+/// # Errors
+///
+/// None: [`output::Sink::from_append`] never fails.
 fn appending(callable: Py<PyAny>) -> PyResult<(output::Sink, Arc<Callback>)> {
     let callback = Arc::new(Callback::new(callable));
     let shared: Arc<dyn Append> = Arc::<Callback>::clone(&callback);
@@ -1093,6 +1305,10 @@ fn appending(callable: Py<PyAny>) -> PyResult<(output::Sink, Arc<Callback>)> {
 }
 
 /// Calls `starlightpdf::capabilities`; each capability's name.
+///
+/// # Errors
+///
+/// None: [`starlightpdf::capabilities`] never fails.
 #[pyfunction]
 fn capabilities() -> PyResult<Vec<&'static str>> {
     starlightpdf::capabilities()
@@ -1101,6 +1317,10 @@ fn capabilities() -> PyResult<Vec<&'static str>> {
 }
 
 /// `result`, unless a callback raised; then the first exception raised.
+///
+/// # Errors
+///
+/// The first exception a callback raised; else `result`'s error as a `PdfError`.
 fn checked<T>(
     result: Result<T, starlightpdf::PdfError>,
     callbacks: &[Option<&Callback>],
@@ -1116,6 +1336,10 @@ fn checked<T>(
 }
 
 /// The hash of the tuple of `slf`'s `fields`.
+///
+/// # Errors
+///
+/// When getting or hashing a field raises.
 fn hashed<T>(slf: &Bound<'_, T>, fields: &[&str]) -> PyResult<isize> {
     let values = fields
         .iter()
@@ -1125,6 +1349,10 @@ fn hashed<T>(slf: &Bound<'_, T>, fields: &[&str]) -> PyResult<isize> {
 }
 
 /// Calls `starlightpdf::header_version`.
+///
+/// # Errors
+///
+/// A `PdfError` [`ErrorCode::InvalidHeader`] unless `data` begins `%PDF-1.n` or `%PDF-2.n`, n a digit, then CR or LF.
 #[pyfunction]
 fn header_version(data: &[u8]) -> PyResult<(u8, u8)> {
     starlightpdf::header_version(data)
@@ -1133,6 +1361,10 @@ fn header_version(data: &[u8]) -> PyResult<(u8, u8)> {
 }
 
 /// The `starlightpdf` module.
+///
+/// # Errors
+///
+/// When adding an item to the module raises.
 #[pymodule(name = "starlightpdf")]
 fn init(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("PdfError", module.py().get_type::<PdfError>())?;
@@ -1164,6 +1396,10 @@ const fn library_version() -> &'static str {
 }
 
 /// `given`, if any, as a `T`; see [`whole`].
+///
+/// # Errors
+///
+/// As [`whole`].
 fn maybe_whole<'py, T>(
     given: Option<&Bound<'py, PyAny>>,
     operation: &str,
@@ -1177,6 +1413,10 @@ where
 
 /// No layers from `given`, counted, not copied; a `TypeError` unless a list or tuple, as in JavaScript an array,
 /// and `NotImplemented` from `operation` for any layer, as none can be made yet.
+///
+/// # Errors
+///
+/// A `TypeError` unless `given` is a list or tuple; a `PdfError` [`ErrorCode::NotImplemented`] for any layer.
 fn no_layers<T>(given: Option<Bound<'_, PyAny>>, operation: &str) -> PyResult<Vec<T>> {
     let count = match given {
         None => 0,
@@ -1243,6 +1483,10 @@ fn pdf_error(
 }
 
 /// `ClassName(field=repr, ...)` of `slf`'s `fields`.
+///
+/// # Errors
+///
+/// When getting or showing a field raises.
 fn shown<T>(slf: &Bound<'_, T>, name: &str, fields: &[&str]) -> PyResult<String> {
     let mut parts = Vec::with_capacity(fields.len());
     for field in fields {
@@ -1254,6 +1498,10 @@ fn shown<T>(slf: &Bound<'_, T>, name: &str, fields: &[&str]) -> PyResult<String>
 
 /// The core sink for one call over `sink`, and for an append sink the callback keeping what
 /// that call's callable raised, so calls sharing `sink` never take each other's exception.
+///
+/// # Errors
+///
+/// None, as [`appending`].
 fn target(py: Python<'_>, sink: &Sink) -> PyResult<(output::Sink, Option<Arc<Callback>>)> {
     match sink.0 {
         Sinking::Append(ref append) => {
@@ -1276,6 +1524,10 @@ fn to_py(error: &starlightpdf::PdfError) -> PyErr {
 }
 
 /// `(major, minor)` as a version; see [`whole`].
+///
+/// # Errors
+///
+/// A `TypeError` unless `given` is a tuple of two integers; a `PdfError` [`ErrorCode::InvalidArgument`] for a part outside 0 to 255.
 fn to_version(given: &Bound<'_, PyAny>, operation: &str) -> PyResult<Version> {
     let (major, minor): (Bound<'_, PyAny>, Bound<'_, PyAny>) = given.extract()?;
     let mut version = Version::default();
@@ -1285,6 +1537,10 @@ fn to_version(given: &Bound<'_, PyAny>, operation: &str) -> PyResult<Version> {
 }
 
 /// The value `given` names; a `ValueError` for none.
+///
+/// # Errors
+///
+/// A `ValueError` when `given` names no `T`.
 fn value<T>(given: &str) -> PyResult<T>
 where
     T: FromStr<Err = starlightpdf::PdfError>,
@@ -1295,6 +1551,10 @@ where
 }
 
 /// The values `given` names; a `ValueError` for an unknown name.
+///
+/// # Errors
+///
+/// A `ValueError` for an unknown name.
 fn values<T>(given: &[String]) -> PyResult<Vec<T>>
 where
     T: FromStr<Err = starlightpdf::PdfError>,
@@ -1304,6 +1564,10 @@ where
 
 /// `given` as a `T`: `TypeError` for no integer, `InvalidArgument` from `operation` for one a `T`
 /// can't hold, as in JavaScript.
+///
+/// # Errors
+///
+/// A `TypeError` for no integer; a `PdfError` [`ErrorCode::InvalidArgument`] from `operation` for one a `T` cannot hold.
 fn whole<'py, T>(given: &Bound<'py, PyAny>, operation: &str, name: &str) -> PyResult<T>
 where
     T: FromPyObjectOwned<'py>,
@@ -1319,6 +1583,10 @@ where
 }
 
 /// `given`, a list of integers, as `T`s; see [`whole`].
+///
+/// # Errors
+///
+/// A `TypeError` unless `given` is a sequence of integers; a `PdfError` [`ErrorCode::InvalidArgument`] for one a `T` cannot hold.
 fn wholes<'py, T>(given: &Bound<'py, PyAny>, operation: &str, name: &str) -> PyResult<Vec<T>>
 where
     T: FromPyObjectOwned<'py>,

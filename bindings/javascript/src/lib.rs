@@ -929,6 +929,10 @@ pub fn capabilities() -> Result<Vec<String>, JsValue> {
 }
 
 /// String `key` of `options` as the value it names; `None` when undefined.
+///
+/// # Errors
+///
+/// As [`text`]; a `TypeError` for a string naming no `T`.
 fn choice<T>(options: &JsValue, key: &str) -> Result<Option<T>, JsValue>
 where
     T: FromStr<Err = starlightpdf::PdfError>,
@@ -939,6 +943,10 @@ where
 }
 
 /// How many items the array `key` of `options` has, not copying them; 0 when unset.
+///
+/// # Errors
+///
+/// As [`field`]; a `TypeError` unless an array.
 fn count(options: &JsValue, key: &str) -> Result<u32, JsValue> {
     field(options, key)?.map_or(Ok(0), |value| {
         value
@@ -977,12 +985,20 @@ fn details(error: &starlightpdf::PdfError, operation: &str) -> JsValue {
 }
 
 /// Option `key` of `options`; `None` when undefined.
+///
+/// # Errors
+///
+/// What `Reflect.get` throws, such as a `TypeError` when `options` is not an object.
 fn field(options: &JsValue, key: &str) -> Result<Option<JsValue>, JsValue> {
     let value = Reflect::get(options, &key.into())?;
     Ok((!value.is_undefined()).then_some(value))
 }
 
 /// Flag `key` of `options`; `unset` when undefined.
+///
+/// # Errors
+///
+/// As [`field`]; a `TypeError` unless a boolean.
 fn flag(options: &JsValue, key: &str, unset: bool) -> Result<bool, JsValue> {
     field(options, key)?.map_or(Ok(unset), |value| {
         value.as_bool().ok_or_else(|| wrong(key, "a boolean"))
@@ -1002,6 +1018,10 @@ pub fn header_version(bytes: &[u8]) -> Result<Vec<u8>, JsValue> {
 }
 
 /// A plain object of `id`'s fields.
+///
+/// # Errors
+///
+/// As [`record()`].
 fn id_record(id: ObjectId) -> Result<JsValue, JsValue> {
     record([
         ("generation", id.generation.into()),
@@ -1011,6 +1031,10 @@ fn id_record(id: ObjectId) -> Result<JsValue, JsValue> {
 
 /// `value`, `key` of JavaScript's `operation`, as an unsigned integer `T`: a `TypeError` for no integer,
 /// `InvalidArgument` for one `T` cannot hold.
+///
+/// # Errors
+///
+/// A `TypeError` for no integer, [`ErrorCode::InvalidArgument`] details for one a `T` cannot hold.
 fn integer<T>(value: &JsValue, key: &str, operation: &str) -> Result<T, JsValue>
 where
     T: TryFrom<u64>,
@@ -1054,6 +1078,10 @@ pub fn library_version() -> String {
 }
 
 /// The items of array `key` of `options`; none when undefined.
+///
+/// # Errors
+///
+/// As [`field`]; a `TypeError` unless an array.
 fn list(options: &JsValue, key: &str) -> Result<Vec<JsValue>, JsValue> {
     field(options, key)?.map_or_else(
         || Ok(Vec::new()),
@@ -1067,6 +1095,10 @@ fn list(options: &JsValue, key: &str) -> Result<Vec<JsValue>, JsValue> {
 }
 
 /// The values the strings of array `key` of `options` name.
+///
+/// # Errors
+///
+/// As [`list`]; a `TypeError` for an item that is not a string naming a `T`.
 fn names<T>(options: &JsValue, key: &str) -> Result<Vec<T>, JsValue>
 where
     T: FromStr<Err = starlightpdf::PdfError>,
@@ -1083,6 +1115,10 @@ where
 }
 
 /// Unsigned integer `key` of `options` of JavaScript's `operation`; a `TypeError` when undefined.
+///
+/// # Errors
+///
+/// As [`whole`]; a `TypeError` when undefined.
 fn needed<T>(options: &JsValue, key: &str, operation: &str) -> Result<T, JsValue>
 where
     T: TryFrom<u64>,
@@ -1092,6 +1128,10 @@ where
 
 /// No layers from array `key` of `options`, counted, not copied; `NotImplemented` from JavaScript's `operation` for
 /// any, as none can be made yet.
+///
+/// # Errors
+///
+/// As [`count`]; [`ErrorCode::NotImplemented`] details for any layer.
 fn no_layers<T>(options: &JsValue, key: &str, operation: &str) -> Result<Vec<T>, JsValue> {
     if count(options, key)? > 0 {
         return Err(refusal(
@@ -1104,6 +1144,10 @@ fn no_layers<T>(options: &JsValue, key: &str, operation: &str) -> Result<Vec<T>,
 }
 
 /// Object id `{ generation, number }` of JavaScript's `operation`.
+///
+/// # Errors
+///
+/// As [`needed`]: a `TypeError` unless `id` is an object with integers `generation` and `number`, [`ErrorCode::InvalidArgument`] details for one out of range.
 fn object_id(id: &JsValue, operation: &str) -> Result<ObjectId, JsValue> {
     let mut made = ObjectId::default();
     made.generation = needed(id, "generation", operation)?;
@@ -1112,6 +1156,10 @@ fn object_id(id: &JsValue, operation: &str) -> Result<ObjectId, JsValue> {
 }
 
 /// The value `name`, given as `key`, names; a `TypeError` for none.
+///
+/// # Errors
+///
+/// A `TypeError` when `name` names no `T`.
 fn parsed<T>(key: &str, name: &str) -> Result<T, JsValue>
 where
     T: FromStr<Err = starlightpdf::PdfError>,
@@ -1122,6 +1170,10 @@ where
 }
 
 /// Number `key` of `options`; `None` when undefined.
+///
+/// # Errors
+///
+/// As [`field`]; a `TypeError` unless a number.
 fn real(options: &JsValue, key: &str) -> Result<Option<f64>, JsValue> {
     field(options, key)?
         .map(|value| value.as_f64().ok_or_else(|| wrong(key, "a number")))
@@ -1129,6 +1181,10 @@ fn real(options: &JsValue, key: &str) -> Result<Option<f64>, JsValue> {
 }
 
 /// A plain object of `fields`.
+///
+/// # Errors
+///
+/// What `Reflect.set` throws, which only a setter on `Object.prototype` can.
 fn record<const N: usize>(fields: [(&str, JsValue); N]) -> Result<JsValue, JsValue> {
     let object = Object::new();
     fields
@@ -1152,6 +1208,10 @@ fn refusal(code: ErrorCode, operation: &str, message: &str) -> JsValue {
 }
 
 /// The `RenderOptions` fields of `options`; `NotImplemented` for hidden layers, as none can be made yet.
+///
+/// # Errors
+///
+/// As [`choice`], [`whole`] and [`no_layers`]: a `TypeError` for a wrong option, [`ErrorCode::InvalidArgument`] details for an integer out of range, [`ErrorCode::NotImplemented`] details for hidden layers.
 fn render_options(options: &JsValue) -> Result<RenderOptions, JsValue> {
     /// The operation, as JavaScript names it.
     const RENDER: &str = "Page.render";
@@ -1167,6 +1227,10 @@ fn render_options(options: &JsValue) -> Result<RenderOptions, JsValue> {
 }
 
 /// The `SaveOptions` fields of `options`.
+///
+/// # Errors
+///
+/// As [`flag`], [`choice`], [`whole`], [`names`], [`text`] and [`version`]: a `TypeError` for a wrong option, [`ErrorCode::InvalidArgument`] details for an integer out of range.
 fn save_options(options: &JsValue) -> Result<SaveOptions, JsValue> {
     /// The operation, as JavaScript names it.
     const SAVE: &str = "Document.save";
@@ -1197,6 +1261,10 @@ fn save_options(options: &JsValue) -> Result<SaveOptions, JsValue> {
 }
 
 /// String `key` of `options`; `None` when undefined.
+///
+/// # Errors
+///
+/// As [`field`]; a `TypeError` unless a string.
 fn text(options: &JsValue, key: &str) -> Result<Option<String>, JsValue> {
     field(options, key)?
         .map(|value| value.as_string().ok_or_else(|| wrong(key, "a string")))
@@ -1216,6 +1284,10 @@ pub fn unsupported(operation: &str, message: &str) -> JsValue {
 }
 
 /// Version `[major, minor]` `key` of `options` of JavaScript's `operation`; `None` when undefined.
+///
+/// # Errors
+///
+/// As [`field`]; a `TypeError` unless `[major, minor]` of integers, [`ErrorCode::InvalidArgument`] details for a part outside 0 to 255.
 fn version(options: &JsValue, key: &str, operation: &str) -> Result<Option<Version>, JsValue> {
     field(options, key)?
         .map(|value| {
@@ -1232,6 +1304,10 @@ fn version(options: &JsValue, key: &str, operation: &str) -> Result<Option<Versi
 }
 
 /// Unsigned integer `key` of `options` of JavaScript's `operation`; `None` when undefined.
+///
+/// # Errors
+///
+/// As [`field`] and [`integer`]: a `TypeError` for no integer, [`ErrorCode::InvalidArgument`] details for one a `T` cannot hold.
 fn whole<T>(options: &JsValue, key: &str, operation: &str) -> Result<Option<T>, JsValue>
 where
     T: TryFrom<u64>,
