@@ -36,11 +36,12 @@ const OPTIMIZATIONS: [(u8, Optimization); 4] = [
 /// The most parts split from a document that are saved: each more saves a page as the first did.
 const PARTS: usize = 2;
 
-/// What `picked`, the bytes before the input's first `%`, choose: the first's bits each
-/// optimization, from 16 grey, from 32 a strict open too and from 64 edits too; the second the JPEG
-/// quality, the third the resolution, each none at 0; where not given, every save option on, at 1,
-/// and neither strict nor edits. Returns the save options, whether to open strictly and whether to
-/// edit.
+/// What `picked`, the bytes before the input's first `%`, choose.
+///
+/// The first's bits each optimization, from 16 grey, from 32 a strict open too and from 64 edits
+/// too; the second the JPEG quality, the third the resolution, each none at 0; where not given,
+/// every save option on, at 1, and neither strict nor edits. Returns the save options, whether to
+/// open strictly and whether to edit.
 fn chosen(picked: &[u8]) -> (SaveOptions, bool, bool) {
     let byte = |at: usize| picked.get(at).copied();
     let flags = byte(0).unwrap_or(u8::MAX);
@@ -96,6 +97,10 @@ fn edit(document: &Document) {
 }
 
 /// The document in `bytes`, its decoded data and objects limited, opened strictly if `strict`.
+///
+/// # Errors
+///
+/// [`ErrorCode::InvalidHeader`](starlightpdf::ErrorCode::InvalidHeader), [`ErrorCode::InvalidPassword`](starlightpdf::ErrorCode::InvalidPassword), [`ErrorCode::Io`](starlightpdf::ErrorCode::Io), [`ErrorCode::LimitExceeded`](starlightpdf::ErrorCode::LimitExceeded), [`ErrorCode::Malformed`](starlightpdf::ErrorCode::Malformed), [`ErrorCode::NotSeekable`](starlightpdf::ErrorCode::NotSeekable), [`ErrorCode::Unsupported`](starlightpdf::ErrorCode::Unsupported).
 fn open(bytes: Vec<u8>, strict: bool) -> Result<Document, PdfError> {
     let mut source = BytesSourceOptions::default();
     source.bytes = Arc::new(bytes);
@@ -148,6 +153,10 @@ libfuzzer_sys::fuzz_target!(|data: &[u8]| {
 });
 
 /// Saves `document` decrypted to a sink in memory with `options`; the bytes written.
+///
+/// # Errors
+///
+/// [`ErrorCode::BudgetExceeded`](starlightpdf::ErrorCode::BudgetExceeded), [`ErrorCode::CapabilityMissing`](starlightpdf::ErrorCode::CapabilityMissing), [`ErrorCode::DocumentClosed`](starlightpdf::ErrorCode::DocumentClosed), [`ErrorCode::IncrementalRefused`](starlightpdf::ErrorCode::IncrementalRefused), [`ErrorCode::InvalidArgument`](starlightpdf::ErrorCode::InvalidArgument), [`ErrorCode::Io`](starlightpdf::ErrorCode::Io), [`ErrorCode::LimitExceeded`](starlightpdf::ErrorCode::LimitExceeded), [`ErrorCode::LossRefused`](starlightpdf::ErrorCode::LossRefused), [`ErrorCode::Malformed`](starlightpdf::ErrorCode::Malformed), [`ErrorCode::NotImplemented`](starlightpdf::ErrorCode::NotImplemented), [`ErrorCode::NotSeekable`](starlightpdf::ErrorCode::NotSeekable), [`ErrorCode::StaleHandle`](starlightpdf::ErrorCode::StaleHandle).
 fn save(document: &Document, options: &SaveOptions) -> Result<Vec<u8>, PdfError> {
     let mut given = options.clone();
     given.break_signatures = true;

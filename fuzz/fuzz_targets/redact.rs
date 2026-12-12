@@ -112,6 +112,10 @@ fn nibble(byte: u8) -> Option<u8> {
 }
 
 /// Opens `bytes`, strictly if `strict`.
+///
+/// # Errors
+///
+/// [`ErrorCode::InvalidHeader`](starlightpdf::ErrorCode::InvalidHeader), [`ErrorCode::InvalidPassword`](starlightpdf::ErrorCode::InvalidPassword), [`ErrorCode::Io`](starlightpdf::ErrorCode::Io), [`ErrorCode::LimitExceeded`](starlightpdf::ErrorCode::LimitExceeded), [`ErrorCode::Malformed`](starlightpdf::ErrorCode::Malformed), [`ErrorCode::NotSeekable`](starlightpdf::ErrorCode::NotSeekable), [`ErrorCode::Unsupported`](starlightpdf::ErrorCode::Unsupported).
 fn open(bytes: Vec<u8>, strict: bool) -> Result<Document, PdfError> {
     let mut options = OpenOptions::default();
     options.strict = strict;
@@ -155,6 +159,10 @@ fn page(content: &[u8]) -> Vec<u8> {
 }
 
 /// Marks the middle half of the first page, applies every mark and saves decrypted to memory.
+///
+/// # Errors
+///
+/// [`ErrorCode::BudgetExceeded`](starlightpdf::ErrorCode::BudgetExceeded), [`ErrorCode::CapabilityMissing`](starlightpdf::ErrorCode::CapabilityMissing), [`ErrorCode::DocumentClosed`](starlightpdf::ErrorCode::DocumentClosed), [`ErrorCode::IncrementalRefused`](starlightpdf::ErrorCode::IncrementalRefused), [`ErrorCode::InvalidArgument`](starlightpdf::ErrorCode::InvalidArgument), [`ErrorCode::Io`](starlightpdf::ErrorCode::Io), [`ErrorCode::LimitExceeded`](starlightpdf::ErrorCode::LimitExceeded), [`ErrorCode::LossRefused`](starlightpdf::ErrorCode::LossRefused), [`ErrorCode::Malformed`](starlightpdf::ErrorCode::Malformed), [`ErrorCode::NotImplemented`](starlightpdf::ErrorCode::NotImplemented), [`ErrorCode::NotSeekable`](starlightpdf::ErrorCode::NotSeekable), [`ErrorCode::StaleHandle`](starlightpdf::ErrorCode::StaleHandle), [`ErrorCode::Unsupported`](starlightpdf::ErrorCode::Unsupported).
 fn redact(document: &Document) -> Result<Vec<u8>, PdfError> {
     let page = document.page(&PageOptions::default())?;
     let shown = page.boundary(&BoundaryOptions::default())?;
