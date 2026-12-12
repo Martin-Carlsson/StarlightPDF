@@ -99,6 +99,10 @@ impl<'store> Kids<'store> {
     }
 
     /// The next kid, a reference; none after the last; anything else is malformed.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a kid not a reference or a damaged node, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory.
     fn next(
         &mut self,
         objects: Objects<'store>,
@@ -149,6 +153,10 @@ impl<'store> Kids<'store> {
 
     /// The kids of node `id`, held by `overlay` or read in place from their start; `Kids` not
     /// read again where `kept` is the node read in place.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a node not a dictionary, `Kids` not an array or a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory.
     fn open(
         objects: Objects<'store>,
         overlay: &Overlay,
@@ -183,6 +191,10 @@ impl<'store> Kids<'store> {
     }
 
     /// The kids in the array at `kids` of the node at `node`, read in place from their start.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] where no array starts at `kids` or for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory.
     fn read(objects: Objects<'store>, node: At, kids: At) -> Result<Self, PdfError> {
         let mut reader = objects.reader(kids)?;
         if reader.token()? != Token::ArrayStart {
@@ -192,6 +204,10 @@ impl<'store> Kids<'store> {
     }
 
     /// Goes on from the kid `stop` took.
+    ///
+    /// # Errors
+    ///
+    /// For kids read in place, as [`Objects::reader`]: [`ErrorCode::Malformed`] for a damaged object stream, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Unsupported`] for one in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory.
     fn seek(&mut self, objects: Objects<'store>, stop: &Stop) -> Result<(), PdfError> {
         match *self {
             Self::Direct(_, ref mut at) | Self::Held(_, ref mut at) => *at = stop.index,
@@ -517,6 +533,10 @@ impl Page {
 
     /// The rectangle `key` of the page, `inherit`ed or its own, normalized (ISO 32000-2:2020,
     /// 7.7.3.4, 7.9.5).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a value not four numbers, a damaged object or page tree or, under strict, a page tree node its own ancestor, [`ErrorCode::LimitExceeded`] past a limit, under strict also for a tree deeper than the depth limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory.
     fn rectangle(
         &self,
         objects: Objects<'_>,
@@ -917,6 +937,10 @@ names!(TransitionStyle {
 });
 
 /// [`find`] by each kid's `Count`, keeping where it stopped unless `bounds` saw a deviation.
+///
+/// # Errors
+///
+/// [`ErrorCode::InvalidArgument`] past the last page, [`ErrorCode::Malformed`] for a damaged object or page tree or, under strict, a wrong `Count`, [`ErrorCode::LimitExceeded`] past a limit or for a tree deeper than the depth limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory.
 fn by_count(
     objects: Objects<'_>,
     bounds: &Bounds,
@@ -960,6 +984,10 @@ const fn clip(rectangle: [f64; 4], media: [f64; 4]) -> [f64; 4] {
 
 /// The page at `index` through `overlay`, and where the descent stopped in each node, none where
 /// a `Count` showed wrong; past the last page is [`ErrorCode::InvalidArgument`].
+///
+/// # Errors
+///
+/// [`ErrorCode::InvalidArgument`] past the last page, [`ErrorCode::Malformed`] for a damaged object or page tree or, under strict, a wrong `Count`, [`ErrorCode::LimitExceeded`] past a limit or for a tree deeper than the depth limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory.
 fn descend(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -972,10 +1000,16 @@ fn descend(
 }
 
 /// The page at `index` through `overlay` and where it stopped in each node, by each kid's pages as
-/// [`tree::taken`] takes them. Kids before
-/// where the last lookup kept stopped are not read again while the overlay does not change, as
-/// they give what they gave then. A node the overlay does not hold is read in place, one it holds
-/// an item of `Kids` at a time, and of each kid only `Kids` and `Count` (ISO 32000-2:2020, 7.7.3).
+/// [`tree::taken`] takes them.
+///
+/// Kids before where the last lookup kept stopped are not read again while the overlay does not
+/// change, as they give what they gave then. A node the overlay does not hold is read in place,
+/// one it holds an item of `Kids` at a time, and of each kid only `Kids` and `Count`
+/// (ISO 32000-2:2020, 7.7.3).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or page tree, [`ErrorCode::LimitExceeded`] past a limit or for a tree deeper than the depth limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory.
 fn descend_once(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -1086,15 +1120,24 @@ fn difference(left: &[u8], right: &[u8]) -> Vec<u8> {
 
 /// The page at `index` through `overlay` as [`tree::find`] finds it; past the last page is
 /// [`ErrorCode::InvalidArgument`].
+///
+/// # Errors
+///
+/// [`ErrorCode::InvalidArgument`] past the last page, [`ErrorCode::Malformed`] for a damaged object or page tree or, under strict, a wrong `Count`, [`ErrorCode::LimitExceeded`] past a limit or for a tree deeper than the depth limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory.
 fn doubted(objects: Objects<'_>, overlay: &Overlay, index: u64) -> Result<ObjectId, PdfError> {
     tree::find(objects, overlay, index)?
         .ok_or_else(|| PdfError::new(ErrorCode::InvalidArgument, objects.operation()))
 }
 
-/// The page at `index` of the page tree, found by descending through each kid's `Count`, else as
-/// [`tree::find`] finds it where one shows wrong; where [`tree::wrong`] finds one wrong, as
-/// [`tree::walked`] finds it, recording a deviation; past the last page is
-/// [`ErrorCode::InvalidArgument`] (ISO 32000-2:2020, 7.7.3).
+/// The page at `index` of the page tree (ISO 32000-2:2020, 7.7.3).
+///
+/// Found by descending through each kid's `Count`, else as [`tree::find`] finds it where one shows
+/// wrong; where [`tree::wrong`] finds one wrong, as [`tree::walked`] finds it, recording a
+/// deviation.
+///
+/// # Errors
+///
+/// [`ErrorCode::InvalidArgument`] past the last page, [`ErrorCode::Malformed`] for a damaged object or page tree or, under strict, a wrong `Count`, [`ErrorCode::LimitExceeded`] past a limit or for a tree deeper than the depth limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory.
 pub(crate) fn find(
     store: &Arc<Store>,
     overlay: &Arc<Overlay>,
@@ -1115,6 +1158,10 @@ pub(crate) fn find(
 }
 
 /// [`find`] in the stored document's tree, and what it keeps, none where a `Count` showed wrong.
+///
+/// # Errors
+///
+/// [`ErrorCode::InvalidArgument`] past the last page, [`ErrorCode::Malformed`] for a damaged object or page tree or, under strict, a wrong `Count`, [`ErrorCode::LimitExceeded`] past a limit or for a tree deeper than the depth limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory.
 fn find_stored(
     objects: Objects<'_>,
     (store, overlay): (&Arc<Store>, &Arc<Overlay>),
@@ -1127,9 +1174,14 @@ fn find_stored(
     }
 }
 
-/// [`find_stored`] by each kid's pages as [`tree::taken`] takes them; kids before where the last
-/// lookup kept stopped are not read again while the store is not rebuilt, as they give what they
-/// gave then (ISO 32000-2:2020, 7.7.3).
+/// [`find_stored`] by each kid's pages as [`tree::taken`] takes them (ISO 32000-2:2020, 7.7.3).
+///
+/// Kids before where the last lookup kept stopped are not read again while the store is not
+/// rebuilt, as they give what they gave then.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or page tree, [`ErrorCode::LimitExceeded`] past a limit or for a tree deeper than the depth limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory.
 fn find_stored_once(
     objects: Objects<'_>,
     (store, overlay): (&Arc<Store>, &Arc<Overlay>),
@@ -1250,6 +1302,10 @@ fn fixed(text: &str, scale: usize, width: usize) -> Vec<u8> {
 
 /// The rectangle array `value`, its elements direct or indirect, through `overlay`, corners
 /// normalized to `[left, bottom, right, top]` (ISO 32000-2:2020, 7.9.5).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for other than an array of four numbers or a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory.
 fn held_rectangle(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -1322,6 +1378,10 @@ fn span(high: f64, low: f64) -> f64 {
 
 /// The page tree root of the stored document, its id where indirect, read in place
 /// (ISO 32000-2:2020, 7.7.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for no trailer, a catalog or root not a dictionary or a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory.
 fn stored_root(objects: Objects<'_>) -> Result<(Option<ObjectId>, At), PdfError> {
     let catalog = objects.dictionary(objects.get(objects.trailer()?, b"Root")?)?;
     let root = objects.get(catalog, b"Pages")?;
@@ -1333,6 +1393,10 @@ fn stored_root(objects: Objects<'_>) -> Result<(Option<ObjectId>, At), PdfError>
 
 /// [`find`] once a walk found a wrong `Count`, at node `number`, 0 for a root written in the
 /// catalog, which records a deviation: as [`tree::walked`] finds it (ISO 32000-2:2020, 7.7.3.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] under strict, else for a damaged object or page tree, [`ErrorCode::InvalidArgument`] past the last page, [`ErrorCode::LimitExceeded`] past a limit or for a tree deeper than the depth limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory.
 fn walked(
     objects: Objects<'_>,
     (store, overlay): (&Arc<Store>, &Arc<Overlay>),

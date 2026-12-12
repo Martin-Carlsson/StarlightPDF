@@ -560,6 +560,10 @@ impl Meter<'_> {
     }
 
     /// Takes `units`, failing past the work left as `operation`, and reports progress when due.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past the work left; as [`Pacing::pace`], [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn take(self, units: u64, operation: &'static str) -> Result<(), PdfError> {
         let had = self.left.get();
         #[cfg(feature = "work-count")]
@@ -632,6 +636,10 @@ impl<'store> Objects<'store> {
 
     /// Has `reader`, of the object stream at `extent`, read on alone from where it is, decoding
     /// that stream again from its start: it is no longer kept as `reader` reads it.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged object stream, [`ErrorCode::Unsupported`] for one in a filter it cannot decode, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn alone(self, reader: &mut Piecewise<'store>, extent: Extent) -> Result<(), PdfError> {
         let mut data = self.unpack(extent)?;
         let mut scratch = [0_u8; 4096];
@@ -673,6 +681,10 @@ impl<'store> Objects<'store> {
     }
 
     /// The catalog's id, the trailer's `Root` (ISO 32000-2:2020, 7.5.5 and 7.7.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for no trailer, a `Root` no reference to a dictionary or a damaged object, [`ErrorCode::Unsupported`] for an object or cross-reference stream in a filter it cannot decode, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn catalog(self) -> Result<ObjectId, PdfError> {
         let root = self.get(self.trailer()?, b"Root")?;
         let id = root
@@ -684,6 +696,10 @@ impl<'store> Objects<'store> {
     }
 
     /// Takes the work of the tokens `reader` read since last asked, where work is bounded.
+    ///
+    /// # Errors
+    ///
+    /// As [`Meter::take`]: [`ErrorCode::LimitExceeded`] out of work, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn charge<I>(self, reader: &mut Reader<I>) -> Result<(), PdfError>
     where
         I: Input,
@@ -695,12 +711,20 @@ impl<'store> Objects<'store> {
     }
 
     /// The data of object stream `number` and where it is (ISO 32000-2:2020, 7.5.7).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for an object stream missing or damaged, [`ErrorCode::Unsupported`] for an object or cross-reference stream in a filter it cannot decode, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn container(self, number: u32) -> Result<(Box<dyn Pull + 'store>, Extent), PdfError> {
         self.container_unnumbered(number)
             .map_err(|error| error.in_object(number))
     }
 
     /// [`Self::container`], its errors without the object number.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::container`].
     fn container_unnumbered(
         self,
         number: u32,
@@ -822,6 +846,10 @@ impl<'store> Objects<'store> {
 
     /// `First` and `N` of object stream `number`, whose dictionary is at `dictionary`, read once
     /// while it is kept: each member would read its dictionary again.
+    ///
+    /// # Errors
+    ///
+    /// As [`object_stream::counts`]: [`ErrorCode::Malformed`] for a damaged dictionary or a `First` or `N` missing or negative, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn counts(self, number: u32, dictionary: At) -> Result<(u64, u64), PdfError> {
         let kept = |bounds: &Bounds| {
             bounds
@@ -877,6 +905,10 @@ impl<'store> Objects<'store> {
 
     /// Records a deviation from `clause` of ISO 32000-2:2020 in object `object_number` at
     /// `offset`, where known, or fails with [`ErrorCode::Malformed`] when strict.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] when strict.
     pub(crate) fn deviation(
         self,
         clause: &'static str,
@@ -921,6 +953,10 @@ impl<'store> Objects<'store> {
     }
 
     /// The dictionary `value` is or refers to; anything else is [`ErrorCode::Malformed`].
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for no dictionary or a damaged object, [`ErrorCode::Unsupported`] for an object or cross-reference stream in a filter it cannot decode, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn dictionary(self, value: Option<Value>) -> Result<At, PdfError> {
         match value {
             Some(Value::Reference(id)) => self.resolve(id)?.dictionary(),
@@ -932,6 +968,10 @@ impl<'store> Objects<'store> {
 
     /// A reader after the header `id.number id.generation obj` at `offset`
     /// (ISO 32000-2:2020, 7.3.10); another header is [`ErrorCode::Malformed`] at `offset`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for another or a damaged header, [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn direct(
         self,
         offset: u64,
@@ -990,6 +1030,10 @@ impl<'store> Objects<'store> {
     }
 
     /// Whether `endstream` follows `offset`, after white-space.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] out of work, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn ends(self, offset: u64) -> Result<bool, PdfError> {
         let mut reader = Reader::new(self.source(), offset, self.operation);
         match reader.next_token() {
@@ -1013,6 +1057,10 @@ impl<'store> Objects<'store> {
 
     /// The entry of object `number`, the newest; a malformed table rebuilds it
     /// (ISO 32000-2:2020, 7.5.4, 7.5.6 and 7.5.8).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged table when strict, [`ErrorCode::Unsupported`] for a cross-reference stream in a filter it cannot decode, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn entry(self, number: u32) -> Result<Option<XrefEntry>, PdfError> {
         let find = |entries: &[XrefEntry]| {
             entries
@@ -1075,6 +1123,10 @@ impl<'store> Objects<'store> {
     /// The offset and length of the data of the stream in object `number`, where known, whose
     /// dictionary `reader` has just read, its `Length` where `lengths` allows. A wrong or missing
     /// `Length` is a deviation: the data then ends before `endstream` (ISO 32000-2:2020, 7.3.8).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for damaged syntax, no `stream`, no end of line after it or no `endstream`, or when strict for a `Length` wrong or missing or `stream` ended by CR alone, [`ErrorCode::Unsupported`] for an object or cross-reference stream in a filter it cannot decode, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn extent<I>(
         self,
         reader: &mut Reader<I>,
@@ -1120,6 +1172,10 @@ impl<'store> Objects<'store> {
 
     /// The end of the data before the first `endstream` from `start`, an end-of-line marker
     /// before it left out; none is [`ErrorCode::Malformed`].
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for no `endstream`, [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] out of work, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn find_endstream(self, start: u64, size: u64) -> Result<u64, PdfError> {
         let last = *self
             .store
@@ -1184,6 +1240,10 @@ impl<'store> Objects<'store> {
 
     /// Fails [`ErrorCode::LimitExceeded`] where `bytes` more are past the room free beside what
     /// the operation holds, where it counts it.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past the room.
     pub(crate) fn fits_room(self, bytes: u64) -> Result<(), PdfError> {
         match self.bounds.and_then(|bounds| bounds.room.get()) {
             Some(room) if bytes > room => {
@@ -1195,6 +1255,10 @@ impl<'store> Objects<'store> {
 
     /// The value of key `key` of the dictionary at `dictionary`, the last if repeated, reading the
     /// whole dictionary (ISO 32000-2:2020, 7.3.7).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged dictionary or object stream holding it, [`ErrorCode::Unsupported`] for an object or cross-reference stream in a filter it cannot decode, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn get(self, dictionary: At, key: &[u8]) -> Result<Option<Value>, PdfError> {
         let kept = self
             .store
@@ -1229,6 +1293,10 @@ impl<'store> Objects<'store> {
     /// bytes past what is kept of it: on to twice what is kept, at least [`PIECE`] bytes, as far
     /// as one is kept and the room allows. Where it is no longer kept, does not fit, or is damaged
     /// or past the decoded limit, `reader` reads on alone (ISO 32000-2:2020, 7.5.7).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged object stream, [`ErrorCode::Unsupported`] for one in a filter it cannot decode, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn grow(
         self,
         reader: &mut Piecewise<'store>,
@@ -1335,6 +1403,10 @@ impl<'store> Objects<'store> {
 
     /// Counts an object and `payload` more bytes of the object being read, under bounds, else
     /// in `ledger` outside them.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past what the object may take under bounds, [`ErrorCode::BudgetExceeded`] past the memory budget outside them.
     fn hold(self, ledger: &mut Ledger<'_>, payload: usize) -> Result<(), PdfError> {
         let bytes = u64::try_from(payload)
             .unwrap_or(u64::MAX)
@@ -1369,6 +1441,10 @@ impl<'store> Objects<'store> {
     /// Holds `decoder` of object stream `number` at `extent`, which `reader` read on, where more
     /// is to decode: in `held`, or a new [`Resume`] where it fits, else in `reader`. Done, `held`
     /// gives back what it counted.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::plain`].
     fn hold_decoder(
         self,
         (bounds, reader): (&'store Bounds, &mut Piecewise<'store>),
@@ -1412,6 +1488,10 @@ impl<'store> Objects<'store> {
 
     /// The value of key `key` of the dictionary at `dictionary`, reading it whole and keeping its
     /// keys (ISO 32000-2:2020, 7.3.7).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::get`].
     fn index(self, dictionary: At, key: &[u8]) -> Result<Option<Value>, PdfError> {
         let inner = self.inner_depth();
         let rebuilt = self.store.is_rebuilt();
@@ -1693,6 +1773,10 @@ impl<'store> Objects<'store> {
 
     /// The integer `Length` of a stream in object `id`, in use, in an object stream only when
     /// `packed`; `None` when it is not (ISO 32000-2:2020, 7.3.8.2, 7.5.7).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Unsupported`] for an object or cross-reference stream in a filter it cannot decode, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed; damage is `None`.
     fn length(self, id: ObjectId, packed: bool) -> Result<Option<u64>, PdfError> {
         let depth = self.depth_limit();
         let value = self.located(id).and_then(|found| match found {
@@ -1715,6 +1799,10 @@ impl<'store> Objects<'store> {
     /// The members' places of the object stream at `extent` that `data` reads from its start,
     /// decoded as far as `First` first where kept in part; unlisted where too many or damaged
     /// (ISO 32000-2:2020, 7.5.7).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged dictionary, [`ErrorCode::Unsupported`] for an object stream in a filter it cannot decode, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn listing(self, mut data: Piecewise<'store>, extent: Extent) -> Result<Listing, PdfError> {
         if data.more.is_some() {
             // Its pairs end before `First`.
@@ -1763,6 +1851,10 @@ impl<'store> Objects<'store> {
     /// A reader after the header of object `id`, in use in the file body; `None` when it is not.
     /// A header missing where the table puts it rebuilds the table (ISO 32000-2:2020, 7.3.10 and
     /// 7.5.4).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged header where the rebuilt entries put it, or damage when strict, [`ErrorCode::Unsupported`] for a cross-reference stream in a filter it cannot decode, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn located(self, id: ObjectId) -> Result<Option<Reader<Reads<'store>>>, PdfError> {
         if self.work().is_some_and(|work| work.left.get() == 0) {
             return Err(PdfError::new(ErrorCode::LimitExceeded, self.operation));
@@ -1787,6 +1879,10 @@ impl<'store> Objects<'store> {
 
     /// Whether the stored object `id` is an array of more than `most` items, counted without
     /// reading them into memory.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object or cross-reference stream in a filter it cannot decode, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     #[cfg(feature = "rendering")]
     pub(crate) fn longer(self, id: ObjectId, most: usize) -> Result<bool, PdfError> {
         let Value::Array(at) = self.resolve(id)? else {
@@ -1825,6 +1921,10 @@ impl<'store> Objects<'store> {
     /// places of those after, [`WINDOW`] bytes at most, as far as [`Self::lookups_most`] leaves
     /// room, where it read the entries as when `rebuilt`: each member read after would decode it
     /// again (ISO 32000-2:2020, 7.5.7).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for an index past `N`, damaged pairs or data, or a pair of another number, [`ErrorCode::Unsupported`] for an object stream in a filter it cannot decode, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn member_kept(
         self,
         data: Box<dyn Pull + 'store>,
@@ -1929,6 +2029,10 @@ impl<'store> Objects<'store> {
     /// A reader at object `number`, at the entry's index in a kept object stream, and where it
     /// starts in its data, its members' places read once, decoding on with the decoder `resumes`
     /// holds where given; none where it is not kept.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged dictionary or another number listed at the entry's index, [`ErrorCode::Unsupported`] for an object stream in a filter it cannot decode, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn member_start(
         self,
         entry: XrefEntry,
@@ -2003,6 +2107,10 @@ impl<'store> Objects<'store> {
     /// stream of `count` members whose data from its start `teed` reads, failing where
     /// [`object_stream::member`] does; damaged after the member, those before the damage
     /// (ISO 32000-2:2020, 7.5.7).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for pairs or data damaged up to the member's pair or another number in it, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn members_from(
         self,
         teed: &mut Teed<'store>,
@@ -2076,12 +2184,20 @@ impl<'store> Objects<'store> {
 
     /// Object `id` in canonical syntax, a stream's dictionary for a stream; `null` when free or
     /// missing (ISO 32000-2:2020, 7.3.10).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged object, a key the cipher does not take or, when strict, no `endobj`, [`ErrorCode::Unsupported`] for an object or cross-reference stream in a filter it cannot decode, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn object(self, id: ObjectId) -> Result<String, PdfError> {
         self.object_unnumbered(id)
             .map_err(|error| error.in_object(id.number))
     }
 
     /// [`Self::object`], its errors without the object number.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::object`].
     fn object_unnumbered(self, id: ObjectId) -> Result<String, PdfError> {
         let depth = self.depth_limit();
         if let Some(mut reader) = self.located(id)? {
@@ -2130,12 +2246,20 @@ impl<'store> Objects<'store> {
     /// Object `id` read into memory, its strings decrypted, a stream's data left in the source,
     /// read decrypted, so without its own `Crypt` filter; null when free or missing
     /// (ISO 32000-2:2020, 7.3.10, 7.4.10, 7.6.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged object or a key the cipher does not take, [`ErrorCode::Unsupported`] for an object or cross-reference stream in a filter it cannot decode, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn owned(self, id: ObjectId) -> Result<Object, PdfError> {
         self.owned_from(id, None)
     }
 
     /// The entries `keys` of the dictionary at `dictionary` in object `id`, each as
     /// [`Objects::owned_entry`] reads it, those missing left out.
+    ///
+    /// # Errors
+    ///
+    /// As [`Objects::owned_entry`].
     #[cfg(feature = "rendering")]
     pub(crate) fn owned_entries(
         self,
@@ -2155,6 +2279,10 @@ impl<'store> Objects<'store> {
     /// The value of `key` of the dictionary at `dictionary` in object `id`, read into memory as
     /// [`Objects::owned`] reads it; the other entries are passed over unread, so a large one takes no
     /// memory (ISO 32000-2:2020, 7.3.7).
+    ///
+    /// # Errors
+    ///
+    /// As [`Objects::owned`].
     pub(crate) fn owned_entry(
         self,
         id: ObjectId,
@@ -2198,6 +2326,10 @@ impl<'store> Objects<'store> {
 
     /// Object `id`, as [`Objects::owned`] reads it; a member of an object stream kept decodes on
     /// with the decoder `resumes` holds, where given.
+    ///
+    /// # Errors
+    ///
+    /// As [`Objects::owned`].
     fn owned_from(
         self,
         id: ObjectId,
@@ -2208,6 +2340,10 @@ impl<'store> Objects<'store> {
     }
 
     /// [`Self::owned_from`], its errors without the object number.
+    ///
+    /// # Errors
+    ///
+    /// As [`Objects::owned`].
     fn owned_from_unnumbered(
         self,
         id: ObjectId,
@@ -2287,6 +2423,10 @@ impl<'store> Objects<'store> {
     /// `sequences` from the member read before, where that gives what reading it alone gives, else,
     /// unless that failed, under `kept` where given, which keeps its object stream decoded as far as
     /// read and the entries looked up.
+    ///
+    /// # Errors
+    ///
+    /// As [`Objects::owned`].
     pub(crate) fn owned_in(
         self,
         id: ObjectId,
@@ -2325,6 +2465,10 @@ impl<'store> Objects<'store> {
 
     /// The trailer dictionary read into memory; an empty one without a source (ISO 32000-2:2020,
     /// 7.5.5).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged trailer, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn owned_trailer(self) -> Result<Object, PdfError> {
         let Some(at) = self.store.trailer else {
             return Ok(Object::Dictionary(Vec::new()));
@@ -2357,6 +2501,10 @@ impl<'store> Objects<'store> {
     /// A reader at object `number` in the object stream `entry` names, at the entry's index, a kept
     /// one decoding on with the decoder `resumes` holds, where given; failing before it, the error
     /// carries the object stream's number (ISO 32000-2:2020, 7.5.7).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for an object stream missing or damaged, an index past its `N` or another number at it, [`ErrorCode::Unsupported`] for an object or cross-reference stream in a filter it cannot decode, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn packed(
         self,
         entry: XrefEntry,
@@ -2368,6 +2516,10 @@ impl<'store> Objects<'store> {
     }
 
     /// [`Self::packed`], its errors without the object number.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::packed`].
     fn packed_unnumbered(
         self,
         entry: XrefEntry,
@@ -2481,6 +2633,10 @@ impl<'store> Objects<'store> {
     /// Its Flate filters where the stream whose dictionary is at `dictionary` has only Flate
     /// filters and no parameters, or no filter and no encryption: a failure in its data then falls
     /// at the same byte for any read sizes, short of the decoded limit.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged dictionary or `Filter` array, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn plain(self, dictionary: At) -> Result<Option<usize>, PdfError> {
         if self.get(dictionary, b"DecodeParms")?.is_some() {
             return Ok(None);
@@ -2535,6 +2691,10 @@ impl<'store> Objects<'store> {
     /// The object that starts with `token`, read into memory, nesting at most `depth` deep, its
     /// strings through `strings`; a dictionary keeps a repeated key's last value
     /// (ISO 32000-2:2020, 7.3).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for damaged syntax, [`ErrorCode::LimitExceeded`] nested past `depth`, past what the object may take or the keep limit, or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed, those of `strings`; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit.
     fn read<I>(
         self,
         reader: &mut Reader<I>,
@@ -2645,6 +2805,10 @@ impl<'store> Objects<'store> {
     }
 
     /// A reader at `at`.
+    ///
+    /// # Errors
+    ///
+    /// For `at` in an object stream, as [`Self::container`].
     pub(crate) fn reader(self, at: At) -> Result<Reader<Located<'store>>, PdfError> {
         let packed = at
             .packed()
@@ -2718,6 +2882,10 @@ impl<'store> Objects<'store> {
     /// Rebuilds the entries by scanning the file, once, keeping the trailer and security handler,
     /// and records the deviation, where and in what object `cause` was found
     /// (ISO 32000-2:2020, 7.5.4).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] when strict, [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or out of work.
     fn repair(self, cause: &PdfError) -> Result<(), PdfError> {
         // Charged to the operation, which repairs again if it ends first, and not paced, as the
         // lock is held.
@@ -2749,12 +2917,20 @@ impl<'store> Objects<'store> {
     }
 
     /// Indirect object `id`; null when free or missing (ISO 32000-2:2020, 7.3.10).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object or cross-reference stream in a filter it cannot decode, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn resolve(self, id: ObjectId) -> Result<Value, PdfError> {
         self.resolve_unnumbered(id)
             .map_err(|error| error.in_object(id.number))
     }
 
     /// [`Self::resolve`], its errors without the object number.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::resolve`].
     fn resolve_unnumbered(self, id: ObjectId) -> Result<Value, PdfError> {
         let depth = self.depth_limit();
         if let Some(mut reader) = self.located(id)? {
@@ -2822,6 +2998,10 @@ impl<'store> Objects<'store> {
     }
 
     /// Where the first `endstream` from `start` lies, if any.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] out of work, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn search_endstream(self, start: u64, size: u64) -> Result<Option<u64>, PdfError> {
         let mut buffer = vec![0; SCAN];
         let mut at = start;
@@ -2877,6 +3057,10 @@ impl<'store> Objects<'store> {
 
     /// Object `id`, at `entry` in an object stream whose data is only Flate or not filtered,
     /// read on in `sequences`; none where it must be read alone.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for an object stream missing, damaged or not only Flate or unfiltered, or a damaged member, [`ErrorCode::Unsupported`] for an object or cross-reference stream in a filter it cannot decode, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn sequenced(
         self,
         id: ObjectId,
@@ -2936,6 +3120,10 @@ impl<'store> Objects<'store> {
 
     /// Entries of a table indexed by object number below `next`: [`ErrorCode::LimitExceeded`]
     /// past the policy's objects, whatever a trailer's `Size` declares (ISO 32000-2:2020, 7.5.5).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past the policy's objects.
     pub(crate) fn slots(self, next: u32) -> Result<usize, PdfError> {
         let limit = || PdfError::new(ErrorCode::LimitExceeded, self.operation);
         if u64::from(next) > self.store.policy.object_limit().saturating_add(1) {
@@ -2980,6 +3168,10 @@ impl<'store> Objects<'store> {
     /// The handler decrypting the strings of object `id`, whose value `reader` is at: none when
     /// unencrypted, for the `Encrypt` dictionary and for a cross-reference stream
     /// (ISO 32000-2:2020, 7.5.8.2 and 7.6.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn strings(
         self,
         reader: &mut Reader<Reads<'store>>,
@@ -3016,6 +3208,10 @@ impl<'store> Objects<'store> {
     }
 
     /// The newest trailer dictionary; none is [`ErrorCode::Malformed`].
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] where there is none.
     pub(crate) fn trailer(self) -> Result<At, PdfError> {
         self.store.trailer.ok_or_else(|| self.malformed())
     }
@@ -3031,6 +3227,10 @@ impl<'store> Objects<'store> {
 
     /// Has `reader` of object stream `number` at `extent`, kept in `bounds`, read on alone, the
     /// stream no longer kept: refused once for room where `crowded`, else read as outside renders.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::alone`].
     fn unkept(
         self,
         (bounds, reader): (&Bounds, &mut Piecewise<'store>),
@@ -3054,6 +3254,10 @@ impl<'store> Objects<'store> {
 
     /// The decoded data of the object stream at `extent`, its failures carrying its number
     /// (ISO 32000-2:2020, 7.5.7).
+    ///
+    /// # Errors
+    ///
+    /// As [`decoder`]: [`ErrorCode::Unsupported`] for a filter it cannot decode, [`ErrorCode::Malformed`] for a damaged dictionary or filter parameters or a key the cipher does not take, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn unpack(self, extent: Extent) -> Result<Box<dyn Pull + 'store>, PdfError> {
         let number = extent.id.number;
         let data = decoder(
@@ -3125,6 +3329,10 @@ impl<'store> Objects<'store> {
 
     /// All of `data`, of object stream `number`, to be kept in a render's `bounds`, those kept
     /// first giving way as it grows, so that they and it fit.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`] where what is kept cannot grow; as `data`'s [`Pull::pull`], [`ErrorCode::Malformed`] for damaged data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn whole(self, bounds: &Bounds, data: &mut dyn Pull, number: u32) -> Result<Whole, PdfError> {
         let mut held = Pieces::default();
         let mut buffer = [0_u8; 4096];
@@ -3165,6 +3373,10 @@ impl<'store> Objects<'store> {
     /// `entries`, sorted by number, with the objects of those object streams `streams` that
     /// `entries` places where they are added up to the object limit, read through `entries`
     /// (ISO 32000-2:2020, 7.5.7).
+    ///
+    /// # Errors
+    ///
+    /// As [`repair::members`]: [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or out of work.
     fn with_members(
         self,
         entries: &[XrefEntry],
@@ -3266,6 +3478,10 @@ impl Pieces {
     }
 
     /// Appends `bytes`; [`ErrorCode::BudgetExceeded`] where it cannot grow.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`] where it cannot grow.
     fn extend(&mut self, mut bytes: &[u8], operation: &'static str) -> Result<(), PdfError> {
         let failed = || PdfError::new(ErrorCode::BudgetExceeded, operation);
         while !bytes.is_empty() {
@@ -3319,6 +3535,10 @@ struct Piecewise<'store> {
 
 impl<'store> Piecewise<'store> {
     /// Fills `buf` from what is kept; returns the count.
+    ///
+    /// # Errors
+    ///
+    /// None.
     fn copy(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
         let data = self.data.borrow();
         let mut count = 0_usize;
@@ -3342,6 +3562,10 @@ impl<'store> Piecewise<'store> {
     }
 
     /// None at the end of what is kept, or the failure that ends it there.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] where decoding failed there.
     fn end(&self) -> Result<usize, PdfError> {
         self.data
             .borrow()
@@ -3511,6 +3735,10 @@ pub(crate) struct Store {
 
 impl Store {
     /// Fails with [`ErrorCode::LimitExceeded`] when more than the policy's objects are in use.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past the policy's objects; counting those in use, as [`xref::in_use`], [`ErrorCode::Malformed`] for a damaged section or trailer or a loop in the `Prev` chain, [`ErrorCode::Unsupported`] for a cross-reference stream in a filter it cannot decode, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget.
     fn count(&self, declared: u64) -> Result<(), PdfError> {
         let limit = self.policy.object_limit();
         let rebuilt = self
@@ -3532,6 +3760,10 @@ impl Store {
     }
 
     /// The state of a document with no source, of `version`, with `policy`'s limits.
+    ///
+    /// # Errors
+    ///
+    /// None.
     pub(crate) fn create(
         policy: Option<&ResourcePolicy>,
         version: Version,
@@ -3582,6 +3814,10 @@ impl Store {
     }
 
     /// The header's version, tolerating bytes before it (ISO 32000-2:2020, 7.5.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Io`] if the source fails, [`ErrorCode::InvalidHeader`] for no header in the first [`HEADER_SEARCH`] bytes, [`ErrorCode::Malformed`] when strict for bytes before it or no end-of-line marker after it.
     fn header(&self) -> Result<Version, PdfError> {
         let mut bytes = [0; HEADER_SEARCH];
         let count = self.source.read(0, &mut bytes, OPEN)?;
@@ -3649,6 +3885,10 @@ impl Store {
 
     /// Reads `source` with `policy`'s limits, rebuilding a damaged cross-reference table unless
     /// `strict`, and authenticates `password` when encrypted (ISO 32000-2:2020, 7.5 and 7.6).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::InvalidHeader`] for no header, [`ErrorCode::InvalidPassword`] for a wrong password, [`ErrorCode::Unsupported`] for another security handler, `V` or `R`, or an object or cross-reference stream in an unknown filter, [`ErrorCode::Malformed`] for a damaged `Encrypt` dictionary, or damage when strict, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget.
     pub(crate) fn open(
         source: &Source,
         policy: Option<&ResourcePolicy>,
@@ -3694,6 +3934,10 @@ impl Store {
     /// trailer, authenticating `password` when encrypted; records the deviation, of `startxref`
     /// when `at_startxref` and the file has cross-reference data, else of the table
     /// (ISO 32000-2:2020, 7.5.4 and 7.5.5).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] when strict; as [`decryption::open`], [`ErrorCode::InvalidPassword`] for a wrong password, [`ErrorCode::Unsupported`] for another handler, `V` or `R`, or an object stream in an unknown filter, [`ErrorCode::Malformed`] for a damaged object or `Encrypt` dictionary; [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget.
     fn rebuild(&mut self, at_startxref: bool, password: &str) -> Result<(), PdfError> {
         self.declared = 0;
         let mut found = repair::scan(self.objects(OPEN), self.policy.object_limit())?;
@@ -3720,6 +3964,10 @@ impl Store {
     /// are dictionaries, leaving a limit or an unsupported feature met there to later reads, after
     /// authenticating `password` when encrypted; returns the entries the sections declare. A
     /// failure tells whether `startxref` led nowhere (ISO 32000-2:2020, 7.5.5 to 7.5.8, 7.6, 7.7.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged `startxref`, section, trailer, catalog or page tree root or a loop in the `Prev` chain, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget; as [`decryption::open`], also [`ErrorCode::InvalidPassword`] for a wrong password, [`ErrorCode::Unsupported`] for another handler, `V` or `R`, or an object stream in an unknown filter, [`ErrorCode::Malformed`] for a damaged `Encrypt` dictionary.
     fn sections(&mut self, password: &str) -> Result<u64, (bool, PdfError)> {
         let objects = self.objects(OPEN);
         let newest = xref::startxref(objects).map_err(|error| (true, error))?;

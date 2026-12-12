@@ -689,6 +689,10 @@ impl Document {
 
     /// The trailer, the information dictionary's id when indirect, and the dictionary, empty
     /// when there is none (ISO 32000-2:2020, 14.3.3).
+    ///
+    /// # Errors
+    ///
+    /// Reading, [`ErrorCode::Malformed`] for a missing or damaged trailer or object, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::StaleHandle`] for a part of a document since changed.
     fn info(
         &self,
         objects: Objects<'_>,
@@ -2102,6 +2106,10 @@ pub struct SaveReport {
 /// The page tree nodes from the last of `path` down along last kids to the one a page appended
 /// goes into, and its place after that node's kids, reading only last kids (ISO 32000-2:2020,
 /// 7.7.3.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a node without a `Kids` array, a last kid no reference or a node within itself, [`ErrorCode::LimitExceeded`] deeper than the depth limit; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::StaleHandle`] for a part of a document since changed.
 fn last(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -2134,6 +2142,10 @@ fn last(
 }
 
 /// Whether page `id` has a redaction mark among its annotations (ISO 32000-2:2020, 12.5.6.23).
+///
+/// # Errors
+///
+/// Reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::StaleHandle`] for a part of a document since changed.
 #[cfg(not(feature = "rendering"))]
 fn marks(objects: Objects<'_>, overlay: &Overlay, id: ObjectId) -> Result<bool, PdfError> {
     let page = overlay.resolve(objects, id)?;
@@ -2150,10 +2162,15 @@ fn marks(objects: Objects<'_>, overlay: &Overlay, id: ObjectId) -> Result<bool, 
     Ok(false)
 }
 
-/// The page tree nodes from `top` down to the one a page inserted before the page at `index`, or
-/// after the last, goes into, and its place among that node's kids, found by each kid's `Count`
-/// where a walk found the `counted` pages and every `Count` right, else by walking `Kids`; none
-/// past the last (ISO 32000-2:2020, 7.7.3.2).
+/// Where a page inserted before the page at `index`, or after the last, goes: the page tree nodes
+/// from `top` down to its parent and its place among that node's kids; none past the last.
+///
+/// Found by each kid's `Count` where a walk found the `counted` pages and every `Count` right,
+/// else by walking `Kids` (ISO 32000-2:2020, 7.7.3.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged page tree, or a `Count` wrong in strict mode, [`ErrorCode::LimitExceeded`] deeper than the depth limit; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::StaleHandle`] for a part of a document since changed.
 fn place(
     objects: Objects<'_>,
     overlay: &Overlay,

@@ -195,6 +195,10 @@ pub(crate) struct Overlay {
 
 impl Overlay {
     /// Adds `object` under a new number, generation 0.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past the last object number.
     pub(crate) fn add(&self, object: Object) -> Result<ObjectId, PdfError> {
         let mut edits = self.writable();
         let number = edits.next;
@@ -209,8 +213,12 @@ impl Overlay {
         })
     }
 
-    /// The catalog, the trailer's `Root` through references, and its id when indirect; one not a
-    /// dictionary is malformed (ISO 32000-2:2020, 7.5.5, 7.7.2).
+    /// The catalog, the trailer's `Root` through references, and its id when indirect
+    /// (ISO 32000-2:2020, 7.5.5, 7.7.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a catalog not a dictionary or a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn catalog(
         &self,
         objects: Objects<'_>,
@@ -282,13 +290,20 @@ impl Overlay {
             .map_or_else(Vec::new, |kept| kept.2.clone())
     }
 
-    /// `value`, followed through references, also to references; a cycle or a chain longer
-    /// than the depth limit is [`ErrorCode::LimitExceeded`] (ISO 32000-2:2020, 7.3.10).
+    /// `value`, followed through references, also to references (ISO 32000-2:2020, 7.3.10).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] for a cycle, a chain longer than the depth limit or past a limit, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn direct(&self, objects: Objects<'_>, value: Object) -> Result<Object, PdfError> {
         self.ended(objects, value).map(|found| found.0)
     }
 
     /// [`Self::direct`], members of an object stream read on in `sequence`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::direct`]: [`ErrorCode::LimitExceeded`] for a cycle, a chain longer than the depth limit or past a limit, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn direct_in<'store>(
         &self,
         objects: Objects<'store>,
@@ -331,6 +346,10 @@ impl Overlay {
 
     /// The id the references of `value` end at; none when direct. Each reference is followed
     /// once a save while the memo has room, ended or not (ISO 32000-2:2020, 7.3.10).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::direct`]: [`ErrorCode::LimitExceeded`] for a cycle, a chain longer than the depth limit or past a limit, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     #[cfg(feature = "rendering")]
     pub(crate) fn end(
         &self,
@@ -374,6 +393,10 @@ impl Overlay {
     }
 
     /// [`Self::direct`] and the id the chain ends at, `None` when `value` is direct.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::direct`]: [`ErrorCode::LimitExceeded`] for a cycle, a chain longer than the depth limit or past a limit, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn ended(
         &self,
         objects: Objects<'_>,
@@ -390,7 +413,11 @@ impl Overlay {
         Err(PdfError::unended(objects.operation()))
     }
 
-    /// Fails with [`ErrorCode::DocumentClosed`] once closed.
+    /// Checks that the document is not closed.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::DocumentClosed`] once closed.
     pub(crate) fn ensure_open(&self, operation: &'static str) -> Result<(), PdfError> {
         if self.closed.load(Ordering::Acquire) {
             Err(PdfError::new(ErrorCode::DocumentClosed, operation))
@@ -400,6 +427,10 @@ impl Overlay {
     }
 
     /// The value of `key` of `object`, resolved; null when missing.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::direct`]: [`ErrorCode::LimitExceeded`] for a cycle, a chain longer than the depth limit or past a limit, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn entry(
         &self,
         objects: Objects<'_>,
@@ -411,6 +442,10 @@ impl Overlay {
 
     /// The generation of object `number`, changed here, given by the view or the source's entry;
     /// `None` when free or missing (ISO 32000-2:2020, 7.3.10, 7.5.4).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged object or table, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn generation(
         &self,
         objects: Objects<'_>,
@@ -429,6 +464,10 @@ impl Overlay {
 
     /// Object `number` and its generation when changed, added or given by the view, which reads
     /// `objects`.
+    ///
+    /// # Errors
+    ///
+    /// Only through the view: [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn get(
         &self,
         objects: Objects<'_>,
@@ -439,6 +478,10 @@ impl Overlay {
 
     /// [`Self::get`], of a dictionary or stream only the entries `keys`, so that a large one held
     /// here is not copied.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::get`]: only through the view, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn get_entries(
         &self,
         objects: Objects<'_>,
@@ -483,6 +526,10 @@ impl Overlay {
     }
 
     /// [`Self::get`], members of an object stream the view reads read on in `sequence`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::get`]: only through the view, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn get_in<'view>(
         &'view self,
         objects: Objects<'view>,
@@ -599,8 +646,12 @@ impl Overlay {
     }
 
     /// Item `index` of the `Kids` of the page tree node `id`, read through the overlay, only that
-    /// item copied where the overlay holds `Kids` as an array; none past the last; a node not a
-    /// dictionary or `Kids` not an array is malformed (ISO 32000-2:2020, 7.7.3.2).
+    /// item copied where the overlay holds `Kids` as an array; none past the last
+    /// (ISO 32000-2:2020, 7.7.3.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a node not a dictionary, `Kids` not an array or a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn kid(
         &self,
         objects: Objects<'_>,
@@ -674,6 +725,10 @@ impl Overlay {
     }
 
     /// The id object `id` refers to; none when it is no reference (ISO 32000-2:2020, 7.3.10).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     #[cfg(feature = "rendering")]
     pub(crate) fn referred(
         &self,
@@ -704,6 +759,10 @@ impl Overlay {
     }
 
     /// A new number, generation 0, for an object [`Reading::commit`] adds; no change.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past the last object number.
     #[cfg(feature = "rendering")]
     pub(crate) fn reserve(&self) -> Result<ObjectId, PdfError> {
         let mut edits = self.edits();
@@ -720,6 +779,10 @@ impl Overlay {
 
     /// Object `id`: changed or added here, else read from `objects`; null when missing or
     /// another generation.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn resolve(&self, objects: Objects<'_>, id: ObjectId) -> Result<Object, PdfError> {
         match self.get(objects, id.number)? {
             Some((generation, object)) => Ok(if generation == id.generation {
@@ -745,6 +808,10 @@ impl Overlay {
 
     /// The trailer's `Root` and `Info`, changed here or read from `objects`; none without a
     /// source (ISO 32000-2:2020, 7.5.5).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged trailer, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn trailer(&self, objects: Objects<'_>) -> Result<Dictionary, PdfError> {
         if let Some(trailer) = self.edited_trailer() {
             return Ok(trailer);
@@ -841,8 +908,12 @@ impl Reading {
         }
     }
 
-    /// Sets `objects` at once, as one change, and marks the overlay redacted; fails with
-    /// [`ErrorCode::StaleHandle`], setting nothing, once the overlay changed.
+    /// Sets `objects` at once, as one change, and marks the overlay redacted; nothing once the
+    /// overlay changed.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::StaleHandle`] once the overlay changed.
     #[cfg(feature = "rendering")]
     pub(crate) fn commit(
         &self,
@@ -860,7 +931,11 @@ impl Reading {
         Ok(())
     }
 
-    /// Fails with [`ErrorCode::StaleHandle`] once the overlay changed.
+    /// Checks that the overlay is unchanged.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::StaleHandle`] once it changed.
     pub(crate) fn fresh(&self, operation: &'static str) -> Result<(), PdfError> {
         if self.overlay.edits().changes == self.changes {
             Ok(())
@@ -889,11 +964,19 @@ impl Deref for Reading {
 /// Objects computed or rewritten on read.
 pub(crate) trait View: Debug + Send + Sync {
     /// The generation of object `number` when not changed; `None` when free or missing.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged object or table, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the viewed document changed.
     fn generation(&self, objects: Objects<'_>, number: u32) -> Result<Option<u16>, PdfError>;
 
     /// Object `number` read from `objects` and its generation, given `edited`, the overlay's own
     /// change of it, members of an object stream read on in `sequence`; `None` when free or
     /// missing.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the viewed document changed.
     fn object<'view>(
         &'view self,
         objects: Objects<'view>,
@@ -904,6 +987,10 @@ pub(crate) trait View: Debug + Send + Sync {
 
     /// The id object `id` refers to, as [`Self::object`] gives it, read no further than that
     /// tells; none when it is no reference.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::object`]: [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the viewed document changed.
     #[cfg(feature = "rendering")]
     fn referred(
         &self,
@@ -935,6 +1022,10 @@ struct Walked {
 
 /// The generation of object `number` that its entry in `objects` gives; `None` when free or
 /// missing (ISO 32000-2:2020, 7.5.4, 7.5.8.3).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged table under strict, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for a cross-reference stream in an unknown filter, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 pub(crate) fn stored_generation(
     objects: Objects<'_>,
     number: u32,

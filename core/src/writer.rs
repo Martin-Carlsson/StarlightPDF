@@ -78,6 +78,10 @@ pub(crate) enum Body<'run> {
 pub(crate) trait Change {
     /// Stream `olds`, the one written then those merged into it, `entries` and `data`, changed;
     /// none: as it is.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged object or data, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for a filter it cannot undo, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn change<'run>(
         &self,
         run: &Rewrite<'run>,
@@ -87,6 +91,10 @@ pub(crate) trait Change {
     ) -> Result<Option<(Dictionary, Body<'run>)>, PdfError>;
 
     /// Told, once duplicates are found, the number of the object kept for each one merged.
+    ///
+    /// # Errors
+    ///
+    /// None: neither this nor an implementation fails.
     fn merged(&self, _kept: &dyn Fn(u32) -> Option<u32>) -> Result<(), PdfError> {
         Ok(())
     }
@@ -94,6 +102,10 @@ pub(crate) trait Change {
     /// Object `old`, no stream, changed; none: as it is. Past [`Rewrite::past`], `object`
     /// null: the one it makes for references of generation [`ADDED`], with no such reference
     /// from there on but to one it makes, as [`unmade`] leaves it; none: those are null.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn object(
         &self,
         run: &Rewrite<'_>,
@@ -105,6 +117,10 @@ pub(crate) trait Change {
 /// Stream data made while written: twice, first only counted, the same bytes each time.
 pub(crate) trait Make {
     /// Writes the data in pieces to `out`.
+    ///
+    /// # Errors
+    ///
+    /// What `out` fails with, and reading what it makes from: [`ErrorCode::Malformed`] for a damaged object or data, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for a filter it cannot undo, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn write(&self, out: &mut dyn FnMut(&[u8]) -> Result<(), PdfError>) -> Result<(), PdfError>;
 }
 
@@ -131,6 +147,10 @@ impl Numbers<'_> {
     /// The new number of `id`, given when first reached; `None` for a reference that is null: to
     /// a number no object has, or of another generation than the object's (ISO 32000-2:2020,
     /// 7.3.10).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged object or one past the table, [`ErrorCode::LimitExceeded`] past a limit, the object numbers or the policy's objects, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn number(&mut self, id: ObjectId) -> Result<Option<u32>, PdfError> {
         let run = self.run;
         let current = || run.generation(id.number);
@@ -196,8 +216,11 @@ impl Numbers<'_> {
         Ok(Some(number))
     }
 
-    /// The next new number, its slot `slot`; [`ErrorCode::LimitExceeded`] past the policy's
-    /// objects.
+    /// The next new number, its slot `slot`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past the object numbers or the policy's objects, or when the slots cannot grow.
     fn reserve(&mut self, slot: u64) -> Result<u32, PdfError> {
         let number = u32::try_from(self.slots.len().saturating_add(1))
             .ok()
@@ -272,7 +295,11 @@ struct Out<'sink> {
 }
 
 impl Out<'_> {
-    /// The offset of the next byte, at most [`OFFSET_LIMIT`].
+    /// The offset of the next byte.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past [`OFFSET_LIMIT`].
     fn at(&self) -> Result<u64, PdfError> {
         Some(self.position())
             .filter(|offset| *offset <= OFFSET_LIMIT)
@@ -280,6 +307,10 @@ impl Out<'_> {
     }
 
     /// Gives the gathered bytes to the sink.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Io`] if the sink fails.
     fn flush(&mut self) -> Result<(), PdfError> {
         if let Some(hash) = self.hash.as_mut() {
             hash.update(&self.buffer);
@@ -296,6 +327,10 @@ impl Out<'_> {
     }
 
     /// Appends `bytes`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Io`] if the sink fails.
     fn put(&mut self, bytes: &[u8]) -> Result<(), PdfError> {
         self.buffer.extend_from_slice(bytes);
         if self.buffer.len() >= CHUNK {
@@ -341,6 +376,10 @@ impl Rewrite<'_> {
 
     /// The generation of object `number`, as [`Overlay::generation`] gives it, entries looked up
     /// under [`Self::bounds`] (ISO 32000-2:2020, 7.5.8).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged object or table, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once a part's source changed.
     pub(crate) fn generation(&self, number: u32) -> Result<Option<u16>, PdfError> {
         self.overlay
             .generation(self.objects.within(self.bounds), number)
@@ -409,6 +448,10 @@ pub(crate) struct Written<'run> {
 
 impl<'run> Written<'run> {
     /// Object `number` of `run`, as written before changes.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once a part's source changed.
     fn get(&mut self, run: &Rewrite<'run>, number: u32) -> Result<Object, PdfError> {
         match run.overlay.get_in(run.objects, number, &mut self.viewed)? {
             Some((_, found)) => Ok(found),
@@ -417,6 +460,10 @@ impl<'run> Written<'run> {
     }
 
     /// [`Written::get`], progress told every [`STEP`] reads.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once a part's source changed.
     pub(crate) fn read(&mut self, run: &Rewrite<'run>, number: u32) -> Result<Object, PdfError> {
         self.reads = self.reads.saturating_add(1);
         if self.reads.is_multiple_of(STEP) {
@@ -428,6 +475,10 @@ impl<'run> Written<'run> {
 }
 
 /// Writes the streams changes added, each after the object that holds it (7.3.8).
+///
+/// # Errors
+///
+/// As [`write`]: [`ErrorCode::Malformed`] for a damaged object or data, or data not as long as told, [`ErrorCode::LimitExceeded`] past a limit, the object numbers, the policy's objects or the offsets a file takes, [`ErrorCode::Io`] if the source or the output fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for a filter it cannot undo, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 fn added(out: &mut Out<'_>, run: &Rewrite<'_>, numbers: &mut Numbers<'_>) -> Result<(), PdfError> {
     numbers.digests.clear();
     while let Some((number, object)) = numbers.added.pop() {
@@ -451,6 +502,10 @@ pub(crate) fn bounds(objects: Objects<'_>) -> Bounds {
 /// Fails unless the document of `objects` and `overlay` has pages and, unless `allowed`, no
 /// signature a rewrite breaks; the names of the signature fields it breaks (ISO 32000-2:2020,
 /// 7.7.3.2, 12.8).
+///
+/// # Errors
+///
+/// [`ErrorCode::InvalidArgument`] without pages, [`ErrorCode::SignaturesWouldBreak`] for a signature broken unless `allowed`, [`ErrorCode::Malformed`] for a catalog missing, direct or not a dictionary, or a damaged object, [`ErrorCode::LimitExceeded`] past a limit or fields nested past the depth limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once a part's source changed.
 pub(crate) fn check(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -532,6 +587,10 @@ pub(crate) const fn doubtful(error: &PdfError) -> bool {
 
 /// Whether the stream `entries` of `objects` and `overlay` has its data elsewhere: an `F` not null,
 /// or one that cannot be read, so that it stays as it is (7.3.7, 7.3.8.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 pub(crate) fn external(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -548,6 +607,10 @@ pub(crate) fn external(
 
 /// Object `old` as `written` reads it, null from `past` on, as `run`'s changes make it, its
 /// references to what they make null first.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 fn fetched<'run>(
     run: &Rewrite<'run>,
     (old, past): (u32, u32),
@@ -569,8 +632,13 @@ fn fetched<'run>(
 }
 
 /// Writes the cross-reference table and the trailer, or, when `packed`, a cross-reference
-/// stream, after `entries`, the trailer's entries written; the file identifier keeps the
-/// source's first element unless `new` (ISO 32000-2:2020, 7.5.4, 7.5.5, 7.5.8, 14.4).
+/// stream, after `entries`, the trailer's entries written (ISO 32000-2:2020, 7.5.4, 7.5.5, 7.5.8).
+///
+/// The file identifier keeps the source's first element unless `new` (14.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past the object numbers, the policy's objects or the offsets a file takes, or past a limit reading the source's trailer, [`ErrorCode::Malformed`] for a damaged trailer, [`ErrorCode::Io`] if the source or the output fails, [`ErrorCode::BudgetExceeded`] when memory runs out.
 fn finish(
     out: &mut Out<'_>,
     (objects, new): (Objects<'_>, bool),
@@ -625,6 +693,10 @@ pub(crate) fn highest_first(out: &mut Vec<u8>, value: u64, width: usize) {
 
 /// Appends `/ID` to `text`: the source's first element unless `new`, then the hash of the
 /// bytes written (ISO 32000-2:2020, 14.4).
+///
+/// # Errors
+///
+/// Unless `new`, reading the source's trailer: [`ErrorCode::Malformed`] for a damaged one, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out.
 fn identify(
     out: &mut Out<'_>,
     objects: Objects<'_>,
@@ -653,6 +725,10 @@ fn identify(
 }
 
 /// The bytes `made` writes.
+///
+/// # Errors
+///
+/// As `made`'s [`Make::write`], reading what it makes: [`ErrorCode::Malformed`] for a damaged object or data, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for a filter it cannot undo, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 pub(crate) fn measure(made: &dyn Make) -> Result<u64, PdfError> {
     let mut total = 0_u64;
     made.write(&mut |bytes| {
@@ -682,7 +758,11 @@ fn pack(value: u64) -> [u8; 5] {
 }
 
 /// Tells `progress` of `done`, at most `total`, of `total`, which object streams, the
-/// cross-reference stream and what changes add pass; [`ErrorCode::Cancelled`] when it cancels.
+/// cross-reference stream and what changes add pass.
+///
+/// # Errors
+///
+/// [`ErrorCode::Cancelled`] when it cancels.
 pub(crate) fn report(
     progress: Option<&dyn Progress>,
     done: u64,
@@ -698,6 +778,10 @@ pub(crate) fn report(
 
 /// Writes the document `run` describes, which [`check`] passed, to `sink`: header, objects,
 /// table, trailer; the bytes written (ISO 32000-2:2020, 7.5, 14.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, trailer or data, or data not as long as told, [`ErrorCode::LimitExceeded`] past a limit, the object numbers, the policy's objects or the offsets a file takes, or when bookkeeping cannot grow, [`ErrorCode::Io`] if the source or the output fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for a filter it cannot undo, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 pub(crate) fn rewrite(run: &Rewrite<'_>, sink: &Sink) -> Result<u64, PdfError> {
     let (objects, overlay) = (run.objects, run.overlay);
     let next = run.past();
@@ -824,6 +908,10 @@ fn same(one: &Object, other: &Object) -> bool {
 /// The fully qualified names of the signed signature fields under `catalog`'s form, in order: a
 /// field whose type, inherited, is `Sig` and that has a value (ISO 32000-2:2020, 12.7.4.1,
 /// 12.7.5.5, 12.8).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or fields nested past the depth limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once a part's source changed.
 fn signed(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -859,6 +947,10 @@ pub(crate) fn size(count: usize) -> u64 {
 /// Object `number` of `run`'s source, the generation its entry gives, looked up as
 /// [`Rewrite::generation`] does; null when free or missing. A member of an object stream is read
 /// on in `sequence`.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or table, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter.
 fn source<'store>(
     run: &Rewrite<'store>,
     number: u32,
@@ -873,6 +965,10 @@ fn source<'store>(
 
 /// The stream `entries` and `data` as `run` writes it; one a change adds, of no `olds`, made
 /// already and deflated where smaller.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or data, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for a filter it cannot undo, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 fn transform<'run>(
     run: &Rewrite<'run>,
     olds: &[u32],
@@ -941,6 +1037,10 @@ fn unpack(slot: [u8; 5]) -> u64 {
 
 /// Writes `object` in PDF syntax, references renumbered, a stream in it as a new object written
 /// next (ISO 32000-2:2020, 7.3).
+///
+/// # Errors
+///
+/// As [`Numbers::number`]: [`ErrorCode::Malformed`] for a damaged object or one past the table, [`ErrorCode::LimitExceeded`] past a limit, the object numbers or the policy's objects, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 fn value(text: &mut Vec<u8>, object: Object, numbers: &mut Numbers<'_>) -> Result<(), PdfError> {
     match object {
         Object::Array(items) => {
@@ -1021,6 +1121,10 @@ fn value(text: &mut Vec<u8>, object: Object, numbers: &mut Numbers<'_>) -> Resul
 /// Visits the field `node`, under its parent's fully qualified name and inherited type, and its
 /// kids, nesting at most `depth` deep, adding the signed ones to `found`; an object in `seen` is
 /// not visited again.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past `depth` or a limit, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once a part's source changed.
 fn visit(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -1082,6 +1186,10 @@ fn visit(
 
 /// Writes object `number`, `old` before, 0 for one a change adds: `object`, and a stream's data,
 /// as `run` transforms it, with its `Length` (ISO 32000-2:2020, 7.3.8, 7.3.10).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or data, or data not as long as told, [`ErrorCode::LimitExceeded`] past a limit, the object numbers or the policy's objects, [`ErrorCode::Io`] if the source or the output fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for a filter it cannot undo, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 fn write(
     out: &mut Out<'_>,
     run: &Rewrite<'_>,

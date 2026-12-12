@@ -95,6 +95,10 @@ type Found = (Option<ErrorCode>, bool, [u64; 2]);
 
 /// The bytes of `bytes` that looking up every page from the last reads once its pages are
 /// counted and a page inserted before page 1, then those that counting its pages reads.
+///
+/// # Errors
+///
+/// If opening `bytes` fails.
 fn after_insert(bytes: Vec<u8>) -> Result<(Option<ErrorCode>, [u64; 2]), Box<dyn Error>> {
     let counting = Arc::new(Counting::new(bytes));
     let (_, walk) = reads(&counting, |document| {
@@ -124,6 +128,10 @@ fn after_insert(bytes: Vec<u8>) -> Result<(Option<ErrorCode>, [u64; 2]), Box<dyn
 
 /// A catalog, then a balanced tree of [`LEVELS`] levels of nodes of [`FANOUT`] kids, level by
 /// level, its `Count`s right; and its pages.
+///
+/// # Errors
+///
+/// Never in practice: on a number out of range.
 fn balanced() -> Result<(Vec<String>, usize), Box<dyn Error>> {
     let mut bodies = vec![String::from("<< /Type /Catalog /Pages 2 0 R >>")];
     let levels = usize::try_from(LEVELS)?;
@@ -167,6 +175,10 @@ fn balanced() -> Result<(Vec<String>, usize), Box<dyn Error>> {
 
 /// The last page under a root whose every kid is a node of one page with a `Count` of a million:
 /// a lookup reads about one walk, not one per kid.
+///
+/// # Errors
+///
+/// If opening fails, or the lookup fails or reads more than [`WALKS`] times a count.
 #[test]
 fn counts_too_large_cost_one_walk() -> Result<(), Box<dyn Error>> {
     let bodies = too_large()?;
@@ -180,6 +192,10 @@ fn counts_too_large_cost_one_walk() -> Result<(), Box<dyn Error>> {
 
 /// Every page in turn under a root whose every kid is a node of one page with a `Count` of a
 /// million: about one walk in all, not one per page.
+///
+/// # Errors
+///
+/// If opening fails, or a lookup fails or all read more than [`ITERATED`] times a count.
 #[test]
 fn every_page_under_wrong_counts_costs_one_walk() -> Result<(), Box<dyn Error>> {
     let counting = Arc::new(Counting::new(file(&too_large()?)?));
@@ -204,6 +220,10 @@ fn every_page_under_wrong_counts_costs_one_walk() -> Result<(), Box<dyn Error>> 
 }
 
 /// A file of objects 1 on, each a body, the catalog first (ISO 32000-2:2020, 7.5).
+///
+/// # Errors
+///
+/// Never: writing to a `String` does not fail.
 fn file(bodies: &[String]) -> Result<Vec<u8>, Box<dyn Error>> {
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
@@ -227,6 +247,10 @@ fn file(bodies: &[String]) -> Result<Vec<u8>, Box<dyn Error>> {
 
 /// [`INSERTS`] pages inserted in the middle of a balanced tree whose `Count`s are right: about one
 /// walk in all, not one per insert.
+///
+/// # Errors
+///
+/// If opening fails, or an insert fails or all read more than [`ITERATED`] times a count.
 #[test]
 fn inserts_cost_one_walk() -> Result<(), Box<dyn Error>> {
     let (bodies, pages) = balanced()?;
@@ -254,6 +278,10 @@ fn inserts_cost_one_walk() -> Result<(), Box<dyn Error>> {
 
 /// Looks up the page at `index` of `bytes`: the error code, if any, and whether it read at most
 /// [`WALKS`] times what counting the pages reads, then those bytes.
+///
+/// # Errors
+///
+/// If opening `bytes` fails.
 fn lookup(bytes: Vec<u8>, index: u32) -> Result<Found, Box<dyn Error>> {
     let counting = Arc::new(Counting::new(bytes));
     let (_, walk) = reads(&counting, |document| {
@@ -269,6 +297,11 @@ fn lookup(bytes: Vec<u8>, index: u32) -> Result<Found, Box<dyn Error>> {
 
 /// Every page from the last, once an insert before page 1 has made the `Count` of the node over
 /// it right: what the same reads on a tree whose `Count`s were right, and about one walk more.
+///
+/// # Errors
+///
+/// If opening, the insert or a lookup fails, or the repaired tree's lookups read more than the
+/// right one's and [`WALKS`] counts.
 #[test]
 fn lookups_after_a_repairing_insert_cost_as_on_right_counts() -> Result<(), Box<dyn Error>> {
     let (bodies, _) = balanced()?;
@@ -288,6 +321,11 @@ fn lookups_after_a_repairing_insert_cost_as_on_right_counts() -> Result<(), Box<
 
 /// Every page in turn, no page count between, once a count found a wrong `Count` and an insert
 /// left one wrong: one count again, and about one walk, not a count per page.
+///
+/// # Errors
+///
+/// If opening, the count, the insert or a lookup fails, or the lookups read more than
+/// [`ITERATED`] counts and one more.
 #[test]
 fn lookups_after_an_edit_count_once() -> Result<(), Box<dyn Error>> {
     let counting = Arc::new(Counting::new(file(&too_large()?)?));
@@ -324,6 +362,10 @@ fn lookups_after_an_edit_count_once() -> Result<(), Box<dyn Error>> {
 }
 
 /// The bytes of `counting` that `read` reads, the document opened first.
+///
+/// # Errors
+///
+/// If opening `counting` fails.
 fn reads<F>(counting: &Arc<Counting>, read: F) -> Result<(Option<ErrorCode>, u64), Box<dyn Error>>
 where
     F: FnOnce(&Document) -> Option<ErrorCode>,
@@ -343,6 +385,10 @@ where
 }
 
 /// References to objects `numbers`.
+///
+/// # Errors
+///
+/// Never: writing to a `String` does not fail.
 fn references(numbers: Range<usize>) -> Result<String, Box<dyn Error>> {
     let mut list = String::new();
     for number in numbers {
@@ -353,6 +399,11 @@ fn references(numbers: Range<usize>) -> Result<String, Box<dyn Error>> {
 
 /// A page past kids of negative `Count` that each hold one node of many pages: more kids reached
 /// than the file has objects is malformed, as enumerating them is, read in about one walk.
+///
+/// # Errors
+///
+/// If opening fails, or the lookup does not fail with [`ErrorCode::Malformed`] within [`WALKS`]
+/// counts.
 #[test]
 fn shared_negative_counts_cost_one_walk() -> Result<(), Box<dyn Error>> {
     let shared = NEGATIVE.saturating_add(3);
@@ -387,6 +438,11 @@ fn shared_negative_counts_cost_one_walk() -> Result<(), Box<dyn Error>> {
 
 /// A balanced tree whose `Count`s are right split in halves and saved: at most [`SPLITS`] times what
 /// counting its pages reads, as splitting walks the tree once.
+///
+/// # Errors
+///
+/// If opening, splitting or saving fails, or they read more than [`SPLITS`] times a count, in
+/// reads or bytes.
 #[test]
 fn split_and_save_walk_once() -> Result<(), Box<dyn Error>> {
     let (bodies, pages) = balanced()?;
@@ -427,6 +483,10 @@ fn split_and_save_walk_once() -> Result<(), Box<dyn Error>> {
 }
 
 /// A catalog, then a root whose every kid is a node of one page with a `Count` of a million.
+///
+/// # Errors
+///
+/// Never: writing to a `String` does not fail.
 fn too_large() -> Result<Vec<String>, Box<dyn Error>> {
     let mut bodies = vec![
         String::from("<< /Type /Catalog /Pages 2 0 R >>"),

@@ -33,6 +33,10 @@ const NESTED: &str = concat!(
 );
 
 /// The deviations `document` recorded.
+///
+/// # Errors
+///
+/// The error of the first call that fails.
 fn deviations(document: &Document) -> Result<usize, PdfError> {
     let warnings = document.warnings()?;
     let mut count = 0_usize;
@@ -75,6 +79,10 @@ fn has_changes_once_edited_created_or_split() -> Result<(), Box<dyn Error>> {
 
 /// Once an insert before page 1 has given node 3 the pages under its `Kids`, lookups find every
 /// `Count` right: they record no deviation (ISO 32000-2:2020, 7.7.3.2).
+///
+/// # Errors
+///
+/// If a call fails or the pages or deviations are not as expected.
 #[test]
 fn lookups_after_a_repairing_insert() -> Result<(), Box<dyn Error>> {
     let document = open_at(COUNT_UNDER)?;

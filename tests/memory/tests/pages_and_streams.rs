@@ -375,6 +375,10 @@ impl Tree {
     }
 
     /// Renders page `index`.
+    ///
+    /// # Errors
+    ///
+    /// If a number overflows or the object does not fit in `line`.
     fn leaf(&self, index: u64, line: &mut Cursor<&mut [u8]>) -> io::Result<()> {
         let number = index.checked_add(1).ok_or_else(overflow)?;
         let parent = self
@@ -404,6 +408,10 @@ impl Tree {
     }
 
     /// Renders node `record`, counted over all levels bottom up.
+    ///
+    /// # Errors
+    ///
+    /// If a number overflows or the object does not fit in `line`.
     fn node(&self, record: u64, line: &mut Cursor<&mut [u8]>) -> io::Result<()> {
         let mut level = 1_usize;
         let mut index = record;
@@ -538,6 +546,11 @@ fn block_header(last: bool, length: u64) -> Option<[u8; 5]> {
 
 /// The crop box of a page deep in each file defaults to the media box its root node gives
 /// (ISO 32000-2:2020, 7.7.3.4, 14.11.2).
+///
+/// # Panics
+///
+/// If a file cannot be made, the crop box is not [`MEDIA_BOX`] or the peak is 0 or over
+/// [`BOUNDARY_BOUND`].
 #[test]
 fn boundary_is_bounded() {
     for case in cases() {
@@ -563,6 +576,10 @@ fn boundary_is_bounded() {
 }
 
 /// Asserts that `top` bytes were allocated, at most `bound`.
+///
+/// # Panics
+///
+/// If `top` is `None`, 0 or over `bound`.
 fn bounded(top: Option<usize>, bound: usize) {
     let bytes = top.unwrap_or(0);
     assert!((1..=bound).contains(&bytes), "peak {bytes} bytes");
@@ -570,6 +587,11 @@ fn bounded(top: Option<usize>, bound: usize) {
 
 /// Asserts that `measured` saved one part per floor, each of at least its floor's bytes, holding
 /// at most `bound` bytes allocated.
+///
+/// # Panics
+///
+/// If saving failed, the parts differ in number from `floors` or one is under its floor, or as
+/// [`bounded`].
 fn bounded_parts(
     measured: Option<(Result<Vec<u64>, ErrorCode>, usize)>,
     floors: Option<Vec<u64>>,
@@ -600,9 +622,16 @@ fn cases() -> [Option<Case>; 2] {
     ]
 }
 
-/// The file of large streams whose first two hold their zeros without a filter and whose third
-/// holds them run-length coded, saved with streams compressed and identical objects stored once,
-/// takes far fewer bytes (ISO 32000-2:2020, 7.3.10, 7.4.4, 7.4.5).
+/// The file of large streams saved with streams compressed and identical objects stored once
+/// takes far fewer bytes.
+///
+/// Its first two streams hold their zeros without a filter, its third run-length coded
+/// (ISO 32000-2:2020, 7.3.10, 7.4.4, 7.4.5).
+///
+/// # Panics
+///
+/// If the file cannot be made or saved, the save keeps the plain streams' bytes or its peak is 0
+/// or over [`COMPRESS_DEDUP_BOUND`].
 #[test]
 fn compressing_and_deduplicating_is_bounded() {
     let mut options = SaveOptions::default();
@@ -632,6 +661,11 @@ fn decoded_for(stored: u64) -> Option<(u64, u64)> {
 /// The file of almost a million small objects saved with identical objects stored once keeps
 /// every page an object of its own and the stream that is their contents (ISO 32000-2:2020,
 /// 7.3.10, 7.7.3.3).
+///
+/// # Panics
+///
+/// If the file cannot be made or saved, the save is smaller than its pages and stream or its peak
+/// is 0 or over [`DEDUP_BOUND`].
 #[test]
 fn deduplicating_is_bounded() {
     let case = fit(&fewer_small_objects, 1 << 26);
@@ -656,9 +690,16 @@ fn deduplicating_is_bounded() {
     bounded(measured.map(|found| found.2), DEDUP_BOUND);
 }
 
-/// The file of large streams whose first is an image of 16,384 samples a side drawn on the whole
-/// 8.5 by 11 in page, about 1,928 samples an inch, saved with images downsampled to 72 an inch,
-/// loses most of the image's 256 MiB (ISO 32000-2:2020, 8.9.5.1).
+/// The file of large streams saved with images downsampled to 72 samples an inch loses most of its
+/// image's 256 MiB (ISO 32000-2:2020, 8.9.5.1).
+///
+/// The image, its first stream, is 16,384 samples a side drawn on the whole 8.5 by 11 in page,
+/// about 1,928 samples an inch.
+///
+/// # Panics
+///
+/// If the file cannot be made or saved, the save keeps the image's bytes or its peak is 0 or over
+/// [`DOWNSAMPLE_BOUND`].
 #[test]
 fn downsampling_is_bounded() {
     let mut options = SaveOptions::default();
@@ -675,6 +716,10 @@ fn downsampling_is_bounded() {
 }
 
 /// The cross-reference entry of object `number` (ISO 32000-2:2020, 7.5.4).
+///
+/// # Errors
+///
+/// If the offset overflows or the entry does not fit in `line`.
 fn entry(tree: &Tree, starts: Starts, number: u64, line: &mut Cursor<&mut [u8]>) -> io::Result<()> {
     if number == 0 {
         return line.write_all(b"0000000000 65535 f\r\n");
@@ -815,6 +860,10 @@ fn one(out: &mut [u8], byte: u8) -> Option<usize> {
 }
 
 /// Opens `file` with the default limits, which are above its stream and object count.
+///
+/// # Errors
+///
+/// As [`Document::open`]: [`Source::from_read_at`] does not fail.
 fn open(file: &Arc<dyn ReadAt>) -> Result<Document, PdfError> {
     let source = Source::from_read_at(file, &ReadAtSourceOptions::default())?;
     Document::open(&source, None, &OpenOptions::default())
@@ -827,6 +876,10 @@ fn overflow() -> io::Error {
 
 /// A page deep in each file, an image drawn and marked across its middle, redacts
 /// (ISO 32000-2:2020, 12.5.6.23).
+///
+/// # Panics
+///
+/// If a file cannot be made, the redaction fails or its peak is 0 or over [`REDACT_BOUND`].
 #[test]
 fn redaction_is_bounded() {
     for case in cases() {
@@ -1021,6 +1074,11 @@ fn split_and_save_many_small_objects_is_bounded() {
 
 /// A page tree root in an object stream whose `Kids` holds 20,000 references, more than the
 /// file's objects, fails as malformed without holding them (ISO 32000-2:2020, 7.5.7, 7.7.3.2).
+///
+/// # Panics
+///
+/// Unless the split fails with [`ErrorCode::Malformed`] at a peak of 1 to [`PACKED_KIDS_BOUND`]
+/// bytes.
 #[test]
 fn split_of_more_packed_kids_than_objects_is_bounded() {
     let mut file = FileSourceOptions::default();
@@ -1045,6 +1103,11 @@ fn split_of_more_packed_kids_than_objects_is_bounded() {
 
 /// A large `FlateDecode` stream deep in each file decodes to a sink (ISO 32000-2:2020, 7.4.4;
 /// RFC 1950; RFC 1951, 3.2.4).
+///
+/// # Panics
+///
+/// If a file cannot be made, decoding fails or gives other bytes than the stream's zeros, or its
+/// peak is 0 or over [`STREAM_BOUND`].
 #[test]
 fn stream_data_is_bounded() {
     for case in cases() {
