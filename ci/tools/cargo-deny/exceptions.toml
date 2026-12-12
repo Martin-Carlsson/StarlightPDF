@@ -1,0 +1,26 @@
+# What cargo-deny's own tree may hold that deny.toml refuses, each with why. It reads only this repository's manifests,
+# lockfiles and deny.toml, the RustSec database and the crates.io index; it only runs in CI and never ships.
+
+[[advisories.ignore]]
+id = "RUSTSEC-2026-0649"
+reason = "serde_json: needs a RawValue taken from a Map of hostile JSON; it reads JSON only from cargo metadata of this repository and the crates.io index over HTTPS."
+
+[[advisories.ignore]]
+id = "RUSTSEC-2026-0650"
+reason = "serde_json: needs hostile, deeply nested JSON; it reads JSON only from cargo metadata of this repository and the crates.io index over HTTPS."
+
+[[advisories.ignore]]
+id = "RUSTSEC-2026-0659"
+reason = "serde_json: needs a hostile bool map key and only garbles an error message; it reads JSON only from cargo metadata of this repository and the crates.io index over HTTPS."
+
+[[advisories.ignore]]
+crate = "serde@1.0.229"
+reason = "Yanked, with no advisory; the release archive is built with it."
+
+[[advisories.ignore]]
+crate = "serde_core@1.0.229"
+reason = "Yanked, with no advisory; the release archive is built with it."
+
+[[advisories.ignore]]
+crate = "serde_derive@1.0.229"
+reason = "Yanked, with no advisory; the release archive is built with it."

@@ -95,11 +95,12 @@ const COLOR_SPACES: [(ColorSpace, &str); 3] = [
 ];
 
 /// The keys without a value.
-const FLAGS: [&str; 14] = [
+const FLAGS: [&str; 15] = [
     "allow_loss",
     "break_signatures",
     "cancel",
     "closed",
+    "counted",
     "decode",
     "details",
     "filter",
@@ -866,8 +867,8 @@ fn keys(family: &str) -> Option<(Vec<&'static str>, &'static [&'static str])> {
             &[],
         ),
         "image" => (&["index", "name", "path", "read"], &["read"]),
-        "page" | "rotation" | "page_id" => (&["index", "closed"], &["index"]),
-        "boundary" => (&["index", "box", "closed"], &["index", "box"]),
+        "page" | "rotation" | "page_id" => (&["index", "closed", "counted"], &["index"]),
+        "boundary" => (&["index", "box", "closed", "counted"], &["index", "box"]),
         "warnings" => (&["id", "closed", "details"], &[]),
         "dropped_warnings" => (&["id", "closed"], &[]),
         "info" => {
@@ -1230,9 +1231,12 @@ fn perform(
     inspect(family, case, &document)
 }
 
-/// Reads the page family `family`'s value of page `index=` of `document`; with `closed`, closes it right before the
-/// read call, after getting the page but for `page`.
+/// Reads the page family `family`'s value of page `index=` of `document`, with `counted` after counting its pages; with
+/// `closed`, closes it right before the read call, after getting the page but for `page`.
 fn paged(family: &str, case: &Case, document: &Document) -> Result<String, Failure> {
+    if has(case, "counted") {
+        let _: u32 = document.page_count()?;
+    }
     let mut options = PageOptions::default();
     options.index = case.index;
     if family == "page" {
@@ -1555,8 +1559,8 @@ fn set(case: &mut Case, key: &str, value: &str) -> Option<()> {
         "cancel" if value.is_empty() => case.cancel = Some(0),
         "cancel" => case.cancel = Some(integer(value)?),
         // Their presence in `seen`.
-        "closed" | "details" | "saved" | "filter" | "inflate" | "sfnt_checksums" | "sha256"
-        | "unlzw" => {}
+        "closed" | "counted" | "details" | "saved" | "filter" | "inflate" | "sfnt_checksums"
+        | "sha256" | "unlzw" => {}
         _ => set_save(&mut case.save, key, value)?,
     }
     Some(())

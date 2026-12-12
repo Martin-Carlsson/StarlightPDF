@@ -52,7 +52,6 @@ use crate::signatures::{
 };
 use crate::store::{Objects, Store};
 use crate::stream;
-use crate::syntax::Value;
 use crate::writer::{self, Rewrite};
 use crate::{ErrorCode, PdfError, Version};
 
@@ -75,6 +74,9 @@ const INFO_KEYS: [(&[u8], bool); 8] = [
     (b"Subject", false),
     (b"Title", false),
 ];
+
+/// Page tree nodes from the top down and a place among the last one's kids.
+type Placed = (Vec<(ObjectId, Object)>, usize);
 
 /// Options for [`Document::close`].
 #[derive(Clone, Copy, Debug, Default)]
@@ -998,12 +1000,32 @@ impl Document {
             return Err(objects.malformed());
         };
         let node = overlay.resolve(objects, top)?;
-        let pages = page::count(objects, overlay, &node)?;
-        let index = options.index.map_or(pages, u64::from);
-        if index > pages {
-            return Err(invalid());
-        }
-        let (mut path, position) = place(objects, overlay, (top, node), index)?;
+        let rebuilt = objects.rebuilt();
+        // The pages, where a walk found every Count right, which this insert keeps so (7.7.3.2).
+        let right = || {
+            overlay
+                .counted(rebuilt)
+                .filter(|_| overlay.wrong(rebuilt).is_none())
+        };
+        let counted = right();
+        let (mut path, position) = if let Some(at) = options.index {
+            place(objects, overlay, (top, node), (u64::from(at), counted))?.ok_or_else(invalid)?
+        } else {
+            last(objects, overlay, vec![(top, node)])?
+        };
+        // Counted before the changes, which would count them again. Appending reads no page: a
+        // Count is taken where a whole number, as where a walk found every Count right (7.7.3.2).
+        let totals = if options.index.is_some() && counted.is_none() {
+            let ids: Vec<ObjectId> = path.iter().map(|entry| entry.0).collect();
+            page::tree::path_pages(objects, overlay, &ids)?
+        } else {
+            let mut found = Vec::new();
+            for &(id, _) in &path {
+                found.push(page::tree::under(objects, overlay, id)?);
+            }
+            found
+        };
+        let pages = right();
         let parent = path.last().ok_or_else(|| objects.malformed())?.0;
         let media = Object::Array(vec![
             Object::Integer(0),
@@ -1039,13 +1061,16 @@ impl Document {
             kids.insert(position.min(kids.len()), Object::Reference(page));
             last.1.set(b"Kids", Some(Object::Array(kids)));
         }
-        for (id, mut changed) in path {
-            let total = page::count(objects, overlay, &changed)?
+        for ((id, mut changed), pages_under) in path.into_iter().zip(totals) {
+            let total = pages_under
                 .checked_add(1)
                 .and_then(|total| i64::try_from(total).ok())
                 .ok_or_else(|| objects.malformed())?;
             changed.set(b"Count", Some(Object::Integer(total)));
             overlay.set(id, changed);
+        }
+        if let Some(found) = pages {
+            overlay.keep_count((overlay.changes(), rebuilt), found.saturating_add(1));
         }
         Ok(Page::new(page, &self.store, &self.overlay))
     }
@@ -1216,7 +1241,8 @@ impl Document {
         page::find(&self.store, &self.overlay, options.index)
     }
 
-    /// The number of pages: the root page tree node's `Count` (ISO 32000-2:2020, 7.7.3.2).
+    /// The number of pages: those the page tree's `Kids` reach; a node's `Count` other than its
+    /// pages is a warning, unless strict (ISO 32000-2:2020, 7.7.3.2).
     ///
     /// # Errors
     ///
@@ -1226,33 +1252,8 @@ impl Document {
         const COUNT: &str = "Document::page_count";
         self.overlay.ensure_open(COUNT)?;
         let objects = self.store.objects(COUNT);
-        let overlay = &*self.overlay;
-        let count = if overlay.is_changed() {
-            let pages = overlay.entry(objects, &overlay.catalog(objects)?.1, b"Pages")?;
-            match overlay.entry(objects, &pages, b"Count")? {
-                Object::Integer(found) => Some(found),
-                Object::Array(_)
-                | Object::Boolean(_)
-                | Object::Dictionary(_)
-                | Object::Name(_)
-                | Object::Null
-                | Object::Real(_)
-                | Object::Reference(_)
-                | Object::Stream(..)
-                | Object::String(_) => None,
-            }
-        } else {
-            // Read in place: a catalog or root node can be too large to hold.
-            let catalog = objects.dictionary(objects.get(objects.trailer()?, b"Root")?)?;
-            let pages = objects.dictionary(objects.get(catalog, b"Pages")?)?;
-            match objects.get(pages, b"Count")? {
-                Some(Value::Reference(id)) => objects.resolve(id)?.integer(),
-                found => found.as_ref().and_then(Value::integer),
-            }
-        };
-        count
-            .and_then(|value| u32::try_from(value).ok())
-            .ok_or_else(|| objects.malformed())
+        u32::try_from(page::tree::pages(objects, &self.overlay)?)
+            .map_err(|_error| objects.malformed())
     }
 
     /// Saves incrementally with room for a signature, for the caller to sign.
@@ -2100,27 +2101,39 @@ impl Parts {
 }
 
 /// The page tree nodes from `top` down to the one a page inserted before the page at `index`, or
-/// after the last, goes into, and its place among that node's kids, found as
-/// [`Document::page`] finds the page (ISO 32000-2:2020, 7.7.3.2).
+/// after the last, goes into, and its place among that node's kids, found by each kid's `Count`
+/// where a walk found the `counted` pages and every `Count` right, else by walking `Kids`; none
+/// past the last (ISO 32000-2:2020, 7.7.3.2).
 fn place(
     objects: Objects<'_>,
     overlay: &Overlay,
     top: (ObjectId, Object),
-    index: u64,
-) -> Result<(Vec<(ObjectId, Object)>, usize), PdfError> {
-    if index == page::count(objects, overlay, &top.1)? {
-        return last(objects, overlay, vec![top]);
-    }
-    let (_, ids, stops) = page::descend(objects, overlay, index)?;
+    (index, counted): (u64, Option<u64>),
+) -> Result<Option<Placed>, PdfError> {
+    let found = match counted {
+        Some(pages) if index == pages => None,
+        Some(pages) if index > pages => return Ok(None),
+        Some(_) => Some(
+            page::tree::placed(objects, overlay, top.0, index)?
+                .ok_or_else(|| objects.malformed())?,
+        ),
+        None => match page::tree::walked(objects, overlay, index)? {
+            page::tree::Walked::Found(cursor) => Some((cursor.path(), cursor.position())),
+            page::tree::Walked::Past(pages) if pages == index => None,
+            page::tree::Walked::Past(_) => return Ok(None),
+        },
+    };
+    let Some((ids, position)) = found else {
+        return last(objects, overlay, vec![top]).map(Some);
+    };
     if ids.first() != Some(&top.0) {
         return Err(objects.malformed());
     }
-    let position = stops.last().ok_or_else(|| objects.malformed())?.index();
     let mut path = vec![top];
     for id in ids.into_iter().skip(1) {
         path.push((id, overlay.resolve(objects, id)?));
     }
-    Ok((path, position))
+    Ok(Some((path, position)))
 }
 
 /// Whether page `id` has a redaction mark among its annotations (ISO 32000-2:2020, 12.5.6.23).
@@ -2147,7 +2160,7 @@ fn last(
     objects: Objects<'_>,
     overlay: &Overlay,
     mut path: Vec<(ObjectId, Object)>,
-) -> Result<(Vec<(ObjectId, Object)>, usize), PdfError> {
+) -> Result<Placed, PdfError> {
     loop {
         if path.len() > usize::try_from(objects.depth_limit()).unwrap_or(usize::MAX) {
             return Err(PdfError::new(ErrorCode::LimitExceeded, objects.operation()));

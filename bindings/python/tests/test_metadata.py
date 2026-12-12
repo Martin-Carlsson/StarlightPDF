@@ -93,6 +93,30 @@ class Metadata(unittest.TestCase):
 class Sdist(unittest.TestCase):
     """The source distribution holds what a wheel build reads."""
 
+    def test_sdist_files(self) -> None:
+        """A checkout's sdist leaves out untracked files; an unpacked one's, links."""
+        stray = BINDING / "starlightpdf" / "stray.txt"
+        with tempfile.TemporaryDirectory() as tmp:
+            out = pathlib.Path(tmp)
+            stray.write_text("untracked\n")
+            try:
+                files = members(sdist(out))
+            finally:
+                stray.unlink()
+            names = {name.split("/", 1)[1] for name in files}
+            self.assertNotIn("bindings/python/starlightpdf/stray.txt", names)
+            self.assertIn("bindings/python/starlightpdf/__init__.pyi", names)
+            with tarfile.open(sdist(out)) as tar:
+                tar.extractall(out / "x", filter="data")
+            [tree] = (out / "x").iterdir()
+            (tree / "core" / "src" / "linked.rs").symlink_to(tree / "Cargo.toml")
+            (tree / "core" / "src" / "linked").symlink_to(
+                tree / "core" / "data", target_is_directory=True
+            )
+            (out / "again").mkdir()
+            backend = tree / "bindings" / "python"
+            self.assertEqual(members(sdist(out / "again", backend)), files)
+
     def test_sdist(self) -> None:
         """PyPA source distribution format; PEP 517 build_sdist."""
         version = importlib.metadata.version("starlightpdf")

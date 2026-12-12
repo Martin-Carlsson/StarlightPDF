@@ -65,7 +65,13 @@ for f; do
     {
       v = $0
       gsub(/secrets\.GITHUB_TOKEN/, "", v)
-      if (v ~ /secrets *[.[]|^    secrets:/) {
+      # Any use in an expression, toJSON(secrets) too, or a reusable workflow inheriting them.
+      e = ""
+      while (match(v, /\$\{\{[^}]*\}\}/)) {
+        e = e " " substr(v, RSTART, RLENGTH)
+        v = substr(v, RSTART + RLENGTH)
+      }
+      if (e ~ /(^|[^A-Za-z0-9_.-])secrets([^A-Za-z0-9_-]|$)/ || $0 ~ /^    secrets:/) {
         if (job == "") fail("line " NR ": read the secret in a job with an environment")
         else if (!secret) secret = NR
       }

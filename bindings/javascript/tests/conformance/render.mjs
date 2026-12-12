@@ -31,7 +31,19 @@ const WITHIN = "within-render";
 /** Each `format=` value of `render`. */
 const RASTERS = ["Heif", "Jpeg", "Png", "Tiff"];
 /** The keys `render` takes besides those of open. */
-const RENDER = ["cancel", "closed", "color_space", "fit", "format", "index", "quality", "read", "resolution", "usage"];
+const RENDER = [
+  "cancel",
+  "closed",
+  "color_space",
+  "counted",
+  "fit",
+  "format",
+  "index",
+  "quality",
+  "read",
+  "resolution",
+  "usage",
+];
 /** An expected render: its size, then each pixel named and its colour. */
 export const PIXELS = /^\d+x\d+(?: \d+,\d+=(?:[0-9a-f]{2}|[0-9a-f]{6})(?:~\d+)?)+$/u;
 
@@ -85,8 +97,8 @@ export function matched(image, token) {
 }
 
 /**
- * Renders the page as `args` say, `closed` closing after getting it; its size and, of the pixels `expected` names, each
- * one's token or true colour.
+ * Renders the page as `args` say, `counted` counting the pages first, `closed` closing after getting it; its size and,
+ * of the pixels `expected` names, each one's token or true colour.
  * @param {Api} api
  * @param {Environment} environment
  * @param {boolean} file
@@ -145,6 +157,9 @@ export async function rendered(api, environment, file, args, expected) {
     }
     const opened = await open(api, made, given);
     document = given.has("part") ? await picked(opened, given) : opened;
+    if (given.has("counted")) {
+      await document.pageCount();
+    }
     shown = await document.page({ index: integer(given.get("index") ?? "0") });
     if (given.has("closed")) {
       await document.close();

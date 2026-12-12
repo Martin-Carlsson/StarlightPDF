@@ -51,7 +51,7 @@ import {
 /** The keys `annotate` takes besides those of open. */
 const ANNOTATE = ["closed", "color", "delete", "height", "index", "kind", "quads", "saved", "width", "x", "y"];
 /** The keys `redact` takes besides those of open. */
-const REDACT = ["bytes", "cancel", "closed", "do", "except", "index", "marks", "mode", "pages", "read"];
+const REDACT = ["bytes", "cancel", "cipher", "closed", "do", "except", "index", "marks", "mode", "pages", "read"];
 /** Each `read=` of `redact`, and whether it takes `index=`. */
 const REDACT_READS = new Map([
   ["annotations", true],
@@ -641,7 +641,9 @@ export async function redact(api, environment, file, args, expected) {
   const pages = given.has("pages") ? listOf(integer, ",", true)(given.get("pages") ?? "") : undefined;
   const marked = (pages ?? areas.map((_areas, at) => at)).some((at) => (areas[at] ?? []).length > 0);
   const rendering = (await api.capabilities()).includes("Rendering");
-  const before = await snapshot(api, document);
+  // An encrypted source saves only decrypted.
+  const plain = new Map(given.has("cipher") ? [["cipher", given.get("cipher") ?? ""]] : []);
+  const before = await snapshot(api, document, plain);
   const shown = given.get("read") === "pixels" && rendering ? await renderedImage(api, document, index) : undefined;
   if (given.has("closed")) {
     await document.close();
@@ -654,7 +656,7 @@ export async function redact(api, environment, file, args, expected) {
     if (!(error instanceof api.PdfError)) {
       throw error;
     }
-    const after = await snapshot(api, document);
+    const after = await snapshot(api, document, plain);
     const kept =
       after.length === before.length &&
       after.every((byte, at) => byte === before[at]) &&
@@ -670,7 +672,8 @@ export async function redact(api, environment, file, args, expected) {
   if (!rendering && marked) {
     throw new Error("marks applied without rendering");
   }
-  const saved = await twice(api, document, new Map(given.has("mode") ? [["mode", given.get("mode") ?? ""]] : []));
+  const saving = ["cipher", "mode"].filter((key) => given.has(key));
+  const saved = await twice(api, document, new Map(saving.map((key) => [key, given.get(key) ?? ""])));
   keptSecret(saved);
   /** @type {Applied} */
   const applied = { before: shown, document: await reopen(api, saved, given), marks: areas[index] ?? [], saved };

@@ -29,6 +29,15 @@ render_bytes	tests/corpus/render/output-crop-rotate.pdf	80x100 10,10=ff0000 70,9
 # ISO 32000-2:2020, 7.7.3.4 and 7.8.2: inherited MediaBox, Rotate and Resources; Contents streams read as one.
 render_bytes	tests/corpus/render/output-inherited.pdf	index=1	50x100 25,25=0000ff 25,75=ffffff
 render_bytes	tests/corpus/render/output-inherited.pdf	30x30 15,15=ffffff
+# ISO 32000-2:2020, 7.7.3.2: page N is the Nth page Kids reach where a node's Count on the way is negative or too
+#   large: 20 then 30 points square.
+render_bytes	tests/corpus/pages/count-inner-negative.pdf	index=1	20x20 10,10=ffffff
+render_bytes	tests/corpus/pages/count-inner-over.pdf	index=2	30x30 15,15=ffffff
+# ISO 32000-2:2020, 7.7.3.2: after a page count, or where Kids run out first, as split gives it: 20, 30 then 40
+#   points square
+render_bytes	tests/corpus/pages/count-inner-under.pdf	counted	index=1	20x20 10,10=ffffff
+render_bytes	tests/corpus/pages/count-inner-under.pdf	index=2	30x30 15,15=ffffff
+render_bytes	tests/corpus/pages/count-siblings-swapped.pdf	counted	index=3	40x40 20,20=ffffff
 # ISO 32000-2:2020, 7.7.3.3: UserUnit scales default user space.
 render_bytes	tests/corpus/render/output-user-unit.pdf	100x100 25,50=ff0000 75,50=ffffff
 render_bytes	tests/corpus/render/output-user-unit.pdf	resolution=144	200x200 50,100=ff0000 150,100=ffffff

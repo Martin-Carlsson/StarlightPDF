@@ -46,6 +46,7 @@ RENDER = {
     "cancel",
     "closed",
     "color_space",
+    "counted",
     "fit",
     "format",
     "index",
@@ -131,7 +132,8 @@ def matched(image: decode.Image, token: str) -> str:
 def render(kind: str, args: list[str], expected: str) -> str:
     """Render the page as `args` say; its size and the pixels `expected` names.
 
-    With `closed`, the document closes after getting the page.
+    With `counted`, the pages are counted first; with `closed`, the document
+    closes after getting the page.
     """
     path, *options = args
     if "saved" in options:
@@ -157,6 +159,8 @@ def render(kind: str, args: list[str], expected: str) -> str:
     document = open_document(source(kind, path), given)
     if "part" in given:
         document = picked(document, given)
+    if "counted" in given:
+        _ = document.page_count
     shown = document.page(index=integer(given.get("index", "0")))
     if "closed" in given:
         document.close()

@@ -33,6 +33,7 @@ const FLAGS = new Set([
   "break_signatures",
   "cancel",
   "closed",
+  "counted",
   "decode",
   "details",
   "filter",
@@ -293,6 +294,9 @@ async function reached(document, path) {
 
 /** @type {(document: Document, given: Map<string, string>) => Promise<Page>} */
 async function page(document, given) {
+  if (given.has("counted")) {
+    await document.pageCount();
+  }
   return document.page({ index: integer(given.get("index")) });
 }
 
@@ -489,7 +493,7 @@ export const FAMILIES = new Map(
           await page(document, given);
           return "ok";
         },
-        takes: ["closed", "index"],
+        takes: ["closed", "counted", "index"],
       },
     ],
     [
@@ -501,7 +505,7 @@ export const FAMILIES = new Map(
           await close();
           return rect(await shown.boundary({ kind: /** @type {Boundary} */ (given.get("box")) }));
         },
-        takes: ["box", "closed", "index"],
+        takes: ["box", "closed", "counted", "index"],
       },
     ],
     [
@@ -513,7 +517,7 @@ export const FAMILIES = new Map(
           await close();
           return String(await shown.rotation());
         },
-        takes: ["closed", "index"],
+        takes: ["closed", "counted", "index"],
       },
     ],
     [
@@ -526,7 +530,7 @@ export const FAMILIES = new Map(
           const id = await shown.id();
           return `${id.number} ${id.generation}`;
         },
-        takes: ["closed", "index"],
+        takes: ["closed", "counted", "index"],
       },
     ],
     [

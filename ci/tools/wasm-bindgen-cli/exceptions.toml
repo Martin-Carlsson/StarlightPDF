@@ -1,0 +1,65 @@
+# What wasm-bindgen-cli's own tree may hold that deny.toml refuses, each with why. CI runs only its wasm-bindgen binary,
+# on the WebAssembly the core builds; the web server and downloader below serve wasm-bindgen-test-runner, which CI
+# never runs. It only runs in CI and never ships.
+
+[[advisories.ignore]]
+id = "RUSTSEC-2021-0146"
+reason = "twoway: deprecated, no flaw known; in rouille, the test runner's web server."
+
+[[advisories.ignore]]
+id = "RUSTSEC-2023-0028"
+reason = "buf_redux: unmaintained, no flaw known; in rouille, the test runner's web server."
+
+[[advisories.ignore]]
+id = "RUSTSEC-2023-0050"
+reason = "multipart: unmaintained, no flaw known; in rouille, the test runner's web server."
+
+[[advisories.ignore]]
+id = "RUSTSEC-2023-0081"
+reason = "safemem: unmaintained, no flaw known; in rouille, the test runner's web server."
+
+[[advisories.ignore]]
+id = "RUSTSEC-2026-0543"
+reason = "chrono: unmaintained, no flaw known; in rouille, the test runner's web server."
+
+[[advisories.ignore]]
+id = "RUSTSEC-2026-0592"
+reason = "url: needs a hostile nested blob: URL; only rouille, the test runner's web server, parses URLs."
+
+[[advisories.ignore]]
+id = "RUSTSEC-2026-0649"
+reason = "serde_json: needs a RawValue taken from a Map of hostile JSON; wasm-bindgen reads JSON only from package.json files of the core's own build."
+
+[[advisories.ignore]]
+id = "RUSTSEC-2026-0650"
+reason = "serde_json: needs hostile, deeply nested JSON; wasm-bindgen reads JSON only from package.json files of the core's own build."
+
+[[advisories.ignore]]
+id = "RUSTSEC-2026-0659"
+reason = "serde_json: needs a hostile bool map key and only garbles an error message; JSON as above."
+
+[[advisories.ignore]]
+crate = "pin-project-lite@0.2.17"
+reason = "Yanked, with no advisory; the release archive is built with it."
+
+[[advisories.ignore]]
+crate = "serde@1.0.229"
+reason = "Yanked, with no advisory; the release archive is built with it."
+
+[[advisories.ignore]]
+crate = "serde_core@1.0.229"
+reason = "Yanked, with no advisory; the release archive is built with it."
+
+[[advisories.ignore]]
+crate = "serde_derive@1.0.229"
+reason = "Yanked, with no advisory; the release archive is built with it."
+
+# Mozilla's CA certificates as data, under a permissive data license; for the test runner's downloads.
+[[licenses.exceptions]]
+crate = "webpki-roots@1.0.11"
+allow = ["CDLA-Permissive-2.0"]
+
+# The same certificates in another form, likewise.
+[[licenses.exceptions]]
+crate = "webpki-root-certs@1.0.11"
+allow = ["CDLA-Permissive-2.0"]

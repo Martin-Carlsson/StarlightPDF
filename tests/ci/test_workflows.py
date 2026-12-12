@@ -156,6 +156,11 @@ class Workflows(unittest.TestCase):
         github = mutated(env, "    env:\n      T: ${{ secrets.GITHUB_TOKEN }}\n")
         self.assertEqual(check(scoped), 0)
         self.assertEqual(check(github), 0)
+        # Not an expression, or another context's property.
+        said = mutated(
+            env, "    # Holds no secrets.\n    env:\n      T: ${{ inputs.secrets }}\n"
+        )
+        self.assertEqual(check(said), 0)
         self.assert_fails(
             {
                 "job env": mutated(env, reads),
@@ -165,6 +170,9 @@ class Workflows(unittest.TestCase):
                     "          T: ${{ secrets['T'] }}\n",
                 ),
                 "inherited": mutated(env, "    secrets: inherit\n"),
+                "all at once": mutated(
+                    env, "    env:\n      T: ${{ toJSON(secrets) }}\n"
+                ),
                 "workflow env": mutated("  name: Decoy\n", "  T: ${{ secrets.T }}\n"),
                 "environment of another job": scoped
                 + "  lint:\n    name: Lint\n    runs-on: ubuntu-latest\n"

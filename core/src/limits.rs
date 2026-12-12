@@ -1,12 +1,16 @@
 //! Resource policies.
 
 use alloc::sync::Arc;
+use core::sync::atomic::{AtomicU64, Ordering};
 use std::path::PathBuf;
 
 use crate::{ErrorCode, PdfError};
 
 /// Bytes one stream may decode to unless a policy sets it: 1 GiB.
 const DEFAULT_DECODED_LIMIT: u64 = 0x4000_0000;
+
+/// Bytes of held work unless a policy sets it: 1 GiB.
+const DEFAULT_MEMORY_BUDGET: u64 = 0x4000_0000;
 
 /// Nesting depth of arrays and dictionaries unless a policy sets one.
 const DEFAULT_DEPTH_LIMIT: u32 = 256;
@@ -21,20 +25,47 @@ const DEFAULT_OBJECT_LIMIT: u64 = 0x0100_0000;
 /// Warnings kept per document unless a policy sets it.
 const DEFAULT_WARNING_LIMIT: u32 = 1_000;
 
+/// Bytes a [`Ledger`] takes from the budget at least, where they fit, so that few reads take twice.
+const STEP: u64 = 0x1_0000;
+
+/// What a read holds, taken from its policy's memory budget and given back when dropped.
+#[derive(Debug)]
+pub(crate) struct Ledger<'policy> {
+    /// Bytes held until the read ends.
+    held: u64,
+    /// The limits of the document reading.
+    policy: &'policy Policy,
+    /// Bytes taken from the budget.
+    taken: u64,
+}
+
 /// The limits of a policy.
 #[derive(Debug)]
 struct Limits {
+    /// Bytes of held work.
+    budget: u64,
     /// Bytes one stream may decode to.
     decoded: u64,
     /// Nesting depth of arrays and dictionaries.
     depth: u32,
     /// Objects per document.
     objects: u64,
+    /// Bytes of `budget` taken, by every document opened with the policy.
+    taken: AtomicU64,
     /// Warnings kept per document.
     warnings: u32,
     /// Work units an operation may take at most.
     #[cfg(all(feature = "work-count", feature = "rendering"))]
     work: Option<u64>,
+}
+
+/// A document's limits: its resource policy's, else the defaults with a memory budget of its own.
+#[derive(Debug)]
+pub(crate) struct Policy {
+    /// The resource policy it was opened with.
+    given: Option<ResourcePolicy>,
+    /// Bytes of the default budget taken, opened without one.
+    taken: AtomicU64,
 }
 
 /// Limits shared by the documents opened with it.
@@ -44,31 +75,126 @@ pub struct ResourcePolicy {
     limits: Arc<Limits>,
 }
 
-impl ResourcePolicy {
-    /// Bytes one stream may decode to.
-    pub(crate) fn decoded_limit(&self) -> u64 {
-        self.limits.decoded
+impl Drop for Ledger<'_> {
+    fn drop(&mut self) {
+        let _was = self
+            .policy
+            .budget()
+            .1
+            .fetch_sub(self.taken, Ordering::Relaxed);
+    }
+}
+
+impl Ledger<'_> {
+    /// Holds `bytes` more until the read ends; [`ErrorCode::BudgetExceeded`] past the budget.
+    pub(crate) fn hold(&mut self, bytes: u64, operation: &'static str) -> Result<(), PdfError> {
+        self.held = self.held.saturating_add(bytes);
+        self.need(0, operation)
     }
 
-    /// The policy of a document opened without one.
-    pub(crate) fn defaults() -> Self {
-        Self {
-            limits: Arc::new(Limits {
-                decoded: DEFAULT_DECODED_LIMIT,
-                depth: DEFAULT_DEPTH_LIMIT,
-                objects: DEFAULT_OBJECT_LIMIT,
-                warnings: DEFAULT_WARNING_LIMIT,
-                #[cfg(all(feature = "work-count", feature = "rendering"))]
-                work: None,
-            }),
-        }
+    /// Takes from the budget until `more` bytes fit beside those held;
+    /// [`ErrorCode::BudgetExceeded`] where they do not.
+    pub(crate) fn need(&mut self, more: u64, operation: &'static str) -> Result<(), PdfError> {
+        let Some(least) = self
+            .held
+            .saturating_add(more)
+            .checked_sub(self.taken)
+            .filter(|&short| short > 0)
+        else {
+            return Ok(());
+        };
+        let (budget, used) = self.policy.budget();
+        let mut got = 0;
+        let _before = used
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |taken| {
+                got = budget.saturating_sub(taken).min(least.max(STEP));
+                (got >= least).then(|| taken.saturating_add(got))
+            })
+            .map_err(|_taken| PdfError::new(ErrorCode::BudgetExceeded, operation))?;
+        self.taken = self.taken.saturating_add(got);
+        Ok(())
+    }
+
+    /// The bytes it may take beside those held: its own spare and the budget's free.
+    pub(crate) fn room(&self) -> u64 {
+        self.taken
+            .saturating_sub(self.held)
+            .saturating_add(self.policy.free())
+    }
+}
+
+impl Policy {
+    /// The memory budget and the bytes taken of it.
+    fn budget(&self) -> (u64, &AtomicU64) {
+        self.given
+            .as_ref()
+            .map_or((DEFAULT_MEMORY_BUDGET, &self.taken), |found| {
+                (found.limits.budget, &found.limits.taken)
+            })
+    }
+
+    /// Bytes one stream may decode to.
+    pub(crate) fn decoded_limit(&self) -> u64 {
+        self.given
+            .as_ref()
+            .map_or(DEFAULT_DECODED_LIMIT, |found| found.limits.decoded)
     }
 
     /// Nesting depth of arrays and dictionaries.
     pub(crate) fn depth_limit(&self) -> u32 {
-        self.limits.depth
+        self.given
+            .as_ref()
+            .map_or(DEFAULT_DEPTH_LIMIT, |found| found.limits.depth)
     }
 
+    /// Bytes of the memory budget not taken.
+    pub(crate) fn free(&self) -> u64 {
+        let (budget, used) = self.budget();
+        budget.saturating_sub(used.load(Ordering::Relaxed))
+    }
+
+    /// A ledger of a read, charging the memory budget.
+    pub(crate) const fn ledger(&self) -> Ledger<'_> {
+        Ledger {
+            held: 0,
+            policy: self,
+            taken: 0,
+        }
+    }
+
+    /// The limits of a document opened with `given`.
+    pub(crate) fn new(given: Option<&ResourcePolicy>) -> Self {
+        Self {
+            given: given.cloned(),
+            taken: AtomicU64::new(0),
+        }
+    }
+
+    /// Objects per document.
+    pub(crate) fn object_limit(&self) -> u64 {
+        self.given
+            .as_ref()
+            .map_or(DEFAULT_OBJECT_LIMIT, |found| found.limits.objects)
+    }
+
+    /// Warnings kept per document.
+    pub(crate) fn warning_limit(&self) -> u32 {
+        self.given
+            .as_ref()
+            .map_or(DEFAULT_WARNING_LIMIT, |found| found.limits.warnings)
+    }
+
+    /// Work units an operation may take at most, beside its own limit.
+    #[cfg(all(feature = "work-count", feature = "rendering"))]
+    pub(crate) fn work_limit(&self) -> u64 {
+        self.given
+            .as_ref()
+            .and_then(|found| found.limits.work)
+            .unwrap_or(u64::MAX)
+    }
+}
+
+impl ResourcePolicy {
     /// A policy; documents opened with it share its budget.
     ///
     /// # Errors
@@ -80,7 +206,6 @@ impl ResourcePolicy {
         const NEW: &str = "ResourcePolicy::new";
         if options.cache_limit.is_some()
             || options.concurrency.is_some()
-            || options.memory_budget.is_some()
             || options.temporary_directory.is_some()
             || options.temporary_quota.is_some()
         {
@@ -89,6 +214,7 @@ impl ResourcePolicy {
         if [
             options.decoded_limit,
             options.depth_limit.map(u64::from),
+            options.memory_budget,
             options.object_limit,
             #[cfg(feature = "work-count")]
             options.work_limit,
@@ -102,30 +228,16 @@ impl ResourcePolicy {
         }
         Ok(Self {
             limits: Arc::new(Limits {
+                budget: options.memory_budget.unwrap_or(DEFAULT_MEMORY_BUDGET),
                 decoded: options.decoded_limit.unwrap_or(DEFAULT_DECODED_LIMIT),
                 depth: options.depth_limit.unwrap_or(DEFAULT_DEPTH_LIMIT),
                 objects: options.object_limit.unwrap_or(DEFAULT_OBJECT_LIMIT),
+                taken: AtomicU64::new(0),
                 warnings: options.warning_limit.unwrap_or(DEFAULT_WARNING_LIMIT),
                 #[cfg(all(feature = "work-count", feature = "rendering"))]
                 work: options.work_limit,
             }),
         })
-    }
-
-    /// Objects per document.
-    pub(crate) fn object_limit(&self) -> u64 {
-        self.limits.objects
-    }
-
-    /// Warnings kept per document.
-    pub(crate) fn warning_limit(&self) -> u32 {
-        self.limits.warnings
-    }
-
-    /// Work units an operation may take at most, beside its own limit.
-    #[cfg(all(feature = "work-count", feature = "rendering"))]
-    pub(crate) fn work_limit(&self) -> u64 {
-        self.limits.work.unwrap_or(u64::MAX)
     }
 }
 
@@ -145,9 +257,8 @@ pub struct ResourcePolicyOptions {
     pub decoded_limit: Option<u64>,
     /// Nesting depth of objects, at most 1,024; `None`: 256.
     pub depth_limit: Option<u32>,
-    /// Bytes of held work (overlay, bookkeeping, buffers) before spilling or failing.
-    ///
-    /// Not implemented: [`ResourcePolicy::new`] fails with [`ErrorCode::NotImplemented`] when set.
+    /// Bytes of held work (overlay, bookkeeping, buffers) before spilling or failing; `None`:
+    /// 1 GiB. So far only object reads outside saves, renders and page lookups count.
     pub memory_budget: Option<u64>,
     /// Objects in use per document; `None`: 16,777,216.
     pub object_limit: Option<u64>,

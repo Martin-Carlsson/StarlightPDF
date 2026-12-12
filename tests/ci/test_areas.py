@@ -181,6 +181,8 @@ class AreasTest(unittest.TestCase):
         """Each path selects exactly its areas."""
         cases = {
             "ci/bundled_data.py": {"licenses", "ruff"},
+            "ci/release.py": {"ci-release", "licenses", "ruff"},
+            ".github/workflows/release.yml": {"ci-release", "licenses", "workflows"},
             "tests/ci/test_notices.py": {"ci-areas", "ci-notices", "licenses", "ruff"},
             "tests/ci/test_fuzz.py": {"ci-areas", "ci-fuzz", "licenses", "ruff"},
             "tests/ci/test_removed.py": {"ci-areas", "licenses", "ruff"},

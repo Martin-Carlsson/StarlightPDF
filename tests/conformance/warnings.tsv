@@ -79,3 +79,8 @@ warnings_bytes	tests/corpus/repair/startxref-wrong.pdf	details	ISO 32000-2:2020,
 warnings_file	tests/corpus/repair/startxref-wrong.pdf	details	ISO 32000-2:2020, 7.5.5
 warnings_bytes	tests/corpus/streams/filters.pdf	id=3 0	details	none
 warnings_file	tests/corpus/streams/filters.pdf	id=3 0	details	none
+# 7.7.3.2: a Count other than the pages under the node's Kids, at the root, object 2, or at node 3
+warnings_bytes	tests/corpus/pages/count-root-negative.pdf	details	ISO 32000-2:2020, 7.7.3.2 object=2
+warnings_file	tests/corpus/pages/count-root-negative.pdf	details	ISO 32000-2:2020, 7.7.3.2 object=2
+warnings_bytes	tests/corpus/pages/count-inner-under.pdf	details	ISO 32000-2:2020, 7.7.3.2 object=3
+warnings_file	tests/corpus/pages/count-inner-under.pdf	details	ISO 32000-2:2020, 7.7.3.2 object=3

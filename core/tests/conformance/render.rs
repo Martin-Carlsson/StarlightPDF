@@ -18,10 +18,11 @@ use crate::{
 };
 
 /// The keys of a render besides those of open.
-const KEYS: [&str; 10] = [
+const KEYS: [&str; 11] = [
     "cancel",
     "closed",
     "color_space",
+    "counted",
     "fit",
     "format",
     "index",
@@ -92,6 +93,8 @@ struct Request<'case> {
     cancel: Option<u64>,
     /// `closed`: close the document right before the render, which then fails before checking the capability.
     closed: bool,
+    /// `counted`: count the pages before getting the page.
+    counted: bool,
     /// `index=`.
     index: u32,
     /// The options.
@@ -151,6 +154,7 @@ impl<'case> Request<'case> {
             ("cancel", None) => self.cancel = Some(0),
             ("cancel", Some(text)) => self.cancel = Some(integer(text)?),
             ("closed", None) => self.closed = true,
+            ("counted", None) => self.counted = true,
             ("color_space", Some(text)) => options.color_space = lookup(&COLOR_SPACES, text)?,
             ("fit", Some(text)) => options.fit = Some(integer(text)?),
             ("format", Some(text)) => options.format = lookup(&RASTERS, text)?,
@@ -276,7 +280,8 @@ pub(crate) fn call(
     Ok(parts.join(" "))
 }
 
-/// `document`, or with `part=` that part of it, and its page `index=`; with `closed`, closed after getting the page.
+/// `document`, or with `part=` that part of it, and its page `index=`, with `counted` after counting its pages; with
+/// `closed`, closed after getting the page.
 fn shown(
     document: Document,
     case: &Case,
@@ -286,6 +291,9 @@ fn shown(
         Some(part) => picked(&document, case, part)?,
         None => document,
     };
+    if request.counted {
+        let _: u32 = chosen.page_count()?;
+    }
     let mut options = PageOptions::default();
     options.index = request.index;
     let page = chosen.page(&options)?;

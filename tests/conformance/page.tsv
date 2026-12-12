@@ -15,6 +15,11 @@ page_bytes	tests/corpus/pages/tree-faults.pdf	index=0	LimitExceeded
 page_file	tests/corpus/pages/tree-faults.pdf	index=0	LimitExceeded
 page_bytes	tests/corpus/pages/tree-faults.pdf	index=1	Malformed
 page_file	tests/corpus/pages/tree-faults.pdf	index=1	Malformed
+# 7.7.3.2: a page, then node 4, whose Kids holds the root, 2, which a lookup meets again
+page_bytes	tests/corpus/pages/kids-cycle.pdf	index=0	ok
+page_file	tests/corpus/pages/kids-cycle.pdf	index=0	ok
+page_bytes	tests/corpus/pages/kids-cycle.pdf	index=1	Malformed object=2
+page_file	tests/corpus/pages/kids-cycle.pdf	index=1	Malformed object=2
 # 7.3.10, 7.7.3.2: the root's second kid is a free object, so null, not a page
 page_bytes	tests/corpus/pages/kid-missing.pdf	index=1	Malformed object=4
 page_file	tests/corpus/pages/kid-missing.pdf	index=1	Malformed object=4

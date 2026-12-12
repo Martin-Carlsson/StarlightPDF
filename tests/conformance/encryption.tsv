@@ -29,3 +29,42 @@ encryption_bytes	tests/corpus/encryption/r6-aes-256-perms-mismatch.pdf	password=
 encryption_file	tests/corpus/encryption/r6-aes-256-perms-mismatch.pdf	password=user	Aes256 false Annotate,FillForms
 encryption_bytes	tests/corpus/encryption/r6-aes-256-perms-mismatch.pdf	password=user	strict	Malformed
 encryption_file	tests/corpus/encryption/r6-aes-256-perms-mismatch.pdf	password=user	strict	Malformed
+# ISO 32000-2:2020, 7.6.4.3.3 Algorithm 2.A a and RFC 4013, 2.1: a revision 6 password is prepared with SASLprep; U+00A0 maps to a space, U+00AD to nothing, so typed and prepared forms open alike
+encryption_bytes	tests/corpus/encryption/r6-no-break-space-password.pdf	password=pass word	Aes256 false Annotate,Assemble,Copy,FillForms,PrintHighQuality
+encryption_file	tests/corpus/encryption/r6-no-break-space-password.pdf	password=pass word	Aes256 false Annotate,Assemble,Copy,FillForms,PrintHighQuality
+encryption_bytes	tests/corpus/encryption/r6-no-break-space-password.pdf	password=pass word	Aes256 false Annotate,Assemble,Copy,FillForms,PrintHighQuality
+encryption_file	tests/corpus/encryption/r6-no-break-space-password.pdf	password=pass word	Aes256 false Annotate,Assemble,Copy,FillForms,PrintHighQuality
+encryption_bytes	tests/corpus/encryption/r6-no-break-space-password.pdf	password=password	InvalidPassword
+encryption_file	tests/corpus/encryption/r6-no-break-space-password.pdf	password=password	InvalidPassword
+encryption_bytes	tests/corpus/encryption/r6-soft-hyphen-password.pdf	password=pass­word	Aes256 false Annotate,Assemble,Copy,FillForms,PrintHighQuality
+encryption_file	tests/corpus/encryption/r6-soft-hyphen-password.pdf	password=pass­word	Aes256 false Annotate,Assemble,Copy,FillForms,PrintHighQuality
+encryption_bytes	tests/corpus/encryption/r6-soft-hyphen-password.pdf	password=password	Aes256 false Annotate,Assemble,Copy,FillForms,PrintHighQuality
+encryption_file	tests/corpus/encryption/r6-soft-hyphen-password.pdf	password=password	Aes256 false Annotate,Assemble,Copy,FillForms,PrintHighQuality
+# RFC 4013, 2.2: NFKC; user e and U+0301 or U+00E9, owner U+2168 or IX
+encryption_bytes	tests/corpus/encryption/r6-decomposed-password.pdf	password=café	Aes256 false Annotate,Assemble,Copy,FillForms,PrintHighQuality
+encryption_file	tests/corpus/encryption/r6-decomposed-password.pdf	password=café	Aes256 false Annotate,Assemble,Copy,FillForms,PrintHighQuality
+encryption_bytes	tests/corpus/encryption/r6-decomposed-password.pdf	password=café	Aes256 false Annotate,Assemble,Copy,FillForms,PrintHighQuality
+encryption_file	tests/corpus/encryption/r6-decomposed-password.pdf	password=café	Aes256 false Annotate,Assemble,Copy,FillForms,PrintHighQuality
+encryption_bytes	tests/corpus/encryption/r6-decomposed-password.pdf	password=Ⅸ	Aes256 false Annotate,Assemble,Copy,FillForms,PrintHighQuality
+encryption_file	tests/corpus/encryption/r6-decomposed-password.pdf	password=Ⅸ	Aes256 false Annotate,Assemble,Copy,FillForms,PrintHighQuality
+encryption_bytes	tests/corpus/encryption/r6-decomposed-password.pdf	password=IX	Aes256 false Annotate,Assemble,Copy,FillForms,PrintHighQuality
+encryption_file	tests/corpus/encryption/r6-decomposed-password.pdf	password=IX	Aes256 false Annotate,Assemble,Copy,FillForms,PrintHighQuality
+# RFC 4013, 2.3 and RFC 3454, C.7: a password SASLprep prohibits still opens as typed, as a writer that skipped SASLprep hashed its bytes
+encryption_bytes	tests/corpus/encryption/r6-prohibited-password.pdf	password=a⿰b	Aes256 false Annotate,Assemble,Copy,FillForms,PrintHighQuality
+encryption_file	tests/corpus/encryption/r6-prohibited-password.pdf	password=a⿰b	Aes256 false Annotate,Assemble,Copy,FillForms,PrintHighQuality
+encryption_bytes	tests/corpus/encryption/r6-prohibited-unassigned-password.pdf	password=a⿰b😀	Aes256 false Annotate,Assemble,Copy,FillForms,PrintHighQuality
+encryption_file	tests/corpus/encryption/r6-prohibited-unassigned-password.pdf	password=a⿰b😀	Aes256 false Annotate,Assemble,Copy,FillForms,PrintHighQuality
+encryption_bytes	tests/corpus/encryption/r6-prohibited-password.pdf	password=owner	Aes256 false Annotate,Assemble,Copy,FillForms,PrintHighQuality
+encryption_file	tests/corpus/encryption/r6-prohibited-password.pdf	password=owner	Aes256 false Annotate,Assemble,Copy,FillForms,PrintHighQuality
+# 7.6.4.3.3 Algorithm 2.A a: a password also opens as its UTF-8, as writers that skip SASLprep hash it, where SASLprep changes it or fails on a code point unassigned in Unicode 3.2 (RFC 3454, 7)
+encryption_bytes	tests/corpus/encryption/r6-unassigned-password.pdf	password=smile😀	Aes256 false Annotate,Assemble,Copy,FillForms,PrintHighQuality
+encryption_file	tests/corpus/encryption/r6-unassigned-password.pdf	password=smile😀	Aes256 false Annotate,Assemble,Copy,FillForms,PrintHighQuality
+encryption_bytes	tests/corpus/encryption/r6-decomposed-raw-password.pdf	password=café	Aes256 false Annotate,Assemble,Copy,FillForms,PrintHighQuality
+encryption_file	tests/corpus/encryption/r6-decomposed-raw-password.pdf	password=café	Aes256 false Annotate,Assemble,Copy,FillForms,PrintHighQuality
+# RFC 3454, 7: opening is a query, so SASLprep keeps a code point unassigned in Unicode 3.2 (U+1F600) and still maps U+00A0; revision 5 alike, its owner U+2168 by NFKC
+encryption_bytes	tests/corpus/encryption/r6-unassigned-mapped-password.pdf	password=pass word😀	Aes256 false Annotate,Assemble,Copy,FillForms,PrintHighQuality
+encryption_file	tests/corpus/encryption/r6-unassigned-mapped-password.pdf	password=pass word😀	Aes256 false Annotate,Assemble,Copy,FillForms,PrintHighQuality
+encryption_bytes	tests/corpus/encryption/r5-unassigned-mapped-password.pdf	password=pass word😀	Aes256 false Annotate,Assemble,Copy,FillForms,PrintHighQuality
+encryption_file	tests/corpus/encryption/r5-unassigned-mapped-password.pdf	password=pass word😀	Aes256 false Annotate,Assemble,Copy,FillForms,PrintHighQuality
+encryption_bytes	tests/corpus/encryption/r5-unassigned-mapped-password.pdf	password=Ⅸ	Aes256 false Annotate,Assemble,Copy,FillForms,PrintHighQuality
+encryption_file	tests/corpus/encryption/r5-unassigned-mapped-password.pdf	password=Ⅸ	Aes256 false Annotate,Assemble,Copy,FillForms,PrintHighQuality

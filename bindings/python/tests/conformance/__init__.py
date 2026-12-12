@@ -58,6 +58,7 @@ FLAGS = {
     "break_signatures",
     "cancel",
     "closed",
+    "counted",
     "decode",
     "details",
     "filter",
@@ -219,7 +220,9 @@ def reached(document: starlightpdf.Document, path: str) -> Ref:
 
 
 def page(document: starlightpdf.Document, given: dict[str, str]) -> starlightpdf.Page:
-    """Get the page `index=` gives."""
+    """Get the page `index=` gives, with `counted` after counting the pages."""
+    if "counted" in given:
+        _ = document.page_count
     return document.page(index=integer(given["index"]))
 
 
@@ -537,10 +540,10 @@ READS: dict[
         streamed,
     ),
     "image": ({"index", "name", "path", "read"}, {"read"}, read_image),
-    "page": ({"closed", "index"}, {"index"}, read_page),
-    "boundary": ({"box", "closed", "index"}, {"index", "box"}, boundary),
-    "rotation": ({"closed", "index"}, {"index"}, rotation),
-    "page_id": ({"closed", "index"}, {"index"}, page_id),
+    "page": ({"closed", "counted", "index"}, {"index"}, read_page),
+    "boundary": ({"box", "closed", "counted", "index"}, {"index", "box"}, boundary),
+    "rotation": ({"closed", "counted", "index"}, {"index"}, rotation),
+    "page_id": ({"closed", "counted", "index"}, {"index"}, page_id),
     "encryption": ({"closed"}, set(), encryption),
     "warnings": ({"closed", "details", "id"}, set(), warnings),
     "dropped_warnings": ({"closed", "id"}, set(), dropped_warnings),
