@@ -336,9 +336,13 @@ class AreasTest(unittest.TestCase):
     def test_systems(self) -> None:
         """Each area runs on its systems; one naming none fails to list."""
         listed = systems()
-        self.assertEqual("linux macos windows", " ".join(listed["core"]))
-        self.assertEqual("linux", " ".join(listed["fuzz-save"]))
-        self.assertEqual("linux", " ".join(listed["ci-areas"]))
+        want: dict[str, list[str]] = {
+            "core": ["linux", "macos", "windows"],
+            "fuzz-save": ["linux"],
+            "ci-areas": ["linux"],
+        }
+        for area, os in want.items():
+            self.assertEqual(os, listed[area])
         broken = {"no line": "", "unknown system": "# os: linux beos\n"}
         for case, line in broken.items():
             with self.subTest(case), tempfile.TemporaryDirectory() as tmp:

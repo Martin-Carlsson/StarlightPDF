@@ -4,6 +4,8 @@
     "allowImportingTsExtensions": true,
     "allowJs": true,
     "checkJs": true,
+    // Contradicts allowJs; the tests emit no declarations.
+    "isolatedDeclarations": false,
     "noEmit": true,
     "rootDir": ".."
   },

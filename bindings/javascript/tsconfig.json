@@ -5,6 +5,7 @@
     "declaration": true,
     "erasableSyntaxOnly": true,
     "exactOptionalPropertyTypes": true,
+    "isolatedDeclarations": true,
     "isolatedModules": true,
     "lib": ["es2024", "esnext.disposable", "dom"],
     "module": "nodenext",
