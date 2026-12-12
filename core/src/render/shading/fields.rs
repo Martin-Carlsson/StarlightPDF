@@ -18,6 +18,21 @@ pub(crate) struct Reading<'data> {
     pub held: u64,
 }
 
+impl Reading<'_> {
+    /// The next byte; none at the end.
+    pub(crate) fn byte(&mut self) -> Result<Option<u8>, PdfError> {
+        pulled(&mut *self.data)
+    }
+
+    /// The next number of `width` bits, at most 32; none past the end.
+    pub(crate) fn field(&mut self, width: u32) -> Result<Option<u32>, PdfError> {
+        let data = &mut self.data;
+        field((&mut self.held, &mut self.count), width, || {
+            pulled(&mut **data)
+        })
+    }
+}
+
 /// Bits written, highest first, then deflated.
 pub(crate) struct Writing {
     /// How many bits are held.
@@ -34,21 +49,6 @@ pub(crate) struct Writing {
     pub packed: Vec<u8>,
     /// The bytes of the items committed.
     pub plain: u64,
-}
-
-impl Reading<'_> {
-    /// The next byte; none at the end.
-    pub(crate) fn byte(&mut self) -> Result<Option<u8>, PdfError> {
-        pulled(&mut *self.data)
-    }
-
-    /// The next number of `width` bits, at most 32; none past the end.
-    pub(crate) fn field(&mut self, width: u32) -> Result<Option<u32>, PdfError> {
-        let data = &mut self.data;
-        field((&mut self.held, &mut self.count), width, || {
-            pulled(&mut **data)
-        })
-    }
 }
 
 impl Writing {

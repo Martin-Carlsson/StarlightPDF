@@ -53,40 +53,6 @@ struct Common<'shading> {
     space: Rc<Space>,
 }
 
-/// A shading within its box, over its background.
-struct Framed {
-    /// The background, which the box clips too (8.7.4.3).
-    background: Option<[u16; 3]>,
-    /// The box's share of each pixel; none: all.
-    boxed: Option<Plane<u8>>,
-    /// The shading.
-    inner: Box<dyn Paint>,
-}
-
-/// The colours of one variable, worked out as they are asked for.
-struct Ramp {
-    /// The colours.
-    colours: Vec<Option<[u16; 3]>>,
-    /// The variable at either end.
-    ends: [Fixed; 2],
-    /// What gives the values.
-    function: Rc<Function>,
-    /// The intent.
-    intent: Intent,
-    /// The space.
-    space: Rc<Space>,
-    /// The values of one colour.
-    values: Vec<Fixed>,
-}
-
-/// A point that follows the pixel centres along a row.
-pub(crate) struct Steps {
-    /// The point.
-    at: Point,
-    /// Its way per column.
-    step: Point,
-}
-
 impl Common<'_> {
     /// Its function of `inputs`, which gives a value per component; none without `Function`.
     fn function(&self, job: &Job<'_>, inputs: usize) -> Result<Option<Rc<Function>>, PdfError> {
@@ -98,6 +64,16 @@ impl Common<'_> {
         }
         Ok(Some(Rc::clone(function)))
     }
+}
+
+/// A shading within its box, over its background.
+struct Framed {
+    /// The background, which the box clips too (8.7.4.3).
+    background: Option<[u16; 3]>,
+    /// The box's share of each pixel; none: all.
+    boxed: Option<Plane<u8>>,
+    /// The shading.
+    inner: Box<dyn Paint>,
 }
 
 impl Paint for Framed {
@@ -142,6 +118,22 @@ impl Paint for Framed {
     }
 }
 
+/// The colours of one variable, worked out as they are asked for.
+struct Ramp {
+    /// The colours.
+    colours: Vec<Option<[u16; 3]>>,
+    /// The variable at either end.
+    ends: [Fixed; 2],
+    /// What gives the values.
+    function: Rc<Function>,
+    /// The intent.
+    intent: Intent,
+    /// The space.
+    space: Rc<Space>,
+    /// The values of one colour.
+    values: Vec<Fixed>,
+}
+
 impl Ramp {
     /// The colour `part` of the way along.
     fn colour(&mut self, job: &Job<'_>, part: Fixed) -> Result<[u16; 3], PdfError> {
@@ -184,6 +176,14 @@ impl Ramp {
     }
 }
 
+/// A point that follows the pixel centres along a row.
+pub(crate) struct Steps {
+    /// The point.
+    at: Point,
+    /// Its way per column.
+    step: Point,
+}
+
 impl Steps {
     /// The point of this column; it moves to the next.
     pub(crate) const fn advance(&mut self) -> Point {
@@ -216,14 +216,6 @@ fn background(job: &Job<'_>, common: &Common<'_>) -> Result<Option<[u16; 3]>, Pd
         return Ok(None);
     };
     common.space.rgb(job, &values, common.intent).map(Some)
-}
-
-/// The input at entry `step` of a ramp from one of `ends` to the other, where it takes its colour.
-pub(crate) fn ramp_input(ends: [Fixed; 2], step: i64) -> Fixed {
-    let [from, to] = ends.map(|end| i128::from(end.bits()));
-    let way = to.saturating_sub(from).saturating_mul(i128::from(step));
-    let moved = quotient(way, i128::from(RAMP_LAST)).unwrap_or_default();
-    Fixed::from_bits(saturated(from.saturating_add(moved)))
 }
 
 /// The values of the `Background` of the shading `owner` in `space` (8.7.4.3); none without one.
@@ -345,6 +337,14 @@ pub(crate) fn pattern(
     let result = shaded(run, pattern, shape, (how, which));
     let _painted: Option<()> = job.tolerate(result, "8.7.4.2", UNUSABLE)?;
     Ok(())
+}
+
+/// The input at entry `step` of a ramp from one of `ends` to the other, where it takes its colour.
+pub(crate) fn ramp_input(ends: [Fixed; 2], step: i64) -> Fixed {
+    let [from, to] = ends.map(|end| i128::from(end.bits()));
+    let way = to.saturating_sub(from).saturating_mul(i128::from(step));
+    let moved = quotient(way, i128::from(RAMP_LAST)).unwrap_or_default();
+    Fixed::from_bits(saturated(from.saturating_add(moved)))
 }
 
 /// Reads the pattern and paints with its shading, as `which` paints.

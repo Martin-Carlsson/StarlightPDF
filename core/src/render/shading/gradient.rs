@@ -17,11 +17,11 @@ use crate::render::surface::{Paint, Sample};
 /// One, with 32 fraction bits.
 const ONE: i128 = 1 << 32_u32;
 
-/// The most a radial shading's quadratic term is off by rounding.
-const TANGENT: u128 = 3;
-
 /// Work of a pixel of a radial shading, besides drawing it.
 const RADIAL_WORK: u64 = 7;
+
+/// The most a radial shading's quadratic term is off by rounding.
+const TANGENT: u128 = 3;
 
 /// An axial shading.
 struct Axial {
@@ -29,40 +29,6 @@ struct Axial {
     extend: [bool; 2],
     /// The map from pixels to the share of the axis.
     lookup: Matrix,
-    /// The colours.
-    ramp: Ramp,
-}
-
-/// A shading that paints nothing.
-struct Blank;
-
-/// A shading of type 1.
-struct Computed {
-    /// Converts.
-    converter: Converter,
-    /// The rectangle it is defined in.
-    domain: [Fixed; 4],
-    /// What gives the values.
-    function: Rc<Function>,
-    /// The map from pixels to its domain.
-    lookup: Matrix,
-    /// The values of one colour.
-    values: Vec<Fixed>,
-}
-
-/// A radial shading, in units of its largest measure from the centre of its first circle; every
-/// number has 32 fraction bits.
-struct Radial {
-    /// The quadratic term: the way of the centre squared, less that of the radius.
-    bend: i128,
-    /// It goes on beyond either circle.
-    extend: [bool; 2],
-    /// The map from pixels.
-    lookup: Matrix,
-    /// The way of the centre and of the radius.
-    moved: [i128; 3],
-    /// The first radius.
-    radius: i128,
     /// The colours.
     ramp: Ramp,
 }
@@ -90,6 +56,9 @@ impl Paint for Axial {
     }
 }
 
+/// A shading that paints nothing.
+struct Blank;
+
 impl Paint for Blank {
     fn row(
         &mut self,
@@ -100,6 +69,20 @@ impl Paint for Blank {
     ) -> Result<(), PdfError> {
         Ok(())
     }
+}
+
+/// A shading of type 1.
+struct Computed {
+    /// Converts.
+    converter: Converter,
+    /// The rectangle it is defined in.
+    domain: [Fixed; 4],
+    /// What gives the values.
+    function: Rc<Function>,
+    /// The map from pixels to its domain.
+    lookup: Matrix,
+    /// The values of one colour.
+    values: Vec<Fixed>,
 }
 
 impl Paint for Computed {
@@ -130,25 +113,21 @@ impl Paint for Computed {
     }
 }
 
-impl Paint for Radial {
-    fn row(
-        &mut self,
-        job: &Job<'_>,
-        row: i32,
-        left: i32,
-        out: &mut [Sample],
-    ) -> Result<(), PdfError> {
-        let pixels = u64::try_from(out.len()).unwrap_or(u64::MAX);
-        job.spend(pixels.saturating_mul(RADIAL_WORK))?;
-        let mut steps = Steps::new(&self.lookup, row, left);
-        for sample in &mut *out {
-            let at = steps.advance();
-            if let Some(part) = self.part([at.across, at.down]) {
-                *sample = solid(self.ramp.colour(job, part)?);
-            }
-        }
-        Ok(())
-    }
+/// A radial shading, in units of its largest measure from the centre of its first circle; every
+/// number has 32 fraction bits.
+struct Radial {
+    /// The quadratic term: the way of the centre squared, less that of the radius.
+    bend: i128,
+    /// It goes on beyond either circle.
+    extend: [bool; 2],
+    /// The map from pixels.
+    lookup: Matrix,
+    /// The way of the centre and of the radius.
+    moved: [i128; 3],
+    /// The first radius.
+    radius: i128,
+    /// The colours.
+    ramp: Ramp,
 }
 
 impl Radial {
@@ -200,6 +179,27 @@ impl Radial {
             wide >= 0 && (share_along >= 0 || before) && (share_along <= ONE || after)
         });
         painted.max().map(|bits| Fixed::from_bits(saturated(bits)))
+    }
+}
+
+impl Paint for Radial {
+    fn row(
+        &mut self,
+        job: &Job<'_>,
+        row: i32,
+        left: i32,
+        out: &mut [Sample],
+    ) -> Result<(), PdfError> {
+        let pixels = u64::try_from(out.len()).unwrap_or(u64::MAX);
+        job.spend(pixels.saturating_mul(RADIAL_WORK))?;
+        let mut steps = Steps::new(&self.lookup, row, left);
+        for sample in &mut *out {
+            let at = steps.advance();
+            if let Some(part) = self.part([at.across, at.down]) {
+                *sample = solid(self.ramp.colour(job, part)?);
+            }
+        }
+        Ok(())
     }
 }
 
