@@ -358,4 +358,7 @@ def files() -> dict[str, bytes]:
         "encryption/r6-prohibited-password.pdf": r6_password(
             "a\u2ff0b", prepare=str.encode
         ),
+        "encryption/r6-prohibited-unassigned-password.pdf": r6_password(
+            "a\u2ff0b\U0001f600", prepare=str.encode
+        ),
     }

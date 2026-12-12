@@ -840,7 +840,19 @@ fn candidates(password: &str) -> Vec<Vec<u8>> {
     match saslprep(password) {
         Ok(prepared) if cut(&prepared) != typed => vec![cut(&prepared), typed],
         Ok(_) => vec![typed],
-        Err(_) if password.chars().any(unassigned_code_point) => vec![typed],
+        // Only where the unassigned code points are all it fails on.
+        Err(_)
+            if password.chars().any(unassigned_code_point)
+                && saslprep(
+                    &password
+                        .chars()
+                        .filter(|&character| !unassigned_code_point(character))
+                        .collect::<String>(),
+                )
+                .is_ok() =>
+        {
+            vec![typed]
+        }
         Err(_) => Vec::new(),
     }
 }
