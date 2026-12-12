@@ -13,9 +13,9 @@ use crate::render::geometry::{Matrix, Point};
 use crate::render::image::{self as images, Unpacked};
 use crate::render::interpret::{Run, content, inline};
 use crate::render::job::Job;
-use crate::render::redact::cut;
-use crate::render::redact::marks::{self, Mark};
+use crate::render::redact::marks::{self, Mark, Marks};
 use crate::render::redact::stage::Stage;
+use crate::render::redact::{cut, mesh};
 
 /// Work of a sample's area, beside testing it against the marks.
 const CELL_WORK: u64 = 8;
@@ -202,7 +202,7 @@ fn flagged(job: &Job<'_>, owner: &Object) -> Result<bool, PdfError> {
 /// `XObject` (8.9.7).
 pub(super) fn inline(
     run: &mut Run<'_, '_>,
-    (marks, stage): (&[Mark], &mut Stage),
+    (marks, stage, decided): (&Marks, &mut Stage, &mut mesh::Decided),
     operations: &mut content::Operations<'_>,
 ) -> Result<Option<ObjectId>, PdfError> {
     let (dictionary, stored, _named) = inline::taken(run, operations)?;
@@ -211,7 +211,7 @@ pub(super) fn inline(
     image.set(b"Type", Some(name(b"XObject")));
     image.set(b"Subtype", Some(name(b"Image")));
     let found = data::made(run.job, image, None)?;
-    painted(run, (marks, stage), &found)
+    painted(run, (marks, stage, decided), &found)
 }
 
 /// The low end of each colour key range of `mask`, when it is one of `components` that samples
@@ -349,16 +349,17 @@ fn numbers(job: &Job<'_>, owner: &Object, key: &[u8]) -> Result<Vec<Fixed>, PdfE
 /// else its copy, each sample a mark meets transparent through a mask (8.9.5, 8.9.6, 11.6.5.3).
 pub(super) fn painted(
     run: &mut Run<'_, '_>,
-    (marks, stage): (&[Mark], &mut Stage),
+    (tree, stage, decided): (&Marks, &mut Stage, &mut mesh::Decided),
     found: &Resolved,
 ) -> Result<Option<ObjectId>, PdfError> {
     let job = run.job;
+    let marks = tree.list();
     let owner = found.value();
     let stencil = flagged(job, owner)?;
     // What a stencil mask surely paints is not known.
     if stencil {
         let paint = run.state.fill.clone();
-        cut::cell(run, (marks, &paint), None)?;
+        cut::cell(run, (tree, &paint), None, (&mut *stage, decided))?;
     }
     let matrix = run.state.matrix;
     // It paints nothing where colour may not be given or it has no area (8.7.3.3).

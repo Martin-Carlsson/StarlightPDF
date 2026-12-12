@@ -309,6 +309,33 @@ redact_bytes	tests/corpus/redact/path-stroke.pdf	marks=0@80,10,40,180	read=rende
 redact_bytes	tests/corpus/redact/shading-pattern.pdf	marks=0@80,0,40,200	read=render	index=0	200x200 100,35=ffffff 100,100=ffffff 100,160=ffffff 40,35=cb0034~3 40,100=00cb34~3 42,157=000000 47,152=ffffff
 redact_file	tests/corpus/redact/shading-pattern.pdf	marks=0@80,0,40,200	read=render	index=0	200x200 100,35=ffffff 100,100=ffffff 100,160=ffffff 40,35=cb0034~3 40,100=00cb34~3 42,157=000000 47,152=ffffff
 redact_bytes	tests/corpus/redact/shading-pattern.pdf	marks=0@80,0,40,200	read=points	index=0	0
+# A mesh under a mark, by sh and as a pattern, of each type, goes without each triangle or patch whose control points' hull
+#   meets it: the vertex there, of SECRET in its coordinates and HUESEC (485545534543) in its colour, is gone; a corner's
+#   colour (0fa00fa07530) stays, and outside those removed, within 60 to 140, all paints as before (8.7.4.5.5 to 8.7.4.5.8).
+redact_bytes	tests/corpus/redact/mesh-free.pdf	marks=0@80,80,40,40;1@80,80,40,40	read=text	bytes=485545534543	absent
+redact_bytes	tests/corpus/redact/mesh-free.pdf	marks=0@80,80,40,40;1@80,80,40,40	read=text	bytes=0fa00fa07530	present
+redact_bytes	tests/corpus/redact/mesh-free.pdf	marks=0@80,80,40,40;1@80,80,40,40	read=pixels	index=0	except=60,60,80,80	same
+redact_bytes	tests/corpus/redact/mesh-free.pdf	marks=0@80,80,40,40;1@80,80,40,40	read=pixels	index=1	except=60,60,80,80	same
+redact_bytes	tests/corpus/redact/mesh-lattice.pdf	marks=0@80,80,40,40;1@80,80,40,40	read=text	bytes=485545534543	absent
+redact_bytes	tests/corpus/redact/mesh-lattice.pdf	marks=0@80,80,40,40;1@80,80,40,40	read=text	bytes=0fa00fa07530	present
+redact_bytes	tests/corpus/redact/mesh-lattice.pdf	marks=0@80,80,40,40;1@80,80,40,40	read=pixels	index=0	except=60,60,80,80	same
+redact_bytes	tests/corpus/redact/mesh-lattice.pdf	marks=0@80,80,40,40;1@80,80,40,40	read=pixels	index=1	except=60,60,80,80	same
+redact_bytes	tests/corpus/redact/mesh-coons.pdf	marks=0@80,80,40,40;1@80,80,40,40	read=text	bytes=485545534543	absent
+redact_bytes	tests/corpus/redact/mesh-coons.pdf	marks=0@80,80,40,40;1@80,80,40,40	read=text	bytes=0fa00fa07530	present
+redact_bytes	tests/corpus/redact/mesh-coons.pdf	marks=0@80,80,40,40;1@80,80,40,40	read=pixels	index=0	except=60,60,80,80	same
+redact_bytes	tests/corpus/redact/mesh-coons.pdf	marks=0@80,80,40,40;1@80,80,40,40	read=pixels	index=1	except=60,60,80,80	same
+redact_bytes	tests/corpus/redact/mesh-tensor.pdf	marks=0@80,80,40,40;1@80,80,40,40	read=text	bytes=485545534543	absent
+redact_bytes	tests/corpus/redact/mesh-tensor.pdf	marks=0@80,80,40,40;1@80,80,40,40	read=text	bytes=0fa00fa07530	present
+redact_bytes	tests/corpus/redact/mesh-tensor.pdf	marks=0@80,80,40,40;1@80,80,40,40	read=pixels	index=0	except=60,60,80,80	same
+redact_bytes	tests/corpus/redact/mesh-tensor.pdf	marks=0@80,80,40,40;1@80,80,40,40	read=pixels	index=1	except=60,60,80,80	same
+redact_file	tests/corpus/redact/mesh-lattice.pdf	marks=0@80,80,40,40;1@80,80,40,40	read=text	bytes=485545534543	absent
+redact_file	tests/corpus/redact/mesh-coons.pdf	marks=0@80,80,40,40;1@80,80,40,40	read=pixels	index=1	except=60,60,80,80	same
+# A pattern a form fills, where the page selects it, and sh within a form that maps 0 to 200 to 40 to 140 (8.7.3.1, 8.10.1).
+redact_bytes	tests/corpus/redact/mesh-forms.pdf	marks=0@80,80,40,40;1@80,80,40,40	read=text	bytes=485545534543	absent
+redact_bytes	tests/corpus/redact/mesh-forms.pdf	marks=0@80,80,40,40;1@80,80,40,40	read=pixels	index=0	except=60,60,80,80	same
+redact_bytes	tests/corpus/redact/mesh-forms.pdf	marks=0@80,80,40,40;1@80,80,40,40	read=pixels	index=1	except=70,70,60,60	same
+# A mesh whose data goes on past where the renderer stops, here SECRET, loses that too (8.7.4.5.5).
+redact_bytes	tests/corpus/redact/shading-mesh.pdf	marks=0@80,80,40,40;1@80,80,40,40	read=text	bytes=534543524554	absent
 # A clip wholly inside a mark keeps nothing (8.5.4); a dash set by a graphics state dictionary is cut in phase (8.4.3.6, 8.4.5).
 redact_bytes	tests/corpus/redact/path-clip-inside.pdf	marks=0@85,85,30,30	read=pixels	index=0	same
 redact_file	tests/corpus/redact/path-clip-inside.pdf	marks=0@85,85,30,30	read=pixels	index=0	same
@@ -490,10 +517,16 @@ redact_bytes	tests/corpus/redact/image-unreadable.pdf	marks=0@62,15,43,90	read=o
 redact_file	tests/corpus/redact/image-unreadable.pdf	marks=0@62,15,43,90	read=ok	Unsupported
 redact_bytes	tests/corpus/redact/image-unreadable.pdf	marks=1@10,10,100,100	read=painted	index=1	images=0 inline=0
 redact_bytes	tests/corpus/redact/pattern-text.pdf	marks=0@80,0,40,200	read=ok	Unsupported
-# So is a mesh shading painted under a mark, by sh or as a pattern, and a tiling pattern that paints no whole cell outside
-#   the marks, or steps 0: clipping would leave what they paint there in the file (8.7.3.1, 8.7.4.5.5, 12.5.6.23).
+# So is a mesh under a mark drawn also where none meets it, on another page or the same, one a shading pattern's soft mask
+#   group draws, and one that cannot be read: what a mark meets in it would stay in the file (8.7.4.5.5, 11.6.5.2).
 redact_bytes	tests/corpus/redact/shading-mesh.pdf	marks=0@80,80,40,40	read=ok	Unsupported
 redact_bytes	tests/corpus/redact/shading-mesh.pdf	marks=1@80,80,40,40	read=ok	Unsupported
+redact_bytes	tests/corpus/redact/mesh-shared.pdf	marks=0@80,80,40,40	read=ok	Unsupported
+redact_file	tests/corpus/redact/mesh-shared.pdf	marks=0@80,80,40,40	read=ok	Unsupported
+redact_bytes	tests/corpus/redact/mesh-masked.pdf	marks=0@80,80,40,40	read=ok	Unsupported
+redact_bytes	tests/corpus/redact/mesh-unreadable.pdf	marks=0@80,80,40,40	read=ok	Unsupported
+# So is a tiling pattern that paints no whole cell outside the marks, or steps 0: clipping would leave what it paints
+#   there in the file (8.7.3.1, 12.5.6.23).
 redact_bytes	tests/corpus/redact/pattern-once.pdf	marks=0@80,80,40,40	read=ok	Unsupported
 redact_bytes	tests/corpus/redact/pattern-hidden.pdf	marks=0@0,0,150,200	read=ok	Unsupported
 redact_bytes	tests/corpus/redact/pattern-hidden.pdf	marks=1@80,80,40,40	read=ok	Unsupported

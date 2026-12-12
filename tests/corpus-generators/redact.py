@@ -1,7 +1,8 @@
 """Corpus files of tests/corpus/redact."""
 
 import struct
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
+from fractions import Fraction
 
 from pdf import BINARY, document, flate, stream
 
@@ -221,6 +222,165 @@ def pair(resources: str, first: bytes, second: bytes) -> list[str | bytes]:
         content(first),
         content(second),
     ]
+
+
+# Meshes of 32-bit coordinates over a Decode of [0 X] by [0 Y] and 16-bit DeviceRGB, on
+# a grid of 4 by 4 cells, 40 wide, from 20 to 180 (ISO 32000-2:2020, 8.7.4.5.5 to
+# 8.7.4.5.8). The vertex at about 100, 100 holds SECRET in its coordinates, HUESEC in
+# its colour.
+MESH_X, MESH_Y = "307.431588", "369.258508"
+MESH_TOP = 2**32 - 1
+MESH_SECRET = (0x53454352, 0x45540000)
+MESH_HUE = (0x4855, 0x4553, 0x4543)
+MESH_STEPS = (20, 60, 100, 140, 180)
+# The rows of cells mesh_free writes as strips; those above, as fans.
+MESH_STRIPS = 2
+Vertex = tuple[tuple[int, int], tuple[int, int, int]]
+
+
+def mesh_start(kind: int, rest: str = "/BitsPerFlag 8") -> str:
+    """Return a mesh's dictionary to /Length."""
+    return (
+        f"<< /ShadingType {kind} /ColorSpace /DeviceRGB /BitsPerCoordinate 32 "
+        f"/BitsPerComponent 16 {rest} /Decode [0 {MESH_X} 0 {MESH_Y} 0 1 0 1 0 1] "
+    )
+
+
+def mesh_place(x: Fraction, y: Fraction) -> tuple[int, int]:
+    """Return the coordinates of the point `x`, `y`."""
+    return (
+        round(x * MESH_TOP / Fraction(MESH_X)),
+        round(y * MESH_TOP / Fraction(MESH_Y)),
+    )
+
+
+def mesh_vertex(i: int, j: int) -> Vertex:
+    """Return the grid's vertex `i` across, `j` up."""
+    if (i, j) == (2, 2):
+        return MESH_SECRET, MESH_HUE
+    place = mesh_place(Fraction(MESH_STEPS[i]), Fraction(MESH_STEPS[j]))
+    return place, (4000 + 12000 * i, 4000 + 12000 * j, 30000)
+
+
+def mesh_free() -> bytes:
+    """Return the data of a type 4 mesh of the grid's triangles.
+
+    The lower two rows of cells are strips, each triangle after the first of flag 1; the
+    upper two fans of two triangles a cell, the second of flag 2.
+    """
+    triangles: list[tuple[Vertex, Vertex, Vertex]] = []
+    for j in range(4):
+        low = [mesh_vertex(i, j) for i in range(5)]
+        high = [mesh_vertex(i, j + 1) for i in range(5)]
+        if j < MESH_STRIPS:
+            strip = [vertex for pair in zip(low, high, strict=True) for vertex in pair]
+            triangles.extend(
+                (strip[k], strip[k + 1], strip[k + 2]) for k in range(len(strip) - 2)
+            )
+        else:
+            for i in range(4):
+                triangles.append((low[i], low[i + 1], high[i + 1]))
+                triangles.append((low[i], high[i + 1], high[i]))
+    out, last = bytearray(), None
+    for triangle in triangles:
+        if last is not None and triangle[:2] == last[1:]:
+            items = [(1, triangle[2])]
+        elif last is not None and triangle[:2] == (last[0], last[2]):
+            items = [(2, triangle[2])]
+        else:
+            items = [(0, vertex) for vertex in triangle]
+        for flag, (place, colour) in items:
+            out += struct.pack(">BII3H", flag, *place, *colour)
+        last = triangle
+    return bytes(out)
+
+
+def mesh_lattice() -> bytes:
+    """Return the data of a type 5 mesh of the grid, 5 vertices a row."""
+    return b"".join(
+        struct.pack(">II3H", *place, *colour)
+        for j in range(5)
+        for place, colour in (mesh_vertex(i, j) for i in range(5))
+    )
+
+
+def mesh_patches(*, tensor: bool) -> bytes:
+    """Return the data of a type 6, or where `tensor` 7, mesh of a patch a cell.
+
+    In each row of cells the second patch shares its first's edge 3, 1, 2 or 1 by the
+    row, the rest edge 2 of the one before (8.7.4.5.7).
+    """
+    # Grid places of points 0, 3, 6 and 9 of a row's first patch, edge `first` at right.
+    starts = {
+        1: [(0, 1), (1, 1), (1, 0), (0, 0)],
+        2: [(0, 0), (0, 1), (1, 1), (1, 0)],
+        3: [(1, 1), (0, 1), (0, 0), (1, 0)],
+    }
+    out = bytearray()
+    for j in range(4):
+        first = (3, 1, 2, 1)[j]
+        grid = starts[first]
+        for i in range(4):
+            flag = 0 if i == 0 else first if i == 1 else 2
+            if flag:
+                one, two = grid[flag], grid[(flag + 1) % 4]
+                grid = [one, two, (i + 1, two[1]), (i + 1, one[1])]
+            corners = [(a, j + b) for a, b in grid]
+            points = mesh_net(corners)
+            for at, (a, b) in zip((0, 3, 6, 9), corners, strict=True):
+                points[at] = mesh_vertex(a, b)[0]
+            explicit = points[4 if flag else 0 : 12] + (points[12:] if tensor else [])
+            out += struct.pack(">B", flag)
+            for place in explicit:
+                out += struct.pack(">II", *place)
+            for a, b in corners[2 if flag else 0 :]:
+                out += struct.pack(">3H", *mesh_vertex(a, b)[1])
+    return bytes(out)
+
+
+def mesh_pages(
+    kind: int, data: bytes, rest: str = "/BitsPerFlag 8"
+) -> list[str | bytes]:
+    """Return a file of two pages of a mesh each.
+
+    The first paints it by sh, the second as a shading pattern filling the page.
+    """
+    return [
+        CATALOG,
+        PAIR,
+        page("/Resources << /Shading << /Sh 7 0 R >> >> /Contents 5 0 R"),
+        page("/Resources << /Pattern << /P 9 0 R >> >> /Contents 6 0 R"),
+        content(b"/Sh sh"),
+        content(b"/Pattern cs /P scn 0 0 200 200 re f"),
+        stream(mesh_start(kind, rest), data),
+        stream(mesh_start(kind, rest), data),
+        "<< /Type /Pattern /PatternType 2 /Shading 8 0 R >>",
+    ]
+
+
+def mesh_net(corners: Sequence[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Return a straight-edged patch's 16 points in the stream's order.
+
+    `corners` are the grid places of points 0, 3, 6 and 9; the rest lie at thirds, the
+    inner ones as the corners mix (8.7.4.5.7, 8.7.4.5.8).
+    """
+    c0, c3, c6, c9 = (
+        (Fraction(MESH_STEPS[a]), Fraction(MESH_STEPS[b])) for a, b in corners
+    )
+    # The place along u and v of each point, in the stream's order.
+    net = [
+        (0, 0), (0, 1), (0, 2), (0, 3), (1, 3), (2, 3), (3, 3), (3, 2),
+        (3, 1), (3, 0), (2, 0), (1, 0), (1, 1), (1, 2), (2, 2), (2, 1),
+    ]  # fmt: skip
+    points = []
+    for u, v in net:
+        a, b = Fraction(u, 3), Fraction(v, 3)
+        x, y = (
+            (1 - a) * (1 - b) * p0 + (1 - a) * b * p3 + a * b * p6 + a * (1 - b) * p9
+            for p0, p3, p6, p9 in zip(c0, c3, c6, c9, strict=True)
+        )
+        points.append(mesh_place(x, y))
+    return points
 
 
 # 20 by 20 redaction marks, 14 wide, on a 320 by 320 page.
@@ -1030,6 +1190,76 @@ FILES: dict[str, list[str | bytes]] = {
         + " ".join(f"{key} null" for key in range(1000))
         + f" 1000 [{refs([7] * 800)}]] >>",
         content(b"1000 0 d0 0 0 800 500 re f"),
+    ],
+    "redact/mesh-coons.pdf": mesh_pages(6, mesh_patches(tensor=False)),
+    "redact/mesh-forms.pdf": [
+        CATALOG,
+        PAIR,
+        page(
+            "/Resources << /Pattern << /P 9 0 R >> /XObject << /F 10 0 R >> >> "
+            "/Contents 5 0 R"
+        ),
+        page("/Resources << /XObject << /G 11 0 R >> >> /Contents 6 0 R"),
+        content(b"/Pattern cs /P scn /F Do"),
+        content(b"/G Do"),
+        stream(mesh_start(5, "/VerticesPerRow 5"), mesh_lattice()),
+        stream(mesh_start(5, "/VerticesPerRow 5"), mesh_lattice()),
+        "<< /Type /Pattern /PatternType 2 /Shading 8 0 R >>",
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] "
+                "/Matrix [0.5 0 0 0.5 50 50] /Resources << >> "
+            ),
+            b"0 0 200 200 re f",
+        ),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] "
+                "/Matrix [0.5 0 0 0.5 40 40] /Resources << /Shading << /Sh 7 0 R >> >> "
+            ),
+            b"/Sh sh",
+        ),
+    ],
+    "redact/mesh-free.pdf": mesh_pages(4, mesh_free()),
+    "redact/mesh-lattice.pdf": mesh_pages(5, mesh_lattice(), "/VerticesPerRow 5"),
+    "redact/mesh-masked.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /Pattern << /P 5 0 R >> >> /Contents 4 0 R"),
+        content(b"/Pattern cs /P scn 0 0 200 200 re f"),
+        (
+            "<< /Type /Pattern /PatternType 2 /Shading << /ShadingType 2 "
+            "/ColorSpace /DeviceRGB /Coords [0 0 200 0] /Function << "
+            "/FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >> "
+            "/ExtGState << /SMask << /Type /Mask /S /Luminosity /G 6 0 R >> >> >>"
+        ),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] /Group << /S "
+                "/Transparency /CS /DeviceGray >> /Resources << /Shading << /M 7 0 R "
+                ">> >> "
+            ),
+            b"/M sh",
+        ),
+        stream(mesh_start(4), mesh_free()),
+    ],
+    "redact/mesh-shared.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /Shading << /Sh 5 0 R >> >> /Contents 4 0 R"),
+        content(b"q 0.2 0 0 0.2 0 0 cm /Sh sh Q /Sh sh"),
+        stream(mesh_start(4), mesh_free()),
+    ],
+    "redact/mesh-tensor.pdf": mesh_pages(7, mesh_patches(tensor=True)),
+    "redact/mesh-unreadable.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /Shading << /Sh 5 0 R >> >> /Contents 4 0 R"),
+        content(b"/Sh sh"),
+        stream(
+            mesh_start(4).replace("/BitsPerCoordinate 32", "/BitsPerCoordinate 3"),
+            mesh_free(),
+        ),
     ],
     "redact/no-marks.pdf": [
         CATALOG,

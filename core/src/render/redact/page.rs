@@ -530,6 +530,7 @@ fn content(
         drawn: BTreeSet::new(),
         marks,
         measured: BTreeSet::new(),
+        meshes: BTreeMap::new(),
         parents: structure::key(job, dictionary, b"StructParents")?,
         place,
         procedures: BTreeMap::new(),
@@ -568,6 +569,12 @@ fn content(
         released.overlay(shown, Rc::clone(&run.scope));
     }
     released.add(id, (&found, &replaced), &cx.drawn);
+    released.cut(
+        cx.meshes
+            .iter()
+            .filter(|entry| entry.1.is_some())
+            .map(|entry| entry.0.0),
+    );
     if !found.added.is_empty() || !found.removed.is_empty() {
         let shown = shared::appearances(job, kept)?;
         let scope = Rc::clone(&run.scope);

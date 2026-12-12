@@ -5,6 +5,7 @@ use alloc::collections::BTreeSet;
 use alloc::rc::Rc;
 use core::{iter, mem};
 
+use crate::objects::ObjectId;
 use crate::overlay::Object;
 use crate::render::data::{self, Category, Resolved, Scope};
 use crate::render::fixed::{Fixed, quotient, saturated};
@@ -15,7 +16,8 @@ use crate::render::job::{self, Job};
 use crate::render::math;
 use crate::render::path::Curve;
 use crate::render::redact::marks::{self, Mark, Marks};
-use crate::render::redact::shared;
+use crate::render::redact::stage::Stage;
+use crate::render::redact::{mesh, shared};
 use crate::render::stroke::{self, Join, Style};
 use crate::render::text::Font;
 use crate::syntax::write_name;
@@ -465,26 +467,29 @@ const fn between(from: Point, to: Point) -> Point {
 }
 
 /// Fails [`crate::ErrorCode::Unsupported`] where `paint`, surely painting the box `area` of
-/// default user space, none where nothing is known, is a shading pattern of a mesh, or a tiling
-/// pattern whose cell shows text or images or may show only under `marks`: clipping would leave
-/// what they paint there in the file (8.7.3, 8.7.4.5.5, 12.5.6.23).
+/// default user space, none where nothing is known, is a shading pattern of a mesh that cannot be
+/// read, or a tiling pattern whose cell shows text, images or meshes or may show only under
+/// `marks`: clipping would leave what they paint there in the file. A mesh's copy without what
+/// `marks` meet, as [`mesh::decide`] makes it in `stage` and `decided`, stands for it (8.7.3,
+/// 8.7.4.5.5, 12.5.6.23).
 pub(super) fn cell(
     run: &mut Run<'_, '_>,
-    (marks, paint): (&[Mark], &Fill),
+    (marks, paint): (&Marks, &Fill),
     area: Option<[Fixed; 4]>,
+    (stage, decided): (&mut Stage, &mut mesh::Decided),
 ) -> Result<(), PdfError> {
     let Fill::Pattern(ref found) = *paint else {
         return Ok(());
     };
     let job = run.job;
+    if let Some((_, shading, matrix)) = mesh::selected(job, paint)? {
+        let _made: Option<ObjectId> =
+            mesh::decide(run, (marks, stage, decided), (&shading, &matrix))?;
+    }
     let pattern = data::followed(job, &found.pattern)?;
     let kind = data::entry(job, pattern.value(), b"PatternType")?;
-    let shading = data::entry(job, pattern.value(), b"Shading")?;
-    let kept = if matches!(*kind.value(), Object::Integer(2)) {
-        meshed(job, shading.value())?
-    } else {
-        hidden(job, (found, &pattern), (marks, area))?
-    };
+    let kept = !matches!(*kind.value(), Object::Integer(2))
+        && hidden(job, (found, &pattern), (marks.list(), area))?;
     let scope = Rc::clone(&run.scope);
     if kept || shows(run, &pattern, &scope, 0, &mut BTreeSet::new())? {
         return Err(job.unsupported());
@@ -785,19 +790,12 @@ fn polygon(out: &mut String, corners: &[Point]) {
 }
 
 /// `sh` of the shading `key`, clipped out of the areas of `marks` that meet `clip`, none being
-/// anywhere; fails [`crate::ErrorCode::Unsupported`] for a mesh, whose data clipping would keep
-/// (8.7.4.2, 8.7.4.5.5, 12.5.6.23).
+/// anywhere (8.7.4.2).
 pub(super) fn shading(
     run: &Run<'_, '_>,
     (marks, clip): (&Marks, Option<&[Point]>),
     key: &[u8],
 ) -> Result<String, PdfError> {
-    let job = run.job;
-    if let Some(found) = data::named(job, &run.scope, Category::Shading, key)?
-        && meshed(job, found.value())?
-    {
-        return Err(job.unsupported());
-    }
     let inverse = run
         .state
         .matrix
@@ -864,9 +862,9 @@ pub(super) fn procedure(
     Ok(())
 }
 
-/// Whether content that `found`, a resource, runs shows text or images, it `depth` deep, through
-/// `scope` where it has no resources of its own; damaged content may. Each stream with its own is
-/// read once, its object in `seen` (8.7.3.1, 8.10.1, 11.6.5.2).
+/// Whether content that `found`, a resource, runs shows text, images or meshes, it `depth` deep,
+/// through `scope` where it has no resources of its own; damaged content may. Each stream with its
+/// own is read once, its object in `seen` (8.7.3.1, 8.7.4.5.5, 8.10.1, 11.6.5.2).
 fn shows(
     run: &mut Run<'_, '_>,
     found: &Resolved,
@@ -902,7 +900,7 @@ fn shows(
     Ok(false)
 }
 
-/// Whether `stream`, run `depth` deep through `scope`, shows text or images, as [`shows`].
+/// Whether `stream`, run `depth` deep through `scope`, shows text, images or meshes, as [`shows`].
 fn streamed(
     run: &mut Run<'_, '_>,
     stream: &Resolved,
@@ -929,6 +927,7 @@ fn streamed(
             b"Do" => Category::XObject,
             b"gs" => Category::ExtGState,
             b"SCN" | b"scn" => Category::Pattern,
+            b"sh" => Category::Shading,
             _ => continue,
         };
         let Some(key) = operands.last().and_then(data::name) else {
@@ -938,18 +937,15 @@ fn streamed(
             continue;
         };
         let kind = data::entry(job, named.value(), b"Subtype")?;
+        let shading = data::entry(job, named.value(), b"Shading")?;
         if data::name(kind.value()) == Some(b"Image")
+            || mesh::is(job, named.value())?
+            || mesh::is(job, shading.value())?
             || shows(run, &named, scope, depth.saturating_add(1), seen)?
         {
             return Ok(true);
         }
     }
-}
-
-/// Whether `shading` is a mesh, whose data holds what it paints where (8.7.4.5.5 to 8.7.4.5.8).
-fn meshed(job: &Job<'_>, shading: &Object) -> Result<bool, PdfError> {
-    let kind = data::entry(job, shading, b"ShadingType")?;
-    Ok(matches!(*kind.value(), Object::Integer(4..=7)))
 }
 
 /// Whether what a cell of the tiling pattern `pattern`, as `found` selected it, paints may show
