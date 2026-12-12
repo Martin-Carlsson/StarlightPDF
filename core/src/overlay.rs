@@ -44,9 +44,8 @@ struct Walked {
     /// first, and whether the store was rebuilt when they were read.
     nodes: (bool, VecDeque<Node>),
     /// The first node a walk found a wrong `Count` at, by number, 0 for a root written in the
-    /// catalog, and whether the store was rebuilt when it began: kept through edits, as walking
-    /// `Kids` stays right where a `Count` was fixed and edits elsewhere fix none.
-    wrong: Option<(bool, u32)>,
+    /// catalog, with the changes and whether the store was rebuilt when it began.
+    wrong: Option<(u64, bool, u32)>,
 }
 
 /// A stream's data.
@@ -620,12 +619,29 @@ impl Overlay {
         });
     }
 
-    /// Keeps that a walk begun with the store's rebuilt state `rebuilt` found a wrong `Count` at
-    /// node `number`, 0 for a root written in the catalog, unless one was kept with that state.
-    pub(crate) fn keep_wrong(&self, rebuilt: bool, number: u32) {
+    /// Drops what [`Self::keep_wrong`] kept up to `changes` changes with the store's rebuilt state
+    /// `rebuilt`, as a walk of the whole tree begun then found every `Count` right.
+    pub(crate) fn keep_right(&self, (changes, rebuilt): (u64, bool)) {
         self.walk(|walked| {
-            if walked.wrong.is_none_or(|kept| kept.0 != rebuilt) {
-                walked.wrong = Some((rebuilt, number));
+            if walked
+                .wrong
+                .is_some_and(|kept| kept.1 == rebuilt && kept.0 <= changes)
+            {
+                walked.wrong = None;
+            }
+        });
+    }
+
+    /// Keeps that a walk begun after `changes` changes with the store's rebuilt state `rebuilt`
+    /// found a wrong `Count` at node `number`, 0 for a root written in the catalog, unless one was
+    /// kept then or later.
+    pub(crate) fn keep_wrong(&self, (changes, rebuilt): (u64, bool), number: u32) {
+        self.walk(|walked| {
+            if walked
+                .wrong
+                .is_none_or(|kept| kept.1 != rebuilt || kept.0 < changes)
+            {
+                walked.wrong = Some((changes, rebuilt, number));
             }
         });
     }
@@ -846,9 +862,10 @@ impl Overlay {
         edits
     }
 
-    /// The first node a walk found a wrong `Count` at, kept by [`Self::keep_wrong`], by number, 0
-    /// for a root written in the catalog, while the store's rebuilt state is `rebuilt`.
-    pub(crate) fn wrong(&self, rebuilt: bool) -> Option<u32> {
+    /// The changes after which a walk found a wrong `Count`, and the first node it found one at,
+    /// kept by [`Self::keep_wrong`], by number, 0 for a root written in the catalog, while the
+    /// store's rebuilt state is `rebuilt`.
+    pub(crate) fn wrong(&self, rebuilt: bool) -> Option<(u64, u32)> {
         if !self.walking.load(Ordering::Acquire) {
             return None;
         }
@@ -857,8 +874,8 @@ impl Overlay {
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
             .and_then(|walked| walked.wrong)
-            .filter(|kept| kept.0 == rebuilt)
-            .map(|kept| kept.1)
+            .filter(|kept| kept.1 == rebuilt)
+            .map(|kept| (kept.0, kept.2))
     }
 }
 

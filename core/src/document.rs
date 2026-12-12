@@ -1801,10 +1801,7 @@ impl Document {
                 return Err(PdfError::new(ErrorCode::NotImplemented, SPLIT));
             }
         };
-        let total = self.page_count()?;
-        if count == 0
-            && (!starts.is_sorted_by(|before, after| before < after)
-                || starts.last().is_none_or(|&last| last >= total))
+        if count == 0 && (starts.is_empty() || !starts.is_sorted_by(|before, after| before < after))
         {
             return Err(invalid());
         }
@@ -1817,10 +1814,11 @@ impl Document {
                 objects.security().is_some() && !self.part,
             )?;
         }
+        // Counted as read, as counting first would walk the page tree twice (7.7.3.2).
         let pages = Pages::read(objects, &self.overlay)?;
         reading.fresh(SPLIT)?;
-        if pages.count() != total {
-            return Err(objects.malformed());
+        if starts.last().is_some_and(|&last| last >= pages.count()) {
+            return Err(invalid());
         }
         Ok(Documents {
             parts: Arc::new(Mutex::new(Parts {
