@@ -583,9 +583,9 @@ pub(crate) fn under(
 /// The page tree walked in `Kids` order from where `walk` is to the page at `index`, else to its
 /// end, the pages under each node of `counted` noted. A `Count` other than the pages under its
 /// node's `Kids` records a deviation, and the overlay keeps that it found one until a walk of the
-/// whole tree finds every `Count` right; a node within itself, or more kids reached than the document has objects, is
-/// malformed, as to [`crate::part::Leaves`]; deeper than the depth limit is
-/// [`ErrorCode::LimitExceeded`] (ISO 32000-2:2020, 7.7.3.2).
+/// whole tree finds every `Count` right; a node within itself, or more kids reached than the
+/// document has objects, is malformed, as to [`crate::part::Leaves`]; deeper than the depth limit
+/// is [`ErrorCode::LimitExceeded`] (ISO 32000-2:2020, 7.7.3.2).
 fn walk<'store>(
     objects: Objects<'store>,
     overlay: &Overlay,

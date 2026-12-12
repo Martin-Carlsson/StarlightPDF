@@ -11,6 +11,7 @@ use crate::object_stream::Sequences;
 use crate::objects::ObjectId;
 use crate::overlay::{Dictionary, Object, Overlay, Reading, View, stored_generation};
 use crate::page::display::nearest;
+use crate::page::tree;
 use crate::store::{Objects, Store};
 use crate::syntax::{At, Token, Value};
 use crate::{ErrorCode, PdfError};
@@ -362,7 +363,9 @@ impl Pages {
     }
 
     /// The pages of the document of `objects` and `overlay`, in page tree order; a node or page
-    /// reached twice is malformed (ISO 32000-2:2020, 7.7.3).
+    /// reached twice is malformed. A `Count` other than the pages under its node's `Kids` records a
+    /// deviation, and the overlay keeps the pages and whether one was wrong, as a page count does
+    /// (ISO 32000-2:2020, 7.7.3.2).
     pub(crate) fn read(objects: Objects<'_>, overlay: &Overlay) -> Result<Self, PdfError> {
         let malformed = || objects.malformed();
         let limit = || PdfError::new(ErrorCode::LimitExceeded, OPERATION);
@@ -377,10 +380,22 @@ impl Pages {
         index.resize(size, 0);
         *slot(&mut index, top.number).ok_or_else(malformed)? = NODE;
         let (mut annotated, mut count) = (false, 0_u32);
-        let mut stack = vec![Level::new(objects, overlay, top)?];
+        let key = (overlay.changes(), objects.rebuilt());
+        let mut right = true;
+        // Each open node, its `Count` where a whole number and the pages before it.
+        let open = |id: ObjectId, before: u32| -> Result<_, PdfError> {
+            let declared = tree::taken(objects, overlay, id)?.map(|(_, pages)| pages);
+            Ok((Level::new(objects, overlay, id)?, id, declared, before))
+        };
+        let mut stack = vec![open(top, 0)?];
         let depth = usize::try_from(objects.depth_limit()).unwrap_or(usize::MAX);
-        while let Some(level) = stack.last_mut() {
+        while let Some(&mut (ref mut level, holder, declared, before)) = stack.last_mut() {
             let Some(id) = level.next(objects)? else {
+                if declared != Some(u64::from(count.saturating_sub(before))) {
+                    right = false;
+                    overlay.keep_wrong(key, holder.number);
+                    objects.deviation("7.7.3.2", tree::WRONG, Some(holder.number), None)?;
+                }
                 drop(stack.pop());
                 continue;
             };
@@ -393,7 +408,7 @@ impl Pages {
                 if stack.len() >= depth {
                     return Err(limit());
                 }
-                stack.push(Level::new(objects, overlay, id)?);
+                stack.push(open(id, count)?);
             } else {
                 count = count
                     .checked_add(1)
@@ -402,6 +417,10 @@ impl Pages {
                 *mark = count;
                 annotated |= annotations;
             }
+        }
+        overlay.keep_count(key, u64::from(count));
+        if right {
+            overlay.keep_right(key);
         }
         Ok(Self {
             annotated,

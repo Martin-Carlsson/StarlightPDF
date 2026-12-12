@@ -11,9 +11,10 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use std::io;
 
 use starlightpdf::ErrorCode;
-use starlightpdf::arrange::InsertBlankPageOptions;
-use starlightpdf::document::{Document, OpenOptions, PageOptions};
+use starlightpdf::arrange::{InsertBlankPageOptions, SplitBy, SplitOptions};
+use starlightpdf::document::{Document, OpenOptions, PageOptions, SaveOptions};
 use starlightpdf::input::{ReadAt, ReadAtSourceOptions, Source};
+use starlightpdf::output::{MemorySinkOptions, Sink};
 
 /// Kids of each node of the balanced tree.
 const FANOUT: usize = 10;
@@ -29,6 +30,10 @@ const LARGE: usize = 2_000;
 
 /// Levels of nodes of the balanced tree.
 const LEVELS: u32 = 3;
+
+/// Times what counting the pages reads, in reads and in bytes, that splitting in halves and saving
+/// may read: the first measurement, 3.6, with headroom; another count is more.
+const SPLITS: u64 = 4;
 
 /// Kids of the root whose `Count` is negative, each over [`SHARED`].
 const NEGATIVE: usize = 200;
@@ -46,8 +51,21 @@ type Found = (Option<ErrorCode>, bool, [u64; 2]);
 struct Counting {
     /// The file.
     bytes: Vec<u8>,
+    /// Reads.
+    calls: AtomicU64,
     /// Bytes read.
     read: AtomicU64,
+}
+
+impl Counting {
+    /// `bytes`, nothing read yet.
+    const fn new(bytes: Vec<u8>) -> Self {
+        Self {
+            bytes,
+            calls: AtomicU64::new(0),
+            read: AtomicU64::new(0),
+        }
+    }
 }
 
 impl ReadAt for Counting {
@@ -62,6 +80,7 @@ impl ReadAt for Counting {
             .get_mut(..count)
             .ok_or_else(none)?
             .copy_from_slice(rest.get(..count).ok_or_else(none)?);
+        let _calls = self.calls.fetch_add(1, Ordering::Relaxed);
         let _previous = self.read.fetch_add(
             u64::try_from(count).map_err(io::Error::other)?,
             Ordering::Relaxed,
@@ -170,10 +189,7 @@ fn balanced() -> Result<(Vec<String>, usize), Box<dyn Error>> {
 /// Looks up the page at `index` of `bytes`: the error code, if any, and whether it read at most
 /// [`WALKS`] times what counting the pages reads, then those bytes.
 fn lookup(bytes: Vec<u8>, index: u32) -> Result<Found, Box<dyn Error>> {
-    let counting = Arc::new(Counting {
-        bytes,
-        read: AtomicU64::new(0),
-    });
+    let counting = Arc::new(Counting::new(bytes));
     let (_, walk) = reads(&counting, |document| {
         document.page_count().err().map(|error| error.code())
     })?;
@@ -257,10 +273,7 @@ fn shared_negative_counts_cost_one_walk() -> Result<(), Box<dyn Error>> {
 /// million: about one walk in all, not one per page.
 #[test]
 fn every_page_under_wrong_counts_costs_one_walk() -> Result<(), Box<dyn Error>> {
-    let counting = Arc::new(Counting {
-        bytes: file(&too_large()?)?,
-        read: AtomicU64::new(0),
-    });
+    let counting = Arc::new(Counting::new(file(&too_large()?)?));
     let (_, walk) = reads(&counting, |document| {
         document.page_count().err().map(|error| error.code())
     })?;
@@ -286,10 +299,7 @@ fn every_page_under_wrong_counts_costs_one_walk() -> Result<(), Box<dyn Error>> 
 #[test]
 fn inserts_cost_one_walk() -> Result<(), Box<dyn Error>> {
     let (bodies, pages) = balanced()?;
-    let counting = Arc::new(Counting {
-        bytes: file(&bodies)?,
-        read: AtomicU64::new(0),
-    });
+    let counting = Arc::new(Counting::new(file(&bodies)?));
     let (_, walk) = reads(&counting, |document| {
         document.page_count().err().map(|error| error.code())
     })?;
@@ -314,10 +324,7 @@ fn inserts_cost_one_walk() -> Result<(), Box<dyn Error>> {
 /// The bytes of `bytes` that looking up every page from the last reads once its pages are
 /// counted and a page inserted before page 1, then those that counting its pages reads.
 fn after_insert(bytes: Vec<u8>) -> Result<(Option<ErrorCode>, [u64; 2]), Box<dyn Error>> {
-    let counting = Arc::new(Counting {
-        bytes,
-        read: AtomicU64::new(0),
-    });
+    let counting = Arc::new(Counting::new(bytes));
     let (_, walk) = reads(&counting, |document| {
         document.page_count().err().map(|error| error.code())
     })?;
@@ -359,5 +366,46 @@ fn lookups_after_a_repairing_insert_cost_as_on_right_counts() -> Result<(), Box<
         Ok(())
     } else {
         Err(format!("errors, bytes read and a count's {right:?} {repaired:?}").into())
+    }
+}
+
+/// A balanced tree whose `Count`s are right split in halves and saved: at most [`SPLITS`] times what
+/// counting its pages reads, as splitting walks the tree once.
+#[test]
+fn split_and_save_walk_once() -> Result<(), Box<dyn Error>> {
+    let (bodies, pages) = balanced()?;
+    let counting = Arc::new(Counting::new(file(&bodies)?));
+    let calls = || counting.calls.load(Ordering::Relaxed);
+    let start = calls();
+    let (_, walk) = reads(&counting, |document| {
+        document.page_count().err().map(|error| error.code())
+    })?;
+    let counted = calls().saturating_sub(start);
+    let mut options = SplitOptions::default();
+    options.by = SplitBy::Ranges;
+    options.starts = vec![0, u32::try_from(pages >> 1_u32)?];
+    let begun = calls();
+    let (code, read) = reads(&counting, |document| {
+        let save = || -> Result<(), starlightpdf::PdfError> {
+            let parts = document.split(&options)?;
+            while let Some(part) = parts.next()? {
+                let sink = Sink::in_memory(&MemorySinkOptions::default())?;
+                drop(part.save(&sink, None, &SaveOptions::default())?);
+            }
+            Ok(())
+        };
+        save().err().map(|error| error.code())
+    })?;
+    let split = calls().saturating_sub(begun);
+    if code.is_none()
+        && read <= walk.saturating_mul(SPLITS)
+        && split <= counted.saturating_mul(SPLITS)
+    {
+        Ok(())
+    } else {
+        Err(format!(
+            "error {code:?}, reads {split} and {read} bytes, a count's {counted} and {walk}"
+        )
+        .into())
     }
 }
