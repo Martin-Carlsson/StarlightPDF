@@ -1,7 +1,7 @@
 //! The annotate and redact cases: redaction marks, and what applying them leaves (ISO 32000-2:2020, 12.5.6.23).
 
 use starlightpdf::annotations::{AddAnnotationOptions, AnnotationKind, DeleteAnnotationOptions};
-use starlightpdf::document::{Document, PageOptions, SaveOptions};
+use starlightpdf::document::{CloseOptions, Document, PageOptions, SaveOptions};
 use starlightpdf::edit::ApplyRedactionsOptions;
 use starlightpdf::objects::ObjectId;
 use starlightpdf::output::{MemorySinkOptions, Sink};
@@ -19,8 +19,8 @@ use crate::{
 };
 
 /// The keys of an annotate case besides those of open.
-const ANNOTATE: [&str; 10] = [
-    "color", "delete", "height", "index", "kind", "quads", "saved", "width", "x", "y",
+const ANNOTATE: [&str; 11] = [
+    "closed", "color", "delete", "height", "index", "kind", "quads", "saved", "width", "x", "y",
 ];
 
 /// Deepest nesting of forms whose points are counted.
@@ -70,8 +70,8 @@ const READS: [(&str, bool); 11] = [
 ];
 
 /// The keys of a redact case besides those of open.
-const REDACT: [&str; 9] = [
-    "bytes", "cancel", "do", "except", "index", "marks", "mode", "pages", "read",
+const REDACT: [&str; 10] = [
+    "bytes", "cancel", "closed", "do", "except", "index", "marks", "mode", "pages", "read",
 ];
 
 /// White-space bytes (ISO 32000-2:2020, 7.2.3).
@@ -110,6 +110,8 @@ struct Request {
     bytes: Vec<u8>,
     /// `cancel` (0) or `cancel=N`: the progress calls let through.
     cancel: Option<u64>,
+    /// `closed`: close the document right before the first annotation call, or the redaction.
+    closed: bool,
     /// `delete=`.
     delete: Vec<usize>,
     /// `except=`.
@@ -226,6 +228,7 @@ impl Request {
             ("saved", None) => {}
             ("cancel", None) => self.cancel = Some(0),
             ("cancel", Some(count)) => self.cancel = Some(integer(count)?),
+            ("closed", None) => self.closed = true,
             ("color", Some(colour)) => colour.clone_into(&mut self.adding().color),
             ("delete", Some(at)) => {
                 self.delete = at.split(',').map(integer).collect::<Option<_>>()?;
@@ -423,11 +426,15 @@ pub(crate) fn call(
     }
 }
 
-/// Adds and deletes as `request` says, saving after when `saved`; the annotations of page `index=`.
+/// Adds and deletes as `request` says, saving after when `saved`; the annotations of page `index=`. With `closed`,
+/// closes the document after getting the page.
 fn annotated(document: &Document, request: &Request, case: &Case) -> Result<String, Failure> {
     let mut at = PageOptions::default();
     at.index = request.index;
     let page = document.page(&at)?;
+    if request.closed {
+        document.close(&CloseOptions::default())?;
+    }
     if let Some(adding) = request.options.as_ref() {
         drop(page.add_annotation(None, adding)?);
     }
@@ -900,7 +907,7 @@ fn read(
 }
 
 /// Adds `request`'s marks to `document`, applies them, saves, reopens and reads; a failed apply gives its code, with
-/// `changed` unless the document is as before.
+/// `changed` unless the document is as before. With `closed`, closes it before applying and gives `ok` or the code.
 fn redacted(
     document: &Document,
     request: &Request,
@@ -937,6 +944,11 @@ fn redacted(
     let stop = counted.as_ref().map(|after| -> &dyn Progress { after });
     let mut options = ApplyRedactionsOptions::default();
     options.pages.clone_from(&request.pages);
+    if request.closed {
+        document.close(&CloseOptions::default())?;
+        document.apply_redactions(stop, &options)?;
+        return Ok(String::from("ok"));
+    }
     if let Err(error) = document.apply_redactions(stop, &options) {
         let kept = save_bytes(document, &SaveOptions::default(), None)? == before
             && survey(document)?.0 == listed;
