@@ -18,7 +18,7 @@ Decrypting PDFs needs AES, SHA-2, MD5 and RC4. They are written in the core crat
 
 ## Passwords are prepared by stringprep
 
-Revision 5 and 6 passwords need SASLprep's tables and NFKC, large to write, so stringprep is a dependency, and unicode-normalization directly for the query form stringprep lacks. Their NFKC and bidirectional classes are a newer Unicode's, not RFC 3454's 3.2: 5 CJK compatibility ideographs normalize and 278 code points classify differently.
+Revision 5 and 6 passwords need SASLprep's tables and NFKC, large to write, so stringprep is a dependency, and unicode-normalization directly for the query form stringprep lacks. Their NFKC and bidirectional classes are a newer Unicode's, not RFC 3454's 3.2: 5 CJK compatibility ideographs and the code points a query keeps unassigned that later versions decompose normalize differently, and 278 code points classify differently.
 
 ## Rendering takes three decoders and writes the rest
 
