@@ -1,5 +1,5 @@
-//! Decodes arbitrary data through the two filters and the parameters its first two bytes choose, strictly for one
-//! length in five.
+//! Decodes arbitrary data through the two filters and the parameters its first two bytes choose, and strictly too
+//! for one length in five.
 
 #![no_main]
 
@@ -69,13 +69,18 @@ libfuzzer_sys::fuzz_target!(|data: &[u8]| {
     let mut options = StreamDataOptions::default();
     options.decode = true;
     options.id.number = 3;
-    let mut opening = OpenOptions::default();
-    opening.strict = data.len().is_multiple_of(5);
-    drop(
-        Source::from_bytes(&source)
-            .and_then(|made| Document::open(&made, Some(&ResourcePolicy::new(&limits)?), &opening))
-            .and_then(|document| {
-                document.stream_data(&Sink::in_memory(&MemorySinkOptions::default())?, &options)
-            }),
-    );
+    let modes = if data.len().is_multiple_of(5) { 2 } else { 1 };
+    for strict in [false, true].into_iter().take(modes) {
+        let mut opening = OpenOptions::default();
+        opening.strict = strict;
+        drop(
+            Source::from_bytes(&source)
+                .and_then(|made| {
+                    Document::open(&made, Some(&ResourcePolicy::new(&limits)?), &opening)
+                })
+                .and_then(|document| {
+                    document.stream_data(&Sink::in_memory(&MemorySinkOptions::default())?, &options)
+                }),
+        );
+    }
 });

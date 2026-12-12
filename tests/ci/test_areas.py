@@ -292,6 +292,21 @@ class AreasTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(expected, FUZZ & areas(path))
 
+    def test_unknown_selects_every_area(self) -> None:
+        """A path no rule names selects every area; one listed as needing none, none."""
+        for path in ("new/lib.rs", "core-two/src/lib.rs", "new.txt"):
+            with self.subTest(path=path):
+                self.assertEqual(self.accepted(), areas(path))
+        for path in (
+            ".architecture-decisions/figure.png",
+            ".claude/settings.json",
+            ".github/ISSUE_TEMPLATE/config.yml",
+            "assets/logo.png",
+            ".gitignore",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual({"licenses"}, areas(path))
+
     def test_licenses_alone(self) -> None:
         """Prose selects only licenses."""
         self.assertEqual({"licenses"}, areas("GLOSSARY.md"))

@@ -1,5 +1,5 @@
 //! Saves a page showing text in arbitrary bytes as TrueType and CFF programs with their glyphs
-//! subset, then renders the saved file.
+//! subset, then renders the saved file; one length in five does so again, opening strictly.
 
 #![no_main]
 
@@ -50,10 +50,10 @@ fn objects(data: &[u8]) -> Vec<Vec<u8>> {
     ]
 }
 
-/// The document in `bytes`, its decoded data limited, opened strictly for one length in five.
-fn open(bytes: Vec<u8>) -> Result<Document, PdfError> {
+/// The document in `bytes`, its decoded data limited, opened strictly if `strict`.
+fn open(bytes: Vec<u8>, strict: bool) -> Result<Document, PdfError> {
     let mut options = OpenOptions::default();
-    options.strict = bytes.len().is_multiple_of(5);
+    options.strict = strict;
     let mut source = BytesSourceOptions::default();
     source.bytes = Arc::new(bytes);
     let mut limits = ResourcePolicyOptions::default();
@@ -65,8 +65,9 @@ fn open(bytes: Vec<u8>) -> Result<Document, PdfError> {
     )
 }
 
-/// Saves the file of `data`'s programs with `SubsetFonts`, then renders the saved one.
-fn saved(data: &[u8]) -> Result<(), PdfError> {
+/// Saves the file of `data`'s programs with `SubsetFonts`, then renders the saved one, opening each strictly if
+/// `strict`.
+fn saved(data: &[u8], strict: bool) -> Result<(), PdfError> {
     let all = objects(data);
     let mut file = b"%PDF-1.7\n".to_vec();
     let mut table = b"0000000000 65535 f \n".to_vec();
@@ -86,10 +87,10 @@ fn saved(data: &[u8]) -> Result<(), PdfError> {
     let mut options = SaveOptions::default();
     options.optimizations = vec![Optimization::SubsetFonts];
     let sink = Sink::in_memory(&MemorySinkOptions::default())?;
-    drop(open(file)?.save(&sink, None, &options)?);
+    drop(open(file, strict)?.save(&sink, None, &options)?);
     let mut rendering = RenderOptions::default();
     rendering.fit = Some(32);
-    open(sink.take_bytes()?)?
+    open(sink.take_bytes()?, strict)?
         .page(&PageOptions::default())?
         .render(
             &Sink::in_memory(&MemorySinkOptions::default())?,
@@ -110,5 +111,8 @@ fn stream(entries: &str, data: &[u8]) -> Vec<u8> {
 }
 
 libfuzzer_sys::fuzz_target!(|data: &[u8]| {
-    drop(saved(data));
+    drop(saved(data, false));
+    if data.len().is_multiple_of(5) {
+        drop(saved(data, true));
+    }
 });

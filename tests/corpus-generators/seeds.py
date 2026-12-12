@@ -1,10 +1,12 @@
-"""Seeds of fuzz targets whose input is stream data.
+"""Seeds of fuzz targets whose input is stream data or picks options.
 
-streams/filters-*.bin and streams/xref-stream-flate.bin.
+streams/filters-*.bin, streams/xref-stream-flate.bin and save/options-*.pdf.
 """
 
 import base64
 import zlib
+
+from pdf import BINARY, document, stream
 
 TEXT = b"BT /F1 12 Tf 72 712 Td (Seed) Tj ET\n" * 3
 # fuzz/fuzz_targets/xref_stream_flate.rs's file up to object 4, then object 4.
@@ -84,6 +86,34 @@ def xref_stream() -> bytes:
     return zlib.compress(png_up(rows), 9)
 
 
+def save_options() -> bytes:
+    """Return a seed of fuzz target save: a byte picking every option, then a file.
+
+    0x7f picks each optimization, grey, a strict open and edits. The file is valid,
+    so a strict open passes, with two pages, the first with text and a note.
+    """
+    bodies: list[str | bytes] = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 612 792] >>",
+        (
+            "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 6 0 R >> >> "
+            "/Contents 5 0 R /Annots [7 0 R] >>"
+        ),
+        "<< /Type /Page /Parent 2 0 R /Resources << >> >>",
+        stream("<< ", TEXT),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        "<< /Type /Annot /Subtype /Text /Rect [10 20 30 40] /Contents (Note) >>",
+        "<< /Title (Seed) >>",
+    ]
+    trailer = "<< /Size {size} /Root 1 0 R /Info 8 0 R >>"
+    header = b"%PDF-1.7\n" + BINARY
+    return b"\x7f" + document(bodies, header=header, eol=b" \n", trailer=trailer)
+
+
 def files() -> dict[str, bytes]:
     """Return each file by its path under tests/corpus."""
-    return {**filters(), "streams/xref-stream-flate.bin": xref_stream()}
+    return {
+        **filters(),
+        "streams/xref-stream-flate.bin": xref_stream(),
+        "save/options-every.pdf": save_options(),
+    }

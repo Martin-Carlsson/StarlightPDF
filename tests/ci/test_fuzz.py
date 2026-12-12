@@ -2,9 +2,11 @@
 
 A `cargo` stub runs each seed as libFuzzer does, taking the milliseconds the
 seed's content names, or crashing on one that reads `crash`, and prints the
-arguments of a fuzzing run.
+arguments of a fuzzing run, which, given `CRASH`, writes it as a crash file and
+fails.
 """
 
+import base64
 import os
 import pathlib
 import shutil
@@ -23,6 +25,7 @@ ENV = {
     "GIT_COMMITTER_EMAIL": "t@example.invalid",
 }
 ENV.pop("BASE", None)
+ENV.pop("SEED", None)
 # libFuzzer's lines when given files, per seed; a fuzzing run loads the seeds in
 # its directories, reporting one of 5 s or more, then prints its arguments.
 CARGO = """#!/bin/sh
@@ -47,6 +50,14 @@ for arg in "$@"; do
       awk '$1 >= 5000 { print "Slowest unit: 5 s:" }' "${seeds}" >&2
       echo "#3 INITED" >&2
       echo "Fuzzing: $*" >&2
+      if [ -n "${CRASH-}" ]; then
+        dir=fuzz/artifacts/target/
+        mkdir -p "${dir}"
+        printf '%s' "${CRASH}" >"${dir}crash-1"
+        echo "==1== ERROR: libFuzzer: deadly signal" >&2
+        echo "artifact_prefix='${dir}'; Test unit written to ${dir}crash-1" >&2
+        exit 1
+      fi
       exit 0
       ;;
   esac
@@ -260,7 +271,8 @@ class Fuzz(unittest.TestCase):
         code, out, _ = fuzz({}, area="nowhere")
         self.assertNotEqual(code, 0, out)
         # Three files: shard 4, every fourth by size from the fourth, has none.
-        shard = {"ci/fuzz-areas.txt": "# os: linux\narea *:4/4 target 10\n"}
+        rows = "".join(f"other *:{k}/4 target 10\n" for k in (1, 2, 3))
+        shard = {"ci/fuzz-areas.txt": f"# os: linux\n{rows}area *:4/4 target 10\n"}
         code, out, _ = fuzz(shard)
         self.assertNotEqual(code, 0, out)
         self.assertIn("no seeds", out)
@@ -274,11 +286,50 @@ class Fuzz(unittest.TestCase):
         }
         for seeds, names in rows.items():
             with self.subTest(seeds):
-                table = {"ci/fuzz-areas.txt": f"# os: linux\narea {seeds} target 10\n"}
+                first = "other *:1/2 target 10\n" if seeds == "*:2/2" else ""
+                text = f"# os: linux\n{first}area {seeds} target 10\n"
+                table = {"ci/fuzz-areas.txt": text}
                 code, out, _ = fuzz(table)
                 self.assertEqual(code, 0, out)
                 (run,) = fuzzing_runs(out)
                 self.assertIn(f"-runs={len(names) + 10}", run)
+
+    def test_shards_cover_their_seeds(self) -> None:
+        """A seed set's shards for a target are K = 1 to N, each once."""
+        cases = {
+            "complete": ("1/2", "2/2", True),
+            "repeated": ("1/2", "1/2", False),
+            "past N": ("1/2", "3/2", False),
+            "differing N": ("1/2", "2/3", False),
+        }
+        for case, (first, second, passes) in cases.items():
+            with self.subTest(case):
+                rows = f"area */*:{first} target 10\nother */*:{second} target 10\n"
+                table = {"ci/fuzz-areas.txt": f"# os: linux\n{rows}"}
+                code, out, _ = fuzz(table)
+                self.assertEqual(passes, code == 0, out)
+        missing = {"ci/fuzz-areas.txt": "# os: linux\narea *:1/2 target 10\n"}
+        code, out, _ = fuzz(missing)
+        self.assertNotEqual(code, 0, out)
+
+    def test_run_reproducible(self) -> None:
+        """SEED sets libFuzzer's seed; each run prints it and HEAD.
+
+        A crash prints its file as base64, to rebuild it from the log.
+        """
+        code, out, _ = fuzz({}, env={"SEED": "42"})
+        self.assertEqual(code, 0, out)
+        (run,) = fuzzing_runs(out)
+        self.assertIn("-seed=42", run)
+        self.assertRegex(out, r"HEAD [0-9a-f]{40}\b.*SEED=42")
+        for seed in ("0", "x"):
+            with self.subTest(seed=seed):
+                code, out, _ = fuzz({}, env={"SEED": seed})
+                self.assertNotEqual(code, 0, out)
+        crash = "mutated input"
+        code, out, _ = fuzz({}, env={"CRASH": crash})
+        self.assertNotEqual(code, 0, out)
+        self.assertIn(base64.b64encode(crash.encode()).decode(), out)
 
 
 if __name__ == "__main__":
