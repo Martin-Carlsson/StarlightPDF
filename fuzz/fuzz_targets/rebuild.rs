@@ -16,8 +16,8 @@ use starlightpdf::objects::{ObjectOptions, StreamDataOptions};
 use starlightpdf::output::{MemorySinkOptions, Sink};
 use starlightpdf::page::{Boundary, BoundaryOptions};
 
-/// The most annotations read: past the object streams the store keeps decoded, which the decoded
-/// limit bounds, each read decodes its object stream as far as its member (ISO 32000-2:2020, 7.5.7).
+/// The most annotations read: each one's info reads its page's `Annots` again, so thousands take
+/// longer than a fuzz input may.
 const ANNOTATIONS: usize = 16;
 
 /// Reads from `document` what the target's doc names.

@@ -133,6 +133,12 @@ criteria = "safe-to-deploy"
 delta = "1.0.20 -> 1.0.23"
 notes = "Delta from imported 1.0.20: build.rs sets RUSTVERSION=1 when running rustc --version and prints the version via a Display shim; macro output gains #[allow(clippy::incompatible_msrv)]; CI bumps; no unsafe, fs, net or new process use."
 
+[[audits.stringprep]]
+who = "Claude Opus 5.5 <noreply@anthropic.com>"
+criteria = "safe-to-deploy"
+version = "0.1.5"
+notes = "Read lib.rs and tables.rs in full: the five profiles only map, NFKC-normalize and look up tables; the two unwraps are on a string known to hold a RandALCat character. rfc3454.rs is generated A.1 and B.2 tables, data only. No unsafe, build.rs, features, fs, net, process or env use. Deviations from RFC 3454, accepted: D.1 and D.2 come from unicode-bidi's Unicode 16 classes, not Unicode 3.2 (278 code points differ), and NFKC is Unicode 18 (5 CJK compatibility ideographs differ)."
+
 [[audits.syn]]
 who = "Claude Sonnet 5.5 <noreply@anthropic.com>"
 criteria = "safe-to-deploy"
@@ -150,6 +156,12 @@ who = "Claude Sonnet 5.5 <noreply@anthropic.com>"
 criteria = "safe-to-deploy"
 delta = "1.0.18 -> 1.0.27"
 notes = "Delta from Mozilla-audited 1.0.18: new generated tables; the two get_unchecked lookups stay in bounds (max index 8063 of 8064 LEAF bytes, checked from table maxima); no fs/net/process."
+
+[[audits.unicode-properties]]
+who = "Claude Opus 5.5 <noreply@anthropic.com>"
+criteria = "safe-to-deploy"
+version = "0.1.5"
+notes = "no_std; read lib.rs and the code in tables.rs: trait wrappers over one binary search of generated (char, char, value) range tables, data only, sorted and disjoint; emoji_status's unwrap is total, its table covering every char. No unsafe, build.rs, dependencies, fs, net, process or env use."
 
 [[audits.wasm-bindgen]]
 who = "Claude Opus 5.5 <noreply@anthropic.com>"

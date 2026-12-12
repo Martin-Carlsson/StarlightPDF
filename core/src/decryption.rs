@@ -1,12 +1,24 @@
 //! The standard security handler: authenticating a password and decrypting strings and streams
 //! (ISO 32000-2:2020, 7.6.2 to 7.6.4).
 
+#[cfg(test)]
+mod tests;
+
 use core::fmt::{self, Debug, Formatter};
+
+use stringprep::tables::{
+    ascii_control_character, bidi_l, bidi_r_or_al, change_display_properties_or_deprecated,
+    commonly_mapped_to_nothing, inappropriate_for_canonical_representation,
+    inappropriate_for_plain_text, non_ascii_control_character, non_ascii_space_character,
+    non_character_code_point, private_use, surrogate_code, tagging_character,
+};
+use unicode_normalization::UnicodeNormalization as _;
 
 use crate::crypto::aes::Aes;
 use crate::crypto::md5::Md5;
 use crate::crypto::rc4::Rc4;
 use crate::crypto::sha2::{sha256, sha384, sha512};
+use crate::metadata::pdf_doc;
 use crate::objects::ObjectId;
 use crate::pull::Pull;
 use crate::security::{Cipher, Encryption, Permission};
@@ -28,51 +40,6 @@ const PAD: [u8; 32] = [
 
 /// Bytes of a revision 5 or 6 password used (ISO 32000-2:2020, 7.6.4.3.3).
 const PASSWORD_LIMIT: usize = 127;
-
-/// The characters of `PDFDocEncoding` codes 0x18 to 0x1F and 0x80 to 0xA0 other than Latin-1's
-/// (ISO 32000-2:2020, Annex D, Table D.2).
-pub(crate) const PDF_DOC: [(char, u8); 40] = [
-    ('\u{2D8}', 0x18),
-    ('\u{2C7}', 0x19),
-    ('\u{2C6}', 0x1A),
-    ('\u{2D9}', 0x1B),
-    ('\u{2DD}', 0x1C),
-    ('\u{2DB}', 0x1D),
-    ('\u{2DA}', 0x1E),
-    ('\u{2DC}', 0x1F),
-    ('\u{2022}', 0x80),
-    ('\u{2020}', 0x81),
-    ('\u{2021}', 0x82),
-    ('\u{2026}', 0x83),
-    ('\u{2014}', 0x84),
-    ('\u{2013}', 0x85),
-    ('\u{192}', 0x86),
-    ('\u{2044}', 0x87),
-    ('\u{2039}', 0x88),
-    ('\u{203A}', 0x89),
-    ('\u{2212}', 0x8A),
-    ('\u{2030}', 0x8B),
-    ('\u{201E}', 0x8C),
-    ('\u{201C}', 0x8D),
-    ('\u{201D}', 0x8E),
-    ('\u{2018}', 0x8F),
-    ('\u{2019}', 0x90),
-    ('\u{201A}', 0x91),
-    ('\u{2122}', 0x92),
-    ('\u{FB01}', 0x93),
-    ('\u{FB02}', 0x94),
-    ('\u{141}', 0x95),
-    ('\u{152}', 0x96),
-    ('\u{160}', 0x97),
-    ('\u{178}', 0x98),
-    ('\u{17D}', 0x99),
-    ('\u{131}', 0x9A),
-    ('\u{142}', 0x9B),
-    ('\u{153}', 0x9C),
-    ('\u{161}', 0x9D),
-    ('\u{17E}', 0x9E),
-    ('\u{20AC}', 0xA0),
-];
 
 /// The permissions, in declaration order.
 const PERMISSIONS: [Permission; 7] = [
@@ -311,31 +278,17 @@ impl Entries {
         self.authenticates(&owner).then_some(owner)
     }
 
-    /// The file encryption key for `password`, owner or user, revisions 5 and 6, none for
-    /// another; a `U` shorter than 48 bytes, or an `OE` or `UE` shorter than 32 for the password
-    /// that matches, is [`ErrorCode::Malformed`] (ISO 32000-2:2020, 7.6.4.3.3, Algorithm 2.A).
+    /// The file encryption key for `password`, owner or user, revisions 5 and 6, trying each
+    /// of its [`candidates`]; none for another.
     fn modern_key(
         &self,
-        password: &[u8],
+        password: &str,
         malformed: impl Fn() -> PdfError,
     ) -> Result<Option<Vec<u8>>, PdfError> {
-        let truncated = password.get(..PASSWORD_LIMIT).unwrap_or(password);
-        let user = self.user.get(..48).ok_or_else(&malformed)?;
-        let unwrapped =
-            |key: &[u8], wrapped: &[u8]| unwrap_key(key, wrapped).map(Some).ok_or_else(&malformed);
-        if let Some((owner_hash, salts)) = self
-            .owner
-            .get(..48)
-            .and_then(|owner| owner.split_at_checked(32))
-            && let Some((validation, key_salt)) = salts.split_at_checked(8)
-            && self.hash(truncated, validation, user) == owner_hash
-        {
-            return unwrapped(&self.hash(truncated, key_salt, user), &self.owner_key);
-        }
-        let (user_hash, user_salts) = user.split_at(32);
-        let (validation, key_salt) = user_salts.split_at(8);
-        if self.hash(truncated, validation, &[]) == user_hash {
-            return unwrapped(&self.hash(truncated, key_salt, &[]), &self.user_key);
+        for candidate in candidates(password) {
+            if let Some(key) = self.prepared_key(&candidate, &malformed)? {
+                return Ok(Some(key));
+            }
         }
         Ok(None)
     }
@@ -362,6 +315,35 @@ impl Entries {
             }
         }
         value
+    }
+
+    /// The file encryption key for prepared password `truncated`, owner or user, revisions 5
+    /// and 6, none for another; a `U` shorter than 48 bytes, or an `OE` or `UE` shorter than 32
+    /// for the password that matches, is [`ErrorCode::Malformed`] (ISO 32000-2:2020, 7.6.4.3.3,
+    /// Algorithm 2.A).
+    fn prepared_key(
+        &self,
+        truncated: &[u8],
+        malformed: &impl Fn() -> PdfError,
+    ) -> Result<Option<Vec<u8>>, PdfError> {
+        let user = self.user.get(..48).ok_or_else(&malformed)?;
+        let unwrapped =
+            |key: &[u8], wrapped: &[u8]| unwrap_key(key, wrapped).map(Some).ok_or_else(&malformed);
+        if let Some((owner_hash, salts)) = self
+            .owner
+            .get(..48)
+            .and_then(|owner| owner.split_at_checked(32))
+            && let Some((validation, key_salt)) = salts.split_at_checked(8)
+            && self.hash(truncated, validation, user) == owner_hash
+        {
+            return unwrapped(&self.hash(truncated, key_salt, user), &self.owner_key);
+        }
+        let (user_hash, user_salts) = user.split_at(32);
+        let (validation, key_salt) = user_salts.split_at(8);
+        if self.hash(truncated, validation, &[]) == user_hash {
+            return unwrapped(&self.hash(truncated, key_salt, &[]), &self.user_key);
+        }
+        Ok(None)
     }
 }
 
@@ -798,7 +780,7 @@ fn authenticate(
         return Err(malformed());
     }
     let key = if entries.revision >= 5 {
-        entries.modern_key(password.as_bytes(), malformed)?
+        entries.modern_key(password, malformed)?
     } else {
         pdf_doc(password).and_then(|bytes| entries.legacy_key(&bytes))
     }
@@ -850,20 +832,50 @@ fn padded(password: &[u8]) -> [u8; 32] {
     out
 }
 
-/// `password` in `PDFDocEncoding`; none if a character has no code (ISO 32000-2:2020, Annex D).
-pub(crate) fn pdf_doc(password: &str) -> Option<Vec<u8>> {
-    password
+/// The UTF-8 bytes to try for `password`, each cut to [`PASSWORD_LIMIT`]: its `SASLprep` form as
+/// a query, then the password as typed where that differs or is prohibited, as writers that skip
+/// `SASLprep` hash it (ISO 32000-2:2020, 7.6.4.3.3, Algorithm 2.A steps a and b).
+fn candidates(password: &str) -> Vec<Vec<u8>> {
+    let cut = |bytes: &[u8]| bytes.get(..PASSWORD_LIMIT).unwrap_or(bytes).to_vec();
+    let typed = cut(password.as_bytes());
+    match query(password).map(|prepared| cut(prepared.as_bytes())) {
+        Some(prepared) if prepared != typed => vec![prepared, typed],
+        Some(_) | None => vec![typed],
+    }
+}
+
+/// `password` prepared by `SASLprep` as a query, its unassigned code points kept (RFC 4013, 2;
+/// RFC 3454, 6 and 7); none where the output is prohibited or its bidirectional text is.
+fn query(password: &str) -> Option<String> {
+    let prepared: String = password
         .chars()
-        .map(|character| match u32::from(character) {
-            code @ (0x09 | 0x0A | 0x0D | 0x20..=0x7E | 0xA1..=0xAC | 0xAE..=0xFF) => {
-                u8::try_from(code).ok()
+        .map(|character| {
+            if non_ascii_space_character(character) {
+                ' '
+            } else {
+                character
             }
-            _ => PDF_DOC
-                .iter()
-                .find(|&&(found, _)| found == character)
-                .map(|&(_, byte)| byte),
         })
-        .collect()
+        .filter(|&character| !commonly_mapped_to_nothing(character))
+        .nfkc()
+        .collect();
+    let prohibited = |character: char| {
+        non_ascii_space_character(character)
+            || ascii_control_character(character)
+            || non_ascii_control_character(character)
+            || private_use(character)
+            || non_character_code_point(character)
+            || surrogate_code(character)
+            || inappropriate_for_plain_text(character)
+            || inappropriate_for_canonical_representation(character)
+            || change_display_properties_or_deprecated(character)
+            || tagging_character(character)
+    };
+    let right_to_left = prepared.contains(bidi_r_or_al)
+        && (prepared.contains(bidi_l)
+            || !prepared.starts_with(bidi_r_or_al)
+            || !prepared.ends_with(bidi_r_or_al));
+    (!prepared.contains(prohibited) && !right_to_left).then_some(prepared)
 }
 
 /// The file encryption key `wrapped` (`OE` or `UE`) holds, decrypted with `key` by AES-256-CBC
