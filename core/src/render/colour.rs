@@ -767,13 +767,14 @@ impl Space {
 
     /// A space of `ranges` converted by `kind`, zeros its initial colour.
     fn new(ranges: Vec<[Fixed; 2]>, kind: Rc<dyn Convert>) -> Self {
+        let start = vec![Fixed::default(); ranges.len()];
         Self {
             direct: false,
             indexed: false,
             kind,
             marks: true,
-            start: vec![Fixed::default(); ranges.len()],
             ranges,
+            start,
         }
     }
 

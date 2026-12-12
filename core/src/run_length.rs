@@ -57,7 +57,7 @@ impl<P: Pull> Pull for RunLength<P> {
 
     fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
         let mut filled = 0_usize;
-        for slot in buf.iter_mut() {
+        for slot in &mut *buf {
             if self.done || (self.left == 0 && !self.start()?) {
                 break;
             }

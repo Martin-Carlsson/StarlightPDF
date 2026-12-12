@@ -931,16 +931,17 @@ pub(super) fn dictionary(
             .ok_or_else(|| meter.malformed())?;
         contexts.clone_from(&retained.contexts);
     }
+    let values = Values::new(header.body, header.has(1));
     let mut scan = Scan {
         contexts,
         exports: Integer::new(),
-        values: Values::new(header.body, header.has(1)),
         header,
-        held,
         heights: Integer::new(),
+        held,
         meter,
         sizes: Vec::new(),
         tables: chosen,
+        values,
         widths: Integer::new(),
         window: Vec::new(),
     };

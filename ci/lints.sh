@@ -1,7 +1,8 @@
 #!/bin/sh
 # Fails when a stable rustc, clippy or rustdoc lint is neither denied nor allowed with a reason, a
 # member does not inherit the workspace lints, the core or a binding root does not forbid unsafe code,
-# or a file other than tests/memory/src/lib.rs names it except to forbid it or as the root deny.
+# a file other than tests/memory/src/lib.rs names it except to forbid it or as the root deny, or clippy.toml
+# lacks a strict setting or holds another one without a reason.
 set -eu
 cd "$(dirname "$0")/.."
 t=$(mktemp -d)
@@ -72,6 +73,38 @@ awk -v lf="${t}/lints" -v gf="${t}/groups" -v uf="${t}/unstable" -v sf="${t}/set
 
 if [ -s "${t}/problems" ]; then
   cat "${t}/problems" >&2
+  exit 1
+fi
+
+# clippy.toml: each of these, and any other setting only with a reason.
+strict='accept-comment-above-attributes = false
+accept-comment-above-statement = false
+allow-comparison-to-zero = false
+allow-expect-in-consts = false
+allow-large-stack-frames-in-tests = false
+allow-mixed-uninlined-format-args = false
+allow-unwrap-in-consts = false
+check-grouped-late-init = true
+check-incompatible-msrv-in-tests = true
+check-inconsistent-struct-field-initializers = true
+enable-raw-pointer-heuristic-for-send = false
+enforce-iter-loop-reborrow = true
+lint-commented-code = true
+matches-for-let-else = "AllTypes"
+pub-underscore-fields-behavior = "AllPubFields"
+upper-case-acronyms-aggressive = true
+warn-on-all-wildcard-imports = true
+warn-unsafe-macro-metavars-in-private-macros = true'
+printf '%s\n' "${strict}" >"${t}/strict"
+[ -f clippy.toml ] || { echo "clippy.toml: missing" >&2; exit 1; }
+tr -d '\r' <clippy.toml >"${t}/clippy"
+grep -vxFf "${t}/clippy" "${t}/strict" >"${t}/unset" || [ $? -eq 1 ]
+if [ -s "${t}/unset" ]; then
+  sed 's/^/clippy.toml: set /' "${t}/unset" >&2
+  exit 1
+fi
+if grep -vxFf "${t}/strict" "${t}/clippy" | grep -vE '^[a-z-]+ = [^#]+ # [^ ]' >"${t}/bare"; then
+  sed 's/$/: give a reason after #/; s/^/clippy.toml: /' "${t}/bare" >&2
   exit 1
 fi
 

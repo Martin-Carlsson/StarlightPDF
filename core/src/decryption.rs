@@ -761,12 +761,12 @@ pub(crate) fn open(
         .collect();
     Ok(Some(Handler {
         dictionary,
+        embedded,
         encryption: Encryption {
             certificate: false,
             cipher: cipher([stream, strings]),
             restrictions,
         },
-        embedded,
         filters,
         key,
         metadata: entries.metadata,

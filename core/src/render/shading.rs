@@ -170,13 +170,14 @@ impl Ramp {
         ends: [Fixed; 2],
     ) -> Result<Self, PdfError> {
         job.spend(RAMP_WORK)?;
+        let values = vec![Fixed::default(); function.outputs()];
         Ok(Self {
             colours: vec![None; RAMP],
             ends,
-            values: vec![Fixed::default(); function.outputs()],
             function,
             intent: common.intent,
             space: Rc::clone(&common.space),
+            values,
         })
     }
 }
@@ -279,18 +280,8 @@ fn painted(
 ) -> Result<(), PdfError> {
     let job = run.job;
     let owner = shading.value();
-    let kind = match *data::entry(job, owner, b"ShadingType")?.value() {
-        Object::Integer(kind @ 1..=7) => kind,
-        Object::Array(_)
-        | Object::Boolean(_)
-        | Object::Dictionary(_)
-        | Object::Integer(_)
-        | Object::Name(_)
-        | Object::Null
-        | Object::Real(_)
-        | Object::Reference(_)
-        | Object::Stream(..)
-        | Object::String(_) => return Err(job.objects.malformed()),
+    let Object::Integer(kind @ 1..=7) = *data::entry(job, owner, b"ShadingType")?.value() else {
+        return Err(job.objects.malformed());
     };
     let family = data::entry(job, owner, b"ColorSpace")?;
     let space = colour::resolve(job, &mut run.caches.spaces, &run.scope, &family)?;

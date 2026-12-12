@@ -809,18 +809,8 @@ pub(super) fn paints(
     (spaces, resources, checks): (&mut Spaces, &Resources, &Checks),
     owner: &Object,
 ) -> Result<bool, PdfError> {
-    let kind = match *data::entry(job, owner, b"ShadingType")?.value() {
-        Object::Integer(found @ 1..=7) => found,
-        Object::Array(_)
-        | Object::Boolean(_)
-        | Object::Dictionary(_)
-        | Object::Integer(_)
-        | Object::Name(_)
-        | Object::Null
-        | Object::Real(_)
-        | Object::Reference(_)
-        | Object::Stream(..)
-        | Object::String(_) => return Ok(false),
+    let Object::Integer(kind @ 1..=7) = *data::entry(job, owner, b"ShadingType")?.value() else {
+        return Ok(false);
     };
     let family = data::entry(job, owner, b"ColorSpace")?;
     let scope = resources.scope(job)?;
@@ -872,18 +862,8 @@ fn shaded(
     {
         return Ok(None);
     }
-    let kind = match *data::entry(job, &owner, b"ShadingType")?.value() {
-        Object::Integer(found @ 1..=7) => found,
-        Object::Array(_)
-        | Object::Boolean(_)
-        | Object::Dictionary(_)
-        | Object::Integer(_)
-        | Object::Name(_)
-        | Object::Null
-        | Object::Real(_)
-        | Object::Reference(_)
-        | Object::Stream(..)
-        | Object::String(_) => return Ok(None),
+    let Object::Integer(kind @ 1..=7) = *data::entry(job, &owner, b"ShadingType")?.value() else {
+        return Ok(None);
     };
     // One that cannot be read stays.
     let Some(function) = kept(data::entry(job, &owner, b"Function"))? else {

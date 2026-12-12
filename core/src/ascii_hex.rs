@@ -63,7 +63,7 @@ impl<P: Pull> Pull for AsciiHex<P> {
 
     fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
         let mut filled = 0_usize;
-        for slot in buf.iter_mut() {
+        for slot in &mut *buf {
             let Some(byte) = self.next_byte()? else {
                 break;
             };

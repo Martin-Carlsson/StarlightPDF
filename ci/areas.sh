@@ -80,7 +80,7 @@ while IFS= read -r path || [ -n "${path}" ]; do
       select_fuzz
       select_areas ci-areas
       ;;
-    ci/lints.sh) select_areas core fuzz javascript memory python ;;
+    ci/lints.sh | clippy.toml) select_areas core fuzz javascript memory python ;;
     # The area map, its areas and what every area runs.
     ci/areas.sh | ci/check.sh | ci/lib.sh | ci/setup.sh | .github/workflows/ci.yml) select_every ;;
     # ci-areas checks the area list they make.

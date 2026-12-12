@@ -99,7 +99,7 @@ impl<P: Pull> Pull for Ascii85<P> {
 
     fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
         let mut filled = 0_usize;
-        for slot in buf.iter_mut() {
+        for slot in &mut *buf {
             if self.served >= self.length {
                 if self.done || !self.group()? {
                     break;

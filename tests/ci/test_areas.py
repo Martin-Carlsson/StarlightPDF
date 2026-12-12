@@ -245,6 +245,14 @@ class AreasTest(unittest.TestCase):
                 "python",
                 "shell",
             },
+            "clippy.toml": {
+                "core",
+                "fuzz",
+                "javascript",
+                "licenses",
+                "memory",
+                "python",
+            },
             "ci/new.sh": {
                 "core",
                 "memory",

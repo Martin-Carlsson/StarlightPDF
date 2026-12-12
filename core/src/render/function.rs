@@ -565,11 +565,12 @@ impl Reader<'_, '_> {
             .ok_or_else(|| job.objects.malformed())?;
         // Each part clips to its own domain.
         let open = [Fixed::from_bits(i64::MIN), Fixed::from_bits(i64::MAX)];
+        let outputs = parts.len();
         Ok(Function {
             bytes: 0,
             domain: vec![open; inputs],
-            outputs: parts.len(),
             kind: Box::new(Several { parts }),
+            outputs,
             range: Vec::new(),
         })
     }

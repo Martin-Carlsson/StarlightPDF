@@ -536,9 +536,9 @@ impl Walks {
         let mut found = Self {
             direction,
             horizontal: Scale::new(first, placed.whole, width, direction),
+            lines: room(area.height())?,
             vertical: Scale::new(second, placed.whole, height, direction),
             waiting: BTreeSet::new(),
-            lines: room(area.height())?,
         };
         for row in area.top..area.bottom {
             job.spend(1)?;

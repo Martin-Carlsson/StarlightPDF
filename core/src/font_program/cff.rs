@@ -276,9 +276,9 @@ impl Font {
             glyphs,
             groups,
             keyed: top.keyed,
+            names,
             select: top.select.filter(|_at| top.keyed),
             span,
-            names,
             top,
         })
     }

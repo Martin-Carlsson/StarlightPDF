@@ -51,7 +51,7 @@ impl ReadAt for Repeated {
         let width = u64::try_from(self.unit.len()).map_err(io::Error::other)?;
         let tail = head.saturating_add(REPEATS.saturating_mul(width));
         let mut at = offset;
-        for slot in buffer.iter_mut() {
+        for slot in &mut *buffer {
             if at >= size {
                 break;
             }

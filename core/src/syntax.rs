@@ -774,6 +774,7 @@ where
         Self {
             begun: position,
             content: false,
+            filled: 0,
             input,
             keep: false,
             keep_limit: usize::MAX,
@@ -784,9 +785,8 @@ where
             operation,
             place: At::new(0, None),
             position,
-            read: 0,
-            filled: 0,
             pushed: [None, None],
+            read: 0,
             start: 0,
             window: [0; CHUNK],
             #[cfg(feature = "rendering")]

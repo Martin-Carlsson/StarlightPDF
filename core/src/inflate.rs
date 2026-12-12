@@ -424,7 +424,7 @@ impl<'work, P: Pull> Inflate<'work, P> {
     /// counts the literals, also when it fails.
     fn codes(&mut self, out: &mut [u8], made: &mut usize) -> Result<(), PdfError> {
         let mut other = None;
-        for slot in out.iter_mut() {
+        for slot in &mut *out {
             let symbol = self.bits.decode(&self.literal)?;
             let Ok(byte) = u8::try_from(symbol) else {
                 other = Some(symbol);
