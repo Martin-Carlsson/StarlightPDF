@@ -8,6 +8,7 @@ import { delimiter, dirname, extname, join, relative, resolve, sep } from "node:
 import { after } from "node:test";
 import { pathToFileURL } from "node:url";
 import type { Api } from "./api.mts";
+import { chrome, SWITCHES } from "./chrome.mts";
 
 /** The repository root. */
 export const ROOT = resolve(import.meta.dirname, "..", "..", "..");
@@ -30,20 +31,6 @@ const TYPES = new Map([
   [".mjs", "text/javascript"],
   [".wasm", "application/wasm"],
 ]);
-
-/** Chrome's switches: headless, and no network or prompts of its own; no sandbox of its own, which cannot start inside the checks' network sandbox. */
-export const SWITCHES = [
-  "--headless=new",
-  "--no-sandbox",
-  "--no-first-run",
-  "--no-default-browser-check",
-  "--disable-background-networking",
-  "--disable-component-update",
-  "--disable-default-apps",
-  "--disable-extensions",
-  "--disable-sync",
-  "--use-mock-keychain",
-];
 
 /** The package as installed from its tarball. */
 export interface Installed {
@@ -180,25 +167,6 @@ export async function installed(): Promise<Installed> {
 /** The bytes of the repository file at `path`. */
 export async function corpus(path: string): Promise<Uint8Array> {
   return new Uint8Array(await readFile(join(ROOT, path)));
-}
-
-/** Google Chrome: `CHROME`, else where it installs on Linux, macOS or Windows. */
-export function chrome(): string {
-  const env = process.env;
-  const found = [
-    env["CHROME"],
-    "/usr/bin/google-chrome",
-    "/usr/bin/google-chrome-stable",
-    "/opt/google/chrome/chrome",
-    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-    ...[env["PROGRAMFILES"], env["PROGRAMFILES(X86)"], env["LOCALAPPDATA"]].map((base) =>
-      base === undefined ? undefined : join(base, "Google", "Chrome", "Application", "chrome.exe"),
-    ),
-  ].find((path) => path !== undefined && existsSync(path));
-  if (found === undefined) {
-    throw new Error("Google Chrome not found; set CHROME to its executable");
-  }
-  return found;
 }
 
 /**

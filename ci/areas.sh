@@ -106,7 +106,7 @@ while IFS= read -r path || [ -n "${path}" ]; do
       ;;
     deny.toml) select_areas advisories dependencies dependency-licenses website-dependencies ;;
     supply-chain/*) select_areas audits ;;
-    bindings/javascript/Cargo.toml | bindings/javascript/package.json | bindings/javascript/tsconfig.json | bindings/javascript/lib/* | bindings/javascript/node.d.ts | bindings/javascript/src/* | bindings/javascript/tests/api.mts | bindings/javascript/tests/harness.mts)
+    bindings/javascript/Cargo.toml | bindings/javascript/package.json | bindings/javascript/tsconfig.json | bindings/javascript/lib/* | bindings/javascript/node.d.ts | bindings/javascript/src/* | bindings/javascript/tests/chrome.mts)
       select_areas javascript javascript-main-thread javascript-node javascript-worker website
       ;;
     bindings/javascript/*) select_areas javascript javascript-main-thread javascript-node javascript-worker ;;
