@@ -3,6 +3,8 @@
 set -eu
 export LC_ALL=C
 cd "$(dirname "$0")/.."
+# shellcheck source=ci/lib.sh
+. ci/lib.sh
 t=$(printf '\t')
 
 # name manifest, one per line
@@ -35,7 +37,7 @@ if [ -n "${bad}" ]; then
 fi
 
 # name version of each CI tool, one per line
-tools=$(sed -nE 's/^ *(fetch|cargo install --locked) ([^ ]+@[^ ]+).*/\2/p' ci/setup.sh | tr @ ' ')
+tools=$(tool_crates | cut -d' ' -f2-)
 # name version license, one per line
 lic=$(
   {

@@ -104,7 +104,8 @@ while IFS= read -r path || [ -n "${path}" ]; do
         javascript javascript-main-thread javascript-node javascript-worker python website
       select_fuzz
       ;;
-    deny.toml) select_areas advisories dependencies dependency-licenses website-dependencies ;;
+    deny.toml) select_areas advisories dependencies dependency-licenses tool-dependencies website-dependencies ;;
+    ci/tools/*) select_areas tool-dependencies ;;
     supply-chain/*) select_areas audits ;;
     bindings/javascript/Cargo.toml | bindings/javascript/package.json | bindings/javascript/tsconfig.json | bindings/javascript/lib/* | bindings/javascript/node.d.ts | bindings/javascript/src/* | bindings/javascript/tests/chrome.mts)
       select_areas javascript javascript-main-thread javascript-node javascript-worker website

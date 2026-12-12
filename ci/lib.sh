@@ -55,3 +55,9 @@ need_node_24() {
     exit 1
   }
 }
+
+# Prints "HOW NAME VERSION" for each crate ci/setup.sh installs: HOW is fetch, from a release archive its crate's own
+# lockfile built, or build, from ci/tools/NAME/Cargo.lock.
+tool_crates() {
+  sed -nE 's/^ *(fetch|build) ([^ @]+)@([^ ]+).*/\1 \2 \3/p' ci/setup.sh
+}
