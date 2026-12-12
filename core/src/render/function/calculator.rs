@@ -11,9 +11,6 @@ use crate::render::job::Job;
 use crate::render::math;
 use crate::syntax::is_white_space;
 
-/// How deep blocks nest, the program's own included.
-const NESTING: usize = 33;
-
 /// The bits of a fraction.
 const FRACTION: i64 = 0xFFFF_FFFF;
 
@@ -23,20 +20,23 @@ const FUNCTION_WORK: u64 = 96;
 /// One half.
 const HALF: Fixed = Fixed::from_bits(0x8000_0000);
 
+/// Slots of a stack for programs that cannot fill more, short of [`STACK`].
+const MIDDLE: usize = 32;
+
+/// How deep blocks nest, the program's own included.
+const NESTING: usize = 33;
+
 /// Work of a `roll` besides the values it turns: its division.
 const ROLL_WORK: u64 = 4;
 
 /// Work of a run besides its steps: filling the stack and reading the results.
 const RUN_WORK: u64 = 8;
 
-/// The stack's size (Annex C).
-pub(crate) const STACK: usize = 100;
-
 /// Slots of a stack for programs that cannot fill more.
 const SMALL: usize = 8;
 
-/// Slots of a stack for programs that cannot fill more, short of [`STACK`].
-const MIDDLE: usize = 32;
+/// The stack's size (Annex C).
+pub(crate) const STACK: usize = 100;
 
 /// Operators of one number.
 #[derive(Clone, Copy)]
@@ -67,6 +67,64 @@ enum Alone {
     Sqrt,
     /// `truncate`.
     Truncate,
+}
+
+/// What compiling has open.
+#[derive(Default)]
+struct Compiling {
+    /// The blocks closed and waiting for `if` or `ifelse`, by the step in front of each.
+    blocks: Vec<usize>,
+    /// The blocks open: the step in front and the blocks waiting outside.
+    open: Vec<(usize, Vec<usize>)>,
+    /// The steps.
+    steps: Vec<Step>,
+}
+
+impl Compiling {
+    /// Adds the token `word`; `None` when it cannot stand here.
+    fn add(&mut self, word: &[u8]) -> Option<()> {
+        match word {
+            b"{" => {
+                if self.blocks.len() >= 2 {
+                    return None;
+                }
+                self.open.push((self.steps.len(), take(&mut self.blocks)));
+                self.steps.push(Step::Jump(0));
+            }
+            b"}" => {
+                if !self.blocks.is_empty() {
+                    return None;
+                }
+                let (at, waiting) = self.open.pop()?;
+                self.blocks = waiting;
+                self.blocks.push(at);
+            }
+            _ if self.open.is_empty() => return None,
+            b"if" | b"ifelse" => self.branch(word == b"ifelse")?,
+            _ if !self.blocks.is_empty() => return None,
+            _ => self.steps.push(step(word)?),
+        }
+        Some(())
+    }
+
+    /// Links the blocks waiting as the branches of `if` or, with `otherwise`, `ifelse`.
+    fn branch(&mut self, otherwise: bool) -> Option<()> {
+        let end = self.steps.len();
+        let first = self.blocks.first().copied()?;
+        let second = self.blocks.get(1).copied();
+        let past = match second {
+            Some(next) if otherwise => {
+                // The step in front of the second block ends the first.
+                *self.steps.get_mut(next)? = Step::Jump(end);
+                next.saturating_add(1)
+            }
+            None if !otherwise => end,
+            Some(_) | None => return None,
+        };
+        *self.steps.get_mut(first)? = Step::Unless(past);
+        self.blocks.clear();
+        Some(())
+    }
 }
 
 /// Relational, boolean and bitwise operators.
@@ -117,125 +175,12 @@ enum Paired {
     Sub,
 }
 
-/// Stack operators.
-#[derive(Clone, Copy)]
-enum Shuffle {
-    /// `copy`.
-    Copy,
-    /// `dup`.
-    Dup,
-    /// `exch`.
-    Exch,
-    /// `index`.
-    Index,
-    /// `pop`.
-    Pop,
-    /// `roll`.
-    Roll,
-}
-
-/// A step.
-#[derive(Clone, Copy)]
-enum Step {
-    /// An operator of one number.
-    Alone(Alone),
-    /// Go on at a step further down.
-    Jump(usize),
-    /// A relational, boolean or bitwise operator.
-    Logic(Logic),
-    /// An operator of two numbers.
-    Paired(Paired),
-    /// An operand.
-    Push(Value),
-    /// A stack operator.
-    Shuffle(Shuffle),
-    /// Go on at a step further down when false.
-    Unless(usize),
-}
-
-/// A value on the stack.
-#[derive(Clone, Copy)]
-enum Value {
-    /// A boolean.
-    Boolean(bool),
-    /// An integer.
-    Integer(i32),
-    /// A real.
-    Real(Fixed),
-}
-
-/// What compiling has open.
-#[derive(Default)]
-struct Compiling {
-    /// The blocks closed and waiting for `if` or `ifelse`, by the step in front of each.
-    blocks: Vec<usize>,
-    /// The blocks open: the step in front and the blocks waiting outside.
-    open: Vec<(usize, Vec<usize>)>,
-    /// The steps.
-    steps: Vec<Step>,
-}
-
 /// A compiled program.
 pub(super) struct Program {
     /// The most a run deepens the stack beside its inputs, as [`growth`] counts it.
     growth: usize,
     /// Its steps.
     steps: Vec<Step>,
-}
-
-/// The operand stack, of `N` slots.
-struct Stack<const N: usize> {
-    /// The values held.
-    count: usize,
-    /// The slots.
-    values: [Value; N],
-}
-
-impl Compiling {
-    /// Adds the token `word`; `None` when it cannot stand here.
-    fn add(&mut self, word: &[u8]) -> Option<()> {
-        match word {
-            b"{" => {
-                if self.blocks.len() >= 2 {
-                    return None;
-                }
-                self.open.push((self.steps.len(), take(&mut self.blocks)));
-                self.steps.push(Step::Jump(0));
-            }
-            b"}" => {
-                if !self.blocks.is_empty() {
-                    return None;
-                }
-                let (at, waiting) = self.open.pop()?;
-                self.blocks = waiting;
-                self.blocks.push(at);
-            }
-            _ if self.open.is_empty() => return None,
-            b"if" | b"ifelse" => self.branch(word == b"ifelse")?,
-            _ if !self.blocks.is_empty() => return None,
-            _ => self.steps.push(step(word)?),
-        }
-        Some(())
-    }
-
-    /// Links the blocks waiting as the branches of `if` or, with `otherwise`, `ifelse`.
-    fn branch(&mut self, otherwise: bool) -> Option<()> {
-        let end = self.steps.len();
-        let first = self.blocks.first().copied()?;
-        let second = self.blocks.get(1).copied();
-        let past = match second {
-            Some(next) if otherwise => {
-                // The step in front of the second block ends the first.
-                *self.steps.get_mut(next)? = Step::Jump(end);
-                next.saturating_add(1)
-            }
-            None if !otherwise => end,
-            Some(_) | None => return None,
-        };
-        *self.steps.get_mut(first)? = Step::Unless(past);
-        self.blocks.clear();
-        Some(())
-    }
 }
 
 impl Program {
@@ -319,6 +264,31 @@ impl Program {
         job.spend(work)?;
         Ok(stack.results(out).is_some())
     }
+}
+
+/// Stack operators.
+#[derive(Clone, Copy)]
+enum Shuffle {
+    /// `copy`.
+    Copy,
+    /// `dup`.
+    Dup,
+    /// `exch`.
+    Exch,
+    /// `index`.
+    Index,
+    /// `pop`.
+    Pop,
+    /// `roll`.
+    Roll,
+}
+
+/// The operand stack, of `N` slots.
+struct Stack<const N: usize> {
+    /// The values held.
+    count: usize,
+    /// The slots.
+    values: [Value; N],
 }
 
 impl<const N: usize> Stack<N> {
@@ -511,6 +481,36 @@ impl<const N: usize> Stack<N> {
         }
         Some(after)
     }
+}
+
+/// A step.
+#[derive(Clone, Copy)]
+enum Step {
+    /// An operator of one number.
+    Alone(Alone),
+    /// Go on at a step further down.
+    Jump(usize),
+    /// A relational, boolean or bitwise operator.
+    Logic(Logic),
+    /// An operator of two numbers.
+    Paired(Paired),
+    /// An operand.
+    Push(Value),
+    /// A stack operator.
+    Shuffle(Shuffle),
+    /// Go on at a step further down when false.
+    Unless(usize),
+}
+
+/// A value on the stack.
+#[derive(Clone, Copy)]
+enum Value {
+    /// A boolean.
+    Boolean(bool),
+    /// An integer.
+    Integer(i32),
+    /// A real.
+    Real(Fixed),
 }
 
 impl Value {

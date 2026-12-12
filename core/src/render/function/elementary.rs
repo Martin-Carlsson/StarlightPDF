@@ -59,44 +59,6 @@ pub(crate) fn arc_tangent(rise: Fixed, run: Fixed) -> Option<Fixed> {
     })
 }
 
-/// The cosine of `degrees`.
-pub(crate) fn cosine(degrees: Fixed) -> Fixed {
-    sine_of(turn(degrees).saturating_add(Fixed::from_i64(90).bits()))
-}
-
-/// The common logarithm; `None` unless `value` is above 0.
-pub(crate) fn decimal(value: Fixed) -> Option<Fixed> {
-    binary(value).map(|power| rounded(scaled(power, LOG10_2)))
-}
-
-/// The natural logarithm; `None` unless `value` is above 0.
-pub(crate) fn natural(value: Fixed) -> Option<Fixed> {
-    binary(value).map(|power| rounded(scaled(power, LN_2)))
-}
-
-/// `base` to the `exponent`, saturated; `None` of a negative to a fraction and of 0 to a
-/// negative.
-pub(crate) fn power(base: Fixed, exponent: Fixed) -> Option<Fixed> {
-    let one = Fixed::from_i64(1);
-    let nought = Fixed::default();
-    if base < nought || exponent == Fixed::from_i64(exponent.floor()) {
-        return whole_power(base, exponent);
-    }
-    if base == nought {
-        return (exponent > nought).then_some(nought);
-    }
-    if base == one {
-        return Some(one);
-    }
-    let product = i128::from(exponent.bits()).saturating_mul(binary(base)?);
-    Some(exponential(product >> 32_u32))
-}
-
-/// The sine of `degrees`.
-pub(crate) fn sine(degrees: Fixed) -> Fixed {
-    sine_of(turn(degrees))
-}
-
 /// The logarithm to base 2, with the working bits; `None` unless `value` is above 0.
 fn binary(value: Fixed) -> Option<i128> {
     let bits = u64::try_from(value.bits()).ok()?;
@@ -111,6 +73,16 @@ fn binary(value: Fixed) -> Option<i128> {
     let part = quotient(below << BITS, mantissa.saturating_add(ONE))?;
     let fraction = scaled(odd_series(part, false) << 1_u32, INVERSE_LN_2);
     Some(whole(exponent).saturating_add(fraction))
+}
+
+/// The cosine of `degrees`.
+pub(crate) fn cosine(degrees: Fixed) -> Fixed {
+    sine_of(turn(degrees).saturating_add(Fixed::from_i64(90).bits()))
+}
+
+/// The common logarithm; `None` unless `value` is above 0.
+pub(crate) fn decimal(value: Fixed) -> Option<Fixed> {
+    binary(value).map(|power| rounded(scaled(power, LOG10_2)))
 }
 
 /// 2 to the `power`, given with the working bits.
@@ -138,6 +110,11 @@ fn exponential(power: i128) -> Fixed {
     Fixed::from_bits(saturated(sum.saturating_add(half).wrapping_shr(right)))
 }
 
+/// The natural logarithm; `None` unless `value` is above 0.
+pub(crate) fn natural(value: Fixed) -> Option<Fixed> {
+    binary(value).map(|power| rounded(scaled(power, LN_2)))
+}
+
 /// The sum of x^k / k over odd k, of alternating sign when `alternating`: the inverse hyperbolic
 /// and plain tangents, for x of at most the square root of 2 less 1.
 fn odd_series(value: i128, alternating: bool) -> i128 {
@@ -153,6 +130,24 @@ fn odd_series(value: i128, alternating: bool) -> i128 {
     sum
 }
 
+/// `base` to the `exponent`, saturated; `None` of a negative to a fraction and of 0 to a
+/// negative.
+pub(crate) fn power(base: Fixed, exponent: Fixed) -> Option<Fixed> {
+    let one = Fixed::from_i64(1);
+    let nought = Fixed::default();
+    if base < nought || exponent == Fixed::from_i64(exponent.floor()) {
+        return whole_power(base, exponent);
+    }
+    if base == nought {
+        return (exponent > nought).then_some(nought);
+    }
+    if base == one {
+        return Some(one);
+    }
+    let product = i128::from(exponent.bits()).saturating_mul(binary(base)?);
+    Some(exponential(product >> 32_u32))
+}
+
 /// A working value as fixed point, rounded.
 fn rounded(value: i128) -> Fixed {
     Fixed::from_bits(saturated(value.saturating_add(0x0800_0000) >> 28_u32))
@@ -161,6 +156,11 @@ fn rounded(value: i128) -> Fixed {
 /// The product of two working values.
 const fn scaled(left: i128, right: i128) -> i128 {
     left.saturating_mul(right).saturating_add(ONE >> 1_u32) >> BITS
+}
+
+/// The sine of `degrees`.
+pub(crate) fn sine(degrees: Fixed) -> Fixed {
+    sine_of(turn(degrees))
 }
 
 /// The sine of an angle of `bits`, from 0 to 450 degrees.

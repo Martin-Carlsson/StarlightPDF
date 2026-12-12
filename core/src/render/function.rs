@@ -38,54 +38,14 @@ const NODE_SIZE: u64 = 256;
 /// Work of a power.
 const POWER_WORK: u64 = 96;
 
-/// Work of a sample a spline reads and weighs.
-const SPLINE_WORK: usize = 2;
-
 /// The most bytes of a calculator's program.
 const PROGRAM: u64 = 0x1_0000;
 
+/// Work of a sample a spline reads and weighs.
+const SPLINE_WORK: usize = 2;
+
 /// The most inputs or outputs.
 pub(crate) const VALUES: usize = 32;
-
-/// A calculator function.
-struct Calculated {
-    /// What it gives when it fails: the low ends of `Range`.
-    low: Vec<Fixed>,
-    /// The program.
-    program: calculator::Program,
-}
-
-/// An exponential function (7.10.3).
-struct Exponential {
-    /// `C0` and the way to `C1`, per output.
-    ends: Vec<[Fixed; 2]>,
-    /// `N`.
-    exponent: Fixed,
-}
-
-/// A function, or an array of them.
-pub(crate) struct Function {
-    /// The bytes it holds.
-    bytes: u64,
-    /// The bounds of each input.
-    domain: Vec<[Fixed; 2]>,
-    /// What gives the outputs.
-    kind: Box<dyn Evaluate>,
-    /// Its outputs.
-    outputs: usize,
-    /// The bounds of each output; none without `Range`.
-    range: Vec<[Fixed; 2]>,
-}
-
-/// What reading one function adds up.
-struct Reader<'job, 'doc> {
-    /// The bytes held.
-    held: u64,
-    /// The job.
-    job: &'job Job<'doc>,
-    /// The functions read.
-    nodes: u32,
-}
 
 /// One input of a sampled function.
 struct Axis {
@@ -97,59 +57,12 @@ struct Axis {
     stride: usize,
 }
 
-/// A sampled function (7.10.2).
-struct Sampled {
-    /// The inputs.
-    axes: Vec<Axis>,
-    /// The bits of a sample.
-    bits: u32,
-    /// Whether it interpolates by cubic spline, `Order` 3, not linearly.
-    cubic: bool,
-    /// The samples.
-    data: Vec<u8>,
-    /// Where each output's samples map to.
-    decode: Vec<[Fixed; 2]>,
-}
-
-/// Where an input falls between a sampled function's samples on one axis.
-#[derive(Clone, Copy, Default)]
-struct Span {
-    /// The way from the sample `whole` to the next.
-    fraction: Fixed,
-    /// The last sample.
-    last: i64,
-    /// The samples from one of its values to the next.
-    stride: usize,
-    /// The sample at or before it.
-    whole: i64,
-}
-
-/// An array of functions of one output each.
-struct Several {
-    /// The functions.
-    parts: Vec<Function>,
-}
-
-/// A stitching function (7.10.4).
-struct Stitched {
-    /// `Bounds`.
-    bounds: Vec<Fixed>,
-    /// Where each subdomain maps to.
-    encode: Vec<[Fixed; 2]>,
-    /// The functions stitched.
-    parts: Vec<Function>,
-}
-
-/// What gives a function's outputs for inputs within its domain.
-trait Evaluate {
-    /// The outputs for `input`, within `domain`, into `out`, which has their number.
-    fn evaluate(
-        &self,
-        job: &Job<'_>,
-        domain: &[[Fixed; 2]],
-        input: &[Fixed],
-        out: &mut [Fixed],
-    ) -> Result<(), PdfError>;
+/// A calculator function.
+struct Calculated {
+    /// What it gives when it fails: the low ends of `Range`.
+    low: Vec<Fixed>,
+    /// The program.
+    program: calculator::Program,
 }
 
 impl Evaluate for Calculated {
@@ -169,6 +82,26 @@ impl Evaluate for Calculated {
         }
         Ok(())
     }
+}
+
+/// What gives a function's outputs for inputs within its domain.
+trait Evaluate {
+    /// The outputs for `input`, within `domain`, into `out`, which has their number.
+    fn evaluate(
+        &self,
+        job: &Job<'_>,
+        domain: &[[Fixed; 2]],
+        input: &[Fixed],
+        out: &mut [Fixed],
+    ) -> Result<(), PdfError>;
+}
+
+/// An exponential function (7.10.3).
+struct Exponential {
+    /// `C0` and the way to `C1`, per output.
+    ends: Vec<[Fixed; 2]>,
+    /// `N`.
+    exponent: Fixed,
 }
 
 impl Evaluate for Exponential {
@@ -199,112 +132,18 @@ impl Evaluate for Exponential {
     }
 }
 
-impl Evaluate for Sampled {
-    fn evaluate(
-        &self,
-        job: &Job<'_>,
-        domain: &[[Fixed; 2]],
-        input: &[Fixed],
-        out: &mut [Fixed],
-    ) -> Result<(), PdfError> {
-        let nought = Fixed::default();
-        let mixed = self.axes.len() <= MIXED;
-        let mut base = 0_usize;
-        let mut between = [(0_usize, nought); MIXED];
-        let mut spans = [Span::default(); MIXED];
-        let mut dimensions = 0_usize;
-        for ((axis, &from), &value) in self.axes.iter().zip(domain).zip(input) {
-            let place = interpolate(value, from, axis.encode).clamp(nought, axis.last);
-            let nearest = place.plus(Fixed::from_bits(0x8000_0000)).floor();
-            let whole = if mixed { place.floor() } else { nearest };
-            let step = usize::try_from(whole).unwrap_or(0);
-            base = base.saturating_add(step.saturating_mul(axis.stride));
-            let fraction = place.minus(Fixed::from_i64(whole));
-            if mixed
-                && fraction > nought
-                && let Some(slot) = between.get_mut(dimensions)
-                && let Some(span) = spans.get_mut(dimensions)
-            {
-                *slot = (axis.stride, fraction);
-                *span = Span {
-                    fraction,
-                    last: axis.last.floor(),
-                    stride: axis.stride,
-                    whole,
-                };
-                dimensions = dimensions.saturating_add(1);
-            }
-        }
-        let used = between.get(..dimensions).unwrap_or_default();
-        // Linear mixing reads 2 samples a dimension, the spline 4 at a cost of its own.
-        let (shift, each) = if self.cubic { (2, SPLINE_WORK) } else { (1, 1) };
-        let count =
-            1_usize.wrapping_shl(u32::try_from(dimensions.saturating_mul(shift)).unwrap_or(0));
-        let mappings = self.axes.len().saturating_add(out.len());
-        let work = count
-            .saturating_mul(each)
-            .saturating_mul(out.len())
-            .saturating_add(mappings.saturating_mul(MAPPING_WORK))
-            .saturating_add(1);
-        job.spend(u64::try_from(work).unwrap_or(u64::MAX))?;
-        if self.cubic {
-            self.splined(base, spans.get(..dimensions).unwrap_or_default(), out);
-            return Ok(());
-        }
-        // Arrays sized to the corners, as filling them costs as much as mixing.
-        match dimensions {
-            0..=2 => self.mixed::<4>(base, used, out),
-            3..=4 => self.mixed::<16>(base, used, out),
-            5..=6 => self.mixed::<64>(base, used, out),
-            _ => self.mixed::<{ 1 << MIXED }>(base, used, out),
-        }
-        Ok(())
-    }
-}
-
-impl Evaluate for Several {
-    fn evaluate(
-        &self,
-        job: &Job<'_>,
-        _domain: &[[Fixed; 2]],
-        input: &[Fixed],
-        out: &mut [Fixed],
-    ) -> Result<(), PdfError> {
-        for (slot, part) in out.iter_mut().zip(&self.parts) {
-            part.evaluate(job, input, slice::from_mut(slot))?;
-        }
-        Ok(())
-    }
-}
-
-impl Evaluate for Stitched {
-    fn evaluate(
-        &self,
-        job: &Job<'_>,
-        domain: &[[Fixed; 2]],
-        input: &[Fixed],
-        out: &mut [Fixed],
-    ) -> Result<(), PdfError> {
-        job.spend(1)?;
-        let value = input.first().copied().unwrap_or_default();
-        let [low, high] = domain.first().copied().unwrap_or_default();
-        // Half open, but the first is its one point when Bounds starts with the domain.
-        let chosen = if value == low && self.bounds.first() == Some(&low) {
-            0
-        } else {
-            self.bounds.partition_point(|bound| *bound <= value)
-        };
-        let start = chosen
-            .checked_sub(1)
-            .and_then(|before| self.bounds.get(before))
-            .copied()
-            .unwrap_or(low);
-        let end = self.bounds.get(chosen).copied().unwrap_or(high);
-        let (Some(part), Some(&encode)) = (self.parts.get(chosen), self.encode.get(chosen)) else {
-            return Err(job.objects.malformed());
-        };
-        part.evaluate(job, &[interpolate(value, [start, end], encode)], out)
-    }
+/// A function, or an array of them.
+pub(crate) struct Function {
+    /// The bytes it holds.
+    bytes: u64,
+    /// The bounds of each input.
+    domain: Vec<[Fixed; 2]>,
+    /// What gives the outputs.
+    kind: Box<dyn Evaluate>,
+    /// Its outputs.
+    outputs: usize,
+    /// The bounds of each output; none without `Range`.
+    range: Vec<[Fixed; 2]>,
 }
 
 impl Function {
@@ -364,6 +203,16 @@ impl Function {
             .saturating_add(reader.held);
         Ok(Rc::new(found))
     }
+}
+
+/// What reading one function adds up.
+struct Reader<'job, 'doc> {
+    /// The bytes held.
+    held: u64,
+    /// The job.
+    job: &'job Job<'doc>,
+    /// The functions read.
+    nodes: u32,
 }
 
 impl Reader<'_, '_> {
@@ -616,6 +465,20 @@ impl Reader<'_, '_> {
     }
 }
 
+/// A sampled function (7.10.2).
+struct Sampled {
+    /// The inputs.
+    axes: Vec<Axis>,
+    /// The bits of a sample.
+    bits: u32,
+    /// Whether it interpolates by cubic spline, `Order` 3, not linearly.
+    cubic: bool,
+    /// The samples.
+    data: Vec<u8>,
+    /// Where each output's samples map to.
+    decode: Vec<[Fixed; 2]>,
+}
+
 impl Sampled {
     /// Mixes each output at the corners from `base` over `used`, at most `N` corners.
     fn mixed<const N: usize>(&self, base: usize, used: &[(usize, Fixed)], out: &mut [Fixed]) {
@@ -709,6 +572,143 @@ impl Sampled {
             let sample = self.spline(base, spans, output).clamp(full[0], full[1]);
             *slot = interpolate(sample, full, decode);
         }
+    }
+}
+
+impl Evaluate for Sampled {
+    fn evaluate(
+        &self,
+        job: &Job<'_>,
+        domain: &[[Fixed; 2]],
+        input: &[Fixed],
+        out: &mut [Fixed],
+    ) -> Result<(), PdfError> {
+        let nought = Fixed::default();
+        let mixed = self.axes.len() <= MIXED;
+        let mut base = 0_usize;
+        let mut between = [(0_usize, nought); MIXED];
+        let mut spans = [Span::default(); MIXED];
+        let mut dimensions = 0_usize;
+        for ((axis, &from), &value) in self.axes.iter().zip(domain).zip(input) {
+            let place = interpolate(value, from, axis.encode).clamp(nought, axis.last);
+            let nearest = place.plus(Fixed::from_bits(0x8000_0000)).floor();
+            let whole = if mixed { place.floor() } else { nearest };
+            let step = usize::try_from(whole).unwrap_or(0);
+            base = base.saturating_add(step.saturating_mul(axis.stride));
+            let fraction = place.minus(Fixed::from_i64(whole));
+            if mixed
+                && fraction > nought
+                && let Some(slot) = between.get_mut(dimensions)
+                && let Some(span) = spans.get_mut(dimensions)
+            {
+                *slot = (axis.stride, fraction);
+                *span = Span {
+                    fraction,
+                    last: axis.last.floor(),
+                    stride: axis.stride,
+                    whole,
+                };
+                dimensions = dimensions.saturating_add(1);
+            }
+        }
+        let used = between.get(..dimensions).unwrap_or_default();
+        // Linear mixing reads 2 samples a dimension, the spline 4 at a cost of its own.
+        let (shift, each) = if self.cubic { (2, SPLINE_WORK) } else { (1, 1) };
+        let count =
+            1_usize.wrapping_shl(u32::try_from(dimensions.saturating_mul(shift)).unwrap_or(0));
+        let mappings = self.axes.len().saturating_add(out.len());
+        let work = count
+            .saturating_mul(each)
+            .saturating_mul(out.len())
+            .saturating_add(mappings.saturating_mul(MAPPING_WORK))
+            .saturating_add(1);
+        job.spend(u64::try_from(work).unwrap_or(u64::MAX))?;
+        if self.cubic {
+            self.splined(base, spans.get(..dimensions).unwrap_or_default(), out);
+            return Ok(());
+        }
+        // Arrays sized to the corners, as filling them costs as much as mixing.
+        match dimensions {
+            0..=2 => self.mixed::<4>(base, used, out),
+            3..=4 => self.mixed::<16>(base, used, out),
+            5..=6 => self.mixed::<64>(base, used, out),
+            _ => self.mixed::<{ 1 << MIXED }>(base, used, out),
+        }
+        Ok(())
+    }
+}
+
+/// An array of functions of one output each.
+struct Several {
+    /// The functions.
+    parts: Vec<Function>,
+}
+
+impl Evaluate for Several {
+    fn evaluate(
+        &self,
+        job: &Job<'_>,
+        _domain: &[[Fixed; 2]],
+        input: &[Fixed],
+        out: &mut [Fixed],
+    ) -> Result<(), PdfError> {
+        for (slot, part) in out.iter_mut().zip(&self.parts) {
+            part.evaluate(job, input, slice::from_mut(slot))?;
+        }
+        Ok(())
+    }
+}
+
+/// Where an input falls between a sampled function's samples on one axis.
+#[derive(Clone, Copy, Default)]
+struct Span {
+    /// The way from the sample `whole` to the next.
+    fraction: Fixed,
+    /// The last sample.
+    last: i64,
+    /// The samples from one of its values to the next.
+    stride: usize,
+    /// The sample at or before it.
+    whole: i64,
+}
+
+/// A stitching function (7.10.4).
+struct Stitched {
+    /// `Bounds`.
+    bounds: Vec<Fixed>,
+    /// Where each subdomain maps to.
+    encode: Vec<[Fixed; 2]>,
+    /// The functions stitched.
+    parts: Vec<Function>,
+}
+
+impl Evaluate for Stitched {
+    fn evaluate(
+        &self,
+        job: &Job<'_>,
+        domain: &[[Fixed; 2]],
+        input: &[Fixed],
+        out: &mut [Fixed],
+    ) -> Result<(), PdfError> {
+        job.spend(1)?;
+        let value = input.first().copied().unwrap_or_default();
+        let [low, high] = domain.first().copied().unwrap_or_default();
+        // Half open, but the first is its one point when Bounds starts with the domain.
+        let chosen = if value == low && self.bounds.first() == Some(&low) {
+            0
+        } else {
+            self.bounds.partition_point(|bound| *bound <= value)
+        };
+        let start = chosen
+            .checked_sub(1)
+            .and_then(|before| self.bounds.get(before))
+            .copied()
+            .unwrap_or(low);
+        let end = self.bounds.get(chosen).copied().unwrap_or(high);
+        let (Some(part), Some(&encode)) = (self.parts.get(chosen), self.encode.get(chosen)) else {
+            return Err(job.objects.malformed());
+        };
+        part.evaluate(job, &[interpolate(value, [start, end], encode)], out)
     }
 }
 
