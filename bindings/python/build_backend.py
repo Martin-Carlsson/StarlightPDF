@@ -227,14 +227,13 @@ def _metadata() -> str:
     """Return the core metadata 2.4 both distributions share."""
     project = _table(HERE / "pyproject.toml", "project")
     package = _table(ROOT / "Cargo.toml", "workspace", "package")
-    homepage = _table(HERE / "Cargo.toml", "package")["homepage"]
     lines = [
         "Metadata-Version: 2.4",
         "Name: starlightpdf",
         f"Version: {package['version']}",
         f"Summary: {package['description']}",
         f"Keywords: {','.join(cast('list[str]', package['keywords']))}",
-        f"Project-URL: Homepage, {homepage}",
+        f"Project-URL: Homepage, {package['homepage']}",
         f"Project-URL: Source, {package['repository']}",
         *(f"Classifier: {c}" for c in cast("list[str]", project["classifiers"])),
         f"Requires-Python: {project['requires-python']}",
