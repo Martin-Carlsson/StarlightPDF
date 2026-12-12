@@ -6,6 +6,7 @@ use alloc::collections::BTreeMap;
 use alloc::rc::{Rc, Weak};
 use alloc::sync::Arc;
 use core::cell::{Cell, OnceCell, RefCell, RefMut};
+use core::ops::ControlFlow;
 use core::{iter, mem};
 
 use crate::PdfError;
@@ -19,7 +20,7 @@ use crate::render::colour::{self, Intent, Space, Spaces};
 use crate::render::data::{self, Category, Resolved, Scope};
 use crate::render::fixed::Fixed;
 use crate::render::geometry::{Area, Matrix};
-use crate::render::interpret::content::{Ending, Joined, Operations, Track, lend};
+use crate::render::interpret::content::{self, Ending, Joined, Operations, Track};
 use crate::render::interpret::state::{self, Fill, Patterned, Selected, State, Tint};
 use crate::render::interpret::{self, Run, name_operand, paint, takes};
 use crate::render::job::{self, Job};
@@ -196,6 +197,17 @@ pub(super) enum Listing {
     Named(Vec<u8>, Source, bool),
     /// Given directly by this name in the `Pattern` dictionary referred to.
     Referred(ObjectId, Vec<u8>, Source),
+}
+
+/// What sets the colours a content stream begins with that is still to come (8.6.5.6).
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Opening {
+    /// Its caller, which they are converted as before its first operation, unwritten.
+    Caller,
+    /// Nothing.
+    Done,
+    /// What is written before its first operation but `d0` or `d1`.
+    Written,
 }
 
 /// What turning a content stream grey gives.
@@ -420,6 +432,40 @@ pub(super) struct Recoloured<'run> {
     overlay: Arc<Overlay>,
     /// Told of progress, and may cancel.
     progress: Option<&'run dyn Progress>,
+}
+
+/// A content stream rewritten grey: what lasts as long as it.
+struct Rewriting<'rewrite, 'job, 'out> {
+    /// How its inline images may be coded.
+    codings: Codings,
+    /// Where the operation read last begins.
+    from: u64,
+    /// It is a Type 3 glyph's, which begins with `d0` or `d1` (9.6.4).
+    glyph: bool,
+    /// What was read of Type 3 glyphs.
+    glyphs: Glyphs,
+    /// Where it goes.
+    greys: &'rewrite Greys<'out>,
+    /// What sets the colours it begins with that is still to come.
+    opening: Opening,
+    /// The operation read sets the colours content begins with before it.
+    opens: bool,
+    /// The place among the operations of the one read next.
+    ordinal: usize,
+    /// What that gives.
+    outcome: Outcome,
+    /// The colours its own operations set.
+    own: Own,
+    /// It is a page's, which an operation passed over changes where it lies in it.
+    page: bool,
+    /// How the resources are named again.
+    renames: &'rewrite [Renaming],
+    /// The saved states.
+    saved: &'rewrite mut Stack<'job>,
+    /// Where the stream's data begins and ends and the next begins.
+    span: &'rewrite dyn Fn() -> [u64; 3],
+    /// What was read.
+    window: &'rewrite RefCell<Window>,
 }
 
 /// A saved state's colours over those saved before, shared by the streams that begin under it
@@ -1988,6 +2034,93 @@ impl Make for Recoloured<'_> {
     }
 }
 
+impl content::Walker for Rewriting<'_, '_, '_> {
+    fn operation(
+        &mut self,
+        run: &mut Run<'_, '_>,
+        operations: &mut Operations<'_>,
+        (name, operands): (&[u8], &[Object]),
+    ) -> Result<ControlFlow<()>, PdfError> {
+        // After `d1`, which takes a glyph's colours away, its caller sets them (9.6.4).
+        if self.glyph && name == b"d1" && operands.len() >= 6 {
+            run.locked_color = true;
+        }
+        let ordinal = self.ordinal;
+        let given = (
+            name,
+            operands,
+            self.from,
+            [ordinal, ordinal | SHOWN].map(|at| renamed(self.renames, at)),
+        );
+        self.ordinal = ordinal.saturating_add(1);
+        let greys = self.greys;
+        let reading = (&mut *operations, self.window, greys);
+        let state = (
+            &mut *self.saved,
+            &mut self.glyphs,
+            &mut self.own,
+            self.codings,
+            mem::take(&mut self.opens),
+        );
+        let mut put = |bytes: &[u8]| greys.put(bytes);
+        if operate(run, state, reading, given, self.span, &mut put)? {
+            self.outcome = Outcome::Changed;
+        }
+        let [_, ended, _] = (self.span)();
+        Ok(if operations.input().position() >= ended {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        })
+    }
+
+    fn read(
+        &mut self,
+        run: &mut Run<'_, '_>,
+        operations: &mut Operations<'_>,
+        read: content::Read,
+    ) -> Result<ControlFlow<()>, PdfError> {
+        let job = run.job;
+        let Some(next) = job.tolerate(read, "7.8.2", content::UNREAD)? else {
+            let [start, end, _] = (self.span)();
+            let (at, to) = (operations.begun(), operations.input().position());
+            let greys = self.greys;
+            self.window
+                .borrow_mut()
+                .pass((at, to), [start, end], &mut |bytes| greys.put(bytes))?;
+            // Left out where it lies in the page's stream.
+            if self.page && at < end && start < to {
+                self.outcome = Outcome::Changed;
+            }
+            return Ok(if to >= end {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            });
+        };
+        let Some(name) = next else {
+            return Ok(ControlFlow::Break(()));
+        };
+        if self.opening == Opening::Caller {
+            self.opening = Opening::Done;
+            let _set: Option<Option<Vec<u8>>> =
+                job.tolerate(opening(run), "8.6.5.6", content::UNRUN)?;
+        }
+        self.from = begins(operations, name.bytes());
+        let [_, ending, _] = (self.span)();
+        if self.from >= ending {
+            return Ok(ControlFlow::Break(()));
+        }
+        // A glyph's colours are set after `d0` or `d1` (9.6.4).
+        let metrics = self.glyph && matches!(name.bytes(), b"d0" | b"d1");
+        self.opens = !metrics && self.opening == Opening::Written;
+        if self.opens {
+            self.opening = Opening::Done;
+        }
+        Ok(ControlFlow::Continue(()))
+    }
+}
+
 impl Recoloured<'_> {
     /// Writes it to `out`; what that gives.
     fn emit(
@@ -2656,62 +2789,39 @@ fn joined(
     }));
     // Boxed: the stack is small on WebAssembly.
     let mut operations = Box::new(Operations::new(Box::new(Shared(Rc::clone(&tee)))));
-    let (mut operands, mut outcome) = (Vec::new(), Outcome::Same);
-    let (mut first, mut ordinal) = (begun.initial, begun.ops);
-    let (mut glyphs, mut own) = (Glyphs::new(), Own::default());
-    own.lazy = begun.items.len() == 1;
+    let own = Own {
+        lazy: begun.items.len() == 1,
+        ..Own::default()
+    };
     let greys = Greys::new(out);
-    let mut put = |bytes: &[u8]| greys.put(bytes);
-    loop {
-        let read = operations.next(job, &mut operands);
-        let Some(next) = job.tolerate(read, "7.8.2", "an operand is malformed")? else {
-            let [start, end, _] = span();
-            let (at, to) = (operations.begun(), operations.input().position());
-            window.borrow_mut().pass((at, to), [start, end], &mut put)?;
-            // Left out where it lies in the stream.
-            if at < end && start < to {
-                outcome = Outcome::Changed;
-            }
-            if to >= end {
-                break;
-            }
-            continue;
-        };
-        let Some(name) = next else {
-            break;
-        };
-        let from = begins(&mut operations, name.bytes());
-        let [_, ending, _] = span();
-        if from >= ending {
-            break;
-        }
-        let given = (
-            name.bytes(),
-            operands.as_slice(),
-            from,
-            [ordinal, ordinal | SHOWN].map(|at| renamed(renames, at)),
-        );
-        ordinal = ordinal.saturating_add(1);
-        let reading = (&mut *operations, &*window, &greys);
-        let state = (
-            &mut *saved,
-            &mut glyphs,
-            &mut own,
-            codings,
-            mem::take(&mut first),
-        );
-        if operate(run, state, reading, given, &span, &mut put)? {
-            outcome = Outcome::Changed;
-        }
-        let [_, ended, _] = span();
-        if operations.input().position() >= ended {
-            break;
-        }
-    }
+    let mut rewriting = Rewriting {
+        codings,
+        from: 0,
+        glyph: false,
+        glyphs: Glyphs::new(),
+        greys: &greys,
+        opening: if begun.initial {
+            Opening::Written
+        } else {
+            Opening::Done
+        },
+        opens: false,
+        ordinal: begun.ops,
+        outcome: Outcome::Same,
+        own,
+        page: true,
+        renames,
+        saved,
+        span: &span,
+        window: &window,
+    };
+    content::drive(run, &mut operations, &mut rewriting)?;
     let [start, end, _] = span();
-    window.borrow_mut().give(u64::MAX, [start, end], &mut put)?;
+    window
+        .borrow_mut()
+        .give(u64::MAX, [start, end], &mut |bytes| greys.put(bytes))?;
     greys.flush()?;
-    Ok(outcome)
+    Ok(rewriting.outcome)
 }
 
 /// The name the resources of `run` give `pattern` by: the first referring to it directly, else the
@@ -2782,9 +2892,7 @@ fn operate(
     out: &mut dyn FnMut(&[u8]) -> Result<(), PdfError>,
 ) -> Result<bool, PdfError> {
     let job = run.job;
-    job.spend(job::OPERATOR_WORK)?;
-    let _lent = lend(job, operations)?;
-    let message = "an operator or its objects are malformed";
+    let message = content::UNRUN;
     let mut set = if first {
         job.tolerate(opening(run), "8.6.5.6", message)?.flatten()
     } else {
@@ -2955,57 +3063,38 @@ fn rewrite(
     };
     // Boxed: the stack is small on WebAssembly.
     let mut operations = Box::new(Operations::new(Box::new(tee)));
-    let mut operands = Vec::new();
     let whole = || [0, u64::MAX, u64::MAX];
     let greys = Greys::new(out);
-    let mut put = |bytes: &[u8]| greys.put(bytes);
     // A form's caller sets the colours it begins with, which are converted here unwritten.
-    let (mut outcome, mut first, mut unwritten) = (Outcome::Same, !form, form);
-    let (mut glyphs, mut own, mut ordinal) = (Glyphs::new(), Own::default(), 0_usize);
-    loop {
-        let read = operations.next(job, &mut operands);
-        let Some(next) = job.tolerate(read, "7.8.2", "an operand is malformed")? else {
-            let to = operations.input().position();
-            window
-                .borrow_mut()
-                .pass((operations.begun(), to), [0, u64::MAX], &mut put)?;
-            continue;
-        };
-        let Some(name) = next else {
-            break;
-        };
-        if mem::take(&mut unwritten) {
-            let message = "an operator or its objects are malformed";
-            let _set: Option<Option<Vec<u8>>> = job.tolerate(opening(run), "8.6.5.6", message)?;
-        }
-        let from = begins(&mut operations, name.bytes());
-        // A glyph's colours are set after `d0`; after `d1`, which takes them away, its caller
-        // sets them (9.6.4).
-        let metrics = glyph && matches!(name.bytes(), b"d0" | b"d1");
-        if metrics && name.bytes() == b"d1" && operands.len() >= 6 {
-            run.locked_color = true;
-        }
-        let opens = !metrics && mem::take(&mut first);
-        let given = (
-            name.bytes(),
-            operands.as_slice(),
-            from,
-            [ordinal, ordinal | SHOWN].map(|at| renamed(renames, at)),
-        );
-        ordinal = ordinal.saturating_add(1);
-        let reading = (&mut *operations, &*window, &greys);
-        let state = (&mut *saved, &mut glyphs, &mut own, codings, opens);
-        if operate(run, state, reading, given, &whole, &mut put)? {
-            outcome = Outcome::Changed;
-        }
-    }
+    let mut rewriting = Rewriting {
+        codings,
+        from: 0,
+        glyph,
+        glyphs: Glyphs::new(),
+        greys: &greys,
+        opening: if form {
+            Opening::Caller
+        } else {
+            Opening::Written
+        },
+        opens: false,
+        ordinal: 0,
+        outcome: Outcome::Same,
+        own: Own::default(),
+        page: false,
+        renames,
+        saved,
+        span: &whole,
+        window: &window,
+    };
+    content::drive(run, &mut operations, &mut rewriting)?;
     greys.flush()?;
     let mut held = window.borrow_mut();
     if job.damaged.replace(earlier) && held.empty() {
         return Ok(Outcome::Broken);
     }
-    held.give(u64::MAX, [0, u64::MAX], &mut put)?;
-    Ok(outcome)
+    held.give(u64::MAX, [0, u64::MAX], &mut |bytes| greys.put(bytes))?;
+    Ok(rewriting.outcome)
 }
 
 /// Runs the operator `name` as far as colour needs, the colours saved in `saved`, what was read
