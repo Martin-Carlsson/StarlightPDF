@@ -1458,7 +1458,7 @@ FILES: dict[str, list[str | bytes]] = {
         stream(mesh_start(4), mesh_free()),
     ],
     "redact/mesh-tensor.pdf": mesh_pages(7, mesh_patches(tensor=True)),
-    # The same mesh by sh twice, the second at a quarter of the scale about 100, 100;
+    # The same mesh by sh twice, the first at a quarter of the scale about 100, 100;
     # then by sh and by a pattern selecting it as sh does.
     "redact/mesh-twice.pdf": [
         CATALOG,
@@ -1468,7 +1468,7 @@ FILES: dict[str, list[str | bytes]] = {
             "/Resources << /Shading << /Sh 8 0 R >> /Pattern << /P 9 0 R >> >> "
             "/Contents 6 0 R"
         ),
-        content(b"/Sh sh q 0.25 0 0 0.25 75 75 cm /Sh sh Q"),
+        content(b"q 0.25 0 0 0.25 75 75 cm /Sh sh Q /Sh sh"),
         content(b"/Sh sh /Pattern cs /P scn 0 0 200 200 re f"),
         stream(mesh_start(4), mesh_free()),
         stream(mesh_start(4), mesh_free()),

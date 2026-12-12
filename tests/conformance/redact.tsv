@@ -349,10 +349,10 @@ redact_bytes	tests/corpus/redact/mesh-curved.pdf	marks=0@80,80,40,40	read=text	b
 redact_bytes	tests/corpus/redact/mesh-curved.pdf	marks=0@80,80,40,40	read=text	bytes=504c41494e50	present
 # A triangle, FARAWY (464152415759), crossing the mark from corners past the fixed-point range goes (8.7.4.5.5).
 redact_bytes	tests/corpus/redact/mesh-far.pdf	marks=0@80,80,40,40	read=text	bytes=464152415759	absent
-# The same mesh drawn twice under a mark at different scales goes from each as that one meets it: at a quarter, all goes,
-#   and nothing paints at 85, 85; by sh and by a pattern of the same space, one copy stands for both (8.7.4.2).
+# The same mesh drawn twice under a mark at different scales goes from each as that one meets it: at a quarter all goes,
+#   at full scale only the middle; by sh and by a pattern of the same space, one copy stands for both (8.7.4.2).
 redact_bytes	tests/corpus/redact/mesh-twice.pdf	marks=0@80,80,40,40;1@80,80,40,40	read=text	bytes=485545534543	absent
-redact_bytes	tests/corpus/redact/mesh-twice.pdf	marks=0@80,80,40,40;1@80,80,40,40	read=render	index=0	200x200 85,115=ffffff
+redact_bytes	tests/corpus/redact/mesh-twice.pdf	marks=0@80,80,40,40;1@80,80,40,40	read=pixels	index=0	except=60,60,80,80	same
 redact_bytes	tests/corpus/redact/mesh-twice.pdf	marks=0@80,80,40,40;1@80,80,40,40	read=pixels	index=1	except=60,60,80,80	same
 # A mesh Flate-coded with a PNG predictor, and one in an RC4-encrypted file saved plain (7.4.4.4, 7.6.2).
 redact_bytes	tests/corpus/redact/mesh-predictor.pdf	marks=0@80,80,40,40	read=text	bytes=485545534543	absent
