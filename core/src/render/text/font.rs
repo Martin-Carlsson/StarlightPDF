@@ -94,6 +94,8 @@ pub(crate) struct Code {
     pub advance: Fixed,
     /// Its bytes.
     pub length: usize,
+    /// Its advance is known.
+    pub measured: bool,
     /// The position vector of vertical writing.
     pub origin: [Fixed; 2],
     /// How far up the advance goes, in the font's units: a Type 3 font's may.
@@ -140,8 +142,8 @@ pub(super) struct Encoding {
 
 /// A font as text uses it.
 pub(crate) struct Font {
-    /// The number of its dictionary; none for one given directly.
-    number: Option<u32>,
+    /// Its dictionary; none for one given directly.
+    id: Option<ObjectId>,
     /// Its program; none is embedded, or it cannot be used.
     program: Option<Rc<Embedded>>,
     /// What its dictionary gives.
@@ -197,12 +199,14 @@ struct Tables {
     /// Each code's glyph; none is blank by its name, or a name that cannot be resolved (9.6.5.4)
     /// or, in a fallback face, is absent.
     glyphs: Vec<Option<u32>>,
-    /// Its advances are known.
+    /// `Widths` or a standard font's metrics give its advances.
     measured: bool,
     /// Its part as a Type 3 font.
     procedures: Option<Procedures>,
     /// Each code's advance up, where a Type 3 font's `FontMatrix` turns it.
     rises: Vec<Fixed>,
+    /// The codes whose advance is not known, a bit each.
+    unknown: [u64; 4],
     /// Each code's advance.
     widths: Vec<Fixed>,
 }
@@ -386,6 +390,7 @@ impl Composite {
         Ok(Some(Code {
             advance,
             length,
+            measured: true,
             origin,
             rise: Fixed::default(),
             selector: cid,
@@ -654,6 +659,11 @@ impl Font {
         self.is_embedded() || self.tables.face.is_some()
     }
 
+    /// Its dictionary; none for one given directly.
+    pub(crate) const fn id(&self) -> Option<ObjectId> {
+        self.id
+    }
+
     /// Whether the glyph of `code` marks nothing by its name.
     pub(super) fn is_blank(&self, code: &Code) -> bool {
         let index = usize::try_from(code.selector).unwrap_or(usize::MAX);
@@ -663,11 +673,6 @@ impl Font {
     /// Whether it needs no program or has one embedded.
     pub(super) fn is_embedded(&self) -> bool {
         self.tables.embedded || self.tables.procedures.is_some()
-    }
-
-    /// Whether how far its text goes is known.
-    pub(crate) fn is_measured(&self) -> bool {
-        self.tables.measured
     }
 
     /// Whether its codes can be read.
@@ -694,29 +699,28 @@ impl Font {
         if let Some(composite) = self.tables.composite.as_ref() {
             return composite.code(job, bytes);
         }
-        Ok(bytes.first().map(|byte| Code {
-            advance: self
-                .tables
-                .widths
-                .get(usize::from(*byte))
-                .copied()
-                .unwrap_or_default(),
-            length: 1,
-            origin: [Fixed::default(); 2],
-            rise: self
-                .tables
-                .rises
-                .get(usize::from(*byte))
-                .copied()
-                .unwrap_or_default(),
-            selector: u32::from(*byte),
-            spaced: *byte == b' ',
+        Ok(bytes.first().map(|byte| {
+            let width = self.tables.advance(*byte);
+            Code {
+                advance: width.unwrap_or_default(),
+                length: 1,
+                measured: width.is_some(),
+                origin: [Fixed::default(); 2],
+                rise: self
+                    .tables
+                    .rises
+                    .get(usize::from(*byte))
+                    .copied()
+                    .unwrap_or_default(),
+                selector: u32::from(*byte),
+                spaced: *byte == b' ',
+            }
         }))
     }
 
     /// The number of its dictionary; none for one given directly.
-    pub(crate) const fn number(&self) -> Option<u32> {
-        self.number
+    pub(crate) fn number(&self) -> Option<u32> {
+        self.id.map(|id| id.number)
     }
 
     /// The outline of the glyph `code` selects and its map to text space; none marks nothing.
@@ -886,6 +890,30 @@ impl Standard {
 }
 
 impl Tables {
+    /// The advance of `code`, where known.
+    fn advance(&self, code: u8) -> Option<Fixed> {
+        let at = usize::from(code);
+        let word = self.unknown.get(at >> 6_u32).copied().unwrap_or_default();
+        let width = self.widths.get(at).copied();
+        width.filter(|_known| word & (1 << (at & 63)) == 0)
+    }
+
+    /// Takes each code's advance, none where it is not known.
+    fn advances(&mut self, found: &[Option<Fixed>]) {
+        self.unknown = [0; 4];
+        for (code, width) in found.iter().enumerate() {
+            if width.is_none()
+                && let Some(word) = self.unknown.get_mut(code >> 6_u32)
+            {
+                *word |= 1 << (code & 63);
+            }
+        }
+        self.widths = found
+            .iter()
+            .map(|width| width.unwrap_or_default())
+            .collect();
+    }
+
     /// The bytes it holds.
     fn bytes(&self) -> u64 {
         let composite = self.composite.as_ref().map_or(0, |found| {
@@ -1090,7 +1118,7 @@ pub(super) fn load(run: &mut Run<'_, '_>, font: &Resolved) -> Result<Rc<Font>, P
             (None, None) => None,
         };
         return Ok(Rc::new(Font {
-            number: key,
+            id: font.id(),
             program,
             tables,
         }));
@@ -1117,7 +1145,7 @@ pub(super) fn load(run: &mut Run<'_, '_>, font: &Resolved) -> Result<Rc<Font>, P
             .put(number, Rc::clone(&tables), size);
     }
     Ok(Rc::new(Font {
-        number: key,
+        id: font.id(),
         program,
         tables,
     }))
@@ -1134,13 +1162,17 @@ fn made(
     let mut tables = Tables::default();
     if is(b"Type3") {
         let procedures = Procedures::read(job, owner)?;
-        if let Some(found) = widths(job, owner, Fixed::default())? {
+        if let Some(found) = widths(job, owner, missing(job, owner)?)? {
             tables.measured = true;
-            tables.rises = found.iter().map(|width| procedures.rise(*width)).collect();
-            tables.widths = found
-                .into_iter()
-                .map(|width| procedures.width(width))
+            tables.rises = found
+                .iter()
+                .map(|width| width.map_or_else(Fixed::default, |known| procedures.rise(known)))
                 .collect();
+            let made: Vec<Option<Fixed>> = found
+                .into_iter()
+                .map(|width| width.map(|known| procedures.width(known)))
+                .collect();
+            tables.advances(&made);
         } else {
             job.warn("9.6.4", "a Type 3 font has no Widths")?;
         }
@@ -1183,6 +1215,48 @@ pub(super) fn looked_up(job: &Job<'_>) -> Result<(), PdfError> {
     job.spend(scanned.saturating_mul(256) >> 3_u32)
 }
 
+/// Each code's advance: the width in `standard` of the names `program` gives the glyph `glyphs`
+/// gives it; none where they have no width, or more than one (9.6.2.2).
+fn metered(
+    job: &Job<'_>,
+    program: &Program,
+    standard: &Standard,
+    glyphs: &[Option<u32>],
+) -> Result<Vec<Option<Fixed>>, PdfError> {
+    // About as many look-ups as names.
+    looked_up(job)?;
+    looked_up(job)?;
+    let mut named: Vec<(u32, u16)> = standard
+        .widths
+        .iter()
+        .filter_map(|&(name, width)| Some((program.named(name)?, width)))
+        .collect();
+    named.sort_unstable();
+    named.dedup();
+    Ok(glyphs
+        .iter()
+        .map(|glyph| {
+            let wanted = (*glyph)?;
+            let at = named.partition_point(|entry| entry.0 < wanted);
+            match *named.get(at..)? {
+                [(found, width), ref rest @ ..]
+                    if found == wanted && rest.first().is_none_or(|next| next.0 != wanted) =>
+                {
+                    Some(Fixed::from_i64(i64::from(width)))
+                }
+                _ => None,
+            }
+        })
+        .collect())
+}
+
+/// The `MissingWidth` of the descriptor of `owner`, 0 without one (9.8.1).
+fn missing(job: &Job<'_>, owner: &Object) -> Result<Fixed, PdfError> {
+    let descriptor = data::entry(job, owner, b"FontDescriptor")?;
+    let found = data::entry(job, descriptor.value(), b"MissingWidth")?;
+    Ok(Fixed::from_object(found.value()).unwrap_or_default())
+}
+
 /// The most bytes fonts may hold.
 fn most(job: &Job<'_>) -> u64 {
     job.objects.decoded_limit().min(HELD)
@@ -1215,14 +1289,9 @@ fn simple(
 ) -> Result<Option<Rc<Embedded>>, PdfError> {
     let job = run.job;
     let descriptor = data::entry(job, owner, b"FontDescriptor")?;
-    let missing = data::entry(job, descriptor.value(), b"MissingWidth")?;
-    let fallback = Fixed::from_object(missing.value()).unwrap_or_default();
-    if let Some(found) = widths(job, owner, fallback)? {
-        tables.measured = true;
-        tables.widths = found;
-    } else {
-        tables.widths = vec![fallback; 256];
-    }
+    let given = widths(job, owner, missing(job, owner)?)?;
+    tables.measured = given.is_some();
+    tables.advances(&given.unwrap_or_else(|| vec![None; 256]));
     let encoding = Encoding::read(job, owner)?;
     looked_up(job)?;
     tables.blanks = (0..=u8::MAX)
@@ -1234,32 +1303,34 @@ fn simple(
         })
         .collect();
     let listed = data::entry(job, owner, b"BaseFont")?;
-    let given = untagged(data::name(listed.value()).unwrap_or_default());
+    let name = untagged(data::name(listed.value()).unwrap_or_default());
     // Its scan of the metrics costs less than the `looked_up` before it; an embedded font needs
     // it only without `Widths`.
     let standard = if tables.embedded && tables.measured {
         None
     } else {
-        Standard::of(given)
+        Standard::of(name)
     };
-    if let Some(found) = standard.as_ref().filter(|_found| !tables.measured) {
-        tables.widths = (0..=u8::MAX)
-            .map(|code| {
-                let width = found
-                    .name(&encoding, code)
-                    .and_then(|name| found.width(name));
-                width.map_or(fallback, |units| Fixed::from_i64(i64::from(units)))
-            })
-            .collect();
-        tables.measured = true;
-    }
-    if !tables.measured && tables.embedded {
+    let metrics = standard.as_ref().filter(|_found| !tables.measured);
+    if metrics.is_none() && !tables.measured && tables.embedded {
         job.warn("9.6.2.1", "a font has no Widths")?;
     }
+    tables.measured |= standard.is_some();
     if !tables.embedded {
+        if let Some(found) = metrics {
+            let made: Vec<Option<Fixed>> = (0..=u8::MAX)
+                .map(|code| {
+                    let width = found
+                        .name(&encoding, code)
+                        .and_then(|named| found.width(named));
+                    width.map(|units| Fixed::from_i64(i64::from(units)))
+                })
+                .collect();
+            tables.advances(&made);
+        }
         return substituted(
             run,
-            (given, descriptor.value()),
+            (name, descriptor.value()),
             tables,
             &encoding,
             standard.as_ref(),
@@ -1289,6 +1360,10 @@ fn simple(
             }
         }
         tables.encoding = Some(encoding);
+    }
+    if let Some(found) = metrics {
+        let made = metered(job, &held.program, found, &tables.glyphs)?;
+        tables.advances(&made);
     }
     Ok(Some(held))
 }
@@ -1485,9 +1560,14 @@ fn unit(value: i32) -> Fixed {
     Fixed::from_bits(i64::from(value) << 16_u32)
 }
 
-/// Each code's width from `Widths` and `FirstChar`, `fallback` outside them; none without
-/// `Widths` or where they are malformed (9.6.2.1).
-fn widths(job: &Job<'_>, owner: &Object, fallback: Fixed) -> Result<Option<Vec<Fixed>>, PdfError> {
+/// Each code's width from `Widths` and `FirstChar`, `fallback` outside them, none where an entry
+/// is no number; none without `Widths` or an integral `FirstChar`, or where `Widths` is malformed
+/// (9.6.2.1).
+fn widths(
+    job: &Job<'_>,
+    owner: &Object,
+    fallback: Fixed,
+) -> Result<Option<Vec<Option<Fixed>>>, PdfError> {
     let message = "a font's Widths are malformed";
     let read = data::array(job, owner, b"Widths", usize::MAX);
     let Some(items) = job
@@ -1497,22 +1577,13 @@ fn widths(job: &Job<'_>, owner: &Object, fallback: Fixed) -> Result<Option<Vec<F
         return Ok(None);
     };
     let listed = data::entry(job, owner, b"FirstChar")?;
-    let first = match *listed.value() {
-        Object::Integer(value) => value,
-        Object::Null => 0,
-        Object::Array(_)
-        | Object::Boolean(_)
-        | Object::Dictionary(_)
-        | Object::Name(_)
-        | Object::Real(_)
-        | Object::Reference(_)
-        | Object::Stream(..)
-        | Object::String(_) => {
-            job.warn("9.6.2.1", "a font's FirstChar is not an integer")?;
-            0
-        }
+    let integral =
+        Fixed::from_object(listed.value()).filter(|value| Fixed::from_i64(value.floor()) == *value);
+    let Some(first) = integral.map(Fixed::floor) else {
+        job.warn("9.6.2.1", "a font's FirstChar is not an integer")?;
+        return Ok(None);
     };
-    let mut found = vec![fallback; 256];
+    let mut found = vec![Some(fallback); 256];
     let mut bad = false;
     for (index, item) in items.iter().enumerate() {
         job.spend(1)?;
@@ -1526,14 +1597,11 @@ fn widths(job: &Job<'_>, owner: &Object, fallback: Fixed) -> Result<Option<Vec<F
             }
             continue;
         };
-        match Fixed::from_object(item.value()) {
-            Some(width) => *slot = width,
-            None => bad = true,
-        }
+        *slot = Fixed::from_object(item.value());
+        bad |= slot.is_none();
     }
     if bad {
         job.warn("9.6.2.1", message)?;
-        return Ok(None);
     }
     Ok(Some(found))
 }

@@ -538,6 +538,7 @@ fn content(
         found
             .added
             .push((b"XObject", name, Object::Reference(shown)));
+        released.overlay(job, shown)?;
     }
     released.add(id, (&found, &replaced), &cx.drawn);
     if !found.added.is_empty() || !found.removed.is_empty() {
