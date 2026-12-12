@@ -10,7 +10,7 @@ use crate::render::data::object::copied;
 use crate::render::data::{Resolved, entry, items, name, wide};
 use crate::render::job::{self, Job, Pace};
 use crate::render::lent::Yielding;
-use crate::render::{allocate, function};
+use crate::render::{OPERATION, allocate};
 use crate::stream::{self, Opened};
 use crate::{ErrorCode, PdfError};
 
@@ -143,7 +143,7 @@ impl Chunks {
     /// Them as one, shared and counted while alive.
     pub(crate) fn joined(&self, job: &Job<'_>) -> Result<Rc<Bytes>, PdfError> {
         job.fits(wide(self.length))?;
-        let mut all = function::room(self.length)?;
+        let mut all = allocate::room(self.length, OPERATION)?;
         for part in &self.parts {
             all.extend_from_slice(part);
         }
@@ -279,7 +279,7 @@ fn gathered(
         .unwrap_or(usize::MAX)
         .saturating_add(spare)
         .saturating_add(1);
-    let mut bytes = function::room(spare)?;
+    let mut bytes = allocate::room(spare, OPERATION)?;
     bytes.resize(spare, 0);
     let mut scratch = vec![0; STEP];
     loop {
@@ -463,7 +463,7 @@ pub(crate) fn all(
             Ok(bytes)
         }
         Read::Measured(size) => {
-            let mut found = function::room(size)?;
+            let mut found = allocate::room(size, OPERATION)?;
             found.resize(size, 0);
             filled(job, again, found.get_mut(spare..).unwrap_or_default())?;
             Ok(found)
@@ -486,7 +486,7 @@ pub(crate) fn chunked(job: &Job<'_>, data: &mut dyn Pull, most: u64) -> Result<C
     let size = usize::try_from(GROWN).map_err(|_error| job.limit())?;
     loop {
         job.fits(held.saturating_add(GROWN))?;
-        let mut part = function::room(size)?;
+        let mut part = allocate::room(size, OPERATION)?;
         part.resize(size, 0);
         let count = pull::fill(data, &mut part)?;
         if count == 0 {

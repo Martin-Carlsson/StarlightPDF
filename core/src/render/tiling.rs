@@ -10,14 +10,13 @@ use crate::PdfError;
 use crate::overlay::Object;
 use crate::render::data::{self, Resolved};
 use crate::render::fixed::{Fixed, quotient, saturated};
-use crate::render::function::room;
 use crate::render::geometry::{Area, Matrix, Point};
 use crate::render::interpret::state::{Fill, Parent, State};
 use crate::render::interpret::{Caches, Content, Run, nested, paint};
 use crate::render::job;
 use crate::render::shading::Steps;
 use crate::render::surface::{Composite, Group, Paint, Sample, Shape, Surface};
-use crate::render::{blend, math};
+use crate::render::{OPERATION, allocate, blend, math};
 
 /// The bytes the cells take, and one cell at most.
 const CACHE: u64 = 0x10_0000;
@@ -299,7 +298,10 @@ fn drawn(run: &mut Run<'_, '_>, pattern: &Pattern, grid: &Grid) -> Result<Rc<Cel
     if !measuring {
         job.spend(bytes >> 3_u32)?;
         run.caches.tiles.make_room(bytes);
-        pixels = room(usize::try_from(count).map_err(|_error| job.limit())?)?;
+        pixels = allocate::room(
+            usize::try_from(count).map_err(|_error| job.limit())?,
+            OPERATION,
+        )?;
         rows = i32::try_from(job.area.height()).unwrap_or(rows).max(1_i32);
     }
     run.caches.tiles.pending = run.caches.tiles.pending.saturating_add(bytes);

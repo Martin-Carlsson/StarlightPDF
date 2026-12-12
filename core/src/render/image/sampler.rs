@@ -7,12 +7,12 @@ use alloc::collections::BTreeSet;
 
 use crate::PdfError;
 use crate::render::fixed::{self, Fixed};
-use crate::render::function::room;
 use crate::render::geometry::{Area, Matrix, Point};
 use crate::render::image::samples::Cell;
 use crate::render::job::Job;
 use crate::render::math;
 use crate::render::plane::Plane;
+use crate::render::{OPERATION, allocate};
 
 /// The fewest texels across counted a byte at a time.
 const BITS_AT_ONCE: u32 = 4;
@@ -467,7 +467,7 @@ impl Walks {
         let count = usize::try_from(high.saturating_sub(low)).map_err(|_error| job.limit())?;
         marks.clear();
         if count > marks.capacity() {
-            *marks = room(count)?;
+            *marks = allocate::room(count, OPERATION)?;
         }
         let (top, bottom) = self.vertical.texels(block);
         let (left, _) = self.horizontal.texels(low);
@@ -486,7 +486,7 @@ impl Walks {
         }
         sums.clear();
         if count > sums.capacity() {
-            *sums = room(count)?;
+            *sums = allocate::room(count, OPERATION)?;
         }
         sums.resize(count, Sum::default());
         for row in top..bottom {
@@ -536,7 +536,7 @@ impl Walks {
         let mut found = Self {
             direction,
             horizontal: Scale::new(first, placed.whole, width, direction),
-            lines: room(area.height())?,
+            lines: allocate::room(area.height(), OPERATION)?,
             vertical: Scale::new(second, placed.whole, height, direction),
             waiting: BTreeSet::new(),
         };

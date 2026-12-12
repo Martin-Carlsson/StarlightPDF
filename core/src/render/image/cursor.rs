@@ -7,14 +7,13 @@ use crate::objects::ObjectId;
 use crate::overlay::Object;
 use crate::pull::Pull;
 use crate::render::data::Resolved;
-use crate::render::function::room;
 use crate::render::geometry::Area;
 use crate::render::image::sampler::Walks;
 use crate::render::image::samples::Layout;
 use crate::render::image::{SCAN_ROWS, View, stages};
 use crate::render::job::{BAND_ROWS, Job};
 use crate::render::lent::Yielding;
-use crate::render::{OPERATION, codec, colour, data};
+use crate::render::{OPERATION, allocate, codec, colour, data};
 use crate::{PdfError, dct};
 
 /// The bytes the open decoders hold.
@@ -553,7 +552,7 @@ impl<'data> Cursor<'data> {
         }
         if self.row.is_empty() {
             job.spend(u64::try_from(self.layout.stride).unwrap_or(u64::MAX))?;
-            self.row = room(self.layout.stride)?;
+            self.row = allocate::room(self.layout.stride, OPERATION)?;
             self.row.resize(self.layout.stride, 0);
         }
         self.valid = self.rows.read(job, &self.layout, index, &mut self.row)?;
@@ -606,8 +605,8 @@ impl<'doc> Cursors<'doc> {
         job.spend(bytes >> 3_u32)?;
         let size = span.len().checked_mul(window.height());
         let count = size.ok_or_else(|| job.limit())?;
-        let mut data = room(count)?;
-        let mut valid = room(window.height())?;
+        let mut data = allocate::room(count, OPERATION)?;
+        let mut valid = allocate::room(window.height(), OPERATION)?;
         for row in window.top..window.bottom {
             from.seek(job, u32::try_from(row).unwrap_or(0))?;
             let source = from.row.get(span.clone());

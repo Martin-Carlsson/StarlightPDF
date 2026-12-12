@@ -11,9 +11,10 @@ use core::{mem, slice};
 use crate::overlay::Object;
 use crate::render::data::{self, Category, Resolved, Scope};
 use crate::render::fixed::{Fixed, quotient, saturated};
-use crate::render::function::{self, Function, VALUES, room};
+use crate::render::function::{self, Function, VALUES};
 use crate::render::job::Job;
 use crate::render::lent::Yielding;
+use crate::render::{OPERATION, allocate};
 use crate::{ErrorCode, PdfError, pull};
 use cache::Held;
 
@@ -331,9 +332,9 @@ impl Converter {
         let count = self.space.components();
         job.spend(u64::try_from(slots).unwrap_or(u64::MAX))?;
         let inputs = slots.saturating_mul(count);
-        let mut keys = room(inputs)?;
+        let mut keys = allocate::room(inputs, OPERATION)?;
         keys.resize(inputs, Fixed::default());
-        let mut colours = room(slots)?;
+        let mut colours = allocate::room(slots, OPERATION)?;
         colours.resize(slots, None);
         let old = mem::take(&mut self.colours).into_iter();
         for (given, colour) in self.keys.chunks_exact(count.max(1)).zip(old) {

@@ -7,8 +7,9 @@ use std::sync::OnceLock;
 use crate::PdfError;
 use crate::render::colour::{Convert, Intent, SPACE_SIZE, Spaces};
 use crate::render::fixed::{Fixed, quotient, saturated};
-use crate::render::function::{elementary, room};
+use crate::render::function::elementary;
 use crate::render::job::Job;
+use crate::render::{OPERATION, allocate};
 
 /// Work of a colour from L*a*b*: cubes and a matrix.
 pub(super) const LAB_WORK: u64 = 8;
@@ -151,7 +152,7 @@ impl Curve {
         job: &Job<'_>,
         value: &dyn Fn(Fixed) -> Fixed,
     ) -> Result<Self, PdfError> {
-        let mut samples = room(STEPS.saturating_add(1))?;
+        let mut samples = allocate::room(STEPS.saturating_add(1), OPERATION)?;
         job.spend(WORK.saturating_mul(u64::try_from(STEPS).unwrap_or(0)))?;
         samples
             .extend((0_i64..=4096_i64).map(|step| value(Fixed::from_bits(step << 20_u32)).unit()));
