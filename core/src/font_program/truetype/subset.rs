@@ -92,6 +92,10 @@ fn checksum(data: &[u8]) -> u32 {
 
 /// The glyphs to keep: those of `used`, glyph 0 and the components of those, `spend` taking
 /// the steps reading the components takes; none when one is broken.
+///
+/// # Errors
+///
+/// What `spend` fails with: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) once the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 fn closure(
     font: &Font,
     bytes: &[u8],
@@ -134,8 +138,14 @@ fn closure(
 }
 
 /// `glyf` and `loca` keeping the glyphs of `used`, glyph 0 and the components of those, the
-/// others empty, `spend` taking the steps finding the components takes; none when that empties
-/// none, a glyph is broken or the glyphs kept, which may share bytes, take more than `glyf`.
+/// others empty, `spend` taking the steps finding the components takes.
+///
+/// None when that empties none, a glyph is broken or the glyphs kept, which may share bytes, take
+/// more than `glyf`.
+///
+/// # Errors
+///
+/// What `spend` fails with: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) once the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 pub(crate) fn glyphs<'font>(
     font: &'font Font,
     bytes: &'font [u8],
@@ -160,8 +170,9 @@ pub(crate) fn glyphs<'font>(
 }
 
 /// Appends `glyf` keeping the glyphs `kept`, the others empty, to the first of `tables` and its
-/// `loca` to the second, where given; the bytes that `glyf` takes. None when a glyph is broken
-/// or those kept take more than `glyf`.
+/// `loca` to the second, where given; the bytes that `glyf` takes.
+///
+/// None when a glyph is broken or those kept take more than `glyf`.
 fn laid(
     font: &Font,
     bytes: &[u8],
@@ -245,6 +256,10 @@ fn record(data: &[u8], at: usize) -> Option<(u32, u16, usize)> {
 /// The sfnt `bytes` with the tables `made` makes in place of those of their tags, each table
 /// aligned and summed again, in one buffer `room` gives; none when it is broken or would take
 /// more than `bytes`.
+///
+/// # Errors
+///
+/// What `room` fails with: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the room, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 pub(crate) fn replaced(
     bytes: &[u8],
     made: &dyn Tables,

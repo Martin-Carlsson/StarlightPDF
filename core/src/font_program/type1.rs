@@ -70,6 +70,10 @@ impl Font {
     }
 
     /// Passes the outline of `glyph` to `out`.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Broken`] for a missing or damaged glyph or [`Fault::Limit`] past a limit, with the steps taken.
     pub(crate) fn outline(
         &self,
         bytes: &[u8],
@@ -84,6 +88,10 @@ impl Font {
 
     /// The program in `bytes`, which it decrypts in place; adds the work reading it took past its
     /// bytes to `spent`, though it fails: 16 a glyph and sorting names.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Broken`] without eexec or glyphs, [`Fault::Limit`] past [`MOST`] glyphs or subroutines.
     pub(crate) fn parse(bytes: &mut Vec<u8>, spent: &mut u64) -> Result<Self, Fault> {
         unframe(bytes);
         let mut scanner = Scanner { at: 0 };
@@ -232,6 +240,10 @@ struct Private {
 
 impl Private {
     /// Reads `lenIV`, `Subrs` and `CharStrings`, and decrypts each charstring in place.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Limit`] past [`MOST`] glyphs or subroutines.
     fn read(bytes: &mut [u8], scanner: &mut Scanner) -> Result<Self, Fault> {
         let mut private = Self {
             glyphs: Vec::new(),
@@ -268,6 +280,10 @@ impl Private {
     }
 
     /// Keeps the charstring `code` of the glyph `name` or the subroutine `index`.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Limit`] past [`MOST`] glyphs or subroutines.
     fn take(
         &mut self,
         bytes: &mut [u8],

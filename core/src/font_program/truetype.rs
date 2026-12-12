@@ -165,6 +165,10 @@ impl Font {
     }
 
     /// Passes the outline of `glyph` to `out`.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Broken`] for a damaged glyph or [`Fault::Limit`] past [`COMPONENTS`] components, [`DEPTH`] nested composites or [`POINTS`] points, with the steps taken.
     pub(crate) fn outline(
         &self,
         bytes: &[u8],
@@ -200,6 +204,10 @@ impl Font {
 
     /// The sfnt in `bytes`; adds the work reading it took past its bytes to `spent`: 16 a glyph
     /// of `glyf` and sorting names.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Broken`] for a damaged sfnt or one without glyphs.
     pub(crate) fn parse(bytes: &[u8], spent: &mut u64) -> Result<Self, Fault> {
         let tables = Tables::read(bytes).ok_or(Fault::Broken)?;
         let head = tables.head.and_then(|span| span.of(bytes));
@@ -378,6 +386,10 @@ struct Walk<'font> {
 
 impl<'font> Walk<'font> {
     /// Reads the component records of a composite, whose points follow `start`.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Broken`] for a damaged record or component, [`Fault::Limit`] past [`COMPONENTS`] components, [`DEPTH`] nested composites or [`POINTS`] points.
     fn composite(&mut self, data: &'font [u8], start: usize, depth: u32) -> Result<(), Fault> {
         let mut at = 10_usize;
         loop {
@@ -424,6 +436,10 @@ impl<'font> Walk<'font> {
     }
 
     /// Adds the points of `glyph`.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Broken`] for a missing or damaged glyph, [`Fault::Limit`] past [`COMPONENTS`] components, [`DEPTH`] nested composites or [`POINTS`] points.
     fn load(&mut self, glyph: u32, depth: u32) -> Result<(), Fault> {
         if depth > DEPTH {
             return Err(Fault::Limit);
@@ -442,6 +458,10 @@ impl<'font> Walk<'font> {
     }
 
     /// The offset that lays a component's point on one before it.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Broken`] for a point `which` names that is not there.
     fn matched(&self, start: usize, first: usize, which: [i64; 2]) -> Result<[i64; 2], Fault> {
         let [parent, child] = which.map(|value| usize::try_from(value).unwrap_or(usize::MAX));
         let before = self
@@ -458,6 +478,10 @@ impl<'font> Walk<'font> {
     }
 
     /// Reads a simple glyph of `contours`, whose points follow `start`.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Broken`] for a damaged glyph, [`Fault::Limit`] past [`POINTS`] points or contours.
     fn simple(&mut self, data: &'font [u8], contours: usize, start: usize) -> Result<(), Fault> {
         self.contours = self.contours.saturating_add(contours);
         if self.contours > POINTS {

@@ -380,6 +380,10 @@ fn indexed<'item>(
 
 /// The glyphs to keep: those of `used`, `.notdef` and the parts of the accented ones (TN 5177,
 /// Appendix C), `spend` taking the steps drawing them takes; none when one is broken.
+///
+/// # Errors
+///
+/// What `spend` fails with: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) once the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 fn kept(
     font: &Font,
     data: &[u8],
@@ -509,8 +513,9 @@ fn privates<'font>(font: &Font, data: &'font [u8], left: &mut usize) -> Option<P
 }
 
 /// The parts of the program `data` of `font` a rebuild moves, its charstrings those `kept`
-/// and the others only ending, font DICTs past [`FONTS`] dropped; none when those charstrings
-/// take more than `data` or it is broken.
+/// and the others only ending, font DICTs past [`FONTS`] dropped.
+///
+/// None when those charstrings take more than `data` or it is broken.
 fn read<'font>(font: &Font, data: &'font [u8], kept: &[bool]) -> Option<Layout<'font>> {
     let glyphs = usize::from(font.glyphs.count);
     let (names, after_names) = Index::read(data, usize::from(*data.get(2)?)).ok()?;
@@ -592,8 +597,13 @@ fn read<'font>(font: &Font, data: &'font [u8], kept: &[bool]) -> Option<Layout<'
 }
 
 /// The program of `font` in `bytes` keeping the charstrings of `used`, `.notdef` and the parts
-/// of accented ones, the others only ending, `spend` taking the steps finding the parts takes;
-/// none when that changes none, takes more than the source or it is broken.
+/// of accented ones, the others only ending, `spend` taking the steps finding the parts takes.
+///
+/// None when that changes none, takes more than the source or it is broken.
+///
+/// # Errors
+///
+/// What `spend` fails with: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) once the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 pub(crate) fn rebuilt<'font>(
     font: &'font Font,
     bytes: &'font [u8],

@@ -44,6 +44,10 @@ struct Dict {
 
 impl Dict {
     /// The DICT in `data` (TN 5176, 4), taken from what is `left` of the limit.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Limit`] past the bytes `left`, [`Fault::Broken`] for a damaged DICT.
     fn read(data: &[u8], left: &mut usize) -> Result<Self, Fault> {
         *left = left.checked_sub(data.len()).ok_or(Fault::Limit)?;
         let mut dict = Self::default();
@@ -166,6 +170,10 @@ impl Font {
     }
 
     /// Passes the outline of `glyph` to `out`.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Broken`] for a missing or damaged glyph or [`Fault::Limit`] past a limit, with the steps taken.
     pub(crate) fn outline(
         &self,
         bytes: &[u8],
@@ -187,6 +195,10 @@ impl Font {
 
     /// The font in `span` of `bytes`; adds the work reading it took past its bytes to `spent`,
     /// though it fails: DICT bytes, 16 a glyph and sorting names.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Broken`] for a damaged font, [`Fault::Limit`] past [`DICTS`] bytes of DICTs.
     pub(crate) fn parse(bytes: &[u8], span: Span, spent: &mut u64) -> Result<Self, Fault> {
         let mut left = DICTS;
         let parsed = Self::read(bytes, span, &mut left, spent);
@@ -196,6 +208,10 @@ impl Font {
     }
 
     /// [`Self::parse`], DICT bytes taken from `left`.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Broken`] for a damaged font, [`Fault::Limit`] past the DICT bytes `left`.
     fn read(bytes: &[u8], span: Span, left: &mut usize, spent: &mut u64) -> Result<Self, Fault> {
         let data = span
             .of(bytes)
@@ -295,6 +311,10 @@ impl Index {
     }
 
     /// The INDEX at `at` and the position past it.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Broken`] for a damaged INDEX.
     fn read(data: &[u8], at: usize) -> Result<(Self, usize), Fault> {
         let count = short(data, at).ok_or(Fault::Broken)?;
         let offsets = at.saturating_add(3);
@@ -464,6 +484,10 @@ fn find(charset: &[[u16; 2]], id: u16) -> Option<u16> {
 }
 
 /// What each font DICT gives its glyphs.
+///
+/// # Errors
+///
+/// [`Fault::Broken`] for a damaged DICT or INDEX, [`Fault::Limit`] past the DICT bytes `left`.
 fn groups(data: &[u8], top: &Dict, left: &mut usize) -> Result<Vec<Group>, Fault> {
     let Some(at) = top.fonts.filter(|_at| top.keyed) else {
         let (routines, subrs) = routines(data, top, left)?;
@@ -600,6 +624,10 @@ fn product(first: [i64; 6], after: [i64; 6]) -> [i64; 6] {
 }
 
 /// The local subroutines of `dict` and where they start, when its Private DICT gives them.
+///
+/// # Errors
+///
+/// [`Fault::Broken`] for a damaged Private DICT or INDEX, [`Fault::Limit`] past the DICT bytes `left`.
 fn routines(data: &[u8], dict: &Dict, left: &mut usize) -> Result<Routines, Fault> {
     let Some([length, at]) = private(dict) else {
         return Ok((Index::default(), None));
@@ -645,6 +673,10 @@ fn selected(data: &[u8], at: usize, glyph: u32) -> Option<usize> {
 
 /// Passes `each` every entry of the DICT `data`: its operator, an escaped one from `0x0C00`, its
 /// operands as written and the values of the first [`OPERANDS`] (TN 5176, 4).
+///
+/// # Errors
+///
+/// [`Fault::Broken`] for a cut operator or a damaged operand.
 fn walk<'data, F>(data: &'data [u8], mut each: F) -> Result<(), Fault>
 where
     F: FnMut(u16, &'data [u8], &[i64]),

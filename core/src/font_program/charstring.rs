@@ -87,6 +87,10 @@ struct Machine<'code, 'out> {
 
 impl<'code> Machine<'code, '_> {
     /// An arithmetic, storage or conditional operator of Type 2.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Broken`] for too few operands, a full stack, an index out of range or an unknown operator.
     fn arithmetic(&mut self, operator: u8) -> Result<(), Fault> {
         let last = self.take()?;
         let result = match operator {
@@ -116,6 +120,10 @@ impl<'code> Machine<'code, '_> {
     }
 
     /// An operator of two operands or more, the last of them `last`.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Broken`] for too few operands, an index out of range or an unknown operator.
     fn combine(&mut self, operator: u8, last: i64) -> Result<(), Fault> {
         let other = self.take()?;
         let result = match operator {
@@ -146,6 +154,10 @@ impl<'code> Machine<'code, '_> {
     }
 
     /// The operand `index` places below the top.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Broken`] for `index` past the operands.
     fn copied(&self, index: i64) -> Result<i64, Fault> {
         // A negative one copies the top.
         let below = usize::try_from(whole(index)).unwrap_or(0);
@@ -158,6 +170,10 @@ impl<'code> Machine<'code, '_> {
     }
 
     /// A curve to the absolute `points`.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Limit`] past [`POINTS`] points.
     fn curve(&mut self, points: [[i64; 2]; 3]) -> Result<(), Fault> {
         self.pass(3)?;
         self.out.curve(points.map(|point| point.map(coordinate)));
@@ -167,6 +183,10 @@ impl<'code> Machine<'code, '_> {
     }
 
     /// A curve of relative `steps`.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Limit`] past [`POINTS`] points.
     fn curved(&mut self, steps: [i64; 6]) -> Result<(), Fault> {
         let [x1, y1, x2, y2, x3, y3] = steps;
         let first = moved(self.point, [x1, y1]);
@@ -175,6 +195,10 @@ impl<'code> Machine<'code, '_> {
     }
 
     /// `hvcurveto` and `vhcurveto`.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Limit`] past [`POINTS`] points.
     fn curves_alternating(&mut self, operands: &[i64], starts_across: bool) -> Result<(), Fault> {
         let (groups, rest) = operands.as_chunks::<4>();
         let mut across = starts_across;
@@ -193,6 +217,10 @@ impl<'code> Machine<'code, '_> {
     }
 
     /// `hhcurveto` and `vvcurveto`.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Limit`] past [`POINTS`] points.
     fn curves_parallel(&mut self, operands: &[i64], across: bool) -> Result<(), Fault> {
         let odd = operands.len() & 1;
         let mut extra = operands
@@ -213,6 +241,10 @@ impl<'code> Machine<'code, '_> {
     }
 
     /// A drawing or moving operator, common to both.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Broken`] for too few operands or an unknown operator, [`Fault::Limit`] past [`POINTS`] points.
     fn draw(&mut self, operator: u8, operands: &[i64]) -> Result<(), Fault> {
         match operator {
             4 => self.step([0, top(operands)?]),
@@ -259,6 +291,10 @@ impl<'code> Machine<'code, '_> {
     }
 
     /// Runs a drawing operator on the operands and clears them.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Broken`] for too few operands or an unknown operator, [`Fault::Limit`] past [`POINTS`] points.
     fn drawn(&mut self, operator: u8) -> Result<Flow<'code>, Fault> {
         let mut operands = mem::take(&mut self.stack);
         let done = self.draw(operator, &operands);
@@ -268,6 +304,10 @@ impl<'code> Machine<'code, '_> {
     }
 
     /// The four flexes of Type 2.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Broken`] for too few operands or an unknown operator, [`Fault::Limit`] past [`POINTS`] points.
     fn flexes(&mut self, operator: u8) -> Result<(), Fault> {
         let args = &self.stack;
         let halves = match operator {
@@ -312,6 +352,10 @@ impl<'code> Machine<'code, '_> {
     }
 
     /// Runs the glyph of `code`, with an accented one's two parts.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Broken`] for a damaged charstring, a missing part or an accented part, [`Fault::Limit`] past [`STEPS`] steps, [`DEPTH`] nested subroutines or [`POINTS`] points.
     fn glyph(&mut self, code: &'code [u8]) -> Result<(), Fault> {
         let Some(pieces) = self.run(code, [0; 2])? else {
             return Ok(());
@@ -327,6 +371,10 @@ impl<'code> Machine<'code, '_> {
     }
 
     /// A line of `delta`.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Limit`] past [`POINTS`] points.
     fn line(&mut self, delta: [i64; 2]) -> Result<(), Fault> {
         self.pass(1)?;
         self.point = moved(self.point, delta);
@@ -335,6 +383,10 @@ impl<'code> Machine<'code, '_> {
     }
 
     /// A number, whose first byte is `first`; returns the bytes after it.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Broken`] for a cut number or a full stack.
     fn number(&mut self, first: u8, tail: &'code [u8]) -> Result<&'code [u8], Fault> {
         let (value, rest) = if first == 255 {
             let (read, rest) = tail.split_at_checked(4).ok_or(Fault::Broken)?;
@@ -352,6 +404,10 @@ impl<'code> Machine<'code, '_> {
     }
 
     /// An operator of Type 1.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Broken`] for too few operands, a missing subroutine or an unknown operator, [`Fault::Limit`] past [`POINTS`] points.
     fn operator_one(&mut self, operator: u8) -> Result<Flow<'code>, Fault> {
         match operator {
             1 | 3 => self.stack.clear(),
@@ -370,6 +426,10 @@ impl<'code> Machine<'code, '_> {
     }
 
     /// An escaped operator of Type 1.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Broken`] for too few operands or results, a misused flex, a code out of range or an unknown operator, [`Fault::Limit`] past [`POINTS`] points.
     fn operator_one_escaped(&mut self, operator: u8) -> Result<Flow<'code>, Fault> {
         match operator {
             0..=2 => self.stack.clear(),
@@ -402,6 +462,10 @@ impl<'code> Machine<'code, '_> {
     }
 
     /// An operator of Type 2; a leading width needs no care, as each takes what is last.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Broken`] for too few operands, a missing subroutine, a code out of range or an unknown operator, [`Fault::Limit`] past [`POINTS`] points.
     fn operator_two(&mut self, operator: u8) -> Result<Flow<'code>, Fault> {
         match operator {
             1 | 3 | 18 | 23 => self.stem(),
@@ -427,6 +491,10 @@ impl<'code> Machine<'code, '_> {
     }
 
     /// An escaped operator of Type 2.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Broken`] for too few operands, a full stack, an index out of range or an unknown operator, [`Fault::Limit`] past [`POINTS`] points.
     fn operator_two_escaped(&mut self, operator: u8) -> Result<Flow<'code>, Fault> {
         match operator {
             // dotsection, which hints.
@@ -439,6 +507,10 @@ impl<'code> Machine<'code, '_> {
     }
 
     /// `callothersubr`: flex, hint replacement, or the arguments back.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Broken`] for too few operands or a misused flex, [`Fault::Limit`] past [`POINTS`] points.
     fn other_routine(&mut self) -> Result<(), Fault> {
         let which = whole(self.take()?);
         let count = usize::try_from(whole(self.take()?)).map_err(|_error| Fault::Broken)?;
@@ -474,6 +546,10 @@ impl<'code> Machine<'code, '_> {
     }
 
     /// Counts `count` points to come and opens the subpath.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Limit`] past [`POINTS`] points.
     fn pass(&mut self, count: u32) -> Result<(), Fault> {
         self.points = self
             .points
@@ -490,6 +566,10 @@ impl<'code> Machine<'code, '_> {
     }
 
     /// Holds an operand.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Broken`] once [`STACK`] operands are held.
     fn push(&mut self, value: i64) -> Result<(), Fault> {
         if self.stack.len() >= STACK {
             return Err(Fault::Broken);
@@ -499,6 +579,10 @@ impl<'code> Machine<'code, '_> {
     }
 
     /// `roll` by `shift`.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Broken`] for too few operands or a negative count.
     fn roll(&mut self, shift: i64) -> Result<(), Fault> {
         let count = usize::try_from(whole(self.take()?)).map_err(|_error| Fault::Broken)?;
         let from = self.stack.len().checked_sub(count).ok_or(Fault::Broken)?;
@@ -514,6 +598,10 @@ impl<'code> Machine<'code, '_> {
     }
 
     /// `callsubr` and `callgsubr`.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Broken`] without an operand or for a missing subroutine.
     fn routine(&mut self, global: bool) -> Result<Flow<'code>, Fault> {
         let index = whole(self.take()?);
         let source: &'code dyn Source = self.source;
@@ -524,6 +612,10 @@ impl<'code> Machine<'code, '_> {
     }
 
     /// Runs the character `code` with its origin at `origin`.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Broken`] for a damaged charstring, [`Fault::Limit`] past [`STEPS`] steps, [`DEPTH`] nested subroutines or [`POINTS`] points.
     fn run(&mut self, code: &'code [u8], origin: [i64; 2]) -> Result<Option<Accented>, Fault> {
         self.bearing = [0; 2];
         self.flex = None;
@@ -609,12 +701,20 @@ impl<'code> Machine<'code, '_> {
     }
 
     /// The transient value at `index`.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Broken`] for `index` out of range.
     fn stored(&self, index: i64) -> Result<i64, Fault> {
         let place = usize::try_from(whole(index)).map_err(|_error| Fault::Broken)?;
         self.transient.get(place).copied().ok_or(Fault::Broken)
     }
 
     /// The last operand.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Broken`] without an operand.
     fn take(&mut self) -> Result<i64, Fault> {
         self.stack.pop().ok_or(Fault::Broken)
     }
@@ -630,6 +730,10 @@ pub(crate) trait Source {
 }
 
 /// The end of an accented character of the codes `base` and `accent`.
+///
+/// # Errors
+///
+/// [`Fault::Broken`] for a code out of range.
 fn accented<'code>(base: i64, accent: i64, offset: [i64; 2]) -> Result<Flow<'code>, Fault> {
     let code = |value: i64| u8::try_from(whole(value)).map_err(|_error| Fault::Broken);
     Ok(Flow::End(Some(Accented {
@@ -646,6 +750,10 @@ fn divided(dividend: i64, divisor: i64) -> i64 {
 
 /// Passes the glyph of the charstring `code` to `out`; returns the steps it took, after an error
 /// beside it.
+///
+/// # Errors
+///
+/// [`Fault::Broken`] for a damaged charstring or [`Fault::Limit`] past a limit, with the steps taken.
 pub(crate) fn draw(
     dialect: Dialect,
     source: &dyn Source,
@@ -685,6 +793,10 @@ const fn moved(point: [i64; 2], delta: [i64; 2]) -> [i64; 2] {
 }
 
 /// The last two operands.
+///
+/// # Errors
+///
+/// [`Fault::Broken`] for fewer than two operands.
 fn pair(operands: &[i64]) -> Result<[i64; 2], Fault> {
     operands.last_chunk().copied().ok_or(Fault::Broken)
 }
@@ -696,6 +808,10 @@ fn root(value: i64) -> i64 {
 }
 
 /// The last operand of `operands`.
+///
+/// # Errors
+///
+/// [`Fault::Broken`] without an operand.
 fn top(operands: &[i64]) -> Result<i64, Fault> {
     operands.last().copied().ok_or(Fault::Broken)
 }
