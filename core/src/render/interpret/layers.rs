@@ -80,6 +80,10 @@ pub(crate) struct Marked {
 }
 
 /// Whether the `OC` of `owner` lets it show (8.11.3.3).
+///
+/// # Errors
+///
+/// As [`visible`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 pub(crate) fn allows(run: &mut Run<'_, '_>, owner: &Object) -> Result<bool, PdfError> {
     let member = data::entry(run.job, owner, b"OC")?;
     if matches!(*member.value(), Object::Null) {
@@ -89,6 +93,10 @@ pub(crate) fn allows(run: &mut Run<'_, '_>, owner: &Object) -> Result<bool, PdfE
 }
 
 /// The document's default configuration.
+///
+/// # Errors
+///
+/// Those of reading it: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn configuration(job: &Job<'_>) -> Result<Configuration, PdfError> {
     let properties = if job.overlay.is_changed() {
         let trailer = Object::Dictionary(job.overlay.trailer(job.objects)?);
@@ -122,6 +130,10 @@ fn configuration(job: &Job<'_>) -> Result<Configuration, PdfError> {
 }
 
 /// The value of the visibility expression `given`, `depth` more levels allowed (8.11.2.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) under strict, else [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) past `depth` levels or [`PARTS`] parts, [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged expression, else those of reading it: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn expressed(
     job: &Job<'_>,
     configuration: &Configuration,
@@ -170,6 +182,10 @@ fn expressed(
 }
 
 /// Whether the group `found` is visible.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for other than a dictionary, else as [`intents`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn group(job: &Job<'_>, configuration: &Configuration, found: &Resolved) -> Result<bool, PdfError> {
     if !matches!(*found.value(), Object::Dictionary(_)) {
         return Err(job.objects.malformed());
@@ -200,6 +216,10 @@ fn group(job: &Job<'_>, configuration: &Configuration, found: &Resolved) -> Resu
 
 /// The `Intent` of `owner`, `View` by default; names past [`NAME`] bytes, which no intent has,
 /// are left out, and those kept are checked beside all that is held.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for an `Intent` neither name nor array, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if they do not fit, else those of reading them: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn intents(job: &Job<'_>, owner: &Object) -> Result<Vec<Vec<u8>>, PdfError> {
     let listed = data::entry(job, owner, b"Intent")?;
     if matches!(*listed.value(), Object::Null) {
@@ -228,6 +248,10 @@ fn intents(job: &Job<'_>, owner: &Object) -> Result<Vec<Vec<u8>>, PdfError> {
 }
 
 /// Runs a marked-content operator (8.11.3.2, 14.6).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for optional content neither named nor a dictionary, else as [`data::named`] and [`visible`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 pub(crate) fn marked(
     run: &mut Run<'_, '_>,
     levels: &mut Marked,
@@ -269,6 +293,10 @@ pub(crate) fn marked(
 }
 
 /// Whether the membership dictionary `owner` lets content show (8.11.2.2).
+///
+/// # Errors
+///
+/// As [`expressed`] and [`group`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn member(job: &Job<'_>, configuration: &Configuration, owner: &Object) -> Result<bool, PdfError> {
     let expression = data::stored(owner, b"VE");
     if !matches!(expression, Object::Null) {
@@ -312,6 +340,10 @@ fn member(job: &Job<'_>, configuration: &Configuration, owner: &Object) -> Resul
 }
 
 /// The object numbers of the groups the array `key` of `owner` lists.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for other than an array, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if they do not fit, else those of reading them: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn numbered(job: &Job<'_>, owner: &Object, key: &[u8]) -> Result<BTreeSet<u32>, PdfError> {
     let mut numbers = BTreeSet::new();
     let listed = data::entry(job, owner, key)?;
@@ -333,6 +365,10 @@ fn numbered(job: &Job<'_>, owner: &Object, key: &[u8]) -> Result<BTreeSet<u32>, 
 
 /// The states that the usage applications of `configured`'s `AS` for printing set: each group
 /// listed whose `Usage` gives a `PrintState` where `Category` names `Print` (8.11.4.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if they do not fit, else those of reading them: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn printed(job: &Job<'_>, configured: &Object) -> Result<BTreeMap<u32, bool>, PdfError> {
     let mut states = BTreeMap::new();
     let listed = data::entry(job, configured, b"AS")?;
@@ -379,6 +415,10 @@ fn printed(job: &Job<'_>, configured: &Object) -> Result<BTreeMap<u32, bool>, Pd
 }
 
 /// Whether `membership`, a group or a membership dictionary, is visible by default (8.11.4).
+///
+/// # Errors
+///
+/// As [`member`] and [`group`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 pub(crate) fn visible(run: &mut Run<'_, '_>, membership: &Resolved) -> Result<bool, PdfError> {
     let job = run.job;
     let number = membership.id().map(|id| id.number);

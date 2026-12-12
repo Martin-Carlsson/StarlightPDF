@@ -195,6 +195,10 @@ pub(crate) struct Tint {
 }
 
 /// Sets the parameters of the `ExtGState` dictionary `found`, each alone (8.4.5).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for other than a dictionary, or under strict for a damaged parameter, else as [`parameter`]: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 pub(crate) fn applied(run: &mut Run<'_, '_>, found: &Resolved) -> Result<(), PdfError> {
     let job = run.job;
     let source = found.id();
@@ -210,6 +214,10 @@ pub(crate) fn applied(run: &mut Run<'_, '_>, found: &Resolved) -> Result<(), Pdf
 }
 
 /// The line cap `value` (8.4.3.3).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for other than 0, 1 or 2.
 fn cap(job: &Job<'_>, value: &Object) -> Result<Cap, PdfError> {
     match Fixed::from_object(value).map(Fixed::floor) {
         Some(0) => Ok(Cap::Butt),
@@ -220,6 +228,10 @@ fn cap(job: &Job<'_>, value: &Object) -> Result<Cap, PdfError> {
 }
 
 /// Sets the dashes `dashes` from `phase` (8.4.3.6).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for other than an array of numbers and a number, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) under strict, else [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) past [`job::DASHES`] lengths.
 fn dash(run: &mut Run<'_, '_>, dashes: &Object, phase: &Object) -> Result<(), PdfError> {
     let malformed = || run.job.objects.malformed();
     let items = data::items(dashes).ok_or_else(malformed)?;
@@ -248,6 +260,10 @@ pub(crate) const fn intent(name: &[u8]) -> Intent {
 }
 
 /// The line join `value` (8.4.3.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for other than 0, 1 or 2.
 fn join(job: &Job<'_>, value: &Object) -> Result<Join, PdfError> {
     match Fixed::from_object(value).map(Fixed::floor) {
         Some(0) => Ok(Join::Miter),
@@ -266,6 +282,10 @@ pub(crate) fn mode(value: &Object) -> blend::Mode {
 }
 
 /// Runs an operator of the graphics or text state.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for wrong operands, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) under strict, else [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) past the saved states allowed, else those of reading and setting what the operator names: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 pub(crate) fn operator(
     run: &mut Run<'_, '_>,
     saved: &mut Vec<State>,
@@ -308,6 +328,10 @@ pub(crate) fn operator(
 }
 
 /// The two items of the array `value`.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for other than an array of two, else as [`data::resolve`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn pair(job: &Job<'_>, value: &Object) -> Result<(Resolved, Resolved), PdfError> {
     let items = data::items(value).ok_or_else(|| job.objects.malformed())?;
     let (Some(first), Some(second)) = (items.first(), items.get(1)) else {
@@ -317,6 +341,10 @@ fn pair(job: &Job<'_>, value: &Object) -> Result<(Resolved, Resolved), PdfError>
 }
 
 /// Sets the parameter `key` of the dictionary `source` to `listed` (8.4.5).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged value, else those of reading and setting it: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 pub(crate) fn parameter(
     run: &mut Run<'_, '_>,
     source: Option<ObjectId>,
@@ -388,6 +416,10 @@ pub(crate) fn parameter(
 }
 
 /// Sets the parameters of the `ExtGState` resource `key`, each alone (8.4.5).
+///
+/// # Errors
+///
+/// As [`data::named`] and [`applied`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn set(run: &mut Run<'_, '_>, key: &[u8]) -> Result<(), PdfError> {
     let job = run.job;
     let Some(found) = data::named(job, &run.scope, Category::ExtGState, key)? else {
@@ -397,6 +429,10 @@ fn set(run: &mut Run<'_, '_>, key: &[u8]) -> Result<(), PdfError> {
 }
 
 /// Sets the soft mask `value` from `source`; the one the state has from there is kept.
+///
+/// # Errors
+///
+/// As [`mask::set`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn soft(run: &mut Run<'_, '_>, source: Option<ObjectId>, value: &Resolved) -> Result<(), PdfError> {
     let origin = source.map(|id| (id, run.state.matrix.terms));
     if run.state.soft.is_some() && origin.is_some() && origin == run.state.soft_source {
@@ -409,6 +445,10 @@ fn soft(run: &mut Run<'_, '_>, source: Option<ObjectId>, value: &Resolved) -> Re
 }
 
 /// Runs an operator of the text state (9.3).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for wrong operands, else as [`data::named`] and [`text::set_font`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn text_state(run: &mut Run<'_, '_>, name: &[u8], operands: &[Object]) -> Result<(), PdfError> {
     let job = run.job;
     let number = || numbers::<1>(job, operands).map(|[value]| value);

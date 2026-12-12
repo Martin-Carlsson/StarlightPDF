@@ -13,6 +13,10 @@ use crate::render::surface::{Clip, Soft, Surface};
 use crate::render::{blend, colour};
 
 /// The colour `BC` gives the backdrop, in the colour space of `group`; `None`: black.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a colour that is not numbers, else as [`data::array`] and [`colour::resolve`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 pub(crate) fn backdrop(
     run: &mut Run<'_, '_>,
     owner: &Object,
@@ -38,6 +42,10 @@ pub(crate) fn backdrop(
 }
 
 /// The soft mask `value` sets: its group drawn now, under the current matrix, in either pass.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged soft mask, else those of reading and drawing its group: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 pub(crate) fn set(run: &mut Run<'_, '_>, value: &Resolved) -> Result<Option<Soft>, PdfError> {
     let job = run.job;
     let owner = value.value();
@@ -107,6 +115,10 @@ pub(crate) fn set(run: &mut Run<'_, '_>, value: &Resolved) -> Result<Option<Soft
 }
 
 /// The `TR` of `owner` as a table; `None`: identity.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a function of other than one input and one output, else as [`Function::read`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn transfer(job: &Job<'_>, owner: &Object) -> Result<Option<Box<[u8; 256]>>, PdfError> {
     let value = data::entry(job, owner, b"TR")?;
     let identity = matches!(value.value(), Object::Name(name) if name == b"Identity");

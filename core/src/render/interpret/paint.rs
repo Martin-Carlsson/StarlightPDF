@@ -51,6 +51,10 @@ pub(crate) enum Which {
 }
 
 /// Runs a colour operator (8.6.8).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a wrong operand or a damaged space, else those of reading and converting it: [`ErrorCode::LimitExceeded`], [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
 pub(crate) fn color(
     run: &mut Run<'_, '_>,
     name: &[u8],
@@ -90,6 +94,10 @@ pub(crate) fn color(
 }
 
 /// The values `operands` give in `space`.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for an operand that is no number, or too few, else as [`Job::warn`]: [`ErrorCode::LimitExceeded`] when the work runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn components(
     job: &Job<'_>,
     space: &colour::Space,
@@ -124,6 +132,10 @@ pub(crate) fn composite(run: &Run<'_, '_>, which: Which) -> Composite {
 }
 
 /// Ends the group begun last, after `result`, unless that ends the render.
+///
+/// # Errors
+///
+/// `result`'s error, else as [`Surface::end`](crate::render::surface::Surface::end): [`ErrorCode::LimitExceeded`] if its size overflows or the work runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::BudgetExceeded`] when memory runs out.
 pub(crate) fn ended(
     run: &mut Run<'_, '_>,
     result: Result<(), PdfError>,
@@ -139,6 +151,10 @@ pub(crate) fn ended(
 }
 
 /// Paints `shape` with what `which` paints: the one place where a colour becomes paint.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] under strict for a pattern that cannot be used, else those of painting: [`ErrorCode::LimitExceeded`], [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
 pub(crate) fn fill(run: &mut Run<'_, '_>, shape: Shape<'_>, which: Which) -> Result<(), PdfError> {
     let job = run.job;
     let unseen = || shape.area.intersect(run.state.clip.area).is_empty();
@@ -168,6 +184,10 @@ pub(crate) fn fill(run: &mut Run<'_, '_>, shape: Shape<'_>, which: Which) -> Res
 
 /// Fills as `rule` says, then strokes, both at once as a knockout group where transparency
 /// shows it (11.7.4.4); what was filled, by which rule.
+///
+/// # Errors
+///
+/// As [`fill`] and [`Path::stroke`]: [`ErrorCode::Malformed`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
 fn marks(
     run: &mut Run<'_, '_>,
     path: &Path,
@@ -231,6 +251,10 @@ fn marks(
 }
 
 /// Runs a path-painting operator, then the pending clip (8.5.3, 8.5.4).
+///
+/// # Errors
+///
+/// As [`marks`]: [`ErrorCode::Malformed`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
 pub(crate) fn painted(
     run: &mut Run<'_, '_>,
     drawing: &mut Drawing,
@@ -284,6 +308,10 @@ pub(crate) fn painted(
 }
 
 /// Runs a path construction or clipping operator (8.5.2, 8.5.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for operands that are not numbers, else as [`Path`]: [`ErrorCode::LimitExceeded`] if its size overflows or the work runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::BudgetExceeded`] when memory runs out.
 pub(crate) fn path(
     run: &Run<'_, '_>,
     drawing: &mut Drawing,
@@ -368,6 +396,10 @@ pub(crate) fn path(
 }
 
 /// Paints `shape` with the pattern `found`, as `which` paints (8.7).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for an unknown `PatternType`, else those of reading and painting it: [`ErrorCode::Malformed`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
 fn patterned(
     run: &mut Run<'_, '_>,
     found: &Patterned,
@@ -413,6 +445,10 @@ fn put(run: &mut Run<'_, '_>, which: Which, paint: Fill, space: Selected) {
 }
 
 /// What `sc` or `scn` with `operands` selects in the space `current`.
+///
+/// # Errors
+///
+/// As [`repatterned`], [`components`] and [`tinted`]: [`ErrorCode::Malformed`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
 fn recolored(
     run: &mut Run<'_, '_>,
     current: Selected,
@@ -430,6 +466,10 @@ fn recolored(
 }
 
 /// What `scn` with `operands` selects in `Pattern` over the space of `below` (8.6.6.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a wrong operand, else as [`data::named`] and [`shade`]: [`ErrorCode::Malformed`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
 fn repatterned(
     run: &Run<'_, '_>,
     below: Option<Rc<Tint>>,
@@ -469,6 +509,10 @@ fn repatterned(
 
 /// Converts both colours again: content began, whose resources give the initial `DeviceGray`
 /// (8.6.5.6), or the intent changed (8.6.5.8).
+///
+/// # Errors
+///
+/// As [`retinted`]: [`ErrorCode::Malformed`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
 pub(crate) fn retint(run: &mut Run<'_, '_>) -> Result<(), PdfError> {
     if run.locked_color {
         return Ok(());
@@ -481,6 +525,10 @@ pub(crate) fn retint(run: &mut Run<'_, '_>) -> Result<(), PdfError> {
 }
 
 /// What paints `paint`, selected as `space`, now.
+///
+/// # Errors
+///
+/// As [`colour::device`] and [`shade`]: [`ErrorCode::Malformed`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
 fn retinted(run: &mut Run<'_, '_>, paint: Fill, space: Selected) -> Result<Fill, PdfError> {
     let job = run.job;
     match space {
@@ -509,6 +557,10 @@ fn retinted(run: &mut Run<'_, '_>, paint: Fill, space: Selected) -> Result<Fill,
 }
 
 /// The space `key` that `cs` selects and its initial colour.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged space, else those of reading and converting it: [`ErrorCode::Malformed`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
 fn selected(run: &mut Run<'_, '_>, key: &[u8]) -> Result<(Fill, Selected), PdfError> {
     let job = run.job;
     let direct = matches!(
@@ -548,6 +600,10 @@ fn selected(run: &mut Run<'_, '_>, key: &[u8]) -> Result<(Fill, Selected), PdfEr
 }
 
 /// `tint` converted; none where it marks nothing (8.6.6.4).
+///
+/// # Errors
+///
+/// As [`colour::Space::rgb`]: [`ErrorCode::Malformed`] for too few values, or under strict when a tint transformation fails, [`ErrorCode::LimitExceeded`] when the work runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn shade(run: &Run<'_, '_>, tint: &Tint) -> Result<Option<[u16; 3]>, PdfError> {
     if !tint.space.marks() {
         return Ok(None);
@@ -558,6 +614,10 @@ fn shade(run: &Run<'_, '_>, tint: &Tint) -> Result<Option<[u16; 3]>, PdfError> {
 }
 
 /// What `tint` paints, and it selected.
+///
+/// # Errors
+///
+/// As [`shade`]: [`ErrorCode::Malformed`] for too few values, or under strict when a tint transformation fails, [`ErrorCode::LimitExceeded`] when the work runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn tinted(run: &Run<'_, '_>, tint: Tint) -> Result<(Fill, Selected), PdfError> {
     let paint = shade(run, &tint)?.map_or(Fill::None, Fill::Solid);
     Ok((paint, Selected::Space(Rc::new(tint))))

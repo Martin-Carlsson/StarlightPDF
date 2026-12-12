@@ -200,6 +200,10 @@ pub(crate) const fn arity(name: &[u8]) -> Option<usize> {
 
 /// The clip within the rectangle `bounds` under the current matrix; one on pixel edges needs no
 /// mask.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if its size overflows or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
 // Never inlined: content nests through its caller, and the stack is small.
 #[inline(never)]
 fn clipped(run: &Run<'_, '_>, bounds: [Fixed; 4]) -> Result<Clip, PdfError> {
@@ -215,9 +219,14 @@ fn clipped(run: &Run<'_, '_>, bounds: [Fixed; 4]) -> Result<Clip, PdfError> {
     run.state.clip.cut(job, area, cover)
 }
 
-/// Runs `body` within content `cost` deeper, under `matrix`, with `resources` where given and other
-/// than the caller's, `active` among the streams being run; then gives the caller back its state,
-/// resources, hidden levels and colour lock (8.10.1).
+/// Runs `body` within content `cost` deeper, under `matrix`, with `resources` where given and
+/// other than the caller's, `active` among the streams being run.
+///
+/// Then gives the caller back its state, resources, hidden levels and colour lock (8.10.1).
+///
+/// # Errors
+///
+/// Those of `body`.
 pub(crate) fn enter<'run, 'doc, T, F>(
     run: &mut Run<'run, 'doc>,
     (matrix, resources): (Matrix, Option<&Resolved>),
@@ -249,6 +258,10 @@ where
 }
 
 /// Runs one stream's operations, passing over those malformed (7.8.2).
+///
+/// # Errors
+///
+/// Those of running content: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn execute(run: &mut Run<'_, '_>, data: Box<dyn Pull + '_>) -> Result<(), PdfError> {
     let job = run.job;
     let mut operations = content::read(job, data);
@@ -265,6 +278,10 @@ fn execute(run: &mut Run<'_, '_>, data: Box<dyn Pull + '_>) -> Result<(), PdfErr
 }
 
 /// The name operand at `index`.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) where it is missing or no name.
 pub(crate) fn name_operand<'operands>(
     job: &Job<'_>,
     operands: &'operands [Object],
@@ -278,6 +295,10 @@ pub(crate) fn name_operand<'operands>(
 
 /// Runs `content` inside the current content, the one point of recursion: it checks depth and
 /// repetition, culls by the box in band passes, and leaves the state as it found it (8.10.1).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) under strict where content nests too deep or runs itself, else those of running it: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 pub(crate) fn nested(run: &mut Run<'_, '_>, content: &Content) -> Result<(), PdfError> {
     let job = run.job;
     let id = content.stream.id();
@@ -339,6 +360,10 @@ pub(crate) fn nested(run: &mut Run<'_, '_>, content: &Content) -> Result<(), Pdf
 }
 
 /// All `COUNT` operands, as numbers.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) unless there are `COUNT` numbers.
 pub(crate) fn numbers<const COUNT: usize>(
     job: &Job<'_>,
     operands: &[Object],
@@ -354,6 +379,10 @@ pub(crate) fn numbers<const COUNT: usize>(
 }
 
 /// Runs the page `dictionary` on `surface`: its content, then its annotations (7.7.3.3).
+///
+/// # Errors
+///
+/// Those of running content: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 pub(crate) fn page<'doc>(
     job: &Job<'doc>,
     caches: &mut Caches<'doc>,
@@ -435,6 +464,10 @@ fn pixel_edged(matrix: &Matrix, bounds: [Fixed; 4]) -> bool {
 }
 
 /// What the rectangle `bounds` under `matrix` covers within `area`.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if its size overflows or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
 pub(crate) fn rectangle(
     run: &Run<'_, '_>,
     matrix: &Matrix,
@@ -454,6 +487,10 @@ pub(crate) fn rectangle(
 }
 
 /// Sets the colours content begins with.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) under strict where a default colour space cannot be read, else as [`paint::retint`]: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 pub(crate) fn retint(run: &mut Run<'_, '_>) -> Result<(), PdfError> {
     let job = run.job;
     let (fill, stroke) = (&run.state.fill_space, &run.state.stroke_space);
@@ -467,6 +504,10 @@ pub(crate) fn retint(run: &mut Run<'_, '_>) -> Result<(), PdfError> {
 }
 
 /// Runs the operator `name`.
+///
+/// # Errors
+///
+/// Those of running content: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn step(
     run: &mut Run<'_, '_>,
     frame: &mut Frame,
@@ -568,6 +609,10 @@ pub(crate) fn takes<'operands>(
 }
 
 /// Runs an operator that starts, ends or is in a text object (9.4).
+///
+/// # Errors
+///
+/// Those of running content: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn text_object(
     run: &mut Run<'_, '_>,
     object: &mut Option<text::Block>,

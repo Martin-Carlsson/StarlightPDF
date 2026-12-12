@@ -38,6 +38,10 @@ struct Data<'reader, 'data> {
 
 impl Data<'_, '_> {
     /// Passes over what is left and `EI`.
+    ///
+    /// # Errors
+    ///
+    /// Those of reading the content: [`ErrorCode::Malformed`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn close(&mut self, job: &Job<'_>) -> Result<(), PdfError> {
         self.drain(job)?;
         if matches!(self.end, End::Count(_)) {
@@ -71,6 +75,10 @@ impl Data<'_, '_> {
     }
 
     /// Passes over the data left.
+    ///
+    /// # Errors
+    ///
+    /// Those of reading the content: [`ErrorCode::Malformed`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn drain(&mut self, job: &Job<'_>) -> Result<(), PdfError> {
         let mut scratch = [0; WINDOW];
         while self.pull(&mut scratch)? > 0 {
@@ -157,6 +165,10 @@ fn closes(ahead: &[u8]) -> bool {
 }
 
 /// Draws the image after `BI` and leaves the content after its `EI`.
+///
+/// # Errors
+///
+/// As [`read`] and [`image::draw_inline`]: [`ErrorCode::Malformed`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
 pub(crate) fn draw(
     run: &mut Run<'_, '_>,
     operations: &mut content::Operations<'_>,
@@ -175,8 +187,10 @@ pub(crate) fn draw(
 }
 
 /// `None` when the data ends before `ahead`, `last` being the byte before: an `EI` that content,
-/// not more binary data, follows. Otherwise where in `ahead` the next end may be: past the byte
-/// that failed the content, which fails every `EI` before it too.
+/// not more binary data, follows.
+///
+/// Otherwise where in `ahead` the next end may be: past the byte that failed the content, which
+/// fails every `EI` before it too.
 fn ends(last: u8, ahead: &[u8]) -> Option<usize> {
     if !scanned_end(last, ahead) {
         return Some(1);
@@ -229,6 +243,10 @@ fn full_key(short: Vec<u8>) -> Vec<u8> {
 }
 
 /// Where the data of `dictionary` ends: as declared, else as counted when unfiltered.
+///
+/// # Errors
+///
+/// As [`data::entry`] and [`colour::resolve`]: [`ErrorCode::Malformed`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
 fn length(run: &mut Run<'_, '_>, dictionary: &Object) -> Result<End, PdfError> {
     let job = run.job;
     let value = |key: &[u8]| data::entry(job, dictionary, key);
@@ -275,6 +293,10 @@ fn length(run: &mut Run<'_, '_>, dictionary: &Object) -> Result<End, PdfError> {
 }
 
 /// Passes over an inline image's data, after `ID`, up to its `EI` found by scanning (8.9.7).
+///
+/// # Errors
+///
+/// Those of reading the content: [`ErrorCode::Malformed`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
 pub(crate) fn over(
     job: &Job<'_>,
     operations: &mut content::Operations<'_>,
@@ -291,6 +313,10 @@ pub(crate) fn over(
 
 /// Passes over the image after `BI`, drawing nothing, and leaves the content after its `EI`: the
 /// name of the colour space resource it is in, where one.
+///
+/// # Errors
+///
+/// As [`read`]: [`ErrorCode::Malformed`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
 pub(crate) fn pass(
     run: &mut Run<'_, '_>,
     operations: &mut content::Operations<'_>,
@@ -309,6 +335,10 @@ pub(crate) fn pass(
 
 /// `error`, of an inline image's entries, after its data where lenient and `error` is malformed:
 /// so that content, not the data, follows (8.9.7).
+///
+/// # Errors
+///
+/// Those of reading on, as [`content::Operations::data`] and [`over`]: [`ErrorCode::Malformed`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
 fn passed(
     job: &Job<'_>,
     operations: &mut content::Operations<'_>,
@@ -323,6 +353,10 @@ fn passed(
 /// Reads the image after `BI`, giving `with` its dictionary, its data as stored, whether its
 /// colour space is known and the name of the resource it is, where one, and leaves the content
 /// after its `EI`.
+///
+/// # Errors
+///
+/// Those `with` gives, else those of reading the image: [`ErrorCode::Malformed`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
 fn read(
     run: &mut Run<'_, '_>,
     operations: &mut content::Operations<'_>,
@@ -445,6 +479,10 @@ fn spelled(value: Object, full: fn(&[u8]) -> &[u8]) -> Object {
 
 /// Takes the image after `BI` as [`read`] does, its data whole, without a colour space that
 /// cannot be read: held, as it grows and once copied, beside all else held.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] where no image is read, [`ErrorCode::LimitExceeded`] if its data does not fit, else as [`read`]: [`ErrorCode::Malformed`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
 pub(crate) fn taken(
     run: &mut Run<'_, '_>,
     operations: &mut content::Operations<'_>,
