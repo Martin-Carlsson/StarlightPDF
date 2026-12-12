@@ -47,7 +47,7 @@ impl Deviations {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`].
+    /// [`ErrorCode::DocumentClosed`].
     pub fn next(&self) -> Result<Option<Deviation>, PdfError> {
         self.overlay.ensure_open("Deviations::next")?;
         Ok(self
