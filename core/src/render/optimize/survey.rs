@@ -48,19 +48,6 @@ pub(crate) struct Survey {
     walked: Memo,
 }
 
-/// How an image is drawn at its largest.
-#[derive(Clone, Copy, Default)]
-pub(crate) struct Use {
-    /// The longest its first side is drawn, in points.
-    pub across: Fixed,
-    /// The longest its second side is drawn, in points.
-    pub down: Fixed,
-    /// It is drawn as an image.
-    pub drawn: bool,
-    /// It is the soft mask or mask of one (8.9.6, 11.6.5.3).
-    pub mask: bool,
-}
-
 impl Survey {
     /// Adds a use of the image `id` drawn `across` by `down`, as a mask when `mask`.
     fn add(
@@ -219,6 +206,19 @@ impl Visit for Survey {
     fn stopped(&self) -> bool {
         self.doubt && !self.quality
     }
+}
+
+/// How an image is drawn at its largest.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Use {
+    /// The longest its first side is drawn, in points.
+    pub across: Fixed,
+    /// The longest its second side is drawn, in points.
+    pub down: Fixed,
+    /// It is drawn as an image.
+    pub drawn: bool,
+    /// It is the soft mask or mask of one (8.9.6, 11.6.5.3).
+    pub mask: bool,
 }
 
 /// Where each image of the document of `store` and `overlay` is drawn, walked in `bounds` up

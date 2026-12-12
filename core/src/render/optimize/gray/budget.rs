@@ -21,10 +21,6 @@ use crate::store::{Bounds, Objects};
 use crate::writer::{digest, size};
 use crate::{ErrorCode, PdfError};
 
-/// The most bytes a read holds of a calculator's source beside what it keeps: 64 KiB, grown to
-/// twice as it is read (7.10.5).
-const SOURCE: u64 = 0x2_0000;
-
 /// Work entries of one dictionary share per byte of content of the objects they draw on first: of a
 /// calculator function, the most an operator, two bytes at least, takes, at each of a ramp's 4,096
 /// points (7.10.5, 8.7.4.5.3).
@@ -38,20 +34,16 @@ const CHECKING: u64 = 0x100_0000;
 /// The most objects a save keeps [`content_bytes`] of: the largest counted.
 const SIZES: usize = 1024;
 
-/// Work entries of one dictionary share: a render's most, and [`BYTE_WORK`] for each byte of
-/// content of the objects they draw on first.
-pub(super) struct Share<'save> {
-    /// What is left of it.
-    left: Cell<u64>,
-    /// The digests of the objects they draw on, as [`drawn_on`] tells.
-    seen: RefCell<BTreeSet<[u8; 32]>>,
-    /// The save's [`Sizes`].
-    sizes: &'save Sizes,
-}
+/// The most bytes a read holds of a calculator's source beside what it keeps: 64 KiB, grown to
+/// twice as it is read (7.10.5).
+const SOURCE: u64 = 0x2_0000;
 
-/// [`content_bytes`] of objects by number and generation, counted once a save, of the [`SIZES`]
-/// largest objects.
-pub(super) type Sizes = RefCell<BTreeMap<(u32, u16), u64>>;
+/// The work a read took and the room it asks at most: the bytes it keeps, and what it holds
+/// beside them as it reads, as far as told.
+pub(super) type Again = (u64, u64);
+
+/// [`Checks`], as a check takes it.
+pub(super) type Checking<'checks> = &'checks Checks;
 
 /// The work a save has left to check costly programs in `DeviceCMYK` that may fail and to convert
 /// the colours of meshes: [`CHECKING`] at first, shared by every shading of the save; and what
@@ -61,123 +53,6 @@ pub(super) struct Checks {
     kept: Rc<Kept>,
     /// The work left.
     left: Cell<u64>,
-}
-
-/// The function and grey program read last, each holding no reference and of no stream decoded
-/// through a filter, read again without the reading where room allows, its work charged again;
-/// counted as what the save's changes hold, and given way to any job of the save short of room
-/// where [`Checks::joined`] tells the save so.
-#[derive(Default)]
-struct Kept {
-    /// What the save keeps beside it for reuse, which gives way with it.
-    beside: Option<Weak<dyn Yield>>,
-    /// The bytes counted.
-    counted: Cell<u64>,
-    /// The grey program made last, as [`Programmed`] tells.
-    program: RefCell<Option<Programmed>>,
-    /// The function read last, as [`Read`] tells.
-    read: RefCell<Option<Read>>,
-}
-
-/// The work a read took and the room it asks at most: the bytes it keeps, and what it holds
-/// beside them as it reads, as far as told.
-pub(super) type Again = (u64, u64);
-
-/// A function holding no reference, by the id it was reached by, read, as [`Again`] tells.
-type Read = (ObjectId, Rc<Function>, Again);
-
-/// The grey program [`programmed`] made of the function of an id, holding no reference, as
-/// `Greying` greys it, read as [`holds`](super::shade::holds) reads it, each as [`Again`] tells.
-type Programmed = (
-    (ObjectId, Greying),
-    Option<(Program, Rc<Function>, Again)>,
-    Again,
-);
-
-/// [`Checks`], as a check takes it.
-pub(super) type Checking<'checks> = &'checks Checks;
-
-impl Default for Checks {
-    fn default() -> Self {
-        Self {
-            kept: Rc::default(),
-            left: Cell::new(CHECKING),
-        }
-    }
-}
-
-impl Kept {
-    /// Counts `bytes` as what it holds, in `objects`.
-    fn count(&self, objects: Objects<'_>, bytes: u64) {
-        let before = self.counted.replace(bytes);
-        if let Some(bounds) = objects.bounds() {
-            let held = bounds.holding.get().saturating_sub(before);
-            bounds.set_holding(held.saturating_add(bytes));
-        }
-    }
-
-    /// Recounts what it holds in `objects`: where past the decoded limit beside what the save's
-    /// changes hold, or where not joined, the grey program gives way, then the function.
-    fn recount(&self, objects: Objects<'_>) {
-        let (Ok(mut read), Ok(mut program)) =
-            (self.read.try_borrow_mut(), self.program.try_borrow_mut())
-        else {
-            return;
-        };
-        let beside = objects.holding().saturating_sub(self.counted.get());
-        // None where no job of the save can have it give way.
-        let room = if self.beside.is_some() {
-            objects.decoded_limit().saturating_sub(beside)
-        } else {
-            0
-        };
-        let weight = |function: Option<&Read>, made: Option<&Programmed>| {
-            let one = function.map_or(0, |found| found.1.bytes());
-            let other = made.and_then(|found| found.1.as_ref()).map_or(0, |found| {
-                streamed(&found.0.0).saturating_add(found.1.bytes())
-            });
-            one.saturating_add(other)
-        };
-        if weight(read.as_ref(), program.as_ref()) > room {
-            *program = None;
-        }
-        if weight(read.as_ref(), program.as_ref()) > room {
-            *read = None;
-        }
-        self.count(objects, weight(read.as_ref(), program.as_ref()));
-    }
-
-    /// Asks in `job` the room `again` tells of a read beside all held, then charges its work:
-    /// none where short of either.
-    fn reused(job: &Job<'_>, (work, room): Again) -> Result<bool, PdfError> {
-        if job.work.get() < work {
-            // The work left would stop a read part way: read, as it stops.
-            return Ok(false);
-        }
-        match job.fits(room) {
-            Ok(()) => {
-                job.spend(work)?;
-                Ok(true)
-            }
-            Err(error) if error.code() == ErrorCode::LimitExceeded => Ok(false),
-            Err(error) => Err(error),
-        }
-    }
-}
-
-impl Yield for Kept {
-    fn give_way(&self, job: &Job<'_>) {
-        if let Some(beside) = self.beside.as_ref().and_then(Weak::upgrade) {
-            beside.give_way(job);
-        }
-        if let (Ok(mut read), Ok(mut program)) =
-            (self.read.try_borrow_mut(), self.program.try_borrow_mut())
-        {
-            *read = None;
-            *program = None;
-            self.count(job.objects, 0);
-        }
-    }
 }
 
 impl Checks {
@@ -303,6 +178,127 @@ impl Checks {
     }
 }
 
+impl Default for Checks {
+    fn default() -> Self {
+        Self {
+            kept: Rc::default(),
+            left: Cell::new(CHECKING),
+        }
+    }
+}
+
+/// The function and grey program read last, each holding no reference and of no stream decoded
+/// through a filter, read again without the reading where room allows, its work charged again;
+/// counted as what the save's changes hold, and given way to any job of the save short of room
+/// where [`Checks::joined`] tells the save so.
+#[derive(Default)]
+struct Kept {
+    /// What the save keeps beside it for reuse, which gives way with it.
+    beside: Option<Weak<dyn Yield>>,
+    /// The bytes counted.
+    counted: Cell<u64>,
+    /// The grey program made last, as [`Programmed`] tells.
+    program: RefCell<Option<Programmed>>,
+    /// The function read last, as [`Read`] tells.
+    read: RefCell<Option<Read>>,
+}
+
+impl Kept {
+    /// Counts `bytes` as what it holds, in `objects`.
+    fn count(&self, objects: Objects<'_>, bytes: u64) {
+        let before = self.counted.replace(bytes);
+        if let Some(bounds) = objects.bounds() {
+            let held = bounds.holding.get().saturating_sub(before);
+            bounds.set_holding(held.saturating_add(bytes));
+        }
+    }
+
+    /// Recounts what it holds in `objects`: where past the decoded limit beside what the save's
+    /// changes hold, or where not joined, the grey program gives way, then the function.
+    fn recount(&self, objects: Objects<'_>) {
+        let (Ok(mut read), Ok(mut program)) =
+            (self.read.try_borrow_mut(), self.program.try_borrow_mut())
+        else {
+            return;
+        };
+        let beside = objects.holding().saturating_sub(self.counted.get());
+        // None where no job of the save can have it give way.
+        let room = if self.beside.is_some() {
+            objects.decoded_limit().saturating_sub(beside)
+        } else {
+            0
+        };
+        let weight = |function: Option<&Read>, made: Option<&Programmed>| {
+            let one = function.map_or(0, |found| found.1.bytes());
+            let other = made.and_then(|found| found.1.as_ref()).map_or(0, |found| {
+                streamed(&found.0.0).saturating_add(found.1.bytes())
+            });
+            one.saturating_add(other)
+        };
+        if weight(read.as_ref(), program.as_ref()) > room {
+            *program = None;
+        }
+        if weight(read.as_ref(), program.as_ref()) > room {
+            *read = None;
+        }
+        self.count(objects, weight(read.as_ref(), program.as_ref()));
+    }
+
+    /// Asks in `job` the room `again` tells of a read beside all held, then charges its work:
+    /// none where short of either.
+    fn reused(job: &Job<'_>, (work, room): Again) -> Result<bool, PdfError> {
+        if job.work.get() < work {
+            // The work left would stop a read part way: read, as it stops.
+            return Ok(false);
+        }
+        match job.fits(room) {
+            Ok(()) => {
+                job.spend(work)?;
+                Ok(true)
+            }
+            Err(error) if error.code() == ErrorCode::LimitExceeded => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+impl Yield for Kept {
+    fn give_way(&self, job: &Job<'_>) {
+        if let Some(beside) = self.beside.as_ref().and_then(Weak::upgrade) {
+            beside.give_way(job);
+        }
+        if let (Ok(mut read), Ok(mut program)) =
+            (self.read.try_borrow_mut(), self.program.try_borrow_mut())
+        {
+            *read = None;
+            *program = None;
+            self.count(job.objects, 0);
+        }
+    }
+}
+
+/// The grey program [`programmed`] made of the function of an id, holding no reference, as
+/// `Greying` greys it, read as [`holds`](super::shade::holds) reads it, each as [`Again`] tells.
+type Programmed = (
+    (ObjectId, Greying),
+    Option<(Program, Rc<Function>, Again)>,
+    Again,
+);
+
+/// A function holding no reference, by the id it was reached by, read, as [`Again`] tells.
+type Read = (ObjectId, Rc<Function>, Again);
+
+/// Work entries of one dictionary share: a render's most, and [`BYTE_WORK`] for each byte of
+/// content of the objects they draw on first.
+pub(super) struct Share<'save> {
+    /// What is left of it.
+    left: Cell<u64>,
+    /// The digests of the objects they draw on, as [`drawn_on`] tells.
+    seen: RefCell<BTreeSet<[u8; 32]>>,
+    /// The save's [`Sizes`].
+    sizes: &'save Sizes,
+}
+
 impl<'save> Share<'save> {
     /// Adds `units` to the work left in `job`.
     fn grant(job: &Job<'_>, units: u64) {
@@ -418,6 +414,50 @@ impl<'save> Share<'save> {
     }
 }
 
+/// [`content_bytes`] of objects by number and generation, counted once a save, of the [`SIZES`]
+/// largest objects.
+pub(super) type Sizes = RefCell<BTreeMap<(u32, u16), u64>>;
+
+/// What `task` gives in `job` with at most the work `checks` has left, which it takes from both;
+/// past it, [`ErrorCode::LimitExceeded`].
+pub(super) fn checked<T, F>(job: &Job<'_>, checks: Checking<'_>, task: F) -> Result<T, PdfError>
+where
+    F: FnOnce() -> Result<T, PdfError>,
+{
+    let most = checks.left.get();
+    let (before, checkpoint) = (job.work.get(), &job.pace.checkpoint);
+    let (hidden, mark) = (before.saturating_sub(most), checkpoint.get());
+    job.work.set(before.min(most));
+    checkpoint.set(mark.saturating_sub(hidden));
+    let found = task();
+    let left = job.work.get();
+    job.work.set(left.saturating_add(hidden));
+    // No higher than it was, as hiding the work may stop at none.
+    checkpoint.set(mark.min(checkpoint.get().saturating_add(hidden)));
+    // Less than it has, where the job had less.
+    let spent = before.min(most).saturating_sub(left);
+    checks.left.set(most.saturating_sub(spent));
+    found
+}
+
+/// Takes `units` from the save's pool of `objects`, where it has one.
+pub(super) fn draw(objects: Objects<'_>, units: u64) {
+    if let Some(bounds) = objects.bounds()
+        && let Some(left) = bounds.pooled.get()
+    {
+        bounds.pooled.set(Some(left.saturating_sub(units)));
+    }
+}
+
+/// Gives `units` back to the save's pool of `objects`, where it has one.
+pub(super) fn give(objects: Objects<'_>, units: u64) {
+    if let Some(bounds) = objects.bounds()
+        && let Some(left) = bounds.pooled.get()
+    {
+        bounds.pooled.set(Some(left.saturating_add(units)));
+    }
+}
+
 /// What `task` gives, the work it takes in `job` beside the job's, up to the most a render gets, as
 /// a render reading a whole ramp may take it, and to what the save's pool has left, taken from it
 /// first and what is left given back; within work entries share, from that (8.7.4.5.3).
@@ -446,44 +486,4 @@ where
 /// The work the save's pool of `objects` has left; none where it has none.
 pub(super) fn pooled(objects: Objects<'_>) -> Option<u64> {
     objects.bounds()?.pooled.get()
-}
-
-/// Takes `units` from the save's pool of `objects`, where it has one.
-pub(super) fn draw(objects: Objects<'_>, units: u64) {
-    if let Some(bounds) = objects.bounds()
-        && let Some(left) = bounds.pooled.get()
-    {
-        bounds.pooled.set(Some(left.saturating_sub(units)));
-    }
-}
-
-/// Gives `units` back to the save's pool of `objects`, where it has one.
-pub(super) fn give(objects: Objects<'_>, units: u64) {
-    if let Some(bounds) = objects.bounds()
-        && let Some(left) = bounds.pooled.get()
-    {
-        bounds.pooled.set(Some(left.saturating_add(units)));
-    }
-}
-
-/// What `task` gives in `job` with at most the work `checks` has left, which it takes from both;
-/// past it, [`ErrorCode::LimitExceeded`].
-pub(super) fn checked<T, F>(job: &Job<'_>, checks: Checking<'_>, task: F) -> Result<T, PdfError>
-where
-    F: FnOnce() -> Result<T, PdfError>,
-{
-    let most = checks.left.get();
-    let (before, checkpoint) = (job.work.get(), &job.pace.checkpoint);
-    let (hidden, mark) = (before.saturating_sub(most), checkpoint.get());
-    job.work.set(before.min(most));
-    checkpoint.set(mark.saturating_sub(hidden));
-    let found = task();
-    let left = job.work.get();
-    job.work.set(left.saturating_add(hidden));
-    // No higher than it was, as hiding the work may stop at none.
-    checkpoint.set(mark.min(checkpoint.get().saturating_add(hidden)));
-    // Less than it has, where the job had less.
-    let spent = before.min(most).saturating_sub(left);
-    checks.left.set(most.saturating_sub(spent));
-    found
 }

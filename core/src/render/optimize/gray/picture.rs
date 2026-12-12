@@ -51,92 +51,6 @@ type Chosen<'run> = (Key, Coding, u64, Box<dyn Make + 'run>);
 /// The columns and rows of an image's data, and the pixels it holds where it ends before its last.
 type Extent = ([u32; 2], Option<u64>);
 
-/// An image's samples coded again: its entries, the length of its data, and what makes it.
-type Recoded<'run> = (Dictionary, u64, Box<dyn Make + 'run>);
-
-/// What turning an image grey changes.
-enum Step {
-    /// Its samples, to the index of each pixel's combination of them in this `Indexed` space of
-    /// their greys, of these bits (8.6.6.3).
-    Combined(Object, u8),
-    /// Nothing.
-    Keep,
-    /// Its soft mask's `Matte`, to this; none: it goes (11.6.5.3).
-    Matte(Option<Object>),
-    /// Its samples.
-    Samples,
-    /// Its `Indexed` space, to this.
-    Table(Object),
-    /// Its space, to this `Indexed` one of the grey of each sample value, which takes in its
-    /// `Decode` (8.6.6.3, 8.9.5.2).
-    Values(Object),
-}
-
-/// How an image turns grey, decided before its codings are measured.
-enum Plan {
-    /// Its entries alone change.
-    Entries(Dictionary),
-    /// Its samples are coded again, unless these entries alone, given, take fewer bytes.
-    Samples(Recoding, Option<Dictionary>),
-}
-
-/// How an image's samples are coded again, as far as decided before they are measured.
-struct Recoding {
-    /// Its samples to the index of each pixel's combination of them in this `Indexed` space, of
-    /// these bits.
-    combined: Option<(Object, u8)>,
-    /// Its samples are of 8 bits.
-    eight: bool,
-    /// Its filters.
-    filters: Vec<(Vec<u8>, Object)>,
-    /// A colour key the renderer reads masks it.
-    keyed: bool,
-    /// Its `Mask` is an array.
-    listed: bool,
-    /// The soft mask the opacity of its JPX data becomes.
-    mask: Option<(Dictionary, Vec<u8>)>,
-    /// How far its data is known to reach.
-    reach: Reach,
-    /// Its dictionary's columns and rows, 0 for a side that cannot be read.
-    sides: [u64; 2],
-    /// Its data's columns and rows.
-    size: [u32; 2],
-}
-
-/// How the pixels a colour key masks stay unpainted as an image's samples are coded again
-/// (8.9.6.4).
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum Key {
-    /// As this grey, which no sample it leaves takes.
-    Grey(u8),
-    /// As index 0 of 255 greys.
-    Indexed,
-    /// None masks it.
-    None,
-}
-
-/// How far an image's data is known to reach (8.9.5).
-#[derive(Clone, Copy)]
-enum Reach {
-    /// It ends after this many pixels, before its last.
-    Cut(u64),
-    /// Not read yet; where it ends early, its samples are coded again cut there.
-    Cuttable,
-    /// Not read yet; where it ends early, it stays.
-    Uncuttable,
-    /// It holds each pixel.
-    Whole,
-}
-
-/// The rows of an image grey whose colour key stays as a grey no other pixel takes, the key
-/// instead index 0 of 255 greys after it (8.6.6.3, 8.9.6.4).
-struct Rekeyed<'run> {
-    /// The rows, the key that grey.
-    first: Resampled<'run, Picture<'run>>,
-    /// That grey.
-    free: u8,
-}
-
 /// An inline image turned grey, to be written.
 pub(super) struct Inline {
     /// Its data as stored.
@@ -149,75 +63,6 @@ pub(super) struct Inline {
     image: Object,
     /// How its samples are coded again; none: its data stays.
     shape: Option<(Coding, Shape)>,
-}
-
-/// An image's rows turned grey, the same each time.
-struct Picture<'run> {
-    /// Where its data ends before its last pixel, the pixels it holds, once read.
-    ended: Cell<Option<u64>>,
-    /// The image.
-    image: Object,
-    /// The rendering intent it is drawn with, unless its own.
-    intent: Intent,
-    /// The source's objects.
-    objects: Objects<'run>,
-    /// The changes.
-    overlay: Arc<Overlay>,
-    /// Told of progress, and may cancel.
-    progress: Option<&'run dyn Progress>,
-    /// The resources that draw it.
-    resources: Resources,
-    /// How its samples are given.
-    shape: Shape,
-}
-
-/// How an image's samples are given again.
-#[derive(Clone, Copy)]
-struct Shape {
-    /// The bits of the index of each pixel's combination of samples; none: a grey a pixel.
-    depth: Option<u8>,
-    /// How the pixels its colour key masks stay unpainted.
-    key: Key,
-    /// The columns and rows it is resized to; none: its own.
-    to: Option<[u32; 2]>,
-}
-
-/// The soft mask whose `Matte` an image's colours are premultiplied by, which the renderer undoes
-/// (11.6.5.3).
-struct Veil<'data> {
-    /// What its samples map to (8.9.5.2).
-    decode: [Fixed; 2],
-    /// The grey of the matte written, which the grey of each pixel is premultiplied by again;
-    /// none: it is written undone.
-    grey: Option<u16>,
-    /// Its opacity at each pixel of the row read.
-    levels: Vec<u16>,
-    /// Each colour's matte.
-    matte: Vec<Fixed>,
-    /// Its row as unfiltered data holds it.
-    raw: Vec<u8>,
-    /// Its samples.
-    samples: Unpacked<'data>,
-}
-
-/// An image's rows turned grey.
-struct Tones {
-    /// The channel of JPX data that is no colour (7.4.9).
-    alpha: Option<usize>,
-    /// Bits a sample.
-    bits: u32,
-    /// Colours a pixel.
-    components: usize,
-    /// The colours, converted.
-    converter: Converter,
-    /// What each component's samples map to (8.9.5.2).
-    decode: Vec<[Fixed; 2]>,
-    /// Each component's range masked by a colour key the renderer reads; empty: none (8.9.6.4).
-    keys: Vec<[i64; 2]>,
-    /// The largest sample.
-    most: u32,
-    /// Its colours are premultiplied by that channel, which is opacity (11.6.5.3).
-    premultiplied: bool,
 }
 
 impl Inline {
@@ -253,6 +98,76 @@ impl Inline {
     }
 }
 
+/// How the pixels a colour key masks stay unpainted as an image's samples are coded again
+/// (8.9.6.4).
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Key {
+    /// As this grey, which no sample it leaves takes.
+    Grey(u8),
+    /// As index 0 of 255 greys.
+    Indexed,
+    /// None masks it.
+    None,
+}
+
+/// An image's rows turned grey, the same each time.
+struct Picture<'run> {
+    /// Where its data ends before its last pixel, the pixels it holds, once read.
+    ended: Cell<Option<u64>>,
+    /// The image.
+    image: Object,
+    /// The rendering intent it is drawn with, unless its own.
+    intent: Intent,
+    /// The source's objects.
+    objects: Objects<'run>,
+    /// The changes.
+    overlay: Arc<Overlay>,
+    /// Told of progress, and may cancel.
+    progress: Option<&'run dyn Progress>,
+    /// The resources that draw it.
+    resources: Resources,
+    /// How its samples are given.
+    shape: Shape,
+}
+
+impl Source for Picture<'_> {
+    fn held(&self) -> bool {
+        false
+    }
+
+    fn rows(&self, each: &mut dyn FnMut(&[u16]) -> Result<(), PdfError>) -> Result<(), PdfError> {
+        let given = (self.objects, &self.overlay, self.progress);
+        let ended = drawn(given, (&self.resources, self.intent), |run| {
+            let image = data::made(run.job, self.image.clone(), None)?;
+            let mut found = image::unpacked(run, &image, false)?;
+            sized(run, (&image, &mut found), self.shape, each)
+        })?;
+        self.ended.set(ended);
+        Ok(())
+    }
+}
+
+/// How an image turns grey, decided before its codings are measured.
+enum Plan {
+    /// Its entries alone change.
+    Entries(Dictionary),
+    /// Its samples are coded again, unless these entries alone, given, take fewer bytes.
+    Samples(Recoding, Option<Dictionary>),
+}
+
+/// How far an image's data is known to reach (8.9.5).
+#[derive(Clone, Copy)]
+enum Reach {
+    /// It ends after this many pixels, before its last.
+    Cut(u64),
+    /// Not read yet; where it ends early, its samples are coded again cut there.
+    Cuttable,
+    /// Not read yet; where it ends early, it stays.
+    Uncuttable,
+    /// It holds each pixel.
+    Whole,
+}
+
 impl Reach {
     /// Once read, its data ending after `held` pixels where given; none where it then stays.
     const fn ending(self, held: Option<u64>) -> Option<Self> {
@@ -278,21 +193,39 @@ impl Reach {
     }
 }
 
-impl Source for Picture<'_> {
-    fn held(&self) -> bool {
-        false
-    }
+/// An image's samples coded again: its entries, the length of its data, and what makes it.
+type Recoded<'run> = (Dictionary, u64, Box<dyn Make + 'run>);
 
-    fn rows(&self, each: &mut dyn FnMut(&[u16]) -> Result<(), PdfError>) -> Result<(), PdfError> {
-        let given = (self.objects, &self.overlay, self.progress);
-        let ended = drawn(given, (&self.resources, self.intent), |run| {
-            let image = data::made(run.job, self.image.clone(), None)?;
-            let mut found = image::unpacked(run, &image, false)?;
-            sized(run, (&image, &mut found), self.shape, each)
-        })?;
-        self.ended.set(ended);
-        Ok(())
-    }
+/// How an image's samples are coded again, as far as decided before they are measured.
+struct Recoding {
+    /// Its samples to the index of each pixel's combination of them in this `Indexed` space, of
+    /// these bits.
+    combined: Option<(Object, u8)>,
+    /// Its samples are of 8 bits.
+    eight: bool,
+    /// Its filters.
+    filters: Vec<(Vec<u8>, Object)>,
+    /// A colour key the renderer reads masks it.
+    keyed: bool,
+    /// Its `Mask` is an array.
+    listed: bool,
+    /// The soft mask the opacity of its JPX data becomes.
+    mask: Option<(Dictionary, Vec<u8>)>,
+    /// How far its data is known to reach.
+    reach: Reach,
+    /// Its dictionary's columns and rows, 0 for a side that cannot be read.
+    sides: [u64; 2],
+    /// Its data's columns and rows.
+    size: [u32; 2],
+}
+
+/// The rows of an image grey whose colour key stays as a grey no other pixel takes, the key
+/// instead index 0 of 255 greys after it (8.6.6.3, 8.9.6.4).
+struct Rekeyed<'run> {
+    /// The rows, the key that grey.
+    first: Resampled<'run, Picture<'run>>,
+    /// That grey.
+    free: u8,
 }
 
 impl Source for Rekeyed<'_> {
@@ -313,23 +246,53 @@ impl Source for Rekeyed<'_> {
     }
 }
 
-impl Veil<'_> {
-    /// Reads its opacity at each pixel of its row `index` (8.9.5.2, 11.6.5.2).
-    fn read(&mut self, job: &Job<'_>, index: u32) -> Result<(), PdfError> {
-        let _present: u32 = self.samples.rows.row(job, index, &mut self.raw)?;
-        let bits = self.samples.bits;
-        let most = 1_u32.checked_shl(bits).unwrap_or(0).saturating_sub(1);
-        let [from, to] = self.decode;
-        let span = i128::from(to.bits()).saturating_sub(i128::from(from.bits()));
-        let count = self.samples.components.max(1);
-        for (column, slot) in self.levels.iter_mut().enumerate() {
-            let found = sample(&self.raw, column.saturating_mul(count), bits);
-            let part = quotient(span.saturating_mul(i128::from(found)), i128::from(most));
-            let value = i128::from(from.bits()).saturating_add(part.unwrap_or(0));
-            *slot = Fixed::from_bits(saturated(value)).unit();
-        }
-        Ok(())
-    }
+/// How an image's samples are given again.
+#[derive(Clone, Copy)]
+struct Shape {
+    /// The bits of the index of each pixel's combination of samples; none: a grey a pixel.
+    depth: Option<u8>,
+    /// How the pixels its colour key masks stay unpainted.
+    key: Key,
+    /// The columns and rows it is resized to; none: its own.
+    to: Option<[u32; 2]>,
+}
+
+/// What turning an image grey changes.
+enum Step {
+    /// Its samples, to the index of each pixel's combination of them in this `Indexed` space of
+    /// their greys, of these bits (8.6.6.3).
+    Combined(Object, u8),
+    /// Nothing.
+    Keep,
+    /// Its soft mask's `Matte`, to this; none: it goes (11.6.5.3).
+    Matte(Option<Object>),
+    /// Its samples.
+    Samples,
+    /// Its `Indexed` space, to this.
+    Table(Object),
+    /// Its space, to this `Indexed` one of the grey of each sample value, which takes in its
+    /// `Decode` (8.6.6.3, 8.9.5.2).
+    Values(Object),
+}
+
+/// An image's rows turned grey.
+struct Tones {
+    /// The channel of JPX data that is no colour (7.4.9).
+    alpha: Option<usize>,
+    /// Bits a sample.
+    bits: u32,
+    /// Colours a pixel.
+    components: usize,
+    /// The colours, converted.
+    converter: Converter,
+    /// What each component's samples map to (8.9.5.2).
+    decode: Vec<[Fixed; 2]>,
+    /// Each component's range masked by a colour key the renderer reads; empty: none (8.9.6.4).
+    keys: Vec<[i64; 2]>,
+    /// The largest sample.
+    most: u32,
+    /// Its colours are premultiplied by that channel, which is opacity (11.6.5.3).
+    premultiplied: bool,
 }
 
 impl Tones {
@@ -531,43 +494,41 @@ impl Tones {
     }
 }
 
-/// The colour space `image`, drawn in `run`, its samples unpacked as `found`, is drawn in: the
-/// one it names where that has its data's colours, else that of JPX data's profile, else the
-/// device space of its colours (7.4.9, 8.9.5).
-fn painted(
-    run: &mut Run<'_, '_>,
-    image: &Object,
-    found: &Unpacked<'_>,
-) -> Result<Rc<Space>, PdfError> {
-    let job = run.job;
-    let colours = found
-        .components
-        .saturating_sub(usize::from(found.alpha.is_some()));
-    let family = data::entry(job, image, b"ColorSpace")?;
-    let given = if matches!(*family.value(), Object::Null) {
-        None
-    } else {
-        Some(colour::resolve(
-            job,
-            &mut run.caches.spaces,
-            &run.scope,
-            &family,
-        )?)
-    };
-    let profiled = match found.profile.as_deref() {
-        Some(bytes) => colour::profile(job, bytes, colours)?.map(|pair| pair.0),
-        None => None,
-    };
-    let read = match (image::fitted(given.as_ref(), colours), profiled) {
-        (Some(space), _) => Rc::clone(space),
-        (None, Some(space)) => space,
-        (None, None) => colour::device(job, &mut run.caches.spaces, &run.scope, colours)?,
-    };
-    let components = read.components();
-    if components != colours || components > VALUES {
-        return Err(job.objects.malformed());
+/// The soft mask whose `Matte` an image's colours are premultiplied by, which the renderer undoes
+/// (11.6.5.3).
+struct Veil<'data> {
+    /// What its samples map to (8.9.5.2).
+    decode: [Fixed; 2],
+    /// The grey of the matte written, which the grey of each pixel is premultiplied by again;
+    /// none: it is written undone.
+    grey: Option<u16>,
+    /// Its opacity at each pixel of the row read.
+    levels: Vec<u16>,
+    /// Each colour's matte.
+    matte: Vec<Fixed>,
+    /// Its row as unfiltered data holds it.
+    raw: Vec<u8>,
+    /// Its samples.
+    samples: Unpacked<'data>,
+}
+
+impl Veil<'_> {
+    /// Reads its opacity at each pixel of its row `index` (8.9.5.2, 11.6.5.2).
+    fn read(&mut self, job: &Job<'_>, index: u32) -> Result<(), PdfError> {
+        let _present: u32 = self.samples.rows.row(job, index, &mut self.raw)?;
+        let bits = self.samples.bits;
+        let most = 1_u32.checked_shl(bits).unwrap_or(0).saturating_sub(1);
+        let [from, to] = self.decode;
+        let span = i128::from(to.bits()).saturating_sub(i128::from(from.bits()));
+        let count = self.samples.components.max(1);
+        for (column, slot) in self.levels.iter_mut().enumerate() {
+            let found = sample(&self.raw, column.saturating_mul(count), bits);
+            let part = quotient(span.saturating_mul(i128::from(found)), i128::from(most));
+            let value = i128::from(from.bits()).saturating_add(part.unwrap_or(0));
+            *slot = Fixed::from_bits(saturated(value)).unit();
+        }
+        Ok(())
     }
-    Ok(read)
 }
 
 /// Whether the renderer reads the colour key of `image`, drawn in `run`: of a pair of numbers a
@@ -576,6 +537,32 @@ fn accepted(run: &mut Run<'_, '_>, image: &Object) -> Result<bool, PdfError> {
     let read = data::made(run.job, image.clone(), None)?;
     let found = image::unpacked(run, &read, false)?;
     Ok(!Tones::new(run, read.value(), &found, true)?.keys.is_empty())
+}
+
+/// Whether `image`, drawn in `run`, is drawn in a space of one component grey already: `CalGray`
+/// or `ICCBased` of a profile used, else of a grey `Alternate` (8.6.5.2, 8.6.5.5).
+fn already(run: &mut Run<'_, '_>, image: &Object) -> Result<bool, PdfError> {
+    let job = run.job;
+    let (found, name) = family(run, image)?;
+    Ok(match name.as_deref() {
+        Some(b"CalGray") => true,
+        Some(b"ICCBased") => {
+            let space = colour::resolve(job, &mut run.caches.spaces, &run.scope, &found)?;
+            let given = data::items(found.value()).and_then(|items| items.get(1));
+            let stream = data::resolve(job, given.unwrap_or(&Object::Null))?;
+            space.components() == 1
+                && (run.caches.spaces.profiled(job, &stream, 1)? || {
+                    let alternate = data::space(job, data::stored(stream.value(), b"Alternate"))?;
+                    let first = data::items(alternate.value()).and_then(<[Object]>::first);
+                    let base = data::resolve(job, first.unwrap_or_else(|| alternate.value()))?;
+                    matches!(
+                        data::name(base.value()),
+                        None | Some(b"DeviceGray" | b"CalGray")
+                    )
+                })
+        }
+        Some(_) | None => false,
+    })
 }
 
 /// Appends the inline image entry `key` of `value` to `text`, its key abbreviated (8.9.7).
@@ -625,6 +612,35 @@ pub(super) fn change<'run>(
     Ok(readable(found)?
         .flatten()
         .map(|stood| (stood, Body::Kept(data.clone()))))
+}
+
+/// Whether `bytes`, after `last`, the bytes before them, hold white space or `>`, `E`, `I` and a
+/// byte that ends a word, where a reader that scans an inline image's data for `EI` ends it;
+/// `last` now the last of them (8.9.7).
+fn closing(last: &mut [u8; 3], bytes: &[u8]) -> bool {
+    let mut found = false;
+    for &byte in bytes {
+        let [before, first, second] = *last;
+        found |= inline::scanned_end(before, &[first, second, byte]);
+        *last = [first, second, byte];
+    }
+    found
+}
+
+/// Codes the rows of `image`, drawn in `run`, as `coding` and `shape` ask, to `out`.
+fn coded(
+    run: &mut Run<'_, '_>,
+    image: &Resolved,
+    (coding, shape): (Coding, Shape),
+    out: &mut dyn FnMut(&[u8]) -> Result<(), PdfError>,
+) -> Result<(), PdfError> {
+    let mut found = image::unpacked(run, image, false)?;
+    // The renderer draws data at its own size (7.4.9, 8.9.5).
+    let size = shape.to.unwrap_or([found.columns, found.height]);
+    let made = (coding, 1, shape.depth.unwrap_or(8));
+    let mut code = coder(run.job.objects, made, size, out)?;
+    let _cut: Option<u64> = sized(run, (image, &mut found), shape, &mut |row| code.row(row))?;
+    code.finish()
 }
 
 /// Whether the image `entries` and `data` of `run` and `overlay`, drawn with `resources` and
@@ -697,77 +713,519 @@ fn converted<'run>(
     Ok(Some((made, body)))
 }
 
-/// [`change`], but none for an image that stays in colour, its samples coded again where that
-/// is shorter.
-fn turned<'run>(
-    run: &Rewrite<'run>,
-    (overlay, quality, toward): (&Arc<Overlay>, Option<u8>, Option<[u32; 2]>),
-    drawing: (&Resources, Intent, &Dictionary),
-    data: &Data,
-    parent: Option<(&Object, &Resources, Intent)>,
-) -> Result<Option<(Dictionary, Body<'run>)>, PdfError> {
-    let kept = |made: Dictionary| (made, Body::Kept(data.clone()));
-    let (mut recoding, values) = match planned(run, (overlay, toward), drawing, data, parent)? {
-        None => return Ok(None),
-        Some(Plan::Entries(made)) => return Ok(Some(kept(made))),
-        Some(Plan::Samples(recoding, values)) => (recoding, values),
-    };
-    let alone = match values {
-        Some(made) => {
-            let stored = readable(stream::length(run.objects, data.clone()))?;
-            let taken = stored.map_or(u64::MAX, |found| cost(&made, found));
-            // Its samples of 8 bits cannot take fewer bytes (8.9.5.2), unless its data ends early.
-            let (sides, deflates) = (toward.unwrap_or(recoding.size), since(run.version, 2));
-            if taken <= least((sides, None), deflates) {
-                let image = Object::Stream(drawing.2.clone(), data.clone());
-                let given = (run.objects, overlay, run.progress);
-                let found = extent(given, (drawing.0, drawing.1), &image)?;
-                let Some(reach) = found.and_then(|pair| recoding.reach.ending(pair.1)) else {
-                    return Ok(Some(kept(made)));
-                };
-                if taken <= least((sides, reach.held()), deflates) {
-                    return Ok(Some(kept(made)));
-                }
-                recoding.reach = reach;
-            }
-            Some((made, taken))
-        }
-        None => None,
-    };
-    let asked = (overlay, quality, toward);
-    let Some((made, length, body)) = recoded(run, asked, drawing, data, recoding)? else {
-        return Ok(alone.map(|pair| kept(pair.0)));
-    };
-    // The shorter written (8.9.5.2).
-    Ok(Some(match alone {
-        Some((entries, taken)) if taken <= cost(&made, length) => kept(entries),
-        Some(_) | None => (made, Body::Made(length, body)),
-    }))
+/// About the bytes a stream of `entries` and `length` bytes of data takes written.
+fn cost(entries: &Dictionary, length: u64) -> u64 {
+    let mut text = String::new();
+    Object::Dictionary(entries.clone()).syntax(&mut text);
+    taken(length, size(text.len()))
 }
 
-/// Whether the image `entries` and `data` of `run` and `overlay`, drawn with `resources` and
-/// `intent`, turns grey as [`change`] says.
-fn turns(
-    run: &Rewrite<'_>,
-    overlay: &Arc<Overlay>,
-    drawing: (&Resources, Intent, &Dictionary),
-    data: &Data,
-) -> Result<bool, PdfError> {
-    let (recoding, values) = match planned(run, (overlay, None), drawing, data, None)? {
-        None => return Ok(false),
-        Some(Plan::Entries(_)) => return Ok(true),
-        Some(Plan::Samples(recoding, values)) => (recoding, values),
-    };
-    if values.is_some() {
-        return Ok(true);
+/// What each component's samples of `image`, unpacked as `found`, map to: `usual` for JPX data,
+/// whose own decoding stands, else its `Decode` (7.4.9, 8.9.5.2).
+fn decoding(
+    job: &Job<'_>,
+    image: &Object,
+    found: &Unpacked<'_>,
+    usual: Vec<[Fixed; 2]>,
+) -> Result<Vec<[Fixed; 2]>, PdfError> {
+    if found.jpx {
+        Ok(usual)
+    } else {
+        image::decode_pairs(job, image, usual)
     }
-    let image = Object::Stream(drawing.2.clone(), data.clone());
-    let found = extent(
-        (run.objects, overlay, run.progress),
-        (drawing.0, drawing.1),
-        &image,
-    )?;
-    Ok(found.is_some_and(|pair| recoding.reach.ending(pair.1).is_some()))
+}
+
+/// Of the image whose entries `read` gives, references resolved: whether it is a stencil mask,
+/// its `Mask`, whether its samples are of 8 bits, and its columns and rows, 0 for a side that
+/// cannot be read, which the renderer draws only JPEG and JPX data of, at its own size (7.3.10,
+/// 7.4.9, 8.9.5, 8.9.6).
+fn described(
+    read: &dyn Fn(&[u8]) -> Result<Object, PdfError>,
+) -> Result<(bool, Object, bool, [u64; 2]), PdfError> {
+    let stencil = matches!(read(b"ImageMask")?, Object::Boolean(true));
+    let mask = read(b"Mask")?;
+    let eight = matches!(read(b"BitsPerComponent")?, Object::Integer(8));
+    let side = |key: &[u8]| -> Result<u64, PdfError> {
+        Ok(image::floored(&read(key)?).map_or(0, u64::from))
+    };
+    Ok((stencil, mask, eight, [side(b"Width")?, side(b"Height")?]))
+}
+
+/// The columns and rows of the data of `image` of `objects` and `overlay`, drawn with `resources`
+/// and `intent`; none where it cannot be read (7.4.9, 8.9.5). `progress` may cancel.
+fn dimensions(
+    given: (Objects<'_>, &Arc<Overlay>, Option<&dyn Progress>),
+    drawing: (&Resources, Intent),
+    image: &Object,
+) -> Result<Option<[u32; 2]>, PdfError> {
+    let found = drawn(given, drawing, |run| {
+        let made = data::made(run.job, image.clone(), None)?;
+        let unpacked = image::unpacked(run, &made, false)?;
+        Ok([unpacked.columns, unpacked.height])
+    });
+    readable(found)
+}
+
+/// What `task` gives, run on content drawn with `resources` and `intent` in a job of `objects`
+/// and `overlay` that paints nothing. `progress` may cancel.
+fn drawn<T, F>(
+    (objects, overlay, progress): (Objects<'_>, &Arc<Overlay>, Option<&dyn Progress>),
+    (resources, intent): (&Resources, Intent),
+    task: F,
+) -> Result<T, PdfError>
+where
+    F: FnOnce(&mut Run<'_, '_>) -> Result<T, PdfError>,
+{
+    resources.within((objects, overlay, progress), |job| {
+        resources.run(job, |run| {
+            run.state.intent = intent;
+            task(run)
+        })
+    })
+}
+
+/// The columns and rows of the data of `image` of `objects` and `overlay`, drawn with `resources`
+/// and `intent`, and the pixels it holds where it ends before its last; none where it cannot be
+/// read (7.4.9, 8.9.5). `progress` may cancel.
+fn extent(
+    (objects, overlay, progress): (Objects<'_>, &Arc<Overlay>, Option<&dyn Progress>),
+    (resources, intent): (&Resources, Intent),
+    image: &Object,
+) -> Result<Option<Extent>, PdfError> {
+    let found = drawn((objects, overlay, progress), (resources, intent), |run| {
+        let made = data::made(run.job, image.clone(), None)?;
+        layout(run, &made)
+    });
+    readable(found)
+}
+
+/// The bytes the colour space and `Mask` of an image grey whose colour key stays as `key` take
+/// written (8.9.6.4).
+fn extra(key: Key) -> u64 {
+    keying(key).map_or(0, |(space, held)| {
+        let mut text = String::new();
+        space.syntax(&mut text);
+        held.syntax(&mut text);
+        size(text.len())
+    })
+}
+
+/// The colour space `image`, drawn in `run`, is drawn in and the name of its family: the one it
+/// names where that has its data's colours, else for JPX data none, its own standing, else the
+/// device space of as many; none for one not named (7.4.9, 8.9.5).
+fn family(run: &mut Run<'_, '_>, image: &Object) -> Result<(Resolved, Option<Vec<u8>>), PdfError> {
+    let job = run.job;
+    let found = data::entry(job, image, b"ColorSpace")?;
+    let parts = data::items(found.value()).map_or_else(
+        || found.value().clone(),
+        |items| items.first().cloned().unwrap_or(Object::Null),
+    );
+    let first = data::resolve(job, &parts)?;
+    let name = data::name(first.value()).map(<[u8]>::to_vec);
+    let made = data::made(job, image.clone(), None)?;
+    let Some(unpacked) = readable(image::unpacked(run, &made, false))? else {
+        return Ok((found, name));
+    };
+    let colours = unpacked
+        .components
+        .saturating_sub(usize::from(unpacked.alpha.is_some()));
+    let given = if matches!(*found.value(), Object::Null) {
+        None
+    } else {
+        let read = colour::resolve(job, &mut run.caches.spaces, &run.scope, &found);
+        let Some(space) = readable(read)? else {
+            return Ok((found, name));
+        };
+        Some(space)
+    };
+    if image::fitted(given.as_ref(), colours).is_some() {
+        return Ok((found, name));
+    }
+    if unpacked.jpx {
+        return Ok((data::resolved(job, Object::Null)?, None));
+    }
+    let Some(device) = device_name(colours) else {
+        return Ok((found, name));
+    };
+    let space = data::resolved(job, Object::Name(device.to_vec()))?;
+    Ok((space, Some(device.to_vec())))
+}
+
+/// A grey that no pixel of `image`, drawn in `run`, its data holds and its colour key leaves
+/// takes: where `shown`, that of the first pixel the key masks where free, which readers that
+/// ignore the key show, else the least; none where each is taken (8.9.5, 8.9.6.4).
+fn free(run: &mut Run<'_, '_>, image: &Resolved, shown: bool) -> Result<Option<u8>, PdfError> {
+    let job = run.job;
+    let mut found = image::unpacked(run, image, false)?;
+    let mut tones = Tones::new(run, image.value(), &found, true)?;
+    let width = usize::try_from(found.columns).map_err(|_error| job.limit())?;
+    let (mut taken, mut values, mut raw) = ([false; 256], [Fixed::default(); VALUES], Vec::new());
+    let mut first = None;
+    for index in 0..found.height {
+        let present = found.rows.row(job, index, &mut raw)?;
+        let held = usize::try_from(present).unwrap_or(usize::MAX).min(width);
+        for column in 0..held {
+            let (tone, masked) = tones.pixel(job, (&raw, column, None), &mut values)?;
+            if masked {
+                first = first.or(Some(tone));
+                continue;
+            }
+            if let Some(slot) = taken.get_mut(usize::from(tone)) {
+                *slot = true;
+            }
+        }
+        // Past its data it holds no pixel (8.9.5).
+        if present < found.columns {
+            break;
+        }
+    }
+    let unused = |tone: &u8| taken.get(usize::from(*tone)) == Some(&false);
+    let least = || u8::try_from(taken.iter().position(|used| !used)?).ok();
+    Ok(first.filter(|tone| shown && unused(tone)).or_else(least))
+}
+
+/// The entries of an inline image of `columns` and `rows`, of `space` and `bits`, masked by the
+/// colour key `mask` where given, interpolated where `smooth`, its data coded as `coding`, then
+/// as hexadecimal digits where `hex`, in `length` bytes, then `ID` (7.4.2, 8.9.6.4, 8.9.7).
+fn head(
+    (columns, rows): (u32, u32),
+    (space, bits, mask): (&Object, u8, Option<&Object>),
+    smooth: bool,
+    (coding, hex, length): (Coding, bool, u64),
+) -> Vec<u8> {
+    let mut text = format!("BI /W {columns} /H {rows}");
+    appended(&mut text, b"ColorSpace", &short(space.clone()));
+    appended(
+        &mut text,
+        b"BitsPerComponent",
+        &Object::Integer(i64::from(bits)),
+    );
+    if let Some(found) = mask {
+        appended(&mut text, b"Mask", found);
+    }
+    if smooth {
+        text.push_str(" /I true");
+    }
+    // Abbreviated (8.9.7).
+    let filter: Option<&[u8]> = match coding {
+        Coding::Flate | Coding::Sub | Coding::Up => Some(b"Fl"),
+        Coding::Jpeg(_) => Some(b"DCT"),
+        Coding::Lzw => Some(b"LZW"),
+        Coding::Plain => hex.then_some(b"AHx".as_slice()),
+    };
+    if let Some(name) = filter {
+        appended(&mut text, b"Filter", &Object::Name(name.to_vec()));
+        if let Some(given) = coding.parameters(u64::from(columns), (1, bits)) {
+            appended(&mut text, b"DecodeParms", &given);
+        }
+        text.push_str(" /L ");
+        text.push_str(&length.to_string());
+    }
+    text.push_str(" ID ");
+    text.into_bytes()
+}
+
+/// The inline image after `BI` in `operations` grey, as content: as an image `XObject` would be,
+/// deflated where `deflates` and as JPEG at `quality` where asked or where it was one, as is
+/// shortest of plain as hexadecimal digits, which hold no `I`, and the codings a reader that
+/// scans for `EI` reads whole, but plain where its data is cut; of an `Indexed` one, the name of
+/// its space where the resources turn their named spaces grey with `named`, its rendering intent;
+/// none for one grey already, a mask or one that cannot be read (7.4.2, 8.6.5.6, 8.9.7).
+pub(super) fn inline(
+    run: &mut Run<'_, '_>,
+    operations: &mut Operations<'_>,
+    (deflates, quality, named): (bool, Option<u8>, Option<Intent>),
+) -> Result<Option<Inline>, PdfError> {
+    let (dictionary, stored, own) = inline::taken(run, operations)?;
+    let job = run.job;
+    let Some(entries) = data::pairs(&dictionary).cloned() else {
+        return Ok(None);
+    };
+    let given = |key: &[u8]| data::stored(&dictionary, key);
+    if matches!(given(b"ImageMask"), Object::Boolean(true)) {
+        return Ok(None);
+    }
+    let held = stored;
+    let listed: Dictionary = entries
+        .iter()
+        .filter(|pair| pair.0 != b"Length")
+        .cloned()
+        .collect();
+    let image = Object::Stream(listed.clone(), Data::Bytes(Arc::clone(&held)));
+    // Its colour key stays as an image `XObject`'s does (8.9.6.4).
+    let keyed =
+        data::items(given(b"Mask")).is_some() && readable(accepted(run, &image))? == Some(true);
+    let source = (&held, &image);
+    let (stepped, values) = match step(run, &image, (false, keyed), (None, None))? {
+        Step::Keep | Step::Matte(_) => return Ok(None),
+        Step::Table(found) => return renamed(run, (named, own), entries, (found, source)),
+        // Its samples of 8 bits may take fewer bytes (8.9.5.2).
+        Step::Values(found) => (None, Some(restated(entries, (&found, true), source))),
+        Step::Combined(space, depth) => (Some((space, depth)), None),
+        Step::Samples => (None, None),
+    };
+    let read = data::made(job, image.clone(), None)?;
+    let Some(([wide, high], ended)) = laid(run, &read, values.as_ref(), deflates)? else {
+        return Ok(values);
+    };
+    let combined = stepped.filter(|_found| ended.is_none());
+    let depth = combined.as_ref().map(|pair| pair.1);
+    let bits = depth.unwrap_or(8);
+    let space = combined.map_or_else(|| Object::Name(b"DeviceGray".to_vec()), |pair| pair.0);
+    let filters = stream::filters(job.objects, &job.overlay, &listed)?;
+    let eight = matches!(given(b"BitsPerComponent"), Object::Integer(8));
+    // Its data is cut where the source's is, its end known: the renderer draws both alike (8.9.5).
+    let cut = ended.is_some();
+    let key = if keyed {
+        readable(free(run, &read, true))?
+            .flatten()
+            .map_or(Key::Indexed, Key::Grey)
+    } else {
+        Key::None
+    };
+    let (colours, mask) = keying(key).map_or((space, None), |(found, value)| (found, Some(value)));
+    let asked = (quality, eight, keyed || cut || depth.is_some());
+    let read_data = (&Data::Bytes(Arc::clone(&held)), filters.as_slice());
+    let sized = [u64::from(wide), u64::from(high)];
+    let level = wanted((job.objects, &job.overlay), read_data, asked, sized)?;
+    let smooth = matches!(given(b"Interpolate"), Object::Boolean(true));
+    let whole =
+        ended.unwrap_or_else(|| plain(u64::from(wide), bits).saturating_mul(u64::from(high)));
+    let shape = Shape {
+        depth,
+        key,
+        to: None,
+    };
+    let headed = |coding, hex, length| {
+        let drawn = (&colours, bits, mask.as_ref());
+        head((wide, high), drawn, smooth, (coding, hex, length))
+    };
+    // The head, less the digits `cheapest` adds: those of `/L`, which plain data has not.
+    let codings: Vec<(Coding, u64)> = Coding::lossless(deflates, u64::from(wide))
+        .iter()
+        .copied()
+        .filter(|coding| !cut || !(*coding == Coding::Plain || coding.predicts()))
+        .chain(level.map(Coding::Jpeg))
+        .map(|coding| {
+            let length = if coding == Coding::Plain { whole } else { 0 };
+            let text = size(headed(coding, false, 0).len());
+            (coding, text.saturating_sub(digits(length)))
+        })
+        .collect();
+    // Hexadecimal digits hold no `I`, and `>` ends them (7.4.2).
+    let spelled = whole.saturating_mul(2).saturating_add(1);
+    let hexed = size(headed(Coding::Plain, true, spelled).len()).saturating_add(spelled);
+    let chosen = cheapest(&codings, hexed, &mut |coding| {
+        let (mut count, mut last, mut closed) = (0_u64, *b"ID ", false);
+        coded(run, &read, (coding, shape), &mut |bytes| {
+            count = count.saturating_add(size(bytes.len()));
+            closed |= closing(&mut last, bytes);
+            Ok(())
+        })?;
+        // Data a reader would end early is never chosen (8.9.7).
+        let early = closed || closing(&mut last, b"\n");
+        Ok(Some(if early { u64::MAX } else { count }))
+    })?;
+    let (coding, hex, length) = chosen
+        .map_or((Coding::Plain, true, spelled), |(coding, length)| {
+            (coding, false, length)
+        });
+    let made = Inline {
+        data: held,
+        head: headed(coding, hex, length),
+        hex,
+        image,
+        shape: Some((coding, shape)),
+    };
+    Ok(Some(shorter(values, made, length)))
+}
+
+/// The rendering intent `image` is drawn with in `run`: its own, else the state's (8.6.5.8).
+fn intent(run: &Run<'_, '_>, image: &Object) -> Result<Intent, PdfError> {
+    let own = data::entry(run.job, image, b"Intent")?;
+    Ok(image::intended(own.value(), run.state.intent))
+}
+
+/// The sample a pixel of grey `tone` takes, its colour key masking it where `masked`, as `key`
+/// keeps that: for index 0, the 254 others for the greys (8.9.6.4).
+fn keyed(key: Key, tone: u8, masked: bool) -> u8 {
+    match key {
+        Key::Grey(found) if masked => found,
+        Key::Indexed if masked => 0,
+        Key::Indexed => {
+            let scaled = u32::from(tone).saturating_mul(254).saturating_add(127);
+            u8::try_from(scaled.checked_div(255).unwrap_or(0).saturating_add(1)).unwrap_or(u8::MAX)
+        }
+        Key::Grey(_) | Key::None => tone,
+    }
+}
+
+/// The colour space and `Mask` of an image grey whose colour key stays as `key`: a grey, or
+/// index 0 of an `Indexed` space of 255 greys after it; none for none (8.6.6.3, 8.9.6.4).
+fn keying(key: Key) -> Option<(Object, Object)> {
+    let gray = Object::Name(b"DeviceGray".to_vec());
+    let (space, masked) = match key {
+        Key::Grey(found) => (gray, found),
+        Key::Indexed => {
+            let mut table = vec![0_u8];
+            for index in 0_u32..255 {
+                let scaled = index.saturating_mul(255).saturating_add(127);
+                table.push(u8::try_from(scaled.checked_div(254).unwrap_or(0)).unwrap_or(u8::MAX));
+            }
+            let listed = vec![
+                Object::Name(b"Indexed".to_vec()),
+                gray,
+                Object::Integer(255),
+                Object::String(table),
+            ];
+            (Object::Array(listed), 0)
+        }
+        Key::None => return None,
+    };
+    let value = Object::Integer(i64::from(masked));
+    Some((space, Object::Array(vec![value.clone(), value])))
+}
+
+/// [`layout`] of the inline image `image` drawn in `run`; none where it cannot be read or where
+/// `alone`, its data staying, takes no more bytes than its samples of 8 bits can, deflated where
+/// `deflates` (8.9.5.2).
+fn laid(
+    run: &mut Run<'_, '_>,
+    image: &Resolved,
+    alone: Option<&Inline>,
+    deflates: bool,
+) -> Result<Option<Extent>, PdfError> {
+    let found = readable(layout(run, image))?;
+    Ok(found.filter(|&pair| alone.is_none_or(|kept| kept.kept() > least(pair, deflates))))
+}
+
+/// The columns and rows of the data of `image`, drawn in `run`, and the pixels it holds where it
+/// ends before its last, past which the renderer paints nothing (7.4.9, 8.9.5).
+fn layout(run: &mut Run<'_, '_>, image: &Resolved) -> Result<Extent, PdfError> {
+    let job = run.job;
+    let mut found = image::unpacked(run, image, false)?;
+    let size = [found.columns, found.height];
+    let mut raw = Vec::new();
+    for index in 0..found.height {
+        let present = found.rows.row(job, index, &mut raw)?;
+        if present < found.columns {
+            let before = u64::from(index).saturating_mul(u64::from(found.columns));
+            return Ok((size, Some(before.saturating_add(u64::from(present)))));
+        }
+    }
+    Ok((size, None))
+}
+
+/// The fewest bytes the samples of 8 bits of an image of `sides`, cut after `held` pixels where
+/// given, take coded losslessly, deflated where `deflates`, else with LZW, as [`fewest`] says.
+fn least(([wide, high], held): Extent, deflates: bool) -> u64 {
+    let coding = if deflates { Coding::Flate } else { Coding::Lzw };
+    fewest(
+        held.unwrap_or_else(|| plain(u64::from(wide), 8).saturating_mul(u64::from(high))),
+        coding,
+    )
+}
+
+/// Whether the data of `image` of `objects` and `overlay`, drawn with `resources` and `intent`,
+/// is of `sides`, its dictionary's (7.4.9, 8.9.5). `progress` may cancel.
+fn matching(
+    given: (Objects<'_>, &Arc<Overlay>, Option<&dyn Progress>),
+    drawing: (&Resources, Intent),
+    image: &Object,
+    sides: [u64; 2],
+) -> Result<bool, PdfError> {
+    let found = extent(given, drawing, image)?;
+    Ok(found.is_some_and(|pair| pair.0.map(u64::from) == sides))
+}
+
+/// What turning the soft mask `mask`, drawn with the resources of `scope` and `intent`, grey
+/// changes: its `Matte` grey, in the space of `parent`, its image, whose samples turn grey, the
+/// resources and intent that draw it, as the renderer reads its samples, or gone where the
+/// renderer ignores it there; the image not known, in the device space of as many components, of
+/// more than one (11.6.5.3).
+fn matted(
+    job: &Job<'_>,
+    (spaces, scope, intent): (&mut Spaces, &Scope, Intent),
+    mask: &Object,
+    parent: Option<(&Object, &Resources, Intent)>,
+) -> Result<Step, PdfError> {
+    let read = readable(function::numbers(job, mask, b"Matte"))?;
+    let Some(values) = read.filter(|found| !found.is_empty()) else {
+        return Ok(Step::Keep);
+    };
+    let Some((image, drawn, given)) = parent else {
+        let found = readable(colour::device(job, spaces, scope, values.len()))?;
+        let Some(space) = found.filter(|_space| values.len() > 1) else {
+            return Ok(Step::Keep);
+        };
+        return Ok(toned(job, (&space, intent), &values)?
+            .map_or(Step::Keep, |made| Step::Matte(Some(made))));
+    };
+    let found = drawn.run(job, |run| {
+        let made = data::made(run.job, image.clone(), None)?;
+        let unpacked = image::unpacked(run, &made, false)?;
+        // Of the sizes of their data, as the renderer reads them.
+        let veil = data::made(run.job, mask.clone(), None)?;
+        let under = image::unpacked(run, &veil, true)?;
+        let beside = [under.columns, under.height] == [unpacked.columns, unpacked.height];
+        Ok((painted(run, made.value(), &unpacked)?, beside))
+    });
+    let Some((space, beside)) = readable(found)? else {
+        return Ok(Step::Keep);
+    };
+    if !image::matte_used(values.len(), space.components(), beside) {
+        return Ok(Step::Matte(None));
+    }
+    let own = data::entry(job, image, b"Intent")?;
+    let drawing = (&*space, image::intended(own.value(), given));
+    Ok(toned(job, drawing, &values)?.map_or(Step::Keep, |made| Step::Matte(Some(made))))
+}
+
+/// The colour space `image`, drawn in `run`, its samples unpacked as `found`, is drawn in: the
+/// one it names where that has its data's colours, else that of JPX data's profile, else the
+/// device space of its colours (7.4.9, 8.9.5).
+fn painted(
+    run: &mut Run<'_, '_>,
+    image: &Object,
+    found: &Unpacked<'_>,
+) -> Result<Rc<Space>, PdfError> {
+    let job = run.job;
+    let colours = found
+        .components
+        .saturating_sub(usize::from(found.alpha.is_some()));
+    let family = data::entry(job, image, b"ColorSpace")?;
+    let given = if matches!(*family.value(), Object::Null) {
+        None
+    } else {
+        Some(colour::resolve(
+            job,
+            &mut run.caches.spaces,
+            &run.scope,
+            &family,
+        )?)
+    };
+    let profiled = match found.profile.as_deref() {
+        Some(bytes) => colour::profile(job, bytes, colours)?.map(|pair| pair.0),
+        None => None,
+    };
+    let read = match (image::fitted(given.as_ref(), colours), profiled) {
+        (Some(space), _) => Rc::clone(space),
+        (None, Some(space)) => space,
+        (None, None) => colour::device(job, &mut run.caches.spaces, &run.scope, colours)?,
+    };
+    let components = read.components();
+    if components != colours || components > VALUES {
+        return Err(job.objects.malformed());
+    }
+    Ok(read)
+}
+
+/// The bytes a row of `columns` samples of `bits` takes, padded (8.9.5.2).
+fn plain(columns: u64, bits: u8) -> u64 {
+    u32::try_from(columns)
+        .ok()
+        .and_then(|found| stride(found, 1, bits))
+        .map_or(u64::MAX, size)
 }
 
 /// How the image `entries` and `data` of `run` and `overlay`, drawn with `resources` and
@@ -990,572 +1448,6 @@ fn rekeyed<'run>(
     Ok(first.map(|length| -> Chosen<'run> { (key, back.coding, length, Box::new(back)) }))
 }
 
-/// The bytes the colour space and `Mask` of an image grey whose colour key stays as `key` take
-/// written (8.9.6.4).
-fn extra(key: Key) -> u64 {
-    keying(key).map_or(0, |(space, held)| {
-        let mut text = String::new();
-        space.syntax(&mut text);
-        held.syntax(&mut text);
-        size(text.len())
-    })
-}
-
-/// Codes the rows of `image`, drawn in `run`, as `coding` and `shape` ask, to `out`.
-fn coded(
-    run: &mut Run<'_, '_>,
-    image: &Resolved,
-    (coding, shape): (Coding, Shape),
-    out: &mut dyn FnMut(&[u8]) -> Result<(), PdfError>,
-) -> Result<(), PdfError> {
-    let mut found = image::unpacked(run, image, false)?;
-    // The renderer draws data at its own size (7.4.9, 8.9.5).
-    let size = shape.to.unwrap_or([found.columns, found.height]);
-    let made = (coding, 1, shape.depth.unwrap_or(8));
-    let mut code = coder(run.job.objects, made, size, out)?;
-    let _cut: Option<u64> = sized(run, (image, &mut found), shape, &mut |row| code.row(row))?;
-    code.finish()
-}
-
-/// The columns and rows of the data of `image` of `objects` and `overlay`, drawn with `resources`
-/// and `intent`, and the pixels it holds where it ends before its last; none where it cannot be
-/// read (7.4.9, 8.9.5). `progress` may cancel.
-fn extent(
-    (objects, overlay, progress): (Objects<'_>, &Arc<Overlay>, Option<&dyn Progress>),
-    (resources, intent): (&Resources, Intent),
-    image: &Object,
-) -> Result<Option<Extent>, PdfError> {
-    let found = drawn((objects, overlay, progress), (resources, intent), |run| {
-        let made = data::made(run.job, image.clone(), None)?;
-        layout(run, &made)
-    });
-    readable(found)
-}
-
-/// The columns and rows of the data of `image` of `objects` and `overlay`, drawn with `resources`
-/// and `intent`; none where it cannot be read (7.4.9, 8.9.5). `progress` may cancel.
-fn dimensions(
-    given: (Objects<'_>, &Arc<Overlay>, Option<&dyn Progress>),
-    drawing: (&Resources, Intent),
-    image: &Object,
-) -> Result<Option<[u32; 2]>, PdfError> {
-    let found = drawn(given, drawing, |run| {
-        let made = data::made(run.job, image.clone(), None)?;
-        let unpacked = image::unpacked(run, &made, false)?;
-        Ok([unpacked.columns, unpacked.height])
-    });
-    readable(found)
-}
-
-/// What `task` gives, run on content drawn with `resources` and `intent` in a job of `objects`
-/// and `overlay` that paints nothing. `progress` may cancel.
-fn drawn<T, F>(
-    (objects, overlay, progress): (Objects<'_>, &Arc<Overlay>, Option<&dyn Progress>),
-    (resources, intent): (&Resources, Intent),
-    task: F,
-) -> Result<T, PdfError>
-where
-    F: FnOnce(&mut Run<'_, '_>) -> Result<T, PdfError>,
-{
-    resources.within((objects, overlay, progress), |job| {
-        resources.run(job, |run| {
-            run.state.intent = intent;
-            task(run)
-        })
-    })
-}
-
-/// Of the image whose entries `read` gives, references resolved: whether it is a stencil mask,
-/// its `Mask`, whether its samples are of 8 bits, and its columns and rows, 0 for a side that
-/// cannot be read, which the renderer draws only JPEG and JPX data of, at its own size (7.3.10,
-/// 7.4.9, 8.9.5, 8.9.6).
-fn described(
-    read: &dyn Fn(&[u8]) -> Result<Object, PdfError>,
-) -> Result<(bool, Object, bool, [u64; 2]), PdfError> {
-    let stencil = matches!(read(b"ImageMask")?, Object::Boolean(true));
-    let mask = read(b"Mask")?;
-    let eight = matches!(read(b"BitsPerComponent")?, Object::Integer(8));
-    let side = |key: &[u8]| -> Result<u64, PdfError> {
-        Ok(image::floored(&read(key)?).map_or(0, u64::from))
-    };
-    Ok((stencil, mask, eight, [side(b"Width")?, side(b"Height")?]))
-}
-
-/// Whether the data of `image` of `objects` and `overlay`, drawn with `resources` and `intent`,
-/// is of `sides`, its dictionary's (7.4.9, 8.9.5). `progress` may cancel.
-fn matching(
-    given: (Objects<'_>, &Arc<Overlay>, Option<&dyn Progress>),
-    drawing: (&Resources, Intent),
-    image: &Object,
-    sides: [u64; 2],
-) -> Result<bool, PdfError> {
-    let found = extent(given, drawing, image)?;
-    Ok(found.is_some_and(|pair| pair.0.map(u64::from) == sides))
-}
-
-/// [`layout`] of the inline image `image` drawn in `run`; none where it cannot be read or where
-/// `alone`, its data staying, takes no more bytes than its samples of 8 bits can, deflated where
-/// `deflates` (8.9.5.2).
-fn laid(
-    run: &mut Run<'_, '_>,
-    image: &Resolved,
-    alone: Option<&Inline>,
-    deflates: bool,
-) -> Result<Option<Extent>, PdfError> {
-    let found = readable(layout(run, image))?;
-    Ok(found.filter(|&pair| alone.is_none_or(|kept| kept.kept() > least(pair, deflates))))
-}
-
-/// The columns and rows of the data of `image`, drawn in `run`, and the pixels it holds where it
-/// ends before its last, past which the renderer paints nothing (7.4.9, 8.9.5).
-fn layout(run: &mut Run<'_, '_>, image: &Resolved) -> Result<Extent, PdfError> {
-    let job = run.job;
-    let mut found = image::unpacked(run, image, false)?;
-    let size = [found.columns, found.height];
-    let mut raw = Vec::new();
-    for index in 0..found.height {
-        let present = found.rows.row(job, index, &mut raw)?;
-        if present < found.columns {
-            let before = u64::from(index).saturating_mul(u64::from(found.columns));
-            return Ok((size, Some(before.saturating_add(u64::from(present)))));
-        }
-    }
-    Ok((size, None))
-}
-
-/// The colour space `image`, drawn in `run`, is drawn in and the name of its family: the one it
-/// names where that has its data's colours, else for JPX data none, its own standing, else the
-/// device space of as many; none for one not named (7.4.9, 8.9.5).
-fn family(run: &mut Run<'_, '_>, image: &Object) -> Result<(Resolved, Option<Vec<u8>>), PdfError> {
-    let job = run.job;
-    let found = data::entry(job, image, b"ColorSpace")?;
-    let parts = data::items(found.value()).map_or_else(
-        || found.value().clone(),
-        |items| items.first().cloned().unwrap_or(Object::Null),
-    );
-    let first = data::resolve(job, &parts)?;
-    let name = data::name(first.value()).map(<[u8]>::to_vec);
-    let made = data::made(job, image.clone(), None)?;
-    let Some(unpacked) = readable(image::unpacked(run, &made, false))? else {
-        return Ok((found, name));
-    };
-    let colours = unpacked
-        .components
-        .saturating_sub(usize::from(unpacked.alpha.is_some()));
-    let given = if matches!(*found.value(), Object::Null) {
-        None
-    } else {
-        let read = colour::resolve(job, &mut run.caches.spaces, &run.scope, &found);
-        let Some(space) = readable(read)? else {
-            return Ok((found, name));
-        };
-        Some(space)
-    };
-    if image::fitted(given.as_ref(), colours).is_some() {
-        return Ok((found, name));
-    }
-    if unpacked.jpx {
-        return Ok((data::resolved(job, Object::Null)?, None));
-    }
-    let Some(device) = device_name(colours) else {
-        return Ok((found, name));
-    };
-    let space = data::resolved(job, Object::Name(device.to_vec()))?;
-    Ok((space, Some(device.to_vec())))
-}
-
-/// What each component's samples of `image`, unpacked as `found`, map to: `usual` for JPX data,
-/// whose own decoding stands, else its `Decode` (7.4.9, 8.9.5.2).
-fn decoding(
-    job: &Job<'_>,
-    image: &Object,
-    found: &Unpacked<'_>,
-    usual: Vec<[Fixed; 2]>,
-) -> Result<Vec<[Fixed; 2]>, PdfError> {
-    if found.jpx {
-        Ok(usual)
-    } else {
-        image::decode_pairs(job, image, usual)
-    }
-}
-
-/// Whether `image`, drawn in `run`, is drawn in a space of one component grey already: `CalGray`
-/// or `ICCBased` of a profile used, else of a grey `Alternate` (8.6.5.2, 8.6.5.5).
-fn already(run: &mut Run<'_, '_>, image: &Object) -> Result<bool, PdfError> {
-    let job = run.job;
-    let (found, name) = family(run, image)?;
-    Ok(match name.as_deref() {
-        Some(b"CalGray") => true,
-        Some(b"ICCBased") => {
-            let space = colour::resolve(job, &mut run.caches.spaces, &run.scope, &found)?;
-            let given = data::items(found.value()).and_then(|items| items.get(1));
-            let stream = data::resolve(job, given.unwrap_or(&Object::Null))?;
-            space.components() == 1
-                && (run.caches.spaces.profiled(job, &stream, 1)? || {
-                    let alternate = data::space(job, data::stored(stream.value(), b"Alternate"))?;
-                    let first = data::items(alternate.value()).and_then(<[Object]>::first);
-                    let base = data::resolve(job, first.unwrap_or_else(|| alternate.value()))?;
-                    matches!(
-                        data::name(base.value()),
-                        None | Some(b"DeviceGray" | b"CalGray")
-                    )
-                })
-        }
-        Some(_) | None => false,
-    })
-}
-
-/// The entries of an inline image of `columns` and `rows`, of `space` and `bits`, masked by the
-/// colour key `mask` where given, interpolated where `smooth`, its data coded as `coding`, then
-/// as hexadecimal digits where `hex`, in `length` bytes, then `ID` (7.4.2, 8.9.6.4, 8.9.7).
-fn head(
-    (columns, rows): (u32, u32),
-    (space, bits, mask): (&Object, u8, Option<&Object>),
-    smooth: bool,
-    (coding, hex, length): (Coding, bool, u64),
-) -> Vec<u8> {
-    let mut text = format!("BI /W {columns} /H {rows}");
-    appended(&mut text, b"ColorSpace", &short(space.clone()));
-    appended(
-        &mut text,
-        b"BitsPerComponent",
-        &Object::Integer(i64::from(bits)),
-    );
-    if let Some(found) = mask {
-        appended(&mut text, b"Mask", found);
-    }
-    if smooth {
-        text.push_str(" /I true");
-    }
-    // Abbreviated (8.9.7).
-    let filter: Option<&[u8]> = match coding {
-        Coding::Flate | Coding::Sub | Coding::Up => Some(b"Fl"),
-        Coding::Jpeg(_) => Some(b"DCT"),
-        Coding::Lzw => Some(b"LZW"),
-        Coding::Plain => hex.then_some(b"AHx".as_slice()),
-    };
-    if let Some(name) = filter {
-        appended(&mut text, b"Filter", &Object::Name(name.to_vec()));
-        if let Some(given) = coding.parameters(u64::from(columns), (1, bits)) {
-            appended(&mut text, b"DecodeParms", &given);
-        }
-        text.push_str(" /L ");
-        text.push_str(&length.to_string());
-    }
-    text.push_str(" ID ");
-    text.into_bytes()
-}
-
-/// The inline image after `BI` in `operations` grey, as content: as an image `XObject` would be,
-/// deflated where `deflates` and as JPEG at `quality` where asked or where it was one, as is
-/// shortest of plain as hexadecimal digits, which hold no `I`, and the codings a reader that
-/// scans for `EI` reads whole, but plain where its data is cut; of an `Indexed` one, the name of
-/// its space where the resources turn their named spaces grey with `named`, its rendering intent;
-/// none for one grey already, a mask or one that cannot be read (7.4.2, 8.6.5.6, 8.9.7).
-pub(super) fn inline(
-    run: &mut Run<'_, '_>,
-    operations: &mut Operations<'_>,
-    (deflates, quality, named): (bool, Option<u8>, Option<Intent>),
-) -> Result<Option<Inline>, PdfError> {
-    let (dictionary, stored, own) = inline::taken(run, operations)?;
-    let job = run.job;
-    let Some(entries) = data::pairs(&dictionary).cloned() else {
-        return Ok(None);
-    };
-    let given = |key: &[u8]| data::stored(&dictionary, key);
-    if matches!(given(b"ImageMask"), Object::Boolean(true)) {
-        return Ok(None);
-    }
-    let held = stored;
-    let listed: Dictionary = entries
-        .iter()
-        .filter(|pair| pair.0 != b"Length")
-        .cloned()
-        .collect();
-    let image = Object::Stream(listed.clone(), Data::Bytes(Arc::clone(&held)));
-    // Its colour key stays as an image `XObject`'s does (8.9.6.4).
-    let keyed =
-        data::items(given(b"Mask")).is_some() && readable(accepted(run, &image))? == Some(true);
-    let source = (&held, &image);
-    let (stepped, values) = match step(run, &image, (false, keyed), (None, None))? {
-        Step::Keep | Step::Matte(_) => return Ok(None),
-        Step::Table(found) => return renamed(run, (named, own), entries, (found, source)),
-        // Its samples of 8 bits may take fewer bytes (8.9.5.2).
-        Step::Values(found) => (None, Some(restated(entries, (&found, true), source))),
-        Step::Combined(space, depth) => (Some((space, depth)), None),
-        Step::Samples => (None, None),
-    };
-    let read = data::made(job, image.clone(), None)?;
-    let Some(([wide, high], ended)) = laid(run, &read, values.as_ref(), deflates)? else {
-        return Ok(values);
-    };
-    let combined = stepped.filter(|_found| ended.is_none());
-    let depth = combined.as_ref().map(|pair| pair.1);
-    let bits = depth.unwrap_or(8);
-    let space = combined.map_or_else(|| Object::Name(b"DeviceGray".to_vec()), |pair| pair.0);
-    let filters = stream::filters(job.objects, &job.overlay, &listed)?;
-    let eight = matches!(given(b"BitsPerComponent"), Object::Integer(8));
-    // Its data is cut where the source's is, its end known: the renderer draws both alike (8.9.5).
-    let cut = ended.is_some();
-    let key = if keyed {
-        readable(free(run, &read, true))?
-            .flatten()
-            .map_or(Key::Indexed, Key::Grey)
-    } else {
-        Key::None
-    };
-    let (colours, mask) = keying(key).map_or((space, None), |(found, value)| (found, Some(value)));
-    let asked = (quality, eight, keyed || cut || depth.is_some());
-    let read_data = (&Data::Bytes(Arc::clone(&held)), filters.as_slice());
-    let sized = [u64::from(wide), u64::from(high)];
-    let level = wanted((job.objects, &job.overlay), read_data, asked, sized)?;
-    let smooth = matches!(given(b"Interpolate"), Object::Boolean(true));
-    let whole =
-        ended.unwrap_or_else(|| plain(u64::from(wide), bits).saturating_mul(u64::from(high)));
-    let shape = Shape {
-        depth,
-        key,
-        to: None,
-    };
-    let headed = |coding, hex, length| {
-        let drawn = (&colours, bits, mask.as_ref());
-        head((wide, high), drawn, smooth, (coding, hex, length))
-    };
-    // The head, less the digits `cheapest` adds: those of `/L`, which plain data has not.
-    let codings: Vec<(Coding, u64)> = Coding::lossless(deflates, u64::from(wide))
-        .iter()
-        .copied()
-        .filter(|coding| !cut || !(*coding == Coding::Plain || coding.predicts()))
-        .chain(level.map(Coding::Jpeg))
-        .map(|coding| {
-            let length = if coding == Coding::Plain { whole } else { 0 };
-            let text = size(headed(coding, false, 0).len());
-            (coding, text.saturating_sub(digits(length)))
-        })
-        .collect();
-    // Hexadecimal digits hold no `I`, and `>` ends them (7.4.2).
-    let spelled = whole.saturating_mul(2).saturating_add(1);
-    let hexed = size(headed(Coding::Plain, true, spelled).len()).saturating_add(spelled);
-    let chosen = cheapest(&codings, hexed, &mut |coding| {
-        let (mut count, mut last, mut closed) = (0_u64, *b"ID ", false);
-        coded(run, &read, (coding, shape), &mut |bytes| {
-            count = count.saturating_add(size(bytes.len()));
-            closed |= closing(&mut last, bytes);
-            Ok(())
-        })?;
-        // Data a reader would end early is never chosen (8.9.7).
-        let early = closed || closing(&mut last, b"\n");
-        Ok(Some(if early { u64::MAX } else { count }))
-    })?;
-    let (coding, hex, length) = chosen
-        .map_or((Coding::Plain, true, spelled), |(coding, length)| {
-            (coding, false, length)
-        });
-    let made = Inline {
-        data: held,
-        head: headed(coding, hex, length),
-        hex,
-        image,
-        shape: Some((coding, shape)),
-    };
-    Ok(Some(shorter(values, made, length)))
-}
-
-/// Whether `bytes`, after `last`, the bytes before them, hold white space or `>`, `E`, `I` and a
-/// byte that ends a word, where a reader that scans an inline image's data for `EI` ends it;
-/// `last` now the last of them (8.9.7).
-fn closing(last: &mut [u8; 3], bytes: &[u8]) -> bool {
-    let mut found = false;
-    for &byte in bytes {
-        let [before, first, second] = *last;
-        found |= inline::scanned_end(before, &[first, second, byte]);
-        *last = [first, second, byte];
-    }
-    found
-}
-
-/// The rendering intent `image` is drawn with in `run`: its own, else the state's (8.6.5.8).
-fn intent(run: &Run<'_, '_>, image: &Object) -> Result<Intent, PdfError> {
-    let own = data::entry(run.job, image, b"Intent")?;
-    Ok(image::intended(own.value(), run.state.intent))
-}
-
-/// A grey that no pixel of `image`, drawn in `run`, its data holds and its colour key leaves
-/// takes: where `shown`, that of the first pixel the key masks where free, which readers that
-/// ignore the key show, else the least; none where each is taken (8.9.5, 8.9.6.4).
-fn free(run: &mut Run<'_, '_>, image: &Resolved, shown: bool) -> Result<Option<u8>, PdfError> {
-    let job = run.job;
-    let mut found = image::unpacked(run, image, false)?;
-    let mut tones = Tones::new(run, image.value(), &found, true)?;
-    let width = usize::try_from(found.columns).map_err(|_error| job.limit())?;
-    let (mut taken, mut values, mut raw) = ([false; 256], [Fixed::default(); VALUES], Vec::new());
-    let mut first = None;
-    for index in 0..found.height {
-        let present = found.rows.row(job, index, &mut raw)?;
-        let held = usize::try_from(present).unwrap_or(usize::MAX).min(width);
-        for column in 0..held {
-            let (tone, masked) = tones.pixel(job, (&raw, column, None), &mut values)?;
-            if masked {
-                first = first.or(Some(tone));
-                continue;
-            }
-            if let Some(slot) = taken.get_mut(usize::from(tone)) {
-                *slot = true;
-            }
-        }
-        // Past its data it holds no pixel (8.9.5).
-        if present < found.columns {
-            break;
-        }
-    }
-    let unused = |tone: &u8| taken.get(usize::from(*tone)) == Some(&false);
-    let least = || u8::try_from(taken.iter().position(|used| !used)?).ok();
-    Ok(first.filter(|tone| shown && unused(tone)).or_else(least))
-}
-
-/// Whether `image` of `objects` and `overlay`, drawn with `resources` and `intent`, has a soft
-/// mask the renderer reads (11.6.5.3). `progress` may cancel.
-fn softened(
-    (objects, overlay, progress): (Objects<'_>, &Arc<Overlay>, Option<&dyn Progress>),
-    (resources, intent): (&Resources, Intent),
-    image: &Object,
-) -> Result<bool, PdfError> {
-    let found = drawn((objects, overlay, progress), (resources, intent), |run| {
-        let mask = data::entry(run.job, image, b"SMask")?;
-        if matches!(*mask.value(), Object::Null) {
-            return Ok(false);
-        }
-        Ok(readable(image::unpacked(run, &mask, true).map(drop))?.is_some())
-    });
-    Ok(readable(found)? == Some(true))
-}
-
-/// The sample a pixel of grey `tone` takes, its colour key masking it where `masked`, as `key`
-/// keeps that: for index 0, the 254 others for the greys (8.9.6.4).
-fn keyed(key: Key, tone: u8, masked: bool) -> u8 {
-    match key {
-        Key::Grey(found) if masked => found,
-        Key::Indexed if masked => 0,
-        Key::Indexed => {
-            let scaled = u32::from(tone).saturating_mul(254).saturating_add(127);
-            u8::try_from(scaled.checked_div(255).unwrap_or(0).saturating_add(1)).unwrap_or(u8::MAX)
-        }
-        Key::Grey(_) | Key::None => tone,
-    }
-}
-
-/// The colour space and `Mask` of an image grey whose colour key stays as `key`: a grey, or
-/// index 0 of an `Indexed` space of 255 greys after it; none for none (8.6.6.3, 8.9.6.4).
-fn keying(key: Key) -> Option<(Object, Object)> {
-    let gray = Object::Name(b"DeviceGray".to_vec());
-    let (space, masked) = match key {
-        Key::Grey(found) => (gray, found),
-        Key::Indexed => {
-            let mut table = vec![0_u8];
-            for index in 0_u32..255 {
-                let scaled = index.saturating_mul(255).saturating_add(127);
-                table.push(u8::try_from(scaled.checked_div(254).unwrap_or(0)).unwrap_or(u8::MAX));
-            }
-            let listed = vec![
-                Object::Name(b"Indexed".to_vec()),
-                gray,
-                Object::Integer(255),
-                Object::String(table),
-            ];
-            (Object::Array(listed), 0)
-        }
-        Key::None => return None,
-    };
-    let value = Object::Integer(i64::from(masked));
-    Some((space, Object::Array(vec![value.clone(), value])))
-}
-
-/// What turning the soft mask `mask`, drawn with the resources of `scope` and `intent`, grey
-/// changes: its `Matte` grey, in the space of `parent`, its image, whose samples turn grey, the
-/// resources and intent that draw it, as the renderer reads its samples, or gone where the
-/// renderer ignores it there; the image not known, in the device space of as many components, of
-/// more than one (11.6.5.3).
-fn matted(
-    job: &Job<'_>,
-    (spaces, scope, intent): (&mut Spaces, &Scope, Intent),
-    mask: &Object,
-    parent: Option<(&Object, &Resources, Intent)>,
-) -> Result<Step, PdfError> {
-    let read = readable(function::numbers(job, mask, b"Matte"))?;
-    let Some(values) = read.filter(|found| !found.is_empty()) else {
-        return Ok(Step::Keep);
-    };
-    let Some((image, drawn, given)) = parent else {
-        let found = readable(colour::device(job, spaces, scope, values.len()))?;
-        let Some(space) = found.filter(|_space| values.len() > 1) else {
-            return Ok(Step::Keep);
-        };
-        return Ok(toned(job, (&space, intent), &values)?
-            .map_or(Step::Keep, |made| Step::Matte(Some(made))));
-    };
-    let found = drawn.run(job, |run| {
-        let made = data::made(run.job, image.clone(), None)?;
-        let unpacked = image::unpacked(run, &made, false)?;
-        // Of the sizes of their data, as the renderer reads them.
-        let veil = data::made(run.job, mask.clone(), None)?;
-        let under = image::unpacked(run, &veil, true)?;
-        let beside = [under.columns, under.height] == [unpacked.columns, unpacked.height];
-        Ok((painted(run, made.value(), &unpacked)?, beside))
-    });
-    let Some((space, beside)) = readable(found)? else {
-        return Ok(Step::Keep);
-    };
-    if !image::matte_used(values.len(), space.components(), beside) {
-        return Ok(Step::Matte(None));
-    }
-    let own = data::entry(job, image, b"Intent")?;
-    let drawing = (&*space, image::intended(own.value(), given));
-    Ok(toned(job, drawing, &values)?.map_or(Step::Keep, |made| Step::Matte(Some(made))))
-}
-
-/// About the bytes a stream of `entries` and `length` bytes of data takes written.
-fn cost(entries: &Dictionary, length: u64) -> u64 {
-    let mut text = String::new();
-    Object::Dictionary(entries.clone()).syntax(&mut text);
-    taken(length, size(text.len()))
-}
-
-/// The fewest bytes the samples of 8 bits of an image of `sides`, cut after `held` pixels where
-/// given, take coded losslessly, deflated where `deflates`, else with LZW, as [`fewest`] says.
-fn least(([wide, high], held): Extent, deflates: bool) -> u64 {
-    let coding = if deflates { Coding::Flate } else { Coding::Lzw };
-    fewest(
-        held.unwrap_or_else(|| plain(u64::from(wide), 8).saturating_mul(u64::from(high))),
-        coding,
-    )
-}
-
-/// The bytes a row of `columns` samples of `bits` takes, padded (8.9.5.2).
-fn plain(columns: u64, bits: u8) -> u64 {
-    u32::try_from(columns)
-        .ok()
-        .and_then(|found| stride(found, 1, bits))
-        .map_or(u64::MAX, size)
-}
-
-/// `entries` with `key` of `value`, none: without it, and without `Decode` where `decoded`, as a
-/// space takes it in (8.9.5.2).
-fn replaced(
-    entries: &Dictionary,
-    (key, value): (&[u8], Option<Object>),
-    decoded: bool,
-) -> Dictionary {
-    let mut made: Dictionary = entries
-        .iter()
-        .filter(|pair| pair.0 != key && !(decoded && pair.0 == b"Decode"))
-        .cloned()
-        .collect();
-    if let Some(found) = value {
-        made.push((key.to_vec(), found));
-    }
-    made
-}
-
 /// The inline image of `entries`, `data` and `image`, drawn in `run`, its data staying, in
 /// `found`, its `Indexed` space grey, or by `own`, the name it gives that space, where the
 /// resources of `run` turn their named spaces grey with `named`, its rendering intent, and it names
@@ -1579,6 +1471,24 @@ fn renamed(
         Some(_) | None => found,
     };
     Ok(Some(restated(entries, (&space, false), (data, image))))
+}
+
+/// `entries` with `key` of `value`, none: without it, and without `Decode` where `decoded`, as a
+/// space takes it in (8.9.5.2).
+fn replaced(
+    entries: &Dictionary,
+    (key, value): (&[u8], Option<Object>),
+    decoded: bool,
+) -> Dictionary {
+    let mut made: Dictionary = entries
+        .iter()
+        .filter(|pair| pair.0 != key && !(decoded && pair.0 == b"Decode"))
+        .cloned()
+        .collect();
+    if let Some(found) = value {
+        made.push((key.to_vec(), found));
+    }
+    made
 }
 
 /// The inline image of `entries`, `data` and `image`, its data staying, in `space`, without its
@@ -1610,15 +1520,6 @@ fn restated(
     }
 }
 
-/// Of the inline image `made`, its data `length` bytes, and `alone`, where given, whose data
-/// stays, the shorter (8.9.5.2).
-fn shorter(alone: Option<Inline>, made: Inline, length: u64) -> Inline {
-    match alone {
-        Some(found) if found.kept() <= size(made.head.len()).saturating_add(length) => found,
-        Some(_) | None => made,
-    }
-}
-
 /// `value` with its names spelled as an inline image's `ColorSpace` abbreviates them (8.9.7).
 fn short(value: Object) -> Object {
     let spell = |item: Object| match item {
@@ -1644,24 +1545,13 @@ fn short(value: Object) -> Object {
     }
 }
 
-/// The way the pixels of `image` of `objects` and `overlay`, drawn with `resources` and
-/// `intent`, that its colour key masks first stay unpainted where `keyed`: as a grey no other
-/// pixel takes, which is smaller, index 0 of an `Indexed` space tried after, else as that index;
-/// else none (8.9.6.4). `progress` may cancel.
-fn stays(
-    (objects, overlay, progress): (Objects<'_>, &Arc<Overlay>, Option<&dyn Progress>),
-    (resources, intent): (&Resources, Intent),
-    image: &Object,
-    keyed: bool,
-) -> Result<Key, PdfError> {
-    if !keyed {
-        return Ok(Key::None);
+/// Of the inline image `made`, its data `length` bytes, and `alone`, where given, whose data
+/// stays, the shorter (8.9.5.2).
+fn shorter(alone: Option<Inline>, made: Inline, length: u64) -> Inline {
+    match alone {
+        Some(found) if found.kept() <= size(made.head.len()).saturating_add(length) => found,
+        Some(_) | None => made,
     }
-    let found = drawn((objects, overlay, progress), (resources, intent), |run| {
-        let made = data::made(run.job, image.clone(), None)?;
-        free(run, &made, false)
-    });
-    Ok(readable(found)?.flatten().map_or(Key::Indexed, Key::Grey))
 }
 
 /// Gives each row of `image`, drawn in `run`, to `each` as `shape` asks: resized where asked, by
@@ -1696,6 +1586,43 @@ fn sized(
     values(run, (image, found), (shape, false), &mut |row| {
         shrink.add(row, &mut *each)
     })
+}
+
+/// Whether `image` of `objects` and `overlay`, drawn with `resources` and `intent`, has a soft
+/// mask the renderer reads (11.6.5.3). `progress` may cancel.
+fn softened(
+    (objects, overlay, progress): (Objects<'_>, &Arc<Overlay>, Option<&dyn Progress>),
+    (resources, intent): (&Resources, Intent),
+    image: &Object,
+) -> Result<bool, PdfError> {
+    let found = drawn((objects, overlay, progress), (resources, intent), |run| {
+        let mask = data::entry(run.job, image, b"SMask")?;
+        if matches!(*mask.value(), Object::Null) {
+            return Ok(false);
+        }
+        Ok(readable(image::unpacked(run, &mask, true).map(drop))?.is_some())
+    });
+    Ok(readable(found)? == Some(true))
+}
+
+/// The way the pixels of `image` of `objects` and `overlay`, drawn with `resources` and
+/// `intent`, that its colour key masks first stay unpainted where `keyed`: as a grey no other
+/// pixel takes, which is smaller, index 0 of an `Indexed` space tried after, else as that index;
+/// else none (8.9.6.4). `progress` may cancel.
+fn stays(
+    (objects, overlay, progress): (Objects<'_>, &Arc<Overlay>, Option<&dyn Progress>),
+    (resources, intent): (&Resources, Intent),
+    image: &Object,
+    keyed: bool,
+) -> Result<Key, PdfError> {
+    if !keyed {
+        return Ok(Key::None);
+    }
+    let found = drawn((objects, overlay, progress), (resources, intent), |run| {
+        let made = data::made(run.job, image.clone(), None)?;
+        free(run, &made, false)
+    });
+    Ok(readable(found)?.flatten().map_or(Key::Indexed, Key::Grey))
 }
 
 /// What turning `image`, drawn in `run`, grey changes, as its colour space says, JPX data when
@@ -1782,6 +1709,98 @@ fn tabled(run: &mut Run<'_, '_>, image: &Object, keyed: bool) -> Result<Option<S
         .find(|bits| u32::from(*bits) >= width)
         .unwrap_or(8);
     Ok(Some(Step::Combined(indexed, depth)))
+}
+
+/// The codings an image of `data` and `filters` of `run`, `sides` large, is tried in: lossless,
+/// with Flate from PDF 1.2, without a predictor where its rows are `cut`, and as JPEG where
+/// [`wanted`] asks it as `asked` (7.4.4, 7.4.4.4).
+fn tried(
+    run: &Rewrite<'_>,
+    (data, filters): (&Data, &[(Vec<u8>, Object)]),
+    (asked, cut): ((Option<u8>, bool, bool), bool),
+    sides: [u64; 2],
+) -> Result<Vec<Coding>, PdfError> {
+    let level = wanted((run.objects, run.overlay), (data, filters), asked, sides)?;
+    let [columns, _] = sides;
+    Ok(Coding::lossless(since(run.version, 2), columns)
+        .iter()
+        .copied()
+        .filter(|coding| !cut || !coding.predicts())
+        .chain(level.map(Coding::Jpeg))
+        .collect())
+}
+
+/// [`change`], but none for an image that stays in colour, its samples coded again where that
+/// is shorter.
+fn turned<'run>(
+    run: &Rewrite<'run>,
+    (overlay, quality, toward): (&Arc<Overlay>, Option<u8>, Option<[u32; 2]>),
+    drawing: (&Resources, Intent, &Dictionary),
+    data: &Data,
+    parent: Option<(&Object, &Resources, Intent)>,
+) -> Result<Option<(Dictionary, Body<'run>)>, PdfError> {
+    let kept = |made: Dictionary| (made, Body::Kept(data.clone()));
+    let (mut recoding, values) = match planned(run, (overlay, toward), drawing, data, parent)? {
+        None => return Ok(None),
+        Some(Plan::Entries(made)) => return Ok(Some(kept(made))),
+        Some(Plan::Samples(recoding, values)) => (recoding, values),
+    };
+    let alone = match values {
+        Some(made) => {
+            let stored = readable(stream::length(run.objects, data.clone()))?;
+            let taken = stored.map_or(u64::MAX, |found| cost(&made, found));
+            // Its samples of 8 bits cannot take fewer bytes (8.9.5.2), unless its data ends early.
+            let (sides, deflates) = (toward.unwrap_or(recoding.size), since(run.version, 2));
+            if taken <= least((sides, None), deflates) {
+                let image = Object::Stream(drawing.2.clone(), data.clone());
+                let given = (run.objects, overlay, run.progress);
+                let found = extent(given, (drawing.0, drawing.1), &image)?;
+                let Some(reach) = found.and_then(|pair| recoding.reach.ending(pair.1)) else {
+                    return Ok(Some(kept(made)));
+                };
+                if taken <= least((sides, reach.held()), deflates) {
+                    return Ok(Some(kept(made)));
+                }
+                recoding.reach = reach;
+            }
+            Some((made, taken))
+        }
+        None => None,
+    };
+    let asked = (overlay, quality, toward);
+    let Some((made, length, body)) = recoded(run, asked, drawing, data, recoding)? else {
+        return Ok(alone.map(|pair| kept(pair.0)));
+    };
+    // The shorter written (8.9.5.2).
+    Ok(Some(match alone {
+        Some((entries, taken)) if taken <= cost(&made, length) => kept(entries),
+        Some(_) | None => (made, Body::Made(length, body)),
+    }))
+}
+
+/// Whether the image `entries` and `data` of `run` and `overlay`, drawn with `resources` and
+/// `intent`, turns grey as [`change`] says.
+fn turns(
+    run: &Rewrite<'_>,
+    overlay: &Arc<Overlay>,
+    drawing: (&Resources, Intent, &Dictionary),
+    data: &Data,
+) -> Result<bool, PdfError> {
+    let (recoding, values) = match planned(run, (overlay, None), drawing, data, None)? {
+        None => return Ok(false),
+        Some(Plan::Entries(_)) => return Ok(true),
+        Some(Plan::Samples(recoding, values)) => (recoding, values),
+    };
+    if values.is_some() {
+        return Ok(true);
+    }
+    let image = Object::Stream(drawing.2.clone(), data.clone());
+    let found = extent(
+        (run.objects, overlay, run.progress),
+        (drawing.0, drawing.1),
+        &image,
+    )?;
+    Ok(found.is_some_and(|pair| recoding.reach.ending(pair.1).is_some()))
 }
 
 /// Gives each row of `image`, drawn in `run`, its samples unpacked as `found`, to `each`: a grey
@@ -1893,25 +1912,6 @@ fn veiled<'doc>(
         raw: Vec::new(),
         samples,
     }))
-}
-
-/// The codings an image of `data` and `filters` of `run`, `sides` large, is tried in: lossless,
-/// with Flate from PDF 1.2, without a predictor where its rows are `cut`, and as JPEG where
-/// [`wanted`] asks it as `asked` (7.4.4, 7.4.4.4).
-fn tried(
-    run: &Rewrite<'_>,
-    (data, filters): (&Data, &[(Vec<u8>, Object)]),
-    (asked, cut): ((Option<u8>, bool, bool), bool),
-    sides: [u64; 2],
-) -> Result<Vec<Coding>, PdfError> {
-    let level = wanted((run.objects, run.overlay), (data, filters), asked, sides)?;
-    let [columns, _] = sides;
-    Ok(Coding::lossless(since(run.version, 2), columns)
-        .iter()
-        .copied()
-        .filter(|coding| !cut || !coding.predicts())
-        .chain(level.map(Coding::Jpeg))
-        .collect())
 }
 
 /// The quality an image of `data` and `filters` of `objects` and `overlay`, `sides` large, of 8

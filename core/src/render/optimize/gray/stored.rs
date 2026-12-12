@@ -14,22 +14,17 @@ use crate::store::CACHES;
 use crate::writer::{ADDED, Rewrite, digest, highest_first, since, size, unmade};
 use crate::{ErrorCode, PdfError};
 
-/// The bytes an object written once is charged in the table of places: its digest and place, in
-/// tree nodes half full (the 64-bit size).
-const ENTRY: u64 = 84;
-
 /// The bytes the data of a stream in an object written once is charged beside its bytes: its slot
 /// (the 64-bit size).
 const DATA: u64 = 24;
 
+/// The bytes an object written once is charged in the table of places: its digest and place, in
+/// tree nodes half full (the 64-bit size).
+const ENTRY: u64 = 84;
+
 /// The bytes a slot of the list of objects written once takes: the boxes of its bytes and of its
 /// streams' data (the 64-bit size).
 const SLOT: u64 = 32;
-
-/// The objects turning grey adds, each written once: the functions shadings take and the spaces
-/// references stood for (7.3.10, 7.10.1).
-#[derive(Default)]
-pub(super) struct Written(RefCell<Made>);
 
 /// What [`Written`] holds.
 #[derive(Default)]
@@ -48,6 +43,11 @@ struct Made {
 
 /// An object packed: its bytes, and its streams' data in order.
 type Packed = (Box<[u8]>, Box<[Data]>);
+
+/// The objects turning grey adds, each written once: the functions shadings take and the spaces
+/// references stood for (7.3.10, 7.10.1).
+#[derive(Default)]
+pub(super) struct Written(RefCell<Made>);
 
 impl Written {
     /// None yet, beside `beside` bytes the save holds that give no way.
@@ -249,6 +249,16 @@ impl Written {
     }
 }
 
+/// Appends `value` in groups of 7 bits, the lowest first, each but the last with its high bit set.
+fn grouped(bytes: &mut Vec<u8>, value: u64) {
+    let mut rest = value;
+    while rest >= 0x80 {
+        bytes.push(u8::try_from(rest & 0x7F).unwrap_or_default() | 0x80);
+        rest >>= 7_u32;
+    }
+    bytes.push(u8::try_from(rest).unwrap_or_default());
+}
+
 /// Appends `object` packed to `bytes`, a tag and its parts, and its streams' data to `data` (7.3).
 fn pack(object: &Object, bytes: &mut Vec<u8>, data: &mut Vec<Data>) {
     match *object {
@@ -304,16 +314,6 @@ fn pack_pairs(entries: &Dictionary, bytes: &mut Vec<u8>, data: &mut Vec<Data>) {
         bytes.extend_from_slice(&pair.0);
         pack(&pair.1, bytes, data);
     }
-}
-
-/// Appends `value` in groups of 7 bits, the lowest first, each but the last with its high bit set.
-fn grouped(bytes: &mut Vec<u8>, value: u64) {
-    let mut rest = value;
-    while rest >= 0x80 {
-        bytes.push(u8::try_from(rest & 0x7F).unwrap_or_default() | 0x80);
-        rest >>= 7_u32;
-    }
-    bytes.push(u8::try_from(rest).unwrap_or_default());
 }
 
 /// The run of bytes, its length first, at the start of `bytes`, which it moves past; none where

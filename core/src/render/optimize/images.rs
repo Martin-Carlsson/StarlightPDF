@@ -37,18 +37,6 @@ const SMASK: u64 = 7;
 /// point misses by a little is not a pixel more.
 const UP: i128 = 0xFFFF_0000;
 
-/// The images of a document and how they are made smaller.
-pub(crate) struct Images {
-    /// The changes.
-    overlay: Arc<Overlay>,
-    /// The JPEG quality.
-    quality: Option<u8>,
-    /// The most pixels an inch.
-    resolution: Option<u32>,
-    /// Where each is drawn.
-    survey: Survey,
-}
-
 /// An image as its JPX, CCITT or JBIG2 data decodes.
 struct Decoded<'run> {
     /// The most bytes its `space` adds written beside a device space's name.
@@ -65,9 +53,6 @@ struct Decoded<'run> {
     whole: Whole<'run>,
 }
 
-/// A soft mask's entries and samples.
-type Mask = Option<(Dictionary, Vec<u8>)>;
-
 /// What an image's dictionary says.
 #[derive(Clone, Copy)]
 struct Image {
@@ -82,6 +67,18 @@ struct Image {
     nearest: bool,
     /// Its columns and rows.
     size: [u32; 2],
+}
+
+/// The images of a document and how they are made smaller.
+pub(crate) struct Images {
+    /// The changes.
+    overlay: Arc<Overlay>,
+    /// The JPEG quality.
+    quality: Option<u8>,
+    /// The most pixels an inch.
+    resolution: Option<u32>,
+    /// Where each is drawn.
+    survey: Survey,
 }
 
 impl Images {
@@ -422,6 +419,9 @@ impl Images {
     }
 }
 
+/// A soft mask's entries and samples.
+type Mask = Option<(Dictionary, Vec<u8>)>;
+
 /// The stream of `entries` and `bytes` an image adds, deflated where smaller, and the most bytes
 /// it takes written (7.3.8, 7.4.4).
 fn added(mut entries: Dictionary, bytes: Vec<u8>) -> (Object, u64) {
@@ -442,6 +442,16 @@ fn added(mut entries: Dictionary, bytes: Vec<u8>) -> (Object, u64) {
         .saturating_add(size(text.len()))
         .saturating_add(length);
     (Object::Stream(entries, Data::Bytes(Arc::from(data))), cost)
+}
+
+/// The device space of `count` colours (8.6.4).
+pub(super) const fn device_name(count: usize) -> Option<&'static [u8]> {
+    match count {
+        1 => Some(b"DeviceGray"),
+        3 => Some(b"DeviceRGB"),
+        4 => Some(b"DeviceCMYK"),
+        _ => None,
+    }
 }
 
 /// What the dictionary `entries` says of its image; none for a stream that is no image this
@@ -504,16 +514,6 @@ fn image(
         nearest: indexed || matches!(entry(b"Mask")?, Object::Array(_)),
         size: [width, height],
     }))
-}
-
-/// The device space of `count` colours (8.6.4).
-pub(super) const fn device_name(count: usize) -> Option<&'static [u8]> {
-    match count {
-        1 => Some(b"DeviceGray"),
-        3 => Some(b"DeviceRGB"),
-        4 => Some(b"DeviceCMYK"),
-        _ => None,
-    }
 }
 
 /// The pixels a side drawn `length` points long takes at `resolution` an inch, rounded up; at

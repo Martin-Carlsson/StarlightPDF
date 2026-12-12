@@ -25,9 +25,6 @@ use crate::render::text::font::Code;
 use crate::store::{Bounds, Objects, Store};
 use crate::writer::OPERATION;
 
-/// The glyphs shown of each program met, by the number of its stream; empty for one only listed.
-pub(super) type Used = BTreeMap<u32, BTreeSet<u32>>;
-
 /// What the walk finds.
 #[derive(Default)]
 struct Found {
@@ -50,6 +47,67 @@ struct Found {
     walked: Memo,
     /// The programs that stay whole, by number.
     whole: BTreeSet<u32>,
+}
+
+impl Found {
+    /// Keeps whole the programs of the fonts of the form's resources.
+    fn form(&mut self, objects: Objects<'_>, overlay: &Overlay) -> Result<(), PdfError> {
+        let trailer = Object::Dictionary(overlay.trailer(objects)?);
+        let catalog = overlay.entry(objects, &trailer, b"Root")?;
+        let form = overlay.entry(objects, &catalog, b"AcroForm")?;
+        let resources = overlay.entry(objects, &form, b"DR")?;
+        self.held(objects, overlay, &resources)
+    }
+
+    /// Keeps whole the programs of the fonts of `resources`.
+    fn held(
+        &mut self,
+        objects: Objects<'_>,
+        overlay: &Overlay,
+        resources: &Object,
+    ) -> Result<(), PdfError> {
+        let Object::Dictionary(fonts) = overlay.entry(objects, resources, b"Font")? else {
+            return Ok(());
+        };
+        for (_, listed) in fonts {
+            let font = overlay.direct(objects, listed)?;
+            if let Some(id) = program(objects, overlay, &font)? {
+                counted(objects, self.whole.len())?;
+                let _new: bool = self.whole.insert(id.number);
+            }
+        }
+        Ok(())
+    }
+
+    /// Notes the programs of the fonts of `resources`, held as `holder` keys them in
+    /// [`Self::listed`] where given, once per holder; one that cannot be read stays whole.
+    fn list(
+        &mut self,
+        objects: Objects<'_>,
+        overlay: &Overlay,
+        (resources, holder): (&Object, Option<(u32, Option<u16>)>),
+    ) -> Result<(), PdfError> {
+        if let Some(key) = holder {
+            counted(objects, self.listed.len())?;
+            if !self.listed.insert(key) {
+                return Ok(());
+            }
+        }
+        let Some(Object::Dictionary(fonts)) = kept(overlay.entry(objects, resources, b"Font"))?
+        else {
+            return Ok(());
+        };
+        for (_, listed) in fonts {
+            let read = overlay
+                .direct(objects, listed)
+                .and_then(|font| program(objects, overlay, &font));
+            if let Some(id) = kept(read)?.flatten() {
+                counted(objects, self.used.len())?;
+                let _glyphs: &mut BTreeSet<u32> = self.used.entry(id.number).or_default();
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Visit for Found {
@@ -183,66 +241,8 @@ impl Visit for Found {
     }
 }
 
-impl Found {
-    /// Keeps whole the programs of the fonts of the form's resources.
-    fn form(&mut self, objects: Objects<'_>, overlay: &Overlay) -> Result<(), PdfError> {
-        let trailer = Object::Dictionary(overlay.trailer(objects)?);
-        let catalog = overlay.entry(objects, &trailer, b"Root")?;
-        let form = overlay.entry(objects, &catalog, b"AcroForm")?;
-        let resources = overlay.entry(objects, &form, b"DR")?;
-        self.held(objects, overlay, &resources)
-    }
-
-    /// Keeps whole the programs of the fonts of `resources`.
-    fn held(
-        &mut self,
-        objects: Objects<'_>,
-        overlay: &Overlay,
-        resources: &Object,
-    ) -> Result<(), PdfError> {
-        let Object::Dictionary(fonts) = overlay.entry(objects, resources, b"Font")? else {
-            return Ok(());
-        };
-        for (_, listed) in fonts {
-            let font = overlay.direct(objects, listed)?;
-            if let Some(id) = program(objects, overlay, &font)? {
-                counted(objects, self.whole.len())?;
-                let _new: bool = self.whole.insert(id.number);
-            }
-        }
-        Ok(())
-    }
-
-    /// Notes the programs of the fonts of `resources`, held as `holder` keys them in
-    /// [`Self::listed`] where given, once per holder; one that cannot be read stays whole.
-    fn list(
-        &mut self,
-        objects: Objects<'_>,
-        overlay: &Overlay,
-        (resources, holder): (&Object, Option<(u32, Option<u16>)>),
-    ) -> Result<(), PdfError> {
-        if let Some(key) = holder {
-            counted(objects, self.listed.len())?;
-            if !self.listed.insert(key) {
-                return Ok(());
-            }
-        }
-        let Some(Object::Dictionary(fonts)) = kept(overlay.entry(objects, resources, b"Font"))?
-        else {
-            return Ok(());
-        };
-        for (_, listed) in fonts {
-            let read = overlay
-                .direct(objects, listed)
-                .and_then(|font| program(objects, overlay, &font));
-            if let Some(id) = kept(read)?.flatten() {
-                counted(objects, self.used.len())?;
-                let _glyphs: &mut BTreeSet<u32> = self.used.entry(id.number).or_default();
-            }
-        }
-        Ok(())
-    }
-}
+/// The glyphs shown of each program met, by the number of its stream; empty for one only listed.
+pub(super) type Used = BTreeMap<u32, BTreeSet<u32>>;
 
 /// The glyphs shown of each program of the document of `store` and `overlay`, walked in
 /// `bounds`, and the programs that stay whole; none when some content cannot be read. `progress`

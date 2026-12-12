@@ -89,6 +89,24 @@ fn array(value: &Object, copies: usize) -> Option<Object> {
     device(&values).map(|colour| Object::Array(vec![real(grey(colour)); copies]))
 }
 
+/// `items` with each that `turn` changes changed, copied from the first change; none where none
+/// changes.
+fn changed<T>(items: &[T], mut turn: impl FnMut(&T) -> Option<T>) -> Option<Vec<T>>
+where
+    T: Clone,
+{
+    let (first, found) = items
+        .iter()
+        .enumerate()
+        .find_map(|(index, item)| Some((index, turn(item)?)))?;
+    let mut made = items.get(..first)?.to_vec();
+    made.push(found);
+    for item in items.get(first.saturating_add(1)..)? {
+        made.push(turn(item).unwrap_or_else(|| item.clone()));
+    }
+    Some(made)
+}
+
 /// The colour `values`, in `DeviceRGB` or `DeviceCMYK` by their count, in RGB as the renderer
 /// shows it; none for another count (8.6.4).
 fn device(values: &[Fixed]) -> Option<[u16; 3]> {
@@ -112,24 +130,6 @@ fn direct<'value>(
         return read(id).map(Cow::Owned);
     }
     Some(Cow::Borrowed(value))
-}
-
-/// `items` with each that `turn` changes changed, copied from the first change; none where none
-/// changes.
-fn changed<T>(items: &[T], mut turn: impl FnMut(&T) -> Option<T>) -> Option<Vec<T>>
-where
-    T: Clone,
-{
-    let (first, found) = items
-        .iter()
-        .enumerate()
-        .find_map(|(index, item)| Some((index, turn(item)?)))?;
-    let mut made = items.get(..first)?.to_vec();
-    made.push(found);
-    for item in items.get(first.saturating_add(1)..)? {
-        made.push(turn(item).unwrap_or_else(|| item.clone()));
-    }
-    Some(made)
 }
 
 /// `object` with the colours viewers take from it grey: of a dictionary, an annotation's `C` and

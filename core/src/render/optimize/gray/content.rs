@@ -34,20 +34,20 @@ use crate::render::text::Font;
 use crate::store::Objects;
 use crate::writer::size;
 
-/// The bytes a part of what uses hold of their colours is charged beside its name and values: more
-/// than the 64-bit size of each.
-const PART: u64 = 96;
-
 /// The bytes an id references end at and the place of what refers to it are charged: the 64-bit
 /// size of each.
 const ENDED: u64 = 16;
 
-/// The entries of what tells parts past which those let go are dropped as more are noted.
-const SWEPT: usize = 64;
+/// The bytes a part of what uses hold of their colours is charged beside its name and values: more
+/// than the 64-bit size of each.
+const PART: u64 = 96;
 
 /// Added to the place of an operation in turn for the font named again where it shows, apart from
 /// what it names itself (9.3.1).
 pub(super) const SHOWN: usize = 1 << (usize::BITS - 1);
+
+/// The entries of what tells parts past which those let go are dropped as more are noted.
+const SWEPT: usize = 64;
 
 /// What chose a colour space (8.6.5.6, 8.6.8).
 #[derive(Clone, Eq, Ord, PartialEq, PartialOrd)]
@@ -56,6 +56,16 @@ enum By {
     Device(usize),
     /// `cs` of this name.
     Name(Vec<u8>),
+}
+
+impl By {
+    /// The bytes it holds beside itself.
+    fn bytes(&self) -> u64 {
+        match *self {
+            Self::Device(_) => 0,
+            Self::Name(ref name) => size(name.len()),
+        }
+    }
 }
 
 /// What uses hold of a colour space selected: as [`Selected`], each colour told by what chose its
@@ -70,229 +80,6 @@ enum Choice {
     Pattern(Option<Rc<Part<Tinted>>>),
     /// A colour in a space.
     Space(Rc<Part<Tinted>>),
-}
-
-/// What uses hold of the colours of a graphics state, in place of [`Colours`]: each colour space
-/// by what chose it in which resources, each pattern and Type 3 font by its object, read again
-/// where drawn (7.8.3, 8.6.8, 9.6.4).
-#[derive(Clone)]
-pub(super) struct Chosen {
-    /// What fills.
-    fill: Painted,
-    /// The space `sc` fills in.
-    fill_space: Choice,
-    /// The Type 3 font.
-    font: Option<Rc<Part<Typed>>>,
-    /// The rendering intent.
-    intent: Intent,
-    /// What strokes.
-    stroke: Painted,
-    /// The space `SC` strokes in.
-    stroke_space: Choice,
-}
-
-/// What of a graphics state turning content grey reads: its colours, and its Type 3 font, whose
-/// glyphs may paint in them (8.4.1, 8.6.8, 9.6.4).
-#[derive(Clone)]
-pub(super) struct Colours {
-    /// What fills.
-    fill: Fill,
-    /// The space `sc` fills in.
-    fill_space: Selected,
-    /// The Type 3 font.
-    font: Option<Rc<Font>>,
-    /// The rendering intent.
-    intent: Intent,
-    /// What strokes.
-    stroke: Fill,
-    /// The space `SC` strokes in.
-    stroke_space: Selected,
-}
-
-/// How a content stream is drawn: with these resources, from this state.
-#[derive(Clone)]
-pub(super) struct Context {
-    /// The Type 3 font whose resources given directly it is drawn with, by number: its glyph's
-    /// (9.6.4).
-    pub font: Option<u32>,
-    /// The rendering intent its resources turn their named spaces grey with, where they do.
-    pub named: Option<Intent>,
-    /// The JPEG quality asked of its inline images.
-    pub quality: Option<u8>,
-    /// What the save's rewrites read again.
-    pub recalled: Rc<Recalled>,
-    /// Of the operations it runs, by place in turn, the resources each names by another name, and
-    /// their own.
-    pub renames: Rc<[Renaming]>,
-    /// Its resources, shared.
-    pub resources: Rc<Object>,
-    /// The state it begins with.
-    pub start: Start,
-}
-
-/// A resource an operation names by another name (7.8.3).
-pub(super) struct Renaming {
-    /// The other name.
-    pub name: Rc<[u8]>,
-    /// The operation's place in turn, with [`SHOWN`] for a font named again where it shows.
-    pub ordinal: usize,
-    /// Its own name.
-    pub own: Vec<u8>,
-    /// The size a font named again where it shows is shown at (9.3.1).
-    pub size: Fixed,
-}
-
-/// The Type 3 font a glyph's walk began in, as uses hold it, each walk its own (9.6.4).
-pub(super) struct Face(Rc<Part<Typed>>);
-
-/// What turning a page grey makes of one of its content streams (7.8.2).
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub(super) enum Fate {
-    /// It lies within an operation replaced where that begins, in a stream before: nothing.
-    Emptied,
-    /// No operation replaced reaches it: itself.
-    Kept,
-    /// It is rewritten.
-    Rewritten,
-}
-
-/// Where a pattern was chosen: with the resources of a source (7.8.3, 8.7.2).
-#[derive(Clone)]
-pub(super) enum Listing {
-    /// Given by reference.
-    Chosen(Source),
-    /// Given directly by this name in the `Pattern` dictionary given directly in those resources,
-    /// which have default spaces where true (8.6.5.6).
-    Named(Vec<u8>, Source, bool),
-    /// Given directly by this name in the `Pattern` dictionary referred to.
-    Referred(ObjectId, Vec<u8>, Source),
-}
-
-/// Of the colours, patterns and Type 3 fonts content set, each while alive, what uses hold of it,
-/// so that the same tells the same (8.6.8, 9.6.4).
-#[derive(Default)]
-pub(super) struct Origins {
-    /// Type 3 fonts.
-    fonts: Told<Font, Typed>,
-    /// The colour noted last, which one alike shares.
-    last: Option<Rc<Part<Tinted>>>,
-    /// Of patterns, where the resources that chose each list it (7.8.3, 8.7.2).
-    lists: Told<Patterned, Listing>,
-    /// Patterns.
-    patterns: Told<Patterned, Patterning>,
-    /// What tells a font given directly that the operation run last set: the name `Tf` or `gs`
-    /// gave, and where (8.4.5, 9.3.1).
-    setting: Option<Typed>,
-    /// Colours.
-    tints: Told<Tint, Tinted>,
-}
-
-/// What uses hold of what fills or strokes: as [`Fill`], a pattern told by its object.
-#[derive(Clone)]
-enum Painted {
-    /// Nothing.
-    None,
-    /// A pattern.
-    Pattern(Rc<Part<Patterning>>),
-    /// A colour.
-    Solid([u16; 3]),
-}
-
-/// A part of what uses hold of their colours, counted as held once.
-struct Part<T> {
-    /// Counted as held.
-    counted: Cell<bool>,
-    /// It.
-    value: T,
-}
-
-/// What uses hold of a pattern: the colour of an uncoloured one and its object, none for one given
-/// directly, which content rewritten names by none (8.7.3.3).
-struct Patterning {
-    /// The colour of an uncoloured pattern.
-    color: Option<[u16; 3]>,
-    /// The pattern.
-    pattern: Option<ObjectId>,
-}
-
-/// What chose a colour space, in the resources of a scope (7.8.3, 8.6.8).
-struct Pick {
-    /// What chose it.
-    by: By,
-    /// Where the resources are.
-    scope: Source,
-}
-
-/// Glyph procedures by number: whether each begins with `d1`, once read (9.6.4).
-pub(super) type Glyphs = BTreeMap<u32, bool>;
-
-/// A saved state's colours over those saved before, shared by the streams that begin under it
-/// (8.4.2).
-pub(super) struct Saved {
-    /// Those saved before.
-    below: Option<Rc<Self>>,
-    /// Its colours.
-    colours: Chosen,
-    /// Counted as held.
-    counted: Cell<bool>,
-    /// The states saved, it the last.
-    depth: usize,
-}
-
-/// The state a content stream begins with; for a page's, what those before it leave (7.8.2).
-#[derive(Clone)]
-pub(super) struct Start {
-    /// The colours.
-    pub colours: Chosen,
-    /// How deeply it nests in what is drawn, as the renderer counts, which saves fewer states
-    /// deeper (8.4.2).
-    pub depth: u8,
-    /// For a page's: what turning the page grey makes of it.
-    pub fate: Fate,
-    /// It is a form's, whose caller sets the colours it begins with (8.6.5.6, 8.10.1).
-    pub form: bool,
-    /// It is a Type 3 glyph's, which begins with `d0` or `d1` (9.6.4).
-    pub glyph: bool,
-    /// Colour may not be given there, as in an uncoloured pattern's cell (8.7.3.3).
-    pub locked: bool,
-    /// For a page's: where the renderer begins to read it.
-    pub page: Option<Begun>,
-    /// The saved states.
-    pub saved: Option<Rc<Saved>>,
-}
-
-/// What uses hold of a colour: its values in the space a pick tells, or where the walk did not see
-/// that chosen, it as it is.
-enum Tinted {
-    /// Values in the space it tells.
-    Picked(Rc<Part<Pick>>, Vec<Fixed>),
-    /// As it is.
-    Whole(Rc<Tint>),
-}
-
-/// Of each of a kind alive, by where it is, weakly it and what uses hold of it.
-type Told<T, U> = BTreeMap<*const T, (Weak<T>, Rc<Part<U>>)>;
-
-/// What uses hold of a Type 3 font: its number; for one given directly, the name `Tf` or the
-/// `ExtGState` that set it gave, where (8.4.5, 9.3.1, 9.6.4).
-#[derive(Clone)]
-enum Typed {
-    /// By the name, in these resources.
-    Named(Vec<u8>, Source),
-    /// By its number.
-    Number(u32),
-    /// As the `ExtGState` of the name, in these resources, sets it.
-    Stated(Vec<u8>, Source),
-}
-
-impl By {
-    /// The bytes it holds beside itself.
-    fn bytes(&self) -> u64 {
-        match *self {
-            Self::Device(_) => 0,
-            Self::Name(ref name) => size(name.len()),
-        }
-    }
 }
 
 impl Choice {
@@ -339,6 +126,25 @@ impl Choice {
         word(out, kind);
         word(out, size(part));
     }
+}
+
+/// What uses hold of the colours of a graphics state, in place of [`Colours`]: each colour space
+/// by what chose it in which resources, each pattern and Type 3 font by its object, read again
+/// where drawn (7.8.3, 8.6.8, 9.6.4).
+#[derive(Clone)]
+pub(super) struct Chosen {
+    /// What fills.
+    fill: Painted,
+    /// The space `sc` fills in.
+    fill_space: Choice,
+    /// The Type 3 font.
+    font: Option<Rc<Part<Typed>>>,
+    /// The rendering intent.
+    intent: Intent,
+    /// What strokes.
+    stroke: Painted,
+    /// The space `SC` strokes in.
+    stroke_space: Choice,
 }
 
 impl Chosen {
@@ -399,6 +205,24 @@ impl Chosen {
     }
 }
 
+/// What of a graphics state turning content grey reads: its colours, and its Type 3 font, whose
+/// glyphs may paint in them (8.4.1, 8.6.8, 9.6.4).
+#[derive(Clone)]
+pub(super) struct Colours {
+    /// What fills.
+    fill: Fill,
+    /// The space `sc` fills in.
+    fill_space: Selected,
+    /// The Type 3 font.
+    font: Option<Rc<Font>>,
+    /// The rendering intent.
+    intent: Intent,
+    /// What strokes.
+    stroke: Fill,
+    /// The space `SC` strokes in.
+    stroke_space: Selected,
+}
+
 impl Colours {
     /// Those of `state`.
     pub(super) fn of(state: &State) -> Self {
@@ -422,6 +246,30 @@ impl Colours {
         state.stroke_space.clone_from(&self.stroke_space);
     }
 }
+
+/// How a content stream is drawn: with these resources, from this state.
+#[derive(Clone)]
+pub(super) struct Context {
+    /// The Type 3 font whose resources given directly it is drawn with, by number: its glyph's
+    /// (9.6.4).
+    pub font: Option<u32>,
+    /// The rendering intent its resources turn their named spaces grey with, where they do.
+    pub named: Option<Intent>,
+    /// The JPEG quality asked of its inline images.
+    pub quality: Option<u8>,
+    /// What the save's rewrites read again.
+    pub recalled: Rc<Recalled>,
+    /// Of the operations it runs, by place in turn, the resources each names by another name, and
+    /// their own.
+    pub renames: Rc<[Renaming]>,
+    /// Its resources, shared.
+    pub resources: Rc<Object>,
+    /// The state it begins with.
+    pub start: Start,
+}
+
+/// The Type 3 font a glyph's walk began in, as uses hold it, each walk its own (9.6.4).
+pub(super) struct Face(Rc<Part<Typed>>);
 
 impl Face {
     /// Whether it tells the font `other` does.
@@ -491,6 +339,51 @@ impl Face {
     pub(super) fn same(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.0, &other.0)
     }
+}
+
+/// What turning a page grey makes of one of its content streams (7.8.2).
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum Fate {
+    /// It lies within an operation replaced where that begins, in a stream before: nothing.
+    Emptied,
+    /// No operation replaced reaches it: itself.
+    Kept,
+    /// It is rewritten.
+    Rewritten,
+}
+
+/// Glyph procedures by number: whether each begins with `d1`, once read (9.6.4).
+pub(super) type Glyphs = BTreeMap<u32, bool>;
+
+/// Where a pattern was chosen: with the resources of a source (7.8.3, 8.7.2).
+#[derive(Clone)]
+pub(super) enum Listing {
+    /// Given by reference.
+    Chosen(Source),
+    /// Given directly by this name in the `Pattern` dictionary given directly in those resources,
+    /// which have default spaces where true (8.6.5.6).
+    Named(Vec<u8>, Source, bool),
+    /// Given directly by this name in the `Pattern` dictionary referred to.
+    Referred(ObjectId, Vec<u8>, Source),
+}
+
+/// Of the colours, patterns and Type 3 fonts content set, each while alive, what uses hold of it,
+/// so that the same tells the same (8.6.8, 9.6.4).
+#[derive(Default)]
+pub(super) struct Origins {
+    /// Type 3 fonts.
+    fonts: Told<Font, Typed>,
+    /// The colour noted last, which one alike shares.
+    last: Option<Rc<Part<Tinted>>>,
+    /// Of patterns, where the resources that chose each list it (7.8.3, 8.7.2).
+    lists: Told<Patterned, Listing>,
+    /// Patterns.
+    patterns: Told<Patterned, Patterning>,
+    /// What tells a font given directly that the operation run last set: the name `Tf` or `gs`
+    /// gave, and where (8.4.5, 9.3.1).
+    setting: Option<Typed>,
+    /// Colours.
+    tints: Told<Tint, Tinted>,
 }
 
 impl Origins {
@@ -709,6 +602,17 @@ impl Origins {
     }
 }
 
+/// What uses hold of what fills or strokes: as [`Fill`], a pattern told by its object.
+#[derive(Clone)]
+enum Painted {
+    /// Nothing.
+    None,
+    /// A pattern.
+    Pattern(Rc<Part<Patterning>>),
+    /// A colour.
+    Solid([u16; 3]),
+}
+
 impl Painted {
     /// Whether it paints as `other`, as content turning grey tells: a coloured pattern, any; an
     /// uncoloured one, the same in the same colour; or the same colour (8.7.3.3).
@@ -775,50 +679,12 @@ impl Painted {
     }
 }
 
-impl Typed {
-    /// Whether it tells the font `other` does.
-    fn alike(&self, other: &Self) -> bool {
-        match *self {
-            Self::Named(ref name, ref source) => {
-                matches!(*other, Self::Named(ref key, ref given) if key == name && given.alike(source))
-            }
-            Self::Number(number) => matches!(*other, Self::Number(given) if given == number),
-            Self::Stated(ref name, ref source) => {
-                matches!(*other, Self::Stated(ref key, ref given) if key == name && given.alike(source))
-            }
-        }
-    }
-
-    /// Writes to `out` what tells it as [`Self::alike`] does.
-    fn key(&self, out: &mut String) {
-        match *self {
-            Self::Named(ref name, ref source) | Self::Stated(ref name, ref source) => {
-                word(
-                    out,
-                    if matches!(*self, Self::Named(..)) {
-                        1
-                    } else {
-                        3
-                    },
-                );
-                word(out, head(&sha256(name)));
-                source.key(out);
-            }
-            Self::Number(number) => {
-                word(out, 2);
-                word(out, u64::from(number));
-            }
-        }
-    }
-}
-
-impl Tinted {
-    /// Whether it is the colour `values` in the space `pick` tells.
-    fn picks(&self, pick: &Pick, values: &[Fixed]) -> bool {
-        matches!(*self, Self::Picked(ref known, ref given) if given.as_slice() == values
-            && known.value.by == pick.by
-            && known.value.scope.alike(&pick.scope))
-    }
+/// A part of what uses hold of their colours, counted as held once.
+struct Part<T> {
+    /// Counted as held.
+    counted: Cell<bool>,
+    /// It.
+    value: T,
 }
 
 impl<T> Part<T> {
@@ -836,16 +702,46 @@ impl<T> Part<T> {
     }
 }
 
-impl Drop for Saved {
-    fn drop(&mut self) {
-        // In turn, not nested: the stack is small on WebAssembly.
-        let mut next = self.below.take();
-        while let Some(found) = next {
-            next = Rc::try_unwrap(found)
-                .ok()
-                .and_then(|mut owned| owned.below.take());
-        }
-    }
+/// What uses hold of a pattern: the colour of an uncoloured one and its object, none for one given
+/// directly, which content rewritten names by none (8.7.3.3).
+struct Patterning {
+    /// The colour of an uncoloured pattern.
+    color: Option<[u16; 3]>,
+    /// The pattern.
+    pattern: Option<ObjectId>,
+}
+
+/// What chose a colour space, in the resources of a scope (7.8.3, 8.6.8).
+struct Pick {
+    /// What chose it.
+    by: By,
+    /// Where the resources are.
+    scope: Source,
+}
+
+/// A resource an operation names by another name (7.8.3).
+pub(super) struct Renaming {
+    /// The other name.
+    pub name: Rc<[u8]>,
+    /// The operation's place in turn, with [`SHOWN`] for a font named again where it shows.
+    pub ordinal: usize,
+    /// Its own name.
+    pub own: Vec<u8>,
+    /// The size a font named again where it shows is shown at (9.3.1).
+    pub size: Fixed,
+}
+
+/// A saved state's colours over those saved before, shared by the streams that begin under it
+/// (8.4.2).
+pub(super) struct Saved {
+    /// Those saved before.
+    below: Option<Rc<Self>>,
+    /// Its colours.
+    colours: Chosen,
+    /// Counted as held.
+    counted: Cell<bool>,
+    /// The states saved, it the last.
+    depth: usize,
 }
 
 impl Saved {
@@ -886,6 +782,40 @@ impl Saved {
             depth,
         }));
     }
+}
+
+impl Drop for Saved {
+    fn drop(&mut self) {
+        // In turn, not nested: the stack is small on WebAssembly.
+        let mut next = self.below.take();
+        while let Some(found) = next {
+            next = Rc::try_unwrap(found)
+                .ok()
+                .and_then(|mut owned| owned.below.take());
+        }
+    }
+}
+
+/// The state a content stream begins with; for a page's, what those before it leave (7.8.2).
+#[derive(Clone)]
+pub(super) struct Start {
+    /// The colours.
+    pub colours: Chosen,
+    /// How deeply it nests in what is drawn, as the renderer counts, which saves fewer states
+    /// deeper (8.4.2).
+    pub depth: u8,
+    /// For a page's: what turning the page grey makes of it.
+    pub fate: Fate,
+    /// It is a form's, whose caller sets the colours it begins with (8.6.5.6, 8.10.1).
+    pub form: bool,
+    /// It is a Type 3 glyph's, which begins with `d0` or `d1` (9.6.4).
+    pub glyph: bool,
+    /// Colour may not be given there, as in an uncoloured pattern's cell (8.7.3.3).
+    pub locked: bool,
+    /// For a page's: where the renderer begins to read it.
+    pub page: Option<Begun>,
+    /// The saved states.
+    pub saved: Option<Rc<Saved>>,
 }
 
 impl Start {
@@ -942,6 +872,76 @@ impl Start {
             word(out, u64::from(value));
         }
         self.colours.key(out);
+    }
+}
+
+/// What uses hold of a colour: its values in the space a pick tells, or where the walk did not see
+/// that chosen, it as it is.
+enum Tinted {
+    /// Values in the space it tells.
+    Picked(Rc<Part<Pick>>, Vec<Fixed>),
+    /// As it is.
+    Whole(Rc<Tint>),
+}
+
+impl Tinted {
+    /// Whether it is the colour `values` in the space `pick` tells.
+    fn picks(&self, pick: &Pick, values: &[Fixed]) -> bool {
+        matches!(*self, Self::Picked(ref known, ref given) if given.as_slice() == values
+            && known.value.by == pick.by
+            && known.value.scope.alike(&pick.scope))
+    }
+}
+
+/// Of each of a kind alive, by where it is, weakly it and what uses hold of it.
+type Told<T, U> = BTreeMap<*const T, (Weak<T>, Rc<Part<U>>)>;
+
+/// What uses hold of a Type 3 font: its number; for one given directly, the name `Tf` or the
+/// `ExtGState` that set it gave, where (8.4.5, 9.3.1, 9.6.4).
+#[derive(Clone)]
+enum Typed {
+    /// By the name, in these resources.
+    Named(Vec<u8>, Source),
+    /// By its number.
+    Number(u32),
+    /// As the `ExtGState` of the name, in these resources, sets it.
+    Stated(Vec<u8>, Source),
+}
+
+impl Typed {
+    /// Whether it tells the font `other` does.
+    fn alike(&self, other: &Self) -> bool {
+        match *self {
+            Self::Named(ref name, ref source) => {
+                matches!(*other, Self::Named(ref key, ref given) if key == name && given.alike(source))
+            }
+            Self::Number(number) => matches!(*other, Self::Number(given) if given == number),
+            Self::Stated(ref name, ref source) => {
+                matches!(*other, Self::Stated(ref key, ref given) if key == name && given.alike(source))
+            }
+        }
+    }
+
+    /// Writes to `out` what tells it as [`Self::alike`] does.
+    fn key(&self, out: &mut String) {
+        match *self {
+            Self::Named(ref name, ref source) | Self::Stated(ref name, ref source) => {
+                word(
+                    out,
+                    if matches!(*self, Self::Named(..)) {
+                        1
+                    } else {
+                        3
+                    },
+                );
+                word(out, head(&sha256(name)));
+                source.key(out);
+            }
+            Self::Number(number) => {
+                word(out, 2);
+                word(out, u64::from(number));
+            }
+        }
     }
 }
 

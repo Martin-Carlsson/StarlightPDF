@@ -27,25 +27,14 @@ pub(super) fn decimal(tone: u16) -> String {
     }
 }
 
-/// The device space `name` names, as [`ALL`] tells; all for another (8.6.4).
-pub(super) const fn family(name: Option<&[u8]>) -> u8 {
-    match name {
-        Some(b"DeviceGray") => 1,
-        Some(b"DeviceRGB") => 2,
-        Some(b"DeviceCMYK") => 4,
-        _ => ALL,
+/// Whether `scope` has one of the default colour spaces `keys` (8.6.5.6).
+pub(super) fn defaulted(job: &Job<'_>, scope: &Scope, keys: &[&[u8]]) -> Result<bool, PdfError> {
+    for key in keys {
+        if data::named(job, scope, Category::ColorSpace, key)?.is_some() {
+            return Ok(true);
+        }
     }
-}
-
-/// The grey of the opaque colour `colour`, weighed (10.4.2.2).
-pub(super) fn grey(colour: [u16; 3]) -> u16 {
-    let weighed = colour
-        .iter()
-        .zip([30_u32, 59, 11])
-        .fold(50_u32, |sum, (part, weight)| {
-            sum.saturating_add(u32::from(*part).saturating_mul(weight))
-        });
-    u16::try_from(weighed.checked_div(100).unwrap_or_default()).unwrap_or(u16::MAX)
+    Ok(false)
 }
 
 /// Of the `ColorSpace` dictionary `value`, whether it names a default space but `DefaultGray`,
@@ -70,51 +59,6 @@ pub(super) fn defaults(job: &Job<'_>, value: &Object) -> Result<Option<bool>, Pd
         }
     }
     Ok(Some(false))
-}
-
-/// Whether `scope` has one of the default colour spaces `keys` (8.6.5.6).
-pub(super) fn defaulted(job: &Job<'_>, scope: &Scope, keys: &[&[u8]]) -> Result<bool, PdfError> {
-    for key in keys {
-        if data::named(job, scope, Category::ColorSpace, key)?.is_some() {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-/// `entries`, of an image or shading drawn with `resources` that stays as it is in `family`, where
-/// that is `DeviceGray`, in the `DefaultGray` that stands for it there, as the renderer takes it,
-/// which grey resources no longer hold; none where none stands (8.6.5.6).
-pub(super) fn standing(
-    job: &Job<'_>,
-    resources: &Resources,
-    entries: &Dictionary,
-    family: Option<&[u8]>,
-) -> Result<Option<Dictionary>, PdfError> {
-    if family != Some(b"DeviceGray".as_slice()) {
-        return Ok(None);
-    }
-    let scope = resources.scope(job)?;
-    let named = data::named(job, &scope, Category::ColorSpace, b"DefaultGray");
-    let Some(found) = readable(named)?.flatten() else {
-        return Ok(None);
-    };
-    // Of one component and not `Indexed`, read without defaults of its own.
-    let bare = scoped(job, &Object::Null)?;
-    let read = readable(colour::resolve(job, &mut Spaces::default(), &bare, &found))?;
-    if !read.is_some_and(|space| space.components() == 1 && space.highest().is_none()) {
-        return Ok(None);
-    }
-    let value = found
-        .id()
-        .map_or_else(|| found.value().clone(), Object::Reference);
-    let mut made: Dictionary = entries
-        .iter()
-        .filter(|pair| pair.0 != b"ColorSpace")
-        .cloned()
-        .collect();
-    made.push((b"ColorSpace".to_vec(), value));
-    Ok(Some(made))
 }
 
 /// What the grey of a space with `scope` depends on beside it, digested: the default spaces and
@@ -147,6 +91,27 @@ pub(super) fn device(
     };
     let read = readable(data::resolve(job, &Object::Reference(id)))?;
     Ok(read.is_some_and(|found| named(found.value())))
+}
+
+/// The device space `name` names, as [`ALL`] tells; all for another (8.6.4).
+pub(super) const fn family(name: Option<&[u8]>) -> u8 {
+    match name {
+        Some(b"DeviceGray") => 1,
+        Some(b"DeviceRGB") => 2,
+        Some(b"DeviceCMYK") => 4,
+        _ => ALL,
+    }
+}
+
+/// The grey of the opaque colour `colour`, weighed (10.4.2.2).
+pub(super) fn grey(colour: [u16; 3]) -> u16 {
+    let weighed = colour
+        .iter()
+        .zip([30_u32, 59, 11])
+        .fold(50_u32, |sum, (part, weight)| {
+            sum.saturating_add(u32::from(*part).saturating_mul(weight))
+        });
+    u16::try_from(weighed.checked_div(100).unwrap_or_default()).unwrap_or(u16::MAX)
 }
 
 /// The unit value `tone` as a number, to thousandths.
@@ -263,15 +228,39 @@ fn space_read(
     ])))
 }
 
-/// The colour `values` in `space` grey with `intent`, a number in an array; none where it cannot
-/// be read.
-pub(super) fn toned(
+/// `entries`, of an image or shading drawn with `resources` that stays as it is in `family`, where
+/// that is `DeviceGray`, in the `DefaultGray` that stands for it there, as the renderer takes it,
+/// which grey resources no longer hold; none where none stands (8.6.5.6).
+pub(super) fn standing(
     job: &Job<'_>,
-    (space, intent): (&Space, Intent),
-    values: &[Fixed],
-) -> Result<Option<Object>, PdfError> {
-    let found = readable(space.rgb(job, values, intent))?;
-    Ok(found.map(|tone| Object::Array(vec![real(grey(tone))])))
+    resources: &Resources,
+    entries: &Dictionary,
+    family: Option<&[u8]>,
+) -> Result<Option<Dictionary>, PdfError> {
+    if family != Some(b"DeviceGray".as_slice()) {
+        return Ok(None);
+    }
+    let scope = resources.scope(job)?;
+    let named = data::named(job, &scope, Category::ColorSpace, b"DefaultGray");
+    let Some(found) = readable(named)?.flatten() else {
+        return Ok(None);
+    };
+    // Of one component and not `Indexed`, read without defaults of its own.
+    let bare = scoped(job, &Object::Null)?;
+    let read = readable(colour::resolve(job, &mut Spaces::default(), &bare, &found))?;
+    if !read.is_some_and(|space| space.components() == 1 && space.highest().is_none()) {
+        return Ok(None);
+    }
+    let value = found
+        .id()
+        .map_or_else(|| found.value().clone(), Object::Reference);
+    let mut made: Dictionary = entries
+        .iter()
+        .filter(|pair| pair.0 != b"ColorSpace")
+        .cloned()
+        .collect();
+    made.push((b"ColorSpace".to_vec(), value));
+    Ok(Some(made))
 }
 
 /// The unit value `tone` in thousandths, rounded to the nearest.
@@ -281,4 +270,15 @@ fn thousandths(tone: u16) -> u32 {
         .saturating_add(0x7FFF)
         .checked_div(0xFFFF)
         .unwrap_or_default()
+}
+
+/// The colour `values` in `space` grey with `intent`, a number in an array; none where it cannot
+/// be read.
+pub(super) fn toned(
+    job: &Job<'_>,
+    (space, intent): (&Space, Intent),
+    values: &[Fixed],
+) -> Result<Option<Object>, PdfError> {
+    let found = readable(space.rgb(job, values, intent))?;
+    Ok(found.map(|tone| Object::Array(vec![real(grey(tone))])))
 }

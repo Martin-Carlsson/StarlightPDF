@@ -31,19 +31,6 @@ use crate::{ErrorCode, PdfError};
 /// Samples read between progress reports.
 const PACE: u64 = 0x10_0000;
 
-/// An image's rows resized, deflated: their length, and they where held.
-type Spool = (u64, Option<Vec<u8>>);
-
-/// What gives an image's rows resized, a value a sample, the same each time, the last in part
-/// where its data ends.
-pub(crate) trait Source {
-    /// Whether it holds its rows already, not worth holding again.
-    fn held(&self) -> bool;
-
-    /// Gives `each` its rows.
-    fn rows(&self, each: &mut dyn FnMut(&[u16]) -> Result<(), PdfError>) -> Result<(), PdfError>;
-}
-
 /// An image's rows from `S`, coded again, the same bytes each time.
 pub(crate) struct Resampled<'run, S> {
     /// How it is coded.
@@ -64,106 +51,6 @@ pub(crate) struct Resampled<'run, S> {
     pub spool: Option<Vec<u8>>,
     /// Its columns and rows.
     pub to: [u32; 2],
-}
-
-/// Where a source's rows come from.
-enum Rows<'data> {
-    /// A JPEG decoded.
-    Decoded(Box<Decoder<'data>>),
-    /// The data, its filters undone.
-    Plain(Box<dyn Pull + 'data>),
-}
-
-/// An image's samples as its data holds them, or as the renderer decodes JPX, CCITT or JBIG2
-/// data whole, resized.
-pub(crate) struct Sampled<'run> {
-    /// Bits a sample read.
-    pub bits: u8,
-    /// Samples a pixel.
-    pub components: u8,
-    /// The data as stored.
-    pub data: Data,
-    /// Bits a sample written.
-    pub depth: u8,
-    /// The filters undone and their parameters.
-    pub filters: Vec<(Vec<u8>, Object)>,
-    /// Its columns and rows.
-    pub from: [u32; 2],
-    /// Resized by the nearest sample rather than the mean, keeping the values there are.
-    pub nearest: bool,
-    /// The source's objects.
-    pub objects: Objects<'run>,
-    /// The changes.
-    pub overlay: Arc<Overlay>,
-    /// Told of progress, and may cancel.
-    pub progress: Option<&'run dyn Progress>,
-    /// The columns and rows it becomes.
-    pub to: [u32; 2],
-    /// Its data as the renderer decodes it whole, where it is JPX, CCITT or JBIG2 data.
-    pub whole: Option<Whole<'run>>,
-}
-
-/// A row at a time, the rows of a resized image (8.9.5).
-pub(crate) struct Shrink {
-    /// The current source row's sums across each output sample, weighted.
-    across: Vec<u64>,
-    /// Samples a pixel.
-    channels: usize,
-    /// For the nearest sample: each output column's source column.
-    columns: Vec<u32>,
-    /// The source's columns and rows.
-    from: [u32; 2],
-    /// Output rows given.
-    made: u32,
-    /// Resized by the nearest sample.
-    nearest: bool,
-    /// The last sample of each pixel is its opacity, which weights the others (11.6.5.3).
-    opacity: bool,
-    /// The output row.
-    out: Vec<u16>,
-    /// Source rows taken.
-    taken: u32,
-    /// The output's columns and rows.
-    to: [u32; 2],
-    /// The output row's sums, weighted.
-    weighed: Vec<u128>,
-}
-
-/// An image whose data the renderer decodes whole: JPX, CCITT or JBIG2 (7.4.6, 7.4.7, 7.4.9).
-pub(crate) struct Whole<'run> {
-    /// The channel of its samples that is no colour, left out (7.4.9).
-    pub alpha: Option<usize>,
-    /// The image.
-    pub image: Object,
-    /// That channel is opacity (7.4.9).
-    pub opacity: bool,
-    /// The changes.
-    pub overlay: Arc<Overlay>,
-    /// Its colours are premultiplied by that channel, which is opacity (11.6.5.3).
-    pub premultiplied: bool,
-    /// Told of progress, and may cancel.
-    pub progress: Option<&'run dyn Progress>,
-}
-
-impl<S> Make for Resampled<'_, S>
-where
-    S: Source,
-{
-    fn write(&self, out: &mut dyn FnMut(&[u8]) -> Result<(), PdfError>) -> Result<(), PdfError> {
-        let spool = self.spool.as_deref();
-        // Its rows deflated, held, are its data with Flate.
-        if self.coding == Coding::Flate
-            && let Some(held) = spool
-        {
-            for piece in held.chunks(CHUNK) {
-                out(piece)?;
-            }
-            return Ok(());
-        }
-        let mut code = coder(self.objects, self.shape(self.coding), self.to, out)?;
-        self.resized(spool, &mut |row| code.row(row))?;
-        code.finish()
-    }
 }
 
 impl<'run, S> Resampled<'run, S>
@@ -395,6 +282,48 @@ where
     }
 }
 
+impl<S> Make for Resampled<'_, S>
+where
+    S: Source,
+{
+    fn write(&self, out: &mut dyn FnMut(&[u8]) -> Result<(), PdfError>) -> Result<(), PdfError> {
+        let spool = self.spool.as_deref();
+        // Its rows deflated, held, are its data with Flate.
+        if self.coding == Coding::Flate
+            && let Some(held) = spool
+        {
+            for piece in held.chunks(CHUNK) {
+                out(piece)?;
+            }
+            return Ok(());
+        }
+        let mut code = coder(self.objects, self.shape(self.coding), self.to, out)?;
+        self.resized(spool, &mut |row| code.row(row))?;
+        code.finish()
+    }
+}
+
+impl<S> Source for Resampled<'_, S>
+where
+    S: Source,
+{
+    fn held(&self) -> bool {
+        self.spool.is_some()
+    }
+
+    fn rows(&self, each: &mut dyn FnMut(&[u16]) -> Result<(), PdfError>) -> Result<(), PdfError> {
+        self.resized(self.spool.as_deref(), each)
+    }
+}
+
+/// Where a source's rows come from.
+enum Rows<'data> {
+    /// A JPEG decoded.
+    Decoded(Box<Decoder<'data>>),
+    /// The data, its filters undone.
+    Plain(Box<dyn Pull + 'data>),
+}
+
 impl Rows<'_> {
     /// Fills `row` from the next row, giving the bytes it fills: fewer where the data ends first.
     fn read(&mut self, row: &mut [u8]) -> Result<usize, PdfError> {
@@ -416,6 +345,35 @@ impl Rows<'_> {
             }
         }
     }
+}
+
+/// An image's samples as its data holds them, or as the renderer decodes JPX, CCITT or JBIG2
+/// data whole, resized.
+pub(crate) struct Sampled<'run> {
+    /// Bits a sample read.
+    pub bits: u8,
+    /// Samples a pixel.
+    pub components: u8,
+    /// The data as stored.
+    pub data: Data,
+    /// Bits a sample written.
+    pub depth: u8,
+    /// The filters undone and their parameters.
+    pub filters: Vec<(Vec<u8>, Object)>,
+    /// Its columns and rows.
+    pub from: [u32; 2],
+    /// Resized by the nearest sample rather than the mean, keeping the values there are.
+    pub nearest: bool,
+    /// The source's objects.
+    pub objects: Objects<'run>,
+    /// The changes.
+    pub overlay: Arc<Overlay>,
+    /// Told of progress, and may cancel.
+    pub progress: Option<&'run dyn Progress>,
+    /// The columns and rows it becomes.
+    pub to: [u32; 2],
+    /// Its data as the renderer decodes it whole, where it is JPX, CCITT or JBIG2 data.
+    pub whole: Option<Whole<'run>>,
 }
 
 impl Sampled<'_> {
@@ -615,6 +573,73 @@ impl Sampled<'_> {
     }
 }
 
+impl Source for Sampled<'_> {
+    fn held(&self) -> bool {
+        false
+    }
+
+    /// Read in a job, which charges each row's bytes.
+    fn rows(&self, each: &mut dyn FnMut(&[u16]) -> Result<(), PdfError>) -> Result<(), PdfError> {
+        if let Some(whole) = self.whole.as_ref() {
+            return whole.read(self.objects, |job, mut found| {
+                if [found.columns, found.height] != self.from {
+                    return Err(job.objects.malformed());
+                }
+                let mut index = 0_u32;
+                let mut read = |raw: &mut Vec<u8>| {
+                    let _present: u32 = found.rows.row(job, index, raw)?;
+                    index = index.saturating_add(1);
+                    Ok(())
+                };
+                self.resampled(job, &mut read, each)
+            });
+        }
+        within(self.objects, &self.overlay, self.progress, |job| {
+            let objects = job.objects;
+            let wide = stride(self.from[0], usize::from(self.components), self.bits);
+            let length = wide.ok_or_else(|| self.limit())?;
+            let mut source = self.opened(objects)?;
+            let mut read = |raw: &mut Vec<u8>| {
+                if raw.len() != length {
+                    *raw = zeroed::<u8>(objects, length)?;
+                }
+                job.spend(size(length))?;
+                if source.read(raw)? < length {
+                    return Err(objects.malformed());
+                }
+                Ok(())
+            };
+            self.resampled(job, &mut read, each)
+        })
+    }
+}
+
+/// A row at a time, the rows of a resized image (8.9.5).
+pub(crate) struct Shrink {
+    /// The current source row's sums across each output sample, weighted.
+    across: Vec<u64>,
+    /// Samples a pixel.
+    channels: usize,
+    /// For the nearest sample: each output column's source column.
+    columns: Vec<u32>,
+    /// The source's columns and rows.
+    from: [u32; 2],
+    /// Output rows given.
+    made: u32,
+    /// Resized by the nearest sample.
+    nearest: bool,
+    /// The last sample of each pixel is its opacity, which weights the others (11.6.5.3).
+    opacity: bool,
+    /// The output row.
+    out: Vec<u16>,
+    /// Source rows taken.
+    taken: u32,
+    /// The output's columns and rows.
+    to: [u32; 2],
+    /// The output row's sums, weighted.
+    weighed: Vec<u128>,
+}
+
 impl Shrink {
     /// Takes the next source row's `values`, giving each output row it completes to `code`.
     pub(crate) fn add(
@@ -776,58 +801,33 @@ impl Shrink {
     }
 }
 
-impl<S> Source for Resampled<'_, S>
-where
-    S: Source,
-{
-    fn held(&self) -> bool {
-        self.spool.is_some()
-    }
+/// What gives an image's rows resized, a value a sample, the same each time, the last in part
+/// where its data ends.
+pub(crate) trait Source {
+    /// Whether it holds its rows already, not worth holding again.
+    fn held(&self) -> bool;
 
-    fn rows(&self, each: &mut dyn FnMut(&[u16]) -> Result<(), PdfError>) -> Result<(), PdfError> {
-        self.resized(self.spool.as_deref(), each)
-    }
+    /// Gives `each` its rows.
+    fn rows(&self, each: &mut dyn FnMut(&[u16]) -> Result<(), PdfError>) -> Result<(), PdfError>;
 }
 
-impl Source for Sampled<'_> {
-    fn held(&self) -> bool {
-        false
-    }
+/// An image's rows resized, deflated: their length, and they where held.
+type Spool = (u64, Option<Vec<u8>>);
 
-    /// Read in a job, which charges each row's bytes.
-    fn rows(&self, each: &mut dyn FnMut(&[u16]) -> Result<(), PdfError>) -> Result<(), PdfError> {
-        if let Some(whole) = self.whole.as_ref() {
-            return whole.read(self.objects, |job, mut found| {
-                if [found.columns, found.height] != self.from {
-                    return Err(job.objects.malformed());
-                }
-                let mut index = 0_u32;
-                let mut read = |raw: &mut Vec<u8>| {
-                    let _present: u32 = found.rows.row(job, index, raw)?;
-                    index = index.saturating_add(1);
-                    Ok(())
-                };
-                self.resampled(job, &mut read, each)
-            });
-        }
-        within(self.objects, &self.overlay, self.progress, |job| {
-            let objects = job.objects;
-            let wide = stride(self.from[0], usize::from(self.components), self.bits);
-            let length = wide.ok_or_else(|| self.limit())?;
-            let mut source = self.opened(objects)?;
-            let mut read = |raw: &mut Vec<u8>| {
-                if raw.len() != length {
-                    *raw = zeroed::<u8>(objects, length)?;
-                }
-                job.spend(size(length))?;
-                if source.read(raw)? < length {
-                    return Err(objects.malformed());
-                }
-                Ok(())
-            };
-            self.resampled(job, &mut read, each)
-        })
-    }
+/// An image whose data the renderer decodes whole: JPX, CCITT or JBIG2 (7.4.6, 7.4.7, 7.4.9).
+pub(crate) struct Whole<'run> {
+    /// The channel of its samples that is no colour, left out (7.4.9).
+    pub alpha: Option<usize>,
+    /// The image.
+    pub image: Object,
+    /// That channel is opacity (7.4.9).
+    pub opacity: bool,
+    /// The changes.
+    pub overlay: Arc<Overlay>,
+    /// Its colours are premultiplied by that channel, which is opacity (11.6.5.3).
+    pub premultiplied: bool,
+    /// Told of progress, and may cancel.
+    pub progress: Option<&'run dyn Progress>,
 }
 
 impl Whole<'_> {
@@ -858,28 +858,6 @@ fn centre(index: u32, from: u32, to: u32) -> u32 {
     u32::try_from(found).unwrap_or(u32::MAX)
 }
 
-/// Adds `weight` times `pixel` to output column `column` of `channels` samples in `sums`, its
-/// colours times its last sample, its opacity, where `opacity`.
-fn spread(
-    sums: &mut [u64],
-    (column, channels, opacity): (usize, usize, bool),
-    pixel: &[u16],
-    weight: u128,
-) {
-    let at = column.saturating_mul(channels);
-    let times = u64::try_from(weight).unwrap_or(u64::MAX);
-    let last = pixel.len().saturating_sub(1);
-    let alpha = u64::from(pixel.last().copied().unwrap_or(0));
-    let slots = sums.get_mut(at..).unwrap_or_default().iter_mut();
-    for (index, (sum, value)) in slots.zip(pixel).enumerate() {
-        let mut part = u64::from(*value).saturating_mul(times);
-        if opacity && index < last {
-            part = part.saturating_mul(alpha);
-        }
-        *sum = sum.saturating_add(part);
-    }
-}
-
 /// The level of `value` of `bits` among 255, rounded.
 pub(super) fn level(value: u32, bits: u32) -> u16 {
     let most = u64::from(1_u32.checked_shl(bits).unwrap_or(0).saturating_sub(1));
@@ -889,23 +867,6 @@ pub(super) fn level(value: u32, bits: u32) -> u16 {
         .checked_div(most)
         .unwrap_or(0);
     u16::try_from(scaled).unwrap_or(u16::MAX)
-}
-
-/// The soft mask the opacity channel of the JPX data `image` of `objects` and `overlay` is,
-/// resized `to` where given, as an image's entries and samples; none where it has none (7.4.9,
-/// 11.6.5.2). `progress` may cancel.
-pub(super) fn soft(
-    (objects, progress): (Objects<'_>, Option<&dyn Progress>),
-    overlay: &Arc<Overlay>,
-    image: &Object,
-    to: Option<[u32; 2]>,
-) -> Result<Option<(Dictionary, Vec<u8>)>, PdfError> {
-    within(objects, overlay, progress, |job| {
-        run_on(job, &Object::Null, |run| {
-            let read = data::made(job, image.clone(), None)?;
-            opacity(run, &read, to)
-        })
-    })
 }
 
 /// The soft mask the opacity channel of the JPX data of `image` is, resized `to` where given, as
@@ -969,6 +930,45 @@ pub(super) fn opaque(
         (b"BitsPerComponent".to_vec(), Object::Integer(8)),
     ];
     Ok(Some((entries, mask)))
+}
+
+/// The soft mask the opacity channel of the JPX data `image` of `objects` and `overlay` is,
+/// resized `to` where given, as an image's entries and samples; none where it has none (7.4.9,
+/// 11.6.5.2). `progress` may cancel.
+pub(super) fn soft(
+    (objects, progress): (Objects<'_>, Option<&dyn Progress>),
+    overlay: &Arc<Overlay>,
+    image: &Object,
+    to: Option<[u32; 2]>,
+) -> Result<Option<(Dictionary, Vec<u8>)>, PdfError> {
+    within(objects, overlay, progress, |job| {
+        run_on(job, &Object::Null, |run| {
+            let read = data::made(job, image.clone(), None)?;
+            opacity(run, &read, to)
+        })
+    })
+}
+
+/// Adds `weight` times `pixel` to output column `column` of `channels` samples in `sums`, its
+/// colours times its last sample, its opacity, where `opacity`.
+fn spread(
+    sums: &mut [u64],
+    (column, channels, opacity): (usize, usize, bool),
+    pixel: &[u16],
+    weight: u128,
+) {
+    let at = column.saturating_mul(channels);
+    let times = u64::try_from(weight).unwrap_or(u64::MAX);
+    let last = pixel.len().saturating_sub(1);
+    let alpha = u64::from(pixel.last().copied().unwrap_or(0));
+    let slots = sums.get_mut(at..).unwrap_or_default().iter_mut();
+    for (index, (sum, value)) in slots.zip(pixel).enumerate() {
+        let mut part = u64::from(*value).saturating_mul(times);
+        if opacity && index < last {
+            part = part.saturating_mul(alpha);
+        }
+        *sum = sum.saturating_add(part);
+    }
 }
 
 /// Divides `values`, `colours` a pixel, by the opacity in channel `alpha` after them of `row`

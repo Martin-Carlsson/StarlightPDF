@@ -24,14 +24,14 @@ use crate::store::{Bounds, Objects, Store};
 use crate::stream::{self, as_stored, staged};
 use crate::writer::{Body, CHUNK, Change, Rewrite, Written, digits, external, since, size};
 
+/// The fewest bytes a reference takes: `1 0 R` (7.3.10).
+const REFERENCE: u64 = 5;
+
 /// The letters of a subset's tag (9.9.2).
 const TAG: usize = 6;
 
 /// The tags there are: 26 letters each.
 const TAGS: u32 = 308_915_776;
-
-/// The fewest bytes a reference takes: `1 0 R` (7.3.10).
-const REFERENCE: u64 = 5;
 
 /// A program's dictionary and data as written.
 type Made = (Dictionary, Arc<[u8]>);
@@ -56,66 +56,6 @@ pub(crate) struct Subset {
     used: walk::Used,
     /// The programs that stay whole, by number.
     whole: BTreeSet<u32>,
-}
-
-impl Change for Subset {
-    fn change<'run>(
-        &self,
-        run: &Rewrite<'run>,
-        olds: &[u32],
-        entries: &Dictionary,
-        data: &Data,
-    ) -> Result<Option<(Dictionary, Body<'run>)>, PdfError> {
-        // Merged copies are one program: it shows what each does, and stays whole if one does.
-        if !olds.iter().any(|old| self.used.contains_key(old))
-            || olds.iter().any(|old| self.whole.contains(old))
-        {
-            let tagged = self.tags(run, entries)?;
-            return Ok(tagged.map(|made| (made, Body::Kept(data.clone()))));
-        }
-        let first = olds.first().map_or(0, |old| self.first(*old));
-        let held = self.made.borrow_mut().remove(&first);
-        if let Some((_, ref bytes)) = held {
-            let holding = run.bounds.holding.get();
-            run.bounds
-                .set_holding(holding.saturating_sub(size(bytes.len())));
-        }
-        let decided = self.losing.borrow().get(&first).copied();
-        let made = match (decided, held) {
-            (Some(false), _) => None,
-            (_, Some(found)) => Some(found),
-            (known, None) => {
-                let found = self
-                    .written(run, (entries, data), first)?
-                    .map(|(changed, bytes)| (changed, Arc::from(bytes)));
-                if known.is_none() {
-                    let _before: Option<bool> =
-                        self.losing.borrow_mut().insert(first, found.is_some());
-                }
-                found
-            }
-        };
-        Ok(made.map(|(changed, bytes)| (changed, Body::Kept(Data::Bytes(bytes)))))
-    }
-
-    fn merged(&self, kept: &dyn Fn(u32) -> Option<u32>) -> Result<(), PdfError> {
-        let mut found = self.kept.borrow_mut();
-        for number in self.used.keys().chain(&self.whole) {
-            if let Some(first) = kept(*number) {
-                let _before: Option<u32> = found.insert(*number, first);
-            }
-        }
-        Ok(())
-    }
-
-    fn object(
-        &self,
-        run: &Rewrite<'_>,
-        _old: u32,
-        object: &Object,
-    ) -> Result<Option<Object>, PdfError> {
-        self.tag(run, object)
-    }
 }
 
 impl Subset {
@@ -425,6 +365,66 @@ impl Subset {
             changed.push((b"Filter".to_vec(), Object::Name(name.to_vec())));
         }
         Ok(Some((changed, chosen)))
+    }
+}
+
+impl Change for Subset {
+    fn change<'run>(
+        &self,
+        run: &Rewrite<'run>,
+        olds: &[u32],
+        entries: &Dictionary,
+        data: &Data,
+    ) -> Result<Option<(Dictionary, Body<'run>)>, PdfError> {
+        // Merged copies are one program: it shows what each does, and stays whole if one does.
+        if !olds.iter().any(|old| self.used.contains_key(old))
+            || olds.iter().any(|old| self.whole.contains(old))
+        {
+            let tagged = self.tags(run, entries)?;
+            return Ok(tagged.map(|made| (made, Body::Kept(data.clone()))));
+        }
+        let first = olds.first().map_or(0, |old| self.first(*old));
+        let held = self.made.borrow_mut().remove(&first);
+        if let Some((_, ref bytes)) = held {
+            let holding = run.bounds.holding.get();
+            run.bounds
+                .set_holding(holding.saturating_sub(size(bytes.len())));
+        }
+        let decided = self.losing.borrow().get(&first).copied();
+        let made = match (decided, held) {
+            (Some(false), _) => None,
+            (_, Some(found)) => Some(found),
+            (known, None) => {
+                let found = self
+                    .written(run, (entries, data), first)?
+                    .map(|(changed, bytes)| (changed, Arc::from(bytes)));
+                if known.is_none() {
+                    let _before: Option<bool> =
+                        self.losing.borrow_mut().insert(first, found.is_some());
+                }
+                found
+            }
+        };
+        Ok(made.map(|(changed, bytes)| (changed, Body::Kept(Data::Bytes(bytes)))))
+    }
+
+    fn merged(&self, kept: &dyn Fn(u32) -> Option<u32>) -> Result<(), PdfError> {
+        let mut found = self.kept.borrow_mut();
+        for number in self.used.keys().chain(&self.whole) {
+            if let Some(first) = kept(*number) {
+                let _before: Option<u32> = found.insert(*number, first);
+            }
+        }
+        Ok(())
+    }
+
+    fn object(
+        &self,
+        run: &Rewrite<'_>,
+        _old: u32,
+        object: &Object,
+    ) -> Result<Option<Object>, PdfError> {
+        self.tag(run, object)
     }
 }
 

@@ -22,52 +22,6 @@ pub(crate) struct Changes {
     subset: Option<Subset>,
 }
 
-impl Change for Changes {
-    fn change<'run>(
-        &self,
-        run: &Rewrite<'run>,
-        olds: &[u32],
-        entries: &Dictionary,
-        data: &Data,
-    ) -> Result<Option<(Dictionary, Body<'run>)>, PdfError> {
-        let made = self.coloured(run, olds, entries, data)?;
-        let Some(found) = self.subset.as_ref() else {
-            return Ok(made);
-        };
-        // What it holds of fonts is tagged as subsets, as the fonts are.
-        match made {
-            Some((dictionary, body)) => {
-                let tagged = found.tags(run, &dictionary)?;
-                Ok(Some((tagged.unwrap_or(dictionary), body)))
-            }
-            None => found.change(run, olds, entries, data),
-        }
-    }
-
-    fn merged(&self, kept: &dyn Fn(u32) -> Option<u32>) -> Result<(), PdfError> {
-        self.subset
-            .as_ref()
-            .map_or(Ok(()), |found| found.merged(kept))
-    }
-
-    fn object(
-        &self,
-        run: &Rewrite<'_>,
-        old: u32,
-        object: &Object,
-    ) -> Result<Option<Object>, PdfError> {
-        let grey = match self.gray.as_ref() {
-            Some(found) => found.object(run, old, object)?,
-            None => None,
-        };
-        let Some(found) = self.subset.as_ref() else {
-            return Ok(grey);
-        };
-        let tagged = found.object(run, old, grey.as_ref().unwrap_or(object))?;
-        Ok(tagged.or(grey))
-    }
-}
-
 impl Changes {
     /// Stream `olds`, the one written then those merged into it, `entries` and `data`, grey,
     /// then resized, or resized; none where neither changes it.
@@ -153,5 +107,51 @@ impl Changes {
     /// stay apart.
     pub(crate) fn owner(&self, bounds: &Bounds, old: u32) -> Option<u64> {
         self.gray.as_ref()?.owner(bounds, old)
+    }
+}
+
+impl Change for Changes {
+    fn change<'run>(
+        &self,
+        run: &Rewrite<'run>,
+        olds: &[u32],
+        entries: &Dictionary,
+        data: &Data,
+    ) -> Result<Option<(Dictionary, Body<'run>)>, PdfError> {
+        let made = self.coloured(run, olds, entries, data)?;
+        let Some(found) = self.subset.as_ref() else {
+            return Ok(made);
+        };
+        // What it holds of fonts is tagged as subsets, as the fonts are.
+        match made {
+            Some((dictionary, body)) => {
+                let tagged = found.tags(run, &dictionary)?;
+                Ok(Some((tagged.unwrap_or(dictionary), body)))
+            }
+            None => found.change(run, olds, entries, data),
+        }
+    }
+
+    fn merged(&self, kept: &dyn Fn(u32) -> Option<u32>) -> Result<(), PdfError> {
+        self.subset
+            .as_ref()
+            .map_or(Ok(()), |found| found.merged(kept))
+    }
+
+    fn object(
+        &self,
+        run: &Rewrite<'_>,
+        old: u32,
+        object: &Object,
+    ) -> Result<Option<Object>, PdfError> {
+        let grey = match self.gray.as_ref() {
+            Some(found) => found.object(run, old, object)?,
+            None => None,
+        };
+        let Some(found) = self.subset.as_ref() else {
+            return Ok(grey);
+        };
+        let tagged = found.object(run, old, grey.as_ref().unwrap_or(object))?;
+        Ok(tagged.or(grey))
     }
 }

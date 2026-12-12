@@ -35,34 +35,6 @@ const APART: usize = 112;
 /// drawn (7.8.3, 8.6.5.8, 8.7.2).
 const PAINTED: [&[u8]; 3] = [b"ExtGState", b"Pattern", b"Shading"];
 
-/// A resource's category and name and what it turns to; none where it stays.
-type Turned = (&'static [u8], Vec<u8>, Option<Object>);
-
-/// What a dictionary is to colour: which of its entries turn grey; others, as of `SeparationInfo`
-/// or private data, stay (14.5, 14.11.4).
-#[derive(Clone, Copy)]
-pub(super) enum Role {
-    /// A transparency group's attributes: its space (11.6.6).
-    Group,
-    /// What holds resources or a group: a page or page tree node, a form, a tiling pattern or a
-    /// Type 3 font (7.7.3.3, 7.7.3.4, 8.10, 9.6.4).
-    Holder,
-    /// Resources of a category, by name: each as its entries say (7.8.3).
-    Listed,
-    /// A soft mask: its backdrop (11.6.5.2).
-    Mask,
-    /// As its entries say: none of the others where they say none.
-    Own,
-    /// A shading pattern: its shading and graphics state (8.7.4.2).
-    Pattern,
-    /// Resources: their named spaces and the categories holding colour (7.8.3).
-    Resources,
-    /// A shading (8.7.4.3).
-    Shading,
-    /// Graphics state parameters: their soft mask (8.4.5).
-    State,
-}
-
 /// Where resources turn grey: in the object `old` that `run` writes.
 #[derive(Clone, Copy)]
 pub(super) struct Holder<'hold, 'run> {
@@ -251,6 +223,31 @@ impl<'hold> Holder<'hold, '_> {
     }
 }
 
+/// What a dictionary is to colour: which of its entries turn grey; others, as of `SeparationInfo`
+/// or private data, stay (14.5, 14.11.4).
+#[derive(Clone, Copy)]
+pub(super) enum Role {
+    /// A transparency group's attributes: its space (11.6.6).
+    Group,
+    /// What holds resources or a group: a page or page tree node, a form, a tiling pattern or a
+    /// Type 3 font (7.7.3.3, 7.7.3.4, 8.10, 9.6.4).
+    Holder,
+    /// Resources of a category, by name: each as its entries say (7.8.3).
+    Listed,
+    /// A soft mask: its backdrop (11.6.5.2).
+    Mask,
+    /// As its entries say: none of the others where they say none.
+    Own,
+    /// A shading pattern: its shading and graphics state (8.7.4.2).
+    Pattern,
+    /// Resources: their named spaces and the categories holding colour (7.8.3).
+    Resources,
+    /// A shading (8.7.4.3).
+    Shading,
+    /// Graphics state parameters: their soft mask (8.4.5).
+    State,
+}
+
 impl Role {
     /// The role of the value of `key` in a dictionary of this role; none for one that stays.
     const fn within(self, key: &[u8]) -> Option<Self> {
@@ -269,50 +266,15 @@ impl Role {
     }
 }
 
-/// The size of object `number` of `objects` and `overlay`, as [`data::size`] counts it, read once
-/// into `sizes`.
-pub(super) fn sized(
-    (objects, overlay): (Objects<'_>, &Overlay),
-    sizes: &mut BTreeMap<u32, u64>,
-    number: u32,
-) -> Result<u64, PdfError> {
-    if let Some(&known) = sizes.get(&number) {
-        return Ok(known);
-    }
-    let found = readable(overlay.generation(objects, number))?.flatten();
-    let read = found.map_or(Ok(Object::Null), |generation| {
-        overlay.resolve(objects, ObjectId { generation, number })
-    });
-    let bytes = readable(read)?.map_or(0, |object| data::size(&object));
-    let _before: Option<u64> = sizes.insert(number, bytes);
-    Ok(bytes)
-}
+/// A resource's category and name and what it turns to; none where it stays.
+type Turned = (&'static [u8], Vec<u8>, Option<Object>);
 
-/// The places of the entries of `dictionary`, in the order of their keys.
-pub(super) fn ordered(dictionary: &Object) -> Vec<usize> {
-    let pairs = data::pairs(dictionary).map_or(&[][..], Vec::as_slice);
-    let mut keys: Vec<usize> = (0..pairs.len()).collect();
-    let key = |at: usize| pairs.get(at).map(|pair| pair.0.as_slice());
-    keys.sort_by(|&one, &other| key(one).cmp(&key(other)));
-    keys
-}
-
-/// The backdrop of `entries`, drawn with `resources` and `intent`, as the renderer reads it;
-/// none: black, or none for other than a luminosity mask with one (11.6.5.2).
-pub(super) fn lit(
-    job: &Job<'_>,
-    (resources, intent): (&Resources, Intent),
-    entries: &Dictionary,
-) -> Result<Option<[u16; 3]>, PdfError> {
-    if !named(job, entries, (b"S", b"Luminosity"))? || !entries.iter().any(|pair| pair.0 == b"BC") {
-        return Ok(None);
-    }
-    let owner = Object::Dictionary(entries.clone());
-    resources.run(job, |run| {
-        run.state.intent = intent;
-        let group = data::entry(run.job, &owner, b"G")?;
-        mask::backdrop(run, &owner, &group)
-    })
+/// `value` with its references of generation [`ADDED`](crate::writer::ADDED) past the source's
+/// nulled, as `run` writes them (7.3.10).
+pub(super) fn cleaned(run: &Rewrite<'_>, value: &Object) -> Object {
+    let mut found = value.clone();
+    unmade(run, &mut found, run.past());
+    found
 }
 
 /// Whether `entries` or a dictionary they hold has a key that colour depends on: a colour space,
@@ -363,6 +325,106 @@ pub(super) fn inferred(job: &Job<'_>, entries: &Dictionary) -> Result<Option<Rol
     } else {
         None
     })
+}
+
+/// `value`, given directly in a category dictionary, grey as [`recolour`] makes one of its own
+/// role in `job` with `resources`, `spaces` and `intent` where `holder` holds it: a shading or
+/// shading pattern as [`Gray::apart`] runs it (7.8.3, 8.7.4.2, 8.7.4.3).
+fn item(
+    job: &Job<'_>,
+    (spaces, resources, intent): (&mut Spaces, &Resources, Intent),
+    value: &Object,
+    holder: Holder<'_, '_>,
+) -> Result<Option<Object>, PdfError> {
+    let shaded = matches!(*value, Object::Dictionary(ref entries) if entries
+        .iter()
+        .any(|pair| matches!(pair.0.as_slice(), b"PatternType" | b"ShadingType")));
+    if !shaded {
+        return recolour(job, (spaces, resources, intent), (value, Role::Own), holder);
+    }
+    let (gray, run) = (holder.gray, holder.run);
+    // Progress told here, as each job has its own work.
+    gray.tick(run.progress)?;
+    gray.apart((run, job), resources, |inner, kept| {
+        recolour(inner, (kept, resources, intent), (value, Role::Own), holder)
+    })
+}
+
+/// The items of the `category` dictionary `value`, of resources `holder` holds, each grey as
+/// `painted` holds it, else where drawn as [`item`] greys it with `resources`' default spaces and
+/// `intent`; none where none changes (7.8.3, 8.6.5.8, 8.7.2).
+fn listed_items(
+    job: &Job<'_>,
+    (spaces, resources, intent): (&mut Spaces, &Resources, Intent),
+    (value, category, painted): (&Object, &[u8], &[Turned]),
+    holder: Holder<'_, '_>,
+) -> Result<Option<Object>, PdfError> {
+    let Object::Dictionary(ref listed) = *value else {
+        return Ok(None);
+    };
+    // Where the walk notes those drawn.
+    let place = holder.noted();
+    let within = Holder {
+        at: At::Deeper,
+        listed: None,
+        ..holder
+    };
+    let mut changed = false;
+    let mut made = Vec::new();
+    // In the order listed, as painted holds them.
+    let mut ordered = painted
+        .iter()
+        .filter(|known| known.0 == category)
+        .peekable();
+    // Those not painted share work.
+    let share = Share::new(job, &holder.gray.sizes);
+    for pair in listed {
+        let told = ordered.next_if(|known| known.1 == pair.0);
+        let found = if let Some(known) = told {
+            known.2.clone()
+        } else if place.is_none_or(|at| holder.gray.drawn_named(at, Some(category), &pair.0)) {
+            let drawn = (&mut *spaces, resources, intent);
+            // A Type 3 font given directly, its resources' names noted under its own.
+            let font = place.filter(|at| at.1.is_none() && category == b"Font");
+            let inner = Holder {
+                listed: font.map(|at| (at.0, pair.0.as_slice())),
+                ..within
+            };
+            share.taken(job, &pair.1, || item(job, drawn, &pair.1, inner))?
+        } else {
+            None
+        };
+        changed |= found.is_some();
+        made.push(found.map_or_else(|| pair.clone(), |grey| (pair.0.clone(), grey)));
+    }
+    Ok(changed.then_some(Object::Dictionary(made)))
+}
+
+/// The backdrop of `entries`, drawn with `resources` and `intent`, as the renderer reads it;
+/// none: black, or none for other than a luminosity mask with one (11.6.5.2).
+pub(super) fn lit(
+    job: &Job<'_>,
+    (resources, intent): (&Resources, Intent),
+    entries: &Dictionary,
+) -> Result<Option<[u16; 3]>, PdfError> {
+    if !named(job, entries, (b"S", b"Luminosity"))? || !entries.iter().any(|pair| pair.0 == b"BC") {
+        return Ok(None);
+    }
+    let owner = Object::Dictionary(entries.clone());
+    resources.run(job, |run| {
+        run.state.intent = intent;
+        let group = data::entry(run.job, &owner, b"G")?;
+        mask::backdrop(run, &owner, &group)
+    })
+}
+
+/// How `run` writes the lookup of a grey `Indexed` space, in a stream's dictionary where `stream`:
+/// none, a string, where objects are packed in object streams, which deflate it with them, and it
+/// may lie in one; else a stream where shorter, deflated where smaller and PDF 1.2 allows it
+/// (7.4.4, 7.5.7).
+pub(super) fn lookups(run: &Rewrite<'_>, stream: bool) -> Option<bool> {
+    let objects = run.optimizations.contains(&Optimization::ObjectStreams) && since(run.version, 5);
+    (stream || !objects).then(|| since(run.version, 2))
 }
 
 /// The `ColorSpace` entry `value` of `resources`, which `holder` holds, as their scope reads it:
@@ -496,51 +558,13 @@ fn names(
     Ok(changed.then_some(Object::Dictionary(made)))
 }
 
-/// The colour space `value` grey, as [`space`] gives it, with `resources`' default spaces and
-/// `intent`, an `Indexed` lookup written as `streams` tells, or as packed where written once;
-/// where `holder` holds it and `shared`, where it refers to one, turned grey once where drawn
-/// alike, and where an `Indexed` one gives its base or lookup by reference, that grey part written
-/// once for those alike, what else the grey depends on read into `beside` once (7.3.10).
-fn shared_space(
-    job: &Job<'_>,
-    (spaces, resources, intent): (&mut Spaces, &Lazy<'_>, Intent),
-    (value, end, streams): (&Object, Option<ObjectId>, Option<bool>),
-    (found, shared, beside): (Holder<'_, '_>, bool, &mut Option<[u8; 32]>),
-) -> Result<Option<Object>, PdfError> {
-    // By the object its references end at, `end`, as [`Walk::tally`] counts them, read from there.
-    let ended = end.map_or_else(|| value.clone(), Object::Reference);
-    let Some(id) = end.filter(|_found| shared) else {
-        let made = streamed(space(job, (spaces, resources, intent), &ended)?, streams);
-        let mut turned = made.map(|grey| cleaned(found.run, &grey));
-        if shared && end.is_none() {
-            turned = turned.map(|space| found.gray.lookup_once(found.run, value, space));
-        }
-        return Ok(turned);
-    };
-    let context = match *beside {
-        Some(known) => known,
-        None => *beside.insert(depends(job, resources.scope(job)?, intent)?),
-    };
-    // Written once: packed where objects are.
-    let packed = lookups(found.run, false);
-    found.shared((id, context, true), || {
-        let made = streamed(space(job, (spaces, resources, intent), &ended)?, packed);
-        let Some(grey) = made else {
-            return Ok(None);
-        };
-        let read = readable(data::resolved(job, ended.clone()))?;
-        let given = read.as_ref().map_or(&Object::Null, Resolved::value);
-        let turned = cleaned(found.run, &grey);
-        Ok(Some(found.gray.lookup_once(found.run, given, turned)))
-    })
-}
-
-/// `value` with its references of generation [`ADDED`](crate::writer::ADDED) past the source's
-/// nulled, as `run` writes them (7.3.10).
-pub(super) fn cleaned(run: &Rewrite<'_>, value: &Object) -> Object {
-    let mut found = value.clone();
-    unmade(run, &mut found, run.past());
-    found
+/// The places of the entries of `dictionary`, in the order of their keys.
+pub(super) fn ordered(dictionary: &Object) -> Vec<usize> {
+    let pairs = data::pairs(dictionary).map_or(&[][..], Vec::as_slice);
+    let mut keys: Vec<usize> = (0..pairs.len()).collect();
+    let key = |at: usize| pairs.get(at).map(|pair| pair.0.as_slice());
+    keys.sort_by(|&one, &other| key(one).cmp(&key(other)));
+    keys
 }
 
 /// `object`, a dictionary of `role`, with every colour space it holds there grey, and every
@@ -716,63 +740,62 @@ pub(super) fn recoloured(
     ))
 }
 
-/// The items of the `category` dictionary `value`, of resources `holder` holds, each grey as
-/// `painted` holds it, else where drawn as [`item`] greys it with `resources`' default spaces and
-/// `intent`; none where none changes (7.8.3, 8.6.5.8, 8.7.2).
-fn listed_items(
+/// The colour space `value` grey, as [`space`] gives it, with `resources`' default spaces and
+/// `intent`, an `Indexed` lookup written as `streams` tells, or as packed where written once;
+/// where `holder` holds it and `shared`, where it refers to one, turned grey once where drawn
+/// alike, and where an `Indexed` one gives its base or lookup by reference, that grey part written
+/// once for those alike, what else the grey depends on read into `beside` once (7.3.10).
+fn shared_space(
     job: &Job<'_>,
-    (spaces, resources, intent): (&mut Spaces, &Resources, Intent),
-    (value, category, painted): (&Object, &[u8], &[Turned]),
-    holder: Holder<'_, '_>,
+    (spaces, resources, intent): (&mut Spaces, &Lazy<'_>, Intent),
+    (value, end, streams): (&Object, Option<ObjectId>, Option<bool>),
+    (found, shared, beside): (Holder<'_, '_>, bool, &mut Option<[u8; 32]>),
 ) -> Result<Option<Object>, PdfError> {
-    let Object::Dictionary(ref listed) = *value else {
-        return Ok(None);
+    // By the object its references end at, `end`, as [`Walk::tally`] counts them, read from there.
+    let ended = end.map_or_else(|| value.clone(), Object::Reference);
+    let Some(id) = end.filter(|_found| shared) else {
+        let made = streamed(space(job, (spaces, resources, intent), &ended)?, streams);
+        let mut turned = made.map(|grey| cleaned(found.run, &grey));
+        if shared && end.is_none() {
+            turned = turned.map(|space| found.gray.lookup_once(found.run, value, space));
+        }
+        return Ok(turned);
     };
-    // Where the walk notes those drawn.
-    let place = holder.noted();
-    let within = Holder {
-        at: At::Deeper,
-        listed: None,
-        ..holder
+    let context = match *beside {
+        Some(known) => known,
+        None => *beside.insert(depends(job, resources.scope(job)?, intent)?),
     };
-    let mut changed = false;
-    let mut made = Vec::new();
-    // In the order listed, as painted holds them.
-    let mut ordered = painted
-        .iter()
-        .filter(|known| known.0 == category)
-        .peekable();
-    // Those not painted share work.
-    let share = Share::new(job, &holder.gray.sizes);
-    for pair in listed {
-        let told = ordered.next_if(|known| known.1 == pair.0);
-        let found = if let Some(known) = told {
-            known.2.clone()
-        } else if place.is_none_or(|at| holder.gray.drawn_named(at, Some(category), &pair.0)) {
-            let drawn = (&mut *spaces, resources, intent);
-            // A Type 3 font given directly, its resources' names noted under its own.
-            let font = place.filter(|at| at.1.is_none() && category == b"Font");
-            let inner = Holder {
-                listed: font.map(|at| (at.0, pair.0.as_slice())),
-                ..within
-            };
-            share.taken(job, &pair.1, || item(job, drawn, &pair.1, inner))?
-        } else {
-            None
+    // Written once: packed where objects are.
+    let packed = lookups(found.run, false);
+    found.shared((id, context, true), || {
+        let made = streamed(space(job, (spaces, resources, intent), &ended)?, packed);
+        let Some(grey) = made else {
+            return Ok(None);
         };
-        changed |= found.is_some();
-        made.push(found.map_or_else(|| pair.clone(), |grey| (pair.0.clone(), grey)));
-    }
-    Ok(changed.then_some(Object::Dictionary(made)))
+        let read = readable(data::resolved(job, ended.clone()))?;
+        let given = read.as_ref().map_or(&Object::Null, Resolved::value);
+        let turned = cleaned(found.run, &grey);
+        Ok(Some(found.gray.lookup_once(found.run, given, turned)))
+    })
 }
 
-/// How `run` writes the lookup of a grey `Indexed` space, in a stream's dictionary where `stream`:
-/// none, a string, where objects are packed in object streams, which deflate it with them, and it
-/// may lie in one; else a stream where shorter, deflated where smaller and PDF 1.2 allows it
-/// (7.4.4, 7.5.7).
-pub(super) fn lookups(run: &Rewrite<'_>, stream: bool) -> Option<bool> {
-    let objects = run.optimizations.contains(&Optimization::ObjectStreams) && since(run.version, 5);
-    (stream || !objects).then(|| since(run.version, 2))
+/// The size of object `number` of `objects` and `overlay`, as [`data::size`] counts it, read once
+/// into `sizes`.
+pub(super) fn sized(
+    (objects, overlay): (Objects<'_>, &Overlay),
+    sizes: &mut BTreeMap<u32, u64>,
+    number: u32,
+) -> Result<u64, PdfError> {
+    if let Some(&known) = sizes.get(&number) {
+        return Ok(known);
+    }
+    let found = readable(overlay.generation(objects, number))?.flatten();
+    let read = found.map_or(Ok(Object::Null), |generation| {
+        overlay.resolve(objects, ObjectId { generation, number })
+    });
+    let bytes = readable(read)?.map_or(0, |object| data::size(&object));
+    let _before: Option<u64> = sizes.insert(number, bytes);
+    Ok(bytes)
 }
 
 /// `made`, a grey `Indexed` space, its lookup a stream where `streams` is given, deflated where
@@ -811,27 +834,4 @@ pub(super) fn streamed(made: Option<Object>, streams: Option<bool>) -> Option<Ob
         }
     }
     Some(Object::Array(items))
-}
-
-/// `value`, given directly in a category dictionary, grey as [`recolour`] makes one of its own
-/// role in `job` with `resources`, `spaces` and `intent` where `holder` holds it: a shading or
-/// shading pattern as [`Gray::apart`] runs it (7.8.3, 8.7.4.2, 8.7.4.3).
-fn item(
-    job: &Job<'_>,
-    (spaces, resources, intent): (&mut Spaces, &Resources, Intent),
-    value: &Object,
-    holder: Holder<'_, '_>,
-) -> Result<Option<Object>, PdfError> {
-    let shaded = matches!(*value, Object::Dictionary(ref entries) if entries
-        .iter()
-        .any(|pair| matches!(pair.0.as_slice(), b"PatternType" | b"ShadingType")));
-    if !shaded {
-        return recolour(job, (spaces, resources, intent), (value, Role::Own), holder);
-    }
-    let (gray, run) = (holder.gray, holder.run);
-    // Progress told here, as each job has its own work.
-    gray.tick(run.progress)?;
-    gray.apart((run, job), resources, |inner, kept| {
-        recolour(inner, (kept, resources, intent), (value, Role::Own), holder)
-    })
 }

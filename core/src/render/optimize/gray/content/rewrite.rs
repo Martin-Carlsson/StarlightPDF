@@ -47,6 +47,67 @@ const HELD: usize = 0x1_0400;
 /// The bytes of the window kept before what was given is let go.
 const KEPT: usize = 0x1_0000;
 
+/// How inline images may be coded: deflated, the JPEG quality asked, and the rendering intent the
+/// resources turn their named spaces grey with, where they do.
+type Codings = (bool, Option<u8>, Option<Intent>);
+
+/// What is written, a grey set held back with the white space after it until what follows tells
+/// whether it is set again at once, and so dropped (8.6.8).
+struct Greys<'out> {
+    /// The grey held, stroking where so, and one white-space byte after it where any.
+    held: RefCell<Option<(bool, Vec<u8>)>>,
+    /// What is written next sets a grey, stroking where so.
+    next: Cell<Option<bool>>,
+    /// Where it goes.
+    out: RefCell<Out<'out>>,
+}
+
+impl<'out> Greys<'out> {
+    /// Writes what is held.
+    fn flush(&self) -> Result<(), PdfError> {
+        match self.held.borrow_mut().take() {
+            Some((_, kept)) => (*self.out.borrow_mut())(&kept),
+            None => Ok(()),
+        }
+    }
+
+    /// Writing to `out`.
+    fn new(out: Out<'out>) -> Self {
+        Self {
+            held: RefCell::new(None),
+            next: Cell::new(None),
+            out: RefCell::new(out),
+        }
+    }
+
+    /// Writes `bytes`, a grey set where [`Self::next`] tells.
+    fn put(&self, bytes: &[u8]) -> Result<(), PdfError> {
+        let grey = self.next.take();
+        let mut held = self.held.borrow_mut();
+        if grey.is_none()
+            && bytes.iter().copied().all(is_white_space)
+            && let Some(&mut (_, ref mut kept)) = held.as_mut()
+        {
+            // One parts it as well as more (7.2.3).
+            if !kept.last().copied().is_some_and(is_white_space) {
+                kept.extend(bytes.first());
+            }
+            return Ok(());
+        }
+        let mut out = self.out.borrow_mut();
+        match held.take() {
+            Some((stroking, _)) if grey == Some(stroking) => {}
+            Some((_, kept)) => (*out)(&kept)?,
+            None => {}
+        }
+        match grey {
+            Some(stroking) => *held = Some((stroking, bytes.to_vec())),
+            None => (*out)(bytes)?,
+        }
+        Ok(())
+    }
+}
+
 /// What sets the colours a content stream begins with that is still to come (8.6.5.6).
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Opening {
@@ -57,6 +118,9 @@ enum Opening {
     /// What is written before its first operation but `d0` or `d1`.
     Written,
 }
+
+/// Where what is written goes.
+type Out<'out> = &'out mut dyn FnMut(&[u8]) -> Result<(), PdfError>;
 
 /// What turning a content stream grey gives.
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -82,129 +146,6 @@ struct Own {
     saved: Vec<[bool; 2]>,
     /// Those last written, where an intent since changed their grey.
     written: Option<[Fill; 2]>,
-}
-
-/// How inline images may be coded: deflated, the JPEG quality asked, and the rendering intent the
-/// resources turn their named spaces grey with, where they do.
-type Codings = (bool, Option<u8>, Option<Intent>);
-
-/// Where what is written goes.
-type Out<'out> = &'out mut dyn FnMut(&[u8]) -> Result<(), PdfError>;
-
-/// What replaces an operation.
-enum Replaced {
-    /// It, between these.
-    Around(Vec<u8>, Vec<u8>),
-    /// An inline image grey.
-    Image(Box<Inline>),
-    /// This content.
-    Text(Vec<u8>),
-}
-
-/// A content stream turned grey, the same bytes each time.
-struct Recoloured<'run> {
-    /// How its data is coded.
-    coding: Coding,
-    /// How it is drawn.
-    context: Context,
-    /// The data as stored.
-    data: Data,
-    /// Inline images may be deflated (7.4.4).
-    deflates: bool,
-    /// The filters undone.
-    filters: Vec<(Vec<u8>, Object)>,
-    /// The source's objects.
-    objects: Objects<'run>,
-    /// The changes.
-    overlay: Arc<Overlay>,
-    /// Told of progress, and may cancel.
-    progress: Option<&'run dyn Progress>,
-}
-
-/// A content stream rewritten grey: what lasts as long as it.
-struct Rewriting<'rewrite, 'job, 'out> {
-    /// How its inline images may be coded.
-    codings: Codings,
-    /// Where the operation read last begins.
-    from: u64,
-    /// It is a Type 3 glyph's, which begins with `d0` or `d1` (9.6.4).
-    glyph: bool,
-    /// What was read of Type 3 glyphs.
-    glyphs: Glyphs,
-    /// Where it goes.
-    greys: &'rewrite Greys<'out>,
-    /// What sets the colours it begins with that is still to come.
-    opening: Opening,
-    /// The operation read sets the colours content begins with before it.
-    opens: bool,
-    /// The place among the operations of the one read next.
-    ordinal: usize,
-    /// What that gives.
-    outcome: Outcome,
-    /// The colours its own operations set.
-    own: Own,
-    /// It is a page's, which an operation passed over changes where it lies in it.
-    page: bool,
-    /// How the resources are named again.
-    renames: &'rewrite [Renaming],
-    /// The saved states.
-    saved: &'rewrite mut Stack<'job>,
-    /// Where the stream's data begins and ends and the next begins.
-    span: &'rewrite dyn Fn() -> [u64; 3],
-    /// What was read.
-    window: &'rewrite RefCell<Window>,
-}
-
-/// What is written, a grey set held back with the white space after it until what follows tells
-/// whether it is set again at once, and so dropped (8.6.8).
-struct Greys<'out> {
-    /// The grey held, stroking where so, and one white-space byte after it where any.
-    held: RefCell<Option<(bool, Vec<u8>)>>,
-    /// What is written next sets a grey, stroking where so.
-    next: Cell<Option<bool>>,
-    /// Where it goes.
-    out: RefCell<Out<'out>>,
-}
-
-/// A [`Tee`] shared, so that its data can be read on past the operations.
-struct Shared<'run, 'doc, 'data>(Rc<RefCell<Tee<'run, 'doc, 'data>>>);
-
-/// The states a rewrite saved, over those saved before it, which uses hold (8.4.2).
-struct Stack<'job> {
-    /// Those it saved, the last last.
-    own: Vec<Colours>,
-    /// What reads again those before.
-    recall: Recall<'job>,
-    /// Those before.
-    under: Option<Rc<Saved>>,
-}
-
-/// A stream's data read on, kept from where it was last given.
-struct Tee<'run, 'doc, 'data> {
-    /// The data.
-    data: Box<dyn Pull + 'data>,
-    /// Counts what is held whole.
-    job: &'run Job<'doc>,
-    /// What was read.
-    window: Rc<RefCell<Window>>,
-}
-
-/// Bytes read and not yet given or let go.
-#[derive(Default)]
-struct Window {
-    /// The bytes.
-    bytes: Vec<u8>,
-    /// The offset of the first byte neither given nor passed; where before `start`, those
-    /// between were let go unread.
-    given: u64,
-    /// The last byte given is a regular character, which one written next would join (7.2.3).
-    joined: bool,
-    /// Counts the room of `bytes` held whole, till it shrinks again.
-    lent: Option<Rc<()>>,
-    /// The offset of the first of `bytes`.
-    start: u64,
-    /// Every byte read is held: an inline image's.
-    whole: bool,
 }
 
 impl Own {
@@ -239,23 +180,85 @@ impl Own {
     }
 }
 
-impl Stack<'_> {
-    /// The states saved.
-    fn depth(&self) -> usize {
-        self.own
-            .len()
-            .saturating_add(Saved::depth(self.under.as_ref()))
+/// A content stream turned grey, the same bytes each time.
+struct Recoloured<'run> {
+    /// How its data is coded.
+    coding: Coding,
+    /// How it is drawn.
+    context: Context,
+    /// The data as stored.
+    data: Data,
+    /// Inline images may be deflated (7.4.4).
+    deflates: bool,
+    /// The filters undone.
+    filters: Vec<(Vec<u8>, Object)>,
+    /// The source's objects.
+    objects: Objects<'run>,
+    /// The changes.
+    overlay: Arc<Overlay>,
+    /// Told of progress, and may cancel.
+    progress: Option<&'run dyn Progress>,
+}
+
+impl Recoloured<'_> {
+    /// Writes it to `out`; what that gives.
+    fn emit(
+        &self,
+        out: &mut dyn FnMut(&[u8]) -> Result<(), PdfError>,
+    ) -> Result<Outcome, PdfError> {
+        let start = &self.context.start;
+        if start.page.is_some() && start.fate != Fate::Rewritten {
+            return Ok(if start.fate == Fate::Kept {
+                Outcome::Same
+            } else {
+                Outcome::Changed
+            });
+        }
+        let recalled = &self.context.recalled;
+        let given = (self.objects, &self.overlay, self.progress);
+        recalled.within(given, |job| {
+            let scope = recalled.scope(job, &self.context.resources)?;
+            recalled.spaced(|spaces| {
+                run_with(job, scope, spaces, |run| {
+                    let mut saved = Stack {
+                        own: Vec::new(),
+                        recall: Recall::new(
+                            job,
+                            &self.overlay,
+                            (&self.context.recalled, self.context.font),
+                        ),
+                        under: start.saved.clone(),
+                    };
+                    saved
+                        .recall
+                        .colours(run, &start.colours)?
+                        .onto(&mut run.state);
+                    (run.depth, run.locked_color) = (start.depth, start.locked);
+                    let codings = (self.deflates, self.context.quality, self.context.named);
+                    let renames = &*self.context.renames;
+                    if let Some(begun) = start.page.as_ref() {
+                        return joined(run, (&mut saved, begun), out, (codings, renames));
+                    }
+                    let Some(opened) = readable(self.open(job))? else {
+                        return Ok(Outcome::Broken);
+                    };
+                    rewrite(
+                        run,
+                        (&mut saved, start.form, start.glyph),
+                        opened,
+                        out,
+                        (codings, renames),
+                    )
+                })
+            })
+        })
     }
 
-    /// The colours saved last, taken off, read again on `run` where saved before the rewrite.
-    fn pop(&mut self, run: &mut Run<'_, '_>) -> Result<Option<Colours>, PdfError> {
-        if let Some(found) = self.own.pop() {
-            return Ok(Some(found));
-        }
-        match Saved::pop(&mut self.under) {
-            Some(chosen) => self.recall.colours(run, &chosen).map(Some),
-            None => Ok(None),
-        }
+    /// Its data, decoded.
+    fn open<'job>(&self, job: &Job<'job>) -> Result<Box<dyn Pull + 'job>, PdfError> {
+        let objects = job.objects;
+        let stored = as_stored(objects, &self.data)?;
+        Ok(staged(objects, &job.overlay, stored, self.filters.clone())?.0)
     }
 }
 
@@ -268,6 +271,50 @@ impl Make for Recoloured<'_> {
         let _outcome: Outcome = self.emit(&mut |bytes| packed.write(bytes))?;
         packed.finish()
     }
+}
+
+/// What replaces an operation.
+enum Replaced {
+    /// It, between these.
+    Around(Vec<u8>, Vec<u8>),
+    /// An inline image grey.
+    Image(Box<Inline>),
+    /// This content.
+    Text(Vec<u8>),
+}
+
+/// A content stream rewritten grey: what lasts as long as it.
+struct Rewriting<'rewrite, 'job, 'out> {
+    /// How its inline images may be coded.
+    codings: Codings,
+    /// Where the operation read last begins.
+    from: u64,
+    /// It is a Type 3 glyph's, which begins with `d0` or `d1` (9.6.4).
+    glyph: bool,
+    /// What was read of Type 3 glyphs.
+    glyphs: Glyphs,
+    /// Where it goes.
+    greys: &'rewrite Greys<'out>,
+    /// What sets the colours it begins with that is still to come.
+    opening: Opening,
+    /// The operation read sets the colours content begins with before it.
+    opens: bool,
+    /// The place among the operations of the one read next.
+    ordinal: usize,
+    /// What that gives.
+    outcome: Outcome,
+    /// The colours its own operations set.
+    own: Own,
+    /// It is a page's, which an operation passed over changes where it lies in it.
+    page: bool,
+    /// How the resources are named again.
+    renames: &'rewrite [Renaming],
+    /// The saved states.
+    saved: &'rewrite mut Stack<'job>,
+    /// Where the stream's data begins and ends and the next begins.
+    span: &'rewrite dyn Fn() -> [u64; 3],
+    /// What was read.
+    window: &'rewrite RefCell<Window>,
 }
 
 impl content::Walker for Rewriting<'_, '_, '_> {
@@ -370,67 +417,8 @@ impl content::Walker for Rewriting<'_, '_, '_> {
     }
 }
 
-impl Recoloured<'_> {
-    /// Writes it to `out`; what that gives.
-    fn emit(
-        &self,
-        out: &mut dyn FnMut(&[u8]) -> Result<(), PdfError>,
-    ) -> Result<Outcome, PdfError> {
-        let start = &self.context.start;
-        if start.page.is_some() && start.fate != Fate::Rewritten {
-            return Ok(if start.fate == Fate::Kept {
-                Outcome::Same
-            } else {
-                Outcome::Changed
-            });
-        }
-        let recalled = &self.context.recalled;
-        let given = (self.objects, &self.overlay, self.progress);
-        recalled.within(given, |job| {
-            let scope = recalled.scope(job, &self.context.resources)?;
-            recalled.spaced(|spaces| {
-                run_with(job, scope, spaces, |run| {
-                    let mut saved = Stack {
-                        own: Vec::new(),
-                        recall: Recall::new(
-                            job,
-                            &self.overlay,
-                            (&self.context.recalled, self.context.font),
-                        ),
-                        under: start.saved.clone(),
-                    };
-                    saved
-                        .recall
-                        .colours(run, &start.colours)?
-                        .onto(&mut run.state);
-                    (run.depth, run.locked_color) = (start.depth, start.locked);
-                    let codings = (self.deflates, self.context.quality, self.context.named);
-                    let renames = &*self.context.renames;
-                    if let Some(begun) = start.page.as_ref() {
-                        return joined(run, (&mut saved, begun), out, (codings, renames));
-                    }
-                    let Some(opened) = readable(self.open(job))? else {
-                        return Ok(Outcome::Broken);
-                    };
-                    rewrite(
-                        run,
-                        (&mut saved, start.form, start.glyph),
-                        opened,
-                        out,
-                        (codings, renames),
-                    )
-                })
-            })
-        })
-    }
-
-    /// Its data, decoded.
-    fn open<'job>(&self, job: &Job<'job>) -> Result<Box<dyn Pull + 'job>, PdfError> {
-        let objects = job.objects;
-        let stored = as_stored(objects, &self.data)?;
-        Ok(staged(objects, &job.overlay, stored, self.filters.clone())?.0)
-    }
-}
+/// A [`Tee`] shared, so that its data can be read on past the operations.
+struct Shared<'run, 'doc, 'data>(Rc<RefCell<Tee<'run, 'doc, 'data>>>);
 
 impl Pull for Shared<'_, '_, '_> {
     fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
@@ -440,6 +428,46 @@ impl Pull for Shared<'_, '_, '_> {
     fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
         self.0.borrow_mut().pull(buf)
     }
+}
+
+/// The states a rewrite saved, over those saved before it, which uses hold (8.4.2).
+struct Stack<'job> {
+    /// Those it saved, the last last.
+    own: Vec<Colours>,
+    /// What reads again those before.
+    recall: Recall<'job>,
+    /// Those before.
+    under: Option<Rc<Saved>>,
+}
+
+impl Stack<'_> {
+    /// The states saved.
+    fn depth(&self) -> usize {
+        self.own
+            .len()
+            .saturating_add(Saved::depth(self.under.as_ref()))
+    }
+
+    /// The colours saved last, taken off, read again on `run` where saved before the rewrite.
+    fn pop(&mut self, run: &mut Run<'_, '_>) -> Result<Option<Colours>, PdfError> {
+        if let Some(found) = self.own.pop() {
+            return Ok(Some(found));
+        }
+        match Saved::pop(&mut self.under) {
+            Some(chosen) => self.recall.colours(run, &chosen).map(Some),
+            None => Ok(None),
+        }
+    }
+}
+
+/// A stream's data read on, kept from where it was last given.
+struct Tee<'run, 'doc, 'data> {
+    /// The data.
+    data: Box<dyn Pull + 'data>,
+    /// Counts what is held whole.
+    job: &'run Job<'doc>,
+    /// What was read.
+    window: Rc<RefCell<Window>>,
 }
 
 impl Pull for Tee<'_, '_, '_> {
@@ -456,50 +484,22 @@ impl Pull for Tee<'_, '_, '_> {
     }
 }
 
-impl<'out> Greys<'out> {
-    /// Writes what is held.
-    fn flush(&self) -> Result<(), PdfError> {
-        match self.held.borrow_mut().take() {
-            Some((_, kept)) => (*self.out.borrow_mut())(&kept),
-            None => Ok(()),
-        }
-    }
-
-    /// Writing to `out`.
-    fn new(out: Out<'out>) -> Self {
-        Self {
-            held: RefCell::new(None),
-            next: Cell::new(None),
-            out: RefCell::new(out),
-        }
-    }
-
-    /// Writes `bytes`, a grey set where [`Self::next`] tells.
-    fn put(&self, bytes: &[u8]) -> Result<(), PdfError> {
-        let grey = self.next.take();
-        let mut held = self.held.borrow_mut();
-        if grey.is_none()
-            && bytes.iter().copied().all(is_white_space)
-            && let Some(&mut (_, ref mut kept)) = held.as_mut()
-        {
-            // One parts it as well as more (7.2.3).
-            if !kept.last().copied().is_some_and(is_white_space) {
-                kept.extend(bytes.first());
-            }
-            return Ok(());
-        }
-        let mut out = self.out.borrow_mut();
-        match held.take() {
-            Some((stroking, _)) if grey == Some(stroking) => {}
-            Some((_, kept)) => (*out)(&kept)?,
-            None => {}
-        }
-        match grey {
-            Some(stroking) => *held = Some((stroking, bytes.to_vec())),
-            None => (*out)(bytes)?,
-        }
-        Ok(())
-    }
+/// Bytes read and not yet given or let go.
+#[derive(Default)]
+struct Window {
+    /// The bytes.
+    bytes: Vec<u8>,
+    /// The offset of the first byte neither given nor passed; where before `start`, those
+    /// between were let go unread.
+    given: u64,
+    /// The last byte given is a regular character, which one written next would join (7.2.3).
+    joined: bool,
+    /// Counts the room of `bytes` held whole, till it shrinks again.
+    lent: Option<Rc<()>>,
+    /// The offset of the first of `bytes`.
+    start: u64,
+    /// Every byte read is held: an inline image's.
+    whole: bool,
 }
 
 impl Window {
@@ -638,24 +638,6 @@ impl Window {
     }
 }
 
-/// Writes the operation `name` of `operands` to `out` anew, as the renderer keeps it: no
-/// comment, and of its operands those it keeps (7.2.4, 7.8.2).
-fn anew(
-    operands: &[Object],
-    name: &[u8],
-    out: &mut dyn FnMut(&[u8]) -> Result<(), PdfError>,
-) -> Result<(), PdfError> {
-    let mut text = String::new();
-    for operand in operands {
-        operand.syntax(&mut text);
-        text.push(' ');
-    }
-    if !text.is_empty() {
-        out(text.as_bytes())?;
-    }
-    out(name)
-}
-
 /// What replaces the colour operator `name` the stream runs, as `replaced`, stroking where
 /// `stroking`, the grey it painted with `before`: nothing for a grey written that the stream set
 /// and still paints with, which `own` tells and is told of (8.4.2, 8.6.8).
@@ -683,6 +665,24 @@ fn again(
     replaced
 }
 
+/// Writes the operation `name` of `operands` to `out` anew, as the renderer keeps it: no
+/// comment, and of its operands those it keeps (7.2.4, 7.8.2).
+fn anew(
+    operands: &[Object],
+    name: &[u8],
+    out: &mut dyn FnMut(&[u8]) -> Result<(), PdfError>,
+) -> Result<(), PdfError> {
+    let mut text = String::new();
+    for operand in operands {
+        operand.syntax(&mut text);
+        text.push(' ');
+    }
+    if !text.is_empty() {
+        out(text.as_bytes())?;
+    }
+    out(name)
+}
+
 /// What `work` makes on `run` from a state anew, with the resources of `scope` and colour not
 /// locked; `run` is as before after (8.4.1).
 pub(super) fn aside<T, F>(run: &mut Run<'_, '_>, scope: Rc<Scope>, work: F) -> Result<T, PdfError>
@@ -696,21 +696,6 @@ where
     let made = work(run);
     (run.state, run.scope, run.locked_color) = (state, caller, locked);
     made
-}
-
-/// Whether `one` and `other` are the same object, or both none.
-pub(in crate::render::optimize::gray) fn shared<T>(
-    one: Option<&Rc<T>>,
-    other: Option<&Rc<T>>,
-) -> bool
-where
-    T: ?Sized,
-{
-    match (one, other) {
-        (Some(left), Some(right)) => Rc::ptr_eq(left, right),
-        (None, None) => true,
-        (Some(_), None) | (None, Some(_)) => false,
-    }
 }
 
 /// The content stream `entries` and `data` of `run` and `overlay` drawn in `context`, grey,
@@ -795,81 +780,6 @@ pub(in crate::render::optimize::gray) fn change<'run>(
     Ok(Some((written, body)))
 }
 
-/// The digest of what the content stream `entries` and `data` of `objects` and `overlay`
-/// drawn in `context` becomes grey: of its data as stored where it stays; failing where
-/// references it meets never end (7.3.10). `progress` may cancel.
-pub(in crate::render::optimize::gray) fn digest(
-    (objects, progress): (Objects<'_>, Option<&dyn Progress>),
-    overlay: &Arc<Overlay>,
-    (entries, data): (&Dictionary, &Data),
-    context: Context,
-) -> Result<[u8; 32], PdfError> {
-    // Inline images plain, alike where deflated ones are.
-    let Some(made) = made(
-        (objects, progress, false),
-        overlay,
-        (entries, data),
-        context,
-    )?
-    else {
-        return Ok([0; 32]);
-    };
-    // Each block's digest chained, so that little is held.
-    let (mut chained, mut block) = ([0_u8; 32], Vec::new());
-    let fold = |gathered: &mut Vec<u8>, state: &mut [u8; 32]| {
-        let mut joined = state.to_vec();
-        joined.extend_from_slice(&sha256(gathered));
-        *state = sha256(&joined);
-        gathered.clear();
-    };
-    let emitted = made.emit(&mut |bytes| {
-        block.extend_from_slice(bytes);
-        if block.len() >= CHUNK {
-            fold(&mut block, &mut chained);
-        }
-        Ok(())
-    });
-    let outcome = match emitted {
-        Err(error) if error.is_unended() => return Err(error),
-        other => readable(other)?,
-    };
-    match outcome {
-        None | Some(Outcome::Broken) => return Ok([0; 32]),
-        // Alike wherever it stays.
-        Some(Outcome::Same) => return Ok([0xFF; 32]),
-        Some(Outcome::Changed) => {}
-    }
-    fold(&mut block, &mut chained);
-    Ok(chained)
-}
-
-/// The content stream `entries` and `data` of `objects` and `overlay` drawn in `context`, to
-/// be turned grey, its inline images deflated where `deflates`; none where its data is external
-/// or its filters cannot be read, and so stays (7.3.8.2). `progress` may cancel.
-fn made<'run>(
-    (objects, progress, deflates): (Objects<'run>, Option<&'run dyn Progress>, bool),
-    overlay: &Arc<Overlay>,
-    (entries, data): (&Dictionary, &Data),
-    context: Context,
-) -> Result<Option<Recoloured<'run>>, PdfError> {
-    if external(objects, overlay, entries)? {
-        return Ok(None);
-    }
-    let Some(filters) = readable(stream::filters(objects, overlay, entries))? else {
-        return Ok(None);
-    };
-    Ok(Some(Recoloured {
-        coding: Coding::Plain,
-        context,
-        data: data.clone(),
-        deflates,
-        filters,
-        objects,
-        overlay: Arc::clone(overlay),
-        progress,
-    }))
-}
-
 /// A colour operator `name` of `operands` run; what replaces it: `g` or `G` of the grey of the
 /// colour set, for an uncoloured pattern its grey and name, or in a space that paints nothing,
 /// which turns one of one component, one operand; nothing for `sc`, `SC`, `scn` or `SCN`
@@ -936,6 +846,76 @@ pub(super) fn colour(
         }
         Fill::None => None,
     })
+}
+
+/// The digest of what the content stream `entries` and `data` of `objects` and `overlay`
+/// drawn in `context` becomes grey: of its data as stored where it stays; failing where
+/// references it meets never end (7.3.10). `progress` may cancel.
+pub(in crate::render::optimize::gray) fn digest(
+    (objects, progress): (Objects<'_>, Option<&dyn Progress>),
+    overlay: &Arc<Overlay>,
+    (entries, data): (&Dictionary, &Data),
+    context: Context,
+) -> Result<[u8; 32], PdfError> {
+    // Inline images plain, alike where deflated ones are.
+    let Some(made) = made(
+        (objects, progress, false),
+        overlay,
+        (entries, data),
+        context,
+    )?
+    else {
+        return Ok([0; 32]);
+    };
+    // Each block's digest chained, so that little is held.
+    let (mut chained, mut block) = ([0_u8; 32], Vec::new());
+    let fold = |gathered: &mut Vec<u8>, state: &mut [u8; 32]| {
+        let mut joined = state.to_vec();
+        joined.extend_from_slice(&sha256(gathered));
+        *state = sha256(&joined);
+        gathered.clear();
+    };
+    let emitted = made.emit(&mut |bytes| {
+        block.extend_from_slice(bytes);
+        if block.len() >= CHUNK {
+            fold(&mut block, &mut chained);
+        }
+        Ok(())
+    });
+    let outcome = match emitted {
+        Err(error) if error.is_unended() => return Err(error),
+        other => readable(other)?,
+    };
+    match outcome {
+        None | Some(Outcome::Broken) => return Ok([0; 32]),
+        // Alike wherever it stays.
+        Some(Outcome::Same) => return Ok([0xFF; 32]),
+        Some(Outcome::Changed) => {}
+    }
+    fold(&mut block, &mut chained);
+    Ok(chained)
+}
+
+/// [`Scope::chained`] of `pairs`.
+fn ends(job: &Job<'_>, pairs: &[(Vec<u8>, Object)]) -> Result<Vec<(ObjectId, usize)>, PdfError> {
+    job.fits(size(pairs.len()).saturating_mul(ENDED))?;
+    let mut found = Vec::with_capacity(pairs.len());
+    for (at, pair) in pairs.iter().enumerate() {
+        if let Some(end) = chain_end(job, &pair.1)? {
+            found.push((end, at));
+        }
+    }
+    // Held as counted.
+    found.shrink_to_fit();
+    let direct = |&(end, at): &(ObjectId, usize)| {
+        let first = pairs.get(at).map(|pair| &pair.1);
+        matches!(first, Some(&Object::Reference(given)) if given == end)
+    };
+    found.sort_unstable_by_key(|entry| {
+        let (end, at) = *entry;
+        (end.number, end.generation, !direct(entry), at)
+    });
+    Ok(found)
 }
 
 /// `Do` of `operands`, written with `written`, a state saved where `room`: for a form whose
@@ -1100,26 +1080,81 @@ fn keyed(run: &Run<'_, '_>, pattern: &Resolved) -> Result<Option<Vec<u8>>, PdfEr
         .map(|pair| pair.0.clone()))
 }
 
-/// [`Scope::chained`] of `pairs`.
-fn ends(job: &Job<'_>, pairs: &[(Vec<u8>, Object)]) -> Result<Vec<(ObjectId, usize)>, PdfError> {
-    job.fits(size(pairs.len()).saturating_mul(ENDED))?;
-    let mut found = Vec::with_capacity(pairs.len());
-    for (at, pair) in pairs.iter().enumerate() {
-        if let Some(end) = chain_end(job, &pair.1)? {
-            found.push((end, at));
-        }
+/// The content stream `entries` and `data` of `objects` and `overlay` drawn in `context`, to
+/// be turned grey, its inline images deflated where `deflates`; none where its data is external
+/// or its filters cannot be read, and so stays (7.3.8.2). `progress` may cancel.
+fn made<'run>(
+    (objects, progress, deflates): (Objects<'run>, Option<&'run dyn Progress>, bool),
+    overlay: &Arc<Overlay>,
+    (entries, data): (&Dictionary, &Data),
+    context: Context,
+) -> Result<Option<Recoloured<'run>>, PdfError> {
+    if external(objects, overlay, entries)? {
+        return Ok(None);
     }
-    // Held as counted.
-    found.shrink_to_fit();
-    let direct = |&(end, at): &(ObjectId, usize)| {
-        let first = pairs.get(at).map(|pair| &pair.1);
-        matches!(first, Some(&Object::Reference(given)) if given == end)
+    let Some(filters) = readable(stream::filters(objects, overlay, entries))? else {
+        return Ok(None);
     };
-    found.sort_unstable_by_key(|entry| {
-        let (end, at) = *entry;
-        (end.number, end.generation, !direct(entry), at)
-    });
-    Ok(found)
+    Ok(Some(Recoloured {
+        coding: Coding::Plain,
+        context,
+        data: data.clone(),
+        deflates,
+        filters,
+        objects,
+        overlay: Arc::clone(overlay),
+        progress,
+    }))
+}
+
+/// `replaced`, what replaces the operation `name`; where none, it written with `written`, where
+/// given, as it names a resource again.
+fn named(
+    replaced: Option<Replaced>,
+    (name, written): (&[u8], Option<&[Object]>),
+) -> Result<Option<Replaced>, PdfError> {
+    let (None, Some(again)) = (replaced.as_ref(), written) else {
+        return Ok(replaced);
+    };
+    let mut text = Vec::new();
+    anew(again, name, &mut |bytes| {
+        text.extend_from_slice(bytes);
+        Ok(())
+    })?;
+    Ok(Some(Replaced::Text(text)))
+}
+
+/// `operands` of `name` with the resource they name named `key`: the last of `scn` and `SCN`, else
+/// the first taken (7.8.3, 8.6.8).
+fn named_again(name: &[u8], operands: &[Object], key: &[u8]) -> Vec<Object> {
+    let mut made = operands.to_vec();
+    let at = if matches!(name, b"scn" | b"SCN") {
+        made.len().checked_sub(1)
+    } else {
+        interpret::arity(name).and_then(|count| made.len().checked_sub(count))
+    };
+    if let Some(slot) = at.and_then(|found| made.get_mut(found))
+        && matches!(*slot, Object::Name(_))
+    {
+        *slot = Object::Name(key.to_vec());
+    }
+    made
+}
+
+/// `value` written as a number that reads back as it (7.3.3).
+fn number(value: Fixed) -> String {
+    // Ten places tell apart values 2 to the -32 apart.
+    const PLACES: u128 = 10_000_000_000;
+    let bits = value.bits();
+    let scaled = u128::from(bits.unsigned_abs())
+        .saturating_mul(PLACES)
+        .saturating_add(0x8000_0000)
+        >> 32_u32;
+    let whole = scaled.checked_div(PLACES).unwrap_or_default();
+    let part = scaled.checked_rem(PLACES).unwrap_or_default();
+    let sign = if bits < 0 { "-" } else { "" };
+    let text = format!("{sign}{whole}.{part:010}");
+    text.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
 /// Content begins: its colours converted again, as the renderer converts them there, which a
@@ -1250,15 +1285,37 @@ fn operate(
     Ok(changes)
 }
 
-/// What `work` on `run` changes of its colours' greys, as [`regreyed`] tells, and the colours
-/// before.
-fn regreying<F>(run: &mut Run<'_, '_>, work: F) -> Result<(Option<Vec<u8>>, [Fill; 2]), PdfError>
-where
-    F: FnOnce(&mut Run<'_, '_>) -> Result<(), PdfError>,
-{
-    let before = [run.state.fill.clone(), run.state.stroke.clone()];
-    work(run)?;
-    Ok((regreyed(run, &before)?, before))
+/// `replaced` between setting the font `shown` names again and its own, at the size it shows at
+/// (9.3.1, 9.6.4).
+fn refont(replaced: Option<Replaced>, shown: Option<&Renaming>) -> Option<Replaced> {
+    let Some(found) = shown else {
+        return replaced;
+    };
+    let size = number(found.size);
+    let set = |font: &[u8]| {
+        let mut text = String::from("\n");
+        write_name(&mut text, font);
+        text.push(' ');
+        text.push_str(&size);
+        text.push_str(" Tf\n");
+        text.into_bytes()
+    };
+    let (mut before, mut behind) = (set(&found.name), set(&found.own));
+    match replaced {
+        Some(Replaced::Around(ahead, back)) => {
+            before.extend_from_slice(&ahead);
+            let mut after = back;
+            after.append(&mut behind);
+            Some(Replaced::Around(before, after))
+        }
+        Some(Replaced::Text(text)) => {
+            before.extend_from_slice(&text);
+            before.append(&mut behind);
+            Some(Replaced::Text(before))
+        }
+        None => Some(Replaced::Around(before, behind)),
+        other @ Some(Replaced::Image(_)) => other,
+    }
 }
 
 /// What sets the colours of `run` that paint another grey than `before`, the fill's and the
@@ -1293,6 +1350,44 @@ fn regreyed(run: &Run<'_, '_>, before: &[Fill; 2]) -> Result<Option<Vec<u8>>, Pd
         text.push('\n');
     }
     Ok((!text.is_empty()).then(|| text.into_bytes()))
+}
+
+/// What `work` on `run` changes of its colours' greys, as [`regreyed`] tells, and the colours
+/// before.
+fn regreying<F>(run: &mut Run<'_, '_>, work: F) -> Result<(Option<Vec<u8>>, [Fill; 2]), PdfError>
+where
+    F: FnOnce(&mut Run<'_, '_>) -> Result<(), PdfError>,
+{
+    let before = [run.state.fill.clone(), run.state.stroke.clone()];
+    work(run)?;
+    Ok((regreyed(run, &before)?, before))
+}
+
+/// The resource name `renames` gives the operation `ordinal` in turn; none where it keeps its own.
+fn renamed(renames: &[Renaming], ordinal: usize) -> Option<&Renaming> {
+    let at = renames
+        .binary_search_by_key(&ordinal, |entry| entry.ordinal)
+        .ok()?;
+    renames.get(at)
+}
+
+/// `text`, which sets the pattern `old` by the colour operator `name`, setting `new` (8.6.8).
+fn repatterned(text: Vec<u8>, (old, new): (&[u8], &[u8]), name: &[u8]) -> Vec<u8> {
+    let ending = |key: &[u8]| {
+        let mut found = String::new();
+        write_name(&mut found, key);
+        let mut bytes = found.into_bytes();
+        bytes.push(b' ');
+        bytes.extend_from_slice(name);
+        bytes
+    };
+    let given = ending(old);
+    let Some(kept) = text.strip_suffix(given.as_slice()) else {
+        return text;
+    };
+    let mut made = kept.to_vec();
+    made.extend_from_slice(&ending(new));
+    made
 }
 
 /// Runs the content `data` on `run`, its saved states in `saved`, a form's where `form`, a
@@ -1349,6 +1444,106 @@ fn rewrite(
     }
     held.give(u64::MAX, [0, u64::MAX], &mut |bytes| greys.put(bytes))?;
     Ok(rewriting.outcome)
+}
+
+/// Whether `one` and `other` are the same object, or both none.
+pub(in crate::render::optimize::gray) fn shared<T>(
+    one: Option<&Rc<T>>,
+    other: Option<&Rc<T>>,
+) -> bool
+where
+    T: ?Sized,
+{
+    match (one, other) {
+        (Some(left), Some(right)) => Rc::ptr_eq(left, right),
+        (None, None) => true,
+        (Some(_), None) | (None, Some(_)) => false,
+    }
+}
+
+/// `name` of `operands` showing a `d1` glyph of a Type 3 font with resources of its own (9.6.4):
+/// what sets its greys before it and `run`'s after, none where alike; `glyphs` holds those read.
+pub(in crate::render::optimize::gray) fn shown(
+    run: &mut Run<'_, '_>,
+    glyphs: &mut Glyphs,
+    name: &[u8],
+    operands: &[Object],
+) -> Result<Option<[Vec<u8>; 2]>, PdfError> {
+    let job = run.job;
+    let Some(font) = run.state.text.font.as_ref().map(Rc::clone) else {
+        return Ok(None);
+    };
+    let Some(procedures) = font.procedures() else {
+        return Ok(None);
+    };
+    let Some(resources) = procedures
+        .resources()
+        .filter(|found| !found.same(&run.scope.resources))
+        .cloned()
+    else {
+        return Ok(None);
+    };
+    // Converted as a glyph begins: only the colours still initial change (8.6.5.6).
+    let before = [run.state.fill.clone(), run.state.stroke.clone()];
+    let scope = mem::replace(&mut run.scope, Rc::new(Scope::new(resources)));
+    let retinted = paint::retint(run);
+    run.scope = scope;
+    let set = retinted.and_then(|()| regreyed(run, &before));
+    let [fill, stroke] = before;
+    let after = [
+        mem::replace(&mut run.state.fill, fill),
+        mem::replace(&mut run.state.stroke, stroke),
+    ];
+    let Some(setting) = set? else {
+        return Ok(None);
+    };
+    let strings: Vec<&[u8]> = if name == b"TJ" {
+        operands
+            .first()
+            .and_then(data::items)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(data::text)
+            .collect()
+    } else {
+        operands.last().and_then(data::text).into_iter().collect()
+    };
+    for bytes in strings {
+        let mut rest = bytes;
+        while !rest.is_empty() {
+            job.spend(GLYPH_WORK)?;
+            let Some(code) = font.next(job, rest)? else {
+                break;
+            };
+            rest = rest.get(code.length.max(1)..).unwrap_or_default();
+            if let Some(id) = procedures.stream(code.selector)
+                && taken(run, glyphs, id)?
+            {
+                // On lines of their own, apart from what is around them.
+                let mut ahead = b"\n".to_vec();
+                ahead.extend_from_slice(&setting);
+                let mut back = b"\n".to_vec();
+                back.extend_from_slice(&regreyed(run, &after)?.unwrap_or_default());
+                return Ok(Some([ahead, back]));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Whether the colour operator `name` strokes; none for another operator (8.6.8).
+pub(in crate::render::optimize::gray) fn side(name: &[u8]) -> Option<bool> {
+    COLOURING
+        .contains(&name)
+        .then(|| name.first().is_some_and(u8::is_ascii_uppercase))
+}
+
+/// The grey, as written, of `paint` where a colour; none else (8.6.8).
+fn solid(paint: &Fill) -> Option<String> {
+    match *paint {
+        Fill::Solid(found) => Some(decimal(grey(found))),
+        Fill::None | Fill::Pattern(_) => None,
+    }
 }
 
 /// Runs the operator `name` as far as colour needs, the colours saved in `saved`, what was read
@@ -1439,76 +1634,6 @@ fn step(
     }
 }
 
-/// `name` of `operands` showing a `d1` glyph of a Type 3 font with resources of its own (9.6.4):
-/// what sets its greys before it and `run`'s after, none where alike; `glyphs` holds those read.
-pub(in crate::render::optimize::gray) fn shown(
-    run: &mut Run<'_, '_>,
-    glyphs: &mut Glyphs,
-    name: &[u8],
-    operands: &[Object],
-) -> Result<Option<[Vec<u8>; 2]>, PdfError> {
-    let job = run.job;
-    let Some(font) = run.state.text.font.as_ref().map(Rc::clone) else {
-        return Ok(None);
-    };
-    let Some(procedures) = font.procedures() else {
-        return Ok(None);
-    };
-    let Some(resources) = procedures
-        .resources()
-        .filter(|found| !found.same(&run.scope.resources))
-        .cloned()
-    else {
-        return Ok(None);
-    };
-    // Converted as a glyph begins: only the colours still initial change (8.6.5.6).
-    let before = [run.state.fill.clone(), run.state.stroke.clone()];
-    let scope = mem::replace(&mut run.scope, Rc::new(Scope::new(resources)));
-    let retinted = paint::retint(run);
-    run.scope = scope;
-    let set = retinted.and_then(|()| regreyed(run, &before));
-    let [fill, stroke] = before;
-    let after = [
-        mem::replace(&mut run.state.fill, fill),
-        mem::replace(&mut run.state.stroke, stroke),
-    ];
-    let Some(setting) = set? else {
-        return Ok(None);
-    };
-    let strings: Vec<&[u8]> = if name == b"TJ" {
-        operands
-            .first()
-            .and_then(data::items)
-            .unwrap_or_default()
-            .iter()
-            .filter_map(data::text)
-            .collect()
-    } else {
-        operands.last().and_then(data::text).into_iter().collect()
-    };
-    for bytes in strings {
-        let mut rest = bytes;
-        while !rest.is_empty() {
-            job.spend(GLYPH_WORK)?;
-            let Some(code) = font.next(job, rest)? else {
-                break;
-            };
-            rest = rest.get(code.length.max(1)..).unwrap_or_default();
-            if let Some(id) = procedures.stream(code.selector)
-                && taken(run, glyphs, id)?
-            {
-                // On lines of their own, apart from what is around them.
-                let mut ahead = b"\n".to_vec();
-                ahead.extend_from_slice(&setting);
-                let mut back = b"\n".to_vec();
-                back.extend_from_slice(&regreyed(run, &after)?.unwrap_or_default());
-                return Ok(Some([ahead, back]));
-            }
-        }
-    }
-    Ok(None)
-}
-
 /// Whether the glyph procedure `id` begins with `d1`, taking the colours away, as `glyphs`
 /// holds once read; one that cannot be read does not (9.6.4).
 fn taken(run: &mut Run<'_, '_>, glyphs: &mut Glyphs, id: ObjectId) -> Result<bool, PdfError> {
@@ -1530,121 +1655,14 @@ fn taken(run: &mut Run<'_, '_>, glyphs: &mut Glyphs, id: ObjectId) -> Result<boo
     Ok(begins)
 }
 
-/// `replaced`, what replaces the operation `name`; where none, it written with `written`, where
-/// given, as it names a resource again.
-fn named(
-    replaced: Option<Replaced>,
-    (name, written): (&[u8], Option<&[Object]>),
-) -> Result<Option<Replaced>, PdfError> {
-    let (None, Some(again)) = (replaced.as_ref(), written) else {
-        return Ok(replaced);
-    };
-    let mut text = Vec::new();
-    anew(again, name, &mut |bytes| {
-        text.extend_from_slice(bytes);
-        Ok(())
-    })?;
-    Ok(Some(Replaced::Text(text)))
-}
-
-/// The resource name `renames` gives the operation `ordinal` in turn; none where it keeps its own.
-fn renamed(renames: &[Renaming], ordinal: usize) -> Option<&Renaming> {
-    let at = renames
-        .binary_search_by_key(&ordinal, |entry| entry.ordinal)
-        .ok()?;
-    renames.get(at)
-}
-
-/// `replaced` between setting the font `shown` names again and its own, at the size it shows at
-/// (9.3.1, 9.6.4).
-fn refont(replaced: Option<Replaced>, shown: Option<&Renaming>) -> Option<Replaced> {
-    let Some(found) = shown else {
-        return replaced;
-    };
-    let size = number(found.size);
-    let set = |font: &[u8]| {
-        let mut text = String::from("\n");
-        write_name(&mut text, font);
-        text.push(' ');
-        text.push_str(&size);
-        text.push_str(" Tf\n");
-        text.into_bytes()
-    };
-    let (mut before, mut behind) = (set(&found.name), set(&found.own));
-    match replaced {
-        Some(Replaced::Around(ahead, back)) => {
-            before.extend_from_slice(&ahead);
-            let mut after = back;
-            after.append(&mut behind);
-            Some(Replaced::Around(before, after))
-        }
-        Some(Replaced::Text(text)) => {
-            before.extend_from_slice(&text);
-            before.append(&mut behind);
-            Some(Replaced::Text(before))
-        }
-        None => Some(Replaced::Around(before, behind)),
-        other @ Some(Replaced::Image(_)) => other,
+/// The grey `fill` paints: for an uncoloured pattern its colour's; none for a coloured one, or
+/// none.
+fn toned(fill: &Fill) -> Option<u16> {
+    match *fill {
+        Fill::Pattern(ref paint) => paint.color.map(grey),
+        Fill::Solid(found) => Some(grey(found)),
+        Fill::None => None,
     }
-}
-
-/// `value` written as a number that reads back as it (7.3.3).
-fn number(value: Fixed) -> String {
-    // Ten places tell apart values 2 to the -32 apart.
-    const PLACES: u128 = 10_000_000_000;
-    let bits = value.bits();
-    let scaled = u128::from(bits.unsigned_abs())
-        .saturating_mul(PLACES)
-        .saturating_add(0x8000_0000)
-        >> 32_u32;
-    let whole = scaled.checked_div(PLACES).unwrap_or_default();
-    let part = scaled.checked_rem(PLACES).unwrap_or_default();
-    let sign = if bits < 0 { "-" } else { "" };
-    let text = format!("{sign}{whole}.{part:010}");
-    text.trim_end_matches('0').trim_end_matches('.').to_owned()
-}
-
-/// `operands` of `name` with the resource they name named `key`: the last of `scn` and `SCN`, else
-/// the first taken (7.8.3, 8.6.8).
-fn named_again(name: &[u8], operands: &[Object], key: &[u8]) -> Vec<Object> {
-    let mut made = operands.to_vec();
-    let at = if matches!(name, b"scn" | b"SCN") {
-        made.len().checked_sub(1)
-    } else {
-        interpret::arity(name).and_then(|count| made.len().checked_sub(count))
-    };
-    if let Some(slot) = at.and_then(|found| made.get_mut(found))
-        && matches!(*slot, Object::Name(_))
-    {
-        *slot = Object::Name(key.to_vec());
-    }
-    made
-}
-
-/// `text`, which sets the pattern `old` by the colour operator `name`, setting `new` (8.6.8).
-fn repatterned(text: Vec<u8>, (old, new): (&[u8], &[u8]), name: &[u8]) -> Vec<u8> {
-    let ending = |key: &[u8]| {
-        let mut found = String::new();
-        write_name(&mut found, key);
-        let mut bytes = found.into_bytes();
-        bytes.push(b' ');
-        bytes.extend_from_slice(name);
-        bytes
-    };
-    let given = ending(old);
-    let Some(kept) = text.strip_suffix(given.as_slice()) else {
-        return text;
-    };
-    let mut made = kept.to_vec();
-    made.extend_from_slice(&ending(new));
-    made
-}
-
-/// Whether the colour operator `name` strokes; none for another operator (8.6.8).
-pub(in crate::render::optimize::gray) fn side(name: &[u8]) -> Option<bool> {
-    COLOURING
-        .contains(&name)
-        .then(|| name.first().is_some_and(u8::is_ascii_uppercase))
 }
 
 /// Whether the colours must be set before the operator `name`, which may paint with them: a path
@@ -1655,22 +1673,4 @@ const fn uses(name: &[u8]) -> bool {
         name,
         b"m" | b"re" | b"BI" | b"Do" | b"Tj" | b"TJ" | b"'" | b"\"" | b"q"
     )
-}
-
-/// The grey, as written, of `paint` where a colour; none else (8.6.8).
-fn solid(paint: &Fill) -> Option<String> {
-    match *paint {
-        Fill::Solid(found) => Some(decimal(grey(found))),
-        Fill::None | Fill::Pattern(_) => None,
-    }
-}
-
-/// The grey `fill` paints: for an uncoloured pattern its colour's; none for a coloured one, or
-/// none.
-fn toned(fill: &Fill) -> Option<u16> {
-    match *fill {
-        Fill::Pattern(ref paint) => paint.color.map(grey),
-        Fill::Solid(found) => Some(grey(found)),
-        Fill::None => None,
-    }
 }

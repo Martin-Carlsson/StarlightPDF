@@ -22,6 +22,22 @@ pub(super) struct Patch {
     pub net: [[[i128; 2]; 4]; 4],
 }
 
+/// Twice the area, signed, of the triangle of `places`.
+pub(super) const fn area(places: [[i128; 2]; 3]) -> i128 {
+    let [
+        [one_across, one_down],
+        [two_across, two_down],
+        [three_across, three_down],
+    ] = places;
+    let first = two_across
+        .saturating_sub(one_across)
+        .saturating_mul(three_down.saturating_sub(one_down));
+    let second = two_down
+        .saturating_sub(one_down)
+        .saturating_mul(three_across.saturating_sub(one_across));
+    first.saturating_sub(second)
+}
+
 /// Whether the patch of `net` may fold over itself: the coefficients of its Jacobian, the cross
 /// product of its derivatives along u and v, as a Bernstein polynomial of degree 5 in each, scaled,
 /// take both signs (8.7.4.5.7).
@@ -91,6 +107,53 @@ pub(super) fn fourths(corners: &[Corner; 3]) -> [[Corner; 3]; 4] {
         [near, two, far],
         [back, far, three],
         [near, far, back],
+    ]
+}
+
+/// `patch` split in halves at u one half where `axis` is 0, else at v (8.7.4.5.8).
+pub(super) fn halved(patch: &Patch, axis: usize) -> [Patch; 2] {
+    let mut nets = [[[[0_i128; 2]; 4]; 4]; 2];
+    let spot = |line: usize, step: usize| {
+        if axis == 0 {
+            (step, line)
+        } else {
+            (line, step)
+        }
+    };
+    for line in 0..4 {
+        let points = from_fn(|step| {
+            let (across, down) = spot(line, step);
+            at(&patch.net, across, down)
+        });
+        for (net, half) in nets.iter_mut().zip(halves(points)) {
+            for (step, point) in half.into_iter().enumerate() {
+                let (across, down) = spot(line, step);
+                if let Some(slot) = net.get_mut(across).and_then(|column| column.get_mut(down)) {
+                    *slot = point;
+                }
+            }
+        }
+    }
+    // Its corners at u and v 0 0, 0 1, 1 1 and 1 0.
+    let [first, second, third, fourth] = patch.colours;
+    let colours = if axis == 0 {
+        let (low, high) = (mean(&first, &fourth), mean(&second, &third));
+        [[first, second, high, low], [low, high, third, fourth]]
+    } else {
+        let (left, right) = (mean(&first, &second), mean(&fourth, &third));
+        [[first, left, right, fourth], [left, second, third, right]]
+    };
+    let [one, two] = nets;
+    let [three, four] = colours;
+    [
+        Patch {
+            colours: three,
+            net: one,
+        },
+        Patch {
+            colours: four,
+            net: two,
+        },
     ]
 }
 
@@ -199,67 +262,4 @@ pub(super) fn raise(points: &mut [[i128; 2]; 16]) {
     for (slot, point) in points.iter_mut().skip(12).zip(found) {
         *slot = point;
     }
-}
-
-/// Twice the area, signed, of the triangle of `places`.
-pub(super) const fn area(places: [[i128; 2]; 3]) -> i128 {
-    let [
-        [one_across, one_down],
-        [two_across, two_down],
-        [three_across, three_down],
-    ] = places;
-    let first = two_across
-        .saturating_sub(one_across)
-        .saturating_mul(three_down.saturating_sub(one_down));
-    let second = two_down
-        .saturating_sub(one_down)
-        .saturating_mul(three_across.saturating_sub(one_across));
-    first.saturating_sub(second)
-}
-
-/// `patch` split in halves at u one half where `axis` is 0, else at v (8.7.4.5.8).
-pub(super) fn halved(patch: &Patch, axis: usize) -> [Patch; 2] {
-    let mut nets = [[[[0_i128; 2]; 4]; 4]; 2];
-    let spot = |line: usize, step: usize| {
-        if axis == 0 {
-            (step, line)
-        } else {
-            (line, step)
-        }
-    };
-    for line in 0..4 {
-        let points = from_fn(|step| {
-            let (across, down) = spot(line, step);
-            at(&patch.net, across, down)
-        });
-        for (net, half) in nets.iter_mut().zip(halves(points)) {
-            for (step, point) in half.into_iter().enumerate() {
-                let (across, down) = spot(line, step);
-                if let Some(slot) = net.get_mut(across).and_then(|column| column.get_mut(down)) {
-                    *slot = point;
-                }
-            }
-        }
-    }
-    // Its corners at u and v 0 0, 0 1, 1 1 and 1 0.
-    let [first, second, third, fourth] = patch.colours;
-    let colours = if axis == 0 {
-        let (low, high) = (mean(&first, &fourth), mean(&second, &third));
-        [[first, second, high, low], [low, high, third, fourth]]
-    } else {
-        let (left, right) = (mean(&first, &second), mean(&fourth, &third));
-        [[first, left, right, fourth], [left, second, third, right]]
-    };
-    let [one, two] = nets;
-    let [three, four] = colours;
-    [
-        Patch {
-            colours: three,
-            net: one,
-        },
-        Patch {
-            colours: four,
-            net: two,
-        },
-    ]
 }

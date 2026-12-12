@@ -63,6 +63,25 @@ const COLOURED: [&[u8]; 2] = [b"DefaultCMYK", b"DefaultRGB"];
 /// The default colour spaces, which grey content no longer needs (8.6.5.6).
 const DEFAULTS: [&[u8]; 3] = [b"DefaultCMYK", b"DefaultGray", b"DefaultRGB"];
 
+/// The one default colour space that stands for `DeviceGray` (8.6.5.6).
+pub(super) const GRAY: [&[u8]; 1] = [b"DefaultGray"];
+
+/// The most objects read to find those leading from a resource named again to what it draws.
+const LEADS: u32 = 0x1000;
+
+/// The categories of resources by name whose items the walk notes drawn by name (7.8.3).
+const LISTS: [&[u8]; 5] = [b"ColorSpace", b"ExtGState", b"Font", b"Pattern", b"Shading"];
+
+/// What an object written once adds beside its number and text: ` 0 obj`, `endobj`, the white
+/// space about them and its cross-reference entry (7.3.10, 7.5.4).
+const ONCE: u64 = 35;
+
+/// Job budgets per page in a Gray save's pool: as many as a render's reads.
+const POOLED: u64 = 4;
+
+/// What a reference adds beside its number: ` 0 R` (7.3.10).
+const REFERENCE: u64 = 4;
+
 /// The keys that tell the role of a dictionary not known to list resources by name (7.8.3, 8.4.5,
 /// 8.7.4.2, 8.7.4.3, 11.6.5.2, 11.6.6).
 const ROLES: [&[u8]; 14] = [
@@ -82,71 +101,15 @@ const ROLES: [&[u8]; 14] = [
     b"Type",
 ];
 
-/// The categories of resources by name whose items the walk notes drawn by name (7.8.3).
-const LISTS: [&[u8]; 5] = [b"ColorSpace", b"ExtGState", b"Font", b"Pattern", b"Shading"];
-
-/// The one default colour space that stands for `DeviceGray` (8.6.5.6).
-pub(super) const GRAY: [&[u8]; 1] = [b"DefaultGray"];
-
-/// What an object written once adds beside its number and text: ` 0 obj`, `endobj`, the white
-/// space about them and its cross-reference entry (7.3.10, 7.5.4).
-const ONCE: u64 = 35;
-
-/// What a reference adds beside its number: ` 0 R` (7.3.10).
-const REFERENCE: u64 = 4;
-
-/// The most objects read to find those leading from a resource named again to what it draws.
-const LEADS: u32 = 0x1000;
-
 /// The bytes a saved state is charged: the 64-bit size.
 const STATE: u64 = 104;
 
 /// The digest of a use whose references never end, which draws nothing (7.3.10).
 const UNENDED: [u8; 32] = [1; 32];
 
-/// Job budgets per page in a Gray save's pool: as many as a render's reads.
-const POOLED: u64 = 4;
-
-/// Of each item drawn that a category dictionary given directly lists, by the object holding the
-/// resources listing it, whether they are it, the category and its name; of one by reference, by
-/// its number and true: for an item given directly, the resources that first draw it and the
-/// rendering intent then, none where those listing it grey it so (8.6.5.8, 8.7.2).
-type Painters = BTreeMap<(u32, bool, &'static [u8], Vec<u8>), Option<(Option<Source>, Intent)>>;
-
-/// Of each object holding resources with default spaces, by number and whether they are it, the
-/// images, shadings and shading patterns by reference they draw, and the `Shading` and `Pattern`
-/// dictionaries by reference whose items given directly they draw, by number: it, and whether of
-/// patterns (8.6.5.6).
-type Draws = BTreeMap<(u32, bool, u32), (ObjectId, bool)>;
-
-/// Where the walk notes resources drawn by name: as [`Gray::painters`] keys them, and the name of
-/// the Type 3 font given directly whose resources they are, which their names follow (9.6.4).
-type Noted<'name> = ((u32, bool), Option<&'name [u8]>);
-
-/// Per object holding a reference to content drawn otherwise there than at its standing use, by
-/// number: that content's number and the use.
-type Copies = BTreeMap<u32, Vec<(u32, usize)>>;
-
 /// The resources named again that each object, by number, holds the category dictionary of, by
 /// the use naming them, as [`Gray::renames`] keys them.
 type Additions = BTreeMap<u32, Vec<(u32, u32, usize)>>;
-
-/// The copies of objects leading to resources named again, by number and what they lead to, by
-/// number and use: where among the copies made.
-type Relayed = BTreeMap<(u32, Rc<[(u32, usize)]>), u32>;
-
-/// Where the resources that draw an object are, where they have default spaces, and the rendering
-/// intent then (8.6.5.6, 8.6.5.8).
-type Scoping = (Option<Source>, Intent);
-
-/// As [`Gray::dotted`] keys it.
-type Dotted = (u32, Option<bool>, &'static [u8], Vec<u8>);
-
-/// As [`Context::renames`].
-type Renamed = Rc<[Renaming]>;
-
-/// What spaces turn to, by number and the digest of where drawn.
-type Turns = BTreeMap<(u32, [u8; 32]), Option<Object>>;
 
 /// Where dictionaries turning grey lie in the object holding them.
 #[derive(Clone, Copy)]
@@ -159,37 +122,15 @@ enum At {
     Resources,
 }
 
-/// What resources keep of their named colour spaces, which grey content no longer needs.
-#[derive(Clone, Copy)]
-enum Kept {
-    /// Their default spaces but `DefaultGray`, for what stays in colour (8.6.5.6).
-    Defaults,
-    /// Each but `DefaultGray` and pattern spaces, which content selects by name, for an inline
-    /// image across content streams (7.8.2, 8.7.3.3, 8.9.7).
-    Named,
-    /// None.
-    Nothing,
-}
-
-/// A shading pattern that resources other than those that chose it paint first (8.7.2).
-enum Picked {
-    /// Given directly in the `Pattern` dictionary referred to.
-    Listed(ObjectId),
-    /// Given directly by this name in the `Pattern` dictionary given directly in the resources of
-    /// the source, painted with the rendering intent.
-    Named(Vec<u8>, Source, Intent),
-    /// Given by reference.
-    Object(ObjectId),
-}
-
-/// What a shading's `Background` turns to (8.7.4.3).
-pub(super) enum Behind {
-    /// Nothing: it has none.
-    Absent,
-    /// This grey.
-    Grey(Object),
-    /// Nothing: the renderer refuses it, or it cannot be read, and the shading stays.
-    Refused,
+impl At {
+    /// Whether the dictionaries are the object, else its own `Resources`; none for deeper.
+    const fn whole(self) -> Option<bool> {
+        match self {
+            Self::Deeper => None,
+            Self::Object => Some(true),
+            Self::Resources => Some(false),
+        }
+    }
 }
 
 /// Where a use begins, shared by uses alike.
@@ -202,6 +143,38 @@ struct Began {
     start: Start,
 }
 
+impl Began {
+    /// Whether it is `other`: of the same streams, with the same resources, from a state alike.
+    fn alike(&self, other: &Self) -> bool {
+        content::shared(self.items.as_ref(), other.items.as_ref())
+            && self.source.alike(&other.source)
+            && self.start.alike(&other.start)
+    }
+
+    /// A digest of it, alike where [`Self::alike`].
+    fn key(&self) -> u64 {
+        let mut text = String::new();
+        let items = self
+            .items
+            .as_ref()
+            .map_or(0, |found| Rc::as_ptr(found).cast::<Object>().addr());
+        word(&mut text, size(items));
+        self.source.key(&mut text);
+        self.start.key(&mut text);
+        head(&sha256(text.as_bytes()))
+    }
+}
+
+/// What a shading's `Background` turns to (8.7.4.3).
+pub(super) enum Behind {
+    /// Nothing: it has none.
+    Absent,
+    /// This grey.
+    Grey(Object),
+    /// Nothing: the renderer refuses it, or it cannot be read, and the shading stays.
+    Refused,
+}
+
 /// A copy made.
 enum Copied {
     /// Of an object, holding references to copies of these, by number and use.
@@ -209,6 +182,13 @@ enum Copied {
     /// Of a content stream, image, shading or pattern, as drawn at this use.
     Use(usize),
 }
+
+/// Per object holding a reference to content drawn otherwise there than at its standing use, by
+/// number: that content's number and the use.
+type Copies = BTreeMap<u32, Vec<(u32, usize)>>;
+
+/// As [`Gray::dotted`] keys it.
+type Dotted = (u32, Option<bool>, &'static [u8], Vec<u8>);
 
 /// How a content stream is drawn.
 struct Drawn {
@@ -220,42 +200,11 @@ struct Drawn {
     uses: Vec<Use>,
 }
 
-/// Where one of a page's content streams lies, as [`Begun`] tells, and what turning the page grey
-/// makes of it (7.8.2).
-#[derive(Clone, Copy)]
-struct Lies {
-    /// What turning the page grey makes of it.
-    fate: Fate,
-    /// As [`Begun::from`].
-    from: u32,
-    /// As [`Begun::index`].
-    index: u32,
-    /// As [`Begun::initial`].
-    initial: bool,
-    /// As [`Begun::ops`].
-    ops: u32,
-    /// As [`Begun::skip`].
-    skip: u64,
-    /// As [`Begun::through`].
-    through: Option<u32>,
-}
-
-/// A resource named again where drawn otherwise than its standing use (7.8.3).
-struct Rename {
-    /// Its category.
-    category: &'static [u8],
-    /// Its name.
-    name: Vec<u8>,
-    /// Where its category dictionary lies: the object it is, or the object whose resources hold it,
-    /// whether they are it.
-    place: (u32, Option<bool>),
-    /// The size a font named again where it shows is shown at (9.3.1).
-    size: Fixed,
-    /// The keys of its category dictionary, in order; none until placed.
-    taken: Option<Rc<[Vec<u8>]>>,
-    /// What it draws otherwise, by number and use.
-    targets: Vec<(u32, usize)>,
-}
+/// Of each object holding resources with default spaces, by number and whether they are it, the
+/// images, shadings and shading patterns by reference they draw, and the `Shading` and `Pattern`
+/// dictionaries by reference whose items given directly they draw, by number: it, and whether of
+/// patterns (8.6.5.6).
+type Draws = BTreeMap<(u32, bool, u32), (ObjectId, bool)>;
 
 /// How colour turns grey.
 pub(crate) struct Gray {
@@ -369,28 +318,6 @@ pub(crate) struct Gray {
     tries: Checks,
     /// The objects turning grey adds, numbered past the copies.
     written: Written,
-}
-
-/// One way a content stream is drawn.
-struct Use {
-    /// Where it begins.
-    began: Rc<Began>,
-    /// The object whose reference to it a copy takes where it is drawn otherwise than its standing
-    /// use; 0: none, a resource named again instead.
-    holder: u32,
-    /// For a page's, where it lies.
-    lies: Option<Lies>,
-}
-
-impl At {
-    /// Whether the dictionaries are the object, else its own `Resources`; none for deeper.
-    const fn whole(self) -> Option<bool> {
-        match self {
-            Self::Deeper => None,
-            Self::Object => Some(true),
-            Self::Resources => Some(false),
-        }
-    }
 }
 
 impl Gray {
@@ -2133,39 +2060,99 @@ impl Gray {
     }
 }
 
-impl Began {
-    /// Whether it is `other`: of the same streams, with the same resources, from a state alike.
-    fn alike(&self, other: &Self) -> bool {
-        content::shared(self.items.as_ref(), other.items.as_ref())
-            && self.source.alike(&other.source)
-            && self.start.alike(&other.start)
-    }
-
-    /// A digest of it, alike where [`Self::alike`].
-    fn key(&self) -> u64 {
-        let mut text = String::new();
-        let items = self
-            .items
-            .as_ref()
-            .map_or(0, |found| Rc::as_ptr(found).cast::<Object>().addr());
-        word(&mut text, size(items));
-        self.source.key(&mut text);
-        self.start.key(&mut text);
-        head(&sha256(text.as_bytes()))
-    }
+/// What resources keep of their named colour spaces, which grey content no longer needs.
+#[derive(Clone, Copy)]
+enum Kept {
+    /// Their default spaces but `DefaultGray`, for what stays in colour (8.6.5.6).
+    Defaults,
+    /// Each but `DefaultGray` and pattern spaces, which content selects by name, for an inline
+    /// image across content streams (7.8.2, 8.7.3.3, 8.9.7).
+    Named,
+    /// None.
+    Nothing,
 }
 
-/// Counts `bytes` more as `held`, within the decoded limit of `objects` beside `choices`.
-fn held(
-    objects: Objects<'_>,
-    (held, choices): (&mut u64, u64),
-    bytes: u64,
-) -> Result<(), PdfError> {
-    *held = held.saturating_add(bytes);
-    if held.saturating_add(choices) > objects.decoded_limit() {
-        return Err(PdfError::new(ErrorCode::LimitExceeded, objects.operation()));
-    }
-    Ok(())
+/// Where one of a page's content streams lies, as [`Begun`] tells, and what turning the page grey
+/// makes of it (7.8.2).
+#[derive(Clone, Copy)]
+struct Lies {
+    /// What turning the page grey makes of it.
+    fate: Fate,
+    /// As [`Begun::from`].
+    from: u32,
+    /// As [`Begun::index`].
+    index: u32,
+    /// As [`Begun::initial`].
+    initial: bool,
+    /// As [`Begun::ops`].
+    ops: u32,
+    /// As [`Begun::skip`].
+    skip: u64,
+    /// As [`Begun::through`].
+    through: Option<u32>,
+}
+
+/// Where the walk notes resources drawn by name: as [`Gray::painters`] keys them, and the name of
+/// the Type 3 font given directly whose resources they are, which their names follow (9.6.4).
+type Noted<'name> = ((u32, bool), Option<&'name [u8]>);
+
+/// Of each item drawn that a category dictionary given directly lists, by the object holding the
+/// resources listing it, whether they are it, the category and its name; of one by reference, by
+/// its number and true: for an item given directly, the resources that first draw it and the
+/// rendering intent then, none where those listing it grey it so (8.6.5.8, 8.7.2).
+type Painters = BTreeMap<(u32, bool, &'static [u8], Vec<u8>), Option<(Option<Source>, Intent)>>;
+
+/// A shading pattern that resources other than those that chose it paint first (8.7.2).
+enum Picked {
+    /// Given directly in the `Pattern` dictionary referred to.
+    Listed(ObjectId),
+    /// Given directly by this name in the `Pattern` dictionary given directly in the resources of
+    /// the source, painted with the rendering intent.
+    Named(Vec<u8>, Source, Intent),
+    /// Given by reference.
+    Object(ObjectId),
+}
+
+/// The copies of objects leading to resources named again, by number and what they lead to, by
+/// number and use: where among the copies made.
+type Relayed = BTreeMap<(u32, Rc<[(u32, usize)]>), u32>;
+
+/// A resource named again where drawn otherwise than its standing use (7.8.3).
+struct Rename {
+    /// Its category.
+    category: &'static [u8],
+    /// Its name.
+    name: Vec<u8>,
+    /// Where its category dictionary lies: the object it is, or the object whose resources hold it,
+    /// whether they are it.
+    place: (u32, Option<bool>),
+    /// The size a font named again where it shows is shown at (9.3.1).
+    size: Fixed,
+    /// The keys of its category dictionary, in order; none until placed.
+    taken: Option<Rc<[Vec<u8>]>>,
+    /// What it draws otherwise, by number and use.
+    targets: Vec<(u32, usize)>,
+}
+
+/// As [`Context::renames`].
+type Renamed = Rc<[Renaming]>;
+
+/// Where the resources that draw an object are, where they have default spaces, and the rendering
+/// intent then (8.6.5.6, 8.6.5.8).
+type Scoping = (Option<Source>, Intent);
+
+/// What spaces turn to, by number and the digest of where drawn.
+type Turns = BTreeMap<(u32, [u8; 32]), Option<Object>>;
+
+/// One way a content stream is drawn.
+struct Use {
+    /// Where it begins.
+    began: Rc<Began>,
+    /// The object whose reference to it a copy takes where it is drawn otherwise than its standing
+    /// use; 0: none, a resource named again instead.
+    holder: u32,
+    /// For a page's, where it lies.
+    lies: Option<Lies>,
 }
 
 /// The `Background` of the shading `owner` in `space`, grey with `intent`, as the renderer reads
@@ -2184,30 +2171,140 @@ pub(super) fn background(
     Ok(toned(job, (space, intent), &values)?.map_or(Behind::Refused, Behind::Grey))
 }
 
-/// `key`, a function's, with the `ColorSpace`, `Domain` and `Decode` of the shading `entries`:
-/// alike for shadings taking that function in the same space over the same inputs (8.7.4.5).
-fn spanned(key: u64, entries: &[(Vec<u8>, Object)]) -> u64 {
-    let mut text = key.to_string();
-    for pair in entries
-        .iter()
-        .filter(|pair| matches!(pair.0.as_slice(), b"ColorSpace" | b"Domain" | b"Decode"))
-    {
-        Object::Name(pair.0.clone()).syntax(&mut text);
-        pair.1.syntax(&mut text);
-    }
-    head(&sha256(text.as_bytes()))
+/// The id the references of `value` end at, found with work of its own beside `job`'s; none when
+/// direct or where they never end (7.3.10).
+pub(super) fn chain_end(job: &Job<'_>, value: &Object) -> Result<Option<ObjectId>, PdfError> {
+    Ok(readable(ending(job, value))?.flatten())
 }
 
-/// The objects `value` in `objects` and `overlay` leads to, within three references, that lead to
-/// what `targets` lists, by number, but streams, noted in `found`; whether it leads there.
-fn leads(
+/// About the bytes of content object `id` holds: its stream's data decoded too, as far as it can
+/// be read (7.3.8).
+pub(super) fn content_bytes(job: &Job<'_>, id: ObjectId) -> Result<u64, PdfError> {
+    let Some(read) = readable(data::resolve(job, &Object::Reference(id)))? else {
+        return Ok(0);
+    };
+    let mut bytes = data::size(read.value());
+    if matches!(*read.value(), Object::Stream(..))
+        && let Some(mut opened) = readable(data::coded(job, &read))?
+    {
+        let mut scratch = [0_u8; 4096];
+        while let Some(count) = readable(opened.data.pull(&mut scratch))?.filter(|count| *count > 0)
+        {
+            let before = bytes;
+            bytes = bytes.saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
+            // Progress each MiB.
+            if before >> 20_u32 != bytes >> 20_u32 {
+                job.pace.report()?;
+            }
+        }
+    }
+    Ok(bytes)
+}
+
+/// The digest of `data` of `objects` as stored, read in pieces, each digested after the digest
+/// before.
+fn digested(objects: Objects<'_>, data: &Data) -> Result<[u8; 32], PdfError> {
+    let mut stored = as_stored(objects, data)?;
+    let mut buffer = vec![0; CHUNK.saturating_add(32)];
+    let mut state = [0; 32];
+    loop {
+        let (before, rest) = buffer.split_at_mut(32);
+        before.copy_from_slice(&state);
+        let filled = fill(&mut *stored, rest)?;
+        if filled == 0 {
+            return Ok(state);
+        }
+        state = sha256(buffer.get(..filled.saturating_add(32)).unwrap_or_default());
+    }
+}
+
+/// How many of `keys`, in order, begin with `name` and a dot.
+fn dotted(keys: &[Vec<u8>], name: &[u8]) -> usize {
+    let mut prefix = name.to_vec();
+    prefix.push(b'.');
+    let from = keys.partition_point(|found| *found < prefix);
+    // Past those: the dot's successor.
+    if let Some(end) = prefix.last_mut() {
+        *end = b'/';
+    }
+    keys.partition_point(|found| *found < prefix)
+        .saturating_sub(from)
+}
+
+/// Whether the stream of `entries` of `objects` and `overlay` is a form or a tiling pattern,
+/// content with its own resources (7.3.10, 8.7.3.1, 8.10).
+fn drawn(read: (Objects<'_>, &Overlay), entries: &Dictionary) -> Result<bool, PdfError> {
+    let form = data::name(&listed(read, entries, b"Subtype")?) == Some(b"Form");
+    Ok(form || matches!(listed(read, entries, b"PatternType")?, Object::Integer(1)))
+}
+
+/// The objects `value`, an entry of a dictionary whose references end at `end`, draws on: `end`,
+/// then where each reference in it, or in what `end` is, ends (7.3.10).
+pub(super) fn drawn_on(
+    job: &Job<'_>,
+    value: &Object,
+    end: Option<ObjectId>,
+) -> Result<Vec<ObjectId>, PdfError> {
+    let read = match end {
+        Some(id) => readable(data::resolve(job, &Object::Reference(id)))?,
+        None => None,
+    };
+    let mut held = Vec::new();
+    references(read.as_ref().map_or(value, Resolved::value), &mut held);
+    let mut found: Vec<ObjectId> = end.into_iter().collect();
+    for id in held {
+        if let Some(ended) = chain_end(job, &Object::Reference(id))? {
+            counted(job.objects, found.len())?;
+            found.push(ended);
+        }
+    }
+    Ok(found)
+}
+
+/// [`chain_end`], but an error where they never end (7.3.10).
+fn ending(job: &Job<'_>, value: &Object) -> Result<Option<ObjectId>, PdfError> {
+    match granted(job, || job.overlay.end(job.objects, value)) {
+        Err(error) if error.is_unended() => Err(error),
+        found => Ok(readable(found)?.flatten()),
+    }
+}
+
+/// The key [`Gray::painters`] notes the resource `name` by: after the name of the Type 3 font given
+/// directly holding it and a null byte, which no name holds, where `font` is given (7.3.5, 9.6.4).
+fn font_named(font: Option<&[u8]>, name: &[u8]) -> Vec<u8> {
+    font.map_or_else(|| name.to_vec(), |given| [given, b"\0", name].concat())
+}
+
+/// The first 8 bytes of `digest` as a number, its top bit set.
+pub(super) fn head(digest: &[u8; 32]) -> u64 {
+    let found = digest.iter().take(8).fold(0_u64, |value, &byte| {
+        value.wrapping_shl(8) | u64::from(byte)
+    });
+    found | 1_u64.wrapping_shl(63)
+}
+
+/// Counts `bytes` more as `held`, within the decoded limit of `objects` beside `choices`.
+fn held(
     objects: Objects<'_>,
-    overlay: &Overlay,
-    (value, targets): (&Object, &[(u32, usize)]),
-    found: &mut BTreeSet<u32>,
-) -> Result<bool, PdfError> {
-    let mut left = LEADS;
-    lead(objects, overlay, (value, targets), (found, 3, &mut left))
+    (held, choices): (&mut u64, u64),
+    bytes: u64,
+) -> Result<(), PdfError> {
+    *held = held.saturating_add(bytes);
+    if held.saturating_add(choices) > objects.decoded_limit() {
+        return Err(PdfError::new(ErrorCode::LimitExceeded, objects.operation()));
+    }
+    Ok(())
+}
+
+/// The category of resources `key` names (7.8.3).
+const fn kind(key: &[u8]) -> Category {
+    match key {
+        b"ExtGState" => Category::ExtGState,
+        b"Font" => Category::Font,
+        b"Pattern" => Category::Pattern,
+        b"Shading" => Category::Shading,
+        _ => Category::XObject,
+    }
 }
 
 /// [`leads`], within `depth` references and `left` read.
@@ -2273,128 +2370,16 @@ fn lead(
     }
 }
 
-/// How many of `keys`, in order, begin with `name` and a dot.
-fn dotted(keys: &[Vec<u8>], name: &[u8]) -> usize {
-    let mut prefix = name.to_vec();
-    prefix.push(b'.');
-    let from = keys.partition_point(|found| *found < prefix);
-    // Past those: the dot's successor.
-    if let Some(end) = prefix.last_mut() {
-        *end = b'/';
-    }
-    keys.partition_point(|found| *found < prefix)
-        .saturating_sub(from)
-}
-
-/// The value of `key` in the dictionary or stream `object`, to change.
-fn slot<'held>(object: &'held mut Object, key: &[u8]) -> Option<&'held mut Object> {
-    let (Object::Dictionary(ref mut entries) | Object::Stream(ref mut entries, _)) = *object else {
-        return None;
-    };
-    entries
-        .iter_mut()
-        .find(|pair| pair.0 == key)
-        .map(|pair| &mut pair.1)
-}
-
-/// The category of resources `key` names (7.8.3).
-const fn kind(key: &[u8]) -> Category {
-    match key {
-        b"ExtGState" => Category::ExtGState,
-        b"Font" => Category::Font,
-        b"Pattern" => Category::Pattern,
-        b"Shading" => Category::Shading,
-        _ => Category::XObject,
-    }
-}
-
-/// `at`, a place, as 32 bits; [`u32::MAX`] past them.
-fn narrow(at: usize) -> u32 {
-    u32::try_from(at).unwrap_or(u32::MAX)
-}
-
-/// Writes `value` to `out`, then a space.
-pub(super) fn word(out: &mut String, value: u64) {
-    out.push_str(&value.to_string());
-    out.push(' ');
-}
-
-/// The first 8 bytes of `digest` as a number, its top bit set.
-pub(super) fn head(digest: &[u8; 32]) -> u64 {
-    let found = digest.iter().take(8).fold(0_u64, |value, &byte| {
-        value.wrapping_shl(8) | u64::from(byte)
-    });
-    found | 1_u64.wrapping_shl(63)
-}
-
-/// The digest of `data` of `objects` as stored, read in pieces, each digested after the digest
-/// before.
-fn digested(objects: Objects<'_>, data: &Data) -> Result<[u8; 32], PdfError> {
-    let mut stored = as_stored(objects, data)?;
-    let mut buffer = vec![0; CHUNK.saturating_add(32)];
-    let mut state = [0; 32];
-    loop {
-        let (before, rest) = buffer.split_at_mut(32);
-        before.copy_from_slice(&state);
-        let filled = fill(&mut *stored, rest)?;
-        if filled == 0 {
-            return Ok(state);
-        }
-        state = sha256(buffer.get(..filled.saturating_add(32)).unwrap_or_default());
-    }
-}
-
-/// A number for `intent`, 0 for the default.
-pub(super) const fn rank(intent: Intent) -> u64 {
-    match intent {
-        Intent::Relative => 0,
-        Intent::Absolute => 1,
-        Intent::Perceptual => 2,
-        Intent::Saturation => 3,
-    }
-}
-
-/// Whether the stream of `entries` of `objects` and `overlay` is a form or a tiling pattern,
-/// content with its own resources (7.3.10, 8.7.3.1, 8.10).
-fn drawn(read: (Objects<'_>, &Overlay), entries: &Dictionary) -> Result<bool, PdfError> {
-    let form = data::name(&listed(read, entries, b"Subtype")?) == Some(b"Form");
-    Ok(form || matches!(listed(read, entries, b"PatternType")?, Object::Integer(1)))
-}
-
-/// The key [`Gray::painters`] notes the resource `name` by: after the name of the Type 3 font given
-/// directly holding it and a null byte, which no name holds, where `font` is given (7.3.5, 9.6.4).
-fn font_named(font: Option<&[u8]>, name: &[u8]) -> Vec<u8> {
-    font.map_or_else(|| name.to_vec(), |given| [given, b"\0", name].concat())
-}
-
-/// Whether `object`, a shading drawn with `resources` and `intent` in `job`, stays as it is in
-/// colour that a default space other than `DefaultGray` may stand for, and is painted, its checks
-/// taken from `checks` (8.6.5.6, 8.7.4.5).
-fn unshaded(
-    job: &Job<'_>,
-    (spaces, resources, intent): (&mut Spaces, &Resources, Intent),
-    (object, checks): (&Object, &Checks),
+/// The objects `value` in `objects` and `overlay` leads to, within three references, that lead to
+/// what `targets` lists, by number, but streams, noted in `found`; whether it leads there.
+fn leads(
+    objects: Objects<'_>,
+    overlay: &Overlay,
+    (value, targets): (&Object, &[(u32, usize)]),
+    found: &mut BTreeSet<u32>,
 ) -> Result<bool, PdfError> {
-    let Some(entries) = data::pairs(object) else {
-        return Ok(false);
-    };
-    let family = data::entry(job, object, b"ColorSpace")?;
-    if !entries.iter().any(|pair| pair.0 == b"ShadingType")
-        || data::name(family.value()) == Some(b"DeviceGray".as_slice())
-    {
-        return Ok(false);
-    }
-    // A mesh without a function is turned grey as its vertices are; one that cannot be read is
-    // not painted.
-    let Some(function) = kept(data::entry(job, object, b"Function"))? else {
-        return Ok(false);
-    };
-    let stays = if matches!(*function.value(), Object::Null) {
-        mesh::stays(job, (&mut *spaces, resources, intent), object)?
-    } else {
-        shade::stays(job, (&mut *spaces, resources, intent), (entries, checks))?
-    };
-    Ok(stays && readable(shade::paints(job, (spaces, resources, checks), object))? == Some(true))
+    let mut left = LEADS;
+    lead(objects, overlay, (value, targets), (found, 3, &mut left))
 }
 
 /// The value of `key` of `entries` of `objects` and `overlay`, resolved; null when missing
@@ -2419,57 +2404,46 @@ fn named(
     Ok(data::name(read.value()) == Some(value))
 }
 
-/// The id the references of `value` end at, found with work of its own beside `job`'s; none when
-/// direct or where they never end (7.3.10).
-pub(super) fn chain_end(job: &Job<'_>, value: &Object) -> Result<Option<ObjectId>, PdfError> {
-    Ok(readable(ending(job, value))?.flatten())
+/// `at`, a place, as 32 bits; [`u32::MAX`] past them.
+fn narrow(at: usize) -> u32 {
+    u32::try_from(at).unwrap_or(u32::MAX)
 }
 
-/// The objects `value`, an entry of a dictionary whose references end at `end`, draws on: `end`,
-/// then where each reference in it, or in what `end` is, ends (7.3.10).
-pub(super) fn drawn_on(
-    job: &Job<'_>,
-    value: &Object,
-    end: Option<ObjectId>,
-) -> Result<Vec<ObjectId>, PdfError> {
-    let read = match end {
-        Some(id) => readable(data::resolve(job, &Object::Reference(id)))?,
-        None => None,
-    };
-    let mut held = Vec::new();
-    references(read.as_ref().map_or(value, Resolved::value), &mut held);
-    let mut found: Vec<ObjectId> = end.into_iter().collect();
-    for id in held {
-        if let Some(ended) = chain_end(job, &Object::Reference(id))? {
-            counted(job.objects, found.len())?;
-            found.push(ended);
-        }
+/// What `read` tells of `key`, kept in `memo`, counted in `objects`, once known; read again where a
+/// job within it runs short of room, what `job` keeps for reuse given way.
+fn once<K, F>(
+    (objects, job): (Objects<'_>, &Job<'_>),
+    memo: &RefCell<BTreeMap<K, bool>>,
+    key: K,
+    read: F,
+) -> Result<bool, PdfError>
+where
+    K: Copy + Ord,
+    F: Fn() -> Result<bool, PdfError>,
+{
+    if let Some(&known) = memo.borrow().get(&key) {
+        return Ok(known);
     }
+    let found = match read() {
+        Err(error) if error.code() == ErrorCode::LimitExceeded => {
+            job.give_way()?;
+            read()?
+        }
+        other => other?,
+    };
+    counted(objects, memo.borrow().len())?;
+    let _before: Option<bool> = memo.borrow_mut().insert(key, found);
     Ok(found)
 }
 
-/// About the bytes of content object `id` holds: its stream's data decoded too, as far as it can
-/// be read (7.3.8).
-pub(super) fn content_bytes(job: &Job<'_>, id: ObjectId) -> Result<u64, PdfError> {
-    let Some(read) = readable(data::resolve(job, &Object::Reference(id)))? else {
-        return Ok(0);
-    };
-    let mut bytes = data::size(read.value());
-    if matches!(*read.value(), Object::Stream(..))
-        && let Some(mut opened) = readable(data::coded(job, &read))?
-    {
-        let mut scratch = [0_u8; 4096];
-        while let Some(count) = readable(opened.data.pull(&mut scratch))?.filter(|count| *count > 0)
-        {
-            let before = bytes;
-            bytes = bytes.saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
-            // Progress each MiB.
-            if before >> 20_u32 != bytes >> 20_u32 {
-                job.pace.report()?;
-            }
-        }
+/// A number for `intent`, 0 for the default.
+pub(super) const fn rank(intent: Intent) -> u64 {
+    match intent {
+        Intent::Relative => 0,
+        Intent::Absolute => 1,
+        Intent::Perceptual => 2,
+        Intent::Saturation => 3,
     }
-    Ok(bytes)
 }
 
 /// Appends to `found` each reference `value` holds, itself where it is one.
@@ -2492,14 +2466,6 @@ fn references(value: &Object, found: &mut Vec<ObjectId>) {
         | Object::Null
         | Object::Real(_)
         | Object::String(_) => {}
-    }
-}
-
-/// [`chain_end`], but an error where they never end (7.3.10).
-fn ending(job: &Job<'_>, value: &Object) -> Result<Option<ObjectId>, PdfError> {
-    match granted(job, || job.overlay.end(job.objects, value)) {
-        Err(error) if error.is_unended() => Err(error),
-        found => Ok(readable(found)?.flatten()),
     }
 }
 
@@ -2534,33 +2500,6 @@ fn replace(object: &mut Object, stands: &impl Fn(ObjectId) -> bool, copy: &Objec
     }
 }
 
-/// What `read` tells of `key`, kept in `memo`, counted in `objects`, once known; read again where a
-/// job within it runs short of room, what `job` keeps for reuse given way.
-fn once<K, F>(
-    (objects, job): (Objects<'_>, &Job<'_>),
-    memo: &RefCell<BTreeMap<K, bool>>,
-    key: K,
-    read: F,
-) -> Result<bool, PdfError>
-where
-    K: Copy + Ord,
-    F: Fn() -> Result<bool, PdfError>,
-{
-    if let Some(&known) = memo.borrow().get(&key) {
-        return Ok(known);
-    }
-    let found = match read() {
-        Err(error) if error.code() == ErrorCode::LimitExceeded => {
-            job.give_way()?;
-            read()?
-        }
-        other => other?,
-    };
-    counted(objects, memo.borrow().len())?;
-    let _before: Option<bool> = memo.borrow_mut().insert(key, found);
-    Ok(found)
-}
-
 /// Whether `value` is an `Indexed` space given directly whose base or lookup is by reference,
 /// which others may share (7.3.10, 8.6.6.3).
 pub(super) fn shared_parts(value: &Object) -> bool {
@@ -2569,4 +2508,65 @@ pub(super) fn shared_parts(value: &Object) -> bool {
         && [1, 3]
             .iter()
             .any(|&at| matches!(items.get(at), Some(&Object::Reference(_))))
+}
+
+/// The value of `key` in the dictionary or stream `object`, to change.
+fn slot<'held>(object: &'held mut Object, key: &[u8]) -> Option<&'held mut Object> {
+    let (Object::Dictionary(ref mut entries) | Object::Stream(ref mut entries, _)) = *object else {
+        return None;
+    };
+    entries
+        .iter_mut()
+        .find(|pair| pair.0 == key)
+        .map(|pair| &mut pair.1)
+}
+
+/// `key`, a function's, with the `ColorSpace`, `Domain` and `Decode` of the shading `entries`:
+/// alike for shadings taking that function in the same space over the same inputs (8.7.4.5).
+fn spanned(key: u64, entries: &[(Vec<u8>, Object)]) -> u64 {
+    let mut text = key.to_string();
+    for pair in entries
+        .iter()
+        .filter(|pair| matches!(pair.0.as_slice(), b"ColorSpace" | b"Domain" | b"Decode"))
+    {
+        Object::Name(pair.0.clone()).syntax(&mut text);
+        pair.1.syntax(&mut text);
+    }
+    head(&sha256(text.as_bytes()))
+}
+
+/// Whether `object`, a shading drawn with `resources` and `intent` in `job`, stays as it is in
+/// colour that a default space other than `DefaultGray` may stand for, and is painted, its checks
+/// taken from `checks` (8.6.5.6, 8.7.4.5).
+fn unshaded(
+    job: &Job<'_>,
+    (spaces, resources, intent): (&mut Spaces, &Resources, Intent),
+    (object, checks): (&Object, &Checks),
+) -> Result<bool, PdfError> {
+    let Some(entries) = data::pairs(object) else {
+        return Ok(false);
+    };
+    let family = data::entry(job, object, b"ColorSpace")?;
+    if !entries.iter().any(|pair| pair.0 == b"ShadingType")
+        || data::name(family.value()) == Some(b"DeviceGray".as_slice())
+    {
+        return Ok(false);
+    }
+    // A mesh without a function is turned grey as its vertices are; one that cannot be read is
+    // not painted.
+    let Some(function) = kept(data::entry(job, object, b"Function"))? else {
+        return Ok(false);
+    };
+    let stays = if matches!(*function.value(), Object::Null) {
+        mesh::stays(job, (&mut *spaces, resources, intent), object)?
+    } else {
+        shade::stays(job, (&mut *spaces, resources, intent), (entries, checks))?
+    };
+    Ok(stays && readable(shade::paints(job, (spaces, resources, checks), object))? == Some(true))
+}
+
+/// Writes `value` to `out`, then a space.
+pub(super) fn word(out: &mut String, value: u64) {
+    out.push_str(&value.to_string());
+    out.push(' ');
 }

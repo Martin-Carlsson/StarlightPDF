@@ -27,20 +27,8 @@ use crate::render::surface::Surface;
 use crate::store::Objects;
 use crate::writer::size;
 
-/// Where resources are.
-#[derive(Clone)]
-pub(super) enum Source {
-    /// Those given directly in the Type 3 font a glyph's walk began in (9.6.4).
-    Font(Rc<Face>),
-    /// The object is them.
-    Is(ObjectId),
-    /// None.
-    None,
-    /// The object's own `Resources`.
-    Own(ObjectId),
-    /// Those the page inherits, as its walk read them (7.7.3.4).
-    Page(ObjectId, Rc<Inheritance>),
-}
+/// A shading's grey function, by the digest of what it depends on.
+type Last = Option<([u8; 32], Fit)>;
 
 /// Resources whose scope is read once, where first needed.
 pub(super) struct Lazy<'res> {
@@ -53,22 +41,6 @@ pub(super) struct Lazy<'res> {
     pub resources: Option<&'res Resources>,
     /// Their scope, once read.
     pub scope: OnceCell<Rc<Scope>>,
-}
-
-/// A shading's grey function, by the digest of what it depends on.
-type Last = Option<([u8; 32], Fit)>;
-
-/// Resources drawn with, shared, and what keeps their scope from one job to the next (7.8.3).
-#[derive(Clone)]
-pub(super) struct Resources {
-    /// The grey function of the shading read last with them, by the digest of what it depends on.
-    pub fit: Rc<RefCell<Last>>,
-    /// They.
-    pub object: Rc<Object>,
-    /// Their scope, where given.
-    pub own: Option<Rc<Scope>>,
-    /// What keeps their scope.
-    pub recalled: Rc<Recalled>,
 }
 
 impl<'res> Lazy<'res> {
@@ -117,6 +89,19 @@ impl<'res> Lazy<'res> {
         };
         Ok(self.scope.get_or_init(|| made))
     }
+}
+
+/// Resources drawn with, shared, and what keeps their scope from one job to the next (7.8.3).
+#[derive(Clone)]
+pub(super) struct Resources {
+    /// The grey function of the shading read last with them, by the digest of what it depends on.
+    pub fit: Rc<RefCell<Last>>,
+    /// They.
+    pub object: Rc<Object>,
+    /// Their scope, where given.
+    pub own: Option<Rc<Scope>>,
+    /// What keeps their scope.
+    pub recalled: Rc<Recalled>,
 }
 
 impl Resources {
@@ -175,6 +160,21 @@ impl Resources {
     {
         self.recalled.within(given, task)
     }
+}
+
+/// Where resources are.
+#[derive(Clone)]
+pub(super) enum Source {
+    /// Those given directly in the Type 3 font a glyph's walk began in (9.6.4).
+    Font(Rc<Face>),
+    /// The object is them.
+    Is(ObjectId),
+    /// None.
+    None,
+    /// The object's own `Resources`.
+    Own(ObjectId),
+    /// Those the page inherits, as its walk read them (7.7.3.4).
+    Page(ObjectId, Rc<Inheritance>),
 }
 
 impl Source {
@@ -267,6 +267,12 @@ pub(super) fn identity(job: &Job<'_>, id: ObjectId) -> Result<Option<u64>, PdfEr
     Ok(Some(head(&sha256(&bytes))))
 }
 
+/// `id` as one number.
+fn ids(id: ObjectId) -> usize {
+    let joined = u64::from(id.number).wrapping_shl(16) | u64::from(id.generation);
+    usize::try_from(joined).unwrap_or(usize::MAX)
+}
+
 /// The resources of `source` in `objects` and `overlay`; none where they cannot be read.
 pub(super) fn resourced(
     objects: Objects<'_>,
@@ -284,18 +290,6 @@ pub(super) fn resourced(
         Source::Page(_, ref inherited) => Ok(inherited.resources.clone()),
     };
     Ok(readable(found)?.unwrap_or(Object::Null))
-}
-
-/// Runs `work` on content with `resources` in `job`, painting nothing.
-pub(in crate::render::optimize) fn run_on<T, F>(
-    job: &Job<'_>,
-    resources: &Object,
-    work: F,
-) -> Result<T, PdfError>
-where
-    F: FnOnce(&mut Run<'_, '_>) -> Result<T, PdfError>,
-{
-    run_in(job, Rc::new(scoped(job, resources)?), work)
 }
 
 /// Runs `work` on content with the resources of `scope` in `job`, painting nothing.
@@ -317,6 +311,18 @@ where
         surface: &mut surface,
     };
     work(&mut run)
+}
+
+/// Runs `work` on content with `resources` in `job`, painting nothing.
+pub(in crate::render::optimize) fn run_on<T, F>(
+    job: &Job<'_>,
+    resources: &Object,
+    work: F,
+) -> Result<T, PdfError>
+where
+    F: FnOnce(&mut Run<'_, '_>) -> Result<T, PdfError>,
+{
+    run_in(job, Rc::new(scoped(job, resources)?), work)
 }
 
 /// Runs `work` on content with the resources of `scope` and the caches of colour spaces `spaces`
@@ -341,10 +347,4 @@ where
 /// The scope of `resources`.
 pub(super) fn scoped(job: &Job<'_>, resources: &Object) -> Result<Scope, PdfError> {
     Ok(Scope::new(data::resolve(job, resources)?))
-}
-
-/// `id` as one number.
-fn ids(id: ObjectId) -> usize {
-    let joined = u64::from(id.number).wrapping_shl(16) | u64::from(id.generation);
-    usize::try_from(joined).unwrap_or(usize::MAX)
 }

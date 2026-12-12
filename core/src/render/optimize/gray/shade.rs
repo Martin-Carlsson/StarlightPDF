@@ -40,12 +40,12 @@ pub(super) const MILLIONTHS: u32 = 6;
 /// more.
 pub(super) const PLACES: u32 = 10;
 
-/// The ramp points apart a costly program in `DeviceCMYK`, which may fail, is checked at first.
-const SPARSE: usize = 64;
-
 /// The most bytes of a calculator function whose ramp is read beside its grey program: 256 at each
 /// of the ramp's 4,096 points is about a render's base work; past them, the program is taken.
 pub(super) const PROGRAMMED: usize = 256;
+
+/// The ramp points apart a costly program in `DeviceCMYK`, which may fail, is checked at first.
+const SPARSE: usize = 64;
 
 /// How far, in 16-bit units, a grey may miss the source's: a quarter of an 8-bit step.
 pub(super) const TOLERANCE: i64 = 64;
@@ -61,9 +61,6 @@ pub(super) enum Greying {
     /// `DeviceRGB`.
     Rgb,
 }
-
-/// A grey program, the bytes of its source, and whether [`total`] finds that the source never fails.
-pub(super) type Program = (Object, usize, bool);
 
 /// How what turning grey makes is written: streams deflated, which PDF 1.2 allows, and objects
 /// packed in object streams, which PDF 1.5 allows (7.4.4, 7.5.7).
@@ -86,177 +83,8 @@ impl Packing {
     }
 }
 
-/// The shading `entries`, drawn with `resources` and `intent`, grey, written as `packing` tells, its
-/// function where `shared` with others alike for each where one holds, and whether it is; none for
-/// one in `DeviceGray` that no default space stands for, a mesh without a function, or one that
-/// cannot be read, paints nothing or the renderer refuses, but in `DeviceGray` in the
-/// `DefaultGray` that stands for it there, which grey resources no longer hold (8.6.5.6, 8.6.6.4,
-/// 8.7.4.3, 8.7.4.5).
-pub(super) fn shading(
-    job: &Job<'_>,
-    (spaces, resources, intent): (&mut Spaces, &Resources, Intent),
-    entries: &Dictionary,
-    (packing, shared, checks): (Packing, bool, &Checks),
-) -> Result<Option<(Dictionary, bool)>, PdfError> {
-    let made = shaded(
-        job,
-        (spaces, resources, intent),
-        entries,
-        (packing, shared, false, checks),
-    )?;
-    if made.is_some() || matches!(*resources.object, Object::Null) {
-        return Ok(made);
-    }
-    let owner = Object::Dictionary(entries.clone());
-    // A mesh without one is turned grey as its vertices are.
-    let function = kept(data::entry(job, &owner, b"Function"))?;
-    if function.is_none_or(|found| matches!(*found.value(), Object::Null)) {
-        return Ok(None);
-    }
-    let family = data::entry(job, &owner, b"ColorSpace")?;
-    let found = standing(job, resources, entries, data::name(family.value()))?;
-    Ok(found.map(|turned| (turned, false)))
-}
-
-/// Whether the renderer paints the shading `owner` drawn with `resources`: of a type it draws, in
-/// a space that marks, with a function that fits it where it has one, as types 1 to 3 must, a mesh
-/// its data laid out as it reads it (8.6.6.4, 8.7.4.5).
-pub(super) fn paints(
-    job: &Job<'_>,
-    (spaces, resources, checks): (&mut Spaces, &Resources, &Checks),
-    owner: &Object,
-) -> Result<bool, PdfError> {
-    let Object::Integer(kind @ 1..=7) = *data::entry(job, owner, b"ShadingType")?.value() else {
-        return Ok(false);
-    };
-    let family = data::entry(job, owner, b"ColorSpace")?;
-    let scope = resources.scope(job)?;
-    let space = colour::resolve(job, spaces, &scope, &family)?;
-    if !space.marks() {
-        return Ok(false);
-    }
-    let Some(function) = kept(data::entry(job, owner, b"Function"))? else {
-        return Ok(false);
-    };
-    let plain = matches!(*function.value(), Object::Null);
-    if kind > 3 {
-        let values = if plain { space.components() } else { 1 };
-        let laid = widths(job, owner, kind)?.is_some_and(|found| found.holds(values));
-        if !laid || !matches!(*owner, Object::Stream(..)) {
-            return Ok(false);
-        }
-    }
-    if plain {
-        return Ok(kind > 3);
-    }
-    let inputs = if kind == 1 { 2 } else { 1 };
-    Ok(kept(checks.read(job, &function))?.is_some_and(|read| fits(&read, inputs, &space)))
-}
-
-/// Whether the shading `entries`, drawn with `resources` and `intent`, stays as it is, its checks
-/// taken from `checks`.
-pub(super) fn stays(
-    job: &Job<'_>,
-    drawn: (&mut Spaces, &Resources, Intent),
-    (entries, checks): (&Dictionary, &Checks),
-) -> Result<bool, PdfError> {
-    let given = (Packing::default(), false, true, checks);
-    Ok(shaded(job, drawn, entries, given)?.is_none())
-}
-
-/// [`shading`], but none for one that stays in colour; where `judged`, only whether it does.
-fn shaded(
-    job: &Job<'_>,
-    (spaces, resources, intent): (&mut Spaces, &Resources, Intent),
-    entries: &Dictionary,
-    (packing, shared, judged, checks): (Packing, bool, bool, &Checks),
-) -> Result<Option<(Dictionary, bool)>, PdfError> {
-    let owner = Object::Dictionary(entries.clone());
-    let family = data::entry(job, &owner, b"ColorSpace")?;
-    let scope = resources.scope(job)?;
-    if data::name(family.value()) == Some(b"DeviceGray".as_slice())
-        && !defaulted(job, &scope, &GRAY)?
-    {
-        return Ok(None);
-    }
-    let Object::Integer(kind @ 1..=7) = *data::entry(job, &owner, b"ShadingType")?.value() else {
-        return Ok(None);
-    };
-    // One that cannot be read stays.
-    let Some(function) = kept(data::entry(job, &owner, b"Function"))? else {
-        return Ok(None);
-    };
-    if matches!(*function.value(), Object::Null) {
-        return Ok(None);
-    }
-    let Some(space) = readable(colour::resolve(job, spaces, &scope, &family))? else {
-        return Ok(None);
-    };
-    if !space.marks() {
-        return Ok(None);
-    }
-    let behind = match background(job, (&space, intent), &owner)? {
-        Behind::Absent => None,
-        Behind::Grey(found) => Some(found),
-        Behind::Refused => return Ok(None),
-    };
-    // Of one function, space, `Domain` and `Decode` with these resources, read once.
-    let key = alike(entries, (kind, intent), (packing, shared, judged));
-    let known = resources
-        .fit
-        .borrow()
-        .as_ref()
-        .filter(|pair| pair.0 == key)
-        .map(|pair| pair.1.clone());
-    let tried = if known.is_some() {
-        known
-    } else if kind == 1 {
-        let greying = kept(greying(job, &family, &scope))?.flatten();
-        readable(gridded(
-            job,
-            (&function, &space, intent),
-            &owner,
-            (greying, judged),
-            checks,
-        ))?
-        .flatten()
-    } else {
-        let greying = kept(greying(job, &family, &scope))?.flatten();
-        let found = readable(single(
-            job,
-            (&function, &space, intent),
-            &owner,
-            (kind, packing, greying, (shared, judged)),
-            checks,
-        ))?
-        .flatten();
-        if let Some(ref made) = found {
-            *resources.fit.borrow_mut() = Some((key, made.clone()));
-        }
-        found
-    };
-    let Some(fit) = tried else {
-        return Ok(None);
-    };
-    let mut changed: Dictionary = entries
-        .iter()
-        .filter(|pair| {
-            let dropped = fit.unit && pair.0 == b"Domain";
-            !dropped
-                && !matches!(
-                    pair.0.as_slice(),
-                    b"Background" | b"ColorSpace" | b"Function"
-                )
-        })
-        .cloned()
-        .collect();
-    changed.push((b"ColorSpace".to_vec(), Object::Name(b"DeviceGray".to_vec())));
-    changed.push((b"Function".to_vec(), fit.made));
-    if let Some(found) = behind {
-        changed.push((b"Background".to_vec(), found));
-    }
-    Ok(Some((changed, fit.alike)))
-}
+/// A grey program, the bytes of its source, and whether [`total`] finds that the source never fails.
+pub(super) type Program = (Object, usize, bool);
 
 /// The digest of what the grey function of the shading `entries` of `kind` drawn with `intent`
 /// depends on beside its resources, written as `packing` tells, alike where `shared`, only judged
@@ -279,6 +107,32 @@ fn alike(
             .syntax(&mut text);
     }
     sha256(text.as_bytes())
+}
+
+/// The words of the calculator program `source` inside its outermost braces, as the renderer reads
+/// them: no comments; none where it begins otherwise (7.10.5).
+fn braced(source: &[u8]) -> Option<Vec<&[u8]>> {
+    let (first, mut rest) = token(source)?;
+    if first != b"{" {
+        return None;
+    }
+    let mut words = Vec::new();
+    while let Some((word, after)) = token(rest) {
+        words.push(word);
+        rest = after;
+    }
+    // The last closes the first.
+    let _closing: Option<&[u8]> = words.pop();
+    Some(words)
+}
+
+/// The exponent of the exponential function `owner`; none for another (7.10.3).
+fn exponent(job: &Job<'_>, owner: &Object) -> Result<Option<Object>, PdfError> {
+    if !matches!(*owner, Object::Dictionary(_)) || !typed(job, owner, 2)? {
+        return Ok(None);
+    }
+    let found = data::entry(job, owner, b"N")?;
+    Ok((!matches!(*found.value(), Object::Null)).then(|| found.value().clone()))
 }
 
 /// The stream `entries` and `bytes` as written: deflated where smaller and `flate`, which PDF 1.2
@@ -329,21 +183,58 @@ pub(super) fn flated(flate: bool, mut entries: Dictionary, bytes: &Arc<[u8]>) ->
     Object::Stream(entries, Data::Bytes(Arc::from(found)))
 }
 
-/// The words of the calculator program `source` inside its outermost braces, as the renderer reads
-/// them: no comments; none where it begins otherwise (7.10.5).
-fn braced(source: &[u8]) -> Option<Vec<&[u8]>> {
-    let (first, mut rest) = token(source)?;
-    if first != b"{" {
-        return None;
+/// The grey of the exponential function `source`, where `greying` greys colours as a sum of their
+/// values: one of its `Domain` and `N` from the grey of its `C0` to that of its `C1`, unclipped,
+/// for `DeviceGray` to clip, exact where no value clips or all clip alike, as in a neutral colour;
+/// none for another function or space (7.10.3, 8.6.4.3, 8.6.4.4).
+fn greyed(job: &Job<'_>, source: &Object, greying: &Greying) -> Result<Option<Object>, PdfError> {
+    let Some(power) = exponent(job, source)? else {
+        return Ok(None);
+    };
+    let Some(over) = data::numbers::<2>(job, source, b"Domain")? else {
+        return Ok(None);
+    };
+    let mut ends = Vec::new();
+    for key in [b"C0".as_slice(), b"C1"] {
+        let Some(found) = summed(greying, &function::numbers(job, source, key)?) else {
+            return Ok(None);
+        };
+        ends.push(number(found, MILLIONTHS));
     }
-    let mut words = Vec::new();
-    while let Some((word, after)) = token(rest) {
-        words.push(word);
-        rest = after;
-    }
-    // The last closes the first.
-    let _closing: Option<&[u8]> = words.pop();
-    Some(words)
+    let Ok(pair) = <[Object; 2]>::try_from(ends) else {
+        return Ok(None);
+    };
+    Ok(Some(powered(over, pair, power)))
+}
+
+/// How the colours of `family` turn grey where a program tells it, as [`Greying`] tells; none for
+/// another space or one a default space of `scope` stands for (8.6.5.6).
+pub(super) fn greying(
+    job: &Job<'_>,
+    family: &Resolved,
+    scope: &Scope,
+) -> Result<Option<Greying>, PdfError> {
+    // Named, or first in an array, as the renderer reads it.
+    let items = data::items(family.value()).unwrap_or_default();
+    let first = items
+        .first()
+        .map(|item| data::resolve(job, item))
+        .transpose()?;
+    let named = first
+        .as_ref()
+        .map_or_else(|| family.value(), Resolved::value);
+    let (made, default): (Greying, &[u8]) = match data::name(named) {
+        Some(b"DeviceRGB") => (Greying::Rgb, b"DefaultRGB"),
+        Some(b"DeviceCMYK") => (Greying::Cmyk, b"DefaultCMYK"),
+        Some(b"CalRGB") => {
+            let second = items.get(1).ok_or_else(|| job.objects.malformed())?;
+            let owner = data::resolve(job, second)?;
+            let found = colour::calibration(job, owner.value())?;
+            return Ok(Some(Greying::Calibrated(found)));
+        }
+        Some(_) | None => return Ok(None),
+    };
+    Ok((!defaulted(job, scope, &[default])?).then_some(made))
 }
 
 /// `stack`, of whether each value is a boolean, after the calculator words `words`, as [`total`]
@@ -407,13 +298,22 @@ fn kinds(words: &[&[u8]], stack: &mut Vec<bool>) -> Option<()> {
     Some(())
 }
 
-/// Whether the calculator words `words` take `inputs` numbers to `outputs` numbers failing at none,
-/// as far as told: of numbers, `add`, `sub`, `mul`, `sin`, `cos`, `dup`, `exch`, `pop`, `index` of a
-/// whole number, comparisons, `and`, `or` and `ifelse` of arms holding no block that leave alike,
-/// each on what it takes, within the stack (7.10.5).
-pub(super) fn total(words: &[&[u8]], inputs: usize, outputs: usize) -> bool {
-    let mut stack = vec![false; inputs];
-    kinds(words, &mut stack).is_some() && stack == vec![false; outputs]
+/// The items of the array `key` of `owner`, each resolved; none where it is no array of
+/// numbers (7.3.10).
+fn numbered(job: &Job<'_>, owner: &Object, key: &[u8]) -> Result<Option<Vec<Object>>, PdfError> {
+    let found = data::entry(job, owner, key)?;
+    let Some(items) = data::items(found.value()) else {
+        return Ok(None);
+    };
+    let mut numbers = Vec::new();
+    for item in items {
+        let read = data::resolve(job, item)?;
+        if !matches!(*read.value(), Object::Integer(_) | Object::Real(_)) {
+            return Ok(None);
+        }
+        numbers.push(read.value().clone());
+    }
+    Ok(Some(numbers))
 }
 
 /// `one` and `other`, the lower first.
@@ -421,34 +321,124 @@ pub(super) fn ordered(one: Fixed, other: Fixed) -> [Fixed; 2] {
     [one.min(other), one.max(other)]
 }
 
-/// How the colours of `family` turn grey where a program tells it, as [`Greying`] tells; none for
-/// another space or one a default space of `scope` stands for (8.6.5.6).
-pub(super) fn greying(
+/// The greys of `function` in `space` with `intent` alike for each shading sharing it: `program`
+/// but in `CalRGB`, those [`greyed`] and [`pieced`] make where `greying` allows, and [`grid`]'s.
+fn owned(
     job: &Job<'_>,
-    family: &Resolved,
-    scope: &Scope,
-) -> Result<Option<Greying>, PdfError> {
-    // Named, or first in an array, as the renderer reads it.
-    let items = data::items(family.value()).unwrap_or_default();
-    let first = items
-        .first()
-        .map(|item| data::resolve(job, item))
-        .transpose()?;
-    let named = first
-        .as_ref()
-        .map_or_else(|| family.value(), Resolved::value);
-    let (made, default): (Greying, &[u8]) = match data::name(named) {
-        Some(b"DeviceRGB") => (Greying::Rgb, b"DefaultRGB"),
-        Some(b"DeviceCMYK") => (Greying::Cmyk, b"DefaultCMYK"),
-        Some(b"CalRGB") => {
-            let second = items.get(1).ok_or_else(|| job.objects.malformed())?;
-            let owner = data::resolve(job, second)?;
-            let found = colour::calibration(job, owner.value())?;
-            return Ok(Some(Greying::Calibrated(found)));
+    (function, space, intent): (&Resolved, &Space, Intent),
+    greying: Option<&Greying>,
+    program: Option<Object>,
+) -> Result<Vec<Object>, PdfError> {
+    let mut made = Vec::new();
+    if let Some(found) = greying {
+        if !matches!(*found, Greying::Calibrated(_)) {
+            made.extend(program);
         }
-        Some(_) | None => return Ok(None),
+        made.extend(readable(greyed(job, function.value(), found))?.flatten());
+        made.extend(readable(pieced(job, function, found))?.flatten());
+    }
+    made.extend(
+        readable(grid(job, function, (space, intent)))?
+            .flatten()
+            .unwrap_or_default(),
+    );
+    Ok(made)
+}
+
+/// Whether the renderer paints the shading `owner` drawn with `resources`: of a type it draws, in
+/// a space that marks, with a function that fits it where it has one, as types 1 to 3 must, a mesh
+/// its data laid out as it reads it (8.6.6.4, 8.7.4.5).
+pub(super) fn paints(
+    job: &Job<'_>,
+    (spaces, resources, checks): (&mut Spaces, &Resources, &Checks),
+    owner: &Object,
+) -> Result<bool, PdfError> {
+    let Object::Integer(kind @ 1..=7) = *data::entry(job, owner, b"ShadingType")?.value() else {
+        return Ok(false);
     };
-    Ok((!defaulted(job, scope, &[default])?).then_some(made))
+    let family = data::entry(job, owner, b"ColorSpace")?;
+    let scope = resources.scope(job)?;
+    let space = colour::resolve(job, spaces, &scope, &family)?;
+    if !space.marks() {
+        return Ok(false);
+    }
+    let Some(function) = kept(data::entry(job, owner, b"Function"))? else {
+        return Ok(false);
+    };
+    let plain = matches!(*function.value(), Object::Null);
+    if kind > 3 {
+        let values = if plain { space.components() } else { 1 };
+        let laid = widths(job, owner, kind)?.is_some_and(|found| found.holds(values));
+        if !laid || !matches!(*owner, Object::Stream(..)) {
+            return Ok(false);
+        }
+    }
+    if plain {
+        return Ok(kind > 3);
+    }
+    let inputs = if kind == 1 { 2 } else { 1 };
+    Ok(kept(checks.read(job, &function))?.is_some_and(|read| fits(&read, inputs, &space)))
+}
+
+/// The grey of the stitching function `source` of exponential pieces or stitchings of them, which
+/// `greying` greys: its `Domain`, `Bounds` and `Encode`, stitching each piece's grey as [`greyed`]
+/// tells; none for another function (7.10.3, 7.10.4).
+fn pieced(job: &Job<'_>, source: &Resolved, greying: &Greying) -> Result<Option<Object>, PdfError> {
+    let owner = source.value();
+    if !typed(job, owner, 3)? {
+        return Ok(None);
+    }
+    let mut made = vec![(b"FunctionType".to_vec(), Object::Integer(3))];
+    for key in [b"Domain".as_slice(), b"Bounds", b"Encode"] {
+        let Some(numbers) = numbered(job, owner, key)? else {
+            return Ok(None);
+        };
+        made.push((key.to_vec(), Object::Array(numbers)));
+    }
+    let listed = data::entry(job, owner, b"Functions")?;
+    let Some(items) = data::items(listed.value()) else {
+        return Ok(None);
+    };
+    let mut pieces = Vec::new();
+    for item in items {
+        let piece = data::resolve(job, item)?;
+        // No deeper than the source, which the renderer has read.
+        let turned = if typed(job, piece.value(), 3)? {
+            pieced(job, &piece, greying)?
+        } else {
+            greyed(job, piece.value(), greying)?
+        };
+        let Some(found) = turned else {
+            return Ok(None);
+        };
+        pieces.push(found);
+    }
+    made.insert(2, (b"Functions".to_vec(), Object::Array(pieces)));
+    Ok(Some(Object::Dictionary(made)))
+}
+
+/// Whether `value` holds no reference and, a stream, has its data in memory or the file and no
+/// filter, so that reading it takes alike wherever it is read and holds nothing beside its data
+/// (7.3.8, 7.3.10).
+pub(super) fn plain(value: &Object) -> bool {
+    let filtered = match *value {
+        Object::Stream(ref entries, ref data) => {
+            matches!(*data, Data::Produced(_))
+                || entries
+                    .iter()
+                    .any(|pair| pair.0 == b"Filter" && !matches!(pair.1, Object::Null))
+        }
+        Object::Array(_)
+        | Object::Boolean(_)
+        | Object::Dictionary(_)
+        | Object::Integer(_)
+        | Object::Name(_)
+        | Object::Null
+        | Object::Real(_)
+        | Object::Reference(_)
+        | Object::String(_) => false,
+    };
+    !filtered && unreferring(value)
 }
 
 /// The grey of the calculator function `function` in a space that `greying` greys, as a program:
@@ -581,6 +571,48 @@ fn ramp(
         .collect()
 }
 
+/// The greys at the renderer's ramp points of `drawn`, a function, its space and intent, over
+/// `given`; none where [`unread`] takes `program`, or where it is costly, in `DeviceCMYK`, where
+/// `cmyk`, and may fail, and the work `checking` has left cannot read them (8.7.4.5.3).
+fn ramped(
+    job: &Job<'_>,
+    (drawn, given): ((&Function, &Space, Intent), [Fixed; 2]),
+    program: Option<&Program>,
+    (cmyk, checking): (bool, Checking<'_>),
+) -> Result<Option<Vec<u16>>, PdfError> {
+    if let Some(found) = program
+        && unread(job, (drawn, given), found, (cmyk, checking))?
+    {
+        return Ok(None);
+    }
+    if program.is_some_and(|found| cmyk && !found.2 && found.1 > PROGRAMMED) {
+        return kept(checked(job, checking, || ramp(job, drawn, given)));
+    }
+    granted(job, || ramp(job, drawn, given)).map(Some)
+}
+
+/// `made` as the renderer reads it in `job`.
+pub(super) fn read(job: &Job<'_>, made: &Object) -> Result<Rc<Function>, PdfError> {
+    Function::read(job, &data::made(job, made.clone(), None)?)
+}
+
+/// Whether `one` and `other` are a stream of the same data and alike entries.
+pub(super) fn same(one: &Object, other: &Object) -> bool {
+    let (
+        &Object::Stream(ref first, Data::Bytes(ref data)),
+        &Object::Stream(ref second, Data::Bytes(ref again)),
+    ) = (one, other)
+    else {
+        return false;
+    };
+    let text = |entries: &Dictionary| {
+        let mut made = String::new();
+        Object::Dictionary(entries.clone()).syntax(&mut made);
+        made
+    };
+    Arc::ptr_eq(data, again) && text(first) == text(second)
+}
+
 /// A sampled function over `domain` of `size` samples a side giving `tones` in `bits`, 1, 2, 4, 8
 /// or 16, each rounded (7.10.2).
 pub(super) fn sampled(
@@ -615,52 +647,130 @@ pub(super) fn sampled(
     Object::Stream(entries, Data::Bytes(Arc::from(samples)))
 }
 
-/// Whether `program`, the grey of `drawn`, a function, its space and intent, over `given`, is taken
-/// without reading the ramp: one that cannot fail where costly; one in `DeviceRGB` or `CalRGB` that
-/// may fail; one in `DeviceCMYK`, where `cmyk`, that may fail where costly and it holds at every
-/// [`SPARSE`]th ramp point and the last, or `checking` has no work left to tell (7.10.5).
-fn unread(
+/// [`shading`], but none for one that stays in colour; where `judged`, only whether it does.
+fn shaded(
     job: &Job<'_>,
-    (drawn, given): ((&Function, &Space, Intent), [Fixed; 2]),
-    &(ref made, bytes, exact): &Program,
-    (cmyk, checking): (bool, Checking<'_>),
-) -> Result<bool, PdfError> {
-    let costly = bytes > PROGRAMMED;
-    if exact || !cmyk {
-        return Ok(costly || !exact);
-    }
-    if !costly {
-        return Ok(false);
-    }
-    let held = kept(checked(job, checking, || {
-        let mut few = Vec::new();
-        for step in (0..RAMP_LAST).step_by(SPARSE).chain([RAMP_LAST]) {
-            let at = ramp_input(given, step);
-            few.push(([at], i64::from(tone(job, drawn, &[at])?)));
-        }
-        holds((job, Some(checking)), made, few)
-    }))?;
-    Ok(held != Some(false))
-}
-
-/// The greys at the renderer's ramp points of `drawn`, a function, its space and intent, over
-/// `given`; none where [`unread`] takes `program`, or where it is costly, in `DeviceCMYK`, where
-/// `cmyk`, and may fail, and the work `checking` has left cannot read them (8.7.4.5.3).
-fn ramped(
-    job: &Job<'_>,
-    (drawn, given): ((&Function, &Space, Intent), [Fixed; 2]),
-    program: Option<&Program>,
-    (cmyk, checking): (bool, Checking<'_>),
-) -> Result<Option<Vec<u16>>, PdfError> {
-    if let Some(found) = program
-        && unread(job, (drawn, given), found, (cmyk, checking))?
+    (spaces, resources, intent): (&mut Spaces, &Resources, Intent),
+    entries: &Dictionary,
+    (packing, shared, judged, checks): (Packing, bool, bool, &Checks),
+) -> Result<Option<(Dictionary, bool)>, PdfError> {
+    let owner = Object::Dictionary(entries.clone());
+    let family = data::entry(job, &owner, b"ColorSpace")?;
+    let scope = resources.scope(job)?;
+    if data::name(family.value()) == Some(b"DeviceGray".as_slice())
+        && !defaulted(job, &scope, &GRAY)?
     {
         return Ok(None);
     }
-    if program.is_some_and(|found| cmyk && !found.2 && found.1 > PROGRAMMED) {
-        return kept(checked(job, checking, || ramp(job, drawn, given)));
+    let Object::Integer(kind @ 1..=7) = *data::entry(job, &owner, b"ShadingType")?.value() else {
+        return Ok(None);
+    };
+    // One that cannot be read stays.
+    let Some(function) = kept(data::entry(job, &owner, b"Function"))? else {
+        return Ok(None);
+    };
+    if matches!(*function.value(), Object::Null) {
+        return Ok(None);
     }
-    granted(job, || ramp(job, drawn, given)).map(Some)
+    let Some(space) = readable(colour::resolve(job, spaces, &scope, &family))? else {
+        return Ok(None);
+    };
+    if !space.marks() {
+        return Ok(None);
+    }
+    let behind = match background(job, (&space, intent), &owner)? {
+        Behind::Absent => None,
+        Behind::Grey(found) => Some(found),
+        Behind::Refused => return Ok(None),
+    };
+    // Of one function, space, `Domain` and `Decode` with these resources, read once.
+    let key = alike(entries, (kind, intent), (packing, shared, judged));
+    let known = resources
+        .fit
+        .borrow()
+        .as_ref()
+        .filter(|pair| pair.0 == key)
+        .map(|pair| pair.1.clone());
+    let tried = if known.is_some() {
+        known
+    } else if kind == 1 {
+        let greying = kept(greying(job, &family, &scope))?.flatten();
+        readable(gridded(
+            job,
+            (&function, &space, intent),
+            &owner,
+            (greying, judged),
+            checks,
+        ))?
+        .flatten()
+    } else {
+        let greying = kept(greying(job, &family, &scope))?.flatten();
+        let found = readable(single(
+            job,
+            (&function, &space, intent),
+            &owner,
+            (kind, packing, greying, (shared, judged)),
+            checks,
+        ))?
+        .flatten();
+        if let Some(ref made) = found {
+            *resources.fit.borrow_mut() = Some((key, made.clone()));
+        }
+        found
+    };
+    let Some(fit) = tried else {
+        return Ok(None);
+    };
+    let mut changed: Dictionary = entries
+        .iter()
+        .filter(|pair| {
+            let dropped = fit.unit && pair.0 == b"Domain";
+            !dropped
+                && !matches!(
+                    pair.0.as_slice(),
+                    b"Background" | b"ColorSpace" | b"Function"
+                )
+        })
+        .cloned()
+        .collect();
+    changed.push((b"ColorSpace".to_vec(), Object::Name(b"DeviceGray".to_vec())));
+    changed.push((b"Function".to_vec(), fit.made));
+    if let Some(found) = behind {
+        changed.push((b"Background".to_vec(), found));
+    }
+    Ok(Some((changed, fit.alike)))
+}
+
+/// The shading `entries`, drawn with `resources` and `intent`, grey, written as `packing` tells, its
+/// function where `shared` with others alike for each where one holds, and whether it is; none for
+/// one in `DeviceGray` that no default space stands for, a mesh without a function, or one that
+/// cannot be read, paints nothing or the renderer refuses, but in `DeviceGray` in the
+/// `DefaultGray` that stands for it there, which grey resources no longer hold (8.6.5.6, 8.6.6.4,
+/// 8.7.4.3, 8.7.4.5).
+pub(super) fn shading(
+    job: &Job<'_>,
+    (spaces, resources, intent): (&mut Spaces, &Resources, Intent),
+    entries: &Dictionary,
+    (packing, shared, checks): (Packing, bool, &Checks),
+) -> Result<Option<(Dictionary, bool)>, PdfError> {
+    let made = shaded(
+        job,
+        (spaces, resources, intent),
+        entries,
+        (packing, shared, false, checks),
+    )?;
+    if made.is_some() || matches!(*resources.object, Object::Null) {
+        return Ok(made);
+    }
+    let owner = Object::Dictionary(entries.clone());
+    // A mesh without one is turned grey as its vertices are.
+    let function = kept(data::entry(job, &owner, b"Function"))?;
+    if function.is_none_or(|found| matches!(*found.value(), Object::Null)) {
+        return Ok(None);
+    }
+    let family = data::entry(job, &owner, b"ColorSpace")?;
+    let found = standing(job, resources, entries, data::name(family.value()))?;
+    Ok(found.map(|turned| (turned, false)))
 }
 
 /// The grey of `function` in `space` with `intent` for the shading `owner` of type `kind` above 1:
@@ -760,122 +870,36 @@ fn single(
     }))
 }
 
-/// The exponent of the exponential function `owner`; none for another (7.10.3).
-fn exponent(job: &Job<'_>, owner: &Object) -> Result<Option<Object>, PdfError> {
-    if !matches!(*owner, Object::Dictionary(_)) || !typed(job, owner, 2)? {
-        return Ok(None);
-    }
-    let found = data::entry(job, owner, b"N")?;
-    Ok((!matches!(*found.value(), Object::Null)).then(|| found.value().clone()))
-}
-
-/// Whether the `FunctionType` of `owner`, resolved, is `kind` (7.3.10, 7.10.1).
-pub(super) fn typed(job: &Job<'_>, owner: &Object, kind: i64) -> Result<bool, PdfError> {
-    let found = data::entry(job, owner, b"FunctionType")?;
-    Ok(matches!(*found.value(), Object::Integer(given) if given == kind))
-}
-
-/// The items of the array `key` of `owner`, each resolved; none where it is no array of
-/// numbers (7.3.10).
-fn numbered(job: &Job<'_>, owner: &Object, key: &[u8]) -> Result<Option<Vec<Object>>, PdfError> {
-    let found = data::entry(job, owner, key)?;
-    let Some(items) = data::items(found.value()) else {
-        return Ok(None);
-    };
-    let mut numbers = Vec::new();
-    for item in items {
-        let read = data::resolve(job, item)?;
-        if !matches!(*read.value(), Object::Integer(_) | Object::Real(_)) {
-            return Ok(None);
-        }
-        numbers.push(read.value().clone());
-    }
-    Ok(Some(numbers))
-}
-
-/// The greys of `function` in `space` with `intent` alike for each shading sharing it: `program`
-/// but in `CalRGB`, those [`greyed`] and [`pieced`] make where `greying` allows, and [`grid`]'s.
-fn owned(
+/// Whether the shading `entries`, drawn with `resources` and `intent`, stays as it is, its checks
+/// taken from `checks`.
+pub(super) fn stays(
     job: &Job<'_>,
-    (function, space, intent): (&Resolved, &Space, Intent),
-    greying: Option<&Greying>,
-    program: Option<Object>,
-) -> Result<Vec<Object>, PdfError> {
-    let mut made = Vec::new();
-    if let Some(found) = greying {
-        if !matches!(*found, Greying::Calibrated(_)) {
-            made.extend(program);
-        }
-        made.extend(readable(greyed(job, function.value(), found))?.flatten());
-        made.extend(readable(pieced(job, function, found))?.flatten());
-    }
-    made.extend(
-        readable(grid(job, function, (space, intent)))?
-            .flatten()
-            .unwrap_or_default(),
-    );
-    Ok(made)
+    drawn: (&mut Spaces, &Resources, Intent),
+    (entries, checks): (&Dictionary, &Checks),
+) -> Result<bool, PdfError> {
+    let given = (Packing::default(), false, true, checks);
+    Ok(shaded(job, drawn, entries, given)?.is_none())
 }
 
-/// The grey of the stitching function `source` of exponential pieces or stitchings of them, which
-/// `greying` greys: its `Domain`, `Bounds` and `Encode`, stitching each piece's grey as [`greyed`]
-/// tells; none for another function (7.10.3, 7.10.4).
-fn pieced(job: &Job<'_>, source: &Resolved, greying: &Greying) -> Result<Option<Object>, PdfError> {
-    let owner = source.value();
-    if !typed(job, owner, 3)? {
-        return Ok(None);
+/// The bytes of the streams' data in `made`, which [`data::size`] leaves out.
+pub(super) fn streamed(made: &Object) -> u64 {
+    match *made {
+        Object::Array(ref items) => items
+            .iter()
+            .fold(0_u64, |total, item| total.saturating_add(streamed(item))),
+        Object::Dictionary(ref entries) => entries
+            .iter()
+            .fold(0_u64, |total, pair| total.saturating_add(streamed(&pair.1))),
+        Object::Stream(_, Data::Bytes(ref bytes)) => size(bytes.len()),
+        Object::Boolean(_)
+        | Object::Integer(_)
+        | Object::Name(_)
+        | Object::Null
+        | Object::Real(_)
+        | Object::Reference(_)
+        | Object::Stream(..)
+        | Object::String(_) => 0,
     }
-    let mut made = vec![(b"FunctionType".to_vec(), Object::Integer(3))];
-    for key in [b"Domain".as_slice(), b"Bounds", b"Encode"] {
-        let Some(numbers) = numbered(job, owner, key)? else {
-            return Ok(None);
-        };
-        made.push((key.to_vec(), Object::Array(numbers)));
-    }
-    let listed = data::entry(job, owner, b"Functions")?;
-    let Some(items) = data::items(listed.value()) else {
-        return Ok(None);
-    };
-    let mut pieces = Vec::new();
-    for item in items {
-        let piece = data::resolve(job, item)?;
-        // No deeper than the source, which the renderer has read.
-        let turned = if typed(job, piece.value(), 3)? {
-            pieced(job, &piece, greying)?
-        } else {
-            greyed(job, piece.value(), greying)?
-        };
-        let Some(found) = turned else {
-            return Ok(None);
-        };
-        pieces.push(found);
-    }
-    made.insert(2, (b"Functions".to_vec(), Object::Array(pieces)));
-    Ok(Some(Object::Dictionary(made)))
-}
-
-/// The grey of the exponential function `source`, where `greying` greys colours as a sum of their
-/// values: one of its `Domain` and `N` from the grey of its `C0` to that of its `C1`, unclipped,
-/// for `DeviceGray` to clip, exact where no value clips or all clip alike, as in a neutral colour;
-/// none for another function or space (7.10.3, 8.6.4.3, 8.6.4.4).
-fn greyed(job: &Job<'_>, source: &Object, greying: &Greying) -> Result<Option<Object>, PdfError> {
-    let Some(power) = exponent(job, source)? else {
-        return Ok(None);
-    };
-    let Some(over) = data::numbers::<2>(job, source, b"Domain")? else {
-        return Ok(None);
-    };
-    let mut ends = Vec::new();
-    for key in [b"C0".as_slice(), b"C1"] {
-        let Some(found) = summed(greying, &function::numbers(job, source, key)?) else {
-            return Ok(None);
-        };
-        ends.push(number(found, MILLIONTHS));
-    }
-    let Ok(pair) = <[Object; 2]>::try_from(ends) else {
-        return Ok(None);
-    };
-    Ok(Some(powered(over, pair, power)))
 }
 
 /// The grey of the colour `values` where `greying` greys colours as a sum of their values,
@@ -903,27 +927,6 @@ fn summed(greying: &Greying, values: &[Fixed]) -> Option<Fixed> {
     Some(Fixed::from_bits(saturated(quotient(hundredths, 100)?)))
 }
 
-/// The bytes of the streams' data in `made`, which [`data::size`] leaves out.
-pub(super) fn streamed(made: &Object) -> u64 {
-    match *made {
-        Object::Array(ref items) => items
-            .iter()
-            .fold(0_u64, |total, item| total.saturating_add(streamed(item))),
-        Object::Dictionary(ref entries) => entries
-            .iter()
-            .fold(0_u64, |total, pair| total.saturating_add(streamed(&pair.1))),
-        Object::Stream(_, Data::Bytes(ref bytes)) => size(bytes.len()),
-        Object::Boolean(_)
-        | Object::Integer(_)
-        | Object::Name(_)
-        | Object::Null
-        | Object::Real(_)
-        | Object::Reference(_)
-        | Object::Stream(..)
-        | Object::String(_) => 0,
-    }
-}
-
 /// The grey of the colour `function` gives at `input` in `space` with `intent`.
 pub(super) fn tone(
     job: &Job<'_>,
@@ -934,6 +937,66 @@ pub(super) fn tone(
     function.evaluate(job, input, &mut outputs)?;
     let found = outputs.get(..space.components()).unwrap_or_default();
     Ok(grey(space.rgb(job, found, intent)?))
+}
+
+/// Whether the calculator words `words` take `inputs` numbers to `outputs` numbers failing at none,
+/// as far as told: of numbers, `add`, `sub`, `mul`, `sin`, `cos`, `dup`, `exch`, `pop`, `index` of a
+/// whole number, comparisons, `and`, `or` and `ifelse` of arms holding no block that leave alike,
+/// each on what it takes, within the stack (7.10.5).
+pub(super) fn total(words: &[&[u8]], inputs: usize, outputs: usize) -> bool {
+    let mut stack = vec![false; inputs];
+    kinds(words, &mut stack).is_some() && stack == vec![false; outputs]
+}
+
+/// Whether the `FunctionType` of `owner`, resolved, is `kind` (7.3.10, 7.10.1).
+pub(super) fn typed(job: &Job<'_>, owner: &Object, kind: i64) -> Result<bool, PdfError> {
+    let found = data::entry(job, owner, b"FunctionType")?;
+    Ok(matches!(*found.value(), Object::Integer(given) if given == kind))
+}
+
+/// Whether `program`, the grey of `drawn`, a function, its space and intent, over `given`, is taken
+/// without reading the ramp: one that cannot fail where costly; one in `DeviceRGB` or `CalRGB` that
+/// may fail; one in `DeviceCMYK`, where `cmyk`, that may fail where costly and it holds at every
+/// [`SPARSE`]th ramp point and the last, or `checking` has no work left to tell (7.10.5).
+fn unread(
+    job: &Job<'_>,
+    (drawn, given): ((&Function, &Space, Intent), [Fixed; 2]),
+    &(ref made, bytes, exact): &Program,
+    (cmyk, checking): (bool, Checking<'_>),
+) -> Result<bool, PdfError> {
+    let costly = bytes > PROGRAMMED;
+    if exact || !cmyk {
+        return Ok(costly || !exact);
+    }
+    if !costly {
+        return Ok(false);
+    }
+    let held = kept(checked(job, checking, || {
+        let mut few = Vec::new();
+        for step in (0..RAMP_LAST).step_by(SPARSE).chain([RAMP_LAST]) {
+            let at = ramp_input(given, step);
+            few.push(([at], i64::from(tone(job, drawn, &[at])?)));
+        }
+        holds((job, Some(checking)), made, few)
+    }))?;
+    Ok(held != Some(false))
+}
+
+/// Whether `value` holds no reference, so that reading it takes alike wherever it is read (7.3.10).
+fn unreferring(value: &Object) -> bool {
+    match *value {
+        Object::Array(ref items) => items.iter().all(unreferring),
+        Object::Dictionary(ref entries) | Object::Stream(ref entries, _) => {
+            entries.iter().all(|pair| unreferring(&pair.1))
+        }
+        Object::Reference(_) => false,
+        Object::Boolean(_)
+        | Object::Integer(_)
+        | Object::Name(_)
+        | Object::Null
+        | Object::Real(_)
+        | Object::String(_) => true,
+    }
 }
 
 /// Whether a grid of `pieces` along each side is at most [`GRID`] samples, at `each` a grey within
@@ -968,67 +1031,4 @@ pub(super) fn written(made: &Object, packing: Packing) -> u64 {
         .saturating_add(size(b"/Length ".len()))
         .saturating_add(digits(length))
         .saturating_add(OBJECT)
-}
-
-/// Whether `value` holds no reference, so that reading it takes alike wherever it is read (7.3.10).
-fn unreferring(value: &Object) -> bool {
-    match *value {
-        Object::Array(ref items) => items.iter().all(unreferring),
-        Object::Dictionary(ref entries) | Object::Stream(ref entries, _) => {
-            entries.iter().all(|pair| unreferring(&pair.1))
-        }
-        Object::Reference(_) => false,
-        Object::Boolean(_)
-        | Object::Integer(_)
-        | Object::Name(_)
-        | Object::Null
-        | Object::Real(_)
-        | Object::String(_) => true,
-    }
-}
-
-/// Whether `value` holds no reference and, a stream, has its data in memory or the file and no
-/// filter, so that reading it takes alike wherever it is read and holds nothing beside its data
-/// (7.3.8, 7.3.10).
-pub(super) fn plain(value: &Object) -> bool {
-    let filtered = match *value {
-        Object::Stream(ref entries, ref data) => {
-            matches!(*data, Data::Produced(_))
-                || entries
-                    .iter()
-                    .any(|pair| pair.0 == b"Filter" && !matches!(pair.1, Object::Null))
-        }
-        Object::Array(_)
-        | Object::Boolean(_)
-        | Object::Dictionary(_)
-        | Object::Integer(_)
-        | Object::Name(_)
-        | Object::Null
-        | Object::Real(_)
-        | Object::Reference(_)
-        | Object::String(_) => false,
-    };
-    !filtered && unreferring(value)
-}
-
-/// Whether `one` and `other` are a stream of the same data and alike entries.
-pub(super) fn same(one: &Object, other: &Object) -> bool {
-    let (
-        &Object::Stream(ref first, Data::Bytes(ref data)),
-        &Object::Stream(ref second, Data::Bytes(ref again)),
-    ) = (one, other)
-    else {
-        return false;
-    };
-    let text = |entries: &Dictionary| {
-        let mut made = String::new();
-        Object::Dictionary(entries.clone()).syntax(&mut made);
-        made
-    };
-    Arc::ptr_eq(data, again) && text(first) == text(second)
-}
-
-/// `made` as the renderer reads it in `job`.
-pub(super) fn read(job: &Job<'_>, made: &Object) -> Result<Rc<Function>, PdfError> {
-    Function::read(job, &data::made(job, made.clone(), None)?)
 }

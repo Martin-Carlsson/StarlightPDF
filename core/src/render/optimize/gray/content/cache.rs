@@ -33,12 +33,80 @@ use crate::writer::size;
 /// its key and value in tree nodes partly full, or of resources it keeps.
 const ENTRY: u64 = 192;
 
-/// The most bytes [`Recalled`] keeps of entries, or of resources, beside one larger alone: 1 MiB.
-const RECALLED: u64 = 0x10_0000;
-
 /// The most bytes [`Recalled`] keeps of the greys of spaces, beside the decoded limit as the
 /// caches are, past which it lets them all go.
 const GREYS: u64 = 0x1_0000;
+
+/// The most bytes [`Recalled`] keeps of entries, or of resources, beside one larger alone: 1 MiB.
+const RECALLED: u64 = 0x10_0000;
+
+/// What holds what a key of [`Kept`] points to, what a rewrite read again, none where it could
+/// not, and the bytes it holds.
+type Again<T, U> = (T, Option<Rc<U>>, u64);
+
+/// The greys of spaces by the digest of what they depend on, and the bytes they are charged.
+type GreySpaces = (BTreeMap<[u8; 32], Option<Object>>, u64);
+
+/// What [`Recalled`] keeps, by what uses hold tell: at most [`RECALLED`] bytes beside one entry
+/// larger alone.
+#[derive(Default)]
+struct Kept {
+    /// The entry larger alone.
+    large: Option<Box<Shelf>>,
+    /// The others.
+    small: Shelf,
+}
+
+impl Kept {
+    /// The bytes its entries hold.
+    fn bytes(&self) -> u64 {
+        let large = self.large.as_ref().map_or(0, |shelf| shelf.bytes);
+        self.small.bytes.saturating_add(large)
+    }
+
+    /// Its entries.
+    fn count(&self) -> usize {
+        let large = self.large.as_deref().map_or(0, Shelf::count);
+        self.small.count().saturating_add(large)
+    }
+
+    /// What `get` finds on its shelves.
+    fn find<T, F>(&self, get: F) -> Option<T>
+    where
+        F: Fn(&Shelf) -> Option<T>,
+    {
+        get(&self.small).or_else(|| self.large.as_deref().and_then(get))
+    }
+
+    /// Lets go of the entries nothing else holds.
+    fn release(&mut self) {
+        self.small.release();
+        if let Some(ref mut found) = self.large {
+            found.release();
+        }
+    }
+
+    /// Keeps what `other` keeps but it: a larger entry alone in place of the one before, the
+    /// others in place of its own where they would pass [`RECALLED`] bytes; what is held elsewhere
+    /// stays.
+    fn take_in(&mut self, other: Self) {
+        if let Some(found) = other.large {
+            let larger = self.large.get_or_insert_default();
+            larger.release();
+            larger.take_in(*found);
+        }
+        if self.small.bytes.saturating_add(other.small.bytes) > RECALLED {
+            self.small.release();
+        }
+        self.small.take_in(other.small);
+    }
+}
+
+impl Clear for Kept {
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
 
 /// What a rewrite reads again of what uses hold: what [`Recalled`] keeps, else what it reads,
 /// kept as its job's caches keep what they read, and the scopes of resources it reads (7.8.3,
@@ -57,102 +125,6 @@ pub(super) struct Recall<'job> {
     recalled: &'job Recalled,
     /// Resources read, by where they are, with what they read as they are used.
     scopes: RefCell<BTreeMap<Spot, (Source, Rc<Scope>)>>,
-}
-
-/// What the rewrites of a save read again of what uses hold, kept from one to the next as the
-/// renderer's caches keep what they read, counted once as what the save's changes hold from the
-/// end of the job that read it: a job counts only what it reads (7.8.3, 8.6.8, 9.6.4).
-pub(in crate::render::optimize::gray) struct Recalled {
-    /// The bytes it counts as what the save's changes hold.
-    counted: Cell<u64>,
-    /// The greys of spaces by the digest of what they depend on, and the bytes they are charged.
-    greys: RefCell<GreySpaces>,
-    /// What is kept of what uses hold.
-    kept: RefCell<Kept>,
-    /// Resources read lately, the last last, and their scopes (7.8.3).
-    recent: RefCell<Vec<Recent>>,
-    /// The caches of colour spaces (8.6).
-    spaces: Rc<Spaces>,
-}
-
-/// The greys of spaces by the digest of what they depend on, and the bytes they are charged.
-type GreySpaces = (BTreeMap<[u8; 32], Option<Object>>, u64);
-
-/// Resources [`Recalled`] keeps.
-struct Recent {
-    /// Their bytes.
-    bytes: u64,
-    /// They.
-    resources: Rc<Object>,
-    /// Their scope, once read.
-    scope: Option<Scoped>,
-    /// Where they are.
-    source: Source,
-}
-
-/// The scope of resources [`Recalled`] keeps.
-struct Scoped {
-    /// The bytes it holds, as far as counted.
-    bytes: u64,
-    /// Its [`Scope::chained`] counted.
-    chained: bool,
-    /// Its parts counted: its categories, in [`Category`]'s order, then its resources.
-    counted: [bool; 8],
-    /// It.
-    scope: Rc<Scope>,
-}
-
-/// What [`Recalled`] keeps, by what uses hold tell: at most [`RECALLED`] bytes beside one entry
-/// larger alone.
-#[derive(Default)]
-struct Kept {
-    /// The entry larger alone.
-    large: Option<Box<Shelf>>,
-    /// The others.
-    small: Shelf,
-}
-
-/// Entries of [`Kept`], each holding what its key points to.
-#[derive(Default)]
-struct Shelf {
-    /// The bytes they hold.
-    bytes: u64,
-    /// Type 3 fonts.
-    fonts: BTreeMap<Typeface, Again<Rc<Part<Typed>>, Font>>,
-    /// Spaces, by where and what chose them.
-    spaces: BTreeMap<(Spot, By), Again<Source, Space>>,
-}
-
-/// Where resources are, as [`Kept`] and [`Recall`] tell them apart: in a Type 3 font by what
-/// tells it, else by what the walk read them from.
-#[derive(Eq, Ord, PartialEq, PartialOrd)]
-enum Spot {
-    /// In a Type 3 font.
-    Font(Box<Typeface>),
-    /// An object, by number and generation.
-    Is(u32, u16),
-    /// None.
-    None,
-    /// An object's own, by its number and generation.
-    Own(u32, u16),
-    /// Those of a page.
-    Page(*const Inheritance),
-}
-
-/// What holds what a key of [`Kept`] points to, what a rewrite read again, none where it could
-/// not, and the bytes it holds.
-type Again<T, U> = (T, Option<Rc<U>>, u64);
-
-/// A Type 3 font as [`Kept`] tells it: by its number, else by the name `Tf` or the `ExtGState`
-/// that set it gave, where (8.4.5, 9.3.1, 9.6.4).
-#[derive(Eq, Ord, PartialEq, PartialOrd)]
-enum Typeface {
-    /// By the name, there.
-    Named(Vec<u8>, Spot),
-    /// By its number.
-    Number(u32),
-    /// As the `ExtGState` of the name, there, sets it.
-    Stated(Vec<u8>, Spot),
 }
 
 impl<'job> Recall<'job> {
@@ -417,10 +389,29 @@ impl<'job> Recall<'job> {
     }
 }
 
-impl Clear for Kept {
-    fn clear(&mut self) {
-        *self = Self::default();
+impl Drop for Recall<'_> {
+    fn drop(&mut self) {
+        // Kept for the rewrites after.
+        if let Ok(mut kept) = self.recalled.kept.try_borrow_mut() {
+            kept.take_in(mem::take(&mut *self.kept.entries_mut()));
+        }
     }
+}
+
+/// What the rewrites of a save read again of what uses hold, kept from one to the next as the
+/// renderer's caches keep what they read, counted once as what the save's changes hold from the
+/// end of the job that read it: a job counts only what it reads (7.8.3, 8.6.8, 9.6.4).
+pub(in crate::render::optimize::gray) struct Recalled {
+    /// The bytes it counts as what the save's changes hold.
+    counted: Cell<u64>,
+    /// The greys of spaces by the digest of what they depend on, and the bytes they are charged.
+    greys: RefCell<GreySpaces>,
+    /// What is kept of what uses hold.
+    kept: RefCell<Kept>,
+    /// Resources read lately, the last last, and their scopes (7.8.3).
+    recent: RefCell<Vec<Recent>>,
+    /// The caches of colour spaces (8.6).
+    spaces: Rc<Spaces>,
 }
 
 impl Recalled {
@@ -744,6 +735,18 @@ impl Yield for Recalled {
     }
 }
 
+/// Resources [`Recalled`] keeps.
+struct Recent {
+    /// Their bytes.
+    bytes: u64,
+    /// They.
+    resources: Rc<Object>,
+    /// Their scope, once read.
+    scope: Option<Scoped>,
+    /// Where they are.
+    source: Source,
+}
+
 impl Recent {
     /// The bytes it holds, as far as counted.
     fn bytes(&self) -> u64 {
@@ -766,49 +769,27 @@ impl Recent {
     }
 }
 
-impl Kept {
-    /// The bytes its entries hold.
-    fn bytes(&self) -> u64 {
-        let large = self.large.as_ref().map_or(0, |shelf| shelf.bytes);
-        self.small.bytes.saturating_add(large)
-    }
+/// The scope of resources [`Recalled`] keeps.
+struct Scoped {
+    /// The bytes it holds, as far as counted.
+    bytes: u64,
+    /// Its [`Scope::chained`] counted.
+    chained: bool,
+    /// Its parts counted: its categories, in [`Category`]'s order, then its resources.
+    counted: [bool; 8],
+    /// It.
+    scope: Rc<Scope>,
+}
 
-    /// Its entries.
-    fn count(&self) -> usize {
-        let large = self.large.as_deref().map_or(0, Shelf::count);
-        self.small.count().saturating_add(large)
-    }
-
-    /// What `get` finds on its shelves.
-    fn find<T, F>(&self, get: F) -> Option<T>
-    where
-        F: Fn(&Shelf) -> Option<T>,
-    {
-        get(&self.small).or_else(|| self.large.as_deref().and_then(get))
-    }
-
-    /// Lets go of the entries nothing else holds.
-    fn release(&mut self) {
-        self.small.release();
-        if let Some(ref mut found) = self.large {
-            found.release();
-        }
-    }
-
-    /// Keeps what `other` keeps but it: a larger entry alone in place of the one before, the
-    /// others in place of its own where they would pass [`RECALLED`] bytes; what is held elsewhere
-    /// stays.
-    fn take_in(&mut self, other: Self) {
-        if let Some(found) = other.large {
-            let larger = self.large.get_or_insert_default();
-            larger.release();
-            larger.take_in(*found);
-        }
-        if self.small.bytes.saturating_add(other.small.bytes) > RECALLED {
-            self.small.release();
-        }
-        self.small.take_in(other.small);
-    }
+/// Entries of [`Kept`], each holding what its key points to.
+#[derive(Default)]
+struct Shelf {
+    /// The bytes they hold.
+    bytes: u64,
+    /// Type 3 fonts.
+    fonts: BTreeMap<Typeface, Again<Rc<Part<Typed>>, Font>>,
+    /// Spaces, by where and what chose them.
+    spaces: BTreeMap<(Spot, By), Again<Source, Space>>,
 }
 
 impl Shelf {
@@ -852,6 +833,22 @@ impl Shelf {
     }
 }
 
+/// Where resources are, as [`Kept`] and [`Recall`] tell them apart: in a Type 3 font by what
+/// tells it, else by what the walk read them from.
+#[derive(Eq, Ord, PartialEq, PartialOrd)]
+enum Spot {
+    /// In a Type 3 font.
+    Font(Box<Typeface>),
+    /// An object, by number and generation.
+    Is(u32, u16),
+    /// None.
+    None,
+    /// An object's own, by its number and generation.
+    Own(u32, u16),
+    /// Those of a page.
+    Page(*const Inheritance),
+}
+
 impl Spot {
     /// The bytes it holds beside itself.
     fn bytes(&self) -> u64 {
@@ -862,6 +859,18 @@ impl Spot {
     }
 }
 
+/// A Type 3 font as [`Kept`] tells it: by its number, else by the name `Tf` or the `ExtGState`
+/// that set it gave, where (8.4.5, 9.3.1, 9.6.4).
+#[derive(Eq, Ord, PartialEq, PartialOrd)]
+enum Typeface {
+    /// By the name, there.
+    Named(Vec<u8>, Spot),
+    /// By its number.
+    Number(u32),
+    /// As the `ExtGState` of the name, there, sets it.
+    Stated(Vec<u8>, Spot),
+}
+
 impl Typeface {
     /// The bytes it holds beside itself.
     fn bytes(&self) -> u64 {
@@ -870,15 +879,6 @@ impl Typeface {
                 size(name.len()).saturating_add(spot.bytes())
             }
             Self::Number(_) => 0,
-        }
-    }
-}
-
-impl Drop for Recall<'_> {
-    fn drop(&mut self) {
-        // Kept for the rewrites after.
-        if let Ok(mut kept) = self.recalled.kept.try_borrow_mut() {
-            kept.take_in(mem::take(&mut *self.kept.entries_mut()));
         }
     }
 }

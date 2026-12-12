@@ -47,6 +47,40 @@ impl Fit {
     }
 }
 
+/// The input at `step` of `pieces` over `domain`.
+pub(super) fn at([low, high]: [Fixed; 2], step: u64, pieces: u64) -> Fixed {
+    let span = i128::from(high.bits()).saturating_sub(i128::from(low.bits()));
+    let part = quotient(span.saturating_mul(i128::from(step)), i128::from(pieces)).unwrap_or(0);
+    Fixed::from_bits(saturated(i128::from(low.bits()).saturating_add(part)))
+}
+
+/// The grey `index` of `pieces` of the way along `rising`, greys at even points, mixed linearly
+/// between the two nearest.
+fn between(rising: &[u16], index: i64, pieces: i64) -> u16 {
+    let last = i64::try_from(rising.len().saturating_sub(1)).unwrap_or_default();
+    let way = index.saturating_mul(last);
+    let (whole, part) = (
+        way.checked_div(pieces).unwrap_or_default(),
+        way.checked_rem(pieces).unwrap_or_default(),
+    );
+    let tone = |at: i64| {
+        usize::try_from(at)
+            .ok()
+            .and_then(|found| rising.get(found))
+            .map_or(0, |&found| i128::from(found))
+    };
+    let (first, next) = (tone(whole), tone(whole.saturating_add(1)));
+    let rise = next.saturating_sub(first).saturating_mul(i128::from(part));
+    let found = first.saturating_add(quotient(rise, i128::from(pieces)).unwrap_or(0));
+    u16::try_from(found).unwrap_or_default()
+}
+
+/// A sampled function over `domain` giving `tones` in 8 bits, a ramp's (7.10.2).
+fn eights(domain: Object, tones: &[u16]) -> Object {
+    let size = vec![Object::Integer(RAMP_LAST.saturating_add(1))];
+    sampled(domain, size, tones.iter().copied(), 8)
+}
+
 /// An exponential function over `over` of exponent `power` from grey `tones`' first at its start
 /// to their second at its end; none where the power is not defined at an end. It raises the input
 /// itself, so outside [0 1] `C0` and `C1` are its values at 0 and 1 (7.10.3).
@@ -88,13 +122,6 @@ pub(super) fn exponential(over: [Fixed; 2], tones: [u16; 2], power: Object) -> O
         }
         places = places.saturating_add(1);
     }
-}
-
-/// The input at `step` of `pieces` over `domain`.
-pub(super) fn at([low, high]: [Fixed; 2], step: u64, pieces: u64) -> Fixed {
-    let span = i128::from(high.bits()).saturating_sub(i128::from(low.bits()));
-    let part = quotient(span.saturating_mul(i128::from(step)), i128::from(pieces)).unwrap_or(0);
-    Fixed::from_bits(saturated(i128::from(low.bits()).saturating_add(part)))
 }
 
 /// The fewest samples, 2^k + 1 over `given`, that meet `greys` at the ramp's points, else the
@@ -180,47 +207,29 @@ pub(super) fn fitted(
     Ok(fewer.map(|pair| pair.0).or_else(found))
 }
 
-/// Of `tried`, each with whether alike for each shading sharing its function, the smallest written
-/// as `packing` tells that holds at the renderer's ramp points over `given`, `greys` the greys
-/// there, and, where `shared`, the smallest alike that does: each its bytes and index.
-pub(super) fn smallest(
+/// Whether the function `made` gives the grey of each of `points` at its input within
+/// [`TOLERANCE`].
+pub(super) fn holds<P, const N: usize>(
     (job, checks): (&Job<'_>, Option<&Checks>),
-    (given, greys): ([Fixed; 2], &[u16]),
-    tried: &[(Object, bool)],
-    (packing, shared): (Packing, bool),
-) -> Result<[Option<(u64, usize)>; 2], PdfError> {
-    let mut order: Vec<(u64, usize)> = tried
-        .iter()
-        .enumerate()
-        .map(|(index, found)| (written(&found.0, packing), index))
-        .collect();
-    order.sort_unstable();
-    let (mut best, mut alike) = (None, None);
-    for &(bytes, index) in &order {
-        if best.is_some() && (alike.is_some() || !shared) {
-            break;
-        }
-        let Some(&(ref made, same)) = tried.get(index) else {
-            continue;
-        };
-        if best.is_some() && !same {
-            continue;
-        }
-        // One the room or work left cannot check is not taken.
-        if kept(holds((job, checks), made, points(given, greys)))? == Some(true) {
-            best = best.or(Some((bytes, index)));
-            if same {
-                alike = alike.or(Some((bytes, index)));
-            }
+    made: &Object,
+    points: P,
+) -> Result<bool, PdfError>
+where
+    P: IntoIterator<Item = ([Fixed; N], i64)>,
+{
+    let read = match checks {
+        Some(found) => found.reread(job, made)?,
+        None => read(job, made)?,
+    };
+    let mut outputs = [Fixed::default(); VALUES];
+    for (input, tone) in points {
+        read.evaluate(job, &input, &mut outputs)?;
+        let found = i64::from(outputs.first().copied().unwrap_or_default().unit());
+        if found.saturating_sub(tone).abs() > TOLERANCE {
+            return Ok(false);
         }
     }
-    Ok([best, alike])
-}
-
-/// A sampled function over `domain` giving `tones` in 8 bits, a ramp's (7.10.2).
-fn eights(domain: Object, tones: &[u16]) -> Object {
-    let size = vec![Object::Integer(RAMP_LAST.saturating_add(1))];
-    sampled(domain, size, tones.iter().copied(), 8)
+    Ok(true)
 }
 
 /// Exponential pieces of exponent 1 between `greys`, the greys at the renderer's ramp points over
@@ -346,16 +355,6 @@ pub(super) fn number(value: Fixed, places: u32) -> Object {
     Object::Real(text.trim_end_matches('0').parse().unwrap_or_default())
 }
 
-/// `value` in steps of the last of `places` after the point, rounded.
-fn rounded(value: Fixed, places: u32) -> i128 {
-    let bits = i128::from(value.bits());
-    quotient(
-        bits.saturating_mul(10_i128.saturating_pow(places)),
-        1_i128 << 32_u32,
-    )
-    .unwrap_or(0)
-}
-
 /// The renderer's ramp points over `given` with `greys`, the grey at each, every sixteenth first so
 /// that a miss shows soon (8.7.4.5.3).
 fn points(given: [Fixed; 2], greys: &[u16]) -> impl Iterator<Item = ([Fixed; 1], i64)> + '_ {
@@ -416,48 +415,49 @@ pub(super) fn quantized(tone: u16, bits: u32) -> (u64, i64) {
     )
 }
 
-/// Whether the function `made` gives the grey of each of `points` at its input within
-/// [`TOLERANCE`].
-pub(super) fn holds<P, const N: usize>(
-    (job, checks): (&Job<'_>, Option<&Checks>),
-    made: &Object,
-    points: P,
-) -> Result<bool, PdfError>
-where
-    P: IntoIterator<Item = ([Fixed; N], i64)>,
-{
-    let read = match checks {
-        Some(found) => found.reread(job, made)?,
-        None => read(job, made)?,
-    };
-    let mut outputs = [Fixed::default(); VALUES];
-    for (input, tone) in points {
-        read.evaluate(job, &input, &mut outputs)?;
-        let found = i64::from(outputs.first().copied().unwrap_or_default().unit());
-        if found.saturating_sub(tone).abs() > TOLERANCE {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+/// `value` in steps of the last of `places` after the point, rounded.
+fn rounded(value: Fixed, places: u32) -> i128 {
+    let bits = i128::from(value.bits());
+    quotient(
+        bits.saturating_mul(10_i128.saturating_pow(places)),
+        1_i128 << 32_u32,
+    )
+    .unwrap_or(0)
 }
 
-/// The grey `index` of `pieces` of the way along `rising`, greys at even points, mixed linearly
-/// between the two nearest.
-fn between(rising: &[u16], index: i64, pieces: i64) -> u16 {
-    let last = i64::try_from(rising.len().saturating_sub(1)).unwrap_or_default();
-    let way = index.saturating_mul(last);
-    let (whole, part) = (
-        way.checked_div(pieces).unwrap_or_default(),
-        way.checked_rem(pieces).unwrap_or_default(),
-    );
-    let tone = |at: i64| {
-        usize::try_from(at)
-            .ok()
-            .and_then(|found| rising.get(found))
-            .map_or(0, |&found| i128::from(found))
-    };
-    let (first, next) = (tone(whole), tone(whole.saturating_add(1)));
-    let rise = next.saturating_sub(first).saturating_mul(i128::from(part));
-    let found = first.saturating_add(quotient(rise, i128::from(pieces)).unwrap_or(0));
-    u16::try_from(found).unwrap_or_default()
+/// Of `tried`, each with whether alike for each shading sharing its function, the smallest written
+/// as `packing` tells that holds at the renderer's ramp points over `given`, `greys` the greys
+/// there, and, where `shared`, the smallest alike that does: each its bytes and index.
+pub(super) fn smallest(
+    (job, checks): (&Job<'_>, Option<&Checks>),
+    (given, greys): ([Fixed; 2], &[u16]),
+    tried: &[(Object, bool)],
+    (packing, shared): (Packing, bool),
+) -> Result<[Option<(u64, usize)>; 2], PdfError> {
+    let mut order: Vec<(u64, usize)> = tried
+        .iter()
+        .enumerate()
+        .map(|(index, found)| (written(&found.0, packing), index))
+        .collect();
+    order.sort_unstable();
+    let (mut best, mut alike) = (None, None);
+    for &(bytes, index) in &order {
+        if best.is_some() && (alike.is_some() || !shared) {
+            break;
+        }
+        let Some(&(ref made, same)) = tried.get(index) else {
+            continue;
+        };
+        if best.is_some() && !same {
+            continue;
+        }
+        // One the room or work left cannot check is not taken.
+        if kept(holds((job, checks), made, points(given, greys)))? == Some(true) {
+            best = best.or(Some((bytes, index)));
+            if same {
+                alike = alike.or(Some((bytes, index)));
+            }
+        }
+    }
+    Ok([best, alike])
 }

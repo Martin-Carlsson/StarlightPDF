@@ -19,6 +19,34 @@ use crate::{ErrorCode, PdfError};
 /// length with the function.
 type Lined = (Object, Way, u64, bool, [[u32; 2]; 2], u64);
 
+/// Whether the greys [`ramped`] reads of `made` along `line`, held in `held`, are not
+/// [`straight`]; as `ramps` tells where the last check read alike, which it then tells of this
+/// one.
+fn bent(
+    made: &Mesh<'_>,
+    line: &([i64; VALUES], [i64; VALUES], usize),
+    (held, ramps): (&mut Option<Vec<u16>>, &Checked),
+) -> Result<bool, PdfError> {
+    let key = match made.drawn(|job, _space| made.keyed(job, *line)) {
+        Err(error) if error.code() == ErrorCode::LimitExceeded => None,
+        other => readable(other)?,
+    };
+    if let (Some(found), Some((last, bends))) = (key, ramps.get())
+        && found == last
+    {
+        return Ok(bends);
+    }
+    *held = ramped(made, line)?;
+    let Some(ref greys) = *held else {
+        return Ok(false);
+    };
+    let bends = !straight(greys);
+    if let Some(found) = key {
+        ramps.set(Some((found, bends)));
+    }
+    Ok(bends)
+}
+
 /// [`settled`] of `made`, written by `run`; past the work `checks` has left to convert, settled as
 /// the greys [`Mesh::anchors`] tell, which it then writes only where converting its own colours
 /// takes, or at the grid's work for each would take, more than the work `tries` has left, or a
@@ -74,6 +102,76 @@ pub(super) fn chosen(
         packed(run, made)?
     };
     Ok(length.map(|bytes| (None, bytes)))
+}
+
+/// `survey` of `made`, or where they hold better so, as then [`Mesh::cuts`] or [`Mesh::halving`]
+/// tell, the survey of its triangles cut where their greys bend, or of its patches split in halves
+/// only, along u or else v, where none shares an edge along one as one along the other, or of one
+/// that may fold, its colours as [`Mesh::projection`] moves them, within the work `checks` has
+/// left (8.7.4.5.5, 8.7.4.5.7).
+fn refined(
+    run: &Rewrite<'_>,
+    made: &mut Mesh<'_>,
+    survey: Survey,
+    checks: &Checks,
+) -> Result<Survey, PdfError> {
+    let again = |mesh: &Mesh<'_>| {
+        let found = surveyed(run, mesh, checks)?;
+        Ok(found.filter(|got| got.missed && got.stop.is_none()))
+    };
+    if !survey.off {
+        return Ok(survey);
+    }
+    if made.layout.kind < 6 {
+        // Cut where a split misses by more than two steps, or where at its checks it misses
+        // nowhere, as bends may lie between them.
+        if survey.missed && survey.stop != Some(Stop::Astray) {
+            return Ok(survey);
+        }
+        made.cuts = match made.drawn(|job, space| made.cut(job, space, (&survey, checks))) {
+            Err(error) if error.code() == ErrorCode::LimitExceeded => Vec::new(),
+            other => readable(other)?.unwrap_or_default(),
+        };
+        if !made.cuts.is_empty()
+            && let Some(found) = again(made)?
+        {
+            return Ok(found);
+        }
+        made.cuts.clear();
+    } else if survey.missed {
+        if survey.folded {
+            // One that may fold, of a grey one place along a line carries, stays whole; else it
+            // splits in quarters.
+            made.projection = match made.drawn(|job, _space| made.projected(job)) {
+                Err(error) if error.code() == ErrorCode::LimitExceeded => None,
+                other => readable(other)?.flatten(),
+            };
+            if made.projection.is_some() {
+                let found = match made.drawn(|job, space| made.surveyed(job, space, checks)) {
+                    Err(error) if error.code() == ErrorCode::LimitExceeded => None,
+                    other => readable(strictly(run.objects, other)?)?,
+                };
+                if let Some(lined) = found.filter(|on| !on.off && on.stop != Some(Stop::Past)) {
+                    return Ok(lined);
+                }
+            }
+            made.projection = None;
+        } else if survey.shared & 0b1010 == 0 {
+            // None shares an edge along u of the one before as one along v, nor the reverse.
+            for axis in 0..2 {
+                made.halving = Some(axis);
+                if let Some(found) = again(made)? {
+                    return Ok(found);
+                }
+            }
+            made.halving = None;
+        } else {
+            // Its patches split in quarters, as each edge splits as its neighbour's does.
+        }
+    } else {
+        // Its greys mixed meet.
+    }
+    Ok(survey)
 }
 
 /// Chooses how `made`, written by `run`, writes its colours, of `initial`, as [`Way`] tells,
@@ -154,89 +252,6 @@ fn settled(
     Ok(packed(run, made)?.map(|length| (None, length)))
 }
 
-/// `survey` of `made`, or where they hold better so, as then [`Mesh::cuts`] or [`Mesh::halving`]
-/// tell, the survey of its triangles cut where their greys bend, or of its patches split in halves
-/// only, along u or else v, where none shares an edge along one as one along the other, or of one
-/// that may fold, its colours as [`Mesh::projection`] moves them, within the work `checks` has
-/// left (8.7.4.5.5, 8.7.4.5.7).
-fn refined(
-    run: &Rewrite<'_>,
-    made: &mut Mesh<'_>,
-    survey: Survey,
-    checks: &Checks,
-) -> Result<Survey, PdfError> {
-    let again = |mesh: &Mesh<'_>| {
-        let found = surveyed(run, mesh, checks)?;
-        Ok(found.filter(|got| got.missed && got.stop.is_none()))
-    };
-    if !survey.off {
-        return Ok(survey);
-    }
-    if made.layout.kind < 6 {
-        // Cut where a split misses by more than two steps, or where at its checks it misses
-        // nowhere, as bends may lie between them.
-        if survey.missed && survey.stop != Some(Stop::Astray) {
-            return Ok(survey);
-        }
-        made.cuts = match made.drawn(|job, space| made.cut(job, space, (&survey, checks))) {
-            Err(error) if error.code() == ErrorCode::LimitExceeded => Vec::new(),
-            other => readable(other)?.unwrap_or_default(),
-        };
-        if !made.cuts.is_empty()
-            && let Some(found) = again(made)?
-        {
-            return Ok(found);
-        }
-        made.cuts.clear();
-    } else if survey.missed {
-        if survey.folded {
-            // One that may fold, of a grey one place along a line carries, stays whole; else it
-            // splits in quarters.
-            made.projection = match made.drawn(|job, _space| made.projected(job)) {
-                Err(error) if error.code() == ErrorCode::LimitExceeded => None,
-                other => readable(other)?.flatten(),
-            };
-            if made.projection.is_some() {
-                let found = match made.drawn(|job, space| made.surveyed(job, space, checks)) {
-                    Err(error) if error.code() == ErrorCode::LimitExceeded => None,
-                    other => readable(strictly(run.objects, other)?)?,
-                };
-                if let Some(lined) = found.filter(|on| !on.off && on.stop != Some(Stop::Past)) {
-                    return Ok(lined);
-                }
-            }
-            made.projection = None;
-        } else if survey.shared & 0b1010 == 0 {
-            // None shares an edge along u of the one before as one along v, nor the reverse.
-            for axis in 0..2 {
-                made.halving = Some(axis);
-                if let Some(found) = again(made)? {
-                    return Ok(found);
-                }
-            }
-            made.halving = None;
-        } else {
-            // Its patches split in quarters, as each edge splits as its neighbour's does.
-        }
-    } else {
-        // Its greys mixed meet.
-    }
-    Ok(survey)
-}
-
-/// What [`Mesh::surveyed`] tells of `made` within the work `checks` has left; the default past a
-/// job's work; none where it cannot be read.
-fn surveyed(
-    run: &Rewrite<'_>,
-    made: &Mesh<'_>,
-    checks: &Checks,
-) -> Result<Option<Survey>, PdfError> {
-    match made.drawn(|job, space| made.surveyed(job, space, checks)) {
-        Err(error) if error.code() == ErrorCode::LimitExceeded => Ok(Some(Survey::default())),
-        other => readable(strictly(run.objects, other)?),
-    }
-}
-
 /// Splits each of the `count` parts of `made`, its triangles cut as [`Mesh::cuts`] tell, `depth`
 /// times, or fewer, down to `least`, the most within [`POINTS`](super::POINTS) whose data, plain,
 /// is within the work of a job and `limit`: its length as `run` writes it, as
@@ -267,30 +282,15 @@ fn split(
     Ok(None)
 }
 
-/// Whether the greys [`ramped`] reads of `made` along `line`, held in `held`, are not
-/// [`straight`]; as `ramps` tells where the last check read alike, which it then tells of this
-/// one.
-fn bent(
+/// What [`Mesh::surveyed`] tells of `made` within the work `checks` has left; the default past a
+/// job's work; none where it cannot be read.
+fn surveyed(
+    run: &Rewrite<'_>,
     made: &Mesh<'_>,
-    line: &([i64; VALUES], [i64; VALUES], usize),
-    (held, ramps): (&mut Option<Vec<u16>>, &Checked),
-) -> Result<bool, PdfError> {
-    let key = match made.drawn(|job, _space| made.keyed(job, *line)) {
-        Err(error) if error.code() == ErrorCode::LimitExceeded => None,
-        other => readable(other)?,
-    };
-    if let (Some(found), Some((last, bends))) = (key, ramps.get())
-        && found == last
-    {
-        return Ok(bends);
+    checks: &Checks,
+) -> Result<Option<Survey>, PdfError> {
+    match made.drawn(|job, space| made.surveyed(job, space, checks)) {
+        Err(error) if error.code() == ErrorCode::LimitExceeded => Ok(Some(Survey::default())),
+        other => readable(strictly(run.objects, other)?),
     }
-    *held = ramped(made, line)?;
-    let Some(ref greys) = *held else {
-        return Ok(false);
-    };
-    let bends = !straight(greys);
-    if let Some(found) = key {
-        ramps.set(Some((found, bends)));
-    }
-    Ok(bends)
 }

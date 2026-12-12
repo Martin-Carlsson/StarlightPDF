@@ -20,19 +20,22 @@ use crate::render::shading::{RAMP_LAST, fits};
 use crate::writer::size;
 use crate::{ErrorCode, PdfError};
 
-/// The most samples a grid of a function of two inputs takes.
-pub(super) const GRID: u64 = 0x8_0000;
-
 /// The pieces along each side of the grid a cheap program of two inputs in `DeviceCMYK`, which may
 /// fail, is sampled from and checked on.
 const CHECKS: u32 = 64;
 
-/// Along each side of a grid, how far mixing it misses one twice as fine there past [`TOLERANCE`],
-/// summed, and that grid.
-type Sides = [Option<(u64, Vec<u16>)>; 2];
+/// The most samples a grid of a function of two inputs takes.
+pub(super) const GRID: u64 = 0x8_0000;
 
 /// A grid of greys half as fine as another along a side, and that side.
 type Halved<'grid> = (&'grid [u16], usize);
+
+/// A grid over a domain: that domain, its pieces along each side and the domain as written.
+type Lattice = ([[Fixed; 2]; 2], [u32; 2], Object);
+
+/// Along each side of a grid, how far mixing it misses one twice as fine there past [`TOLERANCE`],
+/// summed, and that grid.
+type Sides = [Option<(u64, Vec<u16>)>; 2];
 
 /// A grid of greys kept for the next step, as [`Halved`] tells it, where one is.
 type Spare = Option<(Vec<u16>, usize)>;
@@ -40,8 +43,142 @@ type Spare = Option<(Vec<u16>, usize)>;
 /// A grid of greys: its pieces along each side, and its greys row by row.
 type Tones = ([u32; 2], Vec<u16>);
 
-/// A grid over a domain: that domain, its pieces along each side and the domain as written.
-type Lattice = ([[Fixed; 2]; 2], [u32; 2], Object);
+/// `pieces` with side `axis` twice as many.
+fn doubled(pieces: [u32; 2], axis: usize) -> [u32; 2] {
+    let mut more = pieces;
+    if let Some(side) = more.get_mut(axis) {
+        *side = side.saturating_mul(2);
+    }
+    more
+}
+
+/// How far `coarse`, a grid of `pieces` along each side, mixed between its samples along side
+/// `axis`, misses the samples of `fine`, twice as fine along it, past [`TOLERANCE`], summed (7.10.2).
+fn excess(coarse: &[u16], fine: &[u16], pieces: [u32; 2], axis: usize) -> u64 {
+    let columns = pieces.first().map_or(usize::MAX, |&side| {
+        usize::try_from(side)
+            .unwrap_or(usize::MAX)
+            .saturating_add(1)
+    });
+    // A row of `coarse`, empty past its end.
+    let line = |row: usize| -> &[u16] {
+        coarse
+            .get(row.saturating_mul(columns)..)
+            .unwrap_or_default()
+    };
+    let get = |samples: &[u16], column: usize| {
+        i64::from(samples.get(column).copied().unwrap_or_default())
+    };
+    let across = axis == 0;
+    let width = if across {
+        columns.saturating_mul(2).saturating_sub(1)
+    } else {
+        columns
+    };
+    let mut sum = 0_u64;
+    for (row, tones) in fine.chunks(width.max(1)).enumerate() {
+        let (upper, lower) = if across {
+            (line(row), line(row))
+        } else {
+            (line(row >> 1_u32), line(row.div_ceil(2)))
+        };
+        for (column, &tone) in tones.iter().enumerate() {
+            let [first, second] = if across {
+                [get(upper, column >> 1_u32), get(lower, column.div_ceil(2))]
+            } else {
+                [get(upper, column), get(lower, column)]
+            };
+            let mixed = first.saturating_add(second).saturating_add(1) >> 1_u32;
+            let off = i64::from(tone).saturating_sub(mixed).abs();
+            sum = sum.saturating_add(u64::try_from(off.saturating_sub(TOLERANCE)).unwrap_or(0));
+        }
+    }
+    sum
+}
+
+/// The greys in `space` with `intent` of `source`, a sampled function of one input mixing its
+/// samples linearly, at its samples and evenly between them, each piece in 2^k, k from 0, as many
+/// as a ramp's at most: for each k, samples over its own `Domain` and `Encode` in 16 bits, and in
+/// the fewest bits that meet the greys within [`TOLERANCE`] where fewer; none for another function
+/// (7.10.2).
+pub(super) fn grid(
+    job: &Job<'_>,
+    source: &Resolved,
+    (space, intent): (&Space, Intent),
+) -> Result<Option<Vec<Object>>, PdfError> {
+    let owner = source.value();
+    let Some(linear) = linear(job, owner)? else {
+        return Ok(None);
+    };
+    let Object::Stream(ref listed, ref stored) = *owner else {
+        return Ok(None);
+    };
+    if !linear || data::numbers::<2>(job, owner, b"Domain")?.is_none() {
+        return Ok(None);
+    }
+    let &[size] = function::numbers(job, owner, b"Size")?.as_slice() else {
+        return Ok(None);
+    };
+    let count = size.floor();
+    if !(2..=RAMP_LAST.saturating_add(1)).contains(&count) {
+        return Ok(None);
+    }
+    let last = count.saturating_sub(1);
+    // Each piece in 2^most, within a ramp's points.
+    let most = RAMP_LAST.checked_div(last).map_or(0, |parts| parts.ilog2());
+    let pieces = u64::try_from(last).unwrap_or_default() << most;
+    // Read between its samples themselves: its `Domain` that of its samples, its `Encode`
+    // dropped (7.10.2).
+    let mut own: Dictionary = listed
+        .iter()
+        .filter(|pair| !matches!(pair.0.as_slice(), b"Domain" | b"Encode"))
+        .cloned()
+        .collect();
+    own.push((
+        b"Domain".to_vec(),
+        Object::Array(vec![Object::Integer(0), Object::Integer(last)]),
+    ));
+    let copy = data::made(job, Object::Stream(own, stored.clone()), None);
+    // One the room left cannot read is not taken.
+    let Some(samples) = kept(copy.and_then(|found| Function::read(job, &found)))? else {
+        return Ok(None);
+    };
+    let span = [Fixed::default(), Fixed::from_i64(last)];
+    let mut finest = Vec::new();
+    for step in 0..=pieces {
+        let input = at(span, step, pieces);
+        finest.push(tone(job, (&samples, space, intent), &[input])?);
+    }
+    let domain = data::entry(job, owner, b"Domain")?.value().clone();
+    let encode = data::numbers::<2>(job, owner, b"Encode")?;
+    let mut made = Vec::new();
+    for power in 0..=most {
+        let apart = 1_usize << most.saturating_sub(power);
+        let tones: Vec<u16> = finest.iter().step_by(apart).copied().collect();
+        let sides = vec![Object::Integer((last << power).saturating_add(1))];
+        let fewest = [1, 2, 4, 8].into_iter().find(|&bits| {
+            tones
+                .iter()
+                .all(|&tone| quantized(tone, bits).1 <= TOLERANCE)
+        });
+        for bits in fewest.into_iter().chain([16]) {
+            let mut found = sampled(domain.clone(), sides.clone(), tones.iter().copied(), bits);
+            if let Object::Stream(ref mut entries, _) = found
+                && let Some(ends) = encode
+            {
+                let scaled = ends.map(|end| {
+                    number(
+                        Fixed::from_bits(end.bits().saturating_mul(1 << power)),
+                        PLACES,
+                    )
+                });
+                entries.push((b"Encode".to_vec(), Object::Array(scaled.to_vec())));
+            }
+            made.push(found);
+        }
+    }
+    Ok(Some(made))
+}
 
 /// The grey of `function` in `space` with `intent` for the type 1 shading `owner`: a program where
 /// `greying` makes one in `DeviceRGB`, or in `DeviceCMYK` where [`total`](super::shade::total)
@@ -150,34 +287,6 @@ pub(super) fn gridded(
     }))
 }
 
-/// Whether `made`, a function of two inputs, gives each of the greys of a grid, as [`Tones`] tells,
-/// over `domain`, within [`TOLERANCE`].
-fn matched(
-    (job, checks): (&Job<'_>, &Checks),
-    made: &Object,
-    [across, down]: [[Fixed; 2]; 2],
-    &(pieces, ref tones): &Tones,
-) -> Result<bool, PdfError> {
-    let [columns, rows] = pieces.map(u64::from);
-    let inputs = (0..=rows).flat_map(|row| {
-        (0..=columns).map(move |column| [at(across, column, columns), at(down, row, rows)])
-    });
-    holds(
-        (job, Some(checks)),
-        made,
-        inputs.zip(tones.iter().map(|&tone| i64::from(tone))),
-    )
-}
-
-/// `pieces` with side `axis` twice as many.
-fn doubled(pieces: [u32; 2], axis: usize) -> [u32; 2] {
-    let mut more = pieces;
-    if let Some(side) = more.get_mut(axis) {
-        *side = side.saturating_mul(2);
-    }
-    more
-}
-
 /// The grid of `source`, a sampled function of two inputs mixing its samples linearly over its own
 /// `Domain`: that `Domain`, its pieces along each side and its `Domain` as given; none for another
 /// function (7.10.2).
@@ -210,6 +319,38 @@ fn lattice(job: &Job<'_>, source: &Resolved) -> Result<Option<Lattice>, PdfError
         [across, down],
         given,
     )))
+}
+
+/// Whether the sampled function `owner` mixes its samples linearly; none for another function
+/// (7.10.2).
+fn linear(job: &Job<'_>, owner: &Object) -> Result<Option<bool>, PdfError> {
+    if !typed(job, owner, 0)? {
+        return Ok(None);
+    }
+    let order = data::entry(job, owner, b"Order")?;
+    Ok(Some(matches!(
+        *order.value(),
+        Object::Integer(1) | Object::Null
+    )))
+}
+
+/// Whether `made`, a function of two inputs, gives each of the greys of a grid, as [`Tones`] tells,
+/// over `domain`, within [`TOLERANCE`].
+fn matched(
+    (job, checks): (&Job<'_>, &Checks),
+    made: &Object,
+    [across, down]: [[Fixed; 2]; 2],
+    &(pieces, ref tones): &Tones,
+) -> Result<bool, PdfError> {
+    let [columns, rows] = pieces.map(u64::from);
+    let inputs = (0..=rows).flat_map(|row| {
+        (0..=columns).map(move |column| [at(across, column, columns), at(down, row, rows)])
+    });
+    holds(
+        (job, Some(checks)),
+        made,
+        inputs.zip(tones.iter().map(|&tone| i64::from(tone))),
+    )
 }
 
 /// Along each side of the grid `coarse` of `pieces` along each over `domain` of the greys of
@@ -253,50 +394,6 @@ fn missed(
         }
     }
     Ok((found, most))
-}
-
-/// How far `coarse`, a grid of `pieces` along each side, mixed between its samples along side
-/// `axis`, misses the samples of `fine`, twice as fine along it, past [`TOLERANCE`], summed (7.10.2).
-fn excess(coarse: &[u16], fine: &[u16], pieces: [u32; 2], axis: usize) -> u64 {
-    let columns = pieces.first().map_or(usize::MAX, |&side| {
-        usize::try_from(side)
-            .unwrap_or(usize::MAX)
-            .saturating_add(1)
-    });
-    // A row of `coarse`, empty past its end.
-    let line = |row: usize| -> &[u16] {
-        coarse
-            .get(row.saturating_mul(columns)..)
-            .unwrap_or_default()
-    };
-    let get = |samples: &[u16], column: usize| {
-        i64::from(samples.get(column).copied().unwrap_or_default())
-    };
-    let across = axis == 0;
-    let width = if across {
-        columns.saturating_mul(2).saturating_sub(1)
-    } else {
-        columns
-    };
-    let mut sum = 0_u64;
-    for (row, tones) in fine.chunks(width.max(1)).enumerate() {
-        let (upper, lower) = if across {
-            (line(row), line(row))
-        } else {
-            (line(row >> 1_u32), line(row.div_ceil(2)))
-        };
-        for (column, &tone) in tones.iter().enumerate() {
-            let [first, second] = if across {
-                [get(upper, column >> 1_u32), get(lower, column.div_ceil(2))]
-            } else {
-                [get(upper, column), get(lower, column)]
-            };
-            let mixed = first.saturating_add(second).saturating_add(1) >> 1_u32;
-            let off = i64::from(tone).saturating_sub(mixed).abs();
-            sum = sum.saturating_add(u64::try_from(off.saturating_sub(TOLERANCE)).unwrap_or(0));
-        }
-    }
-    sum
 }
 
 /// The pieces along each side of a grid over `domain` of the greys of `drawn`, a function of two
@@ -344,19 +441,6 @@ fn refined(
         spare = other.map(|(_, grid)| (grid, axis));
         (pieces, coarse) = (doubled(pieces, axis), fine);
     }
-}
-
-/// Whether the sampled function `owner` mixes its samples linearly; none for another function
-/// (7.10.2).
-fn linear(job: &Job<'_>, owner: &Object) -> Result<Option<bool>, PdfError> {
-    if !typed(job, owner, 0)? {
-        return Ok(None);
-    }
-    let order = data::entry(job, owner, b"Order")?;
-    Ok(Some(matches!(
-        *order.value(),
-        Object::Integer(1) | Object::Null
-    )))
 }
 
 /// The greys of `drawn`, a function of two inputs, its space and intent, on a grid of `pieces`
@@ -437,88 +521,4 @@ fn tones(
     let spent = before.saturating_sub(job.work.get());
     let took = spent.checked_div(read).unwrap_or_default();
     Ok(Some((found, each.max(took))))
-}
-
-/// The greys in `space` with `intent` of `source`, a sampled function of one input mixing its
-/// samples linearly, at its samples and evenly between them, each piece in 2^k, k from 0, as many
-/// as a ramp's at most: for each k, samples over its own `Domain` and `Encode` in 16 bits, and in
-/// the fewest bits that meet the greys within [`TOLERANCE`] where fewer; none for another function
-/// (7.10.2).
-pub(super) fn grid(
-    job: &Job<'_>,
-    source: &Resolved,
-    (space, intent): (&Space, Intent),
-) -> Result<Option<Vec<Object>>, PdfError> {
-    let owner = source.value();
-    let Some(linear) = linear(job, owner)? else {
-        return Ok(None);
-    };
-    let Object::Stream(ref listed, ref stored) = *owner else {
-        return Ok(None);
-    };
-    if !linear || data::numbers::<2>(job, owner, b"Domain")?.is_none() {
-        return Ok(None);
-    }
-    let &[size] = function::numbers(job, owner, b"Size")?.as_slice() else {
-        return Ok(None);
-    };
-    let count = size.floor();
-    if !(2..=RAMP_LAST.saturating_add(1)).contains(&count) {
-        return Ok(None);
-    }
-    let last = count.saturating_sub(1);
-    // Each piece in 2^most, within a ramp's points.
-    let most = RAMP_LAST.checked_div(last).map_or(0, |parts| parts.ilog2());
-    let pieces = u64::try_from(last).unwrap_or_default() << most;
-    // Read between its samples themselves: its `Domain` that of its samples, its `Encode`
-    // dropped (7.10.2).
-    let mut own: Dictionary = listed
-        .iter()
-        .filter(|pair| !matches!(pair.0.as_slice(), b"Domain" | b"Encode"))
-        .cloned()
-        .collect();
-    own.push((
-        b"Domain".to_vec(),
-        Object::Array(vec![Object::Integer(0), Object::Integer(last)]),
-    ));
-    let copy = data::made(job, Object::Stream(own, stored.clone()), None);
-    // One the room left cannot read is not taken.
-    let Some(samples) = kept(copy.and_then(|found| Function::read(job, &found)))? else {
-        return Ok(None);
-    };
-    let span = [Fixed::default(), Fixed::from_i64(last)];
-    let mut finest = Vec::new();
-    for step in 0..=pieces {
-        let input = at(span, step, pieces);
-        finest.push(tone(job, (&samples, space, intent), &[input])?);
-    }
-    let domain = data::entry(job, owner, b"Domain")?.value().clone();
-    let encode = data::numbers::<2>(job, owner, b"Encode")?;
-    let mut made = Vec::new();
-    for power in 0..=most {
-        let apart = 1_usize << most.saturating_sub(power);
-        let tones: Vec<u16> = finest.iter().step_by(apart).copied().collect();
-        let sides = vec![Object::Integer((last << power).saturating_add(1))];
-        let fewest = [1, 2, 4, 8].into_iter().find(|&bits| {
-            tones
-                .iter()
-                .all(|&tone| quantized(tone, bits).1 <= TOLERANCE)
-        });
-        for bits in fewest.into_iter().chain([16]) {
-            let mut found = sampled(domain.clone(), sides.clone(), tones.iter().copied(), bits);
-            if let Object::Stream(ref mut entries, _) = found
-                && let Some(ends) = encode
-            {
-                let scaled = ends.map(|end| {
-                    number(
-                        Fixed::from_bits(end.bits().saturating_mul(1 << power)),
-                        PLACES,
-                    )
-                });
-                entries.push((b"Encode".to_vec(), Object::Array(scaled.to_vec())));
-            }
-            made.push(found);
-        }
-    }
-    Ok(Some(made))
 }

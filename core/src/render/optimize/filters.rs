@@ -34,6 +34,19 @@ struct Coded<'out> {
     samples: Vec<u8>,
 }
 
+impl Code for Coded<'_> {
+    fn finish(&mut self) -> Result<(), PdfError> {
+        self.jpeg.finish()
+    }
+
+    fn row(&mut self, values: &[u16]) -> Result<(), PdfError> {
+        for (sample, value) in self.samples.iter_mut().zip(values) {
+            *sample = u8::try_from(*value).unwrap_or(u8::MAX);
+        }
+        self.jpeg.row(&mut self.samples)
+    }
+}
+
 /// How data changed is coded.
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) enum Coding {
@@ -49,63 +62,6 @@ pub(crate) enum Coding {
     Sub,
     /// With Flate, each row first less the row above (7.4.4.4; RFC 2083, 6.3).
     Up,
-}
-
-/// Rows packed and coded losslessly.
-struct Lossless<'out> {
-    /// Bits a sample.
-    bits: u8,
-    /// The coder.
-    packed: Packed<'out>,
-    /// A row packed.
-    row: Vec<u8>,
-}
-
-/// Data coded losslessly as a [`Coding`] asks, given on in pieces.
-pub(crate) struct Packed<'out> {
-    /// For [`Coding::Up`], the row before.
-    above: Vec<u8>,
-    /// How it is coded.
-    coding: Coding,
-    /// The Flate coder, where it codes.
-    deflate: Option<Deflate>,
-    /// Bytes coded and not yet given on.
-    held: Vec<u8>,
-    /// For a predictor, a row as it codes it.
-    line: Vec<u8>,
-    /// The LZW coder, where it codes.
-    lzw: Option<Encoder>,
-    /// Where to.
-    out: &'out mut dyn FnMut(&[u8]) -> Result<(), PdfError>,
-    /// The bytes a pixel takes, at least 1.
-    pixel: usize,
-}
-
-impl Code for Coded<'_> {
-    fn finish(&mut self) -> Result<(), PdfError> {
-        self.jpeg.finish()
-    }
-
-    fn row(&mut self, values: &[u16]) -> Result<(), PdfError> {
-        for (sample, value) in self.samples.iter_mut().zip(values) {
-            *sample = u8::try_from(*value).unwrap_or(u8::MAX);
-        }
-        self.jpeg.row(&mut self.samples)
-    }
-}
-
-impl Code for Lossless<'_> {
-    fn finish(&mut self) -> Result<(), PdfError> {
-        self.packed.finish()
-    }
-
-    fn row(&mut self, values: &[u16]) -> Result<(), PdfError> {
-        let bits = usize::from(self.bits);
-        let length = values.len().saturating_mul(bits).saturating_add(7) >> 3_u32;
-        let row = self.row.get_mut(..length).unwrap_or_default();
-        pack(values, self.bits, row);
-        self.packed.row(row)
-    }
 }
 
 impl Coding {
@@ -172,6 +128,50 @@ impl Coding {
     pub(crate) const fn predicts(self) -> bool {
         matches!(self, Self::Sub | Self::Up)
     }
+}
+
+/// Rows packed and coded losslessly.
+struct Lossless<'out> {
+    /// Bits a sample.
+    bits: u8,
+    /// The coder.
+    packed: Packed<'out>,
+    /// A row packed.
+    row: Vec<u8>,
+}
+
+impl Code for Lossless<'_> {
+    fn finish(&mut self) -> Result<(), PdfError> {
+        self.packed.finish()
+    }
+
+    fn row(&mut self, values: &[u16]) -> Result<(), PdfError> {
+        let bits = usize::from(self.bits);
+        let length = values.len().saturating_mul(bits).saturating_add(7) >> 3_u32;
+        let row = self.row.get_mut(..length).unwrap_or_default();
+        pack(values, self.bits, row);
+        self.packed.row(row)
+    }
+}
+
+/// Data coded losslessly as a [`Coding`] asks, given on in pieces.
+pub(crate) struct Packed<'out> {
+    /// For [`Coding::Up`], the row before.
+    above: Vec<u8>,
+    /// How it is coded.
+    coding: Coding,
+    /// The Flate coder, where it codes.
+    deflate: Option<Deflate>,
+    /// Bytes coded and not yet given on.
+    held: Vec<u8>,
+    /// For a predictor, a row as it codes it.
+    line: Vec<u8>,
+    /// The LZW coder, where it codes.
+    lzw: Option<Encoder>,
+    /// Where to.
+    out: &'out mut dyn FnMut(&[u8]) -> Result<(), PdfError>,
+    /// The bytes a pixel takes, at least 1.
+    pixel: usize,
 }
 
 impl<'out> Packed<'out> {
