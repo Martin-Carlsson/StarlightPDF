@@ -25,35 +25,6 @@ pub(crate) struct Encoder<'sink> {
     samples: Vec<u8>,
 }
 
-/// Where bytes written go.
-pub(crate) type Out<'out> = Box<dyn FnMut(&[u8]) -> Result<(), PdfError> + 'out>;
-
-/// What to write.
-#[derive(Clone, Copy)]
-pub(crate) struct Settings {
-    /// Pixels per inch, where known.
-    pub density: Option<u32>,
-    /// Grey, not RGB.
-    pub gray: bool,
-    /// Rows.
-    pub height: u32,
-    /// JPEG, not PNG.
-    pub jpeg: bool,
-    /// The JPEG quality.
-    pub quality: u8,
-    /// Columns.
-    pub width: u32,
-}
-
-/// A file format being written.
-pub(crate) trait Format {
-    /// Ends the file.
-    fn finish(&mut self) -> Result<(), PdfError>;
-
-    /// Writes the next row; its samples may be changed.
-    fn row(&mut self, samples: &mut [u8]) -> Result<(), PdfError>;
-}
-
 impl<'sink> Encoder<'sink> {
     /// Ends the image.
     pub(crate) fn finish(mut self) -> Result<(), PdfError> {
@@ -93,6 +64,35 @@ impl<'sink> Encoder<'sink> {
         }
         self.format.row(&mut self.samples)
     }
+}
+
+/// A file format being written.
+pub(crate) trait Format {
+    /// Ends the file.
+    fn finish(&mut self) -> Result<(), PdfError>;
+
+    /// Writes the next row; its samples may be changed.
+    fn row(&mut self, samples: &mut [u8]) -> Result<(), PdfError>;
+}
+
+/// Where bytes written go.
+pub(crate) type Out<'out> = Box<dyn FnMut(&[u8]) -> Result<(), PdfError> + 'out>;
+
+/// What to write.
+#[derive(Clone, Copy)]
+pub(crate) struct Settings {
+    /// Pixels per inch, where known.
+    pub density: Option<u32>,
+    /// Grey, not RGB.
+    pub gray: bool,
+    /// Rows.
+    pub height: u32,
+    /// JPEG, not PNG.
+    pub jpeg: bool,
+    /// The JPEG quality.
+    pub quality: u8,
+    /// Columns.
+    pub width: u32,
 }
 
 /// Zeros, `times` a column.

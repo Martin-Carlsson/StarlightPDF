@@ -28,32 +28,6 @@ pub(super) struct Png<'sink> {
     sink: &'sink Sink,
 }
 
-impl Format for Png<'_> {
-    fn finish(&mut self) -> Result<(), PdfError> {
-        self.deflate.finish(&mut self.out);
-        self.idat()?;
-        let mut end = Vec::new();
-        chunk(*b"IEND", &[], &mut end);
-        self.sink.write(&end, OPERATION)
-    }
-
-    fn row(&mut self, samples: &mut [u8]) -> Result<(), PdfError> {
-        for (sample, above) in samples.iter_mut().zip(&mut self.previous) {
-            let raw = *sample;
-            *sample = raw.wrapping_sub(*above);
-            *above = raw;
-        }
-        self.deflate.write(&[UP], &mut self.out);
-        for piece in samples.chunks(BLOCK) {
-            self.deflate.write(piece, &mut self.out);
-            if self.out.len() >= BLOCK {
-                self.idat()?;
-            }
-        }
-        Ok(())
-    }
-}
-
 impl<'sink> Png<'sink> {
     /// Writes the IDAT chunk gathered and starts the next.
     fn idat(&mut self) -> Result<(), PdfError> {
@@ -103,6 +77,32 @@ impl<'sink> Png<'sink> {
             previous,
             sink,
         })
+    }
+}
+
+impl Format for Png<'_> {
+    fn finish(&mut self) -> Result<(), PdfError> {
+        self.deflate.finish(&mut self.out);
+        self.idat()?;
+        let mut end = Vec::new();
+        chunk(*b"IEND", &[], &mut end);
+        self.sink.write(&end, OPERATION)
+    }
+
+    fn row(&mut self, samples: &mut [u8]) -> Result<(), PdfError> {
+        for (sample, above) in samples.iter_mut().zip(&mut self.previous) {
+            let raw = *sample;
+            *sample = raw.wrapping_sub(*above);
+            *above = raw;
+        }
+        self.deflate.write(&[UP], &mut self.out);
+        for piece in samples.chunks(BLOCK) {
+            self.deflate.write(piece, &mut self.out);
+            if self.out.len() >= BLOCK {
+                self.idat()?;
+            }
+        }
+        Ok(())
     }
 }
 
