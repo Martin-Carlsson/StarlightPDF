@@ -92,10 +92,6 @@ pub struct Matrix {
     pub m22: f64,
 }
 
-/// The page a lookup through the overlay found, the nodes descended through to it, and where it
-/// stopped in each.
-type Descended = (ObjectId, Vec<ObjectId>, Vec<Stop>);
-
 /// Whether the store was rebuilt when a page lookup began, the page tree root's id where
 /// indirect, and where the lookup stopped in each `Kids` array.
 type Kept = (bool, Option<ObjectId>, Descent);
@@ -652,13 +648,6 @@ pub(crate) struct Stop {
     place: u64,
 }
 
-impl Stop {
-    /// The index in `Kids` of the kid taken.
-    pub(crate) const fn index(self) -> usize {
-        self.index
-    }
-}
-
 impl<'store> Kids<'store> {
     /// The index of the next kid.
     const fn index(&self) -> usize {
@@ -773,13 +762,12 @@ impl<'store> Kids<'store> {
     }
 }
 
-/// Where a lookup's descent ended: at what it found, or short at a node whose `Kids` ran out
-/// before its index.
+/// Where a lookup's descent by `Count` ended: at what it found, or where it gave up.
 enum Reached<T> {
+    /// Why it gave up.
+    Doubt(tree::Doubt),
     /// What it found.
     Found(T),
-    /// The node.
-    Short(ObjectId),
 }
 
 /// A rectangle in default user space, y up.
@@ -959,9 +947,9 @@ fn difference(left: &[u8], right: &[u8]) -> Vec<u8> {
     digits
 }
 
-/// The page at `index` of the page tree, found by descending through the pages under each kid
-/// as [`tree::taken`] takes them; past the last page is [`ErrorCode::InvalidArgument`]
-/// (ISO 32000-2:2020, 7.7.3).
+/// The page at `index` of the page tree, found by descending through each kid's `Count`, else as
+/// [`tree::find`] finds it where one shows wrong; past the last page is
+/// [`ErrorCode::InvalidArgument`] (ISO 32000-2:2020, 7.7.3).
 pub(crate) fn find(
     store: &Arc<Store>,
     overlay: &Arc<Overlay>,
@@ -973,16 +961,20 @@ pub(crate) fn find(
     let objects = store.objects("Document::page").unchecked().within(&bounds);
     let found = if overlay.is_changed() {
         let (changes, rebuilt) = (overlay.changes(), objects.rebuilt());
-        descend(objects, overlay, u64::from(index)).map(|(page, _, stops)| {
+        descend(objects, overlay, u64::from(index)).map(|(page, stops)| {
             // Not where reading recorded a deviation, as reading again records it again.
-            if bounds.warned.borrow().is_empty() {
-                overlay.keep_descent(changes, rebuilt, stops);
+            if let Some(kept) = stops
+                && bounds.warned.borrow().is_empty()
+            {
+                overlay.keep_descent(changes, rebuilt, kept);
             }
             Page::new(page, store, overlay)
         })
     } else {
-        find_stored(objects, (store, overlay), index).map(|(page, (rebuilt, root, descent))| {
-            objects.keep_descent(rebuilt, root, descent);
+        find_stored(objects, (store, overlay), index).map(|(page, kept)| {
+            if let Some((rebuilt, root, descent)) = kept {
+                objects.keep_descent(rebuilt, root, descent);
+            }
             page
         })
     };
@@ -1010,27 +1002,29 @@ fn fixed(text: &str, scale: usize, width: usize) -> Vec<u8> {
     }
 }
 
-/// The page at `index` through `overlay`, the nodes descended through to it, and where it
-/// stopped in each; past the last page is [`ErrorCode::InvalidArgument`]. Kids before where the
-/// last lookup kept stopped are not read again while the overlay does not change, as they give
-/// what they gave then. A node the overlay does not hold is read in place, one it holds an item
-/// of `Kids` at a time, and of each kid only `Kids` and `Count`, the pages under it as
-/// [`tree::taken`] takes them (ISO 32000-2:2020, 7.7.3).
-pub(crate) fn descend(
+/// The page at `index` through `overlay`, and where the descent stopped in each node, none where
+/// it gave up for a [`tree::Doubt`]; past the last page is [`ErrorCode::InvalidArgument`].
+fn descend(
     objects: Objects<'_>,
     overlay: &Overlay,
     index: u64,
-) -> Result<Descended, PdfError> {
-    retried(objects, overlay, || descend_once(objects, overlay, index))
+) -> Result<(ObjectId, Option<Vec<Stop>>), PdfError> {
+    match descend_once(objects, overlay, index)? {
+        Reached::Found((page, stops)) => Ok((page, Some(stops))),
+        Reached::Doubt(doubt) => doubted(objects, overlay, index, doubt).map(|page| (page, None)),
+    }
 }
 
-/// [`descend`] once, taking each kid's pages as [`tree::taken`] does; it stops short at a node
-/// whose `Kids` run out first.
+/// The page at `index` through `overlay` and where it stopped in each node, by each kid's pages as
+/// [`tree::taken`] takes them; past the last page is [`ErrorCode::InvalidArgument`]. Kids before
+/// where the last lookup kept stopped are not read again while the overlay does not change, as
+/// they give what they gave then. A node the overlay does not hold is read in place, one it holds
+/// an item of `Kids` at a time, and of each kid only `Kids` and `Count` (ISO 32000-2:2020, 7.7.3).
 fn descend_once(
     objects: Objects<'_>,
     overlay: &Overlay,
     index: u64,
-) -> Result<Reached<Descended>, PdfError> {
+) -> Result<Reached<(ObjectId, Vec<Stop>)>, PdfError> {
     let kept = overlay.descent(objects.rebuilt());
     let mut link = overlay
         .catalog(objects)?
@@ -1093,11 +1087,12 @@ fn descend_once(
                 }
                 return path
                     .last()
-                    .copied()
-                    .map(Reached::Short)
+                    .map(|&short| Reached::Doubt(tree::Doubt::Short(short)))
                     .ok_or_else(|| objects.malformed());
             };
-            let (branch, pages) = tree::taken(objects, overlay, kid)?;
+            let Some((branch, pages)) = tree::taken(objects, overlay, kid)? else {
+                return Ok(Reached::Doubt(tree::Doubt::Unusable(kid)));
+            };
             let stop = Stop {
                 before,
                 index: at,
@@ -1106,7 +1101,7 @@ fn descend_once(
             };
             if !branch && left == 0 {
                 stops.push(stop);
-                return Ok(Reached::Found((kid, path, stops)));
+                return Ok(Reached::Found((kid, stops)));
             }
             if left < pages {
                 if path.iter().any(|id| id.number == kid.number) {
@@ -1123,21 +1118,23 @@ fn descend_once(
     Err(PdfError::new(ErrorCode::LimitExceeded, objects.operation()))
 }
 
-/// [`find`] in the stored document's tree, and what it keeps; kids before where the last lookup
-/// kept stopped are not read again while the store is not rebuilt, as they give what they gave
-/// then (ISO 32000-2:2020, 7.7.3).
+/// [`find`] in the stored document's tree, and what it keeps, none where it gave up for a
+/// [`tree::Doubt`].
 fn find_stored(
     objects: Objects<'_>,
     (store, overlay): (&Arc<Store>, &Arc<Overlay>),
     index: u32,
-) -> Result<(Page, Kept), PdfError> {
-    retried(objects, overlay, || {
-        find_stored_once(objects, (store, overlay), index)
-    })
+) -> Result<(Page, Option<Kept>), PdfError> {
+    match find_stored_once(objects, (store, overlay), index)? {
+        Reached::Found((page, kept)) => Ok((page, Some(kept))),
+        Reached::Doubt(doubt) => doubted(objects, overlay, u64::from(index), doubt)
+            .map(|page| (Page::new(page, store, overlay), None)),
+    }
 }
 
-/// [`find_stored`] once, taking each kid's pages as [`tree::taken`] does; it stops short at a
-/// node whose `Kids` run out first.
+/// [`find_stored`] by each kid's pages as [`tree::taken`] takes them; kids before where the last
+/// lookup kept stopped are not read again while the store is not rebuilt, as they give what they
+/// gave then (ISO 32000-2:2020, 7.7.3).
 fn find_stored_once(
     objects: Objects<'_>,
     (store, overlay): (&Arc<Store>, &Arc<Overlay>),
@@ -1148,12 +1145,7 @@ fn find_stored_once(
     let (root, mut dictionary) = if let Some(&(node, ..)) = last.first() {
         (kept_root, node)
     } else {
-        let catalog = objects.dictionary(objects.get(objects.trailer()?, b"Root")?)?;
-        let root = objects.get(catalog, b"Pages")?;
-        (
-            root.as_ref().and_then(Value::reference),
-            objects.dictionary(root)?,
-        )
+        stored_root(objects)?
     };
     // The nodes descended through, by id; the root, when direct, has none.
     let mut path: Vec<ObjectId> = root.into_iter().collect();
@@ -1193,17 +1185,16 @@ fn find_stored_once(
             let place = reader.position();
             let kid = match reader.item()? {
                 Token::Reference(kid) => kid,
-                Token::ArrayEnd if depth == 1 => {
-                    return Err(PdfError::new(
-                        ErrorCode::InvalidArgument,
-                        objects.operation(),
-                    ));
+                Token::ArrayEnd => {
+                    return match path.last().filter(|_| depth > 1) {
+                        Some(&node) => Ok(Reached::Doubt(tree::Doubt::Short(node))),
+                        None => Err(PdfError::new(
+                            ErrorCode::InvalidArgument,
+                            objects.operation(),
+                        )),
+                    };
                 }
-                Token::ArrayEnd if let Some(&node) = path.last() => {
-                    return Ok(Reached::Short(node));
-                }
-                Token::ArrayEnd
-                | Token::ArrayStart
+                Token::ArrayStart
                 | Token::DictionaryEnd
                 | Token::DictionaryStart
                 | Token::Integer(_)
@@ -1222,7 +1213,10 @@ fn find_stored_once(
                 .dictionary(Some(Value::Reference(kid)))
                 .map_err(numbered)?;
             let pages = if objects.get(child, b"Kids").map_err(numbered)?.is_some() {
-                tree::taken(objects, overlay, kid)?.1
+                let Some((_, pages)) = tree::taken(objects, overlay, kid)? else {
+                    return Ok(Reached::Doubt(tree::Doubt::Unusable(kid)));
+                };
+                pages
             } else if left == 0 {
                 descent.push((dictionary, kids, place, before));
                 return Ok(Reached::Found((
@@ -1247,19 +1241,32 @@ fn find_stored_once(
     }
 }
 
-/// What `descent` finds, each node it stops short at counted from its kids first, as its `Count`
-/// is then wrong (ISO 32000-2:2020, 7.7.3.2).
-fn retried<T>(
+/// The page at `index` through `overlay` where a lookup by `Count` gave up for `doubt`, found as
+/// [`tree::find`] finds it; past the last page is [`ErrorCode::InvalidArgument`].
+fn doubted(
     objects: Objects<'_>,
     overlay: &Overlay,
-    mut descent: impl FnMut() -> Result<Reached<T>, PdfError>,
-) -> Result<T, PdfError> {
-    loop {
-        match descent()? {
-            Reached::Found(found) => return Ok(found),
-            Reached::Short(node) => tree::recount(objects, overlay, node)?,
-        }
+    index: u64,
+    doubt: tree::Doubt,
+) -> Result<ObjectId, PdfError> {
+    match tree::find(objects, overlay, index, doubt)? {
+        tree::Walked::Found(page, ..) => Ok(page),
+        tree::Walked::Past(_) => Err(PdfError::new(
+            ErrorCode::InvalidArgument,
+            objects.operation(),
+        )),
     }
+}
+
+/// The page tree root of the stored document, its id where indirect, read in place
+/// (ISO 32000-2:2020, 7.7.2).
+fn stored_root(objects: Objects<'_>) -> Result<(Option<ObjectId>, At), PdfError> {
+    let catalog = objects.dictionary(objects.get(objects.trailer()?, b"Root")?)?;
+    let root = objects.get(catalog, b"Pages")?;
+    Ok((
+        root.as_ref().and_then(Value::reference),
+        objects.dictionary(root)?,
+    ))
 }
 
 /// The rectangle array `value`, its elements direct or indirect, through `overlay`, corners

@@ -1,4 +1,4 @@
-//! Page counts as the page tree's `Kids` give them, each node's `Count` checked against them
+//! Pages as the page tree's `Kids` give them, each node's `Count` checked against them
 //! (ISO 32000-2:2020, 7.7.3.2).
 
 use alloc::vec;
@@ -10,8 +10,21 @@ use crate::store::Objects;
 use crate::syntax::{At, Value};
 use crate::{ErrorCode, PdfError};
 
-/// A node being counted: its id, none for a root written in the catalog, its kids from the next,
-/// its `Count`, and the pages and kids reached under the kids read.
+/// The deviation a wrong `Count` records.
+const WRONG: &str = "Count wrong or missing";
+
+/// Why a lookup by `Count` gave up: a node whose `Kids` ran out before its index, or a kid whose
+/// `Count` is not a whole number.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Doubt {
+    /// A node whose `Kids` ran out.
+    Short(ObjectId),
+    /// A kid whose `Count` is negative, missing or not an integer.
+    Unusable(ObjectId),
+}
+
+/// A node being walked: its id, none for a root written in the catalog, its kids from the next,
+/// its `Count` and the pages under the kids read.
 struct Frame<'store> {
     /// Its `Count`, where an integer.
     declared: Option<i64>,
@@ -21,18 +34,15 @@ struct Frame<'store> {
     kids: Kids<'store>,
     /// Pages under the kids read.
     pages: u64,
-    /// Kids reached under the kids read, these included.
-    visits: u64,
 }
 
-/// A kid: a page, a node counted before, by its pages and kids reached, or a node to count.
-enum Kid<'store> {
-    /// A node counted before.
-    Counted((u64, u64)),
-    /// A node to count.
-    Node(Frame<'store>),
-    /// A page.
-    Page,
+/// Where a walk ended: at the page sought, with the nodes from the root to it and its index in
+/// the last one's `Kids`, or past the last page, with the pages.
+pub(crate) enum Walked {
+    /// The page, the nodes by id, the root's only where indirect, and its index.
+    Found(ObjectId, Vec<ObjectId>, usize),
+    /// The pages.
+    Past(u64),
 }
 
 impl<'store> Frame<'store> {
@@ -57,8 +67,61 @@ impl<'store> Frame<'store> {
             id,
             kids,
             pages: 0,
-            visits: 0,
         }
+    }
+
+    /// The kid `id` read through `overlay`, of which only `Kids` and `Count` are read; none for a
+    /// page; one not a dictionary is malformed.
+    fn open(
+        objects: Objects<'store>,
+        overlay: &Overlay,
+        id: ObjectId,
+    ) -> Result<Option<Self>, PdfError> {
+        if overlay.holds(id.number) {
+            let Some((generation, node)) =
+                overlay.get_entries(objects, id.number, &[b"Kids", b"Count"])?
+            else {
+                return Err(objects.malformed());
+            };
+            if generation != id.generation || !matches!(node, Object::Dictionary(_)) {
+                return Err(objects.malformed());
+            }
+            if node.get(b"Kids").is_none() {
+                return Ok(None);
+            }
+            return Self::held(objects, overlay, Some(id), &node).map(Some);
+        }
+        let node = objects.dictionary(Some(Value::Reference(id)))?;
+        if objects.get(node, b"Kids")?.is_none() {
+            return Ok(None);
+        }
+        Self::stored(objects, overlay, Some(id), node).map(Some)
+    }
+
+    /// The root of the page tree through `overlay`; a page there is malformed.
+    fn root(objects: Objects<'store>, overlay: &Overlay) -> Result<Self, PdfError> {
+        let id = if overlay.is_changed() {
+            match overlay.catalog(objects)?.1.take(b"Pages") {
+                Some(Object::Reference(id)) => id,
+                Some(node @ Object::Dictionary(_)) => {
+                    return Self::held(objects, overlay, None, &node);
+                }
+                Some(_) | None => return Err(objects.malformed()),
+            }
+        } else {
+            // Read in place: a catalog or root node can be too large to hold.
+            let catalog = objects.dictionary(objects.get(objects.trailer()?, b"Root")?)?;
+            match objects.get(catalog, b"Pages")? {
+                Some(Value::Reference(id)) => id,
+                Some(Value::Dictionary(node)) => {
+                    return Self::stored(objects, overlay, None, node);
+                }
+                Some(_) | None => return Err(objects.malformed()),
+            }
+        };
+        Self::open(objects, overlay, id)
+            .and_then(|found| found.ok_or_else(|| objects.malformed()))
+            .map_err(|error| error.in_object(id.number))
     }
 
     /// The node at `node`, read in place.
@@ -102,22 +165,49 @@ impl<'store> Frame<'store> {
         let declared = stored_count(objects, overlay, node)?;
         Ok(Self::new(id, kids, declared))
     }
+}
 
-    /// Adds a kid under which `pages` pages and `visits` more kids are reached; more kids reached
-    /// than `most` is malformed, as it would be to [`crate::part::Leaves`].
-    fn take(
-        &mut self,
-        objects: Objects<'_>,
-        (pages, visits): (u64, u64),
-        most: u64,
-    ) -> Result<(), PdfError> {
-        self.pages = self.pages.saturating_add(pages);
-        self.visits = self.visits.saturating_add(visits).saturating_add(1);
-        if self.visits > most {
-            return Err(objects.malformed());
+/// Where a lookup that gave up for `doubt` finds the page at `index`: the doubt recorded, a node
+/// whose `Kids` ran out counted from them, which records its wrong `Count` or one under it, then
+/// the page tree walked in `Kids` order (ISO 32000-2:2020, 7.7.3.2).
+pub(crate) fn find(
+    objects: Objects<'_>,
+    overlay: &Overlay,
+    index: u64,
+    doubt: Doubt,
+) -> Result<Walked, PdfError> {
+    match doubt {
+        Doubt::Short(id) => {
+            let node = Frame::open(objects, overlay, id)
+                .and_then(|found| found.ok_or_else(|| objects.malformed()))
+                .map_err(|error| error.in_object(id.number))?;
+            drop(walk(objects, overlay, node, None, &mut [])?);
         }
-        Ok(())
+        Doubt::Unusable(id) => objects.deviation("7.7.3.2", WRONG, Some(id.number), None)?,
     }
+    walk(
+        objects,
+        overlay,
+        Frame::root(objects, overlay)?,
+        Some(index),
+        &mut [],
+    )
+}
+
+/// The page at `index` through `overlay`, found by walking the page tree in `Kids` order, else the
+/// pages (ISO 32000-2:2020, 7.7.3.2).
+pub(crate) fn walked(
+    objects: Objects<'_>,
+    overlay: &Overlay,
+    index: u64,
+) -> Result<Walked, PdfError> {
+    walk(
+        objects,
+        overlay,
+        Frame::root(objects, overlay)?,
+        Some(index),
+        &mut [],
+    )
 }
 
 /// The `Count` of `node`, which the overlay holds or which is written in the catalog, where an
@@ -141,51 +231,48 @@ fn held_count(
     })
 }
 
-/// The kid `id` read through `overlay`, of which only `Kids` and `Count` are read; one not a
-/// dictionary is malformed.
-fn kid<'store>(
-    objects: Objects<'store>,
-    overlay: &Overlay,
-    id: ObjectId,
-) -> Result<Kid<'store>, PdfError> {
-    if overlay.holds(id.number) {
-        let Some((generation, node)) =
-            overlay.get_entries(objects, id.number, &[b"Kids", b"Count"])?
-        else {
-            return Err(objects.malformed());
-        };
-        if generation != id.generation || !matches!(node, Object::Dictionary(_)) {
-            return Err(objects.malformed());
-        }
-        if node.get(b"Kids").is_none() {
-            return Ok(Kid::Page);
-        }
-        if let Some(found) = counted(objects, overlay, Some(id)) {
-            return Ok(Kid::Counted(found));
-        }
-        return Frame::held(objects, overlay, Some(id), &node).map(Kid::Node);
-    }
-    let node = objects.dictionary(Some(Value::Reference(id)))?;
-    if objects.get(node, b"Kids")?.is_none() {
-        return Ok(Kid::Page);
-    }
-    if let Some(found) = counted(objects, overlay, Some(id)) {
-        return Ok(Kid::Counted(found));
-    }
-    Frame::stored(objects, overlay, Some(id), node).map(Kid::Node)
-}
-
-/// Counts node `id`, whose `Kids` ran out before a lookup's index, from its kids; one counted
-/// already is malformed, as its kids give its count (ISO 32000-2:2020, 7.7.3.2).
-pub(crate) fn recount(
+/// The pages under each of the nodes `path` through `overlay`, from one walk of the page tree
+/// (ISO 32000-2:2020, 7.7.3.2).
+pub(crate) fn path_pages(
     objects: Objects<'_>,
     overlay: &Overlay,
-    id: ObjectId,
-) -> Result<(), PdfError> {
-    if counted(objects, overlay, Some(id)).is_some() {
-        return Err(objects.malformed().in_object(id.number));
+    path: &[ObjectId],
+) -> Result<Vec<u64>, PdfError> {
+    let mut found: Vec<(ObjectId, Option<u64>)> = path.iter().map(|&id| (id, None)).collect();
+    drop(walk(
+        objects,
+        overlay,
+        Frame::root(objects, overlay)?,
+        None,
+        &mut found,
+    )?);
+    found
+        .into_iter()
+        .map(|(_, pages)| pages.ok_or_else(|| objects.malformed()))
+        .collect()
+}
+
+/// The pages of the page tree through `overlay`, as its `Kids` give them; kept while the overlay
+/// and store are as they were (ISO 32000-2:2020, 7.7.3.2).
+pub(crate) fn pages(objects: Objects<'_>, overlay: &Overlay) -> Result<u64, PdfError> {
+    let rebuilt = objects.rebuilt();
+    if let Some(found) = overlay.counted(rebuilt) {
+        return Ok(found);
     }
-    under(objects, overlay, id).map(drop)
+    let changes = overlay.changes();
+    match walk(
+        objects,
+        overlay,
+        Frame::root(objects, overlay)?,
+        None,
+        &mut [],
+    )? {
+        Walked::Past(found) => {
+            overlay.keep_count((changes, rebuilt), found);
+            Ok(found)
+        }
+        Walked::Found(..) => Err(objects.malformed()),
+    }
 }
 
 /// The `Count` of the node at `node`, read in place, where an integer.
@@ -215,69 +302,14 @@ fn stored_count(
     })
 }
 
-/// What [`tally`] kept for node `id`, none for the root written in the catalog, while the overlay
-/// and store are as they were.
-fn counted(objects: Objects<'_>, overlay: &Overlay, id: Option<ObjectId>) -> Option<(u64, u64)> {
-    overlay.counted(objects.rebuilt(), key(id))
-}
-
-/// The key of node `id` among those counted; object 0 is never in use (ISO 32000-2:2020, 7.5.4).
-fn key(id: Option<ObjectId>) -> (u32, u16) {
-    id.map_or((0, 0), |found| (found.number, found.generation))
-}
-
-/// The pages of the page tree through `overlay`, as its `Kids` give them (ISO 32000-2:2020,
-/// 7.7.3.2).
-pub(crate) fn pages(objects: Objects<'_>, overlay: &Overlay) -> Result<u64, PdfError> {
-    if let Some(found) = counted(objects, overlay, None) {
-        return Ok(found.0);
-    }
-    let top = if overlay.is_changed() {
-        match overlay.catalog(objects)?.1.take(b"Pages") {
-            Some(Object::Reference(id)) => return root(objects, overlay, id),
-            Some(node @ Object::Dictionary(_)) => Frame::held(objects, overlay, None, &node)?,
-            Some(_) | None => return Err(objects.malformed()),
-        }
-    } else {
-        // Read in place: a catalog or root node can be too large to hold.
-        let catalog = objects.dictionary(objects.get(objects.trailer()?, b"Root")?)?;
-        match objects.get(catalog, b"Pages")? {
-            Some(Value::Reference(id)) => return root(objects, overlay, id),
-            Some(Value::Dictionary(node)) => Frame::stored(objects, overlay, None, node)?,
-            Some(_) | None => return Err(objects.malformed()),
-        }
-    };
-    tally(objects, overlay, top).map(|found| found.0)
-}
-
-/// The pages under the root `id`; a page there is malformed.
-fn root(objects: Objects<'_>, overlay: &Overlay, id: ObjectId) -> Result<u64, PdfError> {
-    match kid(objects, overlay, id).map_err(|error| error.in_object(id.number))? {
-        Kid::Counted(found) => Ok(found.0),
-        Kid::Node(frame) => tally(objects, overlay, frame).map(|found| found.0),
-        Kid::Page => Err(objects.malformed().in_object(id.number)),
-    }
-}
-
-/// Whether the kid `id` of a page tree node is a node, read through `overlay`, and the pages
-/// under it: 1 for a page (ISO 32000-2:2020, 7.7.3.2).
-fn under(objects: Objects<'_>, overlay: &Overlay, id: ObjectId) -> Result<(bool, u64), PdfError> {
-    match kid(objects, overlay, id).map_err(|error| error.in_object(id.number))? {
-        Kid::Counted(found) => Ok((true, found.0)),
-        Kid::Node(frame) => tally(objects, overlay, frame).map(|found| (true, found.0)),
-        Kid::Page => Ok((false, 1)),
-    }
-}
-
 /// Whether the kid `id` of a page tree node is a node, read through `overlay`, and the pages a
-/// lookup takes under it: 1 for a page; for a node, as counted from its kids where they were,
-/// else its `Count` where not negative, else as counted now; only `Kids` and `Count` are read
-/// (ISO 32000-2:2020, 7.7.3.2).
+/// lookup takes under it: 1 for a page, a node's `Count`; none where that is not a whole number.
+/// Only `Kids` and `Count` are read (ISO 32000-2:2020, 7.7.3.2).
 pub(crate) fn taken(
     objects: Objects<'_>,
     overlay: &Overlay,
     id: ObjectId,
-) -> Result<(bool, u64), PdfError> {
+) -> Result<Option<(bool, u64)>, PdfError> {
     let read = || -> Result<Option<Option<i64>>, PdfError> {
         if overlay.holds(id.number) {
             let Some((generation, node)) =
@@ -299,29 +331,49 @@ pub(crate) fn taken(
         }
         stored_count(objects, overlay, node).map(Some)
     };
-    let Some(declared) = read().map_err(|error| error.in_object(id.number))? else {
-        return Ok((false, 1));
-    };
-    if let Some(found) = counted(objects, overlay, Some(id)) {
-        return Ok((true, found.0));
-    }
-    declared
-        .and_then(|count| u64::try_from(count).ok())
-        .map_or_else(|| under(objects, overlay, id), |found| Ok((true, found)))
+    Ok(read()
+        .map_err(|error| error.in_object(id.number))?
+        .map_or(Some((false, 1)), |declared| {
+            declared
+                .and_then(|count| u64::try_from(count).ok())
+                .map(|count| (true, count))
+        }))
 }
 
-/// The pages under the node `top` and the kids reached, kept for [`counted`] for `top` and each
-/// node whose `Count` is other than its pages, which records a deviation; a node within itself,
-/// or more kids reached than the document has objects, is malformed; deeper than the depth limit is
+/// The pages under node `id` through `overlay`: its `Count` where a whole number, else as its
+/// `Kids` give them (ISO 32000-2:2020, 7.7.3.2).
+pub(crate) fn under(
+    objects: Objects<'_>,
+    overlay: &Overlay,
+    id: ObjectId,
+) -> Result<u64, PdfError> {
+    if let Some((_, found)) = taken(objects, overlay, id)? {
+        return Ok(found);
+    }
+    let node = Frame::open(objects, overlay, id)
+        .and_then(|found| found.ok_or_else(|| objects.malformed()))
+        .map_err(|error| error.in_object(id.number))?;
+    match walk(objects, overlay, node, None, &mut [])? {
+        Walked::Past(found) => Ok(found),
+        Walked::Found(..) => Err(objects.malformed()),
+    }
+}
+
+/// The page tree under `top` walked in `Kids` order to the page at `index`, else to its end, the
+/// pages under each node of `counted` noted. A `Count` other than the pages under its node's
+/// `Kids` records a deviation; a node within itself, or more kids reached than the document has
+/// objects, is malformed, as to [`crate::part::Leaves`]; deeper than the depth limit is
 /// [`ErrorCode::LimitExceeded`] (ISO 32000-2:2020, 7.7.3.2).
-fn tally<'store>(
+fn walk<'store>(
     objects: Objects<'store>,
     overlay: &Overlay,
     top: Frame<'store>,
-) -> Result<(u64, u64), PdfError> {
-    let begun = (overlay.changes(), objects.rebuilt());
-    let most = u64::from(overlay.next().max(objects.size()));
+    index: Option<u64>,
+    counted: &mut [(ObjectId, Option<u64>)],
+) -> Result<Walked, PdfError> {
+    let mut left = objects.size().max(overlay.next());
     let depth = usize::try_from(objects.depth_limit()).unwrap_or(usize::MAX);
+    let mut seen: u64 = 0;
     let mut stack = vec![top];
     while let Some(frame) = stack.last_mut() {
         let at = frame.id;
@@ -330,49 +382,43 @@ fn tally<'store>(
             None => error,
         };
         if let Some(id) = frame.kids.next(objects, overlay).map_err(numbered)? {
-            let found = match kid(objects, overlay, id)
-                .map_err(|error| error.in_object(id.number))?
-            {
-                Kid::Counted(found) => found,
-                Kid::Page => (1, 0),
-                Kid::Node(child) => {
-                    if stack.len() >= depth {
-                        return Err(PdfError::new(ErrorCode::LimitExceeded, objects.operation()));
-                    }
-                    if stack.iter().any(|open| open.id == Some(id)) {
-                        return Err(objects.malformed().in_object(id.number));
-                    }
-                    stack.push(child);
-                    continue;
+            left = left.checked_sub(1).ok_or_else(|| objects.malformed())?;
+            let Some(child) =
+                Frame::open(objects, overlay, id).map_err(|error| error.in_object(id.number))?
+            else {
+                if index == Some(seen) {
+                    let position = frame.kids.index().saturating_sub(1);
+                    let path = stack.iter().filter_map(|open| open.id).collect();
+                    return Ok(Walked::Found(id, path, position));
                 }
+                seen = seen.saturating_add(1);
+                frame.pages = frame.pages.saturating_add(1);
+                continue;
             };
-            frame.take(objects, found, most).map_err(numbered)?;
+            if stack.len() >= depth {
+                return Err(PdfError::new(ErrorCode::LimitExceeded, objects.operation()));
+            }
+            if stack.iter().any(|open| open.id == Some(id)) {
+                return Err(objects.malformed().in_object(id.number));
+            }
+            stack.push(child);
             continue;
         }
-        let (slot, number) = (key(frame.id), frame.id.map(|id| id.number));
-        let found = (frame.pages, frame.visits);
-        let wrong = frame.declared.and_then(|count| u64::try_from(count).ok()) != Some(found.0);
-        if wrong {
-            // Lookups kept took the Count.
-            objects.forget_descent();
-            overlay.keep_descent(begun.0, begun.1, Vec::new());
-            objects.deviation("7.7.3.2", "Count wrong or missing", number, None)?;
+        let (id, pages) = (frame.id, frame.pages);
+        if frame.declared.and_then(|count| u64::try_from(count).ok()) != Some(pages) {
+            objects.deviation("7.7.3.2", WRONG, id.map(|found| found.number), None)?;
         }
-        // Only these: another's Count gives its pages, and one per node would outgrow the budget.
-        if wrong || stack.len() == 1 {
-            overlay.keep_count(begun, slot, found);
+        if let Some(slot) = counted
+            .iter_mut()
+            .find(|slot| id == Some(slot.0) && slot.1.is_none())
+        {
+            slot.1 = Some(pages);
         }
         drop(stack.pop());
         let Some(parent) = stack.last_mut() else {
-            return Ok(found);
+            return Ok(Walked::Past(pages));
         };
-        let above = parent.id;
-        parent
-            .take(objects, found, most)
-            .map_err(|error| match above {
-                Some(id) => error.in_object(id.number),
-                None => error,
-            })?;
+        parent.pages = parent.pages.saturating_add(pages);
     }
     Err(objects.malformed())
 }

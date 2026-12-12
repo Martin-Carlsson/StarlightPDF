@@ -27,15 +27,12 @@ pub(crate) type Dictionary = Vec<(Vec<u8>, Object)>;
 /// A page tree node read from the source: its id, a key and the values of that key and `Parent`.
 type Node = (ObjectId, Vec<u8>, Option<Object>, Option<Object>);
 
-/// Pages and kids reached under page tree nodes, by number and generation, with the changes and
-/// whether the store was rebuilt when counted.
-type Counts = (u64, bool, BTreeMap<(u32, u16), (u64, u64)>);
-
 /// What page lookups and attribute reads through an overlay keep.
 #[derive(Debug, Default)]
 struct Walked {
-    /// What page counts keep.
-    counts: Option<Counts>,
+    /// The pages a page count found, with the changes and whether the store was rebuilt when it
+    /// began.
+    counts: Option<(u64, bool, u64)>,
     /// Where the last page lookup stopped, with the changes and whether the store was rebuilt
     /// when it began.
     descent: Option<(u64, bool, Vec<Stop>)>,
@@ -307,9 +304,9 @@ impl Overlay {
         self.closed.store(true, Ordering::Release);
     }
 
-    /// What [`Self::keep_count`] kept for page tree node `node` while the overlay is unchanged and
-    /// the store's rebuilt state is `rebuilt`.
-    pub(crate) fn counted(&self, rebuilt: bool, node: (u32, u16)) -> Option<(u64, u64)> {
+    /// The pages [`Self::keep_count`] kept while the overlay is unchanged and the store's rebuilt
+    /// state is `rebuilt`.
+    pub(crate) fn counted(&self, rebuilt: bool) -> Option<u64> {
         if !self.walking.load(Ordering::Acquire) {
             return None;
         }
@@ -320,7 +317,7 @@ impl Overlay {
             .as_ref()
             .and_then(|walked| walked.counts.as_ref())
             .filter(|kept| kept.0 == changes && kept.1 == rebuilt)
-            .and_then(|kept| kept.2.get(&node).copied())
+            .map(|kept| kept.2)
     }
 
     /// Where the last page lookup stopped, kept by [`Self::keep_descent`]; empty once the overlay
@@ -564,23 +561,10 @@ impl Overlay {
         self.view.is_some() || !edits.objects.is_empty() || edits.trailer.is_some()
     }
 
-    /// Keeps the pages and kids reached `counted` under page tree node `node`, counted after
-    /// `changes` changes with the store's rebuilt state `rebuilt`.
-    pub(crate) fn keep_count(
-        &self,
-        (changes, rebuilt): (u64, bool),
-        node: (u32, u16),
-        counted: (u64, u64),
-    ) {
-        self.walk(|walked| {
-            let kept = walked
-                .counts
-                .get_or_insert_with(|| (changes, rebuilt, BTreeMap::new()));
-            if kept.0 != changes || kept.1 != rebuilt {
-                *kept = (changes, rebuilt, BTreeMap::new());
-            }
-            let _: Option<(u64, u64)> = kept.2.insert(node, counted);
-        });
+    /// Keeps the pages a page count found, begun after `changes` changes with the store's rebuilt
+    /// state `rebuilt`.
+    pub(crate) fn keep_count(&self, (changes, rebuilt): (u64, bool), pages: u64) {
+        self.walk(|walked| walked.counts = Some((changes, rebuilt, pages)));
     }
 
     /// Keeps where a page lookup stopped, begun after `changes` changes with the store's rebuilt

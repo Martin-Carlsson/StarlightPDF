@@ -722,3 +722,8 @@ save_file	tests/corpus/optimize/gray-undrawn-defect.pdf	color_space=Gray	read=wa
 #   decoding to 12,146 bytes, names one Indexed space 1,000 times
 save_bytes	tests/corpus/save/packed-resources-past-limit.pdf	decoded_limit=65536	ok
 save_file	tests/corpus/save/packed-resources-past-limit.pdf	decoded_limit=65536	ok
+# 7.7.3.2: strict rejects a wrong Count at the root, object 2, or at node 3, where saving would take it
+save_bytes	tests/corpus/pages/count-root-over.pdf	strict	Malformed object=2
+save_file	tests/corpus/pages/count-root-over.pdf	strict	Malformed object=2
+save_bytes	tests/corpus/pages/count-inner-under.pdf	strict	Malformed object=3
+save_file	tests/corpus/pages/count-inner-under.pdf	strict	Malformed object=3

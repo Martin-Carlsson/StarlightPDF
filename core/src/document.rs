@@ -75,6 +75,9 @@ const INFO_KEYS: [(&[u8], bool); 8] = [
     (b"Title", false),
 ];
 
+/// Page tree nodes from the top down and a place among the last one's kids.
+type Placed = (Vec<(ObjectId, Object)>, usize);
+
 /// Options for [`Document::close`].
 #[derive(Clone, Copy, Debug, Default)]
 #[non_exhaustive]
@@ -998,20 +1001,22 @@ impl Document {
         };
         let node = overlay.resolve(objects, top)?;
         let (mut path, position) = if let Some(at) = options.index {
-            let pages = page::tree::pages(objects, overlay)?;
-            if u64::from(at) > pages {
-                return Err(invalid());
-            }
-            place(objects, overlay, (top, node), (u64::from(at), pages))?
+            place(objects, overlay, (top, node), u64::from(at))?.ok_or_else(invalid)?
         } else {
             last(objects, overlay, vec![(top, node)])?
         };
-        // Taken before the changes, which would count them again: as an insert at an index has
-        // counted, each Count is right or kept counted; appending reads no page (7.7.3.2).
-        let mut totals = Vec::new();
-        for &(id, _) in &path {
-            totals.push(page::tree::taken(objects, overlay, id)?.1);
-        }
+        // Counted before the changes, which would count them again. Appending reads no page: a
+        // Count is taken where a whole number (7.7.3.2).
+        let totals = if options.index.is_some() {
+            let ids: Vec<ObjectId> = path.iter().map(|entry| entry.0).collect();
+            page::tree::path_pages(objects, overlay, &ids)?
+        } else {
+            let mut found = Vec::new();
+            for &(id, _) in &path {
+                found.push(page::tree::under(objects, overlay, id)?);
+            }
+            found
+        };
         let parent = path.last().ok_or_else(|| objects.malformed())?.0;
         let media = Object::Array(vec![
             Object::Integer(0),
@@ -2084,27 +2089,29 @@ impl Parts {
 }
 
 /// The page tree nodes from `top` down to the one a page inserted before the page at `index`, or
-/// after the last of `pages`, goes into, and its place among that node's kids, found as
-/// [`Document::page`] finds the page (ISO 32000-2:2020, 7.7.3.2).
+/// after the last, goes into, and its place among that node's kids, found by walking `Kids`; none
+/// past the last (ISO 32000-2:2020, 7.7.3.2).
 fn place(
     objects: Objects<'_>,
     overlay: &Overlay,
     top: (ObjectId, Object),
-    (index, pages): (u64, u64),
-) -> Result<(Vec<(ObjectId, Object)>, usize), PdfError> {
-    if index == pages {
-        return last(objects, overlay, vec![top]);
-    }
-    let (_, ids, stops) = page::descend(objects, overlay, index)?;
+    index: u64,
+) -> Result<Option<Placed>, PdfError> {
+    let (ids, position) = match page::tree::walked(objects, overlay, index)? {
+        page::tree::Walked::Found(_, ids, position) => (ids, position),
+        page::tree::Walked::Past(pages) if pages == index => {
+            return last(objects, overlay, vec![top]).map(Some);
+        }
+        page::tree::Walked::Past(_) => return Ok(None),
+    };
     if ids.first() != Some(&top.0) {
         return Err(objects.malformed());
     }
-    let position = stops.last().ok_or_else(|| objects.malformed())?.index();
     let mut path = vec![top];
     for id in ids.into_iter().skip(1) {
         path.push((id, overlay.resolve(objects, id)?));
     }
-    Ok((path, position))
+    Ok(Some((path, position)))
 }
 
 /// Whether page `id` has a redaction mark among its annotations (ISO 32000-2:2020, 12.5.6.23).
@@ -2131,7 +2138,7 @@ fn last(
     objects: Objects<'_>,
     overlay: &Overlay,
     mut path: Vec<(ObjectId, Object)>,
-) -> Result<(Vec<(ObjectId, Object)>, usize), PdfError> {
+) -> Result<Placed, PdfError> {
     loop {
         if path.len() > usize::try_from(objects.depth_limit()).unwrap_or(usize::MAX) {
             return Err(PdfError::new(ErrorCode::LimitExceeded, objects.operation()));

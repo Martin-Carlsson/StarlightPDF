@@ -451,8 +451,10 @@ pub(crate) fn check(
         return Err(objects.malformed());
     };
     let tree = overlay.entry(objects, &catalog, b"Pages")?;
-    // A positive Count is taken, as counting reads every page; otherwise Kids decide (7.7.3.2).
-    if !matches!(overlay.entry(objects, &tree, b"Count")?, Object::Integer(count) if count > 0)
+    // A positive Count is taken unless strict, as counting reads every page; otherwise Kids decide
+    // (7.7.3.2).
+    if (objects.strict()
+        || !matches!(overlay.entry(objects, &tree, b"Count")?, Object::Integer(count) if count > 0))
         && page::tree::pages(objects, overlay)? == 0
     {
         return Err(PdfError::new(ErrorCode::InvalidArgument, OPERATION));
