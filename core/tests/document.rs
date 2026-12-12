@@ -168,3 +168,23 @@ fn page_inserted_under_a_wrong_count() -> Result<(), Box<dyn Error>> {
         Err(format!("{order:?} {saved:?}").into())
     }
 }
+
+/// Once a page count has found node 3's `Count` too small, each page looked up in turn between
+/// edits elsewhere is the next `Kids` reach (ISO 32000-2:2020, 7.7.3.2).
+#[test]
+fn pages_by_kids_between_edits() -> Result<(), Box<dyn Error>> {
+    let document = open_at(COUNT_UNDER)?;
+    let _: u32 = document.page_count()?;
+    let mut info = SetInfoDictionaryOptions::default();
+    let mut order = Vec::new();
+    for index in 0..3 {
+        order.extend(numbers(&document, &[index])?);
+        info.title = Some(index.to_string());
+        document.set_info_dictionary(&info)?;
+    }
+    if order == [4, 5, 6] {
+        Ok(())
+    } else {
+        Err(format!("{order:?}").into())
+    }
+}

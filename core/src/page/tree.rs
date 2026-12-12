@@ -541,10 +541,10 @@ pub(crate) fn under(
 
 /// The page tree walked in `Kids` order from where `walk` is to the page at `index`, else to its
 /// end, the pages under each node of `counted` noted. A `Count` other than the pages under its
-/// node's `Kids` records a deviation, and the overlay keeps that it found one; a node within
-/// itself, or more kids reached than the document has objects, is malformed, as to
-/// [`crate::part::Leaves`]; deeper than the depth limit is [`ErrorCode::LimitExceeded`]
-/// (ISO 32000-2:2020, 7.7.3.2).
+/// node's `Kids` records a deviation, and the overlay keeps that it found one until the store is
+/// rebuilt; a node within itself, or more kids reached than the document has objects, is
+/// malformed, as to [`crate::part::Leaves`]; deeper than the depth limit is
+/// [`ErrorCode::LimitExceeded`] (ISO 32000-2:2020, 7.7.3.2).
 fn walk<'store>(
     objects: Objects<'store>,
     overlay: &Overlay,
@@ -552,7 +552,7 @@ fn walk<'store>(
     index: Option<u64>,
     counted: &mut [(ObjectId, Option<u64>)],
 ) -> Result<Walked, PdfError> {
-    let key = (overlay.changes(), objects.rebuilt());
+    let rebuilt = objects.rebuilt();
     let depth = usize::try_from(objects.depth_limit()).unwrap_or(usize::MAX);
     while let Some(frame) = walk.stack.last_mut() {
         let at = frame.id;
@@ -592,7 +592,7 @@ fn walk<'store>(
         let (id, pages) = (frame.id, frame.pages);
         if frame.declared.and_then(|count| u64::try_from(count).ok()) != Some(pages) {
             let number = id.map(|found| found.number);
-            overlay.keep_wrong(key, number.unwrap_or_default());
+            overlay.keep_wrong(rebuilt, number.unwrap_or_default());
             objects.deviation("7.7.3.2", WRONG, number, None)?;
         }
         if let Some(slot) = counted

@@ -977,8 +977,9 @@ fn difference(left: &[u8], right: &[u8]) -> Vec<u8> {
 }
 
 /// The page at `index` of the page tree, found by descending through each kid's `Count`, else as
-/// [`tree::find`] finds it where one shows wrong or a walk found one wrong, which records a
-/// deviation; past the last page is [`ErrorCode::InvalidArgument`] (ISO 32000-2:2020, 7.7.3).
+/// [`tree::find`] finds it where one shows wrong; once a walk found one wrong, as [`tree::walked`]
+/// finds it, recording a deviation; past the last page is [`ErrorCode::InvalidArgument`]
+/// (ISO 32000-2:2020, 7.7.3).
 pub(crate) fn find(
     store: &Arc<Store>,
     overlay: &Arc<Overlay>,
@@ -990,17 +991,7 @@ pub(crate) fn find(
     let objects = store.objects("Document::page").unchecked().within(&bounds);
     let found = overlay.wrong(objects.rebuilt()).map_or_else(
         || by_count(objects, &bounds, (store, overlay), index),
-        |number| {
-            objects
-                .deviation(
-                    "7.7.3.2",
-                    tree::WRONG,
-                    (number != 0).then_some(number),
-                    None,
-                )
-                .and_then(|()| doubted(objects, overlay, u64::from(index)))
-                .map(|page| Page::new(page, store, overlay))
-        },
+        |number| walked(objects, (store, overlay), index, number),
     );
     objects.keep_unpacked();
     found
@@ -1263,6 +1254,29 @@ fn stored_root(objects: Objects<'_>) -> Result<(Option<ObjectId>, At), PdfError>
         root.as_ref().and_then(Value::reference),
         objects.dictionary(root)?,
     ))
+}
+
+/// [`find`] once a walk found a wrong `Count`, at node `number`, 0 for a root written in the
+/// catalog, which records a deviation: as [`tree::walked`] finds it (ISO 32000-2:2020, 7.7.3.2).
+fn walked(
+    objects: Objects<'_>,
+    (store, overlay): (&Arc<Store>, &Arc<Overlay>),
+    index: u32,
+    number: u32,
+) -> Result<Page, PdfError> {
+    objects.deviation(
+        "7.7.3.2",
+        tree::WRONG,
+        (number != 0).then_some(number),
+        None,
+    )?;
+    match tree::walked(objects, overlay, u64::from(index))? {
+        tree::Walked::Found(cursor) => Ok(Page::new(cursor.page(), store, overlay)),
+        tree::Walked::Past(_) => Err(PdfError::new(
+            ErrorCode::InvalidArgument,
+            objects.operation(),
+        )),
+    }
 }
 
 /// The rectangle array `value`, its elements direct or indirect, through `overlay`, corners
