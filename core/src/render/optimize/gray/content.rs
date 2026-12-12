@@ -3267,8 +3267,7 @@ fn taken(run: &mut Run<'_, '_>, glyphs: &mut Glyphs, id: ObjectId) -> Result<boo
             return Ok(false);
         }
         let opened = data::open(job, &mut run.caches.streams, &found)?;
-        let mut operations = Box::new(Operations::new(Box::new(Ending::new(job, opened))));
-        let first = operations.next(job, &mut Vec::new())?;
+        let first = content::read(job, opened).next(job, &mut Vec::new())?;
         Ok(first.is_some_and(|name| name.bytes() == b"d1"))
     });
     let begins = readable(read)?.unwrap_or(false);
