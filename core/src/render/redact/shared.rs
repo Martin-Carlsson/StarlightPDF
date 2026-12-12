@@ -29,8 +29,11 @@ const NODE_WORK: u64 = 64;
 /// Names.
 type Names = BTreeSet<Vec<u8>>;
 
+/// An object's number and generation.
+pub(super) type Id = (u32, u16);
+
 /// Objects by number and generation.
-pub(super) type Ids = BTreeSet<(u32, u16)>;
+pub(super) type Ids = BTreeSet<Id>;
 
 /// An object, or a property list one holds directly: that one, how deep (0: it is the
 /// `Properties`, 1: the `Resources`, 2: it holds the `Resources`) and the list's name.
@@ -72,6 +75,8 @@ pub(super) struct Released {
     inherited: Option<Inherited>,
     /// Of them, the property lists that are objects.
     lists: Ids,
+    /// Of them, the meshes copies without what a mark meets stand for, which nothing may draw.
+    meshes: Ids,
     /// They, soft mask groups included.
     objects: Keys,
     /// The marks' overlays and the resources of the pages they are drawn on.
@@ -107,6 +112,14 @@ impl Released {
         self.drawn.extend(drawn.iter().cloned());
     }
 
+    /// Adds the meshes `cut`, which copies without what a mark meets stand for.
+    pub(super) fn cut(&mut self, cut: impl Iterator<Item = (u32, u16)>) {
+        for id in cut {
+            let _new: bool = self.objects.insert((id, None));
+            let _first: bool = self.meshes.insert(id);
+        }
+    }
+
     /// Whether `id` is of the objects and, where a property list, named as one, `properties`
     /// (14.6.2).
     fn keeps(&self, id: &Key, properties: bool) -> bool {
@@ -127,6 +140,7 @@ impl Released {
             b"Font",
             b"Pattern",
             b"Properties",
+            b"Shading",
         ] {
             let listed = match data::entry(job, resources.value(), category) {
                 Err(error) if error.code() == ErrorCode::Malformed => continue,
@@ -379,7 +393,8 @@ impl Released {
     /// annotation kept or content with resources of its own draws, removes such property lists
     /// from what holds them directly and their words from the others, reading each page once; all
     /// are drawn where the templates cannot be read. Fails [`crate::ErrorCode::Unsupported`]
-    /// where a mark's overlay draws one so made null (7.3.10, 7.7.4, 12.5.5, 12.5.6.23).
+    /// where a mesh a copy stands for is still drawn, or a mark's overlay draws one so made null
+    /// (7.3.10, 7.7.4, 8.7.4.5.5, 12.5.5, 12.5.6.23).
     pub(super) fn release(
         mut self,
         run: &mut Run<'_, '_>,
@@ -428,6 +443,14 @@ impl Released {
                     next.push(reached);
                 }
             }
+        }
+        // What a mark left in a mesh would stay where it is drawn.
+        if self
+            .meshes
+            .iter()
+            .any(|id| self.drawn.contains(&(*id, None)))
+        {
+            return Err(job.unsupported());
         }
         // An overlay would draw what a mark removed.
         let removed: Keys = self
@@ -882,8 +905,8 @@ pub(super) fn runs(
 }
 
 /// `found`, a resource, and what it uses as it is drawn: an image's soft mask and mask, the soft
-/// mask group of a graphics state or a shading pattern's, a Type 3 font's glyph procedures, which
-/// may be forms too (8.7.4.2, 8.9.6, 9.6.4, 11.6.5.2).
+/// mask group of a graphics state or a shading pattern's, a shading pattern's shading, a Type 3
+/// font's glyph procedures, which may be forms too (8.7.4.2, 8.9.6, 9.6.4, 11.6.5.2).
 pub(super) fn referenced(job: &Job<'_>, found: &Resolved) -> Result<Keys, PdfError> {
     let mut ids: Keys = found.id().map(key).into_iter().collect();
     let value = found.value();
@@ -896,6 +919,7 @@ pub(super) fn referenced(job: &Job<'_>, found: &Resolved) -> Result<Keys, PdfErr
         data::entry(job, value, b"Mask"),
         group(value),
         data::entry(job, value, b"ExtGState").and_then(|parameters| group(parameters.value())),
+        data::entry(job, value, b"Shading"),
     ];
     for given in used {
         match given {

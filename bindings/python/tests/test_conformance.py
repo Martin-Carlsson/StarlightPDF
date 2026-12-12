@@ -64,6 +64,7 @@ FLAGS = {
     "break_signatures",
     "cancel",
     "closed",
+    "counted",
     "decode",
     "details",
     "filter",
@@ -149,6 +150,7 @@ RENDER = {
     "cancel",
     "closed",
     "color_space",
+    "counted",
     "fit",
     "format",
     "index",
@@ -245,7 +247,9 @@ def reached(document: starlightpdf.Document, path: str) -> Ref:
 
 
 def page(document: starlightpdf.Document, given: dict[str, str]) -> starlightpdf.Page:
-    """Get the page `index=` gives."""
+    """Get the page `index=` gives, with `counted` after counting the pages."""
+    if "counted" in given:
+        _ = document.page_count
     return document.page(index=integer(given["index"]))
 
 
@@ -615,10 +619,10 @@ READS: dict[
         streamed,
     ),
     "image": ({"index", "name", "path", "read"}, {"read"}, read_image),
-    "page": ({"closed", "index"}, {"index"}, read_page),
-    "boundary": ({"box", "closed", "index"}, {"index", "box"}, boundary),
-    "rotation": ({"closed", "index"}, {"index"}, rotation),
-    "page_id": ({"closed", "index"}, {"index"}, page_id),
+    "page": ({"closed", "counted", "index"}, {"index"}, read_page),
+    "boundary": ({"box", "closed", "counted", "index"}, {"index", "box"}, boundary),
+    "rotation": ({"closed", "counted", "index"}, {"index"}, rotation),
+    "page_id": ({"closed", "counted", "index"}, {"index"}, page_id),
     "encryption": ({"closed"}, set(), encryption),
     "warnings": ({"closed", "details", "id"}, set(), warnings),
     "dropped_warnings": ({"closed", "id"}, set(), dropped_warnings),
@@ -1327,7 +1331,8 @@ def matched(image: decode.Image, token: str) -> str:
 def render(kind: str, args: list[str], expected: str) -> str:
     """Render the page as `args` say; its size and the pixels `expected` names.
 
-    With `closed`, the document closes after getting the page.
+    With `counted`, the pages are counted first; with `closed`, the document
+    closes after getting the page.
     """
     path, *options = args
     if "saved" in options:
@@ -1353,6 +1358,8 @@ def render(kind: str, args: list[str], expected: str) -> str:
     document = open_document(source(kind, path), given)
     if "part" in given:
         document = picked(document, given)
+    if "counted" in given:
+        _ = document.page_count
     shown = document.page(index=integer(given.get("index", "0")))
     if "closed" in given:
         document.close()
@@ -1879,8 +1886,8 @@ def drawn(args: list[str]) -> str:
 
 ANNOTATE = {"closed", "color", "delete", "height", "index", "kind", "quads", "saved"}
 ANNOTATE |= {"width", "x", "y"}
-REDACT = {"bytes", "cancel", "closed", "do", "except", "index", "marks", "mode"}
-REDACT |= {"pages", "read"}
+REDACT = {"bytes", "cancel", "cipher", "closed", "do", "except", "index", "marks"}
+REDACT |= {"mode", "pages", "read"}
 # Each read= of redact, and whether it takes index=.
 REDACT_READS = {
     "annotations": True,
@@ -2446,10 +2453,10 @@ def same(applied: Applied, index: int, excluded: list[Area]) -> str:
     return "same" if differ == 0 else f"{differ} differ"
 
 
-def snapshot(document: starlightpdf.Document) -> bytes:
-    """Return the bytes `document` saves to."""
+def snapshot(document: starlightpdf.Document, given: dict[str, str]) -> bytes:
+    """Return the bytes `document` saves to with the `cipher` of `given`."""
     sink = starlightpdf.Sink.in_memory()
-    save(document, sink, {})
+    save(document, sink, {key: given[key] for key in ("cipher",) if key in given})
     return sink.take_bytes()
 
 
@@ -2526,7 +2533,7 @@ def redact(kind: str, args: list[str], expected: str) -> str:
         document.page(index=page_index).add_annotation(None, kind="Redact", **marking)
     listed, areas = survey(document)
     index = integer(given.get("index", "0"))
-    before = snapshot(document)
+    before = snapshot(document, given)
     shown = rendered(document, index) if given["read"] == "pixels" else None
     progress = bounded(allowed) if "cancel" in given else None
     pages = integers(given["pages"]) if "pages" in given else None
@@ -2537,9 +2544,11 @@ def redact(kind: str, args: list[str], expected: str) -> str:
     try:
         document.apply_redactions(progress, pages=pages)
     except starlightpdf.PdfError as error:
-        kept = snapshot(document) == before and survey(document)[0] == listed
+        kept = snapshot(document, given) == before and survey(document)[0] == listed
         return error.code if kept else f"{error.code} changed"
-    saved = twice(document, {key: given[key] for key in ("mode",) if key in given})
+    saved = twice(
+        document, {key: given[key] for key in ("cipher", "mode") if key in given}
+    )
     kept_secret(saved)
     page_marks = areas[index] if index < len(areas) else []
     applied = Applied(reopen(saved, given), saved, page_marks, shown)

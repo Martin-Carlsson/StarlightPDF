@@ -146,6 +146,8 @@ jobs:
     name: Deploy the website
     needs: [check, tag]
     if: needs.tag.outputs.tagged == 'true'
+    # Holds the Cloudflare secrets; the owner restricts it to main.
+    environment: website
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:

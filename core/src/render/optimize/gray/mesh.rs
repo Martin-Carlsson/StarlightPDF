@@ -28,10 +28,12 @@ use crate::render::optimize::gray::{
 };
 use crate::render::optimize::kept;
 use crate::render::optimize::resample::smaller;
-use crate::render::shading::{self, NET, RAMP_LAST, STEP_WORK, ramp_input, widths};
+use crate::render::shading::{
+    self, NET, RAMP_LAST, Reading, STEP_WORK, Writing, ramp_input, top, widths,
+};
 use crate::store::Objects;
 use crate::stream::{self, as_stored, staged};
-use crate::writer::{Body, CHUNK, Make, Rewrite, measure, since, size};
+use crate::writer::{Body, Make, Rewrite, measure, since, size};
 use crate::{ErrorCode, PdfError};
 
 /// The bits a place along a line is written in (8.7.4.5.5).
@@ -252,18 +254,6 @@ struct Read {
     places: Vec<Object>,
 }
 
-/// Bits read from the data, highest first.
-struct Reading<'data> {
-    /// How many colours it has read.
-    colours: u64,
-    /// How many bits are held.
-    count: u32,
-    /// The data.
-    data: Box<dyn Pull + 'data>,
-    /// The bits held.
-    held: u64,
-}
-
 /// What a mesh's triangles or patches show.
 #[derive(Default)]
 struct Survey {
@@ -321,24 +311,6 @@ enum Way {
     Line(usize),
     /// Its triangles or patches each split this many times.
     Split(u32),
-}
-
-/// Bits written, highest first, then deflated.
-struct Writing {
-    /// How many bits are held.
-    count: u32,
-    /// The coder.
-    deflate: Deflate,
-    /// Deflated.
-    flate: bool,
-    /// The bits held.
-    held: u64,
-    /// The bytes of the item being written.
-    item: Vec<u8>,
-    /// Bytes deflated and not yet given.
-    packed: Vec<u8>,
-    /// The bytes of the items committed.
-    plain: u64,
 }
 
 impl Anchors {
@@ -1980,82 +1952,6 @@ impl Survey {
     }
 }
 
-impl Reading<'_> {
-    /// The next byte; none at the end.
-    fn byte(&mut self) -> Result<Option<u8>, PdfError> {
-        let mut one = [0_u8];
-        let count = self.data.pull(&mut one)?;
-        Ok(one.first().copied().filter(|_byte| count > 0))
-    }
-
-    /// The next number of `width` bits, at most 32; none past the end.
-    fn field(&mut self, width: u32) -> Result<Option<u32>, PdfError> {
-        while self.count < width {
-            let Some(next) = self.byte()? else {
-                return Ok(None);
-            };
-            self.held = self.held.wrapping_shl(8) | u64::from(next);
-            self.count = self.count.saturating_add(8);
-        }
-        self.count = self.count.saturating_sub(width);
-        let mask = u64::from(top(width));
-        Ok(u32::try_from(self.held.wrapping_shr(self.count) & mask).ok())
-    }
-}
-
-impl Writing {
-    /// Pads the item to a whole byte.
-    fn align(&mut self) {
-        if self.count > 0 {
-            let shift = 8_u32.saturating_sub(self.count);
-            self.item
-                .push(u8::try_from(self.held.wrapping_shl(shift) & 0xFF).unwrap_or(0));
-            (self.held, self.count) = (0, 0);
-        }
-    }
-
-    /// Deflates the item, or when plain gathers it, giving what is gathered to `out`.
-    fn commit(
-        &mut self,
-        out: &mut dyn FnMut(&[u8]) -> Result<(), PdfError>,
-    ) -> Result<(), PdfError> {
-        self.plain = self.plain.saturating_add(size(self.item.len()));
-        if self.flate {
-            self.deflate.write(&self.item, &mut self.packed);
-        } else {
-            self.packed.extend_from_slice(&self.item);
-        }
-        self.item.clear();
-        if self.packed.len() >= CHUNK {
-            out(&self.packed)?;
-            self.packed.clear();
-        }
-        Ok(())
-    }
-
-    /// Ends the data.
-    fn finish(
-        mut self,
-        out: &mut dyn FnMut(&[u8]) -> Result<(), PdfError>,
-    ) -> Result<(), PdfError> {
-        if self.flate {
-            self.deflate.finish(&mut self.packed);
-        }
-        out(&self.packed)
-    }
-
-    /// Writes `value` in `width` bits.
-    fn put(&mut self, value: u32, width: u32) {
-        self.held = self.held.wrapping_shl(width) | u64::from(value);
-        self.count = self.count.saturating_add(width);
-        while self.count >= 8 {
-            self.count = self.count.saturating_sub(8);
-            self.item
-                .push(u8::try_from(self.held.wrapping_shr(self.count) & 0xFF).unwrap_or(0));
-        }
-    }
-}
-
 /// The mesh `entries` and `data` of `run`, drawn with `resources` and `intent`, its colours in
 /// its vertices grey, of 8 bits at least, or as [`Way`] tells, deflated where smaller from PDF 1.2,
 /// or of an `Indexed` space, its table (7.4.4); none for one grey already or that cannot be read,
@@ -2942,11 +2838,6 @@ fn measured(run: &Rewrite<'_>, made: &mut Mesh<'_>) -> Result<Option<u64>, PdfEr
     let plain = made.plain.get();
     made.flate = made.flate && smaller(plain, length);
     Ok(Some(if made.flate { length } else { plain }))
-}
-
-/// The most a number of `bits` holds.
-const fn top(bits: u32) -> u32 {
-    u32::MAX >> 32_u32.saturating_sub(bits)
 }
 
 /// The bits a coordinate of `bits` is written in split: a multiple of them, so that `Decode` maps

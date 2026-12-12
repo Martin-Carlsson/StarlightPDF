@@ -1,0 +1,411 @@
+//! Page lookups in hostile page trees, and inserts, read about one walk of the tree
+//! (ISO 32000-2:2020, 7.7.3.2).
+
+extern crate alloc;
+
+use alloc::sync::Arc;
+use core::error::Error;
+use core::fmt::Write as _;
+use core::ops::Range;
+use core::sync::atomic::{AtomicU64, Ordering};
+use std::io;
+
+use starlightpdf::ErrorCode;
+use starlightpdf::arrange::{InsertBlankPageOptions, SplitBy, SplitOptions};
+use starlightpdf::document::{Document, OpenOptions, PageOptions, SaveOptions};
+use starlightpdf::input::{ReadAt, ReadAtSourceOptions, Source};
+use starlightpdf::output::{MemorySinkOptions, Sink};
+
+/// Kids of each node of the balanced tree.
+const FANOUT: usize = 10;
+
+/// Pages inserted.
+const INSERTS: u32 = 100;
+
+/// Times what counting the pages reads that 100 inserts, or looking up every page, may read.
+const ITERATED: u64 = 3;
+
+/// Kids of the root whose `Count` is too large.
+const LARGE: usize = 2_000;
+
+/// Levels of nodes of the balanced tree.
+const LEVELS: u32 = 3;
+
+/// Times what counting the pages reads, in reads and in bytes, that splitting in halves and saving
+/// may read: the first measurement, 3.6, with headroom; another count is more.
+const SPLITS: u64 = 4;
+
+/// Kids of the root whose `Count` is negative, each over [`SHARED`].
+const NEGATIVE: usize = 200;
+
+/// Pages of the node every negative kid holds.
+const SHARED: usize = 2_000;
+
+/// Times what counting the pages reads that a lookup may read.
+const WALKS: u64 = 3;
+
+/// A lookup's error code, if any, whether its reads were bounded, the bytes it and a count read.
+type Found = (Option<ErrorCode>, bool, [u64; 2]);
+
+/// A file that counts the bytes read of it.
+struct Counting {
+    /// The file.
+    bytes: Vec<u8>,
+    /// Reads.
+    calls: AtomicU64,
+    /// Bytes read.
+    read: AtomicU64,
+}
+
+impl Counting {
+    /// `bytes`, nothing read yet.
+    const fn new(bytes: Vec<u8>) -> Self {
+        Self {
+            bytes,
+            calls: AtomicU64::new(0),
+            read: AtomicU64::new(0),
+        }
+    }
+}
+
+impl ReadAt for Counting {
+    fn read_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<usize> {
+        let rest = usize::try_from(offset)
+            .ok()
+            .and_then(|start| self.bytes.get(start..))
+            .unwrap_or_default();
+        let count = rest.len().min(buffer.len());
+        let none = || io::Error::other("a range");
+        buffer
+            .get_mut(..count)
+            .ok_or_else(none)?
+            .copy_from_slice(rest.get(..count).ok_or_else(none)?);
+        let _calls = self.calls.fetch_add(1, Ordering::Relaxed);
+        let _previous = self.read.fetch_add(
+            u64::try_from(count).map_err(io::Error::other)?,
+            Ordering::Relaxed,
+        );
+        Ok(count)
+    }
+
+    fn size(&self) -> io::Result<u64> {
+        u64::try_from(self.bytes.len()).map_err(io::Error::other)
+    }
+}
+
+/// A file of objects 1 on, each a body, the catalog first (ISO 32000-2:2020, 7.5).
+fn file(bodies: &[String]) -> Result<Vec<u8>, Box<dyn Error>> {
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (number, body) in (1_usize..).zip(bodies) {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{number} 0 obj\n{body}\nendobj\n").as_bytes());
+    }
+    let start = out.len();
+    let size = bodies.len().saturating_add(1);
+    let mut table = format!("xref\n0 {size}\n0000000000 65535 f \n");
+    for offset in offsets {
+        writeln!(table, "{offset:010} 00000 n ")?;
+    }
+    writeln!(
+        table,
+        "trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF"
+    )?;
+    out.extend_from_slice(table.as_bytes());
+    Ok(out)
+}
+
+/// References to objects `numbers`.
+fn references(numbers: Range<usize>) -> Result<String, Box<dyn Error>> {
+    let mut list = String::new();
+    for number in numbers {
+        write!(list, "{number} 0 R ")?;
+    }
+    Ok(list)
+}
+
+/// The bytes of `counting` that `read` reads, the document opened first.
+fn reads<F>(counting: &Arc<Counting>, read: F) -> Result<(Option<ErrorCode>, u64), Box<dyn Error>>
+where
+    F: FnOnce(&Document) -> Option<ErrorCode>,
+{
+    let read_at: Arc<dyn ReadAt> = Arc::<Counting>::clone(counting);
+    let document = Document::open(
+        &Source::from_read_at(&read_at, &ReadAtSourceOptions::default())?,
+        None,
+        &OpenOptions::default(),
+    )?;
+    let before = counting.read.load(Ordering::Relaxed);
+    let code = read(&document);
+    Ok((
+        code,
+        counting.read.load(Ordering::Relaxed).saturating_sub(before),
+    ))
+}
+
+/// A catalog, then a balanced tree of [`LEVELS`] levels of nodes of [`FANOUT`] kids, level by
+/// level, its `Count`s right; and its pages.
+fn balanced() -> Result<(Vec<String>, usize), Box<dyn Error>> {
+    let mut bodies = vec![String::from("<< /Type /Catalog /Pages 2 0 R >>")];
+    let levels = usize::try_from(LEVELS)?;
+    // Each level's first object number, the pages' last.
+    let mut starts = vec![2_usize];
+    for depth in 0..=LEVELS {
+        let last = *starts.last().ok_or("no level")?;
+        starts.push(last.saturating_add(FANOUT.pow(depth)));
+    }
+    let first = |depth: usize| starts.get(depth).copied().ok_or("no level");
+    for depth in 0..levels {
+        let width = FANOUT.pow(u32::try_from(depth)?);
+        let count = FANOUT.pow(LEVELS.saturating_sub(u32::try_from(depth)?));
+        for at in 0..width {
+            let kids = first(depth.saturating_add(1))?.saturating_add(at.saturating_mul(FANOUT));
+            let parent = match depth.checked_sub(1) {
+                Some(above) => {
+                    format!(
+                        "/Parent {} 0 R ",
+                        first(above)?.saturating_add(at.checked_div(FANOUT).ok_or("no fanout")?)
+                    )
+                }
+                None => String::new(),
+            };
+            bodies.push(format!(
+                "<< /Type /Pages {parent}/Kids [{}] /Count {count} >>",
+                references(kids..kids.saturating_add(FANOUT))?
+            ));
+        }
+    }
+    let pages = FANOUT.pow(LEVELS);
+    let leaves = first(levels.saturating_sub(1))?;
+    for at in 0..pages {
+        bodies.push(format!(
+            "<< /Type /Page /Parent {} 0 R >>",
+            leaves.saturating_add(at.checked_div(FANOUT).ok_or("no fanout")?)
+        ));
+    }
+    Ok((bodies, pages))
+}
+
+/// Looks up the page at `index` of `bytes`: the error code, if any, and whether it read at most
+/// [`WALKS`] times what counting the pages reads, then those bytes.
+fn lookup(bytes: Vec<u8>, index: u32) -> Result<Found, Box<dyn Error>> {
+    let counting = Arc::new(Counting::new(bytes));
+    let (_, walk) = reads(&counting, |document| {
+        document.page_count().err().map(|error| error.code())
+    })?;
+    let mut options = PageOptions::default();
+    options.index = index;
+    let (code, read) = reads(&counting, |document| {
+        document.page(&options).err().map(|error| error.code())
+    })?;
+    Ok((code, read <= walk.saturating_mul(WALKS), [read, walk]))
+}
+
+/// A catalog, then a root whose every kid is a node of one page with a `Count` of a million.
+fn too_large() -> Result<Vec<String>, Box<dyn Error>> {
+    let mut bodies = vec![
+        String::from("<< /Type /Catalog /Pages 2 0 R >>"),
+        format!(
+            "<< /Type /Pages /Kids [{}] /Count {LARGE} >>",
+            references(3..LARGE.saturating_add(3))?
+        ),
+    ];
+    for node in 3..LARGE.saturating_add(3) {
+        bodies.push(format!(
+            "<< /Type /Pages /Parent 2 0 R /Kids [{} 0 R] /Count 1000000 >>",
+            node.saturating_add(LARGE)
+        ));
+    }
+    for node in 3..LARGE.saturating_add(3) {
+        bodies.push(format!("<< /Type /Page /Parent {node} 0 R >>"));
+    }
+    Ok(bodies)
+}
+
+/// The last page under a root whose every kid is a node of one page with a `Count` of a million:
+/// a lookup reads about one walk, not one per kid.
+#[test]
+fn counts_too_large_cost_one_walk() -> Result<(), Box<dyn Error>> {
+    let bodies = too_large()?;
+    let found = lookup(file(&bodies)?, u32::try_from(LARGE.saturating_sub(1))?)?;
+    if (found.0, found.1) == (None, true) {
+        Ok(())
+    } else {
+        Err(format!("error, bounded reads, bytes read and a count's {found:?}").into())
+    }
+}
+
+/// A page past kids of negative `Count` that each hold one node of many pages: more kids reached
+/// than the file has objects is malformed, as enumerating them is, read in about one walk.
+#[test]
+fn shared_negative_counts_cost_one_walk() -> Result<(), Box<dyn Error>> {
+    let shared = NEGATIVE.saturating_add(3);
+    let mut bodies = vec![
+        String::from("<< /Type /Catalog /Pages 2 0 R >>"),
+        format!(
+            "<< /Type /Pages /Kids [{}] /Count -1 >>",
+            references(3..shared)?
+        ),
+    ];
+    for _ in 0..NEGATIVE {
+        bodies.push(format!(
+            "<< /Type /Pages /Parent 2 0 R /Kids [{shared} 0 R] /Count -1 >>"
+        ));
+    }
+    let first = shared.saturating_add(1);
+    let pages = references(first..first.saturating_add(SHARED))?;
+    bodies.push(format!(
+        "<< /Type /Pages /Kids [{pages}] /Count {SHARED} >>"
+    ));
+    for _ in 0..SHARED {
+        bodies.push(format!("<< /Type /Page /Parent {shared} 0 R >>"));
+    }
+    let index = NEGATIVE.saturating_sub(1).saturating_mul(SHARED);
+    let found = lookup(file(&bodies)?, u32::try_from(index)?)?;
+    if (found.0, found.1) == (Some(ErrorCode::Malformed), true) {
+        Ok(())
+    } else {
+        Err(format!("error, bounded reads, bytes read and a count's {found:?}").into())
+    }
+}
+
+/// Every page in turn under a root whose every kid is a node of one page with a `Count` of a
+/// million: about one walk in all, not one per page.
+#[test]
+fn every_page_under_wrong_counts_costs_one_walk() -> Result<(), Box<dyn Error>> {
+    let counting = Arc::new(Counting::new(file(&too_large()?)?));
+    let (_, walk) = reads(&counting, |document| {
+        document.page_count().err().map(|error| error.code())
+    })?;
+    let (code, read) = reads(&counting, |document| {
+        let mut options = PageOptions::default();
+        for index in 0..u32::try_from(LARGE).ok()? {
+            options.index = index;
+            if let Err(error) = document.page(&options) {
+                return Some(error.code());
+            }
+        }
+        None
+    })?;
+    if code.is_none() && read <= walk.saturating_mul(ITERATED) {
+        Ok(())
+    } else {
+        Err(format!("error {code:?}, bytes read {read} and a count's {walk}").into())
+    }
+}
+
+/// [`INSERTS`] pages inserted in the middle of a balanced tree whose `Count`s are right: about one
+/// walk in all, not one per insert.
+#[test]
+fn inserts_cost_one_walk() -> Result<(), Box<dyn Error>> {
+    let (bodies, pages) = balanced()?;
+    let counting = Arc::new(Counting::new(file(&bodies)?));
+    let (_, walk) = reads(&counting, |document| {
+        document.page_count().err().map(|error| error.code())
+    })?;
+    let middle = u32::try_from(pages >> 1_u32)?;
+    let (code, read) = reads(&counting, |document| {
+        let mut options = InsertBlankPageOptions::default();
+        options.index = Some(middle);
+        for _ in 0..INSERTS {
+            if let Err(error) = document.insert_blank_page(&options) {
+                return Some(error.code());
+            }
+        }
+        None
+    })?;
+    if code.is_none() && read <= walk.saturating_mul(ITERATED) {
+        Ok(())
+    } else {
+        Err(format!("error {code:?}, bytes read {read} and a count's {walk}").into())
+    }
+}
+
+/// The bytes of `bytes` that looking up every page from the last reads once its pages are
+/// counted and a page inserted before page 1, then those that counting its pages reads.
+fn after_insert(bytes: Vec<u8>) -> Result<(Option<ErrorCode>, [u64; 2]), Box<dyn Error>> {
+    let counting = Arc::new(Counting::new(bytes));
+    let (_, walk) = reads(&counting, |document| {
+        document.page_count().err().map(|error| error.code())
+    })?;
+    let mut before = 0;
+    let (code, _) = reads(&counting, |document| {
+        let mut insert = InsertBlankPageOptions::default();
+        insert.index = Some(1);
+        let pages = document
+            .page_count()
+            .and_then(|_| document.insert_blank_page(&insert))
+            .and_then(|_| document.page_count());
+        before = counting.read.load(Ordering::Relaxed);
+        let mut options = PageOptions::default();
+        for index in (0..pages.as_ref().ok().copied()?).rev() {
+            options.index = index;
+            if let Err(error) = document.page(&options) {
+                return Some(error.code());
+            }
+        }
+        pages.err().map(|error| error.code())
+    })?;
+    let lookups = counting.read.load(Ordering::Relaxed).saturating_sub(before);
+    Ok((code, [lookups, walk]))
+}
+
+/// Every page from the last, once an insert before page 1 has made the `Count` of the node over
+/// it right: what the same reads on a tree whose `Count`s were right, and about one walk more.
+#[test]
+fn lookups_after_a_repairing_insert_cost_as_on_right_counts() -> Result<(), Box<dyn Error>> {
+    let (bodies, _) = balanced()?;
+    let mut wrong = bodies.clone();
+    // Object 13, the first node over pages, holds 10.
+    let node = wrong.get_mut(12).ok_or("no node")?;
+    *node = node.replace("/Count 10 ", "/Count 9 ");
+    let right = after_insert(file(&bodies)?)?;
+    let repaired = after_insert(file(&wrong)?)?;
+    let bound = right.1[0].saturating_add(right.1[1].saturating_mul(WALKS));
+    if (right.0, repaired.0) == (None, None) && repaired.1[0] <= bound {
+        Ok(())
+    } else {
+        Err(format!("errors, bytes read and a count's {right:?} {repaired:?}").into())
+    }
+}
+
+/// A balanced tree whose `Count`s are right split in halves and saved: at most [`SPLITS`] times what
+/// counting its pages reads, as splitting walks the tree once.
+#[test]
+fn split_and_save_walk_once() -> Result<(), Box<dyn Error>> {
+    let (bodies, pages) = balanced()?;
+    let counting = Arc::new(Counting::new(file(&bodies)?));
+    let calls = || counting.calls.load(Ordering::Relaxed);
+    let start = calls();
+    let (_, walk) = reads(&counting, |document| {
+        document.page_count().err().map(|error| error.code())
+    })?;
+    let counted = calls().saturating_sub(start);
+    let mut options = SplitOptions::default();
+    options.by = SplitBy::Ranges;
+    options.starts = vec![0, u32::try_from(pages >> 1_u32)?];
+    let begun = calls();
+    let (code, read) = reads(&counting, |document| {
+        let save = || -> Result<(), starlightpdf::PdfError> {
+            let parts = document.split(&options)?;
+            while let Some(part) = parts.next()? {
+                let sink = Sink::in_memory(&MemorySinkOptions::default())?;
+                drop(part.save(&sink, None, &SaveOptions::default())?);
+            }
+            Ok(())
+        };
+        save().err().map(|error| error.code())
+    })?;
+    let split = calls().saturating_sub(begun);
+    if code.is_none()
+        && read <= walk.saturating_mul(SPLITS)
+        && split <= counted.saturating_mul(SPLITS)
+    {
+        Ok(())
+    } else {
+        Err(format!(
+            "error {code:?}, reads {split} and {read} bytes, a count's {counted} and {walk}"
+        )
+        .into())
+    }
+}

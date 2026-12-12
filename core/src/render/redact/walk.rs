@@ -21,7 +21,7 @@ use crate::render::redact::marks::{self, Marks};
 use crate::render::redact::shared;
 use crate::render::redact::stage::Stage;
 use crate::render::redact::structure::{self, Level};
-use crate::render::redact::{glyph, image};
+use crate::render::redact::{glyph, image, mesh};
 use crate::render::text::{self, Block};
 use crate::syntax::write_name;
 use crate::{ErrorCode, PdfError};
@@ -50,6 +50,9 @@ const UNFILTERED: [&[u8]; 13] = [
     b"Ref",
 ];
 
+/// A pattern or shading by category and name, and the copy of its mesh.
+type Renamed = (&'static [u8], Vec<u8>, shared::Id);
+
 /// What a walk needs beside the run.
 pub(super) struct Context<'cx> {
     /// The objects and property lists content draws as they are.
@@ -58,6 +61,8 @@ pub(super) struct Context<'cx> {
     pub marks: &'cx Marks,
     /// The `XObject` names content that is measured draws, which no copy leaves out.
     pub measured: BTreeSet<(&'static [u8], Vec<u8>)>,
+    /// The copies of meshes made.
+    pub meshes: mesh::Decided,
     /// The `StructParents` key of the stream walked.
     pub parents: Option<i64>,
     /// Where the resources of the stream walked are.
@@ -152,10 +157,15 @@ struct Frame {
     path: Option<[Fixed; 4]>,
     /// Where the path's construction and clipping operators are.
     pieces: Vec<(u64, u64)>,
+    /// The names its copy adds for copies of patterns and shadings, by category and name, and
+    /// their meshes' copy.
+    renamed: BTreeMap<Renamed, Vec<u8>>,
     /// The resources it uses copies of, by category and name.
     replaced: Vec<(&'static [u8], Vec<u8>)>,
     /// The saved states, their clips and what those surely keep.
     saved: Vec<(State, [Option<[Fixed; 4]>; 2])>,
+    /// The shading patterns of meshes it selects before a copy of their mesh is known.
+    selections: Vec<Selection>,
     /// The path's box where it is one rectangle in default user space.
     solid: Option<[Fixed; 4]>,
     /// Where the operator run is.
@@ -180,6 +190,18 @@ pub(super) enum Mode {
     Measure,
     /// Changes what the marks meet.
     Rewrite,
+}
+
+/// A shading pattern of a mesh `scn` or `SCN` selects.
+struct Selection {
+    /// What a copy of its mesh is made for.
+    key: mesh::Placed,
+    /// The operator and its operands before the name, written.
+    operator: (String, &'static str),
+    /// The pattern, and its name.
+    pattern: (Resolved, Vec<u8>),
+    /// Where the operator is.
+    span: (u64, u64),
 }
 
 impl Found {
@@ -233,6 +255,61 @@ impl Ink {
         self.all |= other.all;
         if let Some(area) = other.area {
             self.area = Some(joined(self.area, area));
+        }
+    }
+}
+
+/// A colour operator `name` of `operands`, run: where `scn` or `SCN` selects a shading pattern of
+/// a mesh, a copy of which stands for it, the copy, else as it is once that is known (8.7.3.1,
+/// 8.7.4.2).
+fn coloured(
+    run: &mut Run<'_, '_>,
+    cx: &mut Context<'_>,
+    frame: &mut Frame,
+    name: &[u8],
+    operands: &[Object],
+) -> Result<Option<String>, PdfError> {
+    let job = run.job;
+    paint::color(run, name, operands)?;
+    let paint = match name {
+        b"scn" => &run.state.fill,
+        b"SCN" => &run.state.stroke,
+        _ => return Ok(None),
+    };
+    // What cannot be read paints nothing.
+    let (pattern, shading, matrix) = match mesh::selected(job, paint) {
+        Ok(Some(found)) => found,
+        Err(error) if error.code() != ErrorCode::Malformed => return Err(error),
+        Ok(None) | Err(_) => return Ok(None),
+    };
+    let (Some(key), Some((last, before))) =
+        (mesh::placed(&shading, &matrix), operands.split_last())
+    else {
+        cx.drawn.extend(shared::referenced(job, &pattern)?);
+        return Ok(None);
+    };
+    let mut written = String::new();
+    for operand in before {
+        operand.syntax(&mut written);
+        written.push(' ');
+    }
+    let found = Selection {
+        key,
+        operator: (written, if name == b"scn" { "scn" } else { "SCN" }),
+        pattern: (pattern, data::name(last).unwrap_or_default().to_vec()),
+        span: frame.span,
+    };
+    match cx.meshes.get(&key) {
+        Some(&Some(made)) if frame.mode == Mode::Rewrite => {
+            renamed(run, frame, &found, made).map(Some)
+        }
+        None if frame.mode == Mode::Rewrite => {
+            frame.selections.push(found);
+            Ok(None)
+        }
+        Some(_) | None => {
+            cx.drawn.extend(shared::referenced(job, &found.pattern.0)?);
+            Ok(None)
         }
     }
 }
@@ -623,7 +700,7 @@ fn marked(
 /// A path painted, clipped or ended: `name` (8.5.3, 8.5.4).
 fn painted(
     run: &mut Run<'_, '_>,
-    cx: &Context<'_>,
+    cx: &mut Context<'_>,
     frame: &mut Frame,
     name: &[u8],
 ) -> Result<Option<String>, PdfError> {
@@ -667,7 +744,12 @@ fn painted(
             stroked.then(|| (run.state.stroke.clone(), None)),
         ];
         for &(ref paint, surely) in paints.iter().flatten() {
-            cut::cell(run, (cx.marks.list(), paint), surely)?;
+            cut::cell(
+                run,
+                (cx.marks, paint),
+                surely,
+                (&mut *cx.stage, &mut cx.meshes),
+            )?;
         }
     }
     let text = cut::path(run, (cx.marks, &shape), outline, name)?;
@@ -808,6 +890,101 @@ pub(super) fn resources_with(
         made.set(key, Some(category));
     }
     Ok(made)
+}
+
+/// The operator of `found` selecting the copy of its pattern that the copy `made` of its mesh
+/// stands in, under a name `frame`'s copy adds (8.7.4.2).
+fn renamed(
+    run: &Run<'_, '_>,
+    frame: &mut Frame,
+    found: &Selection,
+    made: ObjectId,
+) -> Result<String, PdfError> {
+    let (ref pattern, ref label) = found.pattern;
+    let key = (&b"Pattern"[..], label.clone(), shared::held(made));
+    let name = if let Some(known) = frame.renamed.get(&key) {
+        known.clone()
+    } else {
+        let name = fresh(run, &mut frame.found.named, Category::Pattern)?;
+        let mut copy = pattern.small(run.job)?;
+        copy.set(b"Shading", Some(Object::Reference(made)));
+        frame.found.added.push((b"Pattern", name.clone(), copy));
+        let _none: Option<Vec<u8>> = frame.renamed.insert(key, name.clone());
+        name
+    };
+    let (ref before, operator) = found.operator;
+    let mut text = before.clone();
+    write_name(&mut text, &name);
+    text.push(' ');
+    text.push_str(operator);
+    Ok(text)
+}
+
+/// `sh` of `operands` (8.7.4.2).
+fn sh(
+    run: &mut Run<'_, '_>,
+    cx: &mut Context<'_>,
+    frame: &mut Frame,
+    operands: &[Object],
+) -> Result<Option<String>, PdfError> {
+    let job = run.job;
+    let shape = frame.clip.map(marks::rectangle);
+    // Under a singular matrix it paints nothing (8.7.4.2).
+    if run.state.matrix.inverse().is_some() && frame.reach(job, cx.marks, shape.as_deref())? {
+        touched(run, frame)?;
+        let key = name_operand(job, operands, 0)?;
+        return shaded(run, cx, frame, key, shape.as_deref()).map(Some);
+    }
+    // A mesh drawn as it is; what cannot be read draws nothing.
+    let Some(key) = operands.first().and_then(data::name) else {
+        return Ok(None);
+    };
+    let found = data::named(job, &run.scope, Category::Shading, key).and_then(|named| {
+        let Some(shading) = named else {
+            return Ok(None);
+        };
+        Ok(mesh::is(job, shading.value())?.then_some(shading))
+    });
+    match found {
+        Ok(Some(shading)) => cx.drawn.extend(shared::referenced(job, &shading)?),
+        Err(error) if error.code() != ErrorCode::Malformed => return Err(error),
+        Ok(None) | Err(_) => {}
+    }
+    Ok(None)
+}
+
+/// `sh` of the shading `key`, as [`cut::shading`] writes it, of the copy of a mesh without what the
+/// marks meet where they meet it (8.7.4.2, 8.7.4.5.5).
+fn shaded(
+    run: &mut Run<'_, '_>,
+    cx: &mut Context<'_>,
+    frame: &mut Frame,
+    key: &[u8],
+    clip: Option<&[Point]>,
+) -> Result<String, PdfError> {
+    let job = run.job;
+    let mut name = key.to_vec();
+    if let Some(found) = data::named(job, &run.scope, Category::Shading, key)?
+        && mesh::is(job, found.value())?
+    {
+        let matrix = run.state.matrix;
+        let given = (cx.marks, &mut *cx.stage, &mut cx.meshes);
+        match mesh::decide(run, given, (&found, &matrix))? {
+            Some(made) => {
+                let reused = (&b"Shading"[..], key.to_vec(), shared::held(made));
+                if let Some(known) = frame.renamed.get(&reused) {
+                    name.clone_from(known);
+                } else {
+                    name = fresh(run, &mut frame.found.named, Category::Shading)?;
+                    let value = Object::Reference(made);
+                    frame.found.added.push((b"Shading", name.clone(), value));
+                    let _none: Option<Vec<u8>> = frame.renamed.insert(reused, name.clone());
+                }
+            }
+            None => cx.drawn.extend(shared::referenced(job, &found)?),
+        }
+    }
+    cut::shading(run, (cx.marks, clip), &name)
 }
 
 /// A text showing operator `name` (9.4.3).
@@ -982,26 +1159,17 @@ fn step(
                 return inline::pass(run, operations).map(|_named| None);
             }
             touched(run, frame)?;
-            return image::inline(run, (cx.marks.list(), &mut *cx.stage), operations)?.map_or_else(
+            let using = (cx.marks, &mut *cx.stage, &mut cx.meshes);
+            return image::inline(run, using, operations)?.map_or_else(
                 || Ok(Some(String::new())),
                 |made| drawn(run, frame, made).map(Some),
             );
         }
         b"Do" => return xobject(run, cx, frame, name_operand(job, given, 0)?),
-        b"sh" => {
-            let shape = frame.clip.map(marks::rectangle);
-            // Under a singular matrix it paints nothing (8.7.4.2).
-            if run.state.matrix.inverse().is_some()
-                && frame.reach(job, cx.marks, shape.as_deref())?
-            {
-                touched(run, frame)?;
-                let key = name_operand(job, given, 0)?;
-                return cut::shading(run, (cx.marks, shape.as_deref()), key).map(Some);
-            }
-        }
+        b"sh" => return sh(run, cx, frame, given),
         b"gs" => return graphics(run, cx, frame, name_operand(job, given, 0)?),
         b"cs" | b"CS" | b"g" | b"G" | b"k" | b"K" | b"rg" | b"RG" | b"sc" | b"SC" | b"scn"
-        | b"SCN" => paint::color(run, name, given)?,
+        | b"SCN" => return coloured(run, cx, frame, name, given),
         b"BX" | b"EX" | b"d0" | b"d1" => {}
         _ => state::operator(run, &mut Vec::new(), name, given)?,
     }
@@ -1019,6 +1187,8 @@ pub(super) fn stream(
 ) -> Result<Found, PdfError> {
     let job = run.job;
     let outer = job.damaged.replace(false);
+    // Patterns it selects paint in its space (8.7.3.1).
+    run.state.begin(run.active.len(), run.caches.number());
     // Boxed: content nests, and the stack is small on WebAssembly.
     let ending: Box<dyn Pull + '_> = Box::new(content::Ending::new(job, data));
     let mut operations = Box::new(content::Operations::new(ending));
@@ -1034,8 +1204,10 @@ pub(super) fn stream(
         outline: Outline::default(),
         path: None,
         pieces: Vec::new(),
+        renamed: BTreeMap::new(),
         replaced: Vec::new(),
         saved: Vec::new(),
+        selections: Vec::new(),
         solid: None,
         span: (0, 0),
         text: None,
@@ -1094,6 +1266,15 @@ pub(super) fn stream(
     frame.found.marked = frame.marked.len();
     while let Some(level) = frame.marked.pop() {
         ended(run, cx, &mut frame, level)?;
+    }
+    for found in mem::take(&mut frame.selections) {
+        if let Some(&Some(made)) = cx.meshes.get(&found.key) {
+            let text = renamed(run, &mut frame, &found, made)?;
+            let (from, to) = found.span;
+            frame.found.edits.push(Edit { from, text, to });
+        } else {
+            cx.drawn.extend(shared::referenced(job, &found.pattern.0)?);
+        }
     }
     frame.found.edits.sort_by_key(|edit| edit.from);
     let replaced = mem::take(&mut frame.replaced);
@@ -1161,7 +1342,7 @@ fn xobject(
         && frame.reach(job, cx.marks, Some(&shape))?
     {
         touched(run, frame)?;
-        let made = image::painted(run, (cx.marks.list(), &mut *cx.stage), &found)?;
+        let made = image::painted(run, (cx.marks, &mut *cx.stage, &mut cx.meshes), &found)?;
         let element = structure::key(job, found.value(), b"StructParent")?;
         frame.found.elements.extend(element);
         if let Some(reached) = found.id() {

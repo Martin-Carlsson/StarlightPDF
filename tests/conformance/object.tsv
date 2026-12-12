@@ -101,6 +101,13 @@ object_bytes	tests/corpus/encryption/r6-empty-user-password.pdf	id=4 0	<< /Title
 object_file	tests/corpus/encryption/r6-empty-user-password.pdf	id=4 0	<< /Title (Secret title) >>
 object_bytes	tests/corpus/encryption/r6-long-password.pdf	password=0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789	id=4 0	<< /Title (Secret title) >>
 object_file	tests/corpus/encryption/r6-long-password.pdf	password=0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789	id=4 0	<< /Title (Secret title) >>
+# RFC 4013, 2: decrypted with a password typed unprepared
+object_bytes	tests/corpus/encryption/r6-no-break-space-password.pdf	password=pass word	id=4 0	<< /Title (Secret title) >>
+object_file	tests/corpus/encryption/r6-no-break-space-password.pdf	password=pass word	id=4 0	<< /Title (Secret title) >>
+object_bytes	tests/corpus/encryption/r6-soft-hyphen-password.pdf	password=pass­word	id=4 0	<< /Title (Secret title) >>
+object_file	tests/corpus/encryption/r6-soft-hyphen-password.pdf	password=pass­word	id=4 0	<< /Title (Secret title) >>
+object_bytes	tests/corpus/encryption/r6-decomposed-password.pdf	password=café	id=4 0	<< /Title (Secret title) >>
+object_file	tests/corpus/encryption/r6-decomposed-password.pdf	password=café	id=4 0	<< /Title (Secret title) >>
 # 7.6.4.4 Algorithm 7 and 7.6.4.3.3 Algorithm 2.A: decrypted with the owner password
 object_bytes	tests/corpus/encryption/r3-rc4-128.pdf	password=owner	id=4 0	<< /Title (Secret title) >>
 object_file	tests/corpus/encryption/r3-rc4-128.pdf	password=owner	id=4 0	<< /Title (Secret title) >>
@@ -369,3 +376,6 @@ object_file	tests/corpus/optimize/gray-outline-colours.pdf	saved	color_space=Gra
 #   0.11 in each
 object_bytes	tests/corpus/optimize/gray-outline-colours.pdf	saved	color_space=Gray	path=Outlines/First	<< /Title (One) /Parent 3 0 R /Dest [4 0 R /Fit] /C [0.11 0.11 0.11] >>
 object_file	tests/corpus/optimize/gray-outline-colours.pdf	saved	color_space=Gray	path=Outlines/First	<< /Title (One) /Parent 3 0 R /Dest [4 0 R /Fit] /C [0.11 0.11 0.11] >>
+# 7.3.6 (array elements are any objects), 7.3.10 (an integer run is a reference only before R), 7.2.3 (stray delimiter)
+object_bytes	tests/corpus/page-count/integer-run-not-reference.pdf	id=2 0	<< /Type /Pages /Kids [7 3 0 R] /Extra [1 2 3 4] /Count 1 >>
+object_file	tests/corpus/page-count/integer-run-not-reference.pdf	id=2 0	<< /Type /Pages /Kids [7 3 0 R] /Extra [1 2 3 4] /Count 1 >>

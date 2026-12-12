@@ -11,6 +11,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use crate::object_stream::Sequences;
 use crate::objects::{ObjectId, XrefKind};
 use crate::page::Stop;
+use crate::page::tree::Cursor;
 use crate::pull::Pull;
 use crate::store::Objects;
 #[cfg(feature = "rendering")]
@@ -30,12 +31,21 @@ type Node = (ObjectId, Vec<u8>, Option<Object>, Option<Object>);
 /// What page lookups and attribute reads through an overlay keep.
 #[derive(Debug, Default)]
 struct Walked {
+    /// The pages a page count found, with the changes and whether the store was rebuilt when it
+    /// began.
+    counts: Option<(u64, bool, u64)>,
+    /// Where the last walk to a page stopped, with the changes and whether the store was rebuilt
+    /// when it began.
+    cursor: Option<(u64, bool, Cursor)>,
     /// Where the last page lookup stopped, with the changes and whether the store was rebuilt
     /// when it began.
     descent: Option<(u64, bool, Vec<Stop>)>,
     /// The values of a key and `Parent` of page tree nodes read from the source, the last read
     /// first, and whether the store was rebuilt when they were read.
     nodes: (bool, VecDeque<Node>),
+    /// The first node a walk found a wrong `Count` at, by number, 0 for a root written in the
+    /// catalog, with the changes and whether the store was rebuilt when it began.
+    wrong: Option<(u64, bool, u32)>,
 }
 
 /// A stream's data.
@@ -301,6 +311,37 @@ impl Overlay {
         self.closed.store(true, Ordering::Release);
     }
 
+    /// The pages [`Self::keep_count`] kept while the overlay is unchanged and the store's rebuilt
+    /// state is `rebuilt`.
+    pub(crate) fn counted(&self, rebuilt: bool) -> Option<u64> {
+        if !self.walking.load(Ordering::Acquire) {
+            return None;
+        }
+        let changes = self.changes();
+        self.walked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .and_then(|walked| walked.counts.as_ref())
+            .filter(|kept| kept.0 == changes && kept.1 == rebuilt)
+            .map(|kept| kept.2)
+    }
+
+    /// Where the last walk to a page stopped, kept by [`Self::keep_cursor`], while the overlay and
+    /// the store's rebuilt state are as `key` gives them.
+    pub(crate) fn cursor(&self, (changes, rebuilt): (u64, bool)) -> Option<Cursor> {
+        if !self.walking.load(Ordering::Acquire) {
+            return None;
+        }
+        self.walked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .and_then(|walked| walked.cursor.as_ref())
+            .filter(|kept| kept.0 == changes && kept.1 == rebuilt)
+            .map(|kept| kept.2.clone())
+    }
+
     /// Where the last page lookup stopped, kept by [`Self::keep_descent`]; empty once the overlay
     /// changed or the store's rebuilt state is no longer `rebuilt`.
     pub(crate) fn descent(&self, rebuilt: bool) -> Vec<Stop> {
@@ -542,6 +583,18 @@ impl Overlay {
         self.view.is_some() || !edits.objects.is_empty() || edits.trailer.is_some()
     }
 
+    /// Keeps the pages a page count found, begun after `changes` changes with the store's rebuilt
+    /// state `rebuilt`.
+    pub(crate) fn keep_count(&self, (changes, rebuilt): (u64, bool), pages: u64) {
+        self.walk(|walked| walked.counts = Some((changes, rebuilt, pages)));
+    }
+
+    /// Keeps where a walk to a page stopped, begun after `changes` changes with the store's rebuilt
+    /// state `rebuilt`.
+    pub(crate) fn keep_cursor(&self, (changes, rebuilt): (u64, bool), cursor: Cursor) {
+        self.walk(|walked| walked.cursor = Some((changes, rebuilt, cursor)));
+    }
+
     /// Keeps where a page lookup stopped, begun after `changes` changes with the store's rebuilt
     /// state `rebuilt`.
     pub(crate) fn keep_descent(&self, changes: u64, rebuilt: bool, stops: Vec<Stop>) {
@@ -563,6 +616,33 @@ impl Overlay {
             }
             nodes.1.truncate(NODES.saturating_sub(1));
             nodes.1.push_front((id, key.to_vec(), entries.0, entries.1));
+        });
+    }
+
+    /// Drops what [`Self::keep_wrong`] kept up to `changes` changes with the store's rebuilt state
+    /// `rebuilt`, as a walk of the whole tree begun then found every `Count` right.
+    pub(crate) fn keep_right(&self, (changes, rebuilt): (u64, bool)) {
+        self.walk(|walked| {
+            if walked
+                .wrong
+                .is_some_and(|kept| kept.1 == rebuilt && kept.0 <= changes)
+            {
+                walked.wrong = None;
+            }
+        });
+    }
+
+    /// Keeps that a walk begun after `changes` changes with the store's rebuilt state `rebuilt`
+    /// found a wrong `Count` at node `number`, 0 for a root written in the catalog, unless one was
+    /// kept then or later.
+    pub(crate) fn keep_wrong(&self, (changes, rebuilt): (u64, bool), number: u32) {
+        self.walk(|walked| {
+            if walked
+                .wrong
+                .is_none_or(|kept| kept.1 != rebuilt || kept.0 < changes)
+            {
+                walked.wrong = Some((changes, rebuilt, number));
+            }
         });
     }
 
@@ -780,6 +860,22 @@ impl Overlay {
         let mut edits = self.edits();
         edits.changes = edits.changes.wrapping_add(1);
         edits
+    }
+
+    /// The changes after which a walk found a wrong `Count`, and the first node it found one at,
+    /// kept by [`Self::keep_wrong`], by number, 0 for a root written in the catalog, while the
+    /// store's rebuilt state is `rebuilt`.
+    pub(crate) fn wrong(&self, rebuilt: bool) -> Option<(u64, u32)> {
+        if !self.walking.load(Ordering::Acquire) {
+            return None;
+        }
+        self.walked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .and_then(|walked| walked.wrong)
+            .filter(|kept| kept.1 == rebuilt)
+            .map(|kept| (kept.0, kept.2))
     }
 }
 

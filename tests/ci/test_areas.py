@@ -181,6 +181,8 @@ class AreasTest(unittest.TestCase):
         """Each path selects exactly its areas."""
         cases = {
             "ci/bundled_data.py": {"licenses", "ruff"},
+            "ci/release.py": {"ci-release", "licenses", "ruff"},
+            ".github/workflows/release.yml": {"ci-release", "licenses", "workflows"},
             "tests/ci/test_notices.py": {"ci-areas", "ci-notices", "licenses", "ruff"},
             "tests/ci/test_fuzz.py": {"ci-areas", "ci-fuzz", "licenses", "ruff"},
             "tests/ci/test_removed.py": {"ci-areas", "licenses", "ruff"},
@@ -209,8 +211,10 @@ class AreasTest(unittest.TestCase):
                 "dependencies",
                 "dependency-licenses",
                 "licenses",
+                "tool-dependencies",
                 "website-dependencies",
             },
+            "ci/tools/cargo-fuzz/Cargo.lock": {"licenses", "tool-dependencies"},
             "website/src/app.css": {"licenses", "website"},
             "bindings/javascript/README.md": {"licenses"},
             "bindings/javascript/tests/api.test.mts": {*JAVASCRIPT, "licenses"},

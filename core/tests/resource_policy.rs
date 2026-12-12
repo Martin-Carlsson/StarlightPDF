@@ -79,9 +79,10 @@ fn new_accepts_no_options_or_only_depth_limit() {
 
 #[test]
 fn new_rejects_zero_or_too_deep_limits_and_unimplemented_options() {
-    let zeros: [(&str, Setter); 4] = [
+    let zeros: [(&str, Setter); 5] = [
         ("decoded_limit 0", |options| options.decoded_limit = Some(0)),
         ("depth_limit 0", |options| options.depth_limit = Some(0)),
+        ("memory_budget 0", |options| options.memory_budget = Some(0)),
         ("depth_limit 1025", |options| {
             options.depth_limit = Some(1025);
         }),
@@ -98,10 +99,9 @@ fn new_rejects_zero_or_too_deep_limits_and_unimplemented_options() {
             "{name}"
         );
     }
-    let others: [(&str, Setter); 5] = [
+    let others: [(&str, Setter); 4] = [
         ("cache_limit", |options| options.cache_limit = Some(1)),
         ("concurrency", |options| options.concurrency = Some(1)),
-        ("memory_budget", |options| options.memory_budget = Some(1)),
         ("temporary_directory", |options| {
             options.temporary_directory = Some(PathBuf::new());
         }),

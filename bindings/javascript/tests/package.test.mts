@@ -1,5 +1,6 @@
 // The npm package: installing, declarations, its two modules, loading WebAssembly.
 import { deepEqual, equal, ok } from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join, sep } from "node:path";
 import { test } from "node:test";
@@ -51,6 +52,53 @@ test("installs from its tarball without Rust or a build step", async () => {
   );
   const document = await api.Document.open(await api.Source.fromBytes(await corpus(NESTED)));
   equal(await document.pageCount(), 3);
+});
+
+test("the manifest states the workspace's metadata, Node.js 24 and each entry point's types", async () => {
+  const { pkg } = await installed();
+  const manifest: {
+    readonly description?: string;
+    readonly engines?: Record<string, string>;
+    readonly exports?: Record<string, Record<string, string>>;
+    readonly homepage?: string;
+    readonly keywords?: string[];
+    readonly license?: string;
+    readonly repository?: Record<string, string>;
+    readonly types?: string;
+    readonly version?: string;
+  } = JSON.parse(await readFile(join(pkg, "package.json"), "utf8"));
+  // The core, which inherits the root Cargo.toml's [workspace.package].
+  const metadata: {
+    readonly packages: readonly {
+      readonly description: string;
+      readonly keywords: string[];
+      readonly name: string;
+      readonly repository: string;
+      readonly version: string;
+    }[];
+  } = JSON.parse(await exec("cargo", ["metadata", "--locked", "--no-deps", "--format-version", "1"], ROOT));
+  const core = metadata.packages.find(({ name }) => name === "starlightpdf");
+  ok(core !== undefined, "no core crate");
+  deepEqual(
+    [manifest.version, manifest.description, manifest.keywords, manifest.license],
+    [core.version, core.description, core.keywords, "Apache-2.0"],
+  );
+  // npm's normalized form (docs.npmjs.com, "package.json", repository); the website, website/wrangler.jsonc.
+  deepEqual(manifest.repository, { type: "git", url: `git+${core.repository}.git` });
+  equal(manifest.homepage, "https://starlightpdf.com");
+  // ci/lib.sh's need_node_24.
+  deepEqual(manifest.engines, { node: ">=24" });
+  // Node.js "Modules: Packages", conditional exports: TypeScript's "types" first.
+  for (const [entry, types] of [
+    [".", "./index.d.ts"],
+    ["./without-rendering", "./without-rendering/index.d.ts"],
+  ] as const) {
+    const conditions = manifest.exports?.[entry] ?? {};
+    deepEqual([Object.keys(conditions)[0], conditions["types"]], ["types", types], entry);
+    ok(existsSync(join(pkg, types)), types);
+  }
+  equal(manifest.types, "./index.d.ts");
+  deepEqual(await readFile(join(pkg, "LICENSE")), await readFile(join(ROOT, "LICENSE")));
 });
 
 test("declarations cover every export and type-check a strict caller", async () => {

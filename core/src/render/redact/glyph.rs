@@ -11,9 +11,10 @@ use crate::render::fixed::Fixed;
 use crate::render::geometry::{Matrix, Point};
 use crate::render::interpret::Run;
 use crate::render::job;
-use crate::render::redact::cut;
-use crate::render::redact::marks::{self, Mark, Marks};
+use crate::render::redact::marks::{self, Marks};
+use crate::render::redact::stage::Stage;
 use crate::render::redact::walk::{self, Context, Ink, Mode};
+use crate::render::redact::{cut, mesh};
 use crate::render::stroke::Join;
 use crate::render::text::font::{Code, THOUSAND};
 use crate::render::text::type3::Procedures;
@@ -285,8 +286,9 @@ pub(super) fn show(
     if !removed {
         return Ok((None, ink, remains));
     }
-    let listed = marks.map_or(&[][..], Marks::list);
-    patterned(run, (listed, &shown))?;
+    if let Some(found) = marks {
+        patterned(run, (found, &shown), (&mut *cx.stage, &mut cx.meshes))?;
+    }
     Ok((Some(written(pieces)), ink, remains))
 }
 
@@ -307,7 +309,11 @@ fn blank(job: &job::Job<'_>, shown: &Font, code: &Code) -> Result<Vec<u8>, PdfEr
 /// Fails [`crate::ErrorCode::Unsupported`] where a pattern paints glyphs of `shown` in the
 /// current mode under `marks`, as [`cut::cell`] does where what a glyph surely paints is not
 /// known (8.7.3.1, 9.3.6).
-fn patterned(run: &mut Run<'_, '_>, (marks, shown): (&[Mark], &Font)) -> Result<(), PdfError> {
+fn patterned(
+    run: &mut Run<'_, '_>,
+    (marks, shown): (&Marks, &Font),
+    (stage, decided): (&mut Stage, &mut mesh::Decided),
+) -> Result<(), PdfError> {
     let mode = run.state.text.mode;
     let procedural = shown.procedures().is_some() && !matches!(mode, 3 | 7);
     let paints = [
@@ -316,7 +322,7 @@ fn patterned(run: &mut Run<'_, '_>, (marks, shown): (&[Mark], &Font)) -> Result<
     ];
     for (used, paint) in paints {
         if used || procedural {
-            cut::cell(run, (marks, &paint), None)?;
+            cut::cell(run, (marks, &paint), None, (&mut *stage, &mut *decided))?;
         }
     }
     Ok(())

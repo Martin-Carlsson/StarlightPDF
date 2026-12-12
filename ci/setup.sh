@@ -20,16 +20,21 @@ if command -v cygpath >/dev/null 2>&1; then bin=$(cygpath -u "${bin}"); fi
 tmp=$(mktemp -d)
 trap 'rm -rf "${tmp}"' EXIT
 
+# Fails unless file $1 has SHA-256 $2.
+verify() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    printf '%s  %s\n' "$2" "$1" | sha256sum -c -
+  else
+    printf '%s  %s\n' "$2" "$1" | shasum -a 256 -c -
+  fi
+}
+
 # Moves the files of release archive $2, "path-under-github.com SHA-256", but documents, into directory $1.
 unpack() {
   path=${2%% *}
   archive=${tmp}/${path##*/}
   curl -fsSL -o "${archive}" "https://github.com/${path}"
-  if command -v sha256sum >/dev/null 2>&1; then
-    printf '%s  %s\n' "${2#* }" "${archive}" | sha256sum -c -
-  else
-    printf '%s  %s\n' "${2#* }" "${archive}" | shasum -a 256 -c -
-  fi
+  verify "${archive}" "${2#* }"
   mkdir -p "${archive}.d"
   case ${archive} in
     *.zip) unzip -q "${archive}" -d "${archive}.d" ;;
@@ -39,6 +44,36 @@ unpack() {
   find "${archive}.d" -type f ! -name '*.md' ! -name 'LICENSE*' -exec mv {} "$1" ';'
 }
 
+# Unpacks crate@version $1 from crates.io, checked as cargo checks it, into target/tools/NAME-VERSION, a workspace of
+# its own, with ci/tools/NAME/Cargo.lock, and fetches the crates that locks.
+crate() {
+  name=${1%@*}
+  version=${1#*@}
+  # The crates.io index path of the name.
+  case ${#name} in
+    1 | 2) index=${#name}/${name} ;;
+    3) index=3/$(echo "${name}" | cut -c1)/${name} ;;
+    *) index=$(echo "${name}" | sed 's|^\(..\)\(..\).*|\1/\2/&|') ;;
+  esac
+  sum=$(curl -fsSL "https://index.crates.io/${index}" | grep -F "\"vers\":\"${version}\"," |
+    sed -n 's/.*"cksum":"\([0-9a-f]*\)".*/\1/p')
+  dir=target/tools/${name}-${version}
+  mkdir -p target/tools
+  curl -fsSL -o "${dir}.crate" "https://static.crates.io/crates/${name}/${name}-${version}.crate"
+  verify "${dir}.crate" "${sum:?no ${1} on crates.io}"
+  rm -rf "${dir}"
+  tar -xzf "${dir}.crate" -C target/tools
+  printf '\n[workspace]\n' >>"${dir}/Cargo.toml"
+  cp "ci/tools/${name}/Cargo.lock" "${dir}/Cargo.lock"
+  cargo fetch --locked --manifest-path "${dir}/Cargo.toml"
+}
+
+# Builds and installs crate@version $1 from ci/tools/NAME/Cargo.lock.
+build() {
+  crate "$1"
+  cargo install --locked --path "target/tools/${1%@*}-${1#*@}"
+}
+
 # Installs crate@version $1: on Linux, macOS or Windows from its release archive, $2 to $4 as for unpack, in seconds
 # where building takes CI minutes; elsewhere built.
 fetch() {
@@ -46,7 +81,7 @@ fetch() {
     linux) unpack "${bin}" "$2" ;;
     mac) unpack "${bin}" "$3" ;;
     windows) unpack "${bin}" "$4" ;;
-    *) cargo install --locked "$1" ;;
+    *) build "$1" ;;
   esac
 }
 
@@ -82,7 +117,7 @@ for area; do
   if awk -v a="${area}" '$1 == a { found = 1 } END { exit !found }' ci/fuzz-areas.txt; then area=fuzz; fi
   case ${area} in
     advisories | audits | ci-notices | core | dependencies | dependency-licenses | fuzz | javascript | javascript-* | \
-      memory | memory-pages | python | website)
+      memory | memory-pages | python | tool-dependencies | website)
       # rust-toolchain.toml's.
       rustup toolchain install --no-self-update
       cargo fetch --locked
@@ -90,13 +125,20 @@ for area; do
     *) ;;
   esac
   case ${area} in
-    advisories | dependency-licenses)
-      fetch cargo-deny@0.20.2 \
-        'EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f' \
-        'EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny-0.20.2-aarch64-apple-darwin.tar.gz fe67d82a10d8597a3549364cb733a3f9cc1bfff9031b7ae46384a9f2a72090c3' \
-        'EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny-0.20.2-x86_64-pc-windows-msvc.tar.gz 975a22143262fd27476d19ee00c7af67978426e40e1dee94eed6bbade1cf87dc'
+    advisories | dependency-licenses | tool-dependencies)
+      fetch cargo-deny@0.22.3 \
+        'EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c' \
+        'EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-aarch64-apple-darwin.tar.gz be9bf38764d7b87998a27cd1897e507161bd6ac18fca12609cb292b6853ba4c9' \
+        'EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-pc-windows-msvc.tar.gz 244ce1116e926a0c16dec32fffcaac92f6580c14768c8609c3be6861291d724c'
       # The advisory database, refreshed.
-      if [ "${area}" = advisories ]; then cargo deny --locked fetch db; fi
+      case ${area} in
+        advisories) cargo deny --locked fetch db ;;
+        tool-dependencies)
+          cargo deny --locked fetch db
+          tool_crates | while read -r _ name version; do crate "${name}@${version}" </dev/null; done
+          ;;
+        *) ;;
+      esac
       ;;
     audits)
       fetch cargo-vet@0.10.3 \
@@ -106,13 +148,11 @@ for area; do
       ;;
     dependencies)
       # This file's tool crates, which ci/dependencies.sh reads as it does the locked ones.
-      sed -nE 's/^ *(fetch|cargo install --locked) ([^ ]+@[^ ]+).*/\2/p' ci/setup.sh | while IFS= read -r crate; do
-        cargo info "${crate}" </dev/null >/dev/null
-      done
+      tool_crates | while read -r _ name version; do cargo info "${name}@${version}" </dev/null >/dev/null; done
       py -I ci/python-dependencies.py fetch
       ;;
     fuzz)
-      cargo install --locked cargo-fuzz@0.13.2
+      build cargo-fuzz@0.13.2
       # ci/fuzz.sh's nightly.
       nightly=$(sed -n "s/^nightly='\(.*\)'$/\1/p" ci/fuzz.sh)
       rustup toolchain install --no-self-update --profile minimal "${nightly:?}"

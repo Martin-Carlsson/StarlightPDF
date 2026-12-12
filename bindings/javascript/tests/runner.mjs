@@ -31,6 +31,7 @@ const FLAGS = new Set([
   "break_signatures",
   "cancel",
   "closed",
+  "counted",
   "decode",
   "details",
   "filter",
@@ -105,7 +106,19 @@ const DRAW = [
   "y",
 ];
 /** The keys `render` takes besides those of open. */
-const RENDER = ["cancel", "closed", "color_space", "fit", "format", "index", "quality", "read", "resolution", "usage"];
+const RENDER = [
+  "cancel",
+  "closed",
+  "color_space",
+  "counted",
+  "fit",
+  "format",
+  "index",
+  "quality",
+  "read",
+  "resolution",
+  "usage",
+];
 /** An expected render: its size, then each pixel named and its colour. */
 const PIXELS = /^\d+x\d+(?: \d+,\d+=(?:[0-9a-f]{2}|[0-9a-f]{6})(?:~\d+)?)+$/u;
 /** Each `key=` of `info`. @type {(keyof InfoDictionary)[]} */
@@ -297,6 +310,9 @@ async function reached(document, path) {
 
 /** @type {(document: Document, given: Map<string, string>) => Promise<Page>} */
 async function page(document, given) {
+  if (given.has("counted")) {
+    await document.pageCount();
+  }
   return document.page({ index: integer(given.get("index")) });
 }
 
@@ -548,7 +564,7 @@ const FAMILIES = new Map(
           await page(document, given);
           return "ok";
         },
-        takes: ["closed", "index"],
+        takes: ["closed", "counted", "index"],
       },
     ],
     [
@@ -560,7 +576,7 @@ const FAMILIES = new Map(
           await close();
           return rect(await shown.boundary({ kind: /** @type {Boundary} */ (given.get("box")) }));
         },
-        takes: ["box", "closed", "index"],
+        takes: ["box", "closed", "counted", "index"],
       },
     ],
     [
@@ -572,7 +588,7 @@ const FAMILIES = new Map(
           await close();
           return String(await shown.rotation());
         },
-        takes: ["closed", "index"],
+        takes: ["closed", "counted", "index"],
       },
     ],
     [
@@ -585,7 +601,7 @@ const FAMILIES = new Map(
           const id = await shown.id();
           return `${id.number} ${id.generation}`;
         },
-        takes: ["closed", "index"],
+        takes: ["closed", "counted", "index"],
       },
     ],
     [
@@ -1250,8 +1266,8 @@ function matched(image, token) {
 }
 
 /**
- * Renders the page as `args` say, `closed` closing after getting it; its size and, of the pixels `expected` names, each
- * one's token or true colour.
+ * Renders the page as `args` say, `counted` counting the pages first, `closed` closing after getting it; its size and,
+ * of the pixels `expected` names, each one's token or true colour.
  * @param {Api} api
  * @param {Environment} environment
  * @param {boolean} file
@@ -1310,6 +1326,9 @@ async function rendered(api, environment, file, args, expected) {
     }
     const opened = await open(api, made, given);
     document = given.has("part") ? await picked(opened, given) : opened;
+    if (given.has("counted")) {
+      await document.pageCount();
+    }
     shown = await document.page({ index: integer(given.get("index") ?? "0") });
     if (given.has("closed")) {
       await document.close();
@@ -1898,7 +1917,7 @@ async function drawn(api, environment, args) {
 /** The keys `annotate` takes besides those of open. */
 const ANNOTATE = ["closed", "color", "delete", "height", "index", "kind", "quads", "saved", "width", "x", "y"];
 /** The keys `redact` takes besides those of open. */
-const REDACT = ["bytes", "cancel", "closed", "do", "except", "index", "marks", "mode", "pages", "read"];
+const REDACT = ["bytes", "cancel", "cipher", "closed", "do", "except", "index", "marks", "mode", "pages", "read"];
 /** Each `read=` of `redact`, and whether it takes `index=`. */
 const REDACT_READS = new Map([
   ["annotations", true],
@@ -2627,7 +2646,9 @@ async function redact(api, environment, file, args, expected) {
   const pages = given.has("pages") ? listOf(integer, ",", true)(given.get("pages") ?? "") : undefined;
   const marked = (pages ?? areas.map((_areas, at) => at)).some((at) => (areas[at] ?? []).length > 0);
   const rendering = (await api.capabilities()).includes("Rendering");
-  const before = await snapshot(api, document);
+  // An encrypted source saves only decrypted.
+  const plain = new Map(given.has("cipher") ? [["cipher", given.get("cipher") ?? ""]] : []);
+  const before = await snapshot(api, document, plain);
   const shown = given.get("read") === "pixels" && rendering ? await renderedImage(api, document, index) : undefined;
   if (given.has("closed")) {
     await document.close();
@@ -2640,7 +2661,7 @@ async function redact(api, environment, file, args, expected) {
     if (!(error instanceof api.PdfError)) {
       throw error;
     }
-    const after = await snapshot(api, document);
+    const after = await snapshot(api, document, plain);
     const kept =
       after.length === before.length &&
       after.every((byte, at) => byte === before[at]) &&
@@ -2656,7 +2677,8 @@ async function redact(api, environment, file, args, expected) {
   if (!rendering && marked) {
     throw new Error("marks applied without rendering");
   }
-  const saved = await twice(api, document, new Map(given.has("mode") ? [["mode", given.get("mode") ?? ""]] : []));
+  const saving = ["cipher", "mode"].filter((key) => given.has(key));
+  const saved = await twice(api, document, new Map(saving.map((key) => [key, given.get(key) ?? ""])));
   keptSecret(saved);
   /** @type {Applied} */
   const applied = { before: shown, document: await reopen(api, saved, given), marks: areas[index] ?? [], saved };

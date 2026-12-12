@@ -1,19 +1,29 @@
 //! Whether a document has changes, and a page's object.
 
+extern crate alloc;
+
+use alloc::sync::Arc;
 use core::error::Error;
 use std::path::PathBuf;
 
 use starlightpdf::arrange::{InsertBlankPageOptions, SplitBy, SplitOptions};
-use starlightpdf::document::{CreateOptions, Document, OpenOptions, PageOptions};
-use starlightpdf::input::{FileSourceOptions, Source};
+use starlightpdf::document::{CreateOptions, Document, OpenOptions, PageOptions, SaveOptions};
+use starlightpdf::input::{BytesSourceOptions, FileSourceOptions, Source};
 use starlightpdf::metadata::SetInfoDictionaryOptions;
 use starlightpdf::objects::{ObjectId, ObjectOptions};
+use starlightpdf::output::{MemorySinkOptions, Sink};
 use starlightpdf::{ErrorCode, PdfError};
 
 /// Two pages: objects 3 and 4, generation 0.
 const FILE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../tests/corpus/redact/annotations.pdf"
+);
+
+/// Pages 4, 5 and 6, the first two under node 3, whose `Count` is 1.
+const COUNT_UNDER: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../tests/corpus/pages/count-inner-under.pdf"
 );
 
 /// Six pages under nodes nested unevenly: objects 3, 5, 7, 8, 9 and 10 in page order.
@@ -132,5 +142,78 @@ fn pages_after_edits_in_any_order() -> Result<(), Box<dyn Error>> {
         Ok(())
     } else {
         Err(format!("{found:?} {beyond:?} {after:?}").into())
+    }
+}
+
+/// A page inserted before page 1 under a node whose `Count` is too small goes where its `Kids`
+/// put page 1, and each node above it gets the pages under its `Kids`, which strict reading takes
+/// once saved (ISO 32000-2:2020, 7.7.3.2).
+#[test]
+fn page_inserted_under_a_wrong_count() -> Result<(), Box<dyn Error>> {
+    let document = open_at(COUNT_UNDER)?;
+    let mut insert = InsertBlankPageOptions::default();
+    insert.index = Some(1);
+    let added = document.insert_blank_page(&insert)?.id()?.number;
+    let order = numbers(&document, &[0, 1, 2, 3])?;
+    let sink = Sink::in_memory(&MemorySinkOptions::default())?;
+    drop(document.save(&sink, None, &SaveOptions::default())?);
+    let mut bytes = BytesSourceOptions::default();
+    bytes.bytes = Arc::new(sink.take_bytes()?);
+    let mut strict = OpenOptions::default();
+    strict.strict = true;
+    let saved = Document::open(&Source::from_bytes(&bytes)?, None, &strict)?.page_count();
+    if order == [4, added, 5, 6] && saved.as_ref().ok() == Some(&4) {
+        Ok(())
+    } else {
+        Err(format!("{order:?} {saved:?}").into())
+    }
+}
+
+/// Once a page count has found node 3's `Count` too small, each page looked up in turn between
+/// edits elsewhere is the next `Kids` reach (ISO 32000-2:2020, 7.7.3.2).
+#[test]
+fn pages_by_kids_between_edits() -> Result<(), Box<dyn Error>> {
+    let document = open_at(COUNT_UNDER)?;
+    let _: u32 = document.page_count()?;
+    let mut info = SetInfoDictionaryOptions::default();
+    let mut order = Vec::new();
+    for index in 0..3 {
+        order.extend(numbers(&document, &[index])?);
+        info.title = Some(index.to_string());
+        document.set_info_dictionary(&info)?;
+    }
+    if order == [4, 5, 6] {
+        Ok(())
+    } else {
+        Err(format!("{order:?}").into())
+    }
+}
+
+/// The deviations `document` recorded.
+fn deviations(document: &Document) -> Result<usize, PdfError> {
+    let warnings = document.warnings()?;
+    let mut count = 0_usize;
+    while warnings.next()?.is_some() {
+        count = count.saturating_add(1);
+    }
+    Ok(count)
+}
+
+/// Once an insert before page 1 has given node 3 the pages under its `Kids`, lookups find every
+/// `Count` right: they record no deviation (ISO 32000-2:2020, 7.7.3.2).
+#[test]
+fn lookups_after_a_repairing_insert() -> Result<(), Box<dyn Error>> {
+    let document = open_at(COUNT_UNDER)?;
+    let _: u32 = document.page_count()?;
+    let mut insert = InsertBlankPageOptions::default();
+    insert.index = Some(1);
+    let added = document.insert_blank_page(&insert)?.id()?.number;
+    let before = deviations(&document)?;
+    let order = numbers(&document, &[3, 0, 2, 1])?;
+    let after = deviations(&document)?;
+    if order == [6, 4, 5, added] && after == before {
+        Ok(())
+    } else {
+        Err(format!("{order:?} {before} {after}").into())
     }
 }

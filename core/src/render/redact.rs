@@ -4,6 +4,7 @@ mod cut;
 mod glyph;
 mod image;
 mod marks;
+mod mesh;
 pub(crate) mod page;
 mod shared;
 mod stage;
