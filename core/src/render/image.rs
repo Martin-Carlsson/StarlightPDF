@@ -6,11 +6,13 @@
 mod cursor;
 mod sampler;
 mod samples;
+mod unpacked;
+
+pub(crate) use unpacked::{Unpacked, unpacked};
 
 use alloc::rc::Rc;
 use core::slice;
 
-use crate::objects::ObjectId;
 use crate::overlay::Object;
 use crate::pull::Pull;
 use crate::render::colour::{self, Intent, Space};
@@ -18,12 +20,12 @@ use crate::render::data::{self, Chunked, Chunks, Reopen, Resolved};
 use crate::render::fixed::Fixed;
 use crate::render::geometry::Area;
 use crate::render::interpret::{Run, paint, state};
-use crate::render::job::{BAND_ROWS, Job};
+use crate::render::job::Job;
 use crate::render::plane::Plane;
 use crate::render::surface::{Paint, Sample, Shape};
 use crate::render::{codec, function};
 use crate::{PdfError, stream};
-use cursor::{Cursor, Cursors, Decoded, Decodings, Key, swath_bytes};
+use cursor::{Cursor, Cursors, Decoded, Decodings, Key, Reach, Source};
 use sampler::{Placed, Texels, Walks, Written};
 use samples::{Cell, Colouring, Decode, Layout, Samples, WHOLE};
 
@@ -134,14 +136,6 @@ struct Picture {
     pixels: Plane<[u8; 4]>,
 }
 
-/// What a band wants of the rows of an image's parts.
-struct Reach<'walks> {
-    /// The place in the band.
-    view: &'walks View,
-    /// The walks.
-    walks: &'walks Walks,
-}
-
 /// An image on the band's pixels.
 struct Raster {
     /// The shape.
@@ -169,56 +163,6 @@ struct Scanned<'data> {
     main: (Cursor<'data>, Samples),
     /// The mask of its size, read beside it.
     veil: Option<(Cursor<'data>, Samples)>,
-}
-
-/// Where rows come from.
-struct Source<'data> {
-    /// What is held decoded.
-    decoded: Option<Rc<Decoded>>,
-    /// A decoder at the start, unless one is known to be open.
-    fresh: Option<Cursor<'data>>,
-    /// The layout.
-    layout: Layout,
-    /// The stream, which a decoder may open again, and the parameters.
-    stream: Option<(Resolved, Object)>,
-}
-
-/// An image's samples as unfiltered data holds them, read row by row (7.4, 8.9.5).
-pub(crate) struct Unpacked<'data> {
-    /// The channel of JPX data that is no colour (7.4.9).
-    pub alpha: Option<usize>,
-    /// Bits per sample.
-    pub bits: u32,
-    /// Columns.
-    pub columns: u32,
-    /// Samples per pixel.
-    pub components: usize,
-    /// Its colour space is the device space of its colours, not as its dictionary names it.
-    pub device: bool,
-    /// Rows.
-    pub height: u32,
-    /// JPX data, whose `Decode` counts only for a mask (7.4.9).
-    pub jpx: bool,
-    /// The `Matte` of the soft mask that channel is; empty: none (11.6.5.3).
-    pub matte: Vec<i64>,
-    /// That channel is opacity, by `SMaskInData`.
-    pub opacity: bool,
-    /// The ICC profile of JPX data, its colour space in place of the device one.
-    pub profile: Option<Vec<u8>>,
-    /// Its rows.
-    pub rows: Rows<'data>,
-    /// Bytes per row.
-    pub stride: usize,
-}
-
-/// An image's rows, as unfiltered data holds them.
-pub(crate) struct Rows<'data> {
-    /// Where they come from.
-    cursor: Cursor<'data>,
-    /// Bytes per row.
-    stride: usize,
-    /// Its colours are YCC, which become RGB: samples per pixel, and the channel that is no colour.
-    ycc: Option<(usize, Option<usize>)>,
 }
 
 /// An image's place in this band.
@@ -548,202 +492,6 @@ impl Raster {
         }
         run.surface
             .draw(run.job, shape, &mut Picture { pixels }, &how)
-    }
-}
-
-impl Reach<'_> {
-    /// The texels of the most bands from this one that fit `spare` bytes, and the page row after
-    /// them; none where no later band would gain.
-    fn ahead(&self, job: &Job<'_>, layout: &Layout, spare: u64) -> Option<(Area, i32)> {
-        let (view, walks) = (self.view, self.walks);
-        let last = view.placed.bounds().bottom;
-        let band = i32::try_from(job.area.height()).ok()?.max(1_i32);
-        let mut found = None;
-        let (mut few, mut many) = (1_i32, i32::try_from(BAND_ROWS).ok()?);
-        while few <= many {
-            let count = few.saturating_add(many) >> 1_u32;
-            let until = job
-                .area
-                .top
-                .saturating_add(band.saturating_mul(count))
-                .min(last);
-            let area = Area {
-                bottom: until.max(view.area.bottom),
-                ..view.area
-            };
-            let window = walks.window(&view.placed, area);
-            if swath_bytes(layout, window) <= spare {
-                if until > job.area.bottom {
-                    found = Some((window, until));
-                }
-                few = count.saturating_add(1);
-            } else {
-                many = count.saturating_sub(1);
-            }
-        }
-        found
-    }
-
-    /// The decoder to read the band's rows from. A turned image's decoding would start again at
-    /// each band, so it fills a swath for as many bands as may be held.
-    fn cursor<'doc, 'data>(
-        &self,
-        job: &Job<'doc>,
-        source: Source<'data>,
-        cache: Option<&mut Cursors<'data>>,
-    ) -> Result<Cursor<'data>, PdfError>
-    where
-        'doc: 'data,
-    {
-        let (view, walks) = (self.view, self.walks);
-        let first = walks.first();
-        let streamed = source.id().filter(|_id| !view.placed.rising());
-        let Some(id) = streamed else {
-            return source.opened(job, cache, first);
-        };
-        let Some(cursors) = cache else {
-            return source.opened(job, None, first);
-        };
-        let layout = source.layout;
-        let wanted = walks.window(&view.placed, view.area);
-        if let Some(swath) = cursors.swath(id, layout, wanted) {
-            return Ok(Cursor::swathed(&swath));
-        }
-        let spare = cursors.spare(job, &layout);
-        let Some((window, until)) = self.ahead(job, &layout, spare) else {
-            return source.opened(job, Some(cursors), first);
-        };
-        let from = u32::try_from(window.top).unwrap_or(0);
-        let mut decoder = source.opened(job, Some(&mut *cursors), from)?;
-        let swath = cursors.hold(job, (id, &mut decoder), (window, until))?;
-        Ok(Cursor::swathed(&swath))
-    }
-}
-
-impl<'data> Source<'data> {
-    /// The source of what is held decoded.
-    fn held(image: Rc<Decoded>) -> Self {
-        let fresh = Some(Cursor::decoded(&image));
-        let layout = image.layout;
-        Self {
-            decoded: Some(image),
-            fresh,
-            layout,
-            stream: None,
-        }
-    }
-
-    /// The stream's object.
-    fn id(&self) -> Option<ObjectId> {
-        self.stream.as_ref()?.0.id()
-    }
-
-    /// The decoder to read from row `first` on: one kept, else one at the start.
-    fn opened<'doc>(
-        self,
-        job: &Job<'doc>,
-        cache: Option<&mut Cursors<'data>>,
-        first: u32,
-    ) -> Result<Cursor<'data>, PdfError>
-    where
-        'doc: 'data,
-    {
-        if let Some((id, cursors)) = self.id().zip(cache)
-            && let Some(kept) = cursors.take(id, self.layout, first)
-        {
-            return Ok(kept);
-        }
-        if let Some(fresh) = self.fresh {
-            return Ok(fresh);
-        }
-        let Some((stored, parameters)) = self.stream else {
-            return Err(job.objects.malformed());
-        };
-        let open = || data::coded(job, &stored).map(|found| found.data);
-        let count = stages(job, stored.value(), SCAN_ROWS)?;
-        Cursor::jpeg(job, &open, &parameters, Some(count))
-    }
-}
-
-impl Unpacked<'_> {
-    /// Takes how the colours of JPX data `made`, which `header` reads, are named, its channel
-    /// beside them, and whether YCC becomes RGB (7.4.9, 8.9.5), as `coloured` reads them.
-    fn coloured(
-        &mut self,
-        job: &Job<'_>,
-        owner: &Object,
-        (header, made): (&Header, &Decoded),
-        profile: Option<Vec<u8>>,
-    ) -> Result<(), PdfError> {
-        let count = self.components;
-        let inside = if matches!(*data::entry(job, owner, b"SMask")?.value(), Object::Null) {
-            let kind = data::entry(job, owner, b"SMaskInData")?;
-            Fixed::from_object(kind.value()).map_or(0, Fixed::floor)
-        } else {
-            0
-        };
-        let given = header.space.as_ref();
-        let (alpha, colours) = channels(given, Some(made), (count, inside), true);
-        let fitting = fitted(given, colours);
-        let implied = made
-            .space
-            .as_ref()
-            .is_some_and(|space| space.components() == colours);
-        self.profile = profile.filter(|_bytes| fitting.is_none() && implied);
-        self.device = fitting.is_none() && self.profile.is_none();
-        self.alpha = alpha;
-        self.opacity = alpha.is_some() && inside > 0;
-        if self.opacity && (inside == 2 || made.premultiplied) {
-            let most = u32::from(samples::largest(self.bits));
-            self.matte = (0..colours)
-                .map(|component| {
-                    fitting.map_or(0, |space| {
-                        let [low, _] = space.default_decode(component, most);
-                        low.floor()
-                    })
-                })
-                .collect();
-        }
-        if fitting.is_none() && colours == 3 && made.ycc && self.bits == 8 {
-            self.rows.ycc = Some((count, alpha));
-        }
-        Ok(())
-    }
-}
-
-impl Rows<'_> {
-    /// Reads row `index` into `out`, of its bytes per row, 0 past its data; rows come in order.
-    /// The pixels its data holds whole.
-    pub(crate) fn row(
-        &mut self,
-        job: &Job<'_>,
-        index: u32,
-        out: &mut Vec<u8>,
-    ) -> Result<u32, PdfError> {
-        self.cursor.seek(job, index)?;
-        let got = self.cursor.row();
-        let present = self.cursor.layout().present(got.len());
-        out.clear();
-        out.extend_from_slice(got.get(..self.stride).unwrap_or(got));
-        out.resize(self.stride, 0);
-        let Some((count, alpha)) = self.ycc else {
-            return Ok(present);
-        };
-        let skipped = alpha.unwrap_or(usize::MAX);
-        let at = |place: usize| place.saturating_add(usize::from(place >= skipped));
-        for pixel in out.chunks_exact_mut(count.max(1)) {
-            let mut raw = [0_u16; 3];
-            for (place, slot) in raw.iter_mut().enumerate() {
-                *slot = u16::from(pixel.get(at(place)).copied().unwrap_or(0));
-            }
-            samples::full_colour(&mut raw);
-            for (place, value) in raw.into_iter().enumerate() {
-                if let Some(slot) = pixel.get_mut(at(place)) {
-                    *slot = u8::try_from(value).unwrap_or(u8::MAX);
-                }
-            }
-        }
-        Ok(present)
     }
 }
 
@@ -1425,78 +1173,4 @@ fn subsidiary<'doc>(
     };
     let samples = shared(job, owner, &header, source.layout)?;
     Ok(Some(Part { samples, source }))
-}
-
-/// The samples of the image `image`, a soft mask when `soft`, as unfiltered data holds them, held
-/// whole only where its decoder gives them so; YCC that JPX data implies becomes RGB.
-pub(crate) fn unpacked<'doc>(
-    run: &mut Run<'_, 'doc>,
-    image: &Resolved,
-    soft: bool,
-) -> Result<Unpacked<'doc>, PdfError> {
-    let job = run.job;
-    let owner = image.value();
-    let role = if flagged(job, owner, b"ImageMask")? {
-        Role::Cutout
-    } else if soft {
-        Role::Soft
-    } else {
-        Role::Colour
-    };
-    let opened = data::coded(job, image)?;
-    let header = Header::read(run, owner, opened.image, role)?;
-    let open = || data::coded(job, image).map(|found| found.data);
-    let mut first = opened.data;
-    let (mut profile, mut decoded) = (None, None);
-    let cursor = match header.coding {
-        Coding::Plain => {
-            let layout = header.declared.ok_or_else(|| job.objects.malformed())?;
-            Cursor::plain(layout, first, None)
-        }
-        Coding::Dct => {
-            // Its own, as the rows outlive `open`'s borrow.
-            let again = || data::coded(job, image).map(|found| found.data);
-            Cursor::jpeg(job, &again, &header.parameters, None)?
-        }
-        Coding::Fax | Coding::Jbig2 | Coding::Jpx => {
-            let held = header.held(job, header.size(), (&mut *first, &open))?;
-            if let Some(codec::Implied::Profile(ref bytes)) = held.implied {
-                profile = Some(bytes.clone());
-            }
-            let made = Rc::new(header.made(job, held)?);
-            job.lend(&made, cursor::held_size(Some(&made)))?;
-            let rows = Cursor::decoded(&made);
-            decoded = Some(made);
-            rows
-        }
-    };
-    let layout = cursor.layout();
-    let size = [layout.columns, layout.height];
-    let read = Layout::new(job, size, layout.components, layout.bits)?;
-    let jpx = header.coding == Coding::Jpx;
-    let mut found = Unpacked {
-        alpha: None,
-        bits: read.bits,
-        columns: read.columns,
-        components: read.components,
-        device: role == Role::Colour && header.space.is_none(),
-        height: read.height,
-        jpx,
-        matte: Vec::new(),
-        opacity: false,
-        profile: None,
-        rows: Rows {
-            cursor,
-            stride: read.stride,
-            ycc: None,
-        },
-        stride: read.stride,
-    };
-    if let Some(made) = decoded
-        .as_deref()
-        .filter(|_made| jpx && role == Role::Colour)
-    {
-        found.coloured(job, owner, (&header, made), profile)?;
-    }
-    Ok(found)
 }

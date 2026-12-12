@@ -6,10 +6,13 @@ use core::ops::Range;
 use crate::objects::ObjectId;
 use crate::overlay::Object;
 use crate::pull::Pull;
+use crate::render::data::Resolved;
 use crate::render::function::room;
 use crate::render::geometry::Area;
+use crate::render::image::sampler::Walks;
 use crate::render::image::samples::Layout;
-use crate::render::job::Job;
+use crate::render::image::{SCAN_ROWS, View, stages};
+use crate::render::job::{BAND_ROWS, Job};
 use crate::render::lent::Yielding;
 use crate::render::{OPERATION, codec, colour, data};
 use crate::{PdfError, dct};
@@ -146,6 +149,26 @@ struct Plain<'data> {
     next: u32,
     /// Its bytes are still to be counted as work.
     uncounted: bool,
+}
+
+/// What a band wants of the rows of an image's parts.
+pub(super) struct Reach<'walks> {
+    /// The place in the band.
+    pub view: &'walks View,
+    /// The walks.
+    pub walks: &'walks Walks,
+}
+
+/// Where rows come from.
+pub(super) struct Source<'data> {
+    /// What is held decoded.
+    pub decoded: Option<Rc<Decoded>>,
+    /// A decoder at the start, unless one is known to be open.
+    pub fresh: Option<Cursor<'data>>,
+    /// The layout.
+    pub layout: Layout,
+    /// The stream, which a decoder may open again, and the parameters.
+    pub stream: Option<(Resolved, Object)>,
 }
 
 /// Samples held of a turned image, for the bands to come: decoding gives them by rows and each
@@ -300,6 +323,120 @@ impl Rows for SwathRows {
         }
         let valid = swath.valid.get(place).copied().unwrap_or(0);
         Ok(usize::try_from(valid).unwrap_or(0))
+    }
+}
+
+impl Reach<'_> {
+    /// The texels of the most bands from this one that fit `spare` bytes, and the page row after
+    /// them; none where no later band would gain.
+    fn ahead(&self, job: &Job<'_>, layout: &Layout, spare: u64) -> Option<(Area, i32)> {
+        let (view, walks) = (self.view, self.walks);
+        let last = view.placed.bounds().bottom;
+        let band = i32::try_from(job.area.height()).ok()?.max(1_i32);
+        let mut found = None;
+        let (mut few, mut many) = (1_i32, i32::try_from(BAND_ROWS).ok()?);
+        while few <= many {
+            let count = few.saturating_add(many) >> 1_u32;
+            let until = job
+                .area
+                .top
+                .saturating_add(band.saturating_mul(count))
+                .min(last);
+            let area = Area {
+                bottom: until.max(view.area.bottom),
+                ..view.area
+            };
+            let window = walks.window(&view.placed, area);
+            if swath_bytes(layout, window) <= spare {
+                if until > job.area.bottom {
+                    found = Some((window, until));
+                }
+                few = count.saturating_add(1);
+            } else {
+                many = count.saturating_sub(1);
+            }
+        }
+        found
+    }
+
+    /// The decoder to read the band's rows from. A turned image's decoding would start again at
+    /// each band, so it fills a swath for as many bands as may be held.
+    pub(super) fn cursor<'doc, 'data>(
+        &self,
+        job: &Job<'doc>,
+        source: Source<'data>,
+        cache: Option<&mut Cursors<'data>>,
+    ) -> Result<Cursor<'data>, PdfError>
+    where
+        'doc: 'data,
+    {
+        let (view, walks) = (self.view, self.walks);
+        let first = walks.first();
+        let streamed = source.id().filter(|_id| !view.placed.rising());
+        let Some(id) = streamed else {
+            return source.opened(job, cache, first);
+        };
+        let Some(cursors) = cache else {
+            return source.opened(job, None, first);
+        };
+        let layout = source.layout;
+        let wanted = walks.window(&view.placed, view.area);
+        if let Some(swath) = cursors.swath(id, layout, wanted) {
+            return Ok(Cursor::swathed(&swath));
+        }
+        let spare = cursors.spare(job, &layout);
+        let Some((window, until)) = self.ahead(job, &layout, spare) else {
+            return source.opened(job, Some(cursors), first);
+        };
+        let from = u32::try_from(window.top).unwrap_or(0);
+        let mut decoder = source.opened(job, Some(&mut *cursors), from)?;
+        let swath = cursors.hold(job, (id, &mut decoder), (window, until))?;
+        Ok(Cursor::swathed(&swath))
+    }
+}
+
+impl<'data> Source<'data> {
+    /// The source of what is held decoded.
+    pub(super) fn held(image: Rc<Decoded>) -> Self {
+        let fresh = Some(Cursor::decoded(&image));
+        let layout = image.layout;
+        Self {
+            decoded: Some(image),
+            fresh,
+            layout,
+            stream: None,
+        }
+    }
+
+    /// The stream's object.
+    pub(super) fn id(&self) -> Option<ObjectId> {
+        self.stream.as_ref()?.0.id()
+    }
+
+    /// The decoder to read from row `first` on: one kept, else one at the start.
+    fn opened<'doc>(
+        self,
+        job: &Job<'doc>,
+        cache: Option<&mut Cursors<'data>>,
+        first: u32,
+    ) -> Result<Cursor<'data>, PdfError>
+    where
+        'doc: 'data,
+    {
+        if let Some((id, cursors)) = self.id().zip(cache)
+            && let Some(kept) = cursors.take(id, self.layout, first)
+        {
+            return Ok(kept);
+        }
+        if let Some(fresh) = self.fresh {
+            return Ok(fresh);
+        }
+        let Some((stored, parameters)) = self.stream else {
+            return Err(job.objects.malformed());
+        };
+        let open = || data::coded(job, &stored).map(|found| found.data);
+        let count = stages(job, stored.value(), SCAN_ROWS)?;
+        Cursor::jpeg(job, &open, &parameters, Some(count))
     }
 }
 
