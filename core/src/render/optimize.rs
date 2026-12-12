@@ -4,6 +4,7 @@ pub(crate) mod changes;
 mod filters;
 mod gray;
 pub(crate) mod images;
+mod lossy;
 mod resample;
 mod subset;
 mod survey;
