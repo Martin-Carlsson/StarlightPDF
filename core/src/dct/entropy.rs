@@ -32,6 +32,10 @@ struct Bits<'data> {
 
 impl Bits<'_> {
     /// Reads ahead until 25 bits are held or the bits end.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for damaged data, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or the work, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     fn fill(&mut self) -> Result<(), PdfError> {
         while self.count <= 24 && !self.stopped {
             let byte = match self.input.byte()? {
@@ -56,6 +60,10 @@ impl Bits<'_> {
     }
 
     /// The next `count` bits, at most 16.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) once the bits run out or for damaged data, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or the work, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     fn receive(&mut self, count: u32) -> Result<u32, PdfError> {
         if self.count < count {
             self.fill()?;
@@ -71,6 +79,10 @@ impl Bits<'_> {
     /// Passes restart marker `expected` (E.2.4); returns how many intervals were lost before the one found, which
     /// is then kept for later, and whether another was found. As libjpeg does, an earlier marker is passed over, a
     /// far one taken as due, and another marker or the end kept, all intervals after it lost.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for damaged data, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or the work, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     fn restart(&mut self, expected: u8) -> Result<(u8, bool), PdfError> {
         let mut other = false;
         loop {
@@ -99,6 +111,10 @@ impl Bits<'_> {
     }
 
     /// The next symbol of `table` (F.2.2.3).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a code not in `table`, once the bits run out or for damaged data, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or the work, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     fn symbol(&mut self, table: &Table) -> Result<u32, PdfError> {
         if self.count < LONGEST {
             self.fill()?;
@@ -117,6 +133,10 @@ impl Bits<'_> {
     }
 
     /// The value of `size` further bits (F.2.2.1).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for `size` over 16, once the bits run out or for damaged data, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or the work, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     fn value(&mut self, size: u32) -> Result<i32, PdfError> {
         if size == 0 {
             return Ok(0);
@@ -250,6 +270,10 @@ impl<'data> Scan<'data> {
 
     /// Counts an MCU, after the restart due before it; `false` where its interval's data was lost, so it stays
     /// zero.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for damaged data, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or the work, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     fn next_unit(&mut self) -> Result<bool, PdfError> {
         if self.interval == 0 {
             return Ok(true);
@@ -282,6 +306,10 @@ impl<'data> Scan<'data> {
     }
 
     /// Adds MCU row `row`, `units` across, to the components' coefficients (A.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for damaged entropy-coded data or a code table missing, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or the work, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     pub(super) fn row(
         &mut self,
         components: &mut [Component],
@@ -404,6 +432,10 @@ impl Table {
 }
 
 /// AC coefficients of a band, high bits first, and runs of bands without any.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a coefficient past the band, a bad code or damaged data, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or the work, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 fn ac_first(
     bits: &mut Bits<'_>,
     table: &Table,
@@ -436,6 +468,10 @@ fn ac_first(
 }
 
 /// One more bit of a band's coefficients.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a coefficient past the band, a bad code or damaged data, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or the work, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 fn ac_refine(
     bits: &mut Bits<'_>,
     table: &Table,
@@ -500,6 +536,10 @@ fn coefficient(block: &mut [i16; 64], at: usize) -> Option<&mut i16> {
 }
 
 /// Adds the bit `step` to a coefficient that is not zero, away from zero.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) once the bits run out or for damaged data, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or the work, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 fn correct(bits: &mut Bits<'_>, slot: &mut i16, step: i32) -> Result<(), PdfError> {
     if bits.receive(1)? == 1 {
         let value = i32::from(*slot);
@@ -515,6 +555,10 @@ fn correct(bits: &mut Bits<'_>, slot: &mut i16, step: i32) -> Result<(), PdfErro
 }
 
 /// The DC coefficient, predicted from the one before it.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) without a DC code table, for a bad code or damaged data, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or the work, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 fn dc_first(
     bits: &mut Bits<'_>,
     part: &mut Part,
@@ -529,6 +573,10 @@ fn dc_first(
 }
 
 /// Decodes one block as `coding` says.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a code table missing, a bad code or damaged data, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or the work, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 fn decode(
     bits: &mut Bits<'_>,
     part: &mut Part,
@@ -564,6 +612,10 @@ fn narrow(value: i32) -> i16 {
 }
 
 /// The blocks after this one that an end-of-band run covers.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) once the bits run out or for damaged data, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or the work, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 fn run_length(bits: &mut Bits<'_>, size: u32) -> Result<u32, PdfError> {
     let more = bits.receive(size)?;
     Ok(1_u32
@@ -573,6 +625,10 @@ fn run_length(bits: &mut Bits<'_>, size: u32) -> Result<u32, PdfError> {
 }
 
 /// A whole block.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a code table missing, a coefficient past the block, a bad code or damaged data, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or the work, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 fn sequential(bits: &mut Bits<'_>, part: &mut Part, block: &mut [i16; 64]) -> Result<(), PdfError> {
     dc_first(bits, part, 0, block)?;
     let table = part.ac.as_deref().ok_or_else(|| bits.input.malformed())?;

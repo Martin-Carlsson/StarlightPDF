@@ -47,6 +47,10 @@ pub(super) struct Header {
 
 impl Header {
     /// Allocates each component's buffers, once they `fits`; returns their bytes.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`] when memory runs out, and what `fits` fails with: [`ErrorCode::LimitExceeded`] past the room, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     pub(super) fn allocate(
         &mut self,
         fits: &dyn Fn(u64) -> Result<(), PdfError>,
@@ -70,6 +74,10 @@ impl Header {
     }
 
     /// Takes a DHT segment's codes (B.2.4.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged segment, `capped` ([`ErrorCode::LimitExceeded`] or [`ErrorCode::Malformed`]) past [`TABLES`] code tables.
     fn codes(&mut self, body: &[u8]) -> Result<(), PdfError> {
         let mut rest = body;
         while let Some((kind, after)) = rest.split_first() {
@@ -106,6 +114,10 @@ impl Header {
     }
 
     /// The scan after the one whose data starts at `start`, and where its own does.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for damaged data, [`ErrorCode::Unsupported`] for a coding process or precision it does not read or an unknown filter, `capped` ([`ErrorCode::LimitExceeded`] or [`ErrorCode::Malformed`]) past [`TABLES`] code tables, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn following<'data>(
         &mut self,
         open: &Open<'_, 'data>,
@@ -120,6 +132,10 @@ impl Header {
     }
 
     /// Takes a frame header (B.2.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a second or damaged frame header, [`ErrorCode::Unsupported`] for 12-bit samples.
     fn frame(&mut self, marker: u8, body: &[u8]) -> Result<(), PdfError> {
         let (head, specs) = body
             .split_first_chunk::<6>()
@@ -196,6 +212,10 @@ impl Header {
     }
 
     /// Takes a DQT segment's tables (B.2.4.1).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged segment.
     fn quantisers(&mut self, body: &[u8]) -> Result<(), PdfError> {
         let mut rest = body;
         while let Some((kind, after)) = rest.split_first() {
@@ -223,6 +243,10 @@ impl Header {
     }
 
     /// The scan a scan header begins (B.2.3); notes what it completes.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged scan header, an unknown component or one without its quantiser.
     fn scan<'data>(&mut self, input: Input<'data>, body: &[u8]) -> Result<Scan<'data>, PdfError> {
         let (count, rest) = body.split_first().ok_or_else(|| self.malformed())?;
         let size = usize::from(*count).saturating_mul(2);
@@ -290,6 +314,10 @@ impl Header {
 
     /// A reader of each scan, from the one `body` heads at `input` on, and the damage that ended
     /// the search; each opens once `fits` passes for that many.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged first scan header, `capped` ([`ErrorCode::LimitExceeded`] or [`ErrorCode::Malformed`]) past [`SCANS`] scans or [`TABLES`] code tables, [`ErrorCode::Unsupported`] for a coding process or precision it does not read or an unknown filter, [`ErrorCode::LimitExceeded`] past a limit, the room or the work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     pub(super) fn scans<'data>(
         &mut self,
         open: &Open<'_, 'data>,
@@ -328,6 +356,10 @@ impl Header {
     }
 
     /// Takes the segments up to a scan header and returns its body; `None` at EOI.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged segment or data, [`ErrorCode::Unsupported`] for a coding process or precision it does not read, `capped` ([`ErrorCode::LimitExceeded`] or [`ErrorCode::Malformed`]) past [`TABLES`] code tables; from the data, [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     pub(super) fn until_scan(
         &mut self,
         input: &mut Input<'_>,
@@ -373,6 +405,10 @@ pub(super) struct Input<'data> {
 
 impl<'data> Input<'data> {
     /// A reader at `start` of the data `open` gives.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] if the data ends before `start`, and what `open` and the data fail with: [`ErrorCode::Malformed`] for damaged data, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     pub(super) fn at(
         open: &Open<'_, 'data>,
         start: u64,
@@ -393,6 +429,10 @@ impl<'data> Input<'data> {
     }
 
     /// The next byte.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for damaged data, [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     pub(super) fn byte(&mut self) -> Result<Option<u8>, PdfError> {
         let byte = self.data.byte()?;
         if byte.is_some() {
@@ -402,6 +442,10 @@ impl<'data> Input<'data> {
     }
 
     /// The code after an FF and any fill bytes (B.1.1.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for damaged data, [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     pub(super) fn code(&mut self) -> Result<Option<u8>, PdfError> {
         loop {
             match self.byte()? {
@@ -412,6 +456,10 @@ impl<'data> Input<'data> {
     }
 
     /// The rows the DNL segment after this scan declares.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] without a DNL segment next, for a damaged one or a count of 0, or for damaged data, [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     pub(super) fn lines(&mut self) -> Result<u32, PdfError> {
         if self.next_marker()? != Some(0xDC) {
             return Err(self.malformed());
@@ -430,6 +478,10 @@ impl<'data> Input<'data> {
     }
 
     /// The next marker, whatever comes before it.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for damaged data, [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     pub(super) fn marker(&mut self) -> Result<Option<u8>, PdfError> {
         loop {
             match self.byte()? {
@@ -453,6 +505,10 @@ impl<'data> Input<'data> {
     }
 
     /// The next marker that is neither TEM nor a restart.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for damaged data, [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     pub(super) fn next_marker(&mut self) -> Result<Option<u8>, PdfError> {
         loop {
             match self.marker()? {
@@ -463,6 +519,10 @@ impl<'data> Input<'data> {
     }
 
     /// Passes over a segment.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a cut segment, a length below 2 or damaged data, [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn pass(&mut self) -> Result<(), PdfError> {
         for _ in 0..self.size()? {
             if self.byte()?.is_none() {
@@ -473,6 +533,10 @@ impl<'data> Input<'data> {
     }
 
     /// A segment's body.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a cut segment, a length below 2 or damaged data, [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn segment(&mut self) -> Result<Vec<u8>, PdfError> {
         let size = self.size()?;
         let mut body = Vec::new();
@@ -483,6 +547,10 @@ impl<'data> Input<'data> {
     }
 
     /// A segment's length after its length field.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a cut length or one below 2, or damaged data, [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn size(&mut self) -> Result<u32, PdfError> {
         let high = self.byte()?.ok_or_else(|| self.malformed())?;
         let low = self.byte()?.ok_or_else(|| self.malformed())?;
