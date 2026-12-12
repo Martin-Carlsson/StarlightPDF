@@ -21,6 +21,7 @@ import mesh
 import parse
 import redact
 import security
+import seeds
 import xref
 
 
@@ -47,6 +48,7 @@ def main() -> None:
         parse.files(),
         redact.files(),
         security.files(),
+        seeds.files(),
         xref.files(),
     ):
         for name, data in family.items():

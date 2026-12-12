@@ -50,8 +50,10 @@ fn objects(data: &[u8]) -> Vec<Vec<u8>> {
     ]
 }
 
-/// The document in `bytes`, its decoded data limited.
+/// The document in `bytes`, its decoded data limited, opened strictly for one length in five.
 fn open(bytes: Vec<u8>) -> Result<Document, PdfError> {
+    let mut options = OpenOptions::default();
+    options.strict = bytes.len().is_multiple_of(5);
     let mut source = BytesSourceOptions::default();
     source.bytes = Arc::new(bytes);
     let mut limits = ResourcePolicyOptions::default();
@@ -59,7 +61,7 @@ fn open(bytes: Vec<u8>) -> Result<Document, PdfError> {
     Document::open(
         &Source::from_bytes(&source)?,
         Some(&ResourcePolicy::new(&limits)?),
-        &OpenOptions::default(),
+        &options,
     )
 }
 
