@@ -527,7 +527,7 @@ impl Gray {
     ///
     /// # Errors
     ///
-    /// As [`Self::changed`]: [`ErrorCode::Cancelled`] by the progress callback, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::LimitExceeded`] past a limit or once work runs out, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] reading the source, [`ErrorCode::Malformed`] for damaged content under strict.
+    /// As [`Self::changed`]: [`ErrorCode::Malformed`] for a damaged object or, under strict, damaged content, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit or once work runs out, [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     pub(crate) fn change<'run>(
         &self,
         run: &Rewrite<'run>,
@@ -555,7 +555,7 @@ impl Gray {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::Cancelled`] by the progress callback, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::LimitExceeded`] past a limit or once work runs out, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] reading the source, [`ErrorCode::Malformed`] for damaged content under strict.
+    /// [`ErrorCode::Malformed`] for a damaged object or, under strict, damaged content, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit or once work runs out, [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn changed<'run>(
         &self,
         run: &Rewrite<'run>,
@@ -674,7 +674,7 @@ impl Gray {
     ///
     /// # Errors
     ///
-    /// As [`Self::colours`]: [`ErrorCode::Cancelled`] by the progress callback, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::LimitExceeded`] past a limit or once work runs out, [`ErrorCode::Io`] or [`ErrorCode::BudgetExceeded`] reading objects.
+    /// As [`Self::colours`]: [`ErrorCode::Cancelled`] by the progress callback, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::LimitExceeded`] past a limit or once work runs out, [`ErrorCode::Io`] or [`ErrorCode::BudgetExceeded`] reading objects, [`ErrorCode::Malformed`] or [`ErrorCode::Unsupported`] for an image that cannot be read.
     fn colourful(
         &self,
         run: &Rewrite<'_>,
@@ -691,7 +691,7 @@ impl Gray {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::Cancelled`] by the progress callback, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::LimitExceeded`] past a limit or once work runs out, [`ErrorCode::Io`] or [`ErrorCode::BudgetExceeded`] reading objects.
+    /// [`ErrorCode::Cancelled`] by the progress callback, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::LimitExceeded`] past a limit or once work runs out, [`ErrorCode::Io`] or [`ErrorCode::BudgetExceeded`] reading objects, [`ErrorCode::Malformed`] or [`ErrorCode::Unsupported`] for an image that cannot be read.
     fn colours(
         &self,
         run: &Rewrite<'_>,
@@ -833,7 +833,7 @@ impl Gray {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::Cancelled`] by the progress callback, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::LimitExceeded`] past a limit or once work runs out, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] reading the source, [`ErrorCode::Malformed`] for damaged content under strict.
+    /// [`ErrorCode::Malformed`] for a damaged object or, under strict, damaged content, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit or once work runs out, [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn copy<'run>(
         &self,
         run: &Rewrite<'run>,
@@ -1097,7 +1097,7 @@ impl Gray {
     ///
     /// # Errors
     ///
-    /// As [`Self::stays_drawn`]: [`ErrorCode::Cancelled`] by the progress callback, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::LimitExceeded`] past a limit or once work runs out, [`ErrorCode::Io`] or [`ErrorCode::BudgetExceeded`] reading objects.
+    /// As [`Self::stays_drawn`]: [`ErrorCode::Cancelled`] by the progress callback, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::LimitExceeded`] past a limit or once work runs out, [`ErrorCode::Io`] or [`ErrorCode::BudgetExceeded`] reading objects, [`ErrorCode::Malformed`] or [`ErrorCode::Unsupported`] for an image that cannot be read.
     fn foresee(
         &self,
         run: &Rewrite<'_>,
@@ -1142,7 +1142,7 @@ impl Gray {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::Cancelled`] by the progress callback, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::LimitExceeded`] past a limit or once work runs out, [`ErrorCode::Io`] or [`ErrorCode::BudgetExceeded`] reading objects.
+    /// [`ErrorCode::Cancelled`] by the progress callback, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::LimitExceeded`] past a limit or once work runs out, [`ErrorCode::Io`] or [`ErrorCode::BudgetExceeded`] reading objects, [`ErrorCode::Malformed`] or [`ErrorCode::Unsupported`] for an image that cannot be read.
     fn keeps(
         &self,
         run: &Rewrite<'_>,
@@ -1557,7 +1557,7 @@ impl Gray {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::Cancelled`] by the progress callback, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::LimitExceeded`] past a limit or once work runs out, [`ErrorCode::Io`] or [`ErrorCode::BudgetExceeded`] reading objects.
+    /// [`ErrorCode::Cancelled`] by the progress callback, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::LimitExceeded`] past a limit or once work runs out, [`ErrorCode::Io`] or [`ErrorCode::BudgetExceeded`] reading objects, [`ErrorCode::Malformed`] or [`ErrorCode::Unsupported`] for an image that cannot be read.
     fn paints(
         &self,
         run: &Rewrite<'_>,
@@ -1636,7 +1636,7 @@ impl Gray {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::Cancelled`] by the progress callback, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::LimitExceeded`] past a limit or once work runs out, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] reading the source, [`ErrorCode::Malformed`] for a damaged image under strict.
+    /// [`ErrorCode::Cancelled`] by the progress callback, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::LimitExceeded`] past a limit or once work runs out, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] reading the source, [`ErrorCode::Malformed`] or [`ErrorCode::Unsupported`] for an image that cannot be read.
     fn picture<'run>(
         &self,
         run: &Rewrite<'run>,
@@ -1738,7 +1738,7 @@ impl Gray {
     ///
     /// # Errors
     ///
-    /// As [`Self::picture`]: [`ErrorCode::Cancelled`] by the progress callback, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::LimitExceeded`] past a limit or once work runs out, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] reading the source, [`ErrorCode::Malformed`] for a damaged image under strict.
+    /// As [`Self::picture`]: [`ErrorCode::Cancelled`] by the progress callback, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::LimitExceeded`] past a limit or once work runs out, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] reading the source, [`ErrorCode::Malformed`] or [`ErrorCode::Unsupported`] for an image that cannot be read.
     fn recoded(&self, run: &Rewrite<'_>, id: ObjectId) -> Result<bool, PdfError> {
         if let Some(&known) = self.recoded.borrow().get(&id.number) {
             return Ok(known);
@@ -2172,7 +2172,7 @@ impl Gray {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::Cancelled`] by the progress callback, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::LimitExceeded`] past a limit or once work runs out, [`ErrorCode::Io`] or [`ErrorCode::BudgetExceeded`] reading objects.
+    /// [`ErrorCode::Cancelled`] by the progress callback, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::LimitExceeded`] past a limit or once work runs out, [`ErrorCode::Io`] or [`ErrorCode::BudgetExceeded`] reading objects, [`ErrorCode::Malformed`] or [`ErrorCode::Unsupported`] for an image that cannot be read.
     fn stays_drawn(
         &self,
         (run, job): (&Rewrite<'_>, &Job<'_>),
@@ -2598,7 +2598,7 @@ pub(super) fn listed(
 ///
 /// # Errors
 ///
-/// As [`data::resolve`]: [`ErrorCode::Io`], [`ErrorCode::Malformed`] or [`ErrorCode::BudgetExceeded`] reading the value, [`ErrorCode::LimitExceeded`] past a limit or once work runs out, [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`] as [`Job::spend`].
+/// As [`data::resolve`]: [`ErrorCode::Io`], [`ErrorCode::Malformed`], [`ErrorCode::Unsupported`] or [`ErrorCode::BudgetExceeded`] reading the value, [`ErrorCode::LimitExceeded`] past a limit or once work runs out, [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`] as [`Job::spend`].
 fn named(
     job: &Job<'_>,
     entries: &Dictionary,
@@ -2752,7 +2752,7 @@ fn spanned(key: u64, entries: &[(Vec<u8>, Object)]) -> u64 {
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Malformed`] or [`ErrorCode::Io`] reading its `ColorSpace`, [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`] as [`Job::spend`], [`ErrorCode::LimitExceeded`] past a limit or once work runs out, [`ErrorCode::BudgetExceeded`] when memory runs out.
+/// [`ErrorCode::Malformed`] or [`ErrorCode::Unsupported`] for what cannot be read, [`ErrorCode::Io`] reading the source, [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`] as [`Job::spend`], [`ErrorCode::LimitExceeded`] past a limit or once work runs out, [`ErrorCode::BudgetExceeded`] when memory runs out.
 fn unshaded(
     job: &Job<'_>,
     (spaces, resources, intent): (&mut Spaces, &Resources, Intent),

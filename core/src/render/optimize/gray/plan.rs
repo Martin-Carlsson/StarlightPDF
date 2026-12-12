@@ -302,9 +302,9 @@ impl Walk {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Malformed`] for an object that
-    /// cannot be read, [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`],
-    /// [`ErrorCode::StaleHandle`].
+    /// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Malformed`] or
+    /// [`ErrorCode::Unsupported`] for an object that cannot be read, [`ErrorCode::Io`],
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn backdrops(
         &mut self,
         run: &Run<'_, '_>,
@@ -345,9 +345,9 @@ impl Walk {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Malformed`] for an object that
-    /// cannot be read, [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`],
-    /// [`ErrorCode::StaleHandle`].
+    /// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Malformed`] or
+    /// [`ErrorCode::Unsupported`] for an object that cannot be read, [`ErrorCode::Io`],
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn draw(
         &mut self,
         run: &Run<'_, '_>,
@@ -439,9 +439,9 @@ impl Walk {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Malformed`] for an object that
-    /// cannot be read, [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`],
-    /// [`ErrorCode::StaleHandle`].
+    /// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Malformed`] or
+    /// [`ErrorCode::Unsupported`] for an object that cannot be read, [`ErrorCode::Io`],
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn given(
         &mut self,
         run: &Run<'_, '_>,
@@ -643,9 +643,9 @@ impl Walk {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Malformed`] for an object that
-    /// cannot be read, [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`],
-    /// [`ErrorCode::StaleHandle`].
+    /// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Malformed`] or
+    /// [`ErrorCode::Unsupported`] for an object that cannot be read, [`ErrorCode::Io`],
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn masked(&mut self, run: &Run<'_, '_>, key: &[u8]) -> Result<(), PdfError> {
         let job = run.job;
         let Some(found) = data::named(job, &run.scope, Category::ExtGState, key)? else {
@@ -667,9 +667,9 @@ impl Walk {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Malformed`] for an object that
-    /// cannot be read, [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`],
-    /// [`ErrorCode::StaleHandle`].
+    /// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Malformed`] or
+    /// [`ErrorCode::Unsupported`] for an object that cannot be read, [`ErrorCode::Io`],
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn noted(&mut self, run: &Run<'_, '_>, key: &[u8]) -> Result<(), PdfError> {
         let job = run.job;
         if run.locked_color {
@@ -730,9 +730,9 @@ impl Walk {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Malformed`] for an object that
-    /// cannot be read, [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`],
-    /// [`ErrorCode::StaleHandle`].
+    /// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Malformed`] or
+    /// [`ErrorCode::Unsupported`] for an object that cannot be read, [`ErrorCode::Io`],
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn patterned(
         &mut self,
         run: &Run<'_, '_>,
@@ -770,9 +770,9 @@ impl Walk {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Malformed`] for an object that
-    /// cannot be read, [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`],
-    /// [`ErrorCode::StaleHandle`].
+    /// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Malformed`] or
+    /// [`ErrorCode::Unsupported`] for an object that cannot be read, [`ErrorCode::Io`],
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn picked(
         &mut self,
         run: &Run<'_, '_>,
@@ -1143,9 +1143,9 @@ impl Walk {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Malformed`] for an object that
-    /// cannot be read, [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`],
-    /// [`ErrorCode::StaleHandle`].
+    /// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Malformed`] or
+    /// [`ErrorCode::Unsupported`] for an object that cannot be read, [`ErrorCode::Io`],
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn scope_use(
         &mut self,
         run: &Run<'_, '_>,
@@ -1224,9 +1224,9 @@ impl Walk {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Malformed`] for an object that
-    /// cannot be read, [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`],
-    /// [`ErrorCode::StaleHandle`].
+    /// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Malformed`] or
+    /// [`ErrorCode::Unsupported`] for an object that cannot be read, [`ErrorCode::Io`],
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn scoped(
         &mut self,
         run: &Run<'_, '_>,
@@ -1254,9 +1254,9 @@ impl Walk {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Malformed`] for an object that
-    /// cannot be read, [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`],
-    /// [`ErrorCode::StaleHandle`].
+    /// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Malformed`] or
+    /// [`ErrorCode::Unsupported`] for an object that cannot be read, [`ErrorCode::Io`],
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn shaded(&mut self, run: &Run<'_, '_>, stroking: bool) -> Result<(), PdfError> {
         let job = run.job;
         let paint = if stroking {
@@ -1363,9 +1363,9 @@ impl Walk {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Malformed`] for an object that
-    /// cannot be read, [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`],
-    /// [`ErrorCode::StaleHandle`].
+    /// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Malformed`] or
+    /// [`ErrorCode::Unsupported`] for an object that cannot be read, [`ErrorCode::Io`],
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn source(&self, run: &Run<'_, '_>) -> Result<Option<Source>, PdfError> {
         let defaults = defaulted(run.job, &run.scope, &DEFAULTS)?;
         Ok(defaults.then(|| {
@@ -2163,9 +2163,9 @@ fn freed(chose: &[Option<Naming>]) -> u64 {
 ///
 /// # Errors
 ///
-/// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Malformed`] for an object that cannot be
-/// read, [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`],
-/// [`ErrorCode::StaleHandle`].
+/// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Malformed`] or
+/// [`ErrorCode::Unsupported`] for an object that cannot be read, [`ErrorCode::Io`],
+/// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
 fn is_array((objects, overlay): (Objects<'_>, &Overlay), id: ObjectId) -> Result<bool, PdfError> {
     Ok(match overlay.get(objects, id.number)? {
         Some((generation, object)) => {
@@ -2179,9 +2179,9 @@ fn is_array((objects, overlay): (Objects<'_>, &Overlay), id: ObjectId) -> Result
 ///
 /// # Errors
 ///
-/// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Malformed`] for an object that cannot be
-/// read, [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`],
-/// [`ErrorCode::StaleHandle`].
+/// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Malformed`] or
+/// [`ErrorCode::Unsupported`] for an object that cannot be read, [`ErrorCode::Io`],
+/// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
 fn listed_by(objects: Objects<'_>, overlay: &Overlay, rename: &Rename) -> Result<Object, PdfError> {
     let (number, whole) = rename.place;
     let Some(generation) = overlay.generation(objects, number)? else {

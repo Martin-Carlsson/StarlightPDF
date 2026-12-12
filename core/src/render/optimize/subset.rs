@@ -512,7 +512,7 @@ impl Change for Subset {
 /// # Errors
 ///
 /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) where twice `made` does not fit
-/// `job` or memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// `job` or memory or work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
 /// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) from pacing.
 fn coded(
     job: &Job<'_>,

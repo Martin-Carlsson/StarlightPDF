@@ -62,7 +62,8 @@ impl<'hold> Holder<'hold, '_> {
     ///
     /// As [`Gray::foresee`] but for [`ErrorCode::LimitExceeded`]: [`ErrorCode::BudgetExceeded`]
     /// when memory runs out, [`ErrorCode::Io`] when the source fails, [`ErrorCode::Cancelled`] or
-    /// [`ErrorCode::StaleHandle`] as progress is checked.
+    /// [`ErrorCode::StaleHandle`] as progress is checked, [`ErrorCode::Malformed`] or
+    /// [`ErrorCode::Unsupported`] for an image that cannot be read.
     fn foresee(&self, job: &Job<'_>, resources: &Resources) -> Result<(), PdfError> {
         match self
             .gray
@@ -108,7 +109,8 @@ impl<'hold> Holder<'hold, '_> {
     ///
     /// As [`Gray::keeps`]: [`ErrorCode::LimitExceeded`] past a limit or the work,
     /// [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] when the source fails,
-    /// [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`] as progress is checked.
+    /// [`ErrorCode::Cancelled`] or [`ErrorCode::StaleHandle`] as progress is checked,
+    /// [`ErrorCode::Malformed`] or [`ErrorCode::Unsupported`] for an image that cannot be read.
     fn keeps(&self, job: &Job<'_>, given: (&Resources, Intent)) -> Result<Kept, PdfError> {
         self.gray.keeps(self.run, (self.old, self.at), job, given)
     }

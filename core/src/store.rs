@@ -824,7 +824,8 @@ pub(crate) trait Pacing {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::Cancelled`] when the caller cancels, or the document changed.
+    /// [`ErrorCode::Cancelled`] when the caller cancels, [`ErrorCode::StaleHandle`] once the document
+    /// changed.
     fn pace(&self) -> Result<(), PdfError>;
 }
 
