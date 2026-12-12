@@ -14,11 +14,11 @@ use crate::render::job::Job;
 /// The bytes of a decoder's fixed state.
 const BASE: u64 = 64;
 
-/// The most columns: their positions stay far from overflow.
-const COLUMNS: u32 = 0x100_0000;
-
 /// The bytes a change of colour takes: two lists that grow by doubling.
 const CHANGE: u64 = 24;
+
+/// The most columns: their positions stay far from overflow.
+const COLUMNS: u32 = 0x100_0000;
 
 /// The rows decoded so far.
 struct Rows<'row> {

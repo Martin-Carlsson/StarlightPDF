@@ -192,19 +192,6 @@ struct Totals {
     work: u64,
 }
 
-/// What walking the tile-parts found.
-#[derive(Default)]
-struct Walked {
-    /// The most bit planes a tile-part's header leaves a sample.
-    bitplanes: u8,
-    /// Data is missing.
-    damaged: bool,
-    /// Packed header markers.
-    packed: u64,
-    /// Tile-parts.
-    parts: u64,
-}
-
 impl Totals {
     /// Adds a subband of `precincts` precincts, the high halves where `upper` says.
     fn band(
@@ -414,6 +401,48 @@ impl Totals {
     }
 }
 
+/// What walking the tile-parts found.
+#[derive(Default)]
+struct Walked {
+    /// The most bit planes a tile-part's header leaves a sample.
+    bitplanes: u8,
+    /// Data is missing.
+    damaged: bool,
+    /// Packed header markers.
+    packed: u64,
+    /// Tile-parts.
+    parts: u64,
+}
+
+/// Whether all of `items` are the same.
+fn alike<T>(items: &[T]) -> bool
+where
+    T: PartialEq,
+{
+    items
+        .iter()
+        .zip(items.iter().skip(1))
+        .all(|(left, right)| left == right)
+}
+
+/// The progression changes so far and those in `body`, which the decoder expands one by one.
+fn changed(job: &Job<'_>, before: usize, body: &[u8]) -> Result<usize, PdfError> {
+    let total = before.saturating_add(body.len().checked_div(7).unwrap_or_default());
+    if total > CHANGES {
+        Err(job.limit())
+    } else {
+        Ok(total)
+    }
+}
+
+/// Where the tile at `index` lies on one axis of the image.
+fn edges(tiling: [u64; 2], image: [u64; 2], index: u64) -> [u64; 2] {
+    let [origin, side] = tiling;
+    let [low, high] = image;
+    let start = origin.saturating_add(index.saturating_mul(side));
+    [start.max(low), start.saturating_add(side).min(high)]
+}
+
 /// The error of a marker the decoder does not read: one of the standard's is unsupported.
 fn foreign(job: &Job<'_>, code: u8) -> PdfError {
     // CAP and CPF, and the markers of extensions (ISO/IEC 15444-2, -15).
@@ -479,17 +508,6 @@ pub(super) fn guard(job: &Job<'_>, stream: &[u8]) -> Result<Frame, PdfError> {
         samples: pixels.saturating_mul(count),
         work: totals.work,
     })
-}
-
-/// Whether all of `items` are the same.
-fn alike<T>(items: &[T]) -> bool
-where
-    T: PartialEq,
-{
-    items
-        .iter()
-        .zip(items.iter().skip(1))
-        .all(|(left, right)| left == right)
 }
 
 /// The count of a run of `ends`.
@@ -563,16 +581,6 @@ fn main_header(job: &Job<'_>, reader: &mut Reader<'_>, count: usize) -> Result<M
                 .collect(),
         },
     })
-}
-
-/// The progression changes so far and those in `body`, which the decoder expands one by one.
-fn changed(job: &Job<'_>, before: usize, body: &[u8]) -> Result<usize, PdfError> {
-    let total = before.saturating_add(body.len().checked_div(7).unwrap_or_default());
-    if total > CHANGES {
-        Err(job.limit())
-    } else {
-        Ok(total)
-    }
 }
 
 /// The marker that is next.
@@ -770,6 +778,53 @@ fn style_default(job: &Job<'_>, reader: &mut Reader<'_>) -> Result<(Style, u16, 
     Ok((found, layers, mixed))
 }
 
+/// One marker segment of a tile-part's header.
+fn tile_marker(
+    job: &Job<'_>,
+    reader: &mut Reader<'_>,
+    tile: &mut Tile,
+    walked: &mut Walked,
+    code: u8,
+) -> Result<(), PdfError> {
+    let malformed = || job.objects.malformed();
+    match code {
+        0x52 => {
+            let (found, layers, mixed) = style_default(job, reader)?;
+            tile.styles.fill(found);
+            tile.layers = layers;
+            tile.mixed = mixed;
+        }
+        0x53 => {
+            let (index, found) = style_component(reader).ok_or_else(malformed)?;
+            *tile.styles.get_mut(index).ok_or_else(malformed)? = found;
+        }
+        0x5C | 0x5D => {
+            let found = quantization(job, reader, code == 0x5D)?;
+            walked.bitplanes = walked.bitplanes.max(found.min(BITPLANES));
+        }
+        0x5E => {
+            // Its planes come on top of any quantization's.
+            if shift(reader).ok_or_else(malformed)? > 0 {
+                walked.bitplanes = BITPLANES;
+            }
+        }
+        0x58 | 0x64 => {
+            let _body: &[u8] = segment(reader).ok_or_else(malformed)?;
+        }
+        0x61 => {
+            let _body: &[u8] = segment(reader).ok_or_else(malformed)?;
+            walked.packed = walked.packed.saturating_add(1);
+        }
+        0x5F => {
+            let body = segment(reader).ok_or_else(malformed)?;
+            tile.changes = changed(job, tile.changes, body)?;
+        }
+        0x30..=0x3F => {}
+        _ => return Err(foreign(job, code)),
+    }
+    Ok(())
+}
+
 /// Reads every tile-part's header, as each can replace a tile's styles (A.4.2).
 fn tile_parts(
     job: &Job<'_>,
@@ -818,53 +873,6 @@ fn tile_parts(
     Ok(walked)
 }
 
-/// One marker segment of a tile-part's header.
-fn tile_marker(
-    job: &Job<'_>,
-    reader: &mut Reader<'_>,
-    tile: &mut Tile,
-    walked: &mut Walked,
-    code: u8,
-) -> Result<(), PdfError> {
-    let malformed = || job.objects.malformed();
-    match code {
-        0x52 => {
-            let (found, layers, mixed) = style_default(job, reader)?;
-            tile.styles.fill(found);
-            tile.layers = layers;
-            tile.mixed = mixed;
-        }
-        0x53 => {
-            let (index, found) = style_component(reader).ok_or_else(malformed)?;
-            *tile.styles.get_mut(index).ok_or_else(malformed)? = found;
-        }
-        0x5C | 0x5D => {
-            let found = quantization(job, reader, code == 0x5D)?;
-            walked.bitplanes = walked.bitplanes.max(found.min(BITPLANES));
-        }
-        0x5E => {
-            // Its planes come on top of any quantization's.
-            if shift(reader).ok_or_else(malformed)? > 0 {
-                walked.bitplanes = BITPLANES;
-            }
-        }
-        0x58 | 0x64 => {
-            let _body: &[u8] = segment(reader).ok_or_else(malformed)?;
-        }
-        0x61 => {
-            let _body: &[u8] = segment(reader).ok_or_else(malformed)?;
-            walked.packed = walked.packed.saturating_add(1);
-        }
-        0x5F => {
-            let body = segment(reader).ok_or_else(malformed)?;
-            tile.changes = changed(job, tile.changes, body)?;
-        }
-        0x30..=0x3F => {}
-        _ => return Err(foreign(job, code)),
-    }
-    Ok(())
-}
-
 /// The totals of all `tiles` (B.3).
 fn totalled(
     job: &Job<'_>,
@@ -893,14 +901,6 @@ fn totalled(
         }
     }
     Ok(totals)
-}
-
-/// Where the tile at `index` lies on one axis of the image.
-fn edges(tiling: [u64; 2], image: [u64; 2], index: u64) -> [u64; 2] {
-    let [origin, side] = tiling;
-    let [low, high] = image;
-    let start = origin.saturating_add(index.saturating_mul(side));
-    [start.max(low), start.saturating_add(side).min(high)]
 }
 
 /// Whether the decoder transforms all of `tiles` right: it takes the wavelets of the main header's

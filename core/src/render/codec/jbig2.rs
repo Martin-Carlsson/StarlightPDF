@@ -60,22 +60,6 @@ struct Pixels<'row> {
     stride: usize,
 }
 
-/// A segment (7.2).
-struct Segment<'data> {
-    /// Its data.
-    body: &'data [u8],
-    /// Its type.
-    kind: u8,
-    /// Its number.
-    number: u32,
-    /// The numbers it refers to, as stored.
-    references: &'data [u8],
-    /// The bytes of each of them.
-    size: usize,
-    /// Its length was not in the header.
-    unsized_body: bool,
-}
-
 impl Decoder for Pixels<'_> {
     fn next_line(&mut self) {
         self.column = 0;
@@ -104,6 +88,22 @@ impl Decoder for Pixels<'_> {
         }
         self.column = self.column.saturating_add(chunk_count.saturating_mul(8));
     }
+}
+
+/// A segment (7.2).
+struct Segment<'data> {
+    /// Its data.
+    body: &'data [u8],
+    /// Its type.
+    kind: u8,
+    /// Its number.
+    number: u32,
+    /// The numbers it refers to, as stored.
+    references: &'data [u8],
+    /// The bytes of each of them.
+    size: usize,
+    /// Its length was not in the header.
+    unsized_body: bool,
 }
 
 impl Segment<'_> {

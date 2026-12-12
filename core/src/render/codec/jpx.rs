@@ -30,6 +30,58 @@ pub(crate) const ROOM: usize = WRAPPER.len();
 const WRAPPER: &[u8] =
     b"\0\0\0\x0cjP  \r\n\x87\n\0\0\0\x14ftypjp2 \0\0\0\0jp2 \0\0\0\x08jp2h\0\0\0\0jp2c";
 
+/// The pixels of `stored` as `channels` order them, indices looked up.
+fn arranged(
+    job: &Job<'_>,
+    decoded: &DecodedImage<'_>,
+    stored: &[u8],
+    channels: &[Channel],
+) -> Result<Vec<u8>, PdfError> {
+    let parts = decoded.components();
+    let stride = parts.len();
+    if stride == 0 || channels.is_empty() {
+        return Err(job.objects.malformed());
+    }
+    // A looked-up channel's table and its component's samples.
+    let lookups: Vec<Option<(&[u8], &[f32])>> = channels
+        .iter()
+        .map(|channel| {
+            let samples = parts.get(channel.component).map(ComponentData::samples);
+            channel
+                .table
+                .as_deref()
+                .map(|table| (table, samples.unwrap_or_default()))
+        })
+        .collect();
+    let pixels = stored.chunks_exact(stride);
+    let total = codec::wide(pixels.len()).saturating_mul(codec::wide(channels.len()));
+    let mut found = codec::filled(job, total, 0)?;
+    let outputs = found.chunks_exact_mut(channels.len());
+    for (index, (pixel, out)) in pixels.zip(outputs).enumerate() {
+        // The component last looked up and its index: a palette's channels share one.
+        let mut looked: Option<(usize, usize)> = None;
+        for ((channel, lookup), slot) in channels.iter().zip(&lookups).zip(out.iter_mut()) {
+            let component = channel.component;
+            *slot = match *lookup {
+                None => pixel.get(component).copied().unwrap_or_default(),
+                Some((table, samples)) => {
+                    let place = match looked {
+                        Some((last, place)) if last == component => place,
+                        _ => {
+                            let place = samples.get(index).map_or(0, |value| nearest(*value));
+                            looked = Some((component, place));
+                            place
+                        }
+                    };
+                    let last = table.len().saturating_sub(1);
+                    table.get(place.min(last)).copied().unwrap_or_default()
+                }
+            };
+        }
+    }
+    Ok(found)
+}
+
 /// The samples of `data` after its first [`ROOM`] bytes, which are spare, in 8 bits, or fewer
 /// where one component has 1, 2 or 4; one of `indices` as they are.
 pub(crate) fn decode(
@@ -144,58 +196,6 @@ pub(crate) fn decode(
         },
         premultiplied: layout.premultiplied,
     })
-}
-
-/// The pixels of `stored` as `channels` order them, indices looked up.
-fn arranged(
-    job: &Job<'_>,
-    decoded: &DecodedImage<'_>,
-    stored: &[u8],
-    channels: &[Channel],
-) -> Result<Vec<u8>, PdfError> {
-    let parts = decoded.components();
-    let stride = parts.len();
-    if stride == 0 || channels.is_empty() {
-        return Err(job.objects.malformed());
-    }
-    // A looked-up channel's table and its component's samples.
-    let lookups: Vec<Option<(&[u8], &[f32])>> = channels
-        .iter()
-        .map(|channel| {
-            let samples = parts.get(channel.component).map(ComponentData::samples);
-            channel
-                .table
-                .as_deref()
-                .map(|table| (table, samples.unwrap_or_default()))
-        })
-        .collect();
-    let pixels = stored.chunks_exact(stride);
-    let total = codec::wide(pixels.len()).saturating_mul(codec::wide(channels.len()));
-    let mut found = codec::filled(job, total, 0)?;
-    let outputs = found.chunks_exact_mut(channels.len());
-    for (index, (pixel, out)) in pixels.zip(outputs).enumerate() {
-        // The component last looked up and its index: a palette's channels share one.
-        let mut looked: Option<(usize, usize)> = None;
-        for ((channel, lookup), slot) in channels.iter().zip(&lookups).zip(out.iter_mut()) {
-            let component = channel.component;
-            *slot = match *lookup {
-                None => pixel.get(component).copied().unwrap_or_default(),
-                Some((table, samples)) => {
-                    let place = match looked {
-                        Some((last, place)) if last == component => place,
-                        _ => {
-                            let place = samples.get(index).map_or(0, |value| nearest(*value));
-                            looked = Some((component, place));
-                            place
-                        }
-                    };
-                    let last = table.len().saturating_sub(1);
-                    table.get(place.min(last)).copied().unwrap_or_default()
-                }
-            };
-        }
-    }
-    Ok(found)
 }
 
 /// The integer nearest to a decoded sample; 0 below it.

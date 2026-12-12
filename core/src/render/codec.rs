@@ -19,20 +19,6 @@ const HELD: u64 = 0x1000_0000;
 /// The most bytes a decoder reads, so that their bits fit 32.
 const INPUT: usize = 0x1FFF_FFC0;
 
-/// A colour space the data implies.
-pub(crate) enum Implied {
-    /// CMYK.
-    Cmyk,
-    /// Grey.
-    Gray,
-    /// An ICC profile.
-    Profile(Vec<u8>),
-    /// RGB.
-    Rgb,
-    /// YCC, of sRGB.
-    Ycc,
-}
-
 /// Decoded samples, in packed rows as PDF stores them.
 pub(crate) struct Held {
     /// The component that is alpha.
@@ -45,6 +31,20 @@ pub(crate) struct Held {
     pub info: Info,
     /// Colour is premultiplied by alpha.
     pub premultiplied: bool,
+}
+
+/// A colour space the data implies.
+pub(crate) enum Implied {
+    /// CMYK.
+    Cmyk,
+    /// Grey.
+    Gray,
+    /// An ICC profile.
+    Profile(Vec<u8>),
+    /// RGB.
+    Rgb,
+    /// YCC, of sRGB.
+    Ycc,
 }
 
 /// What decoded samples are.
