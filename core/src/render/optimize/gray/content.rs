@@ -19,9 +19,9 @@ use crate::render::colour::{self, Intent, Space, Spaces};
 use crate::render::data::{self, Category, Resolved, Scope};
 use crate::render::fixed::Fixed;
 use crate::render::geometry::{Area, Matrix};
-use crate::render::interpret::content::{Ending, Joined, Operations, Track};
+use crate::render::interpret::content::{Ending, Joined, Operations, Track, lend};
 use crate::render::interpret::state::{self, Fill, Patterned, Selected, State, Tint};
-use crate::render::interpret::{self, Run, name_operand, paint};
+use crate::render::interpret::{self, Run, name_operand, paint, takes};
 use crate::render::job::{self, Job};
 use crate::render::lent::{Clear, Yield, Yielding};
 use crate::render::optimize::counted;
@@ -33,7 +33,7 @@ use crate::render::optimize::gray::{
 };
 use crate::render::optimize::resample::{Coding, Packed, SPOOL};
 use crate::render::optimize::walk::{
-    Begun, GLYPH_WORK, Inheritance, LONGEST, begins, lend, procedural, stated, takes, work, working,
+    Begun, GLYPH_WORK, Inheritance, LONGEST, begins, procedural, stated, work, working,
 };
 use crate::render::text::{self, Font};
 use crate::store::{CACHES, Objects};

@@ -1,12 +1,14 @@
 //! Content streams as operations (ISO 32000-2:2020, 7.7.3.3, 7.8.2).
 
+use alloc::rc::Rc;
 use core::cell::RefCell;
+use core::ops::ControlFlow;
 
 use crate::overlay::{Dictionary, Object};
 use crate::pull::Pull;
 use crate::render::OPERATION;
 use crate::render::data::{self, Resolved};
-use crate::render::interpret::inline;
+use crate::render::interpret::{Run, inline};
 use crate::render::job::{self, Job};
 use crate::stream::Feeder;
 use crate::syntax::{Keyword, Reader, Token, is_white_space};
@@ -21,6 +23,42 @@ const DEPTH: u32 = 64;
 
 /// Work of an operand, an item or a key: its token and holding it.
 const OPERAND_WORK: u64 = 5;
+
+/// The bytes of an operator's operands held uncounted while it runs: nesting keeps a few levels'.
+const OPERANDS_LENT: usize = 0x4000;
+
+/// The deviation of an operation whose operands cannot be read.
+pub(crate) const UNREAD: &str = "an operand is malformed";
+
+/// The deviation of an operation that cannot run.
+pub(crate) const UNRUN: &str = "an operator or its objects are malformed";
+
+/// An operation read: its name, none at the end, or why it cannot be read.
+pub(crate) type Read = Result<Option<Name>, PdfError>;
+
+/// What a walk of content does with the operations [`drive`] reads.
+pub(crate) trait Walker {
+    /// Each operator is charged its work and lends its operands while it runs; a scan that only
+    /// looks does neither.
+    const CHARGED: bool = true;
+
+    /// The operation `named`, a name and operands, runs, read by `operations`: whether to go on.
+    fn operation(
+        &mut self,
+        run: &mut Run<'_, '_>,
+        operations: &mut Operations<'_>,
+        named: (&[u8], &[Object]),
+    ) -> Result<ControlFlow<()>, PdfError>;
+
+    /// An operation is `read`, `operations` past it where malformed, before one is charged:
+    /// whether to go on, which at the end it does not.
+    fn read(
+        &mut self,
+        run: &mut Run<'_, '_>,
+        operations: &mut Operations<'_>,
+        read: Read,
+    ) -> Result<ControlFlow<()>, PdfError>;
+}
 
 /// A page's content streams as one, white space between them, from so many bytes into the first;
 /// where each one's data lies noted where tracked (7.8.2).
@@ -589,6 +627,74 @@ impl Track {
     pub(crate) fn span(&self, place: usize) -> [u64; 2] {
         self.spans.get(place).copied().unwrap_or([u64::MAX; 2])
     }
+}
+
+/// Reads `operations` to their end, or until `walker` stops, running each with `walker`: the one
+/// loop over content (7.8.2).
+pub(crate) fn drive<W>(
+    run: &mut Run<'_, '_>,
+    operations: &mut Operations<'_>,
+    walker: &mut W,
+) -> Result<(), PdfError>
+where
+    W: Walker,
+{
+    let job = run.job;
+    let mut operands = Vec::new();
+    loop {
+        let read = operations.next(job, &mut operands);
+        let next = read.as_ref().ok().copied();
+        if walker.read(run, operations, read)?.is_break() {
+            return Ok(());
+        }
+        // One that cannot be read is passed over.
+        let Some(found) = next else {
+            continue;
+        };
+        let Some(name) = found else {
+            return Ok(());
+        };
+        let lent = if W::CHARGED {
+            job.spend(job::OPERATOR_WORK)?;
+            lend(job, operations)?
+        } else {
+            None
+        };
+        let flow = walker.operation(run, operations, (name.bytes(), &operands));
+        drop(lent);
+        if flow?.is_break() {
+            return Ok(());
+        }
+    }
+}
+
+/// What counts the operands `operations` holds past [`OPERANDS_LENT`] while alive: they stay while
+/// their operator runs, and content it nests runs inside.
+pub(crate) fn lend(job: &Job<'_>, operations: &Operations<'_>) -> Result<Option<Rc<()>>, PdfError> {
+    let held = operations.held();
+    if held <= OPERANDS_LENT {
+        return Ok(None);
+    }
+    let token = Rc::new(());
+    job.lend(&token, u64::try_from(held).unwrap_or(u64::MAX))?;
+    Ok(Some(token))
+}
+
+/// Whether to go on past `read`, passing over an operation malformed, as the renderer does.
+pub(crate) fn passed(job: &Job<'_>, read: Read) -> Result<ControlFlow<()>, PdfError> {
+    Ok(match job.tolerate(read, "7.8.2", UNREAD)? {
+        Some(None) => ControlFlow::Break(()),
+        Some(Some(_)) | None => ControlFlow::Continue(()),
+    })
+}
+
+/// The operations of `data`, which ends at damage; boxed, as content nests and the stack is small
+/// on WebAssembly.
+pub(crate) fn read<'data>(
+    job: &'data Job<'_>,
+    data: Box<dyn Pull + 'data>,
+) -> Box<Operations<'data>> {
+    Box::new(Operations::new(Box::new(Ending::new(job, data))))
 }
 
 /// The data of the content stream `item`; none when null.

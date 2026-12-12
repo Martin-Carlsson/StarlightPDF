@@ -18,9 +18,9 @@ use crate::pull::Pull;
 use crate::render::data::{self, Category, Resolved, Scope};
 use crate::render::geometry::{Area, Matrix};
 use crate::render::interpret::annotations::placement;
-use crate::render::interpret::content::{Ending, Joined, Operations, Track};
+use crate::render::interpret::content::{self, Ending, Joined, Operations, Track};
 use crate::render::interpret::state::{Fill, Patterned, Selected, State};
-use crate::render::interpret::{self, Caches, Run, inline, name_operand, state};
+use crate::render::interpret::{Caches, Run, inline, name_operand, state, takes};
 use crate::render::job::{self, Job, Pace, WORK_STEP, allowed, work_limit};
 use crate::render::lent;
 use crate::render::optimize::{counted, doubtful};
@@ -1485,18 +1485,6 @@ pub(super) fn stated(
     Ok(())
 }
 
-/// What counts the operands `operations` holds past [`interpret::OPERANDS_LENT`] while alive, as the
-/// renderer does: they stay while their operator runs, and content it nests runs inside.
-pub(super) fn lend(job: &Job<'_>, operations: &Operations<'_>) -> Result<Option<Rc<()>>, PdfError> {
-    let held = operations.held();
-    if held <= interpret::OPERANDS_LENT {
-        return Ok(None);
-    }
-    let token = Rc::new(());
-    job.lend(&token, u64::try_from(held).unwrap_or(u64::MAX))?;
-    Ok(Some(token))
-}
-
 /// Runs the operator `name` as far as the walk needs, `visit` told of it first.
 fn step<V>(
     run: &mut Run<'_, '_>,
@@ -1558,17 +1546,6 @@ where
     }
     // Once an inline image's data is read past.
     painted(run, visit, painting(name, &run.state))
-}
-
-/// The operands of `name` the renderer takes of `operands`: all for `sc`, `SC`, `scn` and `SCN`,
-/// else as many as it has, the last; none where fewer or it is unknown (7.8.2, 8.6.8).
-pub(super) fn takes<'operands>(
-    name: &[u8],
-    operands: &'operands [Object],
-) -> Option<&'operands [Object]> {
-    let surplus = operands.len().checked_sub(interpret::arity(name)?)?;
-    let all = matches!(name, b"sc" | b"SC" | b"scn" | b"SCN");
-    operands.get(if all { 0 } else { surplus }..)
 }
 
 /// Whether `font` is a Type 3 font (9.6.4).
@@ -1649,7 +1626,7 @@ where
             Some(None) | None => break,
         };
         job.spend(job::OPERATOR_WORK)?;
-        let lent = lend(job, &operations)?;
+        let lent = content::lend(job, &operations)?;
         let stepped = step(
             run,
             visit,
