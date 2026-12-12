@@ -5,6 +5,7 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::Rc;
 use alloc::sync::Arc;
 use core::mem;
+use core::ops::ControlFlow;
 
 use crate::deflate::Deflate;
 use crate::objects::ObjectId;
@@ -14,7 +15,9 @@ use crate::render::data::{self, Category, Resolved, Scope};
 use crate::render::fixed::Fixed;
 use crate::render::geometry::{Matrix, Point};
 use crate::render::interpret::state::State;
-use crate::render::interpret::{self, Run, content, inline, name_operand, numbers, paint, state};
+use crate::render::interpret::{
+    self, Run, Taken, content, inline, name_operand, numbers, paint, state, taken,
+};
 use crate::render::job;
 use crate::render::redact::cut::{self, Outline};
 use crate::render::redact::marks::{self, Marks};
@@ -25,9 +28,6 @@ use crate::render::redact::{glyph, image, mesh};
 use crate::render::text::{self, Block};
 use crate::syntax::write_name;
 use crate::{ErrorCode, PdfError};
-
-/// The bytes of an operator's operands held uncounted while it runs.
-const OPERANDS_LENT: usize = 0x4000;
 
 /// The resource categories copies replace entries of.
 const REPLACED: [&[u8]; 3] = [b"ExtGState", b"Properties", b"XObject"];
@@ -174,6 +174,14 @@ struct Frame {
     text: Option<Block>,
 }
 
+/// A stream walked: what the walk needs, and what lasts as long as the stream.
+struct Walking<'walk, 'cx> {
+    /// What the walk needs.
+    cx: &'walk mut Context<'cx>,
+    /// What lasts as long as the stream.
+    frame: Box<Frame>,
+}
+
 /// Where content paints.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Ink {
@@ -256,6 +264,59 @@ impl Ink {
         if let Some(area) = other.area {
             self.area = Some(joined(self.area, area));
         }
+    }
+}
+
+impl content::Walker for Walking<'_, '_> {
+    fn operation(
+        &mut self,
+        run: &mut Run<'_, '_>,
+        operations: &mut content::Operations<'_>,
+        named: (&[u8], &[Object]),
+    ) -> Result<ControlFlow<()>, PdfError> {
+        let job = run.job;
+        let frame = &mut *self.frame;
+        let begun = operations.begun();
+        frame.span = (begun, operations.input().position());
+        let stepped = step(run, self.cx, frame, operations, named);
+        let changed = job.tolerate(stepped, "7.8.2", content::UNRUN)?;
+        let to = operations.input().position();
+        // An unreadable operator is dropped: what it shows is not known.
+        if frame.mode == Mode::Rewrite
+            && let Some(text) = changed.unwrap_or_else(|| Some(String::new()))
+        {
+            frame.found.edits.push(Edit {
+                from: begun,
+                text,
+                to,
+            });
+        }
+        Ok(ControlFlow::Continue(()))
+    }
+
+    fn read(
+        &mut self,
+        run: &mut Run<'_, '_>,
+        operations: &mut content::Operations<'_>,
+        read: content::Read,
+    ) -> Result<ControlFlow<()>, PdfError> {
+        let Some(next) = run.job.tolerate(read, "7.8.2", content::UNREAD)? else {
+            // The renderer passes over it; its copy leaves it out.
+            let to = operations.input().position();
+            if self.frame.mode == Mode::Rewrite {
+                self.frame.found.edits.push(Edit {
+                    from: operations.begun(),
+                    text: String::new(),
+                    to,
+                });
+            }
+            return Ok(ControlFlow::Continue(()));
+        };
+        Ok(if next.is_some() {
+            ControlFlow::Continue(())
+        } else {
+            ControlFlow::Break(())
+        })
     }
 }
 
@@ -461,31 +522,31 @@ fn form(
         other => other?,
     };
     let opened = data::open(job, &mut run.caches.streams, found)?;
-    let (saved, scope) = (Box::new(run.state.clone()), Rc::clone(&run.scope));
-    run.state.matrix = matrix.then(&run.state.matrix);
+    let placed = matrix.then(&run.state.matrix);
     // It clips to its box (8.10.2).
     let boxed = bounds
-        .filter(|_| cut::upright(&run.state.matrix))
-        .map(|[one, two, three, four]| run.state.matrix.extent([one, two, three, four]));
+        .filter(|_| cut::upright(&placed))
+        .map(|[one, two, three, four]| placed.extent([one, two, three, four]));
     let held = clipped(frame.held, boxed.unwrap_or_default());
-    let place = cx.place;
-    if !matches!(*resources.value(), Object::Null) && !resources.same(&run.scope.resources) {
-        cx.place = shared::own_place(&resources, id);
-        run.scope = Rc::new(Scope::new(resources));
-    }
-    let inner = Rc::clone(&run.scope);
-    let shared = Rc::ptr_eq(&inner, &scope);
-    run.depth = run.depth.saturating_add(1);
-    run.active.extend(id.map(|reached| (reached, "8.10.1")));
+    let (place, scope) = (cx.place, Rc::clone(&run.scope));
     let parents = mem::replace(&mut cx.parents, own_parents);
-    let result = stream(run, cx, opened, frame.mode, (frame.kept(), Some(held)));
+    let given = Some(&resources).filter(|listed| !matches!(*listed.value(), Object::Null));
+    let result = interpret::enter(
+        run,
+        (placed, given),
+        (id.map(|reached| (reached, "8.10.1")), 1),
+        |inside| {
+            let inner = Rc::clone(&inside.scope);
+            if !Rc::ptr_eq(&inner, &scope) {
+                cx.place = shared::own_place(&resources, id);
+            }
+            let within = (frame.kept(), Some(held));
+            stream(inside, cx, opened, frame.mode, within).map(|walked| (walked, inner))
+        },
+    );
     (cx.parents, cx.place) = (parents, place);
-    if id.is_some() {
-        let _ended: Option<(ObjectId, &str)> = run.active.pop();
-    }
-    run.depth = run.depth.saturating_sub(1);
-    (run.state, run.scope) = (*saved, scope);
-    let walked = result?;
+    let (walked, inner) = result?;
+    let shared = Rc::ptr_eq(&inner, &scope);
     frame.found.struck.extend_from_slice(&walked.struck);
     frame.found.elements.extend_from_slice(&walked.elements);
     frame.found.lists.extend(walked.lists.iter().cloned());
@@ -1091,17 +1152,14 @@ fn step(
     (name, operands): (&[u8], &[Object]),
 ) -> Result<Option<String>, PdfError> {
     let job = run.job;
-    let Some(count) = interpret::arity(name) else {
-        return Ok(None);
+    let given = match taken(name, operands) {
+        Taken::Given(given, _) => given,
+        Taken::Short => {
+            job.warn("7.8.2", "an operator has too few operands")?;
+            return Ok(Some(String::new()));
+        }
+        Taken::Unknown => return Ok(None),
     };
-    let Some(surplus) = operands.len().checked_sub(count) else {
-        job.warn("7.8.2", "an operator has too few operands")?;
-        return Ok(Some(String::new()));
-    };
-    let all = matches!(name, b"sc" | b"SC" | b"scn" | b"SCN");
-    let given = operands
-        .get(if all { 0 } else { surplus }..)
-        .unwrap_or_default();
     match name {
         b"q" => {
             // Fewer deeper, so nesting does not multiply them.
@@ -1180,7 +1238,7 @@ fn step(
 /// keeping `surely`, a box of default user space, none being all.
 pub(super) fn stream(
     run: &mut Run<'_, '_>,
-    cx: &mut Context<'_>,
+    context: &mut Context<'_>,
     data: Box<dyn Pull + '_>,
     mode: Mode,
     (inside, surely): (bool, Option<[Fixed; 4]>),
@@ -1189,79 +1247,33 @@ pub(super) fn stream(
     let outer = job.damaged.replace(false);
     // Patterns it selects paint in its space (8.7.3.1).
     run.state.begin(run.active.len(), run.caches.number());
+    let mut operations = content::read(job, data);
     // Boxed: content nests, and the stack is small on WebAssembly.
-    let ending: Box<dyn Pull + '_> = Box::new(content::Ending::new(job, data));
-    let mut operations = Box::new(content::Operations::new(ending));
-    let mut frame = Box::new(Frame {
-        clip: None,
-        clipping: false,
-        clips: (false, false),
-        found: Found::default(),
-        held: surely,
-        inside,
-        marked: Vec::new(),
-        mode,
-        outline: Outline::default(),
-        path: None,
-        pieces: Vec::new(),
-        renamed: BTreeMap::new(),
-        replaced: Vec::new(),
-        saved: Vec::new(),
-        selections: Vec::new(),
-        solid: None,
-        span: (0, 0),
-        text: None,
-    });
-    let mut operands = Vec::new();
-    loop {
-        let read = operations.next(job, &mut operands);
-        let Some(next) = job.tolerate(read, "7.8.2", "an operand is malformed")? else {
-            // The renderer passes over it; its copy leaves it out.
-            let to = operations.input().position();
-            if mode == Mode::Rewrite {
-                frame.found.edits.push(Edit {
-                    from: operations.begun(),
-                    text: String::new(),
-                    to,
-                });
-            }
-            continue;
-        };
-        let Some(name) = next else {
-            break;
-        };
-        job.spend(job::OPERATOR_WORK)?;
-        let held = operations.held();
-        let lent = if held > OPERANDS_LENT {
-            let token = Rc::new(());
-            job.lend(&token, u64::try_from(held).unwrap_or(u64::MAX))?;
-            Some(token)
-        } else {
-            None
-        };
-        let begun = operations.begun();
-        frame.span = (begun, operations.input().position());
-        let stepped = step(
-            run,
-            cx,
-            &mut frame,
-            &mut operations,
-            (name.bytes(), &operands),
-        );
-        drop(lent);
-        let changed = job.tolerate(stepped, "7.8.2", "an operator or its objects are malformed")?;
-        let to = operations.input().position();
-        // An unreadable operator is dropped: what it shows is not known.
-        if mode == Mode::Rewrite
-            && let Some(text) = changed.unwrap_or_else(|| Some(String::new()))
-        {
-            frame.found.edits.push(Edit {
-                from: begun,
-                text,
-                to,
-            });
-        }
-    }
+    let mut walking = Walking {
+        cx: context,
+        frame: Box::new(Frame {
+            clip: None,
+            clipping: false,
+            clips: (false, false),
+            found: Found::default(),
+            held: surely,
+            inside,
+            marked: Vec::new(),
+            mode,
+            outline: Outline::default(),
+            path: None,
+            pieces: Vec::new(),
+            renamed: BTreeMap::new(),
+            replaced: Vec::new(),
+            saved: Vec::new(),
+            selections: Vec::new(),
+            solid: None,
+            span: (0, 0),
+            text: None,
+        }),
+    };
+    content::drive(run, &mut operations, &mut walking)?;
+    let Walking { cx, mut frame } = walking;
     frame.found.damaged |= job.damaged.replace(outer);
     frame.found.marked = frame.marked.len();
     while let Some(level) = frame.marked.pop() {

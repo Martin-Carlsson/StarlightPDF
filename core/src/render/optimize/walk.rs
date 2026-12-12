@@ -6,6 +6,7 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::{Rc, Weak};
 use alloc::sync::Arc;
 use core::cell::{Cell, RefCell};
+use core::ops::ControlFlow;
 use core::{iter, mem, ptr};
 
 use crate::crypto::sha2::sha256;
@@ -18,9 +19,9 @@ use crate::pull::Pull;
 use crate::render::data::{self, Category, Resolved, Scope};
 use crate::render::geometry::{Area, Matrix};
 use crate::render::interpret::annotations::placement;
-use crate::render::interpret::content::{Ending, Joined, Operations, Track};
+use crate::render::interpret::content::{self, Joined, Operations, Track};
 use crate::render::interpret::state::{Fill, Patterned, Selected, State};
-use crate::render::interpret::{self, Caches, Run, inline, name_operand, state};
+use crate::render::interpret::{self, Caches, Run, inline, name_operand, state, takes};
 use crate::render::job::{self, Job, Pace, WORK_STEP, allowed, work_limit};
 use crate::render::lent;
 use crate::render::optimize::{counted, doubtful};
@@ -192,6 +193,20 @@ pub(super) struct Spanned {
     pub ran: bool,
     /// That one's data goes on after it.
     pub rest: bool,
+}
+
+/// A stream walked.
+struct Walking<'walk, 'page, V> {
+    /// Where the operation read last begins.
+    begun: u64,
+    /// What lasts as long as the stream.
+    frame: &'walk mut Frame,
+    /// The page's content streams it is, where it is.
+    listed: Option<Listed<'page>>,
+    /// The operations run.
+    ops: usize,
+    /// What the walk does with what it meets.
+    visit: &'walk mut V,
 }
 
 /// How a stream walked is reached.
@@ -622,6 +637,83 @@ impl<'run> Restored<'run> {
     }
 }
 
+impl<V> content::Walker for Walking<'_, '_, V>
+where
+    V: Visit,
+{
+    fn operation(
+        &mut self,
+        run: &mut Run<'_, '_>,
+        operations: &mut Operations<'_>,
+        (name, operands): (&[u8], &[Object]),
+    ) -> Result<ControlFlow<()>, PdfError> {
+        let job = run.job;
+        let stepped = step(run, self.visit, (self.frame, operations), (name, operands));
+        let _done: Option<()> = tolerated(job, self.visit, stepped, "7.8.2", content::UNRUN)?;
+        if let Some(page) = self.listed.as_mut() {
+            // An inline image's data may reach streams after.
+            let (begun, after) = (self.begun, operations.input().position());
+            page.tell(
+                run,
+                self.visit,
+                &self.frame.saved,
+                (begun, after, self.ops, true),
+            )?;
+            let long = name != b"BI" && after.saturating_sub(begun) > LONGEST;
+            self.visit
+                .spanned(Some(page.spanned((begun, after), (long, true))));
+        }
+        self.ops = self.ops.saturating_add(1);
+        Ok(ControlFlow::Continue(()))
+    }
+
+    fn read(
+        &mut self,
+        run: &mut Run<'_, '_>,
+        operations: &mut Operations<'_>,
+        read: content::Read,
+    ) -> Result<ControlFlow<()>, PdfError> {
+        let job = run.job;
+        // The renderer passes over a malformed operation.
+        let malformed = read
+            .as_ref()
+            .is_err_and(|error| error.code() == ErrorCode::Malformed);
+        let next = tolerated(job, self.visit, read, "7.8.2", content::UNREAD)?;
+        self.begun = match next {
+            Some(Some(name)) => begins(operations, name.bytes()),
+            Some(None) | None => operations.begun(),
+        };
+        if let Some(page) = self.listed.as_mut() {
+            // At the end every stream was read.
+            let reached = match next {
+                Some(None) => u64::MAX,
+                Some(Some(_)) | None => operations.input().position(),
+            };
+            let runs = matches!(next, Some(Some(_)));
+            let saved = &self.frame.saved;
+            page.tell(
+                run,
+                self.visit,
+                saved,
+                (self.begun, reached, self.ops, runs),
+            )?;
+        }
+        match next {
+            Some(Some(_)) => Ok(ControlFlow::Continue(())),
+            None if malformed => {
+                // Its streams are rewritten together or not at all, as a long operation's are.
+                if let Some(page) = self.listed.as_mut() {
+                    let after = operations.input().position();
+                    let spanned = page.spanned((self.begun, after), (true, false));
+                    self.visit.spanned(Some(spanned));
+                }
+                Ok(ControlFlow::Continue(()))
+            }
+            Some(None) | None => Ok(ControlFlow::Break(())),
+        }
+    }
+}
+
 impl Listed<'_> {
     /// The place of the stream told whose data holds the offset `at`.
     fn holding(&mut self, at: u64) -> usize {
@@ -1011,23 +1103,17 @@ where
     let job = run.job;
     job.spend(job::NESTING_WORK)?;
     let opened = data::open(job, &mut run.caches.streams, stream)?;
-    let (saved, scope) = (Box::new(run.state.clone()), Rc::clone(&run.scope));
-    let locked = run.locked_color;
-    run.state.matrix = matrix;
-    if !matches!(*resources.value(), Object::Null) && !resources.same(&run.scope.resources) {
-        run.scope = Rc::new(Scope::new(resources));
-    }
-    let cost = via.cost();
-    run.depth = run.depth.saturating_add(cost);
-    run.active.push((id, "8.10.1"));
-    let result = visit.begin(run).and_then(|()| {
-        let mut frame = Frame::new(run, matches!(via, Via::Glyph), id.number);
-        walk(run, visit, opened, (&mut frame, None))
-    });
-    let _ended: Option<(ObjectId, &str)> = run.active.pop();
-    run.depth = run.depth.saturating_sub(cost);
-    (run.state, run.scope, run.locked_color) = (*saved, scope, locked);
-    result
+    let given = Some(&resources).filter(|found| !matches!(*found.value(), Object::Null));
+    interpret::enter(
+        run,
+        (matrix, given),
+        (Some((id, "8.10.1")), via.cost()),
+        |inside| {
+            visit.begin(inside)?;
+            let mut frame = Frame::new(inside, matches!(via, Via::Glyph), id.number);
+            walk(inside, visit, opened, (&mut frame, None))
+        },
+    )
 }
 
 /// A job of `objects` and `overlay` that paints nothing, paced by `pace`.
@@ -1485,18 +1571,6 @@ pub(super) fn stated(
     Ok(())
 }
 
-/// What counts the operands `operations` holds past [`interpret::OPERANDS_LENT`] while alive, as the
-/// renderer does: they stay while their operator runs, and content it nests runs inside.
-pub(super) fn lend(job: &Job<'_>, operations: &Operations<'_>) -> Result<Option<Rc<()>>, PdfError> {
-    let held = operations.held();
-    if held <= interpret::OPERANDS_LENT {
-        return Ok(None);
-    }
-    let token = Rc::new(());
-    job.lend(&token, u64::try_from(held).unwrap_or(u64::MAX))?;
-    Ok(Some(token))
-}
-
 /// Runs the operator `name` as far as the walk needs, `visit` told of it first.
 fn step<V>(
     run: &mut Run<'_, '_>,
@@ -1560,17 +1634,6 @@ where
     painted(run, visit, painting(name, &run.state))
 }
 
-/// The operands of `name` the renderer takes of `operands`: all for `sc`, `SC`, `scn` and `SCN`,
-/// else as many as it has, the last; none where fewer or it is unknown (7.8.2, 8.6.8).
-pub(super) fn takes<'operands>(
-    name: &[u8],
-    operands: &'operands [Object],
-) -> Option<&'operands [Object]> {
-    let surplus = operands.len().checked_sub(interpret::arity(name)?)?;
-    let all = matches!(name, b"sc" | b"SC" | b"scn" | b"SCN");
-    operands.get(if all { 0 } else { surplus }..)
-}
-
 /// Whether `font` is a Type 3 font (9.6.4).
 fn type3(job: &Job<'_>, font: &Resolved) -> Result<bool, PdfError> {
     let kind = data::entry(job, font.value(), b"Subtype")?;
@@ -1605,71 +1668,22 @@ fn walk<V>(
     run: &mut Run<'_, '_>,
     visit: &mut V,
     data: Box<dyn Pull + '_>,
-    (frame, mut listed): (&mut Frame, Option<Listed<'_>>),
+    (frame, listed): (&mut Frame, Option<Listed<'_>>),
 ) -> Result<(), PdfError>
 where
     V: Visit,
 {
-    let job = run.job;
-    // Boxed: content nests, and the stack is small on WebAssembly.
-    let ending: Box<dyn Pull + '_> = Box::new(Ending::new(job, data));
-    let mut operations = Box::new(Operations::new(ending));
-    let mut operands = Vec::new();
-    let mut ops = 0_usize;
-    loop {
-        let read = operations.next(job, &mut operands);
-        // The renderer passes over a malformed operation.
-        let malformed = read
-            .as_ref()
-            .is_err_and(|error| error.code() == ErrorCode::Malformed);
-        let next = tolerated(job, visit, read, "7.8.2", "an operand is malformed")?;
-        let begun = match next {
-            Some(Some(name)) => begins(&mut operations, name.bytes()),
-            Some(None) | None => operations.begun(),
-        };
-        if let Some(page) = listed.as_mut() {
-            // At the end every stream was read.
-            let reached = match next {
-                Some(None) => u64::MAX,
-                Some(Some(_)) | None => operations.input().position(),
-            };
-            let runs = matches!(next, Some(Some(_)));
-            page.tell(run, visit, &frame.saved, (begun, reached, ops, runs))?;
-        }
-        let name = match next {
-            Some(Some(name)) => name,
-            None if malformed => {
-                // Its streams are rewritten together or not at all, as a long operation's are.
-                if let Some(page) = listed.as_mut() {
-                    let after = operations.input().position();
-                    visit.spanned(Some(page.spanned((begun, after), (true, false))));
-                }
-                continue;
-            }
-            Some(None) | None => break,
-        };
-        job.spend(job::OPERATOR_WORK)?;
-        let lent = lend(job, &operations)?;
-        let stepped = step(
-            run,
-            visit,
-            (frame, &mut operations),
-            (name.bytes(), &operands),
-        );
-        drop(lent);
-        let message = "an operator or its objects are malformed";
-        let _done: Option<()> = tolerated(job, visit, stepped, "7.8.2", message)?;
-        if let Some(page) = listed.as_mut() {
-            // An inline image's data may reach streams after.
-            let after = operations.input().position();
-            page.tell(run, visit, &frame.saved, (begun, after, ops, true))?;
-            let long = name.bytes() != b"BI" && after.saturating_sub(begun) > LONGEST;
-            visit.spanned(Some(page.spanned((begun, after), (long, true))));
-        }
-        ops = ops.saturating_add(1);
-    }
-    if listed.is_some() {
-        visit.spanned(None);
+    let mut operations = content::read(run.job, data);
+    let mut walking = Walking {
+        begun: 0,
+        frame,
+        listed,
+        ops: 0,
+        visit,
+    };
+    content::drive(run, &mut operations, &mut walking)?;
+    if walking.listed.is_some() {
+        walking.visit.spanned(None);
     }
     Ok(())
 }

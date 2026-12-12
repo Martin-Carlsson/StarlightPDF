@@ -11,6 +11,7 @@ pub(crate) mod xobject;
 
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
+use core::ops::ControlFlow;
 
 use crate::PdfError;
 use crate::objects::ObjectId;
@@ -25,9 +26,6 @@ use crate::render::path::Path;
 use crate::render::plane::Plane;
 use crate::render::surface::{Clip, Group, Shape, Surface};
 use crate::render::{colour, coverage, image, shading, text, tiling};
-
-/// The bytes of an operator's operands held uncounted while it runs: nesting keeps a few levels'.
-pub(crate) const OPERANDS_LENT: usize = 0x4000;
 
 /// The most numbers of streams within others held.
 const SERIALS: usize = 4096;
@@ -116,6 +114,17 @@ pub(crate) struct Run<'run, 'doc> {
     pub surface: &'run mut Surface,
 }
 
+/// What an operator takes of the operands given it (7.8.2).
+pub(crate) enum Taken<'operands> {
+    /// These: all for `sc`, `SC`, `scn` and `SCN`, else as many as it has, the last; more were
+    /// given where `surplus`.
+    Given(&'operands [Object], bool),
+    /// They are too few.
+    Short,
+    /// It is no operator.
+    Unknown,
+}
+
 impl Caches<'_> {
     /// A number no stream has.
     pub(crate) const fn number(&mut self) -> u64 {
@@ -138,6 +147,29 @@ impl Caches<'_> {
     }
 }
 
+impl content::Walker for Frame {
+    fn operation(
+        &mut self,
+        run: &mut Run<'_, '_>,
+        operations: &mut content::Operations<'_>,
+        (name, operands): (&[u8], &[Object]),
+    ) -> Result<ControlFlow<()>, PdfError> {
+        run.caches.at = operations.begun();
+        let stepped = step(run, self, operations, name, operands);
+        let _ran: Option<()> = run.job.tolerate(stepped, "7.8.2", content::UNRUN)?;
+        Ok(ControlFlow::Continue(()))
+    }
+
+    fn read(
+        &mut self,
+        run: &mut Run<'_, '_>,
+        _operations: &mut content::Operations<'_>,
+        read: content::Read,
+    ) -> Result<ControlFlow<()>, PdfError> {
+        content::passed(run.job, read)
+    }
+}
+
 /// How many operands the operator `name` takes, the colour setters at least; `None` when it is no
 /// operator (Annex A).
 pub(crate) const fn arity(name: &[u8]) -> Option<usize> {
@@ -153,6 +185,34 @@ pub(crate) const fn arity(name: &[u8]) -> Option<usize> {
         b"c" | b"cm" | b"d1" | b"Tm" => 6,
         _ => return None,
     })
+}
+
+/// What the operator `name` takes of `operands` (7.8.2, 8.6.8).
+pub(crate) fn taken<'operands>(name: &[u8], operands: &'operands [Object]) -> Taken<'operands> {
+    let Some(count) = arity(name) else {
+        return Taken::Unknown;
+    };
+    let Some(surplus) = operands.len().checked_sub(count) else {
+        return Taken::Short;
+    };
+    // The colour setters take what there is.
+    let all = matches!(name, b"sc" | b"SC" | b"scn" | b"SCN");
+    let given = operands
+        .get(if all { 0 } else { surplus }..)
+        .unwrap_or_default();
+    Taken::Given(given, surplus > 0 && !all)
+}
+
+/// The operands of `name` the renderer takes of `operands`; none where fewer or it is unknown
+/// (7.8.2, 8.6.8).
+pub(crate) fn takes<'operands>(
+    name: &[u8],
+    operands: &'operands [Object],
+) -> Option<&'operands [Object]> {
+    match taken(name, operands) {
+        Taken::Given(given, _) => Some(given),
+        Taken::Short | Taken::Unknown => None,
+    }
 }
 
 /// The clip within the rectangle `bounds` under the current matrix; one on pixel edges needs no
@@ -172,41 +232,46 @@ fn clipped(run: &Run<'_, '_>, bounds: [Fixed; 4]) -> Result<Clip, PdfError> {
     run.state.clip.cut(job, area, cover)
 }
 
+/// Runs `body` within content `cost` deeper, under `matrix`, with `resources` where given and other
+/// than the caller's, `active` among the streams being run; then gives the caller back its state,
+/// resources, hidden levels and colour lock (8.10.1).
+pub(crate) fn enter<'run, 'doc, T, F>(
+    run: &mut Run<'run, 'doc>,
+    (matrix, resources): (Matrix, Option<&Resolved>),
+    (active, cost): (Option<(ObjectId, &'static str)>, u8),
+    body: F,
+) -> Result<T, PdfError>
+where
+    F: FnOnce(&mut Run<'run, 'doc>) -> Result<T, PdfError>,
+{
+    let saved = Box::new(run.state.clone());
+    let (hidden, locked, scope) = (run.hidden, run.locked_color, Rc::clone(&run.scope));
+    run.state.matrix = matrix;
+    // The same resources keep their scope, so that what it read is not read and held again.
+    if let Some(given) = resources
+        && !given.same(&run.scope.resources)
+    {
+        run.scope = Rc::new(Scope::new(given.clone()));
+    }
+    run.depth = run.depth.saturating_add(cost);
+    run.active.extend(active);
+    let result = body(run);
+    if active.is_some() {
+        let _ended: Option<(ObjectId, &str)> = run.active.pop();
+    }
+    run.depth = run.depth.saturating_sub(cost);
+    (run.hidden, run.locked_color, run.scope) = (hidden, locked, scope);
+    run.state = *saved;
+    result
+}
+
 /// Runs one stream's operations, passing over those malformed (7.8.2).
 fn execute(run: &mut Run<'_, '_>, data: Box<dyn Pull + '_>) -> Result<(), PdfError> {
     let job = run.job;
+    let mut operations = content::read(job, data);
     // Boxed: content nests, and the stack is small on WebAssembly.
-    let ending: Box<dyn Pull + '_> = Box::new(content::Ending::new(job, data));
-    let mut operations = Box::new(content::Operations::new(ending));
     let mut frame = Box::new(Frame::default());
-    let mut operands = Vec::new();
-    loop {
-        let read = operations.next(job, &mut operands);
-        // A malformed operation is passed over.
-        let Some(next) = job.tolerate(read, "7.8.2", "an operand is malformed")? else {
-            continue;
-        };
-        let Some(name) = next else {
-            break;
-        };
-        job.spend(job::OPERATOR_WORK)?;
-        run.caches.at = operations.begun();
-        // Its operands stay while it runs, and content it nests runs inside: counted, past a few.
-        let held = operations.held();
-        let lent = if held > OPERANDS_LENT {
-            let token = Rc::new(());
-            job.lend(&token, u64::try_from(held).unwrap_or(u64::MAX))?;
-            Some(token)
-        } else {
-            None
-        };
-        let stepped = step(run, &mut frame, &mut operations, name.bytes(), &operands);
-        drop(lent);
-        let going = job.tolerate(stepped, "7.8.2", "an operator or its objects are malformed")?;
-        if !going.unwrap_or(true) {
-            break;
-        }
-    }
+    content::drive(run, &mut operations, &mut *frame)?;
     // Its group and clip end with its stream.
     if let Some(block) = frame.text.take() {
         job.warn("9.4.1", "BT without ET")?;
@@ -269,43 +334,24 @@ pub(crate) fn nested(run: &mut Run<'_, '_>, content: &Content) -> Result<(), Pdf
         .as_ref()
         .map_or(u64::MAX, |parent| parent.serial);
     let at = run.caches.at;
-    let saved = Box::new(run.state.clone());
-    let (hidden, locked, scope) = (run.hidden, run.locked_color, Rc::clone(&run.scope));
-    run.state.matrix = matrix;
-    run.locked_color |= content.locked_color;
-    // The same resources keep their scope, so that what it read is not read and held again.
-    if let Some(resources) = content.resources.as_ref()
-        && !resources.same(&run.scope.resources)
-    {
-        run.scope = Rc::new(Scope::new(resources.clone()));
-    }
-    run.depth = run.depth.saturating_add(1);
-    run.active.extend(id.map(|found| (found, content.clause)));
-    let clip = content
-        .bounds
-        .map(|bounds| clipped(run, bounds))
-        .transpose();
-    let result = clip.and_then(|found| {
-        if let Some(inner) = found {
-            run.state.clip = inner;
+    let placed = (matrix, content.resources.as_ref());
+    let active = id.map(|found| (found, content.clause));
+    let result = enter(run, placed, (active, 1), |inside| {
+        inside.locked_color |= content.locked_color;
+        if let Some(bounds) = content.bounds {
+            inside.state.clip = clipped(inside, bounds)?;
         }
-        retint(run)?;
+        retint(inside)?;
         let serial = content.serial.unwrap_or_else(|| match id {
-            Some(object) => run
+            Some(object) => inside
                 .caches
                 .serial((caller, at, object.number, object.generation)),
-            None => run.caches.number(),
+            None => inside.caches.number(),
         });
-        run.state.begin(run.active.len(), serial);
-        execute(run, opened)
+        inside.state.begin(inside.active.len(), serial);
+        execute(inside, opened)
     });
-    if id.is_some() {
-        let _ended: Option<(ObjectId, &str)> = run.active.pop();
-    }
-    run.depth = run.depth.saturating_sub(1);
     run.caches.at = at;
-    (run.hidden, run.locked_color, run.scope) = (hidden, locked, scope);
-    run.state = *saved;
     result
 }
 
@@ -437,33 +483,28 @@ pub(crate) fn retint(run: &mut Run<'_, '_>) -> Result<(), PdfError> {
     Ok(())
 }
 
-/// Runs the operator `name`; `false` ends the stream.
+/// Runs the operator `name`.
 fn step(
     run: &mut Run<'_, '_>,
     frame: &mut Frame,
     operations: &mut content::Operations<'_>,
     name: &[u8],
     operands: &[Object],
-) -> Result<bool, PdfError> {
+) -> Result<(), PdfError> {
     let job = run.job;
-    let Some(count) = arity(name) else {
-        if frame.compatibility == 0 {
-            job.warn("7.8.2", "an unknown operator")?;
+    let given = match taken(name, operands) {
+        Taken::Given(given, surplus) => {
+            if surplus {
+                job.warn("7.8.2", "an operator has too many operands")?;
+            }
+            given
         }
-        return Ok(true);
+        Taken::Short => return job.warn("7.8.2", "an operator has too few operands"),
+        Taken::Unknown if frame.compatibility == 0 => {
+            return job.warn("7.8.2", "an unknown operator");
+        }
+        Taken::Unknown => return Ok(()),
     };
-    let Some(surplus) = operands.len().checked_sub(count) else {
-        job.warn("7.8.2", "an operator has too few operands")?;
-        return Ok(true);
-    };
-    // The colour setters take what there is.
-    let all = matches!(name, b"sc" | b"SC" | b"scn" | b"SCN");
-    if surplus > 0 && !all {
-        job.warn("7.8.2", "an operator has too many operands")?;
-    }
-    let given = operands
-        .get(if all { 0 } else { surplus }..)
-        .unwrap_or_default();
     let stating = matches!(
         name,
         b"cm" | b"d" | b"gs" | b"i" | b"j" | b"J" | b"M" | b"q" | b"Q" | b"ri" | b"w"
@@ -512,7 +553,7 @@ fn step(
         }
         _ => state::operator(run, &mut frame.saved, name, given)?,
     }
-    Ok(true)
+    Ok(())
 }
 
 /// Runs an operator that starts, ends or is in a text object (9.4).
