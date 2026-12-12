@@ -54,3 +54,8 @@ encryption_bytes	tests/corpus/encryption/r6-prohibited-password.pdf	password=a�
 encryption_file	tests/corpus/encryption/r6-prohibited-password.pdf	password=a⿰b	InvalidPassword
 encryption_bytes	tests/corpus/encryption/r6-prohibited-password.pdf	password=owner	Aes256 false Annotate,Assemble,Copy,FillForms,PrintHighQuality
 encryption_file	tests/corpus/encryption/r6-prohibited-password.pdf	password=owner	Aes256 false Annotate,Assemble,Copy,FillForms,PrintHighQuality
+# 7.6.4.3.3 Algorithm 2.A a: a password also opens as its UTF-8, as writers that skip SASLprep hash it, where SASLprep changes it or fails on a code point unassigned in Unicode 3.2 (RFC 3454, 7)
+encryption_bytes	tests/corpus/encryption/r6-unassigned-password.pdf	password=smile😀	Aes256 false Annotate,Assemble,Copy,FillForms,PrintHighQuality
+encryption_file	tests/corpus/encryption/r6-unassigned-password.pdf	password=smile😀	Aes256 false Annotate,Assemble,Copy,FillForms,PrintHighQuality
+encryption_bytes	tests/corpus/encryption/r6-decomposed-raw-password.pdf	password=café	Aes256 false Annotate,Assemble,Copy,FillForms,PrintHighQuality
+encryption_file	tests/corpus/encryption/r6-decomposed-raw-password.pdf	password=café	Aes256 false Annotate,Assemble,Copy,FillForms,PrintHighQuality

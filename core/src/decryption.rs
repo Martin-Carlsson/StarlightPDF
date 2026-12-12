@@ -7,6 +7,7 @@ mod tests;
 use core::fmt::{self, Debug, Formatter};
 
 use stringprep::saslprep;
+use stringprep::tables::unassigned_code_point;
 
 use crate::crypto::aes::Aes;
 use crate::crypto::md5::Md5;
@@ -272,35 +273,17 @@ impl Entries {
         self.authenticates(&owner).then_some(owner)
     }
 
-    /// The file encryption key for `password`, owner or user, revisions 5 and 6, none for
-    /// another or one `SASLprep` prohibits; a `U` shorter than 48 bytes, or an `OE` or `UE` shorter
-    /// than 32 for the password that matches, is [`ErrorCode::Malformed`] (ISO 32000-2:2020,
-    /// 7.6.4.3.3, Algorithm 2.A).
+    /// The file encryption key for `password`, owner or user, revisions 5 and 6, trying each
+    /// of its [`candidates`]; none for another.
     fn modern_key(
         &self,
         password: &str,
         malformed: impl Fn() -> PdfError,
     ) -> Result<Option<Vec<u8>>, PdfError> {
-        let Some(bytes) = prepared(password) else {
-            return Ok(None);
-        };
-        let truncated = bytes.as_slice();
-        let user = self.user.get(..48).ok_or_else(&malformed)?;
-        let unwrapped =
-            |key: &[u8], wrapped: &[u8]| unwrap_key(key, wrapped).map(Some).ok_or_else(&malformed);
-        if let Some((owner_hash, salts)) = self
-            .owner
-            .get(..48)
-            .and_then(|owner| owner.split_at_checked(32))
-            && let Some((validation, key_salt)) = salts.split_at_checked(8)
-            && self.hash(truncated, validation, user) == owner_hash
-        {
-            return unwrapped(&self.hash(truncated, key_salt, user), &self.owner_key);
-        }
-        let (user_hash, user_salts) = user.split_at(32);
-        let (validation, key_salt) = user_salts.split_at(8);
-        if self.hash(truncated, validation, &[]) == user_hash {
-            return unwrapped(&self.hash(truncated, key_salt, &[]), &self.user_key);
+        for candidate in candidates(password) {
+            if let Some(key) = self.prepared_key(&candidate, &malformed)? {
+                return Ok(Some(key));
+            }
         }
         Ok(None)
     }
@@ -327,6 +310,35 @@ impl Entries {
             }
         }
         value
+    }
+
+    /// The file encryption key for prepared password `truncated`, owner or user, revisions 5
+    /// and 6, none for another; a `U` shorter than 48 bytes, or an `OE` or `UE` shorter than 32
+    /// for the password that matches, is [`ErrorCode::Malformed`] (ISO 32000-2:2020, 7.6.4.3.3,
+    /// Algorithm 2.A).
+    fn prepared_key(
+        &self,
+        truncated: &[u8],
+        malformed: &impl Fn() -> PdfError,
+    ) -> Result<Option<Vec<u8>>, PdfError> {
+        let user = self.user.get(..48).ok_or_else(&malformed)?;
+        let unwrapped =
+            |key: &[u8], wrapped: &[u8]| unwrap_key(key, wrapped).map(Some).ok_or_else(&malformed);
+        if let Some((owner_hash, salts)) = self
+            .owner
+            .get(..48)
+            .and_then(|owner| owner.split_at_checked(32))
+            && let Some((validation, key_salt)) = salts.split_at_checked(8)
+            && self.hash(truncated, validation, user) == owner_hash
+        {
+            return unwrapped(&self.hash(truncated, key_salt, user), &self.owner_key);
+        }
+        let (user_hash, user_salts) = user.split_at(32);
+        let (validation, key_salt) = user_salts.split_at(8);
+        if self.hash(truncated, validation, &[]) == user_hash {
+            return unwrapped(&self.hash(truncated, key_salt, &[]), &self.user_key);
+        }
+        Ok(None)
     }
 }
 
@@ -815,12 +827,22 @@ fn padded(password: &[u8]) -> [u8; 32] {
     out
 }
 
-/// `password` prepared with `SASLprep` (RFC 4013), as UTF-8 cut to [`PASSWORD_LIMIT`] bytes; none
-/// where `SASLprep` prohibits it (ISO 32000-2:2020, 7.6.4.3.3, Algorithm 2.A steps a and b).
-fn prepared(password: &str) -> Option<Vec<u8>> {
-    let prepared = saslprep(password).ok()?;
-    let bytes = prepared.as_bytes();
-    Some(bytes.get(..PASSWORD_LIMIT).unwrap_or(bytes).to_vec())
+/// The UTF-8 bytes to try for `password`, each cut to [`PASSWORD_LIMIT`]: its `SASLprep` form
+/// (ISO 32000-2:2020, 7.6.4.3.3, Algorithm 2.A steps a and b), then the password itself where
+/// that differs, as writers that skip `SASLprep` hash it, or where `SASLprep` fails on a code point
+/// a query allows, unassigned (RFC 3454, 7); none where `SASLprep` prohibits it.
+fn candidates(password: &str) -> Vec<Vec<u8>> {
+    let cut = |text: &str| {
+        let bytes = text.as_bytes();
+        bytes.get(..PASSWORD_LIMIT).unwrap_or(bytes).to_vec()
+    };
+    let typed = cut(password);
+    match saslprep(password) {
+        Ok(prepared) if cut(&prepared) != typed => vec![cut(&prepared), typed],
+        Ok(_) => vec![typed],
+        Err(_) if password.chars().any(unassigned_code_point) => vec![typed],
+        Err(_) => Vec::new(),
+    }
 }
 
 /// The file encryption key `wrapped` (`OE` or `UE`) holds, decrypted with `key` by AES-256-CBC

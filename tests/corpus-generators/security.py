@@ -347,6 +347,13 @@ def files() -> dict[str, bytes]:
         "encryption/r6-soft-hyphen-password.pdf": r6_password("pass\u00adword"),
         # RFC 4013, 2.2: NFKC composes e and U+0301 and maps U+2168 to IX.
         "encryption/r6-decomposed-password.pdf": r6_password("cafe\u0301", "\u2168"),
+        # Writers that skip RFC 4013; U+1F600 is unassigned in Unicode 3.2 (RFC 3454).
+        "encryption/r6-unassigned-password.pdf": r6_password(
+            "smile\U0001f600", prepare=str.encode
+        ),
+        "encryption/r6-decomposed-raw-password.pdf": r6_password(
+            "cafe\u0301", prepare=str.encode
+        ),
         # A writer that skips RFC 4013, which prohibits U+2FF0 (RFC 3454, C.7).
         "encryption/r6-prohibited-password.pdf": r6_password(
             "a\u2ff0b", prepare=str.encode
