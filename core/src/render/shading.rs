@@ -1,8 +1,10 @@
 //! Shadings, `sh` and shading patterns (ISO 32000-2:2020, 8.7.4).
 
+mod fields;
 mod gradient;
 mod mesh;
 
+pub(crate) use fields::{Reading, Writing, top};
 pub(crate) use mesh::{NET, STEP_WORK, decode as mesh_decode, widths};
 
 use alloc::rc::Rc;
