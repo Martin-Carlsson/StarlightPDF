@@ -2,6 +2,9 @@
 
 extern crate alloc;
 
+#[path = "support/pdf.rs"]
+pub mod pdf;
+
 use alloc::sync::Arc;
 use std::path::PathBuf;
 
@@ -39,20 +42,8 @@ fn nested(depth: usize) -> Result<Source, PdfError> {
         String::from("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
         String::from("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>"),
     ];
-    let mut pdf = b"%PDF-2.0\n".to_vec();
-    let mut entries = b"0000000000 65535 f\r\n".to_vec();
-    for (number, object) in (1_u32..).zip(&objects) {
-        entries.extend_from_slice(format!("{:010} 00000 n\r\n", pdf.len()).as_bytes());
-        pdf.extend_from_slice(format!("{number} 0 obj\n{object}\nendobj\n").as_bytes());
-    }
-    let xref = pdf.len();
-    pdf.extend_from_slice(b"xref\n0 4\n");
-    pdf.extend_from_slice(&entries);
-    pdf.extend_from_slice(
-        format!("trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
-    );
     let mut options = BytesSourceOptions::default();
-    options.bytes = Arc::new(pdf);
+    options.bytes = Arc::new(pdf::file("2.0", "\r\n", &objects));
     Source::from_bytes(&options)
 }
 

@@ -1,30 +1,15 @@
 //! Work of painting shadings and choosing colour spaces.
 
-extern crate alloc;
-
-use alloc::sync::Arc;
 use core::error::Error;
 
-use starlightpdf::document::{Document, OpenOptions, PageOptions};
-use starlightpdf::input::{BytesSourceOptions, Source};
-use starlightpdf::output::{MemorySinkOptions, Sink};
-use starlightpdf::rendering::RenderOptions;
+use starlightpdf_memory::pdf::{self, stream};
+use starlightpdf_memory::render_work;
 
 /// The samples of a sampled function: one input, three outputs of 8 bits.
 const SAMPLES: usize = 0x1_0000;
 
 /// A quarter of the pixels a smooth shading fills.
 const QUARTER: u64 = 100 * 100;
-
-/// A stream object of `entries` and `data`.
-fn stream(entries: &str, data: &[u8]) -> Vec<u8> {
-    [
-        format!("<< {entries} /Length {} >>\nstream\n", data.len()).as_bytes(),
-        data,
-        b"\nendstream",
-    ]
-    .concat()
-}
 
 /// A file of one page of `side` points square, its `resources`, `content` and objects 5 on (ISO 32000-2:2020, 7.5).
 fn pdf(side: u32, resources: &str, content: &str, objects: &[Vec<u8>]) -> Vec<u8> {
@@ -38,38 +23,7 @@ fn pdf(side: u32, resources: &str, content: &str, objects: &[Vec<u8>]) -> Vec<u8
         .into_bytes(),
         stream("", content.as_bytes()),
     ];
-    let mut file = b"%PDF-1.7\n".to_vec();
-    let mut table = b"0000000000 65535 f \n".to_vec();
-    for (object, number) in head.iter().chain(objects).zip(1_u32..) {
-        table.extend_from_slice(format!("{:010} 00000 n \n", file.len()).as_bytes());
-        file.extend_from_slice(format!("{number} 0 obj\n").as_bytes());
-        file.extend_from_slice(object);
-        file.extend_from_slice(b"\nendobj\n");
-    }
-    let count = objects.len().saturating_add(5);
-    let start = file.len();
-    file.extend_from_slice(format!("xref\n0 {count}\n").as_bytes());
-    file.extend(table);
-    file.extend_from_slice(
-        format!("trailer\n<< /Size {count} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n").as_bytes(),
-    );
-    file
-}
-
-/// The work units rendering the first page of `file` charges.
-fn work(file: Vec<u8>) -> Result<u64, Box<dyn Error>> {
-    let mut options = BytesSourceOptions::default();
-    options.bytes = Arc::new(file);
-    let document = Document::open(
-        &Source::from_bytes(&options)?,
-        None,
-        &OpenOptions::default(),
-    )?;
-    let page = document.page(&PageOptions::default())?;
-    let sink = Sink::in_memory(&MemorySinkOptions::default())?;
-    let start = starlightpdf::work_spent();
-    page.render(&sink, None, &RenderOptions::default())?;
-    Ok(starlightpdf::work_spent().saturating_sub(start))
+    pdf::file("1.7", " \n", &[head.as_slice(), objects].concat())
 }
 
 /// A page of 8 x 8 points that `sh` paints `count` times with an axial shading whose function is sampled
@@ -131,8 +85,8 @@ fn tinted(steps: usize, fills: usize) -> Vec<u8> {
 /// A shading's function is read once, not at each paint: 64 more paints cost less than reading its samples once.
 #[test]
 fn shading_function_is_read_once() -> Result<(), Box<dyn Error>> {
-    let once = work(axial(1))?;
-    let added = work(axial(65))?.saturating_sub(once);
+    let once = render_work(axial(1))?;
+    let added = render_work(axial(65))?.saturating_sub(once);
     let bytes = u64::try_from(SAMPLES.saturating_mul(3))?;
     if added > bytes {
         return Err(format!("{added} units for 64 paints of {bytes} bytes of samples").into());
@@ -146,7 +100,7 @@ fn shading_function_is_read_once() -> Result<(), Box<dyn Error>> {
 #[test]
 fn smooth_shading_converts_each_step_once() -> Result<(), Box<dyn Error>> {
     let longer = |fills| -> Result<u64, Box<dyn Error>> {
-        Ok(work(tinted(200, fills))?.saturating_sub(work(tinted(0, fills))?))
+        Ok(render_work(tinted(200, fills))?.saturating_sub(render_work(tinted(0, fills))?))
     };
     let (read, shaded) = (longer(1)?, longer(0)?);
     let run = longer(2)?.saturating_sub(read);
@@ -182,7 +136,7 @@ fn indexed(count: usize, indexed: bool) -> Vec<u8> {
 #[test]
 fn colour_space_is_read_once() -> Result<(), Box<dyn Error>> {
     let added = |chosen| -> Result<u64, Box<dyn Error>> {
-        Ok(work(indexed(65, chosen))?.saturating_sub(work(indexed(1, chosen))?))
+        Ok(render_work(indexed(65, chosen))?.saturating_sub(render_work(indexed(1, chosen))?))
     };
     let more = added(true)?.saturating_sub(added(false)?);
     if more > 64 * (1024 + 768) {

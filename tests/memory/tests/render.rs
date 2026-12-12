@@ -3,7 +3,6 @@
 extern crate alloc;
 
 use alloc::sync::Arc;
-use core::error::Error;
 use core::iter;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::fs;
@@ -15,7 +14,8 @@ use starlightpdf::input::{BytesSourceOptions, Source};
 use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
 use starlightpdf::output::{Append, AppendSinkOptions, MemorySinkOptions, Sink};
 use starlightpdf::rendering::RenderOptions;
-use starlightpdf_memory::{adler_run, adler_value, peak};
+use starlightpdf_memory::pdf::{self, stream};
+use starlightpdf_memory::{Made, peak, zlib_runs};
 
 /// Most bytes opening and rendering a page may hold allocated at once, just above the 12,720,932 measured for the
 /// turned scan (4,631,526 for the other): below a quarter of the page's 5000 x 5000 x 3 bytes of pixels, 18,750,000.
@@ -196,20 +196,6 @@ const SIDE: u16 = 5_000;
 /// Samples of an image of a component covering the page.
 const PIXELS: u64 = 25_000_000;
 
-/// What the steps of the test return.
-type Made<T> = Result<T, Box<dyn Error>>;
-
-/// Bits gathered into bytes.
-#[derive(Default)]
-struct Bits {
-    /// The bits of the byte begun.
-    byte: u8,
-    /// Whole bytes.
-    bytes: Vec<u8>,
-    /// Bits in the byte begun.
-    count: u32,
-}
-
 /// A sink's appends: how many bytes, and whether they begin as a PNG of the page's size does.
 struct Written {
     /// Bytes appended.
@@ -239,73 +225,9 @@ impl Append for Written {
     }
 }
 
-impl Bits {
-    /// Appends a Huffman code of `width` bits, its highest first (RFC 1951, 3.1.1).
-    fn code(&mut self, code: u16, width: u32) {
-        for place in (0..width).rev() {
-            self.push(code.wrapping_shr(place) & 1 == 1);
-        }
-    }
-
-    /// Appends a bit, into each byte's lowest first.
-    fn push(&mut self, one: bool) {
-        if one {
-            self.byte |= 1_u8.wrapping_shl(self.count);
-        }
-        self.count = self.count.saturating_add(1);
-        if self.count == 8 {
-            self.bytes.push(self.byte);
-            self.byte = 0;
-            self.count = 0;
-        }
-    }
-}
-
 /// A zlib stream of `count` copies of `byte`.
 fn repeated(byte: u8, count: u64) -> Made<Vec<u8>> {
     zlib_runs(&[(byte, count)])
-}
-
-/// A zlib stream of `runs`, each so many copies of a byte, in one fixed-Huffman block: each run's first byte a
-/// literal, then repeats of the byte before (RFC 1951, 3.2.6).
-fn zlib_runs(runs: &[(u8, u64)]) -> Made<Vec<u8>> {
-    let mut bits = Bits::default();
-    bits.bytes.extend_from_slice(&[0x78, 0x01]);
-    for bit in [true, true, false] {
-        bits.push(bit);
-    }
-    let mut sum = (1, 0);
-    for &(byte, count) in runs {
-        let literal = |out: &mut Bits| {
-            if byte < 144 {
-                out.code(u16::from(byte).saturating_add(0x30), 8);
-            } else {
-                out.code(u16::from(byte).saturating_add(0x100), 9);
-            }
-        };
-        literal(&mut bits);
-        let mut rest = count.checked_sub(1).ok_or("an empty run")?;
-        while rest >= 258 {
-            // Length 258 is code 285; distance 1 is code 0.
-            bits.code(0xC5, 8);
-            bits.code(0, 5);
-            rest = rest.saturating_sub(258);
-        }
-        for _ in 0..rest {
-            literal(&mut bits);
-        }
-        sum = adler_run(sum, byte, count).ok_or("Adler-32")?;
-    }
-    bits.code(0, 7);
-    while bits.count > 0 {
-        bits.push(false);
-    }
-    let value = adler_value(sum).ok_or("Adler-32")?;
-    for shift in [24_u32, 16, 8, 0] {
-        bits.bytes
-            .push(u8::try_from(value.wrapping_shr(shift) & 0xFF)?);
-    }
-    Ok(bits.bytes)
 }
 
 /// A baseline JPEG of the page's size, all 128: two bits a block (ITU-T T.81, B.2).
@@ -324,16 +246,6 @@ fn grey_jpeg() -> Vec<u8> {
     jpeg.resize(jpeg.len().saturating_add(97_656), 0);
     jpeg.extend_from_slice(&[0x3F, 0xFF, 0xD9]);
     jpeg
-}
-
-/// A stream object of `data` with `entries` beside its Length.
-fn stream(entries: &str, data: &[u8]) -> Vec<u8> {
-    [
-        format!("<< {entries} /Length {} >>\nstream\n", data.len()).as_bytes(),
-        data,
-        b"\nendstream",
-    ]
-    .concat()
 }
 
 /// The page's contents.
@@ -429,27 +341,7 @@ fn pdf(content: &str, objects: Vec<Vec<u8>>) -> Vec<u8> {
         stream("", content.as_bytes()),
     ];
     all.extend(objects);
-    written(&all)
-}
-
-/// A file of `objects`, numbered from 1, the first the catalog (ISO 32000-2:2020, 7.5).
-fn written(all: &[Vec<u8>]) -> Vec<u8> {
-    let mut file = b"%PDF-1.7\n".to_vec();
-    let mut table = b"0000000000 65535 f \n".to_vec();
-    for (object, number) in all.iter().zip(1_u32..) {
-        table.extend_from_slice(format!("{:010} 00000 n \n", file.len()).as_bytes());
-        file.extend_from_slice(format!("{number} 0 obj\n").as_bytes());
-        file.extend_from_slice(object);
-        file.extend_from_slice(b"\nendobj\n");
-    }
-    let size = all.len().saturating_add(1);
-    let start = file.len();
-    file.extend_from_slice(format!("xref\n0 {size}\n").as_bytes());
-    file.extend(table);
-    file.extend_from_slice(
-        format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n").as_bytes(),
-    );
-    file
+    pdf::file("1.7", " \n", &all)
 }
 
 /// A file of a 100-point page with `entries` in its dictionary, `resources` and `content`, `objects` from 5 and
@@ -471,7 +363,7 @@ fn object_page(
         stream("", content.as_bytes()),
     ];
     all.extend(objects);
-    written(&all)
+    pdf::file("1.7", " \n", &all)
 }
 
 /// The outcome and peak of opening `file` and rendering its page, at the default limits.
@@ -1196,7 +1088,7 @@ fn render_of_nested_forms_sharing_a_large_category_is_bounded() {
             content.as_bytes(),
         ));
     }
-    copies_bounded(written(&all), Ok(()), CATEGORY_BOUND);
+    copies_bounded(pdf::file("1.7", " \n", &all), Ok(()), CATEGORY_BOUND);
 }
 
 /// The contents of a level of [`knockout_page`]: text in a group of its own, whose clip widens inside `BT`, then
@@ -1234,7 +1126,7 @@ fn knockout_page() -> Vec<u8> {
             knockout_level(next).as_bytes(),
         ));
     }
-    written(&all)
+    pdf::file("1.7", " \n", &all)
 }
 
 /// 20 nested text knockout groups, each widened by a clip inside `BT`, hold no more than measuring counted, at 10,000
@@ -1376,7 +1268,7 @@ fn render_of_a_held_layer_set_is_counted() {
 
 /// A page with `more` in its dictionary whose resources, an object of their own, hold `entry`.
 fn token_page(more: &str, entry: &str) -> Vec<u8> {
-    written(&[
+    pdf::file("1.7", " \n", &[
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
         format!(
@@ -1455,7 +1347,7 @@ fn nested_text_page() -> Vec<u8> {
             .as_bytes(),
         ));
     }
-    written(&all)
+    pdf::file("1.7", " \n", &all)
 }
 
 /// 15 nested text objects, each a knockout group from its first glyph, hold no more at 25 megapixels than measuring
@@ -1509,7 +1401,7 @@ fn many_meshes_page(shading: &[u8]) -> Vec<u8> {
         all.push(format!("<< /Shading << {listed}>> >>").into_bytes());
     }
     all.extend(iter::repeat_n(shading.to_vec(), forms.saturating_mul(each)));
-    written(&all)
+    pdf::file("1.7", " \n", &all)
 }
 
 /// 200,000 distinct mesh shadings in forms, empty or of damaged Flate data, read until the work runs out, hold no more
@@ -1672,7 +1564,7 @@ fn font_names_page() -> Made<Vec<u8>> {
     // 16 to 25: each form's resources, the same as the page's.
     let resources = all.get(3).cloned().ok_or("the resources")?;
     all.extend(iter::repeat_n(resources, 10));
-    Ok(written(&all))
+    Ok(pdf::file("1.7", " \n", &all))
 }
 
 /// Fonts given directly in the resources of each of 10 nested forms, named by 20,000 bytes, past the 127 bytes a name
@@ -1736,7 +1628,7 @@ fn nested_forms_page(long: usize, string: usize) -> Made<Vec<u8>> {
             &compressed(content)?,
         ));
     }
-    Ok(written(&all))
+    Ok(pdf::file("1.7", " \n", &all))
 }
 
 /// The names that reach 30 nested forms, each of 500,000 bytes, are counted while their forms run: the page fails
@@ -1817,7 +1709,7 @@ fn staged_forms_page(pad: usize, damaged: bool) -> Made<Vec<u8>> {
             &staged(content)?,
         ));
     }
-    Ok(written(&all))
+    Ok(pdf::file("1.7", " \n", &all))
 }
 
 /// The filter stages of 31 nested content streams, 16 each, open together while the forms inside run, are counted, also
@@ -1911,7 +1803,7 @@ fn predicted_forms_page(columns: u32, rows: u8) -> Made<Vec<u8>> {
             &content(text)?,
         ));
     }
-    Ok(written(&all))
+    Ok(pdf::file("1.7", " \n", &all))
 }
 
 /// The predictor rows of 31 nested content streams, held together while the forms inside run, are counted at what they

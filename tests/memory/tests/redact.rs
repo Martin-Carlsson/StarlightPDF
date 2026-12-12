@@ -9,6 +9,7 @@ use starlightpdf::annotations::{AddAnnotationOptions, AnnotationKind};
 use starlightpdf::document::{Document, OpenOptions, PageOptions};
 use starlightpdf::edit::ApplyRedactionsOptions;
 use starlightpdf::input::{BytesSourceOptions, Source};
+use starlightpdf_memory::pdf;
 
 /// Samples along each side of the image.
 const SIDE: u32 = 100;
@@ -40,21 +41,7 @@ fn pdf() -> Vec<u8> {
         ]
         .concat(),
     ];
-    let mut file = b"%PDF-1.7\n".to_vec();
-    let mut table = b"0000000000 65535 f \n".to_vec();
-    for (object, number) in objects.iter().zip(1_u32..) {
-        table.extend_from_slice(format!("{:010} 00000 n \n", file.len()).as_bytes());
-        file.extend_from_slice(format!("{number} 0 obj\n").as_bytes());
-        file.extend_from_slice(object);
-        file.extend_from_slice(b"\nendobj\n");
-    }
-    let start = file.len();
-    file.extend_from_slice(b"xref\n0 6\n");
-    file.extend(table);
-    file.extend_from_slice(
-        format!("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n").as_bytes(),
-    );
-    file
+    pdf::file("1.7", " \n", &objects)
 }
 
 /// The work units applying `marks` level marks, each 1 high and across the page, 4 apart, charges.

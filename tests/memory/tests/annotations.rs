@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use starlightpdf::PdfError;
 use starlightpdf::document::{Document, OpenOptions, PageOptions};
 use starlightpdf::input::{FileSourceOptions, Source};
-use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
-use starlightpdf_memory::allocated;
+use starlightpdf::limits::ResourcePolicy;
+use starlightpdf_memory::{allocated, policy};
 
 /// 5,000 annotations in one object stream that decodes to 558,416 bytes (ISO 32000-2:2020,
 /// 7.5.7).
@@ -50,9 +50,7 @@ fn read_each(policy: Option<&ResourcePolicy>) -> (Result<usize, PdfError>, usize
 /// too little of it is kept to keep it whole.
 #[test]
 fn annotations_in_one_object_stream_decode_it_once() {
-    let mut options = ResourcePolicyOptions::default();
-    options.decoded_limit = Some(DECODED);
-    let tight = ResourcePolicy::new(&options);
+    let tight = policy(DECODED);
     assert!(tight.is_ok(), "policy");
     for policy in [None, tight.as_ref().ok()] {
         let (count, bytes) = read_each(policy);

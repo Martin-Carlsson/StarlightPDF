@@ -3,6 +3,9 @@
 
 extern crate alloc;
 
+#[path = "support/pdf.rs"]
+pub mod pdf;
+
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::sync::Arc;
 use core::fmt::Write as _;
@@ -1255,26 +1258,13 @@ fn a_repeated_key_keeps_its_last_value() -> Result<(), String> {
         }
     }
     text.push_str(" >>");
-    let mut bytes = b"%PDF-2.0\n".to_vec();
-    let mut offsets = Vec::new();
-    for body in [
+    let objects = [
         "<< /Type /Catalog /Pages 2 0 R >>",
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
         text.as_str(),
-    ] {
-        offsets.push(bytes.len());
-        bytes.extend(format!("{} 0 obj\n{body}\nendobj\n", offsets.len()).into_bytes());
-    }
-    let table = bytes.len();
-    bytes.extend(b"xref\n0 4\n0000000000 65535 f\r\n");
-    for offset in offsets {
-        bytes.extend(format!("{offset:010} 00000 n\r\n").into_bytes());
-    }
-    bytes.extend(
-        format!("trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{table}\n%%EOF\n").into_bytes(),
-    );
+    ];
     let mut options = BytesSourceOptions::default();
-    options.bytes = Arc::new(bytes);
+    options.bytes = Arc::new(pdf::file("2.0", "\r\n", &objects));
     let document = Source::from_bytes(&options)
         .and_then(|source| Document::open(&source, None, &OpenOptions::default()))
         .map_err(|error| failure(&error))?;

@@ -3,7 +3,6 @@
 extern crate alloc;
 
 use alloc::sync::Arc;
-use core::error::Error;
 use core::fmt::Write as _;
 use core::iter;
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -15,12 +14,12 @@ use starlightpdf::arrange::{SplitBy, SplitOptions};
 use starlightpdf::document::{Document, OpenOptions, Optimization, PageOptions, SaveOptions};
 use starlightpdf::edit::ApplyRedactionsOptions;
 use starlightpdf::input::{BytesSourceOptions, ReadAt, ReadAtSourceOptions, Source};
-use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
-use starlightpdf::output::{Append, AppendSinkOptions, MemorySinkOptions, Sink};
+use starlightpdf::output::{MemorySinkOptions, Sink};
 use starlightpdf::progress::Progress;
 use starlightpdf::rendering::{ColorSpace, RenderOptions};
 use starlightpdf::{ErrorCode, PdfError};
-use starlightpdf_memory::{adler_run, adler_value, allocated, peak, retained};
+use starlightpdf_memory::pdf;
+use starlightpdf_memory::{Made, allocated, dropped, peak, policy, retained, zlib};
 
 /// Most bytes saving the file of four object streams, each two 4 MiB predictor rows, may hold at once: the 10,592,644
 /// main holds, one stream's rows at a time, and 1,990,268 bytes more.
@@ -771,9 +770,6 @@ const WORK_TIMES: u64 = 4;
 /// Work a Gray save may take per page beyond [`WORK_TIMES`] a render's: a page budget for its walk and one beside it.
 const PAGE_WORK: u64 = 2 * (0x100_0000 + 16 * CORPUS_LIMIT);
 
-/// What the steps of the test return.
-type Made<T> = Result<T, Box<dyn Error>>;
-
 /// A file's bytes so far and each object's number and offset in them.
 type Placed = (Vec<u8>, Vec<(usize, usize)>);
 
@@ -801,39 +797,6 @@ enum Shared {
     Unset,
 }
 
-/// Bits gathered into bytes.
-#[derive(Default)]
-struct Bits {
-    /// The bits of the byte begun.
-    byte: u8,
-    /// Whole bytes.
-    bytes: Vec<u8>,
-    /// Bits in the byte begun.
-    count: u32,
-}
-
-impl Bits {
-    /// Appends a Huffman code of `width` bits, its highest first (RFC 1951, 3.1.1).
-    fn code(&mut self, code: u16, width: u32) {
-        for place in (0..width).rev() {
-            self.push(code.wrapping_shr(place) & 1 == 1);
-        }
-    }
-
-    /// Appends a bit, into each byte's lowest first.
-    fn push(&mut self, one: bool) {
-        if one {
-            self.byte |= 1_u8.wrapping_shl(self.count);
-        }
-        self.count = self.count.saturating_add(1);
-        if self.count == 8 {
-            self.bytes.push(self.byte);
-            self.byte = 0;
-            self.count = 0;
-        }
-    }
-}
-
 /// A file's bytes, counting those read.
 struct Counting {
     /// The file.
@@ -841,9 +804,6 @@ struct Counting {
     /// Bytes read.
     read: Arc<AtomicU64>,
 }
-
-/// Output dropped as written.
-struct Dropped;
 
 /// Progress noting the bytes a [`Counting`] source read between reports.
 #[derive(Default)]
@@ -882,12 +842,6 @@ impl ReadAt for Counting {
     }
 }
 
-impl Append for Dropped {
-    fn append(&self, _bytes: &[u8]) -> io::Result<()> {
-        Ok(())
-    }
-}
-
 impl Progress for Gaps {
     fn update(&self, _done: u64, _total: u64) -> bool {
         let now = self.read.load(Ordering::Relaxed);
@@ -898,49 +852,6 @@ impl Progress for Gaps {
         let _reports = self.reports.fetch_add(1, Ordering::Relaxed);
         true
     }
-}
-
-/// A zlib stream of `data` in one fixed-Huffman block: each run's first byte a literal, then repeats of the byte before
-/// (RFC 1951, 3.2.6).
-fn zlib(data: &[u8]) -> Made<Vec<u8>> {
-    let mut bits = Bits::default();
-    bits.bytes.extend_from_slice(&[0x78, 0x01]);
-    for bit in [true, true, false] {
-        bits.push(bit);
-    }
-    let mut sum = (1, 0);
-    for run in data.chunk_by(|one, other| one == other) {
-        let byte = *run.first().ok_or("a run")?;
-        let literal = |out: &mut Bits| {
-            if byte < 144 {
-                out.code(u16::from(byte).saturating_add(0x30), 8);
-            } else {
-                out.code(u16::from(byte).saturating_add(0x100), 9);
-            }
-        };
-        literal(&mut bits);
-        let mut rest = run.len().saturating_sub(1);
-        while rest >= 258 {
-            // Length 258 is code 285; distance 1 is code 0.
-            bits.code(0xC5, 8);
-            bits.code(0, 5);
-            rest = rest.saturating_sub(258);
-        }
-        for _ in 0..rest {
-            literal(&mut bits);
-        }
-        sum = adler_run(sum, byte, u64::try_from(run.len())?).ok_or("Adler-32")?;
-    }
-    bits.code(0, 7);
-    while bits.count > 0 {
-        bits.push(false);
-    }
-    let value = adler_value(sum).ok_or("Adler-32")?;
-    for shift in [24_u32, 16, 8, 0] {
-        bits.bytes
-            .push(u8::try_from(value.wrapping_shr(shift) & 0xFF)?);
-    }
-    Ok(bits.bytes)
 }
 
 /// An object stream of objects `first` and `first` + 1, the second in its second row, behind a Flate stage with the
@@ -1135,7 +1046,7 @@ fn packed_states(members: &[String]) -> Made<Vec<u8>> {
 /// A file of one page whose first content stream sets an RGB colour and saves [`DEPTH`] graphics states, then
 /// [`STREAMS`] content streams of a comment each, then one restoring the states and filling (ISO 32000-2:2020, 7.8.2,
 /// 8.4.2).
-fn deep_states_file() -> Made<Vec<u8>> {
+fn deep_states_file() -> Vec<u8> {
     let mut streams = vec![format!("0.2 0.4 0.6 rg {}", "q ".repeat(DEPTH))];
     streams.extend((0..STREAMS).map(|index| format!("% {index}\n")));
     streams.push(format!("{}0 0 10 10 re f", "Q ".repeat(DEPTH)));
@@ -1154,7 +1065,9 @@ fn deep_states_file() -> Made<Vec<u8>> {
             .into_iter()
             .map(|data| format!("<< /Length {} >>\nstream\n{data}\nendstream", data.len())),
     );
-    assembled(
+    pdf::file(
+        "2.0",
+        "\r\n",
         &bodies
             .into_iter()
             .map(String::into_bytes)
@@ -1175,7 +1088,7 @@ fn inline_image_file() -> Made<Vec<u8>> {
     content.extend(data);
     content.extend_from_slice(b"\nEI Q");
     let space = "/Separation /Spot /DeviceRGB << /FunctionType 2 /Domain [0 1] /C0 [1 1 1] /C1 [0.2 0.4 0.8] /N 1 >>";
-    assembled(&[
+    Ok(pdf::file("2.0", "\r\n", &[
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
         format!(
@@ -1189,7 +1102,7 @@ fn inline_image_file() -> Made<Vec<u8>> {
             b"\nendstream",
         ]
         .concat(),
-    ])
+    ]))
 }
 
 /// A file of one page that fills, then holds a comment of [`OPERANDS`] bytes and an `RG` of [`OPERANDS`] empty names
@@ -1201,26 +1114,30 @@ fn operands_file() -> Made<Vec<u8>> {
     content.resize(content.len().saturating_add(OPERANDS), b'/');
     content.extend_from_slice(b" 0 0 1 RG 0 0 m 100 100 l S");
     let data = zlib(&content)?;
-    assembled(&[
-        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
-        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
-        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>".to_vec(),
-        [
-            format!(
-                "<< /Length {} /Filter /FlateDecode >>\nstream\n",
-                data.len()
-            )
-            .as_bytes(),
-            &data,
-            b"\nendstream",
-        ]
-        .concat(),
-    ])
+    Ok(pdf::file(
+        "2.0",
+        "\r\n",
+        &[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>".to_vec(),
+            [
+                format!(
+                    "<< /Length {} /Filter /FlateDecode >>\nstream\n",
+                    data.len()
+                )
+                .as_bytes(),
+                &data,
+                b"\nendstream",
+            ]
+            .concat(),
+        ],
+    ))
 }
 
 /// A file of one page whose shading's function, object 6, is a chain of `links` stitching functions, each but the last
 /// of one function, the next (ISO 32000-2:2020, 7.10.4, 8.7.4.5.3).
-fn chain_file(links: usize) -> Made<Vec<u8>> {
+fn chain_file(links: usize) -> Vec<u8> {
     let content = "/S sh";
     let mut bodies = vec![
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
@@ -1237,7 +1154,7 @@ fn chain_file(links: usize) -> Made<Vec<u8>> {
         );
     }
     bodies.push(b"<< /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >>".to_vec());
-    assembled(&bodies)
+    pdf::file("2.0", "\r\n", &bodies)
 }
 
 /// A file of one page showing in a CFF font the odd codes 33 to 125, by the standard encoding and the `ISOAdobe`
@@ -1282,13 +1199,13 @@ fn overlap_file() -> Made<Vec<u8>> {
         }
         text.push(char::from(code));
     }
-    cff_file("Overlap", (33, 125), &text, &zlib(&program)?)
+    Ok(cff_file("Overlap", (33, 125), &text, &zlib(&program)?))
 }
 
 /// A file of [`TREES`] pages, each drawing, in content an optional content group that is off hides, its own chain of
 /// [`CHAIN`] forms, each but the last drawing the next under a tiling pattern and under a shading pattern given
 /// directly (ISO 32000-2:2020, 8.7.3.1, 8.7.4.2, 8.10.1, 8.11.3.2, 8.11.4.3).
-fn hidden_tree_file() -> Made<Vec<u8>> {
+fn hidden_tree_file() -> Vec<u8> {
     let stream = |entries: &str, data: &str| {
         format!(
             "<< {entries}/Length {} >>\nstream\n{data}\nendstream",
@@ -1333,7 +1250,7 @@ fn hidden_tree_file() -> Made<Vec<u8>> {
         }
         bodies.push(stream(&format!("{form} << >> "), "0 0 1 rg 0 0 1 1 re f"));
     }
-    assembled(&bodies)
+    pdf::file("2.0", "\r\n", &bodies)
 }
 
 /// A file of one page showing in a CFF font the code 33, by the standard encoding and the `ISOAdobe` charset glyph 2 of
@@ -1370,16 +1287,16 @@ fn privates_file() -> Made<Vec<u8>> {
     program.extend([0, 0, 0, 0]);
     program.extend(index);
     program.resize(private.saturating_add(ZEROS), 0);
-    cff_file("Privates", (33, 33), "!", &zlib(&program)?)
+    Ok(cff_file("Privates", (33, 33), "!", &zlib(&program)?))
 }
 
 /// A file of one page showing `text` in a Type 1 font `name` of the codes `codes` spans, whose CFF program, deflated,
 /// is `data` (ISO 32000-2:2020, 9.6.2.1, 9.9).
-fn cff_file(name: &str, codes: (u8, u8), text: &str, data: &[u8]) -> Made<Vec<u8>> {
+fn cff_file(name: &str, codes: (u8, u8), text: &str, data: &[u8]) -> Vec<u8> {
     let (first, last) = codes;
     let widths = vec!["500"; usize::from(last.saturating_sub(first)).saturating_add(1)].join(" ");
     let content = format!("BT /F1 1 Tf 10 10 Td ({text}) Tj ET");
-    assembled(&[
+    pdf::file("2.0", "\r\n", &[
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>"
@@ -1462,7 +1379,7 @@ fn shear_tree_file() -> Made<Vec<u8>> {
         );
         bodies.push(stream("", format!("1 0 0 {scale} 0 0 cm /F Do").as_bytes()));
     }
-    assembled(&bodies)
+    Ok(pdf::file("2.0", "\r\n", &bodies))
 }
 
 /// A file of one page that sets each of [`GRID_FONTS`] fonts of one CFF program in turn and draws a form drawing
@@ -1554,7 +1471,7 @@ fn font_grid_file() -> Made<Vec<u8>> {
     for _ in 0..GRID_FORMS {
         bodies.push(stream(&format!("{form} << >> "), "BT (!) Tj ET"));
     }
-    assembled(&bodies)
+    Ok(pdf::file("2.0", "\r\n", &bodies))
 }
 
 /// A file of [`SHARING_PAGES`] pages, each filling in RGB and drawing a 1 x 1 grey image, whose resources, given
@@ -1584,7 +1501,7 @@ fn shared_images_file(space: &str) -> Made<Vec<u8>> {
         format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
     ];
     bodies.extend(iter::repeat_with(|| page.clone().into_bytes()).take(SHARING_PAGES));
-    assembled(&bodies)
+    Ok(pdf::file("2.0", "\r\n", &bodies))
 }
 
 /// `value` as a CFF integer of 5 bytes, operator 29, its highest byte first (TN 5176, 4).
@@ -1592,26 +1509,6 @@ fn integer(value: usize) -> Made<Vec<u8>> {
     let wide = u32::try_from(value)?;
     let byte = |shift: u32| u8::try_from(wide.wrapping_shr(shift) & 0xFF);
     Ok(vec![29, byte(24)?, byte(16)?, byte(8)?, byte(0)?])
-}
-
-/// A PDF 2.0 file of `bodies`, objects 1 on, the first its catalog, behind a cross-reference table (ISO 32000-2:2020,
-/// 7.5.4).
-fn assembled(bodies: &[Vec<u8>]) -> Made<Vec<u8>> {
-    let size = bodies.len().saturating_add(1);
-    let mut file = b"%PDF-2.0\n".to_vec();
-    let mut table = format!("xref\n0 {size}\n0000000000 65535 f\r\n");
-    for (number, body) in (1_usize..).zip(bodies) {
-        write!(table, "{:010} 00000 n\r\n", file.len())?;
-        file.extend_from_slice(format!("{number} 0 obj\n").as_bytes());
-        file.extend_from_slice(body);
-        file.extend_from_slice(b"\nendobj\n");
-    }
-    let start = file.len();
-    file.extend_from_slice(
-        format!("{table}trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n")
-            .as_bytes(),
-    );
-    Ok(file)
 }
 
 /// Asserts that saving `file` with every colour grey succeeds holding no more than `bound` bytes at once.
@@ -1629,12 +1526,6 @@ fn grey_within(file: Made<Vec<u8>>, bound: usize) {
 /// A sink holding the output in memory.
 fn kept() -> Result<Sink, PdfError> {
     Sink::in_memory(&MemorySinkOptions::default())
-}
-
-/// A sink dropping the output.
-fn dropped() -> Result<Sink, PdfError> {
-    let append: Arc<dyn Append> = Arc::new(Dropped);
-    Sink::from_append(&append, &AppendSinkOptions::default())
 }
 
 /// Opens `file` and saves it with `options` to the sink `made` makes: the outcome and the most bytes held allocated at
@@ -1678,13 +1569,7 @@ fn reads_of(
         read: gaps.map_or_else(Arc::default, |found| Arc::clone(&found.read)),
     });
     let read_at: Arc<dyn ReadAt> = Arc::<Counting>::clone(&counting);
-    let policy = limit
-        .map(|bytes| {
-            let mut limits = ResourcePolicyOptions::default();
-            limits.decoded_limit = Some(bytes);
-            ResourcePolicy::new(&limits)
-        })
-        .transpose()?;
+    let policy = limit.map(policy).transpose()?;
     let document = chosen(&Document::open(
         &Source::from_read_at(&read_at, &ReadAtSourceOptions::default())?,
         policy.as_ref(),
@@ -1712,7 +1597,7 @@ fn save_of_members_behind_predictors_is_bounded() {
 /// saves holds no more than [`GRAY_BOUND`] (ISO 32000-2:2020, 7.8.2, 8.4.2, 10.4.2.2).
 #[test]
 fn gray_streams_are_bounded() {
-    grey_within(deep_states_file(), GRAY_BOUND);
+    grey_within(Ok(deep_states_file()), GRAY_BOUND);
 }
 
 /// Turning grey a page whose inline 1-bit image of [`SIDE`] x [`SIDE`] samples, 2 MiB decoded, takes 16 MiB at 8 bits
@@ -1730,7 +1615,7 @@ fn held_inline_file() -> Made<Vec<u8>> {
     content.extend_from_slice(b"\nEI Q");
     let data = zlib(&content)?;
     let space = "/Separation /Spot /DeviceRGB << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >>";
-    assembled(&[
+    Ok(pdf::file("2.0", "\r\n", &[
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
         format!(
@@ -1744,7 +1629,7 @@ fn held_inline_file() -> Made<Vec<u8>> {
             b"\nendstream",
         ]
         .concat(),
-    ])
+    ]))
 }
 
 /// Turning grey [`held_inline_file`] under [`HELD_INLINE_LIMIT`], 4/3 of its image, fails, as the rewrite and the
@@ -1802,7 +1687,7 @@ fn nested_operands_file() -> Made<Vec<u8>> {
             deflated(form, b"0 0 1 rg 0 0 100 100 re f")?
         });
     }
-    assembled(&bodies)
+    Ok(pdf::file("2.0", "\r\n", &bodies))
 }
 
 /// Turning grey [`nested_operands_file`] under [`NESTED_LIMIT`], less than the strings its forms hold while those
@@ -1885,7 +1770,7 @@ fn beyond_plain_within(made: Made<Vec<u8>>, options: &SaveOptions, bound: usize)
 #[test]
 fn deduplicate_chain_is_bounded() {
     beyond_plain_within(
-        chain_file(LINKS),
+        Ok(chain_file(LINKS)),
         &optimized(Optimization::Deduplicate),
         CHAIN_BOUND,
     );
@@ -1913,11 +1798,9 @@ fn optimized(optimization: Optimization) -> SaveOptions {
 fn limited_save(file: &[u8], options: &SaveOptions) -> Result<(), PdfError> {
     let mut source = BytesSourceOptions::default();
     source.bytes = Arc::new(file.to_vec());
-    let mut limits = ResourcePolicyOptions::default();
-    limits.decoded_limit = Some(PATH_LIMIT);
     let document = Document::open(
         &Source::from_bytes(&source)?,
-        Some(&ResourcePolicy::new(&limits)?),
+        Some(&policy(PATH_LIMIT)?),
         &OpenOptions::default(),
     )?;
     drop(document.save(&kept()?, None, options)?);
@@ -1931,7 +1814,7 @@ fn limited_save(file: &[u8], options: &SaveOptions) -> Result<(), PdfError> {
 fn deduplicate_path_is_limited() {
     let mut options = SaveOptions::default();
     options.optimizations = vec![Optimization::Deduplicate];
-    let found = chain_file(SHORT_LINKS)
+    let found = Made::Ok(chain_file(SHORT_LINKS))
         .map_err(|error| error.to_string())
         .map(|file| {
             (
@@ -1950,7 +1833,7 @@ fn deduplicate_path_is_limited() {
 #[test]
 fn subset_hidden_trees_is_bounded() {
     beyond_plain_within(
-        hidden_tree_file(),
+        Ok(hidden_tree_file()),
         &optimized(Optimization::SubsetFonts),
         TREE_SUBSET_BOUND,
     );
@@ -1962,7 +1845,7 @@ fn subset_hidden_trees_is_bounded() {
 fn downsample_hidden_trees_is_bounded() {
     let mut options = SaveOptions::default();
     options.image_resolution = Some(72);
-    beyond_plain_within(hidden_tree_file(), &options, TREE_RESOLUTION_BOUND);
+    beyond_plain_within(Ok(hidden_tree_file()), &options, TREE_RESOLUTION_BOUND);
 }
 
 /// Subsetting the font of [`privates_file`], whose Top DICT names a Private DICT of [`ZEROS`] zeros, then an empty one,
@@ -2001,7 +1884,7 @@ fn subset_font_grid_is_bounded() {
 #[test]
 fn object_streams_chain_is_bounded() {
     beyond_plain_within(
-        chain_file(LINKS),
+        Ok(chain_file(LINKS)),
         &optimized(Optimization::ObjectStreams),
         OBJECT_STREAMS_BOUND,
     );
@@ -2088,13 +1971,11 @@ fn limited_peak(
 ) -> (Result<(), ErrorCode>, usize) {
     let mut source = BytesSourceOptions::default();
     source.bytes = Arc::new(file);
-    let mut limits = ResourcePolicyOptions::default();
-    limits.decoded_limit = Some(limit);
     peak(|| {
         let attempt = || -> Result<(), PdfError> {
             let document = Document::open(
                 &Source::from_bytes(&source)?,
-                Some(&ResourcePolicy::new(&limits)?),
+                Some(&policy(limit)?),
                 &OpenOptions::default(),
             )?;
             drop(document.save(&dropped()?, None, options)?);
@@ -2643,7 +2524,7 @@ fn table_font_file(table: Vec<u8>) -> Made<Vec<u8>> {
     let content = "BT /F1 10 Tf 10 10 Td (A) Tj ET";
     let [font, descriptor] = truetype_objects(6, 7);
     let program = truetype(table)?;
-    assembled(&[
+    Ok(pdf::file("2.0", "\r\n", &[
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>"
@@ -2652,7 +2533,7 @@ fn table_font_file(table: Vec<u8>) -> Made<Vec<u8>> {
         format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
         descriptor,
         program_stream(&program)?,
-    ])
+    ]))
 }
 
 /// Subsetting the font of [`padded_font_file`], whose program decodes to just under its decoded limit of
@@ -2707,7 +2588,7 @@ fn subset_incompressible_font_is_bounded() {
 fn flat_image_file() -> Made<Vec<u8>> {
     let content = "q 72 0 0 72 0 0 cm /Im0 Do Q";
     let data = zlib(&vec![0; FLAT.saturating_mul(FLAT).saturating_mul(3)])?;
-    assembled(&[
+    Ok(pdf::file("2.0", "\r\n", &[
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Resources << /XObject << /Im0 5 0 R >> >> /Contents 4 0 R >>"
@@ -2724,7 +2605,7 @@ fn flat_image_file() -> Made<Vec<u8>> {
             b"\nendstream",
         ]
         .concat(),
-    ])
+    ]))
 }
 
 /// Asserts that turning grey [`flat_image_file`], downsampled to `resolution` where given, reads at most twice the
@@ -2988,7 +2869,7 @@ fn contents_file(pages: usize, streams: usize) -> Made<Vec<u8>> {
             .into_bytes(),
         );
     }
-    assembled(&bodies)
+    Ok(pdf::file("2.0", "\r\n", &bodies))
 }
 
 /// Opens `file`, with a decoded limit of `limit` where given, and saves it to memory with `options`, telling progress:
@@ -3044,7 +2925,7 @@ fn gray_distinct_streams_are_bounded() {
 
 /// A file of one page choosing a fill and a stroke pattern and a font, each by a name of [`CHOSEN_NAME`] bytes, then
 /// saving [`CHOSEN_SAVES`] states (ISO 32000-2:2020, 8.4.2, 8.6.8, 9.3.1).
-fn saved_choices_file() -> Made<Vec<u8>> {
+fn saved_choices_file() -> Vec<u8> {
     let name = |letter: &str| letter.repeat(CHOSEN_NAME);
     let content = format!(
         "/Pattern cs /{} scn /Pattern CS /{} SCN BT /{} 12 Tf ET\n{}0 0 1 rg 0 0 5 5 re f",
@@ -3053,16 +2934,20 @@ fn saved_choices_file() -> Made<Vec<u8>> {
         name("C"),
         "q\n".repeat(CHOSEN_SAVES)
     );
-    assembled(&[
-        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
-        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>".to_vec(),
-        b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << >> >>".to_vec(),
-        format!(
-            "<< /Length {} >>\nstream\n{content}\nendstream",
-            content.len()
-        )
-        .into_bytes(),
-    ])
+    pdf::file(
+        "2.0",
+        "\r\n",
+        &[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << >> >>".to_vec(),
+            format!(
+                "<< /Length {} >>\nstream\n{content}\nendstream",
+                content.len()
+            )
+            .into_bytes(),
+        ],
+    )
 }
 
 /// A file of one page of `streams` content streams, each drawing one form after its own fill colour (ISO 32000-2:2020,
@@ -3089,7 +2974,7 @@ fn renamed_file(streams: usize) -> Made<Vec<u8>> {
             .into_bytes(),
         );
     }
-    assembled(&bodies)
+    Ok(pdf::file("2.0", "\r\n", &bodies))
 }
 
 /// Turning grey [`renamed_file`] of [`RENAMED_STREAMS`] streams, each drawing the form under its own colour, allocates
@@ -3158,7 +3043,7 @@ fn many_names_file(forms: usize) -> Made<Vec<u8>> {
         .into_bytes(),
     ];
     bodies.extend(iter::repeat_n(NAMED_FORM.to_vec(), forms));
-    assembled(&bodies)
+    Ok(pdf::file("2.0", "\r\n", &bodies))
 }
 
 /// A file of one page whose `XObject` dictionary holds a form `Fm` and `keys` names `Fm.0` and up to `keys` - 1 dots
@@ -3169,17 +3054,21 @@ fn clashing_names_file(keys: usize, draws: usize) -> Made<Vec<u8>> {
         write!(listed, "/Fm.0{} 1 ", ".".repeat(dots))?;
     }
     let content = format!("/DeviceRGB cs /Fm Do\n{}", "/CS0 cs /Fm Do\n".repeat(draws));
-    assembled(&[
-        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
-        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>".to_vec(),
-        named_page(&listed),
-        format!(
-            "<< /Length {} >>\nstream\n{content}\nendstream",
-            content.len()
-        )
-        .into_bytes(),
-        NAMED_FORM.to_vec(),
-    ])
+    Ok(pdf::file(
+        "2.0",
+        "\r\n",
+        &[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>".to_vec(),
+            named_page(&listed),
+            format!(
+                "<< /Length {} >>\nstream\n{content}\nendstream",
+                content.len()
+            )
+            .into_bytes(),
+            NAMED_FORM.to_vec(),
+        ],
+    ))
 }
 
 /// A file of one page whose `XObject` dictionary names one form `A` and by `names` - 1 more names, each a dot longer,
@@ -3191,17 +3080,21 @@ fn chained_names_file(names: usize) -> Made<Vec<u8>> {
         write!(listed, "{name} 5 0 R ")?;
         writeln!(content, "/DeviceRGB cs {name} Do /CS0 cs {name} Do")?;
     }
-    assembled(&[
-        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
-        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>".to_vec(),
-        named_page(&listed),
-        format!(
-            "<< /Length {} >>\nstream\n{content}\nendstream",
-            content.len()
-        )
-        .into_bytes(),
-        NAMED_FORM.to_vec(),
-    ])
+    Ok(pdf::file(
+        "2.0",
+        "\r\n",
+        &[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>".to_vec(),
+            named_page(&listed),
+            format!(
+                "<< /Length {} >>\nstream\n{content}\nendstream",
+                content.len()
+            )
+            .into_bytes(),
+            NAMED_FORM.to_vec(),
+        ],
+    ))
 }
 
 /// The bytes turning grey `made` allocates, where it works, and how often `name` is in what that writes.
@@ -3302,7 +3195,7 @@ fn leading_file() -> Made<Vec<u8>> {
         b"<< /Length 19 >>\nstream\n0 0 d0 0 0 1 1 re f\nendstream".to_vec(),
     ];
     bodies.extend(iter::repeat_n(b"<< /X 6 0 R >>".to_vec(), LEADING));
-    assembled(&bodies)
+    Ok(pdf::file("2.0", "\r\n", &bodies))
 }
 
 /// A file of one page showing a Type 3 glyph, filling `1 0 0 sc`, after one `Tf` in [`SPACED_USES`] `CalRGB` spaces,
@@ -3332,7 +3225,7 @@ fn spaced_font_file(direct: bool) -> Made<Vec<u8>> {
     } else {
         String::from("7 0 R")
     };
-    assembled(&[
+    Ok(pdf::file("2.0", "\r\n", &[
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>".to_vec(),
         format!(
@@ -3344,7 +3237,7 @@ fn spaced_font_file(direct: bool) -> Made<Vec<u8>> {
         b"<< /a 6 0 R >>".to_vec(),
         b"<< /Length 28 >>\nstream\n0 0 d0 1 0 0 sc 0 0 1 1 re f\nendstream".to_vec(),
         font.into_bytes(),
-    ])
+    ]))
 }
 
 /// Turning grey [`leading_file`], and [`spaced_font_file`] with its font given directly and by reference, under
@@ -3377,7 +3270,7 @@ fn gray_saved_choices_are_bounded() {
     let mut options = SaveOptions::default();
     options.color_space = Some(ColorSpace::Gray);
     limited_within(
-        saved_choices_file(),
+        Ok(saved_choices_file()),
         CHOSEN_LIMIT,
         &options,
         CHOSEN_BOUND,
@@ -3466,7 +3359,7 @@ fn flat_tree_file(pages: usize) -> Made<Vec<u8>> {
         font.saturating_add(2),
     ));
     bodies.push(program_stream(&truetype(Vec::new())?)?);
-    assembled(&bodies)
+    Ok(pdf::file("2.0", "\r\n", &bodies))
 }
 
 /// Saves with `options`, under a decoded limit of `limit` where given, the files `made` makes of a quarter of `many`
@@ -3753,13 +3646,7 @@ fn page_lookups_keep_little() {
         let held = || -> Made<usize> {
             let mut source = BytesSourceOptions::default();
             source.bytes = Arc::new(made?);
-            let policy = limit
-                .map(|bytes| {
-                    let mut limits = ResourcePolicyOptions::default();
-                    limits.decoded_limit = Some(bytes);
-                    ResourcePolicy::new(&limits)
-                })
-                .transpose()?;
+            let policy = limit.map(policy).transpose()?;
             let document = Document::open(
                 &Source::from_bytes(&source)?,
                 policy.as_ref(),
@@ -3996,7 +3883,7 @@ fn held_tints_file(form: bool) -> Made<Vec<u8>> {
         .into_bytes(),
     ];
     bodies.extend(leaves);
-    assembled(&bodies)
+    Ok(pdf::file("2.0", "\r\n", &bodies))
 }
 
 /// Asserts that turning grey [`held_tints_file`] of `form` under a decoded limit of [`HELD_LIMIT`] succeeds holding no
@@ -4078,7 +3965,7 @@ fn tinted_forms_file(forms: usize, samples: usize, colouring: Colouring) -> Made
         .concat(),
     ];
     bodies.extend(drawn);
-    assembled(&bodies)
+    Ok(pdf::file("2.0", "\r\n", &bodies))
 }
 
 /// Asserts that turning grey [`tinted_forms_file`] of four times [`TINTED_FORMS`] forms coloured as `colouring` tells
@@ -4181,7 +4068,7 @@ fn glyph_resources_file() -> Made<Vec<u8>> {
         .into_bytes(),
     ];
     bodies.extend(glyphs);
-    assembled(&bodies)
+    Ok(pdf::file("2.0", "\r\n", &bodies))
 }
 
 /// Turning grey [`glyph_resources_file`] under a decoded limit of [`TYPE3_LIMIT`] succeeds holding no more than
@@ -4237,7 +4124,7 @@ fn long_font_name_file() -> Made<Vec<u8>> {
         format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
     ];
     bodies.extend(forms);
-    assembled(&bodies)
+    Ok(pdf::file("2.0", "\r\n", &bodies))
 }
 
 /// Turning grey [`long_font_name_file`] under a decoded limit of [`TYPE3_LIMIT`] succeeds holding no more than
@@ -4288,7 +4175,7 @@ fn held_spaces_file() -> Made<Vec<u8>> {
         format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
     ];
     bodies.extend(leaves);
-    assembled(&bodies)
+    Ok(pdf::file("2.0", "\r\n", &bodies))
 }
 
 /// Turning grey [`held_spaces_file`] under a decoded limit of [`SPACE_LIMIT`] succeeds holding no more than
@@ -4354,7 +4241,7 @@ fn twice_named_file() -> Made<Vec<u8>> {
         format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
     ];
     bodies.extend(held);
-    assembled(&bodies)
+    Ok(pdf::file("2.0", "\r\n", &bodies))
 }
 
 /// Turning grey [`twice_named_file`] under a decoded limit of [`CACHE_LIMIT`] succeeds holding no more than
@@ -4414,7 +4301,7 @@ fn shared_glyph_resources_file() -> Made<Vec<u8>> {
         .into_bytes(),
     ];
     bodies.extend(held);
-    assembled(&bodies)
+    Ok(pdf::file("2.0", "\r\n", &bodies))
 }
 
 /// Turning grey [`shared_glyph_resources_file`] under a decoded limit of [`CACHE_LIMIT`] succeeds holding no more than
@@ -4472,7 +4359,7 @@ fn resources_file(streams: usize, inherited: bool) -> Made<Vec<u8>> {
             .into_bytes(),
         );
     }
-    assembled(&bodies)
+    Ok(pdf::file("2.0", "\r\n", &bodies))
 }
 
 /// Turning grey [`resources_file`] under its page's own resources reads in proportion to its streams and reports
@@ -4494,13 +4381,7 @@ fn gray_own_resources_reads_are_bounded() {
 fn grey_allocations(file: Vec<u8>, limit: Option<u64>) -> Made<usize> {
     let mut source = BytesSourceOptions::default();
     source.bytes = Arc::new(file);
-    let policy = limit
-        .map(|bytes| {
-            let mut limits = ResourcePolicyOptions::default();
-            limits.decoded_limit = Some(bytes);
-            ResourcePolicy::new(&limits)
-        })
-        .transpose()?;
+    let policy = limit.map(policy).transpose()?;
     let mut options = SaveOptions::default();
     options.color_space = Some(ColorSpace::Gray);
     let (saved, bytes) = allocated(|| -> Result<(), PdfError> {
@@ -4591,7 +4472,7 @@ fn own_images_file(count: usize, shaded: bool) -> Made<Vec<u8>> {
         format!("<< /Length {} >>\nstream\n{content}endstream", content.len()).into_bytes(),
     ];
     bodies.extend(parts);
-    assembled(&bodies)
+    Ok(pdf::file("2.0", "\r\n", &bodies))
 }
 
 /// A file of one page whose own resources name `count` `DeviceRGB` spaces and list `count` forms, each with
@@ -4624,7 +4505,7 @@ fn named_forms_file(count: usize) -> Made<Vec<u8>> {
         .into_bytes(),
         count,
     ));
-    assembled(&bodies)
+    Ok(pdf::file("2.0", "\r\n", &bodies))
 }
 
 /// Turning grey [`own_images_file`] of [`OWN_PARTS`] images, then of as many shadings, and [`named_forms_file`] of as
@@ -4710,7 +4591,7 @@ fn listed_file() -> Made<Vec<u8>> {
             format!("<<{patterns} >>").into_bytes(),
         ]);
     }
-    assembled(&bodies)
+    Ok(pdf::file("2.0", "\r\n", &bodies))
 }
 
 /// Turning grey [`listed_file`] under [`LISTED_LIMIT`] succeeds holding no more than [`LISTED_BOUND`] beyond what a
@@ -4742,7 +4623,7 @@ fn listed_shadings_file(count: usize) -> Made<Vec<u8>> {
     }
     content.push_str(" Q");
     let data = vec![0x80; SHADING_TINT_SAMPLES.saturating_mul(3)];
-    assembled(&[
+    Ok(pdf::file("2.0", "\r\n", &[
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources 5 0 R >>".to_vec(),
@@ -4764,7 +4645,7 @@ fn listed_shadings_file(count: usize) -> Made<Vec<u8>> {
             b"\nendstream",
         ]
         .concat(),
-    ])
+    ]))
 }
 
 /// Turning grey [`listed_shadings_file`] of four times [`LISTED_SHADINGS`] shadings reads at most [`SHADINGS_SLACK`]
@@ -4837,7 +4718,7 @@ fn scopes_file() -> Made<Vec<u8>> {
         spaces.into_bytes(),
     ];
     bodies.extend(parts);
-    assembled(&bodies)
+    Ok(pdf::file("2.0", "\r\n", &bodies))
 }
 
 /// Turning grey [`scopes_file`] under [`SCOPES_LIMIT`] succeeds holding no more than [`SCOPES_BOUND`] beyond what a
@@ -4881,7 +4762,7 @@ fn axial(space: usize) -> String {
 /// 8.6.6.4, 8.7.4.5.3).
 fn shaded_tints_file() -> Made<Vec<u8>> {
     let content = "q 0 0 50 50 re W n /ShA sh Q q 0 50 50 50 re W n /ShB sh Q";
-    assembled(&[
+    Ok(pdf::file("2.0", "\r\n", &[
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources 5 0 R >>".to_vec(),
@@ -4897,7 +4778,7 @@ fn shaded_tints_file() -> Made<Vec<u8>> {
         sampled_tint(0x80)?,
         b"[/Separation /B /DeviceRGB 10 0 R]".to_vec(),
         sampled_tint(0x40)?,
-    ])
+    ]))
 }
 
 /// Turning grey [`shaded_tints_file`] under [`SHADED_LIMIT`] succeeds holding no more than [`SHADED_BOUND`] beyond what
@@ -4922,7 +4803,7 @@ fn gray_shaded_tints_are_bounded() {
 /// 8.6.6.4, 8.7.4.5.3, 8.9.5).
 fn nested_tints_file() -> Made<Vec<u8>> {
     let content = "q 0 0 50 50 re W n /Sh sh Q q 50 0 0 50 50 0 cm /Im Do Q";
-    assembled(&[
+    Ok(pdf::file("2.0", "\r\n", &[
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources 5 0 R >>".to_vec(),
@@ -4940,7 +4821,7 @@ fn nested_tints_file() -> Made<Vec<u8>> {
         b"<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace 6 0 R /BitsPerComponent 8 /Length 1 >>\nstream\n\
           \x80\nendstream"
             .to_vec(),
-    ])
+    ]))
 }
 
 /// Turning grey [`nested_tints_file`] under [`SHADED_LIMIT`] succeeds holding no more than [`SHADED_BOUND`] beyond what
@@ -5016,7 +4897,7 @@ fn shared_category_file() -> Made<Vec<u8>> {
         spaces.into_bytes(),
     ];
     bodies.extend(parts);
-    assembled(&bodies)
+    Ok(pdf::file("2.0", "\r\n", &bodies))
 }
 
 /// Turning grey [`shared_category_file`] under [`CATEGORY_LIMIT`] succeeds holding no more than [`CATEGORY_BOUND`]
@@ -5045,7 +4926,7 @@ fn direct_spaces_file() -> Made<Vec<u8>> {
         write!(spaces, " /X{index} [{numbers}]")?;
     }
     let content = "q 50 0 0 50 50 0 cm /Im Do Q";
-    assembled(&[
+    Ok(pdf::file("2.0", "\r\n", &[
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources 5 0 R >>".to_vec(),
@@ -5054,7 +4935,7 @@ fn direct_spaces_file() -> Made<Vec<u8>> {
         b"<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length 3 >>\n\
           stream\n\x80\x40\xC0\nendstream"
             .to_vec(),
-    ])
+    ]))
 }
 
 /// Turning grey [`direct_spaces_file`] under [`DIRECT_LIMIT`] succeeds holding no more than [`DIRECT_BOUND`] beyond
@@ -5093,7 +4974,7 @@ fn two_forms_file() -> Made<Vec<u8>> {
         .into_bytes())
     };
     let content = "/F2 Do /F1 Do";
-    assembled(&[
+    Ok(pdf::file("2.0", "\r\n", &[
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R \
@@ -5105,19 +4986,17 @@ fn two_forms_file() -> Made<Vec<u8>> {
         b"<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length 3 >>\n\
           stream\n\x80\x40\xC0\nendstream"
             .to_vec(),
-    ])
+    ]))
 }
 
 /// Opens `file` with a decoded limit of `limit` and renders its page: the outcome.
 fn rendered(file: Vec<u8>, limit: u64) -> Result<(), ErrorCode> {
     let mut source = BytesSourceOptions::default();
     source.bytes = Arc::new(file);
-    let mut limits = ResourcePolicyOptions::default();
-    limits.decoded_limit = Some(limit);
     let attempt = || -> Result<(), PdfError> {
         let document = Document::open(
             &Source::from_bytes(&source)?,
-            Some(&ResourcePolicy::new(&limits)?),
+            Some(&policy(limit)?),
             &OpenOptions::default(),
         )?;
         document
@@ -5200,7 +5079,7 @@ fn category_holders_file(holders: usize, shared: Shared) -> Made<Vec<u8>> {
         .into_bytes(),
         holders,
     ));
-    assembled(&bodies)
+    Ok(pdf::file("2.0", "\r\n", &bodies))
 }
 
 /// Turning grey [`category_holders_file`] of [`HOLDERS`] forms sharing references, beside a null `DefaultRGB` or
@@ -5291,7 +5170,7 @@ fn intent_shadings_file(glyph: bool) -> Made<Vec<u8>> {
     if glyph {
         bodies.push(painting(""));
     }
-    assembled(&bodies)
+    Ok(pdf::file("2.0", "\r\n", &bodies))
 }
 
 /// Turning grey [`intent_shadings_file`], of a form, then of a glyph, under [`INTENT_LIMIT`], at which its page renders,
@@ -5332,11 +5211,9 @@ fn spent(
         read: Arc::default(),
     });
     let read_at: Arc<dyn ReadAt> = Arc::<Counting>::clone(&counting);
-    let mut limits = ResourcePolicyOptions::default();
-    limits.decoded_limit = Some(limit);
     let document = Document::open(
         &Source::from_read_at(&read_at, &ReadAtSourceOptions::default())?,
-        Some(&ResourcePolicy::new(&limits)?),
+        Some(&policy(limit)?),
         &OpenOptions::default(),
     )?;
     counting.read.store(0, Ordering::Relaxed);
@@ -5432,7 +5309,7 @@ fn own_functions_file(count: usize, direct: bool) -> Made<Vec<u8>> {
         format!("<<{listed}>>").into_bytes(),
     ];
     bodies.extend(shadings);
-    assembled(&bodies)
+    Ok(pdf::file("2.0", "\r\n", &bodies))
 }
 
 /// Asserts that turning grey [`own_functions_file`] of `count` shadings, with `direct` given directly, under a decoded
@@ -5535,7 +5412,7 @@ fn inline_functions_file(count: usize, sampled: bool) -> Made<Vec<u8>> {
         format!("<<{listed}>>").into_bytes(),
         b"[/CalRGB << /WhitePoint [0.9505 1 1.089] /Gamma [2.2 2.2 2.2] >>]".to_vec(),
     ];
-    assembled(&[first.to_vec(), bodies].concat())
+    Ok(pdf::file("2.0", "\r\n", &[first.to_vec(), bodies].concat()))
 }
 
 /// A calculator function of the sine of `36000 + index` times its input, in degrees: at least 100 periods, in
@@ -5656,7 +5533,7 @@ fn drawn_shadings_file(pages: usize, calibrated: bool) -> Made<Vec<u8>> {
         );
         bodies.extend(shadings);
     }
-    assembled(&bodies)
+    Ok(pdf::file("2.0", "\r\n", &bodies))
 }
 
 /// Turning grey [`drawn_shadings_file`] of [`DRAWN_PAGES`] pages in `DeviceGray` under [`DRAWN_LIMIT`] fails
@@ -5694,15 +5571,19 @@ fn gray_drawn_own_functions_are_bounded() {
 
 /// A file of one empty page whose catalog names an array and a dictionary holding one directly, each of
 /// [`ARRAY_NUMBERS`] numbers (ISO 32000-2:2020, 7.3.6, 7.3.7).
-fn arrays_file() -> Made<Vec<u8>> {
+fn arrays_file() -> Vec<u8> {
     let numbers = " 123".repeat(ARRAY_NUMBERS);
-    assembled(&[
-        b"<< /Type /Catalog /Pages 2 0 R /Big 4 0 R /Held 5 0 R >>".to_vec(),
-        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
-        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>".to_vec(),
-        format!("[{numbers}]").into_bytes(),
-        format!("<< /Junk [{numbers}] >>").into_bytes(),
-    ])
+    pdf::file(
+        "2.0",
+        "\r\n",
+        &[
+            b"<< /Type /Catalog /Pages 2 0 R /Big 4 0 R /Held 5 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>".to_vec(),
+            format!("[{numbers}]").into_bytes(),
+            format!("<< /Junk [{numbers}] >>").into_bytes(),
+        ],
+    )
 }
 
 /// Turning grey [`arrays_file`] holds no more than [`ARRAY_BOUND`] beyond what a plain save holds: objects with no
@@ -5711,7 +5592,13 @@ fn arrays_file() -> Made<Vec<u8>> {
 fn gray_arrays_are_bounded() {
     let mut options = SaveOptions::default();
     options.color_space = Some(ColorSpace::Gray);
-    limited_within(arrays_file(), ARRAY_LIMIT, &options, ARRAY_BOUND, Ok(()));
+    limited_within(
+        Ok(arrays_file()),
+        ARRAY_LIMIT,
+        &options,
+        ARRAY_BOUND,
+        Ok(()),
+    );
 }
 
 /// A file whose one page is under [`LEVELS`] page tree nodes, all members of one Flate object stream, its Adler-32
@@ -5831,11 +5718,9 @@ fn redaction_reads_large_xref_once() {
                 read: Arc::default(),
             });
             let read_at: Arc<dyn ReadAt> = Arc::<Counting>::clone(&counting);
-            let mut limits = ResourcePolicyOptions::default();
-            limits.decoded_limit = Some(1 << 20_u32);
             let document = Document::open(
                 &Source::from_read_at(&read_at, &ReadAtSourceOptions::default())?,
-                Some(&ResourcePolicy::new(&limits)?),
+                Some(&policy(1 << 20_u32)?),
                 &OpenOptions::default(),
             )?;
             let mut mark = AddAnnotationOptions::default();
@@ -5958,11 +5843,9 @@ fn redaction_peak(made: Made<Vec<u8>>) -> Made<(Result<(), ErrorCode>, usize)> {
         bytes: made?,
         read: Arc::default(),
     });
-    let mut limits = ResourcePolicyOptions::default();
-    limits.decoded_limit = Some(1 << 20_u32);
     let document = Document::open(
         &Source::from_read_at(&read_at, &ReadAtSourceOptions::default())?,
-        Some(&ResourcePolicy::new(&limits)?),
+        Some(&policy(1 << 20_u32)?),
         &OpenOptions::default(),
     )?;
     let mut mark = AddAnnotationOptions::default();
@@ -6013,11 +5896,9 @@ where
     let gaps = Gaps::default();
     let (outcome, top) = peak(|| {
         let attempt = || -> Result<(), PdfError> {
-            let mut limits = ResourcePolicyOptions::default();
-            limits.decoded_limit = Some(limit);
             let document = Document::open(
                 &Source::from_bytes(&source)?,
-                Some(&ResourcePolicy::new(&limits)?),
+                Some(&policy(limit)?),
                 &OpenOptions::default(),
             )?;
             task(&document, &gaps)
@@ -6208,11 +6089,9 @@ fn pages(file: &[u8]) -> u64 {
     let mut source = BytesSourceOptions::default();
     source.bytes = Arc::new(file.to_vec());
     let counted = || -> Result<u32, PdfError> {
-        let mut limits = ResourcePolicyOptions::default();
-        limits.decoded_limit = Some(CORPUS_LIMIT);
         Document::open(
             &Source::from_bytes(&source)?,
-            Some(&ResourcePolicy::new(&limits)?),
+            Some(&policy(CORPUS_LIMIT)?),
             &OpenOptions::default(),
         )?
         .page_count()

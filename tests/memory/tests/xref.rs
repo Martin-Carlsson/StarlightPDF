@@ -3,7 +3,6 @@
 extern crate alloc;
 
 use alloc::sync::Arc;
-use core::error::Error;
 use core::fmt::Write as _;
 use core::ops::Range;
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -11,11 +10,12 @@ use std::io;
 
 use starlightpdf::document::{Document, OpenOptions, SaveOptions};
 use starlightpdf::input::{ReadAt, ReadAtSourceOptions, Source};
-use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
+use starlightpdf::limits::ResourcePolicy;
 use starlightpdf::objects::ObjectOptions;
-use starlightpdf::output::{Append, AppendSinkOptions, Sink};
 use starlightpdf::{ErrorCode, PdfError};
-use starlightpdf_memory::{adler_run, adler_value, retained, stored_lengths};
+use starlightpdf_memory::{
+    Made, adler_run, adler_value, dropped, policy, retained, stored_lengths,
+};
 
 /// One-integer objects of the long files, objects [`HEAD`] on.
 const INTEGERS: usize = 40_000;
@@ -48,9 +48,6 @@ const ROOM: u64 = 0x4_0000;
 /// Zero bytes [`decoding_stops_at_the_declared_entries`]'s stream decodes to past its entries: four times [`ROOM`].
 const EXCESS: usize = 0x10_0000;
 
-/// A result whose error is any.
-type Made<T> = Result<T, Box<dyn Error>>;
-
 /// Bytes read and allowed per watched range.
 type Reads = Vec<(u64, u64)>;
 
@@ -62,9 +59,6 @@ struct Counting {
     watched: Vec<Watched>,
 }
 
-/// Output dropped as written.
-struct Dropped;
-
 /// A range of a file and the bytes read within it.
 struct Watched {
     /// The most bytes that may be read within it.
@@ -73,12 +67,6 @@ struct Watched {
     range: Range<u64>,
     /// Bytes read within it.
     read: AtomicU64,
-}
-
-impl Append for Dropped {
-    fn append(&self, _bytes: &[u8]) -> io::Result<()> {
-        Ok(())
-    }
 }
 
 impl Counting {
@@ -351,13 +339,6 @@ fn chained_file(integers: usize) -> Made<(Vec<u8>, [Range<u64>; 2], usize)> {
     Ok((file, [first, second], size))
 }
 
-/// A policy of decoded limit `decoded`.
-fn policy(decoded: u64) -> Result<ResourcePolicy, PdfError> {
-    let mut options = ResourcePolicyOptions::default();
-    options.decoded_limit = Some(decoded);
-    ResourcePolicy::new(&options)
-}
-
 /// `counting` opened under `policy`.
 fn open(counting: &Arc<Counting>, policy: Option<&ResourcePolicy>) -> Result<Document, PdfError> {
     let read_at: Arc<dyn ReadAt> = Arc::<Counting>::clone(counting);
@@ -438,9 +419,7 @@ fn save_reads_the_stream_a_bounded_number_of_times() {
         let (file, data, _) = single(INTEGERS, 0)?;
         let counting = Counting::new(file, &[data]);
         let document = open(&counting, Some(&policy(DECODED)?))?;
-        let append: Arc<dyn Append> = Arc::new(Dropped);
-        let sink = Sink::from_append(&append, &AppendSinkOptions::default())?;
-        drop(document.save(&sink, None, &SaveOptions::default())?);
+        drop(document.save(&dropped()?, None, &SaveOptions::default())?);
         Ok(counting.reads())
     })();
     assert!(within(&found), "bytes read and allowed {found:?}");
