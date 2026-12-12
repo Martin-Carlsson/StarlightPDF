@@ -102,6 +102,27 @@ def counted(root: int, inner: int) -> bytes:
     )
 
 
+def swapped() -> bytes:
+    """Return a node of one page whose Count is 3, then one of three whose Count is 1.
+
+    The pages are 10, 20, 30 and 40 points square; the root's Count, 4, is right
+    (7.7.3.2).
+    """
+    return write(
+        [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 4 >>",
+            "<< /Type /Pages /Parent 2 0 R /Kids [5 0 R] /Count 3 >>",
+            "<< /Type /Pages /Parent 2 0 R /Kids [6 0 R 7 0 R 8 0 R] /Count 1 >>",
+            *(
+                f"<< /Type /Page /Parent {parent} 0 R /Resources << >>"
+                f" /MediaBox [0 0 {side} {side}] >>"
+                for parent, side in ((3, 10), (4, 20), (4, 30), (4, 40))
+            ),
+        ]
+    )
+
+
 def kids_cycle() -> bytes:
     """Return a page, then a node whose Kids holds the root (7.7.3.2)."""
     return write(
@@ -135,6 +156,7 @@ def files() -> dict[str, bytes]:
         "pages/count-root-negative.pdf": counted(-3, 2),
         "pages/count-root-over.pdf": counted(5, 2),
         "pages/count-root-under.pdf": counted(1, 2),
+        "pages/count-siblings-swapped.pdf": swapped(),
         "pages/kids-cycle.pdf": kids_cycle(),
         "pages/parent-direct.pdf": parent_direct(),
         "pages/rotate-real.pdf": rotate_real(),

@@ -727,3 +727,5 @@ save_bytes	tests/corpus/pages/count-root-over.pdf	strict	Malformed object=2
 save_file	tests/corpus/pages/count-root-over.pdf	strict	Malformed object=2
 save_bytes	tests/corpus/pages/count-inner-under.pdf	strict	Malformed object=3
 save_file	tests/corpus/pages/count-inner-under.pdf	strict	Malformed object=3
+save_bytes	tests/corpus/pages/count-siblings-swapped.pdf	strict	Malformed object=3
+save_file	tests/corpus/pages/count-siblings-swapped.pdf	strict	Malformed object=3

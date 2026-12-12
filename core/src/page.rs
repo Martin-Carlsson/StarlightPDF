@@ -762,10 +762,11 @@ impl<'store> Kids<'store> {
     }
 }
 
-/// Where a lookup's descent by `Count` ended: at what it found, or where it gave up.
+/// Where a lookup's descent by `Count` ended: at what it found, or where a `Count` showed wrong:
+/// negative, missing or not an integer, or a node's `Kids` ran out first.
 enum Reached<T> {
-    /// Why it gave up.
-    Doubt(tree::Doubt),
+    /// A `Count` showed wrong.
+    Doubt,
     /// What it found.
     Found(T),
 }
@@ -914,6 +915,34 @@ names!(TransitionStyle {
     Wipe
 });
 
+/// [`find`] by each kid's `Count`, keeping where it stopped unless `bounds` saw a deviation.
+fn by_count(
+    objects: Objects<'_>,
+    bounds: &Bounds,
+    (store, overlay): (&Arc<Store>, &Arc<Overlay>),
+    index: u32,
+) -> Result<Page, PdfError> {
+    if overlay.is_changed() {
+        let (changes, rebuilt) = (overlay.changes(), objects.rebuilt());
+        descend(objects, overlay, u64::from(index)).map(|(page, stops)| {
+            // Not where reading recorded a deviation, as reading again records it again.
+            if let Some(kept) = stops
+                && bounds.warned.borrow().is_empty()
+            {
+                overlay.keep_descent(changes, rebuilt, kept);
+            }
+            Page::new(page, store, overlay)
+        })
+    } else {
+        find_stored(objects, (store, overlay), index).map(|(page, kept)| {
+            if let Some((rebuilt, root, descent)) = kept {
+                objects.keep_descent(rebuilt, root, descent);
+            }
+            page
+        })
+    }
+}
+
 /// `rectangle`, normalized, reduced to its intersection with `media` (ISO 32000-2:2020, 14.11.2).
 const fn clip(rectangle: [f64; 4], media: [f64; 4]) -> [f64; 4] {
     let [left, bottom, right, top] = rectangle;
@@ -948,8 +977,8 @@ fn difference(left: &[u8], right: &[u8]) -> Vec<u8> {
 }
 
 /// The page at `index` of the page tree, found by descending through each kid's `Count`, else as
-/// [`tree::find`] finds it where one shows wrong; past the last page is
-/// [`ErrorCode::InvalidArgument`] (ISO 32000-2:2020, 7.7.3).
+/// [`tree::find`] finds it where one shows wrong or a walk found one wrong, which records a
+/// deviation; past the last page is [`ErrorCode::InvalidArgument`] (ISO 32000-2:2020, 7.7.3).
 pub(crate) fn find(
     store: &Arc<Store>,
     overlay: &Arc<Overlay>,
@@ -959,25 +988,20 @@ pub(crate) fn find(
     // each would be decoded again (7.5.7).
     let bounds = Bounds::lookups();
     let objects = store.objects("Document::page").unchecked().within(&bounds);
-    let found = if overlay.is_changed() {
-        let (changes, rebuilt) = (overlay.changes(), objects.rebuilt());
-        descend(objects, overlay, u64::from(index)).map(|(page, stops)| {
-            // Not where reading recorded a deviation, as reading again records it again.
-            if let Some(kept) = stops
-                && bounds.warned.borrow().is_empty()
-            {
-                overlay.keep_descent(changes, rebuilt, kept);
-            }
-            Page::new(page, store, overlay)
-        })
-    } else {
-        find_stored(objects, (store, overlay), index).map(|(page, kept)| {
-            if let Some((rebuilt, root, descent)) = kept {
-                objects.keep_descent(rebuilt, root, descent);
-            }
-            page
-        })
-    };
+    let found = overlay.wrong(objects.rebuilt()).map_or_else(
+        || by_count(objects, &bounds, (store, overlay), index),
+        |number| {
+            objects
+                .deviation(
+                    "7.7.3.2",
+                    tree::WRONG,
+                    (number != 0).then_some(number),
+                    None,
+                )
+                .and_then(|()| doubted(objects, overlay, u64::from(index)))
+                .map(|page| Page::new(page, store, overlay))
+        },
+    );
     objects.keep_unpacked();
     found
 }
@@ -1003,7 +1027,7 @@ fn fixed(text: &str, scale: usize, width: usize) -> Vec<u8> {
 }
 
 /// The page at `index` through `overlay`, and where the descent stopped in each node, none where
-/// it gave up for a [`tree::Doubt`]; past the last page is [`ErrorCode::InvalidArgument`].
+/// a `Count` showed wrong; past the last page is [`ErrorCode::InvalidArgument`].
 fn descend(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -1011,12 +1035,12 @@ fn descend(
 ) -> Result<(ObjectId, Option<Vec<Stop>>), PdfError> {
     match descend_once(objects, overlay, index)? {
         Reached::Found((page, stops)) => Ok((page, Some(stops))),
-        Reached::Doubt(doubt) => doubted(objects, overlay, index, doubt).map(|page| (page, None)),
+        Reached::Doubt => doubted(objects, overlay, index).map(|page| (page, None)),
     }
 }
 
 /// The page at `index` through `overlay` and where it stopped in each node, by each kid's pages as
-/// [`tree::taken`] takes them; past the last page is [`ErrorCode::InvalidArgument`]. Kids before
+/// [`tree::taken`] takes them. Kids before
 /// where the last lookup kept stopped are not read again while the overlay does not change, as
 /// they give what they gave then. A node the overlay does not hold is read in place, one it holds
 /// an item of `Kids` at a time, and of each kid only `Kids` and `Count` (ISO 32000-2:2020, 7.7.3).
@@ -1079,19 +1103,10 @@ fn descend_once(
                 None => error,
             };
             let Some(kid) = kids.next(objects, overlay).map_err(numbered)? else {
-                if depth == 0 {
-                    return Err(PdfError::new(
-                        ErrorCode::InvalidArgument,
-                        objects.operation(),
-                    ));
-                }
-                return path
-                    .last()
-                    .map(|&short| Reached::Doubt(tree::Doubt::Short(short)))
-                    .ok_or_else(|| objects.malformed());
+                return Ok(Reached::Doubt);
             };
             let Some((branch, pages)) = tree::taken(objects, overlay, kid)? else {
-                return Ok(Reached::Doubt(tree::Doubt::Unusable(kid)));
+                return Ok(Reached::Doubt);
             };
             let stop = Stop {
                 before,
@@ -1118,8 +1133,7 @@ fn descend_once(
     Err(PdfError::new(ErrorCode::LimitExceeded, objects.operation()))
 }
 
-/// [`find`] in the stored document's tree, and what it keeps, none where it gave up for a
-/// [`tree::Doubt`].
+/// [`find`] in the stored document's tree, and what it keeps, none where a `Count` showed wrong.
 fn find_stored(
     objects: Objects<'_>,
     (store, overlay): (&Arc<Store>, &Arc<Overlay>),
@@ -1127,7 +1141,7 @@ fn find_stored(
 ) -> Result<(Page, Option<Kept>), PdfError> {
     match find_stored_once(objects, (store, overlay), index)? {
         Reached::Found((page, kept)) => Ok((page, Some(kept))),
-        Reached::Doubt(doubt) => doubted(objects, overlay, u64::from(index), doubt)
+        Reached::Doubt => doubted(objects, overlay, u64::from(index))
             .map(|page| (Page::new(page, store, overlay), None)),
     }
 }
@@ -1185,15 +1199,7 @@ fn find_stored_once(
             let place = reader.position();
             let kid = match reader.item()? {
                 Token::Reference(kid) => kid,
-                Token::ArrayEnd => {
-                    return match path.last().filter(|_| depth > 1) {
-                        Some(&node) => Ok(Reached::Doubt(tree::Doubt::Short(node))),
-                        None => Err(PdfError::new(
-                            ErrorCode::InvalidArgument,
-                            objects.operation(),
-                        )),
-                    };
-                }
+                Token::ArrayEnd => return Ok(Reached::Doubt),
                 Token::ArrayStart
                 | Token::DictionaryEnd
                 | Token::DictionaryStart
@@ -1214,7 +1220,7 @@ fn find_stored_once(
                 .map_err(numbered)?;
             let pages = if objects.get(child, b"Kids").map_err(numbered)?.is_some() {
                 let Some((_, pages)) = tree::taken(objects, overlay, kid)? else {
-                    return Ok(Reached::Doubt(tree::Doubt::Unusable(kid)));
+                    return Ok(Reached::Doubt);
                 };
                 pages
             } else if left == 0 {
@@ -1241,21 +1247,11 @@ fn find_stored_once(
     }
 }
 
-/// The page at `index` through `overlay` where a lookup by `Count` gave up for `doubt`, found as
-/// [`tree::find`] finds it; past the last page is [`ErrorCode::InvalidArgument`].
-fn doubted(
-    objects: Objects<'_>,
-    overlay: &Overlay,
-    index: u64,
-    doubt: tree::Doubt,
-) -> Result<ObjectId, PdfError> {
-    match tree::find(objects, overlay, index, doubt)? {
-        tree::Walked::Found(page, ..) => Ok(page),
-        tree::Walked::Past(_) => Err(PdfError::new(
-            ErrorCode::InvalidArgument,
-            objects.operation(),
-        )),
-    }
+/// The page at `index` through `overlay` as [`tree::find`] finds it; past the last page is
+/// [`ErrorCode::InvalidArgument`].
+fn doubted(objects: Objects<'_>, overlay: &Overlay, index: u64) -> Result<ObjectId, PdfError> {
+    tree::find(objects, overlay, index)?
+        .ok_or_else(|| PdfError::new(ErrorCode::InvalidArgument, objects.operation()))
 }
 
 /// The page tree root of the stored document, its id where indirect, read in place

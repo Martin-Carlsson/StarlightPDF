@@ -64,6 +64,7 @@ FLAGS = {
     "break_signatures",
     "cancel",
     "closed",
+    "counted",
     "decode",
     "details",
     "filter",
@@ -149,6 +150,7 @@ RENDER = {
     "cancel",
     "closed",
     "color_space",
+    "counted",
     "fit",
     "format",
     "index",
@@ -245,7 +247,9 @@ def reached(document: starlightpdf.Document, path: str) -> Ref:
 
 
 def page(document: starlightpdf.Document, given: dict[str, str]) -> starlightpdf.Page:
-    """Get the page `index=` gives."""
+    """Get the page `index=` gives, with `counted` after counting the pages."""
+    if "counted" in given:
+        _ = document.page_count
     return document.page(index=integer(given["index"]))
 
 
@@ -615,10 +619,10 @@ READS: dict[
         streamed,
     ),
     "image": ({"index", "name", "path", "read"}, {"read"}, read_image),
-    "page": ({"closed", "index"}, {"index"}, read_page),
-    "boundary": ({"box", "closed", "index"}, {"index", "box"}, boundary),
-    "rotation": ({"closed", "index"}, {"index"}, rotation),
-    "page_id": ({"closed", "index"}, {"index"}, page_id),
+    "page": ({"closed", "counted", "index"}, {"index"}, read_page),
+    "boundary": ({"box", "closed", "counted", "index"}, {"index", "box"}, boundary),
+    "rotation": ({"closed", "counted", "index"}, {"index"}, rotation),
+    "page_id": ({"closed", "counted", "index"}, {"index"}, page_id),
     "encryption": ({"closed"}, set(), encryption),
     "warnings": ({"closed", "details", "id"}, set(), warnings),
     "dropped_warnings": ({"closed", "id"}, set(), dropped_warnings),
@@ -1327,7 +1331,8 @@ def matched(image: decode.Image, token: str) -> str:
 def render(kind: str, args: list[str], expected: str) -> str:
     """Render the page as `args` say; its size and the pixels `expected` names.
 
-    With `closed`, the document closes after getting the page.
+    With `counted`, the pages are counted first; with `closed`, the document
+    closes after getting the page.
     """
     path, *options = args
     if "saved" in options:
@@ -1353,6 +1358,8 @@ def render(kind: str, args: list[str], expected: str) -> str:
     document = open_document(source(kind, path), given)
     if "part" in given:
         document = picked(document, given)
+    if "counted" in given:
+        _ = document.page_count
     shown = document.page(index=integer(given.get("index", "0")))
     if "closed" in given:
         document.close()

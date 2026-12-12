@@ -126,3 +126,30 @@ boundary_bytes	tests/corpus/pages/count-inner-over.pdf	by=Pages	count=1	part=1	i
 boundary_file	tests/corpus/pages/count-inner-over.pdf	by=Pages	count=1	part=1	index=0	box=Media	0 0 20 20
 boundary_bytes	tests/corpus/pages/count-inner-over.pdf	by=Pages	count=1	part=2	index=0	box=Media	0 0 30 30
 boundary_file	tests/corpus/pages/count-inner-over.pdf	by=Pages	count=1	part=2	index=0	box=Media	0 0 30 30
+# 7.7.3.2: once counting the pages has shown a wrong Count, page N is the Nth page Kids reach: node 3's Count, 1,
+#   is too small for its pages of 10 and 20 points square
+boundary_bytes	tests/corpus/pages/count-inner-under.pdf	counted	index=0	box=Media	0 0 10 10
+boundary_file	tests/corpus/pages/count-inner-under.pdf	counted	index=0	box=Media	0 0 10 10
+boundary_bytes	tests/corpus/pages/count-inner-under.pdf	counted	index=1	box=Media	0 0 20 20
+boundary_file	tests/corpus/pages/count-inner-under.pdf	counted	index=1	box=Media	0 0 20 20
+boundary_bytes	tests/corpus/pages/count-inner-under.pdf	counted	index=2	box=Media	0 0 30 30
+boundary_file	tests/corpus/pages/count-inner-under.pdf	counted	index=2	box=Media	0 0 30 30
+# 7.7.3.2: Kids running out before index 2 at the root shows a wrong Count, not the end, which strict rejects
+boundary_bytes	tests/corpus/pages/count-inner-under.pdf	index=2	box=Media	0 0 30 30
+boundary_file	tests/corpus/pages/count-inner-under.pdf	index=2	box=Media	0 0 30 30
+boundary_bytes	tests/corpus/pages/count-inner-under.pdf	strict	index=2	box=Media	Malformed object=3
+boundary_file	tests/corpus/pages/count-inner-under.pdf	strict	index=2	box=Media	Malformed object=3
+boundary_bytes	tests/corpus/pages/count-inner-under.pdf	by=Pages	count=1	part=1	index=0	box=Media	0 0 20 20
+boundary_file	tests/corpus/pages/count-inner-under.pdf	by=Pages	count=1	part=1	index=0	box=Media	0 0 20 20
+# 7.7.3.2: node 3 holds one page, of 10 points square, but its Count is 3; node 4 holds pages of 20, 30 and 40
+#   points square, but its Count is 1
+boundary_bytes	tests/corpus/pages/count-siblings-swapped.pdf	counted	index=1	box=Media	0 0 20 20
+boundary_file	tests/corpus/pages/count-siblings-swapped.pdf	counted	index=1	box=Media	0 0 20 20
+boundary_bytes	tests/corpus/pages/count-siblings-swapped.pdf	counted	index=3	box=Media	0 0 40 40
+boundary_file	tests/corpus/pages/count-siblings-swapped.pdf	counted	index=3	box=Media	0 0 40 40
+boundary_bytes	tests/corpus/pages/count-siblings-swapped.pdf	index=1	box=Media	0 0 20 20
+boundary_file	tests/corpus/pages/count-siblings-swapped.pdf	index=1	box=Media	0 0 20 20
+boundary_bytes	tests/corpus/pages/count-siblings-swapped.pdf	strict	index=1	box=Media	Malformed object=3
+boundary_file	tests/corpus/pages/count-siblings-swapped.pdf	strict	index=1	box=Media	Malformed object=3
+boundary_bytes	tests/corpus/pages/count-siblings-swapped.pdf	by=Pages	count=1	part=3	index=0	box=Media	0 0 40 40
+boundary_file	tests/corpus/pages/count-siblings-swapped.pdf	by=Pages	count=1	part=3	index=0	box=Media	0 0 40 40

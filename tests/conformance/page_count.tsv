@@ -123,6 +123,11 @@ page_count_bytes	tests/corpus/pages/count-inner-negative.pdf	3
 page_count_file	tests/corpus/pages/count-inner-negative.pdf	3
 page_count_bytes	tests/corpus/pages/count-inner-negative.pdf	strict	Malformed object=3
 page_count_file	tests/corpus/pages/count-inner-negative.pdf	strict	Malformed object=3
+# 7.7.3.2: four pages, one under node 3, whose Count is 3, and three under node 4, whose Count is 1
+page_count_bytes	tests/corpus/pages/count-siblings-swapped.pdf	4
+page_count_file	tests/corpus/pages/count-siblings-swapped.pdf	4
+page_count_bytes	tests/corpus/pages/count-siblings-swapped.pdf	strict	Malformed object=3
+page_count_file	tests/corpus/pages/count-siblings-swapped.pdf	strict	Malformed object=3
 page_count_bytes	tests/corpus/page-count/prev-loop.pdf	1
 page_count_file	tests/corpus/page-count/prev-loop.pdf	1
 page_count_bytes	tests/corpus/page-count/prev-loop.pdf	strict	Malformed

@@ -1,4 +1,5 @@
-//! Page lookups in hostile page trees read about one walk of the tree (ISO 32000-2:2020, 7.7.3.2).
+//! Page lookups in hostile page trees, and inserts, read about one walk of the tree
+//! (ISO 32000-2:2020, 7.7.3.2).
 
 extern crate alloc;
 
@@ -10,11 +11,24 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use std::io;
 
 use starlightpdf::ErrorCode;
+use starlightpdf::arrange::InsertBlankPageOptions;
 use starlightpdf::document::{Document, OpenOptions, PageOptions};
 use starlightpdf::input::{ReadAt, ReadAtSourceOptions, Source};
 
+/// Kids of each node of the balanced tree.
+const FANOUT: usize = 10;
+
+/// Pages inserted.
+const INSERTS: u32 = 100;
+
+/// Times what counting the pages reads that 100 inserts, or looking up every page, may read.
+const ITERATED: u64 = 3;
+
 /// Kids of the root whose `Count` is too large.
 const LARGE: usize = 2_000;
+
+/// Levels of nodes of the balanced tree.
+const LEVELS: u32 = 3;
 
 /// Kids of the root whose `Count` is negative, each over [`SHARED`].
 const NEGATIVE: usize = 200;
@@ -110,6 +124,49 @@ where
     ))
 }
 
+/// A catalog, then a balanced tree of [`LEVELS`] levels of nodes of [`FANOUT`] kids, level by
+/// level, its `Count`s right; and its pages.
+fn balanced() -> Result<(Vec<String>, usize), Box<dyn Error>> {
+    let mut bodies = vec![String::from("<< /Type /Catalog /Pages 2 0 R >>")];
+    let levels = usize::try_from(LEVELS)?;
+    // Each level's first object number, the pages' last.
+    let mut starts = vec![2_usize];
+    for depth in 0..=LEVELS {
+        let last = *starts.last().ok_or("no level")?;
+        starts.push(last.saturating_add(FANOUT.pow(depth)));
+    }
+    let first = |depth: usize| starts.get(depth).copied().ok_or("no level");
+    for depth in 0..levels {
+        let width = FANOUT.pow(u32::try_from(depth)?);
+        let count = FANOUT.pow(LEVELS.saturating_sub(u32::try_from(depth)?));
+        for at in 0..width {
+            let kids = first(depth.saturating_add(1))?.saturating_add(at.saturating_mul(FANOUT));
+            let parent = match depth.checked_sub(1) {
+                Some(above) => {
+                    format!(
+                        "/Parent {} 0 R ",
+                        first(above)?.saturating_add(at.checked_div(FANOUT).ok_or("no fanout")?)
+                    )
+                }
+                None => String::new(),
+            };
+            bodies.push(format!(
+                "<< /Type /Pages {parent}/Kids [{}] /Count {count} >>",
+                references(kids..kids.saturating_add(FANOUT))?
+            ));
+        }
+    }
+    let pages = FANOUT.pow(LEVELS);
+    let leaves = first(levels.saturating_sub(1))?;
+    for at in 0..pages {
+        bodies.push(format!(
+            "<< /Type /Page /Parent {} 0 R >>",
+            leaves.saturating_add(at.checked_div(FANOUT).ok_or("no fanout")?)
+        ));
+    }
+    Ok((bodies, pages))
+}
+
 /// Looks up the page at `index` of `bytes`: the error code, if any, and whether it read at most
 /// [`WALKS`] times what counting the pages reads, then those bytes.
 fn lookup(bytes: Vec<u8>, index: u32) -> Result<Found, Box<dyn Error>> {
@@ -128,10 +185,8 @@ fn lookup(bytes: Vec<u8>, index: u32) -> Result<Found, Box<dyn Error>> {
     Ok((code, read <= walk.saturating_mul(WALKS), [read, walk]))
 }
 
-/// The last page under a root whose every kid is a node of one page with a `Count` of a million:
-/// a lookup reads about one walk, not one per kid.
-#[test]
-fn counts_too_large_cost_one_walk() -> Result<(), Box<dyn Error>> {
+/// A catalog, then a root whose every kid is a node of one page with a `Count` of a million.
+fn too_large() -> Result<Vec<String>, Box<dyn Error>> {
     let mut bodies = vec![
         String::from("<< /Type /Catalog /Pages 2 0 R >>"),
         format!(
@@ -148,6 +203,14 @@ fn counts_too_large_cost_one_walk() -> Result<(), Box<dyn Error>> {
     for node in 3..LARGE.saturating_add(3) {
         bodies.push(format!("<< /Type /Page /Parent {node} 0 R >>"));
     }
+    Ok(bodies)
+}
+
+/// The last page under a root whose every kid is a node of one page with a `Count` of a million:
+/// a lookup reads about one walk, not one per kid.
+#[test]
+fn counts_too_large_cost_one_walk() -> Result<(), Box<dyn Error>> {
+    let bodies = too_large()?;
     let found = lookup(file(&bodies)?, u32::try_from(LARGE.saturating_sub(1))?)?;
     if (found.0, found.1) == (None, true) {
         Ok(())
@@ -187,5 +250,63 @@ fn shared_negative_counts_cost_one_walk() -> Result<(), Box<dyn Error>> {
         Ok(())
     } else {
         Err(format!("error, bounded reads, bytes read and a count's {found:?}").into())
+    }
+}
+
+/// Every page in turn under a root whose every kid is a node of one page with a `Count` of a
+/// million: about one walk in all, not one per page.
+#[test]
+fn every_page_under_wrong_counts_costs_one_walk() -> Result<(), Box<dyn Error>> {
+    let counting = Arc::new(Counting {
+        bytes: file(&too_large()?)?,
+        read: AtomicU64::new(0),
+    });
+    let (_, walk) = reads(&counting, |document| {
+        document.page_count().err().map(|error| error.code())
+    })?;
+    let (code, read) = reads(&counting, |document| {
+        let mut options = PageOptions::default();
+        for index in 0..u32::try_from(LARGE).ok()? {
+            options.index = index;
+            if let Err(error) = document.page(&options) {
+                return Some(error.code());
+            }
+        }
+        None
+    })?;
+    if code.is_none() && read <= walk.saturating_mul(ITERATED) {
+        Ok(())
+    } else {
+        Err(format!("error {code:?}, bytes read {read} and a count's {walk}").into())
+    }
+}
+
+/// [`INSERTS`] pages inserted in the middle of a balanced tree whose `Count`s are right: about one
+/// walk in all, not one per insert.
+#[test]
+fn inserts_cost_one_walk() -> Result<(), Box<dyn Error>> {
+    let (bodies, pages) = balanced()?;
+    let counting = Arc::new(Counting {
+        bytes: file(&bodies)?,
+        read: AtomicU64::new(0),
+    });
+    let (_, walk) = reads(&counting, |document| {
+        document.page_count().err().map(|error| error.code())
+    })?;
+    let middle = u32::try_from(pages >> 1_u32)?;
+    let (code, read) = reads(&counting, |document| {
+        let mut options = InsertBlankPageOptions::default();
+        options.index = Some(middle);
+        for _ in 0..INSERTS {
+            if let Err(error) = document.insert_blank_page(&options) {
+                return Some(error.code());
+            }
+        }
+        None
+    })?;
+    if code.is_none() && read <= walk.saturating_mul(ITERATED) {
+        Ok(())
+    } else {
+        Err(format!("error {code:?}, bytes read {read} and a count's {walk}").into())
     }
 }

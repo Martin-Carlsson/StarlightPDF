@@ -155,6 +155,10 @@ split_bytes	tests/corpus/pages/count-root-under.pdf	strict	by=Pages	count=1	Malf
 split_file	tests/corpus/pages/count-root-under.pdf	strict	by=Pages	count=1	Malformed object=2
 split_bytes	tests/corpus/pages/count-inner-under.pdf	strict	by=Pages	count=1	Malformed object=3
 split_file	tests/corpus/pages/count-inner-under.pdf	strict	by=Pages	count=1	Malformed object=3
+split_bytes	tests/corpus/pages/count-siblings-swapped.pdf	by=Pages	count=1	1 1 1 1
+split_file	tests/corpus/pages/count-siblings-swapped.pdf	by=Pages	count=1	1 1 1 1
+split_bytes	tests/corpus/pages/count-siblings-swapped.pdf	strict	by=Pages	count=1	Malformed object=3
+split_file	tests/corpus/pages/count-siblings-swapped.pdf	strict	by=Pages	count=1	Malformed object=3
 # ISO 32000-2:2020, 8.11.4, 14.3.3, 14.11.5: a later part carries the Info dictionary, the output profile and the hidden layer's default OFF
 info_bytes	tests/corpus/split/info-intents-layers.pdf	by=Pages	count=1	part=1	key=title	Carried title
 info_file	tests/corpus/split/info-intents-layers.pdf	by=Pages	count=1	part=1	key=title	Carried title

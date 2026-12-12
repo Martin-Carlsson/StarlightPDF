@@ -1000,14 +1000,22 @@ impl Document {
             return Err(objects.malformed());
         };
         let node = overlay.resolve(objects, top)?;
+        let rebuilt = objects.rebuilt();
+        // The pages, where a walk found every Count right, which this insert keeps so (7.7.3.2).
+        let right = || {
+            overlay
+                .counted(rebuilt)
+                .filter(|_| overlay.wrong(rebuilt).is_none())
+        };
+        let counted = right();
         let (mut path, position) = if let Some(at) = options.index {
-            place(objects, overlay, (top, node), u64::from(at))?.ok_or_else(invalid)?
+            place(objects, overlay, (top, node), (u64::from(at), counted))?.ok_or_else(invalid)?
         } else {
             last(objects, overlay, vec![(top, node)])?
         };
         // Counted before the changes, which would count them again. Appending reads no page: a
-        // Count is taken where a whole number (7.7.3.2).
-        let totals = if options.index.is_some() {
+        // Count is taken where a whole number, as where a walk found every Count right (7.7.3.2).
+        let totals = if options.index.is_some() && counted.is_none() {
             let ids: Vec<ObjectId> = path.iter().map(|entry| entry.0).collect();
             page::tree::path_pages(objects, overlay, &ids)?
         } else {
@@ -1017,6 +1025,7 @@ impl Document {
             }
             found
         };
+        let pages = right();
         let parent = path.last().ok_or_else(|| objects.malformed())?.0;
         let media = Object::Array(vec![
             Object::Integer(0),
@@ -1059,6 +1068,9 @@ impl Document {
                 .ok_or_else(|| objects.malformed())?;
             changed.set(b"Count", Some(Object::Integer(total)));
             overlay.set(id, changed);
+        }
+        if let Some(found) = pages {
+            overlay.keep_count((overlay.changes(), rebuilt), found.saturating_add(1));
         }
         Ok(Page::new(page, &self.store, &self.overlay))
     }
@@ -2089,20 +2101,30 @@ impl Parts {
 }
 
 /// The page tree nodes from `top` down to the one a page inserted before the page at `index`, or
-/// after the last, goes into, and its place among that node's kids, found by walking `Kids`; none
+/// after the last, goes into, and its place among that node's kids, found by each kid's `Count`
+/// where a walk found the `counted` pages and every `Count` right, else by walking `Kids`; none
 /// past the last (ISO 32000-2:2020, 7.7.3.2).
 fn place(
     objects: Objects<'_>,
     overlay: &Overlay,
     top: (ObjectId, Object),
-    index: u64,
+    (index, counted): (u64, Option<u64>),
 ) -> Result<Option<Placed>, PdfError> {
-    let (ids, position) = match page::tree::walked(objects, overlay, index)? {
-        page::tree::Walked::Found(_, ids, position) => (ids, position),
-        page::tree::Walked::Past(pages) if pages == index => {
-            return last(objects, overlay, vec![top]).map(Some);
-        }
-        page::tree::Walked::Past(_) => return Ok(None),
+    let found = match counted {
+        Some(pages) if index == pages => None,
+        Some(pages) if index > pages => return Ok(None),
+        Some(_) => Some(
+            page::tree::placed(objects, overlay, top.0, index)?
+                .ok_or_else(|| objects.malformed())?,
+        ),
+        None => match page::tree::walked(objects, overlay, index)? {
+            page::tree::Walked::Found(cursor) => Some((cursor.path(), cursor.position())),
+            page::tree::Walked::Past(pages) if pages == index => None,
+            page::tree::Walked::Past(_) => return Ok(None),
+        },
+    };
+    let Some((ids, position)) = found else {
+        return last(objects, overlay, vec![top]).map(Some);
     };
     if ids.first() != Some(&top.0) {
         return Err(objects.malformed());
