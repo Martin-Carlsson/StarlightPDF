@@ -22,19 +22,19 @@ pub(crate) const BAND: u64 = 0x50_0000;
 /// The most rows of a band.
 pub(crate) const BAND_ROWS: u64 = 1024;
 
+/// The most lengths of a dash array, which each saved state may keep its own of.
+pub(crate) const DASHES: usize = 64;
+
+/// The deviation of a content or `CMap` string or name longer than [`OPERANDS_HELD`].
+pub(crate) const LONG: &str = "a string or name is longer than this implementation keeps";
+
 /// How deep content nests. A form counts one; a tile, a soft mask and a Type 3 glyph two and a
 /// pattern's soft mask three, by the stack they take, measured to fit WebAssembly's 1 MiB and
 /// Python's 512 KiB threads.
 pub(crate) const NESTING: u8 = 32;
 
-/// The most lengths of a dash array, which each saved state may keep its own of.
-pub(crate) const DASHES: usize = 64;
-
 /// Work of nested content opened or a tile replayed.
 pub(crate) const NESTING_WORK: u64 = 1024;
-
-/// The deviation of a content or `CMap` string or name longer than [`OPERANDS_HELD`].
-pub(crate) const LONG: &str = "a string or name is longer than this implementation keeps";
 
 /// The most operands before an operator.
 pub(crate) const OPERANDS: usize = 64;
@@ -44,6 +44,9 @@ pub(crate) const OPERANDS_HELD: usize = 0x10_0000;
 
 /// Work of an operator.
 pub(crate) const OPERATOR_WORK: u64 = 64;
+
+/// Work of each pixel output: cleared, laid over white and encoded.
+pub(crate) const OUTPUT_WORK: u64 = 4;
 
 /// Work of an object resolved.
 pub(crate) const RESOLVE_WORK: u64 = 1024;
@@ -56,6 +59,9 @@ pub(crate) const STREAM: u64 = 0x1_0000;
 
 /// The bytes the cache of streams holds.
 pub(crate) const STREAMS: usize = 0x8_0000;
+
+/// Work of a warning: looking it up among those recorded.
+const WARN_WORK: u64 = 8;
 
 /// Work a render gets whatever its size.
 const WORK_BASE: u64 = 0x100_0000;
@@ -72,32 +78,8 @@ const WORK_PIXEL: u64 = 80;
 /// The most pixels that add work, so that a page's size does not lift the ceiling.
 const WORK_PIXELS: u64 = 25_000_000;
 
-/// Work of each pixel output: cleared, laid over white and encoded.
-pub(crate) const OUTPUT_WORK: u64 = 4;
-
 /// Work between two checks of progress and staleness.
 pub(crate) const WORK_STEP: u64 = 0x100_0000;
-
-/// Work of a warning: looking it up among those recorded.
-const WARN_WORK: u64 = 8;
-
-/// Progress and staleness, checked as work is taken.
-pub(crate) struct Pace<'doc> {
-    /// The work left at which progress and staleness are next checked.
-    pub checkpoint: Cell<u64>,
-    /// The rows finished.
-    pub done: Cell<u64>,
-    /// The image's rows, once known.
-    pub height: Cell<u64>,
-    /// The operation that reads, which errors name.
-    pub operation: &'static str,
-    /// The document as it was when the render began.
-    pub overlay: Reading,
-    /// The caller's callback.
-    pub progress: Option<&'doc dyn Progress>,
-    /// The work left.
-    pub work: &'doc Cell<u64>,
-}
 
 /// What one render shares.
 pub(crate) struct Job<'doc> {
@@ -129,55 +111,6 @@ pub(crate) struct Job<'doc> {
     pub usage: RenderUsage,
     /// The work left, which the reads and decoding of objects and streams take from too.
     pub work: &'doc Cell<u64>,
-}
-
-impl<'run> Pace<'run> {
-    /// Reports when the work left passed the checkpoint.
-    pub(crate) fn check(&self) -> Result<(), PdfError> {
-        let left = self.work.get();
-        if left < self.checkpoint.get() {
-            self.checkpoint.set(left.saturating_sub(WORK_STEP));
-            self.report()?;
-        }
-        Ok(())
-    }
-
-    /// The pace of `operation` reading `overlay`'s objects doing at most `work` in `bounds`, told
-    /// to `progress`.
-    pub(crate) fn new(
-        bounds: &'run Bounds,
-        overlay: &Arc<Overlay>,
-        progress: Option<&'run dyn Progress>,
-        (work, operation): (u64, &'static str),
-    ) -> Self {
-        bounds.work.set(work);
-        Self {
-            checkpoint: Cell::new(work.saturating_sub(WORK_STEP)),
-            done: Cell::new(0),
-            height: Cell::new(0),
-            operation,
-            overlay: Reading::new(overlay),
-            progress,
-            work: &bounds.work,
-        }
-    }
-
-    /// Reports the rows finished, then checks that the document is unchanged.
-    pub(crate) fn report(&self) -> Result<(), PdfError> {
-        // A total of 0 while the image's rows are not yet known.
-        if let Some(callback) = self.progress
-            && !callback.update(self.done.get(), self.height.get())
-        {
-            return Err(PdfError::new(ErrorCode::Cancelled, self.operation));
-        }
-        self.overlay.fresh(self.operation)
-    }
-}
-
-impl Pacing for Pace<'_> {
-    fn pace(&self) -> Result<(), PdfError> {
-        self.check()
-    }
 }
 
 impl Job<'_> {
@@ -313,16 +246,71 @@ impl Job<'_> {
     }
 }
 
-/// The work of a render of `pixels` reading `objects`, under their decoded limit.
-pub(crate) fn work_limit(objects: Objects<'_>, pixels: u64) -> u64 {
-    let decoded = objects.decoded_limit();
-    allowed(
-        objects,
-        WORK_BASE
-            .saturating_add(decoded.saturating_mul(WORK_FACTOR))
-            .min(WORK_MOST)
-            .saturating_add(pixels.min(WORK_PIXELS).saturating_mul(WORK_PIXEL)),
-    )
+/// Progress and staleness, checked as work is taken.
+pub(crate) struct Pace<'doc> {
+    /// The work left at which progress and staleness are next checked.
+    pub checkpoint: Cell<u64>,
+    /// The rows finished.
+    pub done: Cell<u64>,
+    /// The image's rows, once known.
+    pub height: Cell<u64>,
+    /// The operation that reads, which errors name.
+    pub operation: &'static str,
+    /// The document as it was when the render began.
+    pub overlay: Reading,
+    /// The caller's callback.
+    pub progress: Option<&'doc dyn Progress>,
+    /// The work left.
+    pub work: &'doc Cell<u64>,
+}
+
+impl<'run> Pace<'run> {
+    /// Reports when the work left passed the checkpoint.
+    pub(crate) fn check(&self) -> Result<(), PdfError> {
+        let left = self.work.get();
+        if left < self.checkpoint.get() {
+            self.checkpoint.set(left.saturating_sub(WORK_STEP));
+            self.report()?;
+        }
+        Ok(())
+    }
+
+    /// The pace of `operation` reading `overlay`'s objects doing at most `work` in `bounds`, told
+    /// to `progress`.
+    pub(crate) fn new(
+        bounds: &'run Bounds,
+        overlay: &Arc<Overlay>,
+        progress: Option<&'run dyn Progress>,
+        (work, operation): (u64, &'static str),
+    ) -> Self {
+        bounds.work.set(work);
+        Self {
+            checkpoint: Cell::new(work.saturating_sub(WORK_STEP)),
+            done: Cell::new(0),
+            height: Cell::new(0),
+            operation,
+            overlay: Reading::new(overlay),
+            progress,
+            work: &bounds.work,
+        }
+    }
+
+    /// Reports the rows finished, then checks that the document is unchanged.
+    pub(crate) fn report(&self) -> Result<(), PdfError> {
+        // A total of 0 while the image's rows are not yet known.
+        if let Some(callback) = self.progress
+            && !callback.update(self.done.get(), self.height.get())
+        {
+            return Err(PdfError::new(ErrorCode::Cancelled, self.operation));
+        }
+        self.overlay.fresh(self.operation)
+    }
+}
+
+impl Pacing for Pace<'_> {
+    fn pace(&self) -> Result<(), PdfError> {
+        self.check()
+    }
 }
 
 /// `work`, at most what the policy `objects` were opened with allows an operation.
@@ -336,4 +324,16 @@ pub(crate) fn allowed(objects: Objects<'_>, work: u64) -> u64 {
 pub(crate) const fn allowed(objects: Objects<'_>, work: u64) -> u64 {
     let _: Objects<'_> = objects;
     work
+}
+
+/// The work of a render of `pixels` reading `objects`, under their decoded limit.
+pub(crate) fn work_limit(objects: Objects<'_>, pixels: u64) -> u64 {
+    let decoded = objects.decoded_limit();
+    allowed(
+        objects,
+        WORK_BASE
+            .saturating_add(decoded.saturating_mul(WORK_FACTOR))
+            .min(WORK_MOST)
+            .saturating_add(pixels.min(WORK_PIXELS).saturating_mul(WORK_PIXEL)),
+    )
 }

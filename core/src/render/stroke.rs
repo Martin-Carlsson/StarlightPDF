@@ -20,11 +20,11 @@ const ARC_WORK: u64 = 4;
 /// Work of a dash.
 const DASH_WORK: u64 = 80;
 
-/// How often an arc of at most a quarter circle is halved.
-const HALVINGS: u8 = 8;
-
 /// Half a pixel, the least radius of the pen.
 const HALF: Fixed = Fixed::from_bits(1 << 31_u32);
+
+/// How often an arc of at most a quarter circle is halved.
+const HALVINGS: u8 = 8;
 
 /// One.
 const ONE: Fixed = Fixed::from_i64(1);
@@ -41,28 +41,6 @@ const TRIM: Fixed = Fixed::from_i64(4);
 /// Two.
 const TWO: Fixed = Fixed::from_i64(2);
 
-/// A line's ends (8.4.3.3).
-#[derive(Clone, Copy)]
-pub(crate) enum Cap {
-    /// Squared off at the end.
-    Butt,
-    /// A half circle.
-    Round,
-    /// Half the width beyond the end.
-    Square,
-}
-
-/// A path's corners (8.4.3.4).
-#[derive(Clone, Copy)]
-pub(crate) enum Join {
-    /// Cut off.
-    Bevel,
-    /// The edges extended.
-    Miter,
-    /// An arc.
-    Round,
-}
-
 /// How two pieces meet.
 #[derive(Clone, Copy)]
 struct Bend {
@@ -74,6 +52,17 @@ struct Bend {
     meeting: Option<Point>,
     /// The cosine of the angle turned, and one.
     spread: Fixed,
+}
+
+/// A line's ends (8.4.3.3).
+#[derive(Clone, Copy)]
+pub(crate) enum Cap {
+    /// Squared off at the end.
+    Butt,
+    /// A half circle.
+    Round,
+    /// Half the width beyond the end.
+    Square,
 }
 
 /// One outline being drawn: a subpath, or a dash of it.
@@ -104,105 +93,6 @@ struct Dashes {
     inverse: Matrix,
     /// The length that repeats.
     period: i128,
-}
-
-/// A contour's first piece, kept until it is known what it starts with.
-#[derive(Clone, Copy)]
-struct Head {
-    /// Where it starts.
-    at: Point,
-    /// Where both its sides end.
-    ends: [Point; 2],
-    /// The piece.
-    segment: Segment,
-}
-
-/// A stroke's pen.
-pub(crate) struct Pen {
-    /// The map from pixels to radii.
-    back: Matrix,
-    /// The ends.
-    cap: Cap,
-    /// The dashes; none: solid.
-    dashes: Option<Dashes>,
-    /// The map from radii to pixels.
-    forward: Matrix,
-    /// The corners.
-    join: Join,
-    /// The square of the miter limit.
-    miter: Fixed,
-    /// The longest radius, in pixels.
-    radius: Fixed,
-    /// How far beyond its points a stroke reaches, in pixels.
-    spill: Fixed,
-}
-
-/// A place in the dashes.
-#[derive(Clone, Copy, Default)]
-struct Phase {
-    /// The entry; an even one paints.
-    index: usize,
-    /// What is left of it.
-    left: i128,
-}
-
-/// A point of the pen's circle.
-#[derive(Clone, Copy)]
-struct Rim {
-    /// In pixels.
-    place: Point,
-    /// In radii from the centre.
-    radial: Point,
-}
-
-/// A straight piece.
-#[derive(Clone, Copy)]
-struct Segment {
-    /// Its direction, one radius long.
-    direction: Point,
-    /// Its length, in radii.
-    length: Fixed,
-    /// The radius to its side, in pixels.
-    normal: Point,
-}
-
-/// Turns segments into the edges of their stroke.
-pub(crate) struct Stroker {
-    /// The outline being drawn.
-    contour: Option<Contour>,
-    /// What is covered.
-    cover: Coverage,
-    /// The current point.
-    current: Point,
-    /// The subpath has more than its first point.
-    drawn: bool,
-    /// The first dash, which closing joins to.
-    leading: Option<Head>,
-    /// The subpath has length.
-    lengthy: bool,
-    /// The pen.
-    pen: Pen,
-    /// Where the subpath is in the dashes.
-    phase: Phase,
-    /// Where the subpath started.
-    start: Point,
-}
-
-/// How lines are stroked, in user space.
-#[derive(Clone)]
-pub(crate) struct Style {
-    /// The ends.
-    pub cap: Cap,
-    /// Dashes and gaps; none: solid.
-    pub dash: Rc<[Fixed]>,
-    /// The corners.
-    pub join: Join,
-    /// The miter limit.
-    pub miter: Fixed,
-    /// Where in the dashes a line starts.
-    pub phase: Fixed,
-    /// The width.
-    pub width: Fixed,
 }
 
 impl Dashes {
@@ -271,6 +161,48 @@ impl Dashes {
     }
 }
 
+/// A contour's first piece, kept until it is known what it starts with.
+#[derive(Clone, Copy)]
+struct Head {
+    /// Where it starts.
+    at: Point,
+    /// Where both its sides end.
+    ends: [Point; 2],
+    /// The piece.
+    segment: Segment,
+}
+
+/// A path's corners (8.4.3.4).
+#[derive(Clone, Copy)]
+pub(crate) enum Join {
+    /// Cut off.
+    Bevel,
+    /// The edges extended.
+    Miter,
+    /// An arc.
+    Round,
+}
+
+/// A stroke's pen.
+pub(crate) struct Pen {
+    /// The map from pixels to radii.
+    back: Matrix,
+    /// The ends.
+    cap: Cap,
+    /// The dashes; none: solid.
+    dashes: Option<Dashes>,
+    /// The map from radii to pixels.
+    forward: Matrix,
+    /// The corners.
+    join: Join,
+    /// The square of the miter limit.
+    miter: Fixed,
+    /// The longest radius, in pixels.
+    radius: Fixed,
+    /// How far beyond its points a stroke reaches, in pixels.
+    spill: Fixed,
+}
+
 impl Pen {
     /// The margin outside which a piece without a join covers nothing.
     fn margin(&self) -> Fixed {
@@ -331,6 +263,57 @@ impl Pen {
     pub(crate) const fn spill(&self) -> Fixed {
         self.spill
     }
+}
+
+/// A place in the dashes.
+#[derive(Clone, Copy, Default)]
+struct Phase {
+    /// The entry; an even one paints.
+    index: usize,
+    /// What is left of it.
+    left: i128,
+}
+
+/// A point of the pen's circle.
+#[derive(Clone, Copy)]
+struct Rim {
+    /// In pixels.
+    place: Point,
+    /// In radii from the centre.
+    radial: Point,
+}
+
+/// A straight piece.
+#[derive(Clone, Copy)]
+struct Segment {
+    /// Its direction, one radius long.
+    direction: Point,
+    /// Its length, in radii.
+    length: Fixed,
+    /// The radius to its side, in pixels.
+    normal: Point,
+}
+
+/// Turns segments into the edges of their stroke.
+pub(crate) struct Stroker {
+    /// The outline being drawn.
+    contour: Option<Contour>,
+    /// What is covered.
+    cover: Coverage,
+    /// The current point.
+    current: Point,
+    /// The subpath has more than its first point.
+    drawn: bool,
+    /// The first dash, which closing joins to.
+    leading: Option<Head>,
+    /// The subpath has length.
+    lengthy: bool,
+    /// The pen.
+    pen: Pen,
+    /// Where the subpath is in the dashes.
+    phase: Phase,
+    /// Where the subpath started.
+    start: Point,
 }
 
 impl Stroker {
@@ -908,6 +891,23 @@ impl Stroker {
     }
 }
 
+/// How lines are stroked, in user space.
+#[derive(Clone)]
+pub(crate) struct Style {
+    /// The ends.
+    pub cap: Cap,
+    /// Dashes and gaps; none: solid.
+    pub dash: Rc<[Fixed]>,
+    /// The corners.
+    pub join: Join,
+    /// The miter limit.
+    pub miter: Fixed,
+    /// Where in the dashes a line starts.
+    pub phase: Fixed,
+    /// The width.
+    pub width: Fixed,
+}
+
 /// The point `done` of `length` along the line between `ends`.
 fn along(ends: [Point; 2], done: i128, length: i128) -> Point {
     let [from, to] = ends;
@@ -935,6 +935,15 @@ const fn between(from: Point, to: Point) -> Point {
 /// How far `one` goes along `two`.
 fn dot(one: Point, two: Point) -> Fixed {
     one.across.times(two.across).plus(one.down.times(two.down))
+}
+
+/// Whether the dashes of `style` are invalid: some below 0, or none above (8.4.3.6).
+pub(crate) fn invalid(style: &Style) -> bool {
+    let entries = &style.dash;
+    let total = entries.iter().fold(0_i128, |sum, entry| {
+        sum.saturating_add(i128::from(entry.bits()))
+    });
+    !entries.is_empty() && (total <= 0 || entries.iter().any(|entry| *entry < Fixed::default()))
 }
 
 /// `point` moved by `vector`.
@@ -1006,13 +1015,4 @@ fn widened(terms: [Fixed; 6]) -> Option<(Matrix, Fixed)> {
         none,
     ];
     Some((Matrix { terms: widest }, longest))
-}
-
-/// Whether the dashes of `style` are invalid: some below 0, or none above (8.4.3.6).
-pub(crate) fn invalid(style: &Style) -> bool {
-    let entries = &style.dash;
-    let total = entries.iter().fold(0_i128, |sum, entry| {
-        sum.saturating_add(i128::from(entry.bits()))
-    });
-    !entries.is_empty() && (total <= 0 || entries.iter().any(|entry| *entry < Fixed::default()))
 }

@@ -35,13 +35,6 @@ where
     Ok(())
 }
 
-/// An empty list with room for exactly `count`.
-pub(crate) fn room<T>(count: usize, operation: &'static str) -> Result<Vec<T>, PdfError> {
-    let mut values = Vec::new();
-    reserve(&mut values, count, operation)?;
-    Ok(values)
-}
-
 /// Makes room for exactly `extra` more in `values`.
 pub(crate) fn reserve<T>(
     values: &mut Vec<T>,
@@ -51,4 +44,11 @@ pub(crate) fn reserve<T>(
     values
         .try_reserve_exact(extra)
         .map_err(|_error| PdfError::new(ErrorCode::BudgetExceeded, operation))
+}
+
+/// An empty list with room for exactly `count`.
+pub(crate) fn room<T>(count: usize, operation: &'static str) -> Result<Vec<T>, PdfError> {
+    let mut values = Vec::new();
+    reserve(&mut values, count, operation)?;
+    Ok(values)
 }

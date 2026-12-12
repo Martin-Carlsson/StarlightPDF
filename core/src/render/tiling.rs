@@ -27,15 +27,15 @@ const CELL_SIZE: u64 = 256;
 /// What a period may be longer than whole pixels and still take no more: a sixteenth.
 const EXCESS: i64 = 0x1000_0000;
 
-/// What a tile must reach into an area to paint there: 1/512 pixel.
-const SLIVER: Fixed = Fixed::from_bits(0x80_0000);
+/// The most numbers of tiles held.
+const NUMBERS: usize = 4096;
 
 /// The widest cell drawn once, which keeps its planes narrow; drawn some rows at a time, it may be
 /// of any height its bytes allow.
 const SIDE: i64 = 4096;
 
-/// The most numbers of tiles held.
-const NUMBERS: usize = 4096;
+/// What a tile must reach into an area to paint there: 1/512 pixel.
+const SLIVER: Fixed = Fixed::from_bits(0x80_0000);
 
 /// The most tiles one paint draws.
 const TILES: i128 = 0x1_0000;
@@ -53,25 +53,6 @@ struct Cell {
     width: i32,
 }
 
-/// What a cell's pixels depend on.
-#[derive(Clone, Eq, Ord, PartialEq, PartialOrd)]
-struct Key {
-    /// The colour of an uncoloured one.
-    color: Option<[u16; 3]>,
-    /// Rows.
-    height: i32,
-    /// How many tilings enclose it, which decides how those within it are drawn.
-    level: u32,
-    /// The map onto the cell.
-    matrix: [Fixed; 6],
-    /// The stream's object number.
-    number: u32,
-    /// The number of the stream whose state it begins with.
-    serial: u64,
-    /// Columns.
-    width: i32,
-}
-
 /// The grid of a period that is drawn once.
 struct Grid {
     /// Rows.
@@ -82,50 +63,6 @@ struct Grid {
     matrix: Matrix,
     /// Columns.
     width: i32,
-}
-
-/// A tiling pattern as read.
-struct Pattern {
-    /// Its box, the low corner first.
-    bounds: [Fixed; 4],
-    /// The colour of an uncoloured one.
-    color: Option<[u16; 3]>,
-    /// The map from its space to pixels.
-    matrix: Matrix,
-    /// How the stream that selected it began.
-    parent: Rc<Parent>,
-    /// Its resources; none: the painter's.
-    resources: Option<Resolved>,
-    /// The steps, above 0.
-    steps: [Fixed; 2],
-    /// The stream.
-    stream: Resolved,
-}
-
-/// What a tile begins with: its parent's number, its stream's and its colour.
-type Origin = (u64, u32, Option<[u16; 3]>);
-
-/// A cell repeated.
-struct Repeated {
-    /// The cell.
-    cell: Rc<Cell>,
-    /// The map from pixels onto it.
-    lookup: Matrix,
-}
-
-/// The tile cells held.
-#[derive(Default)]
-pub(crate) struct Tiles {
-    /// The cells.
-    cells: BTreeMap<Key, Rc<Cell>>,
-    /// Bytes they take.
-    held: u64,
-    /// How many tilings are being drawn, one within the other.
-    level: u32,
-    /// The numbers of the tiles, which begin alike wherever they are.
-    numbers: BTreeMap<Origin, u64>,
-    /// Bytes of the cells being drawn.
-    pending: u64,
 }
 
 impl Grid {
@@ -205,6 +142,54 @@ impl Grid {
     }
 }
 
+/// What a cell's pixels depend on.
+#[derive(Clone, Eq, Ord, PartialEq, PartialOrd)]
+struct Key {
+    /// The colour of an uncoloured one.
+    color: Option<[u16; 3]>,
+    /// Rows.
+    height: i32,
+    /// How many tilings enclose it, which decides how those within it are drawn.
+    level: u32,
+    /// The map onto the cell.
+    matrix: [Fixed; 6],
+    /// The stream's object number.
+    number: u32,
+    /// The number of the stream whose state it begins with.
+    serial: u64,
+    /// Columns.
+    width: i32,
+}
+
+/// What a tile begins with: its parent's number, its stream's and its colour.
+type Origin = (u64, u32, Option<[u16; 3]>);
+
+/// A tiling pattern as read.
+struct Pattern {
+    /// Its box, the low corner first.
+    bounds: [Fixed; 4],
+    /// The colour of an uncoloured one.
+    color: Option<[u16; 3]>,
+    /// The map from its space to pixels.
+    matrix: Matrix,
+    /// How the stream that selected it began.
+    parent: Rc<Parent>,
+    /// Its resources; none: the painter's.
+    resources: Option<Resolved>,
+    /// The steps, above 0.
+    steps: [Fixed; 2],
+    /// The stream.
+    stream: Resolved,
+}
+
+/// A cell repeated.
+struct Repeated {
+    /// The cell.
+    cell: Rc<Cell>,
+    /// The map from pixels onto it.
+    lookup: Matrix,
+}
+
 impl Paint for Repeated {
     fn row(
         &mut self,
@@ -243,6 +228,21 @@ impl Paint for Repeated {
         }
         Ok(())
     }
+}
+
+/// The tile cells held.
+#[derive(Default)]
+pub(crate) struct Tiles {
+    /// The cells.
+    cells: BTreeMap<Key, Rc<Cell>>,
+    /// Bytes they take.
+    held: u64,
+    /// How many tilings are being drawn, one within the other.
+    level: u32,
+    /// The numbers of the tiles, which begin alike wherever they are.
+    numbers: BTreeMap<Origin, u64>,
+    /// Bytes of the cells being drawn.
+    pending: u64,
 }
 
 impl Tiles {
@@ -389,6 +389,47 @@ fn numbered(caches: &mut Caches<'_>, pattern: &Pattern) -> Option<u64> {
     Some(made)
 }
 
+/// Draws the cell on `grid` in parts of `rows` rows, into `pixels`.
+fn parted(
+    run: &mut Run<'_, '_>,
+    pattern: &Pattern,
+    grid: &Grid,
+    rows: i32,
+    pixels: &mut Vec<[u16; 4]>,
+) -> Result<(), PdfError> {
+    let job = run.job;
+    let mut top = 0_i32;
+    while top < grid.height {
+        let bottom = top.saturating_add(rows).min(grid.height);
+        let area = Area {
+            bottom,
+            left: 0,
+            right: grid.width,
+            top,
+        };
+        let cell = Area {
+            bottom: grid.height,
+            left: 0,
+            right: grid.width,
+            top: 0,
+        };
+        let mut surface = Surface::new(job, area, None)?.spanning(cell);
+        replayed(
+            run,
+            Some(&mut surface),
+            (pattern, grid.matrix),
+            (area, cell),
+        )?;
+        if !job.planes.measuring() {
+            for row in top..bottom {
+                pixels.extend_from_slice(surface.pixels(row));
+            }
+        }
+        top = bottom;
+    }
+    Ok(())
+}
+
 /// Paints `shape` with the tiling pattern `pattern`, uncoloured in `color`.
 pub(crate) fn pattern(
     run: &mut Run<'_, '_>,
@@ -532,47 +573,6 @@ fn replayed(
             column = column.saturating_add(1);
         }
         line = line.saturating_add(1);
-    }
-    Ok(())
-}
-
-/// Draws the cell on `grid` in parts of `rows` rows, into `pixels`.
-fn parted(
-    run: &mut Run<'_, '_>,
-    pattern: &Pattern,
-    grid: &Grid,
-    rows: i32,
-    pixels: &mut Vec<[u16; 4]>,
-) -> Result<(), PdfError> {
-    let job = run.job;
-    let mut top = 0_i32;
-    while top < grid.height {
-        let bottom = top.saturating_add(rows).min(grid.height);
-        let area = Area {
-            bottom,
-            left: 0,
-            right: grid.width,
-            top,
-        };
-        let cell = Area {
-            bottom: grid.height,
-            left: 0,
-            right: grid.width,
-            top: 0,
-        };
-        let mut surface = Surface::new(job, area, None)?.spanning(cell);
-        replayed(
-            run,
-            Some(&mut surface),
-            (pattern, grid.matrix),
-            (area, cell),
-        )?;
-        if !job.planes.measuring() {
-            for row in top..bottom {
-                pixels.extend_from_slice(surface.pixels(row));
-            }
-        }
-        top = bottom;
     }
     Ok(())
 }

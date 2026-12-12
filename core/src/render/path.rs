@@ -25,75 +25,11 @@ const KEEP_WORK: u64 = 6;
 /// The most pieces of a curve.
 const PIECES: i64 = 256;
 
-/// A segment.
-#[derive(Clone, Copy)]
-pub(crate) enum Event {
-    /// The line back to the subpath's start.
-    Close,
-    /// A cubic Bezier curve.
-    Curve([Point; 3]),
-    /// A line.
-    Line(Point),
-    /// The start of a subpath.
-    Move(Point),
-}
-
-/// A segment, held apart from its points.
-#[derive(Clone, Copy)]
-enum Verb {
-    /// The line back to the subpath's start.
-    Close,
-    /// A curve of three points.
-    Curve,
-    /// A line.
-    Line,
-    /// The start of a subpath.
-    Move,
-}
-
 /// A cubic Bezier curve.
 #[derive(Clone, Copy)]
 pub(crate) struct Curve {
     /// Its four points.
     points: [Point; 4],
-}
-
-/// The edges that fill a path.
-struct Filler {
-    /// What they cover.
-    cover: Coverage,
-    /// The current point.
-    current: Point,
-    /// Where the subpath started.
-    start: Point,
-}
-
-/// A path.
-pub(crate) struct Path {
-    /// Where it may paint.
-    area: Area,
-    /// Its dashes are invalid, warned of only once it is stroked.
-    bad_dash: bool,
-    /// Left, top, right and bottom of its points.
-    extent: Option<[Fixed; 4]>,
-    /// A subpath is begun and not closed.
-    open: bool,
-    /// The map and style current at its first point.
-    pen: (Matrix, Style),
-    /// The points held.
-    points: Vec<Point>,
-    /// Past what is held: what its segments cover.
-    streamed: Option<RefCell<Streamed>>,
-    /// The segments held.
-    verbs: Vec<Verb>,
-}
-
-/// A path too long to hold, filled and stroked as it arrives.
-struct Streamed {
-    /// Filled.
-    fill: Filler,
-    /// Stroked.
-    stroke: Stroker,
 }
 
 impl Curve {
@@ -165,6 +101,29 @@ impl Curve {
     }
 }
 
+/// A segment.
+#[derive(Clone, Copy)]
+pub(crate) enum Event {
+    /// The line back to the subpath's start.
+    Close,
+    /// A cubic Bezier curve.
+    Curve([Point; 3]),
+    /// A line.
+    Line(Point),
+    /// The start of a subpath.
+    Move(Point),
+}
+
+/// The edges that fill a path.
+struct Filler {
+    /// What they cover.
+    cover: Coverage,
+    /// The current point.
+    current: Point,
+    /// Where the subpath started.
+    start: Point,
+}
+
 impl Filler {
     /// Closes the subpath, as filling does (8.5.3.1).
     fn end(&mut self, job: &Job<'_>) -> Result<(), PdfError> {
@@ -213,6 +172,26 @@ impl Filler {
             start: Point::default(),
         })
     }
+}
+
+/// A path.
+pub(crate) struct Path {
+    /// Where it may paint.
+    area: Area,
+    /// Its dashes are invalid, warned of only once it is stroked.
+    bad_dash: bool,
+    /// Left, top, right and bottom of its points.
+    extent: Option<[Fixed; 4]>,
+    /// A subpath is begun and not closed.
+    open: bool,
+    /// The map and style current at its first point.
+    pen: (Matrix, Style),
+    /// The points held.
+    points: Vec<Point>,
+    /// Past what is held: what its segments cover.
+    streamed: Option<RefCell<Streamed>>,
+    /// The segments held.
+    verbs: Vec<Verb>,
 }
 
 impl Path {
@@ -417,6 +396,14 @@ impl Path {
     }
 }
 
+/// A path too long to hold, filled and stroked as it arrives.
+struct Streamed {
+    /// Filled.
+    fill: Filler,
+    /// Stroked.
+    stroke: Stroker,
+}
+
 impl Streamed {
     /// Adds `event` to both.
     fn event(&mut self, job: &Job<'_>, event: Event) -> Result<(), PdfError> {
@@ -426,4 +413,17 @@ impl Streamed {
         self.fill.event(job, event)?;
         self.stroke.event(job, event)
     }
+}
+
+/// A segment, held apart from its points.
+#[derive(Clone, Copy)]
+enum Verb {
+    /// The line back to the subpath's start.
+    Close,
+    /// A curve of three points.
+    Curve,
+    /// A line.
+    Line,
+    /// The start of a subpath.
+    Move,
 }

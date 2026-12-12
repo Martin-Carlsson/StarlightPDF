@@ -9,6 +9,27 @@ use core::ptr;
 use crate::PdfError;
 use crate::render::job::Job;
 
+/// What is lent, seen without holding it.
+trait Alive {
+    /// Whether it is still held.
+    fn alive(&self) -> bool;
+
+    /// Where it is.
+    fn at(&self) -> *const ();
+}
+
+impl<K, V> Clear for BTreeMap<K, V> {
+    fn clear(&mut self) {
+        Self::clear(self);
+    }
+}
+
+/// Entries that can all be dropped.
+pub(crate) trait Clear {
+    /// Drops them all.
+    fn clear(&mut self);
+}
+
 /// What was lent and the bytes of it alive.
 #[derive(Default)]
 pub(crate) struct Lent<'doc> {
@@ -20,84 +41,6 @@ pub(crate) struct Lent<'doc> {
     sweep: usize,
     /// What caches keep for reuse, which gives way when room is needed.
     yielding: Vec<Weak<dyn Yield + 'doc>>,
-}
-
-/// What a cache keeps for reuse only: its entries give way to any later check of room that needs
-/// what they hold, once offered to the render.
-pub(crate) struct Yielding<T> {
-    /// The entries.
-    entries: Rc<RefCell<T>>,
-    /// They are offered.
-    offered: bool,
-}
-
-/// Entries that can all be dropped.
-pub(crate) trait Clear {
-    /// Drops them all.
-    fn clear(&mut self);
-}
-
-/// Entries that give way.
-pub(crate) trait Yield {
-    /// Drops them, unless they are in use this moment, in `job`.
-    fn give_way(&self, job: &Job<'_>);
-}
-
-/// What is lent, seen without holding it.
-trait Alive {
-    /// Whether it is still held.
-    fn alive(&self) -> bool;
-
-    /// Where it is.
-    fn at(&self) -> *const ();
-}
-
-impl<T> Alive for Weak<T>
-where
-    T: ?Sized,
-{
-    fn alive(&self) -> bool {
-        self.strong_count() > 0
-    }
-
-    fn at(&self) -> *const () {
-        self.as_ptr().cast()
-    }
-}
-
-impl<K, V> Clear for BTreeMap<K, V> {
-    fn clear(&mut self) {
-        Self::clear(self);
-    }
-}
-
-impl<T> Clear for Vec<T> {
-    fn clear(&mut self) {
-        Self::clear(self);
-    }
-}
-
-impl<T> Default for Yielding<T>
-where
-    T: Default,
-{
-    fn default() -> Self {
-        Self {
-            entries: Rc::default(),
-            offered: false,
-        }
-    }
-}
-
-impl<T> Yield for RefCell<T>
-where
-    T: Clear,
-{
-    fn give_way(&self, _job: &Job<'_>) {
-        if let Ok(mut entries) = self.try_borrow_mut() {
-            entries.clear();
-        }
-    }
 }
 
 impl Lent<'_> {
@@ -204,6 +147,51 @@ impl Lent<'_> {
     }
 }
 
+impl<T> Yield for RefCell<T>
+where
+    T: Clear,
+{
+    fn give_way(&self, _job: &Job<'_>) {
+        if let Ok(mut entries) = self.try_borrow_mut() {
+            entries.clear();
+        }
+    }
+}
+
+impl<T> Clear for Vec<T> {
+    fn clear(&mut self) {
+        Self::clear(self);
+    }
+}
+
+impl<T> Alive for Weak<T>
+where
+    T: ?Sized,
+{
+    fn alive(&self) -> bool {
+        self.strong_count() > 0
+    }
+
+    fn at(&self) -> *const () {
+        self.as_ptr().cast()
+    }
+}
+
+/// Entries that give way.
+pub(crate) trait Yield {
+    /// Drops them, unless they are in use this moment, in `job`.
+    fn give_way(&self, job: &Job<'_>);
+}
+
+/// What a cache keeps for reuse only: its entries give way to any later check of room that needs
+/// what they hold, once offered to the render.
+pub(crate) struct Yielding<T> {
+    /// The entries.
+    entries: Rc<RefCell<T>>,
+    /// They are offered.
+    offered: bool,
+}
+
 impl<'doc, T> Yielding<T>
 where
     T: Clear + 'doc,
@@ -224,6 +212,18 @@ where
             let entries: Rc<dyn Yield + 'doc> = Rc::<RefCell<T>>::clone(&self.entries);
             offer(job, &entries);
             self.offered = true;
+        }
+    }
+}
+
+impl<T> Default for Yielding<T>
+where
+    T: Default,
+{
+    fn default() -> Self {
+        Self {
+            entries: Rc::default(),
+            offered: false,
         }
     }
 }

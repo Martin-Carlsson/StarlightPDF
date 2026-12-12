@@ -29,184 +29,6 @@ pub(crate) struct Clip {
     pub mask: Option<Rc<Plane<u8>>>,
 }
 
-/// How a source joins what is painted.
-pub(crate) struct Composite {
-    /// The constant alpha.
-    pub alpha: u16,
-    /// Alpha and soft mask are shape, not opacity.
-    pub alpha_is_shape: bool,
-    /// The blend mode.
-    pub blend: blend::Mode,
-    /// The clip.
-    pub clip: Clip,
-    /// The soft mask.
-    pub soft: Option<Soft>,
-}
-
-/// A transparency group to begin.
-#[derive(Clone, Copy)]
-pub(crate) struct Group {
-    /// Its pixels.
-    pub area: Area,
-    /// It starts transparent.
-    pub isolated: bool,
-    /// Each object replaces those before it.
-    pub knockout: bool,
-}
-
-/// A group being painted, or the page.
-pub(crate) struct Layer {
-    /// How far it grows to what is painted in it; none: it stays as begun.
-    bound: Option<Area>,
-    /// It starts transparent.
-    isolated: bool,
-    /// Each object replaces those before it.
-    knockout: bool,
-    /// Its pixels without the backdrop, the fourth its alpha.
-    pixels: Plane<[u16; 4]>,
-    /// Its shape, where a group around it knocks out.
-    shape: Option<Plane<u16>>,
-}
-
-/// What joins one row of a layer.
-struct Marks<'row> {
-    /// The clip.
-    clip: Track<'row>,
-    /// The coverage.
-    cover: Track<'row>,
-    /// The first column.
-    left: i32,
-    /// The row.
-    row: i32,
-    /// The source.
-    samples: &'row [Sample],
-    /// The soft mask.
-    soft: Track<'row>,
-    /// What the layer started over; empty: nothing.
-    under: &'row [[u16; 4]],
-}
-
-/// One pixel of a source.
-#[derive(Clone, Copy, Default)]
-pub(crate) struct Sample {
-    /// The colour, not premultiplied.
-    pub color: [u16; 3],
-    /// The opacity.
-    pub opacity: u16,
-    /// The shape.
-    pub shape: u16,
-}
-
-/// The pixels a source paints.
-#[derive(Clone, Copy)]
-pub(crate) struct Shape<'mask> {
-    /// The pixels.
-    pub area: Area,
-    /// The share of each; none: all.
-    pub cover: Option<&'mask Plane<u8>>,
-}
-
-/// A soft mask.
-#[derive(Clone)]
-pub(crate) struct Soft {
-    /// Its value outside its plane.
-    pub outside: u8,
-    /// Its values.
-    pub values: Rc<Plane<u8>>,
-}
-
-/// One colour everywhere.
-pub(crate) struct Solid {
-    /// The colour.
-    pub color: [u16; 3],
-}
-
-/// Layers over one area.
-pub(crate) struct Surface {
-    /// The area.
-    area: Area,
-    /// The layers, the group being painted last.
-    layers: Vec<Layer>,
-    /// What every pass shares, which holds the area: the page's image, or a cell's grid.
-    whole: Area,
-}
-
-/// One row of a mask.
-#[derive(Clone, Copy)]
-struct Track<'plane> {
-    /// Its first column.
-    left: i32,
-    /// Its value elsewhere.
-    outside: u8,
-    /// Its values.
-    values: &'plane [u8],
-}
-
-/// A source of colour, asked by row, rows rising within one draw.
-pub(crate) trait Paint {
-    /// Fills `out`, which starts unpainted, from column `left` of row `row`.
-    ///
-    /// # Errors
-    ///
-    /// Whatever making the colours fails with.
-    fn row(
-        &mut self,
-        job: &Job<'_>,
-        row: i32,
-        left: i32,
-        out: &mut [Sample],
-    ) -> Result<(), PdfError>;
-}
-
-impl Paint for Layer {
-    fn row(
-        &mut self,
-        _job: &Job<'_>,
-        row: i32,
-        left: i32,
-        out: &mut [Sample],
-    ) -> Result<(), PdfError> {
-        let from = offset(self.pixels.area.left, left);
-        let pixels = self.pixels.row(row).get(from..).unwrap_or_default();
-        let shapes = self
-            .shape
-            .as_ref()
-            .and_then(|plane| plane.row(row).get(from..))
-            .unwrap_or_default();
-        for (index, (sample, pixel)) in out.iter_mut().zip(pixels).enumerate() {
-            let [_, _, _, alpha] = *pixel;
-            let shape = shapes.get(index).copied().unwrap_or(u16::MAX);
-            *sample = Sample {
-                color: straight(*pixel),
-                opacity: if shape == u16::MAX {
-                    alpha
-                } else {
-                    blend::ratio(alpha, shape)
-                },
-                shape,
-            };
-        }
-        Ok(())
-    }
-}
-
-impl Paint for Solid {
-    fn row(
-        &mut self,
-        _job: &Job<'_>,
-        _row: i32,
-        _left: i32,
-        out: &mut [Sample],
-    ) -> Result<(), PdfError> {
-        out.fill(Sample {
-            color: self.color,
-            opacity: u16::MAX,
-            shape: u16::MAX,
-        });
-        Ok(())
-    }
-}
-
 impl Clip {
     /// This clip within `area` and `cover` too: `cover` itself where nothing masks it yet.
     pub(crate) fn cut(
@@ -257,6 +79,45 @@ impl Clip {
             mask: Some(Rc::new(mask)),
         })
     }
+}
+
+/// How a source joins what is painted.
+pub(crate) struct Composite {
+    /// The constant alpha.
+    pub alpha: u16,
+    /// Alpha and soft mask are shape, not opacity.
+    pub alpha_is_shape: bool,
+    /// The blend mode.
+    pub blend: blend::Mode,
+    /// The clip.
+    pub clip: Clip,
+    /// The soft mask.
+    pub soft: Option<Soft>,
+}
+
+/// A transparency group to begin.
+#[derive(Clone, Copy)]
+pub(crate) struct Group {
+    /// Its pixels.
+    pub area: Area,
+    /// It starts transparent.
+    pub isolated: bool,
+    /// Each object replaces those before it.
+    pub knockout: bool,
+}
+
+/// A group being painted, or the page.
+pub(crate) struct Layer {
+    /// How far it grows to what is painted in it; none: it stays as begun.
+    bound: Option<Area>,
+    /// It starts transparent.
+    isolated: bool,
+    /// Each object replaces those before it.
+    knockout: bool,
+    /// Its pixels without the backdrop, the fourth its alpha.
+    pixels: Plane<[u16; 4]>,
+    /// Its shape, where a group around it knocks out.
+    shape: Option<Plane<u16>>,
 }
 
 impl Layer {
@@ -340,6 +201,134 @@ impl Layer {
         }
         Ok(found)
     }
+}
+
+impl Paint for Layer {
+    fn row(
+        &mut self,
+        _job: &Job<'_>,
+        row: i32,
+        left: i32,
+        out: &mut [Sample],
+    ) -> Result<(), PdfError> {
+        let from = offset(self.pixels.area.left, left);
+        let pixels = self.pixels.row(row).get(from..).unwrap_or_default();
+        let shapes = self
+            .shape
+            .as_ref()
+            .and_then(|plane| plane.row(row).get(from..))
+            .unwrap_or_default();
+        for (index, (sample, pixel)) in out.iter_mut().zip(pixels).enumerate() {
+            let [_, _, _, alpha] = *pixel;
+            let shape = shapes.get(index).copied().unwrap_or(u16::MAX);
+            *sample = Sample {
+                color: straight(*pixel),
+                opacity: if shape == u16::MAX {
+                    alpha
+                } else {
+                    blend::ratio(alpha, shape)
+                },
+                shape,
+            };
+        }
+        Ok(())
+    }
+}
+
+/// What joins one row of a layer.
+struct Marks<'row> {
+    /// The clip.
+    clip: Track<'row>,
+    /// The coverage.
+    cover: Track<'row>,
+    /// The first column.
+    left: i32,
+    /// The row.
+    row: i32,
+    /// The source.
+    samples: &'row [Sample],
+    /// The soft mask.
+    soft: Track<'row>,
+    /// What the layer started over; empty: nothing.
+    under: &'row [[u16; 4]],
+}
+
+/// A source of colour, asked by row, rows rising within one draw.
+pub(crate) trait Paint {
+    /// Fills `out`, which starts unpainted, from column `left` of row `row`.
+    ///
+    /// # Errors
+    ///
+    /// Whatever making the colours fails with.
+    fn row(
+        &mut self,
+        job: &Job<'_>,
+        row: i32,
+        left: i32,
+        out: &mut [Sample],
+    ) -> Result<(), PdfError>;
+}
+
+/// One pixel of a source.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Sample {
+    /// The colour, not premultiplied.
+    pub color: [u16; 3],
+    /// The opacity.
+    pub opacity: u16,
+    /// The shape.
+    pub shape: u16,
+}
+
+/// The pixels a source paints.
+#[derive(Clone, Copy)]
+pub(crate) struct Shape<'mask> {
+    /// The pixels.
+    pub area: Area,
+    /// The share of each; none: all.
+    pub cover: Option<&'mask Plane<u8>>,
+}
+
+/// A soft mask.
+#[derive(Clone)]
+pub(crate) struct Soft {
+    /// Its value outside its plane.
+    pub outside: u8,
+    /// Its values.
+    pub values: Rc<Plane<u8>>,
+}
+
+/// One colour everywhere.
+pub(crate) struct Solid {
+    /// The colour.
+    pub color: [u16; 3],
+}
+
+impl Paint for Solid {
+    fn row(
+        &mut self,
+        _job: &Job<'_>,
+        _row: i32,
+        _left: i32,
+        out: &mut [Sample],
+    ) -> Result<(), PdfError> {
+        out.fill(Sample {
+            color: self.color,
+            opacity: u16::MAX,
+            shape: u16::MAX,
+        });
+        Ok(())
+    }
+}
+
+/// Layers over one area.
+pub(crate) struct Surface {
+    /// The area.
+    area: Area,
+    /// The layers, the group being painted last.
+    layers: Vec<Layer>,
+    /// What every pass shares, which holds the area: the page's image, or a cell's grid.
+    whole: Area,
 }
 
 impl Surface {
@@ -634,6 +623,17 @@ impl Surface {
     }
 }
 
+/// One row of a mask.
+#[derive(Clone, Copy)]
+struct Track<'plane> {
+    /// Its first column.
+    left: i32,
+    /// Its value elsewhere.
+    outside: u8,
+    /// Its values.
+    values: &'plane [u8],
+}
+
 impl Track<'_> {
     /// Its value at `column`.
     fn at(&self, column: i32) -> u16 {
@@ -657,21 +657,6 @@ impl Track<'_> {
         match (first, last) {
             (Some(start), Some(end)) => (column(start), column(end.saturating_add(1))),
             (None, _) | (_, None) => (left, left),
-        }
-    }
-}
-
-/// Copies the rows of `from` into `into`, whose area holds its own.
-fn moved<T>(from: &Plane<T>, into: &mut Plane<T>)
-where
-    T: Copy,
-{
-    let start = offset(into.area.left, from.area.left);
-    for row in from.area.top..from.area.bottom {
-        let source = from.row(row);
-        let end = start.saturating_add(source.len());
-        if let Some(slots) = into.row_mut(row).get_mut(start..end) {
-            slots.copy_from_slice(source);
         }
     }
 }
@@ -778,6 +763,21 @@ fn masked(
         }
     }
     Ok(mask)
+}
+
+/// Copies the rows of `from` into `into`, whose area holds its own.
+fn moved<T>(from: &Plane<T>, into: &mut Plane<T>)
+where
+    T: Copy,
+{
+    let start = offset(into.area.left, from.area.left);
+    for row in from.area.top..from.area.bottom {
+        let source = from.row(row);
+        let end = start.saturating_add(source.len());
+        if let Some(slots) = into.row_mut(row).get_mut(start..end) {
+            slots.copy_from_slice(source);
+        }
+    }
 }
 
 /// Where column `left` is in a row that starts at `origin`; past it when before that.

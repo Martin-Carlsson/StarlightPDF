@@ -15,22 +15,6 @@ pub(crate) struct Area {
     pub top: i32,
 }
 
-/// An affine map: x' = a x + c y + e, y' = b x + d y + f.
-#[derive(Clone, Copy)]
-pub(crate) struct Matrix {
-    /// a, b, c, d, e and f, as `cm` takes them.
-    pub terms: [Fixed; 6],
-}
-
-/// A point or a vector.
-#[derive(Clone, Copy, Default)]
-pub(crate) struct Point {
-    /// x.
-    pub across: Fixed,
-    /// y.
-    pub down: Fixed,
-}
-
 impl Area {
     /// Rows.
     pub(crate) fn height(self) -> usize {
@@ -73,6 +57,13 @@ impl Area {
     pub(crate) fn width(self) -> usize {
         usize::try_from(self.right.saturating_sub(self.left)).unwrap_or(0)
     }
+}
+
+/// An affine map: x' = a x + c y + e, y' = b x + d y + f.
+#[derive(Clone, Copy)]
+pub(crate) struct Matrix {
+    /// a, b, c, d, e and f, as `cm` takes them.
+    pub terms: [Fixed; 6],
 }
 
 impl Matrix {
@@ -189,6 +180,15 @@ impl Matrix {
             ],
         }
     }
+}
+
+/// A point or a vector.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Point {
+    /// x.
+    pub across: Fixed,
+    /// y.
+    pub down: Fixed,
 }
 
 /// The pixel `value` lies in.
