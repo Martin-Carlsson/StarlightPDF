@@ -260,21 +260,18 @@ impl Copying<'_, '_> {
             |value: i128, term: i128| value.saturating_mul(term).saturating_add(HALF) >> 32_u32;
         let mut placed = Vec::new();
         for &[across, down] in points {
-            let x = product(across, aa)
+            let left = product(across, aa)
                 .saturating_add(product(down, cc))
                 .saturating_add(ee);
-            let y = product(across, bb)
+            let up = product(across, bb)
                 .saturating_add(product(down, dd))
                 .saturating_add(ff);
-            let (Ok(x), Ok(y)) = (i64::try_from(x), i64::try_from(y)) else {
-                return Ok(true);
-            };
-            if [across, down, i128::from(x), i128::from(y)]
-                .into_iter()
-                .any(far)
-            {
+            if [across, down, left, up].into_iter().any(far) {
                 return Ok(true);
             }
+            let (Ok(x), Ok(y)) = (i64::try_from(left), i64::try_from(up)) else {
+                return Ok(true);
+            };
             placed.push(Point {
                 across: Fixed::from_bits(x),
                 down: Fixed::from_bits(y),

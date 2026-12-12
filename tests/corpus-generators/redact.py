@@ -389,7 +389,7 @@ def mesh_net(corners: Sequence[tuple[int, int]]) -> list[tuple[int, int]]:
 
 def mesh_hue(word: bytes) -> tuple[int, int, int]:
     """Return the colour whose 16-bit components spell the 6 bytes `word`."""
-    first, second, third = struct.unpack(">3H", word)
+    first, second, third = (int.from_bytes(word[at : at + 2]) for at in (0, 2, 4))
     return first, second, third
 
 
