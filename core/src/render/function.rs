@@ -87,6 +87,10 @@ impl Evaluate for Calculated {
 /// What gives a function's outputs for inputs within its domain.
 trait Evaluate {
     /// The outputs for `input`, within `domain`, into `out`, which has their number.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for inputs or outputs that do not fit, or under strict when a calculator or exponential function fails.
     fn evaluate(
         &self,
         job: &Job<'_>,
@@ -153,6 +157,10 @@ impl Function {
     }
 
     /// The outputs for `input`, into `out`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for inputs or outputs that do not fit, or under strict when a calculator or exponential function fails, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     pub(crate) fn evaluate(
         &self,
         job: &Job<'_>,
@@ -188,6 +196,10 @@ impl Function {
     }
 
     /// The function `value`, or the array of functions of one output each.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged function or, outside strict, one past this implementation's limits, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     pub(crate) fn read(job: &Job<'_>, value: &Resolved) -> Result<Rc<Self>, PdfError> {
         let mut reader = Reader {
             held: 0,
@@ -217,6 +229,10 @@ struct Reader<'job, 'doc> {
 
 impl Reader<'_, '_> {
     /// A calculator function of `outputs`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged function or, outside strict, one past this implementation's limits, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     fn calculated(
         &mut self,
         value: &Resolved,
@@ -238,6 +254,10 @@ impl Reader<'_, '_> {
     }
 
     /// An exponential function.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged function or, outside strict, one past this implementation's limits, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     fn exponential(&self, owner: &Object) -> Result<(Box<dyn Evaluate>, usize), PdfError> {
         let job = self.job;
         let or = |found: Vec<Fixed>, usual: i64| {
@@ -263,6 +283,10 @@ impl Reader<'_, '_> {
     }
 
     /// The function `value`, `depth` functions down.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged function or, outside strict, one past this implementation's limits, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     fn function(&mut self, value: &Resolved, depth: u8) -> Result<Function, PdfError> {
         let job = self.job;
         self.nodes = self.nodes.saturating_add(1);
@@ -313,6 +337,10 @@ impl Reader<'_, '_> {
     }
 
     /// Counts `bytes` more.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the bytes a function may hold (under strict; else [`ErrorCode::Malformed`](crate::ErrorCode::Malformed)) or past the decoded limit beside all held, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     fn hold(&mut self, bytes: u64) -> Result<(), PdfError> {
         self.held = self.held.saturating_add(bytes);
         if self.held > HELD {
@@ -322,6 +350,10 @@ impl Reader<'_, '_> {
     }
 
     /// A sampled function of `inputs` and the outputs of `range`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged function or, outside strict, one past this implementation's limits, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     fn sampled(
         &mut self,
         value: &Resolved,
@@ -394,6 +426,10 @@ impl Reader<'_, '_> {
     }
 
     /// An array of functions of one output each.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged function or, outside strict, one past this implementation's limits, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     fn several(&mut self, items: &[Object]) -> Result<Function, PdfError> {
         let job = self.job;
         if items.len() > VALUES {
@@ -425,6 +461,10 @@ impl Reader<'_, '_> {
     }
 
     /// A stitching function, `depth` functions down.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged function or, outside strict, one past this implementation's limits, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     fn stitched(
         &mut self,
         owner: &Object,
@@ -749,6 +789,10 @@ pub(crate) fn interpolate(value: Fixed, from: [Fixed; 2], onto: [Fixed; 2]) -> F
 }
 
 /// The numbers of the array `key` of `owner`; none when null.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for other than an array of numbers, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past its limit under strict (else [`ErrorCode::Malformed`](crate::ErrorCode::Malformed)), and as [`data::entry`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object stream in an unknown filter, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 pub(crate) fn numbers(job: &Job<'_>, owner: &Object, key: &[u8]) -> Result<Vec<Fixed>, PdfError> {
     let listed = data::entry(job, owner, key)?;
     if matches!(*listed.value(), Object::Null) {
@@ -769,6 +813,10 @@ pub(crate) fn numbers(job: &Job<'_>, owner: &Object, key: &[u8]) -> Result<Vec<F
 }
 
 /// `values` as intervals, none of them backwards.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for an odd count or a backwards interval.
 pub(crate) fn pairs(job: &Job<'_>, values: &[Fixed]) -> Result<Vec<[Fixed; 2]>, PdfError> {
     let (found, odd) = values.as_chunks::<2>();
     if odd.is_empty() && found.iter().all(|&[low, high]| low <= high) {

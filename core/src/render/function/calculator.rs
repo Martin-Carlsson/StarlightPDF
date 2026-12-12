@@ -190,6 +190,10 @@ impl Program {
     }
 
     /// The program of `source`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged program, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) under strict (else [`ErrorCode::Malformed`](crate::ErrorCode::Malformed)) past [`NESTING`] nested blocks.
     pub(super) fn read(job: &Job<'_>, source: &[u8]) -> Result<Self, PdfError> {
         job.spend(u64::try_from(source.len()).unwrap_or(u64::MAX))?;
         let mut compiling = Compiling::default();
@@ -215,6 +219,10 @@ impl Program {
     }
 
     /// Runs it on `input`; false when it fails or leaves other than `out` numbers.
+    ///
+    /// # Errors
+    ///
+    /// As [`Job::spend`]: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     pub(super) fn run(
         &self,
         job: &Job<'_>,
@@ -233,6 +241,10 @@ impl Program {
     }
 
     /// Runs it on `input` on a stack of `N` slots, as [`Self::run`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Job::spend`]: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     fn run_in<const N: usize>(
         &self,
         job: &Job<'_>,
@@ -585,9 +597,10 @@ const fn cost(step: &Step) -> u64 {
     }
 }
 
-/// The most a run of `steps` deepens the stack beside its inputs, each step running at most once:
-/// its operands and `dup`s, and the values a `copy` of a count pushed just before adds, where no
-/// jump goes past the count; [`STACK`] for another `copy`.
+/// The most a run of `steps` deepens the stack beside its inputs, each step running at most once.
+///
+/// Its operands and `dup`s count, and the values a `copy` of a count pushed just before adds,
+/// where no jump goes past the count; [`STACK`] for another `copy`.
 fn growth(steps: &[Step]) -> usize {
     let targets: BTreeSet<usize> = steps
         .iter()
