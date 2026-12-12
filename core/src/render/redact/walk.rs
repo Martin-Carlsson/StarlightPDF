@@ -185,6 +185,10 @@ impl Frame {
     }
 
     /// Whether what paints `shape`, none being anywhere, meets a mark; measuring, it is counted.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past the work limit, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn reach(
         &mut self,
         job: &job::Job<'_>,
@@ -340,6 +344,10 @@ pub(super) fn clipped(held: Option<[Fixed; 4]>, area: [Fixed; 4]) -> [Fixed; 4] 
 /// A colour operator `name` of `operands`, run: where `scn` or `SCN` selects a shading pattern of
 /// a mesh, a copy of which stands for it, the copy, else as it is once that is known (8.7.3.1,
 /// 8.7.4.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or, outside strict, a pattern too large to copy, [`ErrorCode::LimitExceeded`] past a limit or when names run out, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn coloured(
     run: &mut Run<'_, '_>,
     cx: &mut Context<'_>,
@@ -416,6 +424,10 @@ pub(super) fn corners(matrix: &Matrix, corners: [Fixed; 4]) -> Vec<Point> {
 }
 
 /// `Do` of the `XObject` `made`, under a name `frame`'s copy adds.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or when names run out, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn drawn(run: &Run<'_, '_>, frame: &mut Frame, made: ObjectId) -> Result<String, PdfError> {
     let name = fresh(run, &mut frame.found.named, Category::XObject)?;
     let mut text = String::new();
@@ -429,8 +441,14 @@ fn drawn(run: &Run<'_, '_>, frame: &mut Frame, made: ObjectId) -> Result<String,
 }
 
 /// `data`, the bytes `from` up to `to` of what `found` walked, with the edits begun there made,
-/// Flate-coded within `room` bytes. Its edits from `first` on begin at
-/// `from` or later; those before, written where they begin, reach `reach`.
+/// Flate-coded within `room` bytes.
+///
+/// Its edits from `first` on begin at `from` or later; those before, written where they begin,
+/// reach `reach`.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for damaged data, [`ErrorCode::LimitExceeded`] past `room` bytes or a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 pub(super) fn emit(
     job: &job::Job<'_>,
     data: Box<dyn Pull + '_>,
@@ -480,6 +498,10 @@ pub(super) fn emit(
 
 /// The marked-content level `level` closed: where content a mark meets is in it, its property
 /// list without its words, and its `MCID` struck (14.6, 14.7.4.4, 14.9.3 to 14.9.5).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or when names run out, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn ended(
     run: &Run<'_, '_>,
     cx: &mut Context<'_>,
@@ -536,6 +558,10 @@ fn ended(
 
 /// The form `found` drawn: walked under its matrix (8.10.1). Where a mark meets it, its copy,
 /// or none where it is left out; nothing where it stays.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or, under strict, damaged content, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter or content it cannot cut, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn form(
     run: &mut Run<'_, '_>,
     cx: &mut Context<'_>,
@@ -640,6 +666,10 @@ fn form(
 
 /// A name of `category` that `run`'s resources lack, numbered past `named`, which becomes its
 /// number.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or when names run out, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 pub(super) fn fresh(
     run: &Run<'_, '_>,
     named: &mut u32,
@@ -659,6 +689,10 @@ pub(super) fn fresh(
 /// `gs` of the `ExtGState` resource `key`: its parameters, and its soft mask's group walked as a
 /// form, in a copy where a mark meets it or without the mask where the group cannot be walked
 /// (8.4.5, 11.6.5.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or, under strict, damaged content, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter or content it cannot cut, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn graphics(
     run: &mut Run<'_, '_>,
     cx: &mut Context<'_>,
@@ -744,6 +778,10 @@ pub(super) fn joined(area: Option<[Fixed; 4]>, more: [Fixed; 4]) -> [Fixed; 4] {
 }
 
 /// The property list `name`, `list`, of the resources walked.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn listed(
     run: &Run<'_, '_>,
     cx: &Context<'_>,
@@ -755,6 +793,10 @@ fn listed(
 }
 
 /// A marked-content operator (14.6).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or, under strict, an `EMC` without a level, [`ErrorCode::LimitExceeded`] past [`job::SAVED`] levels or another limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn marked(
     run: &Run<'_, '_>,
     cx: &mut Context<'_>,
@@ -789,6 +831,10 @@ fn marked(
 }
 
 /// A path painted, clipped or ended: `name` (8.5.3, 8.5.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or, under strict, a mesh's damaged data, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, a pattern [`cut::cell`] refuses or a matrix with no inverse, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn painted(
     run: &mut Run<'_, '_>,
     cx: &mut Context<'_>,
@@ -855,6 +901,10 @@ fn painted(
 }
 
 /// A path construction operator `name`: its points widen the path's box (8.5.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for operands that are not the operator's numbers.
 fn path(
     run: &Run<'_, '_>,
     frame: &mut Frame,
@@ -900,6 +950,10 @@ fn path(
 
 /// The operator of `found` selecting the copy of its pattern that the copy `made` of its mesh
 /// stands in, under a name `frame`'s copy adds (8.7.4.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or, outside strict, a pattern too large to copy, [`ErrorCode::LimitExceeded`] past a limit or when names run out, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn renamed(
     run: &Run<'_, '_>,
     frame: &mut Frame,
@@ -926,9 +980,15 @@ fn renamed(
     Ok(text)
 }
 
-/// The resources of `scope` with what `found` adds, of the categories copies replace keeping
-/// only what it uses unchanged, `measured` holds, or the appearances `shown` or content of
-/// `scope` without resources of its own names (7.8.3, 8.7.3.1, 9.6.4, 12.5.5).
+/// The resources of `scope` with what `found` adds.
+///
+/// Of the categories copies replace, it keeps only what it uses unchanged, `measured` holds, or
+/// the appearances `shown` or content of `scope` without resources of its own names (7.8.3,
+/// 8.7.3.1, 9.6.4, 12.5.5).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 pub(super) fn resources_with(
     run: &mut Run<'_, '_>,
     (scope, shown): (&Rc<Scope>, &[shared::Shown]),
@@ -994,6 +1054,10 @@ pub(super) fn resources_with(
 }
 
 /// `sh` of `operands` (8.7.4.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or operand or, under strict, a mesh's damaged data, [`ErrorCode::LimitExceeded`] past a limit or when names run out, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter or a mesh it cannot copy, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn sh(
     run: &mut Run<'_, '_>,
     cx: &mut Context<'_>,
@@ -1028,6 +1092,10 @@ fn sh(
 
 /// `sh` of the shading `key`, as [`cut::shading`] writes it, of the copy of a mesh without what the
 /// marks meet where they meet it (8.7.4.2, 8.7.4.5.5).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or, under strict, a mesh's damaged data, [`ErrorCode::LimitExceeded`] past a limit or when names run out, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter or a mesh it cannot copy, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn shaded(
     run: &mut Run<'_, '_>,
     cx: &mut Context<'_>,
@@ -1061,6 +1129,10 @@ fn shaded(
 }
 
 /// A text showing operator `name` within the text object `block`, as the renderer runs it.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or, under strict, damaged content, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter or content it cannot cut, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn showing(
     run: &mut Run<'_, '_>,
     cx: &mut Context<'_>,
@@ -1133,6 +1205,10 @@ fn showing(
 }
 
 /// A text showing operator `name` (9.4.3).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or, under strict, damaged content, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter or content it cannot cut, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn shown(
     run: &mut Run<'_, '_>,
     cx: &mut Context<'_>,
@@ -1156,6 +1232,10 @@ fn shown(
 }
 
 /// Runs the operator `name`; what it becomes, when changed.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or, under strict, damaged content, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter or content it cannot cut, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn step(
     run: &mut Run<'_, '_>,
     cx: &mut Context<'_>,
@@ -1248,6 +1328,10 @@ fn step(
 
 /// Walks the content `data`, within marked content structure keeps when `inside`, its clip surely
 /// keeping `surely`, a box of default user space, none being all.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or, under strict, damaged content, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter or content it cannot cut, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 pub(super) fn stream(
     run: &mut Run<'_, '_>,
     context: &mut Context<'_>,
@@ -1313,6 +1397,10 @@ pub(super) fn stream(
 
 /// Content a mark meets: the marked content around it is touched, and that around the form it
 /// is in where structure keeps that.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past the work limit, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn touched(run: &Run<'_, '_>, frame: &mut Frame) -> Result<(), PdfError> {
     run.job
         .spend(u64::try_from(frame.marked.len()).unwrap_or(u64::MAX))?;
@@ -1349,6 +1437,10 @@ fn widened(state: &State, area: [Fixed; 4]) -> [Fixed; 4] {
 }
 
 /// `Do` of the `XObject` resource `key` (8.8).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or, under strict, damaged content, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter or content it cannot cut, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn xobject(
     run: &mut Run<'_, '_>,
     cx: &mut Context<'_>,

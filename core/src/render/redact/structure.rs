@@ -42,12 +42,14 @@ impl Level {
 }
 
 /// Removes the words of the structure elements `struck`, parent tree keys and `MCID`s, reaches,
-/// and those of `annotations`, keys and the annotations removed, with each annotation from its
-/// element's kids; and the words of their ancestors (14.7.4.4, 14.7.5).
+/// and those of `annotations`, keys and the annotations removed.
+///
+/// Each annotation is removed from its element's kids, and the words of their ancestors too
+/// (14.7.4.4, 14.7.5).
 ///
 /// # Errors
 ///
-/// As reading and staging objects.
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or, under strict, a number tree node without `Limits`, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 pub(super) fn clear(
     job: &Job<'_>,
     stage: &mut Stage,
@@ -90,6 +92,10 @@ pub(super) fn clear(
 }
 
 /// Removes the words of `element` and its ancestors, and `annotation` from its kids.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 fn cleared(
     job: &Job<'_>,
     stage: &mut Stage,
@@ -131,7 +137,7 @@ fn cleared(
 ///
 /// # Errors
 ///
-/// As reading it.
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 pub(super) fn key(job: &Job<'_>, owner: &Object, key: &[u8]) -> Result<Option<i64>, PdfError> {
     let found = data::entry(job, owner, key)?;
     Ok(if let Object::Integer(number) = *found.value() {
@@ -145,7 +151,7 @@ pub(super) fn key(job: &Job<'_>, owner: &Object, key: &[u8]) -> Result<Option<i6
 ///
 /// # Errors
 ///
-/// As reading its property list.
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 pub(super) fn level(
     run: &Run<'_, '_>,
     name: &[u8],
@@ -191,7 +197,7 @@ pub(super) fn level(
 ///
 /// # Errors
 ///
-/// As reading and staging objects.
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or, under strict, a number tree node without `Limits`, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 pub(super) fn moved(
     job: &Job<'_>,
     stage: &mut Stage,
@@ -230,7 +236,7 @@ pub(super) fn moved(
 ///
 /// # Errors
 ///
-/// As reading it.
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 pub(super) fn named(run: &Run<'_, '_>, name: &[u8]) -> Result<Option<Resolved>, PdfError> {
     let found = data::named(run.job, &run.scope, Category::Properties, name)?;
     Ok(found.filter(|list| matches!(*list.value(), Object::Dictionary(_))))
@@ -238,6 +244,10 @@ pub(super) fn named(run: &Run<'_, '_>, name: &[u8]) -> Result<Option<Resolved>, 
 
 /// The values of `keys` in the number tree `tree`, as stored and followed, the first where one is
 /// held twice: each node read once, and none whose limits hold none of them (7.9.7).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or, under strict, a node without `Limits`, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 fn numbers(
     job: &Job<'_>,
     tree: &Object,
@@ -298,6 +308,10 @@ fn numbers(
 }
 
 /// The parent tree, as stored; null where none (14.7.5.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 fn parent_tree(job: &Job<'_>) -> Result<Object, PdfError> {
     let (objects, overlay) = (job.objects, &*job.overlay);
     let trailer = Object::Dictionary(overlay.trailer(objects)?);
@@ -308,6 +322,10 @@ fn parent_tree(job: &Job<'_>) -> Result<Object, PdfError> {
 
 /// Makes the kids of `element` that refer by `Obj` or `Stm` to `from` refer to `to`, staged where
 /// their own objects, or leaves them out where none; whether any did (14.7.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 fn retargeted(
     job: &Job<'_>,
     stage: &mut Stage,

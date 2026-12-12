@@ -79,6 +79,10 @@ struct Copying<'run, 'data> {
 
 impl Copying<'_, '_> {
     /// Whether an item begins: the data does not end here.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for damaged data, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn begun(&mut self) -> Result<bool, PdfError> {
         let Some(head) = self.reading.byte()? else {
             return Ok(false);
@@ -88,6 +92,10 @@ impl Copying<'_, '_> {
     }
 
     /// The next colour.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for damaged data or data that ends early, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn colour(&mut self) -> Result<[u32; VALUES], PdfError> {
         let mut colour = [0; VALUES];
         for slot in colour.iter_mut().take(self.layout.values) {
@@ -97,6 +105,10 @@ impl Copying<'_, '_> {
     }
 
     /// Commits the item written to the copy.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past the room the stage has left.
     fn commit(&mut self) -> Result<(), PdfError> {
         self.writing.align();
         let (job, out, room) = (self.job, &mut self.out, self.room);
@@ -118,6 +130,10 @@ impl Copying<'_, '_> {
     }
 
     /// Copies the type 4 triangles, each as the renderer reads it (8.7.4.5.5).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for damaged data, a bad flag or data that ends early, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn free(&mut self) -> Result<(), PdfError> {
         let malformed = || self.job.objects.malformed();
         let (mut corners, mut started) = ([BLANK; 3], false);
@@ -149,6 +165,10 @@ impl Copying<'_, '_> {
 
     /// Copies the type 5 lattice's triangles, its row held as the renderer holds it, as type 4
     /// triangles (8.7.4.5.6).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for damaged data, a bad flag, an unfinished row or data that ends early, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn lattice(&mut self) -> Result<(), PdfError> {
         let job = self.job;
         let (per_row, stride) = (self.layout.row, self.layout.values.saturating_add(2));
@@ -192,6 +212,10 @@ impl Copying<'_, '_> {
     }
 
     /// Whether the hull of `points`, in its space, meets a mark.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past the work limit, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn meets(&self, points: &[[Fixed; 2]]) -> Result<bool, PdfError> {
         let count = u64::try_from(points.len()).unwrap_or(u64::MAX);
         self.job.spend(count.saturating_mul(POINT_WORK))?;
@@ -203,6 +227,10 @@ impl Copying<'_, '_> {
     }
 
     /// The next number of `width` bits; past the end the data is damaged.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for damaged data or data that ends early, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn number(&mut self, width: u32) -> Result<u32, PdfError> {
         self.job.spend(FIELD_WORK)?;
         self.reading
@@ -212,6 +240,10 @@ impl Copying<'_, '_> {
 
     /// Whether the hull of `patch`'s control points, the first `given` of them read and those a
     /// Coons patch's edges imply, meets a mark (8.7.4.5.7, 8.7.4.5.8).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past the work limit, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn patched(&self, patch: &Patch, given: usize) -> Result<bool, PdfError> {
         let mut points: Vec<[Fixed; 2]> = patch
             .points
@@ -230,6 +262,10 @@ impl Copying<'_, '_> {
 
     /// Copies the Coons or tensor-product patches, each as the renderer reads it: one a mark meets
     /// left out, one after it written whole (8.7.4.5.7, 8.7.4.5.8).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for damaged data, a bad flag or data that ends early, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn patches(&mut self) -> Result<(), PdfError> {
         let malformed = || self.job.objects.malformed();
         let given = if self.layout.kind == 6 { ROUND } else { 16 };
@@ -301,6 +337,10 @@ impl Copying<'_, '_> {
     }
 
     /// The next coordinates.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for damaged data or data that ends early, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn place(&mut self) -> Result<[u32; 2], PdfError> {
         let width = self.layout.coordinate;
         Ok([self.number(width)?, self.number(width)?])
@@ -321,6 +361,10 @@ impl Copying<'_, '_> {
     }
 
     /// Writes `vertex` with `flag`, of the copy's width, as an item.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past the room the stage has left.
     fn put_vertex(&mut self, flag: u32, vertex: &Vertex) -> Result<(), PdfError> {
         let width = if self.layout.kind == 5 {
             WIDE_FLAG
@@ -335,6 +379,10 @@ impl Copying<'_, '_> {
 
     /// Copies `corners`, a triangle, unless a mark meets it: by flag 1 or 2 where it follows the
     /// last written as those take it, else whole (8.7.4.5.5).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past the work limit or the room the stage has left, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn triangle(&mut self, corners: &[Vertex; 3]) -> Result<(), PdfError> {
         let points = corners.map(|corner| self.decoded(corner.place));
         if self.meets(&points)? {
@@ -360,6 +408,10 @@ impl Copying<'_, '_> {
     }
 
     /// The next vertex, which ends its item.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for damaged data or data that ends early, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn vertex(&mut self) -> Result<Vertex, PdfError> {
         let place = self.place()?;
         let colour = self.colour()?;
@@ -411,9 +463,14 @@ struct Vertex {
 }
 
 /// The copy of the mesh `shading`, drawn under `matrix` from its space to default user space,
-/// without each triangle or patch whose control points' hull meets `marks`, staged in `stage`;
-/// none where it has none. Fails [`ErrorCode::Unsupported`] where its dictionary or data cannot
+/// without each triangle or patch whose control points' hull meets `marks`.
+///
+/// It is staged in `stage`; none where it has none. Fails [`ErrorCode::Unsupported`] where its dictionary or data cannot
 /// be read (8.7.4.5.5 to 8.7.4.5.8).
+///
+/// # Errors
+///
+/// [`ErrorCode::Unsupported`] for a dictionary or data it cannot read or an unknown filter, [`ErrorCode::Malformed`] for a damaged object or, under strict, damaged data, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 pub(super) fn copied(
     run: &mut Run<'_, '_>,
     (marks, stage): (&Marks, &mut Stage),
@@ -490,6 +547,10 @@ pub(super) fn copied(
 
 /// The copy of the mesh `shading` drawn under `matrix`, as [`copied`] makes it, each made once in
 /// `decided`; fails [`ErrorCode::Unsupported`] as it does, or where `shading` is no object.
+///
+/// # Errors
+///
+/// [`ErrorCode::Unsupported`] as [`copied`] fails so or where `shading` is no object, else as it: [`ErrorCode::Malformed`] for a damaged object or, under strict, damaged data, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 pub(super) fn decide(
     run: &mut Run<'_, '_>,
     (marks, stage, decided): (&Marks, &mut Stage, &mut Decided),
@@ -505,6 +566,10 @@ pub(super) fn decide(
 }
 
 /// Whether `shading` is a mesh (8.7.4.5.5 to 8.7.4.5.8).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 pub(super) fn is(job: &Job<'_>, shading: &Object) -> Result<bool, PdfError> {
     let kind = data::entry(job, shading, b"ShadingType")?;
     Ok(matches!(*kind.value(), Object::Integer(4..=7)))
@@ -512,6 +577,10 @@ pub(super) fn is(job: &Job<'_>, shading: &Object) -> Result<bool, PdfError> {
 
 /// The layout of the mesh `shading`, as the renderer reads it; malformed where it reads none
 /// (8.7.4.5.5 to 8.7.4.5.8).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or no layout, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn laid(run: &mut Run<'_, '_>, shading: &Resolved) -> Result<Layout, PdfError> {
     let job = run.job;
     let owner = shading.value();
@@ -564,6 +633,10 @@ pub(super) fn placed(shading: &Resolved, matrix: &Matrix) -> Option<Placed> {
 }
 
 /// Adds `bytes` to `out`, within `room` bytes.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past `room` bytes.
 fn put(job: &Job<'_>, out: &mut Vec<u8>, bytes: &[u8], room: u64) -> Result<(), PdfError> {
     out.extend_from_slice(bytes);
     if u64::try_from(out.len()).unwrap_or(u64::MAX) > room {
@@ -602,8 +675,13 @@ fn raised(edge: &[[Fixed; 2]], corner: usize) -> [Fixed; 2] {
 }
 
 /// Where `paint` is a shading pattern of a mesh: the pattern, its shading and the map from the
-/// shading's space to default user space, in the space of the stream that selected it, where the
-/// renderer paints it (8.7.3.1, 8.7.4.2).
+/// shading's space to default user space, in the space of the stream that selected it.
+///
+/// That is where the renderer paints it (8.7.3.1, 8.7.4.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 pub(super) fn selected(
     job: &Job<'_>,
     paint: &Fill,

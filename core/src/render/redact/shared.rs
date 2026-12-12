@@ -126,6 +126,10 @@ impl Released {
 
     /// Of the objects, the names `resources`, at `place`, gives those, or what uses them as it
     /// is drawn.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn naming(
         &self,
         job: &Job<'_>,
@@ -179,6 +183,10 @@ impl Released {
     }
 
     /// Whether an overlay draws one of `removed`, or may (12.5.6.23).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn overlaid(&self, run: &mut Run<'_, '_>, removed: &Keys) -> Result<bool, PdfError> {
         let job = run.job;
         for &(id, ref page) in &self.overlays {
@@ -212,6 +220,10 @@ impl Released {
     /// own, or where `all`, through `resources`, each once, what it draws of the objects is
     /// drawn, or drawn where it is drawn when one of them; and so on within them, `depth` deep;
     /// past the deepest, all are drawn (7.8.3, 8.10.1).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn owners(
         &mut self,
         run: &mut Run<'_, '_>,
@@ -277,6 +289,10 @@ impl Released {
     /// Reads the page `node`, as staged, object `id`, for what it, its annotations' appearances
     /// and content with resources of its own draw; a page that cannot be drawn draws nothing
     /// (7.7.3.3, 7.7.3.4, 12.5.5).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] under strict for damaged resources or contents, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn page(
         &mut self,
         run: &mut Run<'_, '_>,
@@ -393,6 +409,10 @@ impl Released {
     /// are drawn where the templates cannot be read. Fails [`crate::ErrorCode::Unsupported`]
     /// where a mesh a copy stands for is still drawn, or a mark's overlay draws one so made null
     /// (7.3.10, 7.7.4, 8.7.4.5.5, 12.5.5, 12.5.6.23).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter or where a mesh a copy stands for is still drawn or a mark's overlay draws an object made null, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     pub(super) fn release(
         mut self,
         run: &mut Run<'_, '_>,
@@ -489,8 +509,13 @@ impl Released {
 pub(super) type Shown = (Resolved, Option<Resolved>);
 
 /// The appearance streams of the annotations `listed`, normal, rollover and down, of each state,
-/// and the icons of widgets, with their own resources; those that cannot be read draw nothing
-/// (12.5.3, 12.5.5, 12.5.6.19).
+/// and the icons of widgets, with their own resources.
+///
+/// Those that cannot be read draw nothing (12.5.3, 12.5.5, 12.5.6.19).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 pub(super) fn appearances(job: &Job<'_>, listed: &[Object]) -> Result<Vec<Shown>, PdfError> {
     let mut streams = Vec::new();
     let read: [(&[u8], [&[u8]; 3]); 2] =
@@ -538,6 +563,10 @@ pub(super) fn appearances(job: &Job<'_>, listed: &[Object]) -> Result<Vec<Shown>
 
 /// Of `removed`, by category and name, those that the streams `shown` without resources of
 /// their own name, run within the resources of their page; all where one cannot be read (12.5.5).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 pub(super) fn drawn(
     run: &mut Run<'_, '_>,
     (shown, removed): (&[Shown], &[Named]),
@@ -564,8 +593,13 @@ pub(super) fn drawn(
 }
 
 /// Whether content `data`, run `depth` deep within `scope`, draws one of `removed` by name, or
-/// may: past the deepest or where it cannot be read. Each stream with resources of its own is
-/// read once, its object in `seen` (7.8.3, 8.10.1).
+/// may: past the deepest or where it cannot be read.
+///
+/// Each stream with resources of its own is read once, its object in `seen` (7.8.3, 8.10.1).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn draws(
     run: &mut Run<'_, '_>,
     (data, scope, depth): (Opened<'_>, Rc<Scope>, u8),
@@ -590,8 +624,13 @@ pub(super) const fn held(id: ObjectId) -> (u32, u16) {
 }
 
 /// The streams that the tiling patterns, Type 3 fonts and shading patterns' soft mask groups of
-/// `resources` without resources of their own run within it; those that cannot be read draw
-/// nothing (7.8.3, 8.7.3.1, 9.6.4, 11.6.5.2).
+/// `resources` without resources of their own run within it.
+///
+/// Those that cannot be read draw nothing (7.8.3, 8.7.3.1, 9.6.4, 11.6.5.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 pub(super) fn inheriting(job: &Job<'_>, resources: &Object) -> Result<Vec<Shown>, PdfError> {
     let mut shown = Vec::new();
     for category in [&b"Pattern"[..], b"Font"] {
@@ -639,6 +678,10 @@ pub(super) fn list(
 
 /// Where the page `node`, object `id`, has its resources or inherits them from; none where not
 /// known (7.7.3.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 pub(super) fn located(
     job: &Job<'_>,
     node: &Object,
@@ -667,9 +710,14 @@ pub(super) fn located(
 }
 
 /// Removes from `names` those that `data` names, `depth` deep, or content it runs through the
-/// same resources names: forms, Type 3 glyph procedures, soft mask groups and tiling pattern
-/// cells that have none of their own; all past the deepest (7.8.2, 8.7.3.1, 8.10.1, 9.6.4,
-/// 11.6.5.2).
+/// same resources names.
+///
+/// That content is forms, Type 3 glyph procedures, soft mask groups and tiling pattern cells that
+/// have none of their own; all past the deepest (7.8.2, 8.7.3.1, 8.10.1, 9.6.4, 11.6.5.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn mentioned(
     run: &mut Run<'_, '_>,
     data: Box<dyn Pull + '_>,
@@ -723,6 +771,10 @@ fn mentioned(
 }
 
 /// [`draws`] of `data` within `run.scope`.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn named_in(
     run: &mut Run<'_, '_>,
     data: Box<dyn Pull + '_>,
@@ -792,6 +844,10 @@ pub(super) fn own_place(resources: &Resolved, owner: Option<ObjectId>) -> Place 
 }
 
 /// `found` and its glyph procedures where it is a Type 3 font (9.6.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn procedures(
     job: &Job<'_>,
     found: &Resolved,
@@ -809,9 +865,15 @@ fn procedures(
     Ok(Some((found.clone(), streams)))
 }
 
-/// `found`, a resource, and what it uses as it is drawn: an image's soft mask and mask, the soft
-/// mask group of a graphics state or a shading pattern's, a shading pattern's shading, a Type 3
-/// font's glyph procedures, which may be forms too (8.7.4.2, 8.9.6, 9.6.4, 11.6.5.2).
+/// `found`, a resource, and what it uses as it is drawn.
+///
+/// That is an image's soft mask and mask, the soft mask group of a graphics state or a shading
+/// pattern's, a shading pattern's shading, a Type 3 font's glyph procedures, which may be forms too
+/// (8.7.4.2, 8.9.6, 9.6.4, 11.6.5.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 pub(super) fn referenced(job: &Job<'_>, found: &Resolved) -> Result<Keys, PdfError> {
     let mut ids: Keys = found.id().map(key).into_iter().collect();
     let value = found.value();
@@ -857,9 +919,15 @@ fn references(items: &[Object]) -> impl Iterator<Item = Key> + '_ {
     })
 }
 
-/// What runs content that `found`, a resource, names, and its streams: a form, a Type 3 font's
-/// glyph procedures, a soft mask's group or font of a graphics state, a tiling pattern, a shading
-/// pattern's soft mask group (8.4.5, 8.7.3.1, 8.7.4.2, 8.10.1, 9.6.4, 11.6.5.2).
+/// What runs content that `found`, a resource, names, and its streams.
+///
+/// That is a form, a Type 3 font's glyph procedures, a soft mask's group or font of a graphics
+/// state, a tiling pattern, a shading pattern's soft mask group (8.4.5, 8.7.3.1, 8.7.4.2, 8.10.1,
+/// 9.6.4, 11.6.5.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 pub(super) fn runs(
     job: &Job<'_>,
     found: &Resolved,
@@ -897,6 +965,10 @@ pub(super) fn runs(
 
 /// Of `named`, the objects of the names that `data`, run `depth` deep within `scope`, draws;
 /// all where it cannot be read.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn scanned(
     run: &mut Run<'_, '_>,
     (data, scope, depth): (Opened<'_>, Rc<Scope>, u8),
@@ -919,6 +991,10 @@ fn scanned(
 
 /// The template pages the catalog's `Templates` name tree holds, each node read once (7.7.4,
 /// 7.9.6).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn templates(job: &Job<'_>) -> Result<Vec<Object>, PdfError> {
     let (objects, overlay) = (job.objects, &*job.overlay);
     let trailer = Object::Dictionary(overlay.trailer(objects)?);

@@ -50,6 +50,10 @@ fn backward(code: &Code, size: Fixed, divisor: Fixed, spacing: Fixed) -> Option<
 
 /// A code of `shown` that moves as far as `code` at size 0 and is no text: zeros as long, or
 /// the space word spacing follows (9.3.3).
+///
+/// # Errors
+///
+/// [`ErrorCode::Unsupported`] where no such code is, [`ErrorCode::LimitExceeded`] past the work limit, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn blank(job: &job::Job<'_>, shown: &Font, code: &Code) -> Result<Vec<u8>, PdfError> {
     let bytes = if code.spaced {
         vec![b' ']
@@ -64,6 +68,10 @@ fn blank(job: &job::Job<'_>, shown: &Font, code: &Code) -> Result<Vec<u8>, PdfEr
 
 /// The box of the glyph `code` of `shown` at the text matrix of `block`, in default user space;
 /// none: it may paint anywhere (9.2.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or, under strict, a damaged font descriptor or glyph procedure, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter or a glyph procedure it cannot measure, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn boxed(
     run: &mut Run<'_, '_>,
     cx: &mut Context<'_>,
@@ -129,6 +137,10 @@ fn boxed(
 /// Fails [`crate::ErrorCode::Unsupported`] where a pattern paints glyphs of `shown` in the
 /// current mode under `marks`, as [`cut::cell`] does where what a glyph surely paints is not
 /// known (8.7.3.1, 9.3.6).
+///
+/// # Errors
+///
+/// [`ErrorCode::Unsupported`] for such a pattern or an unknown filter, [`ErrorCode::Malformed`] for a damaged object or, under strict, a mesh's damaged data, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn patterned(
     run: &mut Run<'_, '_>,
     (marks, shown): (&Marks, &Font),
@@ -148,9 +160,14 @@ fn patterned(
     Ok(())
 }
 
-/// Where the glyph procedure `id` of `procedures`, of the font `font`, paints, in glyph space,
-/// measured once for each line width and miter limit its strokes start with and resources it runs
-/// with, where those are known (8.4.3.2, 9.6.4).
+/// Where the glyph procedure `id` of `procedures`, of the font `font`, paints, in glyph space.
+///
+/// It is measured once for each line width and miter limit its strokes start with and resources it
+/// runs with, where those are known (8.4.3.2, 9.6.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or, under strict, a damaged glyph procedure, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter or a glyph procedure it cannot measure, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn procedure(
     run: &mut Run<'_, '_>,
     cx: &mut Context<'_>,
@@ -209,9 +226,14 @@ fn procedure(
     Ok(ink)
 }
 
-/// Shows `items`, strings and moves as `TJ` takes them, from `block`'s text matrix: the array
-/// that shows the same but the glyphs whose boxes meet `marks`, moving past them instead, when
-/// any do, where all the glyphs paint, and whether it still shows any (9.4.3).
+/// Shows `items`, strings and moves as `TJ` takes them, from `block`'s text matrix.
+///
+/// It gives the array that shows the same but the glyphs whose boxes meet `marks`, moving past
+/// them instead, when any do, where all the glyphs paint, and whether it still shows any (9.4.3).
+///
+/// # Errors
+///
+/// [`ErrorCode::Unsupported`] for an unknown filter or text it cannot cut, such as text without a font or in one it cannot read, [`ErrorCode::Malformed`] for a damaged object or, under strict, a damaged string or glyph procedure, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 pub(super) fn show(
     run: &mut Run<'_, '_>,
     cx: &mut Context<'_>,

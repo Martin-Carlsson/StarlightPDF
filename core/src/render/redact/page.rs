@@ -97,9 +97,15 @@ impl Pull for Parts<'_, '_, '_> {
 /// that draws the marks' overlays.
 type Walked = (Found, Option<Vec<Object>>, Vec<Object>, String);
 
-/// The annotations `listed` of a page turned `degrees` less the marks, those whose `Rect`, or
-/// where `NoRotate` its turn upright about its top-left corner, meets one and their pop-ups, and
-/// those left without their `IRT` and `Popup` where these are gone (12.5.2, 12.5.3, 12.5.6.14).
+/// The annotations `listed` of a page turned `degrees` less the marks.
+///
+/// Left out are those whose `Rect`, or where `NoRotate` its turn upright about its top-left
+/// corner, meets one and their pop-ups; those left are without their `IRT` and `Popup` where these
+/// are gone (12.5.2, 12.5.3, 12.5.6.14).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn annotations(
     (job, stage): (&Job<'_>, &mut Stage),
     (marks, degrees): (&Marks, i64),
@@ -203,7 +209,7 @@ fn annotations(
 ///
 /// # Errors
 ///
-/// As [`crate::document::Document::apply_redactions`].
+/// [`ErrorCode::InvalidArgument`] for a page past the last, [`ErrorCode::Malformed`] for a damaged object or, under strict, damaged content, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter or content it cannot cut, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 pub(crate) fn apply(
     store: &Arc<Store>,
     overlay: &Arc<Overlay>,
@@ -290,8 +296,13 @@ pub(crate) fn apply(
 }
 
 /// Walks the content of the page `id`, `dictionary`, for what `marks` meet: what it found, the
-/// content rewritten when changed, and its streams; sets the resources a copy adds, and adds what
-/// it touched and draws as it is to `released`.
+/// content rewritten when changed, and its streams.
+///
+/// It sets the resources a copy adds, and adds what it touched and draws as it is to `released`.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or, under strict, damaged content, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter or content it cannot cut, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn content(
     job: &Job<'_>,
     (marks, stage, released): (&Marks, &mut Stage, &mut Released),
@@ -389,8 +400,13 @@ fn content(
 }
 
 /// Removes `widgets`, each with its parent, from their fields, and fields left without widgets
-/// from their parents or the form's `Fields`; what is removed leaves the form's `CO`; each array
-/// read once a level (12.7.3.3, 12.7.4).
+/// from their parents or the form's `Fields`.
+///
+/// What is removed leaves the form's `CO`; each array read once a level (12.7.3.3, 12.7.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn detach(
     job: &Job<'_>,
     stage: &mut Stage,
@@ -455,6 +471,10 @@ fn detach(
 
 /// Removes `removed` from the array `key` of `owner`, staging the array where it is its own
 /// object; whether it is empty after.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn detached(
     job: &Job<'_>,
     stage: &mut Stage,
@@ -489,6 +509,10 @@ fn detached(
 /// Sets the `Contents` of the page `dictionary`: `rewritten` where changed, else its `items`,
 /// then the fill of `marks` in default user space where one has a colour, and `overlays`
 /// (12.5.6.23).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past the decoded limit or when object numbers run out, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn filled(
     (job, stage): (&Job<'_>, &mut Stage),
     dictionary: &mut Object,
@@ -550,12 +574,20 @@ fn job<'job>(
 }
 
 /// A reader of the content stream `item`, as [`Joined`] reads it.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] if the list does not fit or past the work limit, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn part<'run, 'doc>(job: &'run Job<'doc>, item: &Object) -> Result<Joined<'run, 'doc>, PdfError> {
     let listing = data::made(job, Object::Array(vec![item.clone()]), None)?;
     Ok(Joined::new(job, listing))
 }
 
 /// The normalized `Rect` of `annotation`; none when it has none (7.9.5).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn rectangle(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -584,6 +616,10 @@ fn rectangle(
 
 /// Redacts the page `id` where it has a mark, staging what changes and adding the widgets it
 /// removes to `widgets`; whether it had one.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, a page that is no dictionary or, under strict, damaged content, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter or content it cannot cut, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn redact(
     job: &Job<'_>,
     (stage, released, widgets): (
@@ -663,6 +699,10 @@ fn redact(
 /// The content streams `items`, ending at `ends` as walked, with `found`'s edits made: each
 /// an edit reaches copied, the rest as they are, or one copy of all where damaged; and those
 /// replaced.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for damaged content data, [`ErrorCode::LimitExceeded`] past the room the stage has left or a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn rewrite(
     job: &Job<'_>,
     stage: &mut Stage,
@@ -708,6 +748,10 @@ fn rewrite(
 
 /// The annotation `item`, `value` read from object `id` where one, without its `IRT` and `Popup`
 /// where they refer to one of `gone`; staged where it is its own object (12.5.2, 12.5.6.14).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn unlinked(
     (job, stage): (&Job<'_>, &mut Stage),
     (item, mut value, id): (Object, Object, Option<ObjectId>),
@@ -733,6 +777,10 @@ fn unlinked(
 
 /// What of default user space the page `dictionary` shows: its crop box within its media box, US
 /// Letter without one; nothing where they cannot be read (7.7.3.3, 14.11.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn visible(job: &Job<'_>, dictionary: &Object) -> Result<[Fixed; 4], PdfError> {
     let (objects, reading) = (job.objects, &*job.overlay);
     let mut boxes = Vec::new();

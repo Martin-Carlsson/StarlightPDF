@@ -48,7 +48,7 @@ impl Marks {
     ///
     /// # Errors
     ///
-    /// [`crate::ErrorCode::LimitExceeded`] past the work limit.
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the work limit, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     pub(super) fn find(
         &self,
         job: &Job<'_>,
@@ -77,7 +77,7 @@ impl Marks {
     ///
     /// # Errors
     ///
-    /// As [`Self::find`].
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the work limit, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     pub(super) fn meets(&self, job: &Job<'_>, shape: &[Point]) -> Result<bool, PdfError> {
         Ok(!self.find(job, shape, false)?.is_empty())
     }
@@ -101,6 +101,10 @@ impl Marks {
 
     /// Adds to `found` the areas from `low` to `high` under `node` that `shape`, within
     /// `bounds`, meets; stops at the first unless `all`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Job::spend`]: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the work limit, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     fn visit(
         &self,
         job: &Job<'_>,
@@ -278,6 +282,10 @@ pub(super) fn hull(mut points: Vec<Point>) -> Vec<Point> {
 }
 
 /// The numbers of the array `value`, through references; `None` when another object.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 fn numbers(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -327,6 +335,10 @@ pub(super) fn overlap(first: &[Point], second: &[Point]) -> bool {
 
 /// The mark `annotation` is, when it is one: over its `QuadPoints`, else, or where they cover no
 /// area, its `Rect`; none, with a warning, where it has neither.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or, under strict, a mark without an area, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 pub(super) fn read(job: &Job<'_>, annotation: &Object) -> Result<Option<Mark>, PdfError> {
     let (objects, overlay) = (job.objects, &*job.overlay);
     let kind = overlay.entry(objects, annotation, b"Subtype")?;

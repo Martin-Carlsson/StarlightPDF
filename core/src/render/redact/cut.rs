@@ -79,6 +79,10 @@ pub(super) struct Outline {
 
 impl Outline {
     /// Adds the path construction operator `name` with `operands`, given under `matrix` (8.5.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for operands that are not the operator's numbers.
     pub(super) fn add(
         &mut self,
         job: &Job<'_>,
@@ -433,6 +437,10 @@ fn along(from: Point, to: Point, part: Fixed) -> Point {
 
 /// The areas of `marks` that meet `near`, none being anywhere, in the user space `inverse` maps
 /// default user space to: convex and counterclockwise.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past the work limit, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn areas(
     job: &Job<'_>,
     marks: &Marks,
@@ -467,12 +475,18 @@ const fn between(from: Point, to: Point) -> Point {
     }
 }
 
-/// Fails [`crate::ErrorCode::Unsupported`] where `paint`, surely painting the box `area` of
-/// default user space, none where nothing is known, is a shading pattern of a mesh that cannot be
-/// read, or a tiling pattern whose cell shows text, images or meshes or may show only under
-/// `marks`: clipping would leave what they paint there in the file. A mesh's copy without what
+/// Fails [`crate::ErrorCode::Unsupported`] where clipping would leave what `paint` paints in the
+/// file.
+///
+/// That is where `paint`, surely painting the box `area` of default user space, none where
+/// nothing is known, is a shading pattern of a mesh that cannot be read, or a tiling pattern whose
+/// cell shows text, images or meshes or may show only under `marks`. A mesh's copy without what
 /// `marks` meet, as [`mesh::decide`] makes it in `stage` and `decided`, stands for it (8.7.3,
 /// 8.7.4.5.5, 12.5.6.23).
+///
+/// # Errors
+///
+/// [`ErrorCode::Unsupported`] for such a `paint` or an unknown filter, [`ErrorCode::Malformed`] for a damaged object or, under strict, a mesh's damaged data, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 pub(super) fn cell(
     run: &mut Run<'_, '_>,
     (marks, paint): (&Marks, &Fill),
@@ -498,9 +512,15 @@ pub(super) fn cell(
     Ok(())
 }
 
-/// Appends `subpaths` to fill or clip: where one passes through areas, that part becomes lines
-/// within them from where it enters, through a point each two it passes between share, to where
-/// it leaves, which changes what is inside only there (8.5.3.3).
+/// Appends `subpaths` to fill or clip.
+///
+/// Where one passes through areas, that part becomes lines within them from where it enters,
+/// through a point each two it passes between share, to where it leaves, which changes what is
+/// inside only there (8.5.3.3).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past the work limit, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn chorded(
     job: &Job<'_>,
     out: &mut String,
@@ -571,6 +591,10 @@ fn chorded(
 
 /// Whether a cell of `columns` by `rows` lies outside every range of `blocked`, by columns then
 /// rows: one does where one does in the first column or a column just past a range.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past the work limit, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn clear(job: &Job<'_>, (columns, rows): Cells, blocked: &[Cells]) -> Result<bool, PdfError> {
     let starts =
         iter::once(columns.0).chain(blocked.iter().map(|found| found.0.1.saturating_add(1)));
@@ -658,9 +682,15 @@ fn excluded(out: &mut String, areas: &[Vec<Point>], inverse: &Matrix) {
 }
 
 /// Whether what a cell of the tiling pattern `pattern`, as `found` selected it, paints may show
-/// only under `marks`: no whole cell lies within `area`, a box of default user space it surely
-/// paints, clear of the box of each mark's area; none where the pattern space is turned or
-/// nothing is known (8.7.3.1).
+/// only under `marks`.
+///
+/// That is, no whole cell lies within `area`, a box of default user space it surely paints, clear
+/// of the box of each mark's area; none where the pattern space is turned or nothing is known
+/// (8.7.3.1).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn hidden(
     job: &Job<'_>,
     (found, pattern): (&Patterned, &Resolved),
@@ -762,6 +792,10 @@ pub(super) fn nowhere(out: &mut String, matrix: &Matrix) {
 
 /// What paints `outline` as `name` does, cut where the areas of `marks` that meet `shape`, where
 /// it paints, are and clipped out of them, then clips as it did (8.5.3, 8.5.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] for a path past [`HELD`] points or past the work limit, [`ErrorCode::Unsupported`] for a matrix with no inverse, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 pub(super) fn path(
     run: &Run<'_, '_>,
     (marks, shape): (&Marks, &[Point]),
@@ -896,6 +930,10 @@ fn polygon(out: &mut String, corners: &[Point]) {
 
 /// Fails [`crate::ErrorCode::Unsupported`] where `shown` is a Type 3 font whose glyph procedure
 /// `selector` shows text or images, which removing its glyph would leave in the font (9.6.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter or a glyph procedure that shows text or images, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 pub(super) fn procedure(
     run: &mut Run<'_, '_>,
     shown: &Font,
@@ -923,6 +961,10 @@ pub(super) fn procedure(
 
 /// `sh` of the shading `key`, clipped out of the areas of `marks` that meet `clip`, none being
 /// anywhere (8.7.4.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Unsupported`] for a matrix with no inverse, [`ErrorCode::LimitExceeded`] past the work limit, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 pub(super) fn shading(
     run: &Run<'_, '_>,
     (marks, clip): (&Marks, Option<&[Point]>),
@@ -968,8 +1010,14 @@ fn shared(areas: &[Vec<Point>], first: usize, second: usize) -> Option<Point> {
 }
 
 /// Whether content that `found`, a resource, runs shows text, images or meshes, it `depth` deep,
-/// through `scope` where it has no resources of its own; damaged content may. Each stream with its
-/// own is read once, its object in `seen` (8.7.3.1, 8.7.4.5.5, 8.10.1, 11.6.5.2).
+/// through `scope` where it has no resources of its own; damaged content may.
+///
+/// Each stream with its own is read once, its object in `seen` (8.7.3.1, 8.7.4.5.5, 8.10.1,
+/// 11.6.5.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn shows(
     run: &mut Run<'_, '_>,
     found: &Resolved,
@@ -1051,6 +1099,10 @@ fn split(corners: [Point; 4], curve: &Curve, (index, next): (i64, i64), count: i
 }
 
 /// Whether `stream`, run `depth` deep through `scope`, shows text, images or meshes, as [`shows`].
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn streamed(
     run: &mut Run<'_, '_>,
     stream: &Resolved,
@@ -1105,6 +1157,10 @@ fn streamed(
 /// Appends `subpaths` stroked in `style`, those cut as pieces (8.5.3.2): at once, but those
 /// with dashes, moved on to where each starts, and those only of a curve's pieces, joined round
 /// as within a curve.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past the work limit, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn stroked(
     job: &Job<'_>,
     out: &mut String,
@@ -1189,6 +1245,10 @@ pub(super) fn upright(matrix: &Matrix) -> bool {
 }
 
 /// What walking `subpath`, and back to its start when `closing`, meets of `areas`.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past the work limit, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn walked(
     job: &Job<'_>,
     areas: &[Vec<Point>],
