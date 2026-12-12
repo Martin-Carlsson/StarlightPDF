@@ -977,9 +977,9 @@ fn difference(left: &[u8], right: &[u8]) -> Vec<u8> {
 }
 
 /// The page at `index` of the page tree, found by descending through each kid's `Count`, else as
-/// [`tree::find`] finds it where one shows wrong; once a walk found one wrong, as [`tree::walked`]
-/// finds it, recording a deviation; past the last page is [`ErrorCode::InvalidArgument`]
-/// (ISO 32000-2:2020, 7.7.3).
+/// [`tree::find`] finds it where one shows wrong; where [`tree::wrong`] finds one wrong, as
+/// [`tree::walked`] finds it, recording a deviation; past the last page is
+/// [`ErrorCode::InvalidArgument`] (ISO 32000-2:2020, 7.7.3).
 pub(crate) fn find(
     store: &Arc<Store>,
     overlay: &Arc<Overlay>,
@@ -989,10 +989,12 @@ pub(crate) fn find(
     // each would be decoded again (7.5.7).
     let bounds = Bounds::lookups();
     let objects = store.objects("Document::page").unchecked().within(&bounds);
-    let found = overlay.wrong(objects.rebuilt()).map_or_else(
-        || by_count(objects, &bounds, (store, overlay), index),
-        |number| walked(objects, (store, overlay), index, number),
-    );
+    let found = tree::wrong(objects, overlay).and_then(|wrong| {
+        wrong.map_or_else(
+            || by_count(objects, &bounds, (store, overlay), index),
+            |number| walked(objects, (store, overlay), index, number),
+        )
+    });
     objects.keep_unpacked();
     found
 }

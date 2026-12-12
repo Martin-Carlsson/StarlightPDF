@@ -310,3 +310,54 @@ fn inserts_cost_one_walk() -> Result<(), Box<dyn Error>> {
         Err(format!("error {code:?}, bytes read {read} and a count's {walk}").into())
     }
 }
+
+/// The bytes of `bytes` that looking up every page from the last reads once its pages are
+/// counted and a page inserted before page 1, then those that counting its pages reads.
+fn after_insert(bytes: Vec<u8>) -> Result<(Option<ErrorCode>, [u64; 2]), Box<dyn Error>> {
+    let counting = Arc::new(Counting {
+        bytes,
+        read: AtomicU64::new(0),
+    });
+    let (_, walk) = reads(&counting, |document| {
+        document.page_count().err().map(|error| error.code())
+    })?;
+    let mut before = 0;
+    let (code, _) = reads(&counting, |document| {
+        let mut insert = InsertBlankPageOptions::default();
+        insert.index = Some(1);
+        let pages = document
+            .page_count()
+            .and_then(|_| document.insert_blank_page(&insert))
+            .and_then(|_| document.page_count());
+        before = counting.read.load(Ordering::Relaxed);
+        let mut options = PageOptions::default();
+        for index in (0..pages.as_ref().ok().copied()?).rev() {
+            options.index = index;
+            if let Err(error) = document.page(&options) {
+                return Some(error.code());
+            }
+        }
+        pages.err().map(|error| error.code())
+    })?;
+    let lookups = counting.read.load(Ordering::Relaxed).saturating_sub(before);
+    Ok((code, [lookups, walk]))
+}
+
+/// Every page from the last, once an insert before page 1 has made the `Count` of the node over
+/// it right: what the same reads on a tree whose `Count`s were right, and about one walk more.
+#[test]
+fn lookups_after_a_repairing_insert_cost_as_on_right_counts() -> Result<(), Box<dyn Error>> {
+    let (bodies, _) = balanced()?;
+    let mut wrong = bodies.clone();
+    // Object 13, the first node over pages, holds 10.
+    let node = wrong.get_mut(12).ok_or("no node")?;
+    *node = node.replace("/Count 10 ", "/Count 9 ");
+    let right = after_insert(file(&bodies)?)?;
+    let repaired = after_insert(file(&wrong)?)?;
+    let bound = right.1[0].saturating_add(right.1[1].saturating_mul(WALKS));
+    if (right.0, repaired.0) == (None, None) && repaired.1[0] <= bound {
+        Ok(())
+    } else {
+        Err(format!("errors, bytes read and a count's {right:?} {repaired:?}").into())
+    }
+}

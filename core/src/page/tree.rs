@@ -74,6 +74,9 @@ struct Walk<'store> {
     seen: u64,
     /// The nodes open.
     stack: Vec<Frame<'store>>,
+    /// For a walk of the whole tree, the changes when it began, while every `Count` it closed was
+    /// right.
+    whole: Option<u64>,
 }
 
 /// Where a walk ended: at the page sought, or past the last page, with the pages.
@@ -290,6 +293,7 @@ impl<'store> Walk<'store> {
             left: objects.size().max(overlay.next()),
             seen: 0,
             stack: vec![top],
+            whole: None,
         }
     }
 
@@ -307,6 +311,16 @@ impl<'store> Walk<'store> {
                 .iter()
                 .map(|mark| Frame::resume(objects, overlay, mark))
                 .collect::<Result<_, _>>()?,
+            whole: None,
+        })
+    }
+
+    /// A walk of the whole tree through `overlay`.
+    fn root(objects: Objects<'store>, overlay: &Overlay) -> Result<Self, PdfError> {
+        let changes = overlay.changes();
+        Ok(Self {
+            whole: Some(changes),
+            ..Self::new(objects, overlay, Frame::root(objects, overlay)?)
         })
     }
 }
@@ -340,7 +354,7 @@ pub(crate) fn walked(
     let start = match overlay.cursor(key) {
         Some(cursor) if cursor.index == index => return Ok(Walked::Found(cursor)),
         Some(cursor) if cursor.index < index => Walk::resumed(objects, overlay, &cursor)?,
-        Some(_) | None => Walk::new(objects, overlay, Frame::root(objects, overlay)?),
+        Some(_) | None => Walk::root(objects, overlay)?,
     };
     let found = walk(objects, overlay, start, Some(index), &mut [])?;
     if let Walked::Found(ref cursor) = found {
@@ -379,8 +393,13 @@ pub(crate) fn path_pages(
 ) -> Result<Vec<u64>, PdfError> {
     let mut found: Vec<(ObjectId, Option<u64>)> = path.iter().map(|&id| (id, None)).collect();
     let key = (overlay.changes(), objects.rebuilt());
-    let top = Walk::new(objects, overlay, Frame::root(objects, overlay)?);
-    match walk(objects, overlay, top, None, &mut found)? {
+    match walk(
+        objects,
+        overlay,
+        Walk::root(objects, overlay)?,
+        None,
+        &mut found,
+    )? {
         Walked::Past(pages) => overlay.keep_count(key, pages),
         Walked::Found(_) => return Err(objects.malformed()),
     }
@@ -393,18 +412,40 @@ pub(crate) fn path_pages(
 /// The pages of the page tree through `overlay`, as its `Kids` give them; kept while the overlay
 /// and store are as they were (ISO 32000-2:2020, 7.7.3.2).
 pub(crate) fn pages(objects: Objects<'_>, overlay: &Overlay) -> Result<u64, PdfError> {
-    let rebuilt = objects.rebuilt();
-    if let Some(found) = overlay.counted(rebuilt) {
-        return Ok(found);
-    }
-    let changes = overlay.changes();
-    let top = Walk::new(objects, overlay, Frame::root(objects, overlay)?);
-    match walk(objects, overlay, top, None, &mut [])? {
+    overlay
+        .counted(objects.rebuilt())
+        .map_or_else(|| count(objects, overlay), Ok)
+}
+
+/// [`pages`], counted by a walk.
+fn count(objects: Objects<'_>, overlay: &Overlay) -> Result<u64, PdfError> {
+    let key = (overlay.changes(), objects.rebuilt());
+    match walk(
+        objects,
+        overlay,
+        Walk::root(objects, overlay)?,
+        None,
+        &mut [],
+    )? {
         Walked::Past(found) => {
-            overlay.keep_count((changes, rebuilt), found);
+            overlay.keep_count(key, found);
             Ok(found)
         }
         Walked::Found(_) => Err(objects.malformed()),
+    }
+}
+
+/// The node a walk found a wrong `Count` at, by number, 0 for a root written in the catalog, none
+/// where none: as one found since the last change, else as a walk of the whole tree now finds
+/// (ISO 32000-2:2020, 7.7.3.2).
+pub(crate) fn wrong(objects: Objects<'_>, overlay: &Overlay) -> Result<Option<u32>, PdfError> {
+    let rebuilt = objects.rebuilt();
+    match overlay.wrong(rebuilt) {
+        Some((changes, _)) if changes != overlay.changes() => {
+            let _: u64 = count(objects, overlay)?;
+            Ok(overlay.wrong(rebuilt).map(|found| found.1))
+        }
+        found => Ok(found.map(|kept| kept.1)),
     }
 }
 
@@ -541,8 +582,8 @@ pub(crate) fn under(
 
 /// The page tree walked in `Kids` order from where `walk` is to the page at `index`, else to its
 /// end, the pages under each node of `counted` noted. A `Count` other than the pages under its
-/// node's `Kids` records a deviation, and the overlay keeps that it found one until the store is
-/// rebuilt; a node within itself, or more kids reached than the document has objects, is
+/// node's `Kids` records a deviation, and the overlay keeps that it found one until a walk of the
+/// whole tree finds every `Count` right; a node within itself, or more kids reached than the document has objects, is
 /// malformed, as to [`crate::part::Leaves`]; deeper than the depth limit is
 /// [`ErrorCode::LimitExceeded`] (ISO 32000-2:2020, 7.7.3.2).
 fn walk<'store>(
@@ -553,6 +594,7 @@ fn walk<'store>(
     counted: &mut [(ObjectId, Option<u64>)],
 ) -> Result<Walked, PdfError> {
     let rebuilt = objects.rebuilt();
+    let begun = walk.whole.unwrap_or_else(|| overlay.changes());
     let depth = usize::try_from(objects.depth_limit()).unwrap_or(usize::MAX);
     while let Some(frame) = walk.stack.last_mut() {
         let at = frame.id;
@@ -592,7 +634,8 @@ fn walk<'store>(
         let (id, pages) = (frame.id, frame.pages);
         if frame.declared.and_then(|count| u64::try_from(count).ok()) != Some(pages) {
             let number = id.map(|found| found.number);
-            overlay.keep_wrong(rebuilt, number.unwrap_or_default());
+            walk.whole = None;
+            overlay.keep_wrong((begun, rebuilt), number.unwrap_or_default());
             objects.deviation("7.7.3.2", WRONG, number, None)?;
         }
         if let Some(slot) = counted
@@ -603,6 +646,9 @@ fn walk<'store>(
         }
         drop(walk.stack.pop());
         let Some(parent) = walk.stack.last_mut() else {
+            if let Some(changes) = walk.whole {
+                overlay.keep_right((changes, rebuilt));
+            }
             return Ok(Walked::Past(pages));
         };
         parent.pages = parent.pages.saturating_add(pages);
