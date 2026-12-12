@@ -294,6 +294,43 @@ fn every_page_under_wrong_counts_costs_one_walk() -> Result<(), Box<dyn Error>> 
     }
 }
 
+/// Every page in turn, no page count between, once a count found a wrong `Count` and an insert
+/// left one wrong: one count again, and about one walk, not a count per page.
+#[test]
+fn lookups_after_an_edit_count_once() -> Result<(), Box<dyn Error>> {
+    let counting = Arc::new(Counting::new(file(&too_large()?)?));
+    let (_, walk) = reads(&counting, |document| {
+        document.page_count().err().map(|error| error.code())
+    })?;
+    let mut before = 0;
+    let (code, _) = reads(&counting, |document| {
+        let mut insert = InsertBlankPageOptions::default();
+        insert.index = Some(1);
+        if let Err(error) = document
+            .page_count()
+            .and_then(|_| document.insert_blank_page(&insert))
+        {
+            return Some(error.code());
+        }
+        before = counting.read.load(Ordering::Relaxed);
+        let mut options = PageOptions::default();
+        for index in 0..=u32::try_from(LARGE).ok()? {
+            options.index = index;
+            if let Err(error) = document.page(&options) {
+                return Some(error.code());
+            }
+        }
+        None
+    })?;
+    let read = counting.read.load(Ordering::Relaxed).saturating_sub(before);
+    // One count, then what every page in turn may read.
+    if code.is_none() && read <= walk.saturating_mul(ITERATED.saturating_add(1)) {
+        Ok(())
+    } else {
+        Err(format!("error {code:?}, bytes read {read} and a count's {walk}").into())
+    }
+}
+
 /// [`INSERTS`] pages inserted in the middle of a balanced tree whose `Count`s are right: about one
 /// walk in all, not one per insert.
 #[test]
