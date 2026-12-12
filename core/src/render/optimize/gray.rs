@@ -6,6 +6,7 @@ mod annotation;
 mod budget;
 mod content;
 mod dictionaries;
+mod fitting;
 mod mesh;
 mod picture;
 mod plan;
