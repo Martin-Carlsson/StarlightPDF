@@ -14,13 +14,12 @@ use starlightpdf::arrange::{SplitBy, SplitOptions};
 use starlightpdf::document::{Document, OpenOptions, Optimization, PageOptions, SaveOptions};
 use starlightpdf::edit::ApplyRedactionsOptions;
 use starlightpdf::input::{BytesSourceOptions, ReadAt, ReadAtSourceOptions, Source};
-use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
-use starlightpdf::output::{Append, AppendSinkOptions, MemorySinkOptions, Sink};
+use starlightpdf::output::{MemorySinkOptions, Sink};
 use starlightpdf::progress::Progress;
 use starlightpdf::rendering::{ColorSpace, RenderOptions};
 use starlightpdf::{ErrorCode, PdfError};
 use starlightpdf_memory::pdf;
-use starlightpdf_memory::{Made, allocated, peak, retained, zlib};
+use starlightpdf_memory::{Made, allocated, dropped, peak, policy, retained, zlib};
 
 /// Most bytes saving the file of four object streams, each two 4 MiB predictor rows, may hold at once: the 10,592,644
 /// main holds, one stream's rows at a time, and 1,990,268 bytes more.
@@ -806,9 +805,6 @@ struct Counting {
     read: Arc<AtomicU64>,
 }
 
-/// Output dropped as written.
-struct Dropped;
-
 /// Progress noting the bytes a [`Counting`] source read between reports.
 #[derive(Default)]
 struct Gaps {
@@ -843,12 +839,6 @@ impl ReadAt for Counting {
 
     fn size(&self) -> io::Result<u64> {
         u64::try_from(self.bytes.len()).map_err(io::Error::other)
-    }
-}
-
-impl Append for Dropped {
-    fn append(&self, _bytes: &[u8]) -> io::Result<()> {
-        Ok(())
     }
 }
 
@@ -1538,12 +1528,6 @@ fn kept() -> Result<Sink, PdfError> {
     Sink::in_memory(&MemorySinkOptions::default())
 }
 
-/// A sink dropping the output.
-fn dropped() -> Result<Sink, PdfError> {
-    let append: Arc<dyn Append> = Arc::new(Dropped);
-    Sink::from_append(&append, &AppendSinkOptions::default())
-}
-
 /// Opens `file` and saves it with `options` to the sink `made` makes: the outcome and the most bytes held allocated at
 /// once.
 fn saved_peak(
@@ -1585,13 +1569,7 @@ fn reads_of(
         read: gaps.map_or_else(Arc::default, |found| Arc::clone(&found.read)),
     });
     let read_at: Arc<dyn ReadAt> = Arc::<Counting>::clone(&counting);
-    let policy = limit
-        .map(|bytes| {
-            let mut limits = ResourcePolicyOptions::default();
-            limits.decoded_limit = Some(bytes);
-            ResourcePolicy::new(&limits)
-        })
-        .transpose()?;
+    let policy = limit.map(policy).transpose()?;
     let document = chosen(&Document::open(
         &Source::from_read_at(&read_at, &ReadAtSourceOptions::default())?,
         policy.as_ref(),
@@ -1820,11 +1798,9 @@ fn optimized(optimization: Optimization) -> SaveOptions {
 fn limited_save(file: &[u8], options: &SaveOptions) -> Result<(), PdfError> {
     let mut source = BytesSourceOptions::default();
     source.bytes = Arc::new(file.to_vec());
-    let mut limits = ResourcePolicyOptions::default();
-    limits.decoded_limit = Some(PATH_LIMIT);
     let document = Document::open(
         &Source::from_bytes(&source)?,
-        Some(&ResourcePolicy::new(&limits)?),
+        Some(&policy(PATH_LIMIT)?),
         &OpenOptions::default(),
     )?;
     drop(document.save(&kept()?, None, options)?);
@@ -1995,13 +1971,11 @@ fn limited_peak(
 ) -> (Result<(), ErrorCode>, usize) {
     let mut source = BytesSourceOptions::default();
     source.bytes = Arc::new(file);
-    let mut limits = ResourcePolicyOptions::default();
-    limits.decoded_limit = Some(limit);
     peak(|| {
         let attempt = || -> Result<(), PdfError> {
             let document = Document::open(
                 &Source::from_bytes(&source)?,
-                Some(&ResourcePolicy::new(&limits)?),
+                Some(&policy(limit)?),
                 &OpenOptions::default(),
             )?;
             drop(document.save(&dropped()?, None, options)?);
@@ -3672,13 +3646,7 @@ fn page_lookups_keep_little() {
         let held = || -> Made<usize> {
             let mut source = BytesSourceOptions::default();
             source.bytes = Arc::new(made?);
-            let policy = limit
-                .map(|bytes| {
-                    let mut limits = ResourcePolicyOptions::default();
-                    limits.decoded_limit = Some(bytes);
-                    ResourcePolicy::new(&limits)
-                })
-                .transpose()?;
+            let policy = limit.map(policy).transpose()?;
             let document = Document::open(
                 &Source::from_bytes(&source)?,
                 policy.as_ref(),
@@ -4413,13 +4381,7 @@ fn gray_own_resources_reads_are_bounded() {
 fn grey_allocations(file: Vec<u8>, limit: Option<u64>) -> Made<usize> {
     let mut source = BytesSourceOptions::default();
     source.bytes = Arc::new(file);
-    let policy = limit
-        .map(|bytes| {
-            let mut limits = ResourcePolicyOptions::default();
-            limits.decoded_limit = Some(bytes);
-            ResourcePolicy::new(&limits)
-        })
-        .transpose()?;
+    let policy = limit.map(policy).transpose()?;
     let mut options = SaveOptions::default();
     options.color_space = Some(ColorSpace::Gray);
     let (saved, bytes) = allocated(|| -> Result<(), PdfError> {
@@ -5031,12 +4993,10 @@ fn two_forms_file() -> Made<Vec<u8>> {
 fn rendered(file: Vec<u8>, limit: u64) -> Result<(), ErrorCode> {
     let mut source = BytesSourceOptions::default();
     source.bytes = Arc::new(file);
-    let mut limits = ResourcePolicyOptions::default();
-    limits.decoded_limit = Some(limit);
     let attempt = || -> Result<(), PdfError> {
         let document = Document::open(
             &Source::from_bytes(&source)?,
-            Some(&ResourcePolicy::new(&limits)?),
+            Some(&policy(limit)?),
             &OpenOptions::default(),
         )?;
         document
@@ -5251,11 +5211,9 @@ fn spent(
         read: Arc::default(),
     });
     let read_at: Arc<dyn ReadAt> = Arc::<Counting>::clone(&counting);
-    let mut limits = ResourcePolicyOptions::default();
-    limits.decoded_limit = Some(limit);
     let document = Document::open(
         &Source::from_read_at(&read_at, &ReadAtSourceOptions::default())?,
-        Some(&ResourcePolicy::new(&limits)?),
+        Some(&policy(limit)?),
         &OpenOptions::default(),
     )?;
     counting.read.store(0, Ordering::Relaxed);
@@ -5760,11 +5718,9 @@ fn redaction_reads_large_xref_once() {
                 read: Arc::default(),
             });
             let read_at: Arc<dyn ReadAt> = Arc::<Counting>::clone(&counting);
-            let mut limits = ResourcePolicyOptions::default();
-            limits.decoded_limit = Some(1 << 20_u32);
             let document = Document::open(
                 &Source::from_read_at(&read_at, &ReadAtSourceOptions::default())?,
-                Some(&ResourcePolicy::new(&limits)?),
+                Some(&policy(1 << 20_u32)?),
                 &OpenOptions::default(),
             )?;
             let mut mark = AddAnnotationOptions::default();
@@ -5887,11 +5843,9 @@ fn redaction_peak(made: Made<Vec<u8>>) -> Made<(Result<(), ErrorCode>, usize)> {
         bytes: made?,
         read: Arc::default(),
     });
-    let mut limits = ResourcePolicyOptions::default();
-    limits.decoded_limit = Some(1 << 20_u32);
     let document = Document::open(
         &Source::from_read_at(&read_at, &ReadAtSourceOptions::default())?,
-        Some(&ResourcePolicy::new(&limits)?),
+        Some(&policy(1 << 20_u32)?),
         &OpenOptions::default(),
     )?;
     let mut mark = AddAnnotationOptions::default();
@@ -5942,11 +5896,9 @@ where
     let gaps = Gaps::default();
     let (outcome, top) = peak(|| {
         let attempt = || -> Result<(), PdfError> {
-            let mut limits = ResourcePolicyOptions::default();
-            limits.decoded_limit = Some(limit);
             let document = Document::open(
                 &Source::from_bytes(&source)?,
-                Some(&ResourcePolicy::new(&limits)?),
+                Some(&policy(limit)?),
                 &OpenOptions::default(),
             )?;
             task(&document, &gaps)
@@ -6137,11 +6089,9 @@ fn pages(file: &[u8]) -> u64 {
     let mut source = BytesSourceOptions::default();
     source.bytes = Arc::new(file.to_vec());
     let counted = || -> Result<u32, PdfError> {
-        let mut limits = ResourcePolicyOptions::default();
-        limits.decoded_limit = Some(CORPUS_LIMIT);
         Document::open(
             &Source::from_bytes(&source)?,
-            Some(&ResourcePolicy::new(&limits)?),
+            Some(&policy(CORPUS_LIMIT)?),
             &OpenOptions::default(),
         )?
         .page_count()

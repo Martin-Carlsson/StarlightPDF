@@ -1,15 +1,8 @@
 //! Work of finding a progressive JPEG's scans.
 
-extern crate alloc;
-
-use alloc::sync::Arc;
 use core::error::Error;
 
-use starlightpdf::document::{Document, OpenOptions, PageOptions};
-use starlightpdf::input::{BytesSourceOptions, Source};
-use starlightpdf::output::{MemorySinkOptions, Sink};
-use starlightpdf::rendering::RenderOptions;
-use starlightpdf_memory::pdf;
+use starlightpdf_memory::{pdf, render_work};
 
 /// Bytes after each scan's own.
 const FILL: usize = 0x4000;
@@ -60,29 +53,13 @@ fn pdf(jpeg: &[u8]) -> Vec<u8> {
     pdf::file("1.7", " \n", &objects)
 }
 
-/// The work units rendering the page of `jpeg` charges.
-fn work(jpeg: &[u8]) -> Result<u64, Box<dyn Error>> {
-    let mut options = BytesSourceOptions::default();
-    options.bytes = Arc::new(pdf(jpeg));
-    let document = Document::open(
-        &Source::from_bytes(&options)?,
-        None,
-        &OpenOptions::default(),
-    )?;
-    let page = document.page(&PageOptions::default())?;
-    let sink = Sink::in_memory(&MemorySinkOptions::default())?;
-    let start = starlightpdf::work_spent();
-    page.render(&sink, None, &RenderOptions::default())?;
-    Ok(starlightpdf::work_spent().saturating_sub(start))
-}
-
 /// Each scan's reader starts where its data does without reading the data before it, so the work grows with the
 /// bytes, not with the bytes times the scans: at most 8 units a byte filled, 3 measured, where reading up to each
 /// scan anew took 80.
 #[test]
 fn render_of_many_scans_reads_their_data_once() -> Result<(), Box<dyn Error>> {
-    let filled = work(&scans(FILL))?;
-    let plain = work(&scans(0))?;
+    let filled = render_work(pdf(&scans(FILL)))?;
+    let plain = render_work(pdf(&scans(0)))?;
     let bytes = u64::try_from(FILL.saturating_mul(64))?;
     let added = filled.saturating_sub(plain);
     if added > bytes.saturating_mul(8) {

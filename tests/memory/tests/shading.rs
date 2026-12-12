@@ -1,15 +1,9 @@
 //! Work of painting shadings and choosing colour spaces.
 
-extern crate alloc;
-
-use alloc::sync::Arc;
 use core::error::Error;
 
-use starlightpdf::document::{Document, OpenOptions, PageOptions};
-use starlightpdf::input::{BytesSourceOptions, Source};
-use starlightpdf::output::{MemorySinkOptions, Sink};
-use starlightpdf::rendering::RenderOptions;
 use starlightpdf_memory::pdf::{self, stream};
+use starlightpdf_memory::render_work;
 
 /// The samples of a sampled function: one input, three outputs of 8 bits.
 const SAMPLES: usize = 0x1_0000;
@@ -30,22 +24,6 @@ fn pdf(side: u32, resources: &str, content: &str, objects: &[Vec<u8>]) -> Vec<u8
         stream("", content.as_bytes()),
     ];
     pdf::file("1.7", " \n", &[head.as_slice(), objects].concat())
-}
-
-/// The work units rendering the first page of `file` charges.
-fn work(file: Vec<u8>) -> Result<u64, Box<dyn Error>> {
-    let mut options = BytesSourceOptions::default();
-    options.bytes = Arc::new(file);
-    let document = Document::open(
-        &Source::from_bytes(&options)?,
-        None,
-        &OpenOptions::default(),
-    )?;
-    let page = document.page(&PageOptions::default())?;
-    let sink = Sink::in_memory(&MemorySinkOptions::default())?;
-    let start = starlightpdf::work_spent();
-    page.render(&sink, None, &RenderOptions::default())?;
-    Ok(starlightpdf::work_spent().saturating_sub(start))
 }
 
 /// A page of 8 x 8 points that `sh` paints `count` times with an axial shading whose function is sampled
@@ -107,8 +85,8 @@ fn tinted(steps: usize, fills: usize) -> Vec<u8> {
 /// A shading's function is read once, not at each paint: 64 more paints cost less than reading its samples once.
 #[test]
 fn shading_function_is_read_once() -> Result<(), Box<dyn Error>> {
-    let once = work(axial(1))?;
-    let added = work(axial(65))?.saturating_sub(once);
+    let once = render_work(axial(1))?;
+    let added = render_work(axial(65))?.saturating_sub(once);
     let bytes = u64::try_from(SAMPLES.saturating_mul(3))?;
     if added > bytes {
         return Err(format!("{added} units for 64 paints of {bytes} bytes of samples").into());
@@ -122,7 +100,7 @@ fn shading_function_is_read_once() -> Result<(), Box<dyn Error>> {
 #[test]
 fn smooth_shading_converts_each_step_once() -> Result<(), Box<dyn Error>> {
     let longer = |fills| -> Result<u64, Box<dyn Error>> {
-        Ok(work(tinted(200, fills))?.saturating_sub(work(tinted(0, fills))?))
+        Ok(render_work(tinted(200, fills))?.saturating_sub(render_work(tinted(0, fills))?))
     };
     let (read, shaded) = (longer(1)?, longer(0)?);
     let run = longer(2)?.saturating_sub(read);
@@ -158,7 +136,7 @@ fn indexed(count: usize, indexed: bool) -> Vec<u8> {
 #[test]
 fn colour_space_is_read_once() -> Result<(), Box<dyn Error>> {
     let added = |chosen| -> Result<u64, Box<dyn Error>> {
-        Ok(work(indexed(65, chosen))?.saturating_sub(work(indexed(1, chosen))?))
+        Ok(render_work(indexed(65, chosen))?.saturating_sub(render_work(indexed(1, chosen))?))
     };
     let more = added(true)?.saturating_sub(added(false)?);
     if more > 64 * (1024 + 768) {

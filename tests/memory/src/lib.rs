@@ -1,12 +1,23 @@
-//! Counts each thread's heap allocations, for tests of the memory rule, and builds their inputs.
+//! Counts each thread's heap allocations, and builds and runs inputs, for tests of the memory rule.
+
+extern crate alloc;
 
 #[path = "../../../core/tests/support/pdf.rs"]
 pub mod pdf;
 
+use alloc::sync::Arc;
 use core::alloc::{GlobalAlloc, Layout};
 use core::cell::Cell;
 use core::error::Error;
 use std::alloc::System;
+use std::io;
+
+use starlightpdf::PdfError;
+use starlightpdf::document::{Document, OpenOptions, PageOptions};
+use starlightpdf::input::{BytesSourceOptions, Source};
+use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
+use starlightpdf::output::{Append, AppendSinkOptions, MemorySinkOptions, Sink};
+use starlightpdf::rendering::RenderOptions;
 
 /// The modulus of Adler-32 (RFC 1950, 8.2).
 const ADLER: u64 = 0xFFF1;
@@ -38,6 +49,9 @@ struct Bits {
 
 /// [`System`], counting allocations on the allocating thread.
 struct Counting;
+
+/// Output dropped as written.
+struct Dropped;
 
 #[expect(
     unsafe_code,
@@ -83,6 +97,12 @@ unsafe impl GlobalAlloc for Counting {
             shrink(layout.size());
         }
         moved
+    }
+}
+
+impl Append for Dropped {
+    fn append(&self, _bytes: &[u8]) -> io::Result<()> {
+        Ok(())
     }
 }
 
@@ -262,4 +282,45 @@ pub fn zlib_runs(runs: &[(u8, u64)]) -> Made<Vec<u8>> {
             .push(u8::try_from(value.wrapping_shr(shift) & 0xFF)?);
     }
     Ok(bits.bytes)
+}
+
+/// A sink dropping the output.
+///
+/// # Errors
+///
+/// As [`Sink::from_append`].
+pub fn dropped() -> Result<Sink, PdfError> {
+    let append: Arc<dyn Append> = Arc::new(Dropped);
+    Sink::from_append(&append, &AppendSinkOptions::default())
+}
+
+/// A policy of decoded limit `decoded`.
+///
+/// # Errors
+///
+/// As [`ResourcePolicy::new`].
+pub fn policy(decoded: u64) -> Result<ResourcePolicy, PdfError> {
+    let mut options = ResourcePolicyOptions::default();
+    options.decoded_limit = Some(decoded);
+    ResourcePolicy::new(&options)
+}
+
+/// The work units rendering the first page of `file` charges.
+///
+/// # Errors
+///
+/// Where opening or rendering fails.
+pub fn render_work(file: Vec<u8>) -> Made<u64> {
+    let mut options = BytesSourceOptions::default();
+    options.bytes = Arc::new(file);
+    let document = Document::open(
+        &Source::from_bytes(&options)?,
+        None,
+        &OpenOptions::default(),
+    )?;
+    let page = document.page(&PageOptions::default())?;
+    let sink = Sink::in_memory(&MemorySinkOptions::default())?;
+    let start = starlightpdf::work_spent();
+    page.render(&sink, None, &RenderOptions::default())?;
+    Ok(starlightpdf::work_spent().saturating_sub(start))
 }
