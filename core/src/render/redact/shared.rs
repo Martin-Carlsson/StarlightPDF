@@ -74,8 +74,8 @@ pub(super) struct Released {
     lists: Ids,
     /// They, soft mask groups included.
     objects: Keys,
-    /// What the marks' overlays reach.
-    overlaid: Ids,
+    /// The marks' overlays and the resources of the pages they are drawn on.
+    overlays: Vec<(ObjectId, Rc<Scope>)>,
     /// The redacted pages.
     pages: Ids,
     /// The content with resources of its own already read.
@@ -166,31 +166,34 @@ impl Released {
         Ok(named)
     }
 
-    /// Adds what the mark overlay `id` reaches (12.5.6.23).
-    pub(super) fn overlay(&mut self, job: &Job<'_>, id: ObjectId) -> Result<(), PdfError> {
-        let (objects, overlay) = (job.objects, &*job.overlay);
-        let mut next = vec![Object::Reference(id)];
-        while let Some(value) = next.pop() {
-            job.spend(1)?;
-            match value {
-                Object::Reference(found) => {
-                    if self.overlaid.insert(held(found)) {
-                        next.push(overlay.resolve(objects, found)?);
-                    }
-                }
-                Object::Array(items) => next.extend(items),
-                Object::Dictionary(pairs) | Object::Stream(pairs, _) => {
-                    next.extend(pairs.into_iter().map(|pair| pair.1));
-                }
-                Object::Boolean(_)
-                | Object::Integer(_)
-                | Object::Name(_)
-                | Object::Null
-                | Object::Real(_)
-                | Object::String(_) => {}
+    /// Whether an overlay draws one of `removed`, or may (12.5.6.23).
+    fn overlaid(&self, run: &mut Run<'_, '_>, removed: &Keys) -> Result<bool, PdfError> {
+        let job = run.job;
+        for &(id, ref page) in &self.overlays {
+            let found = data::resolved(job, Object::Reference(id))?;
+            if referenced(job, &found)?
+                .iter()
+                .any(|key| removed.contains(key))
+            {
+                return Ok(true);
+            }
+            let own = data::entry(job, found.value(), b"Resources")?;
+            let scope = if matches!(*own.value(), Object::Dictionary(_)) {
+                Rc::new(Scope::new(own))
+            } else {
+                Rc::clone(page)
+            };
+            let opened = data::open(job, &mut run.caches.streams, &found);
+            if draws(run, (opened, scope, 1), removed, &mut Ids::new())? {
+                return Ok(true);
             }
         }
-        Ok(())
+        Ok(false)
+    }
+
+    /// Adds the mark overlay `id`, drawn on a page of resources `scope` (12.5.6.23).
+    pub(super) fn overlay(&mut self, id: ObjectId, scope: Rc<Scope>) {
+        self.overlays.push((id, scope));
     }
 
     /// Reads what `resources`, at `place`, names that runs content: where it has resources of its
@@ -376,21 +379,13 @@ impl Released {
     /// annotation kept or content with resources of its own draws, removes such property lists
     /// from what holds them directly and their words from the others, reading each page once; all
     /// are drawn where the templates cannot be read. Fails [`crate::ErrorCode::Unsupported`]
-    /// where a mark's overlay reaches one (7.3.10, 7.7.4, 12.5.5, 12.5.6.23).
+    /// where a mark's overlay draws one so made null (7.3.10, 7.7.4, 12.5.5, 12.5.6.23).
     pub(super) fn release(
         mut self,
         run: &mut Run<'_, '_>,
         stage: &mut Stage,
     ) -> Result<(), PdfError> {
         let job = run.job;
-        // An overlay would draw what a mark removed.
-        if self
-            .objects
-            .iter()
-            .any(|found| found.1.is_none() && self.overlaid.contains(&found.0))
-        {
-            return Err(job.unsupported());
-        }
         let (objects, overlay) = (job.objects, &*job.overlay);
         let damaged = job.damaged.get();
         let wanted = mem::take(&mut self.objects);
@@ -425,7 +420,6 @@ impl Released {
             }
             Err(error) => return Err(error),
         }
-        job.damaged.set(damaged);
         let mut next: Vec<Key> = self.drawn.iter().cloned().collect();
         while let Some(found) = next.pop() {
             for reached in self.edges.remove(&found).unwrap_or_default() {
@@ -435,6 +429,17 @@ impl Released {
                 }
             }
         }
+        // An overlay would draw what a mark removed.
+        let removed: Keys = self
+            .objects
+            .difference(&self.drawn)
+            .filter(|found| found.1.is_none())
+            .cloned()
+            .collect();
+        if !removed.is_empty() && self.overlaid(run, &removed)? {
+            return Err(job.unsupported());
+        }
+        job.damaged.set(damaged);
         // An object comes before the lists it holds: one made null stays so.
         for &((number, generation), ref list) in self.objects.difference(&self.drawn) {
             let id = ObjectId { generation, number };
@@ -679,6 +684,87 @@ fn without(value: &mut Object, keys: &[&[u8]], name: &[u8]) -> bool {
         value.set(first, Some(inner));
     }
     had
+}
+
+/// Whether content `data`, run `depth` deep within `scope`, draws one of `removed` by name, or
+/// may: past the deepest or where it cannot be read. Each stream with resources of its own is
+/// read once, its object in `seen` (7.8.3, 8.10.1).
+fn draws(
+    run: &mut Run<'_, '_>,
+    (data, scope, depth): (Opened<'_>, Rc<Scope>, u8),
+    removed: &Keys,
+    seen: &mut Ids,
+) -> Result<bool, PdfError> {
+    if depth >= job::NESTING {
+        return Ok(true);
+    }
+    let outer = mem::replace(&mut run.scope, scope);
+    let result = data.and_then(|opened| named_in(run, opened, (removed, depth), seen));
+    run.scope = outer;
+    match result {
+        Err(error) if error.code() == ErrorCode::Malformed => Ok(true),
+        other => other,
+    }
+}
+
+/// [`draws`] of `data` within `run.scope`.
+fn named_in(
+    run: &mut Run<'_, '_>,
+    data: Box<dyn Pull + '_>,
+    (removed, depth): (&Keys, u8),
+    seen: &mut Ids,
+) -> Result<bool, PdfError> {
+    let job = run.job;
+    let ending: Box<dyn Pull + '_> = Box::new(content::Ending::new(job, data));
+    let mut operations = Box::new(content::Operations::new(ending));
+    let mut operands = Vec::new();
+    while let Some(name) = operations.next(job, &mut operands)? {
+        let category = match name.bytes() {
+            b"BI" => {
+                let _named: Option<Vec<u8>> = inline::pass(run, &mut operations)?;
+                continue;
+            }
+            b"Do" => Category::XObject,
+            b"Tf" => Category::Font,
+            b"gs" => Category::ExtGState,
+            b"SCN" | b"scn" => Category::Pattern,
+            b"sh" => Category::Shading,
+            _ => continue,
+        };
+        let Some(label) = operands.iter().find_map(data::name) else {
+            continue;
+        };
+        let Some(found) = data::named(job, &run.scope, category, label)? else {
+            continue;
+        };
+        if referenced(job, &found)?
+            .iter()
+            .any(|key| removed.contains(key))
+        {
+            return Ok(true);
+        }
+        for (owner, streams) in runs(job, &found)? {
+            job.spend(NODE_WORK)?;
+            let own = data::entry(job, owner.value(), b"Resources")?;
+            let inherits = !matches!(*own.value(), Object::Dictionary(_));
+            let scope = if inherits {
+                Rc::clone(&run.scope)
+            } else {
+                Rc::new(Scope::new(own))
+            };
+            for stream in streams {
+                if !inherits && stream.id().is_some_and(|id| !seen.insert(held(id))) {
+                    continue;
+                }
+                let opened = data::open(job, &mut run.caches.streams, &stream);
+                let next = (opened, Rc::clone(&scope), depth.saturating_add(1));
+                if draws(run, next, removed, seen)? {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// Removes from `names` those that `data` names, `depth` deep, or content it runs through the

@@ -160,7 +160,7 @@ fn procedure(
     run.depth = run.depth.saturating_add(2);
     run.active.push((id, "9.6.4"));
     let outer = mem::replace(&mut cx.place, place);
-    let result = walk::stream(run, cx, opened, Mode::Measure, false);
+    let result = walk::stream(run, cx, opened, Mode::Measure, (false, None));
     cx.place = outer;
     let _ended: Option<(ObjectId, &str)> = run.active.pop();
     run.depth = run.depth.saturating_sub(2);
@@ -286,7 +286,7 @@ pub(super) fn show(
         return Ok((None, ink, remains));
     }
     let listed = marks.map_or(&[][..], Marks::list);
-    patterned(run, (listed, &shown), ink.area.filter(|_area| !ink.all))?;
+    patterned(run, (listed, &shown))?;
     Ok((Some(written(pieces)), ink, remains))
 }
 
@@ -305,13 +305,9 @@ fn blank(job: &job::Job<'_>, shown: &Font, code: &Code) -> Result<Vec<u8>, PdfEr
 }
 
 /// Fails [`crate::ErrorCode::Unsupported`] where a pattern paints glyphs of `shown` in the
-/// current mode, over `area`, none being anywhere, under `marks`, as [`cut::cell`] does (8.7.3.1,
-/// 9.3.6).
-fn patterned(
-    run: &mut Run<'_, '_>,
-    (marks, shown): (&[Mark], &Font),
-    area: Option<[Fixed; 4]>,
-) -> Result<(), PdfError> {
+/// current mode under `marks`, as [`cut::cell`] does where what a glyph surely paints is not
+/// known (8.7.3.1, 9.3.6).
+fn patterned(run: &mut Run<'_, '_>, (marks, shown): (&[Mark], &Font)) -> Result<(), PdfError> {
     let mode = run.state.text.mode;
     let procedural = shown.procedures().is_some() && !matches!(mode, 3 | 7);
     let paints = [
@@ -320,7 +316,7 @@ fn patterned(
     ];
     for (used, paint) in paints {
         if used || procedural {
-            cut::cell(run, (marks, &paint), area)?;
+            cut::cell(run, (marks, &paint), None)?;
         }
     }
     Ok(())

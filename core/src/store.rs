@@ -920,7 +920,7 @@ pub(crate) struct Store {
     /// The deviations tolerated.
     warnings: Mutex<Warnings>,
     /// Work units an operation may take at most, beside its own limit.
-    #[cfg(feature = "work-count")]
+    #[cfg(all(feature = "work-count", feature = "rendering"))]
     work_limit: u64,
 }
 
@@ -3278,7 +3278,7 @@ impl<'store> Objects<'store> {
     }
 
     /// Work units an operation may take at most, beside its own limit.
-    #[cfg(feature = "work-count")]
+    #[cfg(all(feature = "work-count", feature = "rendering"))]
     pub(crate) const fn work_limit(self) -> u64 {
         self.store.work_limit
     }
@@ -3355,7 +3355,7 @@ impl Store {
             version,
             warning_limit: limits.warning_limit(),
             warnings: Mutex::default(),
-            #[cfg(feature = "work-count")]
+            #[cfg(all(feature = "work-count", feature = "rendering"))]
             work_limit: limits.work_limit(),
         })
     }
@@ -3476,7 +3476,7 @@ impl Store {
             version: Version::default(),
             warning_limit: limits.warning_limit(),
             warnings: Mutex::default(),
-            #[cfg(feature = "work-count")]
+            #[cfg(all(feature = "work-count", feature = "rendering"))]
             work_limit: limits.work_limit(),
         };
         store.version = store.header()?;

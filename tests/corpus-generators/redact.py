@@ -854,6 +854,26 @@ FILES: dict[str, list[str | bytes]] = {
         ),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
     ],
+    # The overlay shares the page's resources but draws none of them.
+    "redact/mark-overlay-shared.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources 5 0 R /Contents 4 0 R /Annots [6 0 R]"),
+        content(b"q 40 0 0 40 20 100 cm /Im Do Q"),
+        "<< /XObject << /Im 7 0 R >> >>",
+        "<< /Type /Annot /Subtype /Redact /Rect [10 90 70 150] /RO 8 0 R /P 3 0 R >>",
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Image /Width 11 /Height 1 "
+                "/ColorSpace /DeviceGray /BitsPerComponent 8 "
+            ),
+            b"IMAGESECRET",
+        ),
+        stream(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 60 60] /Resources 5 0 R ",
+            b"0 0 1 rg 0 0 60 60 re f",
+        ),
+    ],
     "redact/mark-quads-flat.pdf": [
         CATALOG,
         TREE,
@@ -1316,6 +1336,86 @@ FILES: dict[str, list[str | bytes]] = {
         ),
         type3(32, 122, 7),
         GLYPH,
+    ],
+    # Each page's pattern may show only under its mark: clipped, turned, through
+    # glyph outlines or a striped stencil mask, clipped around a form, under a soft
+    # mask, off the page, clipped by a glyph.
+    "redact/pattern-unproven.pdf": [
+        CATALOG,
+        f"<< /Type /Pages /Kids [{refs([*range(3, 9), 24, 26])}] /Count 8 >>",
+        page("/Resources << /Pattern << /P 15 0 R >> >> /Contents 9 0 R"),
+        page("/Resources << /Pattern << /P 16 0 R >> >> /Contents 10 0 R"),
+        page(
+            "/Resources << /Pattern << /P 15 0 R >> /Font << /F 17 0 R >> >> "
+            "/Contents 11 0 R"
+        ),
+        page(
+            "/Resources << /Pattern << /P 15 0 R >> /XObject << /S 19 0 R >> >> "
+            "/Contents 12 0 R"
+        ),
+        page("/Resources << /XObject << /Fm 20 0 R >> >> /Contents 13 0 R"),
+        page(
+            "/Resources << /Pattern << /P 15 0 R >> /ExtGState << /M 21 0 R >> >> "
+            "/Contents 14 0 R"
+        ),
+        content(b"q 100 100 40 40 re W n /Pattern cs /P scn 0 0 200 200 re f Q"),
+        content(b"/Pattern cs /P scn 0 100 200 3 re f"),
+        content(b"/Pattern CS /P SCN 0.1 w BT 1 Tr /F 40 Tf 20 80 Td (AB) Tj ET"),
+        content(b"/Pattern cs /P scn q 100 0 0 100 50 50 cm /S Do Q"),
+        content(b"q 100 100 40 40 re W n /Fm Do Q"),
+        content(b"/M gs /Pattern cs /P scn 0 0 200 200 re f"),
+        stream(
+            (
+                "<< /Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 "
+                "/BBox [0 0 20 20] /XStep 20 /YStep 20 /Resources << >> "
+            ),
+            b"0 0 0 rg 2 2 16 16 re f % SECRET",
+        ),
+        stream(
+            (
+                "<< /Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 "
+                "/BBox [0 0 5 5] /XStep 5 /YStep 5 /Matrix [0.6 0.8 -0.8 0.6 0 0] "
+                "/Resources << >> "
+            ),
+            b"0 0 0 rg 1 1 3 3 re f % SECRET",
+        ),
+        (
+            "<< /Type /Font /Subtype /Type1 /BaseFont /SLTest /FirstChar 65 "
+            f"/LastChar 66 /Widths [1000 1000] {UPPER} /FontDescriptor 18 0 R >>"
+        ),
+        described("SLTest", 23),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Image /Width 8 /Height 1 "
+                "/ImageMask true /BitsPerComponent 1 "
+            ),
+            b"U",
+        ),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources << "
+                "/Pattern << /P 15 0 R >> >> "
+            ),
+            b"/Pattern cs /P scn 0 0 200 200 re f",
+        ),
+        "<< /Type /ExtGState /SMask << /Type /Mask /S /Luminosity /G 22 0 R >> >>",
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] /Group << "
+                "/S /Transparency /CS /DeviceGray >> "
+            ),
+            b"1 g 100 100 40 40 re f",
+        ),
+        program(),
+        page("/Resources << /Pattern << /P 15 0 R >> >> /Contents 25 0 R"),
+        content(b"/Pattern cs /P scn 100 100 400 400 re f"),
+        page(
+            "/Resources << /Pattern << /P 15 0 R >> /Font << /F 17 0 R >> >> "
+            "/Contents 27 0 R"
+        ),
+        content(
+            b"BT /F 40 Tf 7 Tr 20 80 Td (A) Tj ET /Pattern cs /P scn 0 0 200 200 re f"
+        ),
     ],
     "redact/predefined-cmap.pdf": [
         CATALOG,
@@ -2385,12 +2485,15 @@ FILES: dict[str, list[str | bytes]] = {
         ),
         *SLTEST[1:],
     ],
+    # The third page's text paints nothing.
     "redact/text-widths-first.pdf": [
+        CATALOG,
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 11 0 R] /Count 3 >>",
         *pair(
             "/Font << /F 7 0 R /G 8 0 R >>",
             shown(b"keepsecret"),
             shown(b"KEEPTEXT", b"G"),
-        ),
+        )[2:],
         (
             "<< /Type /Font /Subtype /Type1 /BaseFont /SLTest /FirstChar 32.0 "
             f"/LastChar 122 /Widths [{THOUSANDS}] {LOWER} /FontDescriptor 9 0 R >>"
@@ -2401,6 +2504,8 @@ FILES: dict[str, list[str | bytes]] = {
         ),
         described("SLTest", 10),
         program(),
+        page("/Resources << /Font << /G 8 0 R >> >> /Contents 12 0 R"),
+        content(b"BT /G 10 Tf 3 Tr 20 100 Td (KEEPTEXT) Tj ET"),
     ],
     "redact/text-widths-null.pdf": [
         *pair("/Font << /F 7 0 R >>", shown(b"KEEPSECRET"), shown(b"KEEPZTEXT")),

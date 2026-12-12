@@ -6,7 +6,6 @@ use alloc::rc::Rc;
 use alloc::sync::Arc;
 use core::mem;
 
-use crate::PdfError;
 use crate::deflate::Deflate;
 use crate::objects::ObjectId;
 use crate::overlay::{Data, Object};
@@ -25,6 +24,7 @@ use crate::render::redact::structure::{self, Level};
 use crate::render::redact::{glyph, image};
 use crate::render::text::{self, Block};
 use crate::syntax::write_name;
+use crate::{ErrorCode, PdfError};
 
 /// The bytes of an operator's operands held uncounted while it runs.
 const OPERANDS_LENT: usize = 0x4000;
@@ -138,6 +138,8 @@ struct Frame {
     clips: (bool, bool),
     /// What it found.
     found: Found,
+    /// A box of default user space the clip surely keeps, empty where none is known; none: all.
+    held: Option<[Fixed; 4]>,
     /// It runs within marked content that structure keeps.
     inside: bool,
     /// The marked-content levels open.
@@ -152,8 +154,10 @@ struct Frame {
     pieces: Vec<(u64, u64)>,
     /// The resources it uses copies of, by category and name.
     replaced: Vec<(&'static [u8], Vec<u8>)>,
-    /// The saved states and their clips.
-    saved: Vec<(State, Option<[Fixed; 4]>)>,
+    /// The saved states, their clips and what those surely keep.
+    saved: Vec<(State, [Option<[Fixed; 4]>; 2])>,
+    /// The path's box where it is one rectangle in default user space.
+    solid: Option<[Fixed; 4]>,
     /// Where the operator run is.
     span: (u64, u64),
     /// The text object.
@@ -375,9 +379,18 @@ fn form(
     let resources = data::entry(job, owner, b"Resources")?;
     let own_parents = structure::key(job, owner, b"StructParents")?;
     let element = structure::key(job, owner, b"StructParent")?;
+    let bounds = match data::numbers::<4>(job, owner, b"BBox") {
+        Err(error) if error.code() == ErrorCode::Malformed => None,
+        other => other?,
+    };
     let opened = data::open(job, &mut run.caches.streams, found)?;
     let (saved, scope) = (Box::new(run.state.clone()), Rc::clone(&run.scope));
     run.state.matrix = matrix.then(&run.state.matrix);
+    // It clips to its box (8.10.2).
+    let boxed = bounds
+        .filter(|_| cut::upright(&run.state.matrix))
+        .map(|[one, two, three, four]| run.state.matrix.extent([one, two, three, four]));
+    let held = clipped(frame.held, boxed.unwrap_or_default());
     let place = cx.place;
     if !matches!(*resources.value(), Object::Null) && !resources.same(&run.scope.resources) {
         cx.place = shared::own_place(&resources, id);
@@ -388,7 +401,7 @@ fn form(
     run.depth = run.depth.saturating_add(1);
     run.active.extend(id.map(|reached| (reached, "8.10.1")));
     let parents = mem::replace(&mut cx.parents, own_parents);
-    let result = stream(run, cx, opened, frame.mode, frame.kept());
+    let result = stream(run, cx, opened, frame.mode, (frame.kept(), Some(held)));
     (cx.parents, cx.place) = (parents, place);
     if id.is_some() {
         let _ended: Option<(ObjectId, &str)> = run.active.pop();
@@ -455,6 +468,10 @@ fn graphics(
             job.tolerate(done, "8.4.5", "a graphics state parameter is malformed")?;
     }
     let mask = data::entry(job, found.value(), b"SMask")?;
+    // Where a soft mask may hide it is not known.
+    if !matches!(*mask.value(), Object::Null | Object::Name(_)) {
+        frame.held = Some([Fixed::default(); 4]);
+    }
     let group = data::entry(job, mask.value(), b"G")?;
     let walked = if frame.mode == Mode::Rewrite && matches!(*group.value(), Object::Stream(..)) {
         // As the renderer, which then has no soft mask.
@@ -612,12 +629,14 @@ fn painted(
 ) -> Result<Option<String>, PdfError> {
     let outline = mem::take(&mut frame.outline);
     let pieces = mem::take(&mut frame.pieces);
+    let solid = frame.solid.take();
     let Some(area) = frame.path.take() else {
         frame.clipping = false;
         return Ok(None);
     };
     if mem::take(&mut frame.clipping) {
         frame.clip = Some(frame.clip.map_or(area, |clip| intersected(clip, area)));
+        frame.held = Some(clipped(frame.held, solid.unwrap_or_default()));
     }
     let stroked = matches!(name, b"b" | b"B" | b"b*" | b"B*" | b"s" | b"S");
     let inked = if stroked {
@@ -637,12 +656,18 @@ fn painted(
     if name != b"n" {
         touched(run, frame)?;
         let filled = !matches!(name, b"S" | b"s");
+        // A fill surely paints its rectangle where the clip surely keeps it; a stroke, nothing known.
         let paints = [
-            filled.then(|| run.state.fill.clone()),
-            stroked.then(|| run.state.stroke.clone()),
+            filled.then(|| {
+                (
+                    run.state.fill.clone(),
+                    solid.map(|found| clipped(frame.held, found)),
+                )
+            }),
+            stroked.then(|| (run.state.stroke.clone(), None)),
         ];
-        for paint in paints.iter().flatten() {
-            cut::cell(run, (cx.marks.list(), paint), Some(inked))?;
+        for &(ref paint, surely) in paints.iter().flatten() {
+            cut::cell(run, (cx.marks.list(), paint), surely)?;
         }
     }
     let text = cut::path(run, (cx.marks, &shape), outline, name)?;
@@ -669,6 +694,11 @@ fn intersected(first: [Fixed; 4], second: [Fixed; 4]) -> [Fixed; 4] {
     ]
 }
 
+/// `area` within `held`, a box a clip surely keeps, none being all.
+pub(super) fn clipped(held: Option<[Fixed; 4]>, area: [Fixed; 4]) -> [Fixed; 4] {
+    held.map_or(area, |found| intersected(found, area))
+}
+
 /// A path construction operator `name`: its points widen the path's box (8.5.2).
 fn path(
     run: &Run<'_, '_>,
@@ -687,6 +717,15 @@ fn path(
             vec![x, y, right, y, right, top, x, top]
         }
         _ => Vec::new(),
+    };
+    let matrix = run.state.matrix;
+    frame.solid = match *given.as_slice() {
+        [left, bottom, right, _, _, top, _, _]
+            if name == b"re" && frame.path.is_none() && cut::upright(&matrix) =>
+        {
+            Some(matrix.extent([left, bottom, right, top]))
+        }
+        _ => None,
     };
     if frame.mode == Mode::Rewrite {
         frame.outline.add(job, &run.state.matrix, name, operands)?;
@@ -837,6 +876,10 @@ fn showing(
         vec![string.clone()]
     };
     let marks = (frame.mode == Mode::Rewrite).then_some(cx.marks);
+    // What a glyph clip keeps is not known.
+    if run.state.text.mode >= 4 {
+        frame.held = Some([Fixed::default(); 4]);
+    }
     let clipping = run.state.text.mode >= 4
         && run
             .state
@@ -888,11 +931,13 @@ fn step(
             if frame.saved.len() >= job::SAVED >> run.depth.min(6) {
                 return Err(job.capped());
             }
-            frame.saved.push((run.state.clone(), frame.clip));
+            frame
+                .saved
+                .push((run.state.clone(), [frame.clip, frame.held]));
         }
         b"Q" => {
-            if let Some((saved, clip)) = frame.saved.pop() {
-                (run.state, frame.clip) = (saved, clip);
+            if let Some((saved, [clip, held])) = frame.saved.pop() {
+                (run.state, frame.clip, frame.held) = (saved, clip, held);
             } else {
                 frame.found.stray = frame.found.stray.saturating_add(1);
                 job.warn("8.4.2", "Q without q")?;
@@ -963,13 +1008,14 @@ fn step(
     Ok(None)
 }
 
-/// Walks the content `data`, within marked content structure keeps when `inside`.
+/// Walks the content `data`, within marked content structure keeps when `inside`, its clip surely
+/// keeping `surely`, a box of default user space, none being all.
 pub(super) fn stream(
     run: &mut Run<'_, '_>,
     cx: &mut Context<'_>,
     data: Box<dyn Pull + '_>,
     mode: Mode,
-    inside: bool,
+    (inside, surely): (bool, Option<[Fixed; 4]>),
 ) -> Result<Found, PdfError> {
     let job = run.job;
     let outer = job.damaged.replace(false);
@@ -981,6 +1027,7 @@ pub(super) fn stream(
         clipping: false,
         clips: (false, false),
         found: Found::default(),
+        held: surely,
         inside,
         marked: Vec::new(),
         mode,
@@ -989,6 +1036,7 @@ pub(super) fn stream(
         pieces: Vec::new(),
         replaced: Vec::new(),
         saved: Vec::new(),
+        solid: None,
         span: (0, 0),
         text: None,
     });

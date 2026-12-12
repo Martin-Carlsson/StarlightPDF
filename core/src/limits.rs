@@ -33,7 +33,7 @@ struct Limits {
     /// Warnings kept per document.
     warnings: u32,
     /// Work units an operation may take at most.
-    #[cfg(feature = "work-count")]
+    #[cfg(all(feature = "work-count", feature = "rendering"))]
     work: Option<u64>,
 }
 
@@ -58,7 +58,7 @@ impl ResourcePolicy {
                 depth: DEFAULT_DEPTH_LIMIT,
                 objects: DEFAULT_OBJECT_LIMIT,
                 warnings: DEFAULT_WARNING_LIMIT,
-                #[cfg(feature = "work-count")]
+                #[cfg(all(feature = "work-count", feature = "rendering"))]
                 work: None,
             }),
         }
@@ -106,7 +106,7 @@ impl ResourcePolicy {
                 depth: options.depth_limit.unwrap_or(DEFAULT_DEPTH_LIMIT),
                 objects: options.object_limit.unwrap_or(DEFAULT_OBJECT_LIMIT),
                 warnings: options.warning_limit.unwrap_or(DEFAULT_WARNING_LIMIT),
-                #[cfg(feature = "work-count")]
+                #[cfg(all(feature = "work-count", feature = "rendering"))]
                 work: options.work_limit,
             }),
         })
@@ -123,7 +123,7 @@ impl ResourcePolicy {
     }
 
     /// Work units an operation may take at most, beside its own limit.
-    #[cfg(feature = "work-count")]
+    #[cfg(all(feature = "work-count", feature = "rendering"))]
     pub(crate) fn work_limit(&self) -> u64 {
         self.limits.work.unwrap_or(u64::MAX)
     }

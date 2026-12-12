@@ -395,6 +395,9 @@ redact_bytes	tests/corpus/redact/rotated.pdf	marks=0@75,45,20,100@00ff00	read=re
 redact_bytes	tests/corpus/redact/mark-overlay.pdf	read=render	index=0	200x200 100,125=0000ff 55,145=0000ff 45,145=ffffff 100,95=ffffff 70,130=0000ff
 # One that would draw what a mark removed fails (12.5.6.23).
 redact_bytes	tests/corpus/redact/mark-overlay-original.pdf	read=ok	Unsupported
+# One whose resources name what a mark removed, but whose content draws none of it, does not.
+redact_bytes	tests/corpus/redact/mark-overlay-shared.pdf	read=render	index=0	200x200 40,80=0000ff 100,100=ffffff
+redact_bytes	tests/corpus/redact/mark-overlay-shared.pdf	read=text	bytes=494d414745534543524554	absent
 # Marked content left open, here of a hidden layer, is closed before the fill (14.6, 8.11.3).
 redact_bytes	tests/corpus/redact/marked-open.pdf	marks=0@50,50,100,100@ff0000	read=render	index=0	200x200 100,100=ff0000
 redact_file	tests/corpus/redact/marked-open.pdf	marks=0@50,50,100,100@ff0000	read=render	index=0	200x200 100,100=ff0000
@@ -494,6 +497,17 @@ redact_bytes	tests/corpus/redact/shading-mesh.pdf	marks=1@80,80,40,40	read=ok	Un
 redact_bytes	tests/corpus/redact/pattern-once.pdf	marks=0@80,80,40,40	read=ok	Unsupported
 redact_bytes	tests/corpus/redact/pattern-hidden.pdf	marks=0@0,0,150,200	read=ok	Unsupported
 redact_bytes	tests/corpus/redact/pattern-hidden.pdf	marks=1@80,80,40,40	read=ok	Unsupported
+# A cell counts only where it surely shows: in a rectangle filled within rectangle clips and the crop box, under no soft
+#   mask, of a pattern not turned (8.5.4, 8.7.3.1, 8.9.6.2, 8.10.1, 9.3.6, 11.6.5.2, 14.11.2).
+redact_bytes	tests/corpus/redact/pattern-unproven.pdf	marks=0@100,60,40,40	read=ok	Unsupported
+redact_file	tests/corpus/redact/pattern-unproven.pdf	marks=0@100,60,40,40	read=ok	Unsupported
+redact_bytes	tests/corpus/redact/pattern-unproven.pdf	marks=1@0,90,100,20	read=ok	Unsupported
+redact_bytes	tests/corpus/redact/pattern-unproven.pdf	marks=2@20,80,30,40	read=ok	Unsupported
+redact_bytes	tests/corpus/redact/pattern-unproven.pdf	marks=3@50,50,50,100	read=ok	Unsupported
+redact_bytes	tests/corpus/redact/pattern-unproven.pdf	marks=4@100,60,40,40	read=ok	Unsupported
+redact_bytes	tests/corpus/redact/pattern-unproven.pdf	marks=5@100,60,40,40	read=ok	Unsupported
+redact_bytes	tests/corpus/redact/pattern-unproven.pdf	marks=6@100,0,100,100	read=ok	Unsupported
+redact_bytes	tests/corpus/redact/pattern-unproven.pdf	marks=7@20,80,40,40	read=ok	Unsupported
 # So is one a cell paints with, a soft mask a cell sets, and one that paints text or a stencil mask under a mark (8.7.3.1, 8.9.6.2, 11.6.5.2).
 redact_bytes	tests/corpus/redact/pattern-reached.pdf	marks=0@80,0,40,200	read=ok	Unsupported
 redact_file	tests/corpus/redact/pattern-reached.pdf	marks=0@80,0,40,200	read=ok	Unsupported

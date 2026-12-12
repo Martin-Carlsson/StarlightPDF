@@ -355,11 +355,10 @@ pub(super) fn painted(
     let job = run.job;
     let owner = found.value();
     let stencil = flagged(job, owner)?;
+    // What a stencil mask surely paints is not known.
     if stencil {
         let paint = run.state.fill.clone();
-        let (none, one) = (Fixed::default(), Fixed::from_i64(1));
-        let area = run.state.matrix.extent([none, none, one, one]);
-        cut::cell(run, (marks, &paint), Some(area))?;
+        cut::cell(run, (marks, &paint), None)?;
     }
     let matrix = run.state.matrix;
     // It paints nothing where colour may not be given or it has no area (8.7.3.3).

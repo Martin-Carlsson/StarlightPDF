@@ -6,7 +6,6 @@ use alloc::rc::Rc;
 use alloc::sync::Arc;
 use core::cell::{Cell, RefCell};
 
-use crate::PdfError;
 use crate::objects::ObjectId;
 use crate::overlay::{Data, Object, Overlay, Reading};
 use crate::page;
@@ -32,6 +31,7 @@ use crate::render::surface::Surface;
 use crate::rendering::RenderUsage;
 use crate::store::{Bounds, Objects, Store};
 use crate::syntax::write_name;
+use crate::{ErrorCode, PdfError};
 
 /// Work of a page the last pass reads, beyond that of one redacted.
 const SCAN_WORK: u64 = 0x1000;
@@ -462,6 +462,29 @@ fn rectangle(
     })
 }
 
+/// What of default user space the page `dictionary` shows: its crop box within its media box, US
+/// Letter without one; nothing where they cannot be read (7.7.3.3, 14.11.2).
+fn visible(job: &Job<'_>, dictionary: &Object) -> Result<[Fixed; 4], PdfError> {
+    let (objects, reading) = (job.objects, &*job.overlay);
+    let mut boxes = Vec::new();
+    for key in [&b"MediaBox"[..], b"CropBox"] {
+        let found = display::inherited(objects, reading, dictionary, key)
+            .map(|value| Object::Dictionary(vec![(key.to_vec(), value)]))
+            .and_then(|held| data::numbers::<4>(job, &held, key));
+        match found {
+            Ok(read) => boxes.push(read.map(|[one, two, three, four]| {
+                [one.min(three), two.min(four), one.max(three), two.max(four)]
+            })),
+            Err(error) if error.code() == ErrorCode::Malformed => return Ok([Fixed::default(); 4]),
+            Err(error) => return Err(error),
+        }
+    }
+    let letter = [0, 0, 612, 792].map(Fixed::from_i64);
+    let media = boxes.first().copied().flatten().unwrap_or(letter);
+    let crop = boxes.get(1).copied().flatten().unwrap_or(media);
+    Ok(walk::clipped(Some(media), crop))
+}
+
 /// Walks the content of the page `id`, `dictionary`, for what `marks` meet: what it found, the
 /// content rewritten when changed, and its streams; sets the resources a copy adds, and adds what
 /// it touched and draws as it is to `released`.
@@ -520,7 +543,8 @@ fn content(
         job,
         read: 0,
     });
-    let mut found = walk::stream(&mut run, &mut cx, parts, Mode::Rewrite, false)?;
+    let held = Some(visible(job, dictionary)?);
+    let mut found = walk::stream(&mut run, &mut cx, parts, Mode::Rewrite, (false, held))?;
     let (rewritten, replaced) = if found.changed() {
         rewrite(job, cx.stage, (&found, &items, &ends.into_inner()))?
     } else {
@@ -541,7 +565,7 @@ fn content(
         found
             .added
             .push((b"XObject", name, Object::Reference(shown)));
-        released.overlay(job, shown)?;
+        released.overlay(shown, Rc::clone(&run.scope));
     }
     released.add(id, (&found, &replaced), &cx.drawn);
     if !found.added.is_empty() || !found.removed.is_empty() {

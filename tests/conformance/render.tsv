@@ -344,11 +344,13 @@ render_bytes	tests/corpus/render/text-type3-glyph-missing.pdf	100x100 25,50=ff00
 render_bytes	tests/corpus/render/text-type3-glyph-missing.pdf	read=warnings	ISO 32000-2:2020, 9.6.4
 # Adobe TN 5176, 4, Table 3: a reserved Top DICT operator, 22, is ignored with its operand.
 render_bytes	tests/corpus/render/text-cff-reserved-operator.pdf	100x100 50,50=ff0000 13,50=ff0000 86,50=ff0000 4,50=ffffff 50,4=ffffff 50,96=ffffff
-# A font entry of the wrong type warns and its default is used: DW (9.7.4.3), Flags (9.8.2); FirstChar's leaves Widths
-#   unusable, so its text fails (9.6.2.1). Widths that give a code no number fail only text that shows it.
+# A font entry of the wrong type warns and its default is used: DW (9.7.4.3), Flags (9.8.2); FirstChar's, or none, leaves
+#   Widths unusable and warns, so its text fails where it paints (9.6.2.1). Widths that give a code no number fail only
+#   text that shows it.
 render_bytes	tests/corpus/render/text-dw-wrong-type.pdf	100x100 50,50=ff0000 13,50=ff0000 86,50=ff0000 4,50=ffffff 50,4=ffffff 50,96=ffffff
 render_bytes	tests/corpus/render/text-dw-wrong-type.pdf	read=warnings	ISO 32000-2:2020, 9.7.4.3
 render_bytes	tests/corpus/render/text-first-char-wrong-type.pdf	Unsupported
+render_bytes	tests/corpus/redact/text-widths-first.pdf	index=2	read=warnings	ISO 32000-2:2020, 9.6.2.1;ISO 32000-2:2020, 9.6.2.1
 render_bytes	tests/corpus/render/text-flags-wrong-type.pdf	100x100 50,50=ff0000 13,50=ff0000 86,50=ff0000 4,50=ffffff 50,4=ffffff 50,96=ffffff
 render_bytes	tests/corpus/render/text-flags-wrong-type.pdf	read=warnings	ISO 32000-2:2020, 9.8.2
 render_bytes	tests/corpus/redact/text-widths-null.pdf	200x200 25,96=000000 65,96=000000

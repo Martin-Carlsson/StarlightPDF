@@ -464,10 +464,10 @@ const fn between(from: Point, to: Point) -> Point {
     }
 }
 
-/// Fails [`crate::ErrorCode::Unsupported`] where `paint`, painting `area` of default user space,
-/// none being anywhere, is a shading pattern of a mesh, or a tiling pattern whose cell shows text
-/// or images or may show only under `marks`: clipping would leave what they paint there in the
-/// file (8.7.3, 8.7.4.5.5, 12.5.6.23).
+/// Fails [`crate::ErrorCode::Unsupported`] where `paint`, surely painting the box `area` of
+/// default user space, none where nothing is known, is a shading pattern of a mesh, or a tiling
+/// pattern whose cell shows text or images or may show only under `marks`: clipping would leave
+/// what they paint there in the file (8.7.3, 8.7.4.5.5, 12.5.6.23).
 pub(super) fn cell(
     run: &mut Run<'_, '_>,
     (marks, paint): (&[Mark], &Fill),
@@ -622,6 +622,13 @@ fn excluded(out: &mut String, areas: &[Vec<Point>], inverse: &Matrix) {
         polygon(out, area);
         out.push_str(" W* n");
     }
+}
+
+/// Whether `matrix` maps upright rectangles to upright rectangles.
+pub(super) fn upright(matrix: &Matrix) -> bool {
+    let [aa, bb, cc, dd, _, _] = matrix.terms;
+    let none = Fixed::default();
+    (bb == none && cc == none) || (aa == none && dd == none)
 }
 
 /// Whether `point` is inside `area`, not on its edge.
@@ -945,9 +952,10 @@ fn meshed(job: &Job<'_>, shading: &Object) -> Result<bool, PdfError> {
     Ok(matches!(*kind.value(), Object::Integer(4..=7)))
 }
 
-/// Whether what a cell of the tiling pattern `pattern`, as `found` selected it, paints over `area`
-/// of default user space may show only under `marks`: no whole cell lies within `area` clear of
-/// the box of each mark's area, none being anywhere (8.7.3.1).
+/// Whether what a cell of the tiling pattern `pattern`, as `found` selected it, paints may show
+/// only under `marks`: no whole cell lies within `area`, a box of default user space it surely
+/// paints, clear of the box of each mark's area; none where the pattern space is turned or
+/// nothing is known (8.7.3.1).
 fn hidden(
     job: &Job<'_>,
     (found, pattern): (&Patterned, &Resolved),
@@ -966,6 +974,10 @@ fn hidden(
     let Some(inverse) = matrix.inverse() else {
         return Ok(false);
     };
+    // Turned, the box of `area` in pattern space holds cells it does not paint.
+    if !upright(&matrix) {
+        return Ok(true);
+    }
     let step = |key: &[u8]| -> Result<Option<Fixed>, PdfError> {
         let given = Fixed::from_object(data::entry(job, owner, key)?.value());
         Ok(given

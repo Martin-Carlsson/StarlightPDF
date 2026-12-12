@@ -33,6 +33,9 @@ const HEAD: usize = 5;
 /// Times the data of a cross-reference stream may be read from the source.
 const READS: u64 = 4;
 
+/// Lookups of objects of a section past the room.
+const LOOKUPS: usize = 100;
+
 /// Bytes of a held stream's data two of the source's reads of nearby objects may touch.
 const NEARBY: u64 = 0x2000;
 
@@ -504,6 +507,36 @@ fn section_past_the_room_fails_limit_exceeded() {
     assert!(
         matches!(found, Ok(Err(ErrorCode::LimitExceeded))),
         "outcome {found:?}"
+    );
+}
+
+/// After the older of [`section_past_the_room_fails_limit_exceeded`]'s sections fails, [`LOOKUPS`] lookups of its
+/// objects each fail with `LimitExceeded` and read its stream from the source at most [`READS`] times in all: refused,
+/// it is not decoded again (ISO 32000-2:2020, 7.5.6, 7.5.8).
+#[test]
+fn refused_section_is_not_decoded_again() {
+    let found = (|| -> Made<(Vec<Option<ErrorCode>>, Reads)> {
+        let (file, [older, _], _) = chained_file(SPLIT)?;
+        let counting = Counting::new(file, &[older]);
+        let document = open(&counting, Some(&policy(ROOM)?))?;
+        let mut options = ObjectOptions::default();
+        options.id.number = u32::try_from(HEAD.saturating_add(SPLIT).saturating_sub(1))?;
+        drop(document.object(&options)?);
+        let mut codes = Vec::new();
+        for number in HEAD..HEAD.saturating_add(LOOKUPS) {
+            options.id.number = u32::try_from(number)?;
+            codes.push(document.object(&options).err().map(|error| error.code()));
+        }
+        Ok((codes, counting.reads()))
+    })()
+    .map_err(|error| error.to_string());
+    assert!(
+        matches!(
+            &found,
+            Ok((codes, reads)) if codes.iter().all(|code| *code == Some(ErrorCode::LimitExceeded))
+                && reads.iter().all(|&(read, most)| read <= most)
+        ),
+        "codes, then bytes read and allowed {found:?}"
     );
 }
 
