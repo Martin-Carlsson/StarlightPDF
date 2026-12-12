@@ -33,6 +33,9 @@ pub(crate) const UNREAD: &str = "an operand is malformed";
 /// The deviation of an operation that cannot run.
 pub(crate) const UNRUN: &str = "an operator or its objects are malformed";
 
+/// An operation a scan looks at: its name and operands, or why it cannot be read.
+pub(crate) type Looked<'operation> = Result<(&'operation [u8], &'operation [Object]), PdfError>;
+
 /// An operation read: its name, none at the end, or why it cannot be read.
 pub(crate) type Read = Result<Option<Name>, PdfError>;
 
@@ -119,6 +122,9 @@ pub(crate) struct Operations<'data> {
     /// The bytes each operand counts.
     weights: Vec<usize>,
 }
+
+/// A walk that only looks: each operation, or why one cannot be read, given to `0`.
+struct Scan<F>(F);
 
 /// Where the data of each content stream a [`Joined`] read lies among the bytes it gave.
 #[derive(Default)]
@@ -621,6 +627,39 @@ impl<'data> Operations<'data> {
     }
 }
 
+impl<F> Walker for Scan<F>
+where
+    F: FnMut(
+        &mut Run<'_, '_>,
+        &mut Operations<'_>,
+        Looked<'_>,
+    ) -> Result<ControlFlow<()>, PdfError>,
+{
+    const CHARGED: bool = false;
+
+    fn operation(
+        &mut self,
+        run: &mut Run<'_, '_>,
+        operations: &mut Operations<'_>,
+        named: (&[u8], &[Object]),
+    ) -> Result<ControlFlow<()>, PdfError> {
+        (self.0)(run, operations, Ok(named))
+    }
+
+    fn read(
+        &mut self,
+        run: &mut Run<'_, '_>,
+        operations: &mut Operations<'_>,
+        read: Read,
+    ) -> Result<ControlFlow<()>, PdfError> {
+        match read {
+            Ok(Some(_)) => Ok(ControlFlow::Continue(())),
+            Ok(None) => Ok(ControlFlow::Break(())),
+            Err(error) => (self.0)(run, operations, Err(error)),
+        }
+    }
+}
+
 impl Track {
     /// Where the data of the stream at `place` lies; the most for an end not read, or for a stream
     /// not reached.
@@ -695,6 +734,24 @@ pub(crate) fn read<'data>(
     data: Box<dyn Pull + 'data>,
 ) -> Box<Operations<'data>> {
     Box::new(Operations::new(Box::new(Ending::new(job, data))))
+}
+
+/// Reads `data` to its end, or until `look` stops, giving each operation, or why one cannot be
+/// read, to `look`, which charges no work for it.
+pub(crate) fn scan<F>(
+    run: &mut Run<'_, '_>,
+    data: Box<dyn Pull + '_>,
+    look: F,
+) -> Result<(), PdfError>
+where
+    F: FnMut(
+        &mut Run<'_, '_>,
+        &mut Operations<'_>,
+        Looked<'_>,
+    ) -> Result<ControlFlow<()>, PdfError>,
+{
+    let mut operations = read(run.job, data);
+    drive(run, &mut operations, &mut Scan(look))
 }
 
 /// The data of the content stream `item`; none when null.

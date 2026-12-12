@@ -4,6 +4,7 @@
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::Rc;
 use core::mem;
+use core::ops::ControlFlow;
 
 use crate::objects::ObjectId;
 use crate::overlay::Object;
@@ -715,40 +716,39 @@ fn named_in(
     seen: &mut Ids,
 ) -> Result<bool, PdfError> {
     let job = run.job;
-    let ending: Box<dyn Pull + '_> = Box::new(content::Ending::new(job, data));
-    let mut operations = Box::new(content::Operations::new(ending));
-    let mut operands = Vec::new();
-    while let Some(name) = operations.next(job, &mut operands)? {
-        let category = match name.bytes() {
+    let mut drawn = false;
+    content::scan(run, data, |scanned, operations, looked| {
+        let (name, operands) = looked?;
+        let category = match name {
             b"BI" => {
-                let _named: Option<Vec<u8>> = inline::pass(run, &mut operations)?;
-                continue;
+                let _named: Option<Vec<u8>> = inline::pass(scanned, operations)?;
+                return Ok(ControlFlow::Continue(()));
             }
             b"Do" => Category::XObject,
             b"Tf" => Category::Font,
             b"gs" => Category::ExtGState,
             b"SCN" | b"scn" => Category::Pattern,
             b"sh" => Category::Shading,
-            _ => continue,
+            _ => return Ok(ControlFlow::Continue(())),
         };
         let Some(label) = operands.iter().find_map(data::name) else {
-            continue;
+            return Ok(ControlFlow::Continue(()));
         };
-        let Some(found) = data::named(job, &run.scope, category, label)? else {
-            continue;
+        let Some(found) = data::named(job, &scanned.scope, category, label)? else {
+            return Ok(ControlFlow::Continue(()));
         };
-        if referenced(job, &found)?
+        drawn = referenced(job, &found)?
             .iter()
-            .any(|key| removed.contains(key))
-        {
-            return Ok(true);
+            .any(|key| removed.contains(key));
+        if drawn {
+            return Ok(ControlFlow::Break(()));
         }
         for (owner, streams) in runs(job, &found)? {
             job.spend(NODE_WORK)?;
             let own = data::entry(job, owner.value(), b"Resources")?;
             let inherits = !matches!(*own.value(), Object::Dictionary(_));
             let scope = if inherits {
-                Rc::clone(&run.scope)
+                Rc::clone(&scanned.scope)
             } else {
                 Rc::new(Scope::new(own))
             };
@@ -756,15 +756,17 @@ fn named_in(
                 if !inherits && stream.id().is_some_and(|id| !seen.insert(held(id))) {
                     continue;
                 }
-                let opened = data::open(job, &mut run.caches.streams, &stream);
+                let opened = data::open(job, &mut scanned.caches.streams, &stream);
                 let next = (opened, Rc::clone(&scope), depth.saturating_add(1));
-                if draws(run, next, removed, seen)? {
-                    return Ok(true);
+                drawn = draws(scanned, next, removed, seen)?;
+                if drawn {
+                    return Ok(ControlFlow::Break(()));
                 }
             }
         }
-    }
-    Ok(false)
+        Ok(ControlFlow::Continue(()))
+    })?;
+    Ok(drawn)
 }
 
 /// Removes from `names` those that `data` names, `depth` deep, or content it runs through the
@@ -781,34 +783,32 @@ fn mentioned(
         names.clear();
         return Ok(());
     }
-    let ending: Box<dyn Pull + '_> = Box::new(content::Ending::new(job, data));
-    let mut operations = Box::new(content::Operations::new(ending));
-    let mut operands = Vec::new();
-    while let Some(name) = operations.next(job, &mut operands)? {
-        for operand in &operands {
+    content::scan(run, data, |scanned, operations, looked| {
+        let (name, operands) = looked?;
+        for operand in operands {
             if let Some(found) = data::name(operand) {
                 let _named: bool = names.remove(found);
             }
         }
         if names.is_empty() {
-            return Ok(());
+            return Ok(ControlFlow::Break(()));
         }
-        let category = match name.bytes() {
+        let category = match name {
             b"BI" => {
-                let _named: Option<Vec<u8>> = inline::pass(run, &mut operations)?;
-                continue;
+                let _named: Option<Vec<u8>> = inline::pass(scanned, operations)?;
+                return Ok(ControlFlow::Continue(()));
             }
             b"Do" => Category::XObject,
             b"Tf" => Category::Font,
             b"gs" => Category::ExtGState,
             b"SCN" | b"scn" => Category::Pattern,
-            _ => continue,
+            _ => return Ok(ControlFlow::Continue(())),
         };
         let Some(label) = operands.iter().find_map(data::name) else {
-            continue;
+            return Ok(ControlFlow::Continue(()));
         };
-        let Some(found) = data::named(job, &run.scope, category, label)? else {
-            continue;
+        let Some(found) = data::named(job, &scanned.scope, category, label)? else {
+            return Ok(ControlFlow::Continue(()));
         };
         for (owner, streams) in runs(job, &found)? {
             job.spend(NODE_WORK)?;
@@ -817,12 +817,12 @@ fn mentioned(
                 continue;
             }
             for stream in streams {
-                let opened = data::open(job, &mut run.caches.streams, &stream)?;
-                mentioned(run, opened, (&mut *names, depth.saturating_add(1)))?;
+                let opened = data::open(job, &mut scanned.caches.streams, &stream)?;
+                mentioned(scanned, opened, (&mut *names, depth.saturating_add(1)))?;
             }
         }
-    }
-    Ok(())
+        Ok(ControlFlow::Continue(()))
+    })
 }
 
 /// `found` and its glyph procedures where it is a Type 3 font (9.6.4).

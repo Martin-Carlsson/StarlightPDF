@@ -3,6 +3,7 @@
 
 use alloc::collections::BTreeSet;
 use alloc::rc::Rc;
+use core::ops::ControlFlow;
 use core::{iter, mem};
 
 use crate::overlay::Object;
@@ -912,38 +913,42 @@ fn streamed(
 ) -> Result<bool, PdfError> {
     let job = run.job;
     let opened = data::open(job, &mut run.caches.streams, stream)?;
-    let ending = Box::new(content::Ending::new(job, opened));
-    let mut operations = content::Operations::new(ending);
-    let mut operands = Vec::new();
-    loop {
-        let next = match operations.next(job, &mut operands) {
-            Ok(next) => next,
-            Err(error) if error.code() == ErrorCode::Malformed => return Ok(true),
+    let mut shown = false;
+    content::scan(run, opened, |scanned, _operations, looked| {
+        let (name, operands) = match looked {
+            Ok(named) => named,
+            Err(error) if error.code() == ErrorCode::Malformed => {
+                shown = true;
+                return Ok(ControlFlow::Break(()));
+            }
             Err(error) => return Err(error),
         };
-        let Some(name) = next else {
-            return Ok(false);
-        };
-        let category = match name.bytes() {
-            b"'" | b"\"" | b"BI" | b"TJ" | b"Tj" => return Ok(true),
+        let category = match name {
+            b"'" | b"\"" | b"BI" | b"TJ" | b"Tj" => {
+                shown = true;
+                return Ok(ControlFlow::Break(()));
+            }
             b"Do" => Category::XObject,
             b"gs" => Category::ExtGState,
             b"SCN" | b"scn" => Category::Pattern,
-            _ => continue,
+            _ => return Ok(ControlFlow::Continue(())),
         };
         let Some(key) = operands.last().and_then(data::name) else {
-            continue;
+            return Ok(ControlFlow::Continue(()));
         };
         let Some(named) = data::named(job, scope, category, key)? else {
-            continue;
+            return Ok(ControlFlow::Continue(()));
         };
         let kind = data::entry(job, named.value(), b"Subtype")?;
-        if data::name(kind.value()) == Some(b"Image")
-            || shows(run, &named, scope, depth.saturating_add(1), seen)?
-        {
-            return Ok(true);
-        }
-    }
+        shown = data::name(kind.value()) == Some(b"Image")
+            || shows(scanned, &named, scope, depth.saturating_add(1), seen)?;
+        Ok(if shown {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        })
+    })?;
+    Ok(shown)
 }
 
 /// Whether `shading` is a mesh, whose data holds what it paints where (8.7.4.5.5 to 8.7.4.5.8).
