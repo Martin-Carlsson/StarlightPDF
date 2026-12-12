@@ -22,32 +22,6 @@ use crate::{ErrorCode, PdfError};
 /// The page tree nodes an overlay keeps read (see [`Overlay::kept_node`]).
 const NODES: usize = 8;
 
-/// A dictionary's entries, in order, each key once.
-pub(crate) type Dictionary = Vec<(Vec<u8>, Object)>;
-
-/// A page tree node read from the source: its id, a key and the values of that key and `Parent`.
-type Node = (ObjectId, Vec<u8>, Option<Object>, Option<Object>);
-
-/// What page lookups and attribute reads through an overlay keep.
-#[derive(Debug, Default)]
-struct Walked {
-    /// The pages a page count found, with the changes and whether the store was rebuilt when it
-    /// began.
-    counts: Option<(u64, bool, u64)>,
-    /// Where the last walk to a page stopped, with the changes and whether the store was rebuilt
-    /// when it began.
-    cursor: Option<(u64, bool, Cursor)>,
-    /// Where the last page lookup stopped, with the changes and whether the store was rebuilt
-    /// when it began.
-    descent: Option<(u64, bool, Vec<Stop>)>,
-    /// The values of a key and `Parent` of page tree nodes read from the source, the last read
-    /// first, and whether the store was rebuilt when they were read.
-    nodes: (bool, VecDeque<Node>),
-    /// The first node a walk found a wrong `Count` at, by number, 0 for a root written in the
-    /// catalog, with the changes and whether the store was rebuilt when it began.
-    wrong: Option<(u64, bool, u32)>,
-}
-
 /// A stream's data.
 #[derive(Clone, Debug)]
 pub(crate) enum Data {
@@ -58,6 +32,9 @@ pub(crate) enum Data {
     /// The stored bytes of the source's stream object, decrypted.
     Stored(ObjectId),
 }
+
+/// A dictionary's entries, in order, each key once.
+pub(crate) type Dictionary = Vec<(Vec<u8>, Object)>;
 
 /// The overlay's state.
 #[derive(Debug, Default)]
@@ -73,6 +50,9 @@ struct Edits {
     /// The trailer's `Root` and `Info` entries, when changed.
     trailer: Option<Dictionary>,
 }
+
+/// A page tree node read from the source: its id, a key and the values of that key and `Parent`.
+type Node = (ObjectId, Vec<u8>, Option<Object>, Option<Object>);
 
 /// An object held in memory (ISO 32000-2:2020, 7.3).
 #[derive(Clone, Debug)]
@@ -97,78 +77,6 @@ pub(crate) enum Object {
     Stream(Dictionary, Data),
     /// A string's bytes.
     String(Vec<u8>),
-}
-
-/// Changed and added objects over a source.
-#[derive(Debug, Default)]
-pub(crate) struct Overlay {
-    /// Whether the document was closed.
-    closed: AtomicBool,
-    /// The state.
-    edits: Mutex<Edits>,
-    /// What objects look like through this overlay, when not as stored.
-    view: Option<Box<dyn View>>,
-    /// What page lookups and attribute reads keep, made when first kept, so a document that
-    /// keeps none pays neither for it nor for its lock.
-    walked: Mutex<Option<Box<Walked>>>,
-    /// Whether `walked` was made.
-    walking: AtomicBool,
-}
-
-/// An overlay read by a split's parts, stale once it changes.
-#[derive(Debug)]
-pub(crate) struct Reading {
-    /// The overlay's changes when read first.
-    changes: u64,
-    /// The overlay.
-    overlay: Arc<Overlay>,
-}
-
-/// Objects computed or rewritten on read.
-pub(crate) trait View: Debug + Send + Sync {
-    /// The generation of object `number` when not changed; `None` when free or missing.
-    fn generation(&self, objects: Objects<'_>, number: u32) -> Result<Option<u16>, PdfError>;
-
-    /// Object `number` read from `objects` and its generation, given `edited`, the overlay's own
-    /// change of it, members of an object stream read on in `sequence`; `None` when free or
-    /// missing.
-    fn object<'view>(
-        &'view self,
-        objects: Objects<'view>,
-        number: u32,
-        edited: Option<(u16, Object)>,
-        sequence: &mut Sequences<'view>,
-    ) -> Result<Option<(u16, Object)>, PdfError>;
-
-    /// The id object `id` refers to, as [`Self::object`] gives it, read no further than that
-    /// tells; none when it is no reference.
-    #[cfg(feature = "rendering")]
-    fn referred(
-        &self,
-        objects: Objects<'_>,
-        id: ObjectId,
-        edited: Option<(u16, Object)>,
-    ) -> Result<Option<ObjectId>, PdfError>;
-}
-
-/// Stream data written at save time.
-pub(crate) trait Produce: Debug + Send + Sync {
-    /// Bytes a reader holds whole while it is alive.
-    #[cfg(feature = "rendering")]
-    fn held(&self) -> u64;
-
-    /// Bytes [`Produce::write`] writes.
-    fn length(&self) -> u64;
-
-    /// The data read in order, by a reader that keeps it alive.
-    fn reader(&self) -> Box<dyn Pull>;
-
-    /// Writes the data in pieces to `out`.
-    ///
-    /// # Errors
-    ///
-    /// Whatever `out` or reading the data fails with.
-    fn write(&self, out: &mut dyn FnMut(&[u8]) -> Result<(), PdfError>) -> Result<(), PdfError>;
 }
 
 impl Object {
@@ -267,6 +175,22 @@ impl Object {
             | Self::String(_) => None,
         }
     }
+}
+
+/// Changed and added objects over a source.
+#[derive(Debug, Default)]
+pub(crate) struct Overlay {
+    /// Whether the document was closed.
+    closed: AtomicBool,
+    /// The state.
+    edits: Mutex<Edits>,
+    /// What objects look like through this overlay, when not as stored.
+    view: Option<Box<dyn View>>,
+    /// What page lookups and attribute reads keep, made when first kept, so a document that
+    /// keeps none pays neither for it nor for its lock.
+    walked: Mutex<Option<Box<Walked>>>,
+    /// Whether `walked` was made.
+    walking: AtomicBool,
 }
 
 impl Overlay {
@@ -879,6 +803,35 @@ impl Overlay {
     }
 }
 
+/// Stream data written at save time.
+pub(crate) trait Produce: Debug + Send + Sync {
+    /// Bytes a reader holds whole while it is alive.
+    #[cfg(feature = "rendering")]
+    fn held(&self) -> u64;
+
+    /// Bytes [`Produce::write`] writes.
+    fn length(&self) -> u64;
+
+    /// The data read in order, by a reader that keeps it alive.
+    fn reader(&self) -> Box<dyn Pull>;
+
+    /// Writes the data in pieces to `out`.
+    ///
+    /// # Errors
+    ///
+    /// Whatever `out` or reading the data fails with.
+    fn write(&self, out: &mut dyn FnMut(&[u8]) -> Result<(), PdfError>) -> Result<(), PdfError>;
+}
+
+/// An overlay read by a split's parts, stale once it changes.
+#[derive(Debug)]
+pub(crate) struct Reading {
+    /// The overlay's changes when read first.
+    changes: u64,
+    /// The overlay.
+    overlay: Arc<Overlay>,
+}
+
 impl Reading {
     /// The same overlay, as stale as this.
     pub(crate) fn again(&self) -> Self {
@@ -931,6 +884,53 @@ impl Deref for Reading {
     fn deref(&self) -> &Overlay {
         &self.overlay
     }
+}
+
+/// Objects computed or rewritten on read.
+pub(crate) trait View: Debug + Send + Sync {
+    /// The generation of object `number` when not changed; `None` when free or missing.
+    fn generation(&self, objects: Objects<'_>, number: u32) -> Result<Option<u16>, PdfError>;
+
+    /// Object `number` read from `objects` and its generation, given `edited`, the overlay's own
+    /// change of it, members of an object stream read on in `sequence`; `None` when free or
+    /// missing.
+    fn object<'view>(
+        &'view self,
+        objects: Objects<'view>,
+        number: u32,
+        edited: Option<(u16, Object)>,
+        sequence: &mut Sequences<'view>,
+    ) -> Result<Option<(u16, Object)>, PdfError>;
+
+    /// The id object `id` refers to, as [`Self::object`] gives it, read no further than that
+    /// tells; none when it is no reference.
+    #[cfg(feature = "rendering")]
+    fn referred(
+        &self,
+        objects: Objects<'_>,
+        id: ObjectId,
+        edited: Option<(u16, Object)>,
+    ) -> Result<Option<ObjectId>, PdfError>;
+}
+
+/// What page lookups and attribute reads through an overlay keep.
+#[derive(Debug, Default)]
+struct Walked {
+    /// The pages a page count found, with the changes and whether the store was rebuilt when it
+    /// began.
+    counts: Option<(u64, bool, u64)>,
+    /// Where the last walk to a page stopped, with the changes and whether the store was rebuilt
+    /// when it began.
+    cursor: Option<(u64, bool, Cursor)>,
+    /// Where the last page lookup stopped, with the changes and whether the store was rebuilt
+    /// when it began.
+    descent: Option<(u64, bool, Vec<Stop>)>,
+    /// The values of a key and `Parent` of page tree nodes read from the source, the last read
+    /// first, and whether the store was rebuilt when they were read.
+    nodes: (bool, VecDeque<Node>),
+    /// The first node a walk found a wrong `Count` at, by number, 0 for a root written in the
+    /// catalog, with the changes and whether the store was rebuilt when it began.
+    wrong: Option<(u64, bool, u32)>,
 }
 
 /// The generation of object `number` that its entry in `objects` gives; `None` when free or

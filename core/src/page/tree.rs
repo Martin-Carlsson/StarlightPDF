@@ -27,66 +27,6 @@ pub(crate) struct Cursor {
     page: ObjectId,
 }
 
-/// A node being walked: its id, none for a root written in the catalog, its kids from the next,
-/// its `Count` and the pages under the kids read.
-struct Frame<'store> {
-    /// Its `Count`, where an integer.
-    declared: Option<i64>,
-    /// Its id.
-    id: Option<ObjectId>,
-    /// Its kids.
-    kids: Kids<'store>,
-    /// Pages under the kids read.
-    pages: u64,
-}
-
-/// A node a walk left open: [`Frame`] but where its next kid is.
-#[derive(Clone, Debug)]
-struct Mark {
-    /// Its `Count`, where an integer.
-    declared: Option<i64>,
-    /// Its id.
-    id: Option<ObjectId>,
-    /// Where its next kid is.
-    kids: Resume,
-    /// Pages under the kids read.
-    pages: u64,
-}
-
-/// Where a node's next kid is: the index, of a root written in the catalog or of a node the
-/// overlay holds, or for a node read in place, the node, its `Kids` array, the place and index;
-/// boxed, as the others are small.
-#[derive(Clone, Debug)]
-enum Resume {
-    /// Of the root written in the catalog.
-    Direct(usize),
-    /// Of a node the overlay holds.
-    Held(ObjectId, usize),
-    /// Of a node read in place.
-    Stored(Box<(At, At, u64)>, usize),
-}
-
-/// A walk under way: the kids it may still reach, the pages before the next and the nodes open.
-struct Walk<'store> {
-    /// The kids it may still reach: more than the document has objects is malformed.
-    left: u32,
-    /// The pages before the next.
-    seen: u64,
-    /// The nodes open.
-    stack: Vec<Frame<'store>>,
-    /// For a walk of the whole tree, the changes when it began, while every `Count` it closed was
-    /// right.
-    whole: Option<u64>,
-}
-
-/// Where a walk ended: at the page sought, or past the last page, with the pages.
-pub(crate) enum Walked {
-    /// Where it stopped.
-    Found(Cursor),
-    /// The pages.
-    Past(u64),
-}
-
 impl Cursor {
     /// The page.
     pub(crate) const fn page(&self) -> ObjectId {
@@ -106,6 +46,19 @@ impl Cursor {
             }
         })
     }
+}
+
+/// A node being walked: its id, none for a root written in the catalog, its kids from the next,
+/// its `Count` and the pages under the kids read.
+struct Frame<'store> {
+    /// Its `Count`, where an integer.
+    declared: Option<i64>,
+    /// Its id.
+    id: Option<ObjectId>,
+    /// Its kids.
+    kids: Kids<'store>,
+    /// Pages under the kids read.
+    pages: u64,
 }
 
 impl<'store> Frame<'store> {
@@ -286,6 +239,45 @@ impl<'store> Frame<'store> {
     }
 }
 
+/// A node a walk left open: [`Frame`] but where its next kid is.
+#[derive(Clone, Debug)]
+struct Mark {
+    /// Its `Count`, where an integer.
+    declared: Option<i64>,
+    /// Its id.
+    id: Option<ObjectId>,
+    /// Where its next kid is.
+    kids: Resume,
+    /// Pages under the kids read.
+    pages: u64,
+}
+
+/// Where a node's next kid is: the index, of a root written in the catalog or of a node the
+/// overlay holds, or for a node read in place, the node, its `Kids` array, the place and index;
+/// boxed, as the others are small.
+#[derive(Clone, Debug)]
+enum Resume {
+    /// Of the root written in the catalog.
+    Direct(usize),
+    /// Of a node the overlay holds.
+    Held(ObjectId, usize),
+    /// Of a node read in place.
+    Stored(Box<(At, At, u64)>, usize),
+}
+
+/// A walk under way: the kids it may still reach, the pages before the next and the nodes open.
+struct Walk<'store> {
+    /// The kids it may still reach: more than the document has objects is malformed.
+    left: u32,
+    /// The pages before the next.
+    seen: u64,
+    /// The nodes open.
+    stack: Vec<Frame<'store>>,
+    /// For a walk of the whole tree, the changes when it began, while every `Count` it closed was
+    /// right.
+    whole: Option<u64>,
+}
+
 impl<'store> Walk<'store> {
     /// A walk of the tree under `top`.
     fn new(objects: Objects<'store>, overlay: &Overlay, top: Frame<'store>) -> Self {
@@ -325,6 +317,32 @@ impl<'store> Walk<'store> {
     }
 }
 
+/// Where a walk ended: at the page sought, or past the last page, with the pages.
+pub(crate) enum Walked {
+    /// Where it stopped.
+    Found(Cursor),
+    /// The pages.
+    Past(u64),
+}
+
+/// [`pages`], counted by a walk.
+fn count(objects: Objects<'_>, overlay: &Overlay) -> Result<u64, PdfError> {
+    let key = (overlay.changes(), objects.rebuilt());
+    match walk(
+        objects,
+        overlay,
+        Walk::root(objects, overlay)?,
+        None,
+        &mut [],
+    )? {
+        Walked::Past(found) => {
+            overlay.keep_count(key, found);
+            Ok(found)
+        }
+        Walked::Found(_) => Err(objects.malformed()),
+    }
+}
+
 /// The page at `index` through `overlay` as the page tree's `Kids` give it, none past the last:
 /// the pages counted, which records a wrong `Count`, then walked from where the last walk to a
 /// page stopped, if before it (ISO 32000-2:2020, 7.7.3.2).
@@ -340,27 +358,6 @@ pub(crate) fn find(
         Walked::Found(cursor) => Some(cursor.page()),
         Walked::Past(_) => None,
     })
-}
-
-/// The page at `index` through `overlay`, found by walking the page tree in `Kids` order from where
-/// the last walk to a page stopped, if before it, else from the root; else the pages
-/// (ISO 32000-2:2020, 7.7.3.2).
-pub(crate) fn walked(
-    objects: Objects<'_>,
-    overlay: &Overlay,
-    index: u64,
-) -> Result<Walked, PdfError> {
-    let key = (overlay.changes(), objects.rebuilt());
-    let start = match overlay.cursor(key) {
-        Some(cursor) if cursor.index == index => return Ok(Walked::Found(cursor)),
-        Some(cursor) if cursor.index < index => Walk::resumed(objects, overlay, &cursor)?,
-        Some(_) | None => Walk::root(objects, overlay)?,
-    };
-    let found = walk(objects, overlay, start, Some(index), &mut [])?;
-    if let Walked::Found(ref cursor) = found {
-        overlay.keep_cursor(key, cursor.clone());
-    }
-    Ok(found)
 }
 
 /// The `Count` of `node`, which the overlay holds or which is written in the catalog, where an
@@ -382,6 +379,14 @@ fn held_count(
         | Object::Stream(..)
         | Object::String(_) => None,
     })
+}
+
+/// The pages of the page tree through `overlay`, as its `Kids` give them; kept while the overlay
+/// and store are as they were (ISO 32000-2:2020, 7.7.3.2).
+pub(crate) fn pages(objects: Objects<'_>, overlay: &Overlay) -> Result<u64, PdfError> {
+    overlay
+        .counted(objects.rebuilt())
+        .map_or_else(|| count(objects, overlay), Ok)
 }
 
 /// The pages under each of the nodes `path` through `overlay`, from one walk of the page tree,
@@ -407,46 +412,6 @@ pub(crate) fn path_pages(
         .into_iter()
         .map(|(_, pages)| pages.ok_or_else(|| objects.malformed()))
         .collect()
-}
-
-/// The pages of the page tree through `overlay`, as its `Kids` give them; kept while the overlay
-/// and store are as they were (ISO 32000-2:2020, 7.7.3.2).
-pub(crate) fn pages(objects: Objects<'_>, overlay: &Overlay) -> Result<u64, PdfError> {
-    overlay
-        .counted(objects.rebuilt())
-        .map_or_else(|| count(objects, overlay), Ok)
-}
-
-/// [`pages`], counted by a walk.
-fn count(objects: Objects<'_>, overlay: &Overlay) -> Result<u64, PdfError> {
-    let key = (overlay.changes(), objects.rebuilt());
-    match walk(
-        objects,
-        overlay,
-        Walk::root(objects, overlay)?,
-        None,
-        &mut [],
-    )? {
-        Walked::Past(found) => {
-            overlay.keep_count(key, found);
-            Ok(found)
-        }
-        Walked::Found(_) => Err(objects.malformed()),
-    }
-}
-
-/// The node a walk found a wrong `Count` at, by number, 0 for a root written in the catalog, none
-/// where none: as one found since the last change, else as a walk of the whole tree now finds
-/// (ISO 32000-2:2020, 7.7.3.2).
-pub(crate) fn wrong(objects: Objects<'_>, overlay: &Overlay) -> Result<Option<u32>, PdfError> {
-    let rebuilt = objects.rebuilt();
-    match overlay.wrong(rebuilt) {
-        Some((changes, _)) if changes != overlay.changes() => {
-            let _: u64 = count(objects, overlay)?;
-            Ok(overlay.wrong(rebuilt).map(|found| found.1))
-        }
-        found => Ok(found.map(|kept| kept.1)),
-    }
 }
 
 /// The nodes from `top`, the root, to the one whose `Kids` hold the page at `index` through
@@ -654,4 +619,39 @@ fn walk<'store>(
         parent.pages = parent.pages.saturating_add(pages);
     }
     Err(objects.malformed())
+}
+
+/// The page at `index` through `overlay`, found by walking the page tree in `Kids` order from where
+/// the last walk to a page stopped, if before it, else from the root; else the pages
+/// (ISO 32000-2:2020, 7.7.3.2).
+pub(crate) fn walked(
+    objects: Objects<'_>,
+    overlay: &Overlay,
+    index: u64,
+) -> Result<Walked, PdfError> {
+    let key = (overlay.changes(), objects.rebuilt());
+    let start = match overlay.cursor(key) {
+        Some(cursor) if cursor.index == index => return Ok(Walked::Found(cursor)),
+        Some(cursor) if cursor.index < index => Walk::resumed(objects, overlay, &cursor)?,
+        Some(_) | None => Walk::root(objects, overlay)?,
+    };
+    let found = walk(objects, overlay, start, Some(index), &mut [])?;
+    if let Walked::Found(ref cursor) = found {
+        overlay.keep_cursor(key, cursor.clone());
+    }
+    Ok(found)
+}
+
+/// The node a walk found a wrong `Count` at, by number, 0 for a root written in the catalog, none
+/// where none: as one found since the last change, else as a walk of the whole tree now finds
+/// (ISO 32000-2:2020, 7.7.3.2).
+pub(crate) fn wrong(objects: Objects<'_>, overlay: &Overlay) -> Result<Option<u32>, PdfError> {
+    let rebuilt = objects.rebuilt();
+    match overlay.wrong(rebuilt) {
+        Some((changes, _)) if changes != overlay.changes() => {
+            let _: u64 = count(objects, overlay)?;
+            Ok(overlay.wrong(rebuilt).map(|found| found.1))
+        }
+        found => Ok(found.map(|kept| kept.1)),
+    }
 }

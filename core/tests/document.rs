@@ -32,6 +32,16 @@ const NESTED: &str = concat!(
     "/../tests/corpus/pages/nested-tree.pdf"
 );
 
+/// The deviations `document` recorded.
+fn deviations(document: &Document) -> Result<usize, PdfError> {
+    let warnings = document.warnings()?;
+    let mut count = 0_usize;
+    while warnings.next()?.is_some() {
+        count = count.saturating_add(1);
+    }
+    Ok(count)
+}
+
 /// A document opened has no changes until edited; one created or split off has.
 ///
 /// # Errors
@@ -60,6 +70,25 @@ fn has_changes_once_edited_created_or_split() -> Result<(), Box<dyn Error>> {
         Ok(())
     } else {
         Err(format!("{found:?}").into())
+    }
+}
+
+/// Once an insert before page 1 has given node 3 the pages under its `Kids`, lookups find every
+/// `Count` right: they record no deviation (ISO 32000-2:2020, 7.7.3.2).
+#[test]
+fn lookups_after_a_repairing_insert() -> Result<(), Box<dyn Error>> {
+    let document = open_at(COUNT_UNDER)?;
+    let _: u32 = document.page_count()?;
+    let mut insert = InsertBlankPageOptions::default();
+    insert.index = Some(1);
+    let added = document.insert_blank_page(&insert)?.id()?.number;
+    let before = deviations(&document)?;
+    let order = numbers(&document, &[3, 0, 2, 1])?;
+    let after = deviations(&document)?;
+    if order == [6, 4, 5, added] && after == before {
+        Ok(())
+    } else {
+        Err(format!("{order:?} {before} {after}").into())
     }
 }
 
@@ -220,34 +249,5 @@ fn pages_by_kids_between_edits() -> Result<(), Box<dyn Error>> {
         Ok(())
     } else {
         Err(format!("{order:?}").into())
-    }
-}
-
-/// The deviations `document` recorded.
-fn deviations(document: &Document) -> Result<usize, PdfError> {
-    let warnings = document.warnings()?;
-    let mut count = 0_usize;
-    while warnings.next()?.is_some() {
-        count = count.saturating_add(1);
-    }
-    Ok(count)
-}
-
-/// Once an insert before page 1 has given node 3 the pages under its `Kids`, lookups find every
-/// `Count` right: they record no deviation (ISO 32000-2:2020, 7.7.3.2).
-#[test]
-fn lookups_after_a_repairing_insert() -> Result<(), Box<dyn Error>> {
-    let document = open_at(COUNT_UNDER)?;
-    let _: u32 = document.page_count()?;
-    let mut insert = InsertBlankPageOptions::default();
-    insert.index = Some(1);
-    let added = document.insert_blank_page(&insert)?.id()?.number;
-    let before = deviations(&document)?;
-    let order = numbers(&document, &[3, 0, 2, 1])?;
-    let after = deviations(&document)?;
-    if order == [6, 4, 5, added] && after == before {
-        Ok(())
-    } else {
-        Err(format!("{order:?} {before} {after}").into())
     }
 }

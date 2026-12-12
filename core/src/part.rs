@@ -16,6 +16,9 @@ use crate::store::{Objects, Store};
 use crate::syntax::{At, Token, Value};
 use crate::{ErrorCode, PdfError};
 
+/// Kids read from the source at a time.
+const BATCH: usize = 64;
+
 /// The catalog entries a part keeps as they are (ISO 32000-2:2020, 7.7.2, 8.11.4, 14.3.2,
 /// 14.11.5, 12.6.4.8).
 const CARRIED: [&[u8]; 11] = [
@@ -32,20 +35,17 @@ const CARRIED: [&[u8]; 11] = [
     b"ViewerPreferences",
 ];
 
-/// Kids read from the source at a time.
-const BATCH: usize = 64;
-
 /// Kids of a new page tree node.
 const FANOUT: u32 = 64;
 
 /// The attributes a page inherits (ISO 32000-2:2020, 7.7.3.4).
 const INHERITED: [&[u8]; 4] = [b"CropBox", b"MediaBox", b"Resources", b"Rotate"];
 
-/// The operation errors name.
-const OPERATION: &str = "Document::split";
-
 /// The mark of a page tree node in [`Pages`].
 const NODE: u32 = 1 << 31;
+
+/// The operation errors name.
+const OPERATION: &str = "Document::split";
 
 /// A name tree kid's `Limits`, as read (ISO 32000-2:2020, 7.9.6).
 #[derive(Clone, Debug)]
@@ -67,17 +67,6 @@ struct Cursor {
     stack: Vec<Level>,
 }
 
-/// The kids of a page tree node left to read, a batch at a time.
-#[derive(Debug)]
-struct Level {
-    /// Where the next batch starts in the source, until the array ends.
-    at: Option<At>,
-    /// Kids read and not taken.
-    batch: VecDeque<ObjectId>,
-    /// The most kids a node can have: the document's objects.
-    room: usize,
-}
-
 /// A document's pages in page tree order, its kids read a batch at a time (ISO 32000-2:2020,
 /// 7.7.3.2).
 pub(crate) struct Leaves {
@@ -88,72 +77,94 @@ pub(crate) struct Leaves {
     stack: Vec<(ObjectId, Level)>,
 }
 
-/// Named destinations, sorted by key (ISO 32000-2:2020, 7.9.6, 12.3.2.4).
-#[derive(Debug)]
-struct Named {
-    /// Keys and values.
-    entries: Vec<(Vec<u8>, Object)>,
-}
-
-/// Where a document's pages are in its page tree: 4 bytes per object.
-pub(crate) struct Pages {
-    /// Whether a page has annotations or actions.
-    annotated: bool,
-    /// The document's catalog.
-    catalog: Object,
-    /// The number of pages.
-    count: u32,
-    /// The catalog's `Dests`, once read.
-    dests: Mutex<Option<Arc<Named>>>,
-    /// Per object number: a page's index plus 1, [`NODE`] with the index of the first page
-    /// under it for a page tree node, else 0.
-    index: Vec<u32>,
-    /// The page tree node looked up last and the attributes it and its ancestors give.
-    inherited: Mutex<Option<(u32, Dictionary)>>,
-    /// The root page tree node.
-    top: ObjectId,
-    /// Where the last walk stopped, which a walk from there or later goes on from, so parts
-    /// taken in order read each node once.
-    walked: Mutex<Option<Cursor>>,
-}
-
-/// Pages `first..end` of a document under new page tree nodes numbered from `base`.
-#[derive(Debug)]
-pub(crate) struct Part {
-    /// The first new node's number.
-    base: u32,
-    /// The new node built last and its number.
-    built: Mutex<Option<(u32, Object)>>,
-    /// The document's catalog.
-    catalog: Object,
-    /// One past the part's last page.
-    end: u32,
-    /// The part's first page.
-    first: u32,
-    /// New nodes per level, the pages' parents first, the root last.
-    levels: Vec<u32>,
-    /// The part's pages, when [`Part::prepare`] has listed them.
-    listed: Option<Vec<ObjectId>>,
-    /// The document's pages.
-    pages: Arc<Pages>,
-    /// The destinations the strings its open action and its pages' links and actions name name,
-    /// null when none, once [`Part::prepare`] has read them.
-    resolved: Option<Named>,
-    /// The document's changes, as when split.
-    source: Reading,
-    /// The document's shared state.
-    store: Arc<Store>,
-    /// One more than the highest object number the source holds.
-    stored: u32,
-}
-
-impl Debug for Pages {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Pages")
-            .field("annotated", &self.annotated)
-            .field("count", &self.count)
-            .finish_non_exhaustive()
+impl Leaves {
+    /// The pages of the document of `objects` and `overlay`.
+    pub(crate) fn new(objects: Objects<'_>, overlay: &Overlay) -> Result<Self, PdfError> {
+        let held = |root: ObjectId| -> Result<Option<Object>, PdfError> {
+            Ok(overlay
+                .get(objects, root.number)?
+                .map(|(generation, catalog)| {
+                    if generation == root.generation {
+                        catalog
+                    } else {
+                        Object::Null
+                    }
+                }))
+        };
+        let (root, whole) = if let Some(edited) = overlay.edited_trailer() {
+            let trailer = Object::Dictionary(edited);
+            match trailer.get(b"Root") {
+                Some(Object::Reference(id)) => (Some(Value::Reference(id)), held(id)?),
+                _ => (None, Some(overlay.entry(objects, &trailer, b"Root")?)),
+            }
+        } else {
+            let found = objects.get(objects.trailer()?, b"Root")?;
+            let catalog = match found {
+                Some(Value::Reference(id)) => held(id)?,
+                _ => None,
+            };
+            (found, catalog)
+        };
+        let top = if let Some(catalog) = whole {
+            let Some(Object::Reference(top)) = catalog.get(b"Pages") else {
+                return Err(objects.malformed());
+            };
+            top
+        } else {
+            // Read in place, as a render reads it: a catalog can be too large to hold.
+            let catalog = objects.dictionary(root)?;
+            let Some(Value::Reference(top)) = objects.get(catalog, b"Pages")? else {
+                return Err(objects.malformed());
+            };
+            top
+        };
+        Ok(Self {
+            left: overlay.next().max(objects.size()),
+            stack: vec![(top, Level::new(objects, overlay, top)?)],
+        })
     }
+
+    /// The next page; more nodes and pages than the document has objects, or a node within
+    /// itself, is malformed.
+    pub(crate) fn next(
+        &mut self,
+        objects: Objects<'_>,
+        overlay: &Overlay,
+    ) -> Result<Option<ObjectId>, PdfError> {
+        let depth = usize::try_from(objects.depth_limit()).unwrap_or(usize::MAX);
+        while let Some(&mut (_, ref mut level)) = self.stack.last_mut() {
+            let Some(id) = level.next(objects)? else {
+                drop(self.stack.pop());
+                continue;
+            };
+            self.left = self
+                .left
+                .checked_sub(1)
+                .ok_or_else(|| objects.malformed())?;
+            if !kind(objects, overlay, id)?.0 {
+                return Ok(Some(id));
+            }
+            if self.stack.len() >= depth {
+                return Err(PdfError::new(ErrorCode::LimitExceeded, objects.operation()));
+            }
+            if self.stack.iter().any(|entry| entry.0 == id) {
+                return Err(objects.malformed());
+            }
+            self.stack.push((id, Level::new(objects, overlay, id)?));
+        }
+        Ok(None)
+    }
+}
+
+/// The kids of a page tree node left to read, a batch at a time.
+#[derive(Debug)]
+struct Level {
+    /// Where the next batch starts in the source, until the array ends.
+    at: Option<At>,
+    /// Kids read and not taken.
+    batch: VecDeque<ObjectId>,
+    /// The most kids a node can have: the document's objects.
+    room: usize,
 }
 
 impl Level {
@@ -252,83 +263,11 @@ impl Level {
     }
 }
 
-impl Leaves {
-    /// The pages of the document of `objects` and `overlay`.
-    pub(crate) fn new(objects: Objects<'_>, overlay: &Overlay) -> Result<Self, PdfError> {
-        let held = |root: ObjectId| -> Result<Option<Object>, PdfError> {
-            Ok(overlay
-                .get(objects, root.number)?
-                .map(|(generation, catalog)| {
-                    if generation == root.generation {
-                        catalog
-                    } else {
-                        Object::Null
-                    }
-                }))
-        };
-        let (root, whole) = if let Some(edited) = overlay.edited_trailer() {
-            let trailer = Object::Dictionary(edited);
-            match trailer.get(b"Root") {
-                Some(Object::Reference(id)) => (Some(Value::Reference(id)), held(id)?),
-                _ => (None, Some(overlay.entry(objects, &trailer, b"Root")?)),
-            }
-        } else {
-            let found = objects.get(objects.trailer()?, b"Root")?;
-            let catalog = match found {
-                Some(Value::Reference(id)) => held(id)?,
-                _ => None,
-            };
-            (found, catalog)
-        };
-        let top = if let Some(catalog) = whole {
-            let Some(Object::Reference(top)) = catalog.get(b"Pages") else {
-                return Err(objects.malformed());
-            };
-            top
-        } else {
-            // Read in place, as a render reads it: a catalog can be too large to hold.
-            let catalog = objects.dictionary(root)?;
-            let Some(Value::Reference(top)) = objects.get(catalog, b"Pages")? else {
-                return Err(objects.malformed());
-            };
-            top
-        };
-        Ok(Self {
-            left: overlay.next().max(objects.size()),
-            stack: vec![(top, Level::new(objects, overlay, top)?)],
-        })
-    }
-
-    /// The next page; more nodes and pages than the document has objects, or a node within
-    /// itself, is malformed.
-    pub(crate) fn next(
-        &mut self,
-        objects: Objects<'_>,
-        overlay: &Overlay,
-    ) -> Result<Option<ObjectId>, PdfError> {
-        let depth = usize::try_from(objects.depth_limit()).unwrap_or(usize::MAX);
-        while let Some(&mut (_, ref mut level)) = self.stack.last_mut() {
-            let Some(id) = level.next(objects)? else {
-                drop(self.stack.pop());
-                continue;
-            };
-            self.left = self
-                .left
-                .checked_sub(1)
-                .ok_or_else(|| objects.malformed())?;
-            if !kind(objects, overlay, id)?.0 {
-                return Ok(Some(id));
-            }
-            if self.stack.len() >= depth {
-                return Err(PdfError::new(ErrorCode::LimitExceeded, objects.operation()));
-            }
-            if self.stack.iter().any(|entry| entry.0 == id) {
-                return Err(objects.malformed());
-            }
-            self.stack.push((id, Level::new(objects, overlay, id)?));
-        }
-        Ok(None)
-    }
+/// Named destinations, sorted by key (ISO 32000-2:2020, 7.9.6, 12.3.2.4).
+#[derive(Debug)]
+struct Named {
+    /// Keys and values.
+    entries: Vec<(Vec<u8>, Object)>,
 }
 
 impl Named {
@@ -348,6 +287,28 @@ impl Named {
         entries.sort_by(|before, after| before.0.cmp(&after.0));
         Self { entries }
     }
+}
+
+/// Where a document's pages are in its page tree: 4 bytes per object.
+pub(crate) struct Pages {
+    /// Whether a page has annotations or actions.
+    annotated: bool,
+    /// The document's catalog.
+    catalog: Object,
+    /// The number of pages.
+    count: u32,
+    /// The catalog's `Dests`, once read.
+    dests: Mutex<Option<Arc<Named>>>,
+    /// Per object number: a page's index plus 1, [`NODE`] with the index of the first page
+    /// under it for a page tree node, else 0.
+    index: Vec<u32>,
+    /// The page tree node looked up last and the attributes it and its ancestors give.
+    inherited: Mutex<Option<(u32, Dictionary)>>,
+    /// The root page tree node.
+    top: ObjectId,
+    /// Where the last walk stopped, which a walk from there or later goes on from, so parts
+    /// taken in order read each node once.
+    walked: Mutex<Option<Cursor>>,
 }
 
 impl Pages {
@@ -500,6 +461,45 @@ impl Pages {
         }
         Ok(())
     }
+}
+
+impl Debug for Pages {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Pages")
+            .field("annotated", &self.annotated)
+            .field("count", &self.count)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Pages `first..end` of a document under new page tree nodes numbered from `base`.
+#[derive(Debug)]
+pub(crate) struct Part {
+    /// The first new node's number.
+    base: u32,
+    /// The new node built last and its number.
+    built: Mutex<Option<(u32, Object)>>,
+    /// The document's catalog.
+    catalog: Object,
+    /// One past the part's last page.
+    end: u32,
+    /// The part's first page.
+    first: u32,
+    /// New nodes per level, the pages' parents first, the root last.
+    levels: Vec<u32>,
+    /// The part's pages, when [`Part::prepare`] has listed them.
+    listed: Option<Vec<ObjectId>>,
+    /// The document's pages.
+    pages: Arc<Pages>,
+    /// The destinations the strings its open action and its pages' links and actions name name,
+    /// null when none, once [`Part::prepare`] has read them.
+    resolved: Option<Named>,
+    /// The document's changes, as when split.
+    source: Reading,
+    /// The document's shared state.
+    store: Arc<Store>,
+    /// One more than the highest object number the source holds.
+    stored: u32,
 }
 
 impl Part {
@@ -1447,28 +1447,6 @@ impl View for Part {
     }
 }
 
-/// The destination of `object` of the document of `objects` and `overlay` when it is a `GoTo`
-/// action (ISO 32000-2:2020, 7.3.10, 12.6.4.2).
-fn goto(
-    objects: Objects<'_>,
-    overlay: &Overlay,
-    object: &Object,
-) -> Result<Option<Object>, PdfError> {
-    Ok(match overlay.entry(objects, object, b"S")? {
-        Object::Name(kind) if kind == b"GoTo" => object.get(b"D"),
-        Object::Array(_)
-        | Object::Boolean(_)
-        | Object::Dictionary(_)
-        | Object::Integer(_)
-        | Object::Name(_)
-        | Object::Null
-        | Object::Real(_)
-        | Object::Reference(_)
-        | Object::Stream(..)
-        | Object::String(_) => None,
-    })
-}
-
 /// The destination of `action` of the document of `objects` and `overlay` when it is a `GoTo`
 /// action without a next action (ISO 32000-2:2020, 7.3.10, 12.6.2, 12.6.4.2).
 fn alone(
@@ -1496,6 +1474,47 @@ fn annotations(
         }
     }
     Ok(())
+}
+
+/// The destination of `object` of the document of `objects` and `overlay` when it is a `GoTo`
+/// action (ISO 32000-2:2020, 7.3.10, 12.6.4.2).
+fn goto(
+    objects: Objects<'_>,
+    overlay: &Overlay,
+    object: &Object,
+) -> Result<Option<Object>, PdfError> {
+    Ok(match overlay.entry(objects, object, b"S")? {
+        Object::Name(kind) if kind == b"GoTo" => object.get(b"D"),
+        Object::Array(_)
+        | Object::Boolean(_)
+        | Object::Dictionary(_)
+        | Object::Integer(_)
+        | Object::Name(_)
+        | Object::Null
+        | Object::Real(_)
+        | Object::Reference(_)
+        | Object::Stream(..)
+        | Object::String(_) => None,
+    })
+}
+
+/// Whether `id` of the document of `objects` and `overlay` is a page tree node, else a page, and
+/// whether a page has annotations or actions, read without its kids (ISO 32000-2:2020, 7.7.3).
+fn kind(objects: Objects<'_>, overlay: &Overlay, id: ObjectId) -> Result<(bool, bool), PdfError> {
+    if let Some((generation, object)) = overlay.get(objects, id.number)? {
+        if generation != id.generation || !matches!(object, Object::Dictionary(_)) {
+            return Err(objects.malformed());
+        }
+        return Ok((
+            object.get(b"Kids").is_some(),
+            object.get(b"Annots").is_some() || object.get(b"AA").is_some(),
+        ));
+    }
+    let dictionary = objects.dictionary(Some(Value::Reference(id)))?;
+    Ok((
+        objects.get(dictionary, b"Kids")?.is_some(),
+        objects.get(dictionary, b"Annots")?.is_some() || objects.get(dictionary, b"AA")?.is_some(),
+    ))
 }
 
 /// A reference to object `number`, generation 0.
@@ -1578,6 +1597,11 @@ pub(crate) fn refuse(
     Ok(())
 }
 
+/// The entry of `index` for object `number`.
+fn slot(index: &mut [u32], number: u32) -> Option<&mut u32> {
+    index.get_mut(usize::try_from(number).ok()?)
+}
+
 /// The object `value` refers to, when a reference.
 const fn target(value: &Object) -> Option<ObjectId> {
     if let &Object::Reference(id) = value {
@@ -1585,30 +1609,6 @@ const fn target(value: &Object) -> Option<ObjectId> {
     } else {
         None
     }
-}
-
-/// The entry of `index` for object `number`.
-fn slot(index: &mut [u32], number: u32) -> Option<&mut u32> {
-    index.get_mut(usize::try_from(number).ok()?)
-}
-
-/// Whether `id` of the document of `objects` and `overlay` is a page tree node, else a page, and
-/// whether a page has annotations or actions, read without its kids (ISO 32000-2:2020, 7.7.3).
-fn kind(objects: Objects<'_>, overlay: &Overlay, id: ObjectId) -> Result<(bool, bool), PdfError> {
-    if let Some((generation, object)) = overlay.get(objects, id.number)? {
-        if generation != id.generation || !matches!(object, Object::Dictionary(_)) {
-            return Err(objects.malformed());
-        }
-        return Ok((
-            object.get(b"Kids").is_some(),
-            object.get(b"Annots").is_some() || object.get(b"AA").is_some(),
-        ));
-    }
-    let dictionary = objects.dictionary(Some(Value::Reference(id)))?;
-    Ok((
-        objects.get(dictionary, b"Kids")?.is_some(),
-        objects.get(dictionary, b"Annots")?.is_some() || objects.get(dictionary, b"AA")?.is_some(),
-    ))
 }
 
 /// The actions `holder`, an annotation or a page, of the document of `objects` and `overlay` runs:

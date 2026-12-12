@@ -32,38 +32,38 @@ use crate::syntax::{is_regular, write_real};
 use crate::writer::dedup::Merged;
 use crate::{ErrorCode, PdfError, Version};
 
-/// Bytes gathered before they go to the sink, or read at a time.
-pub(crate) const CHUNK: usize = 0x1_0000;
-
-/// `/Filter /FlateDecode` as written.
-pub(crate) const FLATE: u64 = 20;
-
 /// The generation of references to the objects changes make: no source object past its numbers
 /// is of it (ISO 32000-2:2020, 7.3.10).
 pub(crate) const ADDED: u16 = u16::MAX;
 
-/// The largest offset a cross-reference table entry holds: ten digits (ISO 32000-2:2020, 7.5.4).
-const OFFSET_LIMIT: u64 = 9_999_999_999;
+/// Bytes gathered before they go to the sink, or read at a time.
+pub(crate) const CHUNK: usize = 0x1_0000;
+
+/// The mark of a slot holding an object stream's offset.
+const DONE: u64 = 1 << 38;
+
+/// `/Filter /FlateDecode` as written.
+pub(crate) const FLATE: u64 = 20;
+
+/// The mark in [`Numbers::new`] of an object whose generation is not 0.
+const LATER: u32 = 1 << 31;
 
 /// At most, beside its dictionary and data, what an object adds written: its reference, `obj`,
 /// `stream`, `endstream`, `endobj` and its cross-reference entry (7.3.8, 7.3.10, 7.5.4).
 #[cfg(feature = "rendering")]
 pub(crate) const OBJECT: u64 = 77;
 
+/// The largest offset a cross-reference table entry holds: ten digits (ISO 32000-2:2020, 7.5.4).
+const OFFSET_LIMIT: u64 = 9_999_999_999;
+
 /// The operation errors name.
 pub(crate) const OPERATION: &str = "Document::save";
 
-/// Objects written between progress reports.
-pub(crate) const STEP: usize = 1024;
-
-/// The mark in [`Numbers::new`] of an object whose generation is not 0.
-const LATER: u32 = 1 << 31;
-
-/// The mark of a slot holding an object stream's offset.
-const DONE: u64 = 1 << 38;
-
 /// The mark of a slot holding a member's object stream number, shifted 8, and index.
 const PACKED: u64 = 1 << 39;
+
+/// Objects written between progress reports.
+pub(crate) const STEP: usize = 1024;
 
 /// A stream's data as written.
 pub(crate) enum Body<'run> {
@@ -125,77 +125,6 @@ struct Numbers<'run> {
     run: &'run Rewrite<'run>,
     /// Per new number from 1: the old number, then, once written, the offset, 40 bits each.
     slots: Vec<[u8; 5]>,
-}
-
-/// A progress told no less done than before: a pass that starts over repeats what was told.
-pub(crate) struct Onward<'run> {
-    /// Done, as last told.
-    done: AtomicU64,
-    /// The progress told.
-    inner: &'run dyn Progress,
-    /// Whether it was told.
-    told: AtomicBool,
-    /// The total, as last told.
-    total: AtomicU64,
-}
-
-/// The output, counted, hashed until the trailer (ISO 32000-2:2020, 14.4).
-struct Out<'sink> {
-    /// Bytes not yet given to the sink.
-    buffer: Vec<u8>,
-    /// The hash of the bytes given so far, until taken.
-    hash: Option<Md5>,
-    /// The sink.
-    sink: &'sink Sink,
-    /// Bytes given to the sink.
-    written: u64,
-}
-
-/// What a rewrite needs and gives.
-pub(crate) struct Rewrite<'run> {
-    /// What bounds the reads of finding duplicates and of changes, beside the writer's.
-    pub bounds: &'run Bounds,
-    /// Changes to streams beside the optimizations.
-    pub changes: Option<&'run dyn Change>,
-    /// The source's objects.
-    pub objects: Objects<'run>,
-    /// The optimizations.
-    pub optimizations: &'run [Optimization],
-    /// The changes.
-    pub overlay: &'run Overlay,
-    /// Per object, by old number, what its change depends on beside it: objects of other keys
-    /// are not merged.
-    pub owner: Option<&'run dyn Fn(u32) -> Option<u64>>,
-    /// A new file: no identifier element kept (ISO 32000-2:2020, 14.4).
-    pub part: bool,
-    /// Told of progress, and may cancel.
-    pub progress: Option<&'run dyn Progress>,
-    /// Few of the objects are reached: the table holds only those.
-    pub sparse: bool,
-    /// The version: the header's, or the catalog's when later (7.5.2, 7.7.2).
-    pub version: Version,
-}
-
-/// New numbers by old number below a size; 0 when not reached.
-struct Table {
-    /// One per old number, unless sparse.
-    dense: Vec<u32>,
-    /// The old numbers below which there are entries.
-    size: u32,
-    /// Those reached, when sparse.
-    sparse: Option<BTreeMap<u32, u32>>,
-}
-
-/// Objects as written: the overlay's, else the source's, members of object streams read on in
-/// each.
-#[derive(Default)]
-pub(crate) struct Written<'run> {
-    /// Objects [`Written::read`] read.
-    reads: usize,
-    /// The source's object streams.
-    sequence: Sequences<'run>,
-    /// The view's object streams.
-    viewed: Sequences<'run>,
 }
 
 impl Numbers<'_> {
@@ -294,6 +223,18 @@ impl Numbers<'_> {
     }
 }
 
+/// A progress told no less done than before: a pass that starts over repeats what was told.
+pub(crate) struct Onward<'run> {
+    /// Done, as last told.
+    done: AtomicU64,
+    /// The progress told.
+    inner: &'run dyn Progress,
+    /// Whether it was told.
+    told: AtomicBool,
+    /// The total, as last told.
+    total: AtomicU64,
+}
+
 impl<'run> Onward<'run> {
     /// Telling `inner`.
     pub(crate) const fn new(inner: &'run dyn Progress) -> Self {
@@ -318,59 +259,16 @@ impl Progress for Onward<'_> {
     }
 }
 
-impl Rewrite<'_> {
-    /// It, its objects read under [`Self::bounds`].
-    pub(crate) const fn bounded(&self) -> Self {
-        Self {
-            objects: self.objects.within(self.bounds),
-            ..*self
-        }
-    }
-
-    /// The generation of object `number`, as [`Overlay::generation`] gives it, entries looked up
-    /// under [`Self::bounds`] (ISO 32000-2:2020, 7.5.8).
-    pub(crate) fn generation(&self, number: u32) -> Result<Option<u16>, PdfError> {
-        self.overlay
-            .generation(self.objects.within(self.bounds), number)
-    }
-
-    /// The first old number of the objects changes make: past every source and overlay object.
-    pub(crate) fn past(&self) -> u32 {
-        self.overlay.next().max(self.objects.size())
-    }
-}
-
-impl Table {
-    /// The entry of `number`; `None` past the size.
-    fn get(&self, number: u32) -> Option<u32> {
-        if number >= self.size {
-            return None;
-        }
-        Some(self.sparse.as_ref().map_or_else(
-            || {
-                usize::try_from(number)
-                    .ok()
-                    .and_then(|at| self.dense.get(at))
-                    .copied()
-                    .unwrap_or_default()
-            },
-            |reached| reached.get(&number).copied().unwrap_or_default(),
-        ))
-    }
-
-    /// Sets the entry of `number`, below the size.
-    fn set(&mut self, number: u32, value: u32) {
-        if let Some(reached) = self.sparse.as_mut() {
-            let _old = reached.insert(number, value);
-        } else if let Some(found) = usize::try_from(number)
-            .ok()
-            .and_then(|at| self.dense.get_mut(at))
-        {
-            *found = value;
-        } else {
-            // Past the size: `get` gave `None`, so nothing is set.
-        }
-    }
+/// The output, counted, hashed until the trailer (ISO 32000-2:2020, 14.4).
+struct Out<'sink> {
+    /// Bytes not yet given to the sink.
+    buffer: Vec<u8>,
+    /// The hash of the bytes given so far, until taken.
+    hash: Option<Md5>,
+    /// The sink.
+    sink: &'sink Sink,
+    /// Bytes given to the sink.
+    written: u64,
 }
 
 impl Out<'_> {
@@ -407,6 +305,108 @@ impl Out<'_> {
     }
 }
 
+/// What a rewrite needs and gives.
+pub(crate) struct Rewrite<'run> {
+    /// What bounds the reads of finding duplicates and of changes, beside the writer's.
+    pub bounds: &'run Bounds,
+    /// Changes to streams beside the optimizations.
+    pub changes: Option<&'run dyn Change>,
+    /// The source's objects.
+    pub objects: Objects<'run>,
+    /// The optimizations.
+    pub optimizations: &'run [Optimization],
+    /// The changes.
+    pub overlay: &'run Overlay,
+    /// Per object, by old number, what its change depends on beside it: objects of other keys
+    /// are not merged.
+    pub owner: Option<&'run dyn Fn(u32) -> Option<u64>>,
+    /// A new file: no identifier element kept (ISO 32000-2:2020, 14.4).
+    pub part: bool,
+    /// Told of progress, and may cancel.
+    pub progress: Option<&'run dyn Progress>,
+    /// Few of the objects are reached: the table holds only those.
+    pub sparse: bool,
+    /// The version: the header's, or the catalog's when later (7.5.2, 7.7.2).
+    pub version: Version,
+}
+
+impl Rewrite<'_> {
+    /// It, its objects read under [`Self::bounds`].
+    pub(crate) const fn bounded(&self) -> Self {
+        Self {
+            objects: self.objects.within(self.bounds),
+            ..*self
+        }
+    }
+
+    /// The generation of object `number`, as [`Overlay::generation`] gives it, entries looked up
+    /// under [`Self::bounds`] (ISO 32000-2:2020, 7.5.8).
+    pub(crate) fn generation(&self, number: u32) -> Result<Option<u16>, PdfError> {
+        self.overlay
+            .generation(self.objects.within(self.bounds), number)
+    }
+
+    /// The first old number of the objects changes make: past every source and overlay object.
+    pub(crate) fn past(&self) -> u32 {
+        self.overlay.next().max(self.objects.size())
+    }
+}
+
+/// New numbers by old number below a size; 0 when not reached.
+struct Table {
+    /// One per old number, unless sparse.
+    dense: Vec<u32>,
+    /// The old numbers below which there are entries.
+    size: u32,
+    /// Those reached, when sparse.
+    sparse: Option<BTreeMap<u32, u32>>,
+}
+
+impl Table {
+    /// The entry of `number`; `None` past the size.
+    fn get(&self, number: u32) -> Option<u32> {
+        if number >= self.size {
+            return None;
+        }
+        Some(self.sparse.as_ref().map_or_else(
+            || {
+                usize::try_from(number)
+                    .ok()
+                    .and_then(|at| self.dense.get(at))
+                    .copied()
+                    .unwrap_or_default()
+            },
+            |reached| reached.get(&number).copied().unwrap_or_default(),
+        ))
+    }
+
+    /// Sets the entry of `number`, below the size.
+    fn set(&mut self, number: u32, value: u32) {
+        if let Some(reached) = self.sparse.as_mut() {
+            let _old = reached.insert(number, value);
+        } else if let Some(found) = usize::try_from(number)
+            .ok()
+            .and_then(|at| self.dense.get_mut(at))
+        {
+            *found = value;
+        } else {
+            // Past the size: `get` gave `None`, so nothing is set.
+        }
+    }
+}
+
+/// Objects as written: the overlay's, else the source's, members of object streams read on in
+/// each.
+#[derive(Default)]
+pub(crate) struct Written<'run> {
+    /// Objects [`Written::read`] read.
+    reads: usize,
+    /// The source's object streams.
+    sequence: Sequences<'run>,
+    /// The view's object streams.
+    viewed: Sequences<'run>,
+}
+
 impl<'run> Written<'run> {
     /// Object `number` of `run`, as written before changes.
     fn get(&mut self, run: &Rewrite<'run>, number: u32) -> Result<Object, PdfError> {
@@ -438,6 +438,16 @@ fn added(out: &mut Out<'_>, run: &Rewrite<'_>, numbers: &mut Numbers<'_>) -> Res
     Ok(())
 }
 
+/// What bounds a save's reads beside the writer's: object streams kept decoded as far as read,
+/// within the decoded limit, work only in a walk or job.
+pub(crate) fn bounds(objects: Objects<'_>) -> Bounds {
+    Bounds {
+        kept: Some(usize::try_from(objects.decoded_limit()).unwrap_or(usize::MAX)),
+        work: Cell::new(u64::MAX),
+        ..Bounds::default()
+    }
+}
+
 /// Fails unless the document of `objects` and `overlay` has pages and, unless `allowed`, no
 /// signature a rewrite breaks; the names of the signature fields it breaks (ISO 32000-2:2020,
 /// 7.7.3.2, 12.8).
@@ -464,6 +474,98 @@ pub(crate) fn check(
         return Err(PdfError::new(ErrorCode::SignaturesWouldBreak, OPERATION));
     }
     Ok(broken)
+}
+
+/// Appends to `bytes` the digest of the data of each stream in `object` held in memory.
+fn data_digests(object: &Object, bytes: &mut Vec<u8>) {
+    match *object {
+        Object::Array(ref items) => {
+            for item in items {
+                data_digests(item, bytes);
+            }
+        }
+        Object::Dictionary(ref entries) => {
+            for pair in entries {
+                data_digests(&pair.1, bytes);
+            }
+        }
+        Object::Stream(ref entries, ref found) => {
+            if let Data::Bytes(ref shared) = *found {
+                bytes.extend_from_slice(&sha256(shared));
+            }
+            for pair in entries {
+                data_digests(&pair.1, bytes);
+            }
+        }
+        Object::Boolean(_)
+        | Object::Integer(_)
+        | Object::Name(_)
+        | Object::Null
+        | Object::Real(_)
+        | Object::Reference(_)
+        | Object::String(_) => {}
+    }
+}
+
+/// The digest of `value` as written, then of the data of each stream in it held in memory (7.3).
+pub(crate) fn digest(value: &Object) -> [u8; 32] {
+    let mut text = String::new();
+    value.clone().syntax(&mut text);
+    let mut joined = text.into_bytes();
+    data_digests(value, &mut joined);
+    sha256(&joined)
+}
+
+/// The decimal digits of `value`.
+pub(crate) fn digits(value: u64) -> u64 {
+    u64::from(value.checked_ilog10().unwrap_or_default()).saturating_add(1)
+}
+
+/// Whether `error` is what a part that stays as it is gives: it cannot be read or is past a
+/// limit.
+pub(crate) const fn doubtful(error: &PdfError) -> bool {
+    matches!(
+        error.code(),
+        ErrorCode::LimitExceeded | ErrorCode::Malformed | ErrorCode::Unsupported
+    )
+}
+
+/// Whether the stream `entries` of `objects` and `overlay` has its data elsewhere: an `F` not null,
+/// or one that cannot be read, so that it stays as it is (7.3.7, 7.3.8.2).
+pub(crate) fn external(
+    objects: Objects<'_>,
+    overlay: &Overlay,
+    entries: &Dictionary,
+) -> Result<bool, PdfError> {
+    let Some(found) = entries.iter().find(|pair| pair.0 == b"F") else {
+        return Ok(false);
+    };
+    match overlay.direct(objects, found.1.clone()) {
+        Err(error) if doubtful(&error) => Ok(true),
+        read => Ok(!matches!(read?, Object::Null)),
+    }
+}
+
+/// Object `old` as `written` reads it, null from `past` on, as `run`'s changes make it, its
+/// references to what they make null first.
+fn fetched<'run>(
+    run: &Rewrite<'run>,
+    (old, past): (u32, u32),
+    written: &mut Written<'run>,
+) -> Result<Object, PdfError> {
+    let mut object = if old >= past {
+        Object::Null
+    } else {
+        written.get(run, old)?
+    };
+    unmade(run, &mut object, past);
+    match run.changes {
+        Some(changes) if !matches!(object, Object::Stream(..)) => {
+            let made = changes.object(&run.bounded(), old, &object)?;
+            Ok(made.unwrap_or(object))
+        }
+        Some(_) | None => Ok(object),
+    }
 }
 
 /// Writes the cross-reference table and the trailer, or, when `packed`, a cross-reference
@@ -497,6 +599,30 @@ fn finish(
     out.flush()
 }
 
+/// Writes `bytes` as a hexadecimal string (ISO 32000-2:2020, 7.3.4.3).
+fn hex(text: &mut Vec<u8>, bytes: &[u8]) {
+    text.push(b'<');
+    text.extend(bytes.iter().flat_map(|&byte| hex_digits(byte)));
+    text.push(b'>');
+}
+
+/// The two hexadecimal digits of `byte`, lowercase, the high first.
+pub(crate) fn hex_digits(byte: u8) -> [u8; 2] {
+    [byte.wrapping_shr(4), byte & 0x0F].map(|nibble| {
+        char::from_digit(u32::from(nibble), 16)
+            .and_then(|digit| u8::try_from(digit).ok())
+            .unwrap_or(b'0')
+    })
+}
+
+/// Appends the `width` lowest bytes of `value`, highest first.
+pub(crate) fn highest_first(out: &mut Vec<u8>, value: u64, width: usize) {
+    for at in (0..u32::try_from(width).unwrap_or(u32::MAX)).rev() {
+        let shifted = value.checked_shr(at.saturating_mul(8)).unwrap_or_default();
+        out.push(u8::try_from(shifted & 0xFF).unwrap_or_default());
+    }
+}
+
 /// Appends `/ID` to `text`: the source's first element unless `new`, then the hash of the
 /// bytes written (ISO 32000-2:2020, 14.4).
 fn identify(
@@ -524,6 +650,50 @@ fn identify(
     hex(text, &digest);
     text.push(b']');
     Ok(())
+}
+
+/// The bytes `made` writes.
+pub(crate) fn measure(made: &dyn Make) -> Result<u64, PdfError> {
+    let mut total = 0_u64;
+    made.write(&mut |bytes| {
+        total = total.saturating_add(size(bytes.len()));
+        Ok(())
+    })?;
+    Ok(total)
+}
+
+/// Writes name `bytes` after its `/`: `#xx` for bytes outside `!` to `~`, delimiters and `#`
+/// (ISO 32000-2:2020, 7.3.5).
+fn name(text: &mut Vec<u8>, bytes: &[u8]) {
+    for &byte in bytes {
+        if byte.is_ascii_graphic() && is_regular(byte) && byte != b'#' {
+            text.push(byte);
+        } else {
+            text.push(b'#');
+            text.extend(hex_digits(byte).map(|digit| digit.to_ascii_uppercase()));
+        }
+    }
+}
+
+/// `value`'s low 40 bits.
+fn pack(value: u64) -> [u8; 5] {
+    [32_u32, 24, 16, 8, 0]
+        .map(|shift| u8::try_from(value.wrapping_shr(shift) & 0xFF).unwrap_or_default())
+}
+
+/// Tells `progress` of `done`, at most `total`, of `total`, which object streams, the
+/// cross-reference stream and what changes add pass; [`ErrorCode::Cancelled`] when it cancels.
+pub(crate) fn report(
+    progress: Option<&dyn Progress>,
+    done: u64,
+    total: u64,
+) -> Result<(), PdfError> {
+    match progress {
+        Some(found) if !found.update(done.min(total), total) => {
+            Err(PdfError::new(ErrorCode::Cancelled, OPERATION))
+        }
+        Some(_) | None => Ok(()),
+    }
 }
 
 /// Writes the document `run` describes, which [`check`] passed, to `sink`: header, objects,
@@ -633,59 +803,22 @@ pub(crate) fn rewrite(run: &Rewrite<'_>, sink: &Sink) -> Result<u64, PdfError> {
     Ok(out.written)
 }
 
-/// What bounds a save's reads beside the writer's: object streams kept decoded as far as read,
-/// within the decoded limit, work only in a walk or job.
-pub(crate) fn bounds(objects: Objects<'_>) -> Bounds {
-    Bounds {
-        kept: Some(usize::try_from(objects.decoded_limit()).unwrap_or(usize::MAX)),
-        work: Cell::new(u64::MAX),
-        ..Bounds::default()
-    }
-}
-
-/// Writes `bytes` as a hexadecimal string (ISO 32000-2:2020, 7.3.4.3).
-fn hex(text: &mut Vec<u8>, bytes: &[u8]) {
-    text.push(b'<');
-    text.extend(bytes.iter().flat_map(|&byte| hex_digits(byte)));
-    text.push(b'>');
-}
-
-/// The two hexadecimal digits of `byte`, lowercase, the high first.
-pub(crate) fn hex_digits(byte: u8) -> [u8; 2] {
-    [byte.wrapping_shr(4), byte & 0x0F].map(|nibble| {
-        char::from_digit(u32::from(nibble), 16)
-            .and_then(|digit| u8::try_from(digit).ok())
-            .unwrap_or(b'0')
-    })
-}
-
-/// Appends the `width` lowest bytes of `value`, highest first.
-pub(crate) fn highest_first(out: &mut Vec<u8>, value: u64, width: usize) {
-    for at in (0..u32::try_from(width).unwrap_or(u32::MAX)).rev() {
-        let shifted = value.checked_shr(at.saturating_mul(8)).unwrap_or_default();
-        out.push(u8::try_from(shifted & 0xFF).unwrap_or_default());
-    }
-}
-
-/// `value`'s low 40 bits.
-fn pack(value: u64) -> [u8; 5] {
-    [32_u32, 24, 16, 8, 0]
-        .map(|shift| u8::try_from(value.wrapping_shr(shift) & 0xFF).unwrap_or_default())
-}
-
-/// Tells `progress` of `done`, at most `total`, of `total`, which object streams, the
-/// cross-reference stream and what changes add pass; [`ErrorCode::Cancelled`] when it cancels.
-pub(crate) fn report(
-    progress: Option<&dyn Progress>,
-    done: u64,
-    total: u64,
-) -> Result<(), PdfError> {
-    match progress {
-        Some(found) if !found.update(done.min(total), total) => {
-            Err(PdfError::new(ErrorCode::Cancelled, OPERATION))
-        }
-        Some(_) | None => Ok(()),
-    }
+/// Whether `one` and `other` are streams a change adds alike: their data and dictionary, so that
+/// one is written for both.
+fn same(one: &Object, other: &Object) -> bool {
+    let (
+        &Object::Stream(ref first, Data::Bytes(ref data)),
+        &Object::Stream(ref second, Data::Bytes(ref again)),
+    ) = (one, other)
+    else {
+        return false;
+    };
+    (Arc::ptr_eq(data, again) || data == again)
+        && first.len() == second.len()
+        && first
+            .iter()
+            .zip(second)
+            .all(|(left, right)| left.0 == right.0 && annotations::same(&left.1, &right.1))
 }
 
 /// The fully qualified names of the signed signature fields under `catalog`'s form, in order: a
@@ -713,26 +846,14 @@ fn signed(
     Ok(found)
 }
 
-/// Object `old` as `written` reads it, null from `past` on, as `run`'s changes make it, its
-/// references to what they make null first.
-fn fetched<'run>(
-    run: &Rewrite<'run>,
-    (old, past): (u32, u32),
-    written: &mut Written<'run>,
-) -> Result<Object, PdfError> {
-    let mut object = if old >= past {
-        Object::Null
-    } else {
-        written.get(run, old)?
-    };
-    unmade(run, &mut object, past);
-    match run.changes {
-        Some(changes) if !matches!(object, Object::Stream(..)) => {
-            let made = changes.object(&run.bounded(), old, &object)?;
-            Ok(made.unwrap_or(object))
-        }
-        Some(_) | None => Ok(object),
-    }
+/// Whether `version` is PDF 1.`minor` or later.
+pub(crate) const fn since(version: Version, minor: u8) -> bool {
+    version.major > 1 || version.minor >= minor
+}
+
+/// `count` as a `u64`.
+pub(crate) fn size(count: usize) -> u64 {
+    u64::try_from(count).unwrap_or(u64::MAX)
 }
 
 /// Object `number` of `run`'s source, the generation its entry gives, looked up as
@@ -748,6 +869,38 @@ fn source<'store>(
     };
     run.objects
         .owned_in(ObjectId { generation, number }, sequence, Some(run.bounds))
+}
+
+/// The stream `entries` and `data` as `run` writes it; one a change adds, of no `olds`, made
+/// already and deflated where smaller.
+fn transform<'run>(
+    run: &Rewrite<'run>,
+    olds: &[u32],
+    entries: Dictionary,
+    data: Data,
+) -> Result<(Dictionary, Body<'run>), PdfError> {
+    // FlateDecode is PDF 1.2 (7.4.4).
+    let flate = since(run.version, 2);
+    if olds.is_empty() {
+        return if flate {
+            compress::compress(run, entries, data)
+        } else {
+            Ok((entries, Body::Kept(data)))
+        };
+    }
+    let compress = flate && run.optimizations.contains(&Optimization::CompressStreams);
+    if let Some(changes) = run.changes
+        && let Some(changed) = changes.change(&run.bounded(), olds, &entries, &data)?
+    {
+        return match changed {
+            (made, Body::Kept(kept)) if compress => compress::compress(run, made, kept),
+            other => Ok(other),
+        };
+    }
+    if compress {
+        return compress::compress(run, entries, data);
+    }
+    Ok((entries, Body::Kept(data)))
 }
 
 /// Nulls in `object`, where `run` has changes, each reference of generation [`ADDED`] from
@@ -769,64 +922,6 @@ pub(crate) fn unmade(run: &Rewrite<'_>, object: &mut Object, past: u32) {
         }
         Object::Reference(id) if id.generation == ADDED && id.number >= past => {
             *object = Object::Null;
-        }
-        Object::Boolean(_)
-        | Object::Integer(_)
-        | Object::Name(_)
-        | Object::Null
-        | Object::Real(_)
-        | Object::Reference(_)
-        | Object::String(_) => {}
-    }
-}
-
-/// Whether `one` and `other` are streams a change adds alike: their data and dictionary, so that
-/// one is written for both.
-fn same(one: &Object, other: &Object) -> bool {
-    let (
-        &Object::Stream(ref first, Data::Bytes(ref data)),
-        &Object::Stream(ref second, Data::Bytes(ref again)),
-    ) = (one, other)
-    else {
-        return false;
-    };
-    (Arc::ptr_eq(data, again) || data == again)
-        && first.len() == second.len()
-        && first
-            .iter()
-            .zip(second)
-            .all(|(left, right)| left.0 == right.0 && annotations::same(&left.1, &right.1))
-}
-
-/// The digest of `value` as written, then of the data of each stream in it held in memory (7.3).
-pub(crate) fn digest(value: &Object) -> [u8; 32] {
-    let mut text = String::new();
-    value.clone().syntax(&mut text);
-    let mut joined = text.into_bytes();
-    data_digests(value, &mut joined);
-    sha256(&joined)
-}
-
-/// Appends to `bytes` the digest of the data of each stream in `object` held in memory.
-fn data_digests(object: &Object, bytes: &mut Vec<u8>) {
-    match *object {
-        Object::Array(ref items) => {
-            for item in items {
-                data_digests(item, bytes);
-            }
-        }
-        Object::Dictionary(ref entries) => {
-            for pair in entries {
-                data_digests(&pair.1, bytes);
-            }
-        }
-        Object::Stream(ref entries, ref found) => {
-            if let Data::Bytes(ref shared) = *found {
-                bytes.extend_from_slice(&sha256(shared));
-            }
-            for pair in entries {
-                data_digests(&pair.1, bytes);
-            }
         }
         Object::Boolean(_)
         | Object::Integer(_)
@@ -1059,99 +1154,4 @@ fn write(
         return Err(malformed());
     }
     out.put(b"\nendstream\nendobj\n")
-}
-
-/// The stream `entries` and `data` as `run` writes it; one a change adds, of no `olds`, made
-/// already and deflated where smaller.
-fn transform<'run>(
-    run: &Rewrite<'run>,
-    olds: &[u32],
-    entries: Dictionary,
-    data: Data,
-) -> Result<(Dictionary, Body<'run>), PdfError> {
-    // FlateDecode is PDF 1.2 (7.4.4).
-    let flate = since(run.version, 2);
-    if olds.is_empty() {
-        return if flate {
-            compress::compress(run, entries, data)
-        } else {
-            Ok((entries, Body::Kept(data)))
-        };
-    }
-    let compress = flate && run.optimizations.contains(&Optimization::CompressStreams);
-    if let Some(changes) = run.changes
-        && let Some(changed) = changes.change(&run.bounded(), olds, &entries, &data)?
-    {
-        return match changed {
-            (made, Body::Kept(kept)) if compress => compress::compress(run, made, kept),
-            other => Ok(other),
-        };
-    }
-    if compress {
-        return compress::compress(run, entries, data);
-    }
-    Ok((entries, Body::Kept(data)))
-}
-
-/// The decimal digits of `value`.
-pub(crate) fn digits(value: u64) -> u64 {
-    u64::from(value.checked_ilog10().unwrap_or_default()).saturating_add(1)
-}
-
-/// Whether `error` is what a part that stays as it is gives: it cannot be read or is past a
-/// limit.
-pub(crate) const fn doubtful(error: &PdfError) -> bool {
-    matches!(
-        error.code(),
-        ErrorCode::LimitExceeded | ErrorCode::Malformed | ErrorCode::Unsupported
-    )
-}
-
-/// Whether the stream `entries` of `objects` and `overlay` has its data elsewhere: an `F` not null,
-/// or one that cannot be read, so that it stays as it is (7.3.7, 7.3.8.2).
-pub(crate) fn external(
-    objects: Objects<'_>,
-    overlay: &Overlay,
-    entries: &Dictionary,
-) -> Result<bool, PdfError> {
-    let Some(found) = entries.iter().find(|pair| pair.0 == b"F") else {
-        return Ok(false);
-    };
-    match overlay.direct(objects, found.1.clone()) {
-        Err(error) if doubtful(&error) => Ok(true),
-        read => Ok(!matches!(read?, Object::Null)),
-    }
-}
-
-/// Whether `version` is PDF 1.`minor` or later.
-pub(crate) const fn since(version: Version, minor: u8) -> bool {
-    version.major > 1 || version.minor >= minor
-}
-
-/// `count` as a `u64`.
-pub(crate) fn size(count: usize) -> u64 {
-    u64::try_from(count).unwrap_or(u64::MAX)
-}
-
-/// The bytes `made` writes.
-pub(crate) fn measure(made: &dyn Make) -> Result<u64, PdfError> {
-    let mut total = 0_u64;
-    made.write(&mut |bytes| {
-        total = total.saturating_add(size(bytes.len()));
-        Ok(())
-    })?;
-    Ok(total)
-}
-
-/// Writes name `bytes` after its `/`: `#xx` for bytes outside `!` to `~`, delimiters and `#`
-/// (ISO 32000-2:2020, 7.3.5).
-fn name(text: &mut Vec<u8>, bytes: &[u8]) {
-    for &byte in bytes {
-        if byte.is_ascii_graphic() && is_regular(byte) && byte != b'#' {
-            text.push(byte);
-        } else {
-            text.push(b'#');
-            text.extend(hex_digits(byte).map(|digit| digit.to_ascii_uppercase()));
-        }
-    }
 }

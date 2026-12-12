@@ -59,10 +59,6 @@ use crate::{ErrorCode, PdfError, Version};
 /// A4, 210 × 297 mm, in points to 4 decimals (ISO 216; ISO 32000-2:2020, 8.3.2.3).
 const A4: [f64; 2] = [595.2756, 841.8898];
 
-/// A part of fewer than one in this many of the source's pages is saved with a table of only the
-/// objects it reaches.
-const SPARSE: u64 = 8;
-
 /// The information dictionary's keys, as [`InfoDictionary`]'s fields are ordered, and whether
 /// each holds a date (ISO 32000-2:2020, 14.3.3).
 const INFO_KEYS: [(&[u8], bool); 8] = [
@@ -76,8 +72,9 @@ const INFO_KEYS: [(&[u8], bool); 8] = [
     (b"Title", false),
 ];
 
-/// Page tree nodes from the top down and a place among the last one's kids.
-type Placed = (Vec<(ObjectId, Object)>, usize);
+/// A part of fewer than one in this many of the source's pages is saved with a table of only the
+/// objects it reaches.
+const SPARSE: u64 = 8;
 
 /// Options for [`Document::close`].
 #[derive(Clone, Copy, Debug, Default)]
@@ -129,206 +126,6 @@ pub struct Document {
     sparse: bool,
     /// The shared state.
     store: Arc<Store>,
-}
-
-/// Documents, one at a time.
-#[derive(Clone, Debug)]
-pub struct Documents {
-    /// The split giving them.
-    parts: Arc<Mutex<Parts>>,
-}
-
-/// The format [`Document::convert_from`] reads.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum InputFormat {
-    /// HTML and CSS.
-    #[default]
-    Html,
-    /// One page per image; formats as [`ImageFormat`](crate::images::ImageFormat).
-    Image,
-    /// Markdown.
-    Markdown,
-    /// Word, Excel and `PowerPoint` files.
-    Office,
-    /// HTML with placeholders filled from `data`.
-    Template,
-}
-
-names!(InputFormat {
-    Html,
-    Image,
-    Markdown,
-    Office,
-    Template
-});
-
-/// Options for [`Document::open`]; `Debug` leaves out the password and private key.
-#[derive(Clone, Default)]
-#[non_exhaustive]
-pub struct OpenOptions {
-    /// The user or owner password.
-    pub password: String,
-    /// For certificate-encrypted files, the recipient's private key (PKCS #8, DER).
-    pub private_key: Vec<u8>,
-    /// Fail at the first deviation instead of tolerating it.
-    pub strict: bool,
-}
-
-impl Debug for OpenOptions {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.debug_struct("OpenOptions")
-            .field("strict", &self.strict)
-            .finish_non_exhaustive()
-    }
-}
-
-/// A whole-file optimization applied when saving.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum Optimization {
-    /// Store each stream with no filters, or only ASCII, LZW or run-length ones, with
-    /// `FlateDecode` where smaller, but metadata, in PDF 1.2 and later (ISO 32000-2:2020, 7.4.4,
-    /// 14.3.2).
-    CompressStreams,
-    /// Store identical streams and identical fonts, font descriptors, encodings, graphics states,
-    /// functions, shadings and colour spaces once.
-    Deduplicate,
-    /// Fast web view.
-    Linearize,
-    /// Pack objects that are not streams into object streams behind a cross-reference stream
-    /// where smaller, in PDF 1.5 and later (ISO 32000-2:2020, 7.5.7, 7.5.8).
-    ObjectStreams,
-    /// Empty the glyphs no content shows from embedded TrueType and CFF programs, each glyph
-    /// keeping its number, and name their fonts as subsets; the fonts of form fields stay whole
-    /// (ISO 32000-2:2020, 9.9, 9.9.2, 12.7.4.3).
-    SubsetFonts,
-}
-
-names!(Optimization {
-    CompressStreams,
-    Deduplicate,
-    Linearize,
-    ObjectStreams,
-    SubsetFonts
-});
-
-/// Options for [`Document::page`].
-#[derive(Clone, Copy, Debug, Default)]
-#[non_exhaustive]
-pub struct PageOptions {
-    /// The page index.
-    pub index: u32,
-}
-
-/// A split's state: its document, pages, where parts start and the next part.
-#[derive(Debug)]
-struct Parts {
-    /// Leave out what a part cannot keep.
-    allow_loss: bool,
-    /// Pages per part; 0 for parts at `starts`.
-    count: u32,
-    /// The next part's index.
-    next: u32,
-    /// The document's pages.
-    pages: Arc<Pages>,
-    /// The document split, as when split.
-    reading: Reading,
-    /// The document split.
-    source: Document,
-    /// The first pages of the parts, when not `count` pages each.
-    starts: Vec<u32>,
-}
-
-/// Options for [`Document::revert`].
-#[derive(Clone, Copy, Debug, Default)]
-#[non_exhaustive]
-pub struct RevertOptions;
-
-/// How [`Document::save`] writes.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum SaveMode {
-    /// Append only the changes to the opened file, unchanged since open; no atomic guarantee.
-    InPlace,
-    /// The source's bytes, then the changes appended.
-    Incremental,
-    /// A streamed full rewrite of the reachable objects.
-    #[default]
-    Rewrite,
-}
-
-names!(SaveMode {
-    InPlace,
-    Incremental,
-    Rewrite
-});
-
-/// Options for [`Document::save`]; whole-file work happens here. `Debug` leaves out the passwords.
-#[derive(Clone, Default)]
-#[non_exhaustive]
-pub struct SaveOptions {
-    /// Let `standards` or `version` drop what they forbid.
-    pub allow_loss: bool,
-    /// Allow a rewrite to invalidate signatures.
-    pub break_signatures: bool,
-    /// The encryption; `None`: keep the current protection; [`Cipher::Unencrypted`] removes it.
-    pub cipher: Option<Cipher>,
-    /// Convert to this space every colour the pages draw and those of annotation, outline and form
-    /// dictionaries; resources no page draws stay as they are (ISO 32000-2:2020, 10.4.2.2).
-    pub color_space: Option<ColorSpace>,
-    /// Code 8-bit grey and colour images as JPEG at this quality, 1 to 100; an image that would
-    /// not shrink keeps its bytes (ISO 32000-2:2020, 7.4.8).
-    pub image_quality: Option<u8>,
-    /// Downsample each image drawn above this many pixels per inch at its largest use, its masks
-    /// with it; an image that would not shrink keeps its bytes (ISO 32000-2:2020, 8.9.5).
-    pub image_resolution: Option<u32>,
-    /// How to write.
-    pub mode: SaveMode,
-    /// Whole-file optimizations to apply.
-    pub optimizations: Vec<Optimization>,
-    /// The owner password.
-    pub owner_password: String,
-    /// [Certificates](crate::signatures#certificates) to encrypt for, instead of passwords.
-    pub recipients: Vec<u8>,
-    /// What the user password denies.
-    pub restrictions: Vec<Permission>,
-    /// Make the file conform: PDF/A, PDF/UA, PDF/X, PDF/E, PDF/VT, Factur-X; PDF/UA and PDF/A level a need
-    /// [`Document::tag`] first.
-    pub standards: Vec<Standard>,
-    /// The user password.
-    pub user_password: String,
-    /// Write this PDF version.
-    pub version: Option<Version>,
-}
-
-impl Debug for SaveOptions {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SaveOptions")
-            .field("allow_loss", &self.allow_loss)
-            .field("break_signatures", &self.break_signatures)
-            .field("cipher", &self.cipher)
-            .field("color_space", &self.color_space)
-            .field("image_quality", &self.image_quality)
-            .field("image_resolution", &self.image_resolution)
-            .field("mode", &self.mode)
-            .field("optimizations", &self.optimizations)
-            .field("recipients", &self.recipients)
-            .field("restrictions", &self.restrictions)
-            .field("standards", &self.standards)
-            .field("version", &self.version)
-            .finish_non_exhaustive()
-    }
-}
-
-/// What a save did.
-#[derive(Clone, Debug, Eq, PartialEq)]
-#[non_exhaustive]
-pub struct SaveReport {
-    /// Fields of signatures the save invalidated.
-    pub broken_signatures: Vec<String>,
-    /// Bytes written.
-    pub length: u64,
 }
 
 impl Document {
@@ -2041,6 +1838,13 @@ impl Document {
     }
 }
 
+/// Documents, one at a time.
+#[derive(Clone, Debug)]
+pub struct Documents {
+    /// The split giving them.
+    parts: Arc<Mutex<Parts>>,
+}
+
 impl Documents {
     /// The next document, or `None` after the last; a part is made only when asked for, and
     /// unsaved, never encrypted.
@@ -2080,6 +1884,108 @@ impl Documents {
     }
 }
 
+/// The format [`Document::convert_from`] reads.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum InputFormat {
+    /// HTML and CSS.
+    #[default]
+    Html,
+    /// One page per image; formats as [`ImageFormat`](crate::images::ImageFormat).
+    Image,
+    /// Markdown.
+    Markdown,
+    /// Word, Excel and `PowerPoint` files.
+    Office,
+    /// HTML with placeholders filled from `data`.
+    Template,
+}
+
+names!(InputFormat {
+    Html,
+    Image,
+    Markdown,
+    Office,
+    Template
+});
+
+/// Options for [`Document::open`]; `Debug` leaves out the password and private key.
+#[derive(Clone, Default)]
+#[non_exhaustive]
+pub struct OpenOptions {
+    /// The user or owner password.
+    pub password: String,
+    /// For certificate-encrypted files, the recipient's private key (PKCS #8, DER).
+    pub private_key: Vec<u8>,
+    /// Fail at the first deviation instead of tolerating it.
+    pub strict: bool,
+}
+
+impl Debug for OpenOptions {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OpenOptions")
+            .field("strict", &self.strict)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A whole-file optimization applied when saving.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum Optimization {
+    /// Store each stream with no filters, or only ASCII, LZW or run-length ones, with
+    /// `FlateDecode` where smaller, but metadata, in PDF 1.2 and later (ISO 32000-2:2020, 7.4.4,
+    /// 14.3.2).
+    CompressStreams,
+    /// Store identical streams and identical fonts, font descriptors, encodings, graphics states,
+    /// functions, shadings and colour spaces once.
+    Deduplicate,
+    /// Fast web view.
+    Linearize,
+    /// Pack objects that are not streams into object streams behind a cross-reference stream
+    /// where smaller, in PDF 1.5 and later (ISO 32000-2:2020, 7.5.7, 7.5.8).
+    ObjectStreams,
+    /// Empty the glyphs no content shows from embedded TrueType and CFF programs, each glyph
+    /// keeping its number, and name their fonts as subsets; the fonts of form fields stay whole
+    /// (ISO 32000-2:2020, 9.9, 9.9.2, 12.7.4.3).
+    SubsetFonts,
+}
+
+names!(Optimization {
+    CompressStreams,
+    Deduplicate,
+    Linearize,
+    ObjectStreams,
+    SubsetFonts
+});
+
+/// Options for [`Document::page`].
+#[derive(Clone, Copy, Debug, Default)]
+#[non_exhaustive]
+pub struct PageOptions {
+    /// The page index.
+    pub index: u32,
+}
+
+/// A split's state: its document, pages, where parts start and the next part.
+#[derive(Debug)]
+struct Parts {
+    /// Leave out what a part cannot keep.
+    allow_loss: bool,
+    /// Pages per part; 0 for parts at `starts`.
+    count: u32,
+    /// The next part's index.
+    next: u32,
+    /// The document's pages.
+    pages: Arc<Pages>,
+    /// The document split, as when split.
+    reading: Reading,
+    /// The document split.
+    source: Document,
+    /// The first pages of the parts, when not `count` pages each.
+    starts: Vec<u32>,
+}
+
 impl Parts {
     /// The pages of the next part, first and one past the last; `None` after the last.
     fn range(&self) -> Option<(u32, u32)> {
@@ -2097,6 +2003,151 @@ impl Parts {
             .unwrap_or(total);
         Some((first, end))
     }
+}
+
+/// Page tree nodes from the top down and a place among the last one's kids.
+type Placed = (Vec<(ObjectId, Object)>, usize);
+
+/// Options for [`Document::revert`].
+#[derive(Clone, Copy, Debug, Default)]
+#[non_exhaustive]
+pub struct RevertOptions;
+
+/// How [`Document::save`] writes.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum SaveMode {
+    /// Append only the changes to the opened file, unchanged since open; no atomic guarantee.
+    InPlace,
+    /// The source's bytes, then the changes appended.
+    Incremental,
+    /// A streamed full rewrite of the reachable objects.
+    #[default]
+    Rewrite,
+}
+
+names!(SaveMode {
+    InPlace,
+    Incremental,
+    Rewrite
+});
+
+/// Options for [`Document::save`]; whole-file work happens here. `Debug` leaves out the passwords.
+#[derive(Clone, Default)]
+#[non_exhaustive]
+pub struct SaveOptions {
+    /// Let `standards` or `version` drop what they forbid.
+    pub allow_loss: bool,
+    /// Allow a rewrite to invalidate signatures.
+    pub break_signatures: bool,
+    /// The encryption; `None`: keep the current protection; [`Cipher::Unencrypted`] removes it.
+    pub cipher: Option<Cipher>,
+    /// Convert to this space every colour the pages draw and those of annotation, outline and form
+    /// dictionaries; resources no page draws stay as they are (ISO 32000-2:2020, 10.4.2.2).
+    pub color_space: Option<ColorSpace>,
+    /// Code 8-bit grey and colour images as JPEG at this quality, 1 to 100; an image that would
+    /// not shrink keeps its bytes (ISO 32000-2:2020, 7.4.8).
+    pub image_quality: Option<u8>,
+    /// Downsample each image drawn above this many pixels per inch at its largest use, its masks
+    /// with it; an image that would not shrink keeps its bytes (ISO 32000-2:2020, 8.9.5).
+    pub image_resolution: Option<u32>,
+    /// How to write.
+    pub mode: SaveMode,
+    /// Whole-file optimizations to apply.
+    pub optimizations: Vec<Optimization>,
+    /// The owner password.
+    pub owner_password: String,
+    /// [Certificates](crate::signatures#certificates) to encrypt for, instead of passwords.
+    pub recipients: Vec<u8>,
+    /// What the user password denies.
+    pub restrictions: Vec<Permission>,
+    /// Make the file conform: PDF/A, PDF/UA, PDF/X, PDF/E, PDF/VT, Factur-X; PDF/UA and PDF/A level a need
+    /// [`Document::tag`] first.
+    pub standards: Vec<Standard>,
+    /// The user password.
+    pub user_password: String,
+    /// Write this PDF version.
+    pub version: Option<Version>,
+}
+
+impl Debug for SaveOptions {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SaveOptions")
+            .field("allow_loss", &self.allow_loss)
+            .field("break_signatures", &self.break_signatures)
+            .field("cipher", &self.cipher)
+            .field("color_space", &self.color_space)
+            .field("image_quality", &self.image_quality)
+            .field("image_resolution", &self.image_resolution)
+            .field("mode", &self.mode)
+            .field("optimizations", &self.optimizations)
+            .field("recipients", &self.recipients)
+            .field("restrictions", &self.restrictions)
+            .field("standards", &self.standards)
+            .field("version", &self.version)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What a save did.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct SaveReport {
+    /// Fields of signatures the save invalidated.
+    pub broken_signatures: Vec<String>,
+    /// Bytes written.
+    pub length: u64,
+}
+
+/// The page tree nodes from the last of `path` down along last kids to the one a page appended
+/// goes into, and its place after that node's kids, reading only last kids (ISO 32000-2:2020,
+/// 7.7.3.2).
+fn last(
+    objects: Objects<'_>,
+    overlay: &Overlay,
+    mut path: Vec<(ObjectId, Object)>,
+) -> Result<Placed, PdfError> {
+    loop {
+        if path.len() > usize::try_from(objects.depth_limit()).unwrap_or(usize::MAX) {
+            return Err(PdfError::new(ErrorCode::LimitExceeded, objects.operation()));
+        }
+        let node = path.last().map_or(Object::Null, |entry| entry.1.clone());
+        let Object::Array(kids) = overlay.entry(objects, &node, b"Kids")? else {
+            return Err(objects.malformed());
+        };
+        let length = kids.len();
+        let Some(kid) = kids.into_iter().next_back() else {
+            return Ok((path, length));
+        };
+        let Object::Reference(id) = kid else {
+            return Err(objects.malformed());
+        };
+        let child = overlay.resolve(objects, id)?;
+        if child.get(b"Kids").is_none() {
+            return Ok((path, length));
+        }
+        if path.iter().any(|entry| entry.0 == id) {
+            return Err(objects.malformed());
+        }
+        path.push((id, child));
+    }
+}
+
+/// Whether page `id` has a redaction mark among its annotations (ISO 32000-2:2020, 12.5.6.23).
+#[cfg(not(feature = "rendering"))]
+fn marks(objects: Objects<'_>, overlay: &Overlay, id: ObjectId) -> Result<bool, PdfError> {
+    let page = overlay.resolve(objects, id)?;
+    let Object::Array(listed) = overlay.entry(objects, &page, b"Annots")? else {
+        return Ok(false);
+    };
+    for item in listed {
+        let annotation = overlay.direct(objects, item)?;
+        if matches!(overlay.entry(objects, &annotation, b"Subtype")?, Object::Name(kind) if kind == b"Redact")
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The page tree nodes from `top` down to the one a page inserted before the page at `index`, or
@@ -2133,55 +2184,4 @@ fn place(
         path.push((id, overlay.resolve(objects, id)?));
     }
     Ok(Some((path, position)))
-}
-
-/// Whether page `id` has a redaction mark among its annotations (ISO 32000-2:2020, 12.5.6.23).
-#[cfg(not(feature = "rendering"))]
-fn marks(objects: Objects<'_>, overlay: &Overlay, id: ObjectId) -> Result<bool, PdfError> {
-    let page = overlay.resolve(objects, id)?;
-    let Object::Array(listed) = overlay.entry(objects, &page, b"Annots")? else {
-        return Ok(false);
-    };
-    for item in listed {
-        let annotation = overlay.direct(objects, item)?;
-        if matches!(overlay.entry(objects, &annotation, b"Subtype")?, Object::Name(kind) if kind == b"Redact")
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-/// The page tree nodes from the last of `path` down along last kids to the one a page appended
-/// goes into, and its place after that node's kids, reading only last kids (ISO 32000-2:2020,
-/// 7.7.3.2).
-fn last(
-    objects: Objects<'_>,
-    overlay: &Overlay,
-    mut path: Vec<(ObjectId, Object)>,
-) -> Result<Placed, PdfError> {
-    loop {
-        if path.len() > usize::try_from(objects.depth_limit()).unwrap_or(usize::MAX) {
-            return Err(PdfError::new(ErrorCode::LimitExceeded, objects.operation()));
-        }
-        let node = path.last().map_or(Object::Null, |entry| entry.1.clone());
-        let Object::Array(kids) = overlay.entry(objects, &node, b"Kids")? else {
-            return Err(objects.malformed());
-        };
-        let length = kids.len();
-        let Some(kid) = kids.into_iter().next_back() else {
-            return Ok((path, length));
-        };
-        let Object::Reference(id) = kid else {
-            return Err(objects.malformed());
-        };
-        let child = overlay.resolve(objects, id)?;
-        if child.get(b"Kids").is_none() {
-            return Ok((path, length));
-        }
-        if path.iter().any(|entry| entry.0 == id) {
-            return Err(objects.malformed());
-        }
-        path.push((id, child));
-    }
 }

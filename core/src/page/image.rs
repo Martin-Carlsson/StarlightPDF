@@ -73,6 +73,26 @@ impl Produce for Part {
     }
 }
 
+/// The entries of the dictionary `value`; none when null.
+fn dictionary_entries(
+    objects: Objects<'_>,
+    overlay: &Overlay,
+    value: Object,
+) -> Result<Dictionary, PdfError> {
+    match overlay.direct(objects, value)? {
+        Object::Null => Ok(Vec::new()),
+        Object::Dictionary(entries) => Ok(entries),
+        Object::Array(_)
+        | Object::Boolean(_)
+        | Object::Integer(_)
+        | Object::Name(_)
+        | Object::Real(_)
+        | Object::Reference(_)
+        | Object::Stream(..)
+        | Object::String(_) => Err(objects.malformed()),
+    }
+}
+
 /// Draws the image file in `source` on `page` as `options` say: an image `XObject` named in the
 /// page's resources, painted by a content stream appended after the page's content, which is
 /// wrapped in `q` … `Q` so its graphics state does not reach the image (ISO 32000-2:2020, 7.8.2,
@@ -183,26 +203,6 @@ pub(super) fn draw(
     dictionary.set(b"Contents", Some(contents));
     overlay.set(page.id, dictionary);
     Ok(())
-}
-
-/// The entries of the dictionary `value`; none when null.
-fn dictionary_entries(
-    objects: Objects<'_>,
-    overlay: &Overlay,
-    value: Object,
-) -> Result<Dictionary, PdfError> {
-    match overlay.direct(objects, value)? {
-        Object::Null => Ok(Vec::new()),
-        Object::Dictionary(entries) => Ok(entries),
-        Object::Array(_)
-        | Object::Boolean(_)
-        | Object::Integer(_)
-        | Object::Name(_)
-        | Object::Real(_)
-        | Object::Reference(_)
-        | Object::Stream(..)
-        | Object::String(_) => Err(objects.malformed()),
-    }
 }
 
 /// The `cm` operands that paint the unit square as `image` shown in Exif `orientation`
