@@ -8,8 +8,9 @@ use crate::pull;
 use crate::render::colour::Intent;
 use crate::render::colour::cie::{self, Curve, Linear, ONE};
 use crate::render::fixed::Fixed;
-use crate::render::function::{elementary, room};
+use crate::render::function::elementary;
 use crate::render::job::Job;
+use crate::render::{OPERATION, allocate};
 
 /// The illuminant of the connection space (7.2.16).
 const D50: [Fixed; 3] = [
@@ -330,7 +331,7 @@ impl<'run> Parser<'run, '_> {
             .ok_or_else(|| self.broken())?;
         let data = self.taken(at, values)?;
         self.hold(u64::try_from(values).unwrap_or(u64::MAX))?;
-        let mut table = room(values)?;
+        let mut table = allocate::room(values, OPERATION)?;
         table.extend_from_slice(data);
         Ok(Grid {
             points,
@@ -392,11 +393,14 @@ impl<'run> Parser<'run, '_> {
 
     /// The samples in `data` of 8 or, when `wide`, 16 bits, as 16 bits.
     fn samples(&self, data: &[u8], wide: bool) -> Result<Vec<u16>, PdfError> {
-        let mut found = room(if wide {
-            data.len() >> 1_u32
-        } else {
-            data.len()
-        })?;
+        let mut found = allocate::room(
+            if wide {
+                data.len() >> 1_u32
+            } else {
+                data.len()
+            },
+            OPERATION,
+        )?;
         if wide {
             for &pair in data.as_chunks::<2>().0 {
                 found.push(u16::try_from(pull::number(&pair)).map_err(|_error| self.broken())?);

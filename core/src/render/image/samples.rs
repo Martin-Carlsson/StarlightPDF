@@ -6,8 +6,8 @@ use alloc::rc::Rc;
 use crate::PdfError;
 use crate::render::colour::{Converter, Intent, Space};
 use crate::render::fixed::{Fixed, quotient, saturated};
-use crate::render::function::room;
 use crate::render::job::Job;
+use crate::render::{OPERATION, allocate};
 
 /// A share of one.
 const FULL: u16 = u16::MAX;
@@ -208,7 +208,7 @@ impl Decode {
         } else {
             usize::from(most).saturating_add(1)
         };
-        let mut table = room(width.saturating_mul(ranges.len()))?;
+        let mut table = allocate::room(width.saturating_mul(ranges.len()), OPERATION)?;
         if width > 0 {
             for &range in &ranges {
                 table.extend((0..=most).map(|sample| between(range, sample, most)));
@@ -374,7 +374,7 @@ impl Samples {
         job.spend(u64::try_from(decode.table.len()).unwrap_or(u64::MAX))?;
         let mut table = Vec::new();
         if count == 1 {
-            table = room(decode.width)?;
+            table = allocate::room(decode.width, OPERATION)?;
             table.resize(decode.width, None);
         }
         let colours = Colours {
@@ -425,7 +425,7 @@ impl Samples {
         }
         if self.memo.is_empty() {
             let size = 1_usize.wrapping_shl(self.layout.bits);
-            self.memo = room(size)?;
+            self.memo = allocate::room(size, OPERATION)?;
             self.memo.resize(size, None);
         }
         let raw = usize::from(self.layout.raw(row, column, 0));

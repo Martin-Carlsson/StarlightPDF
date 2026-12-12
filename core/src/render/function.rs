@@ -9,10 +9,10 @@ use core::slice;
 use crate::PdfError;
 use crate::overlay::Object;
 use crate::pull;
-use crate::render::OPERATION;
 use crate::render::data::{self, Resolved};
 use crate::render::fixed::{Fixed, quotient, saturated};
 use crate::render::job::{Job, RESOLVE_WORK};
+use crate::render::{OPERATION, allocate};
 
 /// How deep stitching nests.
 const DEPTH: u8 = 8;
@@ -526,7 +526,7 @@ impl Reader<'_, '_> {
             .div_ceil(8);
         self.hold(needed)?;
         let length = usize::try_from(needed).map_err(|_error| job.limit())?;
-        let mut samples = room(length)?;
+        let mut samples = allocate::room(length, OPERATION)?;
         samples.resize(length, 0);
         let mut opened = data::coded(job, value)?;
         if opened.image.is_some() {
@@ -594,7 +594,7 @@ impl Reader<'_, '_> {
         if bounds.len().saturating_add(1) != items.len() || encode.len() != items.len() {
             return Err(broken());
         }
-        let mut parts: Vec<Function> = room(items.len())?;
+        let mut parts: Vec<Function> = allocate::room(items.len(), OPERATION)?;
         for item in items {
             let found = data::resolve(job, item)?;
             let part = self.function(&found, depth.saturating_add(1))?;
@@ -776,9 +776,4 @@ pub(crate) fn pairs(job: &Job<'_>, values: &[Fixed]) -> Result<Vec<[Fixed; 2]>, 
     } else {
         Err(job.objects.malformed())
     }
-}
-
-/// An empty list with room for `count`, sized by the file.
-pub(crate) fn room<T>(count: usize) -> Result<Vec<T>, PdfError> {
-    pull::room(count, OPERATION)
 }

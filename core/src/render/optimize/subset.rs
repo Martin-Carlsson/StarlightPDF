@@ -15,11 +15,11 @@ use crate::overlay::{Data, Dictionary, Object, Overlay};
 use crate::progress::Progress;
 use crate::pull::Pull;
 use crate::render::data;
-use crate::render::function::room;
 use crate::render::job::Job;
 use crate::render::optimize::resample::{Coding, Packed};
 use crate::render::optimize::walk::within;
 use crate::render::optimize::{counted, kept, readable};
+use crate::render::{OPERATION, allocate};
 use crate::store::{Bounds, Objects, Store};
 use crate::stream::{self, as_stored, staged};
 use crate::writer::{Body, CHUNK, Change, Rewrite, Written, digits, external, since, size};
@@ -377,7 +377,7 @@ impl Subset {
                 let held = program.held();
                 let rebuilt = |length: usize| {
                     job.fits(held.saturating_add(size(length)))?;
-                    room(length)
+                    allocate::room(length, OPERATION)
                 };
                 smaller(&program, &used, &|steps| job.spend(steps), &rebuilt)
             })?;
