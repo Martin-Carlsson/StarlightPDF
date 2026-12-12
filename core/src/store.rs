@@ -1627,6 +1627,15 @@ impl<'store> Objects<'store> {
         }
     }
 
+    /// Forgets where the last page lookup stopped.
+    pub(crate) fn forget_descent(self) {
+        *self
+            .store
+            .descent
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
     /// The value of key `key` of the dictionary at `dictionary`, the last if repeated, reading the
     /// whole dictionary (ISO 32000-2:2020, 7.3.7).
     pub(crate) fn get(self, dictionary: At, key: &[u8]) -> Result<Option<Value>, PdfError> {

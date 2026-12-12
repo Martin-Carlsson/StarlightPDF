@@ -6,6 +6,8 @@ Many real PDFs break the standard, and viewers open them anyway. Tolerant by def
 
 Reading is lazy, so `open` sees little of the file. Errors may surface late: any call after `open` can find damage. It is the price of the rule that library memory never grows with the file's bytes, and permanent.
 
+A page tree node's `Count` can disagree with the pages its `Kids` reach. `Kids` win: the page count, split and every enumeration follow them, and a wrong `Count` is a warning, or `Malformed` when strict (ISO 32000-2:2020, 7.7.3.2). A lookup by index trusts each skipped kid's `Count`, falling back to counting a node's `Kids` only where its `Count` is negative, missing or runs out first, so it reads only its path; a lookup past a skipped kid whose `Count` is wrong may name another page than enumeration until a page count since the last edit has counted that kid.
+
 An edit to one part of a PDF can break another that refers to it. An edit preserves unrelated content, forms, annotations and metadata; an operation that cannot preserve a structure returns a code or applies a loss policy the caller chose, never a silent drop. Rotating a page must never cost a user their form fields.
 
 PDFs carry actions and JavaScript. Actions and scripts can be read, never executed. Untrusted input stays data.

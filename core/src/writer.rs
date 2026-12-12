@@ -23,6 +23,7 @@ use crate::object_stream::Sequences;
 use crate::objects::ObjectId;
 use crate::output::Sink;
 use crate::overlay::{Data, Dictionary, Object, Overlay, stored_generation};
+use crate::page;
 use crate::progress::Progress;
 use crate::pull::Pull as _;
 use crate::store::{Bounds, Objects};
@@ -450,18 +451,11 @@ pub(crate) fn check(
         return Err(objects.malformed());
     };
     let tree = overlay.entry(objects, &catalog, b"Pages")?;
-    match overlay.entry(objects, &tree, b"Count")? {
-        Object::Integer(count) if count > 0 => {}
-        Object::Integer(_) => return Err(PdfError::new(ErrorCode::InvalidArgument, OPERATION)),
-        Object::Array(_)
-        | Object::Boolean(_)
-        | Object::Dictionary(_)
-        | Object::Name(_)
-        | Object::Null
-        | Object::Real(_)
-        | Object::Reference(_)
-        | Object::Stream(..)
-        | Object::String(_) => return Err(objects.malformed()),
+    // A positive Count is taken, as counting reads every page; otherwise Kids decide (7.7.3.2).
+    if !matches!(overlay.entry(objects, &tree, b"Count")?, Object::Integer(count) if count > 0)
+        && page::tree::pages(objects, overlay)? == 0
+    {
+        return Err(PdfError::new(ErrorCode::InvalidArgument, OPERATION));
     }
     let broken = signed(objects, overlay, &catalog)?;
     if !broken.is_empty() && !allowed {

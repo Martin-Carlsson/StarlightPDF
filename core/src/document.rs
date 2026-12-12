@@ -52,7 +52,6 @@ use crate::signatures::{
 };
 use crate::store::{Objects, Store};
 use crate::stream;
-use crate::syntax::Value;
 use crate::writer::{self, Rewrite};
 use crate::{ErrorCode, PdfError, Version};
 
@@ -998,12 +997,21 @@ impl Document {
             return Err(objects.malformed());
         };
         let node = overlay.resolve(objects, top)?;
-        let pages = page::count(objects, overlay, &node)?;
-        let index = options.index.map_or(pages, u64::from);
-        if index > pages {
-            return Err(invalid());
+        let (mut path, position) = if let Some(at) = options.index {
+            let pages = page::tree::pages(objects, overlay)?;
+            if u64::from(at) > pages {
+                return Err(invalid());
+            }
+            place(objects, overlay, (top, node), (u64::from(at), pages))?
+        } else {
+            last(objects, overlay, vec![(top, node)])?
+        };
+        // Taken before the changes, which would count them again: as an insert at an index has
+        // counted, each Count is right or kept counted; appending reads no page (7.7.3.2).
+        let mut totals = Vec::new();
+        for &(id, _) in &path {
+            totals.push(page::tree::taken(objects, overlay, id)?.1);
         }
-        let (mut path, position) = place(objects, overlay, (top, node), index)?;
         let parent = path.last().ok_or_else(|| objects.malformed())?.0;
         let media = Object::Array(vec![
             Object::Integer(0),
@@ -1039,8 +1047,8 @@ impl Document {
             kids.insert(position.min(kids.len()), Object::Reference(page));
             last.1.set(b"Kids", Some(Object::Array(kids)));
         }
-        for (id, mut changed) in path {
-            let total = page::count(objects, overlay, &changed)?
+        for ((id, mut changed), pages_under) in path.into_iter().zip(totals) {
+            let total = pages_under
                 .checked_add(1)
                 .and_then(|total| i64::try_from(total).ok())
                 .ok_or_else(|| objects.malformed())?;
@@ -1216,7 +1224,8 @@ impl Document {
         page::find(&self.store, &self.overlay, options.index)
     }
 
-    /// The number of pages: the root page tree node's `Count` (ISO 32000-2:2020, 7.7.3.2).
+    /// The number of pages: those the page tree's `Kids` reach; a node's `Count` other than its
+    /// pages is a warning, unless strict (ISO 32000-2:2020, 7.7.3.2).
     ///
     /// # Errors
     ///
@@ -1226,33 +1235,8 @@ impl Document {
         const COUNT: &str = "Document::page_count";
         self.overlay.ensure_open(COUNT)?;
         let objects = self.store.objects(COUNT);
-        let overlay = &*self.overlay;
-        let count = if overlay.is_changed() {
-            let pages = overlay.entry(objects, &overlay.catalog(objects)?.1, b"Pages")?;
-            match overlay.entry(objects, &pages, b"Count")? {
-                Object::Integer(found) => Some(found),
-                Object::Array(_)
-                | Object::Boolean(_)
-                | Object::Dictionary(_)
-                | Object::Name(_)
-                | Object::Null
-                | Object::Real(_)
-                | Object::Reference(_)
-                | Object::Stream(..)
-                | Object::String(_) => None,
-            }
-        } else {
-            // Read in place: a catalog or root node can be too large to hold.
-            let catalog = objects.dictionary(objects.get(objects.trailer()?, b"Root")?)?;
-            let pages = objects.dictionary(objects.get(catalog, b"Pages")?)?;
-            match objects.get(pages, b"Count")? {
-                Some(Value::Reference(id)) => objects.resolve(id)?.integer(),
-                found => found.as_ref().and_then(Value::integer),
-            }
-        };
-        count
-            .and_then(|value| u32::try_from(value).ok())
-            .ok_or_else(|| objects.malformed())
+        u32::try_from(page::tree::pages(objects, &self.overlay)?)
+            .map_err(|_error| objects.malformed())
     }
 
     /// Saves incrementally with room for a signature, for the caller to sign.
@@ -2100,15 +2084,15 @@ impl Parts {
 }
 
 /// The page tree nodes from `top` down to the one a page inserted before the page at `index`, or
-/// after the last, goes into, and its place among that node's kids, found as
+/// after the last of `pages`, goes into, and its place among that node's kids, found as
 /// [`Document::page`] finds the page (ISO 32000-2:2020, 7.7.3.2).
 fn place(
     objects: Objects<'_>,
     overlay: &Overlay,
     top: (ObjectId, Object),
-    index: u64,
+    (index, pages): (u64, u64),
 ) -> Result<(Vec<(ObjectId, Object)>, usize), PdfError> {
-    if index == page::count(objects, overlay, &top.1)? {
+    if index == pages {
         return last(objects, overlay, vec![top]);
     }
     let (_, ids, stops) = page::descend(objects, overlay, index)?;

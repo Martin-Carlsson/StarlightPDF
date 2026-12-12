@@ -23,9 +23,6 @@ page_count_file	tests/corpus/page-count/catalog-comments-strings.pdf	1
 # 7.3.7: a nested dictionary's keys are not the catalog's
 page_count_bytes	tests/corpus/page-count/catalog-nested-pages.pdf	1
 page_count_file	tests/corpus/page-count/catalog-nested-pages.pdf	1
-# 7.7.3.2: Count up to 4,294,967,295
-page_count_bytes	tests/corpus/page-count/count-u32-max.pdf	4294967295
-page_count_file	tests/corpus/page-count/count-u32-max.pdf	4294967295
 # 7.5.4, 7.5.5, 7.5.6, 7.7.2, 7.7.3.2: malformed; open rebuilds a damaged cross-reference table, strict rejects it
 page_count_bytes	tests/corpus/page-count/startxref-before-last-kib.pdf	1
 page_count_file	tests/corpus/page-count/startxref-before-last-kib.pdf	1
@@ -79,14 +76,53 @@ page_count_bytes	tests/corpus/page-count/pages-not-dictionary.pdf	Malformed
 page_count_file	tests/corpus/page-count/pages-not-dictionary.pdf	Malformed
 page_count_bytes	tests/corpus/page-count/object-number-mismatch.pdf	Malformed
 page_count_file	tests/corpus/page-count/object-number-mismatch.pdf	Malformed
-page_count_bytes	tests/corpus/page-count/count-missing.pdf	Malformed
-page_count_file	tests/corpus/page-count/count-missing.pdf	Malformed
-page_count_bytes	tests/corpus/page-count/count-not-integer.pdf	Malformed
-page_count_file	tests/corpus/page-count/count-not-integer.pdf	Malformed
-page_count_bytes	tests/corpus/page-count/count-negative.pdf	Malformed
-page_count_file	tests/corpus/page-count/count-negative.pdf	Malformed
-page_count_bytes	tests/corpus/page-count/count-over-u32.pdf	Malformed
-page_count_file	tests/corpus/page-count/count-over-u32.pdf	Malformed
+# 7.7.3.2: the pages are those Kids reach, one here, whatever the root's Count: missing, 1.0, -1, 2^32, 2^32 - 1;
+#   strict rejects a Count that is not their number
+page_count_bytes	tests/corpus/page-count/count-missing.pdf	1
+page_count_file	tests/corpus/page-count/count-missing.pdf	1
+page_count_bytes	tests/corpus/page-count/count-missing.pdf	strict	Malformed object=2
+page_count_file	tests/corpus/page-count/count-missing.pdf	strict	Malformed object=2
+page_count_bytes	tests/corpus/page-count/count-not-integer.pdf	1
+page_count_file	tests/corpus/page-count/count-not-integer.pdf	1
+page_count_bytes	tests/corpus/page-count/count-not-integer.pdf	strict	Malformed object=2
+page_count_file	tests/corpus/page-count/count-not-integer.pdf	strict	Malformed object=2
+page_count_bytes	tests/corpus/page-count/count-negative.pdf	1
+page_count_file	tests/corpus/page-count/count-negative.pdf	1
+page_count_bytes	tests/corpus/page-count/count-negative.pdf	strict	Malformed object=2
+page_count_file	tests/corpus/page-count/count-negative.pdf	strict	Malformed object=2
+page_count_bytes	tests/corpus/page-count/count-over-u32.pdf	1
+page_count_file	tests/corpus/page-count/count-over-u32.pdf	1
+page_count_bytes	tests/corpus/page-count/count-over-u32.pdf	strict	Malformed object=2
+page_count_file	tests/corpus/page-count/count-over-u32.pdf	strict	Malformed object=2
+page_count_bytes	tests/corpus/page-count/count-u32-max.pdf	1
+page_count_file	tests/corpus/page-count/count-u32-max.pdf	1
+page_count_bytes	tests/corpus/page-count/count-u32-max.pdf	strict	Malformed object=2
+page_count_file	tests/corpus/page-count/count-u32-max.pdf	strict	Malformed object=2
+# 7.7.3.2: three pages, two under node 3; a Count too large, too small or negative at the root, object 2, or at node 3
+page_count_bytes	tests/corpus/pages/count-root-over.pdf	3
+page_count_file	tests/corpus/pages/count-root-over.pdf	3
+page_count_bytes	tests/corpus/pages/count-root-over.pdf	strict	Malformed object=2
+page_count_file	tests/corpus/pages/count-root-over.pdf	strict	Malformed object=2
+page_count_bytes	tests/corpus/pages/count-root-under.pdf	3
+page_count_file	tests/corpus/pages/count-root-under.pdf	3
+page_count_bytes	tests/corpus/pages/count-root-under.pdf	strict	Malformed object=2
+page_count_file	tests/corpus/pages/count-root-under.pdf	strict	Malformed object=2
+page_count_bytes	tests/corpus/pages/count-root-negative.pdf	3
+page_count_file	tests/corpus/pages/count-root-negative.pdf	3
+page_count_bytes	tests/corpus/pages/count-root-negative.pdf	strict	Malformed object=2
+page_count_file	tests/corpus/pages/count-root-negative.pdf	strict	Malformed object=2
+page_count_bytes	tests/corpus/pages/count-inner-over.pdf	3
+page_count_file	tests/corpus/pages/count-inner-over.pdf	3
+page_count_bytes	tests/corpus/pages/count-inner-over.pdf	strict	Malformed object=3
+page_count_file	tests/corpus/pages/count-inner-over.pdf	strict	Malformed object=3
+page_count_bytes	tests/corpus/pages/count-inner-under.pdf	3
+page_count_file	tests/corpus/pages/count-inner-under.pdf	3
+page_count_bytes	tests/corpus/pages/count-inner-under.pdf	strict	Malformed object=3
+page_count_file	tests/corpus/pages/count-inner-under.pdf	strict	Malformed object=3
+page_count_bytes	tests/corpus/pages/count-inner-negative.pdf	3
+page_count_file	tests/corpus/pages/count-inner-negative.pdf	3
+page_count_bytes	tests/corpus/pages/count-inner-negative.pdf	strict	Malformed object=3
+page_count_file	tests/corpus/pages/count-inner-negative.pdf	strict	Malformed object=3
 page_count_bytes	tests/corpus/page-count/prev-loop.pdf	1
 page_count_file	tests/corpus/page-count/prev-loop.pdf	1
 page_count_bytes	tests/corpus/page-count/prev-loop.pdf	strict	Malformed
@@ -497,9 +533,12 @@ page_count_bytes	tests/corpus/page-count/png-partial-row.pdf	1
 page_count_file	tests/corpus/page-count/png-partial-row.pdf	1
 page_count_bytes	tests/corpus/page-count/png-partial-row.pdf	strict	Malformed
 page_count_file	tests/corpus/page-count/png-partial-row.pdf	strict	Malformed
-# 7.3.6 (array elements are any objects), 7.3.10 (an integer run is a reference only before R), 7.2.3 (stray delimiter)
-page_count_bytes	tests/corpus/page-count/integer-run-not-reference.pdf	1
-page_count_file	tests/corpus/page-count/integer-run-not-reference.pdf	1
+# 7.7.3.2: counting from the root, 2, meets 2 again under its kid 4
+page_count_bytes	tests/corpus/pages/kids-cycle.pdf	Malformed object=2
+page_count_file	tests/corpus/pages/kids-cycle.pdf	Malformed object=2
+# 7.7.3.2: a kid not a reference, 7 before 3 0 R, is malformed
+page_count_bytes	tests/corpus/page-count/integer-run-not-reference.pdf	Malformed object=2
+page_count_file	tests/corpus/page-count/integer-run-not-reference.pdf	Malformed object=2
 page_count_bytes	tests/corpus/page-count/integer-then-malformed-token.pdf	Malformed
 page_count_file	tests/corpus/page-count/integer-then-malformed-token.pdf	Malformed
 # RFC 1951, 3.2.4 (stored block) and 7.5.8 (Flate data over the 4 KiB read buffer)

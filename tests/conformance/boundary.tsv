@@ -89,3 +89,40 @@ boundary_file	tests/corpus/encryption/r4-aes-128.pdf	password=user	strict	saved	
 # 7.7.3.4: the media box inherited from a Parent written directly
 boundary_bytes	tests/corpus/pages/parent-direct.pdf	index=0	box=Media	0 0 200 100
 boundary_file	tests/corpus/pages/parent-direct.pdf	index=0	box=Media	0 0 200 100
+# 7.7.3.2: page N is the Nth page Kids reach, as split and render give it, where a Count wrong on the way to it shows:
+#   pages of 10, 20 and 30 points square, two under node 3; the root's Count, too large, too small or negative, is
+#   not read; node 3's, too large or negative, is counted from its Kids, which strict rejects
+boundary_bytes	tests/corpus/pages/count-root-over.pdf	index=2	box=Media	0 0 30 30
+boundary_file	tests/corpus/pages/count-root-over.pdf	index=2	box=Media	0 0 30 30
+boundary_bytes	tests/corpus/pages/count-root-over.pdf	index=3	box=Media	InvalidArgument
+boundary_file	tests/corpus/pages/count-root-over.pdf	index=3	box=Media	InvalidArgument
+boundary_bytes	tests/corpus/pages/count-root-under.pdf	index=2	box=Media	0 0 30 30
+boundary_file	tests/corpus/pages/count-root-under.pdf	index=2	box=Media	0 0 30 30
+boundary_bytes	tests/corpus/pages/count-root-under.pdf	index=3	box=Media	InvalidArgument
+boundary_file	tests/corpus/pages/count-root-under.pdf	index=3	box=Media	InvalidArgument
+boundary_bytes	tests/corpus/pages/count-root-negative.pdf	index=2	box=Media	0 0 30 30
+boundary_file	tests/corpus/pages/count-root-negative.pdf	index=2	box=Media	0 0 30 30
+boundary_bytes	tests/corpus/pages/count-root-negative.pdf	index=3	box=Media	InvalidArgument
+boundary_file	tests/corpus/pages/count-root-negative.pdf	index=3	box=Media	InvalidArgument
+boundary_bytes	tests/corpus/pages/count-inner-over.pdf	index=1	box=Media	0 0 20 20
+boundary_file	tests/corpus/pages/count-inner-over.pdf	index=1	box=Media	0 0 20 20
+boundary_bytes	tests/corpus/pages/count-inner-over.pdf	index=2	box=Media	0 0 30 30
+boundary_file	tests/corpus/pages/count-inner-over.pdf	index=2	box=Media	0 0 30 30
+boundary_bytes	tests/corpus/pages/count-inner-negative.pdf	index=1	box=Media	0 0 20 20
+boundary_file	tests/corpus/pages/count-inner-negative.pdf	index=1	box=Media	0 0 20 20
+boundary_bytes	tests/corpus/pages/count-inner-negative.pdf	index=2	box=Media	0 0 30 30
+boundary_file	tests/corpus/pages/count-inner-negative.pdf	index=2	box=Media	0 0 30 30
+boundary_bytes	tests/corpus/pages/count-inner-over.pdf	index=3	box=Media	InvalidArgument
+boundary_file	tests/corpus/pages/count-inner-over.pdf	index=3	box=Media	InvalidArgument
+boundary_bytes	tests/corpus/pages/count-inner-over.pdf	strict	index=2	box=Media	Malformed object=3
+boundary_file	tests/corpus/pages/count-inner-over.pdf	strict	index=2	box=Media	Malformed object=3
+boundary_bytes	tests/corpus/pages/count-inner-negative.pdf	strict	index=1	box=Media	Malformed object=3
+boundary_file	tests/corpus/pages/count-inner-negative.pdf	strict	index=1	box=Media	Malformed object=3
+boundary_bytes	tests/corpus/pages/count-root-under.pdf	by=Pages	count=1	part=1	index=0	box=Media	0 0 20 20
+boundary_file	tests/corpus/pages/count-root-under.pdf	by=Pages	count=1	part=1	index=0	box=Media	0 0 20 20
+boundary_bytes	tests/corpus/pages/count-root-under.pdf	by=Pages	count=1	part=2	index=0	box=Media	0 0 30 30
+boundary_file	tests/corpus/pages/count-root-under.pdf	by=Pages	count=1	part=2	index=0	box=Media	0 0 30 30
+boundary_bytes	tests/corpus/pages/count-inner-over.pdf	by=Pages	count=1	part=1	index=0	box=Media	0 0 20 20
+boundary_file	tests/corpus/pages/count-inner-over.pdf	by=Pages	count=1	part=1	index=0	box=Media	0 0 20 20
+boundary_bytes	tests/corpus/pages/count-inner-over.pdf	by=Pages	count=1	part=2	index=0	box=Media	0 0 30 30
+boundary_file	tests/corpus/pages/count-inner-over.pdf	by=Pages	count=1	part=2	index=0	box=Media	0 0 30 30

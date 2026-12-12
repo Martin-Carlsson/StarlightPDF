@@ -376,3 +376,6 @@ object_file	tests/corpus/optimize/gray-outline-colours.pdf	saved	color_space=Gra
 #   0.11 in each
 object_bytes	tests/corpus/optimize/gray-outline-colours.pdf	saved	color_space=Gray	path=Outlines/First	<< /Title (One) /Parent 3 0 R /Dest [4 0 R /Fit] /C [0.11 0.11 0.11] >>
 object_file	tests/corpus/optimize/gray-outline-colours.pdf	saved	color_space=Gray	path=Outlines/First	<< /Title (One) /Parent 3 0 R /Dest [4 0 R /Fit] /C [0.11 0.11 0.11] >>
+# 7.3.6 (array elements are any objects), 7.3.10 (an integer run is a reference only before R), 7.2.3 (stray delimiter)
+object_bytes	tests/corpus/page-count/integer-run-not-reference.pdf	id=2 0	<< /Type /Pages /Kids [7 3 0 R] /Extra [1 2 3 4] /Count 1 >>
+object_file	tests/corpus/page-count/integer-run-not-reference.pdf	id=2 0	<< /Type /Pages /Kids [7 3 0 R] /Extra [1 2 3 4] /Count 1 >>
