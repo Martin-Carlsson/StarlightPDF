@@ -70,6 +70,10 @@ struct Chunks {
 impl Chunks {
     /// Takes chunk `kind` at `at`, of `length` bytes, its first bytes `data`, of the image `png`;
     /// `false` at IEND.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a chunk invalid or out of place, [`ErrorCode::Unsupported`] for an unknown critical chunk.
     fn take(
         &mut self,
         png: &Png,
@@ -265,6 +269,10 @@ impl Png {
 
     /// Decodes the rows of each pass in order, passing each with its pass; fails unless the data
     /// holds exactly the image.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for damaged data or data not exactly the image, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, and what `each` fails with.
     fn decode(&self, source: &Source, each: &mut EachRow<'_>) -> Result<(), PdfError> {
         let mut inflate = Inflate::new(self.idat(source));
         for pass in self.passes() {
@@ -295,6 +303,10 @@ impl Png {
     }
 
     /// The whole image of an interlaced file, unfiltered.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for damaged data or data not exactly the image, [`ErrorCode::LimitExceeded`] for an interlaced image past `usize` bytes, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails.
     fn deinterlaced(&self, source: &Source) -> Result<Vec<u8>, PdfError> {
         let stride = usize::try_from(self.row_bytes(self.width))
             .ok()
@@ -378,6 +390,10 @@ impl Png {
     }
 
     /// Appends the soft mask's samples of the unfiltered `row` to `out`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a sample outside `row`.
     fn mask_row(&self, row: &[u8], out: &mut Vec<u8>) -> Result<(), PdfError> {
         let bits = u32::from(self.bits);
         let channels = self.channels();
@@ -479,6 +495,10 @@ impl Png {
     }
 
     /// The unfiltered data, an interlaced image's held whole.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for damaged data or data not exactly the image, [`ErrorCode::LimitExceeded`] for an interlaced image past `usize` bytes, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails.
     fn unfiltered(&self, source: &Source) -> Result<Box<dyn Pull>, PdfError> {
         Ok(if self.interlaced {
             Box::new(Held::new(self.deinterlaced(source)?))
@@ -517,6 +537,10 @@ pub(super) struct Rows {
 impl Rows {
     /// Makes the next row into `converted`; `false` at the end, which fails unless the data
     /// holds exactly the image.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for damaged data or data not exactly the image, [`ErrorCode::LimitExceeded`] for an interlaced image past `usize` bytes, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails.
     fn fetch(&mut self) -> Result<bool, PdfError> {
         if self.data.is_none() {
             self.raw = buffer(self.png.row_bytes(self.png.width))?;
@@ -582,12 +606,20 @@ impl Pull for Rows {
 }
 
 /// A zeroed buffer of `length` bytes.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] for a `length` past `usize`, [`ErrorCode::BudgetExceeded`] when memory runs out.
 fn buffer(length: u64) -> Result<Vec<u8>, PdfError> {
     pull::filled(size(length)?, 0, READ)
 }
 
 /// Reads a chunk's data of `length` bytes after its type `kind`, checking its CRC (5.3); returns
 /// its first `keep` bytes.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a cut chunk or a wrong CRC, [`ErrorCode::Io`] if the source fails.
 fn chunk(
     cursor: &mut Cursor<'_>,
     kind: &[u8],
@@ -649,6 +681,10 @@ const fn keep(kind: &[u8]) -> usize {
 }
 
 /// Parses IHDR's data (11.2.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a short or invalid header, [`ErrorCode::LimitExceeded`] for a width past [`MAX_WIDTH`].
 fn parse_header(data: &[u8]) -> Result<Png, PdfError> {
     let Some(
         &[
@@ -716,6 +752,10 @@ fn put(row: &mut [u8], index: u32, bits: u32, value: u16) -> Option<()> {
 
 /// Reads the PNG in `source`, checking all of it; its samples and profile may hold at most `limit`
 /// bytes.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged file or profile, [`ErrorCode::Unsupported`] for an unknown critical chunk, [`ErrorCode::LimitExceeded`] for a width past [`MAX_WIDTH`] or samples or a profile past `limit`, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails.
 pub(super) fn read(source: &Source, limit: u64) -> Result<Image, PdfError> {
     let mut cursor = Cursor::new(source, 0);
     let mut signature = [0; 8];
@@ -805,6 +845,10 @@ pub(super) fn read(source: &Source, limit: u64) -> Result<Image, PdfError> {
 }
 
 /// An empty buffer with room for `length` bytes.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] for a `length` past `usize`, [`ErrorCode::BudgetExceeded`] when memory runs out.
 fn reserved(length: u64) -> Result<Vec<u8>, PdfError> {
     pull::room(size(length)?, READ)
 }
@@ -824,6 +868,10 @@ fn sample(row: &[u8], index: u32, bits: u32) -> Option<u16> {
 }
 
 /// `length` as a size in memory.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] for a `length` past `usize`.
 fn size(length: u64) -> Result<usize, PdfError> {
     usize::try_from(length).map_err(|_error| PdfError::new(ErrorCode::LimitExceeded, READ))
 }

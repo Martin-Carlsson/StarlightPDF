@@ -19,6 +19,10 @@ struct Frame {
 }
 
 /// Records ICC segment `sequence` of `count`, of `body` bytes with its data at `offset`.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a sequence number out of range or repeated, or a count unlike the first segment's.
 fn add_part(
     icc: &mut Vec<Option<(u64, u64)>>,
     sequence: u8,
@@ -42,6 +46,10 @@ fn add_part(
 }
 
 /// The marker after fill bytes (B.1.1.2); fails at the end or on other bytes.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] at the end or for a byte other than a marker, [`ErrorCode::Io`] if the source fails.
 fn next_marker(cursor: &mut Cursor<'_>) -> Result<u8, PdfError> {
     if cursor.byte()? != Some(0xFF) {
         return Err(malformed());
@@ -56,6 +64,10 @@ fn next_marker(cursor: &mut Cursor<'_>) -> Result<u8, PdfError> {
 }
 
 /// Parses a frame header (B.2.2) of 8-bit samples and 1, 3 or 4 components.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged header or width 0, [`ErrorCode::Unsupported`] for a precision other than 8, a height of 0 (set by a later marker) or 2 components.
 fn parse_frame(head: &[u8]) -> Result<Frame, PdfError> {
     let Some((
         &[
@@ -91,6 +103,10 @@ fn parse_frame(head: &[u8]) -> Result<Frame, PdfError> {
 
 /// Reads the JPEG in `source` through its first scan header; its ICC profile may hold at most
 /// `limit` bytes.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged file or profile, [`ErrorCode::Unsupported`] for a coding process or frame it does not read, [`ErrorCode::LimitExceeded`] for a profile past `limit`, [`ErrorCode::Io`] if the source fails.
 pub(super) fn read(source: &Source, limit: u64) -> Result<Image, PdfError> {
     let mut cursor = Cursor::new(source, 0);
     let mut start = [0; 2];
