@@ -65,6 +65,17 @@ impl Subset {
     }
 
     /// Whether the program `id` loses glyphs, as written: with those merged with it.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+    /// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object or stored data it
+    /// cannot read, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or
+    /// the policy's objects, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails,
+    /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+    /// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+    /// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) from pacing; a program that cannot
+    /// be read or subset does not lose glyphs.
     fn loses(&self, run: &Rewrite<'_>, id: ObjectId) -> Result<bool, PdfError> {
         let first = self.first(id.number);
         if let Some(known) = self.losing.borrow().get(&first) {
@@ -99,6 +110,17 @@ impl Subset {
 
     /// The `BaseFont` or `FontName` of the font or font descriptor `entries`, tagged where its
     /// program loses glyphs; none for another (9.9.2).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::loses`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+    /// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object or stored data it
+    /// cannot read, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or
+    /// the policy's objects, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails,
+    /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+    /// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+    /// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) from pacing; a program that cannot
+    /// be read or subset does not lose glyphs.
     fn named(
         &self,
         run: &Rewrite<'_>,
@@ -117,6 +139,14 @@ impl Subset {
 
     /// How the fonts of the document of `store` and `overlay`, walked in `bounds`, lose the glyphs
     /// not shown; none when some content cannot be read. `progress` may cancel.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+    /// [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails,
+    /// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when progress cancels,
+    /// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed; content
+    /// that cannot be read or is past a limit gives none.
     pub(crate) fn new(
         (store, bounds): (&Arc<Store>, &Bounds),
         overlay: &Arc<Overlay>,
@@ -137,6 +167,15 @@ impl Subset {
 
     /// `object` with each font and font descriptor it is or holds directly named as a subset
     /// where its program loses glyphs; none where none is (9.9.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or the policy's
+    /// objects, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs
+    /// out, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails,
+    /// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when progress cancels,
+    /// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed; a name
+    /// that cannot be read stays.
     fn tag(&self, run: &Rewrite<'_>, object: &Object) -> Result<Option<Object>, PdfError> {
         match *object {
             Object::Array(ref items) => {
@@ -164,6 +203,15 @@ impl Subset {
 
     /// The dictionary `entries` with each font and font descriptor it is or holds directly
     /// named as a subset where its program loses glyphs; none where none is (9.9.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or the policy's
+    /// objects, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs
+    /// out, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails,
+    /// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when progress cancels,
+    /// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed; a name
+    /// that cannot be read stays.
     pub(crate) fn tags(
         &self,
         run: &Rewrite<'_>,
@@ -190,6 +238,15 @@ impl Subset {
     /// and those merged with it adds, and its subset's tag: the first counting up from its number
     /// that no name has and no program before it that content lists or shows takes; read once for
     /// all (9.9.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the policy's objects,
+    /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+    /// [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails,
+    /// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when progress cancels,
+    /// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed; an
+    /// object that cannot be read is passed over.
     fn untagged(&self, run: &Rewrite<'_>, first: u32) -> Result<(u64, u32), PdfError> {
         if self.names.borrow().is_none() {
             let shown: BTreeSet<u32> = self.used.keys().map(|number| self.first(*number)).collect();
@@ -227,6 +284,16 @@ impl Subset {
 
     /// Adds in `names`, by the program kept, the most bytes tagging the names in `object` of the
     /// programs of `shown` adds, and puts in `taken` the tags of the others (7.3.10, 9.9.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+    /// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object it cannot read,
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or the policy's
+    /// objects, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails,
+    /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+    /// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+    /// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) from pacing.
     fn untagged_in(
         &self,
         run: &Rewrite<'_>,
@@ -282,6 +349,17 @@ impl Subset {
     /// it, else `LZWDecode`, where that is shorter, and its `Length1` the new length; none where
     /// the file would not be smaller, its names tagged, is no program that loses glyphs or takes
     /// more than a render's work (7.4.4, 9.9).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+    /// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object or stored data it
+    /// cannot read, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or
+    /// the policy's objects, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails,
+    /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+    /// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+    /// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) from pacing; a program that cannot
+    /// be read or is past a limit gives none.
     fn written(
         &self,
         run: &Rewrite<'_>,
@@ -430,6 +508,12 @@ impl Change for Subset {
 
 /// `made` coded as `coding`, in room of its length charged beside it to the decoded limit of
 /// `job`; none where that and the `beside` bytes its filter takes are no shorter (7.4.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) where twice `made` does not fit
+/// `job` or memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) from pacing.
 fn coded(
     job: &Job<'_>,
     (coding, beside): (Coding, u64),
@@ -466,6 +550,16 @@ fn coded(
 
 /// The tag the `BaseFont` or `FontName` of the font or font descriptor `entries` of `objects` and
 /// `overlay` has, as a number; none for another (7.3.10, 9.9.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object it cannot read,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) from pacing.
 fn held(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -510,6 +604,16 @@ fn listed(descriptor: &Object) -> Option<ObjectId> {
 
 /// Where in the font or font descriptor `entries` of `objects` and `overlay` its `BaseFont` or
 /// `FontName` is, and that name, resolved; none for another (7.3.10, 9.9.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object it cannot read,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) from pacing.
 fn name(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -543,6 +647,16 @@ fn name(
 /// Where in the font or font descriptor `entries` of `objects` and `overlay` its `BaseFont` or
 /// `FontName` is, that name, resolved, and the program it names; none for another (7.3.10,
 /// 9.8.1, 9.9.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object it cannot read,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) from pacing.
 fn naming(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -561,6 +675,16 @@ fn naming(
 }
 
 /// The program the font `font` embeds, its descendant's for a Type 0 font (9.7.6.1, 9.8.1).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object it cannot read,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) from pacing.
 fn program(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -587,6 +711,14 @@ fn program(
 
 /// The decoded data of the stream `entries` and `data`, in room of its size charged to the
 /// decoded limit of `job`; none past it or when it cannot be decoded.
+///
+/// # Errors
+///
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when progress cancels,
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed; data that
+/// cannot be decoded or is past a limit gives none.
 fn read(
     job: &Job<'_>,
     overlay: &Overlay,

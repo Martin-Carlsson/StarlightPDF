@@ -16,8 +16,14 @@ pub(crate) const JPEG_SIDE: u32 = 0xFFFF;
 const QUALITY: u8 = 90;
 
 /// The quality of the JPEG `data` of `objects` and `overlay`, `filters` its own last, that the
-/// quantisation its frame gives its first component is nearest; none where that is not given
-/// before its first scan (ITU-T T.81, B.1.1.4, B.2.2, B.2.4.1).
+/// quantisation its frame gives its first component is nearest (ITU-T T.81, B.1.1.4, B.2.2,
+/// B.2.4.1).
+///
+/// None where that is not given before its first scan.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, filter parameter or data, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for a filter not known, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails.
 fn estimated(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -101,10 +107,15 @@ fn estimated(
     Ok(table.as_ref().map(quality))
 }
 
-/// The quality an image of `data` and `filters` of `objects` and `overlay` is coded at as JPEG:
+/// The quality an image of `data` and `filters` of `objects` and `overlay` is coded at as JPEG.
+///
 /// `quality`, for data not JPEG or JPX only where its samples are of 8 bits, as `eight` says;
 /// else for JPEG or JPX data where `lossy`, [`QUALITY`]; of a JPEG at most its own; none where it
 /// stays lossless (ITU-T T.81, B.2.4.1).
+///
+/// # Errors
+///
+/// Reading a JPEG's own quality, as [`estimated`]: [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails; other errors leave it unbounded by its own.
 pub(super) fn jpeg_quality(
     (objects, overlay): (Objects<'_>, &Overlay),
     (data, filters): (&Data, &[(Vec<u8>, Object)]),

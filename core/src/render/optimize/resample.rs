@@ -1,6 +1,8 @@
-//! An image's samples read a row at a time, or as the renderer decodes JPX, CCITT or JBIG2 data,
-//! resized by box filter or nearest sample, and coded again with Flate, as JPEG or plain (ISO
-//! 32000-2:2020, 7.4.6, 7.4.7, 7.4.9, 8.9.5; RFC 1950; ITU-T T.81).
+//! An image's samples read, resized and coded again (ISO 32000-2:2020, 7.4.6, 7.4.7, 7.4.9,
+//! 8.9.5; RFC 1950; ITU-T T.81).
+//!
+//! Read a row at a time, or as the renderer decodes JPX, CCITT or JBIG2 data; resized by box
+//! filter or nearest sample; coded with Flate, as JPEG or plain.
 
 use alloc::sync::Arc;
 use core::cell::Cell;
@@ -75,6 +77,10 @@ where
 
     /// The length of its data coded as `coding`, its rows read from `spool` as [`Self::resized`]
     /// does.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::resized`] and [`coder`]: [`ErrorCode::Malformed`] or [`ErrorCode::Unsupported`] for data it cannot decode, [`ErrorCode::LimitExceeded`] past a limit or the work or where a coder's buffers do not fit, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] when the source fails, [`ErrorCode::Cancelled`] when progress cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn measured(&self, spool: Option<&[u8]>, coding: Coding) -> Result<u64, PdfError> {
         let mut total = 0_u64;
         let mut count = |bytes: &[u8]| {
@@ -122,6 +128,10 @@ where
 
     /// Gives `each` its rows: from `spool`, those rows deflated, where given, told progress every
     /// [`PACE`] samples; else from its source.
+    ///
+    /// # Errors
+    ///
+    /// Without `spool`, its source's, as [`Source::rows`]; else [`ErrorCode::LimitExceeded`] or [`ErrorCode::BudgetExceeded`] where a row does not fit, [`ErrorCode::Malformed`] for a damaged `spool` or one short and not cut, [`ErrorCode::Cancelled`] when progress cancels; and those of `each`.
     fn resized(
         &self,
         spool: Option<&[u8]>,
@@ -180,6 +190,10 @@ where
     /// where none does. Its source is read once, its rows deflated and held where they fit, to be
     /// coded again; a coding whose least can take no fewer bytes than the fewest so far is not
     /// tried.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::spooled`] and [`Self::measured`]: its source's, [`ErrorCode::LimitExceeded`] or [`ErrorCode::BudgetExceeded`] where a coder's buffers do not fit, [`ErrorCode::Cancelled`] when progress cancels.
     pub(crate) fn shortest(
         &mut self,
         codings: &[(Coding, u64)],
@@ -238,6 +252,10 @@ where
     /// Its rows read once from its source: deflated, their length, and they where they fit
     /// [`SPOOL`], the decoded limit and the room the job reading them leaves, unless its source
     /// holds them; and their length coded as each of `others`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Source::rows`] and [`coder`]: [`ErrorCode::Malformed`] or [`ErrorCode::Unsupported`] for data it cannot decode, [`ErrorCode::LimitExceeded`] past a limit or the work or where a coder's buffers do not fit, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] when the source fails, [`ErrorCode::Cancelled`] when progress cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn spooled(&self, others: &[Coding]) -> Result<(Spool, Vec<u64>), PdfError> {
         let objects = self.objects;
         let room = usize::try_from(objects.decoded_limit()).unwrap_or(usize::MAX);
@@ -326,6 +344,10 @@ enum Rows<'data> {
 
 impl Rows<'_> {
     /// Fills `row` from the next row, giving the bytes it fills: fewer where the data ends first.
+    ///
+    /// # Errors
+    ///
+    /// As its decoder or filters: [`ErrorCode::Malformed`] or [`ErrorCode::Unsupported`] for data they cannot decode, [`ErrorCode::LimitExceeded`] past the decoded limit or work, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] when the source fails, [`ErrorCode::Cancelled`] when progress cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn read(&mut self, row: &mut [u8]) -> Result<usize, PdfError> {
         match *self {
             Self::Decoded(ref mut decoder) => Ok(if decoder.row(row, true)? {
@@ -383,6 +405,10 @@ impl Sampled<'_> {
     }
 
     /// Its rows, read in `objects`: its data with its filters undone, a JPEG decoded.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged object, filter parameter or JPEG, or a JPEG unlike its dictionary, [`ErrorCode::Unsupported`] for a filter or JPEG coding not known, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] when the source fails, [`ErrorCode::Cancelled`] when progress cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn opened<'data>(&'data self, objects: Objects<'data>) -> Result<Rows<'data>, PdfError> {
         let mut filters = self.filters.clone();
         let jpeg = filters
@@ -433,6 +459,10 @@ impl Sampled<'_> {
 
     /// Gives `each` its rows resized, each row read into the buffer given to `read`, in room of
     /// `objects`; told progress every [`PACE`] samples read.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] where its buffers do not fit or work runs out, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when progress cancels, [`ErrorCode::StaleHandle`] once the document changed; and those of `read` and `each`.
     fn resampled(
         &self,
         job: &Job<'_>,
@@ -542,6 +572,10 @@ impl Sampled<'_> {
 
     /// Fails unless its buffers fit together in `job`: a row read, its `given` values, those
     /// weighted by opacity where `weighted`, and what resizes them, `alpha` beside its colours.
+    ///
+    /// # Errors
+    ///
+    /// As [`Job::fits`]: [`ErrorCode::LimitExceeded`] where they do not fit or work runs out, [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn room(
         &self,
         job: &Job<'_>,
@@ -642,6 +676,10 @@ pub(crate) struct Shrink {
 
 impl Shrink {
     /// Takes the next source row's `values`, giving each output row it completes to `code`.
+    ///
+    /// # Errors
+    ///
+    /// Those of `code`.
     pub(crate) fn add(
         &mut self,
         values: &[u16],
@@ -744,6 +782,10 @@ impl Shrink {
 
     /// Resizes rows of `channels` samples a pixel from `from` columns and rows to `to`, by the
     /// nearest sample when `nearest`, within the decoded limit of `objects`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] where a row passes the decoded limit or room of `objects`, [`ErrorCode::BudgetExceeded`] when memory runs out.
     pub(crate) fn new(
         objects: Objects<'_>,
         (channels, nearest): (usize, bool),
@@ -789,6 +831,10 @@ impl Shrink {
 
     /// [`Self::new`] by the mean, of rows of `channels` samples a pixel, the last its opacity,
     /// which weights the others.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::new`]: [`ErrorCode::LimitExceeded`] where a row passes the decoded limit or room, [`ErrorCode::BudgetExceeded`] when memory runs out.
     pub(crate) fn weighted(
         objects: Objects<'_>,
         channels: usize,
@@ -808,6 +854,14 @@ pub(crate) trait Source {
     fn held(&self) -> bool;
 
     /// Gives `each` its rows.
+    ///
+    /// # Errors
+    ///
+    /// Those of `each`, and reading the data: [`ErrorCode::Malformed`] or
+    /// [`ErrorCode::Unsupported`] for data it cannot decode, [`ErrorCode::LimitExceeded`] past a
+    /// limit or the work, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`]
+    /// when the source fails, [`ErrorCode::Cancelled`] when progress cancels,
+    /// [`ErrorCode::StaleHandle`] once the document changed.
     fn rows(&self, each: &mut dyn FnMut(&[u16]) -> Result<(), PdfError>) -> Result<(), PdfError>;
 }
 
@@ -832,6 +886,10 @@ pub(crate) struct Whole<'run> {
 
 impl Whole<'_> {
     /// Runs `work` on the image's samples as its decoder gives them, in a job of `objects`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] or [`ErrorCode::Unsupported`] for an image it cannot decode, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] when the source fails, [`ErrorCode::Cancelled`] when progress cancels, [`ErrorCode::StaleHandle`] once the document changed; and those of `work`.
     pub(crate) fn read<T, F>(&self, objects: Objects<'_>, work: F) -> Result<T, PdfError>
     where
         F: FnOnce(&Job<'_>, Unpacked<'_>) -> Result<T, PdfError>,
@@ -871,6 +929,10 @@ pub(super) fn level(value: u32, bits: u32) -> u16 {
 
 /// The soft mask the opacity channel of the JPX data of `image` is, resized `to` where given, as
 /// an image's entries and samples; none where it has none (7.4.9, 11.6.5.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] or [`ErrorCode::Unsupported`] for an image it cannot decode, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] when the source fails, [`ErrorCode::Cancelled`] when progress cancels, [`ErrorCode::StaleHandle`] once the document changed.
 fn opacity(
     run: &mut Run<'_, '_>,
     image: &Resolved,
@@ -881,6 +943,10 @@ fn opacity(
 }
 
 /// [`opacity`] of JPX data unpacked as `found` in `job`.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] where the mask does not fit or work runs out, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when progress cancels, [`ErrorCode::StaleHandle`] once the document changed; reading its rows, [`ErrorCode::Malformed`] or [`ErrorCode::Unsupported`] for data it cannot decode, [`ErrorCode::Io`] when the source fails.
 pub(super) fn opaque(
     job: &Job<'_>,
     found: &mut Unpacked<'_>,
@@ -934,7 +1000,13 @@ pub(super) fn opaque(
 
 /// The soft mask the opacity channel of the JPX data `image` of `objects` and `overlay` is,
 /// resized `to` where given, as an image's entries and samples; none where it has none (7.4.9,
-/// 11.6.5.2). `progress` may cancel.
+/// 11.6.5.2).
+///
+/// `progress` may cancel.
+///
+/// # Errors
+///
+/// As [`opacity`]: [`ErrorCode::Malformed`] or [`ErrorCode::Unsupported`] for an image it cannot decode, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] when the source fails, [`ErrorCode::Cancelled`] when `progress` cancels, [`ErrorCode::StaleHandle`] once the document changed.
 pub(super) fn soft(
     (objects, progress): (Objects<'_>, Option<&dyn Progress>),
     overlay: &Arc<Overlay>,

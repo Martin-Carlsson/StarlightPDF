@@ -25,6 +25,17 @@ pub(crate) struct Changes {
 impl Changes {
     /// Stream `olds`, the one written then those merged into it, `entries` and `data`, grey,
     /// then resized, or resized; none where neither changes it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Gray::change`], [`Gray::referred`], [`Images::size`] and [`Images::change`]:
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+    /// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for entries or stored data that
+    /// cannot be read, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit,
+    /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+    /// [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails,
+    /// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when progress cancels,
+    /// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     fn coloured<'run>(
         &self,
         run: &Rewrite<'run>,
@@ -76,6 +87,15 @@ impl Changes {
     /// The changes to the document of `store` and `overlay`, walked in `bounds`: grey when `gray`,
     /// images coded as JPEG at `quality` and downsampled to `resolution`, fonts subset when
     /// `subset`; none when none is asked. `progress` may cancel.
+    ///
+    /// # Errors
+    ///
+    /// As [`Gray::new`], [`Images::new`] and [`Subset::new`]:
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit while turning
+    /// grey, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+    /// [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails,
+    /// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when progress cancels,
+    /// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     pub(crate) fn new(
         store: &Arc<Store>,
         bounds: &Bounds,

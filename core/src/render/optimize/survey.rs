@@ -50,6 +50,10 @@ pub(crate) struct Survey {
 
 impl Survey {
     /// Adds a use of the image `id` drawn `across` by `down`, as a mask when `mask`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the policy's objects.
     fn add(
         &mut self,
         job: &Job<'_>,
@@ -223,6 +227,14 @@ pub(crate) struct Use {
 
 /// Where each image of the document of `store` and `overlay` is drawn, walked in `bounds` up
 /// to doubt unless `quality`; `progress` may cancel.
+///
+/// # Errors
+///
+/// As [`walk::document`], content that cannot be read or is past a limit being doubt:
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when `progress` cancels,
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails.
 pub(crate) fn survey(
     (store, bounds): (&Arc<Store>, &Bounds),
     overlay: &Arc<Overlay>,

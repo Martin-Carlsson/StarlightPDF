@@ -1,6 +1,8 @@
-//! All content walked as the renderer reads it, painting nothing: each page's content streams and
-//! its annotations' appearances, and the forms, tiling patterns, soft masks' groups and Type 3
-//! glyphs they draw (ISO 32000-2:2020, 7.8.2, 8.7.3.1, 8.10, 9.6.4, 11.6.5.2, 12.5.5).
+//! All content walked as the renderer reads it, painting nothing.
+//!
+//! Each page's content streams and its annotations' appearances, and the forms, tiling patterns,
+//! soft masks' groups and Type 3 glyphs they draw (ISO 32000-2:2020, 7.8.2, 8.7.3.1, 8.10, 9.6.4,
+//! 11.6.5.2, 12.5.5).
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::{Rc, Weak};
@@ -164,6 +166,10 @@ pub(super) struct Keys {
 impl Keys {
     /// `value`, given directly, as memo keys tell it: by a digest of it in PDF syntax, its work
     /// taken (7.3).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past the policy's objects or once the work runs out, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
     fn direct(&mut self, job: &Job<'_>, value: &Object) -> Result<Given, PdfError> {
         let mut text = String::new();
         value.syntax(&mut text);
@@ -193,6 +199,10 @@ impl Keys {
 
     /// The font and the patterns content beginning in `state` begins in; none where a font cannot
     /// be told (8.7.2, 9.6.4).
+    ///
+    /// # Errors
+    ///
+    /// As [`Keys::direct`]: [`ErrorCode::LimitExceeded`] past the policy's objects or once the work runs out, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
     fn inherited(&mut self, job: &Job<'_>, state: &State) -> Result<Option<Inherited>, PdfError> {
         let Some(font) = self.font(state.text.font.as_ref()) else {
             return Ok(None);
@@ -224,6 +234,10 @@ impl Keys {
 
     /// Notes `font`, which content set by `name` in `scope`, given directly as `read` reads it: as
     /// the one that name set there before, else by its dictionary (9.3.1).
+    ///
+    /// # Errors
+    ///
+    /// Those of `read`, and as [`Keys::direct`]: [`ErrorCode::LimitExceeded`] past the policy's objects or once the work runs out, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
     fn named<F>(
         &mut self,
         job: &Job<'_>,
@@ -259,6 +273,10 @@ impl Keys {
     }
 
     /// Notes `font`, which content set, given directly as `dictionary`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Keys::direct`]: [`ErrorCode::LimitExceeded`] past the policy's objects or once the work runs out, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
     fn note(
         &mut self,
         job: &Job<'_>,
@@ -273,6 +291,10 @@ impl Keys {
     }
 
     /// `chosen`'s pattern, given directly, as memo keys tell it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Keys::direct`]: [`ErrorCode::LimitExceeded`] past the policy's objects or once the work runs out, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
     fn pattern(&mut self, job: &Job<'_>, chosen: &Rc<Patterned>) -> Result<Given, PdfError> {
         if let Some(entry) = self
             .patterns
@@ -337,6 +359,10 @@ impl Listed<'_> {
     /// Tells `visit` of each stream not told that the content read reaches before `reached`,
     /// the operation from `begun` in progress there, run where `runs`, `ops` before it, under
     /// the saved states `saved` (7.8.2).
+    ///
+    /// # Errors
+    ///
+    /// Those of `visit`'s [`Visit::contents`], and of reading a stream but [`ErrorCode::Malformed`], which passes it over: [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
     fn tell<V>(
         &mut self,
         run: &Run<'_, '_>,
@@ -401,8 +427,11 @@ pub(super) struct Memo(BTreeSet<u128>);
 
 impl Memo {
     /// Whether content stream `stream` beginning in `inherited`, as `rest` further tells it, is
-    /// new, noting it: [`ErrorCode::LimitExceeded`] past the policy's objects or, at
-    /// [`MEMO_ENTRY`] bytes each, the decoded limit.
+    /// new, noting it.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past the policy's objects or, at [`MEMO_ENTRY`] bytes each, the decoded limit.
     pub(super) fn insert<I>(
         &mut self,
         objects: Objects<'_>,
@@ -440,17 +469,20 @@ impl Memo {
     }
 }
 
-/// The page tree nodes a walk descended through to the page walked, the root's first: each with
-/// what its pages inherit, the levels from it up to the node that gives that or has no parent,
-/// and the bytes it is charged against the decoded limit (7.7.3.4).
+/// The page tree nodes a walk descended through to the page walked, the root's first.
+///
+/// Each with what its pages inherit, the levels from it up to the node that gives that or has no
+/// parent, and the bytes it is charged against the decoded limit (7.7.3.4).
 #[derive(Default)]
 struct Nodes(Vec<(u32, Rc<Inheritance>, u32, u64)>);
 
 impl Nodes {
     /// Notes that the nodes `read`, the nearest first, the last a kid of the node at `at` where
-    /// given, else of none kept, give what their pages inherit, `inherited`:
-    /// [`ErrorCode::LimitExceeded`] past the policy's objects or, at [`MEMO_ENTRY`] bytes each and
-    /// what it holds once, the decoded limit.
+    /// given, else of none kept, give what their pages inherit, `inherited`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past the policy's objects or, at [`MEMO_ENTRY`] bytes each and what it holds once, the decoded limit.
     fn descend(
         &mut self,
         objects: Objects<'_>,
@@ -537,9 +569,11 @@ impl Drop for Restored<'_> {
     }
 }
 
-/// The resources of the content walked, as keys: those given by reference by their number; those
-/// given directly, past them, by the number of the page or stream that holds them, or for a Type 3
-/// glyph's by its font as memo keys tell it (7.8.3, 9.6.4).
+/// The resources of the content walked, as keys.
+///
+/// Those given by reference by their number; those given directly, past them, by the number of the
+/// page or stream that holds them, or for a Type 3 glyph's by its font as memo keys tell it (7.8.3,
+/// 9.6.4).
 #[derive(Default)]
 pub(super) struct Scopes(Vec<Option<Given>>);
 
@@ -547,6 +581,10 @@ impl Scopes {
     /// Whether the stream `id`, reached `via` with `resources`, null being its caller's, and
     /// beginning in `inherited`, is walked: where `walked` takes it as the key of its resources
     /// and `rest` further tell it, which is entered.
+    ///
+    /// # Errors
+    ///
+    /// As [`Memo::insert`]: [`ErrorCode::LimitExceeded`] past the policy's objects or, at [`MEMO_ENTRY`] bytes each, the decoded limit.
     pub(super) fn enter<I>(
         &mut self,
         objects: Objects<'_>,
@@ -650,10 +688,18 @@ pub(super) trait Visit {
 
     /// The stream entered begins, its resources in scope, before its state is made the one it
     /// began with.
+    ///
+    /// # Errors
+    ///
+    /// The implementation's: [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
     fn begin(&mut self, run: &mut Run<'_, '_>) -> Result<(), PdfError>;
 
     /// The page's content stream `stream` is read on from where `begun` tells, under the saved
     /// states `saved` (7.8.2).
+    ///
+    /// # Errors
+    ///
+    /// The implementation's: [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
     fn contents(
         &mut self,
         run: &Run<'_, '_>,
@@ -667,6 +713,10 @@ pub(super) trait Visit {
     /// Whether `stream`, reached `via`, is walked under `matrix` with `resources`, null being
     /// its caller's, beginning in the font and patterns `inherited`, none where they cannot be
     /// told; one walked is left.
+    ///
+    /// # Errors
+    ///
+    /// The implementation's: [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
     fn enter(
         &mut self,
         run: &Run<'_, '_>,
@@ -676,10 +726,18 @@ pub(super) trait Visit {
     ) -> Result<bool, PdfError>;
 
     /// The image `found`, a stencil mask where `stencil`, is drawn under the current matrix.
+    ///
+    /// # Errors
+    ///
+    /// The implementation's: [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
     fn image(&mut self, run: &Run<'_, '_>, found: &Resolved, stencil: bool)
     -> Result<(), PdfError>;
 
     /// An inline image is in the colour space resource `name` (8.9.7).
+    ///
+    /// # Errors
+    ///
+    /// The implementation's: [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
     fn inline(&mut self, run: &Run<'_, '_>, name: &[u8]) -> Result<(), PdfError>;
 
     /// The patterns and fonts given directly it was told of.
@@ -689,6 +747,10 @@ pub(super) trait Visit {
     fn leave(&mut self);
 
     /// The operator `name` runs, of `operands` or none where too few, before the walk runs it.
+    ///
+    /// # Errors
+    ///
+    /// The implementation's: [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
     fn operator(
         &mut self,
         run: &mut Run<'_, '_>,
@@ -698,6 +760,10 @@ pub(super) trait Visit {
 
     /// The page `placed`, its id and dictionary as [`opened`] reads it, inheriting `inherited`,
     /// is walked: its content streams, then its annotations' appearances.
+    ///
+    /// # Errors
+    ///
+    /// The implementation's: [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
     fn page(
         &mut self,
         job: &Job<'_>,
@@ -706,6 +772,10 @@ pub(super) trait Visit {
     ) -> Result<(), PdfError>;
 
     /// Text is shown in `font`, no Type 3 font where `code` is given: then its glyph of `code`.
+    ///
+    /// # Errors
+    ///
+    /// The implementation's: [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
     fn shown(&mut self, job: &Job<'_>, font: &Font, code: Option<&Code>) -> Result<(), PdfError>;
 
     /// An operation of the page's content ran, lying in its content streams `spanned`; none: the
@@ -819,6 +889,10 @@ where
 }
 
 /// Walks the appearance streams of the annotation `annotated`, each placed on its `Rect` (12.5.5).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for damaged content or objects, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed, and the visit's.
 fn appearances<V>(
     run: &mut Run<'_, '_>,
     visit: &mut V,
@@ -880,6 +954,10 @@ where
 
 /// The parameters of the `ExtGState` dictionary `found` set in turn, its soft mask's group
 /// walked where it is set (8.4.5).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] where `found` is no dictionary, or under strict for a parameter that cannot be set, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed, and the visit's.
 fn applied<V>(run: &mut Run<'_, '_>, visit: &mut V, found: &Resolved) -> Result<(), PdfError>
 where
     V: Visit,
@@ -911,9 +989,11 @@ pub(super) fn begins(operations: &mut Operations<'_>, name: &[u8]) -> u64 {
     }
 }
 
-/// A colour operator `name` where the visit sets no colours: the pattern `found` it selects told
-/// apart from a colour; where `Pattern` is selected, a colour setter not `named` with a pattern's
-/// name changes nothing, as the renderer rejects it (8.6.8, 8.7.2).
+/// A colour operator `name` where the visit sets no colours.
+///
+/// The pattern `found` it selects told apart from a colour; where `Pattern` is selected, a colour
+/// setter not `named` with a pattern's name changes nothing, as the renderer rejects it (8.6.8,
+/// 8.7.2).
 fn chosen(run: &mut Run<'_, '_>, name: &[u8], (found, named): (Option<Resolved>, bool)) {
     let stroking = name.first().is_some_and(u8::is_ascii_uppercase);
     let selected = if stroking {
@@ -956,8 +1036,14 @@ fn digest(bytes: &[u8]) -> u128 {
 }
 
 /// Walks all content of the document of `store` and `overlay` with `visit`, each page with a
-/// render's work in `bounds`; what cannot be walked is doubt, as is a limit passed unless
-/// [`Visit::LIMITED`]. `progress` may cancel.
+/// render's work in `bounds`.
+///
+/// What cannot be walked is doubt, as is a limit passed unless [`Visit::LIMITED`]. `progress` may
+/// cancel.
+///
+/// # Errors
+///
+/// [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, under [`Visit::LIMITED`] [`ErrorCode::LimitExceeded`] past a limit, and the visit's other errors.
 pub(super) fn document<V>(
     (store, bounds): (&Arc<Store>, &Bounds),
     overlay: &Arc<Overlay>,
@@ -1013,6 +1099,10 @@ where
 
 /// `Tf`: a font is set, unless only Type 3 fonts are read and it is none, and `visit` told of
 /// one given directly (9.6.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged operand or object, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
 fn font<V>(
     run: &mut Run<'_, '_>,
     visit: &mut V,
@@ -1040,6 +1130,10 @@ where
 
 /// The resources `node` gives itself, as the renderer reads them, and what its `Resources` entry
 /// refers to, none where it gives them directly; none where it gives none (7.7.3.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or for references that do not end, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
 fn given(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -1054,6 +1148,10 @@ fn given(
 }
 
 /// `gs`: its parameters in turn, its soft mask's group walked where it is set (8.4.5).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for damaged content or objects, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed, and the visit's.
 fn graphics<V>(run: &mut Run<'_, '_>, visit: &mut V, key: &[u8]) -> Result<(), PdfError>
 where
     V: Visit,
@@ -1067,6 +1165,10 @@ where
 
 /// Walks `stream`, of `id`, reached `via`, under `matrix` with `resources`, null being its
 /// caller's.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for damaged content or objects, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed, and the visit's.
 fn inside<V>(
     run: &mut Run<'_, '_>,
     visit: &mut V,
@@ -1117,6 +1219,10 @@ pub(super) fn job<'job>(
 }
 
 /// Keeps `value` as `made` tells it in `held`, those let go dropped where there is no room.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past the policy's objects.
 fn keep<T>(
     job: &Job<'_>,
     held: &mut Vec<(Weak<T>, Given)>,
@@ -1133,6 +1239,10 @@ fn keep<T>(
 
 /// Walks `stream` reached `via` under `matrix` with `resources`, null being its caller's,
 /// where `visit` asks; content too deep or within itself is doubt.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for damaged content or objects, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed, and the visit's.
 fn nested<V>(
     run: &mut Run<'_, '_>,
     visit: &mut V,
@@ -1160,8 +1270,14 @@ where
 }
 
 /// The entries `keys` of the page or page tree node `id` of `objects` and `overlay`, as the
-/// renderer reads a page: where `overlay` holds no change, in place, the others passed over
-/// unread, so a large one takes no memory; else the whole node (7.3.7, 7.7.3.4).
+/// renderer reads a page.
+///
+/// Where `overlay` holds no change, in place, the others passed over unread, so a large one takes
+/// no memory; else the whole node (7.3.7, 7.7.3.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or for references that do not end, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
 fn opened(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -1177,6 +1293,10 @@ fn opened(
 
 /// The resources the page `id` of `objects` and `overlay` gives itself, read in place as the
 /// renderer reads them; null for none (7.7.3.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or for references that do not end, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
 pub(super) fn own(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -1188,6 +1308,10 @@ pub(super) fn own(
 
 /// Walks the page `id` with the resources it inherits, what page tree nodes give kept in `nodes`
 /// (7.7.3.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for damaged content or objects, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed, and the visit's.
 fn page<V>(job: &Job<'_>, visit: &mut V, id: ObjectId, nodes: &mut Nodes) -> Result<(), PdfError>
 where
     V: Visit,
@@ -1224,6 +1348,10 @@ where
 
 /// Paints with the fill and the stroke as `which` tells, a shading pattern's `ExtGState` set
 /// (8.7.4.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] only under strict, else doubt, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed, and the visit's.
 fn painted<V>(run: &mut Run<'_, '_>, visit: &mut V, which: [bool; 2]) -> Result<(), PdfError>
 where
     V: Visit,
@@ -1261,6 +1389,10 @@ pub(super) fn painting(name: &[u8], state: &State) -> [bool; 2] {
 /// `scn` or `SCN` of the pattern `found`, the stroke's where `stroking`: a tiling pattern's
 /// cell walked from the state the stream it is in began with, in the colour set where uncoloured
 /// (8.7.3.1).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for damaged content or objects, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed, and the visit's.
 fn pattern<V>(
     run: &mut Run<'_, '_>,
     visit: &mut V,
@@ -1307,6 +1439,10 @@ where
 
 /// `Tf` of `operands` where only Type 3 fonts are read: a font is set unless it is none
 /// (9.6.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged operand or object, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
 pub(super) fn procedural(run: &mut Run<'_, '_>, operands: &[Object]) -> Result<(), PdfError> {
     let job = run.job;
     let key = name_operand(job, operands, 0)?;
@@ -1321,6 +1457,10 @@ pub(super) fn procedural(run: &mut Run<'_, '_>, operands: &[Object]) -> Result<(
 
 /// Walks the page `dictionary` of `run`: its content streams `items` as one, then its
 /// annotations' appearances (7.8.2, 12.5.5).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged `Annots`, or under strict for damaged content, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed, and the visit's.
 fn read<V>(
     run: &mut Run<'_, '_>,
     visit: &mut V,
@@ -1359,8 +1499,14 @@ where
 }
 
 /// What the page `id`, `page`, as [`opened`] reads it with [`NODE`], inherits, as the renderer
-/// reads it; none past the depth it reads, a deviation. What page tree nodes give is kept in
-/// `nodes`, each node read once (7.7.3.4).
+/// reads it.
+///
+/// None past the depth it reads, a deviation. What page tree nodes give is kept in `nodes`, each
+/// node read once (7.7.3.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged node, or under strict for a cycle, [`ErrorCode::LimitExceeded`] past a limit, as [`Nodes::descend`], or under strict past the depth limit, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
 fn resources(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -1420,6 +1566,10 @@ fn resources(
 
 /// Paints with the fill, or the stroke where `stroking`: a shading pattern's `ExtGState` set
 /// from the state of the content that selected it, as the renderer sets it (8.7.4.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for damaged content or objects, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed, and the visit's.
 fn shaded<V>(run: &mut Run<'_, '_>, visit: &mut V, stroking: bool) -> Result<(), PdfError>
 where
     V: Visit,
@@ -1458,6 +1608,10 @@ where
 
 /// A text showing operator `name`: each glyph told, or of a Type 3 font walked where it is
 /// drawn (9.4.3, 9.6.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for damaged content or objects, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed, and the visit's.
 fn shown<V>(
     run: &mut Run<'_, '_>,
     visit: &mut V,
@@ -1523,6 +1677,10 @@ where
 
 /// The soft mask `value`: its group walked under the current matrix, in colours of its own
 /// (11.6.5.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for damaged content or objects, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed, and the visit's.
 fn soft<V>(run: &mut Run<'_, '_>, visit: &mut V, value: &Object) -> Result<(), PdfError>
 where
     V: Visit,
@@ -1543,6 +1701,10 @@ where
 
 /// The `ExtGState` font `listed`, of the dictionary `source`, where only Type 3 fonts are read: set
 /// as `Tf` sets it there (8.4.5, 9.6.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged operand or object, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
 pub(super) fn stated(
     run: &mut Run<'_, '_>,
     source: Option<ObjectId>,
@@ -1562,6 +1724,10 @@ pub(super) fn stated(
 }
 
 /// Runs the operator `name` as far as the walk needs, `visit` told of it first.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for damaged content or objects, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed, and the visit's.
 fn step<V>(
     run: &mut Run<'_, '_>,
     visit: &mut V,
@@ -1625,6 +1791,10 @@ where
 }
 
 /// Tells `visit` of the font the `ExtGState` entry `listed` set where given directly (8.4.5).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged operand or object, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
 fn told<V>(run: &Run<'_, '_>, visit: &mut V, listed: &Object) -> Result<(), PdfError>
 where
     V: Visit,
@@ -1647,6 +1817,10 @@ where
 
 /// The value of `result` as [`Job::tolerate`] gives it, references that do not end tolerated too;
 /// one tolerated is doubt.
+///
+/// # Errors
+///
+/// `result`'s error, but [`ErrorCode::Malformed`] only under strict and none for references that do not end; recording a warning fails as [`Job::spend`] does: [`ErrorCode::LimitExceeded`] once the work runs out, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
 fn tolerated<T, V>(
     job: &Job<'_>,
     visit: &mut V,
@@ -1668,6 +1842,10 @@ where
 }
 
 /// Whether `font` is a Type 3 font (9.6.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
 fn type3(job: &Job<'_>, font: &Resolved) -> Result<bool, PdfError> {
     let kind = data::entry(job, font.value(), b"Subtype")?;
     Ok(data::name(kind.value()) == Some(b"Type3".as_slice()))
@@ -1675,6 +1853,10 @@ fn type3(job: &Job<'_>, font: &Resolved) -> Result<bool, PdfError> {
 
 /// Walks the content `data` in `frame`, telling `visit` where the page's content streams
 /// `listed` it is lie (7.8.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for damaged content only under strict, else doubt, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed, and the visit's.
 fn walk<V>(
     run: &mut Run<'_, '_>,
     visit: &mut V,
@@ -1701,6 +1883,10 @@ where
 
 /// Runs `task` in a job of `objects` and `overlay` that paints nothing, with a render's work, in
 /// the bounds `objects` reads under where it has them; `progress` may cancel.
+///
+/// # Errors
+///
+/// Only those of `task`.
 pub(super) fn within<T, F>(
     objects: Objects<'_>,
     overlay: &Arc<Overlay>,
@@ -1723,6 +1909,10 @@ pub(super) fn work(objects: Objects<'_>) -> u64 {
 }
 
 /// [`within`], with `units` of work.
+///
+/// # Errors
+///
+/// Only those of `task`.
 pub(super) fn working<T, F>(
     (objects, units): (Objects<'_>, u64),
     overlay: &Arc<Overlay>,
@@ -1755,6 +1945,10 @@ where
 }
 
 /// `Do` of the `XObject` resource `key` (8.8).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for damaged content or objects, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed, and the visit's.
 fn xobject<V>(run: &mut Run<'_, '_>, visit: &mut V, key: &[u8]) -> Result<(), PdfError>
 where
     V: Visit,

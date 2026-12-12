@@ -20,9 +20,17 @@ pub(crate) const SPOOL: usize = 0x10_0000;
 /// What a resized row is coded by.
 pub(crate) trait Code {
     /// Ends the data.
+    ///
+    /// # Errors
+    ///
+    /// What its output fails with.
     fn finish(&mut self) -> Result<(), PdfError>;
 
     /// Codes the next row of `values`, or the part of it its data holds.
+    ///
+    /// # Errors
+    ///
+    /// What its output fails with.
     fn row(&mut self, values: &[u16]) -> Result<(), PdfError>;
 }
 
@@ -198,6 +206,10 @@ impl<'out> Packed<'out> {
     }
 
     /// Ends the data.
+    ///
+    /// # Errors
+    ///
+    /// What `out` fails with.
     pub(crate) fn finish(&mut self) -> Result<(), PdfError> {
         if let Some(deflate) = self.deflate.as_mut() {
             deflate.finish(&mut self.held);
@@ -222,6 +234,10 @@ impl<'out> Packed<'out> {
     }
 
     /// Codes the row `row`, for a predictor less what it predicts (RFC 2083, 6.3).
+    ///
+    /// # Errors
+    ///
+    /// What `out` fails with.
     pub(crate) fn row(&mut self, row: &[u8]) -> Result<(), PdfError> {
         if !self.coding.predicts() {
             return self.write(row);
@@ -268,6 +284,10 @@ impl<'out> Packed<'out> {
     }
 
     /// Codes `bytes`.
+    ///
+    /// # Errors
+    ///
+    /// What `out` fails with.
     pub(crate) fn write(&mut self, bytes: &[u8]) -> Result<(), PdfError> {
         if let Some(deflate) = self.deflate.as_mut() {
             deflate.write(bytes, &mut self.held);
@@ -285,8 +305,13 @@ impl<'out> Packed<'out> {
 }
 
 /// Of `codings`, each with the bytes beside its data it takes written, the one whose data,
-/// `measured` long, takes fewest written, fewer than `most`; and its data's length. None where
-/// none takes fewer, or one cannot be measured.
+/// `measured` long, takes fewest written, fewer than `most`; and its data's length.
+///
+/// None where none takes fewer, or one cannot be measured.
+///
+/// # Errors
+///
+/// What `measured` fails with.
 pub(crate) fn cheapest(
     codings: &[(Coding, u64)],
     most: u64,
@@ -307,6 +332,12 @@ pub(crate) fn cheapest(
 
 /// What codes rows of `to` columns and rows, of pixels of `components` samples of `depth` bits,
 /// as `coding`, to `out`, within the decoded limit of `objects`.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] for a row too long to count or past the decoded limit or the room
+/// of `objects`, or a JPEG over 65,535 pixels wide or high, [`ErrorCode::BudgetExceeded`] when
+/// memory runs out.
 pub(crate) fn coder<'out>(
     objects: Objects<'_>,
     (coding, components, depth): (Coding, u8, u8),
@@ -349,9 +380,11 @@ pub(super) fn deflated(bytes: &[u8]) -> Option<Vec<u8>> {
     smaller(size(bytes.len()), size(packed.len())).then_some(packed)
 }
 
-/// The fewest bytes data `plain` long takes coded losslessly as `coding`: deflated, 1 in 1,032,
-/// 258 bytes taking two bits at least (RFC 1951, 3.2.5); with LZW, 1 in 4,096, each code of 9
-/// bits at least standing for fewer than 4,096 bytes (7.4.4.2); as JPEG, none.
+/// The fewest bytes data `plain` long takes coded losslessly as `coding`.
+///
+/// Deflated, 1 in 1,032, 258 bytes taking two bits at least (RFC 1951, 3.2.5); with LZW, 1 in
+/// 4,096, each code of 9 bits at least standing for fewer than 4,096 bytes (7.4.4.2); as JPEG,
+/// none.
 pub(super) fn fewest(plain: u64, coding: Coding) -> u64 {
     match coding {
         Coding::Flate | Coding::Sub | Coding::Up => plain.checked_div(RATIO).unwrap_or_default(),
@@ -377,6 +410,11 @@ pub(super) fn taken(length: u64, beside: u64) -> u64 {
 }
 
 /// `count` zeros, within the decoded limit and the room of `objects`.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past the decoded limit or the room of `objects`,
+/// [`ErrorCode::BudgetExceeded`] when memory runs out.
 pub(super) fn zeroed<T>(objects: Objects<'_>, count: usize) -> Result<Vec<T>, PdfError>
 where
     T: Copy + Default,

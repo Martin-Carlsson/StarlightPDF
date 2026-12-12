@@ -85,6 +85,10 @@ impl Images {
     /// The image `entries` and `data`, of objects `olds`, planned as the source's entries `from`
     /// say, downsampled, coded as JPEG or both, as is shortest, where that is shorter; none where
     /// it stays.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] or [`ErrorCode::Unsupported`] for its entries or stored data that cannot be read, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] when the source fails, [`ErrorCode::Cancelled`] when progress cancels, [`ErrorCode::StaleHandle`] once the document changed; samples it cannot decode leave it as it is.
     pub(crate) fn change<'run>(
         &self,
         run: &Rewrite<'run>,
@@ -201,6 +205,10 @@ impl Images {
     /// or JBIG2, its opacity a soft mask resized `to` where given. None for one that stays: of
     /// another size than its dictionary's, or one whose data holds an ICC profile before PDF 1.3
     /// or opacity before 1.4 (7.4.6, 7.4.7, 7.4.9, 8.6.5.5, 11.6.5.2).
+    ///
+    /// # Errors
+    ///
+    /// As [`Whole::read`], but for data it cannot decode or past a limit, which leaves it as it is: [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] when the source fails, [`ErrorCode::Cancelled`] when progress cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn decoded<'run>(
         &self,
         run: &Rewrite<'run>,
@@ -294,6 +302,10 @@ impl Images {
 
     /// The JPEG quality `found`, drawn as `used`, its data and filters `read`, is coded at
     /// resized to `size`, as [`jpeg_quality`] gives it; none where it stays lossless.
+    ///
+    /// # Errors
+    ///
+    /// As [`jpeg_quality`]: [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] when the source fails.
     fn level(
         &self,
         run: &Rewrite<'_>,
@@ -316,6 +328,10 @@ impl Images {
     /// The soft mask the opacity in the JPX data of the image `entries` and `data` is: `held`, else
     /// read at its size; and the most bytes it takes written. None where it cannot be read
     /// (11.6.5.2).
+    ///
+    /// # Errors
+    ///
+    /// Reading it as [`soft`]: [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] when the source fails, [`ErrorCode::Cancelled`] when progress cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn masked(
         &self,
         run: &Rewrite<'_>,
@@ -334,6 +350,10 @@ impl Images {
 
     /// How the images of the document of `store` and `overlay`, walked in `bounds`, are made
     /// smaller at `quality` and `resolution`; none when neither is asked. `progress` may cancel.
+    ///
+    /// # Errors
+    ///
+    /// As [`survey::survey`]: [`ErrorCode::Cancelled`] when `progress` cancels, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] when the source fails.
     pub(crate) fn new(
         (store, bounds): (&Arc<Store>, &Bounds),
         overlay: &Arc<Overlay>,
@@ -353,6 +373,10 @@ impl Images {
 
     /// The largest use of the image `entries`, of objects `olds`, what its dictionary says and
     /// the columns and rows it becomes; none for a stream that is no image drawn.
+    ///
+    /// # Errors
+    ///
+    /// Reading its entries as [`image`]: [`ErrorCode::LimitExceeded`] past a limit, but for a reference that does not end, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] when the source fails.
     fn planned(
         &self,
         run: &Rewrite<'_>,
@@ -389,6 +413,10 @@ impl Images {
     /// Whether the renderer refuses the samples of the image `entries` and `data` of `run`, read
     /// as an image where `drawn`, else as a soft mask: one it does not draw stays, drawn no more
     /// (8.9.5, 11.6.5.2).
+    ///
+    /// # Errors
+    ///
+    /// Reading its samples: [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] when the source fails, [`ErrorCode::Cancelled`] when progress cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn refused(
         &self,
         run: &Rewrite<'_>,
@@ -407,6 +435,10 @@ impl Images {
 
     /// The columns and rows the image `entries`, of objects `olds`, is downsampled to; none for
     /// one that keeps its size.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::planned`]: [`ErrorCode::LimitExceeded`] past a limit, but for a reference that does not end, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] when the source fails.
     pub(crate) fn size(
         &self,
         run: &Rewrite<'_>,
@@ -456,6 +488,10 @@ pub(super) const fn device_name(count: usize) -> Option<&'static [u8]> {
 
 /// What the dictionary `entries` says of its image; none for a stream that is no image this
 /// changes, or a stencil mask, whose thin lines fewer 1-bit samples would lose (8.9.5, 8.9.6.2).
+///
+/// # Errors
+///
+/// Reading its entries, as [`space`]: [`ErrorCode::Malformed`] or [`ErrorCode::Unsupported`] for an object it cannot read, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] when the source fails.
 fn image(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -530,6 +566,10 @@ fn pixels(length: Fixed, resolution: u32) -> u32 {
 
 /// The components of an image's colour space `value` and whether it is `Indexed`; none for one
 /// not known (8.6).
+///
+/// # Errors
+///
+/// As [`Overlay::direct`]: [`ErrorCode::Malformed`] or [`ErrorCode::Unsupported`] for an object it cannot read, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] when the source fails.
 fn space(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -575,9 +615,10 @@ fn space(
 }
 
 /// `entries` of an image of `components` samples of `bits` a pixel become `size` with its data
-/// coded as `coding` alone, with that depth where `deepened`; of JPX data, with that depth, a
-/// `space` and a soft `mask` where given, and without the `Decode` and `SMaskInData` it
-/// overrides (7.4.9).
+/// coded as `coding` alone, with that depth where `deepened`.
+///
+/// Of JPX data, with that depth, a `space` and a soft `mask` where given, and without the
+/// `Decode` and `SMaskInData` it overrides (7.4.9).
 fn written(
     entries: &Dictionary,
     [wide, high]: [u32; 2],
