@@ -120,6 +120,10 @@ pub(crate) struct Baseline<'sink> {
 
 impl<'sink> Baseline<'sink> {
     /// Codes the rows held, padded to 8 by the last column and row (A.2.4).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Io`] when writing to the sink fails.
     fn blocks(&mut self) -> Result<(), PdfError> {
         let last = self.rows.len().saturating_sub(self.stride);
         let step = self.channels.saturating_mul(8);
@@ -161,6 +165,10 @@ impl<'sink> Baseline<'sink> {
 
     /// Writes to `sink` the segments before the scan of `width` by `height` pixels of 1, 3 or 4
     /// `samples`, grey, RGB or CMYK, at `quality` and `density` pixels per inch where given (B.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] over 65,535 pixels wide or high or if a row's length overflows, [`ErrorCode::BudgetExceeded`] when memory runs out.
     pub(crate) fn new(
         sink: Out<'sink>,
         (width, height): (u32, u32),

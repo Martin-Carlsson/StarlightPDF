@@ -30,6 +30,10 @@ pub(super) struct Png<'sink> {
 
 impl<'sink> Png<'sink> {
     /// Writes the IDAT chunk gathered and starts the next.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Io`](crate::ErrorCode::Io) when writing to the sink fails.
     fn idat(&mut self) -> Result<(), PdfError> {
         let length = self.out.len().saturating_sub(IDAT.len());
         if let Some(stored) = self.out.first_chunk_mut::<4>() {
@@ -44,6 +48,10 @@ impl<'sink> Png<'sink> {
     }
 
     /// Writes the signature and IHDR.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if a row's length overflows, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Io`](crate::ErrorCode::Io) when writing to the sink fails.
     pub(super) fn new(sink: &'sink Sink, settings: Settings) -> Result<Self, PdfError> {
         let previous = buffer(settings.width, channels(settings.gray))?;
         let colour = if settings.gray { 0 } else { 2 };
