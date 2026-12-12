@@ -13,6 +13,52 @@ use crate::render::image::{Coding, Header, Role, channels, fitted, flagged};
 use crate::render::interpret::Run;
 use crate::render::job::Job;
 
+/// An image's rows, as unfiltered data holds them.
+pub(crate) struct Rows<'data> {
+    /// Where they come from.
+    cursor: Cursor<'data>,
+    /// Bytes per row.
+    stride: usize,
+    /// Its colours are YCC, which become RGB: samples per pixel, and the channel that is no colour.
+    ycc: Option<(usize, Option<usize>)>,
+}
+
+impl Rows<'_> {
+    /// Reads row `index` into `out`, of its bytes per row, 0 past its data; rows come in order.
+    /// The pixels its data holds whole.
+    pub(crate) fn row(
+        &mut self,
+        job: &Job<'_>,
+        index: u32,
+        out: &mut Vec<u8>,
+    ) -> Result<u32, PdfError> {
+        self.cursor.seek(job, index)?;
+        let got = self.cursor.row();
+        let present = self.cursor.layout().present(got.len());
+        out.clear();
+        out.extend_from_slice(got.get(..self.stride).unwrap_or(got));
+        out.resize(self.stride, 0);
+        let Some((count, alpha)) = self.ycc else {
+            return Ok(present);
+        };
+        let skipped = alpha.unwrap_or(usize::MAX);
+        let at = |place: usize| place.saturating_add(usize::from(place >= skipped));
+        for pixel in out.chunks_exact_mut(count.max(1)) {
+            let mut raw = [0_u16; 3];
+            for (place, slot) in raw.iter_mut().enumerate() {
+                *slot = u16::from(pixel.get(at(place)).copied().unwrap_or(0));
+            }
+            samples::full_colour(&mut raw);
+            for (place, value) in raw.into_iter().enumerate() {
+                if let Some(slot) = pixel.get_mut(at(place)) {
+                    *slot = u8::try_from(value).unwrap_or(u8::MAX);
+                }
+            }
+        }
+        Ok(present)
+    }
+}
+
 /// An image's samples as unfiltered data holds them, read row by row (7.4, 8.9.5).
 pub(crate) struct Unpacked<'data> {
     /// The channel of JPX data that is no colour (7.4.9).
@@ -39,16 +85,6 @@ pub(crate) struct Unpacked<'data> {
     pub rows: Rows<'data>,
     /// Bytes per row.
     pub stride: usize,
-}
-
-/// An image's rows, as unfiltered data holds them.
-pub(crate) struct Rows<'data> {
-    /// Where they come from.
-    cursor: Cursor<'data>,
-    /// Bytes per row.
-    stride: usize,
-    /// Its colours are YCC, which become RGB: samples per pixel, and the channel that is no colour.
-    ycc: Option<(usize, Option<usize>)>,
 }
 
 impl Unpacked<'_> {
@@ -94,42 +130,6 @@ impl Unpacked<'_> {
             self.rows.ycc = Some((count, alpha));
         }
         Ok(())
-    }
-}
-
-impl Rows<'_> {
-    /// Reads row `index` into `out`, of its bytes per row, 0 past its data; rows come in order.
-    /// The pixels its data holds whole.
-    pub(crate) fn row(
-        &mut self,
-        job: &Job<'_>,
-        index: u32,
-        out: &mut Vec<u8>,
-    ) -> Result<u32, PdfError> {
-        self.cursor.seek(job, index)?;
-        let got = self.cursor.row();
-        let present = self.cursor.layout().present(got.len());
-        out.clear();
-        out.extend_from_slice(got.get(..self.stride).unwrap_or(got));
-        out.resize(self.stride, 0);
-        let Some((count, alpha)) = self.ycc else {
-            return Ok(present);
-        };
-        let skipped = alpha.unwrap_or(usize::MAX);
-        let at = |place: usize| place.saturating_add(usize::from(place >= skipped));
-        for pixel in out.chunks_exact_mut(count.max(1)) {
-            let mut raw = [0_u16; 3];
-            for (place, slot) in raw.iter_mut().enumerate() {
-                *slot = u16::from(pixel.get(at(place)).copied().unwrap_or(0));
-            }
-            samples::full_colour(&mut raw);
-            for (place, value) in raw.into_iter().enumerate() {
-                if let Some(slot) = pixel.get_mut(at(place)) {
-                    *slot = u8::try_from(value).unwrap_or(u8::MAX);
-                }
-            }
-        }
-        Ok(present)
     }
 }
 

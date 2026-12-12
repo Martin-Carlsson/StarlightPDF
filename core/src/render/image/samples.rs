@@ -71,47 +71,6 @@ struct Colours {
     values: Vec<Fixed>,
 }
 
-/// The map from samples to values (8.9.5.2).
-pub(super) struct Decode {
-    /// The largest sample.
-    most: u16,
-    /// What 0 and the largest go to, per component.
-    ranges: Vec<[Fixed; 2]>,
-    /// Every value, a component after the other; empty past 8 bits.
-    table: Vec<Fixed>,
-    /// The values of a component in the table.
-    width: usize,
-}
-
-/// How samples lie in rows (8.9.3).
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub(super) struct Layout {
-    /// Bits per sample.
-    pub bits: u32,
-    /// Columns.
-    pub columns: u32,
-    /// Samples per pixel.
-    pub components: usize,
-    /// Rows.
-    pub height: u32,
-    /// Bytes per row.
-    pub stride: usize,
-}
-
-/// What the rows of one image mean.
-pub(super) struct Samples {
-    /// The colours; none for a mask. Boxed, as the stack is small on WebAssembly.
-    colours: Option<Box<Colours>>,
-    /// The map to values.
-    decode: Decode,
-    /// The layout.
-    layout: Layout,
-    /// The texels of each sample value, unveiled, as they are met; empty: not yet kept.
-    memo: Vec<Option<Cell>>,
-    /// A mask's values are opacity, not the share painted less.
-    soft: bool,
-}
-
 impl Colours {
     /// The texel at `column` of `row` under `veil`.
     fn cell(
@@ -196,6 +155,18 @@ impl Colours {
     }
 }
 
+/// The map from samples to values (8.9.5.2).
+pub(super) struct Decode {
+    /// The largest sample.
+    most: u16,
+    /// What 0 and the largest go to, per component.
+    ranges: Vec<[Fixed; 2]>,
+    /// Every value, a component after the other; empty past 8 bits.
+    table: Vec<Fixed>,
+    /// The values of a component in the table.
+    width: usize,
+}
+
 impl Decode {
     /// The low end of each component.
     pub(super) fn lows(&self) -> Vec<Fixed> {
@@ -235,6 +206,21 @@ impl Decode {
         let range = self.ranges.get(component).copied().unwrap_or_default();
         between(range, sample, self.most)
     }
+}
+
+/// How samples lie in rows (8.9.3).
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) struct Layout {
+    /// Bits per sample.
+    pub bits: u32,
+    /// Columns.
+    pub columns: u32,
+    /// Samples per pixel.
+    pub components: usize,
+    /// Rows.
+    pub height: u32,
+    /// Bytes per row.
+    pub stride: usize,
 }
 
 impl Layout {
@@ -297,6 +283,20 @@ impl Layout {
             .unwrap_or(u64::MAX)
             .saturating_mul(u64::from(self.height))
     }
+}
+
+/// What the rows of one image mean.
+pub(super) struct Samples {
+    /// The colours; none for a mask. Boxed, as the stack is small on WebAssembly.
+    colours: Option<Box<Colours>>,
+    /// The map to values.
+    decode: Decode,
+    /// The layout.
+    layout: Layout,
+    /// The texels of each sample value, unveiled, as they are met; empty: not yet kept.
+    memo: Vec<Option<Cell>>,
+    /// A mask's values are opacity, not the share painted less.
+    soft: bool,
 }
 
 impl Samples {

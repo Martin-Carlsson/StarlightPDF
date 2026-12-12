@@ -30,11 +30,11 @@ use cursor::{Cursor, Cursors, Decoded, Decodings, Key, Reach, Source};
 use sampler::{Placed, Texels, Walks, Written};
 use samples::{Cell, Colouring, Decode, Layout, Samples, WHOLE};
 
-/// What the predictors before a JPEG may hold, in windows: each of its scans has its own.
-const SCAN_ROWS: u64 = 1;
-
 /// Work of a pixel of an image.
 const PIXEL_WORK: u64 = 3;
+
+/// What the predictors before a JPEG may hold, in windows: each of its scans has its own.
+const SCAN_ROWS: u64 = 1;
 
 /// Work of a stage of decoding opened.
 const STAGE_WORK: u64 = 4096;
@@ -42,17 +42,17 @@ const STAGE_WORK: u64 = 4096;
 /// What the predictors of one image may hold, in windows: two of the widest rows, and half again.
 const STREAM_ROWS: u64 = 192;
 
-/// The bytes of a window.
-const WINDOW: u64 = 0x1_0000;
-
 /// The message for an image that cannot be drawn.
 const UNUSABLE: &str = "an image cannot be drawn";
+
+/// The message for a mask that cannot be used.
+const UNUSABLE_MASK: &str = "an image's mask cannot be used";
 
 /// Work of joining a texel and its mask's, to average.
 const VEIL_WORK: u64 = 2;
 
-/// The message for a mask that cannot be used.
-const UNUSABLE_MASK: &str = "an image's mask cannot be used";
+/// The bytes of a window.
+const WINDOW: u64 = 0x1_0000;
 
 /// How the data of an image is coded.
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -98,146 +98,6 @@ struct Header {
     /// JPX data is decoded whole: it holds indices, whose means would be other colours, or is
     /// taken texel by texel with a mask or keyed by its samples (8.9.6.4).
     whole: bool,
-}
-
-/// The decoders kept open and the images held.
-#[derive(Default)]
-pub(crate) struct Images<'doc> {
-    /// The decoders.
-    cursors: Cursors<'doc>,
-    /// The images.
-    decoded: Decodings,
-}
-
-/// The masks beside an image.
-struct Masks<'data> {
-    /// `SMaskInData`.
-    inside: i64,
-    /// The colour key.
-    key: Vec<[i64; 2]>,
-    /// The `Matte` of the soft one.
-    matte: Vec<Fixed>,
-    /// The mask image.
-    part: Option<Part<'data>>,
-    /// That image is `SMask`.
-    soft: bool,
-}
-
-/// One image to sample: an image or the mask of one.
-struct Part<'data> {
-    /// What the rows mean.
-    samples: Samples,
-    /// Where they come from.
-    source: Source<'data>,
-}
-
-/// An image's colour and opacity as paint.
-struct Picture {
-    /// The pixels.
-    pixels: Plane<[u8; 4]>,
-}
-
-/// An image on the band's pixels.
-struct Raster {
-    /// The shape.
-    cover: Plane<u8>,
-    /// Its soft mask outranks the soft mask of the state (11.6.5.3).
-    masked: bool,
-    /// The colour and the opacity; none for a stencil.
-    pixels: Option<Plane<[u8; 4]>>,
-}
-
-/// What an image is.
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum Role {
-    /// Colour.
-    Colour,
-    /// An image mask, which paints where its value is 0 (8.9.6.2).
-    Cutout,
-    /// A soft-mask image.
-    Soft,
-}
-
-/// An image's parts opened to be read.
-struct Scanned<'data> {
-    /// The image.
-    main: (Cursor<'data>, Samples),
-    /// The mask of its size, read beside it.
-    veil: Option<(Cursor<'data>, Samples)>,
-}
-
-/// An image's place in this band.
-struct View {
-    /// Alpha is shape.
-    alpha_is_shape: bool,
-    /// The pixels.
-    area: Area,
-    /// The map.
-    placed: Placed,
-}
-
-impl Paint for Picture {
-    fn row(
-        &mut self,
-        _job: &Job<'_>,
-        row: i32,
-        left: i32,
-        out: &mut [Sample],
-    ) -> Result<(), PdfError> {
-        let from = usize::try_from(left.saturating_sub(self.pixels.area.left));
-        let values = from
-            .ok()
-            .and_then(|start| self.pixels.row(row).get(start..))
-            .unwrap_or_default();
-        for (sample, value) in out.iter_mut().zip(values) {
-            let [red, green, blue, opacity] =
-                value.map(|part| u16::from(part).wrapping_mul(0x0101));
-            *sample = Sample {
-                color: [red, green, blue],
-                opacity,
-                shape: u16::MAX,
-            };
-        }
-        Ok(())
-    }
-}
-
-impl Texels for Scanned<'_> {
-    fn bits(
-        &mut self,
-        job: &Job<'_>,
-        span: (u32, u32),
-    ) -> Result<Option<[(Cell, u64); 2]>, PdfError> {
-        if self.veil.is_some() {
-            return Ok(None);
-        }
-        self.main.1.bits(job, self.main.0.row(), span)
-    }
-
-    fn cell(&mut self, job: &Job<'_>, column: u32) -> Result<Option<Cell>, PdfError> {
-        let Some(veil) = self.veil.as_mut() else {
-            return self.main.1.unveiled(job, (self.main.0.row(), column));
-        };
-        let found = veil.1.unveiled(job, (veil.0.row(), column))?;
-        let under = found.unwrap_or(Cell { shape: 0, ..WHOLE });
-        self.main.1.cell(job, (self.main.0.row(), column), under)
-    }
-
-    fn read(&mut self, job: &Job<'_>, row: u32) -> Result<(), PdfError> {
-        if let Some(veil) = self.veil.as_mut() {
-            veil.0.seek(job, row)?;
-        }
-        self.main.0.seek(job, row)
-    }
-
-    fn work(&self) -> u64 {
-        // A veiled texel is read twice, then joined.
-        let veiled = self
-            .veil
-            .as_ref()
-            .map_or(0, |veil| veil.1.work().saturating_add(VEIL_WORK));
-        self.main.1.work().saturating_add(veiled)
-    }
 }
 
 impl Header {
@@ -469,12 +329,85 @@ impl Header {
     }
 }
 
+/// The decoders kept open and the images held.
+#[derive(Default)]
+pub(crate) struct Images<'doc> {
+    /// The decoders.
+    cursors: Cursors<'doc>,
+    /// The images.
+    decoded: Decodings,
+}
+
+/// The masks beside an image.
+struct Masks<'data> {
+    /// `SMaskInData`.
+    inside: i64,
+    /// The colour key.
+    key: Vec<[i64; 2]>,
+    /// The `Matte` of the soft one.
+    matte: Vec<Fixed>,
+    /// The mask image.
+    part: Option<Part<'data>>,
+    /// That image is `SMask`.
+    soft: bool,
+}
+
+/// One image to sample: an image or the mask of one.
+struct Part<'data> {
+    /// What the rows mean.
+    samples: Samples,
+    /// Where they come from.
+    source: Source<'data>,
+}
+
 impl Part<'_> {
     /// Its columns and rows.
     const fn size(&self) -> [u32; 2] {
         let layout = self.samples.layout();
         [layout.columns, layout.height]
     }
+}
+
+/// An image's colour and opacity as paint.
+struct Picture {
+    /// The pixels.
+    pixels: Plane<[u8; 4]>,
+}
+
+impl Paint for Picture {
+    fn row(
+        &mut self,
+        _job: &Job<'_>,
+        row: i32,
+        left: i32,
+        out: &mut [Sample],
+    ) -> Result<(), PdfError> {
+        let from = usize::try_from(left.saturating_sub(self.pixels.area.left));
+        let values = from
+            .ok()
+            .and_then(|start| self.pixels.row(row).get(start..))
+            .unwrap_or_default();
+        for (sample, value) in out.iter_mut().zip(values) {
+            let [red, green, blue, opacity] =
+                value.map(|part| u16::from(part).wrapping_mul(0x0101));
+            *sample = Sample {
+                color: [red, green, blue],
+                opacity,
+                shape: u16::MAX,
+            };
+        }
+        Ok(())
+    }
+}
+
+/// An image on the band's pixels.
+struct Raster {
+    /// The shape.
+    cover: Plane<u8>,
+    /// Its soft mask outranks the soft mask of the state (11.6.5.3).
+    masked: bool,
+    /// The colour and the opacity; none for a stencil.
+    pixels: Option<Plane<[u8; 4]>>,
 }
 
 impl Raster {
@@ -494,6 +427,73 @@ impl Raster {
         run.surface
             .draw(run.job, shape, &mut Picture { pixels }, &how)
     }
+}
+
+/// What an image is.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Role {
+    /// Colour.
+    Colour,
+    /// An image mask, which paints where its value is 0 (8.9.6.2).
+    Cutout,
+    /// A soft-mask image.
+    Soft,
+}
+
+/// An image's parts opened to be read.
+struct Scanned<'data> {
+    /// The image.
+    main: (Cursor<'data>, Samples),
+    /// The mask of its size, read beside it.
+    veil: Option<(Cursor<'data>, Samples)>,
+}
+
+impl Texels for Scanned<'_> {
+    fn bits(
+        &mut self,
+        job: &Job<'_>,
+        span: (u32, u32),
+    ) -> Result<Option<[(Cell, u64); 2]>, PdfError> {
+        if self.veil.is_some() {
+            return Ok(None);
+        }
+        self.main.1.bits(job, self.main.0.row(), span)
+    }
+
+    fn cell(&mut self, job: &Job<'_>, column: u32) -> Result<Option<Cell>, PdfError> {
+        let Some(veil) = self.veil.as_mut() else {
+            return self.main.1.unveiled(job, (self.main.0.row(), column));
+        };
+        let found = veil.1.unveiled(job, (veil.0.row(), column))?;
+        let under = found.unwrap_or(Cell { shape: 0, ..WHOLE });
+        self.main.1.cell(job, (self.main.0.row(), column), under)
+    }
+
+    fn read(&mut self, job: &Job<'_>, row: u32) -> Result<(), PdfError> {
+        if let Some(veil) = self.veil.as_mut() {
+            veil.0.seek(job, row)?;
+        }
+        self.main.0.seek(job, row)
+    }
+
+    fn work(&self) -> u64 {
+        // A veiled texel is read twice, then joined.
+        let veiled = self
+            .veil
+            .as_ref()
+            .map_or(0, |veil| veil.1.work().saturating_add(VEIL_WORK));
+        self.main.1.work().saturating_add(veiled)
+    }
+}
+
+/// An image's place in this band.
+struct View {
+    /// Alpha is shape.
+    alpha_is_shape: bool,
+    /// The pixels.
+    area: Area,
+    /// The map.
+    placed: Placed,
 }
 
 impl View {
@@ -607,20 +607,6 @@ fn coloured(
     }))
 }
 
-/// The map `Decode` of `owner` gives, else `usual`; JPX data ignores it but as a mask (7.4.9).
-fn decoding(
-    job: &Job<'_>,
-    owner: &Object,
-    header: &Header,
-    bits: u32,
-    usual: Vec<[Fixed; 2]>,
-) -> Result<Decode, PdfError> {
-    if header.coding == Coding::Jpx && header.role != Role::Cutout {
-        return Decode::new(bits, usual);
-    }
-    Decode::new(bits, decode_pairs(job, owner, usual)?)
-}
-
 /// What `Decode` of `owner` maps each component to, else `usual`, one pair a component: of
 /// fewer pairs, none counts (8.9.5.2).
 pub(crate) fn decode_pairs(
@@ -641,6 +627,20 @@ pub(crate) fn decode_pairs(
         job.warn("8.9.5.2", "an image's Decode is not of its components")?;
     }
     Ok(pairs.get(..count).map_or(usual, <[[Fixed; 2]]>::to_vec))
+}
+
+/// The map `Decode` of `owner` gives, else `usual`; JPX data ignores it but as a mask (7.4.9).
+fn decoding(
+    job: &Job<'_>,
+    owner: &Object,
+    header: &Header,
+    bits: u32,
+    usual: Vec<[Fixed; 2]>,
+) -> Result<Decode, PdfError> {
+    if header.coding == Coding::Jpx && header.role != Role::Cutout {
+        return Decode::new(bits, usual);
+    }
+    Decode::new(bits, decode_pairs(job, owner, usual)?)
 }
 
 /// The bits per sample of `owner`, which are its own.
@@ -686,17 +686,20 @@ pub(crate) fn draw_inline(
         .map_or(Ok(()), |raster| raster.paint(run))
 }
 
-/// Inline data, read once in parts, counted while alive; each band reads it again, as it reads its
-/// content again.
-fn inline_data(job: &Job<'_>, data: &mut dyn Pull) -> Result<Rc<Chunks>, PdfError> {
-    let chunks = Rc::new(data::chunked(job, data, codec::readable(job))?);
-    job.lend(&chunks, chunks.bytes())?;
-    Ok(chunks)
+/// The space `given` an image's dictionary names where it has its data's `colours`, which they
+/// are drawn in; none: they are drawn in their own (7.4.9, 8.9.5).
+pub(crate) fn fitted(given: Option<&Rc<Space>>, colours: usize) -> Option<&Rc<Space>> {
+    given.filter(|space| space.components() == colours)
 }
 
 /// Whether the key `key` of `owner` is true.
 fn flagged(job: &Job<'_>, owner: &Object, key: &[u8]) -> Result<bool, PdfError> {
     data::entry(job, owner, key).map(|found| matches!(*found.value(), Object::Boolean(true)))
+}
+
+/// A side or count `value`, floored; none for one that is no number or below 0 (8.9.5).
+pub(crate) fn floored(value: &Object) -> Option<u32> {
+    u32::try_from(Fixed::from_object(value)?.floor()).ok()
 }
 
 /// An inline image on the band's pixels (8.9.7); it keeps no decoder.
@@ -782,6 +785,14 @@ where
     rastered(job, view, drawn, None).map(Some)
 }
 
+/// Inline data, read once in parts, counted while alive; each band reads it again, as it reads its
+/// content again.
+fn inline_data(job: &Job<'_>, data: &mut dyn Pull) -> Result<Rc<Chunks>, PdfError> {
+    let chunks = Rc::new(data::chunked(job, data, codec::readable(job))?);
+    job.lend(&chunks, chunks.bytes())?;
+    Ok(chunks)
+}
+
 /// The rendering intent `value` names, else `current` (8.6.5.8).
 pub(crate) fn intended(value: &Object, current: Intent) -> Intent {
     data::name(value).map_or(current, state::intent)
@@ -861,12 +872,6 @@ fn masking<'doc>(
         found.part = job.tolerate(read, "8.9.6.3", UNUSABLE_MASK)?.flatten();
     }
     Ok(found)
-}
-
-/// The space `given` an image's dictionary names where it has its data's `colours`, which they
-/// are drawn in; none: they are drawn in their own (7.4.9, 8.9.5).
-pub(crate) fn fitted(given: Option<&Rc<Space>>, colours: usize) -> Option<&Rc<Space>> {
-    given.filter(|space| space.components() == colours)
 }
 
 /// Whether a soft mask's `Matte` of `values` counts for an image of `components`, the mask
@@ -1080,11 +1085,6 @@ fn shared(
 /// The side `key` of `owner`.
 fn side(job: &Job<'_>, owner: &Object, key: &[u8]) -> Result<u32, PdfError> {
     floored(data::entry(job, owner, key)?.value()).ok_or_else(|| job.objects.malformed())
-}
-
-/// A side or count `value`, floored; none for one that is no number or below 0 (8.9.5).
-pub(crate) fn floored(value: &Object) -> Option<u32> {
-    u32::try_from(Fixed::from_object(value)?.floor()).ok()
 }
 
 /// The windows the stages that decode `owner`'s data hold, at least one; their predictors' rows
