@@ -426,6 +426,8 @@ def mesh_curved() -> bytes:
     mark at 80, 80, 40, 40: its implied inner points reach there (8.7.4.5.7).
     """
     # Points 0 to 11 in the stream's order: corners 0, 3, 6, 9; the rest pull right.
+    # The mark's left edge.
+    mark_left = 80
     edge = [
         (20, 60), (70, 87), (70, 113), (20, 140), (70, 140), (70, 140),
         (40, 140), (70, 113), (70, 87), (40, 60), (70, 60), (70, 60),
@@ -442,7 +444,7 @@ def mesh_curved() -> bytes:
         - Fraction(sum(edge[i][axis] for i in (0, 3, 6, 9)), 4)
         for axis in (0, 1)
     ]
-    if max(x for x, _ in edge) >= 80 or centre != [90, 100]:
+    if max(x for x, _ in edge) >= mark_left or centre != [90, 100]:
         raise ValueError(centre)
     out = bytearray(b"\0")
     for x, y in edge:
@@ -1339,9 +1341,10 @@ FILES: dict[str, list[str | bytes]] = {
             mesh_far(),
         ),
     ],
-    # Page 1 selects a pattern, which a form of another space fills; on page 2 a form
-    # paints by sh; on page 3 a form selects a pattern. Each mesh holds a triangle a mark
-    # meets in one space only: OUTONE in the form's, UNDTWO and UNDTRI in its own.
+    # Page 1 selects a pattern, which a form of another space fills; on page 2 a
+    # form paints by sh; on page 3 a form selects a pattern. Each mesh holds a
+    # triangle a mark meets in one space only: OUTONE in the form's, UNDTWO and
+    # UNDTRI in its own.
     "redact/mesh-forms.pdf": [
         CATALOG,
         f"<< /Type /Pages /Kids [{refs([3, 4, 12])}] /Count 3 >>",
@@ -1354,7 +1357,8 @@ FILES: dict[str, list[str | bytes]] = {
         content(b"/G Do"),
         stream(
             mesh_start(4),
-            mesh_free() + mesh_triangle([(130, 130), (170, 130), (150, 170)], b"UNDTWO"),
+            mesh_free()
+            + mesh_triangle([(130, 130), (170, 130), (150, 170)], b"UNDTWO"),
         ),
         stream(
             mesh_start(4),

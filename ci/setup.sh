@@ -126,10 +126,10 @@ for area; do
   esac
   case ${area} in
     advisories | dependency-licenses | tool-dependencies)
-      fetch cargo-deny@0.20.2 \
-        'EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f' \
-        'EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny-0.20.2-aarch64-apple-darwin.tar.gz fe67d82a10d8597a3549364cb733a3f9cc1bfff9031b7ae46384a9f2a72090c3' \
-        'EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny-0.20.2-x86_64-pc-windows-msvc.tar.gz 975a22143262fd27476d19ee00c7af67978426e40e1dee94eed6bbade1cf87dc'
+      fetch cargo-deny@0.22.3 \
+        'EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c' \
+        'EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-aarch64-apple-darwin.tar.gz be9bf38764d7b87998a27cd1897e507161bd6ac18fca12609cb292b6853ba4c9' \
+        'EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-pc-windows-msvc.tar.gz 244ce1116e926a0c16dec32fffcaac92f6580c14768c8609c3be6861291d724c'
       # The advisory database, refreshed.
       case ${area} in
         advisories) cargo deny --locked fetch db ;;

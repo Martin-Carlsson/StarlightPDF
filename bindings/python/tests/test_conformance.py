@@ -2539,7 +2539,9 @@ def redact(kind: str, args: list[str], expected: str) -> str:
     except starlightpdf.PdfError as error:
         kept = snapshot(document, given) == before and survey(document)[0] == listed
         return error.code if kept else f"{error.code} changed"
-    saved = twice(document, {key: given[key] for key in ("cipher", "mode") if key in given})
+    saved = twice(
+        document, {key: given[key] for key in ("cipher", "mode") if key in given}
+    )
     kept_secret(saved)
     page_marks = areas[index] if index < len(areas) else []
     applied = Applied(reopen(saved, given), saved, page_marks, shown)

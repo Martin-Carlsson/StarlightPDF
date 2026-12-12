@@ -1,7 +1,8 @@
 """Runs `sh ci/check/tool-dependencies.sh` on a copy of its files.
 
-A `cargo` stub logs each `cargo deny` run and fails one whose manifest path
-holds `FAIL`; each crate ci/setup.sh installs is set up as a crate archive.
+A `cargo` stub logs each `cargo deny` run and the config it is given, and fails
+one whose manifest path holds `FAIL`; each crate ci/setup.sh installs is set up
+as a crate archive.
 """
 
 import io
@@ -18,7 +19,15 @@ from collections.abc import Callable
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CARGO = """#!/bin/sh
 echo "$*" >>"${LOG}"
-case "$*" in
+all="$*"
+while [ "$#" -gt 1 ]; do
+  if [ "$1" = --config ]; then
+    cat "$2" >>"${LOG}.config"
+    echo '%%' >>"${LOG}.config"
+  fi
+  shift
+done
+case "${all}" in
   *"${FAIL-none}"*) exit 1 ;;
   *) exit 0 ;;
 esac
@@ -53,11 +62,21 @@ def setup(root: pathlib.Path) -> None:
         (root / "target" / "tools" / top / "Cargo.lock").write_bytes(packaged)
 
 
-def run(mutate: Callable[[pathlib.Path], object] | None = None) -> tuple[int, str]:
-    """Return the exit code and cargo log of the check on a copy changed by `mutate`."""
+def run(
+    mutate: Callable[[pathlib.Path], object] | None = None,
+) -> tuple[int, str, list[str]]:
+    """Return the exit code, cargo log and configs of the check on a changed copy.
+
+    `mutate` changes the copy.
+    """
     with tempfile.TemporaryDirectory() as tmp:
         root = pathlib.Path(tmp) / "repo"
-        for name in ("ci/check/tool-dependencies.sh", "ci/lib.sh", "ci/setup.sh"):
+        for name in (
+            "ci/check/tool-dependencies.sh",
+            "ci/lib.sh",
+            "ci/setup.sh",
+            "deny.toml",
+        ):
             (root / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / name, root / name)
         shutil.copytree(ROOT / "ci" / "tools", root / "ci" / "tools")
@@ -70,6 +89,8 @@ def run(mutate: Callable[[pathlib.Path], object] | None = None) -> tuple[int, st
             (stubs / stub).chmod(0o755)
         log = pathlib.Path(tmp) / "log"
         log.touch()
+        configs = pathlib.Path(f"{log}.config")
+        configs.touch()
         env = {
             **os.environ,
             "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}",
@@ -95,7 +116,7 @@ def run(mutate: Callable[[pathlib.Path], object] | None = None) -> tuple[int, st
             ):
                 msg = f"{how} {name}: checked another lockfile than ci/tools'"
                 raise AssertionError(msg)
-        return code, log.read_text()
+        return code, log.read_text(), configs.read_text().split("%%\n")[:-1]
 
 
 def edit(path: pathlib.Path, text: str) -> None:
@@ -108,18 +129,31 @@ class ToolDependencies(unittest.TestCase):
     """Each tool crate's lockfile is checked; each mistake fails."""
 
     def test_checks_each_lockfile(self) -> None:
-        """cargo-deny checks each tool's lockfile for licenses and advisories."""
-        code, log = run()
+        """cargo-deny checks each tool's lockfile against deny.toml and its exceptions.
+
+        A release archive's tree may keep what an update would fix.
+        """
+        code, log, configs = run()
         self.assertEqual(code, 0)
         runs = log.splitlines()
         self.assertEqual(len(runs), len(CRATES))
-        for (_, name, version), line in zip(CRATES, runs, strict=True):
+        policy = (ROOT / "deny.toml").read_text()
+        for (how, name, version), line, config in zip(
+            CRATES, runs, configs, strict=True
+        ):
             with self.subTest(name):
                 self.assertIn(
                     f"--manifest-path target/tools/{name}-{version}/Cargo.toml", line
                 )
-                self.assertIn("--config deny.toml", line)
                 self.assertTrue(line.endswith(" check -D warnings licenses advisories"))
+                exceptions = ROOT / "ci" / "tools" / name / "exceptions.toml"
+                own = exceptions.read_text() if exceptions.exists() else ""
+                base = policy
+                if how == "fetch":
+                    base = policy.replace(
+                        "[advisories]\n", '[advisories]\npatched = "allow"\n', 1
+                    )
+                self.assertEqual(config, base + own)
 
     def test_each_mistake_fails(self) -> None:
         """Each mistake fails."""
@@ -133,10 +167,54 @@ class ToolDependencies(unittest.TestCase):
             ),
             "crate not set up": lambda r: shutil.rmtree(r / "target" / "tools"),
             "cargo deny fails": lambda r: (r / "FAIL").write_text(f"/{BUILT}-"),
+            "stray file": lambda r: (r / "ci" / "tools" / BUILT / "deny.toml").touch(),
+            "ignore without a reason": lambda r: edit(
+                r / "ci" / "tools" / BUILT / "exceptions.toml",
+                '[[advisories.ignore]]\nid = "RUSTSEC-2020-0001"\n',
+            ),
+            "ignore of nothing": lambda r: edit(
+                r / "ci" / "tools" / BUILT / "exceptions.toml",
+                '[[advisories.ignore]]\nreason = "Why."\n',
+            ),
+            "exception without why": lambda r: edit(
+                r / "ci" / "tools" / BUILT / "exceptions.toml",
+                '[[licenses.exceptions]]\ncrate = "a@1.0.0"\nallow = ["MPL-2.0"]\n',
+            ),
+            "exception of two licenses": lambda r: edit(
+                r / "ci" / "tools" / BUILT / "exceptions.toml",
+                '# Why.\n[[licenses.exceptions]]\ncrate = "a@1.0.0"\n'
+                'allow = ["MPL-2.0", "GPL-3.0"]\n',
+            ),
+            "exception of every version": lambda r: edit(
+                r / "ci" / "tools" / BUILT / "exceptions.toml",
+                '# Why.\n[[licenses.exceptions]]\ncrate = "a"\nallow = ["MPL-2.0"]\n',
+            ),
+            "a setting": lambda r: edit(
+                r / "ci" / "tools" / BUILT / "exceptions.toml",
+                '[[advisories.ignore]]\nid = "RUSTSEC-2020-0001"\nreason = "Why."\n'
+                'yanked = "allow"\n',
+            ),
+            "a table": lambda r: edit(
+                r / "ci" / "tools" / BUILT / "exceptions.toml",
+                '[licenses]\nallow = ["GPL-3.0"]\n',
+            ),
         }
         for name, mutate in cases.items():
             with self.subTest(name):
                 self.assertNotEqual(run(mutate)[0], 0)
+
+    def test_reasoned_exceptions_pass(self) -> None:
+        """An ignore with its reason and a license exception after its why pass."""
+        code = run(
+            lambda r: edit(
+                r / "ci" / "tools" / BUILT / "exceptions.toml",
+                '[[advisories.ignore]]\nid = "RUSTSEC-2020-0001"\nreason = "Why."\n\n'
+                '[[advisories.ignore]]\ncrate = "a@1.0.0"\nreason = "Why."\n\n'
+                '# Why.\n[[licenses.exceptions]]\ncrate = "a@1.0.0"\n'
+                'allow = ["MPL-2.0"]\n',
+            )
+        )[0]
+        self.assertEqual(code, 0)
 
 
 if __name__ == "__main__":

@@ -279,6 +279,50 @@ def build_wheel(
     return name
 
 
+def _sources() -> list[str]:
+    """Return the files of SOURCES, from ROOT, through no link.
+
+    In a git checkout, those it tracks; else, as in an unpacked sdist, all.
+    """
+    try:
+        git = subprocess.run(  # noqa: S603 arguments are literals
+            ["git", "-C", ROOT, "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        checkout = git.returncode == 0 and Path(git.stdout.strip()).resolve() == ROOT
+    except FileNotFoundError:
+        checkout = False
+    if checkout:
+        listed = subprocess.run(  # noqa: S603 arguments are literals
+            ["git", "-C", ROOT, "ls-files", "-z", "--", *SOURCES],
+            capture_output=True,
+            check=True,
+        ).stdout.decode()
+        found = [path for path in listed.split("\0") if path]
+    else:
+        found = []
+        for source in SOURCES:
+            if (ROOT / source).is_file():
+                found.append(source)
+            for top, dirs, names in os.walk(ROOT / source):
+                dirs[:] = [d for d in dirs if d != "__pycache__"]
+                found.extend(
+                    (Path(top) / n).relative_to(ROOT).as_posix() for n in names
+                )
+    return sorted(path for path in found if _plain(path))
+
+
+def _plain(path: str) -> bool:
+    """Whether `path`, from ROOT, is a file reached through no link."""
+    parts = Path(path).parts
+    linked = any(
+        ROOT.joinpath(*parts[:i]).is_symlink() for i in range(1, len(parts) + 1)
+    )
+    return not linked and (ROOT / path).is_file()
+
+
 def build_sdist(
     sdist_directory: str,
     config_settings: dict[str, str | list[str]] | None = None,
@@ -300,11 +344,8 @@ def build_sdist(
             backend, f'backend-path = ["{here}"]'
         ).encode(),
     }
-    for source in SOURCES:
-        top = ROOT / source
-        for file in sorted(top.rglob("*")) if top.is_dir() else [top]:
-            if file.is_file() and "__pycache__" not in file.parts:
-                files[file.relative_to(ROOT).as_posix()] = file.read_bytes()
+    for path in _sources():
+        files[path] = (ROOT / path).read_bytes()
     name = f"{base}.tar.gz"
     with tarfile.open(
         Path(sdist_directory) / name, "w:gz", format=tarfile.PAX_FORMAT
