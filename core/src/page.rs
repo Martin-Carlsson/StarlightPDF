@@ -91,6 +91,10 @@ pub struct Matrix {
     pub m22: f64,
 }
 
+/// Whether the store was rebuilt when a page lookup began, the page tree root's id where
+/// indirect, and where the lookup stopped in each `Kids` array.
+type Kept = (bool, Option<ObjectId>, Descent);
+
 /// The kids of a page tree node, read in order from a place.
 enum Kids<'store> {
     /// Those of the root node written in the catalog, and the index of the next.
@@ -957,8 +961,8 @@ pub(crate) fn find(
             Page::new(page, store, overlay)
         })
     } else {
-        find_stored(objects, (store, overlay), index).map(|(page, rebuilt, descent)| {
-            objects.keep_descent(rebuilt, descent);
+        find_stored(objects, (store, overlay), index).map(|(page, (rebuilt, root, descent))| {
+            objects.keep_descent(rebuilt, root, descent);
             page
         })
     };
@@ -1153,26 +1157,30 @@ fn kid_pages(
         .ok_or_else(|| objects.malformed())
 }
 
-/// [`find`] in the stored document's tree, whether the store was rebuilt when it began, and where
-/// it stopped in each `Kids` array; kids before where the last lookup kept stopped are not read
-/// again while the store is not rebuilt, as they give what they gave then (ISO 32000-2:2020, 7.7.3).
+/// [`find`] in the stored document's tree, and what it keeps; kids before where the last lookup
+/// kept stopped are not read again while the store is not rebuilt, as they give what they gave
+/// then (ISO 32000-2:2020, 7.7.3).
 fn find_stored(
     objects: Objects<'_>,
     (store, overlay): (&Arc<Store>, &Arc<Overlay>),
     index: u32,
-) -> Result<(Page, bool, Descent), PdfError> {
-    let catalog = objects.dictionary(objects.get(objects.trailer()?, b"Root")?)?;
-    let root = objects.get(catalog, b"Pages")?;
+) -> Result<(Page, Kept), PdfError> {
+    let (rebuilt, kept_root, last) = objects.descent();
+    // The root as the last lookup kept it: each would read the trailer and catalog again.
+    let (root, mut dictionary) = if let Some(&(node, ..)) = last.first() {
+        (kept_root, node)
+    } else {
+        let catalog = objects.dictionary(objects.get(objects.trailer()?, b"Root")?)?;
+        let root = objects.get(catalog, b"Pages")?;
+        (
+            root.as_ref().and_then(Value::reference),
+            objects.dictionary(root)?,
+        )
+    };
     // The nodes descended through, by id; the root, when direct, has none.
-    let mut path: Vec<ObjectId> = root
-        .as_ref()
-        .and_then(Value::reference)
-        .into_iter()
-        .collect();
-    let mut dictionary = objects.dictionary(root)?;
+    let mut path: Vec<ObjectId> = root.into_iter().collect();
     let mut depth: u32 = 0;
     let mut left = u64::from(index);
-    let (rebuilt, last) = objects.descent();
     let mut descent = Descent::new();
     loop {
         if depth >= objects.depth_limit() {
@@ -1241,7 +1249,7 @@ fn find_stored(
                 .ok_or_else(|| numbered(objects.malformed()))?
             } else if left == 0 {
                 descent.push((dictionary, kids, place, before));
-                return Ok((Page::new(kid, store, overlay), rebuilt, descent));
+                return Ok((Page::new(kid, store, overlay), (rebuilt, root, descent)));
             } else {
                 1
             };
