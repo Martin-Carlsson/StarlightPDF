@@ -9,8 +9,10 @@ use starlightpdf::limits::ResourcePolicy;
 use starlightpdf_memory::{allocated, policy};
 
 /// Most bytes opening the file, listing the annotations and reading each may allocate in all;
-/// measured 16,217,725 without a policy and 20,094,270 under [`DECODED`]. Decoding the stream
-/// again for each allocated over 400 MB without a policy and 7 GB under [`DECODED`].
+/// measured 16,217,725 without a policy and 20,094,270 under [`DECODED`].
+///
+/// Decoding the stream again for each allocated over 400 MB without a policy and 7 GB under
+/// [`DECODED`].
 const BOUND: usize = 32 << 20;
 
 /// A decoded limit under which the store keeps a quarter of it, too little to keep the object
@@ -26,6 +28,10 @@ const FILE: &str = concat!(
 
 /// Each annotation is read without decoding its object stream again from its start, also where
 /// too little of it is kept to keep it whole.
+///
+/// # Panics
+///
+/// If the policy fails, the count is not 5,000 or the bytes pass [`BOUND`].
 #[test]
 fn annotations_in_one_object_stream_decode_it_once() {
     let tight = policy(DECODED);

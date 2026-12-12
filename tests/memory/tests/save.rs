@@ -103,8 +103,10 @@ const COPIES: usize = 40;
 /// file under, the fuzz targets'.
 const CORPUS_LIMIT: u64 = 0x10_0000;
 
-/// Most bytes a Gray save of a corpus file under [`CORPUS_LIMIT`] may hold at once beyond what a plain save of it holds:
-/// four times the limit, for one decoded stream, its grey rewrite, that rewrite compressed and the state of walking a
+/// Most bytes a Gray save of a corpus file under [`CORPUS_LIMIT`] may hold at once beyond what a plain save of it
+/// holds.
+///
+/// Four times the limit, for one decoded stream, its grey rewrite, that rewrite compressed and the state of walking a
 /// page's content as a render does, each within the limit.
 const CORPUS_SLACK: usize = 0x40_0000;
 
@@ -180,11 +182,12 @@ const FONT_LIMIT: u64 = 0x40_0000;
 /// save hold, each at its most.
 const FUNCTION_BOUND: usize = 0x10_0000;
 
-/// The corpus files of [`gray_function_limits_within_render`]: [`FUNCTION_SHADINGS`] shadings each, in squares of 1
-/// point, sharing one costly Type 4 function over Domains of their own: axial ones in `CalRGB`, then in `DeviceCMYK` of
-/// pushes and pops, of sines, of sines after a square root that never fails and after one failing where none is drawn,
-/// then Type 1 ones in `DeviceCMYK` of the last, axial ones in `DeviceRGB` (ISO 32000-2:2020, 8.6.4.3) and radial ones
-/// (8.7.4.5.4).
+/// The corpus files of [`gray_function_limits_within_render`].
+///
+/// [`FUNCTION_SHADINGS`] shadings each, in squares of 1 point, sharing one costly Type 4 function over Domains of their
+/// own: axial ones in `CalRGB`, then in `DeviceCMYK` of pushes and pops, of sines, of sines after a square root that
+/// never fails and after one failing where none is drawn, then Type 1 ones in `DeviceCMYK` of the last, axial ones in
+/// `DeviceRGB` (ISO 32000-2:2020, 8.6.4.3) and radial ones (8.7.4.5.4).
 const FUNCTION_FILES: [&str; 8] = [
     "gray-fn-limits.pdf",
     "gray-fn-limits-cmyk.pdf",
@@ -272,7 +275,9 @@ const INLINE_HOLDERS: usize = 200;
 const INLINE_LIMIT: u64 = 0x4_0000;
 
 /// Bytes [`gray_inline_functions_allocations_are_bounded`] allows beyond four times what the smaller file allocates
-/// beyond the file of none: room for buffers growing by doubling with the larger file's shadings.
+/// beyond the file of none.
+///
+/// Room for buffers growing by doubling with the larger file's shadings.
 const INLINE_SLACK: usize = 0x10_0000;
 
 /// Most bytes turning grey [`intent_shadings_file`] under [`INTENT_LIMIT`] may hold at once beyond a plain save's peak:
@@ -391,12 +396,15 @@ const MEMBER_PAD_UNDER: usize = 0x2600;
 const MEMBER_PAGES: usize = 20;
 
 /// Most bytes a Gray save of one of [`MESH_FILES`] may hold at once beyond what a render of its page and a plain save
-/// hold, each at its most: [`MESH_LIMIT`]. Measured on `gray-mesh-costly-limits.pdf`, a render 858,753 and a plain save
-/// 134,766.
+/// hold, each at its most: [`MESH_LIMIT`].
+///
+/// Measured on `gray-mesh-costly-limits.pdf`, a render 858,753 and a plain save 134,766.
 const MESH_BOUND: usize = 0x10_0000;
 
-/// The corpus files of [`gray_mesh_limits_within_render`] and their meshes: a mesh of 4,096 vertices of a costly tint
-/// transform on a page of 16 pixels, and one checking which ends the save's work to convert colours, beside one triangle.
+/// The corpus files of [`gray_mesh_limits_within_render`] and their meshes.
+///
+/// A mesh of 4,096 vertices of a costly tint transform on a page of 16 pixels, and one checking which ends the save's
+/// work to convert colours, beside one triangle.
 const MESH_FILES: [(&str, u64); 2] = [
     ("gray-mesh-costly-limits.pdf", 1),
     ("gray-mesh-past-checks.pdf", 2),
@@ -425,8 +433,10 @@ const NAMED_FORMS: usize = 2_000;
 const NAMED_SAMPLES: usize = 1_000_000;
 
 /// Most bytes turning grey either larger file of [`gray_renamed_names_are_linear`] may allocate beyond four times what
-/// turning grey its smaller one does: 16 MiB (measured 591,434,768 against 4 x 148,064,321 and 61,808,316 against
-/// 4 x 24,746,914; reading the dictionary for each name, 3,208,072,028 against 4 x 309,559,001).
+/// turning grey its smaller one does.
+///
+/// 16 MiB (measured 591,434,768 against 4 x 148,064,321 and 61,808,316 against 4 x 24,746,914; reading the dictionary
+/// for each name, 3,208,072,028 against 4 x 309,559,001).
 const NAMED_SLACK: usize = 0x100_0000;
 
 /// Separation spaces of [`twice_named_file`], each named twice.
@@ -442,8 +452,9 @@ const NEAR_LIMIT: u64 = 0x40_0000;
 /// Object streams of [`near_limit_file`].
 const NEAR_STREAMS: usize = 6;
 
-/// Most bytes turning grey [`nested_operands_file`] under [`NESTED_LIMIT`] may hold at once beyond a plain save's
-/// peak: the limit, its caches of 2 MiB and the 1 MiB of operands an operation may read before they count.
+/// Most bytes turning grey [`nested_operands_file`] under [`NESTED_LIMIT`] may hold at once beyond a plain save's peak.
+///
+/// The limit, its caches of 2 MiB and the 1 MiB of operands an operation may read before they count.
 const NESTED_BOUND: usize = 0xB0_0000;
 
 /// Forms [`nested_operands_file`] nests, within the nesting limit of 32.
@@ -518,9 +529,10 @@ const PADDED_SUBSET_BOUND: usize = 0x4_8000;
 /// Work a Gray save may take per page beyond [`WORK_TIMES`] a render's: a page budget for its walk and one beside it.
 const PAGE_WORK: u64 = 2 * (0x100_0000 + 16 * CORPUS_LIMIT);
 
-/// Bytes [`gray_parts_allocations_are_bounded`] allows beyond four times what the smaller file allocates: room for the
-/// larger file's object numbers, at most a digit longer each, and buffers growing by doubling, which for four times the
-/// parts allocate four times as much and at most three times their first capacity more.
+/// Bytes [`gray_parts_allocations_are_bounded`] allows beyond four times what the smaller file allocates.
+///
+/// Room for the larger file's object numbers, at most a digit longer each, and buffers growing by doubling, which for
+/// four times the parts allocate four times as much and at most three times their first capacity more.
 const PARTS_SLACK: usize = 0x10_0000;
 
 /// The decoded limit of [`deduplicate_path_is_limited`], less than the 80,000 bytes [`SHORT_LINKS`] numbers of 4 bytes
@@ -528,7 +540,9 @@ const PARTS_SLACK: usize = 0x10_0000;
 const PATH_LIMIT: u64 = 0x1_0000;
 
 /// Most bytes a Gray save of [`gray_per_use_limits_within_render`] may hold at once beyond what a render of its page
-/// and a plain save hold: 128 for each stream, four times the render's entry for it in the page's list, and 1 MiB.
+/// and a plain save hold.
+///
+/// 128 for each stream, four times the render's entry for it in the page's list, and 1 MiB.
 const PER_USE_BOUND: usize = PER_USE_STREAMS * 128 + 0x10_0000;
 
 /// The decoded limit of [`gray_per_use_limits_within_render`]: 64 MiB.
@@ -549,21 +563,26 @@ const PRIVATES_BOUND: usize = 0x24_0000;
 const REGION: usize = 0x10_0000;
 
 /// Most bytes turning grey [`renamed_file`] of [`RENAMED_STREAMS`] may allocate beyond four times what turning grey one
-/// of a quarter as many does: 4 MiB (measured 280,818,999 against 4 x 70,357,111; going through every stream's names for
-/// each, 472,611,815 against 4 x 82,305,175).
+/// of a quarter as many does.
+///
+/// 4 MiB (measured 280,818,999 against 4 x 70,357,111; going through every stream's names for each, 472,611,815 against
+/// 4 x 82,305,175).
 const RENAMED_SLACK: usize = 0x40_0000;
 
 /// Content streams of the page of [`gray_page_renames_are_linear`]'s larger file.
 const RENAMED_STREAMS: usize = 2_000;
 
 /// Most times what rendering every page reads and allocates that turning grey may read and allocate beyond a plain
-/// save: it walks each page's content and drawn resources once, as the render does, and writes what it changes. Walking
-/// every entry instead reads about 56 times a render of `gray-reference-chains.pdf`.
+/// save.
+///
+/// It walks each page's content and drawn resources once, as the render does, and writes what it changes. Walking every
+/// entry instead reads about 56 times a render of `gray-reference-chains.pdf`.
 const RENDER_TIMES: u16 = 4;
 
-/// Bytes [`gray_resources_allocations_are_bounded`] allows beyond four times what the smaller file allocates: room for
-/// buffers growing by doubling with the larger file's 1,600 spaces, which a plain save of it reads and writes allocating
-/// about 420,000 bytes.
+/// Bytes [`gray_resources_allocations_are_bounded`] allows beyond four times what the smaller file allocates.
+///
+/// Room for buffers growing by doubling with the larger file's 1,600 spaces, which a plain save of it reads and writes
+/// allocating about 420,000 bytes.
 const RESOURCES_SLACK: usize = 0x10_0000;
 
 /// Most bytes storing identical objects of [`resumed_file`] once under [`RESUMED_LIMIT`] may hold at once; measured
@@ -707,9 +726,10 @@ const STREAM_MEMBERS: usize = 40_000;
 /// Forms of the smaller [`tinted_forms_file`] of [`tinted_forms_within`].
 const TINTED_FORMS: usize = 100;
 
-/// The decoded limit of [`gray_tinted_forms_near_limit_reads_are_bounded`]: 1.25 MiB, which the tint of
-/// [`LARGE_TINT_SAMPLES`] fits alone but not beside the 1 KiB charged for each use of four times [`TINTED_FORMS`]
-/// forms.
+/// The decoded limit of [`gray_tinted_forms_near_limit_reads_are_bounded`].
+///
+/// 1.25 MiB, which the tint of [`LARGE_TINT_SAMPLES`] fits alone but not beside the 1 KiB charged for each use of four
+/// times [`TINTED_FORMS`] forms.
 const TINTED_LIMIT: u64 = 0x14_0000;
 
 /// Most times turning grey [`tinted_forms_file`] may read its tint function.
@@ -759,8 +779,10 @@ const TYPE3_LIMIT: u64 = 0x20_0000;
 /// Bytes of the string of [`padded_resources`].
 const TYPE3_PAD: usize = 0x4_0000;
 
-/// Most times the work of rendering every page that a Gray save may take: it walks each page's content and drawn
-/// resources once, as the render does, and converts what it changes, as [`RENDER_TIMES`] allows for reads.
+/// Most times the work of rendering every page that a Gray save may take.
+///
+/// It walks each page's content and drawn resources once, as the render does, and converts what it changes, as
+/// [`RENDER_TIMES`] allows for reads.
 const WORK_TIMES: u64 = 4;
 
 /// Entries of the cross-reference stream of [`large_xref_file`], 7 bytes each, past what a render keeps of one under a
@@ -854,9 +876,14 @@ enum Shared {
     Unset,
 }
 
-/// A file of one page of [`ANNOTATIONS`] square annotations sharing one red appearance, the page and its annotations
-/// members of [`ANNOTATION_STREAMS`] Flate object streams in turn, behind a cross-reference stream (ISO 32000-2:2020,
-/// 7.5.7, 7.5.8, 12.5.5).
+/// A file of one page of [`ANNOTATIONS`] square annotations sharing one red appearance.
+///
+/// The page and its annotations are members of [`ANNOTATION_STREAMS`] Flate object streams in turn, behind a
+/// cross-reference stream (ISO 32000-2:2020, 7.5.7, 7.5.8, 12.5.5).
+///
+/// # Errors
+///
+/// Never in practice: on a number out of range.
 fn annotated_file() -> Made<Vec<u8>> {
     let containers = ANNOTATIONS.saturating_add(6);
     let mut annots = String::new();
@@ -956,6 +983,10 @@ fn axial(space: usize) -> String {
 
 /// Asserts that saving the file `made` with `options` succeeds holding no more than `bound` bytes at once beyond what a
 /// plain save holds, both dropping their output.
+///
+/// # Panics
+///
+/// If `made` or a save fails, or the optimized peak is 0 or more than `bound` past the plain one.
 fn beyond_plain_within(made: Made<Vec<u8>>, options: &SaveOptions, bound: usize) {
     let found = made.map_err(|error| error.to_string()).map(|file| {
         (
@@ -974,10 +1005,15 @@ fn beyond_plain_within(made: Made<Vec<u8>>, options: &SaveOptions, bound: usize)
     );
 }
 
-/// A file of one page that draws an image of one RGB pixel and lists `holders` forms it never draws, each with
-/// resources of its own naming a `DefaultRGB`, of a `CalRGB` space or a null object, and sharing one indirect
+/// A file of one page that draws an image of one RGB pixel and lists `holders` forms it never draws.
+///
+/// Each has resources of its own naming a `DefaultRGB`, of a `CalRGB` space or a null object, and sharing one indirect
 /// dictionary of `holders` entries, as `shared` tells (ISO 32000-2:2020, 7.3.9, 7.3.10, 7.8.3, 8.6.5.6, 8.7.4.3,
 /// 8.10.1).
+///
+/// # Errors
+///
+/// Never: writing to a `String` does not fail.
 fn category_holders_file(holders: usize, shared: Shared) -> Made<Vec<u8>> {
     let (mut forms, mut listed) = (String::new(), String::new());
     for (index, number) in (0..holders).zip(11_usize..) {
@@ -1090,6 +1126,10 @@ fn chain_file(links: usize) -> Vec<u8> {
 
 /// A file of one page whose `XObject` dictionary names one form `A` and by `names` - 1 more names, each a dot longer,
 /// drawing it by each in `DeviceRGB`, then in a `CalRGB` space (ISO 32000-2:2020, 7.8.3, 8.10.1).
+///
+/// # Errors
+///
+/// Never: writing to a `String` does not fail.
 fn chained_names_file(names: usize) -> Made<Vec<u8>> {
     let (mut listed, mut content) = (String::new(), String::new());
     for dots in 0..names {
@@ -1114,9 +1154,14 @@ fn chained_names_file(names: usize) -> Made<Vec<u8>> {
     ))
 }
 
-/// [`linked_page`] with its annotations from 10 + [`MIDDLE`] on, behind three unfiltered cross-reference streams: the
-/// newest of objects 0 to 9, the one before of [`MIDDLE`] free ones, the first of [`XREF_SIZE`] holding the
+/// [`linked_page`] with its annotations from 10 + [`MIDDLE`] on, behind three unfiltered cross-reference streams.
+///
+/// The newest of objects 0 to 9, the one before of [`MIDDLE`] free ones, the first of [`XREF_SIZE`] holding the
 /// annotations (ISO 32000-2:2020, 7.5.8).
+///
+/// # Errors
+///
+/// If an offset passes `u32::MAX`.
 fn chained_xref_file() -> Made<Vec<u8>> {
     let first = MIDDLE.saturating_add(10);
     let size = first.saturating_add(XREF_SIZE);
@@ -1129,7 +1174,13 @@ fn chained_xref_file() -> Made<Vec<u8>> {
 }
 
 /// A file of one page whose `XObject` dictionary holds a form `Fm` and `keys` names `Fm.0` and up to `keys` - 1 dots
-/// after it, drawing the form in `DeviceRGB`, then `draws` times in a `CalRGB` space (ISO 32000-2:2020, 7.8.3, 8.10.1).
+/// after it.
+///
+/// It draws the form in `DeviceRGB`, then `draws` times in a `CalRGB` space (ISO 32000-2:2020, 7.8.3, 8.10.1).
+///
+/// # Errors
+///
+/// Never: writing to a `String` does not fail.
 fn clashing_names_file(keys: usize, draws: usize) -> Made<Vec<u8>> {
     let mut listed = String::from("/Fm 5 0 R ");
     for dots in 0..keys {
@@ -1154,9 +1205,15 @@ fn clashing_names_file(keys: usize, draws: usize) -> Made<Vec<u8>> {
 }
 
 /// A file of [`COMPETING_PAGES`] pages, each filling in the Separation space its own resources name by one content
-/// stream they share, whose pages are members of one Flate object stream and their resources of another, each its
-/// members first, then pairs of a space and a line feed to 9/16 of [`COMPETING_LIMIT`] bytes decoded, behind a
-/// cross-reference stream (ISO 32000-2:2020, 7.5.7, 7.5.8, 8.6.6.4).
+/// stream they share.
+///
+/// Its pages are members of one Flate object stream and their resources of another, each its members first, then pairs
+/// of a space and a line feed to 9/16 of [`COMPETING_LIMIT`] bytes decoded, behind a cross-reference stream
+/// (ISO 32000-2:2020, 7.5.7, 7.5.8, 8.6.6.4).
+///
+/// # Errors
+///
+/// Never in practice: on a number out of range.
 fn competing_file() -> Made<Vec<u8>> {
     let decoded = usize::try_from(COMPETING_LIMIT)?
         .saturating_mul(9)
@@ -1215,6 +1272,10 @@ fn competing_file() -> Made<Vec<u8>> {
 
 /// An object stream of objects `first` and `first` + 1, the second in its second row, behind a Flate stage with the
 /// predictor of [`ROW`]s (ISO 32000-2:2020, 7.4.4.4, 7.5.7).
+///
+/// # Errors
+///
+/// Never in practice: on a number out of range.
 fn container(first: u32) -> Made<Vec<u8>> {
     let start = 64;
     let at = ROW.saturating_add(100).saturating_sub(start);
@@ -1253,6 +1314,10 @@ fn container(first: u32) -> Made<Vec<u8>> {
 
 /// A file of `pages` pages sharing one indirect Contents array of `streams` distinct content streams, each filling a
 /// square in RGB (ISO 32000-2:2020, 7.7.3.3, 7.8.2).
+///
+/// # Errors
+///
+/// Never: writing to a `String` does not fail.
 fn contents_file(pages: usize, streams: usize) -> Made<Vec<u8>> {
     let first = pages.saturating_add(4);
     let mut kids = String::new();
@@ -1290,6 +1355,10 @@ fn contents_file(pages: usize, streams: usize) -> Made<Vec<u8>> {
 
 /// A PDF 1.7 file of `plain` objects, by number, and `packed` ones, by number, object stream and index, behind a
 /// cross-reference stream, the last of `size` objects, naming catalog 1 (ISO 32000-2:2020, 7.5.8).
+///
+/// # Errors
+///
+/// If an object number is not below `size`, or an offset or container passes `u32::MAX`.
 fn cross_referenced(
     plain: Vec<(u32, Vec<u8>)>,
     packed: &[(usize, usize, u16)],
@@ -1337,8 +1406,13 @@ fn cross_referenced(
 }
 
 /// Turning grey [`deep_tree_file`] with its object stream's checksum broken reads at most twice the bytes it reads
-/// intact: the members before the damage are read from what was decoded, not decoded again for each
-/// (ISO 32000-2:2020, 7.5.7).
+/// intact.
+///
+/// The members before the damage are read from what was decoded, not decoded again for each (ISO 32000-2:2020, 7.5.7).
+///
+/// # Panics
+///
+/// If a file cannot be made or saved, or the damaged one reads more than twice the bytes of the intact one.
 #[test]
 fn damaged_object_stream_reads_are_bounded() {
     let mut options = SaveOptions::default();
@@ -1369,9 +1443,14 @@ fn deduplicate_chain_is_bounded() {
     );
 }
 
-/// Storing identical objects once in [`competing_file`], whose pages and their resources, read in turn, are members of
-/// two object streams each decoding past half its decoded limit, reads no more than a plain save does and twice the
-/// file (ISO 32000-2:2020, 7.5.7).
+/// Storing identical objects once in [`competing_file`] reads no more than a plain save does and twice the file.
+///
+/// Its pages and their resources, read in turn, are members of two object streams each decoding past half its decoded
+/// limit (ISO 32000-2:2020, 7.5.7).
+///
+/// # Panics
+///
+/// If the file cannot be made or saved, or the deduplicated save reads more than a plain one and twice the file.
 #[test]
 fn deduplicate_competing_reads_are_bounded() {
     let found = competing_file()
@@ -1397,17 +1476,20 @@ fn deduplicate_competing_reads_are_bounded() {
     );
 }
 
-/// Storing identical objects once reads [`deep_copies_file`], whose object stream decodes past 1 MiB and whose copies
-/// past that are each compared with one behind them, with at most twice the bytes a plain save reads (ISO 32000-2:2020,
-/// 7.5.7).
+/// Storing identical objects once reads [`deep_copies_file`] with at most twice the bytes a plain save reads.
+///
+/// Its object stream decodes past 1 MiB and its copies past that are each compared with one behind them
+/// (ISO 32000-2:2020, 7.5.7).
 #[test]
 fn deduplicate_deep_copies_reads_are_bounded() {
     deduplicate_reads_within(deep_copies_file());
 }
 
-/// Storing identical objects once in [`near_limit_file`], whose [`NEAR_STREAMS`] object streams each decode to just
-/// under its decoded limit of [`NEAR_LIMIT`], holds no more than [`NEAR_BOUND`] beyond what a plain save holds
-/// (ISO 32000-2:2020, 7.5.7).
+/// Storing identical objects once in [`near_limit_file`] holds no more than [`NEAR_BOUND`] beyond what a plain save
+/// holds.
+///
+/// Its [`NEAR_STREAMS`] object streams each decode to just under its decoded limit of [`NEAR_LIMIT`] (ISO 32000-2:2020,
+/// 7.5.7).
 #[test]
 fn deduplicate_near_limit_is_bounded() {
     limited_within(
@@ -1420,8 +1502,13 @@ fn deduplicate_near_limit_is_bounded() {
 }
 
 /// Storing identical objects once in [`chain_file`] of [`SHORT_LINKS`] functions, each referring to the next, fails
-/// with [`ErrorCode::LimitExceeded`] under a decoded limit of [`PATH_LIMIT`], which the path of objects it walks
-/// passes, where a plain save succeeds (ISO 32000-2:2020, 7.3.10, 7.10.4).
+/// with [`ErrorCode::LimitExceeded`] under a decoded limit of [`PATH_LIMIT`].
+///
+/// The path of objects it walks passes that limit, where a plain save succeeds (ISO 32000-2:2020, 7.3.10, 7.10.4).
+///
+/// # Panics
+///
+/// Unless the plain save succeeds and the deduplicated one fails with [`ErrorCode::LimitExceeded`].
 #[test]
 fn deduplicate_path_is_limited() {
     let mut options = SaveOptions::default();
@@ -1448,6 +1535,10 @@ fn deduplicate_reads_are_bounded() {
 }
 
 /// Asserts that storing identical objects of the file `made` once reads at most twice the bytes a plain save reads.
+///
+/// # Panics
+///
+/// If `made` or a save fails, or the deduplicated save reads more than twice the bytes of the plain one.
 fn deduplicate_reads_within(made: Made<Vec<u8>>) {
     let found = made
         .and_then(|file| {
@@ -1464,8 +1555,13 @@ fn deduplicate_reads_within(made: Made<Vec<u8>>) {
 }
 
 /// Storing identical objects once in [`resumed_file`] under a decoded limit of [`RESUMED_LIMIT`], each object stream
-/// kept in part with its decoder held, holds no more than [`RESUMED_BOUND`]: the decoders held count against the limit
-/// (ISO 32000-2:2020, 7.5.7).
+/// kept in part with its decoder held, holds no more than [`RESUMED_BOUND`].
+///
+/// The decoders held count against the limit (ISO 32000-2:2020, 7.5.7).
+///
+/// # Panics
+///
+/// If the file cannot be made or saved, or the peak is 0 or past [`RESUMED_BOUND`].
 #[test]
 fn deduplicate_resumed_streams_are_bounded() {
     let found = resumed_file()
@@ -1477,8 +1573,14 @@ fn deduplicate_resumed_streams_are_bounded() {
 }
 
 /// A file of one page whose resources name [`PADDED`] distinct graphics state parameter dictionaries, each holding a
-/// string of [`PAD`] bytes, then [`COPIES`] alike, in [`packed_states`]: its object stream decodes past 1 MiB, the
-/// first copy past it, each other compared with that one, behind it (ISO 32000-2:2020, 7.3.4.2, 8.4.5).
+/// string of [`PAD`] bytes, then [`COPIES`] alike, in [`packed_states`].
+///
+/// Its object stream decodes past 1 MiB, the first copy past it, each other compared with that one, behind it
+/// (ISO 32000-2:2020, 7.3.4.2, 8.4.5).
+///
+/// # Errors
+///
+/// Never in practice: on a number out of range.
 fn deep_copies_file() -> Made<Vec<u8>> {
     let pad = "a".repeat(PAD);
     let mut members: Vec<String> = (0..PADDED)
@@ -1491,9 +1593,10 @@ fn deep_copies_file() -> Made<Vec<u8>> {
     packed_states(&members)
 }
 
-/// A file of one page whose first content stream sets an RGB colour and saves [`DEPTH`] graphics states, then
-/// [`STREAMS`] content streams of a comment each, then one restoring the states and filling (ISO 32000-2:2020, 7.8.2,
-/// 8.4.2).
+/// A file of one page whose first content stream sets an RGB colour and saves [`DEPTH`] graphics states.
+///
+/// Then come [`STREAMS`] content streams of a comment each, then one restoring the states and filling
+/// (ISO 32000-2:2020, 7.8.2, 8.4.2).
 fn deep_states_file() -> Vec<u8> {
     let mut streams = vec![format!("0.2 0.4 0.6 rg {}", "q ".repeat(DEPTH))];
     streams.extend((0..STREAMS).map(|index| format!("% {index}\n")));
@@ -1523,8 +1626,13 @@ fn deep_states_file() -> Vec<u8> {
     )
 }
 
-/// A file whose one page is under [`LEVELS`] page tree nodes, all members of one Flate object stream, its Adler-32
-/// after 16 KiB of spaces broken where `damaged` (ISO 32000-2:2020, 7.5.7, 7.7.3.2; RFC 1950, 2.2).
+/// A file whose one page is under [`LEVELS`] page tree nodes, all members of one Flate object stream.
+///
+/// Its Adler-32 after 16 KiB of spaces is broken where `damaged` (ISO 32000-2:2020, 7.5.7, 7.7.3.2; RFC 1950, 2.2).
+///
+/// # Errors
+///
+/// Never in practice: on a number out of range.
 fn deep_tree_file(damaged: bool) -> Made<Vec<u8>> {
     let mut offsets = String::new();
     let mut texts = String::new();
@@ -1577,8 +1685,13 @@ fn deep_tree_file(damaged: bool) -> Made<Vec<u8>> {
 }
 
 /// A file of one page whose resources name directly a colour space dictionary of a `DefaultRGB` of a `CalRGB` space and
-/// [`DIRECT_ARRAYS`] arrays of [`DIRECT_NUMBERS`] numbers, and list an image of one RGB pixel, which it draws
-/// (ISO 32000-2:2020, 7.8.3, 8.6.5.6, 8.9.5).
+/// [`DIRECT_ARRAYS`] arrays of [`DIRECT_NUMBERS`] numbers.
+///
+/// They list an image of one RGB pixel, which it draws (ISO 32000-2:2020, 7.8.3, 8.6.5.6, 8.9.5).
+///
+/// # Errors
+///
+/// Never: writing to a `String` does not fail.
 fn direct_spaces_file() -> Made<Vec<u8>> {
     let numbers = vec!["1"; DIRECT_NUMBERS].join(" ");
     let mut spaces = String::from("<< /DefaultRGB [/CalRGB << /WhitePoint [0.9505 1 1.089] >>]");
@@ -1607,8 +1720,10 @@ fn downsample_hidden_trees_is_bounded() {
     beyond_plain_within(Ok(hidden_tree_file()), &options, TREE_RESOLUTION_BOUND);
 }
 
-/// Downsampling the image of [`padded_members_file`], whose object stream decodes past its members to near its decoded
-/// limit, holds no more than [`PADDED_BOUND`] beyond what a plain save holds (ISO 32000-2:2020, 7.5.7, 8.9.5).
+/// Downsampling the image of [`padded_members_file`] holds no more than [`PADDED_BOUND`] beyond what a plain save
+/// holds.
+///
+/// Its object stream decodes past its members to near its decoded limit (ISO 32000-2:2020, 7.5.7, 8.9.5).
 #[test]
 fn downsample_padded_members_are_bounded() {
     let mut options = SaveOptions::default();
@@ -1622,8 +1737,9 @@ fn downsample_padded_members_are_bounded() {
     );
 }
 
-/// Downsampling the images of [`page_members_file`], whose pages and their resources are members of one object stream,
-/// reads no more than a plain save does and twice the file (ISO 32000-2:2020, 7.5.7, 8.9.5).
+/// Downsampling the images of [`page_members_file`] reads no more than a plain save does and twice the file.
+///
+/// Its pages and their resources are members of one object stream (ISO 32000-2:2020, 7.5.7, 8.9.5).
 #[test]
 fn downsample_page_members_reads_are_bounded() {
     let mut options = SaveOptions::default();
@@ -1640,8 +1756,9 @@ fn downsample_part_reads_are_bounded() {
     part_reads_within(&options);
 }
 
-/// Downsampling the image of [`shear_tree_file`], drawn in as many matrices as its chains have ways down, holds no
-/// more than [`SHEAR_BOUND`] beyond what a plain save holds (ISO 32000-2:2020, 8.3.4, 8.9.5.1, 8.10.1).
+/// Downsampling the image of [`shear_tree_file`] holds no more than [`SHEAR_BOUND`] beyond what a plain save holds.
+///
+/// The image is drawn in as many matrices as its chains have ways down (ISO 32000-2:2020, 8.3.4, 8.9.5.1, 8.10.1).
 #[test]
 fn downsample_shear_trees_is_bounded() {
     let mut options = SaveOptions::default();
@@ -1650,8 +1767,14 @@ fn downsample_shear_trees_is_bounded() {
 }
 
 /// A file of `pages` pages, each painting in one 1 x 1 clip [`DRAWN_SHADINGS`] axial shadings its resources name by
-/// reference, each of an exponential function of its own given directly: in `DeviceGray` or, with `calibrated`, in
-/// `DeviceRGB` under a `DefaultRGB` of a `CalRGB` space (ISO 32000-2:2020, 7.10.3, 8.6.5.6, 8.7.4.5.3).
+/// reference, each of an exponential function of its own given directly.
+///
+/// In `DeviceGray` or, with `calibrated`, in `DeviceRGB` under a `DefaultRGB` of a `CalRGB` space (ISO 32000-2:2020,
+/// 7.10.3, 8.6.5.6, 8.7.4.5.3).
+///
+/// # Errors
+///
+/// If a shading's index passes `u16::MAX`.
 fn drawn_shadings_file(pages: usize, calibrated: bool) -> Made<Vec<u8>> {
     let calibration = if calibrated {
         "/ColorSpace << /DefaultRGB [/CalRGB << /WhitePoint [0.9505 1 1.089] /Gamma [2.2 2.2 2.2] >>] >> "
@@ -1715,6 +1838,10 @@ fn drawn_shadings_file(pages: usize, calibrated: bool) -> Made<Vec<u8>> {
 }
 
 /// The first part of `document` split into parts of a page.
+///
+/// # Errors
+///
+/// When splitting `document` fails or yields no part.
 fn first_part(document: &Document) -> Made<Document> {
     let mut options = SplitOptions::default();
     options.by = SplitBy::Pages;
@@ -1724,6 +1851,10 @@ fn first_part(document: &Document) -> Made<Document> {
 
 /// A file of one page drawing across its 72 pt an RGB image of [`FLAT`] x [`FLAT`] zeros of 8 bits, deflated:
 /// 2,048 samples per inch (ISO 32000-2:2020, 8.9.5).
+///
+/// # Errors
+///
+/// Never in practice: on a number out of range.
 fn flat_image_file() -> Made<Vec<u8>> {
     let content = "q 72 0 0 72 0 0 cm /Im0 Do Q";
     let data = zlib(&vec![0; FLAT.saturating_mul(FLAT).saturating_mul(3)])?;
@@ -1747,9 +1878,14 @@ fn flat_image_file() -> Made<Vec<u8>> {
     ]))
 }
 
-/// A file of `pages` pages, all kids of its one page tree node, whose media box and resources they inherit, each
-/// filling a square in RGB and showing A in an embedded TrueType font by its own content stream (ISO 32000-2:2020,
+/// A file of `pages` pages, all kids of its one page tree node, whose media box and resources they inherit.
+///
+/// Each fills a square in RGB and shows A in an embedded TrueType font by its own content stream (ISO 32000-2:2020,
 /// 7.7.3.4, 9.6.3).
+///
+/// # Errors
+///
+/// Never in practice: on a number out of range.
 fn flat_tree_file(pages: usize) -> Made<Vec<u8>> {
     let font = pages.saturating_mul(2).saturating_add(3);
     let mut kids = String::new();
@@ -1785,8 +1921,13 @@ fn flat_tree_file(pages: usize) -> Made<Vec<u8>> {
 }
 
 /// A file of one page that sets each of [`GRID_FONTS`] fonts of one CFF program in turn and draws a form drawing
-/// [`GRID_FORMS`] forms, each showing glyph 2 in the font its caller set: [`GRID_FONTS`] x [`GRID_FORMS`] ways a
-/// form is drawn (ISO 32000-2:2020, 8.10.1, 9.3.1, 9.9; TN 5176, 4, 13).
+/// [`GRID_FORMS`] forms, each showing glyph 2 in the font its caller set.
+///
+/// [`GRID_FONTS`] x [`GRID_FORMS`] ways a form is drawn (ISO 32000-2:2020, 8.10.1, 9.3.1, 9.9; TN 5176, 4, 13).
+///
+/// # Errors
+///
+/// Never in practice: on a number out of range.
 fn font_grid_file() -> Made<Vec<u8>> {
     // Glyphs 0 and 1 empty, 2 a line (TN 5177, 4.1).
     let mut glyphs = vec![0, 3, 1, 1, 2, 3, 10];
@@ -1925,8 +2066,14 @@ fn function_saved(
     })
 }
 
-/// A file of one page showing in turn the [`TYPE3_GLYPHS`] glyphs of a Type 3 font whose [`padded_resources`] are
-/// given directly, each glyph filling a square in its Separation space (ISO 32000-2:2020, 7.8.3, 9.6.4).
+/// A file of one page showing in turn the [`TYPE3_GLYPHS`] glyphs of a Type 3 font whose [`padded_resources`] are given
+/// directly.
+///
+/// Each glyph fills a square in its Separation space (ISO 32000-2:2020, 7.8.3, 9.6.4).
+///
+/// # Errors
+///
+/// Never: writing to a `String` does not fail.
 fn glyph_resources_file() -> Made<Vec<u8>> {
     let (mut procedures, mut names, mut codes) = (String::new(), String::new(), String::new());
     let mut glyphs = Vec::new();
@@ -1975,8 +2122,13 @@ fn gray_arrays_are_bounded() {
 }
 
 /// Under [`CORPUS_LIMIT`], a Gray save of every PDF file of `tests/corpus/optimize/` fails with
-/// [`ErrorCode::LimitExceeded`] or holds no more than [`CORPUS_SLACK`] beyond what a plain save of it holds, whatever
-/// either's outcome otherwise (ISO 32000-2:2020, 10.4.2.2).
+/// [`ErrorCode::LimitExceeded`] or holds no more than [`CORPUS_SLACK`] beyond what a plain save of it holds.
+///
+/// This holds whatever either's outcome otherwise (ISO 32000-2:2020, 10.4.2.2).
+///
+/// # Panics
+///
+/// If the corpus cannot be read, or a Gray save not failing with [`ErrorCode::LimitExceeded`] peaks past its bound.
 #[test]
 fn gray_corpus_peaks_within_plain_save() {
     let options = gray_options();
@@ -1999,8 +2151,10 @@ fn gray_corpus_peaks_within_plain_save() {
 }
 
 /// Turning grey [`direct_spaces_file`] under [`DIRECT_LIMIT`] succeeds holding no more than [`DIRECT_BOUND`] beyond
-/// what a plain save holds: what it keeps of the resources' colour space dictionary while it turns the image grey counts
-/// within the limit and its caches (ISO 32000-2:2020, 7.8.3, 8.6.5.6, 8.9.5, 10.4.2.2).
+/// what a plain save holds.
+///
+/// What it keeps of the resources' colour space dictionary while it turns the image grey counts within the limit and
+/// its caches (ISO 32000-2:2020, 7.8.3, 8.6.5.6, 8.9.5, 10.4.2.2).
 #[test]
 fn gray_direct_spaces_are_bounded() {
     let mut options = SaveOptions::default();
@@ -2015,8 +2169,9 @@ fn gray_direct_spaces_are_bounded() {
 }
 
 /// Turning grey [`contents_file`] of one page drawing [`DISTINCT_STREAMS`] streams under a decoded limit of
-/// [`DISTINCT_LIMIT`] works, holding no more than [`DISTINCT_BOUND`] beyond what a plain save holds (ISO 32000-2:2020,
-/// 7.8.2, 10.4.2.2).
+/// [`DISTINCT_LIMIT`] works.
+///
+/// It holds no more than [`DISTINCT_BOUND`] beyond what a plain save holds (ISO 32000-2:2020, 7.8.2, 10.4.2.2).
 #[test]
 fn gray_distinct_streams_are_bounded() {
     let mut options = SaveOptions::default();
@@ -2031,8 +2186,15 @@ fn gray_distinct_streams_are_bounded() {
 }
 
 /// Turning grey [`contents_file`] of one page drawing [`SCALED_STREAMS`] streams reads at most four times the bytes a
-/// plain save reads and reports progress between each two: beyond those, each use reads its stream and the reader's
-/// window once to measure and once to write, not the page's other streams (ISO 32000-2:2020, 7.8.2, 10.4.2.2).
+/// plain save reads and reports progress between each two.
+///
+/// Beyond those, each use reads its stream and the reader's window once to measure and once to write, not the page's
+/// other streams (ISO 32000-2:2020, 7.8.2, 10.4.2.2).
+///
+/// # Panics
+///
+/// If the file cannot be made or saved, the grey save reads more than four times the plain one, or it reports progress
+/// fewer than [`SCALED_STREAMS`] - 1 times.
 #[test]
 fn gray_distinct_streams_reads_are_near_plain() {
     let mut options = SaveOptions::default();
@@ -2057,9 +2219,10 @@ fn gray_distinct_streams_reads_are_near_plain() {
 }
 
 /// Turning grey [`drawn_shadings_file`] of [`DRAWN_OWN_PAGES`] pages under its `DefaultRGB` under [`DRAWN_OWN_LIMIT`]
-/// succeeds, holding no more than [`DRAWN_OWN_BOUND`] beyond what a plain save holds: the grey functions it holds to
-/// write count at the size they take beside what it notes of each shading drawn (ISO 32000-2:2020, 7.3.10, 7.10.3,
-/// 8.6.5.6, 8.7.4.5.3, 10.4.2.2).
+/// succeeds, holding no more than [`DRAWN_OWN_BOUND`] beyond what a plain save holds.
+///
+/// The grey functions it holds to write count at the size they take beside what it notes of each shading drawn
+/// (ISO 32000-2:2020, 7.3.10, 7.10.3, 8.6.5.6, 8.7.4.5.3, 10.4.2.2).
 #[test]
 fn gray_drawn_own_functions_are_bounded() {
     let mut options = SaveOptions::default();
@@ -2074,8 +2237,9 @@ fn gray_drawn_own_functions_are_bounded() {
 }
 
 /// Turning grey [`drawn_shadings_file`] of [`DRAWN_PAGES`] pages in `DeviceGray` under [`DRAWN_LIMIT`] fails
-/// `LimitExceeded`, holding no more than [`DRAWN_BOUND`] beyond what a plain save holds: what it notes of each shading
-/// drawn counts (ISO 32000-2:2020, 7.3.10, 8.7.4.5.3).
+/// `LimitExceeded`, holding no more than [`DRAWN_BOUND`] beyond what a plain save holds.
+///
+/// What it notes of each shading drawn counts (ISO 32000-2:2020, 7.3.10, 8.7.4.5.3).
 #[test]
 fn gray_drawn_shadings_are_bounded() {
     let mut options = SaveOptions::default();
@@ -2099,8 +2263,10 @@ fn gray_flat_tree_is_bounded() {
 }
 
 /// Turning grey [`scopes_file`] under [`SCOPES_LIMIT`] succeeds holding no more than [`SCOPES_BOUND`] beyond what a
-/// plain save holds: what it keeps of the forms' resources while it turns their images grey counts within the limit and
-/// its caches (ISO 32000-2:2020, 7.8.3, 8.6.5.6, 8.9.5, 8.10.1, 10.4.2.2).
+/// plain save holds.
+///
+/// What it keeps of the forms' resources while it turns their images grey counts within the limit and its caches
+/// (ISO 32000-2:2020, 7.8.3, 8.6.5.6, 8.9.5, 8.10.1, 10.4.2.2).
 #[test]
 fn gray_form_scopes_are_bounded() {
     let mut options = SaveOptions::default();
@@ -2109,9 +2275,15 @@ fn gray_form_scopes_are_bounded() {
 }
 
 /// Under [`FUNCTION_LIMIT`], where a render of every page of each of [`FUNCTION_FILES`] and a plain save work, a Gray
-/// save works too, making no more progress reports than [`FUNCTION_WORK`] for each the render makes and one for each
-/// shading, and holding no more than [`FUNCTION_BOUND`] beyond what the render and the plain save hold (ISO 32000-2:2020,
-/// 7.10.5, 8.7.4.5.3, 10.4.2.2).
+/// save works too.
+///
+/// It makes no more progress reports than [`FUNCTION_WORK`] for each the render makes and one for each shading, and
+/// holds no more than [`FUNCTION_BOUND`] beyond what the render and the plain save hold (ISO 32000-2:2020, 7.10.5,
+/// 8.7.4.5.3, 10.4.2.2).
+///
+/// # Panics
+///
+/// If a file cannot be read, a render or save fails, or the Gray save passes its bound of reports or bytes.
 #[test]
 fn gray_function_limits_within_render() {
     for name in FUNCTION_FILES {
@@ -2157,8 +2329,9 @@ fn gray_function_limits_within_render() {
 }
 
 /// Turning grey [`glyph_resources_file`] under a decoded limit of [`TYPE3_LIMIT`] succeeds holding no more than
-/// [`TYPE3_BOUND`] beyond what a plain save holds: its glyphs share the resources of their font (ISO 32000-2:2020,
-/// 7.8.3, 9.6.4, 10.4.2.2).
+/// [`TYPE3_BOUND`] beyond what a plain save holds.
+///
+/// Its glyphs share the resources of their font (ISO 32000-2:2020, 7.8.3, 9.6.4, 10.4.2.2).
 #[test]
 fn gray_glyph_resources_are_bounded() {
     let mut options = SaveOptions::default();
@@ -2173,8 +2346,9 @@ fn gray_glyph_resources_are_bounded() {
 }
 
 /// Turning grey [`held_spaces_file`] under a decoded limit of [`SPACE_LIMIT`] succeeds holding no more than
-/// [`SPACE_BOUND`] beyond what a plain save holds: what a page's colour spaces hold is held for its work alone
-/// (ISO 32000-2:2020, 7.8.3, 8.6.8, 8.10.1).
+/// [`SPACE_BOUND`] beyond what a plain save holds.
+///
+/// What a page's colour spaces hold is held for its work alone (ISO 32000-2:2020, 7.8.3, 8.6.8, 8.10.1).
 #[test]
 fn gray_held_spaces_are_bounded() {
     let mut options = SaveOptions::default();
@@ -2203,7 +2377,9 @@ fn gray_held_tints_shared_stream_is_bounded() {
 }
 
 /// Asserts that turning grey [`held_tints_file`] of `form` under a decoded limit of [`HELD_LIMIT`] succeeds holding no
-/// more than [`HELD_BOUND`] beyond what a plain save holds: what a page's colours need is held for its work alone.
+/// more than [`HELD_BOUND`] beyond what a plain save holds.
+///
+/// What a page's colours need is held for its work alone.
 fn gray_held_tints_within(form: bool) {
     let mut options = SaveOptions::default();
     options.color_space = Some(ColorSpace::Gray);
@@ -2216,9 +2392,11 @@ fn gray_held_tints_within(form: bool) {
     );
 }
 
-/// Turning grey `gray-huge-category.pdf`, whose 11 pages share an `XObject` dictionary of 16,000 entries that no content
-/// names, beside a `DefaultRGB`, under [`HUGE_CATEGORY_LIMIT`] costs at most [`RENDER_TIMES`] a render beyond a plain
-/// save: like the render it reads the dictionary by key, not whole (ISO 32000-2:2020, 7.8.3, 10.4.2.2).
+/// Turning grey `gray-huge-category.pdf` under [`HUGE_CATEGORY_LIMIT`] costs at most [`RENDER_TIMES`] a render beyond a
+/// plain save.
+///
+/// Its 11 pages share an `XObject` dictionary of 16,000 entries that no content names, beside a `DefaultRGB`: like the
+/// render it reads the dictionary by key, not whole (ISO 32000-2:2020, 7.8.3, 10.4.2.2).
 #[test]
 fn gray_huge_category_is_bounded_by_render() {
     gray_within_render("gray-huge-category.pdf", HUGE_CATEGORY_LIMIT);
@@ -2233,6 +2411,10 @@ fn gray_image_reads_are_bounded() {
 
 /// Asserts that turning grey [`flat_image_file`], downsampled to `resolution` where given, reads at most twice the
 /// bytes a plain save reads: its image is decoded once, not again for each coding tried.
+///
+/// # Panics
+///
+/// If the file cannot be made or saved, or the grey save reads more than twice the bytes of the plain one.
 fn gray_image_reads_within(resolution: Option<u32>) {
     let mut options = SaveOptions::default();
     options.color_space = Some(ColorSpace::Gray);
@@ -2252,10 +2434,15 @@ fn gray_image_reads_within(resolution: Option<u32>) {
 }
 
 /// Turning grey [`inline_functions_file`] of [`INLINE_HOLDERS`] shadings under [`INLINE_LIMIT`] allocates beyond the
-/// file of none at most four times what one of a quarter as many does, and [`INLINE_SLACK`] more: once the first
-/// page's grey functions fill what the limit lets turning grey hold to write once, the second page's, each then written
-/// as a stream where the dictionary listing it holds it, are compared with those before without writing them out
-/// (ISO 32000-2:2020, 7.3.8, 7.10.5, 8.7.4.5.3, 10.4.2.2).
+/// file of none at most four times what one of a quarter as many does.
+///
+/// It allocates at most [`INLINE_SLACK`] more: once the first page's grey functions fill what the limit lets turning
+/// grey hold to write once, the second page's, each then written as a stream where the dictionary listing it holds it,
+/// are compared with those before without writing them out (ISO 32000-2:2020, 7.3.8, 7.10.5, 8.7.4.5.3, 10.4.2.2).
+///
+/// # Panics
+///
+/// If a file cannot be made or saved, or the larger allocates past the bound.
 #[test]
 fn gray_inline_functions_allocations_are_bounded() {
     let found = inline_functions_file(0, false)
@@ -2277,8 +2464,9 @@ fn gray_inline_functions_allocations_are_bounded() {
 }
 
 /// Turning grey [`held_inline_file`] under [`HELD_INLINE_LIMIT`], 4/3 of its image, fails, as the rewrite and the
-/// image's reader each hold the image, holding no more than [`HELD_INLINE_BOUND`] beyond what a plain save holds
-/// (ISO 32000-2:2020, 8.9.7, 10.4.2.2).
+/// image's reader each hold the image.
+///
+/// It holds no more than [`HELD_INLINE_BOUND`] beyond what a plain save holds (ISO 32000-2:2020, 8.9.7, 10.4.2.2).
 #[test]
 fn gray_inline_held_twice_is_counted() {
     let mut options = SaveOptions::default();
@@ -2299,10 +2487,15 @@ fn gray_inline_is_bounded() {
     grey_within(inline_image_file(), GRAY_INLINE_BOUND);
 }
 
-/// Turning grey [`intent_shadings_file`], of a form, then of a glyph, under [`INTENT_LIMIT`], at which its page renders,
-/// succeeds holding no more than [`INTENT_BOUND`] beyond what a plain save holds: the shadings painted under the intent
-/// turn grey with the form's or font's resources at hand, not read again (ISO 32000-2:2020, 7.8.3, 8.6.5.8, 8.7.4.5.3,
-/// 8.10.1, 9.6.4, 10.4.2.2).
+/// Turning grey [`intent_shadings_file`], of a form, then of a glyph, under [`INTENT_LIMIT`], at which its page
+/// renders, succeeds holding no more than [`INTENT_BOUND`] beyond what a plain save holds.
+///
+/// The shadings painted under the intent turn grey with the form's or font's resources at hand, not read again
+/// (ISO 32000-2:2020, 7.8.3, 8.6.5.8, 8.7.4.5.3, 8.10.1, 9.6.4, 10.4.2.2).
+///
+/// # Panics
+///
+/// If a file cannot be made, its page does not render under [`INTENT_LIMIT`], or as [`limited_within`].
 #[test]
 fn gray_intent_shadings_are_bounded() {
     let mut options = SaveOptions::default();
@@ -2323,6 +2516,10 @@ fn gray_intent_shadings_are_bounded() {
 
 /// Turning grey [`kept_contents_file`] under [`KEPT_LIMIT`], whose page's Contents array is read while its object
 /// stream is kept decoded, holds no more than [`KEPT_BOUND`] (ISO 32000-2:2020, 7.5.7, 7.8.2, 10.4.2.2).
+///
+/// # Panics
+///
+/// If the file cannot be made or saved, or the peak is 0 or past [`KEPT_BOUND`].
 #[test]
 fn gray_kept_contents_is_bounded() {
     let mut options = SaveOptions::default();
@@ -2336,9 +2533,10 @@ fn gray_kept_contents_is_bounded() {
 }
 
 /// Turning grey [`leading_file`], and [`spaced_font_file`] with its font given directly and by reference, under
-/// [`LEADING_LIMIT`] fails [`ErrorCode::LimitExceeded`], holding no more than [`LEADING_BOUND`], or [`SPACED_BOUND`],
-/// beyond what a plain save holds: each use copies the objects leading to its glyph, or the font given directly, at their size (ISO
-/// 32000-2:2020, 7.3.10, 9.6.4).
+/// [`LEADING_LIMIT`] fails [`ErrorCode::LimitExceeded`].
+///
+/// It holds no more than [`LEADING_BOUND`], or [`SPACED_BOUND`], beyond what a plain save holds: each use copies the
+/// objects leading to its glyph, or the font given directly, at their size (ISO 32000-2:2020, 7.3.10, 9.6.4).
 #[test]
 fn gray_leading_copies_are_bounded() {
     let mut options = SaveOptions::default();
@@ -2359,8 +2557,13 @@ fn gray_leading_copies_are_bounded() {
 }
 
 /// Under [`CORPUS_LIMIT`], a Gray save of each `tests/corpus/optimize/gray-*limit*.pdf` takes no more than
-/// [`WORK_TIMES`] the work a render of every page of it takes and [`PAGE_WORK`] for each page, whatever either's outcome
-/// (ISO 32000-2:2020, 10.4.2.2).
+/// [`WORK_TIMES`] the work a render of every page of it takes and [`PAGE_WORK`] for each page.
+///
+/// This holds whatever either's outcome (ISO 32000-2:2020, 10.4.2.2).
+///
+/// # Panics
+///
+/// If the corpus cannot be read, or a Gray save takes more work than its bound.
 #[test]
 fn gray_limits_work_within_render() {
     let options = gray_options();
@@ -2393,9 +2596,10 @@ fn gray_limits_work_within_render() {
 }
 
 /// Turning grey [`own_functions_file`] of [`LISTED_OWN_SHADINGS`] given directly under [`LISTED_OWN_LIMIT`] succeeds
-/// holding no more than [`LISTED_OWN_BOUND`] beyond what a plain save holds: the grey functions it makes for the
-/// dictionary that lists them count while it makes the next (ISO 32000-2:2020, 7.10.3, 7.10.4, 8.6.5.6, 8.7.4.5.3,
-/// 10.4.2.2).
+/// holding no more than [`LISTED_OWN_BOUND`] beyond what a plain save holds.
+///
+/// The grey functions it makes for the dictionary that lists them count while it makes the next (ISO 32000-2:2020,
+/// 7.10.3, 7.10.4, 8.6.5.6, 8.7.4.5.3, 10.4.2.2).
 #[test]
 fn gray_listed_own_functions_are_bounded() {
     own_functions_within(
@@ -2407,8 +2611,10 @@ fn gray_listed_own_functions_are_bounded() {
 }
 
 /// Turning grey [`listed_file`] under [`LISTED_LIMIT`] succeeds holding no more than [`LISTED_BOUND`] beyond what a
-/// plain save holds: what it keeps of the pages' resources between jobs counts while jobs that do not use it run
-/// (ISO 32000-2:2020, 7.8.3, 8.4.5, 8.7.4.2, 8.10.1, 10.4.2.2).
+/// plain save holds.
+///
+/// What it keeps of the pages' resources between jobs counts while jobs that do not use it run (ISO 32000-2:2020,
+/// 7.8.3, 8.4.5, 8.7.4.2, 8.10.1, 10.4.2.2).
 #[test]
 fn gray_listed_resources_are_bounded() {
     let mut options = SaveOptions::default();
@@ -2417,8 +2623,14 @@ fn gray_listed_resources_are_bounded() {
 }
 
 /// Turning grey [`listed_shadings_file`] of four times [`LISTED_SHADINGS`] shadings reads at most [`SHADINGS_SLACK`]
-/// more than one of [`LISTED_SHADINGS`]: the tint function of the space they share is not read again for each, nor
-/// dropped for the `DefaultRGB` read beside it (ISO 32000-2:2020, 8.6.5.6, 8.6.6.4, 8.7.4.5.3, 10.4.2.2).
+/// more than one of [`LISTED_SHADINGS`].
+///
+/// The tint function of the space they share is not read again for each, nor dropped for the `DefaultRGB` read beside
+/// it (ISO 32000-2:2020, 8.6.5.6, 8.6.6.4, 8.7.4.5.3, 10.4.2.2).
+///
+/// # Panics
+///
+/// If a file cannot be made or saved, or the larger reads more than [`SHADINGS_SLACK`] past the smaller.
 #[test]
 fn gray_listed_shadings_reads_are_bounded() {
     let mut options = SaveOptions::default();
@@ -2437,8 +2649,10 @@ fn gray_listed_shadings_reads_are_bounded() {
 }
 
 /// Turning grey [`long_font_name_file`] under a decoded limit of [`TYPE3_LIMIT`] succeeds holding no more than
-/// [`TYPE3_BOUND`] beyond what a plain save holds: each form shows the glyph of the font its caller set, known by
-/// its name (ISO 32000-2:2020, 7.8.3, 9.3.1, 9.6.4, 10.4.2.2).
+/// [`TYPE3_BOUND`] beyond what a plain save holds.
+///
+/// Each form shows the glyph of the font its caller set, known by its name (ISO 32000-2:2020, 7.8.3, 9.3.1, 9.6.4,
+/// 10.4.2.2).
 #[test]
 fn gray_long_font_name_is_bounded() {
     let mut options = SaveOptions::default();
@@ -2452,10 +2666,15 @@ fn gray_long_font_name_is_bounded() {
     );
 }
 
-/// Under [`MESH_LIMIT`], where a render of each of [`MESH_FILES`] and a plain save work, a Gray save works too, making
-/// no more progress reports than [`MESH_WORK`] for each the render makes and one for each mesh, and holding no more than
-/// [`MESH_BOUND`] beyond what the render and the plain save hold (ISO 32000-2:2020, 7.10.5, 8.6.6.5, 8.7.4.5.6,
-/// 10.4.2.2).
+/// Under [`MESH_LIMIT`], where a render of each of [`MESH_FILES`] and a plain save work, a Gray save works too.
+///
+/// It makes no more progress reports than [`MESH_WORK`] for each the render makes and one for each mesh, and holds no
+/// more than [`MESH_BOUND`] beyond what the render and the plain save hold (ISO 32000-2:2020, 7.10.5, 8.6.6.5,
+/// 8.7.4.5.6, 10.4.2.2).
+///
+/// # Panics
+///
+/// If a file cannot be read, a render or save fails, or the Gray save passes its bound of reports or bytes.
 #[test]
 fn gray_mesh_limits_within_render() {
     for (name, meshes) in MESH_FILES {
@@ -2493,9 +2712,10 @@ fn gray_mesh_limits_within_render() {
     }
 }
 
-/// Turning grey [`nested_operands_file`] under [`NESTED_LIMIT`], less than the strings its forms hold while those
-/// after them run, fails as a render does, holding no more than [`NESTED_BOUND`] beyond what a plain save holds
-/// (ISO 32000-2:2020, 7.8.2, 8.10.1).
+/// Turning grey [`nested_operands_file`] under [`NESTED_LIMIT`], less than the strings its forms hold while those after
+/// them run, fails as a render does.
+///
+/// It holds no more than [`NESTED_BOUND`] beyond what a plain save holds (ISO 32000-2:2020, 7.8.2, 8.10.1).
 #[test]
 fn gray_nested_operands_are_counted() {
     let mut options = SaveOptions::default();
@@ -2510,8 +2730,10 @@ fn gray_nested_operands_are_counted() {
 }
 
 /// Turning grey [`nested_tints_file`] under [`SHADED_LIMIT`] succeeds holding no more than [`SHADED_BOUND`] beyond what
-/// a plain save holds: turning the image grey within turning the resources grey leaves room for the shading's tint they
-/// keep (ISO 32000-2:2020, 7.8.3, 7.10.2, 8.6.5.6, 8.6.6.4, 8.9.5, 10.4.2.2).
+/// a plain save holds.
+///
+/// Turning the image grey within turning the resources grey leaves room for the shading's tint they keep
+/// (ISO 32000-2:2020, 7.8.3, 7.10.2, 8.6.5.6, 8.6.6.4, 8.9.5, 10.4.2.2).
 #[test]
 fn gray_nested_tints_are_bounded() {
     let mut options = SaveOptions::default();
@@ -2525,9 +2747,10 @@ fn gray_nested_tints_are_bounded() {
     );
 }
 
-/// Turning grey a page whose comment and whose one operation each take [`OPERANDS`] bytes, of which the renderer
-/// keeps no comment and 64 operands, holds no more than [`GRAY_OPERANDS_BOUND`] (ISO 32000-2:2020, 7.2.4, 7.8.2,
-/// 10.4.2.2).
+/// Turning grey a page whose comment and whose one operation each take [`OPERANDS`] bytes holds no more than
+/// [`GRAY_OPERANDS_BOUND`].
+///
+/// Of those, the renderer keeps no comment and 64 operands (ISO 32000-2:2020, 7.2.4, 7.8.2, 10.4.2.2).
 #[test]
 fn gray_operands_are_bounded() {
     grey_within(operands_file(), GRAY_OPERANDS_BOUND);
@@ -2541,8 +2764,13 @@ fn gray_options() -> SaveOptions {
 }
 
 /// Turning grey [`ordered_pages_file`] under a decoded limit of [`ORDERED_LIMIT`] reads at most twice the bytes it
-/// reads under the default limit: either way its object stream, read in order, is decoded at most twice
-/// (ISO 32000-2:2020, 7.5.7, 10.4.2.2).
+/// reads under the default limit.
+///
+/// Either way its object stream, read in order, is decoded at most twice (ISO 32000-2:2020, 7.5.7, 10.4.2.2).
+///
+/// # Panics
+///
+/// If the file cannot be made or saved, or the limited save reads more than twice the bytes of the other.
 #[test]
 fn gray_ordered_pages_reads_are_bounded() {
     let mut options = SaveOptions::default();
@@ -2562,8 +2790,10 @@ fn gray_ordered_pages_reads_are_bounded() {
 }
 
 /// Turning grey [`own_functions_file`] of [`OWN_SHADINGS`] by reference under [`OWN_LIMIT`] succeeds holding no more
-/// than [`OWN_BOUND`] beyond what a plain save holds: the grey functions it makes count at the size they take
-/// (ISO 32000-2:2020, 7.10.3, 7.10.4, 8.6.5.6, 8.7.4.5.3, 10.4.2.2).
+/// than [`OWN_BOUND`] beyond what a plain save holds.
+///
+/// The grey functions it makes count at the size they take (ISO 32000-2:2020, 7.10.3, 7.10.4, 8.6.5.6, 8.7.4.5.3,
+/// 10.4.2.2).
 #[test]
 fn gray_own_functions_are_bounded() {
     own_functions_within(OWN_SHADINGS, false, OWN_LIMIT, OWN_BOUND);
@@ -2581,8 +2811,9 @@ fn gray_own_images_report_progress() {
 }
 
 /// Turning grey [`resources_file`] under its page's own resources reads in proportion to its streams and reports
-/// progress between them: those resources, which grow with them, are not read again for each (ISO 32000-2:2020, 7.8.2,
-/// 7.8.3, 10.4.2.2).
+/// progress between them.
+///
+/// Those resources, which grow with them, are not read again for each (ISO 32000-2:2020, 7.8.2, 7.8.3, 10.4.2.2).
 #[test]
 fn gray_own_resources_reads_are_bounded() {
     let mut options = SaveOptions::default();
@@ -2594,8 +2825,9 @@ fn gray_own_resources_reads_are_bounded() {
     );
 }
 
-/// Turning grey [`padded_members_file`], whose object stream decodes past its members to near its decoded limit, holds
-/// no more than [`PADDED_BOUND`] beyond what a plain save holds (ISO 32000-2:2020, 7.5.7, 10.4.2.2).
+/// Turning grey [`padded_members_file`] holds no more than [`PADDED_BOUND`] beyond what a plain save holds.
+///
+/// Its object stream decodes past its members to near its decoded limit (ISO 32000-2:2020, 7.5.7, 10.4.2.2).
 #[test]
 fn gray_padded_members_are_bounded() {
     let mut options = SaveOptions::default();
@@ -2618,9 +2850,15 @@ fn gray_page_members_reads_are_bounded() {
     page_members_reads_within(&options);
 }
 
-/// Turning grey [`renamed_file`] of [`RENAMED_STREAMS`] streams, each drawing the form under its own colour, allocates
-/// at most four times what turning grey one of a quarter as many does, and [`RENAMED_SLACK`] more: each stream's copy
-/// names its form copy without going through the names of every other stream's (ISO 32000-2:2020, 7.8.2, 7.8.3).
+/// Turning grey [`renamed_file`] of [`RENAMED_STREAMS`] streams allocates at most four times what turning grey one of a
+/// quarter as many does, and [`RENAMED_SLACK`] more.
+///
+/// Each stream draws the form under its own colour, and its copy names its form copy without going through the names of
+/// every other stream's (ISO 32000-2:2020, 7.8.2, 7.8.3).
+///
+/// # Panics
+///
+/// If a file cannot be made or saved, or the larger allocates past the bound.
 #[test]
 fn gray_page_renames_are_linear() {
     let mut options = SaveOptions::default();
@@ -2665,9 +2903,14 @@ fn gray_part_reads_are_bounded() {
 }
 
 /// Turning grey [`own_images_file`] of [`OWN_PARTS`] images, then of as many shadings, and [`named_forms_file`] of as
-/// many forms allocates at most four times what one of a quarter as many does, and [`PARTS_SLACK`] more: the page's
-/// resources, which grow with them, are not read again for each (ISO 32000-2:2020, 7.8.3, 8.6.5.6, 8.6.8, 8.7.4.5.3,
-/// 8.9.5, 8.10.1).
+/// many forms allocates at most four times what one of a quarter as many does.
+///
+/// It allocates at most [`PARTS_SLACK`] more: the page's resources, which grow with them, are not read again for each
+/// (ISO 32000-2:2020, 7.8.3, 8.6.5.6, 8.6.8, 8.7.4.5.3, 8.9.5, 8.10.1).
+///
+/// # Panics
+///
+/// If a file cannot be made or saved, or a larger one allocates past the bound.
 #[test]
 fn gray_parts_allocations_are_bounded() {
     let found = [
@@ -2686,8 +2929,14 @@ fn gray_parts_allocations_are_bounded() {
 }
 
 /// Under [`PER_USE_LIMIT`], where a render of [`contents_file`] of one page drawing [`PER_USE_STREAMS`] distinct
-/// streams and a plain save work, a Gray save works too, holding no more than [`PER_USE_BOUND`] beyond what the render and
-/// the plain save hold (ISO 32000-2:2020, 7.8.2, 10.4.2.2).
+/// streams and a plain save work, a Gray save works too.
+///
+/// It holds no more than [`PER_USE_BOUND`] beyond what the render and the plain save hold (ISO 32000-2:2020, 7.8.2,
+/// 10.4.2.2).
+///
+/// # Panics
+///
+/// If the file cannot be made, a render or save fails, or the Gray save's peak passes its bound.
 #[test]
 fn gray_per_use_limits_within_render() {
     let made = contents_file(1, PER_USE_STREAMS);
@@ -2716,20 +2965,27 @@ fn gray_per_use_limits_within_render() {
     );
 }
 
-/// Turning grey `gray-reference-chains.pdf`, whose 5 pages share a `Pattern` dictionary of 2,004 entries reaching
-/// their patterns through chains of up to 254 references, or loops of them, of which content draws four, under
-/// [`CHAINS_LIMIT`] costs at most [`RENDER_TIMES`] a render beyond a plain save (ISO 32000-2:2020, 7.3.10, 7.8.3,
-/// 10.4.2.2).
+/// Turning grey `gray-reference-chains.pdf` under [`CHAINS_LIMIT`] costs at most [`RENDER_TIMES`] a render beyond a
+/// plain save.
+///
+/// Its 5 pages share a `Pattern` dictionary of 2,004 entries reaching their patterns through chains of up to 254
+/// references, or loops of them, of which content draws four (ISO 32000-2:2020, 7.3.10, 7.8.3, 10.4.2.2).
 #[test]
 fn gray_reference_chains_are_bounded_by_render() {
     gray_within_render("gray-reference-chains.pdf", CHAINS_LIMIT);
 }
 
-/// Turning grey [`many_names_file`] of [`NAMED_FORMS`] forms, [`clashing_names_file`] of [`CLASHING`] keys and twice
-/// as many draws, and [`chained_names_file`] of [`CHAINED`] names, the last two growing as the square of their keys,
-/// each allocates at most four times what turning grey one of a quarter as many forms, or half as many keys, draws or
-/// names, does, and [`NAMED_SLACK`] more: the names given forms drawn otherwise read their dictionary once, and its
-/// keys once, not for each (ISO 32000-2:2020, 7.8.3).
+/// Turning grey [`many_names_file`] of [`NAMED_FORMS`] forms, [`clashing_names_file`] of [`CLASHING`] keys and twice as
+/// many draws, and [`chained_names_file`] of [`CHAINED`] names is linear.
+///
+/// The last two grow as the square of their keys. Each allocates at most four times what turning grey one of a quarter
+/// as many forms, or half as many keys, draws or names, does, and [`NAMED_SLACK`] more: the names given forms drawn
+/// otherwise read their dictionary once, and its keys once, not for each (ISO 32000-2:2020, 7.8.3).
+///
+/// # Panics
+///
+/// If a file cannot be made or saved, a larger one allocates past the bound, or its output holds its name no more times
+/// than it has keys.
 #[test]
 fn gray_renamed_names_are_linear() {
     let quarter = NAMED_FORMS.checked_div(4).unwrap_or_default();
@@ -2781,8 +3037,14 @@ fn gray_resized_image_reads_are_bounded() {
 }
 
 /// Turning grey [`resources_file`] of [`OWN_STREAMS`] streams, under its page's own resources and under inherited ones,
-/// allocates at most four times what one of a quarter as many does, and [`RESOURCES_SLACK`] more: the resources are
-/// not copied for each stream drawn with them (ISO 32000-2:2020, 7.7.3.4, 7.8.3, 10.4.2.2).
+/// allocates at most four times what one of a quarter as many does.
+///
+/// It allocates at most [`RESOURCES_SLACK`] more: the resources are not copied for each stream drawn with them
+/// (ISO 32000-2:2020, 7.7.3.4, 7.8.3, 10.4.2.2).
+///
+/// # Panics
+///
+/// If a file cannot be made or saved, or a larger one allocates past the bound.
 #[test]
 fn gray_resources_allocations_are_bounded() {
     let found = [false, true].map(|inherited| {
@@ -2803,9 +3065,11 @@ fn gray_resources_allocations_are_bounded() {
 }
 
 /// Turning grey [`inline_functions_file`] of [`SAMPLED_SHADINGS`] shadings in a `CalRGB` space under [`INLINE_LIMIT`]
-/// fails `LimitExceeded`, holding no more than [`SAMPLED_BOUND`] beyond what a plain save holds: once the first page's
-/// grey functions fill what the limit lets turning grey hold to write once, the second page's grey samples, each held
-/// in the dictionary listing it, count (ISO 32000-2:2020, 7.10.5, 8.6.5.3, 8.7.4.5.3).
+/// fails `LimitExceeded`.
+///
+/// It holds no more than [`SAMPLED_BOUND`] beyond what a plain save holds: once the first page's grey functions fill
+/// what the limit lets turning grey hold to write once, the second page's grey samples, each held in the dictionary
+/// listing it, count (ISO 32000-2:2020, 7.10.5, 8.6.5.3, 8.7.4.5.3).
 #[test]
 fn gray_sampled_functions_are_bounded() {
     let mut options = SaveOptions::default();
@@ -2820,7 +3084,9 @@ fn gray_sampled_functions_are_bounded() {
 }
 
 /// Turning grey [`saved_choices_file`] under a decoded limit of [`CHOSEN_LIMIT`] works, holding no more than
-/// [`CHOSEN_BOUND`] beyond what a plain save holds: each state saved shares the names chosen (ISO 32000-2:2020, 8.4.2).
+/// [`CHOSEN_BOUND`] beyond what a plain save holds.
+///
+/// Each state saved shares the names chosen (ISO 32000-2:2020, 8.4.2).
 #[test]
 fn gray_saved_choices_are_bounded() {
     let mut options = SaveOptions::default();
@@ -2835,8 +3101,10 @@ fn gray_saved_choices_are_bounded() {
 }
 
 /// Turning grey [`shaded_tints_file`] under [`SHADED_LIMIT`] succeeds holding no more than [`SHADED_BOUND`] beyond what
-/// a plain save holds: what it keeps of one shading's space while it turns the other grey counts within the limit and
-/// its caches (ISO 32000-2:2020, 7.10.2, 8.6.5.6, 8.6.6.4, 8.7.4.5.3, 10.4.2.2).
+/// a plain save holds.
+///
+/// What it keeps of one shading's space while it turns the other grey counts within the limit and its caches
+/// (ISO 32000-2:2020, 7.10.2, 8.6.5.6, 8.6.6.4, 8.7.4.5.3, 10.4.2.2).
 #[test]
 fn gray_shaded_tints_are_bounded() {
     let mut options = SaveOptions::default();
@@ -2851,8 +3119,10 @@ fn gray_shaded_tints_are_bounded() {
 }
 
 /// Turning grey [`shared_category_file`] under [`CATEGORY_LIMIT`] succeeds holding no more than [`CATEGORY_BOUND`]
-/// beyond what a plain save holds: what it keeps of the colour space dictionary each form's resources share counts
-/// within the limit and its caches (ISO 32000-2:2020, 7.8.3, 8.6.6.4, 8.6.8, 8.10.1, 10.4.2.2).
+/// beyond what a plain save holds.
+///
+/// What it keeps of the colour space dictionary each form's resources share counts within the limit and its caches
+/// (ISO 32000-2:2020, 7.8.3, 8.6.6.4, 8.6.8, 8.10.1, 10.4.2.2).
 #[test]
 fn gray_shared_category_is_bounded() {
     let mut options = SaveOptions::default();
@@ -2866,11 +3136,16 @@ fn gray_shared_category_is_bounded() {
     );
 }
 
-/// Turning grey [`category_holders_file`] of [`HOLDERS`] forms sharing references, beside a null `DefaultRGB` or
-/// behind a dictionary that stays in colour, shared or each form's own, and of [`DIRECT_HOLDERS`] sharing shadings
-/// given directly, reads at most four times what one of a quarter as many forms reads, and the larger file once more:
-/// the dictionary they share is not read again for each (ISO 32000-2:2020, 7.3.9, 7.3.10, 7.8.3, 8.6.5.6, 8.7.4.3,
-/// 8.10.1, 10.4.2.2).
+/// Turning grey [`category_holders_file`] reads at most four times what one of a quarter as many forms reads, and the
+/// larger file once more.
+///
+/// The larger file holds [`HOLDERS`] forms sharing references, beside a null `DefaultRGB` or behind a dictionary that
+/// stays in colour, shared or each form's own, or [`DIRECT_HOLDERS`] sharing shadings given directly: the dictionary
+/// they share is not read again for each (ISO 32000-2:2020, 7.3.9, 7.3.10, 7.8.3, 8.6.5.6, 8.7.4.3, 8.10.1, 10.4.2.2).
+///
+/// # Panics
+///
+/// If a file cannot be made or saved, or a larger one reads past the bound.
 #[test]
 fn gray_shared_category_reads_are_bounded() {
     let mut options = SaveOptions::default();
@@ -2901,8 +3176,10 @@ fn gray_shared_category_reads_are_bounded() {
 }
 
 /// Turning grey [`contents_file`] of [`SHARED_PAGES`] pages sharing one Contents array of [`SHARED_STREAMS`] streams
-/// under a decoded limit of [`SHARED_LIMIT`] succeeds holding no more than [`SHARED_BOUND`] beyond what a plain save
-/// holds: each stream is drawn alike on every page (ISO 32000-2:2020, 7.7.3.3, 7.8.2, 10.4.2.2).
+/// under a decoded limit of [`SHARED_LIMIT`] succeeds.
+///
+/// It holds no more than [`SHARED_BOUND`] beyond what a plain save holds: each stream is drawn alike on every page
+/// (ISO 32000-2:2020, 7.7.3.3, 7.8.2, 10.4.2.2).
 #[test]
 fn gray_shared_contents_is_bounded() {
     let mut options = SaveOptions::default();
@@ -2916,9 +3193,16 @@ fn gray_shared_contents_is_bounded() {
     );
 }
 
-/// Turning grey [`contents_file`] of [`SHARED_PAGES`] pages sharing [`SHARED_STREAMS`] streams reports progress as
-/// it changes them: between two reports it reads at most twice what a plain save reads in all (ISO 32000-2:2020,
-/// 7.7.3.3, 7.8.2, 10.4.2.2).
+/// Turning grey [`contents_file`] of [`SHARED_PAGES`] pages sharing [`SHARED_STREAMS`] streams reports progress as it
+/// changes them.
+///
+/// Between two reports it reads at most twice what a plain save reads in all (ISO 32000-2:2020, 7.7.3.3, 7.8.2,
+/// 10.4.2.2).
+///
+/// # Panics
+///
+/// If the file cannot be made or saved, or the grey save reads more between two reports than twice what a plain save
+/// reads in all.
 #[test]
 fn gray_shared_contents_reports_progress() {
     let mut options = SaveOptions::default();
@@ -2938,8 +3222,10 @@ fn gray_shared_contents_reports_progress() {
 }
 
 /// Turning grey [`shared_glyph_resources_file`] under a decoded limit of [`CACHE_LIMIT`] succeeds holding no more than
-/// [`CACHE_BOUND`] beyond what a plain save holds: what it keeps of each font holds the resources its glyph read, so it
-/// costs what they hold (ISO 32000-2:2020, 7.8.3, 8.6.6.4, 9.6.4).
+/// [`CACHE_BOUND`] beyond what a plain save holds.
+///
+/// What it keeps of each font holds the resources its glyph read, so it costs what they hold (ISO 32000-2:2020, 7.8.3,
+/// 8.6.6.4, 9.6.4).
 #[test]
 fn gray_shared_glyph_resources_are_bounded() {
     let mut options = SaveOptions::default();
@@ -2953,9 +3239,15 @@ fn gray_shared_glyph_resources_are_bounded() {
     );
 }
 
-/// Turning grey [`shared_images_file`] with its `CalRGB` space the `DefaultRGB` reads no more than with that space named
-/// otherwise and the file once more: whether the images its pages share stay in colour, and so whether the default
-/// stays, is learnt once for their one dictionary, not again for each page (ISO 32000-2:2020, 8.6.5.6, 10.4.2.2).
+/// Turning grey [`shared_images_file`] with its `CalRGB` space the `DefaultRGB` reads no more than with that space
+/// named otherwise and the file once more.
+///
+/// Whether the images its pages share stay in colour, and so whether the default stays, is learnt once for their one
+/// dictionary, not again for each page (ISO 32000-2:2020, 8.6.5.6, 10.4.2.2).
+///
+/// # Panics
+///
+/// If a file cannot be made or saved, or the `DefaultRGB` one reads more than the other and its length.
 #[test]
 fn gray_shared_images_are_read_once() {
     let mut options = SaveOptions::default();
@@ -2984,8 +3276,9 @@ fn gray_streams_are_bounded() {
 }
 
 /// Turning grey [`tinted_forms_file`] whose colour is chosen once, in a tint of [`LARGE_TINT_SAMPLES`] samples, under
-/// [`TINTED_LIMIT`] is bounded: the tint is kept within the limit and its caches (ISO 32000-2:2020, 7.10.2, 8.6.6.4,
-/// 8.10.1, 10.4.2.2).
+/// [`TINTED_LIMIT`] is bounded.
+///
+/// The tint is kept within the limit and its caches (ISO 32000-2:2020, 7.10.2, 8.6.6.4, 8.10.1, 10.4.2.2).
 #[test]
 fn gray_tinted_forms_near_limit_reads_are_bounded() {
     tinted_forms_within(LARGE_TINT_SAMPLES, Colouring::Once, Some(TINTED_LIMIT));
@@ -3013,8 +3306,10 @@ fn gray_tinted_forms_tints_reads_are_bounded() {
 }
 
 /// Turning grey [`twice_named_file`] under a decoded limit of [`CACHE_LIMIT`] succeeds holding no more than
-/// [`CACHE_BOUND`] beyond what a plain save holds: what it keeps of a space read by its second name holds the tint
-/// function read by its first, so it costs what that function holds (ISO 32000-2:2020, 7.10.2, 8.6.6.4, 8.10.1).
+/// [`CACHE_BOUND`] beyond what a plain save holds.
+///
+/// What it keeps of a space read by its second name holds the tint function read by its first, so it costs what that
+/// function holds (ISO 32000-2:2020, 7.10.2, 8.6.6.4, 8.10.1).
 #[test]
 fn gray_twice_named_spaces_are_bounded() {
     let mut options = SaveOptions::default();
@@ -3029,8 +3324,14 @@ fn gray_twice_named_spaces_are_bounded() {
 }
 
 /// Turning grey [`two_forms_file`] under [`TWO_LIMIT`], at which its page renders, succeeds holding no more than
-/// [`TWO_BOUND`] beyond what a plain save holds: like the render, it holds one form's resources at a time, though both
-/// list the image (ISO 32000-2:2020, 7.8.3, 8.6.5.6, 8.9.5, 8.10.1, 10.4.2.2).
+/// [`TWO_BOUND`] beyond what a plain save holds.
+///
+/// Like the render, it holds one form's resources at a time, though both list the image (ISO 32000-2:2020, 7.8.3,
+/// 8.6.5.6, 8.9.5, 8.10.1, 10.4.2.2).
+///
+/// # Panics
+///
+/// If the file cannot be made, its page does not render under [`TWO_LIMIT`], or as [`limited_within`].
 #[test]
 fn gray_two_forms_are_bounded() {
     let file = two_forms_file().map_err(|error| error.to_string());
@@ -3048,8 +3349,13 @@ fn gray_two_forms_are_bounded() {
 }
 
 /// Asserts that under a decoded limit of `limit` every page of the corpus file `name` renders, a plain save succeeds,
-/// and turning grey succeeds reading and allocating beyond the plain save at most [`RENDER_TIMES`] times what the
-/// render does.
+/// and turning grey succeeds.
+///
+/// Turning grey reads and allocates beyond the plain save at most [`RENDER_TIMES`] times what the render does.
+///
+/// # Panics
+///
+/// If the file cannot be read, the render or a save fails, or turning grey passes its bound.
 fn gray_within_render(name: &str, limit: u64) {
     let mut options = SaveOptions::default();
     options.color_space = Some(ColorSpace::Gray);
@@ -3069,6 +3375,10 @@ fn gray_within_render(name: &str, limit: u64) {
 }
 
 /// The bytes turning grey `made` allocates, where it works, and how often `name` is in what that writes.
+///
+/// # Errors
+///
+/// When `made` is an error, or opening, saving or taking the output fails.
 fn grey_allocated(made: Made<Vec<u8>>, name: &[u8]) -> Made<(usize, usize)> {
     let mut source = BytesSourceOptions::default();
     source.bytes = Arc::new(made?);
@@ -3094,6 +3404,10 @@ fn grey_allocated(made: Made<Vec<u8>>, name: &[u8]) -> Made<(usize, usize)> {
 
 /// Opens `file`, with a decoded limit of `limit` where given, and turns it grey, the output dropped: the bytes
 /// allocated.
+///
+/// # Errors
+///
+/// When the policy, opening or saving fails.
 fn grey_allocations(file: Vec<u8>, limit: Option<u64>) -> Made<usize> {
     let mut source = BytesSourceOptions::default();
     source.bytes = Arc::new(file);
@@ -3115,6 +3429,10 @@ fn grey_allocations(file: Vec<u8>, limit: Option<u64>) -> Made<usize> {
 
 /// The bytes turning grey the files `made` makes of a quarter of `many` parts and of `many` allocates, with a
 /// decoded limit of `limit` where given.
+///
+/// # Errors
+///
+/// When `made` or turning grey fails.
 fn grey_scaled<F>(made: F, many: usize, limit: Option<u64>) -> Made<(usize, usize)>
 where
     F: Fn(usize) -> Made<Vec<u8>>,
@@ -3126,6 +3444,10 @@ where
 }
 
 /// Asserts that saving `file` with every colour grey succeeds holding no more than `bound` bytes at once.
+///
+/// # Panics
+///
+/// If `file` or the save fails, or the peak is 0 or past `bound`.
 fn grey_within(file: Made<Vec<u8>>, bound: usize) {
     let mut options = SaveOptions::default();
     options.color_space = Some(ColorSpace::Gray);
@@ -3139,6 +3461,10 @@ fn grey_within(file: Made<Vec<u8>>, bound: usize) {
 
 /// A file of one page drawing an inline 8-bit Separation image of [`HELD_INLINE`] zeros in a deflated content stream
 /// (ISO 32000-2:2020, 8.6.6.4, 8.9.7).
+///
+/// # Errors
+///
+/// Never in practice: on a number out of range.
 fn held_inline_file() -> Made<Vec<u8>> {
     let mut content = b"q 100 0 0 100 0 0 cm BI /W 2048 /H 3072 /CS /CS0 /BPC 8 ID ".to_vec();
     content.resize(content.len().saturating_add(HELD_INLINE), 0);
@@ -3163,8 +3489,13 @@ fn held_inline_file() -> Made<Vec<u8>> {
 }
 
 /// A file of [`SPACE_PAGES`] pages, each choosing by one content stream they share the `DeviceRGB` space its own colour
-/// space dictionary names beside an array of [`SPACE_NUMBERS`] numbers, then drawing one form they share that fills in
-/// it (ISO 32000-2:2020, 7.8.3, 8.6.8, 8.10.1).
+/// space dictionary names beside an array of [`SPACE_NUMBERS`] numbers.
+///
+/// Each then draws one form they share that fills in it (ISO 32000-2:2020, 7.8.3, 8.6.8, 8.10.1).
+///
+/// # Errors
+///
+/// Never: writing to a `String` does not fail.
 fn held_spaces_file() -> Made<Vec<u8>> {
     let (content, form) = ("/CS0 cs /Fm Do", "1 0 0 sc 0 0 10 10 re f");
     let numbers = vec!["0"; SPACE_NUMBERS].join(" ");
@@ -3199,6 +3530,10 @@ fn held_spaces_file() -> Made<Vec<u8>> {
 
 /// A file of [`LOOKUPS_HELD_STREAMS`] pages, each the second member of its own Flate object stream after a string of
 /// [`LOOKUPS_HELD_PAD`] bytes, behind a cross-reference stream (ISO 32000-2:2020, 7.5.7, 7.5.8).
+///
+/// # Errors
+///
+/// Never in practice: on a number out of range.
 fn held_streams_file() -> Made<Vec<u8>> {
     let mut kids = String::new();
     let mut plain = Vec::new();
@@ -3249,8 +3584,14 @@ fn held_streams_file() -> Made<Vec<u8>> {
 }
 
 /// A file of [`HELD_PAGES`] pages, each filling in a Separation space its own resources name, whose tint is a sampled
-/// function of [`HELD_SAMPLES`] RGB samples, by a form they share where `form`, else by a content stream they share
-/// after their own (ISO 32000-2:2020, 7.8.2, 7.10.2, 8.6.6.4, 8.10.1).
+/// function of [`HELD_SAMPLES`] RGB samples.
+///
+/// Each fills by a form they share where `form`, else by a content stream they share after their own (ISO 32000-2:2020,
+/// 7.8.2, 7.10.2, 8.6.6.4, 8.10.1).
+///
+/// # Errors
+///
+/// Never in practice: on a number out of range.
 fn held_tints_file(form: bool) -> Made<Vec<u8>> {
     let shared = "0 0 10 10 re f";
     let head = if form {
@@ -3313,8 +3654,10 @@ fn held_tints_file(form: bool) -> Made<Vec<u8>> {
 }
 
 /// A file of [`TREES`] pages, each drawing, in content an optional content group that is off hides, its own chain of
-/// [`CHAIN`] forms, each but the last drawing the next under a tiling pattern and under a shading pattern given
-/// directly (ISO 32000-2:2020, 8.7.3.1, 8.7.4.2, 8.10.1, 8.11.3.2, 8.11.4.3).
+/// [`CHAIN`] forms.
+///
+/// Each form but the last draws the next under a tiling pattern and under a shading pattern given directly
+/// (ISO 32000-2:2020, 8.7.3.1, 8.7.4.2, 8.10.1, 8.11.3.2, 8.11.4.3).
 fn hidden_tree_file() -> Vec<u8> {
     let stream = |entries: &str, data: &str| {
         format!(
@@ -3364,11 +3707,16 @@ fn hidden_tree_file() -> Vec<u8> {
 }
 
 /// A file of two pages, each listing in resources of its own axial shadings, each of a calculator function of its own,
-/// a sine of at least 100 periods: on the first, [`FILL_SHADINGS`] given indirectly in `DeviceRGB`, whose greys are
-/// programs together over what [`INLINE_LIMIT`] lets turning grey hold to write once; on the second, under two more
-/// page tree nodes so that it is reached after them, `count` given directly in `DeviceRGB`, or where `sampled` in a
-/// `CalRGB` space, whose greys are samples, which then each page paints (ISO 32000-2:2020, 7.7.3, 7.10.5, 8.6.5.3,
-/// 8.7.4.5.3).
+/// a sine of at least 100 periods.
+///
+/// On the first, [`FILL_SHADINGS`] given indirectly in `DeviceRGB`, whose greys are programs together over what
+/// [`INLINE_LIMIT`] lets turning grey hold to write once; on the second, under two more page tree nodes so that it is
+/// reached after them, `count` given directly in `DeviceRGB`, or where `sampled` in a `CalRGB` space, whose greys are
+/// samples, which then each page paints (ISO 32000-2:2020, 7.7.3, 7.10.5, 8.6.5.3, 8.7.4.5.3).
+///
+/// # Errors
+///
+/// Never: writing to a `String` does not fail.
 fn inline_functions_file(count: usize, sampled: bool) -> Made<Vec<u8>> {
     let shading = |space: &str, function: usize| {
         format!("<</ShadingType 2/ColorSpace {space}/Coords[0 0 1 0]/Function {function} 0 R>>")
@@ -3435,6 +3783,10 @@ fn inline_functions_file(count: usize, sampled: bool) -> Made<Vec<u8>> {
 
 /// A file of one page drawing an inline 1-bit Separation image of [`SIDE`] x [`SIDE`] zeros, deflated (ISO 32000-2:2020,
 /// 8.6.6.4, 8.9.7).
+///
+/// # Errors
+///
+/// Never in practice: on a number out of range.
 fn inline_image_file() -> Made<Vec<u8>> {
     let bytes = SIDE.saturating_mul(SIDE).checked_div(8).ok_or("a size")?;
     let data = zlib(&vec![0_u8; bytes])?;
@@ -3464,6 +3816,10 @@ fn inline_image_file() -> Made<Vec<u8>> {
 }
 
 /// `value` as a CFF integer of 5 bytes, operator 29, its highest byte first (TN 5176, 4).
+///
+/// # Errors
+///
+/// If `value` passes `u32::MAX`.
 fn integer(value: usize) -> Made<Vec<u8>> {
     let wide = u32::try_from(value)?;
     let byte = |shift: u32| u8::try_from(wide.wrapping_shr(shift) & 0xFF);
@@ -3471,9 +3827,14 @@ fn integer(value: usize) -> Made<Vec<u8>> {
 }
 
 /// A file of one page that draws a form, or with `glyph` shows the glyph of a Type 3 font, whose own resources give
-/// directly a `Shading` dictionary of [`INTENT_SHADINGS`] axial shadings in `DeviceRGB` given directly, sharing one
-/// function, each of which the form or glyph paints after setting the rendering intent `Perceptual` (ISO 32000-2:2020,
-/// 7.8.3, 8.6.5.8, 8.7.4.5.3, 8.10.1, 9.6.4).
+/// directly a `Shading` dictionary of [`INTENT_SHADINGS`] axial shadings.
+///
+/// The shadings are in `DeviceRGB` given directly, sharing one function, and the form or glyph paints each after
+/// setting the rendering intent `Perceptual` (ISO 32000-2:2020, 7.8.3, 8.6.5.8, 8.7.4.5.3, 8.10.1, 9.6.4).
+///
+/// # Errors
+///
+/// Never: writing to a `String` does not fail.
 fn intent_shadings_file(glyph: bool) -> Made<Vec<u8>> {
     let mut listed = String::new();
     let mut content = String::from(if glyph { "1 0 d0 " } else { "" });
@@ -3528,13 +3889,22 @@ fn intent_shadings_file(glyph: bool) -> Made<Vec<u8>> {
 }
 
 /// A sink holding the output in memory.
+///
+/// # Errors
+///
+/// Never: [`Sink::in_memory`] does not fail.
 fn kept() -> Result<Sink, PdfError> {
     Sink::in_memory(&MemorySinkOptions::default())
 }
 
 /// A file of one page whose Resources, then indirect Contents array of [`KEPT_REFERENCES`] references to one content
-/// stream, follow its catalog, page tree, page and [`KEPT_PAD`] spaces in one Flate object stream, behind a
-/// cross-reference stream (ISO 32000-2:2020, 7.5.7, 7.5.8, 7.8.2).
+/// stream, follow its catalog, page tree, page and [`KEPT_PAD`] spaces.
+///
+/// All are members of one Flate object stream, behind a cross-reference stream (ISO 32000-2:2020, 7.5.7, 7.5.8, 7.8.2).
+///
+/// # Errors
+///
+/// If the object stream decodes to [`KEPT_LIMIT`] bytes or more, or on a number out of range.
 fn kept_contents_file() -> Made<Vec<u8>> {
     let content = "0 0 1 rg 1 1 2 2 re f";
     let members = [
@@ -3588,6 +3958,10 @@ fn kept_contents_file() -> Made<Vec<u8>> {
 
 /// A file of one page listing [`LINKS_COUNT`] link annotations, behind an unfiltered cross-reference stream of
 /// [`XREF_SIZE`] entries (ISO 32000-2:2020, 7.5.8, 12.5.6.5).
+///
+/// # Errors
+///
+/// Never in practice: on a number out of range.
 fn large_xref_file() -> Made<Vec<u8>> {
     let mut annots = String::new();
     let mut plain = vec![
@@ -3616,8 +3990,14 @@ fn large_xref_file() -> Made<Vec<u8>> {
     cross_referenced(plain, &[], XREF_SIZE)
 }
 
-/// A file of one page drawing a Type 3 glyph in [`LEADING_USES`] fill colours, each after its own `Tf`, the font's
-/// dictionary also listing [`LEADING`] objects that refer to its `CharProcs` (ISO 32000-2:2020, 7.3.10, 9.6.4).
+/// A file of one page drawing a Type 3 glyph in [`LEADING_USES`] fill colours, each after its own `Tf`.
+///
+/// The font's dictionary also lists [`LEADING`] objects that refer to its `CharProcs` (ISO 32000-2:2020, 7.3.10,
+/// 9.6.4).
+///
+/// # Errors
+///
+/// Never: writing to a `String` does not fail.
 fn leading_file() -> Made<Vec<u8>> {
     let mut content = String::from("BT\n");
     for index in 0..LEADING_USES {
@@ -3669,6 +4049,10 @@ fn limited_peak(
 }
 
 /// Opens `file` with a decoded limit of [`PATH_LIMIT`] and saves it to memory with `options`.
+///
+/// # Errors
+///
+/// When opening or saving fails, as with [`ErrorCode::LimitExceeded`] past [`PATH_LIMIT`].
 fn limited_save(file: &[u8], options: &SaveOptions) -> Result<(), PdfError> {
     let mut source = BytesSourceOptions::default();
     source.bytes = Arc::new(file.to_vec());
@@ -3681,9 +4065,15 @@ fn limited_save(file: &[u8], options: &SaveOptions) -> Result<(), PdfError> {
     Ok(())
 }
 
-/// Asserts that saving the file `made` with `options` under a decoded limit of `limit` ends in `outcome` holding
-/// no more than `bound` bytes at once beyond what a plain save under it, which succeeds, holds, both dropping their
-/// output.
+/// Asserts that saving the file `made` with `options` under a decoded limit of `limit` ends in `outcome` holding no
+/// more than `bound` bytes at once beyond what a plain save under it holds.
+///
+/// The plain save succeeds, and both drop their output.
+///
+/// # Panics
+///
+/// If `made` or the plain save fails, the save ends other than in `outcome`, or its peak is 0 or more than `bound` past
+/// the plain one.
 fn limited_within(
     made: Made<Vec<u8>>,
     limit: u64,
@@ -3710,6 +4100,10 @@ fn limited_within(
 
 /// The start of a PDF 1.7 file of one page listing [`LINKS_COUNT`] link annotations, objects `first` on, and each
 /// object's number and offset (ISO 32000-2:2020, 12.5.6.5).
+///
+/// # Errors
+///
+/// Never: writing to a `String` does not fail.
 fn linked_page(first: usize) -> Made<Placed> {
     let mut file = b"%PDF-1.7\n".to_vec();
     let mut used = Vec::new();
@@ -3740,8 +4134,14 @@ fn linked_page(first: usize) -> Made<Placed> {
 }
 
 /// A file of two pages, each filling in one of the [`LISTED`] `DeviceRGB` spaces, graphics state parameter
-/// dictionaries, forms and shading patterns its own resources name, each category one object, its forms one form and
-/// its patterns one pattern (ISO 32000-2:2020, 7.8.3, 8.4.5, 8.7.4.2, 8.10.1).
+/// dictionaries, forms and shading patterns its own resources name.
+///
+/// Each category is one object, its forms one form and its patterns one pattern (ISO 32000-2:2020, 7.8.3, 8.4.5,
+/// 8.7.4.2, 8.10.1).
+///
+/// # Errors
+///
+/// Never: writing to a `String` does not fail.
 fn listed_file() -> Made<Vec<u8>> {
     let fill = "0 0 5 5 re f";
     let content =
@@ -3793,10 +4193,15 @@ fn listed_file() -> Made<Vec<u8>> {
     Ok(pdf::file("2.0", "\r\n", &bodies))
 }
 
-/// A file of one page whose resources name a `DefaultRGB` of a `CalRGB` space and a Separation space over `DeviceRGB`
-/// whose tint is a sampled function of [`SHADING_TINT_SAMPLES`] RGB samples stored without a filter, and list `count`
-/// axial shadings given directly in that space, and that fills in that space and paints each shading
-/// (ISO 32000-2:2020, 8.6.5.6, 8.6.6.4, 8.7.4.5.3).
+/// A file of one page whose resources name a `DefaultRGB` of a `CalRGB` space and a Separation space over `DeviceRGB`,
+/// and list `count` axial shadings given directly in that space.
+///
+/// The space's tint is a sampled function of [`SHADING_TINT_SAMPLES`] RGB samples stored without a filter, and the page
+/// fills in that space and paints each shading (ISO 32000-2:2020, 8.6.5.6, 8.6.6.4, 8.7.4.5.3).
+///
+/// # Errors
+///
+/// Never: writing to a `String` does not fail.
 fn listed_shadings_file(count: usize) -> Made<Vec<u8>> {
     let (mut listed, mut content) = (
         String::new(),
@@ -3837,10 +4242,15 @@ fn listed_shadings_file(count: usize) -> Made<Vec<u8>> {
     ]))
 }
 
-/// A file of one page that sets by `Tf` a Type 3 font given directly under a name of [`LONG_NAME`] bytes before
-/// drawing each of its [`TYPE3_FORMS`] forms, each with empty resources of its own showing the font's one glyph, which
-/// fills a square in the Separation space of the font's [`padded_resources`], given directly (ISO 32000-2:2020,
-/// 7.8.3, 9.3.1, 9.6.4).
+/// A file of one page that sets by `Tf` a Type 3 font given directly under a name of [`LONG_NAME`] bytes before drawing
+/// each of its [`TYPE3_FORMS`] forms.
+///
+/// Each, with empty resources of its own, shows the font's one glyph, which fills a square in the Separation space of
+/// the font's [`padded_resources`], given directly (ISO 32000-2:2020, 7.8.3, 9.3.1, 9.6.4).
+///
+/// # Errors
+///
+/// Never: writing to a `String` does not fail.
 fn long_font_name_file() -> Made<Vec<u8>> {
     let name = "F".repeat(LONG_NAME);
     let (mut names, mut content) = (String::new(), String::new());
@@ -3879,6 +4289,10 @@ fn long_font_name_file() -> Made<Vec<u8>> {
 
 /// Looks up each page of `file`, packed by [`packed`] where `pack`: the file's size, then the bytes the lookups
 /// allocated and read.
+///
+/// # Errors
+///
+/// When packing, opening or a lookup fails.
 fn lookups(file: Vec<u8>, pack: bool) -> Made<(u64, usize, u64)> {
     let bytes = if pack { packed(file)? } else { file };
     let size = u64::try_from(bytes.len())?;
@@ -3908,6 +4322,10 @@ fn lookups(file: Vec<u8>, pack: bool) -> Made<(u64, usize, u64)> {
 
 /// A file of one page drawing each of `forms` forms in `DeviceRGB`, then in a `CalRGB` space (ISO 32000-2:2020, 7.8.3,
 /// 8.10.1).
+///
+/// # Errors
+///
+/// Never: writing to a `String` does not fail.
 fn many_names_file(forms: usize) -> Made<Vec<u8>> {
     let (mut listed, mut content) = (String::new(), String::new());
     for (index, number) in (5_usize..).take(forms).enumerate() {
@@ -3930,6 +4348,10 @@ fn many_names_file(forms: usize) -> Made<Vec<u8>> {
 
 /// A file of one page whose catalog lists, by an array, `members` distinct strings of 40 digits, objects 5 on, in one
 /// Flate object stream behind a cross-reference stream (ISO 32000-2:2020, 7.5.7, 7.5.8).
+///
+/// # Errors
+///
+/// Never in practice: on a number out of range.
 fn members_file(members: usize) -> Made<Vec<u8>> {
     let container = members.saturating_add(5);
     let (mut offsets, mut texts, mut listed, mut packed_members) =
@@ -3970,9 +4392,14 @@ fn members_file(members: usize) -> Made<Vec<u8>> {
     cross_referenced(plain, &packed_members, container.saturating_add(2))
 }
 
-/// A file of one page whose own resources name `count` `DeviceRGB` spaces and list `count` forms, each with
-/// resources of its own, empty, filling a square in the colour space it is drawn in, and whose content selects each
-/// space by its name before drawing a form (ISO 32000-2:2020, 7.8.3, 8.6.8, 8.10.1).
+/// A file of one page whose own resources name `count` `DeviceRGB` spaces and list `count` forms, each with resources
+/// of its own, empty, filling a square in the colour space it is drawn in.
+///
+/// Its content selects each space by its name before drawing a form (ISO 32000-2:2020, 7.8.3, 8.6.8, 8.10.1).
+///
+/// # Errors
+///
+/// Never: writing to a `String` does not fail.
 fn named_forms_file(count: usize) -> Made<Vec<u8>> {
     let (mut spaces, mut forms, mut content) = (String::new(), String::new(), String::new());
     for (index, number) in (0..count).zip(5_usize..) {
@@ -4014,8 +4441,14 @@ fn named_page(listed: &str) -> Vec<u8> {
 }
 
 /// A file of one page whose resources name [`NEAR_STREAMS`] graphics state parameter dictionaries, each the one member
-/// of its own Flate object stream, padded with spaces to 4 KiB short of [`NEAR_LIMIT`] bytes decoded, behind a
-/// cross-reference stream (ISO 32000-2:2020, 7.5.7, 7.5.8, 8.4.5).
+/// of its own Flate object stream.
+///
+/// Each stream is padded with spaces to 4 KiB short of [`NEAR_LIMIT`] bytes decoded, behind a cross-reference stream
+/// (ISO 32000-2:2020, 7.5.7, 7.5.8, 8.4.5).
+///
+/// # Errors
+///
+/// Never in practice: on a number out of range.
 fn near_limit_file() -> Made<Vec<u8>> {
     let length = usize::try_from(NEAR_LIMIT)?.saturating_sub(0x1000);
     let first = NEAR_STREAMS.saturating_add(4);
@@ -4064,6 +4497,10 @@ fn near_limit_file() -> Made<Vec<u8>> {
 
 /// A file of one page drawing a chain of [`NESTED_FORMS`] forms, each holding a string of [`NESTED_PAD`] bytes beside
 /// the `Do` of the next, deflated, the last filling in colour (ISO 32000-2:2020, 7.8.2, 8.10.1).
+///
+/// # Errors
+///
+/// Never in practice: on a number out of range.
 fn nested_operands_file() -> Made<Vec<u8>> {
     let deflated = |dictionary: &str, content: &[u8]| -> Made<Vec<u8>> {
         let data = zlib(content)?;
@@ -4105,9 +4542,14 @@ fn nested_operands_file() -> Made<Vec<u8>> {
 }
 
 /// A file of one page whose resources list an axial shading given directly in a Separation space, then a `DefaultRGB`
-/// of a `CalRGB` space, then a 1 x 1 image in another Separation space, each over `DeviceRGB` with a [`sampled_tint`]
-/// of its own, and that paints the shading in half of it and the image in the other (ISO 32000-2:2020, 7.8.3, 8.6.5.6,
-/// 8.6.6.4, 8.7.4.5.3, 8.9.5).
+/// of a `CalRGB` space, then a 1 x 1 image in another Separation space.
+///
+/// Each Separation space is over `DeviceRGB` with a [`sampled_tint`] of its own, and the page paints the shading in
+/// half of it and the image in the other (ISO 32000-2:2020, 7.8.3, 8.6.5.6, 8.6.6.4, 8.7.4.5.3, 8.9.5).
+///
+/// # Errors
+///
+/// Never in practice: on a number out of range.
 fn nested_tints_file() -> Made<Vec<u8>> {
     let content = "q 0 0 50 50 re W n /Sh sh Q q 50 0 0 50 50 0 cm /Im Do Q";
     Ok(pdf::file("2.0", "\r\n", &[
@@ -4131,8 +4573,14 @@ fn nested_tints_file() -> Made<Vec<u8>> {
     ]))
 }
 
-/// [`linked_page`] with its annotations from 10 on, behind two unfiltered cross-reference streams: the newest of
-/// [`XREF_SIZE`] free objects from 10 + [`MIDDLE`], the one before of every object below (ISO 32000-2:2020, 7.5.8).
+/// [`linked_page`] with its annotations from 10 on, behind two unfiltered cross-reference streams.
+///
+/// The newest of [`XREF_SIZE`] free objects from 10 + [`MIDDLE`], the one before of every object below
+/// (ISO 32000-2:2020, 7.5.8).
+///
+/// # Errors
+///
+/// If an offset passes `u32::MAX`.
 fn newer_long_xref_file() -> Made<Vec<u8>> {
     let first = MIDDLE.saturating_add(10);
     let size = first.saturating_add(XREF_SIZE);
@@ -4144,8 +4592,13 @@ fn newer_long_xref_file() -> Made<Vec<u8>> {
 }
 
 /// A file of one page showing a glyph of a TrueType font whose program, with a table of noise Flate can't shorten,
-/// decodes to under half [`FONT_LIMIT`] bytes by less than 16 KiB: the program and its subset fit the limit
-/// (ISO 32000-2:2020, 9.6.3, 9.9; RFC 1951).
+/// decodes to under half [`FONT_LIMIT`] bytes by less than 16 KiB.
+///
+/// The program and its subset fit the limit (ISO 32000-2:2020, 9.6.3, 9.9; RFC 1951).
+///
+/// # Errors
+///
+/// Never in practice: on a number out of range.
 fn noise_font_file() -> Made<Vec<u8>> {
     let half = usize::try_from(FONT_LIMIT)?
         .checked_div(2)
@@ -4164,8 +4617,14 @@ fn noise_font_file() -> Made<Vec<u8>> {
 }
 
 /// Saving [`members_file`] of [`STREAM_MEMBERS`] members reads at most four times the bytes saving one of a quarter as
-/// many reads, and that file once more: neither its object stream nor its cross-reference stream is read again for each
-/// member (ISO 32000-2:2020, 7.5.7, 7.5.8).
+/// many reads, and that file once more.
+///
+/// Neither its object stream nor its cross-reference stream is read again for each member (ISO 32000-2:2020, 7.5.7,
+/// 7.5.8).
+///
+/// # Panics
+///
+/// If a file cannot be made or saved, or the larger reads past the bound.
 #[test]
 fn object_stream_members_reads_are_bounded() {
     let found = scaled_reads(members_file, STREAM_MEMBERS, None, &SaveOptions::default())
@@ -4189,6 +4648,10 @@ fn object_streams_chain_is_bounded() {
 
 /// A file of one page that fills, then holds a comment of [`OPERANDS`] bytes and an `RG` of [`OPERANDS`] empty names
 /// before its own three operands, deflated (ISO 32000-2:2020, 7.2.4, 7.3.5, 7.8.2).
+///
+/// # Errors
+///
+/// Never in practice: on a number out of range.
 fn operands_file() -> Made<Vec<u8>> {
     let mut content = b"0 0 1 rg 0 0 50 50 re f\n%".to_vec();
     content.resize(content.len().saturating_add(OPERANDS), b'%');
@@ -4218,6 +4681,10 @@ fn operands_file() -> Made<Vec<u8>> {
 }
 
 /// The PDF files of `tests/corpus/optimize/` whose names before the extension `keep` accepts, sorted, and their bytes.
+///
+/// # Panics
+///
+/// If the folder cannot be listed, holds no PDF file `keep` accepts, or a file cannot be read.
 fn optimize_corpus(keep: fn(&str) -> bool) -> Vec<(String, Vec<u8>)> {
     let folder = format!("{}/../corpus/optimize", env!("CARGO_MANIFEST_DIR"));
     let listed = fs::read_dir(&folder).and_then(Iterator::collect::<io::Result<Vec<_>>>);
@@ -4255,9 +4722,14 @@ fn optimized(optimization: Optimization) -> SaveOptions {
 }
 
 /// A file of [`ORDERED_PAGES`] pages, each filling a square in RGB by its own content stream, whose page tree node and
-/// pages are members of one Flate object stream in that order, each [`ORDERED_SPACING`] bytes after the one before
-/// past a comment, behind a cross-reference stream: the stream decodes to just under [`ORDERED_LIMIT`]
-/// (ISO 32000-2:2020, 7.2.4, 7.5.7, 7.5.8).
+/// pages are members of one Flate object stream in that order.
+///
+/// Each member is [`ORDERED_SPACING`] bytes after the one before past a comment, behind a cross-reference stream: the
+/// stream decodes to just under [`ORDERED_LIMIT`] (ISO 32000-2:2020, 7.2.4, 7.5.7, 7.5.8).
+///
+/// # Errors
+///
+/// If the object stream decodes to [`ORDERED_LIMIT`] bytes or more, or on a number out of range.
 fn ordered_pages_file() -> Made<Vec<u8>> {
     let contents = ORDERED_PAGES.saturating_add(3);
     let container = contents.saturating_add(ORDERED_PAGES);
@@ -4324,9 +4796,14 @@ fn ordered_pages_file() -> Made<Vec<u8>> {
 }
 
 /// A file of one page showing in a CFF font the odd codes 33 to 125, by the standard encoding and the `ISOAdobe`
-/// charset the even glyphs 2 to 94, whose charstrings index of [`GLYPHS`] entries gives each even glyph all [`REGION`]
-/// bytes of its data, an endchar then zeros, and each odd one the span back to their start, deflated (ISO 32000-2:2020,
-/// 9.9; TN 5176, 5, 12, 13).
+/// charset the even glyphs 2 to 94.
+///
+/// Its charstrings index of [`GLYPHS`] entries gives each even glyph all [`REGION`] bytes of its data, an endchar then
+/// zeros, and each odd one the span back to their start, deflated (ISO 32000-2:2020, 9.9; TN 5176, 5, 12, 13).
+///
+/// # Errors
+///
+/// Never in practice: on a number out of range.
 fn overlap_file() -> Made<Vec<u8>> {
     // After the header, the name index of F, the top dict index and empty string and global subroutine indexes.
     let charstrings = 36_usize;
@@ -4369,8 +4846,14 @@ fn overlap_file() -> Made<Vec<u8>> {
 }
 
 /// A file of one page whose resources name a `DefaultRGB` of a `CalRGB` space and a `Shading` dictionary of `count`
-/// axial shadings in `DeviceRGB`, by reference or, with `direct`, given directly, each of an exponential function of
-/// its own, which the page paints one after another (ISO 32000-2:2020, 7.10.3, 8.6.5.6, 8.7.4.5.3).
+/// axial shadings in `DeviceRGB`, by reference or, with `direct`, given directly.
+///
+/// Each shading is of an exponential function of its own, and the page paints them one after another (ISO 32000-2:2020,
+/// 7.10.3, 8.6.5.6, 8.7.4.5.3).
+///
+/// # Errors
+///
+/// If `count` is over 65,536.
 fn own_functions_file(count: usize, direct: bool) -> Made<Vec<u8>> {
     let mut listed = String::new();
     let mut content = String::from("0 0 1 1 re W n");
@@ -4405,7 +4888,13 @@ fn own_functions_file(count: usize, direct: bool) -> Made<Vec<u8>> {
 }
 
 /// Asserts that turning grey [`own_functions_file`] of `count` shadings, with `direct` given directly, under a decoded
-/// limit of `limit`, at which its page renders, succeeds holding no more than `bound` beyond what a plain save holds.
+/// limit of `limit` succeeds.
+///
+/// Its page renders at that limit, and turning grey holds no more than `bound` beyond what a plain save holds.
+///
+/// # Panics
+///
+/// If the file cannot be made, its page does not render under `limit`, or as [`limited_within`].
 fn own_functions_within(count: usize, direct: bool, limit: u64, bound: usize) {
     let mut options = SaveOptions::default();
     options.color_space = Some(ColorSpace::Gray);
@@ -4416,8 +4905,13 @@ fn own_functions_within(count: usize, direct: bool, limit: u64, bound: usize) {
 }
 
 /// A file of one page whose own resources list `count` images of one RGB pixel, or axial shadings in RGB where
-/// `shaded`, beside a `DefaultRGB` of a `CalRGB` space, and whose content draws each once (ISO 32000-2:2020,
-/// 8.6.5.6, 8.7.4.5.3, 8.9.5).
+/// `shaded`, beside a `DefaultRGB` of a `CalRGB` space.
+///
+/// Its content draws each once (ISO 32000-2:2020, 8.6.5.6, 8.7.4.5.3, 8.9.5).
+///
+/// # Errors
+///
+/// Never: each sample is masked to fit a byte, and writing to a `String` does not fail.
 fn own_images_file(count: usize, shaded: bool) -> Made<Vec<u8>> {
     let (mut listed, mut content, mut parts) = (String::new(), String::new(), Vec::new());
     for (index, number) in (0..count).zip(5_usize..) {
@@ -4460,6 +4954,10 @@ fn own_images_file(count: usize, shaded: bool) -> Made<Vec<u8>> {
 }
 
 /// `file` saved with its streams compressed and its objects in object streams.
+///
+/// # Errors
+///
+/// When opening, saving or taking the output fails.
 fn packed(file: Vec<u8>) -> Made<Vec<u8>> {
     let mut options = SaveOptions::default();
     options.optimizations = vec![Optimization::CompressStreams, Optimization::ObjectStreams];
@@ -4474,7 +4972,13 @@ fn packed(file: Vec<u8>) -> Made<Vec<u8>> {
 }
 
 /// A file of one page whose resources name `members`, graphics state parameter dictionaries, objects 5 on, in one Flate
-/// object stream, object 4, behind a cross-reference stream (ISO 32000-2:2020, 7.5.7, 7.5.8, 8.4.5).
+/// object stream, object 4.
+///
+/// It is behind a cross-reference stream (ISO 32000-2:2020, 7.5.7, 7.5.8, 8.4.5).
+///
+/// # Errors
+///
+/// On a number out of range, as past 65,536 `members`.
 fn packed_states(members: &[String]) -> Made<Vec<u8>> {
     let mut offsets = String::new();
     let mut texts = String::new();
@@ -4519,14 +5023,23 @@ fn packed_states(members: &[String]) -> Made<Vec<u8>> {
 
 /// A file of one page showing a glyph of a TrueType font whose program, with a table of zeros, decodes to under
 /// [`FONT_LIMIT`] bytes by less than 4 KiB (ISO 32000-2:2020, 9.6.3, 9.9).
+///
+/// # Errors
+///
+/// Never in practice: on a number out of range.
 fn padded_font_file() -> Made<Vec<u8>> {
     table_font_file(vec![0; usize::try_from(FONT_LIMIT)?.saturating_sub(0x1000)])
 }
 
-/// A file of one page that fills in RGB, draws a 64 x 64 RGB image 16 pt a side and shows a glyph of a TrueType font,
-/// whose resources, font and font descriptor are the first members of a Flate object stream that spaces after them
-/// make decode to 4 KiB short of [`PADDED_LIMIT`] bytes, behind a cross-reference stream (ISO 32000-2:2020, 7.5.7,
-/// 7.5.8, 8.9.5, 9.6.3).
+/// A file of one page that fills in RGB, draws a 64 x 64 RGB image 16 pt a side and shows a glyph of a TrueType font.
+///
+/// Its resources, font and font descriptor are the first members of a Flate object stream that spaces after them make
+/// decode to 4 KiB short of [`PADDED_LIMIT`] bytes, behind a cross-reference stream (ISO 32000-2:2020, 7.5.7, 7.5.8,
+/// 8.9.5, 9.6.3).
+///
+/// # Errors
+///
+/// Never in practice: on a number out of range.
 fn padded_members_file() -> Made<Vec<u8>> {
     let content =
         "1 0 0 rg 0 0 50 50 re f q 16 0 0 16 60 60 cm /Im0 Do Q BT /F1 10 Tf 10 10 Td (A) Tj ET";
@@ -4583,6 +5096,10 @@ fn padded_resources() -> String {
 
 /// A Flate object stream of `members`, by number, first, then `pad` repeated up to `decoded` bytes decoded
 /// (ISO 32000-2:2020, 7.5.7).
+///
+/// # Errors
+///
+/// Never in practice: on a number out of range.
 fn padded_stream(members: &[(usize, String)], decoded: usize, pad: &[u8]) -> Made<Vec<u8>> {
     let (mut offsets, mut texts) = (String::new(), String::new());
     for member in members {
@@ -4607,10 +5124,16 @@ fn padded_stream(members: &[(usize, String)], decoded: usize, pad: &[u8]) -> Mad
     .concat())
 }
 
-/// Looking up each page of [`flat_tree_file`] of [`LOOKUP_PAGES`] pages, as it is and saved with its objects in object
-/// streams, allocates at most four times what those of one of a quarter as many pages do, and [`LOOKUP_SLACK`] more,
-/// and reads at most four times their bytes, and the file once more: a lookup does not read every earlier kid again,
-/// nor decode an object stream again for each member (ISO 32000-2:2020, 7.5.7, 7.7.3.2).
+/// Looking up each page of [`flat_tree_file`] of [`LOOKUP_PAGES`] pages allocates at most four times what those of one
+/// of a quarter as many pages do, and [`LOOKUP_SLACK`] more.
+///
+/// It also reads at most four times their bytes, and the file once more, both as it is and saved with its objects in
+/// object streams: a lookup does not read every earlier kid again, nor decode an object stream again for each member
+/// (ISO 32000-2:2020, 7.5.7, 7.7.3.2).
+///
+/// # Panics
+///
+/// If a file cannot be made or looked up, or the larger allocates or reads past its bound.
 #[test]
 fn page_lookups_are_bounded() {
     for pack in [false, true] {
@@ -4637,8 +5160,13 @@ fn page_lookups_are_bounded() {
 }
 
 /// Looking up each page of [`sectioned_file`] of [`SECTION_ENTRIES`] entries allocates at most [`LOOKUP_SLACK`] more
-/// and reads at most the file once more than of one of a tenth as many: a lookup does not decode the cross-reference
-/// stream again (ISO 32000-2:2020, 7.5.8, 7.7.3.2).
+/// and reads at most the file once more than of one of a tenth as many.
+///
+/// A lookup does not decode the cross-reference stream again (ISO 32000-2:2020, 7.5.8, 7.7.3.2).
+///
+/// # Panics
+///
+/// If a file cannot be made or looked up, or the larger allocates or reads past its bound.
 #[test]
 fn page_lookups_behind_long_xref_streams_are_bounded() {
     let found = [
@@ -4661,9 +5189,15 @@ fn page_lookups_behind_long_xref_streams_are_bounded() {
 }
 
 /// Looking up every page of [`sectioned_file`] of [`LOOKUPS_HELD_ENTRIES`] entries, and of [`held_streams_file`],
-/// leaves the document holding no more than [`LOOKUPS_HELD_BOUND`], and of [`held_streams_file`] under
-/// [`LOOKUPS_LIMIT`] no more than [`LOOKUPS_LIMITED_BOUND`]: what it keeps for later operations is bounded by work
-/// and the limit, not by the cross-reference stream or the object streams read (ISO 32000-2:2020, 7.5.7, 7.5.8).
+/// leaves the document holding no more than [`LOOKUPS_HELD_BOUND`].
+///
+/// Of [`held_streams_file`] under [`LOOKUPS_LIMIT`] it holds no more than [`LOOKUPS_LIMITED_BOUND`]: what it keeps for
+/// later operations is bounded by work and the limit, not by the cross-reference stream or the object streams read
+/// (ISO 32000-2:2020, 7.5.7, 7.5.8).
+///
+/// # Panics
+///
+/// If a file cannot be made or looked up, or the document keeps more than its bound.
 #[test]
 fn page_lookups_keep_little() {
     let found = [
@@ -4715,8 +5249,14 @@ fn page_lookups_keep_little() {
 }
 
 /// A file of [`MEMBER_PAGES`] pages, each filling in the Separation space its own resources name by one content stream
-/// they share, whose pages, then their resources, are members of one Flate object stream, each followed by `pad` pairs
-/// of a space and a line feed, behind a cross-reference stream (ISO 32000-2:2020, 7.5.7, 7.5.8, 8.6.6.4).
+/// they share.
+///
+/// Its pages, then their resources, are members of one Flate object stream, each followed by `pad` pairs of a space and
+/// a line feed, behind a cross-reference stream (ISO 32000-2:2020, 7.5.7, 7.5.8, 8.6.6.4).
+///
+/// # Errors
+///
+/// Never in practice: on a number out of range.
 fn page_members_file(pad: usize) -> Made<Vec<u8>> {
     let content = "/CS0 cs 0.5 scn 10 10 80 80 re f";
     let resources = MEMBER_PAGES.saturating_add(5);
@@ -4779,7 +5319,13 @@ fn page_members_file(pad: usize) -> Made<Vec<u8>> {
 }
 
 /// Asserts that saving [`page_members_file`] with `options`, its object stream decoding to under and past 1 MiB, reads
-/// no more than a plain save does and twice the file: once more to walk the content and once to change it.
+/// no more than a plain save does and twice the file.
+///
+/// Once more to walk the content and once to change it.
+///
+/// # Panics
+///
+/// If a file cannot be made or saved, or the optimized save reads more than a plain one and twice the file.
 fn page_members_reads_within(options: &SaveOptions) {
     let found = [MEMBER_PAD_UNDER, MEMBER_PAD].map(|pad| {
         page_members_file(pad)
@@ -4818,7 +5364,13 @@ fn pages(file: &[u8]) -> u64 {
 }
 
 /// Asserts that saving with `options` the part of a page split from [`annotated_file`] reads at most twice the bytes a
-/// plain save of it reads: each object stream is decoded once, not again for each member read.
+/// plain save of it reads.
+///
+/// Each object stream is decoded once, not again for each member read.
+///
+/// # Panics
+///
+/// If the file cannot be made or saved, or the optimized save reads more than twice the bytes of the plain one.
 fn part_reads_within(options: &SaveOptions) {
     let found = annotated_file()
         .and_then(|file| {
@@ -4836,6 +5388,10 @@ fn part_reads_within(options: &SaveOptions) {
 
 /// A file of one page whose catalog lists the first member of each of four object streams, then each second member, by a
 /// cross-reference stream (ISO 32000-2:2020, 7.5.7, 7.5.8).
+///
+/// # Errors
+///
+/// Never in practice: on a number out of range.
 fn predicted_file() -> Made<Vec<u8>> {
     let members = [100_u32, 102, 104, 106];
     let listed = members
@@ -4870,8 +5426,13 @@ fn predicted_file() -> Made<Vec<u8>> {
 }
 
 /// A file of one page showing in a CFF font the code 33, by the standard encoding and the `ISOAdobe` charset glyph 2 of
-/// 4, whose Top DICT names a Private DICT of [`ZEROS`] zeros, then an empty one (ISO 32000-2:2020, 9.9; TN 5176, 4, 9,
-/// 15).
+/// 4.
+///
+/// Its Top DICT names a Private DICT of [`ZEROS`] zeros, then an empty one (ISO 32000-2:2020, 9.9; TN 5176, 4, 9, 15).
+///
+/// # Errors
+///
+/// Never in practice: on a number out of range.
 fn privates_file() -> Made<Vec<u8>> {
     // Glyphs 0 and 1 empty, 2 and 3 a line each (TN 5177, 4.1).
     let line = [139_u8, 139, 21, 239, 139, 5, 14];
@@ -4921,6 +5482,10 @@ fn program(index: usize) -> Vec<u8> {
 }
 
 /// The Flate stream of TrueType `program` (ISO 32000-2:2020, 9.9).
+///
+/// # Errors
+///
+/// Never in practice: on a number out of range.
 fn program_stream(program: &[u8]) -> Made<Vec<u8>> {
     let data = zlib(program)?;
     Ok([
@@ -4937,6 +5502,10 @@ fn program_stream(program: &[u8]) -> Made<Vec<u8>> {
 }
 
 /// Appends the `width` lowest bytes of `value`, highest first.
+///
+/// # Errors
+///
+/// Never: each byte is masked to fit.
 fn put(out: &mut Vec<u8>, value: usize, width: u32) -> Made<()> {
     for place in (0..width).rev() {
         out.push(u8::try_from(
@@ -4948,6 +5517,10 @@ fn put(out: &mut Vec<u8>, value: usize, width: u32) -> Made<()> {
 
 /// Opens `file`, with a decoded limit of `limit` where given, and saves to memory with `options` what `chosen` makes of
 /// it, telling `gaps` where given: the bytes the save read.
+///
+/// # Errors
+///
+/// When the policy, opening, `chosen` or saving fails.
 fn reads_of(
     file: &[u8],
     limit: Option<u64>,
@@ -4973,8 +5546,14 @@ fn reads_of(
 }
 
 /// Applying a redaction to [`chained_xref_file`] under a decoded limit of 1 MiB holds no more than
-/// [`CHAINED_XREF_BOUND`]: the start of its first cross-reference stream and the whole one after it, kept for lookups,
-/// together stay within a quarter of the limit (ISO 32000-2:2020, 7.5.8, 12.5.6.23).
+/// [`CHAINED_XREF_BOUND`].
+///
+/// The start of its first cross-reference stream and the whole one after it, kept for lookups, together stay within a
+/// quarter of the limit (ISO 32000-2:2020, 7.5.8, 12.5.6.23).
+///
+/// # Panics
+///
+/// If the file cannot be made or redacted, or the peak is 0 or past [`CHAINED_XREF_BOUND`].
 #[test]
 fn redaction_chained_xref_is_bounded() {
     let found = redaction_peak(chained_xref_file()).map_err(|error| error.to_string());
@@ -4985,8 +5564,14 @@ fn redaction_chained_xref_is_bounded() {
 }
 
 /// Applying a redaction to [`newer_long_xref_file`] under a decoded limit of 1 MiB holds no more than
-/// [`NEWER_LONG_XREF_BOUND`]: the start kept of its newest cross-reference stream gives way to the whole one before it,
-/// so that both stay within a quarter of the limit (ISO 32000-2:2020, 7.5.8, 12.5.6.23).
+/// [`NEWER_LONG_XREF_BOUND`].
+///
+/// The start kept of its newest cross-reference stream gives way to the whole one before it, so that both stay within a
+/// quarter of the limit (ISO 32000-2:2020, 7.5.8, 12.5.6.23).
+///
+/// # Panics
+///
+/// If the file cannot be made or redacted, or the peak is 0 or past [`NEWER_LONG_XREF_BOUND`].
 #[test]
 fn redaction_newer_long_xref_is_bounded() {
     let found = redaction_peak(newer_long_xref_file()).map_err(|error| error.to_string());
@@ -4998,6 +5583,10 @@ fn redaction_newer_long_xref_is_bounded() {
 
 /// Opens `made` under a decoded limit of 1 MiB, marks part of its first page for redaction and applies the mark: the
 /// outcome and the most bytes the application held at once.
+///
+/// # Errors
+///
+/// When `made` is an error, or opening or marking the page fails.
 fn redaction_peak(made: Made<Vec<u8>>) -> Made<(Result<(), ErrorCode>, usize)> {
     let read_at: Arc<dyn ReadAt> = Arc::new(Counting {
         bytes: made?,
@@ -5021,9 +5610,14 @@ fn redaction_peak(made: Made<Vec<u8>>) -> Made<(Result<(), ErrorCode>, usize)> {
     Ok((result.map_err(|error| error.code()), top))
 }
 
-/// Applying a redaction to [`large_xref_file`] under a decoded limit of 1 MiB reads no more than four times the file:
-/// its cross-reference stream, too long to keep whole, keeps the entries at its start once read, not read again for
+/// Applying a redaction to [`large_xref_file`] under a decoded limit of 1 MiB reads no more than four times the file.
+///
+/// Its cross-reference stream, too long to keep whole, keeps the entries at its start once read, not read again for
 /// each of the [`LINKS_COUNT`] annotations (ISO 32000-2:2020, 7.5.8, 12.5.6.23).
+///
+/// # Panics
+///
+/// If the file cannot be made or redacted, or the redaction reads more than four times the file.
 #[test]
 fn redaction_reads_large_xref_once() {
     let found = large_xref_file()
@@ -5062,6 +5656,10 @@ fn redaction_reads_large_xref_once() {
 
 /// A file of one page of `streams` content streams, each drawing one form after its own fill colour (ISO 32000-2:2020,
 /// 7.8.2, 8.10.1).
+///
+/// # Errors
+///
+/// Never: writing to a `String` does not fail.
 fn renamed_file(streams: usize) -> Made<Vec<u8>> {
     let mut references = String::new();
     for number in (6_usize..).take(streams) {
@@ -5088,6 +5686,10 @@ fn renamed_file(streams: usize) -> Made<Vec<u8>> {
 }
 
 /// Opens `file` with a decoded limit of `limit` and renders its page: the outcome.
+///
+/// # Errors
+///
+/// The code of what fails: the policy, opening or the render.
 fn rendered(file: Vec<u8>, limit: u64) -> Result<(), ErrorCode> {
     let mut source = BytesSourceOptions::default();
     source.bytes = Arc::new(file);
@@ -5105,8 +5707,14 @@ fn rendered(file: Vec<u8>, limit: u64) -> Result<(), ErrorCode> {
 }
 
 /// A file of one page whose resources, its own or where `inherited` its parent's, name a Separation space, red at tint
-/// 1, and four times `streams` `DeviceRGB` spaces, and whose `streams` content streams each fill a square in that
-/// Separation space (ISO 32000-2:2020, 7.7.3.4, 7.8.2, 7.8.3, 8.6.6.4).
+/// 1, and four times `streams` `DeviceRGB` spaces.
+///
+/// Its `streams` content streams each fill a square in that Separation space (ISO 32000-2:2020, 7.7.3.4, 7.8.2, 7.8.3,
+/// 8.6.6.4).
+///
+/// # Errors
+///
+/// Never: writing to a `String` does not fail.
 fn resources_file(streams: usize, inherited: bool) -> Made<Vec<u8>> {
     let mut spaces = String::new();
     for index in 0..streams.saturating_mul(4) {
@@ -5147,8 +5755,14 @@ fn resources_file(streams: usize, inherited: bool) -> Made<Vec<u8>> {
 }
 
 /// A file of one page whose resources name [`RESUMED_STREAMS`] x [`RESUMED_MEMBERS`] graphics state parameter
-/// dictionaries, each padded by [`RESUMED_PAD`] bytes, the `n`th in Flate object stream `n` mod [`RESUMED_STREAMS`]:
-/// read in number order, every stream is read on in turn (ISO 32000-2:2020, 7.5.7, 7.5.8, 8.4.5).
+/// dictionaries, each padded by [`RESUMED_PAD`] bytes.
+///
+/// The `n`th is in Flate object stream `n` mod [`RESUMED_STREAMS`]: read in number order, every stream is read on in
+/// turn (ISO 32000-2:2020, 7.5.7, 7.5.8, 8.4.5).
+///
+/// # Errors
+///
+/// Never in practice: on a number out of range.
 fn resumed_file() -> Made<Vec<u8>> {
     let pad = "a".repeat(RESUMED_PAD);
     let total = RESUMED_STREAMS.saturating_mul(RESUMED_MEMBERS);
@@ -5205,6 +5819,10 @@ fn resumed_file() -> Made<Vec<u8>> {
 
 /// A Flate stream of a sampled function of [`SHADED_SAMPLES`] RGB samples, each byte `byte` (ISO 32000-2:2020, 7.4.4,
 /// 7.10.2).
+///
+/// # Errors
+///
+/// Never in practice: on a number out of range.
 fn sampled_tint(byte: u8) -> Made<Vec<u8>> {
     let samples = zlib(&vec![byte; SHADED_SAMPLES.saturating_mul(3)])?;
     Ok([
@@ -5222,6 +5840,10 @@ fn sampled_tint(byte: u8) -> Made<Vec<u8>> {
 
 /// Saving a file whose members are read from four object streams in turn, each stream's two predictor rows 4 MiB, holds
 /// no more than [`PREDICTED_BOUND`] (ISO 32000-2:2020, 7.4.4.4, 7.5.7).
+///
+/// # Panics
+///
+/// If the file cannot be made or saved, or the peak is 0 or past [`PREDICTED_BOUND`].
 #[test]
 fn save_of_members_behind_predictors_is_bounded() {
     let found = predicted_file()
@@ -5232,8 +5854,13 @@ fn save_of_members_behind_predictors_is_bounded() {
     assert!((1..=PREDICTED_BOUND).contains(&top), "peak {top} bytes");
 }
 
-/// Opens `file`, with a decoded limit of `limit` where given, and saves it to memory with `options`, telling progress:
-/// the bytes the save read, the most it read before a report, between two or after the last, and the reports.
+/// Opens `file`, with a decoded limit of `limit` where given, and saves it to memory with `options`, telling progress.
+///
+/// The bytes the save read, the most it read before a report, between two or after the last, and the reports.
+///
+/// # Errors
+///
+/// When the policy, opening or saving fails.
 fn save_progress(file: &[u8], limit: Option<u64>, options: &SaveOptions) -> Made<(u64, u64, u64)> {
     let gaps = Gaps::default();
     let read = reads_of(
@@ -5253,6 +5880,10 @@ fn save_progress(file: &[u8], limit: Option<u64>, options: &SaveOptions) -> Made
 
 /// Opens `file`, with a decoded limit of `limit` where given, and saves it to memory with `options`: the bytes the save
 /// read.
+///
+/// # Errors
+///
+/// When the policy, opening or saving fails.
 fn save_reads(file: &[u8], limit: Option<u64>, options: &SaveOptions) -> Made<u64> {
     reads_of(file, limit, options, |document| Ok(document.clone()), None)
 }
@@ -5306,8 +5937,14 @@ fn saved_peak(
 }
 
 /// Saves with `options`, under a decoded limit of `limit` where given, the files `made` makes of a quarter of `many`
-/// parts and of `many`: the most bytes the larger may read, four times what the smaller read and the larger file once
-/// more, then what the larger read, the most before a report, between two or after the last, and the reports.
+/// parts and of `many`.
+///
+/// The most bytes the larger may read, four times what the smaller read and the larger file once more, then what the
+/// larger read, the most before a report, between two or after the last, and the reports.
+///
+/// # Errors
+///
+/// When `made` or a save fails.
 fn scaled_reads<F>(
     made: F,
     many: usize,
@@ -5328,8 +5965,14 @@ where
 }
 
 /// Asserts that saving with `options` the file `made` makes of `many` parts reads at most four times the bytes saving
-/// one of a quarter as many reads, and that file once more, and reports progress between each two of its parts: the
-/// work of a part does not grow with the others.
+/// one of a quarter as many reads, and that file once more.
+///
+/// The save also reports progress between each two of its parts: the work of a part does not grow with the others.
+///
+/// # Panics
+///
+/// If a file cannot be made or saved, the larger reads nothing or past its bound, or it reports progress fewer than
+/// `many` - 1 times.
 fn scaled_within<F>(made: F, many: usize, options: &SaveOptions)
 where
     F: Fn(usize) -> Made<Vec<u8>>,
@@ -5346,9 +5989,15 @@ where
 }
 
 /// A file of one page whose resources name a `DefaultRGB` of a `CalRGB` space and list [`SCOPE_FORMS`] forms and their
-/// images, and that draws each form, which draws its own 1 x 1 `DeviceRGB` image by resources of its own naming one
-/// colour space dictionary they share, of that `DefaultRGB` and [`SCOPE_SPACES`] `DeviceRGB` spaces (ISO 32000-2:2020,
-/// 7.8.3, 8.6.5.6, 8.9.5, 8.10.1).
+/// images, and that draws each form.
+///
+/// Each form draws its own 1 x 1 `DeviceRGB` image by resources of its own naming one colour space dictionary they
+/// share, of that `DefaultRGB` and [`SCOPE_SPACES`] `DeviceRGB` spaces (ISO 32000-2:2020, 7.8.3, 8.6.5.6, 8.9.5,
+/// 8.10.1).
+///
+/// # Errors
+///
+/// Never in practice: on a number out of range.
 fn scopes_file() -> Made<Vec<u8>> {
     let calibrated = "[/CalRGB << /WhitePoint [0.9505 1 1.089] /Gamma [2.2 2.2 2.2] >>]";
     let mut spaces = format!("<< /DefaultRGB {calibrated}");
@@ -5400,6 +6049,10 @@ fn scopes_file() -> Made<Vec<u8>> {
 
 /// A file of [`SECTION_PAGES`] pages, kids of its one page tree node, numbered last before its Flate cross-reference
 /// stream of `size` entries, the others free (ISO 32000-2:2020, 7.5.8.3, 7.7.3.2).
+///
+/// # Errors
+///
+/// If `size` leaves no entry for an object, or an offset passes `u32::MAX`.
 fn sectioned_file(size: usize) -> Made<Vec<u8>> {
     let xref = size.saturating_sub(1);
     let pages = xref.saturating_sub(SECTION_PAGES)..xref;
@@ -5453,9 +6106,15 @@ fn sectioned_file(size: usize) -> Made<Vec<u8>> {
 }
 
 /// A file of one page whose resources name a `DefaultRGB` of a `CalRGB` space and list two axial shadings, the first by
-/// reference, the second given directly, each in a Separation space over `DeviceRGB` of its own whose tint is a sampled
-/// function of [`SHADED_SAMPLES`] RGB samples, and that paints each in half of it (ISO 32000-2:2020, 7.10.2, 8.6.5.6,
-/// 8.6.6.4, 8.7.4.5.3).
+/// reference, the second given directly.
+///
+/// Each shading is in a Separation space over `DeviceRGB` of its own whose tint is a sampled function of
+/// [`SHADED_SAMPLES`] RGB samples, and the page paints each in half of it (ISO 32000-2:2020, 7.10.2, 8.6.5.6, 8.6.6.4,
+/// 8.7.4.5.3).
+///
+/// # Errors
+///
+/// Never in practice: on a number out of range.
 fn shaded_tints_file() -> Made<Vec<u8>> {
     let content = "q 0 0 50 50 re W n /ShA sh Q q 0 50 50 50 re W n /ShB sh Q";
     Ok(pdf::file("2.0", "\r\n", &[
@@ -5478,9 +6137,14 @@ fn shaded_tints_file() -> Made<Vec<u8>> {
 }
 
 /// A file of one page that draws [`CATEGORY_FORMS`] forms, each by resources of its own choosing Separation space A,
-/// then drawing a form of its own, which fills in that colour, then chooses Separation space B by resources of its own:
-/// all resources name one colour space dictionary of A, B and [`CATEGORY_SPACES`] `DeviceRGB` spaces
-/// (ISO 32000-2:2020, 7.8.3, 8.6.6.4, 8.6.8, 8.10.1).
+/// then drawing a form of its own, which fills in that colour.
+///
+/// Each then chooses Separation space B by resources of its own: all resources name one colour space dictionary of A, B
+/// and [`CATEGORY_SPACES`] `DeviceRGB` spaces (ISO 32000-2:2020, 7.8.3, 8.6.6.4, 8.6.8, 8.10.1).
+///
+/// # Errors
+///
+/// Never: writing to a `String` does not fail.
 fn shared_category_file() -> Made<Vec<u8>> {
     let separation = |name: &str, last: &str| {
         format!(
@@ -5538,8 +6202,14 @@ fn shared_category_file() -> Made<Vec<u8>> {
 }
 
 /// A file of one page showing a glyph of each of [`SHARING_FONTS`] Type 3 fonts, which share one indirect resource
-/// dictionary of a Separation space, red at tint 1, and a property list of an array of [`SHARED_NUMBERS`] numbers, each
-/// glyph filling a square in that space (ISO 32000-2:2020, 7.8.3, 8.6.6.4, 9.6.4, 14.6.2).
+/// dictionary.
+///
+/// That dictionary holds a Separation space, red at tint 1, and a property list of an array of [`SHARED_NUMBERS`]
+/// numbers, each glyph filling a square in that space (ISO 32000-2:2020, 7.8.3, 8.6.6.4, 9.6.4, 14.6.2).
+///
+/// # Errors
+///
+/// Never: writing to a `String` does not fail.
 fn shared_glyph_resources_file() -> Made<Vec<u8>> {
     let glyph = "100 0 d0 /CS0 cs 1 sc 0 0 100 100 re f";
     let numbers = vec!["0"; SHARED_NUMBERS].join(" ");
@@ -5581,9 +6251,14 @@ fn shared_glyph_resources_file() -> Made<Vec<u8>> {
     Ok(pdf::file("2.0", "\r\n", &bodies))
 }
 
-/// A file of [`SHARING_PAGES`] pages, each filling in RGB and drawing a 1 x 1 grey image, whose resources, given
-/// directly, hold a `CalRGB` space named `space` and one dictionary of [`IMAGE_NAMES`] names of that image
-/// (ISO 32000-2:2020, 7.8.3, 8.6.5.6, 8.9.5).
+/// A file of [`SHARING_PAGES`] pages, each filling in RGB and drawing a 1 x 1 grey image.
+///
+/// Their resources, given directly, hold a `CalRGB` space named `space` and one dictionary of [`IMAGE_NAMES`] names of
+/// that image (ISO 32000-2:2020, 7.8.3, 8.6.5.6, 8.9.5).
+///
+/// # Errors
+///
+/// Never: writing to a `String` does not fail.
 fn shared_images_file(space: &str) -> Made<Vec<u8>> {
     let mut kids = String::new();
     for number in (6_usize..).take(SHARING_PAGES) {
@@ -5611,9 +6286,14 @@ fn shared_images_file(space: &str) -> Made<Vec<u8>> {
     Ok(pdf::file("2.0", "\r\n", &bodies))
 }
 
-/// A file of [`SHEAR_PAGES`] pages, each drawing in a matrix of its own a chain of [`SHEAR_LEVELS`] forms, each but the
-/// last drawing the next twice, once sheared by a power of 2 of its own, and the last a 64 x 64 image 16 pt a side: in
-/// as many matrices as the chain has ways down (ISO 32000-2:2020, 8.3.4, 8.9.5.1, 8.10.1).
+/// A file of [`SHEAR_PAGES`] pages, each drawing in a matrix of its own a chain of [`SHEAR_LEVELS`] forms.
+///
+/// Each form but the last draws the next twice, once sheared by a power of 2 of its own, and the last a 64 x 64 image
+/// 16 pt a side: in as many matrices as the chain has ways down (ISO 32000-2:2020, 8.3.4, 8.9.5.1, 8.10.1).
+///
+/// # Errors
+///
+/// Never in practice: on a number out of range.
 fn shear_tree_file() -> Made<Vec<u8>> {
     let levels = usize::try_from(SHEAR_LEVELS)?;
     let stream = |entries: &str, data: &[u8]| {
@@ -5669,8 +6349,14 @@ fn shear_tree_file() -> Made<Vec<u8>> {
 }
 
 /// A file of one page showing a Type 3 glyph, filling `1 0 0 sc`, after one `Tf` in [`SPACED_USES`] `CalRGB` spaces,
-/// each turning it another grey, the font, given directly where `direct`, else by reference, also holding an array of
-/// [`SPACED_ARRAY`] integers (ISO 32000-2:2020, 8.6.5.3, 9.6.4).
+/// each turning it another grey.
+///
+/// The font, given directly where `direct`, else by reference, also holds an array of [`SPACED_ARRAY`] integers
+/// (ISO 32000-2:2020, 8.6.5.3, 9.6.4).
+///
+/// # Errors
+///
+/// Never: writing to a `String` does not fail.
 fn spaced_font_file(direct: bool) -> Made<Vec<u8>> {
     let mut array = String::new();
     for index in 0..SPACED_ARRAY {
@@ -5711,8 +6397,13 @@ fn spaced_font_file(direct: bool) -> Made<Vec<u8>> {
 }
 
 /// Opens the corpus file `name` from a source counting the bytes read, with a decoded limit of `limit`, and saves it to
-/// a sink dropping the output with `options`, or without renders every page: the outcome, the bytes read and the bytes
-/// allocated.
+/// a sink dropping the output with `options`, or without renders every page.
+///
+/// The outcome, the bytes read and the bytes allocated.
+///
+/// # Errors
+///
+/// When the file cannot be read, or the policy or opening fails.
 fn spent(
     name: &str,
     limit: u64,
@@ -5755,6 +6446,10 @@ fn spent(
 
 /// A file of one page whose resources name [`STATES`] distinct graphics state parameter dictionaries in
 /// [`packed_states`].
+///
+/// # Errors
+///
+/// Never in practice: on a number out of range.
 fn states_file() -> Made<Vec<u8>> {
     let members: Vec<String> = (0..STATES)
         .map(|index| format!("<< /Type /ExtGState /LW {index} >>"))
@@ -5808,8 +6503,9 @@ fn subset_hidden_trees_is_bounded() {
     );
 }
 
-/// Subsetting the font of [`noise_font_file`], whose program and its subset of noise together fit its decoded limit
-/// of [`FONT_LIMIT`], holds no more than [`NOISE_BOUND`] beyond what a plain save holds (ISO 32000-2:2020, 9.9;
+/// Subsetting the font of [`noise_font_file`] holds no more than [`NOISE_BOUND`] beyond what a plain save holds.
+///
+/// Its program and its subset of noise together fit its decoded limit of [`FONT_LIMIT`] (ISO 32000-2:2020, 9.9;
 /// RFC 1951).
 #[test]
 fn subset_incompressible_font_is_bounded() {
@@ -5822,8 +6518,9 @@ fn subset_incompressible_font_is_bounded() {
     );
 }
 
-/// Subsetting the font of [`overlap_file`], each of whose glyphs shown spans all [`REGION`] bytes of one charstring,
-/// holds no more than [`OVERLAP_BOUND`] beyond what a plain save holds (ISO 32000-2:2020, 9.9; TN 5176, 5).
+/// Subsetting the font of [`overlap_file`] holds no more than [`OVERLAP_BOUND`] beyond what a plain save holds.
+///
+/// Each of its glyphs shown spans all [`REGION`] bytes of one charstring (ISO 32000-2:2020, 9.9; TN 5176, 5).
 #[test]
 fn subset_overlapping_charstrings_is_bounded() {
     beyond_plain_within(
@@ -5833,8 +6530,10 @@ fn subset_overlapping_charstrings_is_bounded() {
     );
 }
 
-/// Subsetting the font of [`padded_members_file`], whose object stream decodes past its members to near its decoded
-/// limit, holds no more than [`PADDED_SUBSET_BOUND`] beyond what a plain save holds (ISO 32000-2:2020, 7.5.7, 9.9).
+/// Subsetting the font of [`padded_members_file`] holds no more than [`PADDED_SUBSET_BOUND`] beyond what a plain save
+/// holds.
+///
+/// Its object stream decodes past its members to near its decoded limit (ISO 32000-2:2020, 7.5.7, 9.9).
 #[test]
 fn subset_padded_members_are_bounded() {
     limited_within(
@@ -5860,8 +6559,9 @@ fn subset_part_reads_are_bounded() {
     part_reads_within(&optimized(Optimization::SubsetFonts));
 }
 
-/// Subsetting the font of [`privates_file`], whose Top DICT names a Private DICT of [`ZEROS`] zeros, then an empty one,
-/// holds no more than [`PRIVATES_BOUND`] beyond what a plain save holds (ISO 32000-2:2020, 9.9; TN 5176, 4, 9).
+/// Subsetting the font of [`privates_file`] holds no more than [`PRIVATES_BOUND`] beyond what a plain save holds.
+///
+/// Its Top DICT names a Private DICT of [`ZEROS`] zeros, then an empty one (ISO 32000-2:2020, 9.9; TN 5176, 4, 9).
 #[test]
 fn subset_repeated_private_is_bounded() {
     beyond_plain_within(
@@ -5872,6 +6572,10 @@ fn subset_repeated_private_is_bounded() {
 }
 
 /// A file of one page showing a glyph of a TrueType font whose program holds `table` (ISO 32000-2:2020, 9.6.3, 9.9).
+///
+/// # Errors
+///
+/// Never in practice: on a number out of range.
 fn table_font_file(table: Vec<u8>) -> Made<Vec<u8>> {
     let content = "BT /F1 10 Tf 10 10 Td (A) Tj ET";
     let [font, descriptor] = truetype_objects(6, 7);
@@ -5888,9 +6592,14 @@ fn table_font_file(table: Vec<u8>) -> Made<Vec<u8>> {
     ]))
 }
 
-/// A file of one page that draws `forms` forms, each with empty resources of its own filling a square, in a Separation
-/// space whose tint is a sampled function of `samples` RGB samples stored without a filter, chosen as `colouring`
-/// tells (ISO 32000-2:2020, 7.10.2, 8.6.6.4, 8.6.8, 8.10.1).
+/// A file of one page that draws `forms` forms, each with empty resources of its own filling a square.
+///
+/// They fill in a Separation space whose tint is a sampled function of `samples` RGB samples stored without a filter,
+/// chosen as `colouring` tells (ISO 32000-2:2020, 7.10.2, 8.6.6.4, 8.6.8, 8.10.1).
+///
+/// # Errors
+///
+/// Never: writing to a `String` does not fail.
 fn tinted_forms_file(forms: usize, samples: usize, colouring: Colouring) -> Made<Vec<u8>> {
     let mut content = String::from(match colouring {
         Colouring::Once => "/CS0 cs 0.5 sc",
@@ -5942,10 +6651,16 @@ fn tinted_forms_file(forms: usize, samples: usize, colouring: Colouring) -> Made
     Ok(pdf::file("2.0", "\r\n", &bodies))
 }
 
-/// Asserts that turning grey [`tinted_forms_file`] of four times [`TINTED_FORMS`] forms coloured as `colouring` tells
-/// in a tint of `samples` samples, under a decoded limit of `limit` where given, reads at most four times the bytes one
-/// of [`TINTED_FORMS`] reads, and the larger file once more, and beyond what one in a tint of one sample reads, at most
-/// [`TINT_READS`] times its tint function: that function is not read again for each form drawn in its space.
+/// Asserts that turning grey [`tinted_forms_file`] of four times [`TINTED_FORMS`] forms reads at most four times the
+/// bytes one of [`TINTED_FORMS`] reads, and the larger file once more.
+///
+/// The forms are coloured as `colouring` tells in a tint of `samples` samples, under a decoded limit of `limit` where
+/// given. Beyond what one in a tint of one sample reads, it reads at most [`TINT_READS`] times its tint function: that
+/// function is not read again for each form drawn in its space.
+///
+/// # Panics
+///
+/// If a file cannot be made or saved, or the larger reads past either bound.
 fn tinted_forms_within(samples: usize, colouring: Colouring, limit: Option<u64>) {
     let mut options = SaveOptions::default();
     options.color_space = Some(ColorSpace::Gray);
@@ -5974,6 +6689,10 @@ fn tinted_forms_within(samples: usize, colouring: Colouring, limit: Option<u64>)
 
 /// A TrueType program of glyph 0, empty, and boxes 1 and 2, which its (3, 1) subtable maps U+0041 and U+0042 to, and
 /// `table` (ISO/IEC 14496-22, 5.2, 5.3.3, 5.3.4).
+///
+/// # Errors
+///
+/// Never: each byte put is masked to fit.
 fn truetype(table: Vec<u8>) -> Made<Vec<u8>> {
     // A contour of the four corners of a box `side` units from the origin, on the curve, each delta a byte or none.
     let glyph = |side: u8| {
@@ -6046,8 +6765,14 @@ fn truetype_objects(descriptor: usize, program: usize) -> [Vec<u8>; 2] {
 }
 
 /// A file of one page whose resources name each of [`NAMED_SPACES`] Separation spaces twice, its tint a sampled
-/// function of [`NAMED_SAMPLES`] RGB samples, and that chooses each space by one name for filling and by the other for
-/// stroking before drawing a form of its own that paints in both (ISO 32000-2:2020, 7.10.2, 8.6.6.4, 8.10.1).
+/// function of [`NAMED_SAMPLES`] RGB samples.
+///
+/// The page chooses each space by one name for filling and by the other for stroking before drawing a form of its own
+/// that paints in both (ISO 32000-2:2020, 7.10.2, 8.6.6.4, 8.10.1).
+///
+/// # Errors
+///
+/// Never in practice: on a number out of range.
 fn twice_named_file() -> Made<Vec<u8>> {
     let paint = "1 sc 1 SC 0 0 10 10 re B";
     let (mut spaces, mut names, mut content) = (String::new(), String::new(), String::new());
@@ -6095,9 +6820,15 @@ fn twice_named_file() -> Made<Vec<u8>> {
     Ok(pdf::file("2.0", "\r\n", &bodies))
 }
 
-/// A file of one page that draws two forms, the second first, each by resources of its own that name directly a colour
-/// space dictionary of a `DefaultRGB` of a `CalRGB` space and [`TWO_STRINGS`] strings of [`TWO_STRING`] bytes, and
-/// list an image of one RGB pixel, which only the second draws (ISO 32000-2:2020, 7.8.3, 8.6.5.6, 8.9.5, 8.10.1).
+/// A file of one page that draws two forms, the second first, each by resources of its own.
+///
+/// Those name directly a colour space dictionary of a `DefaultRGB` of a `CalRGB` space and [`TWO_STRINGS`] strings of
+/// [`TWO_STRING`] bytes, and list an image of one RGB pixel, which only the second draws (ISO 32000-2:2020, 7.8.3,
+/// 8.6.5.6, 8.9.5, 8.10.1).
+///
+/// # Errors
+///
+/// Never: writing to a `String` does not fail.
 fn two_forms_file() -> Made<Vec<u8>> {
     let text = "a".repeat(TWO_STRING);
     let form = |content: &str, tag: char| -> Made<Vec<u8>> {
@@ -6130,9 +6861,14 @@ fn two_forms_file() -> Made<Vec<u8>> {
     ]))
 }
 
-/// Cross-reference stream `number` declaring `count` objects from `first`, those of `used` at their offsets, the
-/// rest free, after the one at `prev` where given, written to `file` behind `size` objects: where it starts
-/// (ISO 32000-2:2020, 7.5.8).
+/// Cross-reference stream `number` declaring `count` objects from `first`, those of `used` at their offsets, the rest
+/// free, after the one at `prev` where given, written to `file` behind `size` objects.
+///
+/// Where it starts (ISO 32000-2:2020, 7.5.8).
+///
+/// # Errors
+///
+/// If an offset in `used` passes `u32::MAX`.
 fn xref_section(
     file: &mut Vec<u8>,
     (number, first, count, size): (usize, usize, usize, usize),

@@ -88,6 +88,10 @@ impl ReadAt for Generated {
 }
 
 /// Asserts that the catalog of `generated` fails with `BudgetExceeded` within [`BOUND`].
+///
+/// # Panics
+///
+/// Unless the catalog fails with `BudgetExceeded` within [`BOUND`].
 fn assert_past_budget(generated: Option<Generated>) {
     let measured = object(generated, BUDGET, 1);
     assert_eq!(
@@ -191,6 +195,10 @@ fn object(
 }
 
 /// The page, in canonical syntax, beside a catalog past the budget (ISO 32000-2:2020, 7.3).
+///
+/// # Panics
+///
+/// Unless the page reads as [`PAGE`].
 #[test]
 fn ordinary_object_reads_under_a_small_budget() {
     let measured = object(generated("(", LETTER, HUGE, ")"), SMALL, 3);
@@ -203,6 +211,10 @@ fn overflow() -> io::Error {
 }
 
 /// Two documents sharing a budget read in turn, so each read gives its charge back.
+///
+/// # Panics
+///
+/// Unless all 200 reads give [`PAGE`].
 #[test]
 fn reads_give_their_charge_back() {
     let mut limits = ResourcePolicyOptions::default();

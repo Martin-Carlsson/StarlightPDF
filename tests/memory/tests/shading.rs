@@ -32,6 +32,10 @@ fn axial(count: usize) -> Vec<u8> {
 
 /// A colour space is read once, not at each `cs`: 64 more choices of one cost less, beyond choosing `DeviceRGB`, than
 /// reading its table each time would: a reference resolved (1,024 units) and its 768 bytes.
+///
+/// # Errors
+///
+/// If a render fails or 64 more choices cost more than reading the table each time.
 #[test]
 fn colour_space_is_read_once() -> Result<(), Box<dyn Error>> {
     let added = |chosen| -> Result<u64, Box<dyn Error>> {
@@ -80,6 +84,10 @@ fn pdf(side: u32, resources: &str, content: &str, objects: &[Vec<u8>]) -> Vec<u8
 }
 
 /// A shading's function is read once, not at each paint: 64 more paints cost less than reading its samples once.
+///
+/// # Errors
+///
+/// If a render fails or 64 more paints cost more than reading the samples once.
 #[test]
 fn shading_function_is_read_once() -> Result<(), Box<dyn Error>> {
     let once = render_work(axial(1))?;
@@ -91,9 +99,14 @@ fn shading_function_is_read_once() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// A smooth shading's colours repeat in steps, as a ramp's do: over 40,000 pixels, each of its own value, a longer
-/// tint transformation costs at most as much more as running it for a quarter of them, besides reading it; with a
-/// conversion per pixel, about half.
+/// A smooth shading's colours repeat in steps, as a ramp's do.
+///
+/// Over 40,000 pixels, each of its own value, a longer tint transformation costs at most as much more as running it
+/// for a quarter of them, besides reading it; with a conversion per pixel, about half.
+///
+/// # Errors
+///
+/// If a render fails or shading costs more than [`QUARTER`] runs of the transformation.
 #[test]
 fn smooth_shading_converts_each_step_once() -> Result<(), Box<dyn Error>> {
     let longer = |fills| -> Result<u64, Box<dyn Error>> {
@@ -109,8 +122,10 @@ fn smooth_shading_converts_each_step_once() -> Result<(), Box<dyn Error>> {
 }
 
 /// A page of 200 x 200 points in a Separation space whose tint transformation runs `steps` more operators
-/// (8.6.6.4, 7.10.5): with `fills` none, a function-based shading of x + y / 1000 fills it, a value per pixel; else
-/// that many fills, up to 2, of a colour each.
+/// (8.6.6.4, 7.10.5).
+///
+/// With `fills` none, a function-based shading of x + y / 1000 fills it, a value per pixel; else that many fills, up
+/// to 2, of a colour each.
 fn tinted(steps: usize, fills: usize) -> Vec<u8> {
     let program = format!("{{ {}dup dup }}", "1 mul ".repeat(steps));
     let space = "[/Separation /Spot /DeviceRGB 6 0 R]";

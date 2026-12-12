@@ -33,8 +33,13 @@ fn pdf(jpeg: &[u8]) -> Vec<u8> {
 }
 
 /// Each scan's reader starts where its data does without reading the data before it, so the work grows with the
-/// bytes, not with the bytes times the scans: at most 8 units a byte filled, 3 measured, where reading up to each
-/// scan anew took 80.
+/// bytes, not with the bytes times the scans.
+///
+/// At most 8 units a byte filled, 3 measured, where reading up to each scan anew took 80.
+///
+/// # Errors
+///
+/// If a render fails or the work passes 8 units a byte filled.
 #[test]
 fn render_of_many_scans_reads_their_data_once() -> Result<(), Box<dyn Error>> {
     let filled = render_work(pdf(&scans(FILL)))?;

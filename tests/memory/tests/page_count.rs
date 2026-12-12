@@ -172,6 +172,10 @@ fn assert_page_count(generated: Option<Generated>, expected: Result<u32, ErrorCo
 }
 
 /// [`assert_page_count`], opening with `options`.
+///
+/// # Panics
+///
+/// Unless `generated` gives `expected` with a peak within `bound`.
 fn assert_page_count_with(
     generated: Option<Generated>,
     options: &OpenOptions,
@@ -575,8 +579,9 @@ fn ten_million_xref_stream_entries_stored() {
 }
 
 /// A cross-reference stream of `entries` entries whose last five (the page, the catalog, the page
-/// tree root, the object stream and itself) are in use, after an object stream of the three
-/// (ISO 32000-2:2020, 7.5.7, 7.5.8); `parms` goes in its dictionary.
+/// tree root, the object stream and itself) are in use, after an object stream of the three.
+///
+/// `parms` goes in its dictionary (ISO 32000-2:2020, 7.5.7, 7.5.8).
 fn xref_file(entries: u64, coding: Coding, parms: &str) -> Option<Generated> {
     let page = entries.checked_sub(5)?;
     let catalog = entries.checked_sub(4)?;

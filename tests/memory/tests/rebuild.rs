@@ -84,6 +84,10 @@ impl ReadAt for Repeated {
 
 /// A rebuild fails at the object limit, before holding the objects past it
 /// (ISO 32000-2:2020, 7.5.4).
+///
+/// # Panics
+///
+/// If the policy fails, or unless the open fails `LimitExceeded` within [`LIMITED_BOUND`].
 #[test]
 fn objects_past_the_limit_are_bounded() {
     let read_at: Arc<dyn ReadAt> = Arc::new(Repeated { unit: OBJECT });
@@ -105,6 +109,10 @@ fn objects_past_the_limit_are_bounded() {
 
 /// A rebuild keeps one object stream candidate per object, however many `/ObjStm` names it holds
 /// (ISO 32000-2:2020, 7.5.4 and 7.5.7).
+///
+/// # Panics
+///
+/// Unless the page count is 1 with a peak within [`BOUND`].
 #[test]
 fn objstm_names_are_bounded() {
     let read_at: Arc<dyn ReadAt> = Arc::new(Repeated {
@@ -122,6 +130,10 @@ fn objstm_names_are_bounded() {
 
 /// A rebuild keeps few trailer candidates, however many `trailer` keywords the file holds
 /// (ISO 32000-2:2020, 7.5.4 and 7.5.5).
+///
+/// # Panics
+///
+/// Unless the page count is 1 with a peak within [`BOUND`].
 #[test]
 fn trailer_keywords_are_bounded() {
     let read_at: Arc<dyn ReadAt> = Arc::new(Repeated { unit: KEYWORD });

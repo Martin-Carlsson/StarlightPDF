@@ -140,6 +140,10 @@ struct Watched {
 
 /// A PDF 1.7 file of a catalog, one page and an array, object 4, of `integers` objects, [`HEAD`] on, each holding
 /// its own number (ISO 32000-2:2020, 7.7.2), and each object's offset by number.
+///
+/// # Errors
+///
+/// Never in practice: if an object number has no offset slot.
 fn body(integers: usize) -> Made<(Vec<u8>, Vec<Option<usize>>)> {
     let end = HEAD.saturating_add(integers);
     let mut file = b"%PDF-1.7\n".to_vec();
@@ -163,8 +167,13 @@ fn body(integers: usize) -> Made<(Vec<u8>, Vec<Option<usize>>)> {
     Ok((file, offsets))
 }
 
-/// [`body`] of `integers` behind two streams of about half the objects each, the newer naming the older along `Prev`:
-/// the file, the older's then the newer's data and the objects (ISO 32000-2:2020, 7.5.6, 7.5.8.2).
+/// [`body`] of `integers` behind two streams of about half the objects each, the newer naming the older along `Prev`.
+///
+/// The file, the older's then the newer's data and the objects (ISO 32000-2:2020, 7.5.6, 7.5.8.2).
+///
+/// # Errors
+///
+/// If an offset passes `u32`.
 fn chained_file(integers: usize) -> Made<(Vec<u8>, [Range<u64>; 2], usize)> {
     let (mut file, mut offsets) = body(integers)?;
     let older = offsets.len();
@@ -192,6 +201,10 @@ fn chained_file(integers: usize) -> Made<(Vec<u8>, [Range<u64>; 2], usize)> {
 
 /// Each of two long streams along one `Prev` chain is read at most [`READS`] times: neither rereads the other
 /// (ISO 32000-2:2020, 7.5.6, 7.5.8).
+///
+/// # Panics
+///
+/// Unless every object reads with each stream read at most [`READS`] times.
 #[test]
 fn chained_streams_do_not_reread_each_other() {
     let found = chained_file(INTEGERS).and_then(|(file, data, size)| read_file(file, &data, size));
@@ -202,7 +215,13 @@ fn chained_streams_do_not_reread_each_other() {
 }
 
 /// A stream whose data decodes [`EXCESS`] bytes past its entries, more than the decoded limit of [`ROOM`], is decoded
-/// no further than its entries, which `Size` and `W` declare: every object reads (ISO 32000-2:2020, 7.5.8.2).
+/// no further than its entries, which `Size` and `W` declare.
+///
+/// Every object reads (ISO 32000-2:2020, 7.5.8.2).
+///
+/// # Panics
+///
+/// Unless every object reads.
 #[test]
 fn decoding_stops_at_the_declared_entries() {
     let found = (|| -> Made<()> {
@@ -215,9 +234,14 @@ fn decoding_stops_at_the_declared_entries() {
     assert!(matches!(found, Ok(())), "outcome {found:?}");
 }
 
-/// Under a decoded limit of [`ROOM`], reading every object of [`single`]'s file leaves at most [`ROOM`] held: the
-/// section held counts against that room; reading them again reads no more of the stream than [`NEARBY`]: it stays
-/// held (ISO 32000-2:2020, 7.5.8).
+/// Under a decoded limit of [`ROOM`], reading every object of [`single`]'s file leaves at most [`ROOM`] held.
+///
+/// The section held counts against that room; reading them again reads no more of the stream than [`NEARBY`]: it
+/// stays held (ISO 32000-2:2020, 7.5.8).
+///
+/// # Panics
+///
+/// Unless every object reads twice, holding at most [`ROOM`], the second time within [`NEARBY`].
 #[test]
 fn held_section_counts_against_the_room_and_stays_held() {
     let found = (|| -> Made<(u64, Reads, Reads)> {
@@ -242,6 +266,10 @@ fn held_section_counts_against_the_room_and_stays_held() {
 
 /// [`body`] of [`INTEGERS`] behind a hybrid file's table, of object 0 only, whose trailer's `XRefStm` names a stream
 /// of every object: the file, the stream's data and the objects (ISO 32000-2:2020, 7.5.4, 7.5.8.4).
+///
+/// # Errors
+///
+/// If an offset passes `u32`.
 fn hybrid_file() -> Made<(Vec<u8>, Range<u64>, usize)> {
     let (mut file, offsets) = body(INTEGERS)?;
     let number = offsets.len();
@@ -259,6 +287,10 @@ fn hybrid_file() -> Made<(Vec<u8>, Range<u64>, usize)> {
 }
 
 /// The same holds for a hybrid file's `XRefStm` stream (ISO 32000-2:2020, 7.5.8.4).
+///
+/// # Panics
+///
+/// Unless every object reads with the stream read at most [`READS`] times.
 #[test]
 fn hybrid_stream_is_read_a_bounded_number_of_times() {
     let found = hybrid_file().and_then(|(file, data, size)| read_file(file, &[data], size));
@@ -267,6 +299,10 @@ fn hybrid_stream_is_read_a_bounded_number_of_times() {
 
 /// [`single`] of [`INTEGERS`], then an update of the catalog whose short stream names it along `Prev`: the file, the
 /// older stream's data and the objects (ISO 32000-2:2020, 7.5.6, 7.5.8.2).
+///
+/// # Errors
+///
+/// If an offset passes `u32`.
 fn older_file() -> Made<(Vec<u8>, Range<u64>, usize)> {
     let (mut file, mut offsets) = body(INTEGERS)?;
     let older = offsets.len();
@@ -298,6 +334,10 @@ fn older_file() -> Made<(Vec<u8>, Range<u64>, usize)> {
 }
 
 /// The same holds for an older stream reached along `Prev` (ISO 32000-2:2020, 7.5.6, 7.5.8).
+///
+/// # Panics
+///
+/// Unless every object reads with the stream read at most [`READS`] times.
 #[test]
 fn older_stream_is_read_a_bounded_number_of_times() {
     let found = older_file().and_then(|(file, data, size)| read_file(file, &[data], size));
@@ -306,6 +346,10 @@ fn older_stream_is_read_a_bounded_number_of_times() {
 
 /// Reading each of [`INTEGERS`] objects one call at a time reads their one Flate cross-reference stream from the
 /// source at most [`READS`] times, under the default policy (ISO 32000-2:2020, 7.5.8).
+///
+/// # Panics
+///
+/// Unless every object reads with the stream read at most [`READS`] times.
 #[test]
 fn one_stream_is_read_a_bounded_number_of_times() {
     let found = single(INTEGERS, 0).and_then(|(file, data, size)| read_file(file, &[data], size));
@@ -313,6 +357,10 @@ fn one_stream_is_read_a_bounded_number_of_times() {
 }
 
 /// `counting` opened under `policy`.
+///
+/// # Errors
+///
+/// [`ErrorCode::InvalidHeader`], [`ErrorCode::InvalidPassword`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::NotSeekable`], [`ErrorCode::Unsupported`].
 fn open(counting: &Arc<Counting>, policy: Option<&ResourcePolicy>) -> Result<Document, PdfError> {
     let read_at: Arc<dyn ReadAt> = Arc::<Counting>::clone(counting);
     Document::open(
@@ -323,6 +371,10 @@ fn open(counting: &Arc<Counting>, policy: Option<&ResourcePolicy>) -> Result<Doc
 }
 
 /// Appends object `number` holding `text` to `file`, noting its offset.
+///
+/// # Errors
+///
+/// If `offsets` has no slot for `number`.
 fn put(file: &mut Vec<u8>, offsets: &mut [Option<usize>], number: usize, text: &str) -> Made<()> {
     *offsets.get_mut(number).ok_or("an object")? = Some(file.len());
     file.extend_from_slice(format!("{number} 0 obj\n{text}\nendobj\n").as_bytes());
@@ -330,6 +382,10 @@ fn put(file: &mut Vec<u8>, offsets: &mut [Option<usize>], number: usize, text: &
 }
 
 /// Reads each object below `size` of `document` one call at a time, each of the `integers` its own number.
+///
+/// # Errors
+///
+/// If a read fails or an integer object does not hold its own number.
 fn read_all(document: &Document, size: usize, integers: usize) -> Made<()> {
     let numbers = HEAD..HEAD.saturating_add(integers);
     let mut options = ObjectOptions::default();
@@ -344,6 +400,10 @@ fn read_all(document: &Document, size: usize, integers: usize) -> Made<()> {
 }
 
 /// Reads every object of `file` under the default policy, watching `ranges`.
+///
+/// # Errors
+///
+/// If opening or [`read_all`] fails.
 fn read_file(file: Vec<u8>, ranges: &[Range<u64>], size: usize) -> Made<Reads> {
     let counting = Counting::new(file, ranges);
     let document = open(&counting, None)?;
@@ -352,8 +412,14 @@ fn read_file(file: Vec<u8>, ranges: &[Range<u64>], size: usize) -> Made<Reads> {
 }
 
 /// After the older of [`section_past_the_room_fails_limit_exceeded`]'s sections fails, [`LOOKUPS`] lookups of its
-/// objects each fail with `LimitExceeded` and read its stream from the source at most [`READS`] times in all: refused,
-/// it is not decoded again (ISO 32000-2:2020, 7.5.6, 7.5.8).
+/// objects each fail with `LimitExceeded`.
+///
+/// They read its stream from the source at most [`READS`] times in all: refused, it is not decoded again
+/// (ISO 32000-2:2020, 7.5.6, 7.5.8).
+///
+/// # Panics
+///
+/// Unless each lookup fails `LimitExceeded` with the stream read at most [`READS`] times.
 #[test]
 fn refused_section_is_not_decoded_again() {
     let found = (|| -> Made<(Vec<Option<ErrorCode>>, Reads)> {
@@ -383,6 +449,10 @@ fn refused_section_is_not_decoded_again() {
 
 /// A plain save of [`single`]'s file of [`INTEGERS`] under a decoded limit of its stream's decoded size, [`DECODED`],
 /// reads the stream at most [`READS`] times (ISO 32000-2:2020, 7.5.8).
+///
+/// # Panics
+///
+/// Unless the save succeeds with the stream read at most [`READS`] times.
 #[test]
 fn save_reads_the_stream_a_bounded_number_of_times() {
     let found = (|| -> Made<Reads> {
@@ -395,9 +465,14 @@ fn save_reads_the_stream_a_bounded_number_of_times() {
     assert!(within(&found), "bytes read and allowed {found:?}");
 }
 
-/// Appends Flate cross-reference stream `number` of `size` objects, `W [1 4 1]`, of subsections `index`, each entry
-/// type 1 at its offset, itself included, else free, then `excess` zero bytes decoded past its entries; `extra` ends
-/// its dictionary. Where it starts and its data lie (ISO 32000-2:2020, 7.5.8.2, 7.5.8.3).
+/// Appends Flate cross-reference stream `number` of `size` objects, `W [1 4 1]`, of subsections `index`.
+///
+/// Each entry type 1 at its offset, itself included, else free, then `excess` zero bytes decoded past its entries;
+/// `extra` ends its dictionary. Where it starts and its data lie (ISO 32000-2:2020, 7.5.8.2, 7.5.8.3).
+///
+/// # Errors
+///
+/// If an offset passes `u32`.
 fn section(
     file: &mut Vec<u8>,
     offsets: &[Option<usize>],
@@ -449,8 +524,13 @@ fn section(
 }
 
 /// Two sections of 150,006 bytes decoded each, each within a decoded limit of [`ROOM`] but not together, fail
-/// reading an object of the older with `LimitExceeded`: no temporary storage can be allowed (ISO 32000-2:2020, 7.5.6,
-/// 7.5.8).
+/// reading an object of the older with `LimitExceeded`.
+///
+/// No temporary storage can be allowed (ISO 32000-2:2020, 7.5.6, 7.5.8).
+///
+/// # Panics
+///
+/// Unless a read fails `LimitExceeded`.
 #[test]
 fn section_past_the_room_fails_limit_exceeded() {
     let found = (|| -> Made<Result<(), ErrorCode>> {
@@ -473,9 +553,15 @@ fn section_past_the_room_fails_limit_exceeded() {
     );
 }
 
-/// Under a decoded limit of exactly its section's decoded size every object reads, where the section's in-use runs are
-/// split mid-run by free streaks of 11 and 9 entries and its `Index` has hundreds of subsections, the free and
-/// unlisted objects `null` (ISO 32000-2:2020, 7.3.10, 7.5.8.2, 7.5.8.3).
+/// Under a decoded limit of exactly its section's decoded size every object reads, the free and unlisted objects
+/// `null`.
+///
+/// The section's in-use runs are split mid-run by free streaks of 11 and 9 entries and its `Index` has hundreds of
+/// subsections (ISO 32000-2:2020, 7.3.10, 7.5.8.2, 7.5.8.3).
+///
+/// # Panics
+///
+/// Unless every object reads as expected.
 #[test]
 fn section_reads_at_a_limit_of_its_decoded_size() {
     let found = (|| -> Made<()> {
@@ -535,6 +621,10 @@ fn section_reads_at_a_limit_of_its_decoded_size() {
 
 /// [`body`] of `integers` behind one cross-reference stream of every object, its data decoding `excess` bytes past
 /// its entries: the file, the stream's data and the objects (ISO 32000-2:2020, 7.5.8).
+///
+/// # Errors
+///
+/// If an offset passes `u32`.
 fn single(integers: usize, excess: usize) -> Made<(Vec<u8>, Range<u64>, usize)> {
     let (mut file, offsets) = body(integers)?;
     let number = offsets.len();
@@ -558,6 +648,10 @@ fn within(found: &Made<Reads>) -> bool {
 }
 
 /// A zlib stream of `data` in stored blocks (RFC 1950; RFC 1951, 3.2.4).
+///
+/// # Errors
+///
+/// Never in practice: on arithmetic overflow.
 fn zlib(data: &[u8]) -> Made<Vec<u8>> {
     let mut out = vec![0x78_u8, 0x01];
     let blocks: Vec<&[u8]> = data.chunks(usize::from(u16::MAX)).collect();

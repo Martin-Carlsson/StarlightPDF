@@ -18,7 +18,9 @@ use starlightpdf_memory::pdf::{self, stream};
 use starlightpdf_memory::{Made, peak, zlib_runs};
 
 /// Most bytes opening and rendering a page may hold allocated at once, just above the 12,720,932 measured for the
-/// turned scan (4,631,526 for the other): below a quarter of the page's 5000 x 5000 x 3 bytes of pixels, 18,750,000.
+/// turned scan (4,631,526 for the other).
+///
+/// Below a quarter of the page's 5000 x 5000 x 3 bytes of pixels, 18,750,000.
 const BOUND: usize = 13_000_000;
 
 /// The same of 16 nested forms sharing one large category dictionary, 3,916,188.
@@ -38,7 +40,9 @@ const COPIES_LIMIT: u64 = 0x100_0000;
 const CUTS: u32 = 0x0003_FFFF;
 
 /// Most bytes rendering 30 nested forms reached by names of 500,000 bytes may hold at once under
-/// [`DO_NAMES_LIMIT`]: the limit, its caches and room for what is read before it is counted (35,503,388 measured).
+/// [`DO_NAMES_LIMIT`].
+///
+/// The limit, its caches and room for what is read before it is counted (35,503,388 measured).
 const DO_NAMES_BOUND: usize = 0x240_0000;
 
 /// The decoded limit of the page of 30 nested forms reached by long names: 32 MiB.
@@ -87,9 +91,10 @@ const KNOCKOUT_BOUND: usize = 0x3F_0000;
 /// above the 37,758,845 measured.
 const LAYERS_BOUND: usize = 0x250_0000;
 
-/// Most bytes rendering a page whose cross-reference stream declares 36 bytes but decodes to 100 MB may hold at once at the
-/// default limits: about the 365,409 of the same page without the excess, as main reads it by streaming (365,361
-/// measured).
+/// Most bytes rendering a page whose cross-reference stream declares 36 bytes but decodes to 100 MB may hold at
+/// once at the default limits.
+///
+/// About the 365,409 of the same page without the excess, as main reads it by streaming (365,361 measured).
 const LONG_SECTION_BOUND: usize = 0x10_0000;
 
 /// Most bytes rendering a page of 40 inline images of 1 MiB and a byte may hold at once at the default limits, just
@@ -103,8 +108,10 @@ const MEMBERS_BOUND: usize = 0x30_0000;
 /// The decoded limit of the page of an object stream of 131,073 members: 1 MiB.
 const MEMBERS_LIMIT: u64 = 0x10_0000;
 
-/// Most bytes rendering 200,000 distinct mesh shadings in forms, empty or damaged, may hold at once at fit 64: just above the
-/// 1,262,873 measured for the same page of plain shading dictionaries (1,108,387 and 1,125,752 for the meshes).
+/// Most bytes rendering 200,000 distinct mesh shadings in forms, empty or damaged, may hold at once at fit 64.
+///
+/// Just above the 1,262,873 measured for the same page of plain shading dictionaries (1,108,387 and 1,125,752 for
+/// the meshes).
 const MESHES_BOUND: usize = 0x14_0000;
 
 /// The head of a type 4 shading of 8-bit flags, coordinates and grey.
@@ -119,7 +126,9 @@ const NESTED_TEXT_BOUND: usize = 0x49_0000;
 const OBJECT_BOUND: usize = 229_376;
 
 /// Most bytes rendering a page of 30 MB of inline or JPX data may hold at once under [`TWICE_LIMIT`], just above
-/// the 30,626,254 and 30,216,627 measured: below the 33,554,432 a buffer grown by doubling reaches.
+/// the 30,626,254 and 30,216,627 measured.
+///
+/// Below the 33,554,432 a buffer grown by doubling reaches.
 const ONCE_BOUND: usize = 31_457_280;
 
 /// The same of a large direct pattern saved 300 times, 18,139,463.
@@ -139,9 +148,10 @@ const POST_LIMIT: u64 = 0x100_0000;
 const PREDICTOR: &str = "<< /Predictor 10 /Colors 32 /BitsPerComponent 16 /Columns 65536 >>";
 
 /// Most bytes rendering 31 nested forms each behind a predictor of 4 MiB rows may hold at once under
-/// [`PREDICTORS_LIMIT`], or the same of an object stream or an inline image behind 16 or 15 such stages, or of an inline
-/// image's DCT data behind one: the limit and its caches (6,344,718 and 13,970,747 measured; 217,384, 103,599 and
-/// 15,782,308).
+/// [`PREDICTORS_LIMIT`]: the limit and its caches.
+///
+/// So also of an object stream or an inline image behind 16 or 15 such stages, or of an inline image's DCT data
+/// behind one (6,344,718 and 13,970,747 measured; 217,384, 103,599 and 15,782,308).
 const PREDICTORS_BOUND: usize = 0x120_0000;
 
 /// The decoded limit of the page of 31 nested forms behind a predictor each: 16 MiB.
@@ -166,7 +176,9 @@ const STAGES_LIMIT: u64 = 0x10_0000;
 const STATE_BOUND: usize = 0x40_0000;
 
 /// Most bytes rendering 30 nested forms, each with a string of 900,000 bytes left among its operands, may hold at once
-/// under [`STRINGS_LIMIT`]: the limit, its caches and room for what is read before it is counted (20,192,957 measured).
+/// under [`STRINGS_LIMIT`].
+///
+/// The limit, its caches and room for what is read before it is counted (20,192,957 measured).
 const STRINGS_BOUND: usize = 0x140_0000;
 
 /// The decoded limit of the page of 30 nested forms each with a long string left: 16 MiB.
@@ -232,6 +244,10 @@ fn big_endian(value: usize) -> [u8; 4] {
 }
 
 /// Fails unless the render gave `outcome`, holding at most `bound`.
+///
+/// # Panics
+///
+/// Unless the render gave `outcome` within `bound`.
 fn bounded_by(
     (result, top): (Result<(), ErrorCode>, usize),
     outcome: Result<(), ErrorCode>,
@@ -248,6 +264,10 @@ fn charstring(code: &[u8]) -> Vec<u8> {
 
 /// A page whose graphics state parameters, object 5, are first in `container`, object 6, by a cross-reference stream
 /// (ISO 32000-2:2020, 7.5.7, 7.5.8).
+///
+/// # Errors
+///
+/// If an offset passes `u32`.
 fn contained_page(container: Vec<u8>) -> Made<Vec<u8>> {
     let plain = [
         (1_u32, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
@@ -312,6 +332,10 @@ fn contents() -> String {
 }
 
 /// Fails unless rendering `page` under [`COPIES_LIMIT`] gives `outcome`, holding at most `bound`.
+///
+/// # Panics
+///
+/// Unless the render gives `outcome` within `bound`.
 fn copies_bounded(page: Vec<u8>, outcome: Result<(), ErrorCode>, bound: usize) {
     let (result, top) = limited_to(page, Some(COPIES_LIMIT));
     assert_eq!(result, outcome, "outcome");
@@ -319,6 +343,10 @@ fn copies_bounded(page: Vec<u8>, outcome: Result<(), ErrorCode>, bound: usize) {
 }
 
 /// The page of a `CMap` range of every 4-byte code cut by [`CUTS`] one-code ranges (ISO 32000-2:2020, 9.7.6.2).
+///
+/// # Errors
+///
+/// If the font file cannot be read.
 fn cut_cmap_page() -> Made<Vec<u8>> {
     let font = fs::read(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -379,6 +407,10 @@ fn encrypted(plain: &[u8], key: u16) -> Vec<u8> {
 
 /// A page whose content and 10 nested forms each have resources of their own, the same 64 direct fonts, each named by
 /// 20,000 bytes, and each set every font with `Tf` (ISO 32000-2:2020, 7.8.3, 8.10, 9.3.1).
+///
+/// # Errors
+///
+/// Never in practice: on arithmetic overflow.
 fn font_names_page() -> Made<Vec<u8>> {
     let names = (0..64_u32)
         .map(|index| format!("N{index:02}{}", "A".repeat(20_000)))
@@ -538,6 +570,10 @@ fn knockout_page() -> Vec<u8> {
 }
 
 /// The page of a font program of 40 MB, shown once (ISO 32000-2:2020, 9.9).
+///
+/// # Errors
+///
+/// If the font file cannot be read.
 fn large_font_page() -> Made<Vec<u8>> {
     let mut font = fs::read(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -609,6 +645,10 @@ fn limited_to(file: Vec<u8>, decoded: Option<u64>) -> (Result<(), ErrorCode>, us
 
 /// A page of a blue square whose cross-reference stream declares 6 entries of 6 bytes, then decodes to 100,000,000 zero bytes
 /// more (ISO 32000-2:2020, 7.5.8).
+///
+/// # Errors
+///
+/// If an offset passes `u32`.
 fn long_section_page() -> Made<Vec<u8>> {
     let content = b"0 0 1 rg 10 10 80 80 re f";
     let plain = [
@@ -650,6 +690,10 @@ fn long_section_page() -> Made<Vec<u8>> {
 
 /// A page whose graphics state parameters are first of 131,073 members of an object stream, the rest pairs of no member
 /// (ISO 32000-2:2020, 7.5.7).
+///
+/// # Errors
+///
+/// If an offset passes `u32`.
 fn many_members_page() -> Made<Vec<u8>> {
     let pairs = format!("5 0 {}", "1 0 ".repeat(0x2_0000));
     contained_page(stream(
@@ -705,6 +749,10 @@ fn many_meshes_page(shading: &[u8]) -> Vec<u8> {
 
 /// A 64 x 64 grey progressive JPEG of a DC scan, then 63 AC refinement scans, each one end-of-band run; all coefficients
 /// 0 (ITU-T T.81, G.1).
+///
+/// # Errors
+///
+/// If a segment passes 65,535 bytes.
 fn many_scans_jpeg() -> Made<Vec<u8>> {
     let mut file = vec![0xFF, 0xD8];
     file.extend(segment(0xDB, &[&[0][..], &[1; 64]].concat())?);
@@ -730,6 +778,10 @@ fn many_scans_jpeg() -> Made<Vec<u8>> {
 
 /// The page of [`many_scans_jpeg`] drawn once, behind 15 Flate stages, with a soft mask of the same when `masked`
 /// (ISO 32000-2:2020, 7.4.4, 7.4.8, 11.6.5.3).
+///
+/// # Errors
+///
+/// Never in practice: on arithmetic overflow.
 fn many_scans_page(masked: bool) -> Made<Vec<u8>> {
     let mut data = many_scans_jpeg()?;
     for _ in 0..15_u8 {
@@ -755,6 +807,10 @@ fn many_scans_page(masked: bool) -> Made<Vec<u8>> {
 }
 
 /// The peak of rendering a page of `content` at 72 pixels an inch, after showing at 50 pixels that it is not blank.
+///
+/// # Errors
+///
+/// If the font cannot be read, a render fails or the page renders blank.
 fn measured(content: &str) -> Made<(u64, bool, usize)> {
     let font = fs::read(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -793,8 +849,13 @@ fn measured(content: &str) -> Made<(u64, bool, usize)> {
 }
 
 /// A zlib stream of a TrueType font of one empty glyph whose version 2.0 `post` table names 65,535 glyphs, all
-/// `.notdef`: 131 KB of names, whatever the glyph count (OpenType 1.9.1: the table directory, glyf, head, loca, maxp,
-/// post).
+/// `.notdef`.
+///
+/// 131 KB of names, whatever the glyph count (OpenType 1.9.1: the table directory, glyf, head, loca, maxp, post).
+///
+/// # Errors
+///
+/// Never in practice: on arithmetic overflow.
 fn named_font() -> Made<Vec<u8>> {
     let start = [
         // The table directory: five tables, then each one's tag, checksum, offset and length.
@@ -828,6 +889,10 @@ fn named_font() -> Made<Vec<u8>> {
 }
 
 /// The page of 256 fonts, each a stream of [`named_font`], each shown once.
+///
+/// # Errors
+///
+/// Never in practice: on arithmetic overflow.
 fn named_fonts_page() -> Made<Vec<u8>> {
     let font = named_font()?;
     let mut objects = Vec::new();
@@ -876,8 +941,13 @@ fn named_fonts_page() -> Made<Vec<u8>> {
 }
 
 /// A page that draws the first of 30 nested forms, each drawing the next, each by a name of `long` bytes more than its
-/// level, and each with a string of `string` bytes left before its `Do` when `string` is not 0
-/// (ISO 32000-2:2020, 7.3.4.2, 7.3.5, 8.10).
+/// level (ISO 32000-2:2020, 7.3.4.2, 7.3.5, 8.10).
+///
+/// Each has a string of `string` bytes left before its `Do` when `string` is not 0.
+///
+/// # Errors
+///
+/// Never in practice: on arithmetic overflow.
 fn nested_forms_page(long: usize, string: usize) -> Made<Vec<u8>> {
     let name = |level: u32| format!("X{level:02}{}", "A".repeat(long));
     let left = if string == 0 {
@@ -926,9 +996,10 @@ fn nested_forms_page(long: usize, string: usize) -> Made<Vec<u8>> {
     Ok(pdf::file("1.7", " \n", &all))
 }
 
-/// A page of 1000 x 1000 points shows glyph `a` of the first of 15 Type 3 fonts; each font's glyph is a text object of an
-/// opaque square glyph, the next font's glyph, then a half-transparent square glyph, so each text object is a knockout
-/// group from its first glyph (ISO 32000-2:2020, 9.3.8, 9.6.4, 11.4.6).
+/// A page of 1000 x 1000 points shows glyph `a` of the first of 15 Type 3 fonts.
+///
+/// Each font's glyph is a text object of an opaque square glyph, the next font's glyph, then a half-transparent square
+/// glyph, so each text object is a knockout group from its first glyph (ISO 32000-2:2020, 9.3.8, 9.6.4, 11.4.6).
 fn nested_text_page() -> Vec<u8> {
     let mut all = vec![
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
@@ -1021,6 +1092,10 @@ fn padded_codestream(length: usize) -> Vec<u8> {
 }
 
 /// The objects from 5: the images, the groups, the mask, the shadings and the font.
+///
+/// # Errors
+///
+/// Never in practice: on arithmetic overflow.
 fn parts(font: &[u8]) -> Made<Vec<Vec<u8>>> {
     let image =
         format!("/Type /XObject /Subtype /Image /Width {SIDE} /Height {SIDE} /BitsPerComponent 8");
@@ -1098,6 +1173,10 @@ fn pdf(content: &str, objects: Vec<Vec<u8>>) -> Vec<u8> {
 
 /// `input` behind `stages` Flate stages with [`PREDICTOR`], each stage one row of filter type None: `data`, then zeros
 /// to the row's end (PNG, 9.2).
+///
+/// # Errors
+///
+/// If the data passes a row of 4 MiB.
 fn predicted(input: &[u8], stages: u8) -> Made<Vec<u8>> {
     let width = 0x40_0000_u64;
     let mut data = input.to_vec();
@@ -1119,6 +1198,10 @@ fn predicted(input: &[u8], stages: u8) -> Made<Vec<u8>> {
 
 /// A page whose graphics state parameters are packed in an object stream behind 16 Flate stages with [`PREDICTOR`]
 /// (ISO 32000-2:2020, 7.5.7, 7.5.8).
+///
+/// # Errors
+///
+/// If an offset passes `u32`.
 fn predicted_container_page() -> Made<Vec<u8>> {
     let head = "5 0 ";
     contained_page(stream(
@@ -1132,9 +1215,14 @@ fn predicted_container_page() -> Made<Vec<u8>> {
     ))
 }
 
-/// A page that draws the first of 31 nested forms, each drawing the next, each content stream `rows` rows of `columns`
-/// columns of 32 colours of 16 bits behind a Flate stage with a PNG predictor, its operator in the last row
-/// (ISO 32000-2:2020, 7.4.4.4, 8.10; PNG, 9).
+/// A page that draws the first of 31 nested forms, each drawing the next (ISO 32000-2:2020, 7.4.4.4, 8.10; PNG, 9).
+///
+/// Each content stream is `rows` rows of `columns` columns of 32 colours of 16 bits behind a Flate stage with a PNG
+/// predictor, its operator in the last row.
+///
+/// # Errors
+///
+/// If a row cannot hold the operator and its comment.
 fn predicted_forms_page(columns: u32, rows: u8) -> Made<Vec<u8>> {
     let width = u64::from(columns).checked_mul(64).ok_or("a row")?;
     let content = |text: &str| -> Made<Vec<u8>> {
@@ -1183,8 +1271,14 @@ fn predicted_forms_page(columns: u32, rows: u8) -> Made<Vec<u8>> {
     Ok(pdf::file("1.7", " \n", &all))
 }
 
-/// A page of an inline image behind `/AHx` and Flate stages with [`PREDICTOR`]: when `jpeg`, 12 MiB of DCT data, all zeros,
-/// behind one stage, read whole before it is decoded; otherwise a byte behind 15 stages (ISO 32000-2:2020, 8.9.7).
+/// A page of an inline image behind `/AHx` and Flate stages with [`PREDICTOR`] (ISO 32000-2:2020, 8.9.7).
+///
+/// When `jpeg`, 12 MiB of DCT data, all zeros, behind one stage, read whole before it is decoded; otherwise a byte
+/// behind 15 stages.
+///
+/// # Errors
+///
+/// Never in practice: on arithmetic overflow.
 fn predicted_inline_page(jpeg: bool) -> Made<Vec<u8>> {
     let (data, filters, parameters) = if jpeg {
         // Three rows of filter type None, of 4 MiB zeros each (PNG, 9.2).
@@ -1213,7 +1307,9 @@ fn predicted_inline_page(jpeg: bool) -> Made<Vec<u8>> {
 }
 
 /// A JP2 file of an 8 x 8 grey image whose `colr` box holds an ICC display profile of one grey curve of 100,000
-/// samples, all 0, that its parse keeps (ISO/IEC 15444-1, I.5.3.3; ICC.1:2022, 7.2, 9.2.29, 10.6).
+/// samples, all 0, that its parse keeps.
+///
+/// ISO/IEC 15444-1, I.5.3.3; ICC.1:2022, 7.2, 9.2.29, 10.6.
 fn profiled_jp2() -> Vec<u8> {
     let samples = 100_000_usize;
     let curve = samples.saturating_mul(2).saturating_add(12);
@@ -1255,6 +1351,10 @@ fn profiled_jp2() -> Vec<u8> {
 }
 
 /// The page of 100 JPX images, each a stream of [`profiled_jp2`], each drawn once.
+///
+/// # Errors
+///
+/// Never in practice: on arithmetic overflow.
 fn profiled_page() -> Made<Vec<u8>> {
     let file = profiled_jp2();
     let runs = file
@@ -1283,6 +1383,10 @@ fn profiled_page() -> Made<Vec<u8>> {
 }
 
 /// Renders `file`'s page strictly to `sink`.
+///
+/// # Errors
+///
+/// If opening or rendering fails.
 fn render(file: &BytesSourceOptions, sink: &Sink, options: &RenderOptions) -> Made<()> {
     let mut open = OpenOptions::default();
     open.strict = true;
@@ -1295,6 +1399,10 @@ fn render(file: &BytesSourceOptions, sink: &Sink, options: &RenderOptions) -> Ma
 
 /// Rendering 25 megapixels holds less than a quarter of them
 /// (.architecture-decisions/memory-is-bounded-by-work-not-file-size.md).
+///
+/// # Panics
+///
+/// If a render fails, writes no PNG or holds more than [`BOUND`].
 #[test]
 fn render_25_megapixel_page_is_bounded() {
     for content in [contents(), String::from(TURNED)] {
@@ -1310,6 +1418,10 @@ fn render_25_megapixel_page_is_bounded() {
 
 /// The predictor rows of an object stream's 16 stages, read during the render, are counted together: the page fails
 /// `LimitExceeded` holding no more than [`PREDICTORS_BOUND`].
+///
+/// # Panics
+///
+/// Unless the page fails `LimitExceeded` within [`PREDICTORS_BOUND`].
 #[test]
 fn render_of_a_container_behind_predictors_is_bounded() {
     let found = predicted_container_page()
@@ -1325,6 +1437,10 @@ fn render_of_a_container_behind_predictors_is_bounded() {
 
 /// The table of an object stream's 131,073 members, read during the render, is counted: the page holds no more than
 /// [`MEMBERS_BOUND`].
+///
+/// # Panics
+///
+/// Unless the page renders within [`MEMBERS_BOUND`].
 #[test]
 fn render_of_a_container_of_many_members_is_bounded() {
     let found = many_members_page()
@@ -1337,6 +1453,10 @@ fn render_of_a_container_of_many_members_is_bounded() {
 
 /// A `CMap` cut into 262,144 ranges fails `LimitExceeded` under a 16 MiB decoded limit, holding little more than the
 /// limit.
+///
+/// # Panics
+///
+/// Unless the page fails `LimitExceeded` with a peak of 1 to [`CMAP_BOUND`] bytes.
 #[test]
 fn render_of_a_cut_cmap_is_bounded() {
     let found = cut_cmap_page()
@@ -1372,6 +1492,10 @@ fn render_of_a_direct_pattern_saved_many_times_is_bounded() {
 
 /// An ON set of 300,000 layers, held for the render, counts beside a JPX image of 60 MB decoded: together they exceed a
 /// decoded limit of 62,000,000 (ISO 32000-2:2020, 8.11.4.3).
+///
+/// # Panics
+///
+/// Unless the page fails `LimitExceeded` within [`LAYERS_BOUND`].
 #[test]
 fn render_of_a_held_layer_set_is_counted() {
     let made = zlib_runs(&[(0, 60_000_000)]).map(|data| {
@@ -1406,6 +1530,10 @@ fn render_of_a_held_layer_set_is_counted() {
 }
 
 /// A JPX image of 30 MB is held once.
+///
+/// # Panics
+///
+/// Unless the page renders within [`ONCE_BOUND`].
 #[test]
 fn render_of_a_jpx_image_holds_it_once() {
     let data = padded_codestream(30_000_000);
@@ -1426,6 +1554,10 @@ fn render_of_a_jpx_image_holds_it_once() {
 }
 
 /// A 40 MB font program held while used holds no more than a 64 MiB decoded limit allows.
+///
+/// # Panics
+///
+/// Unless the page renders within [`FONT_BOUND`].
 #[test]
 fn render_of_a_large_font_is_bounded() {
     let found = large_font_page()
@@ -1449,7 +1581,13 @@ fn render_of_a_large_page_dictionary_is_bounded() {
 }
 
 /// One token of 16 MiB in a page's resources, a string or a name, or a string in its group, fails `LimitExceeded`
-/// under a decoded limit of 1 MiB without being held whole (ISO 32000-2:2020, 7.3.4, 7.3.5, 11.4.7).
+/// under a decoded limit of 1 MiB without being held whole.
+///
+/// ISO 32000-2:2020, 7.3.4, 7.3.5, 11.4.7.
+///
+/// # Panics
+///
+/// Unless each page fails `LimitExceeded` within [`TOKEN_BOUND`].
 #[test]
 fn render_of_a_large_token_is_bounded() {
     let long = "a".repeat(0x100_0000);
@@ -1508,7 +1646,13 @@ fn render_of_an_array_of_one_large_object_is_bounded() {
 }
 
 /// An image and its soft mask, each a progressive JPEG behind 15 Flate stages whose decoders are alive together, count
-/// together: under a decoded limit one fits and two do not, the page fails `LimitExceeded` (ISO 32000-2:2020, 11.6.5.3).
+/// together.
+///
+/// Under a decoded limit one fits and two do not, the page fails `LimitExceeded` (ISO 32000-2:2020, 11.6.5.3).
+///
+/// # Panics
+///
+/// Unless the page fails `LimitExceeded` within [`TWO_SCANS_BOUND`].
 #[test]
 fn render_of_an_image_and_its_mask_decoders_is_bounded() {
     let found = many_scans_page(true)
@@ -1524,6 +1668,10 @@ fn render_of_an_image_and_its_mask_decoders_is_bounded() {
 
 /// A JBIG2 region decoded while an image is held counts beside it: 8 MB and 8 MB fail `LimitExceeded` under 12 MiB,
 /// holding no more than the limit.
+///
+/// # Panics
+///
+/// Unless the page fails `LimitExceeded` within [`HELD_BOUND`].
 #[test]
 fn render_of_an_image_held_beside_jbig2_is_bounded() {
     let (result, top) = limited_to(held_image_and_jbig2_page(), Some(HELD_LIMIT));
@@ -1533,6 +1681,10 @@ fn render_of_an_image_held_beside_jbig2_is_bounded() {
 
 /// The predictor rows of an inline image's stages are counted while it is read: under 15 stages, or beside its DCT data
 /// read whole, the page fails `LimitExceeded` holding no more than [`PREDICTORS_BOUND`].
+///
+/// # Panics
+///
+/// Unless each page fails `LimitExceeded` within [`PREDICTORS_BOUND`].
 #[test]
 fn render_of_an_inline_image_behind_predictors_is_bounded() {
     for jpeg in [false, true] {
@@ -1552,6 +1704,10 @@ fn render_of_an_inline_image_behind_predictors_is_bounded() {
 }
 
 /// An inline image of 30 MB is held once.
+///
+/// # Panics
+///
+/// Unless the page renders within [`ONCE_BOUND`].
 #[test]
 fn render_of_an_inline_image_holds_it_once() {
     let (result, top) = limited_to(inline_image_page(30_000_000), Some(TWICE_LIMIT));
@@ -1561,6 +1717,10 @@ fn render_of_an_inline_image_holds_it_once() {
 
 /// 256 fonts, each naming 65,535 glyphs in its `post` table though it has one, hold no more than a 16 MiB decoded
 /// limit allows.
+///
+/// # Panics
+///
+/// Unless the page fails `LimitExceeded` within [`POST_BOUND`].
 #[test]
 fn render_of_fonts_of_many_glyph_names_is_bounded() {
     let found = named_fonts_page()
@@ -1576,6 +1736,10 @@ fn render_of_fonts_of_many_glyph_names_is_bounded() {
 
 /// 8 Type 1 fonts, each of 65,000 subroutines, counted with what they hold, give way to each other when room is needed:
 /// the page renders, holding no more than a 4 MiB decoded limit allows.
+///
+/// # Panics
+///
+/// Unless the page renders within [`SUBRS_BOUND`].
 #[test]
 fn render_of_fonts_of_many_subroutines_is_bounded() {
     let (result, top) = limited_to(subroutines_page(), Some(SUBRS_LIMIT));
@@ -1608,6 +1772,10 @@ fn render_of_intents_of_one_long_name_is_bounded() {
 }
 
 /// 100 JPX images, each with an ICC profile of 200 KB parsed, hold no more than a 16 MiB decoded limit allows.
+///
+/// # Panics
+///
+/// Unless the page renders within [`ICC_BOUND`].
 #[test]
 fn render_of_jpx_images_with_profiles_is_bounded() {
     let found = profiled_page()
@@ -1620,6 +1788,10 @@ fn render_of_jpx_images_with_profiles_is_bounded() {
 
 /// 40 inline images, each of `DCTDecode` data of 1 MiB and a byte, render at the default limits, each read once and
 /// not kept.
+///
+/// # Panics
+///
+/// Unless the page renders within [`MANY_BOUND`].
 #[test]
 fn render_of_many_large_inline_images_is_bounded() {
     let one = format!(
@@ -1633,7 +1805,13 @@ fn render_of_many_large_inline_images_is_bounded() {
 }
 
 /// 200,000 distinct mesh shadings in forms, empty or of damaged Flate data, read until the work runs out, hold no more
-/// than as many plain shading dictionaries do: what is kept of each is counted (ISO 32000-2:2020, 7.4.4, 8.7.4.5).
+/// than as many plain shading dictionaries do.
+///
+/// What is kept of each is counted (ISO 32000-2:2020, 7.4.4, 8.7.4.5).
+///
+/// # Panics
+///
+/// Unless each page fails `LimitExceeded` within [`MESHES_BOUND`].
 #[test]
 fn render_of_many_small_meshes_is_bounded() {
     for shading in [
@@ -1648,6 +1826,10 @@ fn render_of_many_small_meshes_is_bounded() {
 
 /// A string of 900,000 bytes left among the operands of each of 30 nested forms is counted, at what it holds, while the
 /// forms inside run: the page fails `LimitExceeded` holding no more than [`STRINGS_BOUND`].
+///
+/// # Panics
+///
+/// Unless the page fails `LimitExceeded` within [`STRINGS_BOUND`].
 #[test]
 fn render_of_nested_forms_after_long_strings_is_bounded() {
     let found = nested_forms_page(0, 900_000)
@@ -1662,8 +1844,13 @@ fn render_of_nested_forms_after_long_strings_is_bounded() {
 }
 
 /// The filter stages of 31 nested content streams, 16 each, open together while the forms inside run, are counted, also
-/// when each stream is read again after damage at its end: the page fails `LimitExceeded` holding no more than
-/// [`STAGES_BOUND`] (ISO 32000-2:2020, 7.8.2).
+/// when each stream is read again after damage at its end.
+///
+/// The page fails `LimitExceeded` holding no more than [`STAGES_BOUND`] (ISO 32000-2:2020, 7.8.2).
+///
+/// # Panics
+///
+/// Unless each page fails `LimitExceeded` within [`STAGES_BOUND`].
 #[test]
 fn render_of_nested_forms_behind_many_stages_is_bounded() {
     // Past the 64 KiB read ahead, so the stream stays open; or within it, so its damage is found there.
@@ -1684,8 +1871,14 @@ fn render_of_nested_forms_behind_many_stages_is_bounded() {
 }
 
 /// The predictor rows of 31 nested content streams, held together while the forms inside run, are counted at what they
-/// hold: one row of 4 MiB, or two rows of 2 MiB and 64 bytes, a width rows grow past by doubling; the page fails
+/// hold.
+///
+/// One row of 4 MiB, or two rows of 2 MiB and 64 bytes, a width rows grow past by doubling; the page fails
 /// `LimitExceeded` holding no more than [`PREDICTORS_BOUND`].
+///
+/// # Panics
+///
+/// Unless each page fails `LimitExceeded` within [`PREDICTORS_BOUND`].
 #[test]
 fn render_of_nested_forms_behind_predictors_is_bounded() {
     for (columns, rows) in [(0x1_0000, 1), (0x8001, 2)] {
@@ -1706,6 +1899,10 @@ fn render_of_nested_forms_behind_predictors_is_bounded() {
 
 /// The names that reach 30 nested forms, each of 500,000 bytes, are counted while their forms run: the page fails
 /// `LimitExceeded` holding no more than [`DO_NAMES_BOUND`].
+///
+/// # Panics
+///
+/// Unless the page fails `LimitExceeded` within [`DO_NAMES_BOUND`].
 #[test]
 fn render_of_nested_forms_reached_by_long_names_is_bounded() {
     let found = nested_forms_page(500_000, 0)
@@ -1759,8 +1956,13 @@ fn render_of_nested_forms_sharing_a_large_category_is_bounded() {
 }
 
 /// Fonts given directly in the resources of each of 10 nested forms, named by 20,000 bytes, past the 127 bytes a name
-/// may have, are not kept by their names: the page holds no more than about a 40 MiB decoded limit allows
-/// (ISO 32000-2:2020, Annex C).
+/// may have, are not kept by their names.
+///
+/// The page holds no more than about a 40 MiB decoded limit allows (ISO 32000-2:2020, Annex C).
+///
+/// # Panics
+///
+/// Unless the page renders within [`FONT_NAMES_BOUND`].
 #[test]
 fn render_of_nested_forms_with_long_font_names_is_bounded() {
     let found = font_names_page()
@@ -1773,6 +1975,10 @@ fn render_of_nested_forms_with_long_font_names_is_bounded() {
 
 /// 15 nested text objects, each a knockout group from its first glyph, hold no more at 25 megapixels than measuring
 /// counted.
+///
+/// # Panics
+///
+/// Unless the page renders within [`NESTED_TEXT_BOUND`].
 #[test]
 fn render_of_nested_knockout_text_is_bounded() {
     let (result, top) = limited_fit(nested_text_page(), None, Some(5_000));
@@ -1826,9 +2032,14 @@ fn render_of_saved_pattern_states_is_bounded() {
     );
 }
 
-/// The scans of a progressive JPEG behind 15 Flate stages, each read through every stage at once, are counted: under a
-/// decoded limit of 4,000,000 they fail `LimitExceeded` holding no more than it allows (ITU-T T.81, G.1;
+/// The scans of a progressive JPEG behind 15 Flate stages, each read through every stage at once, are counted.
+///
+/// Under a decoded limit of 4,000,000 they fail `LimitExceeded` holding no more than it allows (ITU-T T.81, G.1;
 /// ISO 32000-2:2020, 7.4.4).
+///
+/// # Panics
+///
+/// Unless the page fails `LimitExceeded` within [`SCANS_BOUND`].
 #[test]
 fn render_of_scans_behind_many_filters_is_bounded() {
     let found = many_scans_page(false)
@@ -1844,6 +2055,10 @@ fn render_of_scans_behind_many_filters_is_bounded() {
 
 /// 20 nested text knockout groups, each widened by a clip inside `BT`, hold no more than measuring counted, at 10,000
 /// pixels wide.
+///
+/// # Panics
+///
+/// Unless the page renders within [`KNOCKOUT_BOUND`].
 #[test]
 fn render_of_widened_text_knockout_groups_is_bounded() {
     let (result, top) = limited_fit(knockout_page(), None, Some(10_000));
@@ -1853,6 +2068,10 @@ fn render_of_widened_text_knockout_groups_is_bounded() {
 
 /// A cross-reference stream that decodes to far more than its entries declare is read no further than they reach: the page
 /// renders holding no more than [`LONG_SECTION_BOUND`].
+///
+/// # Panics
+///
+/// Unless the page renders within [`LONG_SECTION_BOUND`].
 #[test]
 fn render_through_a_long_section_is_bounded() {
     let found = long_section_page()
@@ -1864,11 +2083,19 @@ fn render_through_a_long_section_is_bounded() {
 }
 
 /// A zlib stream of `count` copies of `byte`.
+///
+/// # Errors
+///
+/// If `count` is 0.
 fn repeated(byte: u8, count: u64) -> Made<Vec<u8>> {
     zlib_runs(&[(byte, count)])
 }
 
 /// A marker segment of `body` (ITU-T T.81, B.1.1.4).
+///
+/// # Errors
+///
+/// If `body` passes 65,533 bytes.
 fn segment(marker: u8, body: &[u8]) -> Made<Vec<u8>> {
     let length = u16::try_from(body.len().saturating_add(2))?;
     Ok([
@@ -1882,9 +2109,14 @@ fn segment(marker: u8, body: &[u8]) -> Made<Vec<u8>> {
     .concat())
 }
 
-/// A page that draws the first of 31 nested forms, each drawing the next before a comment of `pad` bytes, each content
-/// stream behind 16 Flate stages, the innermost with its Adler-32 checksum inverted when `damaged`
+/// A page that draws the first of 31 nested forms, each drawing the next before a comment of `pad` bytes
 /// (ISO 32000-2:2020, 7.2.4, 7.4.4, 8.10; RFC 1950, 2.2).
+///
+/// Each content stream is behind 16 Flate stages, the innermost with its Adler-32 checksum inverted when `damaged`.
+///
+/// # Errors
+///
+/// Never in practice: on arithmetic overflow.
 fn staged_forms_page(pad: usize, damaged: bool) -> Made<Vec<u8>> {
     let staged = |text: String| -> Made<Vec<u8>> {
         let mut data = text.into_bytes();

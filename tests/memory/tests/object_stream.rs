@@ -23,8 +23,14 @@ const FILE: &str = concat!(
 const LAST: u32 = 2000;
 
 /// Listing the annotations and reading each until one past the decoded limit fails takes work in
-/// proportion to the object stream, not to it times the annotations: at most 32 units a byte of
-/// [`DECODED`]; measured 4,196,101 units, where decoding it again for each took 1,846,605,263.
+/// proportion to the object stream, not to it times the annotations.
+///
+/// At most 32 units a byte of [`DECODED`]; measured 4,196,101 units, where decoding it again for
+/// each took 1,846,605,263.
+///
+/// # Panics
+///
+/// If too few annotations read, the first past the limit does not fail `LimitExceeded` or the work passes the bound.
 #[test]
 fn annotations_of_a_long_object_stream_decode_it_about_once() {
     let read = || -> Result<(u32, Option<ErrorCode>), PdfError> {
@@ -55,8 +61,14 @@ fn annotations_of_a_long_object_stream_decode_it_about_once() {
 }
 
 /// Reading objects 6 to [`LAST`] one by one decodes the object stream about once, not once per
-/// object: at most 8 MiB allocated in all; measured 2,560,956, where decoding it again for each
-/// allocated 81,882,903.
+/// object.
+///
+/// At most 8 MiB allocated in all; measured 2,560,956, where decoding it again for each allocated
+/// 81,882,903.
+///
+/// # Panics
+///
+/// If opening or a read fails, an object lacks `/Square` or the bytes pass 8 MiB.
 #[test]
 fn objects_of_a_long_object_stream_decode_it_about_once() {
     let opened = open();
@@ -77,6 +89,10 @@ fn objects_of_a_long_object_stream_decode_it_about_once() {
 }
 
 /// The file opened under [`DECODED`].
+///
+/// # Errors
+///
+/// [`ErrorCode::InvalidHeader`], [`ErrorCode::InvalidPassword`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::NotSeekable`], [`ErrorCode::Unsupported`].
 fn open() -> Result<Document, PdfError> {
     let mut options = ResourcePolicyOptions::default();
     options.decoded_limit = Some(DECODED);
