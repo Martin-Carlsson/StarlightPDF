@@ -1,6 +1,7 @@
 //! Pages made smaller as they are written (ISO 32000-2:2020, 8.9.5, 10.4.2.2).
 
 pub(crate) mod changes;
+mod filters;
 mod gray;
 pub(crate) mod images;
 mod resample;
