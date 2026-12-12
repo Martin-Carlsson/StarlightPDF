@@ -3,7 +3,6 @@
 extern crate alloc;
 
 use alloc::sync::Arc;
-use core::error::Error;
 use core::fmt::Write as _;
 use core::ops::Range;
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -15,7 +14,7 @@ use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
 use starlightpdf::objects::ObjectOptions;
 use starlightpdf::output::{Append, AppendSinkOptions, Sink};
 use starlightpdf::{ErrorCode, PdfError};
-use starlightpdf_memory::{adler_run, adler_value, retained, stored_lengths};
+use starlightpdf_memory::{Made, adler_run, adler_value, retained, stored_lengths};
 
 /// One-integer objects of the long files, objects [`HEAD`] on.
 const INTEGERS: usize = 40_000;
@@ -47,9 +46,6 @@ const ROOM: u64 = 0x4_0000;
 
 /// Zero bytes [`decoding_stops_at_the_declared_entries`]'s stream decodes to past its entries: four times [`ROOM`].
 const EXCESS: usize = 0x10_0000;
-
-/// A result whose error is any.
-type Made<T> = Result<T, Box<dyn Error>>;
 
 /// Bytes read and allowed per watched range.
 type Reads = Vec<(u64, u64)>;

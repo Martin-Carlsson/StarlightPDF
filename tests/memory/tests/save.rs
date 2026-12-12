@@ -3,7 +3,6 @@
 extern crate alloc;
 
 use alloc::sync::Arc;
-use core::error::Error;
 use core::fmt::Write as _;
 use core::iter;
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -21,7 +20,7 @@ use starlightpdf::progress::Progress;
 use starlightpdf::rendering::{ColorSpace, RenderOptions};
 use starlightpdf::{ErrorCode, PdfError};
 use starlightpdf_memory::pdf;
-use starlightpdf_memory::{adler_run, adler_value, allocated, peak, retained};
+use starlightpdf_memory::{Made, allocated, peak, retained, zlib};
 
 /// Most bytes saving the file of four object streams, each two 4 MiB predictor rows, may hold at once: the 10,592,644
 /// main holds, one stream's rows at a time, and 1,990,268 bytes more.
@@ -772,9 +771,6 @@ const WORK_TIMES: u64 = 4;
 /// Work a Gray save may take per page beyond [`WORK_TIMES`] a render's: a page budget for its walk and one beside it.
 const PAGE_WORK: u64 = 2 * (0x100_0000 + 16 * CORPUS_LIMIT);
 
-/// What the steps of the test return.
-type Made<T> = Result<T, Box<dyn Error>>;
-
 /// A file's bytes so far and each object's number and offset in them.
 type Placed = (Vec<u8>, Vec<(usize, usize)>);
 
@@ -800,39 +796,6 @@ enum Shared {
     Direct,
     /// An `XObject` dictionary of references, their `DefaultRGB` a null object.
     Unset,
-}
-
-/// Bits gathered into bytes.
-#[derive(Default)]
-struct Bits {
-    /// The bits of the byte begun.
-    byte: u8,
-    /// Whole bytes.
-    bytes: Vec<u8>,
-    /// Bits in the byte begun.
-    count: u32,
-}
-
-impl Bits {
-    /// Appends a Huffman code of `width` bits, its highest first (RFC 1951, 3.1.1).
-    fn code(&mut self, code: u16, width: u32) {
-        for place in (0..width).rev() {
-            self.push(code.wrapping_shr(place) & 1 == 1);
-        }
-    }
-
-    /// Appends a bit, into each byte's lowest first.
-    fn push(&mut self, one: bool) {
-        if one {
-            self.byte |= 1_u8.wrapping_shl(self.count);
-        }
-        self.count = self.count.saturating_add(1);
-        if self.count == 8 {
-            self.bytes.push(self.byte);
-            self.byte = 0;
-            self.count = 0;
-        }
-    }
 }
 
 /// A file's bytes, counting those read.
@@ -899,49 +862,6 @@ impl Progress for Gaps {
         let _reports = self.reports.fetch_add(1, Ordering::Relaxed);
         true
     }
-}
-
-/// A zlib stream of `data` in one fixed-Huffman block: each run's first byte a literal, then repeats of the byte before
-/// (RFC 1951, 3.2.6).
-fn zlib(data: &[u8]) -> Made<Vec<u8>> {
-    let mut bits = Bits::default();
-    bits.bytes.extend_from_slice(&[0x78, 0x01]);
-    for bit in [true, true, false] {
-        bits.push(bit);
-    }
-    let mut sum = (1, 0);
-    for run in data.chunk_by(|one, other| one == other) {
-        let byte = *run.first().ok_or("a run")?;
-        let literal = |out: &mut Bits| {
-            if byte < 144 {
-                out.code(u16::from(byte).saturating_add(0x30), 8);
-            } else {
-                out.code(u16::from(byte).saturating_add(0x100), 9);
-            }
-        };
-        literal(&mut bits);
-        let mut rest = run.len().saturating_sub(1);
-        while rest >= 258 {
-            // Length 258 is code 285; distance 1 is code 0.
-            bits.code(0xC5, 8);
-            bits.code(0, 5);
-            rest = rest.saturating_sub(258);
-        }
-        for _ in 0..rest {
-            literal(&mut bits);
-        }
-        sum = adler_run(sum, byte, u64::try_from(run.len())?).ok_or("Adler-32")?;
-    }
-    bits.code(0, 7);
-    while bits.count > 0 {
-        bits.push(false);
-    }
-    let value = adler_value(sum).ok_or("Adler-32")?;
-    for shift in [24_u32, 16, 8, 0] {
-        bits.bytes
-            .push(u8::try_from(value.wrapping_shr(shift) & 0xFF)?);
-    }
-    Ok(bits.bytes)
 }
 
 /// An object stream of objects `first` and `first` + 1, the second in its second row, behind a Flate stage with the

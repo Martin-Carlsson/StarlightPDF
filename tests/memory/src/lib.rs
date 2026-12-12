@@ -5,6 +5,7 @@ pub mod pdf;
 
 use core::alloc::{GlobalAlloc, Layout};
 use core::cell::Cell;
+use core::error::Error;
 use std::alloc::System;
 
 /// The modulus of Adler-32 (RFC 1950, 8.2).
@@ -19,6 +20,20 @@ thread_local! {
     static HELD: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
     /// The thread's bytes allocated since [`allocated`] started.
     static TOTAL: Cell<usize> = const { Cell::new(0) };
+}
+
+/// What the steps of a test return.
+pub type Made<T> = Result<T, Box<dyn Error>>;
+
+/// Bits gathered into bytes.
+#[derive(Default)]
+struct Bits {
+    /// The bits of the byte begun.
+    byte: u8,
+    /// Whole bytes.
+    bytes: Vec<u8>,
+    /// Bits in the byte begun.
+    count: u32,
 }
 
 /// [`System`], counting allocations on the allocating thread.
@@ -68,6 +83,28 @@ unsafe impl GlobalAlloc for Counting {
             shrink(layout.size());
         }
         moved
+    }
+}
+
+impl Bits {
+    /// Appends a Huffman code of `width` bits, its highest first (RFC 1951, 3.1.1).
+    fn code(&mut self, code: u16, width: u32) {
+        for place in (0..width).rev() {
+            self.push(code.wrapping_shr(place) & 1 == 1);
+        }
+    }
+
+    /// Appends a bit, into each byte's lowest first.
+    fn push(&mut self, one: bool) {
+        if one {
+            self.byte |= 1_u8.wrapping_shl(self.count);
+        }
+        self.count = self.count.saturating_add(1);
+        if self.count == 8 {
+            self.bytes.push(self.byte);
+            self.byte = 0;
+            self.count = 0;
+        }
     }
 }
 
@@ -163,4 +200,66 @@ pub fn stored_lengths(length: u16) -> Option<[u8; 4]> {
         low(complement)?,
         high(complement)?,
     ])
+}
+
+/// A zlib stream of `data` in one fixed-Huffman block: each run's first byte a literal, then repeats of the byte before
+/// (RFC 1951, 3.2.6).
+///
+/// # Errors
+///
+/// Never in practice: on arithmetic overflow.
+pub fn zlib(data: &[u8]) -> Made<Vec<u8>> {
+    let runs = data
+        .chunk_by(|one, other| one == other)
+        .map(|run| -> Made<(u8, u64)> {
+            Ok((*run.first().ok_or("a run")?, u64::try_from(run.len())?))
+        })
+        .collect::<Made<Vec<_>>>()?;
+    zlib_runs(&runs)
+}
+
+/// A zlib stream of `runs`, each so many copies of a byte, in one fixed-Huffman block: each run's first byte a
+/// literal, then repeats of the byte before (RFC 1951, 3.2.6).
+///
+/// # Errors
+///
+/// On an empty run, or on arithmetic overflow.
+pub fn zlib_runs(runs: &[(u8, u64)]) -> Made<Vec<u8>> {
+    let mut bits = Bits::default();
+    bits.bytes.extend_from_slice(&[0x78, 0x01]);
+    for bit in [true, true, false] {
+        bits.push(bit);
+    }
+    let mut sum = (1, 0);
+    for &(byte, count) in runs {
+        let literal = |out: &mut Bits| {
+            if byte < 144 {
+                out.code(u16::from(byte).saturating_add(0x30), 8);
+            } else {
+                out.code(u16::from(byte).saturating_add(0x100), 9);
+            }
+        };
+        literal(&mut bits);
+        let mut rest = count.checked_sub(1).ok_or("an empty run")?;
+        while rest >= 258 {
+            // Length 258 is code 285; distance 1 is code 0.
+            bits.code(0xC5, 8);
+            bits.code(0, 5);
+            rest = rest.saturating_sub(258);
+        }
+        for _ in 0..rest {
+            literal(&mut bits);
+        }
+        sum = adler_run(sum, byte, count).ok_or("Adler-32")?;
+    }
+    bits.code(0, 7);
+    while bits.count > 0 {
+        bits.push(false);
+    }
+    let value = adler_value(sum).ok_or("Adler-32")?;
+    for shift in [24_u32, 16, 8, 0] {
+        bits.bytes
+            .push(u8::try_from(value.wrapping_shr(shift) & 0xFF)?);
+    }
+    Ok(bits.bytes)
 }
