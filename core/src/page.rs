@@ -10,7 +10,6 @@ pub(crate) mod display;
 mod image;
 
 use alloc::sync::Arc;
-use core::cell::Cell;
 
 use crate::annotations::{self, AddAnnotationOptions, Annotation, Annotations};
 use crate::drawing::{
@@ -946,11 +945,7 @@ pub(crate) fn find(
 ) -> Result<Page, PdfError> {
     // Object streams kept decoded while kids are read, the last in the store for later lookups:
     // each would be decoded again (7.5.7).
-    let bounds = Bounds {
-        unpacking: true,
-        work: Cell::new(u64::MAX),
-        ..Bounds::default()
-    };
+    let bounds = Bounds::lookups();
     let objects = store.objects("Document::page").unchecked().within(&bounds);
     let found = if overlay.is_changed() {
         let (changes, rebuilt) = (overlay.changes(), objects.rebuilt());

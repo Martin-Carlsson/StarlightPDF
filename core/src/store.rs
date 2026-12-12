@@ -159,6 +159,15 @@ impl Bounds {
         (more > 0).then_some((more, grown))
     }
 
+    /// The bounds of page lookups: unlimited work, unpacking.
+    pub(crate) fn lookups() -> Self {
+        Self {
+            unpacking: true,
+            work: Cell::new(u64::MAX),
+            ..Self::default()
+        }
+    }
+
     /// The most bytes of object streams kept decoded in all: in a save, beside what its changes
     /// hold.
     fn most_kept(&self) -> usize {
@@ -3217,6 +3226,21 @@ impl Store {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .is_some()
+    }
+
+    /// `read` of the objects, read for `operation` as page lookups read them: object streams kept
+    /// decoded while read, the last in the store for later lookups, as each call would decode them
+    /// again from their start (ISO 32000-2:2020, 7.5.7).
+    pub(crate) fn looked_up<T>(
+        &self,
+        operation: &'static str,
+        read: impl FnOnce(Objects<'_>) -> T,
+    ) -> T {
+        let bounds = Bounds::lookups();
+        let objects = self.objects(operation).unchecked().within(&bounds);
+        let found = read(objects);
+        objects.keep_unpacked();
+        found
     }
 
     /// The objects, read for `operation`.

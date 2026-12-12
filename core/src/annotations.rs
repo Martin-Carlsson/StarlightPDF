@@ -85,16 +85,18 @@ impl Annotation {
         const DELETE: &str = "Annotation::delete";
         let _: &DeleteAnnotationOptions = options;
         self.overlay.ensure_open(DELETE)?;
-        let objects = self.store.objects(DELETE);
-        let (mut page, mut annots, at) = self.listed(objects)?;
-        let (removed, subtype) = self
-            .overlay
-            .direct(objects, annots.remove(at))
-            .and_then(|found| {
-                let named = self.overlay.entry(objects, &found, b"Subtype")?;
-                Ok((found, named))
-            })
-            .map_err(|error| error.in_object(self.number()))?;
+        let (mut page, mut annots, removed, subtype) = self.store.looked_up(DELETE, |objects| {
+            let (page, mut annots, at) = self.listed(objects)?;
+            let (removed, subtype) = self
+                .overlay
+                .direct(objects, annots.remove(at))
+                .and_then(|found| {
+                    let named = self.overlay.entry(objects, &found, b"Subtype")?;
+                    Ok((found, named))
+                })
+                .map_err(|error| error.in_object(self.number()))?;
+            Ok::<_, PdfError>((page, annots, removed, subtype))
+        })?;
         if matches!(
             subtype,
             Object::Name(ref name) if matches!(kind(name), AnnotationKind::Popup | AnnotationKind::Widget)
@@ -119,10 +121,11 @@ impl Annotation {
         /// The operation.
         const INFO: &str = "Annotation::info";
         self.overlay.ensure_open(INFO)?;
-        let objects = self.store.objects(INFO);
-        let (annotation, matrix) = self.read(objects)?;
-        self.info_of(objects, &annotation, &matrix)
-            .map_err(|error| error.in_object(self.number()))
+        self.store.looked_up(INFO, |objects| {
+            let (annotation, matrix) = self.read(objects)?;
+            self.info_of(objects, &annotation, &matrix)
+                .map_err(|error| error.in_object(self.number()))
+        })
     }
 
     /// [`Self::info`] of `annotation`, on a page displayed through `matrix`.
@@ -427,47 +430,48 @@ impl Annotations {
         /// The operation.
         const NEXT: &str = "Annotations::next";
         self.overlay.ensure_open(NEXT)?;
-        let objects = self.store.objects(NEXT);
-        loop {
-            let at = {
-                let mut next = self.next.lock().unwrap_or_else(PoisonError::into_inner);
-                let at = *next;
-                *next = at.saturating_add(1);
-                at
-            };
-            let Some(item) = self.listing.annots.get(at) else {
-                return Ok(None);
-            };
-            let key = match *item {
-                Object::Dictionary(_) => Key::Direct(item.clone()),
-                Object::Reference(id)
-                    if matches!(
-                        self.overlay
-                            .resolve(objects, id)
-                            .map_err(|error| error.in_object(id.number))?,
-                        Object::Dictionary(_)
-                    ) =>
-                {
-                    Key::Indirect(id)
-                }
-                Object::Array(_)
-                | Object::Boolean(_)
-                | Object::Integer(_)
-                | Object::Name(_)
-                | Object::Null
-                | Object::Real(_)
-                | Object::Reference(_)
-                | Object::Stream(..)
-                | Object::String(_) => continue,
-            };
-            return Ok(Some(Annotation {
-                key,
-                listing: (Arc::clone(&self.listing), at),
-                overlay: Arc::clone(&self.overlay),
-                page: self.page,
-                store: Arc::clone(&self.store),
-            }));
-        }
+        self.store.looked_up(NEXT, |objects| {
+            loop {
+                let at = {
+                    let mut next = self.next.lock().unwrap_or_else(PoisonError::into_inner);
+                    let at = *next;
+                    *next = at.saturating_add(1);
+                    at
+                };
+                let Some(item) = self.listing.annots.get(at) else {
+                    return Ok(None);
+                };
+                let key = match *item {
+                    Object::Dictionary(_) => Key::Direct(item.clone()),
+                    Object::Reference(id)
+                        if matches!(
+                            self.overlay
+                                .resolve(objects, id)
+                                .map_err(|error| error.in_object(id.number))?,
+                            Object::Dictionary(_)
+                        ) =>
+                    {
+                        Key::Indirect(id)
+                    }
+                    Object::Array(_)
+                    | Object::Boolean(_)
+                    | Object::Integer(_)
+                    | Object::Name(_)
+                    | Object::Null
+                    | Object::Real(_)
+                    | Object::Reference(_)
+                    | Object::Stream(..)
+                    | Object::String(_) => continue,
+                };
+                return Ok(Some(Annotation {
+                    key,
+                    listing: (Arc::clone(&self.listing), at),
+                    overlay: Arc::clone(&self.overlay),
+                    page: self.page,
+                    store: Arc::clone(&self.store),
+                }));
+            }
+        })
     }
 }
 
@@ -790,11 +794,13 @@ pub(crate) fn list(
     page: ObjectId,
     (store, overlay): (&Arc<Store>, &Arc<Overlay>),
 ) -> Result<Annotations, PdfError> {
-    let objects = store.objects("Page::annotations");
-    let read = kept(objects, overlay);
-    let items = page_dictionary(objects, overlay, page)
-        .and_then(|dictionary| annots(objects, overlay, &dictionary))
-        .map_err(|error| error.in_object(page.number))?;
+    let (read, items) = store.looked_up("Page::annotations", |objects| {
+        let read = kept(objects, overlay);
+        page_dictionary(objects, overlay, page)
+            .and_then(|dictionary| annots(objects, overlay, &dictionary))
+            .map(|items| (read, items))
+            .map_err(|error| error.in_object(page.number))
+    })?;
     Ok(Annotations {
         listing: Arc::new(Listing {
             annots: items,
