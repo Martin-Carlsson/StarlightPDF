@@ -202,6 +202,12 @@ class AreasTest(unittest.TestCase):
                 "fuzz-redact",
                 "licenses",
             },
+            "core/tests/support/syntax.rs": {
+                "core",
+                "fuzz",
+                "fuzz-redact",
+                "licenses",
+            },
             "tests/memory/src/lib.rs": {"licenses", "memory", "memory-pages"},
             "supply-chain/audits.toml": {"audits", "licenses"},
             "deny.toml": {

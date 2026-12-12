@@ -115,7 +115,7 @@ while IFS= read -r path || [ -n "${path}" ]; do
     bindings/python/*) select_areas python ;;
     LICENSE) select_areas javascript javascript-main-thread javascript-node javascript-worker python website ;;
     tests/ci/* | tests/corpus-generators/*) ;;
-    core/tests/conformance/inflate.rs) select_areas core fuzz fuzz-redact ;;
+    core/tests/conformance/inflate.rs | core/tests/support/syntax.rs) select_areas core fuzz fuzz-redact ;;
     core/tests/*) select_areas core ;;
     tests/memory/*) select_areas memory memory-pages ;;
     core/*)

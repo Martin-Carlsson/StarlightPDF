@@ -124,6 +124,7 @@ class Options(unittest.TestCase):
         text = BINDING.read_text(encoding="utf-8")
         self.assertIsNone(BY_HAND.search(text), "a record set by hand, not by table")
         built = {record: taken for _, record, taken, _ in tables()}
+        self.assertEqual(len(built), len(tables()), "a record with two tables")
         defaults = (found.group(0) for found in DEFAULT.finditer(text))
         built.update({name: [] for name in defaults if name not in built})
         self.assertTrue(built)

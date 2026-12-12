@@ -78,6 +78,7 @@ async function built(): Promise<Map<string, string[]>> {
   const records = new Map<string, string[]>();
   for (const found of text.matchAll(/\b(?:record|options)!\([^{;]*?\b(\w+Options) \{/gu)) {
     const opened = found.index + found[0].length - 1;
+    ok(!records.has(found[1] ?? ""), `${found[1]} has two tables`);
     records.set(found[1] ?? "", fields(text.slice(opened + 1, closing(text, opened))));
   }
   for (const [, name = ""] of text.matchAll(/\b(\w+Options)::default\(\)/gu)) {
