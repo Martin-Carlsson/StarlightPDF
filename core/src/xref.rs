@@ -416,13 +416,15 @@ fn section(objects: Objects<'_>, offset: u64, want: Want) -> Result<Lookup, PdfE
     }
 }
 
-/// The entry of object `number` in the table at `offset`, else its trailer; its subsections held
-/// where they fit, so that later lookups read only their entry (ISO 32000-2:2020, 7.5.4).
+/// The entry of object `number` in the table at `offset`, else its trailer; unless its first
+/// subsection has it, the subsections held where they fit, so that later lookups read only their
+/// entry (ISO 32000-2:2020, 7.5.4).
 fn table_entry(objects: Objects<'_>, offset: u64, number: u32) -> Result<Lookup, PdfError> {
     let malformed = || objects.malformed();
     let room = objects.section_room();
     let mut places: Option<Vec<Place>> = Some(Vec::new());
     let mut found = None;
+    let mut first_read = true;
     let mut reader = Reader::new(
         objects.source(),
         offset.saturating_add(u64::try_from(XREF.len()).unwrap_or_default()),
@@ -475,10 +477,12 @@ fn table_entry(objects: Objects<'_>, offset: u64, number: u32) -> Result<Lookup,
                 list.push((first, entries, start, step));
             }
         }
-        // Not held, the first subsection that has it wins, as when held.
-        if places.is_none() && found.is_some() {
+        // Not held, the first subsection that has it wins, as when held; found in the first, a
+        // lookup reads no other, and holding would cost more than it saves.
+        if found.is_some() && (places.is_none() || first_read) {
             break None;
         }
+        first_read = false;
         reader.seek(end);
     };
     if let (Some(trailer), Some(list)) = (ended, places) {
