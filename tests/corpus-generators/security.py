@@ -2,7 +2,9 @@
 
 import hashlib
 import pathlib
-from collections.abc import Sequence
+import stringprep
+import unicodedata
+from collections.abc import Callable, Sequence
 
 from pdf import BINARY, document
 from xref import TREE
@@ -60,53 +62,67 @@ def gmul(left: int, right: int) -> int:
 SBOX = sbox()
 
 
-ROUNDS = 10
-
-
-def mix(column: list[int]) -> list[int]:
-    """Return a column mixed (FIPS 197, 5.1.3)."""
+def tables() -> list[list[int]]:
+    """Return a byte's column after SubBytes and MixColumns, per row (FIPS 197, 5.1)."""
+    first = [gmul(b, 2) << 24 | b << 16 | b << 8 | gmul(b, 3) for b in SBOX]
     return [
-        gmul(column[r], 2)
-        ^ gmul(column[(r + 1) % 4], 3)
-        ^ column[(r + 2) % 4]
-        ^ column[(r + 3) % 4]
-        for r in range(4)
+        [(t >> 8 * r | t << 32 - 8 * r) & 0xFFFF_FFFF for t in first] for r in range(4)
     ]
 
 
-def aes128(key: bytes, block: bytes) -> bytes:
-    """Return `block` encrypted with AES-128 `key` (FIPS 197, 5.1 and 5.2)."""
-    words = [list(key[i : i + 4]) for i in range(0, 16, 4)]
+TABLES = tables()
+
+
+def schedule(key: bytes) -> list[list[int]]:
+    """Return the round keys, four words each, of AES `key` (FIPS 197, 5.2)."""
+    size = len(key) // 4
+    words = [list(key[i : i + 4]) for i in range(0, len(key), 4)]
     rcon = 1
-    for i in range(4, 44):
+    for i in range(size, 4 * size + 28):
         word = list(words[i - 1])
-        if i % 4 == 0:
+        if i % size == 0:
             word = [SBOX[b] for b in word[1:] + word[:1]]
             word[0] ^= rcon
             rcon = gmul(rcon, 2)
-        words.append([a ^ b for a, b in zip(words[i - 4], word, strict=True)])
-    keys = [[b for word in words[r * 4 : r * 4 + 4] for b in word] for r in range(11)]
-    state = [b ^ k for b, k in zip(block, keys[0], strict=True)]
-    for round_ in range(1, ROUNDS + 1):
-        state = [SBOX[b] for b in state]
-        state = [state[(i + 4 * (i % 4)) % 16] for i in range(16)]
-        if round_ < ROUNDS:
-            state = [b for c in range(4) for b in mix(state[4 * c : 4 * c + 4])]
-        state = [b ^ k for b, k in zip(state, keys[round_], strict=True)]
-    return bytes(state)
+        elif i % size == size - 4:
+            # AES-256 only: AES-128 took this word above.
+            word = [SBOX[b] for b in word]
+        words.append([a ^ b for a, b in zip(words[i - size], word, strict=True)])
+    numbers = [int.from_bytes(bytes(word), "big") for word in words]
+    return [numbers[r : r + 4] for r in range(0, len(numbers), 4)]
+
+
+def aes(keys: list[list[int]], block: int) -> int:
+    """Return `block` encrypted with the round `keys` (FIPS 197, 5.1)."""
+    a, b, c, d = (block >> 96 - 32 * i & 0xFFFF_FFFF ^ keys[0][i] for i in range(4))
+    t, u, v, w = TABLES
+    for k in keys[1:-1]:
+        a, b, c, d = (
+            k[0] ^ t[a >> 24] ^ u[b >> 16 & 0xFF] ^ v[c >> 8 & 0xFF] ^ w[d & 0xFF],
+            k[1] ^ t[b >> 24] ^ u[c >> 16 & 0xFF] ^ v[d >> 8 & 0xFF] ^ w[a & 0xFF],
+            k[2] ^ t[c >> 24] ^ u[d >> 16 & 0xFF] ^ v[a >> 8 & 0xFF] ^ w[b & 0xFF],
+            k[3] ^ t[d >> 24] ^ u[a >> 16 & 0xFF] ^ v[b >> 8 & 0xFF] ^ w[c & 0xFF],
+        )
+    state, out = (a, b, c, d), 0
+    for i, key in enumerate(keys[-1]):
+        rows = (state[(i + r) % 4] >> 24 - 8 * r & 0xFF for r in range(4))
+        out = out << 32 | int.from_bytes(bytes(SBOX[b] for b in rows), "big") ^ key
+    return out
+
+
+def chain(key: bytes, iv: bytes, data: bytes) -> bytes:
+    """Return `data`, whole blocks, AES-CBC encrypted (NIST SP 800-38A, 6.2)."""
+    keys, out, previous = schedule(key), bytearray(), int.from_bytes(iv, "big")
+    for at in range(0, len(data), 16):
+        previous = aes(keys, int.from_bytes(data[at : at + 16], "big") ^ previous)
+        out += previous.to_bytes(16, "big")
+    return bytes(out)
 
 
 def cbc(key: bytes, iv: bytes, data: bytes) -> bytes:
-    """Return `data` padded (RFC 8018, 6.1.1) and AES-128-CBC encrypted, `iv` first."""
+    """Return `data` padded (RFC 8018, 6.1.1) and AES-CBC encrypted, `iv` first."""
     pad = 16 - len(data) % 16
-    data += bytes([pad]) * pad
-    out, previous = bytearray(iv), iv
-    for at in range(0, len(data), 16):
-        chunk = data[at : at + 16]
-        block = bytes(a ^ b for a, b in zip(chunk, previous, strict=True))
-        previous = aes128(key, block)
-        out += previous
-    return bytes(out)
+    return iv + chain(key, iv, data + bytes([pad]) * pad)
 
 
 def md5(data: bytes) -> bytes:
@@ -186,7 +202,7 @@ def aes_long() -> bytes:
     """
     plain = bytes.fromhex("00112233445566778899aabbccddeeff")
     expected = bytes.fromhex("69c4e0d86a7b0430d8cdb78070b4c55a")
-    if aes128(bytes(range(16)), plain) != expected:
+    if chain(bytes(range(16)), bytes(16), plain) != expected:
         raise ValueError(expected)
     key = md5(file_key() + (4).to_bytes(3, "little") + b"\0\0" + b"sAlT")
     content = b"".join(f"{i % 1000:03d} 0 m S\n".encode() for i in range(1024))
@@ -224,6 +240,97 @@ def short_user() -> bytes:
     return r6(old, old[:80].ljust(len(old)))
 
 
+PROHIBITED = (
+    stringprep.in_table_a1,
+    stringprep.in_table_c12,
+    stringprep.in_table_c21_c22,
+    stringprep.in_table_c3,
+    stringprep.in_table_c4,
+    stringprep.in_table_c5,
+    stringprep.in_table_c6,
+    stringprep.in_table_c7,
+    stringprep.in_table_c8,
+    stringprep.in_table_c9,
+)
+
+
+def saslprep(text: str) -> bytes:
+    """Return `text` prepared (RFC 4013, 2; RFC 3454, 6), UTF-8, cut to 127 bytes.
+
+    Unassigned code points are prohibited, as for a stored string (RFC 3454, 7).
+    """
+    mapped = "".join(
+        " " if stringprep.in_table_c12(c) else c
+        for c in text
+        if not stringprep.in_table_b1(c)
+    )
+    out = unicodedata.ucd_3_2_0.normalize("NFKC", mapped)
+    if any(table(c) for c in out for table in PROHIBITED):
+        raise ValueError(text)
+    if any(map(stringprep.in_table_d1, out)) and (
+        any(map(stringprep.in_table_d2, out))
+        or not stringprep.in_table_d1(out[0])
+        or not stringprep.in_table_d1(out[-1])
+    ):
+        raise ValueError(text)
+    return out.encode()[:127]
+
+
+MIN_ROUNDS = 64
+
+
+def hash_2b(password: bytes, salt: bytes, user: bytes) -> bytes:
+    """Return the hash of `password` (7.6.4.3.4, Algorithm 2.B)."""
+    digest = hashlib.sha256(password + salt + user).digest()
+    done = 0
+    while True:
+        out = chain(digest[:16], digest[16:32], (password + digest + user) * 64)
+        algorithm = ("sha256", "sha384", "sha512")[int.from_bytes(out[:16], "big") % 3]
+        digest = hashlib.new(algorithm, out).digest()
+        done += 1
+        if done >= MIN_ROUNDS and out[-1] <= done - 32:
+            return digest[:32]
+
+
+def r6_password(
+    user: str, owner: str = "owner", prepare: Callable[[str], bytes] = saslprep
+) -> bytes:
+    """Return a revision 6 file of passwords `user` and `owner` (Algorithms 8 to 10).
+
+    Its Info dictionary's Title is "Secret title". Its cipher is checked against
+    FIPS 197, C.3 first.
+    """
+    plain = bytes.fromhex("00112233445566778899aabbccddeeff")
+    expected = bytes.fromhex("8ea2b7ca516745bfeafc49904b496089")
+    if chain(bytes(range(32)), bytes(16), plain) != expected:
+        raise ValueError(expected)
+    key = hashlib.sha256(b"file key").digest()
+    user_salts, owner_salts = bytes(range(16)), bytes(range(16, 32))
+    prepared = prepare(user)
+    u = hash_2b(prepared, user_salts[:8], b"") + user_salts
+    ue = chain(hash_2b(prepared, user_salts[8:], b""), bytes(16), key)
+    prepared = prepare(owner)
+    o = hash_2b(prepared, owner_salts[:8], u) + owner_salts
+    oe = chain(hash_2b(prepared, owner_salts[8:], u), bytes(16), key)
+    permissions = (P & 0xFFFF_FFFF).to_bytes(4, "little") + b"\xff\xff\xff\xffTadbperm"
+    perms = chain(key, bytes(16), permissions)
+    title = cbc(key, bytes(range(32, 48)), b"Secret title")
+    filters = "/CF << /StdCF << /CFM /AESV3 /AuthEvent /DocOpen /Length 32 >> >>"
+    encrypt = (
+        f"<< /Filter /Standard /V 5 /R 6 /Length 256 {filters} "
+        "/StmF /StdCF /StrF /StdCF "
+        f"/O <{o.hex()}> /U <{u.hex()}> /OE <{oe.hex()}> /UE <{ue.hex()}> /P {P} "
+        f"/Perms <{perms.hex()}> >>"
+    )
+    identifier = f"<{ID.hex()}>"
+    trailer = (
+        f"<< /Size {{size}} /Root 1 0 R /Info 4 0 R /Encrypt 5 0 R "
+        f"/ID [{identifier} {identifier}] >>"
+    )
+    bodies = [*TREE, f"<< /Title <{title.hex()}> >>", encrypt]
+    return document(bodies, header=b"%PDF-2.0\n" + BINARY, eol=b" \n", trailer=trailer)
+
+
 def files() -> dict[str, bytes]:
     """Return each file by its path under tests/corpus."""
     none = "/StdCF << /CFM /None >>"
@@ -235,4 +342,13 @@ def files() -> dict[str, bytes]:
         "encryption/r4-crypt-filter-missing.pdf": crypt_filter("/Other << >>"),
         "encryption/r6-aes-256-perms-mismatch.pdf": r6(b"/P -292", b"/P -260"),
         "encryption/r6-aes-256-user-short.pdf": short_user(),
+        # RFC 4013, 2.1: U+00A0 is mapped to a space and U+00AD to nothing.
+        "encryption/r6-no-break-space-password.pdf": r6_password("pass\u00a0word"),
+        "encryption/r6-soft-hyphen-password.pdf": r6_password("pass\u00adword"),
+        # RFC 4013, 2.2: NFKC composes e and U+0301 and maps U+2168 to IX.
+        "encryption/r6-decomposed-password.pdf": r6_password("cafe\u0301", "\u2168"),
+        # A writer that skips RFC 4013, which prohibits U+2FF0 (RFC 3454, C.7).
+        "encryption/r6-prohibited-password.pdf": r6_password(
+            "a\u2ff0b", prepare=str.encode
+        ),
     }
