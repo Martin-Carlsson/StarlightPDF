@@ -14,11 +14,11 @@ use crate::render::text::bundled::Face;
 use crate::render::text::cmap::Cmap;
 use crate::render::text::font::{Font, TABLE_SIZE, Tables, Traced, UNUSABLE, made};
 
-/// The most bytes of fonts alive at once, as of a codec's data: 256 MiB.
-const HELD: u64 = 0x1000_0000;
-
 /// The most entries of a cache, so that finding one stays cheap.
 const ENTRIES: usize = 256;
+
+/// The most bytes of fonts alive at once, as of a codec's data: 256 MiB.
+const HELD: u64 = 0x1000_0000;
 
 /// The bytes of outlines held.
 const OUTLINES: u64 = 0x8_0000;
@@ -41,26 +41,6 @@ pub(crate) struct Cache {
     /// What dictionaries give, by theirs.
     tables: Yielding<Kept<Rc<Tables>>>,
 }
-
-/// A program, embedded or a fallback face.
-pub(super) struct Embedded {
-    /// The program.
-    pub program: Program,
-    /// Where it is from; none: a stream given directly.
-    pub source: Option<Source>,
-}
-
-/// Values by object number, the least recently used first.
-struct Kept<T> {
-    /// The values and their bytes.
-    entries: Vec<(u32, T, u64)>,
-    /// The bytes in all.
-    held: u64,
-}
-
-/// Where a program is from, which keys its outlines: the number of its stream, else a fallback
-/// face.
-type Source = Result<u32, Face>;
 
 impl Cache {
     /// The predefined `CMap` `name`, read once a render; none when it is not known (9.7.5.2).
@@ -199,20 +179,20 @@ impl Cache {
     }
 }
 
-impl<T> Clear for Kept<T> {
-    fn clear(&mut self) {
-        self.entries.clear();
-        self.held = 0;
-    }
+/// A program, embedded or a fallback face.
+pub(super) struct Embedded {
+    /// The program.
+    pub program: Program,
+    /// Where it is from; none: a stream given directly.
+    pub source: Option<Source>,
 }
 
-impl<T> Default for Kept<T> {
-    fn default() -> Self {
-        Self {
-            entries: Vec::new(),
-            held: 0,
-        }
-    }
+/// Values by object number, the least recently used first.
+struct Kept<T> {
+    /// The values and their bytes.
+    entries: Vec<(u32, T, u64)>,
+    /// The bytes in all.
+    held: u64,
 }
 
 impl<T: Clone> Kept<T> {
@@ -242,37 +222,25 @@ impl<T: Clone> Kept<T> {
     }
 }
 
-/// The most bytes fonts may hold.
-fn most(job: &Job<'_>) -> u64 {
-    job.objects.decoded_limit().min(HELD)
+impl<T> Clear for Kept<T> {
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.held = 0;
+    }
 }
 
-/// The program in `bytes`, from `source`, and the bytes it holds; one that cannot be used is a
-/// warning and none.
-fn parsed(
-    job: &Job<'_>,
-    source: Option<Source>,
-    bytes: Option<Vec<u8>>,
-) -> Result<(Option<Rc<Embedded>>, u64), PdfError> {
-    let mut made = None;
-    let mut size = TABLE_SIZE;
-    if let Some(read) = bytes {
-        job.spend(u64::try_from(read.len()).unwrap_or(u64::MAX))?;
-        // Its reading's work counts though it fails, as the failure is kept.
-        let mut spent = 0;
-        let parsed = Program::parse(read, &mut spent);
-        job.spend(spent)?;
-        match parsed {
-            Ok(program) => {
-                size = program.held();
-                made = Some(Rc::new(Embedded { program, source }));
-            }
-            Err(Fault::Limit) if job.objects.strict() => return Err(job.limit()),
-            Err(Fault::Broken | Fault::Limit) => job.warn("9.9", UNUSABLE)?,
+impl<T> Default for Kept<T> {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+            held: 0,
         }
     }
-    Ok((made, size))
 }
+
+/// Where a program is from, which keys its outlines: the number of its stream, else a fallback
+/// face.
+type Source = Result<u32, Face>;
 
 /// The font `font` (9.6, 9.7).
 pub(in crate::render::text) fn load(
@@ -322,4 +290,36 @@ pub(in crate::render::text) fn load(
         program,
         tables,
     }))
+}
+
+/// The most bytes fonts may hold.
+fn most(job: &Job<'_>) -> u64 {
+    job.objects.decoded_limit().min(HELD)
+}
+
+/// The program in `bytes`, from `source`, and the bytes it holds; one that cannot be used is a
+/// warning and none.
+fn parsed(
+    job: &Job<'_>,
+    source: Option<Source>,
+    bytes: Option<Vec<u8>>,
+) -> Result<(Option<Rc<Embedded>>, u64), PdfError> {
+    let mut made = None;
+    let mut size = TABLE_SIZE;
+    if let Some(read) = bytes {
+        job.spend(u64::try_from(read.len()).unwrap_or(u64::MAX))?;
+        // Its reading's work counts though it fails, as the failure is kept.
+        let mut spent = 0;
+        let parsed = Program::parse(read, &mut spent);
+        job.spend(spent)?;
+        match parsed {
+            Ok(program) => {
+                size = program.held();
+                made = Some(Rc::new(Embedded { program, source }));
+            }
+            Err(Fault::Limit) if job.objects.strict() => return Err(job.limit()),
+            Err(Fault::Broken | Fault::Limit) => job.warn("9.9", UNUSABLE)?,
+        }
+    }
+    Ok((made, size))
 }

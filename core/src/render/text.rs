@@ -27,11 +27,11 @@ use crate::render::surface::{Group, Shape};
 /// The most fonts given directly a scope keeps.
 const DIRECT_FONTS: usize = 64;
 
-/// The most text objects kept as knocking out.
-const KNOCKS: usize = 0x1_0000;
-
 /// Work of a glyph.
 const GLYPH_WORK: u64 = 256;
+
+/// The most text objects kept as knocking out.
+const KNOCKS: usize = 0x1_0000;
 
 /// The longest name a font is keyed by (Annex C).
 const NAME: usize = 127;
@@ -57,62 +57,6 @@ pub(crate) struct Block {
     seen: bool,
 }
 
-/// The text objects some glyph of which turns transparent, by where they begin, as the pass that
-/// measures finds them; past [`KNOCKS`] every text object knocks out.
-#[derive(Default)]
-pub(crate) struct Knocks {
-    /// Every text object knocks out.
-    all: bool,
-    /// Those found.
-    found: BTreeSet<Place>,
-}
-
-/// Where a text object begins: its stream, none for the page's content, and the offset after `BT`.
-type Place = (Option<(u32, u16)>, u64);
-
-/// The fonts a render read.
-#[derive(Default)]
-pub(crate) struct Fonts {
-    /// The glyph procedures being run: depth and stream.
-    pub glyphs: Vec<(u8, ObjectId)>,
-    /// The fonts, their programs and their outlines.
-    pub loaded: font::Cache,
-}
-
-/// What a rendering mode has a glyph do (9.3.6).
-#[derive(Clone, Copy)]
-struct Marking {
-    /// It adds to the clip.
-    clips: bool,
-    /// It is filled.
-    fills: bool,
-    /// It is stroked.
-    strokes: bool,
-}
-
-/// The text state (9.3).
-#[derive(Clone)]
-pub(crate) struct Settings {
-    /// `Tc`.
-    pub character: Fixed,
-    /// The font.
-    pub font: Option<Rc<Font>>,
-    /// `TK`.
-    pub knockout: bool,
-    /// `TL`.
-    pub leading: Fixed,
-    /// `Tr`.
-    pub mode: u8,
-    /// `Ts`.
-    pub rise: Fixed,
-    /// `Tz`, over 100.
-    pub scale: Fixed,
-    /// The font's size.
-    pub size: Fixed,
-    /// `Tw`.
-    pub word: Fixed,
-}
-
 impl Block {
     /// The text matrix.
     pub(crate) const fn matrix(&self) -> Matrix {
@@ -128,6 +72,36 @@ impl Block {
     const fn place(&mut self, matrix: Matrix) {
         (self.line, self.matrix, self.lost) = (matrix, matrix, false);
     }
+}
+
+/// The fonts a render read.
+#[derive(Default)]
+pub(crate) struct Fonts {
+    /// The glyph procedures being run: depth and stream.
+    pub glyphs: Vec<(u8, ObjectId)>,
+    /// The fonts, their programs and their outlines.
+    pub loaded: font::Cache,
+}
+
+/// The text objects some glyph of which turns transparent, by where they begin, as the pass that
+/// measures finds them; past [`KNOCKS`] every text object knocks out.
+#[derive(Default)]
+pub(crate) struct Knocks {
+    /// Every text object knocks out.
+    all: bool,
+    /// Those found.
+    found: BTreeSet<Place>,
+}
+
+/// What a rendering mode has a glyph do (9.3.6).
+#[derive(Clone, Copy)]
+struct Marking {
+    /// It adds to the clip.
+    clips: bool,
+    /// It is filled.
+    fills: bool,
+    /// It is stroked.
+    strokes: bool,
 }
 
 impl Marking {
@@ -169,6 +143,32 @@ impl Marking {
             || state.blend != blend::Mode::Normal
             || state.soft.is_some()
     }
+}
+
+/// Where a text object begins: its stream, none for the page's content, and the offset after `BT`.
+type Place = (Option<(u32, u16)>, u64);
+
+/// The text state (9.3).
+#[derive(Clone)]
+pub(crate) struct Settings {
+    /// `Tc`.
+    pub character: Fixed,
+    /// The font.
+    pub font: Option<Rc<Font>>,
+    /// `TK`.
+    pub knockout: bool,
+    /// `TL`.
+    pub leading: Fixed,
+    /// `Tr`.
+    pub mode: u8,
+    /// `Ts`.
+    pub rise: Fixed,
+    /// `Tz`, over 100.
+    pub scale: Fixed,
+    /// The font's size.
+    pub size: Fixed,
+    /// `Tw`.
+    pub word: Fixed,
 }
 
 /// Moves past `width` and up `rise`, in `divisor`s of the size, and `spacing` (9.4.4).
@@ -214,15 +214,6 @@ pub(crate) fn end(run: &mut Run<'_, '_>, text: Block) -> Result<(), PdfError> {
             cover: Some(&cover),
         };
         run.state.clip = run.state.clip.within(run.job, shape)?;
-    }
-    Ok(())
-}
-
-/// Ends the knockout group of `text`, before what is no glyph paints within it; a glyph after
-/// begins another.
-pub(crate) fn interrupt(run: &mut Run<'_, '_>, text: &mut Block) -> Result<(), PdfError> {
-    if let Some(area) = text.group.take() {
-        paint::ended(run, Ok(()), &paint::plain(area))?;
     }
     Ok(())
 }
@@ -307,6 +298,15 @@ pub(crate) fn glyph_metrics(
 ) -> Result<(), PdfError> {
     // No glyph is ended: what one paints past the box d1 gives would depend on the bands.
     type3::metrics(run, colored, operands)
+}
+
+/// Ends the knockout group of `text`, before what is no glyph paints within it; a glyph after
+/// begins another.
+pub(crate) fn interrupt(run: &mut Run<'_, '_>, text: &mut Block) -> Result<(), PdfError> {
+    if let Some(area) = text.group.take() {
+        paint::ended(run, Ok(()), &paint::plain(area))?;
+    }
+    Ok(())
 }
 
 /// Begins the group in which glyphs knock out, where one of them needs it: over what `touched`

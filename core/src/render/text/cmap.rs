@@ -19,20 +19,40 @@ use crate::syntax::{Reader, Token};
 /// How far `UseCMap` nests.
 const DEPTH: u8 = 8;
 
-/// Work of putting a range in a map, which may split others.
-const RANGE_WORK: u64 = 64;
-
-/// Work of a token.
-const TOKEN_WORK: u64 = 6;
-
 /// The bytes a range takes.
 pub(super) const RANGE: u64 = 64;
 
 /// The most ranges of a `CMap` and those it uses.
 const RANGES: u64 = 0x4_0000;
 
+/// Work of putting a range in a map, which may split others.
+const RANGE_WORK: u64 = 64;
+
 /// The most codespace ranges, as each code is held against all.
 const SPACES: usize = 256;
+
+/// Work of a token.
+const TOKEN_WORK: u64 = 6;
+
+/// Bytes of a bundled `CMap` as they inflate, each a unit of work, as an embedded one's.
+struct Charged<'job, 'doc, P> {
+    /// The bytes.
+    data: P,
+    /// What pays.
+    job: &'job Job<'doc>,
+}
+
+impl<P: Pull> Pull for Charged<'_, '_, P> {
+    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
+        Ok(0)
+    }
+
+    fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
+        let count = self.data.pull(buf)?;
+        self.job.spend(u64::try_from(count).unwrap_or(u64::MAX))?;
+        Ok(count)
+    }
+}
 
 /// A `CMap`: from codes to CIDs.
 #[derive(Default)]
@@ -47,60 +67,6 @@ pub(super) struct Cmap {
     spaces: Vec<Codespace>,
     /// `WMode` 1.
     vertical: bool,
-}
-
-/// Bytes of a bundled `CMap` as they inflate, each a unit of work, as an embedded one's.
-struct Charged<'job, 'doc, P> {
-    /// The bytes.
-    data: P,
-    /// What pays.
-    job: &'job Job<'doc>,
-}
-
-/// A codespace range: a span for each byte.
-#[derive(Clone, Copy)]
-struct Codespace {
-    /// The most of each byte.
-    high: [u8; 4],
-    /// The bytes of a code.
-    length: usize,
-    /// The least of each byte.
-    low: [u8; 4],
-}
-
-/// A value for each key, by ranges; the one put last wins.
-pub(super) struct Ranges<T> {
-    /// Each range's last key and value, by its first: none overlap.
-    map: BTreeMap<u64, (u64, T)>,
-}
-
-/// A `CMap`'s program being read.
-struct Reading {
-    /// The dictionary names the `CMap` used.
-    based: bool,
-    /// What it gives.
-    cmap: Cmap,
-    /// The codes before a CID or in a codespace range.
-    codes: Vec<(u32, usize)>,
-    /// Whether the token just read is a name, which [`Reader::named`] gives.
-    named: bool,
-    /// It uses a `CMap` not known.
-    predefined: bool,
-    /// The section.
-    section: Section,
-}
-
-/// A section of a `CMap`'s program.
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum Section {
-    /// CID ranges or characters.
-    Cid,
-    /// Notdef ranges or characters.
-    Missing,
-    /// None that counts.
-    Other,
-    /// Codespace ranges.
-    Space,
 }
 
 impl Cmap {
@@ -267,24 +233,21 @@ impl Cmap {
     }
 }
 
-impl<P: Pull> Pull for Charged<'_, '_, P> {
-    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
-        Ok(0)
-    }
-
-    fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
-        let count = self.data.pull(buf)?;
-        self.job.spend(u64::try_from(count).unwrap_or(u64::MAX))?;
-        Ok(count)
-    }
+/// A codespace range: a span for each byte.
+#[derive(Clone, Copy)]
+struct Codespace {
+    /// The most of each byte.
+    high: [u8; 4],
+    /// The bytes of a code.
+    length: usize,
+    /// The least of each byte.
+    low: [u8; 4],
 }
 
-impl<T> Default for Ranges<T> {
-    fn default() -> Self {
-        Self {
-            map: BTreeMap::new(),
-        }
-    }
+/// A value for each key, by ranges; the one put last wins.
+pub(super) struct Ranges<T> {
+    /// Each range's last key and value, by its first: none overlap.
+    map: BTreeMap<u64, (u64, T)>,
 }
 
 impl<T: Copy> Ranges<T> {
@@ -328,6 +291,30 @@ impl<T: Copy> Ranges<T> {
         }
         let _none: Option<(u64, T)> = self.map.insert(first, (last, value));
     }
+}
+
+impl<T> Default for Ranges<T> {
+    fn default() -> Self {
+        Self {
+            map: BTreeMap::new(),
+        }
+    }
+}
+
+/// A `CMap`'s program being read.
+struct Reading {
+    /// The dictionary names the `CMap` used.
+    based: bool,
+    /// What it gives.
+    cmap: Cmap,
+    /// The codes before a CID or in a codespace range.
+    codes: Vec<(u32, usize)>,
+    /// Whether the token just read is a name, which [`Reader::named`] gives.
+    named: bool,
+    /// It uses a `CMap` not known.
+    predefined: bool,
+    /// The section.
+    section: Section,
 }
 
 impl Reading {
@@ -504,6 +491,19 @@ impl Reading {
         }
         Ok(())
     }
+}
+
+/// A section of a `CMap`'s program.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Section {
+    /// CID ranges or characters.
+    Cid,
+    /// Notdef ranges or characters.
+    Missing,
+    /// None that counts.
+    Other,
+    /// Codespace ranges.
+    Space,
 }
 
 /// The bytes of a code of `length` from its first.

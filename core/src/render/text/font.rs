@@ -31,11 +31,11 @@ use simple::{missing, simple, widths};
 /// The bytes a font's dictionary gives at least.
 const TABLE_SIZE: u64 = 0x1100;
 
-/// The warning of a program that cannot be used.
-const UNUSABLE: &str = "an embedded font program cannot be used";
-
 /// The thousand of glyph space (9.2.4).
 pub(crate) const THOUSAND: Fixed = Fixed::from_i64(1000);
+
+/// The warning of a program that cannot be used.
+const UNUSABLE: &str = "an embedded font program cannot be used";
 
 /// A code and what the font says of it.
 #[derive(Clone, Copy)]
@@ -64,67 +64,6 @@ pub(crate) struct Font {
     program: Option<Rc<Embedded>>,
     /// What its dictionary gives.
     tables: Rc<Tables>,
-}
-
-/// What a font dictionary gives, held without the program.
-#[derive(Default)]
-struct Tables {
-    /// A standard font's `FontBBox`, its extent without a descriptor (9.8.1).
-    bbox: Option<[i16; 4]>,
-    /// Each code of a simple font whose glyph's name marks nothing.
-    blanks: Vec<bool>,
-    /// Its part as a Type 0 font.
-    composite: Option<Composite>,
-    /// `FontDescriptor` as given, read only for `Font::extent` (9.8).
-    descriptor: Option<Object>,
-    /// A program is embedded.
-    embedded: bool,
-    /// The encoding of a simple TrueType font with a program, read only for
-    /// `Font::alternates`.
-    encoding: Option<Encoding>,
-    /// What `Font::extent` found.
-    extent: Cell<Option<[Fixed; 2]>>,
-    /// The face that stands in for a simple font not embedded whose advances are known.
-    face: Option<Face>,
-    /// That program's stream.
-    file: Option<ObjectId>,
-    /// Each code's glyph; none is blank by its name, or a name that cannot be resolved (9.6.5.4)
-    /// or, in a fallback face, is absent.
-    glyphs: Vec<Option<u32>>,
-    /// `Widths` or a standard font's metrics give its advances.
-    measured: bool,
-    /// Its part as a Type 3 font.
-    procedures: Option<Procedures>,
-    /// Each code's advance up, where a Type 3 font's `FontMatrix` turns it.
-    rises: Vec<Fixed>,
-    /// The codes whose advance is not known, a bit each.
-    unknown: [u64; 4],
-    /// Each code's advance.
-    widths: Vec<Fixed>,
-}
-
-/// An outline, in font units.
-#[derive(Default)]
-pub(crate) struct Traced {
-    /// Left, bottom, right and top of its points.
-    bounds: Option<[i32; 4]>,
-    /// The points.
-    points: Vec<[i32; 2]>,
-    /// The segments.
-    verbs: Vec<Verb>,
-}
-
-/// A segment of an outline.
-#[derive(Clone, Copy)]
-enum Verb {
-    /// The line back to the start.
-    Close,
-    /// A curve of three points.
-    Curve,
-    /// A line.
-    Line,
-    /// The start of a subpath.
-    Move,
 }
 
 impl Font {
@@ -333,6 +272,43 @@ impl Font {
     }
 }
 
+/// What a font dictionary gives, held without the program.
+#[derive(Default)]
+struct Tables {
+    /// A standard font's `FontBBox`, its extent without a descriptor (9.8.1).
+    bbox: Option<[i16; 4]>,
+    /// Each code of a simple font whose glyph's name marks nothing.
+    blanks: Vec<bool>,
+    /// Its part as a Type 0 font.
+    composite: Option<Composite>,
+    /// `FontDescriptor` as given, read only for `Font::extent` (9.8).
+    descriptor: Option<Object>,
+    /// A program is embedded.
+    embedded: bool,
+    /// The encoding of a simple TrueType font with a program, read only for
+    /// `Font::alternates`.
+    encoding: Option<Encoding>,
+    /// What `Font::extent` found.
+    extent: Cell<Option<[Fixed; 2]>>,
+    /// The face that stands in for a simple font not embedded whose advances are known.
+    face: Option<Face>,
+    /// That program's stream.
+    file: Option<ObjectId>,
+    /// Each code's glyph; none is blank by its name, or a name that cannot be resolved (9.6.5.4)
+    /// or, in a fallback face, is absent.
+    glyphs: Vec<Option<u32>>,
+    /// `Widths` or a standard font's metrics give its advances.
+    measured: bool,
+    /// Its part as a Type 3 font.
+    procedures: Option<Procedures>,
+    /// Each code's advance up, where a Type 3 font's `FontMatrix` turns it.
+    rises: Vec<Fixed>,
+    /// The codes whose advance is not known, a bit each.
+    unknown: [u64; 4],
+    /// Each code's advance.
+    widths: Vec<Fixed>,
+}
+
 impl Tables {
     /// The advance of `code`, where known.
     fn advance(&self, code: u8) -> Option<Fixed> {
@@ -377,6 +353,17 @@ impl Tables {
             .saturating_add(self.descriptor.as_ref().map_or(0, data::size))
             .saturating_add(self.encoding.as_ref().map_or(0, Encoding::bytes))
     }
+}
+
+/// An outline, in font units.
+#[derive(Default)]
+pub(crate) struct Traced {
+    /// Left, bottom, right and top of its points.
+    bounds: Option<[i32; 4]>,
+    /// The points.
+    points: Vec<[i32; 2]>,
+    /// The segments.
+    verbs: Vec<Verb>,
 }
 
 impl Traced {
@@ -459,6 +446,19 @@ impl Outline for Traced {
     }
 }
 
+/// A segment of an outline.
+#[derive(Clone, Copy)]
+enum Verb {
+    /// The line back to the start.
+    Close,
+    /// A curve of three points.
+    Curve,
+    /// A line.
+    Line,
+    /// The start of a subpath.
+    Move,
+}
+
 /// The `FontBBox` of `owner`; none where absent or malformed, which drawing does not need, so
 /// it is not warned of (9.6.4, 9.8.1).
 pub(super) fn bounds(job: &Job<'_>, owner: &Object) -> Result<Option<[Fixed; 4]>, PdfError> {
@@ -478,6 +478,12 @@ fn file(job: &Job<'_>, owner: &Object) -> Result<Option<(Resolved, bool)>, PdfEr
         }
     }
     Ok(None)
+}
+
+/// Takes the work of looking up the names of 256 codes, at eight bytes scanned a unit.
+pub(super) fn looked_up(job: &Job<'_>) -> Result<(), PdfError> {
+    let scanned = u64::try_from(encoding::SCANNED).unwrap_or(u64::MAX);
+    job.spend(scanned.saturating_mul(256) >> 3_u32)
 }
 
 /// What the font `owner` gives, its program, and whether that can be found again.
@@ -536,12 +542,6 @@ fn made(
     }
     let lasting = !tables.embedded || tables.file.is_some();
     Ok((tables, program, lasting))
-}
-
-/// Takes the work of looking up the names of 256 codes, at eight bytes scanned a unit.
-pub(super) fn looked_up(job: &Job<'_>) -> Result<(), PdfError> {
-    let scanned = u64::try_from(encoding::SCANNED).unwrap_or(u64::MAX);
-    job.spend(scanned.saturating_mul(256) >> 3_u32)
 }
 
 /// A coordinate of an outline.

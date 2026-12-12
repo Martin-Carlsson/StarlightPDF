@@ -15,12 +15,6 @@ use crate::render::text::font::cache::Embedded;
 use crate::render::text::font::{Tables, looked_up};
 use crate::store::SLOT;
 
-/// The most items of `Differences` that mean something: each code once, with a number before it.
-const DIFFERENCES: usize = 512;
-
-/// The longest name a reader takes (Annex C).
-const NAME: usize = 127;
-
 /// Other names Acrobat takes for standard fonts, and theirs (PDF Reference 1.7, Appendix H).
 const ALIASES: [(&[u8], &[u8]); 12] = [
     (b"Arial", b"Helvetica"),
@@ -37,6 +31,12 @@ const ALIASES: [(&[u8], &[u8]); 12] = [
     (b"TimesNewRoman,Italic", b"Times-Italic"),
 ];
 
+/// The most items of `Differences` that mean something: each code once, with a number before it.
+const DIFFERENCES: usize = 512;
+
+/// The longest name a reader takes (Annex C).
+const NAME: usize = 127;
+
 /// A simple font's encoding (9.6.5).
 pub(in crate::render::text) struct Encoding {
     /// The encoding the differences are from.
@@ -45,18 +45,6 @@ pub(in crate::render::text) struct Encoding {
     changed: Vec<Option<Vec<u8>>>,
     /// There is an entry.
     present: bool,
-}
-
-/// A standard font's metrics, as one not embedded takes them (9.6.2.2).
-struct Standard {
-    /// Its `FontBBox`.
-    bbox: [i16; 4],
-    /// Each code's glyph name in its built-in encoding.
-    built_in: Vec<Option<&'static [u8]>>,
-    /// Its fallback face.
-    face: Face,
-    /// Each glyph's name and width, by name.
-    widths: Vec<(&'static [u8], u16)>,
 }
 
 impl Encoding {
@@ -144,6 +132,18 @@ impl Encoding {
         }
         Ok(())
     }
+}
+
+/// A standard font's metrics, as one not embedded takes them (9.6.2.2).
+struct Standard {
+    /// Its `FontBBox`.
+    bbox: [i16; 4],
+    /// Each code's glyph name in its built-in encoding.
+    built_in: Vec<Option<&'static [u8]>>,
+    /// Its fallback face.
+    face: Face,
+    /// Each glyph's name and width, by name.
+    widths: Vec<(&'static [u8], u16)>,
 }
 
 impl Standard {
@@ -324,6 +324,24 @@ pub(super) fn missing(job: &Job<'_>, owner: &Object) -> Result<Fixed, PdfError> 
     Ok(Fixed::from_object(found.value()).unwrap_or_default())
 }
 
+/// The fallback face of a font fixed pitch, serif, italic and bold as `style` gives (9.8.2).
+const fn picked(style: [bool; 4]) -> Face {
+    match style {
+        [true, _, false, false] => Face::Fixed,
+        [true, _, false, true] => Face::FixedBold,
+        [true, _, true, true] => Face::FixedBoldItalic,
+        [true, _, true, false] => Face::FixedItalic,
+        [false, true, false, false] => Face::Serif,
+        [false, true, false, true] => Face::SerifBold,
+        [false, true, true, true] => Face::SerifBoldItalic,
+        [false, true, true, false] => Face::SerifItalic,
+        [false, false, false, false] => Face::Sans,
+        [false, false, false, true] => Face::SansBold,
+        [false, false, true, true] => Face::SansBoldItalic,
+        [false, false, true, false] => Face::SansItalic,
+    }
+}
+
 /// Whether what `code` stands for is known without the program: it has no name, or one of Annex D's,
 /// `uniXXXX` or `uXXXX` (9.6.5.4).
 fn resolves(encoding: &Encoding, code: u8) -> bool {
@@ -428,24 +446,6 @@ pub(super) fn simple(
         tables.advances(&made);
     }
     Ok(Some(held))
-}
-
-/// The fallback face of a font fixed pitch, serif, italic and bold as `style` gives (9.8.2).
-const fn picked(style: [bool; 4]) -> Face {
-    match style {
-        [true, _, false, false] => Face::Fixed,
-        [true, _, false, true] => Face::FixedBold,
-        [true, _, true, true] => Face::FixedBoldItalic,
-        [true, _, true, false] => Face::FixedItalic,
-        [false, true, false, false] => Face::Serif,
-        [false, true, false, true] => Face::SerifBold,
-        [false, true, true, true] => Face::SerifBoldItalic,
-        [false, true, true, false] => Face::SerifItalic,
-        [false, false, false, false] => Face::Sans,
-        [false, false, false, true] => Face::SansBold,
-        [false, false, true, true] => Face::SansBoldItalic,
-        [false, false, true, false] => Face::SansItalic,
-    }
 }
 
 /// Takes the glyphs of a simple font not embedded, `name` of `descriptor`, and the metrics
