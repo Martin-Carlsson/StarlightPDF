@@ -78,6 +78,10 @@ impl Section {
     }
 
     /// The entry of object `number`; none where it declares none (ISO 32000-2:2020, 7.5.8.3).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a row cut short or a field out of range.
     pub(crate) fn entry(
         &self,
         number: u32,
@@ -174,6 +178,10 @@ struct Subsections<'store> {
 
 impl<'store> Subsections<'store> {
     /// The next subsection: its first object number and its count; `None` after the last.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for damaged syntax or a pair not of non-negative integers, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn next(&mut self) -> Result<Option<(u64, u64)>, PdfError> {
         let Some(reader) = self.reader.as_mut() else {
             return Ok(self.default.take());
@@ -195,6 +203,10 @@ impl<'store> Subsections<'store> {
     }
 
     /// The subsections of the stream whose dictionary is at `dictionary`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged dictionary, a `Size` missing or negative, or an `Index` no array, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn of(objects: Objects<'store>, dictionary: At) -> Result<Self, PdfError> {
         let malformed = || objects.malformed();
         let size = objects
@@ -222,6 +234,10 @@ impl<'store> Subsections<'store> {
 
 /// The entries in use among those of the stream whose dictionary is at `dictionary` and whose
 /// decoded data is `data`.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged dictionary or data, a `W`, `Size` or `Index` out of range, or data cut short, [`ErrorCode::LimitExceeded`] past a limit, the decoded limit or a field wider than 8 bytes, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget.
 pub(crate) fn count(
     objects: Objects<'_>,
     dictionary: At,
@@ -243,6 +259,10 @@ pub(crate) fn count(
 
 /// The entries the stream whose dictionary is at `dictionary` declares, the sum of its
 /// subsections' counts, and one more than the highest object number they declare.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged dictionary, a `Size` missing or negative, or an `Index` no array of pairs of non-negative integers, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget.
 pub(crate) fn declared(objects: Objects<'_>, dictionary: At) -> Result<(u64, u64), PdfError> {
     let mut subsections = Subsections::of(objects, dictionary)?;
     let (mut total, mut size): (u64, u64) = (0, 0);
@@ -257,6 +277,10 @@ pub(crate) fn declared(objects: Objects<'_>, dictionary: At) -> Result<(u64, u64
 
 /// `runs`, of rows `width` bytes each, sorted and cut where they overlap, the later kept; past
 /// `bytes` of runs, [`ErrorCode::LimitExceeded`].
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past `bytes` of runs.
 fn disjoint(
     runs: Vec<Run>,
     width: usize,
@@ -305,6 +329,10 @@ fn disjoint(
 
 /// The entry of object `number`, the next `widths` bytes of `data`; a type but 1 or 2 is free
 /// (ISO 32000-2:2020, 7.5.8.3).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for data that ends before the entry or a field out of range; as `data`'s [`Pull::pull`], [`ErrorCode::Malformed`] for damaged data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 fn entry(
     data: &mut dyn Pull,
     widths: [usize; 3],
@@ -356,10 +384,15 @@ fn entry(
     })
 }
 
-/// The section of the stream whose dictionary is at `dictionary`, which links on to `links`, its
-/// entries read from its decoded `data` no further than `W` and `Index` declare them, where a later
-/// subsection wins over an earlier it overlaps; past `room` bytes held, but for two runs per
-/// subsection, is [`ErrorCode::LimitExceeded`] (ISO 32000-2:2020, 7.5.8.2, 7.5.8.3).
+/// The section of the stream whose dictionary is at `dictionary`, which links on to `links`.
+///
+/// Its entries are read from its decoded `data` no further than `W` and `Index` declare them,
+/// where a later subsection wins over an earlier it overlaps; past `room` bytes held, but for two
+/// runs per subsection, is [`ErrorCode::LimitExceeded`] (ISO 32000-2:2020, 7.5.8.2, 7.5.8.3).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged dictionary or data, a `W`, `Size` or `Index` out of range, data cut short or, when strict, data past the entries, [`ErrorCode::LimitExceeded`] past `room`, the decoded limit, a limit, a field wider than 8 bytes or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 pub(crate) fn hold(
     objects: Objects<'_>,
     (dictionary, links): (At, (Option<u64>, Option<u64>)),
@@ -476,6 +509,10 @@ pub(crate) fn hold(
 
 /// Makes room in `items` for `more` more, growing it at most twofold and to at most `bytes`; past
 /// that, [`ErrorCode::LimitExceeded`].
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past `bytes`.
 fn reserve<T>(
     items: &mut Vec<T>,
     more: usize,
@@ -498,6 +535,10 @@ fn reserve<T>(
 }
 
 /// The byte widths of the entries' three fields, `W` (ISO 32000-2:2020, 7.5.8.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged dictionary or a `W` no array of three widths in range, [`ErrorCode::LimitExceeded`] for a field wider than 8 bytes, past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 fn widths(objects: Objects<'_>, dictionary: At) -> Result<[usize; 3], PdfError> {
     let malformed = || objects.malformed();
     let mut array = objects.reader(

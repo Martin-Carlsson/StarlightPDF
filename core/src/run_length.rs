@@ -31,6 +31,10 @@ impl<P: Pull> RunLength<P> {
     }
 
     /// Starts the next run; false at the EOD marker or the end of the data.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a repeat run without its byte or damaged input; from the input, [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn start(&mut self) -> Result<bool, PdfError> {
         match self.input.byte()? {
             None | Some(128) => {

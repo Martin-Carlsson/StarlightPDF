@@ -214,6 +214,10 @@ where
 
     /// The bytes from the next to the window's end, reading the window first when it holds none;
     /// empty at the end.
+    ///
+    /// # Errors
+    ///
+    /// Reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn ahead(&mut self) -> Result<&[u8], PdfError> {
         let _next = self.peek()?;
         let index = usize::try_from(self.position.saturating_sub(self.start)).unwrap_or(usize::MAX);
@@ -225,6 +229,10 @@ where
     }
 
     /// Whether the next byte starts a token: neither white-space nor a comment.
+    ///
+    /// # Errors
+    ///
+    /// Reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn at_token(&mut self) -> Result<bool, PdfError> {
         Ok(self
             .peek()?
@@ -238,6 +246,10 @@ where
 
     /// Holds in `ledger`, where given, what `out` holds past the `text` bytes held, which become
     /// what it holds, and keeps strings and names within the room then left.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`] past the memory budget.
     fn charge_text(
         &mut self,
         ledger: Option<&mut Ledger<'_>>,
@@ -256,6 +268,10 @@ where
 
     /// The value starting with `token`; a container is skipped when `skip`, nesting at most
     /// `depth_limit` deep.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a token that starts no value; skipping, also [`ErrorCode::Malformed`] for damaged syntax, [`ErrorCode::LimitExceeded`] nested past `depth_limit`, [`ErrorCode::LimitExceeded`] for a string or name past the keep limit, or [`ErrorCode::BudgetExceeded`] where that is the budget's room; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn complete(
         &mut self,
         token: Token,
@@ -311,6 +327,10 @@ where
     }
 
     /// The byte a `#` escape in a name stands for, after the `#`; `None` leaves the position.
+    ///
+    /// # Errors
+    ///
+    /// Reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn escape(&mut self) -> Result<Option<u8>, PdfError> {
         let mark = self.position;
         let high = self.next_byte()?.and_then(hex_value);
@@ -331,6 +351,10 @@ where
 
     /// Fails once more than the most kept of one string or name is, unless dropping, which stops
     /// keeping it.
+    ///
+    /// # Errors
+    ///
+    /// Unless dropping, [`ErrorCode::LimitExceeded`] past the keep limit, or [`ErrorCode::BudgetExceeded`] where that is the budget's room.
     #[cfg(feature = "rendering")]
     fn fits(&mut self, length: usize) -> Result<(), PdfError> {
         if length <= self.keep_limit {
@@ -345,6 +369,10 @@ where
     }
 
     /// Fails once more than the most kept of one string or name is.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past the keep limit, or [`ErrorCode::BudgetExceeded`] where that is the budget's room.
     #[cfg(not(feature = "rendering"))]
     fn fits(&self, length: usize) -> Result<(), PdfError> {
         if length <= self.keep_limit {
@@ -356,6 +384,10 @@ where
 
     /// After an integer, the generation of the reference that `R` ends, looking ahead; otherwise the
     /// tokens looked at are kept to be read next.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for damaged syntax, [`ErrorCode::LimitExceeded`] for a string or name past the keep limit, or [`ErrorCode::BudgetExceeded`] where that is the budget's room; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn generation(&mut self) -> Result<Option<i64>, PdfError> {
         let Some(second) = self.small()? else {
             return Ok(None);
@@ -378,12 +410,20 @@ where
     }
 
     /// The first value of the bytes, a container not skipped; nesting at most `depth_limit` deep.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for damaged syntax or a token that starts no value, [`ErrorCode::LimitExceeded`] for a string or name past the keep limit, or [`ErrorCode::BudgetExceeded`] where that is the budget's room; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn head(&mut self, depth_limit: u32) -> Result<Value, PdfError> {
         let token = self.item()?;
         self.complete(token, depth_limit, false)
     }
 
     /// The rest of a hexadecimal string (ISO 32000-2:2020, 7.3.4.3).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a byte no hexadecimal digit or a missing `>`, [`ErrorCode::LimitExceeded`] for a string past the keep limit, or [`ErrorCode::BudgetExceeded`] where that is the budget's room; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn hex_string(&mut self) -> Result<Token, PdfError> {
         let mut bytes = Vec::new();
         let mut high: Option<u8> = None;
@@ -414,6 +454,10 @@ where
     }
 
     /// The next token, a reference `number generation R` as one (ISO 32000-2:2020, 7.3.10).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for damaged syntax or a reference out of range, [`ErrorCode::LimitExceeded`] for a string or name past the keep limit, or [`ErrorCode::BudgetExceeded`] where that is the budget's room; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn item(&mut self) -> Result<Token, PdfError> {
         let first = self.token()?;
         let Token::Integer(number) = first else {
@@ -438,6 +482,10 @@ where
     }
 
     /// The rest of a literal string (ISO 32000-2:2020, 7.3.4.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a missing `)`, [`ErrorCode::LimitExceeded`] for a string past the keep limit, or [`ErrorCode::BudgetExceeded`] where that is the budget's room; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn literal_string(&mut self) -> Result<Token, PdfError> {
         let mut bytes = Vec::new();
         let mut depth: u64 = 1;
@@ -504,6 +552,10 @@ where
 
     /// Up to `count` unread bytes, at most [`LOOKAHEAD`], without moving past them; fewer only
     /// at the end.
+    ///
+    /// # Errors
+    ///
+    /// Reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     #[cfg(feature = "rendering")]
     pub(crate) fn lookahead(&mut self, count: usize) -> Result<&[u8], PdfError> {
         let wanted = count.min(LOOKAHEAD);
@@ -537,6 +589,10 @@ where
     }
 
     /// The rest of a name (ISO 32000-2:2020, 7.3.5).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] for a name past the keep limit, or [`ErrorCode::BudgetExceeded`] where that is the budget's room; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn name(&mut self) -> Result<Token, PdfError> {
         #[cfg(feature = "rendering")]
         if self.named.is_some() {
@@ -577,6 +633,10 @@ where
     }
 
     /// The rest of a name, as [`Self::set_names_cut`] has it.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] for a name past the keep limit, or [`ErrorCode::BudgetExceeded`] where that is the budget's room; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     #[cfg(feature = "rendering")]
     fn name_cut(&mut self) -> Result<Token, PdfError> {
         let mut held = ([0_u8; NAMED], 0_usize);
@@ -651,6 +711,10 @@ where
     }
 
     /// The next byte, `None` at the end.
+    ///
+    /// # Errors
+    ///
+    /// Reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn next_byte(&mut self) -> Result<Option<u8>, PdfError> {
         let byte = self.peek()?;
         self.bump();
@@ -658,6 +722,10 @@ where
     }
 
     /// The next token, `None` at the end.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for damaged syntax, [`ErrorCode::LimitExceeded`] for a string or name past the keep limit, or [`ErrorCode::BudgetExceeded`] where that is the budget's room; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn next_token(&mut self) -> Result<Option<Token>, PdfError> {
         if let Some(token) = self.pop_back() {
             return Ok(Some(token));
@@ -699,6 +767,10 @@ where
     }
 
     /// The next byte, without moving past it.
+    ///
+    /// # Errors
+    ///
+    /// Reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn peek(&mut self) -> Result<Option<u8>, PdfError> {
         if let Some(byte) = self
             .position
@@ -730,6 +802,10 @@ where
     }
 
     /// Fills its window at its position now, as a reader that read up to here holds it.
+    ///
+    /// # Errors
+    ///
+    /// Reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn prime(&mut self) -> Result<(), PdfError> {
         self.peek().map(drop)
     }
@@ -742,6 +818,10 @@ where
     }
 
     /// The rest of a run of regular characters: a number or a keyword (ISO 32000-2:2020, 7.3.2 and 7.3.3).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged real, or outside content for a run too long or no PDF syntax; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn regular(&mut self, first: u8) -> Result<Token, PdfError> {
         let mut buffer = [0; RUN_LIMIT];
         buffer[0] = first;
@@ -837,6 +917,10 @@ where
 
     /// Takes from `ledger`, where given, what writing `token` holds if a string: its bytes,
     /// decrypted, and its text, at most twice as long; its bytes.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`] past the memory budget.
     fn room_for(&self, ledger: Option<&mut Ledger<'_>>, token: &Token) -> Result<u64, PdfError> {
         let Token::String(ref bytes) = *token else {
             return Ok(0);
@@ -909,6 +993,10 @@ where
 
     /// Skips the rest of a container opened as `frame`, nesting at most `depth_limit` deep;
     /// dictionary keys must be names.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for damaged syntax or a key no name, [`ErrorCode::LimitExceeded`] nested past `depth_limit`, [`ErrorCode::LimitExceeded`] for a string or name past the keep limit, or [`ErrorCode::BudgetExceeded`] where that is the budget's room; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn skip(&mut self, frame: Frame, depth_limit: u32) -> Result<(), PdfError> {
         let limit = usize::try_from(depth_limit).unwrap_or(usize::MAX);
         let mut frames = Vec::new();
@@ -963,6 +1051,10 @@ where
     }
 
     /// Skips white-space and comments (ISO 32000-2:2020, 7.2.3 and 7.2.4).
+    ///
+    /// # Errors
+    ///
+    /// Reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn skip_space(&mut self) -> Result<(), PdfError> {
         let mut comment = false;
         loop {
@@ -993,6 +1085,10 @@ where
     }
 
     /// Skips white-space only.
+    ///
+    /// # Errors
+    ///
+    /// Reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn skip_white_space(&mut self) -> Result<(), PdfError> {
         while self.peek()?.is_some_and(is_white_space) {
             self.bump();
@@ -1001,6 +1097,10 @@ where
     }
 
     /// The next token if it is a number, a keyword or `>>`; `None` before another or at the end.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for damaged syntax, [`ErrorCode::LimitExceeded`] for a string or name past the keep limit, or [`ErrorCode::BudgetExceeded`] where that is the budget's room; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn small(&mut self) -> Result<Option<Token>, PdfError> {
         if let Some(token) = self.pop_back() {
             return Ok(Some(token));
@@ -1015,6 +1115,10 @@ where
     }
 
     /// A token that is no PDF syntax: a keyword in content, else [`ErrorCode::Malformed`].
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] outside content.
     #[cfg(feature = "rendering")]
     fn stray(&mut self, run: &[u8]) -> Result<Token, PdfError> {
         if !self.content {
@@ -1025,6 +1129,10 @@ where
     }
 
     /// A token that is no PDF syntax: [`ErrorCode::Malformed`] without content to read.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`], always.
     #[cfg(not(feature = "rendering"))]
     fn stray(&self, run: &[u8]) -> Result<Token, PdfError> {
         let _: &[u8] = run;
@@ -1033,6 +1141,10 @@ where
 
     /// The start of a stream's data after its dictionary: `stream` and LF or CR LF
     /// (ISO 32000-2:2020, 7.3.8.1); the offset, and whether only a CR ended the line.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for damaged syntax, no `stream` or no end of line after it, [`ErrorCode::LimitExceeded`] for a string or name past the keep limit, or [`ErrorCode::BudgetExceeded`] where that is the budget's room; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn stream_start(&mut self) -> Result<(u64, bool), PdfError> {
         if self.token()? != Token::Keyword(Keyword::Stream) {
             return Err(self.malformed());
@@ -1051,6 +1163,10 @@ where
 
     /// The byte a `\` escape in a literal string stands for, after the `\`; `None` for a line
     /// continuation (ISO 32000-2:2020, 7.3.4.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] at the end of the bytes; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn string_escape(&mut self) -> Result<Option<u8>, PdfError> {
         let Some(byte) = self.next_byte()? else {
             return Err(self.malformed());
@@ -1086,6 +1202,10 @@ where
     }
 
     /// Copies unread bytes into `out` as they are; returns the count, 0 only at the end.
+    ///
+    /// # Errors
+    ///
+    /// Reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     #[cfg(feature = "rendering")]
     pub(crate) fn take(&mut self, out: &mut [u8]) -> Result<usize, PdfError> {
         let rest = self.ahead()?;
@@ -1098,6 +1218,10 @@ where
     }
 
     /// The next token; the end of the bytes is [`ErrorCode::Malformed`].
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for damaged syntax or at the end of the bytes, [`ErrorCode::LimitExceeded`] for a string or name past the keep limit, or [`ErrorCode::BudgetExceeded`] where that is the budget's room; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn token(&mut self) -> Result<Token, PdfError> {
         self.next_token()?.ok_or_else(|| self.malformed())
     }
@@ -1110,6 +1234,10 @@ where
     }
 
     /// The next value, a container skipped; nesting at most `depth_limit` deep.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for damaged syntax or a token that starts no value, [`ErrorCode::LimitExceeded`] nested past `depth_limit`, [`ErrorCode::LimitExceeded`] for a string or name past the keep limit, or [`ErrorCode::BudgetExceeded`] where that is the budget's room; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn value(&mut self, depth_limit: u32) -> Result<Value, PdfError> {
         let token = self.item()?;
         self.complete(token, depth_limit, true)
@@ -1127,8 +1255,13 @@ where
     }
 
     /// The next value in canonical syntax, its strings through `strings` but a signature
-    /// dictionary's `Contents` (ISO 32000-2:2020, 7.6.2); nesting at most `depth_limit` deep; what
-    /// it holds charged to `ledger`, where given.
+    /// dictionary's `Contents` (ISO 32000-2:2020, 7.6.2).
+    ///
+    /// Nesting at most `depth_limit` deep; what it holds charged to `ledger`, where given.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for damaged syntax or a token that starts no value, [`ErrorCode::LimitExceeded`] nested past `depth_limit`, [`ErrorCode::LimitExceeded`] for a string or name past the keep limit, or [`ErrorCode::BudgetExceeded`] where that is the budget's room, [`ErrorCode::BudgetExceeded`] past the memory budget through `ledger`, those of `strings` (decrypting, [`ErrorCode::Malformed`] for a key the cipher does not take); reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn write(
         &mut self,
         depth_limit: u32,
@@ -1269,6 +1402,10 @@ struct Signed {
 
 impl Signed {
     /// Writes into `out` its `Contents` strings through `strings`, unless a signature dictionary's.
+    ///
+    /// # Errors
+    ///
+    /// The first error of `strings`: decrypting, [`ErrorCode::Malformed`] for a key the cipher does not take.
     fn end(
         self,
         out: &mut String,

@@ -158,6 +158,10 @@ pub(crate) struct Decoder<'data> {
 
 impl<'data> Decoder<'data> {
     /// Decodes the next MCU row's coefficients.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for damaged data in a scan the image needs whole, [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn advance(&mut self) -> Result<(), PdfError> {
         for component in &mut self.components {
             component.blocks.fill([0; 64]);
@@ -216,6 +220,10 @@ impl<'data> Decoder<'data> {
     }
 
     /// A decoder of the data `open` gives, `transform` being `ColorTransform`, within `bounds`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged JPEG, [`ErrorCode::Unsupported`] for a coding process or precision it does not read or an unknown filter, [`ErrorCode::LimitExceeded`] past `bounds` or the work, `bounds.capped` past the code tables or scans it takes, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn new(
         open: &Open<'_, 'data>,
         transform: Option<bool>,
@@ -292,6 +300,10 @@ impl<'data> Decoder<'data> {
 
     /// The next row's samples, interleaved, into `out`; unless `convert` the row is only passed
     /// over. `false` at the end.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for damaged data, at the last row also for damage that cost detail only, [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn row(&mut self, out: &mut [u8], convert: bool) -> Result<bool, PdfError> {
         if self.given >= self.frame.height {
             return Ok(false);

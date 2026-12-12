@@ -176,6 +176,10 @@ impl Program {
 
     /// Passes the outline of `glyph` to `out`; returns the steps it took, after an error beside it.
     /// After an error, what came is to be dropped.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Broken`] for a missing or damaged glyph or [`Fault::Limit`] past a limit, with the steps taken.
     pub(crate) fn outline(&self, glyph: u32, out: &mut dyn Outline) -> Result<u64, (Fault, u64)> {
         match self.kind {
             Kind::Cff(ref font) | Kind::Sfnt(_, Some(ref font)) => {
@@ -188,6 +192,10 @@ impl Program {
 
     /// The program in `bytes`, whatever its dictionary calls it; adds the work reading it took
     /// past its bytes to `spent`, though it fails.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Broken`] for a damaged program, [`Fault::Limit`] past 4 GiB or a limit of its format.
     pub(crate) fn parse(mut bytes: Vec<u8>, spent: &mut u64) -> Result<Self, Fault> {
         // Spans count in 32 bits.
         let Ok(length) = u32::try_from(bytes.len()) else {

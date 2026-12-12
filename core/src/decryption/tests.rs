@@ -3,6 +3,10 @@
 use super::query;
 
 /// RFC 4013, 3: the `SASLprep` examples; a prohibited character or bidirectional string has none.
+///
+/// # Panics
+///
+/// If a password does not prepare to its example's result.
 #[test]
 fn saslprep_rfc_4013() {
     for (password, expected) in [

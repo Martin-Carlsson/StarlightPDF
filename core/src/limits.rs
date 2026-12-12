@@ -41,6 +41,10 @@ pub(crate) struct Ledger<'policy> {
 
 impl Ledger<'_> {
     /// Holds `bytes` more until the read ends; [`ErrorCode::BudgetExceeded`] past the budget.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`] past the budget.
     pub(crate) fn hold(&mut self, bytes: u64, operation: &'static str) -> Result<(), PdfError> {
         self.held = self.held.saturating_add(bytes);
         self.need(0, operation)
@@ -48,6 +52,10 @@ impl Ledger<'_> {
 
     /// Takes from the budget until `more` bytes fit beside those held;
     /// [`ErrorCode::BudgetExceeded`] where they do not.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`] where they do not fit.
     pub(crate) fn need(&mut self, more: u64, operation: &'static str) -> Result<(), PdfError> {
         let Some(least) = self
             .held

@@ -37,12 +37,20 @@ struct Cursor<'source> {
 
 impl<'source> Cursor<'source> {
     /// The next byte, or `None` at the end.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Io`] if the source fails.
     fn byte(&mut self) -> Result<Option<u8>, PdfError> {
         let mut byte = [0];
         Ok((self.fill(&mut byte)? == 1).then_some(byte[0]))
     }
 
     /// Fills `out`, stopping early at the end; returns the count read.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Io`] if the source fails.
     fn fill(&mut self, out: &mut [u8]) -> Result<usize, PdfError> {
         let mut filled = 0_usize;
         while let Some(rest) = out.get_mut(filled..).filter(|rest| !rest.is_empty()) {
@@ -253,6 +261,10 @@ pub(crate) struct Profile {
 impl Profile {
     /// Whether the profile is for `components` components; fails unless one that is decodes within
     /// `limit` bytes.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a short or damaged profile, [`ErrorCode::LimitExceeded`] past `limit`, [`ErrorCode::Io`] if the source fails.
     fn check(&self, source: &Source, components: u8, limit: u64) -> Result<bool, PdfError> {
         let raw = Ranges::new(source, &self.parts, READ);
         let mut data: Box<dyn Pull + '_> = if self.compressed {
@@ -365,6 +377,10 @@ impl Pull for Ranges {
 }
 
 /// Pulls all of `data` into `out` in pieces.
+///
+/// # Errors
+///
+/// What `data` or `out` fails with; for an image file's data written to a save, [`ErrorCode::Malformed`] for a damaged image, [`ErrorCode::LimitExceeded`] for an interlaced image past `usize` bytes, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the file or the output fails.
 pub(crate) fn copy(
     data: &mut dyn Pull,
     out: &mut dyn FnMut(&[u8]) -> Result<(), PdfError>,

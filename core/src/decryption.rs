@@ -86,6 +86,10 @@ impl<'data> AesData<'data> {
     }
 
     /// Readies the next plaintext; false at the end. Invalid padding is kept.
+    ///
+    /// # Errors
+    ///
+    /// As `data`'s [`Pull::pull`]: [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] out of work, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn refill(&mut self) -> Result<bool, PdfError> {
         while !self.ended {
             let before = self.cipher.len();
@@ -262,6 +266,10 @@ impl Entries {
 
     /// The file encryption key for `password`, owner or user, revisions 5 and 6, trying each
     /// of its [`candidates`]; none for another.
+    ///
+    /// # Errors
+    ///
+    /// `malformed`'s error ([`ErrorCode::Malformed`]) for a `U` shorter than 48 bytes, or an `OE` or `UE` shorter than 32 for the password that matches.
     fn modern_key(
         &self,
         password: &str,
@@ -300,9 +308,14 @@ impl Entries {
     }
 
     /// The file encryption key for prepared password `truncated`, owner or user, revisions 5
-    /// and 6, none for another; a `U` shorter than 48 bytes, or an `OE` or `UE` shorter than 32
-    /// for the password that matches, is [`ErrorCode::Malformed`] (ISO 32000-2:2020, 7.6.4.3.3,
-    /// Algorithm 2.A).
+    /// and 6, none for another.
+    ///
+    /// A `U` shorter than 48 bytes, or an `OE` or `UE` shorter than 32 for the password that
+    /// matches, is [`ErrorCode::Malformed`] (ISO 32000-2:2020, 7.6.4.3.3, Algorithm 2.A).
+    ///
+    /// # Errors
+    ///
+    /// `malformed`'s error ([`ErrorCode::Malformed`]) for a `U` shorter than 48 bytes, or an `OE` or `UE` shorter than 32 for the password that matches.
     fn prepared_key(
         &self,
         truncated: &[u8],
@@ -352,6 +365,10 @@ pub(crate) struct Handler {
 impl Handler {
     /// `data` of object `id` decrypted with `method` (ISO 32000-2:2020, 7.6.3.2 and 7.6.3.3,
     /// Algorithms 1 and 1.A).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a key the cipher does not take.
     fn decrypt<'data>(
         &self,
         id: ObjectId,
@@ -409,6 +426,10 @@ impl Handler {
     /// The bytes stream `id`'s `length` stored bytes from `start` decrypt to with `method`: as
     /// many but for AES, whose IV and padding they lose, read from its last block
     /// (ISO 32000-2:2020, 7.6.3.1).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a key AES does not take or a source that ends before the last two blocks, [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] out of work, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn plain_length(
         &self,
         objects: Objects<'_>,
@@ -449,8 +470,14 @@ impl Handler {
     }
 
     /// Stream `id`'s stored data, dictionary at `dictionary`, decrypted with crypt filter `crypt`,
-    /// else `EFF` for an embedded file, else `StmF`; cross-reference streams, and metadata ones
-    /// if `EncryptMetadata` is false, are not; and how (ISO 32000-2:2020, 7.5.8.2, 7.6.2, 7.6.6).
+    /// else `EFF` for an embedded file, else `StmF`, and how.
+    ///
+    /// Cross-reference streams, and metadata ones if `EncryptMetadata` is false, are not decrypted
+    /// (ISO 32000-2:2020, 7.5.8.2, 7.6.2, 7.6.6).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Unsupported`] for a crypt filter it cannot use or an object stream in an unknown filter, [`ErrorCode::Malformed`] for a damaged object, a key the cipher does not take or, when strict, a crypt filter missing from `CF`, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn stream<'data>(
         &self,
         objects: Objects<'_>,
@@ -473,6 +500,10 @@ impl Handler {
     }
 
     /// String `bytes` of object `id`, decrypted with `StrF` (ISO 32000-2:2020, 7.6.3.1).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a key the cipher does not take.
     pub(crate) fn string(
         &self,
         id: ObjectId,
@@ -554,9 +585,14 @@ fn apply(key: &[u8], data: &mut [u8]) {
 }
 
 /// The file encryption key for `password` and the permissions granted, revisions 2 to 6, the
-/// `Perms` of the `Encrypt` dictionary in object `number` checked; a wrong password is
-/// [`ErrorCode::InvalidPassword`], a `U` too short to authenticate any
+/// `Perms` of the `Encrypt` dictionary in object `number` checked.
+///
+/// A wrong password is [`ErrorCode::InvalidPassword`], a `U` too short to authenticate any
 /// [`ErrorCode::Malformed`] (ISO 32000-2:2020, 7.6.4, Table 21).
+///
+/// # Errors
+///
+/// [`ErrorCode::InvalidPassword`] for a wrong password, [`ErrorCode::Malformed`] for a `U` too short, an `OE` or `UE` too short for the password that matches, or, when strict, a `Perms` that does not match `P`.
 fn authenticate(
     objects: Objects<'_>,
     entries: &Entries,
@@ -589,9 +625,11 @@ fn authenticate(
     Ok((key, permissions))
 }
 
-/// The UTF-8 bytes to try for `password`, each cut to [`PASSWORD_LIMIT`]: its `SASLprep` form as
-/// a query, then the password as typed where that differs or is prohibited, as writers that skip
-/// `SASLprep` hash it (ISO 32000-2:2020, 7.6.4.3.3, Algorithm 2.A steps a and b).
+/// The UTF-8 bytes to try for `password`, each cut to [`PASSWORD_LIMIT`].
+///
+/// Its `SASLprep` form as a query, then the password as typed where that differs or is
+/// prohibited, as writers that skip `SASLprep` hash it (ISO 32000-2:2020, 7.6.4.3.3, Algorithm 2.A
+/// steps a and b).
 fn candidates(password: &str) -> Vec<Vec<u8>> {
     let cut = |bytes: &[u8]| bytes.get(..PASSWORD_LIMIT).unwrap_or(bytes).to_vec();
     let typed = cut(password.as_bytes());
@@ -635,6 +673,10 @@ fn encrypt_cbc(key_iv: &[u8], data: &mut [u8]) {
 
 /// The first element of the file identifier in the trailer at `trailer`; empty when missing
 /// (ISO 32000-2:2020, 14.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged trailer, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget.
 fn file_id(objects: Objects<'_>, trailer: At) -> Result<Vec<u8>, PdfError> {
     let Some(Value::Array(at)) = objects.get(trailer, b"ID")? else {
         return Ok(Vec::new());
@@ -666,9 +708,14 @@ fn low_first(value: u32) -> [u8; 4] {
     bytes
 }
 
-/// The method of the crypt filter named `name` in `filters`: `CFM` `None` or absent is
-/// Identity, one `filters` does not hold a deviation taken as Identity, one the library cannot use
-/// [`ErrorCode::Unsupported`] (ISO 32000-2:2020, 7.6.6, Table 25).
+/// The method of the crypt filter named `name` in `filters`.
+///
+/// `CFM` `None` or absent is Identity, one `filters` does not hold a deviation taken as Identity,
+/// one the library cannot use [`ErrorCode::Unsupported`] (ISO 32000-2:2020, 7.6.6, Table 25).
+///
+/// # Errors
+///
+/// [`ErrorCode::Unsupported`] for a `CFM` it cannot use or an object stream in an unknown filter, [`ErrorCode::Malformed`] for a damaged object, a crypt filter no dictionary or, when strict, one missing from `filters`, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 fn method(objects: Objects<'_>, filters: Option<At>, name: &[u8]) -> Result<Method, PdfError> {
     if name == b"Identity" {
         return Ok(Method::Identity);
@@ -696,9 +743,14 @@ fn method(objects: Objects<'_>, filters: Option<At>, name: &[u8]) -> Result<Meth
 }
 
 /// The standard security handler of the document whose trailer is at `trailer`, authenticated
-/// with `password`, user or owner; none when unencrypted. Another handler is
-/// [`ErrorCode::Unsupported`], a wrong password [`ErrorCode::InvalidPassword`]
+/// with `password`, user or owner; none when unencrypted.
+///
+/// Another handler is [`ErrorCode::Unsupported`], a wrong password [`ErrorCode::InvalidPassword`]
 /// (ISO 32000-2:2020, 7.6.2 to 7.6.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Unsupported`] for another handler, `V` or `R`, or an object stream in an unknown filter, [`ErrorCode::InvalidPassword`] for a wrong password, [`ErrorCode::Malformed`] for a damaged object or `Encrypt` dictionary, a `Length` out of range, a `U`, `OE` or `UE` too short, or, when strict, a crypt filter missing from `CF` or a `Perms` that does not match `P`, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget.
 pub(crate) fn open(
     objects: Objects<'_>,
     trailer: At,
@@ -815,8 +867,14 @@ fn padded(password: &[u8]) -> [u8; 32] {
 }
 
 /// The permissions `Perms` holds, decrypted with `key`, where its bytes 9 to 11 are `adb`, else
-/// `declared`; either differing from `declared`, `P`, is a deviation in object `number` (ISO 32000-2:2020, 7.6.4.3.3,
-/// Algorithm 2.A step f).
+/// `declared`.
+///
+/// Either differing from `declared`, `P`, is a deviation in object `number` (ISO 32000-2:2020,
+/// 7.6.4.3.3, Algorithm 2.A step f).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] when strict for a `Perms` that does not match `P`.
 fn permitted(
     objects: Objects<'_>,
     key: &[u8],

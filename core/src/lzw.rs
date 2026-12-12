@@ -166,6 +166,10 @@ pub(crate) struct Lzw<P> {
 
 impl<P: Pull> Lzw<P> {
     /// Adds the string of `previous` and the first byte of `code`'s to the table, unless full.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for `code` past the next code the table assigns.
     fn add(&mut self, previous: u16, code: u16) -> Result<(), PdfError> {
         let start = *self
             .first
@@ -187,6 +191,10 @@ impl<P: Pull> Lzw<P> {
     }
 
     /// The next code, `None` at the end of the data.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for damaged input; from the input, [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn code(&mut self) -> Result<Option<u16>, PdfError> {
         let sum = self.next.wrapping_add(self.early);
         let width = (u16::BITS.wrapping_sub(sum.leading_zeros())).clamp(9, 12);
@@ -204,6 +212,10 @@ impl<P: Pull> Lzw<P> {
     }
 
     /// Reads codes until one gives a string; `false` at the end.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a code past the table or damaged input; from the input, [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn fetch(&mut self) -> Result<bool, PdfError> {
         loop {
             let Some(code) = self.code()?.filter(|&code| code != EOD) else {

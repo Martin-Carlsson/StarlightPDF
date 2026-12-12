@@ -129,6 +129,10 @@ impl Annotation {
     }
 
     /// [`Self::info`] of `annotation`, on a page displayed through `matrix`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged object or a `Rect` not four numbers, [`ErrorCode::LimitExceeded`] past a limit or for coordinates that overflow, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once a part's source changed.
     fn info_of(
         &self,
         objects: Objects<'_>,
@@ -195,6 +199,10 @@ impl Annotation {
 
     /// The page, its `Annots` and where they list this, looked for first where the listing had
     /// it; [`ErrorCode::StaleHandle`] once they do not.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged object, a page not a dictionary or `Annots` not an array, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once the page no longer lists it or a part's source changed.
     fn listed(&self, objects: Objects<'_>) -> Result<(Object, Vec<Object>, usize), PdfError> {
         let page = page_dictionary(objects, &self.overlay, self.page)?;
         let annots = annots(objects, &self.overlay, &page)?;
@@ -222,6 +230,10 @@ impl Annotation {
 
     /// The annotation and its page's display matrix: as listed, the matrix computed once, while
     /// the document has not changed since, else read again (ISO 32000-2:2020, 12.5.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged object, a page not a dictionary or `Annots` not an array, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once the page no longer lists it or a part's source changed.
     fn read(&self, objects: Objects<'_>) -> Result<(Object, Affine), PdfError> {
         let overlay = &*self.overlay;
         let (listing, at) = (&self.listing.0, self.listing.1);
@@ -561,6 +573,10 @@ pub struct WriteAnnotationOptions;
 /// Adds to page `page` the annotation `options` describe: a redaction mark over `quads`, else
 /// the rectangle, with `color` its interior colour (ISO 32000-2:2020, 12.5.6.23); `data` must be
 /// `None`.
+///
+/// # Errors
+///
+/// [`ErrorCode::NotImplemented`] for a kind other than [`AnnotationKind::Redact`], [`ErrorCode::InvalidArgument`] for `data` or a colour, quadrilaterals or rectangle not valid, [`ErrorCode::Malformed`] for a damaged object, a page not a dictionary or `Annots` not an array, [`ErrorCode::LimitExceeded`] past a limit, for coordinates that overflow or once object numbers run out, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once a part's source changed.
 pub(crate) fn add(
     page: ObjectId,
     (store, overlay): (&Arc<Store>, &Arc<Overlay>),
@@ -642,6 +658,10 @@ pub(crate) fn add(
 }
 
 /// The `Annots` of the page `dictionary`; none when missing (ISO 32000-2:2020, 7.7.3.3).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or `Annots` not an array, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once a part's source changed.
 fn annots(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -772,6 +792,10 @@ const fn kind(subtype: &[u8]) -> AnnotationKind {
 
 /// The annotations page `page` lists in `Annots`, each read when taken (ISO 32000-2:2020,
 /// 12.5.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, a page not a dictionary or `Annots` not an array, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once a part's source changed.
 pub(crate) fn list(
     page: ObjectId,
     (store, overlay): (&Arc<Store>, &Arc<Overlay>),
@@ -820,6 +844,10 @@ fn number(units: i128) -> Object {
 }
 
 /// The numbers of the array `value` in fixed point; `None` when it is not an array of numbers.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once a part's source changed.
 fn numbers(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -839,6 +867,10 @@ fn numbers(
 }
 
 /// The page object `page`, a dictionary.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or one not a dictionary, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once a part's source changed.
 fn page_dictionary(
     objects: Objects<'_>,
     overlay: &Overlay,

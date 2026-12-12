@@ -36,6 +36,10 @@ struct Replay<'data> {
 impl Replay<'_> {
     /// The bytes at `offset` into `buffer`, as a reader of the data from its start fills it: a
     /// failure before the buffer's end fails, an end before `offset` gives none.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for an offset before the bytes kept; where pulling `data` failed before the buffer's end, that failure's code: [`ErrorCode::Malformed`] for damaged data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn fill(
         &mut self,
         offset: u64,
@@ -105,8 +109,9 @@ impl Input for Replaying<'_, '_> {
 }
 
 /// The members of one object stream read in index order, each from where the one before ended,
-/// with what reading it again from the start gives, so that reading them all decodes it twice,
-/// not once a member.
+/// with what reading it again from the start gives.
+///
+/// Reading them all so decodes it twice, not once a member.
 pub(crate) struct Sequence<'data> {
     /// `N`.
     count: u64,
@@ -126,6 +131,10 @@ impl<'data> Sequence<'data> {
     /// A reader at object `number`, at `index` in it, that reads what one from its start would;
     /// none where that is before the last read, or its object starts before where the pairs read
     /// so far start.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for an `index` past `N`, damaged pairs or data, or a pair of another number, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn member(
         &mut self,
         objects: Objects<'_>,
@@ -213,6 +222,10 @@ impl<'data> Sequences<'data> {
     }
 
     /// The one reading object stream `number`, opened with `open` where none is.
+    ///
+    /// # Errors
+    ///
+    /// The error `open` returns: in the store, [`ErrorCode::Malformed`] for a damaged object stream or one not only Flate or unfiltered, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn of(
         &mut self,
         number: u32,
@@ -266,6 +279,10 @@ impl<'data> Sequences<'data> {
 }
 
 /// `First` and `N` of the object stream whose dictionary is at `dictionary`.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or a `First` or `N` missing or negative, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 pub(crate) fn counts(objects: Objects<'_>, dictionary: At) -> Result<(u64, u64), PdfError> {
     let non_negative = |key: &[u8]| {
         objects
@@ -280,6 +297,10 @@ pub(crate) fn counts(objects: Objects<'_>, dictionary: At) -> Result<(u64, u64),
 
 /// A reader at object `number`, at `index` in the object stream whose `First` and `N` are
 /// `first` and `count` and whose decoded data is `data`.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for an `index` past `count`, damaged pairs or data, or a pair of another number, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 pub(crate) fn member<'data>(
     objects: Objects<'_>,
     data: Box<dyn Pull + 'data>,
@@ -310,8 +331,13 @@ pub(crate) fn member<'data>(
 }
 
 /// `First` and each member's number and offset after it, of the object stream whose dictionary is
-/// at `dictionary` and whose decoded data is `data`, of `bytes`; none where it lists more than
-/// that many bytes could hold, or more than there is room for.
+/// at `dictionary` and whose decoded data is `data`, of `bytes`.
+///
+/// None where it lists more than that many bytes could hold, or more than there is room for.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, pairs or data, or a `First` or `N` missing or negative, [`ErrorCode::BudgetExceeded`] where the pairs do not fit in memory; [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 pub(crate) fn members(
     objects: Objects<'_>,
     data: Box<dyn Pull + '_>,
@@ -347,6 +373,10 @@ pub(crate) fn members(
 
 /// The object numbers the object stream whose dictionary is at `dictionary` and whose decoded
 /// data is `data` holds, in index order; more than `limit` is [`ErrorCode::LimitExceeded`].
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] for more than `limit`, [`ErrorCode::Malformed`] for a damaged object, pairs or data, or a `First` or `N` missing or negative, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 pub(crate) fn numbers(
     objects: Objects<'_>,
     data: Box<dyn Pull + '_>,
@@ -374,6 +404,10 @@ pub(crate) fn numbers(
 
 /// The members of object stream `stream`, whose dictionary is at `dictionary`, read in order
 /// from `pairs` and `data`, each its decoded data.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or a `First` or `N` missing or negative, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 pub(crate) fn sequence<'data>(
     objects: Objects<'_>,
     (pairs, data): (Box<dyn Pull + 'data>, Box<dyn Pull + 'data>),

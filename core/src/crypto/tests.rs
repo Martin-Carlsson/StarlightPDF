@@ -9,6 +9,10 @@ use super::rc4::Rc4;
 use super::sha2::{sha256, sha384, sha512};
 
 /// FIPS 197, Appendix C.1 (AES-128), C.3 (AES-256): key, plaintext, ciphertext.
+///
+/// # Panics
+///
+/// If encrypting or decrypting a vector gives other bytes.
 #[test]
 fn aes_fips_197() {
     for (key, plain, cipher) in [
@@ -52,6 +56,10 @@ fn hex(digits: &str) -> Option<Vec<u8>> {
 }
 
 /// RFC 1321, A.5: the test suite, hashed whole and a byte at a time.
+///
+/// # Panics
+///
+/// If a digest differs from the vector's.
 #[test]
 fn md5_rfc_1321() {
     for (message, digest) in [
@@ -92,6 +100,10 @@ fn md5_rfc_1321() {
 }
 
 /// RFC 6229, 2: keystream at offsets 0, 16, 1536 and 4096 of the 40- and 128-bit keys.
+///
+/// # Panics
+///
+/// If the keystream differs from a vector.
 #[test]
 fn rc4_rfc_6229() {
     for (key, vectors) in [
@@ -134,6 +146,10 @@ fn rc4_rfc_6229() {
 }
 
 /// FIPS 180-4, 6.2; NIST's SHA-256 examples: "abc" and the 448-bit message.
+///
+/// # Panics
+///
+/// If a digest differs from the vector's.
 #[test]
 fn sha256_fips_180_4() {
     for (message, digest) in [
@@ -155,6 +171,10 @@ fn sha256_fips_180_4() {
 }
 
 /// FIPS 180-4, 6.5; NIST's SHA-384 examples: "abc" and the 896-bit message.
+///
+/// # Panics
+///
+/// If a digest differs from the vector's.
 #[test]
 fn sha384_fips_180_4() {
     for (message, digest) in [
@@ -176,6 +196,10 @@ fn sha384_fips_180_4() {
 }
 
 /// FIPS 180-4, 6.4; NIST's SHA-512 examples: "abc" and the 896-bit message.
+///
+/// # Panics
+///
+/// If a digest differs from the vector's.
 #[test]
 fn sha512_fips_180_4() {
     for (message, digest) in [

@@ -200,8 +200,9 @@ pub(crate) fn pdf_doc(password: &str) -> Option<Vec<u8>> {
 }
 
 /// Text string `bytes` as text: UTF-16BE or UTF-8 after their byte order marks, their language
-/// escapes left out, else `PDFDocEncoding`; a code with no character becomes U+FFFD
-/// (ISO 32000-2:2020, 7.9.2.2, Annex D).
+/// escapes left out, else `PDFDocEncoding`.
+///
+/// A code with no character becomes U+FFFD (ISO 32000-2:2020, 7.9.2.2, Annex D).
 pub(crate) fn text(bytes: &[u8]) -> String {
     if let Some(utf16) = bytes.strip_prefix(&[0xFE, 0xFF]) {
         let units: Vec<u16> = utf16

@@ -503,6 +503,10 @@ pub const fn library_version() -> &'static str {
 }
 
 /// [`header_version`], failing as `operation`.
+///
+/// # Errors
+///
+/// [`ErrorCode::InvalidHeader`] unless `bytes` begins `%PDF-1.n` or `%PDF-2.n`, n a digit, then CR or LF.
 fn parse_header(bytes: &[u8], operation: &'static str) -> Result<Version, PdfError> {
     match *bytes {
         [

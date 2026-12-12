@@ -132,6 +132,10 @@ impl<'data> Reads<'data> {
     }
 
     /// Reads as [`Source::read`] does; what reads objects checks the work.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] once the work runs out, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn read(
         self,
         offset: u64,
@@ -147,6 +151,10 @@ impl<'data> Reads<'data> {
     }
 
     /// The size in bytes.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Io`] if the source fails.
     pub(crate) fn size(self, operation: &'static str) -> Result<u64, PdfError> {
         self.source.size(operation)
     }
@@ -228,6 +236,10 @@ impl Source {
     }
 
     /// Fills `buffer` from `offset`, stopping early at the end; returns the count read.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Io`] if the source fails.
     pub(crate) fn read(
         &self,
         offset: u64,
@@ -251,6 +263,10 @@ impl Source {
     }
 
     /// The size in bytes.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Io`] if the source fails.
     pub(crate) fn size(&self, operation: &'static str) -> Result<u64, PdfError> {
         self.read_at
             .size()
