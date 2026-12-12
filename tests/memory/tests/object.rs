@@ -4,6 +4,7 @@
 extern crate alloc;
 
 use alloc::sync::Arc;
+use core::iter;
 use std::io;
 
 use starlightpdf::ErrorCode;
@@ -20,8 +21,12 @@ const BUDGET: u64 = 0x10_0000;
 /// the one it grows into.
 const BOUND: usize = 0x30_0000;
 
-/// The memory budget ordinary objects read under.
+/// The memory budget ordinary objects read under: less than a read takes at once where it can, so
+/// a read that kept its charge would leave none.
 const SMALL: u64 = 1_024;
+
+/// The page in canonical syntax (ISO 32000-2:2020, 7.3).
+const PAGE: &str = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>";
 
 /// Bytes of a huge token.
 const HUGE: u64 = 100_000_000;
@@ -212,10 +217,35 @@ fn ten_million_keys_fail_with_budget_exceeded() {
 #[test]
 fn ordinary_object_reads_under_a_small_budget() {
     let measured = object(generated("(", LETTER, HUGE, ")"), SMALL, 3);
-    assert_eq!(
-        measured.map(|found| found.0),
-        Some(Ok(String::from(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>"
-        )))
-    );
+    assert_eq!(measured.map(|found| found.0), Some(Ok(String::from(PAGE))));
+}
+
+/// Two documents sharing a budget read in turn, so each read gives its charge back.
+#[test]
+fn reads_give_their_charge_back() {
+    let mut limits = ResourcePolicyOptions::default();
+    limits.memory_budget = Some(SMALL);
+    let mut options = ObjectOptions::default();
+    options.id.number = 3;
+    let documents: Option<Vec<Document>> = ResourcePolicy::new(&limits).ok().and_then(|policy| {
+        iter::repeat_with(|| {
+            let read_at: Arc<dyn ReadAt> = Arc::new(generated("(", LETTER, 1, ")")?);
+            let source = Source::from_read_at(&read_at, &ReadAtSourceOptions::default());
+            source
+                .and_then(|found| Document::open(&found, Some(&policy), &OpenOptions::default()))
+                .ok()
+        })
+        .take(2)
+        .collect()
+    });
+    let read = documents.map(|opened| {
+        opened
+            .iter()
+            .cycle()
+            .take(200)
+            .map(|document| document.object(&options).map_err(|error| error.code()))
+            .filter(|text| text.as_deref() == Ok(PAGE))
+            .count()
+    });
+    assert_eq!(read, Some(200));
 }
