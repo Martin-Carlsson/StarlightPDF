@@ -286,6 +286,8 @@ render_file	tests/corpus/render/image-filter-dct.pdf	100x100 25,12=cc3366~3 75,1
 render_bytes	tests/corpus/render/image-filter-dct-ac.pdf	100x100 3,6=aaaaaa~1 45,6=1f1f1f~1 15,93=c3c3c3~1 33,43=535353~1 55,6=aaaaaa~2 97,6=1f1f1f~2 67,93=c3c3c3~2 85,43=535353~2
 # ISO 32000-2:2020, 7.4.8: four components, plain and YCCK by the Adobe marker; stored inverted, put right by Decode.
 render_bytes	tests/corpus/render/image-filter-dct-cmyk.pdf	100x100 25,25=00ffff~1 75,25=996633~1 25,75=00ffff~2 75,75=996633~2
+# ITU-T T.81, F.1.2.3: a restart marker one behind, then EOI, is read as libjpeg reads it: the MCU after it is lost, 0 (128).
+render_bytes	tests/corpus/render/image-dct-restart-behind.pdf	100x100 25,50=404040~1 75,50=808080
 # ISO 32000-2:2020, 7.4.9; ITU-T T.800: a lossless codestream.
 render_bytes	tests/corpus/render/image-filter-jpx.pdf	100x100 25,25=282828 75,25=808080 25,75=c8c8c8 75,75=ffffff
 render_file	tests/corpus/render/image-filter-jpx.pdf	100x100 25,25=282828 75,25=808080 25,75=c8c8c8 75,75=ffffff
@@ -298,6 +300,9 @@ render_bytes	tests/corpus/render/image-decoded-limit.pdf	100x100 50,50=000000
 render_bytes	tests/corpus/render/image-decoded-limit-ccitt.pdf	decoded_limit=100000	LimitExceeded
 render_bytes	tests/corpus/render/image-decoded-limit-jbig2.pdf	decoded_limit=1000000	LimitExceeded
 render_bytes	tests/corpus/render/image-decoded-limit-dct.pdf	decoded_limit=100000	LimitExceeded
+# Bytes a JPEG scan's reader passes count too: 200,000 bytes of comments between scans, read in parts under 150,000.
+render_bytes	tests/corpus/render/image-dct-scans-past-limit.pdf	100x100 50,50=808080
+render_bytes	tests/corpus/render/image-dct-scans-past-limit.pdf	decoded_limit=150000	LimitExceeded
 render_bytes	tests/corpus/render/image-decoded-limit-jpx.pdf	decoded_limit=1000000	LimitExceeded
 render_bytes	tests/corpus/render/image-decoded-limit-jpx-declared.pdf	LimitExceeded
 render_bytes	tests/corpus/render/image-decoded-limit-jbig2-declared.pdf	decoded_limit=1000000	LimitExceeded
@@ -339,13 +344,15 @@ render_bytes	tests/corpus/render/text-type3-glyph-missing.pdf	100x100 25,50=ff00
 render_bytes	tests/corpus/render/text-type3-glyph-missing.pdf	read=warnings	ISO 32000-2:2020, 9.6.4
 # Adobe TN 5176, 4, Table 3: a reserved Top DICT operator, 22, is ignored with its operand.
 render_bytes	tests/corpus/render/text-cff-reserved-operator.pdf	100x100 50,50=ff0000 13,50=ff0000 86,50=ff0000 4,50=ffffff 50,4=ffffff 50,96=ffffff
-# A font entry of the wrong type warns and its default is used: DW (9.7.4.3), FirstChar (9.6.2.1), Flags (9.8.2).
+# A font entry of the wrong type warns and its default is used: DW (9.7.4.3), Flags (9.8.2); FirstChar's leaves Widths
+#   unusable, so its text fails (9.6.2.1). Widths that give a code no number fail only text that shows it.
 render_bytes	tests/corpus/render/text-dw-wrong-type.pdf	100x100 50,50=ff0000 13,50=ff0000 86,50=ff0000 4,50=ffffff 50,4=ffffff 50,96=ffffff
 render_bytes	tests/corpus/render/text-dw-wrong-type.pdf	read=warnings	ISO 32000-2:2020, 9.7.4.3
-render_bytes	tests/corpus/render/text-first-char-wrong-type.pdf	100x100 50,50=ff0000 13,50=ff0000 86,50=ff0000 4,50=ffffff 50,4=ffffff 50,96=ffffff
-render_bytes	tests/corpus/render/text-first-char-wrong-type.pdf	read=warnings	ISO 32000-2:2020, 9.6.2.1
+render_bytes	tests/corpus/render/text-first-char-wrong-type.pdf	Unsupported
 render_bytes	tests/corpus/render/text-flags-wrong-type.pdf	100x100 50,50=ff0000 13,50=ff0000 86,50=ff0000 4,50=ffffff 50,4=ffffff 50,96=ffffff
 render_bytes	tests/corpus/render/text-flags-wrong-type.pdf	read=warnings	ISO 32000-2:2020, 9.8.2
+render_bytes	tests/corpus/redact/text-widths-null.pdf	200x200 25,96=000000 65,96=000000
+render_bytes	tests/corpus/redact/text-widths-null.pdf	index=1	Unsupported
 # An RGB image of 1,500,000 x 1 samples, rows of 4.5 MB, past the implementation's 4 MiB a row: it warns and is not
 #   drawn, the rest of the page is; strict fails LimitExceeded.
 render_bytes	tests/corpus/render/image-row-over-cap.pdf	100x100 25,50=0000ff 75,50=0000ff

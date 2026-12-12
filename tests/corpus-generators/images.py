@@ -89,6 +89,11 @@ QE = (
     (0x5601, 46, 46, 0),
 )
 
+# A byte after it holds 7 bits (C.2.7).
+STUFFED = 0xFF
+# The carry bit of C (C.2.7).
+CARRY = 0x8000000
+
 
 class MQ:
     """The MQ coder (ITU-T T.800, C.2)."""
@@ -101,12 +106,12 @@ class MQ:
 
     def byteout(self) -> None:
         """BYTEOUT (C.2.7)."""
-        if self.out[-1] == 0xFF:  # noqa: PLR2004 - a byte after 0xFF holds 7 bits
+        if self.out[-1] == STUFFED:
             self.out.append(self.c >> 20)
             self.c &= 0xFFFFF
             self.ct = 7
             return
-        if self.c >= 0x8000000:  # noqa: PLR2004 - the carry
+        if self.c >= CARRY:
             self.out[-1] += 1
             self.c &= 0x7FFFFFF
             self.byteout()

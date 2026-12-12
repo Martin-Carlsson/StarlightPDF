@@ -3,6 +3,7 @@
 extern crate alloc;
 
 use alloc::sync::Arc;
+use core::error::Error;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use std::fs;
 use std::io::{self, ErrorKind};
@@ -186,7 +187,7 @@ fn boxes(source: &Source) -> Result<Boxes, ErrorCode> {
 
 /// The boxes of `pages/nested-tree.pdf` from its bytes, and through `Trickle` reporting `extra`
 /// bytes past them.
-fn trickled(extra: u64) -> Result<[Result<Boxes, ErrorCode>; 2], Box<dyn core::error::Error>> {
+fn trickled(extra: u64) -> Result<[Result<Boxes, ErrorCode>; 2], Box<dyn Error>> {
     let bytes = fs::read(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../tests/corpus/pages/nested-tree.pdf"

@@ -408,7 +408,7 @@ pub(super) fn rectangle(corners: [Fixed; 4]) -> Vec<Point> {
 }
 
 /// The box of `points`: left, bottom, right and top; none where there are none.
-fn extent(points: &[Point]) -> Option<[Fixed; 4]> {
+pub(super) fn extent(points: &[Point]) -> Option<[Fixed; 4]> {
     points.iter().fold(None, |held, point| {
         Some(walk::joined(
             held,

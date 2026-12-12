@@ -32,9 +32,9 @@ const OPERANDS_LENT: usize = 0x4000;
 /// The resource categories copies replace entries of.
 const REPLACED: [&[u8]; 3] = [b"ExtGState", b"Properties", b"XObject"];
 
-/// Keys of a stream copy leaves out: its data is new, and what describes the original goes
-/// (7.3.8.2, 14.3.2, 14.5, 14.11.7, 14.13).
-const UNFILTERED: [&[u8]; 11] = [
+/// Keys of a stream copy leaves out: its data is new, and what describes or holds the original
+/// goes (7.3.8.2, 8.10.4, 14.3.2, 14.5, 14.11.7, 14.13).
+const UNFILTERED: [&[u8]; 13] = [
     b"AF",
     b"DL",
     b"DecodeParms",
@@ -46,6 +46,8 @@ const UNFILTERED: [&[u8]; 11] = [
     b"Metadata",
     b"OPI",
     b"PieceInfo",
+    b"PtData",
+    b"Ref",
 ];
 
 /// What a walk needs beside the run.
@@ -640,7 +642,7 @@ fn painted(
             stroked.then(|| run.state.stroke.clone()),
         ];
         for paint in paints.iter().flatten() {
-            cut::cell(run, paint, Some(inked))?;
+            cut::cell(run, (cx.marks.list(), paint), Some(inked))?;
         }
     }
     let text = cut::path(run, (cx.marks, &shape), outline, name)?;
