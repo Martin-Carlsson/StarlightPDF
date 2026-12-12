@@ -31,6 +31,10 @@ pub(crate) struct Clip {
 
 impl Clip {
     /// This clip within `area` and `cover` too: `cover` itself where nothing masks it yet.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if its size overflows or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     pub(crate) fn cut(
         &self,
         job: &Job<'_>,
@@ -53,6 +57,10 @@ impl Clip {
     }
 
     /// This clip within `shape` too.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if its size overflows or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     pub(crate) fn within(&self, job: &Job<'_>, shape: Shape<'_>) -> Result<Self, PdfError> {
         let area = self.area.intersect(shape.area);
         let Some(cover) = shape.cover else {
@@ -169,6 +177,10 @@ impl Layer {
     }
 
     /// The box of what it painted: the pixels of any shape, else of any alpha.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     fn painted(&self, job: &Job<'_>) -> Result<Area, PdfError> {
         let whole = self.pixels.area;
         let mut found = Area {
@@ -259,7 +271,7 @@ pub(crate) trait Paint {
     ///
     /// # Errors
     ///
-    /// Whatever making the colours fails with.
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) where a shading's function or colour cannot be evaluated, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     fn row(
         &mut self,
         job: &Job<'_>,
@@ -333,6 +345,10 @@ pub(crate) struct Surface {
 
 impl Surface {
     /// Its alpha as a soft mask, through `transfer` (11.5.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if its size overflows or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     pub(crate) fn alpha_mask(
         self,
         job: &Job<'_>,
@@ -347,6 +363,10 @@ impl Surface {
     }
 
     /// Begins a group (11.4).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if its size overflows or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     pub(crate) fn begin(&mut self, job: &Job<'_>, group: Group) -> Result<(), PdfError> {
         self.reach(job, group.area)?;
         let parent = self.layers.last();
@@ -377,6 +397,10 @@ impl Surface {
     }
 
     /// Paints `paint` where `shape` covers; at once done while measuring.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if its size overflows or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, and those of `paint`.
     pub(crate) fn draw(
         &mut self,
         job: &Job<'_>,
@@ -482,6 +506,10 @@ impl Surface {
     }
 
     /// Composites the group begun last into what holds it.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if its size overflows or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     pub(crate) fn end(&mut self, job: &Job<'_>, how: &Composite) -> Result<(), PdfError> {
         if self.layers.len() > 1
             && let Some(mut group) = self.layers.pop()
@@ -498,6 +526,10 @@ impl Surface {
 
     /// While measuring, lets the group begun last grow to `area`, its old planes and new counted at
     /// once, as a band may grow it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Plane::new`]: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if its size overflows, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     pub(crate) fn grow(&mut self, job: &Job<'_>, area: Area) -> Result<(), PdfError> {
         if job.planes.measuring() {
             self.widen(job, area)?;
@@ -506,6 +538,10 @@ impl Surface {
     }
 
     /// Its luminosity as a soft mask, through `transfer` (11.5.3).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if its size overflows or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     pub(crate) fn luminosity_mask(
         self,
         job: &Job<'_>,
@@ -518,6 +554,10 @@ impl Surface {
     }
 
     /// A surface over `area`, transparent or of the colour `backdrop`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Plane::new`]: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if its size overflows, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     pub(crate) fn new(
         job: &Job<'_>,
         area: Area,
@@ -545,6 +585,10 @@ impl Surface {
     }
 
     /// Widens the group begun last, where it grows, to what `area` paints within its bound.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if its size overflows or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     fn reach(&mut self, job: &Job<'_>, area: Area) -> Result<(), PdfError> {
         let Some(top) = self.layers.last() else {
             return Ok(());
@@ -594,6 +638,10 @@ impl Surface {
 
     /// Widens the group begun last to `area`, which holds its own, within what holds it: as if it
     /// had begun so wide, as what lies outside its pixels is transparent.
+    ///
+    /// # Errors
+    ///
+    /// As [`Plane::new`]: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if its size overflows, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     fn widen(&mut self, job: &Job<'_>, area: Area) -> Result<(), PdfError> {
         let count = self.layers.len();
         let below = count
@@ -662,6 +710,10 @@ impl Track<'_> {
 }
 
 /// Lays into `out` what the top layer started over, off the layers `below` it (11.4.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 fn backdrop(
     job: &Job<'_>,
     below: &[Layer],
@@ -741,6 +793,10 @@ fn join(below: [u16; 4], share: u16, above: [u16; 4]) -> [u16; 4] {
 }
 
 /// The root of `surface` as a soft mask of `value` through `transfer`.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if its size overflows or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
 fn masked(
     surface: &Surface,
     job: &Job<'_>,

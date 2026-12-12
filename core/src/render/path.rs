@@ -126,11 +126,19 @@ struct Filler {
 
 impl Filler {
     /// Closes the subpath, as filling does (8.5.3.1).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     fn end(&mut self, job: &Job<'_>) -> Result<(), PdfError> {
         self.line(job, self.start)
     }
 
     /// Adds `event`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     fn event(&mut self, job: &Job<'_>, event: Event) -> Result<(), PdfError> {
         match event {
             Event::Close => self.end(job),
@@ -158,6 +166,10 @@ impl Filler {
     }
 
     /// A line to `point`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     fn line(&mut self, job: &Job<'_>, point: Point) -> Result<(), PdfError> {
         self.cover.edge(job, self.current, point)?;
         self.current = point;
@@ -165,6 +177,10 @@ impl Filler {
     }
 
     /// Nothing filled in `area`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Coverage::new`]: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if a row's bytes overflow or memory runs out.
     fn new(job: &Job<'_>, area: Area) -> Result<Self, PdfError> {
         Ok(Self {
             cover: Coverage::new(job, area)?,
@@ -201,6 +217,10 @@ impl Path {
     }
 
     /// Closes the subpath.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if its size overflows or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     pub(crate) fn close(&mut self, job: &Job<'_>) -> Result<(), PdfError> {
         if !self.open {
             return Ok(());
@@ -210,6 +230,10 @@ impl Path {
     }
 
     /// Adds a cubic Bezier curve.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if its size overflows or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     pub(crate) fn curve_to(&mut self, job: &Job<'_>, points: [Point; 3]) -> Result<(), PdfError> {
         if self.extent.is_none() {
             let [first, _, _] = points;
@@ -223,6 +247,10 @@ impl Path {
     }
 
     /// Runs `feed` on each segment held.
+    ///
+    /// # Errors
+    ///
+    /// The first error `feed` returns.
     fn each<Feed>(&self, mut feed: Feed) -> Result<(), PdfError>
     where
         Feed: FnMut(Event) -> Result<(), PdfError>,
@@ -241,6 +269,10 @@ impl Path {
     }
 
     /// What `rule` fills within `area`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if its size overflows or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     pub(crate) fn fill(
         &self,
         job: &Job<'_>,
@@ -262,6 +294,10 @@ impl Path {
     }
 
     /// Adds a line.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if its size overflows or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     pub(crate) fn line_to(&mut self, job: &Job<'_>, point: Point) -> Result<(), PdfError> {
         if self.extent.is_none() {
             return self.move_to(job, point);
@@ -272,6 +308,10 @@ impl Path {
     }
 
     /// Starts a subpath.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if its size overflows or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     pub(crate) fn move_to(&mut self, job: &Job<'_>, point: Point) -> Result<(), PdfError> {
         self.open = true;
         self.reach(point);
@@ -293,6 +333,10 @@ impl Path {
     }
 
     /// Streams what is held, and everything after, to a fill and a stroke at once.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if its size overflows or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     fn overflow(&mut self, job: &Job<'_>) -> Result<(), PdfError> {
         // It may only be filled: invalid dashes are solid, and warned of when it is stroked.
         self.bad_dash = stroke::invalid(&self.pen.1);
@@ -316,6 +360,10 @@ impl Path {
     }
 
     /// Adds `event`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if its size overflows or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     fn push(&mut self, job: &Job<'_>, event: Event) -> Result<(), PdfError> {
         job.spend(KEEP_WORK)?;
         let (verb, count) = match event {
@@ -356,6 +404,10 @@ impl Path {
     }
 
     /// What stroking it in `style` under `matrix` covers within `area`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if its size overflows or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for an invalid dash pattern under strict.
     pub(crate) fn stroke(
         &self,
         job: &Job<'_>,
@@ -406,6 +458,10 @@ struct Streamed {
 
 impl Streamed {
     /// Adds `event` to both.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if its size overflows or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     fn event(&mut self, job: &Job<'_>, event: Event) -> Result<(), PdfError> {
         if self.fill.cover.idle(job) {
             return Ok(());

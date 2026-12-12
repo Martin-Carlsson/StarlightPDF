@@ -27,6 +27,10 @@ pub(crate) struct Plane<T> {
 
 impl<T: Copy> Plane<T> {
     /// A plane over `area` that only counts its bytes, its values held elsewhere.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] if a row's bytes overflow.
     pub(crate) fn counted(planes: &Planes, area: Area) -> Result<Self, PdfError> {
         let size = area
             .width()
@@ -50,6 +54,10 @@ impl<T: Copy> Plane<T> {
     }
 
     /// A plane of `fill` over `area`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] if its size overflows, [`ErrorCode::BudgetExceeded`] when memory runs out.
     pub(crate) fn new(planes: &Planes, area: Area, fill: T) -> Result<Self, PdfError> {
         let limit = || PdfError::new(ErrorCode::LimitExceeded, planes.operation);
         let size = area
@@ -188,6 +196,10 @@ impl Spans {
 
     /// Room for the runs of `rows` rows of `width` columns, all a row can have, so that finding
     /// them never allocates; `operation` asks.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`] when memory runs out.
     pub(crate) fn reserve(
         &mut self,
         (rows, width): (usize, usize),

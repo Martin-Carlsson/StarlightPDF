@@ -46,6 +46,10 @@ pub(crate) struct Lent<'doc> {
 impl Lent<'_> {
     /// Counts `item` of `size` bytes as alive; over `limit` at once is
     /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past `limit`, else as [`Job::spend`]: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) once work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     pub(crate) fn add<T>(
         &mut self,
         job: &Job<'_>,
@@ -64,6 +68,10 @@ impl Lent<'_> {
     }
 
     /// Has every cache kept for reuse give way, then recounts what is alive.
+    ///
+    /// # Errors
+    ///
+    /// As [`Job::spend`]: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) once work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     pub(crate) fn give_way(&mut self, job: &Job<'_>) -> Result<(), PdfError> {
         job.objects.drop_containers();
         self.yielding.retain(|entries| entries.strong_count() > 0);
@@ -90,12 +98,20 @@ impl Lent<'_> {
     }
 
     /// Recounts what is alive, now, as something held was given up.
+    ///
+    /// # Errors
+    ///
+    /// As [`Job::spend`]: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) once work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     pub(crate) fn recount(&mut self, job: &Job<'_>) -> Result<(), PdfError> {
         self.swept(job)
     }
 
     /// The bytes that fit in `limit` beside what is alive, at least `enough`, recounted when fewer
     /// seem to.
+    ///
+    /// # Errors
+    ///
+    /// As [`Job::spend`]: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) once work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     pub(crate) fn room(
         &mut self,
         job: &Job<'_>,
@@ -108,6 +124,10 @@ impl Lent<'_> {
     }
 
     /// Recounts what is alive.
+    ///
+    /// # Errors
+    ///
+    /// As [`Job::spend`]: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) once work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     fn swept(&mut self, job: &Job<'_>) -> Result<(), PdfError> {
         job.spend(u64::try_from(self.items.len()).unwrap_or(u64::MAX))?;
         self.items.retain(|known| known.0.alive());
@@ -120,6 +140,10 @@ impl Lent<'_> {
     }
 
     /// Fails unless `bytes` more fit in `limit` beside what is alive.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if they do not fit, else as [`Job::spend`]: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) once work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     pub(crate) fn within(&mut self, job: &Job<'_>, bytes: u64, kept: u64) -> Result<(), PdfError> {
         let mut limit = kept;
         if self.alive.saturating_add(bytes) > limit {

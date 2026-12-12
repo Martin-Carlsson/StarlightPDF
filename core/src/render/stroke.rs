@@ -114,6 +114,10 @@ impl Dashes {
     }
 
     /// The dashes of `style`, `inverse` giving lengths in user space; none: solid.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for an invalid dash pattern under strict.
     fn read(
         job: &Job<'_>,
         style: &Style,
@@ -210,6 +214,10 @@ impl Pen {
     }
 
     /// The pen of `style` under `matrix`, at least a pixel wide.
+    ///
+    /// # Errors
+    ///
+    /// As [`Dashes::read`]: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for an invalid dash pattern under strict.
     pub(crate) fn new(job: &Job<'_>, style: &Style, matrix: &Matrix) -> Result<Self, PdfError> {
         let none = Fixed::default();
         let [aa, bb, cc, dd, _, _] = matrix.terms;
@@ -318,6 +326,10 @@ pub(crate) struct Stroker {
 
 impl Stroker {
     /// The arc about `centre` from `from` to `to`, at most a quarter circle.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     fn arc(
         &mut self,
         job: &Job<'_>,
@@ -391,6 +403,10 @@ impl Stroker {
     }
 
     /// Both sides of a piece from `starts` to `ends`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     fn body(
         &mut self,
         job: &Job<'_>,
@@ -403,6 +419,10 @@ impl Stroker {
     }
 
     /// The cap at `at` of a piece that ends there along `segment`; gives both its sides there.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     fn cap(&mut self, job: &Job<'_>, at: Point, segment: Segment) -> Result<[Point; 2], PdfError> {
         let ends = sides(at, segment.normal);
         let [left, right] = ends;
@@ -434,6 +454,10 @@ impl Stroker {
     }
 
     /// Joins the subpath's end to its start (8.5.2.1).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     fn close(&mut self, job: &Job<'_>) -> Result<(), PdfError> {
         self.line(job, self.start, self.pen.join)?;
         if let Some(contour) = self.contour {
@@ -462,6 +486,10 @@ impl Stroker {
 
     /// The join at `at` of the pieces `pair`; gives where the first's sides end and the second's
     /// start.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     fn corner(
         &mut self,
         job: &Job<'_>,
@@ -524,6 +552,10 @@ impl Stroker {
     }
 
     /// The curve by `points`: round within, the pen's join where it starts.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     fn curve(&mut self, job: &Job<'_>, points: [Point; 3]) -> Result<(), PdfError> {
         let curve = Curve::new(self.current, points);
         let count = curve.pieces();
@@ -545,6 +577,10 @@ impl Stroker {
     }
 
     /// The dashes along a line from `from` to `to`, which is `segment`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     fn dashed(
         &mut self,
         job: &Job<'_>,
@@ -613,6 +649,10 @@ impl Stroker {
     }
 
     /// Ends the open subpath: its caps, or a dot for one without length.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     pub(crate) fn end(&mut self, job: &Job<'_>) -> Result<(), PdfError> {
         if self.drawn && !self.lengthy && matches!(self.pen.cap, Cap::Round) {
             let direction = Point {
@@ -646,6 +686,10 @@ impl Stroker {
     }
 
     /// Ends the outline being drawn with a cap.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     fn end_dash(&mut self, job: &Job<'_>) -> Result<(), PdfError> {
         let Some(contour) = self.contour.take() else {
             return Ok(());
@@ -661,6 +705,10 @@ impl Stroker {
     }
 
     /// Adds `event`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     pub(crate) fn event(&mut self, job: &Job<'_>, event: Event) -> Result<(), PdfError> {
         match event {
             Event::Close => {
@@ -684,6 +732,10 @@ impl Stroker {
     }
 
     /// Continues the outline with a piece between `ends`, or begins one.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     fn extend(
         &mut self,
         job: &Job<'_>,
@@ -722,11 +774,19 @@ impl Stroker {
     }
 
     /// What it covers.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if its size overflows or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     pub(crate) fn finish(self, job: &Job<'_>) -> Result<Plane<u8>, PdfError> {
         self.cover.finish(job, Rule::NonZero)
     }
 
     /// The arc about `centre` between `rims` by way of `middle`, at most half a circle.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     fn halved(
         &mut self,
         job: &Job<'_>,
@@ -749,6 +809,10 @@ impl Stroker {
     }
 
     /// A line to `point`, joined as `join` says.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     fn line(&mut self, job: &Job<'_>, point: Point, join: Join) -> Result<(), PdfError> {
         job.spend(PIECE_WORK)?;
         let Some(segment) = self.pen.segment(between(self.current, point)) else {
@@ -765,11 +829,19 @@ impl Stroker {
     }
 
     /// The covered share of `area`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if its size overflows or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     pub(crate) fn mask(&self, job: &Job<'_>, area: Area) -> Result<Plane<u8>, PdfError> {
         self.cover.mask(job, Rule::NonZero, area)
     }
 
     /// Nothing stroked with `pen` in `area`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if a row's bytes overflow or memory runs out.
     pub(crate) fn new(job: &Job<'_>, pen: Pen, area: Area) -> Result<Self, PdfError> {
         let cover = Coverage::new(job, area)?;
         let phase = pen
@@ -790,6 +862,10 @@ impl Stroker {
     }
 
     /// The cap and sides that begin a contour with `head`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     fn open_head(&mut self, job: &Job<'_>, head: Head) -> Result<(), PdfError> {
         let reversed = Segment {
             direction: math::opposite(head.segment.direction),
@@ -801,6 +877,10 @@ impl Stroker {
     }
 
     /// The outer side of a join at `at`, between `rims`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     fn outside(
         &mut self,
         job: &Job<'_>,
@@ -872,6 +952,10 @@ impl Stroker {
     }
 
     /// Ends `contour`'s last piece at `ends`; gives its first.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     fn tail(
         &mut self,
         job: &Job<'_>,

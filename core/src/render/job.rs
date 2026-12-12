@@ -28,7 +28,9 @@ pub(crate) const DASHES: usize = 64;
 /// The deviation of a content or `CMap` string or name longer than [`OPERANDS_HELD`].
 pub(crate) const LONG: &str = "a string or name is longer than this implementation keeps";
 
-/// How deep content nests. A form counts one; a tile, a soft mask and a Type 3 glyph two and a
+/// How deep content nests.
+///
+/// A form counts one; a tile, a soft mask and a Type 3 glyph two and a
 /// pattern's soft mask three, by the stack they take, measured to fit WebAssembly's 1 MiB and
 /// Python's 512 KiB threads.
 pub(crate) const NESTING: u8 = 32;
@@ -126,6 +128,10 @@ impl Job<'_> {
 
     /// Fails unless `bytes` more fit within the decoded limit beside all that is held; ask before
     /// allocating what is held whole.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] if `bytes` do not fit, else as [`Self::spend`]: [`ErrorCode::LimitExceeded`] once work runs out, [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     pub(crate) fn fits(&self, bytes: u64) -> Result<(), PdfError> {
         self.reserve(bytes)?;
         let before = self.room_bytes();
@@ -136,6 +142,10 @@ impl Job<'_> {
 
     /// Tells reads the room beside all held: `most`, less what is alive, plus what the save's
     /// changes let go of since they held `held`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::spend`]: [`ErrorCode::LimitExceeded`] once work runs out, [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn free(&self, (most, held): (u64, u64)) -> Result<(), PdfError> {
         if self.objects.wants_room() {
             // An object stream was refused for room: what is kept for reuse gives way.
@@ -150,6 +160,10 @@ impl Job<'_> {
 
     /// Has every cache kept for reuse give way, so that a read the free room stopped may be tried
     /// again.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::spend`]: [`ErrorCode::LimitExceeded`] once work runs out, [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     pub(crate) fn give_way(&self) -> Result<(), PdfError> {
         let before = self.room_bytes();
         self.lent.borrow_mut().give_way(self)?;
@@ -158,6 +172,10 @@ impl Job<'_> {
 
     /// Counts `item` of `size` bytes as alive, with all else held, within the decoded limit and
     /// the caches.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] if `size` does not fit, else as [`Self::spend`]: [`ErrorCode::LimitExceeded`] once work runs out, [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     pub(crate) fn lend<T>(&self, item: &Rc<T>, size: u64) -> Result<(), PdfError>
     where
         T: ?Sized + 'static,
@@ -174,6 +192,10 @@ impl Job<'_> {
     }
 
     /// Recounts what is held, as something held was given up, and tells reads the room.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::spend`]: [`ErrorCode::LimitExceeded`] once work runs out, [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     pub(crate) fn recount(&self) -> Result<(), PdfError> {
         let before = self.room_bytes();
         self.lent.borrow_mut().recount(self)?;
@@ -181,12 +203,20 @@ impl Job<'_> {
     }
 
     /// Reports the rows finished, then checks that the document is unchanged.
+    ///
+    /// # Errors
+    ///
+    /// As [`Pace::report`]: [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     pub(crate) fn report(&self) -> Result<(), PdfError> {
         self.pace.report()
     }
 
     /// Fails unless `bytes` are within the decoded limit; ask before each allocation the file
     /// sizes.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] if `bytes` pass the decoded limit.
     pub(crate) fn reserve(&self, bytes: u64) -> Result<(), PdfError> {
         if bytes > self.objects.decoded_limit() {
             Err(self.limit())
@@ -201,6 +231,10 @@ impl Job<'_> {
     }
 
     /// Takes `units` of work, at intervals reporting progress and checking staleness.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] once work runs out, else as [`Pace::check`]: [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     pub(crate) fn spend(&self, units: u64) -> Result<(), PdfError> {
         let left = self
             .work
@@ -215,6 +249,10 @@ impl Job<'_> {
 
     /// The value of `result`; [`ErrorCode::Malformed`] is a warning and `None`, every other error
     /// is passed on, and so is a warning's under strict.
+    ///
+    /// # Errors
+    ///
+    /// `result`'s error, except [`ErrorCode::Malformed`] outside strict; when it warns, as [`Self::warn`]: [`ErrorCode::Malformed`] under strict, [`ErrorCode::LimitExceeded`] once work runs out, [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     pub(crate) fn tolerate<T>(
         &self,
         result: Result<T, PdfError>,
@@ -237,6 +275,10 @@ impl Job<'_> {
     }
 
     /// Records the deviation `message` once a render; under strict it fails the render.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] under strict, else as [`Self::spend`]: [`ErrorCode::LimitExceeded`] once work runs out, [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     pub(crate) fn warn(&self, clause: &'static str, message: &'static str) -> Result<(), PdfError> {
         // Looked up whether recorded or not.
         self.spend(WARN_WORK)?;
@@ -266,6 +308,10 @@ pub(crate) struct Pace<'doc> {
 
 impl<'run> Pace<'run> {
     /// Reports when the work left passed the checkpoint.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::report`]: [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     pub(crate) fn check(&self) -> Result<(), PdfError> {
         let left = self.work.get();
         if left < self.checkpoint.get() {
@@ -296,6 +342,10 @@ impl<'run> Pace<'run> {
     }
 
     /// Reports the rows finished, then checks that the document is unchanged.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Cancelled`] if the callback stops the render, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn report(&self) -> Result<(), PdfError> {
         // A total of 0 while the image's rows are not yet known.
         if let Some(callback) = self.progress

@@ -264,6 +264,10 @@ impl Tiles {
 
 /// The cell of `pattern` on `grid`: held, or drawn now in parts no taller than the band. In the
 /// pass without pixels it is drawn at every paint, as any band may have to.
+///
+/// # Errors
+///
+/// As [`parted`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn drawn(run: &mut Run<'_, '_>, pattern: &Pattern, grid: &Grid) -> Result<Rc<Cell>, PdfError> {
     let job = run.job;
     let measuring = job.planes.measuring();
@@ -329,6 +333,10 @@ fn extent(inverse: &Matrix, area: Area) -> [Fixed; 4] {
 }
 
 /// Paints tile by tile in a group, which the shape then cuts as one object.
+///
+/// # Errors
+///
+/// As [`replayed`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn grouped(
     run: &mut Run<'_, '_>,
     pattern: &Pattern,
@@ -390,6 +398,10 @@ fn numbered(caches: &mut Caches<'_>, pattern: &Pattern) -> Option<u64> {
 }
 
 /// Draws the cell on `grid` in parts of `rows` rows, into `pixels`.
+///
+/// # Errors
+///
+/// As [`replayed`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn parted(
     run: &mut Run<'_, '_>,
     pattern: &Pattern,
@@ -431,6 +443,10 @@ fn parted(
 }
 
 /// Paints `shape` with the tiling pattern `pattern`, uncoloured in `color`.
+///
+/// # Errors
+///
+/// As [`read`] and [`tiled`], [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) only under strict: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 pub(crate) fn pattern(
     run: &mut Run<'_, '_>,
     pattern: &Resolved,
@@ -445,6 +461,10 @@ pub(crate) fn pattern(
 }
 
 /// The pattern `value`, in `color` when uncoloured.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a pattern that is not a stream, of an unknown `PaintType`, uncoloured without `color`, without a `BBox`, with a zero or missing step or outside a content stream; else as [`data::entry`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn read(run: &Run<'_, '_>, value: &Resolved, color: Option<[u16; 3]>) -> Result<Pattern, PdfError> {
     let job = run.job;
     let owner = value.value();
@@ -491,8 +511,13 @@ fn read(run: &Run<'_, '_>, value: &Resolved, color: Option<[u16; 3]>) -> Result<
 }
 
 /// Draws the tiles of `pattern` that meet `area` of `cell`, else of the surface of `run`, its space
-/// mapped by `matrix`, each from the state the pattern's parent stream began with (8.7.3.1); those
-/// meeting `whole`, which every pass shares, are counted against the cap.
+/// mapped by `matrix`, each from the state the pattern's parent stream began with (8.7.3.1).
+///
+/// Those meeting `whole`, which every pass shares, are counted against the cap.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past [`TILES`] tiles under strict, else [`ErrorCode::Malformed`](crate::ErrorCode::Malformed); as [`nested`] for each tile: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn replayed(
     run: &mut Run<'_, '_>,
     cell: Option<&mut Surface>,
@@ -593,6 +618,10 @@ pub(crate) fn starting(
 }
 
 /// Paints `shape` with `pattern`, as one object.
+///
+/// # Errors
+///
+/// As [`drawn`] and [`grouped`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn tiled(
     run: &mut Run<'_, '_>,
     pattern: &Pattern,

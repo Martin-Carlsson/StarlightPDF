@@ -42,6 +42,10 @@ impl Coverage {
     }
 
     /// Adds the edge `from` to `to`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     pub(crate) fn edge(&mut self, job: &Job<'_>, from: Point, to: Point) -> Result<(), PdfError> {
         job.spend(EDGE_WORK)?;
         if self.idle(job) {
@@ -110,6 +114,10 @@ impl Coverage {
     }
 
     /// The covered share of each pixel by `rule`, 255 being all.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::mask`]: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if its size overflows or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     pub(crate) fn finish(self, job: &Job<'_>, rule: Rule) -> Result<Plane<u8>, PdfError> {
         self.mask(job, rule, self.area)
     }
@@ -120,6 +128,10 @@ impl Coverage {
     }
 
     /// The covered share by `rule` of each pixel of `area` that is in this one's.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if its size overflows or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     pub(crate) fn mask(
         &self,
         job: &Job<'_>,
@@ -208,6 +220,10 @@ impl Coverage {
     }
 
     /// Nothing covered in `area`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if a row's bytes overflow or memory runs out.
     pub(crate) fn new(job: &Job<'_>, area: Area) -> Result<Self, PdfError> {
         let counted = Plane::counted(&job.planes, area)?;
         let mut rows = Vec::new();
@@ -225,6 +241,10 @@ impl Coverage {
 
     /// The cells of `row` that a piece of an edge between `ends` touches, at least, and the
     /// column of the first: a run of them, which joins those near.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     fn touch(&mut self, row: i32, ends: [i64; 2]) -> Result<(usize, &mut [i64], u64), PdfError> {
         let width = self.area.width();
         let [from, until] = ends;
