@@ -1,7 +1,12 @@
 //! The standard security handler: authenticating a password and decrypting strings and streams
 //! (ISO 32000-2:2020, 7.6.2 to 7.6.4).
 
+#[cfg(test)]
+mod tests;
+
 use core::fmt::{self, Debug, Formatter};
+
+use stringprep::saslprep;
 
 use crate::crypto::aes::Aes;
 use crate::crypto::md5::Md5;
@@ -268,14 +273,18 @@ impl Entries {
     }
 
     /// The file encryption key for `password`, owner or user, revisions 5 and 6, none for
-    /// another; a `U` shorter than 48 bytes, or an `OE` or `UE` shorter than 32 for the password
-    /// that matches, is [`ErrorCode::Malformed`] (ISO 32000-2:2020, 7.6.4.3.3, Algorithm 2.A).
+    /// another or one `SASLprep` prohibits; a `U` shorter than 48 bytes, or an `OE` or `UE` shorter
+    /// than 32 for the password that matches, is [`ErrorCode::Malformed`] (ISO 32000-2:2020,
+    /// 7.6.4.3.3, Algorithm 2.A).
     fn modern_key(
         &self,
-        password: &[u8],
+        password: &str,
         malformed: impl Fn() -> PdfError,
     ) -> Result<Option<Vec<u8>>, PdfError> {
-        let truncated = password.get(..PASSWORD_LIMIT).unwrap_or(password);
+        let Some(bytes) = prepared(password) else {
+            return Ok(None);
+        };
+        let truncated = bytes.as_slice();
         let user = self.user.get(..48).ok_or_else(&malformed)?;
         let unwrapped =
             |key: &[u8], wrapped: &[u8]| unwrap_key(key, wrapped).map(Some).ok_or_else(&malformed);
@@ -754,7 +763,7 @@ fn authenticate(
         return Err(malformed());
     }
     let key = if entries.revision >= 5 {
-        entries.modern_key(password.as_bytes(), malformed)?
+        entries.modern_key(password, malformed)?
     } else {
         pdf_doc(password).and_then(|bytes| entries.legacy_key(&bytes))
     }
@@ -804,6 +813,14 @@ fn padded(password: &[u8]) -> [u8; 32] {
         *slot = *byte;
     }
     out
+}
+
+/// `password` prepared with `SASLprep` (RFC 4013), as UTF-8 cut to [`PASSWORD_LIMIT`] bytes; none
+/// where `SASLprep` prohibits it (ISO 32000-2:2020, 7.6.4.3.3, Algorithm 2.A steps a and b).
+fn prepared(password: &str) -> Option<Vec<u8>> {
+    let prepared = saslprep(password).ok()?;
+    let bytes = prepared.as_bytes();
+    Some(bytes.get(..PASSWORD_LIMIT).unwrap_or(bytes).to_vec())
 }
 
 /// The file encryption key `wrapped` (`OE` or `UE`) holds, decrypted with `key` by AES-256-CBC

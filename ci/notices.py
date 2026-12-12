@@ -92,8 +92,12 @@ def _whole(stack: list[str]) -> list[Term]:
 
 
 def resolve(expression: str) -> list[Term]:
-    """Return the licenses SPDX `expression` is used under: Apache-2.0 from an OR."""
-    stack = expression.replace("(", " ( ").replace(")", " ) ").split()[::-1]
+    """Return the licenses SPDX `expression` is used under: Apache-2.0 from an OR.
+
+    Cargo's deprecated `/` reads as OR.
+    """
+    spaced = expression.replace("/", " OR ").replace("(", " ( ").replace(")", " ) ")
+    stack = spaced.split()[::-1]
     try:
         return _whole(stack)
     except ValueError:
