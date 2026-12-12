@@ -6,11 +6,13 @@ use alloc::rc::Rc;
 use crate::PdfError;
 use crate::render::colour::{Converter, Intent, Space};
 use crate::render::fixed::{Fixed, quotient, saturated};
+pub(super) use crate::render::image::packing::largest;
+use crate::render::image::packing::sample;
 use crate::render::job::Job;
 use crate::render::{OPERATION, allocate};
 
 /// A share of one.
-const FULL: u16 = u16::MAX;
+pub(super) const FULL: u16 = u16::MAX;
 
 /// The most bytes of a row, which is held whole: 1.4 million pixels of RGB.
 const ROW: u64 = 0x40_0000;
@@ -286,22 +288,7 @@ impl Layout {
             .unwrap_or(usize::MAX)
             .saturating_mul(self.components)
             .saturating_add(component);
-        let byte = |at: usize| u16::from(row.get(at).copied().unwrap_or(0));
-        match self.bits {
-            8 => byte(index),
-            16 => {
-                let start = index.saturating_mul(2);
-                byte(start).wrapping_shl(8) | byte(start.saturating_add(1))
-            }
-            bits => {
-                let place = u64::try_from(index)
-                    .unwrap_or(0)
-                    .saturating_mul(u64::from(bits));
-                let within = u32::try_from(place & 7).unwrap_or(0);
-                let held = byte(usize::try_from(place >> 3_u32).unwrap_or(usize::MAX));
-                held.wrapping_shr(8_u32.saturating_sub(bits).saturating_sub(within)) & largest(bits)
-            }
-        }
+        u16::try_from(sample(row, index, self.bits)).unwrap_or(0)
     }
 
     /// The bytes of all its rows.
@@ -491,11 +478,6 @@ pub(super) fn full_colour(raw: &mut [u16]) {
         level.saturating_add(blue_off.saturating_mul(116_130)),
     ]
     .map(|value| u16::try_from((value >> 16_u32).clamp(0_i32, 255_i32)).unwrap_or(0));
-}
-
-/// The largest sample of `bits`.
-pub(super) const fn largest(bits: u32) -> u16 {
-    FULL.wrapping_shr(16_u32.saturating_sub(bits))
 }
 
 /// The bits set from bit `from` to bit `to` of `row`, high bit first.

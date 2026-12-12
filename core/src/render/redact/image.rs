@@ -10,6 +10,7 @@ use crate::overlay::{Data, Object};
 use crate::render::data::{self, Resolved};
 use crate::render::fixed::Fixed;
 use crate::render::geometry::{Matrix, Point};
+use crate::render::image::packing::largest;
 use crate::render::image::{self as images, Unpacked};
 use crate::render::interpret::{Run, content, inline};
 use crate::render::job::Job;
@@ -225,7 +226,7 @@ fn keyed(mask: &Object, components: usize, bits: u32) -> Vec<u16> {
     if numbers.len() != components.saturating_mul(2) {
         return Vec::new();
     }
-    let (pairs, top) = (numbers.as_chunks::<2>().0, i64::from(most(bits)));
+    let (pairs, top) = (numbers.as_chunks::<2>().0, i64::from(largest(bits)));
     if pairs
         .iter()
         .any(|&[low, high]| low.floor() > high.floor().min(top) || high.floor() < 0)
@@ -294,7 +295,7 @@ fn masked(
     let value = if soft {
         let decode = numbers(job, mask.value(), b"Decode")?;
         match *decode.as_slice() {
-            [low, high] if low > high => most(found.bits),
+            [low, high] if low > high => largest(found.bits),
             _ => 0,
         }
     } else {
@@ -323,11 +324,6 @@ fn meets(
         }
     }
     Ok(false)
-}
-
-/// The largest sample of `bits`.
-const fn most(bits: u32) -> u16 {
-    u16::MAX.wrapping_shr(16_u32.saturating_sub(bits))
 }
 
 /// The name `bytes`.
@@ -463,7 +459,7 @@ fn put(
     let shift = 8_u32
         .saturating_sub(bits)
         .saturating_sub(u32::try_from(bit & 7).unwrap_or(0));
-    let held = u8::try_from(most(bits))
+    let held = u8::try_from(largest(bits))
         .unwrap_or(u8::MAX)
         .wrapping_shl(shift);
     *slot = (*slot & !held) | (low.wrapping_shl(shift) & held);
@@ -678,7 +674,7 @@ fn sample(samples: &[u8], (bits, components, stride): Packing, place: (u32, u32,
     let shift = 8_u32
         .saturating_sub(bits)
         .saturating_sub(u32::try_from(bit & 7).unwrap_or(0));
-    u16::from(byte(start).wrapping_shr(shift)) & most(bits)
+    u16::from(byte(start).wrapping_shr(shift)) & largest(bits)
 }
 
 /// How the samples of the image `owner`, of `colours` samples a pixel, that a mark meets become

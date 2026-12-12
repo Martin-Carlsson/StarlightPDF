@@ -5,7 +5,7 @@ mod gradient;
 mod mesh;
 
 pub(crate) use fields::{Reading, Writing, top};
-pub(crate) use mesh::{NET, STEP_WORK, decode as mesh_decode, widths};
+pub(crate) use mesh::{NET, STEP_WORK, decode as mesh_decode, raised, widths};
 
 use alloc::rc::Rc;
 
