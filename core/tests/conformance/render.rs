@@ -13,8 +13,8 @@ use starlightpdf::{ErrorCode, PdfError};
 use crate::decode::Image;
 use crate::optimize;
 use crate::{
-    COLOR_SPACES, Case, Failure, OPEN, SAVE, SPLIT, combine, has, lookup, open, parse, picked,
-    reopen, source, twice, warnings,
+    COLOR_SPACES, Case, Failure, OPEN, SAVE, SPLIT, combine, failed, has, integer, lookup, open,
+    parse, picked, reopen, save_bytes, source, twice, warnings,
 };
 
 /// The keys of a render besides those of open.
@@ -124,7 +124,7 @@ impl<'case> Comparison<'case> {
             expected,
             grey,
             holds: expected,
-            tolerance: allowed.parse().ok()?,
+            tolerance: integer(allowed)?,
         })
     }
 }
@@ -146,16 +146,14 @@ impl<'case> Request<'case> {
         let options = &mut self.options;
         match (key, value) {
             ("cancel", None) => self.cancel = Some(0),
-            ("cancel", Some(text)) if text.bytes().all(|byte| byte.is_ascii_digit()) => {
-                self.cancel = Some(text.parse().ok()?);
-            }
+            ("cancel", Some(text)) => self.cancel = Some(integer(text)?),
             ("color_space", Some(text)) => options.color_space = lookup(&COLOR_SPACES, text)?,
-            ("fit", Some(text)) => options.fit = Some(text.parse().ok()?),
+            ("fit", Some(text)) => options.fit = Some(integer(text)?),
             ("format", Some(text)) => options.format = lookup(&RASTERS, text)?,
-            ("index", Some(text)) => self.index = text.parse().ok()?,
-            ("quality", Some(text)) => options.quality = Some(text.parse().ok()?),
+            ("index", Some(text)) => self.index = integer(text)?,
+            ("quality", Some(text)) => options.quality = Some(integer(text)?),
             ("read", Some("warnings")) => self.warnings = true,
-            ("resolution", Some(text)) => options.resolution = Some(text.parse().ok()?),
+            ("resolution", Some(text)) => options.resolution = Some(integer(text)?),
             ("saved", None) => {}
             ("usage", Some(text)) => options.usage = lookup(&USAGES, text)?,
             _ => return None,
@@ -208,7 +206,7 @@ pub(crate) fn call(
             });
         return match result {
             Ok(value) => Ok(value),
-            Err(Failure::Pdf(error)) => Ok(String::from(error.code().name())),
+            Err(Failure::Pdf(error)) => Ok(failed(&error, expected)),
             Err(Failure::Case(why)) => Err(format!("{operation}: {why}")),
         };
     }
@@ -233,7 +231,7 @@ pub(crate) fn call(
         Err(Failure::Case(why)) => return Err(format!("{operation}: {why}")),
         // The render never ran: without rendering the case cannot pass.
         Err(Failure::Pdf(error)) if cfg!(feature = "rendering") => {
-            return Ok(String::from(error.code().name()));
+            return Ok(failed(&error, expected));
         }
         Err(Failure::Pdf(error)) => {
             return Err(format!(
@@ -256,7 +254,7 @@ pub(crate) fn call(
     }
     let bytes = match rendered {
         Ok(bytes) => bytes,
-        Err(error) => return Ok(String::from(error.code().name())),
+        Err(error) => return Ok(failed(&error, expected)),
     };
     let image = Image::read(&bytes).map_err(|why| format!("{operation}: {why}"))?;
     if image.jpeg != (request.options.format == RasterFormat::Jpeg) {
@@ -265,7 +263,7 @@ pub(crate) fn call(
     if request.warnings {
         return match warnings("warnings", &case, &document) {
             Ok(found) => Ok(found),
-            Err(Failure::Pdf(error)) => Ok(String::from(error.code().name())),
+            Err(Failure::Pdf(error)) => Ok(failed(&error, expected)),
             Err(Failure::Case(why)) => Err(format!("{operation}: {why}")),
         };
     }
@@ -306,7 +304,7 @@ fn compared(
         if optimize::needs_rendering(&case.save) {
             return optimize::without_rendering(document, &case.save, expected);
         }
-        let saved = reopen(twice(document, &case.save, None)?, case)?;
+        let saved = reopen(twice(document, &case.save, case.cancel)?, case)?;
         return match rendered(&saved, &request.options) {
             Err(Failure::Pdf(error)) if error.code() == ErrorCode::CapabilityMissing => {
                 Ok(String::from(expected))
@@ -322,7 +320,7 @@ fn compared(
         ColorSpace::Rgb
     };
     let before = rendered(document, &options)?;
-    let saved = reopen(twice(document, &case.save, None)?, case)?;
+    let saved = reopen(twice(document, &case.save, case.cancel)?, case)?;
     options.color_space = ColorSpace::Rgb;
     let after = rendered(&saved, &options)?;
     if before.len() != after.len() {
@@ -387,8 +385,7 @@ pub(crate) fn within_render(
     if expected != WITHIN {
         return Err(Failure::Case(format!("bad expected value '{expected}'")));
     }
-    let sink = Sink::in_memory(&MemorySinkOptions::default())?;
-    drop(document.save(&sink, None, &case.save)?);
+    drop(save_bytes(document, &case.save, case.cancel)?);
     let saved = recorded(document)?;
     drop(rendered(fresh, &RenderOptions::default())?);
     let drawn = recorded(fresh)?;
@@ -456,7 +453,7 @@ pub(crate) fn matched(image: &Image, pixel: &Expected<'_>) -> String {
 pub(crate) fn pixels(expected: &str) -> Option<Vec<Expected<'_>>> {
     let (size, tokens) = expected.split_once(' ')?;
     let (width, height) = size.split_once('x')?;
-    let _: (u32, u32) = (width.parse().ok()?, height.parse().ok()?);
+    let _: (u32, u32) = (integer(width)?, integer(height)?);
     tokens.split(' ').map(pixel).collect()
 }
 
@@ -465,7 +462,7 @@ fn pixel(token: &str) -> Option<Expected<'_>> {
     let (place, value) = token.split_once('=')?;
     let (column, row) = place.split_once(',')?;
     let (digits, tolerance) = match value.split_once('~') {
-        Some((digits, allowed)) => (digits, allowed.parse().ok()?),
+        Some((digits, allowed)) => (digits, integer(allowed)?),
         None => (value, 0),
     };
     let lowercase = digits
@@ -476,8 +473,8 @@ fn pixel(token: &str) -> Option<Expected<'_>> {
     }
     Some(Expected {
         colour: crate::unhex(digits)?,
-        column: column.parse().ok()?,
-        row: row.parse().ok()?,
+        column: integer(column)?,
+        row: integer(row)?,
         token,
         tolerance,
     })

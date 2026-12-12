@@ -1,0 +1,8 @@
+# operation	arguments	expected: whether the document differs from its source
+# Edits made after open (here ISO 32000-2:2020, 14.3.3, an Info entry) are changes; a document reopened from a save has none
+has_changes_bytes	tests/corpus/page-count/one-page.pdf	false
+has_changes_file	tests/corpus/page-count/one-page.pdf	false
+has_changes_bytes	tests/corpus/page-count/one-page.pdf	set_title=New	true
+has_changes_file	tests/corpus/page-count/one-page.pdf	set_title=New	true
+has_changes_bytes	tests/corpus/page-count/one-page.pdf	set_title=New	saved	false
+has_changes_file	tests/corpus/page-count/one-page.pdf	set_title=New	saved	false

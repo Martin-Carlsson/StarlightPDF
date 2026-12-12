@@ -1,0 +1,40 @@
+# operation	arguments	expected
+# A closed document and its pages fail every later call with DocumentClosed (handles decision); closed closes after
+#   every other step: open, set_<entry>=, the saved or part= reopen, earlier reads, getting the page
+page_count_bytes	tests/corpus/page-count/one-page.pdf	closed	DocumentClosed
+page_count_file	tests/corpus/page-count/one-page.pdf	closed	DocumentClosed
+catalog_bytes	tests/corpus/page-count/one-page.pdf	closed	DocumentClosed
+catalog_file	tests/corpus/page-count/one-page.pdf	closed	DocumentClosed
+version_bytes	tests/corpus/page-count/one-page.pdf	closed	DocumentClosed
+version_file	tests/corpus/page-count/one-page.pdf	closed	DocumentClosed
+has_changes_bytes	tests/corpus/page-count/one-page.pdf	closed	DocumentClosed
+has_changes_file	tests/corpus/page-count/one-page.pdf	closed	DocumentClosed
+info_bytes	tests/corpus/page-count/one-page.pdf	key=title	closed	DocumentClosed
+info_file	tests/corpus/page-count/one-page.pdf	key=title	closed	DocumentClosed
+encryption_bytes	tests/corpus/page-count/one-page.pdf	closed	DocumentClosed
+encryption_file	tests/corpus/page-count/one-page.pdf	closed	DocumentClosed
+warnings_bytes	tests/corpus/page-count/one-page.pdf	closed	DocumentClosed
+warnings_file	tests/corpus/page-count/one-page.pdf	closed	DocumentClosed
+dropped_warnings_bytes	tests/corpus/page-count/one-page.pdf	closed	DocumentClosed
+dropped_warnings_file	tests/corpus/page-count/one-page.pdf	closed	DocumentClosed
+page_bytes	tests/corpus/page-count/one-page.pdf	index=0	closed	DocumentClosed
+page_file	tests/corpus/page-count/one-page.pdf	index=0	closed	DocumentClosed
+boundary_bytes	tests/corpus/page-count/one-page.pdf	index=0	box=Media	closed	DocumentClosed
+boundary_file	tests/corpus/page-count/one-page.pdf	index=0	box=Media	closed	DocumentClosed
+rotation_bytes	tests/corpus/page-count/one-page.pdf	index=0	closed	DocumentClosed
+rotation_file	tests/corpus/page-count/one-page.pdf	index=0	closed	DocumentClosed
+page_id_bytes	tests/corpus/page-count/one-page.pdf	index=0	closed	DocumentClosed
+page_id_file	tests/corpus/page-count/one-page.pdf	index=0	closed	DocumentClosed
+# After the other steps
+page_count_bytes	tests/corpus/page-count/one-page.pdf	saved	closed	DocumentClosed
+page_count_file	tests/corpus/page-count/one-page.pdf	saved	closed	DocumentClosed
+page_count_bytes	tests/corpus/page-count/one-page.pdf	by=Pages	count=1	part=0	closed	DocumentClosed
+page_count_file	tests/corpus/page-count/one-page.pdf	by=Pages	count=1	part=0	closed	DocumentClosed
+info_bytes	tests/corpus/page-count/one-page.pdf	set_title=New	key=title	closed	DocumentClosed
+info_file	tests/corpus/page-count/one-page.pdf	set_title=New	key=title	closed	DocumentClosed
+has_changes_bytes	tests/corpus/page-count/one-page.pdf	set_title=New	closed	DocumentClosed
+has_changes_file	tests/corpus/page-count/one-page.pdf	set_title=New	closed	DocumentClosed
+warnings_bytes	tests/corpus/repair/two-faults.pdf	id=4 0	closed	DocumentClosed
+warnings_file	tests/corpus/repair/two-faults.pdf	id=4 0	closed	DocumentClosed
+boundary_bytes	tests/corpus/pages/nested-tree.pdf	index=3	box=Crop	saved	closed	DocumentClosed
+boundary_file	tests/corpus/pages/nested-tree.pdf	index=3	box=Crop	saved	closed	DocumentClosed

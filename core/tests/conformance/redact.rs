@@ -13,9 +13,9 @@ use starlightpdf::{ErrorCode, PdfError};
 use crate::decode::{Image, inflate};
 use crate::render::{is_code, matched, pixels};
 use crate::{
-    After, Case, Failure, MODES, OPEN, Object, entry, filter, hex, lookup, name, number, object_at,
-    open, parse, parse_object, reopen, resolve, round, save_bytes, sha256, source, stream_bytes,
-    string_bytes, tokens, twice, unhex,
+    After, Case, Failure, MODES, OPEN, Object, decimal, entry, failed, filter, hex, integer,
+    lookup, name, number, object_at, open, parse, parse_object, reopen, resolve, round, save_bytes,
+    sha256, source, stream_bytes, string_bytes, tokens, twice, unhex,
 };
 
 /// The keys of an annotate case besides those of open.
@@ -221,23 +221,20 @@ impl Request {
             return None;
         }
         self.seen.push(String::from(key));
-        let real = |text: &str| text.parse::<f64>().ok().filter(|found| found.is_finite());
+        let real = |text: &str| decimal(text).filter(|found| found.is_finite());
         match (key, value) {
             ("saved", None) => {}
             ("cancel", None) => self.cancel = Some(0),
-            ("cancel", Some(count)) => self.cancel = Some(count.parse().ok()?),
+            ("cancel", Some(count)) => self.cancel = Some(integer(count)?),
             ("color", Some(colour)) => colour.clone_into(&mut self.adding().color),
             ("delete", Some(at)) => {
-                self.delete = at
-                    .split(',')
-                    .map(|nth| nth.parse().ok())
-                    .collect::<Option<_>>()?;
+                self.delete = at.split(',').map(integer).collect::<Option<_>>()?;
             }
             ("height", Some(text)) => self.adding().height = real(text)?,
             ("width", Some(text)) => self.adding().width = real(text)?,
             ("x", Some(text)) => self.adding().x = real(text)?,
             ("y", Some(text)) => self.adding().y = real(text)?,
-            ("index", Some(text)) => self.index = text.parse().ok()?,
+            ("index", Some(text)) => self.index = integer(text)?,
             ("kind", Some("Redact")) => self.adding().kind = AnnotationKind::Redact,
             ("quads", Some(text)) => {
                 self.adding().quads = text.split(',').map(real).collect::<Option<Vec<f64>>>()?;
@@ -247,7 +244,7 @@ impl Request {
                 self.bytes = unhex(text)
                     .filter(|_found| pairs && text.bytes().all(|byte| byte.is_ascii_hexdigit()))?;
             }
-            ("do", Some(at)) => self.image = at.parse().ok()?,
+            ("do", Some(at)) => self.image = integer(at)?,
             ("except", Some(text)) => {
                 self.except = text
                     .split(';')
@@ -260,11 +257,7 @@ impl Request {
             ("mode", Some(text)) => self.save.mode = lookup(&MODES, text)?,
             ("pages", Some("")) => self.pages = Some(Vec::new()),
             ("pages", Some(text)) => {
-                self.pages = Some(
-                    text.split(',')
-                        .map(|item| item.parse().ok())
-                        .collect::<Option<Vec<u32>>>()?,
-                );
+                self.pages = Some(text.split(',').map(integer).collect::<Option<Vec<u32>>>()?);
             }
             ("read", Some(text)) => {
                 READS.iter().any(|pair| pair.0 == text).then_some(())?;
@@ -425,7 +418,7 @@ pub(crate) fn call(
     });
     match result {
         Ok(value) => Ok(value),
-        Err(Failure::Pdf(error)) => Ok(String::from(error.code().name())),
+        Err(Failure::Pdf(error)) => Ok(failed(&error, expected)),
         Err(Failure::Case(why)) => Err(format!("{operation}: {why}")),
     }
 }
@@ -666,7 +659,7 @@ fn joined(values: &[f64]) -> String {
 /// The mark `page@x,y,w,h[@rrggbb]`.
 fn mark(text: &str) -> Option<Mark> {
     let mut parts = text.split('@');
-    let page = parts.next()?.parse().ok()?;
+    let page = integer(parts.next()?)?;
     let place = places(parts.next()?)?;
     let colour = match parts.next() {
         Some(digits)
@@ -798,7 +791,7 @@ fn real(token: &str) -> Result<f64, Failure> {
 fn places(text: &str) -> Option<[f64; 4]> {
     let values = text
         .split(',')
-        .map(|item| item.parse::<f64>().ok().filter(|found| found.is_finite()))
+        .map(|item| decimal(item).filter(|found| found.is_finite()))
         .collect::<Option<Vec<f64>>>()?;
     let [x, y, width, height] = *values.as_slice() else {
         return None;

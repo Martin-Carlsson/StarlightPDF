@@ -1,0 +1,12 @@
+# operation	arguments	expected: the effective version, major.minor
+# ISO 32000-2:2020, 7.5.2 (header), 7.7.2 (the catalog's Version applies when later than the header's)
+version_bytes	tests/corpus/page-count/one-page.pdf	2.0
+version_file	tests/corpus/page-count/one-page.pdf	2.0
+# 7.7.2: header 1.4, catalog Version /1.5
+version_bytes	tests/corpus/optimize/version-catalog.pdf	1.5
+version_file	tests/corpus/optimize/version-catalog.pdf	1.5
+# A save keeps the effective version
+version_bytes	tests/corpus/page-count/one-page.pdf	saved	2.0
+version_file	tests/corpus/page-count/one-page.pdf	saved	2.0
+version_bytes	tests/corpus/optimize/version-catalog.pdf	saved	1.5
+version_file	tests/corpus/optimize/version-catalog.pdf	saved	1.5

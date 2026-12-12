@@ -1,6 +1,6 @@
 // Installs the packed package into a temporary directory and serves it to headless Chrome.
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
@@ -108,9 +108,12 @@ export async function exec(
 /** npm's script `name` (`npm-cli.js` or `npx-cli.js`) shipped with this Node.js. */
 export function npm(name: string): string {
   const bin = dirname(process.execPath);
+  const launcher = join(bin, "npm");
   const found = [
     join(bin, "node_modules", "npm", "bin", name),
     join(bin, "..", "lib", "node_modules", "npm", "bin", name),
+    // Homebrew: a link to npm installed apart from Node.js.
+    ...(existsSync(launcher) ? [join(dirname(realpathSync(launcher)), name)] : []),
   ].find((path) => existsSync(path));
   if (found === undefined) {
     throw new Error(`no npm beside ${process.execPath}`);

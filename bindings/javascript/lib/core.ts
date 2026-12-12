@@ -3,6 +3,7 @@ import type {
   AddAnnotationOptions,
   AnnotationInfo,
   Boundary,
+  Capability,
   Deviation,
   DrawImageOptions,
   Encryption,
@@ -45,14 +46,16 @@ export interface Signatures {
     undefined,
   ];
   boundary: [{ kind: Boundary; page: number }, Rect];
-  capabilities: [undefined, string[]];
+  capabilities: [undefined, Capability[]];
   catalog: [number, ObjectId];
+  close: [number, undefined];
   create: [{ options: { readonly version?: readonly [number, number] }; policy: number | null }, number];
   deleteAnnotation: [number, undefined];
   drawImage: [{ image: number; mask: number | null; options: DrawImageOptions; page: number }, undefined];
   droppedWarnings: [number, number];
   encryption: [number, Encryption];
   free: [number, undefined];
+  hasChanges: [number, boolean];
   headerVersion: [Uint8Array, [number, number]];
   infoDictionary: [number, InfoDictionary];
   insertBlankPage: [{ document: number; options: InsertBlankPageOptions }, number];
@@ -64,6 +67,7 @@ export interface Signatures {
   open: [{ options: OpenOptions; policy: number | null; source: number }, number];
   page: [{ document: number; index: number }, number];
   pageCount: [number, number];
+  pageId: [number, ObjectId];
   policy: [ResourcePolicyOptions, number];
   render: [
     { options: RenderOptions; page: number; progress: Callback<[number, number]> | null; sink: number },
@@ -81,6 +85,7 @@ export interface Signatures {
   streamData: [{ decode: boolean; document: number; id: ObjectId; sink: number }, undefined];
   takeBytes: [number, Uint8Array];
   unsupported: [{ message: string; operation: string }, never];
+  version: [number, [number, number]];
   warnings: [number, number];
 }
 
@@ -159,6 +164,9 @@ const operations: { [K in Name]: (arg: Signatures[K][0]) => Signatures[K][1] } =
   catalog(document) {
     return get(documents, document).catalog();
   },
+  close(document) {
+    get(documents, document).close();
+  },
   create({ options, policy }) {
     const shared = policy === null ? undefined : get(policies, policy).share();
     return hold(documents, Document.create(shared, options));
@@ -181,6 +189,9 @@ const operations: { [K in Name]: (arg: Signatures[K][0]) => Signatures[K][1] } =
       kind.get(handle)?.free();
       kind.delete(handle);
     }
+  },
+  hasChanges(document) {
+    return get(documents, document).hasChanges();
   },
   headerVersion(bytes) {
     const [major = 0, minor = 0] = headerVersion(bytes);
@@ -205,10 +216,12 @@ const operations: { [K in Name]: (arg: Signatures[K][0]) => Signatures[K][1] } =
   },
   nextWarning(cursor) {
     const deviation = get(cursors, cursor).next();
-    return deviation && { ...deviation, offset: deviation.offset === null ? null : Number(deviation.offset) };
+    return deviation === undefined
+      ? null
+      : { ...deviation, offset: deviation.offset === null ? null : Number(deviation.offset) };
   },
   object({ document, id }) {
-    return get(documents, document).object(id.number, id.generation);
+    return get(documents, document).object(id);
   },
   open({ options, policy, source }) {
     const shared = policy === null ? undefined : get(policies, policy).share();
@@ -223,9 +236,11 @@ const operations: { [K in Name]: (arg: Signatures[K][0]) => Signatures[K][1] } =
   pageCount(document) {
     return get(documents, document).pageCount();
   },
-  policy({ decodedLimit, objectLimit, warningLimit }) {
-    const big = (limit: number | undefined): bigint | undefined => (limit === undefined ? undefined : BigInt(limit));
-    return hold(policies, ResourcePolicy.create(big(decodedLimit), big(objectLimit), warningLimit));
+  pageId(page) {
+    return get(pages, page).id();
+  },
+  policy(options) {
+    return hold(policies, ResourcePolicy.create(options));
   },
   render({ options, page, progress, sink }) {
     const [shown, into] = [get(pages, page), get(sinks, sink)];
@@ -255,13 +270,17 @@ const operations: { [K in Name]: (arg: Signatures[K][0]) => Signatures[K][1] } =
     return hold(parts, get(documents, document).split(options));
   },
   streamData({ decode, document, id, sink }) {
-    get(documents, document).streamData(get(sinks, sink), id.number, id.generation, decode);
+    get(documents, document).streamData(get(sinks, sink), id, decode);
   },
   takeBytes(sink) {
     return get(sinks, sink).takeBytes();
   },
   unsupported({ message, operation }) {
     throw unsupported(operation, message);
+  },
+  version(document) {
+    const [major = 0, minor = 0] = get(documents, document).version();
+    return [major, minor];
   },
   warnings(document) {
     return hold(cursors, get(documents, document).warnings());

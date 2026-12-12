@@ -1,0 +1,19 @@
+# operation	arguments	expected: the page's object number and generation
+# ISO 32000-2:2020, 7.7.3.2: the page tree's leaves in order; nested-tree.pdf holds pages 3, 5, 7, 8, 9 and 10
+page_id_bytes	tests/corpus/page-count/one-page.pdf	index=0	3 0
+page_id_file	tests/corpus/page-count/one-page.pdf	index=0	3 0
+page_id_bytes	tests/corpus/pages/nested-tree.pdf	index=0	3 0
+page_id_file	tests/corpus/pages/nested-tree.pdf	index=0	3 0
+page_id_bytes	tests/corpus/pages/nested-tree.pdf	index=1	5 0
+page_id_file	tests/corpus/pages/nested-tree.pdf	index=1	5 0
+page_id_bytes	tests/corpus/pages/nested-tree.pdf	index=2	7 0
+page_id_file	tests/corpus/pages/nested-tree.pdf	index=2	7 0
+page_id_bytes	tests/corpus/pages/nested-tree.pdf	index=3	8 0
+page_id_file	tests/corpus/pages/nested-tree.pdf	index=3	8 0
+page_id_bytes	tests/corpus/pages/nested-tree.pdf	index=4	9 0
+page_id_file	tests/corpus/pages/nested-tree.pdf	index=4	9 0
+page_id_bytes	tests/corpus/pages/nested-tree.pdf	index=5	10 0
+page_id_file	tests/corpus/pages/nested-tree.pdf	index=5	10 0
+# 7.7.3.2: past the last page
+page_id_bytes	tests/corpus/pages/nested-tree.pdf	index=6	InvalidArgument
+page_id_file	tests/corpus/pages/nested-tree.pdf	index=6	InvalidArgument
