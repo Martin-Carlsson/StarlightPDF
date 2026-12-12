@@ -3,6 +3,9 @@
 
 extern crate alloc;
 
+#[path = "support/pdf.rs"]
+pub mod pdf;
+
 use alloc::sync::Arc;
 use core::error::Error;
 use core::ops::Range;
@@ -121,29 +124,16 @@ impl Counted {
 
     /// A file of numbered `objects`, from 1, watching objects `watched` (ISO 32000-2:2020, 7.5).
     fn new(objects: &[String], watched: Range<usize>) -> Self {
-        let mut bytes = b"%PDF-2.0\n".to_vec();
-        let mut offsets = Vec::new();
-        let mut range = 0..0;
-        for (number, text) in (1..).zip(objects) {
-            if number == watched.start {
-                range.start = bytes.len();
-            }
-            offsets.push(bytes.len());
-            bytes.extend(format!("{number} 0 obj\n{text}\nendobj\n").into_bytes());
-            if number.saturating_add(1) == watched.end {
-                range.end = bytes.len();
-            }
-        }
-        let table = bytes.len();
-        let size = objects.len().saturating_add(1);
-        bytes.extend(format!("xref\n0 {size}\n0000000000 65535 f\r\n").into_bytes());
-        for offset in offsets {
-            bytes.extend(format!("{offset:010} 00000 n\r\n").into_bytes());
-        }
-        bytes.extend(
-            format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{table}\n%%EOF\n")
-                .into_bytes(),
-        );
+        let (bytes, offsets) = pdf::laid("2.0", "\r\n", objects);
+        // Object n spans offsets n - 1 to n.
+        let at = |number: usize| {
+            number
+                .checked_sub(1)
+                .and_then(|index| offsets.get(index))
+                .copied()
+                .unwrap_or_default()
+        };
+        let range = at(watched.start)..at(watched.end);
         Self {
             bytes,
             served: AtomicUsize::new(0),

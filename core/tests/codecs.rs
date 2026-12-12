@@ -5,6 +5,8 @@ extern crate alloc;
 
 #[path = "conformance/decode.rs"]
 mod decode;
+#[path = "support/pdf.rs"]
+pub mod pdf;
 
 use alloc::sync::Arc;
 use core::error::Error;
@@ -103,21 +105,7 @@ fn filled_page(entries: &str, data: &[u8]) -> Vec<u8> {
         format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
         [image.as_bytes(), data, b"\nendstream"].concat(),
     ];
-    let mut file = b"%PDF-2.0\n".to_vec();
-    let mut offsets = Vec::new();
-    for (number, body) in (1_u8..).zip(&objects) {
-        offsets.push(file.len());
-        file.extend(format!("{number} 0 obj\n").bytes());
-        file.extend(body);
-        file.extend(b"\nendobj\n");
-    }
-    let xref = file.len();
-    file.extend(b"xref\n0 6\n0000000000 65535 f \n");
-    for offset in offsets {
-        file.extend(format!("{offset:010} 00000 n \n").bytes());
-    }
-    file.extend(format!("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").bytes());
-    file
+    pdf::file("2.0", " \n", &objects)
 }
 
 /// The first page of `file`, rendered to PNG at 72 dpi.

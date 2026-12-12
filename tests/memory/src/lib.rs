@@ -1,4 +1,7 @@
-//! Counts each thread's heap allocations, for tests of the memory rule.
+//! Counts each thread's heap allocations, for tests of the memory rule, and builds their inputs.
+
+#[path = "../../../core/tests/support/pdf.rs"]
+pub mod pdf;
 
 use core::alloc::{GlobalAlloc, Layout};
 use core::cell::Cell;
