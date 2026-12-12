@@ -21,7 +21,7 @@ use crate::render::geometry::{Area, Matrix};
 use crate::render::interpret::annotations::placement;
 use crate::render::interpret::content::{self, Joined, Operations, Track};
 use crate::render::interpret::state::{Fill, Patterned, Selected, State};
-use crate::render::interpret::{Caches, Run, inline, name_operand, state, takes};
+use crate::render::interpret::{self, Caches, Run, inline, name_operand, state, takes};
 use crate::render::job::{self, Job, Pace, WORK_STEP, allowed, work_limit};
 use crate::render::lent;
 use crate::render::optimize::{counted, doubtful};
@@ -1103,23 +1103,17 @@ where
     let job = run.job;
     job.spend(job::NESTING_WORK)?;
     let opened = data::open(job, &mut run.caches.streams, stream)?;
-    let (saved, scope) = (Box::new(run.state.clone()), Rc::clone(&run.scope));
-    let locked = run.locked_color;
-    run.state.matrix = matrix;
-    if !matches!(*resources.value(), Object::Null) && !resources.same(&run.scope.resources) {
-        run.scope = Rc::new(Scope::new(resources));
-    }
-    let cost = via.cost();
-    run.depth = run.depth.saturating_add(cost);
-    run.active.push((id, "8.10.1"));
-    let result = visit.begin(run).and_then(|()| {
-        let mut frame = Frame::new(run, matches!(via, Via::Glyph), id.number);
-        walk(run, visit, opened, (&mut frame, None))
-    });
-    let _ended: Option<(ObjectId, &str)> = run.active.pop();
-    run.depth = run.depth.saturating_sub(cost);
-    (run.state, run.scope, run.locked_color) = (*saved, scope, locked);
-    result
+    let given = Some(&resources).filter(|found| !matches!(*found.value(), Object::Null));
+    interpret::enter(
+        run,
+        (matrix, given),
+        (Some((id, "8.10.1")), via.cost()),
+        |inside| {
+            visit.begin(inside)?;
+            let mut frame = Frame::new(inside, matches!(via, Via::Glyph), id.number);
+            walk(inside, visit, opened, (&mut frame, None))
+        },
+    )
 }
 
 /// A job of `objects` and `overlay` that paints nothing, paced by `pace`.

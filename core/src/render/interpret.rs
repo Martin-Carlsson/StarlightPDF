@@ -232,6 +232,39 @@ fn clipped(run: &Run<'_, '_>, bounds: [Fixed; 4]) -> Result<Clip, PdfError> {
     run.state.clip.cut(job, area, cover)
 }
 
+/// Runs `body` within content `cost` deeper, under `matrix`, with `resources` where given and other
+/// than the caller's, `active` among the streams being run; then gives the caller back its state,
+/// resources, hidden levels and colour lock (8.10.1).
+pub(crate) fn enter<'run, 'doc, T, F>(
+    run: &mut Run<'run, 'doc>,
+    (matrix, resources): (Matrix, Option<&Resolved>),
+    (active, cost): (Option<(ObjectId, &'static str)>, u8),
+    body: F,
+) -> Result<T, PdfError>
+where
+    F: FnOnce(&mut Run<'run, 'doc>) -> Result<T, PdfError>,
+{
+    let saved = Box::new(run.state.clone());
+    let (hidden, locked, scope) = (run.hidden, run.locked_color, Rc::clone(&run.scope));
+    run.state.matrix = matrix;
+    // The same resources keep their scope, so that what it read is not read and held again.
+    if let Some(given) = resources
+        && !given.same(&run.scope.resources)
+    {
+        run.scope = Rc::new(Scope::new(given.clone()));
+    }
+    run.depth = run.depth.saturating_add(cost);
+    run.active.extend(active);
+    let result = body(run);
+    if active.is_some() {
+        let _ended: Option<(ObjectId, &str)> = run.active.pop();
+    }
+    run.depth = run.depth.saturating_sub(cost);
+    (run.hidden, run.locked_color, run.scope) = (hidden, locked, scope);
+    run.state = *saved;
+    result
+}
+
 /// Runs one stream's operations, passing over those malformed (7.8.2).
 fn execute(run: &mut Run<'_, '_>, data: Box<dyn Pull + '_>) -> Result<(), PdfError> {
     let job = run.job;
@@ -301,43 +334,24 @@ pub(crate) fn nested(run: &mut Run<'_, '_>, content: &Content) -> Result<(), Pdf
         .as_ref()
         .map_or(u64::MAX, |parent| parent.serial);
     let at = run.caches.at;
-    let saved = Box::new(run.state.clone());
-    let (hidden, locked, scope) = (run.hidden, run.locked_color, Rc::clone(&run.scope));
-    run.state.matrix = matrix;
-    run.locked_color |= content.locked_color;
-    // The same resources keep their scope, so that what it read is not read and held again.
-    if let Some(resources) = content.resources.as_ref()
-        && !resources.same(&run.scope.resources)
-    {
-        run.scope = Rc::new(Scope::new(resources.clone()));
-    }
-    run.depth = run.depth.saturating_add(1);
-    run.active.extend(id.map(|found| (found, content.clause)));
-    let clip = content
-        .bounds
-        .map(|bounds| clipped(run, bounds))
-        .transpose();
-    let result = clip.and_then(|found| {
-        if let Some(inner) = found {
-            run.state.clip = inner;
+    let placed = (matrix, content.resources.as_ref());
+    let active = id.map(|found| (found, content.clause));
+    let result = enter(run, placed, (active, 1), |inside| {
+        inside.locked_color |= content.locked_color;
+        if let Some(bounds) = content.bounds {
+            inside.state.clip = clipped(inside, bounds)?;
         }
-        retint(run)?;
+        retint(inside)?;
         let serial = content.serial.unwrap_or_else(|| match id {
-            Some(object) => run
+            Some(object) => inside
                 .caches
                 .serial((caller, at, object.number, object.generation)),
-            None => run.caches.number(),
+            None => inside.caches.number(),
         });
-        run.state.begin(run.active.len(), serial);
-        execute(run, opened)
+        inside.state.begin(inside.active.len(), serial);
+        execute(inside, opened)
     });
-    if id.is_some() {
-        let _ended: Option<(ObjectId, &str)> = run.active.pop();
-    }
-    run.depth = run.depth.saturating_sub(1);
     run.caches.at = at;
-    (run.hidden, run.locked_color, run.scope) = (hidden, locked, scope);
-    run.state = *saved;
     result
 }
 

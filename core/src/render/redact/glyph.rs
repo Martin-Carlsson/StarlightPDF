@@ -1,15 +1,14 @@
 //! Glyphs a mark meets: their boxes, and the text that shows the rest where they were
 //! (ISO 32000-2:2020, 9.2.4, 9.4.3, 9.4.4, 9.6.4).
 
-use alloc::rc::Rc;
 use core::mem;
 
 use crate::objects::ObjectId;
 use crate::overlay::Object;
-use crate::render::data::{self, Scope};
+use crate::render::data;
 use crate::render::fixed::Fixed;
 use crate::render::geometry::{Matrix, Point};
-use crate::render::interpret::Run;
+use crate::render::interpret::{self, Run};
 use crate::render::job;
 use crate::render::redact::cut;
 use crate::render::redact::marks::{self, Mark, Marks};
@@ -149,22 +148,16 @@ fn procedure(
         return Ok(Ink::default());
     }
     let opened = data::open(job, &mut run.caches.streams, &found)?;
-    let (saved, scope) = (Box::new(run.state.clone()), Rc::clone(&run.scope));
-    run.state.matrix = Matrix::identity();
-    if let Some(resources) = procedures.resources()
-        && !resources.same(&run.scope.resources)
-    {
-        run.scope = Rc::new(Scope::new(resources.clone()));
-    }
-    // Counted by its stack: see job::NESTING.
-    run.depth = run.depth.saturating_add(2);
-    run.active.push((id, "9.6.4"));
     let outer = mem::replace(&mut cx.place, place);
-    let result = walk::stream(run, cx, opened, Mode::Measure, (false, None));
+    // Counted by its stack: see job::NESTING.
+    let entered = (Some((id, "9.6.4")), 2);
+    let result = interpret::enter(
+        run,
+        (Matrix::identity(), procedures.resources()),
+        entered,
+        |inside| walk::stream(inside, cx, opened, Mode::Measure, (false, None)),
+    );
     cx.place = outer;
-    let _ended: Option<(ObjectId, &str)> = run.active.pop();
-    run.depth = run.depth.saturating_sub(2);
-    (run.state, run.scope) = (*saved, scope);
     let ink = match result {
         Ok(walked) => walked.ink,
         Err(error) if error.code() == ErrorCode::Malformed => {

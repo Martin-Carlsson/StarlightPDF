@@ -16,7 +16,7 @@ use crate::render::fixed::Fixed;
 use crate::render::geometry::{Matrix, Point};
 use crate::render::interpret::state::State;
 use crate::render::interpret::{
-    Run, Taken, content, inline, name_operand, numbers, paint, state, taken,
+    self, Run, Taken, content, inline, name_operand, numbers, paint, state, taken,
 };
 use crate::render::job;
 use crate::render::redact::cut::{self, Outline};
@@ -445,31 +445,31 @@ fn form(
         other => other?,
     };
     let opened = data::open(job, &mut run.caches.streams, found)?;
-    let (saved, scope) = (Box::new(run.state.clone()), Rc::clone(&run.scope));
-    run.state.matrix = matrix.then(&run.state.matrix);
+    let placed = matrix.then(&run.state.matrix);
     // It clips to its box (8.10.2).
     let boxed = bounds
-        .filter(|_| cut::upright(&run.state.matrix))
-        .map(|[one, two, three, four]| run.state.matrix.extent([one, two, three, four]));
+        .filter(|_| cut::upright(&placed))
+        .map(|[one, two, three, four]| placed.extent([one, two, three, four]));
     let held = clipped(frame.held, boxed.unwrap_or_default());
-    let place = cx.place;
-    if !matches!(*resources.value(), Object::Null) && !resources.same(&run.scope.resources) {
-        cx.place = shared::own_place(&resources, id);
-        run.scope = Rc::new(Scope::new(resources));
-    }
-    let inner = Rc::clone(&run.scope);
-    let shared = Rc::ptr_eq(&inner, &scope);
-    run.depth = run.depth.saturating_add(1);
-    run.active.extend(id.map(|reached| (reached, "8.10.1")));
+    let (place, scope) = (cx.place, Rc::clone(&run.scope));
     let parents = mem::replace(&mut cx.parents, own_parents);
-    let result = stream(run, cx, opened, frame.mode, (frame.kept(), Some(held)));
+    let given = Some(&resources).filter(|listed| !matches!(*listed.value(), Object::Null));
+    let result = interpret::enter(
+        run,
+        (placed, given),
+        (id.map(|reached| (reached, "8.10.1")), 1),
+        |inside| {
+            let inner = Rc::clone(&inside.scope);
+            if !Rc::ptr_eq(&inner, &scope) {
+                cx.place = shared::own_place(&resources, id);
+            }
+            let within = (frame.kept(), Some(held));
+            stream(inside, cx, opened, frame.mode, within).map(|walked| (walked, inner))
+        },
+    );
     (cx.parents, cx.place) = (parents, place);
-    if id.is_some() {
-        let _ended: Option<(ObjectId, &str)> = run.active.pop();
-    }
-    run.depth = run.depth.saturating_sub(1);
-    (run.state, run.scope) = (*saved, scope);
-    let walked = result?;
+    let (walked, inner) = result?;
+    let shared = Rc::ptr_eq(&inner, &scope);
     frame.found.struck.extend_from_slice(&walked.struck);
     frame.found.elements.extend_from_slice(&walked.elements);
     frame.found.lists.extend(walked.lists.iter().cloned());
