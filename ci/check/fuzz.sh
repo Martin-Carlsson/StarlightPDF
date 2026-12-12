@@ -11,3 +11,4 @@ sh ci/fuzz.sh fuzz
 sh ci/lints.sh
 cargo fmt --check -p starlightpdf-fuzz
 cargo clippy --all-targets --locked -p starlightpdf-fuzz
+RUSTDOCFLAGS='-D warnings' cargo doc --no-deps --locked --document-private-items -p starlightpdf-fuzz

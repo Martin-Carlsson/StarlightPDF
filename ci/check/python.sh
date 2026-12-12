@@ -8,7 +8,9 @@ PY=$(python_311)
 sh ci/lints.sh
 cargo fmt --check -p starlightpdf-python
 cargo clippy --all-targets --locked -p starlightpdf-python
+# The public view flags links to private items; the private one checks their docs.
 RUSTDOCFLAGS='-D warnings' cargo doc --no-deps --locked -p starlightpdf-python
+RUSTDOCFLAGS='-D warnings' cargo doc --no-deps --locked --document-private-items -p starlightpdf-python
 tmp=$(mktemp -d)
 trap 'rm -rf "${tmp}"' EXIT
 "${PY}" -m venv "${tmp}/venv"

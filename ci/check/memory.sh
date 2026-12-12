@@ -13,4 +13,6 @@ for file in tests/memory/tests/*.rs; do
 done
 cargo test --locked -p starlightpdf-memory "$@"
 cargo test --locked -p starlightpdf-memory --doc
+# The public view flags links to private items; the private one checks their docs.
 RUSTDOCFLAGS='-D warnings' cargo doc --no-deps --locked -p starlightpdf-memory
+RUSTDOCFLAGS='-D warnings' cargo doc --no-deps --locked --document-private-items -p starlightpdf-memory

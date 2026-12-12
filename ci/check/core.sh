@@ -11,4 +11,6 @@ cargo test --locked -p starlightpdf
 cargo test --locked -p starlightpdf --test render -- --list | grep -qx 'render_writes_baseline_jpeg: test'
 cargo clippy --all-targets --locked --no-default-features -p starlightpdf
 cargo test --locked --no-default-features -p starlightpdf
+# The public view flags links to private items; the private one checks their docs.
 RUSTDOCFLAGS='-D warnings' cargo doc --no-deps --locked -p starlightpdf
+RUSTDOCFLAGS='-D warnings' cargo doc --no-deps --locked --document-private-items -p starlightpdf

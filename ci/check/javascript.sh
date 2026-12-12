@@ -8,7 +8,9 @@ npx --offline -y prettier@3.10.1 --check bindings/javascript
 cargo fmt --check -p starlightpdf-javascript
 cargo clippy --all-targets --locked --target wasm32-unknown-unknown -p starlightpdf-javascript
 cargo clippy --all-targets --locked --no-default-features --target wasm32-unknown-unknown -p starlightpdf-javascript
+# The public view flags links to private items; the private one checks their docs.
 RUSTDOCFLAGS='-D warnings' cargo doc --no-deps --locked --target wasm32-unknown-unknown -p starlightpdf-javascript
+RUSTDOCFLAGS='-D warnings' cargo doc --no-deps --locked --document-private-items --target wasm32-unknown-unknown -p starlightpdf-javascript
 sh ci/javascript-package.sh
 npx --offline -y -p typescript@7.0.2 tsc -p bindings/javascript/tests
 # Every test file but the conformance suites, which areas of their own run.

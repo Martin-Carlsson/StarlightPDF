@@ -356,7 +356,7 @@ pub(crate) fn filters(
 }
 
 /// Writes `data`, of a stream held in memory whose dictionary is `entries`, to `sink`, decoded
-/// when `decode` by its filters resolved through `overlay`; the source's stream as [`write`]
+/// when `decode` by its filters resolved through `overlay`; the source's stream as [`write()`]
 /// writes it (ISO 32000-2:2020, 7.3.8, 7.4).
 pub(crate) fn held(
     store: Objects<'_>,
@@ -690,7 +690,7 @@ pub(crate) fn write(
     write_unnumbered(store, id, decode, sink).map_err(|error| error.in_object(id.number))
 }
 
-/// [`write`], its errors without the object number.
+/// [`write()`], its errors without the object number.
 fn write_unnumbered(
     store: Objects<'_>,
     id: ObjectId,
