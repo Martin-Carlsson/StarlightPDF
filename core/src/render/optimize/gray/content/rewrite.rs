@@ -24,7 +24,7 @@ use crate::render::interpret::{self, Run, name_operand, paint, takes};
 use crate::render::job::{self, Job};
 use crate::render::optimize::counted;
 use crate::render::optimize::gray::content::{
-    COLOURING, Colours, Context, ENDED, Fate, Glyphs, Recall, Renaming, SHOWN, Saved,
+    Colours, Context, ENDED, Fate, Glyphs, Recall, Renaming, SHOWN, Saved,
 };
 use crate::render::optimize::gray::picture::{self, Inline};
 use crate::render::optimize::gray::{chain_end, decimal, grey, readable, run_with};
@@ -34,6 +34,11 @@ use crate::store::Objects;
 use crate::stream::{self, as_stored, staged};
 use crate::syntax::{is_regular, is_white_space, write_name};
 use crate::writer::{Body, CHUNK, Make, Rewrite, external, since, size};
+
+/// The colour operators (8.6.8).
+const COLOURING: [&[u8]; 12] = [
+    b"cs", b"CS", b"g", b"G", b"k", b"K", b"rg", b"RG", b"sc", b"SC", b"scn", b"SCN",
+];
 
 /// The bytes read and not let go past which the oldest are, given or not: an operation of
 /// [`LONGEST`] bytes and what the reader reads ahead of it.
