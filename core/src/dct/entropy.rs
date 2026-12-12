@@ -3,7 +3,8 @@
 
 use alloc::rc::Rc;
 
-use super::{Component, Input, ZIGZAG, coefficients};
+use super::markers::Input;
+use super::{Component, ZIGZAG, coefficients};
 use crate::PdfError;
 
 /// Bits that index the table of short codes.
