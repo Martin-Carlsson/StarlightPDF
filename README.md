@@ -210,6 +210,10 @@ StarlightPDF is just getting started, and contributions are welcome. Open an iss
 
 Before pushing, run `sh ci/setup.sh` once, then `sh ci/check.sh <area>` for each area CI runs. To run one conformance case from `tests/conformance/`, set `STARLIGHTPDF_CASE=<file>.tsv:<line>`.
 
+## Releasing
+
+To promote a nightly, first merge a pull request that sets `version` in `Cargo.toml`'s `[workspace.package]` to the new `X.Y.Z` and wait for that night's `nightly-YYYY-MM-DD` tag. Then, under Actions, run *Promote a nightly to a release* on `main` with that tag and version. It checks that the tag is on `main`, that CI passed on its commit and that the version is that commit's and above every release; builds the wheels and the npm package; then tags the commit `vX.Y.Z` and publishes a GitHub release with them. It publishes nothing to PyPI or npm.
+
 ## Legal
 
 ### License
@@ -268,6 +272,8 @@ Danish law. Copenhagen City Court.
 | wasm-bindgen-cli | [MIT](https://github.com/wasm-bindgen/wasm-bindgen/blob/HEAD/LICENSE-MIT) OR [Apache-2.0](https://github.com/wasm-bindgen/wasm-bindgen/blob/HEAD/LICENSE-APACHE) | [Repository](https://github.com/wasm-bindgen/wasm-bindgen), [crates.io](https://crates.io/crates/wasm-bindgen-cli/0.2.130), [Homepage](https://wasm-bindgen.github.io/wasm-bindgen/) | CI tool; writes the JavaScript glue. |
 | actionlint | [MIT](https://github.com/rhysd/actionlint/blob/HEAD/LICENSE.txt) | [Repository](https://github.com/rhysd/actionlint), [pkg.go.dev](https://pkg.go.dev/github.com/rhysd/actionlint), [Homepage](https://rhysd.github.io/actionlint/) | CI tool; lints workflows. The standard tool, and large to write here. |
 | shellcheck | [GPL-3.0](https://github.com/koalaman/shellcheck/blob/HEAD/LICENSE) | [Repository](https://github.com/koalaman/shellcheck), [Homepage](https://www.shellcheck.net) | CI tool; lints the shell scripts and workflow run: scripts. The standard tool. Checks only run it; never shipped. |
+| actions/upload-artifact | [MIT](https://github.com/actions/upload-artifact/blob/HEAD/LICENSE) | [Repository](https://github.com/actions/upload-artifact) | CI tool; hands the release's files to its last job. The standard tool. |
+| actions/download-artifact | [MIT](https://github.com/actions/download-artifact/blob/HEAD/LICENSE) | [Repository](https://github.com/actions/download-artifact) | CI tool; collects the release's files. The standard tool. |
 | prettier | [MIT](https://github.com/prettier/prettier/blob/HEAD/LICENSE) | [Repository](https://github.com/prettier/prettier), [npm](https://www.npmjs.com/package/prettier), [Homepage](https://prettier.io) | CI tool; formats the mods and the JavaScript binding. The standard tool. |
 | ruff | [MIT](https://github.com/astral-sh/ruff/blob/HEAD/LICENSE) | [Repository](https://github.com/astral-sh/ruff), [PyPI](https://pypi.org/project/ruff/), [Homepage](https://docs.astral.sh/ruff) | CI tool; lints and formats the Python. The standard tool, and large to write here. |
 | mypy | [MIT](https://github.com/python/mypy/blob/HEAD/LICENSE) | [Repository](https://github.com/python/mypy), [PyPI](https://pypi.org/project/mypy/), [Homepage](https://www.mypy-lang.org) | CI tool; type-checks the Python binding's stub and tests. The standard tool, and large to write here. Needs ast-serialize (MIT), librt (MIT), mypy-extensions (MIT), typing_extensions (PSF-2.0) and pathspec (MPL-2.0), the last two allowed as checks only run them; never shipped. |

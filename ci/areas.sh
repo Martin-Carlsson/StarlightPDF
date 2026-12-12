@@ -70,6 +70,7 @@ while IFS= read -r path || [ -n "${path}" ]; do
       ;;
     ci/javascript-package.sh) select_areas javascript javascript-main-thread javascript-node javascript-worker ;;
     ci/workflows.sh) select_areas ci-workflows workflows ;;
+    ci/release.py | .github/workflows/release.yml) select_areas ci-release ;;
     ci/mypy.sh) select_areas corpus python ;;
     ci/shellcheck.sh) select_areas shell workflows ;;
     ci/fuzz.sh)
