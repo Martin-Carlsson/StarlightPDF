@@ -11,6 +11,7 @@ mod plan;
 mod scope;
 mod shade;
 mod spaces;
+mod stored;
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::{Rc, Weak};
