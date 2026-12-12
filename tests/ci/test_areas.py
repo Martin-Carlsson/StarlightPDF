@@ -186,13 +186,14 @@ class AreasTest(unittest.TestCase):
             "tests/ci/test_removed.py": {"ci-areas", "licenses", "ruff"},
             "REUSE.toml": {"ci-licenses", "licenses"},
             "ci/fuzz-areas.txt": {*FUZZ, "ci-areas", "licenses"},
-            "ci/mypy.sh": {"corpus", "licenses", "python", "shell"},
+            "ci/mypy.sh": {"corpus", "licenses", "python", "ruff", "shell"},
             "tests/corpus-generators/generate.py": {"corpus", "licenses", "ruff"},
             "bindings/python/requirements-dev.txt": {
                 "corpus",
                 "dependencies",
                 "licenses",
                 "python",
+                "ruff",
             },
             "core/tests/open.rs": {"core", "licenses"},
             "core/tests/conformance/inflate.rs": {
@@ -317,11 +318,11 @@ class AreasTest(unittest.TestCase):
             ".gitignore",
         ):
             with self.subTest(path=path):
-                self.assertEqual({"licenses"}, areas(path))
+                self.assertSetEqual({"licenses"}, areas(path))
 
     def test_licenses_alone(self) -> None:
         """Prose selects only licenses."""
-        self.assertEqual({"licenses"}, areas("GLOSSARY.md"))
+        self.assertSetEqual({"licenses"}, areas("GLOSSARY.md"))
 
     def test_binding_without_core(self) -> None:
         """A binding alone skips core, fuzz and the other binding."""
@@ -330,14 +331,14 @@ class AreasTest(unittest.TestCase):
             with self.subTest(binding=binding):
                 skipped = every - own
                 path = f"bindings/{binding}/src/lib.rs"
-                self.assertEqual(set(), skipped & areas(path))
+                self.assertSetEqual(set(), skipped & areas(path))
 
     def test_systems(self) -> None:
         """Each area runs on its systems; one naming none fails to list."""
         listed = systems()
-        self.assertEqual(["linux", "macos", "windows"], listed["core"])
-        self.assertEqual(["linux"], listed["fuzz-save"])
-        self.assertEqual(["linux"], listed["ci-areas"])
+        self.assertEqual("linux macos windows", " ".join(listed["core"]))
+        self.assertEqual("linux", " ".join(listed["fuzz-save"]))
+        self.assertEqual("linux", " ".join(listed["ci-areas"]))
         broken = {"no line": "", "unknown system": "# os: linux beos\n"}
         for case, line in broken.items():
             with self.subTest(case), tempfile.TemporaryDirectory() as tmp:
@@ -356,7 +357,7 @@ class AreasTest(unittest.TestCase):
 
     def test_no_paths(self) -> None:
         """No paths select nothing."""
-        self.assertEqual(set(), areas())
+        self.assertSetEqual(set(), areas())
 
 
 if __name__ == "__main__":

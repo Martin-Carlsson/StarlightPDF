@@ -81,14 +81,22 @@ def pinned(source: str, files: list[pathlib.Path]) -> list[bytes]:
     return contents
 
 
+def groups(pattern: bytes, data: bytes) -> list[bytes]:
+    """Return what `pattern`'s one group matches in `data`, in order."""
+    found: list[bytes] = re.findall(pattern, data)
+    return found
+
+
 def face(cpp: bytes) -> bytes:
     """Return the font bytes of a chromefontdata .cpp file."""
     array = rb"std::array<uint8_t, (\d+)> \w+ = \{\{(.*?)\}\};"
     match = re.search(array, cpp, re.DOTALL)
     if match is None:
         sys.exit("no font array")
-    font = bytes(int(b, 16) for b in re.findall(rb"0x([0-9a-fA-F]+)", match[2]))
-    if len(font) != int(match[1]) or not font.startswith(b"\x01\x00\x04"):
+    body: bytes = match[2]
+    length: bytes = match[1]
+    font = bytes(int(b, 16) for b in groups(rb"0x([0-9a-fA-F]+)", body))
+    if len(font) != int(length) or not font.startswith(b"\x01\x00\x04"):
         sys.exit("not a bare CFF font of the declared length")
     return font
 
@@ -104,7 +112,9 @@ def widths(afms: list[bytes], notices: list[str]) -> str:
         for line in lines:
             metric = re.fullmatch(r"C (-?\d+) ; WX (\d+) ; N (\S+) ; .*", line)
             if metric:
-                code, width, glyph = metric.groups()
+                code: str = metric[1]
+                width: str = metric[2]
+                glyph: str = metric[3]
                 keep = name in CODED and code != "-1"
                 out.append(f"{glyph} {width}" + (f" {code}" if keep else ""))
     return "\n".join(out) + "\n"
@@ -130,7 +140,7 @@ def main() -> None:
         "afm", [afm / f"{n}.afm" for n in AFMS] + [afm / "MustRead.html"]
     )
     for name, program in zip(CMAPS, programs, strict=True):
-        for used in re.findall(rb"/(\S+)\s+usecmap", program):
+        for used in groups(rb"/(\S+)\s+usecmap", program):
             if used.decode() not in CMAPS:
                 sys.exit(f"{name} uses {used.decode()}, not bundled")
     paragraph = re.search(rb"This file and the 14 .*?AFM files\.", readme)
@@ -145,14 +155,13 @@ def main() -> None:
         (DATA / f"fonts/{name}.cff").write_bytes(face(cpp))
     for name, program in zip(CMAPS, programs, strict=True):
         (DATA / f"cmaps/{name}").write_bytes(zlib.compress(program, 9))
-    notices = list(
-        dict.fromkeys(
-            line.removeprefix("Notice ")
-            for a in afms
-            for line in a.decode("ascii").splitlines()
-            if line.startswith("Notice ")
-        )
+    unique: dict[str, None] = dict.fromkeys(
+        line.removeprefix("Notice ")
+        for a in afms
+        for line in a.decode("ascii").splitlines()
+        if line.startswith("Notice ")
     )
+    notices = list(unique)
     (DATA / "widths.txt").write_text(
         widths(afms, notices), encoding="ascii", newline="\n"
     )

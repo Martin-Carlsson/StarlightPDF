@@ -42,7 +42,7 @@ while IFS= read -r path || [ -n "${path}" ]; do
     *) ;;
   esac
   case ${path} in
-    *.py | *.pyi | ci/licenses.sh | ruff.toml) select_areas ruff ;;
+    *.py | *.pyi | ci/licenses.sh | ci/mypy.sh | bindings/python/requirements-dev.txt | ruff.toml) select_areas ruff ;;
     *) ;;
   esac
   case ${path} in

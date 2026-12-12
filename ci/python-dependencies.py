@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
+from typing import cast
 
 REQUIREMENTS = pathlib.Path("bindings/python/requirements-dev.txt")
 EXCEPTIONS = {"typing-extensions": "PSF-2.0", "pathspec": "MPL-2.0"}
@@ -56,11 +57,14 @@ def lookup(package: tuple[str, str]) -> str | None:
         text=True,
         check=False,
     )
+    value: object
     try:
-        info = json.loads(done.stdout)["info"]
+        data: dict[str, object] = json.loads(done.stdout)
+        info = cast("dict[str, object]", data["info"])
         value = info.get("license_expression")
         if not value:
-            named = [c for c in info["classifiers"] if c.startswith("License ::")]
+            classifiers = cast("list[str]", info["classifiers"])
+            named = [c for c in classifiers if c.startswith("License ::")]
             value = CLASSIFIERS.get(named[0]) if len(named) == 1 else None
     except (ValueError, KeyError, TypeError, AttributeError):
         value = None
@@ -72,7 +76,7 @@ def lookup(package: tuple[str, str]) -> str | None:
 
 def accepted(expression: str, allow: set[str]) -> bool:
     """Return whether SPDX `expression` can be met with the licenses in `allow`."""
-    tokens = TOKEN.findall(expression)
+    tokens: list[str] = TOKEN.findall(expression)
     at = 0
 
     def atom() -> bool:
@@ -129,21 +133,24 @@ def documented(name: str, found: str, rows: list[str]) -> bool:
 
 def main() -> int:
     """Run the checks and return the exit status."""
-    allow = set(
-        tomllib.loads(pathlib.Path("deny.toml").read_text())["licenses"]["allow"]
+    deny: dict[str, dict[str, list[str]]] = tomllib.loads(
+        pathlib.Path("deny.toml").read_text()
     )
+    allow = set(deny["licenses"]["allow"])
     wanted = requirements()
     if not wanted:
         errors.append(f"{REQUIREMENTS}: no packages")
     if sys.argv[1:] == ["fetch"]:
         with ThreadPoolExecutor(max_workers=8) as pool:
-            found = dict(
+            looked_up = dict(
                 zip(map("==".join, wanted), pool.map(lookup, wanted), strict=True)
             )
         FETCHED.parent.mkdir(exist_ok=True)
-        FETCHED.write_text(json.dumps(found))
+        FETCHED.write_text(json.dumps(looked_up))
         return 0
-    fetched = json.loads(FETCHED.read_text()) if FETCHED.exists() else {}
+    fetched: dict[str, str | None] = json.loads(
+        FETCHED.read_text() if FETCHED.exists() else "{}"
+    )
     rows = [
         line
         for line in pathlib.Path("README.md").read_text().splitlines()

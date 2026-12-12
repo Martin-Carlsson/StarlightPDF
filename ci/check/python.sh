@@ -26,4 +26,4 @@ fi
 (cd "${tmp}" && "${venv}" -m mypy.stubtest --strict-type-check-only starlightpdf)
 # The stub as a source so its own errors show.
 sh ci/mypy.sh "${venv}" --cache-dir "${tmp}/mypy" --warn-incomplete-stub bindings/python/tests \
-  bindings/python/starlightpdf/__init__.pyi
+  bindings/python/starlightpdf/__init__.pyi bindings/python/build_backend.py

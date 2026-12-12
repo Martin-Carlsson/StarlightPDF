@@ -47,7 +47,7 @@ def disallowed(root: pathlib.Path) -> None:
     )
 
 
-CASES = {
+CASES: dict[str, Callable[[pathlib.Path], object]] = {
     "license id outside the allow list": disallowed,
     "scoped license id elsewhere": lambda r: append(
         r / "REUSE.toml", ANNOTATION.replace('"Apache-2.0"', '"APAFML"')

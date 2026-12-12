@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import unittest
 from collections.abc import Callable
+from functools import partial
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 ENV = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
@@ -95,8 +96,10 @@ def run(change: Callable[[pathlib.Path], object] | None = None) -> tuple[int, st
         (base / "bin/curl").write_text(STUB)
         (base / "bin/curl").chmod(0o755)
         for name, lic in LICENSES.items():
-            reply = json.dumps({"license": lic})
-            (base / "bin/registry" / name.replace("/", "_")).write_text(reply)
+            reply: dict[str, str] = {"license": lic}
+            (base / "bin/registry" / name.replace("/", "_")).write_text(
+                json.dumps(reply)
+            )
         if change:
             change(root)
         path = f"{base / 'bin'}{os.pathsep}{ENV['PATH']}"
@@ -131,8 +134,10 @@ def edit(path: str, old: str, new: str) -> Callable[[pathlib.Path], None]:
 
 def serve(root: pathlib.Path, name: str, lic: str) -> None:
     """Make the `curl` stub answer with license `lic` for `name`."""
-    reply = json.dumps({"license": lic})
-    (root.parent / "bin/registry" / name.replace("/", "_")).write_text(reply)
+    reply: dict[str, str] = {"license": lic}
+    (root.parent / "bin/registry" / name.replace("/", "_")).write_text(
+        json.dumps(reply)
+    )
 
 
 def add_package(name: str, lic: str, doc: int) -> Callable[[pathlib.Path], None]:
@@ -207,7 +212,7 @@ class WebsiteDependencies(unittest.TestCase):
                 self.fails(name, off, add_package(name, "MPL-2.0", 0))
         for name in ("graceful-fs", "lightningcss"):
             with self.subTest(name):
-                self.fails(name, off, lambda r, n=name: serve(r, n, "GPL-3.0-only"))
+                self.fails(name, off, partial(serve, name=name, lic="GPL-3.0-only"))
 
 
 if __name__ == "__main__":

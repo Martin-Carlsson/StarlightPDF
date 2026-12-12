@@ -7,6 +7,7 @@ ruff=target/bin/ruff
 # shellcheck source=ci/lib.sh
 . ci/lib.sh
 need "${ruff}" ruff
+PY=$(python_311)
 tmp=$(mktemp -d target/ruff.XXXXXX)
 trap 'rm -rf "${tmp}"' EXIT
 py=${tmp}/licenses.py
@@ -31,3 +32,8 @@ fi
 "${ruff}" format --no-cache --config ruff.toml --check "$@"
 "${ruff}" check --no-cache --config ruff.toml --stdin-filename ci/licenses.py - <"${py}"
 "${ruff}" format --no-cache --config ruff.toml --diff --stdin-filename ci/licenses.py - <"${py}"
+# The CI scripts' Python, which no other area type checks.
+"${PY}" -m venv "${tmp}/venv"
+"${tmp}/venv/bin/python" -m pip install -q --no-index -f target/python --require-hashes --only-binary :all: \
+  -r bindings/python/requirements-dev.txt
+sh ci/mypy.sh "${tmp}/venv/bin/python" --cache-dir "${tmp}/mypy" ci/*.py tests/ci "${py}"

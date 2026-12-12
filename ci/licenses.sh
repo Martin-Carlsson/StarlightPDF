@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 import tomllib
+from typing import cast
 
 KEYS = {"path", "precedence", "SPDX-FileCopyrightText", "SPDX-License-Identifier"}
 ALLOWED = {"Apache-2.0", "BSD-3-Clause", "MIT", "LLVM-exception"}
@@ -19,7 +20,7 @@ SCOPED = {
     "APAFML": {"core/data/widths.txt"},
     "MPL-2.0": {"supply-chain/imports.lock"},
 }
-errors = []
+errors: list[str] = []
 
 
 def fail(message: str) -> None:
@@ -49,24 +50,23 @@ def glob(pattern: str) -> re.Pattern[str]:
 def strings(table: dict[str, object], key: str) -> list[str]:
     """Return `key` of `table` as a list of non-empty strings."""
     value = table.get(key, [])
-    value = [value] if isinstance(value, str) else value
-    if not isinstance(value, list) or not all(
-        isinstance(v, str) and v.strip() for v in value
-    ):
+    items = cast("list[object]", value) if isinstance(value, list) else [value]
+    found = [v for v in items if isinstance(v, str) and v.strip()]
+    if len(found) < len(items):
         fail(f"REUSE.toml: {key} must be non-empty strings")
         return []
-    return value
+    return found
 
 
 try:
     with pathlib.Path("REUSE.toml").open("rb") as f:
-        config = tomllib.load(f)
-except (OSError, tomllib.TOMLDecodeError) as e:
+        config: dict[str, object] = tomllib.load(f)
+except (OSError, ValueError) as e:  # TOMLDecodeError is a ValueError
     sys.exit(f"REUSE.toml: {e}")
 if config.get("version") != 1:
     fail("REUSE.toml: version must be 1")
-annotations = []
-for a in config.get("annotations", []):
+annotations: list[tuple[list[re.Pattern[str]], list[str], list[str]]] = []
+for a in cast("list[dict[str, object]]", config.get("annotations", [])):
     if not set(a) <= KEYS:
         fail(f"REUSE.toml: unsupported keys {sorted(set(a) - KEYS)}")
     if not a.get("path"):
@@ -108,7 +108,7 @@ def ignored(path: str) -> bool:
     )
 
 
-used = set()
+used: set[str] = set()
 for path in paths:
     if ignored(path):
         continue
@@ -121,7 +121,7 @@ for path in paths:
     if last is None or not last[1]:
         fail(f"{path}: no license")
     for expression in last[1] if last else []:
-        for token in re.findall(r"[^\s()]+", expression):
+        for token in expression.replace("(", " ").replace(")", " ").split():
             if token.upper() in ("AND", "OR", "WITH"):
                 continue
             license_id = token.removesuffix("+")
