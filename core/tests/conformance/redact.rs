@@ -91,8 +91,43 @@ struct Area {
     right: f64,
 }
 
-/// A stream's filters and its data as stored.
-type Stored = (String, Vec<u8>);
+impl Area {
+    /// Whether `x`, `y` is inside, not on the edge.
+    fn holds(&self, x: f64, y: f64) -> bool {
+        x > self.left && x < self.right && y > self.low && y < self.high
+    }
+
+    /// The area `x`, `y`, `w`, `h`.
+    const fn of(place: &[f64; 4]) -> Self {
+        let [x, y, width, height] = *place;
+        Self {
+            high: height.mul_add(1.0_f64, y),
+            left: x,
+            low: y,
+            right: width.mul_add(1.0_f64, x),
+        }
+    }
+
+    /// Whether the unit square from `column`, `row` overlaps the area.
+    fn overlaps(&self, column: f64, row: f64) -> bool {
+        column.mul_add(1.0_f64, 1.0_f64) > self.left
+            && column < self.right
+            && row.mul_add(1.0_f64, 1.0_f64) > self.low
+            && row < self.high
+    }
+
+    /// The area, in page coordinates, in default user space of an unrotated page cropped to `crop`
+    /// (ISO 32000-2:2020, 14.11.2).
+    const fn user(&self, crop: &Rect) -> Self {
+        let top = crop.height.mul_add(1.0_f64, crop.y);
+        Self {
+            high: self.low.mul_add(-1.0_f64, top),
+            left: self.left.mul_add(1.0_f64, crop.x),
+            low: self.high.mul_add(-1.0_f64, top),
+            right: self.right.mul_add(1.0_f64, crop.x),
+        }
+    }
+}
 
 /// A mark a case adds: `page@x,y,w,h[@rrggbb]`.
 struct Mark {
@@ -133,54 +168,6 @@ struct Request {
     save: SaveOptions,
     /// The keys given.
     seen: Vec<String>,
-}
-
-/// A count of the path points strictly inside a mark (ISO 32000-2:2020, 8.5.2).
-struct Walk<'doc> {
-    /// The document.
-    document: &'doc Document,
-    /// The points found inside.
-    inside: u64,
-    /// The marks, in default user space.
-    marks: Vec<Area>,
-}
-
-impl Area {
-    /// Whether `x`, `y` is inside, not on the edge.
-    fn holds(&self, x: f64, y: f64) -> bool {
-        x > self.left && x < self.right && y > self.low && y < self.high
-    }
-
-    /// The area `x`, `y`, `w`, `h`.
-    const fn of(place: &[f64; 4]) -> Self {
-        let [x, y, width, height] = *place;
-        Self {
-            high: height.mul_add(1.0_f64, y),
-            left: x,
-            low: y,
-            right: width.mul_add(1.0_f64, x),
-        }
-    }
-
-    /// Whether the unit square from `column`, `row` overlaps the area.
-    fn overlaps(&self, column: f64, row: f64) -> bool {
-        column.mul_add(1.0_f64, 1.0_f64) > self.left
-            && column < self.right
-            && row.mul_add(1.0_f64, 1.0_f64) > self.low
-            && row < self.high
-    }
-
-    /// The area, in page coordinates, in default user space of an unrotated page cropped to `crop`
-    /// (ISO 32000-2:2020, 14.11.2).
-    const fn user(&self, crop: &Rect) -> Self {
-        let top = crop.height.mul_add(1.0_f64, crop.y);
-        Self {
-            high: self.low.mul_add(-1.0_f64, top),
-            left: self.left.mul_add(1.0_f64, crop.x),
-            low: self.high.mul_add(-1.0_f64, top),
-            right: self.right.mul_add(1.0_f64, crop.x),
-        }
-    }
 }
 
 impl Request {
@@ -272,6 +259,19 @@ impl Request {
         }
         Some(())
     }
+}
+
+/// A stream's filters and its data as stored.
+type Stored = (String, Vec<u8>);
+
+/// A count of the path points strictly inside a mark (ISO 32000-2:2020, 8.5.2).
+struct Walk<'doc> {
+    /// The document.
+    document: &'doc Document,
+    /// The points found inside.
+    inside: u64,
+    /// The marks, in default user space.
+    marks: Vec<Area>,
 }
 
 impl Walk<'_> {
@@ -381,6 +381,36 @@ impl Walk<'_> {
     }
 }
 
+/// Adds and deletes as `request` says, saving after when `saved`; the annotations of page `index=`. With `closed`,
+/// closes the document after getting the page.
+fn annotated(document: &Document, request: &Request, case: &Case) -> Result<String, Failure> {
+    let mut at = PageOptions::default();
+    at.index = request.index;
+    let page = document.page(&at)?;
+    if request.closed {
+        document.close(&CloseOptions::default())?;
+    }
+    if let Some(adding) = request.options.as_ref() {
+        drop(page.add_annotation(None, adding)?);
+    }
+    let all = page.annotations()?;
+    let mut listed = Vec::new();
+    while let Some(found) = all.next()? {
+        listed.push(found);
+    }
+    for &nth in &request.delete {
+        listed
+            .get(nth)
+            .ok_or_else(|| Failure::Case(format!("no annotation {nth}")))?
+            .delete(&DeleteAnnotationOptions::default())?;
+    }
+    if request.seen.iter().any(|key| key == "saved") {
+        let saved = reopen(twice(document, &SaveOptions::default(), None)?, case)?;
+        return Ok(listing(&saved, request.index)?.0);
+    }
+    Ok(listing(document, request.index)?.0)
+}
+
 /// What `operation` on `relative` gives as `args` say: an annotate case's annotations, or a redact case's read.
 pub(crate) fn call(
     operation: &str,
@@ -426,36 +456,6 @@ pub(crate) fn call(
         Err(Failure::Pdf(error)) => Ok(failed(&error, expected)),
         Err(Failure::Case(why)) => Err(format!("{operation}: {why}")),
     }
-}
-
-/// Adds and deletes as `request` says, saving after when `saved`; the annotations of page `index=`. With `closed`,
-/// closes the document after getting the page.
-fn annotated(document: &Document, request: &Request, case: &Case) -> Result<String, Failure> {
-    let mut at = PageOptions::default();
-    at.index = request.index;
-    let page = document.page(&at)?;
-    if request.closed {
-        document.close(&CloseOptions::default())?;
-    }
-    if let Some(adding) = request.options.as_ref() {
-        drop(page.add_annotation(None, adding)?);
-    }
-    let all = page.annotations()?;
-    let mut listed = Vec::new();
-    while let Some(found) = all.next()? {
-        listed.push(found);
-    }
-    for &nth in &request.delete {
-        listed
-            .get(nth)
-            .ok_or_else(|| Failure::Case(format!("no annotation {nth}")))?
-            .delete(&DeleteAnnotationOptions::default())?;
-    }
-    if request.seen.iter().any(|key| key == "saved") {
-        let saved = reopen(twice(document, &SaveOptions::default(), None)?, case)?;
-        return Ok(listing(&saved, request.index)?.0);
-    }
-    Ok(listing(document, request.index)?.0)
 }
 
 /// The bytes of `content` with each inline image's data left out (ISO 32000-2:2020, 8.9.7).
@@ -553,25 +553,10 @@ fn found(saved: &[u8], needle: &[u8]) -> Result<String, Failure> {
     Ok(String::from(if present { "present" } else { "absent" }))
 }
 
-/// The strings the operands of `Tj`, `TJ`, `'` and `"` in `content` hold, joined in order (ISO 32000-2:2020, 9.4.3).
-fn shown_text(content: &[u8]) -> Result<Vec<u8>, Failure> {
-    let mut joined = Vec::new();
-    let mut strings: Vec<String> = Vec::new();
-    for token in content_tokens(content) {
-        if !is_operator(&token) {
-            if is_string(&token) {
-                strings.push(token);
-            }
-            continue;
-        }
-        if matches!(token.as_str(), "Tj" | "TJ" | "'" | "\"") {
-            for string in &strings {
-                joined.extend(string_bytes(string)?);
-            }
-        }
-        strings.clear();
-    }
-    Ok(joined)
+/// Whether `token` is an operator (ISO 32000-2:2020, 7.8.2).
+fn is_operator(token: &str) -> bool {
+    let first = token.chars().next().unwrap_or(' ');
+    first.is_ascii_alphabetic() || first == '\'' || first == '"'
 }
 
 /// Whether `token` is a whole string: literal, or hexadecimal of hex digits and white space (ISO 32000-2:2020, 7.3.4).
@@ -591,10 +576,41 @@ fn is_string(token: &str) -> bool {
         })
 }
 
-/// Whether `token` is an operator (ISO 32000-2:2020, 7.8.2).
-fn is_operator(token: &str) -> bool {
-    let first = token.chars().next().unwrap_or(' ');
-    first.is_ascii_alphabetic() || first == '\'' || first == '"'
+/// `values` rounded and comma-separated.
+fn joined(values: &[f64]) -> String {
+    values
+        .iter()
+        .map(|&value| round(value))
+        .collect::<Vec<String>>()
+        .join(",")
+}
+
+/// Fails when `SECRET` is in `saved`, in a stream of it once inflated (any other as stored), or in a string either
+/// holds (ISO 32000-2:2020, 7.3.4, 7.3.8, 12.5.6.23).
+fn kept_secret(saved: &[u8]) -> Result<(), Failure> {
+    let (found, syntax) = stored(saved)?;
+    let mut words = tokens(&syntax.into_iter().map(char::from).collect::<String>());
+    let mut places = vec![saved.to_vec()];
+    for (names, data) in found {
+        let stream = if names == "FlateDecode" {
+            unfiltered(&names, data)?
+        } else {
+            data
+        };
+        words.extend(content_tokens(&stream));
+        places.push(stream);
+    }
+    for word in words.iter().filter(|word| is_string(word)) {
+        places.push(string_bytes(word)?);
+    }
+    if places
+        .iter()
+        .any(|place| find(place, b"SECRET", 0).is_some())
+    {
+        Err(Failure::Case(String::from("SECRET in the saved file")))
+    } else {
+        Ok(())
+    }
 }
 
 /// The page object of kid `index` of the root page tree node.
@@ -654,15 +670,6 @@ fn listing(document: &Document, index: u32) -> Result<(String, Vec<Area>), Failu
         items.join(";")
     };
     Ok((shown, marks))
-}
-
-/// `values` rounded and comma-separated.
-fn joined(values: &[f64]) -> String {
-    values
-        .iter()
-        .map(|&value| round(value))
-        .collect::<Vec<String>>()
-        .join(",")
 }
 
 /// The mark `page@x,y,w,h[@rrggbb]`.
@@ -781,21 +788,6 @@ fn painted(document: &Document, index: u32) -> Result<(Vec<(ObjectId, Object)>, 
     Ok((images, inline))
 }
 
-/// The number `token` (ISO 32000-2:2020, 7.3.3).
-fn real(token: &str) -> Result<f64, Failure> {
-    let digits = token.strip_prefix(['+', '-']).unwrap_or(token);
-    let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
-    let valid = !(whole.is_empty() && fraction.is_empty())
-        && whole
-            .bytes()
-            .chain(fraction.bytes())
-            .all(|byte| byte.is_ascii_digit());
-    valid
-        .then(|| token.parse::<f64>().ok())
-        .flatten()
-        .ok_or_else(|| Failure::Case(format!("not a number: {token}")))
-}
-
 /// The numbers of `x,y,w,h`.
 fn places(text: &str) -> Option<[f64; 4]> {
     let values = text
@@ -906,6 +898,21 @@ fn read(
             }
         }
     }
+}
+
+/// The number `token` (ISO 32000-2:2020, 7.3.3).
+fn real(token: &str) -> Result<f64, Failure> {
+    let digits = token.strip_prefix(['+', '-']).unwrap_or(token);
+    let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
+    let valid = !(whole.is_empty() && fraction.is_empty())
+        && whole
+            .bytes()
+            .chain(fraction.bytes())
+            .all(|byte| byte.is_ascii_digit());
+    valid
+        .then(|| token.parse::<f64>().ok())
+        .flatten()
+        .ok_or_else(|| Failure::Case(format!("not a number: {token}")))
 }
 
 /// Adds `request`'s marks to `document`, applies them, saves, reopens and reads; a failed apply gives its code, with
@@ -1052,6 +1059,27 @@ fn shown(document: &Document, index: u32) -> Result<Option<Image>, Failure> {
     }
 }
 
+/// The strings the operands of `Tj`, `TJ`, `'` and `"` in `content` hold, joined in order (ISO 32000-2:2020, 9.4.3).
+fn shown_text(content: &[u8]) -> Result<Vec<u8>, Failure> {
+    let mut joined = Vec::new();
+    let mut strings: Vec<String> = Vec::new();
+    for token in content_tokens(content) {
+        if !is_operator(&token) {
+            if is_string(&token) {
+                strings.push(token);
+            }
+            continue;
+        }
+        if matches!(token.as_str(), "Tj" | "TJ" | "'" | "\"") {
+            for string in &strings {
+                joined.extend(string_bytes(string)?);
+            }
+        }
+        strings.clear();
+    }
+    Ok(joined)
+}
+
 /// The samples of a stencil mask whose dictionary is `dictionary`, 1 for masked whatever its `Decode`
 /// (ISO 32000-2:2020, 8.9.6.2).
 fn stencil(dictionary: &Object, mut samples: Vec<u8>) -> Result<Vec<u8>, Failure> {
@@ -1077,43 +1105,6 @@ fn stencil(dictionary: &Object, mut samples: Vec<u8>) -> Result<Vec<u8>, Failure
         }
     }
     Ok(samples)
-}
-
-/// Fails when `SECRET` is in `saved`, in a stream of it once inflated (any other as stored), or in a string either
-/// holds (ISO 32000-2:2020, 7.3.4, 7.3.8, 12.5.6.23).
-fn kept_secret(saved: &[u8]) -> Result<(), Failure> {
-    let (found, syntax) = stored(saved)?;
-    let mut words = tokens(&syntax.into_iter().map(char::from).collect::<String>());
-    let mut places = vec![saved.to_vec()];
-    for (names, data) in found {
-        let stream = if names == "FlateDecode" {
-            unfiltered(&names, data)?
-        } else {
-            data
-        };
-        words.extend(content_tokens(&stream));
-        places.push(stream);
-    }
-    for word in words.iter().filter(|word| is_string(word)) {
-        places.push(string_bytes(word)?);
-    }
-    if places
-        .iter()
-        .any(|place| find(place, b"SECRET", 0).is_some())
-    {
-        Err(Failure::Case(String::from("SECRET in the saved file")))
-    } else {
-        Ok(())
-    }
-}
-
-/// The data of each stream in the file `saved`, decoded by the runner (ISO 32000-2:2020, 7.3.8).
-fn streams(saved: &[u8]) -> Result<Vec<Vec<u8>>, Failure> {
-    stored(saved)?
-        .0
-        .into_iter()
-        .map(|(names, data)| unfiltered(&names, data))
-        .collect()
 }
 
 /// Each stream in the file `saved`, its filters and its data as stored, and the file with that data left out
@@ -1170,6 +1161,15 @@ fn stored(saved: &[u8]) -> Result<(Vec<Stored>, Vec<u8>), Failure> {
     }
     outside.extend_from_slice(saved.get(kept..).unwrap_or_default());
     Ok((found, outside))
+}
+
+/// The data of each stream in the file `saved`, decoded by the runner (ISO 32000-2:2020, 7.3.8).
+fn streams(saved: &[u8]) -> Result<Vec<Vec<u8>>, Failure> {
+    stored(saved)?
+        .0
+        .into_iter()
+        .map(|(names, data)| unfiltered(&names, data))
+        .collect()
 }
 
 /// Every page's annotations and its marks.

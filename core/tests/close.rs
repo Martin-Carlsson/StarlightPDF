@@ -21,11 +21,6 @@ const FILE: &str = concat!(
     "/../tests/corpus/redact/annotations.pdf"
 );
 
-/// The code `result` failed with.
-fn code<T>(result: Result<T, PdfError>) -> Option<ErrorCode> {
-    result.err().map(|error| error.code())
-}
-
 /// After close, each implemented method of the document, its page, annotation and
 /// iterators fails `DocumentClosed`; a split part closed leaves its source open.
 #[test]
@@ -86,4 +81,9 @@ fn closed_document_fails_every_call() -> Result<(), Box<dyn Error>> {
     } else {
         Err(format!("{count} pages, {codes:?}").into())
     }
+}
+
+/// The code `result` failed with.
+fn code<T>(result: Result<T, PdfError>) -> Option<ErrorCode> {
+    result.err().map(|error| error.code())
 }

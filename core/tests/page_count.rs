@@ -34,11 +34,11 @@ const NESTED_TREE: &str = concat!(
 /// Objects, numbered from 1.
 const OBJECTS: u64 = 1_000_000;
 
-/// Page objects, the root's only kids.
-const PAGES: u64 = 3;
-
 /// Bytes of the object stream's data (ISO 32000-2:2020, 7.5.7).
 const OBJECT_STREAM_DATA: usize = 4_096;
+
+/// Page objects, the root's only kids.
+const PAGES: u64 = 3;
 
 /// Bytes per object; makes the file just over 1 GiB.
 const RECORD: u64 = 1054;
@@ -120,34 +120,6 @@ struct Streams {
     served: AtomicUsize,
     /// The bytes after the bulk.
     tail: Vec<u8>,
-}
-
-impl ReadAt for Streams {
-    fn read_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<usize> {
-        let end = u64::try_from(buffer.len())
-            .ok()
-            .and_then(|length| offset.checked_add(length))
-            .ok_or_else(overflow)?;
-        if self.failing && offset < self.data.end && end > self.data.start {
-            return Err(ErrorKind::ConnectionReset.into());
-        }
-        let mut filled: usize = 0;
-        for (to, at) in buffer.iter_mut().zip(offset..) {
-            let Some(byte) = self.byte(at) else { break };
-            *to = byte;
-            filled = filled.checked_add(1).ok_or_else(overflow)?;
-        }
-        let _previous = self.served.fetch_add(filled, Ordering::Relaxed);
-        Ok(filled)
-    }
-
-    fn size(&self) -> io::Result<u64> {
-        u64::try_from(self.head.len())
-            .ok()
-            .zip(u64::try_from(self.tail.len()).ok())
-            .and_then(|(head, tail)| head.checked_add(self.bulk)?.checked_add(tail))
-            .ok_or_else(overflow)
-    }
 }
 
 impl Streams {
@@ -255,6 +227,34 @@ impl Streams {
     }
 }
 
+impl ReadAt for Streams {
+    fn read_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<usize> {
+        let end = u64::try_from(buffer.len())
+            .ok()
+            .and_then(|length| offset.checked_add(length))
+            .ok_or_else(overflow)?;
+        if self.failing && offset < self.data.end && end > self.data.start {
+            return Err(ErrorKind::ConnectionReset.into());
+        }
+        let mut filled: usize = 0;
+        for (to, at) in buffer.iter_mut().zip(offset..) {
+            let Some(byte) = self.byte(at) else { break };
+            *to = byte;
+            filled = filled.checked_add(1).ok_or_else(overflow)?;
+        }
+        let _previous = self.served.fetch_add(filled, Ordering::Relaxed);
+        Ok(filled)
+    }
+
+    fn size(&self) -> io::Result<u64> {
+        u64::try_from(self.head.len())
+            .ok()
+            .zip(u64::try_from(self.tail.len()).ok())
+            .and_then(|(head, tail)| head.checked_add(self.bulk)?.checked_add(tail))
+            .ok_or_else(overflow)
+    }
+}
+
 /// `value` as `width` big-endian bytes (ISO 32000-2:2020, 7.5.8.3).
 fn be(value: u64, width: u32) -> Option<Vec<u8>> {
     (0..width)
@@ -264,6 +264,54 @@ fn be(value: u64, width: u32) -> Option<Vec<u8>> {
             u8::try_from(value.checked_shr(shift)?.checked_rem(256)?).ok()
         })
         .collect()
+}
+
+#[test]
+fn eight_threads_count_pages_through_one_file_source() {
+    let mut options = FileSourceOptions::default();
+    options.file = PathBuf::from(NESTED_TREE);
+    let opened = Source::from_file(&options)
+        .and_then(|source| Document::open(&source, None, &OpenOptions::default()))
+        .map_err(|error| error.code());
+    assert!(opened.is_ok(), "open: {opened:?}");
+    let Ok(document) = opened else { return };
+    thread::scope(|scope| {
+        for _ in 0..8_u8 {
+            let _thread = scope.spawn(|| {
+                for _ in 0..1_000_u16 {
+                    assert_eq!(
+                        document.page_count().map_err(|error| error.code()),
+                        Ok(3),
+                        "page count"
+                    );
+                }
+            });
+        }
+    });
+}
+
+/// The offset of the cross-reference entries.
+fn entries_start() -> Option<u64> {
+    xref_offset()?.checked_add(u64::try_from(xref_head().len()).ok()?)
+}
+
+/// Entry `number` of the cross-reference table (ISO 32000-2:2020, 7.5.4).
+fn entry(number: u64) -> Option<Vec<u8>> {
+    if number == 0 {
+        return Some(b"0000000000 65535 f\r\n".to_vec());
+    }
+    let offset = RECORD
+        .checked_mul(number.checked_sub(1)?)?
+        .checked_add(u64::try_from(HEADER.len()).ok()?)?;
+    Some(format!("{offset:010} 00000 n\r\n").into_bytes())
+}
+
+/// A `Generated` that serves.
+fn generated() -> Arc<Generated> {
+    Arc::new(Generated {
+        failing: AtomicBool::new(false),
+        served: AtomicUsize::new(0),
+    })
 }
 
 /// Object `number`, `RECORD` bytes: the catalog, the page tree root, its pages or `null`,
@@ -295,48 +343,80 @@ fn object(number: u64) -> Option<Vec<u8>> {
     Some(format!("{head}{}{end}", "x".repeat(padding)).into_bytes())
 }
 
+/// Opens `generated` without a policy.
+fn open<T>(generated: &Arc<T>) -> Result<Document, Failure>
+where
+    T: ReadAt + 'static,
+{
+    let read_at: Arc<dyn ReadAt> = Arc::<T>::clone(generated);
+    Source::from_read_at(&read_at, &ReadAtSourceOptions::default())
+        .and_then(|source| Document::open(&source, None, &OpenOptions::default()))
+        .map_err(|error: PdfError| (error.code(), error.io_cause()))
+}
+
 /// The failure of an offset computation.
 fn overflow() -> io::Error {
     io::Error::other("offset overflow")
 }
 
-/// Entry `number` of the cross-reference table (ISO 32000-2:2020, 7.5.4).
-fn entry(number: u64) -> Option<Vec<u8>> {
-    if number == 0 {
-        return Some(b"0000000000 65535 f\r\n".to_vec());
-    }
-    let offset = RECORD
-        .checked_mul(number.checked_sub(1)?)?
-        .checked_add(u64::try_from(HEADER.len()).ok()?)?;
-    Some(format!("{offset:010} 00000 n\r\n").into_bytes())
+#[test]
+fn page_count_fails_with_the_io_cause_of_a_failed_read() {
+    let source = generated();
+    let counted = open(&source).map(|document| {
+        source.failing.store(true, Ordering::Relaxed);
+        document
+            .page_count()
+            .map_err(|error| (error.code(), error.io_cause()))
+    });
+    assert_eq!(
+        counted,
+        Ok(Err((ErrorCode::Io, Some(ErrorKind::TimedOut)))),
+        "page count"
+    );
 }
 
-/// The `xref` line and subsection header.
-fn xref_head() -> Vec<u8> {
-    format!("xref\n0 {SIZE}\n").into_bytes()
+#[test]
+fn page_count_fails_with_the_io_cause_of_a_failed_read_in_stream_data() {
+    let made = Streams::new(true).map(Arc::new);
+    assert!(made.is_some(), "source");
+    let Some(source) = made else { return };
+    assert_eq!(
+        open(&source).and_then(|document| document
+            .page_count()
+            .map_err(|error| (error.code(), error.io_cause()))),
+        Err((ErrorCode::Io, Some(ErrorKind::ConnectionReset))),
+        "page count"
+    );
 }
 
-/// The offset of `xref`, after the header and objects.
-fn xref_offset() -> Option<u64> {
-    OBJECTS
-        .checked_mul(RECORD)?
-        .checked_add(u64::try_from(HEADER.len()).ok()?)
+#[test]
+fn page_count_of_a_1_gib_stream_file_serves_at_most_64_kib() {
+    let made = Streams::new(false).map(Arc::new);
+    assert_eq!(made.as_ref().map(|file| file.size().ok()), Some(Some(GIB)));
+    let Some(source) = made else { return };
+    assert_eq!(
+        open(&source).map(|document| document
+            .page_count()
+            .map_err(|error| (error.code(), error.io_cause()))),
+        Ok(Ok(u32::try_from(PAGES).unwrap_or_default())),
+        "page count"
+    );
+    let served = source.served.load(Ordering::Relaxed);
+    assert!(served <= 0x1_0000, "served {served} bytes");
 }
 
-/// The offset of the cross-reference entries.
-fn entries_start() -> Option<u64> {
-    xref_offset()?.checked_add(u64::try_from(xref_head().len()).ok()?)
-}
-
-/// The offset of the trailer, after the entries.
-fn tail_start() -> Option<u64> {
-    entries_start()?.checked_add(SIZE.checked_mul(ENTRY)?)
-}
-
-/// The trailer, `startxref` and `%%EOF` (ISO 32000-2:2020, 7.5.5).
-fn tail(xref: u64) -> Vec<u8> {
-    format!("trailer\n<< /Size {SIZE} /Root {CATALOG} 0 R >>\nstartxref\n{xref}\n%%EOF\n")
-        .into_bytes()
+#[test]
+fn page_count_serves_at_most_64_kib_of_a_1_gib_source() {
+    let source = generated();
+    assert_eq!(
+        open(&source).map(|document| document
+            .page_count()
+            .map_err(|error| (error.code(), error.io_cause()))),
+        Ok(Ok(u32::try_from(PAGES).unwrap_or_default())),
+        "page count"
+    );
+    let served = source.served.load(Ordering::Relaxed);
+    assert!(served <= 0x1_0000, "served {served} bytes");
 }
 
 /// The segment holding `offset`: its start and bytes.
@@ -366,105 +446,25 @@ fn segment(offset: u64) -> Option<(u64, Vec<u8>)> {
     }
 }
 
-/// Opens `generated` without a policy.
-fn open<T>(generated: &Arc<T>) -> Result<Document, Failure>
-where
-    T: ReadAt + 'static,
-{
-    let read_at: Arc<dyn ReadAt> = Arc::<T>::clone(generated);
-    Source::from_read_at(&read_at, &ReadAtSourceOptions::default())
-        .and_then(|source| Document::open(&source, None, &OpenOptions::default()))
-        .map_err(|error: PdfError| (error.code(), error.io_cause()))
+/// The trailer, `startxref` and `%%EOF` (ISO 32000-2:2020, 7.5.5).
+fn tail(xref: u64) -> Vec<u8> {
+    format!("trailer\n<< /Size {SIZE} /Root {CATALOG} 0 R >>\nstartxref\n{xref}\n%%EOF\n")
+        .into_bytes()
 }
 
-/// A `Generated` that serves.
-fn generated() -> Arc<Generated> {
-    Arc::new(Generated {
-        failing: AtomicBool::new(false),
-        served: AtomicUsize::new(0),
-    })
+/// The offset of the trailer, after the entries.
+fn tail_start() -> Option<u64> {
+    entries_start()?.checked_add(SIZE.checked_mul(ENTRY)?)
 }
 
-#[test]
-fn eight_threads_count_pages_through_one_file_source() {
-    let mut options = FileSourceOptions::default();
-    options.file = PathBuf::from(NESTED_TREE);
-    let opened = Source::from_file(&options)
-        .and_then(|source| Document::open(&source, None, &OpenOptions::default()))
-        .map_err(|error| error.code());
-    assert!(opened.is_ok(), "open: {opened:?}");
-    let Ok(document) = opened else { return };
-    thread::scope(|scope| {
-        for _ in 0..8_u8 {
-            let _thread = scope.spawn(|| {
-                for _ in 0..1_000_u16 {
-                    assert_eq!(
-                        document.page_count().map_err(|error| error.code()),
-                        Ok(3),
-                        "page count"
-                    );
-                }
-            });
-        }
-    });
+/// The `xref` line and subsection header.
+fn xref_head() -> Vec<u8> {
+    format!("xref\n0 {SIZE}\n").into_bytes()
 }
 
-#[test]
-fn page_count_serves_at_most_64_kib_of_a_1_gib_source() {
-    let source = generated();
-    assert_eq!(
-        open(&source).map(|document| document
-            .page_count()
-            .map_err(|error| (error.code(), error.io_cause()))),
-        Ok(Ok(u32::try_from(PAGES).unwrap_or_default())),
-        "page count"
-    );
-    let served = source.served.load(Ordering::Relaxed);
-    assert!(served <= 0x1_0000, "served {served} bytes");
-}
-
-#[test]
-fn page_count_fails_with_the_io_cause_of_a_failed_read() {
-    let source = generated();
-    let counted = open(&source).map(|document| {
-        source.failing.store(true, Ordering::Relaxed);
-        document
-            .page_count()
-            .map_err(|error| (error.code(), error.io_cause()))
-    });
-    assert_eq!(
-        counted,
-        Ok(Err((ErrorCode::Io, Some(ErrorKind::TimedOut)))),
-        "page count"
-    );
-}
-
-#[test]
-fn page_count_of_a_1_gib_stream_file_serves_at_most_64_kib() {
-    let made = Streams::new(false).map(Arc::new);
-    assert_eq!(made.as_ref().map(|file| file.size().ok()), Some(Some(GIB)));
-    let Some(source) = made else { return };
-    assert_eq!(
-        open(&source).map(|document| document
-            .page_count()
-            .map_err(|error| (error.code(), error.io_cause()))),
-        Ok(Ok(u32::try_from(PAGES).unwrap_or_default())),
-        "page count"
-    );
-    let served = source.served.load(Ordering::Relaxed);
-    assert!(served <= 0x1_0000, "served {served} bytes");
-}
-
-#[test]
-fn page_count_fails_with_the_io_cause_of_a_failed_read_in_stream_data() {
-    let made = Streams::new(true).map(Arc::new);
-    assert!(made.is_some(), "source");
-    let Some(source) = made else { return };
-    assert_eq!(
-        open(&source).and_then(|document| document
-            .page_count()
-            .map_err(|error| (error.code(), error.io_cause()))),
-        Err((ErrorCode::Io, Some(ErrorKind::ConnectionReset))),
-        "page count"
-    );
+/// The offset of `xref`, after the header and objects.
+fn xref_offset() -> Option<u64> {
+    OBJECTS
+        .checked_mul(RECORD)?
+        .checked_add(u64::try_from(HEADER.len()).ok()?)
 }

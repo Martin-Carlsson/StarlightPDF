@@ -4,14 +4,13 @@
 /// What the whole font adds to with head's checkSumAdjustment.
 const WHOLE: u32 = 0xB1B0_AFBA;
 
-/// The sum of `data` as big-endian 32-bit words, zero-padded to a multiple of 4 bytes.
-fn sum(data: &[u8]) -> u32 {
-    data.chunks(4).fold(0_u32, |total, chunk| {
-        let word = (0..4).fold(0_u32, |word, at| {
-            word.wrapping_shl(8) | u32::from(chunk.get(at).copied().unwrap_or(0))
-        });
-        total.wrapping_add(word)
-    })
+/// `balanced` when every checksum of `font` holds, else `unbalanced` and what does not, or `malformed`.
+pub(crate) fn checksums(font: &[u8]) -> String {
+    match unbalanced(font) {
+        None => String::from("malformed"),
+        Some(wrong) if wrong.is_empty() => String::from("balanced"),
+        Some(wrong) => format!("unbalanced {}", wrong.join(" ")),
+    }
 }
 
 /// The big-endian number of `size` bytes at `at` in `font`.
@@ -20,6 +19,16 @@ fn field(font: &[u8], at: usize, size: usize) -> Option<usize> {
     Some(bytes.iter().fold(0, |value: usize, &byte| {
         value.saturating_mul(256).saturating_add(usize::from(byte))
     }))
+}
+
+/// The sum of `data` as big-endian 32-bit words, zero-padded to a multiple of 4 bytes.
+fn sum(data: &[u8]) -> u32 {
+    data.chunks(4).fold(0_u32, |total, chunk| {
+        let word = (0..4).fold(0_u32, |word, at| {
+            word.wrapping_shl(8) | u32::from(chunk.get(at).copied().unwrap_or(0))
+        });
+        total.wrapping_add(word)
+    })
 }
 
 /// The tags of the tables whose recorded checksum is not their data's, head's counted with checkSumAdjustment 0, then
@@ -46,13 +55,4 @@ fn unbalanced(font: &[u8]) -> Option<Vec<String>> {
         wrong.push(String::from("whole"));
     }
     Some(wrong)
-}
-
-/// `balanced` when every checksum of `font` holds, else `unbalanced` and what does not, or `malformed`.
-pub(crate) fn checksums(font: &[u8]) -> String {
-    match unbalanced(font) {
-        None => String::from("malformed"),
-        Some(wrong) if wrong.is_empty() => String::from("balanced"),
-        Some(wrong) => format!("unbalanced {}", wrong.join(" ")),
-    }
 }

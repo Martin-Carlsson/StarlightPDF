@@ -3,11 +3,8 @@
 
 use core::iter::repeat_n;
 
-/// Each length code's shortest length (RFC 1951, 3.2.5).
-const LENGTHS: [u16; 29] = [
-    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131,
-    163, 195, 227, 258,
-];
+/// The modulus of Adler-32 (RFC 1950, 8.2).
+const ADLER: u32 = 0xFFF1;
 
 /// Each distance code's shortest distance (RFC 1951, 3.2.5).
 const DISTANCES: [u16; 30] = [
@@ -15,16 +12,16 @@ const DISTANCES: [u16; 30] = [
     2049, 3073, 4097, 6145, 8193, 0x3001, 0x4001, 0x6001,
 ];
 
+/// Each length code's shortest length (RFC 1951, 3.2.5).
+const LENGTHS: [u16; 29] = [
+    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131,
+    163, 195, 227, 258,
+];
+
 /// The order of the code length code lengths (RFC 1951, 3.2.7).
 const ORDER: [usize; 19] = [
     16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
 ];
-
-/// The modulus of Adler-32 (RFC 1950, 8.2).
-const ADLER: u32 = 0xFFF1;
-
-/// A fault in the file.
-pub(crate) type Fault = &'static str;
 
 /// A canonical Huffman code (RFC 1951, 3.2.2; ITU-T T.81, Annex C).
 pub(crate) struct Code {
@@ -32,18 +29,6 @@ pub(crate) struct Code {
     counts: Vec<usize>,
     /// The symbols by code.
     symbols: Vec<u16>,
-}
-
-/// RFC 1951's bits, each byte's lowest first.
-struct Inflate<'data> {
-    /// The index of the next bit.
-    at: usize,
-    /// The compressed data.
-    data: &'data [u8],
-    /// Most bytes `out` may hold.
-    most: usize,
-    /// What is decoded so far.
-    out: Vec<u8>,
 }
 
 impl Code {
@@ -107,6 +92,21 @@ impl Code {
         }
         Err("no such Huffman code")
     }
+}
+
+/// A fault in the file.
+pub(crate) type Fault = &'static str;
+
+/// RFC 1951's bits, each byte's lowest first.
+struct Inflate<'data> {
+    /// The index of the next bit.
+    at: usize,
+    /// The compressed data.
+    data: &'data [u8],
+    /// Most bytes `out` may hold.
+    most: usize,
+    /// What is decoded so far.
+    out: Vec<u8>,
 }
 
 impl Inflate<'_> {
@@ -272,13 +272,6 @@ impl Inflate<'_> {
     }
 }
 
-/// The big-endian number `bytes` hold.
-pub(crate) fn number(bytes: &[u8]) -> usize {
-    bytes.iter().fold(0, |value: usize, &byte| {
-        value.saturating_mul(256).saturating_add(usize::from(byte))
-    })
-}
-
 /// The zlib stream at the start of `data`, decoded to at most `left` bytes, which it takes whether or not it succeeds,
 /// and checked, and what follows it (RFC 1950, 2.2; RFC 1951, 3.2.3).
 pub(crate) fn inflate<'data>(
@@ -319,4 +312,11 @@ pub(crate) fn inflate<'data>(
         return Err("a wrong Adler-32");
     }
     Ok((state.out, after))
+}
+
+/// The big-endian number `bytes` hold.
+pub(crate) fn number(bytes: &[u8]) -> usize {
+    bytes.iter().fold(0, |value: usize, &byte| {
+        value.saturating_mul(256).saturating_add(usize::from(byte))
+    })
 }

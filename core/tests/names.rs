@@ -23,14 +23,6 @@ where
     }
 }
 
-/// The code with which parsing `name` as a `T` fails.
-fn parse_failure<T>(name: &str) -> Option<ErrorCode>
-where
-    T: FromStr<Err = PdfError>,
-{
-    name.parse::<T>().err().map(|error| error.code())
-}
-
 /// Each error code is named as its variant.
 #[test]
 fn error_codes_round_trip() {
@@ -57,6 +49,14 @@ fn error_codes_round_trip() {
             (ErrorCode::Unsupported, "Unsupported"),
         ],
     );
+}
+
+/// The code with which parsing `name` as a `T` fails.
+fn parse_failure<T>(name: &str) -> Option<ErrorCode>
+where
+    T: FromStr<Err = PdfError>,
+{
+    name.parse::<T>().err().map(|error| error.code())
 }
 
 /// An unknown name, a wrong-case one or an empty one fails `InvalidArgument`.
