@@ -21,9 +21,6 @@ use cache::Held;
 /// The bytes the caches hold.
 const CACHE: u64 = 0x10_0000;
 
-/// The last of the steps a smooth converter takes each component's range in, as a ramp does.
-const STEPS: i64 = 4095;
-
 /// The most entries of a converter.
 const CONVERTED: usize = 4096;
 
@@ -51,143 +48,15 @@ const PROFILE: u64 = 0x40_0000;
 /// Bytes a space holds besides its table and ranges.
 const SPACE_SIZE: u64 = 256;
 
+/// The last of the steps a smooth converter takes each component's range in, as a ramp does.
+const STEPS: i64 = 4095;
+
 /// A space whose profile is used.
 struct Based {
     /// The profile.
     profile: Rc<icc::Profile>,
     /// What its inputs go from and to.
     ranges: Vec<[Fixed; 2]>,
-}
-
-/// `DeviceCMYK` (10.4.2).
-struct Cmyk;
-
-/// Converts many colours of one space.
-pub(crate) struct Converter {
-    /// The colours converted, by slot; empty until the first.
-    colours: Vec<Option<[u16; 3]>>,
-    /// The intent.
-    intent: Intent,
-    /// What gave each slot's colour, a colour after the other.
-    keys: Vec<Fixed>,
-    /// The misses since the slots were made.
-    misses: usize,
-    /// The space.
-    space: Rc<Space>,
-    /// Each component is taken to the nearest of [`STEPS`], so that colours that vary
-    /// continuously repeat.
-    stepped: bool,
-}
-
-/// `DeviceGray`.
-struct Gray;
-
-/// An Indexed space (8.6.6.3).
-struct Indexed {
-    /// The base.
-    base: Rc<Space>,
-    /// The base's components, a colour after the other; what is missing is 0.
-    table: Vec<u8>,
-}
-
-/// A rendering intent (8.6.5.8).
-#[derive(Clone, Copy, Default)]
-pub(crate) enum Intent {
-    /// `AbsoluteColorimetric`.
-    Absolute,
-    /// `Perceptual`.
-    Perceptual,
-    /// `RelativeColorimetric`.
-    #[default]
-    Relative,
-    /// `Saturation`.
-    Saturation,
-}
-
-/// What resolving one space needs.
-struct Resolver<'run, 'doc> {
-    /// The scope's defaults it took; none where one has no object of its own.
-    defaults: Option<Defaults>,
-    /// The job.
-    job: &'run Job<'doc>,
-    /// The resources the space is used with.
-    scope: &'run Scope,
-    /// The caches.
-    spaces: &'run mut Spaces,
-}
-
-/// `DeviceRGB`.
-struct Rgb;
-
-/// A colour space.
-#[derive(Clone)]
-pub(crate) struct Space {
-    /// Whether converting costs less than looking up.
-    direct: bool,
-    /// Whether its samples are indices.
-    indexed: bool,
-    /// Its conversion.
-    kind: Rc<dyn Convert>,
-    /// Whether painting in it marks the page.
-    marks: bool,
-    /// The range of each component.
-    ranges: Vec<[Fixed; 2]>,
-    /// The initial value of each component, before clamping.
-    start: Vec<Fixed>,
-}
-
-/// Of a `CalRGB` space, each component's gamma and the rows of its map to linear sRGB, as
-/// [`calibration`] gives them.
-pub(crate) type CalRgb = ([Fixed; 3], [[Fixed; 3]; 3]);
-
-/// The scope's default spaces resolving one took, by components: none where there was none, else
-/// its object's number (8.6.5.6).
-type Defaults = Vec<(usize, Option<u32>)>;
-
-/// Profiles by number and components; `None` when unusable.
-type Profiles = BTreeMap<(u32, usize), Option<Rc<icc::Profile>>>;
-
-/// What a render read of spaces, by object number, and what of it is alive.
-#[derive(Default)]
-pub(crate) struct Spaces {
-    /// Gamma curves, by the bits of gamma.
-    curves: Yielding<BTreeMap<i64, Rc<cie::Curve>>>,
-    /// Tint transformations and shadings' functions, by the number of the function, or of the
-    /// shading whose function it is (`true`).
-    functions: Yielding<BTreeMap<(u32, bool), Rc<Function>>>,
-    /// The bytes the caches hold, reset as they give way.
-    held: Yielding<Held>,
-    /// Keeping as Gray's caches do: an entry larger than [`CACHE`] alone stays as smaller ones
-    /// go, and what is held elsewhere stays, as dropping it frees nothing.
-    keeping: bool,
-    /// The caches kept from one job to the next, read first, which keep what these read as their
-    /// job ends.
-    kept: Option<Rc<Self>>,
-    /// Profiles by number and components; `None` when unusable.
-    profiles: Yielding<Profiles>,
-    /// Spaces by object number, and the defaults they took; none while keeping.
-    resolved: Yielding<BTreeMap<u32, (Rc<Space>, Defaults)>>,
-}
-
-/// A Separation or `DeviceN` space through its tint transformation (8.6.6.4, 8.6.6.5).
-struct Tinted {
-    /// The alternate space.
-    alternate: Rc<Space>,
-    /// The tint transformation.
-    tint: Rc<Function>,
-}
-
-/// `Separation` of `All`, as on RGB: one less the tint.
-struct Whole;
-
-/// What turns a colour within its ranges into RGB.
-trait Convert {
-    /// The bytes it holds beside its space but what `beside`, keeping, holds, as counted while
-    /// alive.
-    fn bytes(&self, beside: &Spaces) -> u64;
-
-    /// The colour `values` in RGB with `intent`.
-    fn rgb(&self, job: &Job<'_>, values: &[Fixed], intent: Intent) -> Result<[u16; 3], PdfError>;
 }
 
 impl Convert for Based {
@@ -221,6 +90,13 @@ impl Convert for Based {
     }
 }
 
+/// Of a `CalRGB` space, each component's gamma and the rows of its map to linear sRGB, as
+/// [`calibration`] gives them.
+pub(crate) type CalRgb = ([Fixed; 3], [[Fixed; 3]; 3]);
+
+/// `DeviceCMYK` (10.4.2).
+struct Cmyk;
+
 impl Convert for Cmyk {
     fn bytes(&self, _beside: &Spaces) -> u64 {
         0
@@ -235,95 +111,31 @@ impl Convert for Cmyk {
     }
 }
 
-impl Convert for Gray {
-    fn bytes(&self, _beside: &Spaces) -> u64 {
-        0
-    }
+/// What turns a colour within its ranges into RGB.
+trait Convert {
+    /// The bytes it holds beside its space but what `beside`, keeping, holds, as counted while
+    /// alive.
+    fn bytes(&self, beside: &Spaces) -> u64;
 
-    fn rgb(&self, _job: &Job<'_>, values: &[Fixed], _intent: Intent) -> Result<[u16; 3], PdfError> {
-        Ok([values.first().copied().unwrap_or_default().unit(); 3])
-    }
+    /// The colour `values` in RGB with `intent`.
+    fn rgb(&self, job: &Job<'_>, values: &[Fixed], intent: Intent) -> Result<[u16; 3], PdfError>;
 }
 
-impl Convert for Indexed {
-    fn bytes(&self, beside: &Spaces) -> u64 {
-        u64::try_from(self.table.len())
-            .unwrap_or(u64::MAX)
-            .saturating_add(self.base.bytes(beside))
-    }
-
-    fn rgb(&self, job: &Job<'_>, values: &[Fixed], intent: Intent) -> Result<[u16; 3], PdfError> {
-        let half = Fixed::from_bits(0x8000_0000);
-        let index = values
-            .first()
-            .copied()
-            .unwrap_or_default()
-            .plus(half)
-            .floor();
-        let count = self.base.components();
-        let start = usize::try_from(index).unwrap_or(0).saturating_mul(count);
-        let mut held = [Fixed::default(); VALUES];
-        let ranges = self.base.ranges.iter().enumerate();
-        for (slot, (at, &[low, high])) in held.iter_mut().zip(ranges) {
-            let byte = self
-                .table
-                .get(start.saturating_add(at))
-                .copied()
-                .unwrap_or(0);
-            let span = i128::from(high.bits()).saturating_sub(i128::from(low.bits()));
-            let way = quotient(span.saturating_mul(i128::from(byte)), 255).unwrap_or(0);
-            let bits = i128::from(low.bits()).saturating_add(way);
-            *slot = Fixed::from_bits(saturated(bits));
-        }
-        self.base.rgb(job, &held, intent)
-    }
-}
-
-impl Convert for Rgb {
-    fn bytes(&self, _beside: &Spaces) -> u64 {
-        0
-    }
-
-    fn rgb(&self, job: &Job<'_>, values: &[Fixed], _intent: Intent) -> Result<[u16; 3], PdfError> {
-        let found = values
-            .first_chunk::<3>()
-            .ok_or_else(|| job.objects.malformed())?;
-        Ok(found.map(Fixed::unit))
-    }
-}
-
-impl Convert for Tinted {
-    fn bytes(&self, beside: &Spaces) -> u64 {
-        let tint = if beside.keeps(|spaces| {
-            spaces
-                .functions
-                .entries()
-                .values()
-                .any(|found| Rc::ptr_eq(found, &self.tint))
-        }) {
-            0
-        } else {
-            self.tint.bytes()
-        };
-        self.alternate.bytes(beside).saturating_add(tint)
-    }
-
-    fn rgb(&self, job: &Job<'_>, values: &[Fixed], intent: Intent) -> Result<[u16; 3], PdfError> {
-        let mut held = [Fixed::default(); VALUES];
-        self.tint.evaluate(job, values, &mut held)?;
-        self.alternate.rgb(job, &held, intent)
-    }
-}
-
-impl Convert for Whole {
-    fn bytes(&self, _beside: &Spaces) -> u64 {
-        0
-    }
-
-    fn rgb(&self, _job: &Job<'_>, values: &[Fixed], _intent: Intent) -> Result<[u16; 3], PdfError> {
-        let tint = values.first().copied().unwrap_or_default();
-        Ok([Fixed::from_i64(1).minus(tint).unit(); 3])
-    }
+/// Converts many colours of one space.
+pub(crate) struct Converter {
+    /// The colours converted, by slot; empty until the first.
+    colours: Vec<Option<[u16; 3]>>,
+    /// The intent.
+    intent: Intent,
+    /// What gave each slot's colour, a colour after the other.
+    keys: Vec<Fixed>,
+    /// The misses since the slots were made.
+    misses: usize,
+    /// The space.
+    space: Rc<Space>,
+    /// Each component is taken to the nearest of [`STEPS`], so that colours that vary
+    /// continuously repeat.
+    stepped: bool,
 }
 
 impl Converter {
@@ -429,6 +241,94 @@ impl Converter {
         converter.stepped = true;
         Ok(converter)
     }
+}
+
+/// The scope's default spaces resolving one took, by components: none where there was none, else
+/// its object's number (8.6.5.6).
+type Defaults = Vec<(usize, Option<u32>)>;
+
+/// `DeviceGray`.
+struct Gray;
+
+impl Convert for Gray {
+    fn bytes(&self, _beside: &Spaces) -> u64 {
+        0
+    }
+
+    fn rgb(&self, _job: &Job<'_>, values: &[Fixed], _intent: Intent) -> Result<[u16; 3], PdfError> {
+        Ok([values.first().copied().unwrap_or_default().unit(); 3])
+    }
+}
+
+/// An Indexed space (8.6.6.3).
+struct Indexed {
+    /// The base.
+    base: Rc<Space>,
+    /// The base's components, a colour after the other; what is missing is 0.
+    table: Vec<u8>,
+}
+
+impl Convert for Indexed {
+    fn bytes(&self, beside: &Spaces) -> u64 {
+        u64::try_from(self.table.len())
+            .unwrap_or(u64::MAX)
+            .saturating_add(self.base.bytes(beside))
+    }
+
+    fn rgb(&self, job: &Job<'_>, values: &[Fixed], intent: Intent) -> Result<[u16; 3], PdfError> {
+        let half = Fixed::from_bits(0x8000_0000);
+        let index = values
+            .first()
+            .copied()
+            .unwrap_or_default()
+            .plus(half)
+            .floor();
+        let count = self.base.components();
+        let start = usize::try_from(index).unwrap_or(0).saturating_mul(count);
+        let mut held = [Fixed::default(); VALUES];
+        let ranges = self.base.ranges.iter().enumerate();
+        for (slot, (at, &[low, high])) in held.iter_mut().zip(ranges) {
+            let byte = self
+                .table
+                .get(start.saturating_add(at))
+                .copied()
+                .unwrap_or(0);
+            let span = i128::from(high.bits()).saturating_sub(i128::from(low.bits()));
+            let way = quotient(span.saturating_mul(i128::from(byte)), 255).unwrap_or(0);
+            let bits = i128::from(low.bits()).saturating_add(way);
+            *slot = Fixed::from_bits(saturated(bits));
+        }
+        self.base.rgb(job, &held, intent)
+    }
+}
+
+/// A rendering intent (8.6.5.8).
+#[derive(Clone, Copy, Default)]
+pub(crate) enum Intent {
+    /// `AbsoluteColorimetric`.
+    Absolute,
+    /// `Perceptual`.
+    Perceptual,
+    /// `RelativeColorimetric`.
+    #[default]
+    Relative,
+    /// `Saturation`.
+    Saturation,
+}
+
+/// Profiles by number and components; `None` when unusable.
+type Profiles = BTreeMap<(u32, usize), Option<Rc<icc::Profile>>>;
+
+/// What resolving one space needs.
+struct Resolver<'run, 'doc> {
+    /// The scope's defaults it took; none where one has no object of its own.
+    defaults: Option<Defaults>,
+    /// The job.
+    job: &'run Job<'doc>,
+    /// The resources the space is used with.
+    scope: &'run Scope,
+    /// The caches.
+    spaces: &'run mut Spaces,
 }
 
 impl<'run, 'doc> Resolver<'run, 'doc> {
@@ -720,6 +620,39 @@ impl<'run, 'doc> Resolver<'run, 'doc> {
     }
 }
 
+/// `DeviceRGB`.
+struct Rgb;
+
+impl Convert for Rgb {
+    fn bytes(&self, _beside: &Spaces) -> u64 {
+        0
+    }
+
+    fn rgb(&self, job: &Job<'_>, values: &[Fixed], _intent: Intent) -> Result<[u16; 3], PdfError> {
+        let found = values
+            .first_chunk::<3>()
+            .ok_or_else(|| job.objects.malformed())?;
+        Ok(found.map(Fixed::unit))
+    }
+}
+
+/// A colour space.
+#[derive(Clone)]
+pub(crate) struct Space {
+    /// Whether converting costs less than looking up.
+    direct: bool,
+    /// Whether its samples are indices.
+    indexed: bool,
+    /// Its conversion.
+    kind: Rc<dyn Convert>,
+    /// Whether painting in it marks the page.
+    marks: bool,
+    /// The range of each component.
+    ranges: Vec<[Fixed; 2]>,
+    /// The initial value of each component, before clamping.
+    start: Vec<Fixed>,
+}
+
 impl Space {
     /// The bytes it holds, with what it converts through but what `beside`, keeping, holds, as
     /// counted while alive.
@@ -800,134 +733,71 @@ impl Space {
     }
 }
 
-/// The slot of the colour `given` among `slots`.
-fn slot(given: &[Fixed], slots: usize) -> usize {
-    let hash = given.iter().fold(0_u64, |hash, value| {
-        let bits = value.bits();
-        // The magnitude and, apart from it, the sign.
-        let part = bits.unsigned_abs() ^ u64::from(bits < 0).rotate_right(1);
-        (hash.rotate_left(29) ^ part).wrapping_mul(GOLDEN)
-    });
-    let wide = u64::try_from(slots).unwrap_or(0);
-    usize::try_from((hash >> 32_u32).saturating_mul(wide) >> 32_u32).unwrap_or(0)
+/// What a render read of spaces, by object number, and what of it is alive.
+#[derive(Default)]
+pub(crate) struct Spaces {
+    /// Gamma curves, by the bits of gamma.
+    curves: Yielding<BTreeMap<i64, Rc<cie::Curve>>>,
+    /// Tint transformations and shadings' functions, by the number of the function, or of the
+    /// shading whose function it is (`true`).
+    functions: Yielding<BTreeMap<(u32, bool), Rc<Function>>>,
+    /// The bytes the caches hold, reset as they give way.
+    held: Yielding<Held>,
+    /// Keeping as Gray's caches do: an entry larger than [`CACHE`] alone stays as smaller ones
+    /// go, and what is held elsewhere stays, as dropping it frees nothing.
+    keeping: bool,
+    /// The caches kept from one job to the next, read first, which keep what these read as their
+    /// job ends.
+    kept: Option<Rc<Self>>,
+    /// Profiles by number and components; `None` when unusable.
+    profiles: Yielding<Profiles>,
+    /// Spaces by object number, and the defaults they took; none while keeping.
+    resolved: Yielding<BTreeMap<u32, (Rc<Space>, Defaults)>>,
 }
 
-/// `value` within `range`, at the nearest of its [`STEPS`].
-fn step(value: Fixed, [low, high]: [Fixed; 2]) -> Fixed {
-    let (from, to) = (i128::from(low.bits()), i128::from(high.bits()));
-    let span = to.saturating_sub(from);
-    let at = i128::from(value.clamp(low, high).bits()).saturating_sub(from);
-    let index = quotient(at.saturating_mul(i128::from(STEPS)), span).unwrap_or(0);
-    let moved = quotient(span.saturating_mul(index), i128::from(STEPS)).unwrap_or(0);
-    Fixed::from_bits(saturated(from.saturating_add(moved)))
+/// A Separation or `DeviceN` space through its tint transformation (8.6.6.4, 8.6.6.5).
+struct Tinted {
+    /// The alternate space.
+    alternate: Rc<Space>,
+    /// The tint transformation.
+    tint: Rc<Function>,
 }
 
-/// The key of the default space of `components` in a scope's `ColorSpace` (8.6.5.6).
-const fn default_key(components: usize) -> Option<&'static [u8]> {
-    match components {
-        1 => Some(b"DefaultGray"),
-        3 => Some(b"DefaultRGB"),
-        4 => Some(b"DefaultCMYK"),
-        _ => None,
+impl Convert for Tinted {
+    fn bytes(&self, beside: &Spaces) -> u64 {
+        let tint = if beside.keeps(|spaces| {
+            spaces
+                .functions
+                .entries()
+                .values()
+                .any(|found| Rc::ptr_eq(found, &self.tint))
+        }) {
+            0
+        } else {
+            self.tint.bytes()
+        };
+        self.alternate.bytes(beside).saturating_add(tint)
+    }
+
+    fn rgb(&self, job: &Job<'_>, values: &[Fixed], intent: Intent) -> Result<[u16; 3], PdfError> {
+        let mut held = [Fixed::default(); VALUES];
+        self.tint.evaluate(job, values, &mut held)?;
+        self.alternate.rgb(job, &held, intent)
     }
 }
 
-/// The device space of `components`.
-fn plain(components: usize) -> Space {
-    let one = Fixed::from_i64(1);
-    let kind: Rc<dyn Convert> = match components {
-        1 => Rc::new(Gray),
-        4 => Rc::new(Cmyk),
-        _ => Rc::new(Rgb),
-    };
-    let mut space = Space::new(vec![[Fixed::default(), one]; components], kind);
-    space.direct = true;
-    if let Some(black) = space.start.get_mut(3) {
-        *black = one;
+/// `Separation` of `All`, as on RGB: one less the tint.
+struct Whole;
+
+impl Convert for Whole {
+    fn bytes(&self, _beside: &Spaces) -> u64 {
+        0
     }
-    space
-}
 
-/// What `read` gives; a profile that cannot be used is a warning and `None`.
-fn unusable<T>(job: &Job<'_>, read: Result<T, PdfError>) -> Result<Option<T>, PdfError> {
-    job.tolerate(read, "8.6.5.5", "an ICC profile cannot be used")
-}
-
-/// The device space of `components`, or the `scope`'s default for it (8.6.5.6).
-pub(crate) fn device(
-    job: &Job<'_>,
-    spaces: &mut Spaces,
-    scope: &Scope,
-    components: usize,
-) -> Result<Rc<Space>, PdfError> {
-    Resolver::new(job, scope, spaces).device(components, 0, true)
-}
-
-/// Fails where [`device`] with `scope` fails for `components`, without warning (8.6.5.6).
-pub(crate) fn default_read(
-    job: &Job<'_>,
-    spaces: &mut Spaces,
-    scope: &Scope,
-    components: usize,
-) -> Result<(), PdfError> {
-    let key = default_key(components).ok_or_else(|| job.objects.malformed())?;
-    let Some(value) = data::named(job, scope, Category::ColorSpace, key)? else {
-        return Ok(());
-    };
-    let found = Resolver::new(job, scope, spaces).space(&value, 1, false);
-    // Else warned, the device space taken.
-    let strict = job.objects.strict();
-    match found {
-        Ok(space) if strict && (space.components() != components || space.indexed) => {
-            Err(job.objects.malformed())
-        }
-        Err(error) if error.code() == ErrorCode::Malformed && !strict => Ok(()),
-        other => other.map(drop),
+    fn rgb(&self, _job: &Job<'_>, values: &[Fixed], _intent: Intent) -> Result<[u16; 3], PdfError> {
+        let tint = values.first().copied().unwrap_or_default();
+        Ok([Fixed::from_i64(1).minus(tint).unit(); 3])
     }
-}
-
-/// The space of the ICC profile `bytes` of `components`, counted while alive, and the bytes it
-/// holds; `None` when it is unusable, which is warned.
-pub(crate) fn profile(
-    job: &Job<'_>,
-    bytes: &[u8],
-    components: usize,
-) -> Result<Option<(Rc<Space>, u64)>, PdfError> {
-    let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-    let parsed = if size > PROFILE {
-        Err(job.capped())
-    } else {
-        job.reserve(size)?;
-        icc::Profile::read(job, bytes, components)
-    };
-    let Some(read) = unusable(job, parsed)? else {
-        return Ok(None);
-    };
-    let held = read.bytes().saturating_add(SPACE_SIZE);
-    let profile = Rc::new(read);
-    job.lend(&profile, held)?;
-    let ranges = vec![[Fixed::default(), Fixed::from_i64(1)]; components];
-    let kind = Rc::new(Based {
-        profile,
-        ranges: ranges.clone(),
-    });
-    Ok(Some((Rc::new(Space::new(ranges, kind)), held)))
-}
-
-/// The linear sRGB value `value` clipped and encoded, as a render encodes it (IEC 61966-2-1).
-pub(crate) fn srgb(value: Fixed) -> u16 {
-    cie::srgb(value)
-}
-
-/// Of the `CalRGB` dictionary `owner`, each component's gamma and the rows of the map from them
-/// raised to linear sRGB, as a render reads them (8.6.5.3).
-pub(crate) fn calibration(job: &Job<'_>, owner: &Object) -> Result<CalRgb, PdfError> {
-    let (gammas, linear) = calibrating(job, owner, true)?;
-    let mut raised = [Fixed::from_i64(1); 3];
-    for (slot, gamma) in raised.iter_mut().zip(gammas) {
-        *slot = gamma;
-    }
-    Ok((raised, linear.rows()))
 }
 
 /// The gammas and the map to linear sRGB of the dictionary `owner` of `CalGray`, or `CalRGB` where
@@ -977,6 +847,104 @@ fn calibrating(
     Ok((gammas, linear))
 }
 
+/// Of the `CalRGB` dictionary `owner`, each component's gamma and the rows of the map from them
+/// raised to linear sRGB, as a render reads them (8.6.5.3).
+pub(crate) fn calibration(job: &Job<'_>, owner: &Object) -> Result<CalRgb, PdfError> {
+    let (gammas, linear) = calibrating(job, owner, true)?;
+    let mut raised = [Fixed::from_i64(1); 3];
+    for (slot, gamma) in raised.iter_mut().zip(gammas) {
+        *slot = gamma;
+    }
+    Ok((raised, linear.rows()))
+}
+
+/// The key of the default space of `components` in a scope's `ColorSpace` (8.6.5.6).
+const fn default_key(components: usize) -> Option<&'static [u8]> {
+    match components {
+        1 => Some(b"DefaultGray"),
+        3 => Some(b"DefaultRGB"),
+        4 => Some(b"DefaultCMYK"),
+        _ => None,
+    }
+}
+
+/// Fails where [`device`] with `scope` fails for `components`, without warning (8.6.5.6).
+pub(crate) fn default_read(
+    job: &Job<'_>,
+    spaces: &mut Spaces,
+    scope: &Scope,
+    components: usize,
+) -> Result<(), PdfError> {
+    let key = default_key(components).ok_or_else(|| job.objects.malformed())?;
+    let Some(value) = data::named(job, scope, Category::ColorSpace, key)? else {
+        return Ok(());
+    };
+    let found = Resolver::new(job, scope, spaces).space(&value, 1, false);
+    // Else warned, the device space taken.
+    let strict = job.objects.strict();
+    match found {
+        Ok(space) if strict && (space.components() != components || space.indexed) => {
+            Err(job.objects.malformed())
+        }
+        Err(error) if error.code() == ErrorCode::Malformed && !strict => Ok(()),
+        other => other.map(drop),
+    }
+}
+
+/// The device space of `components`, or the `scope`'s default for it (8.6.5.6).
+pub(crate) fn device(
+    job: &Job<'_>,
+    spaces: &mut Spaces,
+    scope: &Scope,
+    components: usize,
+) -> Result<Rc<Space>, PdfError> {
+    Resolver::new(job, scope, spaces).device(components, 0, true)
+}
+
+/// The device space of `components`.
+fn plain(components: usize) -> Space {
+    let one = Fixed::from_i64(1);
+    let kind: Rc<dyn Convert> = match components {
+        1 => Rc::new(Gray),
+        4 => Rc::new(Cmyk),
+        _ => Rc::new(Rgb),
+    };
+    let mut space = Space::new(vec![[Fixed::default(), one]; components], kind);
+    space.direct = true;
+    if let Some(black) = space.start.get_mut(3) {
+        *black = one;
+    }
+    space
+}
+
+/// The space of the ICC profile `bytes` of `components`, counted while alive, and the bytes it
+/// holds; `None` when it is unusable, which is warned.
+pub(crate) fn profile(
+    job: &Job<'_>,
+    bytes: &[u8],
+    components: usize,
+) -> Result<Option<(Rc<Space>, u64)>, PdfError> {
+    let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    let parsed = if size > PROFILE {
+        Err(job.capped())
+    } else {
+        job.reserve(size)?;
+        icc::Profile::read(job, bytes, components)
+    };
+    let Some(read) = unusable(job, parsed)? else {
+        return Ok(None);
+    };
+    let held = read.bytes().saturating_add(SPACE_SIZE);
+    let profile = Rc::new(read);
+    job.lend(&profile, held)?;
+    let ranges = vec![[Fixed::default(), Fixed::from_i64(1)]; components];
+    let kind = Rc::new(Based {
+        profile,
+        ranges: ranges.clone(),
+    });
+    Ok(Some((Rc::new(Space::new(ranges, kind)), held)))
+}
+
 /// The space `value` names or holds; never `Pattern`. One of an object of its own is kept, while
 /// the scope has the defaults it took.
 pub(crate) fn resolve(
@@ -1015,4 +983,36 @@ pub(crate) fn resolve(
             .insert(number, (Rc::clone(&space), defaults));
     }
     Ok(space)
+}
+
+/// The slot of the colour `given` among `slots`.
+fn slot(given: &[Fixed], slots: usize) -> usize {
+    let hash = given.iter().fold(0_u64, |hash, value| {
+        let bits = value.bits();
+        // The magnitude and, apart from it, the sign.
+        let part = bits.unsigned_abs() ^ u64::from(bits < 0).rotate_right(1);
+        (hash.rotate_left(29) ^ part).wrapping_mul(GOLDEN)
+    });
+    let wide = u64::try_from(slots).unwrap_or(0);
+    usize::try_from((hash >> 32_u32).saturating_mul(wide) >> 32_u32).unwrap_or(0)
+}
+
+/// The linear sRGB value `value` clipped and encoded, as a render encodes it (IEC 61966-2-1).
+pub(crate) fn srgb(value: Fixed) -> u16 {
+    cie::srgb(value)
+}
+
+/// `value` within `range`, at the nearest of its [`STEPS`].
+fn step(value: Fixed, [low, high]: [Fixed; 2]) -> Fixed {
+    let (from, to) = (i128::from(low.bits()), i128::from(high.bits()));
+    let span = to.saturating_sub(from);
+    let at = i128::from(value.clamp(low, high).bits()).saturating_sub(from);
+    let index = quotient(at.saturating_mul(i128::from(STEPS)), span).unwrap_or(0);
+    let moved = quotient(span.saturating_mul(index), i128::from(STEPS)).unwrap_or(0);
+    Fixed::from_bits(saturated(from.saturating_add(moved)))
+}
+
+/// What `read` gives; a profile that cannot be used is a warning and `None`.
+fn unusable<T>(job: &Job<'_>, read: Result<T, PdfError>) -> Result<Option<T>, PdfError> {
+    job.tolerate(read, "8.6.5.5", "an ICC profile cannot be used")
 }

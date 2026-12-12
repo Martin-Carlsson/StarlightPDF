@@ -12,6 +12,12 @@ use crate::render::function::elementary;
 use crate::render::job::Job;
 use crate::render::{OPERATION, allocate};
 
+/// Work of a table's corner, for its three outputs.
+const CORNER_WORK: u64 = 4;
+
+/// Work of a curve.
+const CURVE_WORK: u64 = 2;
+
 /// The illuminant of the connection space (7.2.16).
 const D50: [Fixed; 3] = [
     Fixed::from_bits(0xF6D6_0000),
@@ -25,15 +31,6 @@ const DIRECTORY: usize = 128;
 /// The most bytes a profile's tables hold.
 const HELD: u64 = 0x80_0000;
 
-/// Work of a table's corner, for its three outputs.
-const CORNER_WORK: u64 = 4;
-
-/// Work of a curve.
-const CURVE_WORK: u64 = 2;
-
-/// Work of a transform besides its parts: the matrix to RGB and its transfer.
-const TRANSFORM_WORK: u64 = 16;
-
 /// The most inputs.
 const INPUTS: usize = 4;
 
@@ -43,6 +40,9 @@ const LEGACY: i64 = 65_281;
 
 /// The most tags.
 const TAGS: usize = 1024;
+
+/// Work of a transform besides its parts: the matrix to RGB and its transfer.
+const TRANSFORM_WORK: u64 = 16;
 
 /// How the values at a transform's end give a colour (6.3.4.2).
 #[derive(Clone, Copy)]
@@ -67,59 +67,6 @@ struct Grid {
     table: Vec<u8>,
     /// Whether a value has two bytes.
     wide: bool,
-}
-
-/// What reading one profile keeps.
-struct Parser<'run, 'doc> {
-    /// The profile.
-    bytes: &'run [u8],
-    /// The curves read, by where they start.
-    curves: Vec<(usize, Rc<Curve>)>,
-    /// The bytes held.
-    held: u64,
-    /// The inputs.
-    inputs: usize,
-    /// The job.
-    job: &'run Job<'doc>,
-    /// Whether the connection space is L*a*b*.
-    lab: bool,
-    /// Whether the colours given are L*a*b*.
-    lab_data: bool,
-    /// The transforms read, by where they start.
-    transforms: Vec<(usize, Rc<Transform>)>,
-}
-
-/// A usable profile.
-pub(super) struct Profile {
-    /// To RGB with the media white kept (6.3.2).
-    absolute: Linear,
-    /// The bytes it holds.
-    bytes: u64,
-    /// To RGB with the media white as white.
-    relative: Linear,
-    /// The perceptual, colorimetric and saturation transforms.
-    transforms: [Rc<Transform>; 3],
-    /// The work of a colour through its dearest transform.
-    work: u64,
-}
-
-/// A way from colours to the connection space: curves, table, curves, matrix, curves, each
-/// optional.
-struct Transform {
-    /// How it ends.
-    ending: Ending,
-    /// The curves of the inputs.
-    first: Vec<Rc<Curve>>,
-    /// The table.
-    grid: Option<Grid>,
-    /// The curves of the outputs.
-    last: Vec<Rc<Curve>>,
-    /// The matrix by rows, then its offsets, s15.16.
-    matrix: Option<[i64; 12]>,
-    /// The curves before the matrix.
-    middle: Vec<Rc<Curve>>,
-    /// What the colours given are scaled by.
-    scale: i64,
 }
 
 impl Grid {
@@ -182,6 +129,26 @@ impl Grid {
             i64::from(self.table.get(index).copied().unwrap_or_default()).saturating_mul(257)
         }
     }
+}
+
+/// What reading one profile keeps.
+struct Parser<'run, 'doc> {
+    /// The profile.
+    bytes: &'run [u8],
+    /// The curves read, by where they start.
+    curves: Vec<(usize, Rc<Curve>)>,
+    /// The bytes held.
+    held: u64,
+    /// The inputs.
+    inputs: usize,
+    /// The job.
+    job: &'run Job<'doc>,
+    /// Whether the connection space is L*a*b*.
+    lab: bool,
+    /// Whether the colours given are L*a*b*.
+    lab_data: bool,
+    /// The transforms read, by where they start.
+    transforms: Vec<(usize, Rc<Transform>)>,
 }
 
 impl<'run> Parser<'run, '_> {
@@ -565,6 +532,20 @@ impl<'run> Parser<'run, '_> {
     }
 }
 
+/// A usable profile.
+pub(super) struct Profile {
+    /// To RGB with the media white kept (6.3.2).
+    absolute: Linear,
+    /// The bytes it holds.
+    bytes: u64,
+    /// To RGB with the media white as white.
+    relative: Linear,
+    /// The perceptual, colorimetric and saturation transforms.
+    transforms: [Rc<Transform>; 3],
+    /// The work of a colour through its dearest transform.
+    work: u64,
+}
+
 impl Profile {
     /// The bytes it holds.
     pub(super) const fn bytes(&self) -> u64 {
@@ -667,6 +648,25 @@ impl Profile {
     pub(super) const fn work(&self) -> u64 {
         self.work
     }
+}
+
+/// A way from colours to the connection space: curves, table, curves, matrix, curves, each
+/// optional.
+struct Transform {
+    /// How it ends.
+    ending: Ending,
+    /// The curves of the inputs.
+    first: Vec<Rc<Curve>>,
+    /// The table.
+    grid: Option<Grid>,
+    /// The curves of the outputs.
+    last: Vec<Rc<Curve>>,
+    /// The matrix by rows, then its offsets, s15.16.
+    matrix: Option<[i64; 12]>,
+    /// The curves before the matrix.
+    middle: Vec<Rc<Curve>>,
+    /// What the colours given are scaled by.
+    scale: i64,
 }
 
 impl Transform {
