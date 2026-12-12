@@ -4,7 +4,7 @@
 use crate::render::image::samples::FULL;
 
 /// The largest sample of `bits`.
-pub(super) const fn largest(bits: u32) -> u16 {
+pub(in crate::render) const fn largest(bits: u32) -> u16 {
     FULL.wrapping_shr(16_u32.saturating_sub(bits))
 }
 
