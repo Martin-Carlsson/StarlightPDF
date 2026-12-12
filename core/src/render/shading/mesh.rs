@@ -101,6 +101,10 @@ impl Bits<'_> {
     }
 
     /// Whether the data ends here, at the start of an item.
+    ///
+    /// # Errors
+    ///
+    /// As [`Pull::pull`]: [`ErrorCode::Malformed`] for damaged data, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn ended(&mut self) -> Result<bool, PdfError> {
         let Some(next) = self.data.byte()? else {
             return Ok(true);
@@ -110,6 +114,10 @@ impl Bits<'_> {
     }
 
     /// The next number of `width` bits, at most 32; none past the end.
+    ///
+    /// # Errors
+    ///
+    /// As [`Pull::pull`]: [`ErrorCode::Malformed`] for damaged data, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn field(&mut self, width: u32) -> Result<Option<u32>, PdfError> {
         let data = &mut self.data;
         fields::field((&mut self.held, &mut self.count), width, || data.byte())
@@ -134,6 +142,10 @@ struct Canvas {
 
 impl Canvas {
     /// Paints row `row` between where it enters and leaves.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for values that do not fit, or under strict when a function fails, [`ErrorCode::LimitExceeded`] when the work runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::BudgetExceeded`] out of memory.
     fn span(&mut self, job: &Job<'_>, row: i32) -> Result<(), PdfError> {
         if self.leaving.first() < self.entering.first() {
             swap(&mut self.entering, &mut self.leaving);
@@ -188,6 +200,10 @@ impl Canvas {
     }
 
     /// Paints the triangle `corners` at the pixel centres in it, its top and left sides included.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for values that do not fit, or under strict when a function fails, [`ErrorCode::LimitExceeded`] when the work runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::BudgetExceeded`] out of memory.
     fn triangle(&mut self, job: &Job<'_>, corners: [&[i64]; 3]) -> Result<(), PdfError> {
         job.spend(TRIANGLE_WORK)?;
         if job.planes.measuring() {
@@ -254,6 +270,10 @@ struct Layout {
 
 impl Layout {
     /// The layout the dictionary of `common` gives type `kind`, with `values` per vertex.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn read(
         job: &Job<'_>,
         common: &Common<'_>,
@@ -431,6 +451,10 @@ struct Reader<'run, 'data> {
 
 impl Reader<'_, '_> {
     /// Triangles that share edges (8.7.4.5.5).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for damaged data or values that do not fit, or under strict when a function fails, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn free(&mut self) -> Result<(), PdfError> {
         let (mut first, mut second, mut third) = (Vec::new(), Vec::new(), Vec::new());
         let mut next = Vec::new();
@@ -467,6 +491,10 @@ impl Reader<'_, '_> {
     }
 
     /// Rows of vertices (8.7.4.5.6).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for damaged data or values that do not fit, or under strict when a function fails, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn lattice(&mut self) -> Result<(), PdfError> {
         let (job, per_row) = (self.job, self.layout.per_row);
         let stride = self.layout.decode.len();
@@ -513,6 +541,10 @@ impl Reader<'_, '_> {
     }
 
     /// The next number of `width` bits; past the end the data is damaged.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for damaged data or past its end, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn number(&mut self, width: u32) -> Result<u32, PdfError> {
         self.job.spend(VALUE_WORK)?;
         self.bits
@@ -521,6 +553,10 @@ impl Reader<'_, '_> {
     }
 
     /// Coons or tensor-product patches (8.7.4.5.7, 8.7.4.5.8).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for damaged data or values that do not fit, or under strict when a function fails, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn patches(&mut self, coons: bool) -> Result<(), PdfError> {
         let stride = self.layout.decode.len().saturating_sub(2);
         let mut patch = Patch {
@@ -580,6 +616,10 @@ impl Reader<'_, '_> {
     }
 
     /// The next point, in pixels.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for damaged data or past its end, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn point(&mut self) -> Result<Point, PdfError> {
         let width = self.layout.coordinate;
         let point = Point {
@@ -590,6 +630,10 @@ impl Reader<'_, '_> {
     }
 
     /// Paints `patch` as triangles, larger v and then larger u on top (8.7.4.5.7).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for values that do not fit, or under strict when a function fails, [`ErrorCode::LimitExceeded`] when the work runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::BudgetExceeded`] out of memory.
     fn tessellated(&mut self, patch: &Patch, lines: &mut [Vec<i64>; 2]) -> Result<(), PdfError> {
         let job = self.job;
         job.spend(16)?;
@@ -648,6 +692,10 @@ impl Reader<'_, '_> {
     }
 
     /// The next number, decoded as `index` of `Decode`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for damaged data or past its end, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn value(&mut self, width: u32, index: usize) -> Result<Fixed, PdfError> {
         let raw = self.number(width)?;
         let [low, high] = self.layout.decode.get(index).copied().unwrap_or_default();
@@ -659,6 +707,10 @@ impl Reader<'_, '_> {
     }
 
     /// The next vertex, into `out`; each starts a byte.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for damaged data or past its end, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn vertex(&mut self, out: &mut Vec<i64>) -> Result<(), PdfError> {
         out.clear();
         let point = self.point()?;
@@ -752,6 +804,10 @@ fn crossed(one: &[i64], other: &[i64], down: i64, out: &mut Vec<i64>) -> bool {
 
 /// The first `wanted` pairs of the `Decode` of the mesh `owner`, their numbers resolved
 /// (8.7.4.5.5).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 pub(crate) fn decode(
     job: &Job<'_>,
     owner: &Object,
@@ -816,6 +872,10 @@ pub(crate) fn raised(edge: &[[i128; 2]]) -> [[i128; 2]; 4] {
 
 /// The mesh of type `kind`, 4 to 7, of `common`, painted over its area; in the pass without pixels
 /// its data is read, not painted.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged shading dictionary, or under strict damaged data, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 pub(super) fn read(
     job: &Job<'_>,
     streams: &mut Streams,
@@ -885,6 +945,10 @@ const fn spot(vertex: &[i64]) -> Option<[i64; 2]> {
 
 /// The widths the dictionary `owner` of a mesh of type `kind` gives; none where the renderer
 /// refuses them (8.7.4.5.5 to 8.7.4.5.8).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 pub(crate) fn widths(job: &Job<'_>, owner: &Object, kind: i64) -> Result<Option<Widths>, PdfError> {
     let bits = |key: &[u8], allowed: &[u32]| -> Result<Option<u32>, PdfError> {
         let found = Fixed::from_object(data::entry(job, owner, key)?.value()).map(Fixed::floor);

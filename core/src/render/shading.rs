@@ -55,6 +55,10 @@ struct Common<'shading> {
 
 impl Common<'_> {
     /// Its function of `inputs`, which gives a value per component; none without `Function`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a function of other inputs or outputs.
     fn function(&self, job: &Job<'_>, inputs: usize) -> Result<Option<Rc<Function>>, PdfError> {
         let Some(function) = self.function.as_ref() else {
             return Ok(None);
@@ -136,6 +140,10 @@ struct Ramp {
 
 impl Ramp {
     /// The colour `part` of the way along.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for values that do not fit, or under strict when a function fails, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     fn colour(&mut self, job: &Job<'_>, part: Fixed) -> Result<[u16; 3], PdfError> {
         let clamped = part.clamp(Fixed::default(), Fixed::from_i64(1));
         let step = clamped
@@ -157,6 +165,10 @@ impl Ramp {
     }
 
     /// The colours of `function` from one of `ends` to the other.
+    ///
+    /// # Errors
+    ///
+    /// As [`Job::spend`]: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     fn new(
         job: &Job<'_>,
         common: &Common<'_>,
@@ -211,6 +223,10 @@ impl Steps {
 }
 
 /// The background of a shading in `common` (8.7.4.3); none without one.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object stream in an unknown filter, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 fn background(job: &Job<'_>, common: &Common<'_>) -> Result<Option<[u16; 3]>, PdfError> {
     let Some(values) = background_values(job, common.owner.value(), &common.space)? else {
         return Ok(None);
@@ -219,6 +235,10 @@ fn background(job: &Job<'_>, common: &Common<'_>) -> Result<Option<[u16; 3]>, Pd
 }
 
 /// The values of the `Background` of the shading `owner` in `space` (8.7.4.3); none without one.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object stream in an unknown filter, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 pub(crate) fn background_values(
     job: &Job<'_>,
     owner: &Object,
@@ -245,6 +265,10 @@ pub(crate) const fn fits(function: &Function, inputs: usize, space: &Space) -> b
 }
 
 /// Paints the clip with `shading`, for `sh`.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for an unusable shading under strict, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 pub(crate) fn operator(run: &mut Run<'_, '_>, shading: &Resolved) -> Result<(), PdfError> {
     let job = run.job;
     if run.locked_color {
@@ -265,6 +289,10 @@ pub(crate) fn operator(run: &mut Run<'_, '_>, shading: &Resolved) -> Result<(), 
 }
 
 /// Paints `shape` with `shading` under `matrix`, over its background where it is a pattern's.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged shading or, outside strict, one past this implementation's limits, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 fn painted(
     run: &mut Run<'_, '_>,
     shading: &Resolved,
@@ -327,6 +355,10 @@ fn painted(
 }
 
 /// Paints `shape` with the shading pattern `pattern`, as `which` paints (8.7.4.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for an unusable shading under strict, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or, in a soft mask, content not supported, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 pub(crate) fn pattern(
     run: &mut Run<'_, '_>,
     pattern: &Resolved,
@@ -348,6 +380,10 @@ pub(crate) fn ramp_input(ends: [Fixed; 2], step: i64) -> Fixed {
 }
 
 /// Reads the pattern and paints with its shading, as `which` paints.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged shading or, outside strict, one past this implementation's limits, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or, in a soft mask, content not supported, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 fn shaded(
     run: &mut Run<'_, '_>,
     pattern: &Resolved,
@@ -386,6 +422,10 @@ fn shaded(
 
 /// Paints with a pattern's `parameters` in force, their alpha `which` paints: inside, they join
 /// its shading to a group, which joins as `how` says (11.6.7).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged shading or, outside strict, one past this implementation's limits, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or, in a soft mask, content not supported, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 fn stated(
     run: &mut Run<'_, '_>,
     (shading, parameters, matrix): (&Resolved, &Resolved, Matrix),

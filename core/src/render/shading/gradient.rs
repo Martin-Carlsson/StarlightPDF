@@ -204,6 +204,10 @@ impl Paint for Radial {
 }
 
 /// An axial shading of `common` (8.7.4.5.3).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object stream in an unknown filter, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 fn axial(job: &Job<'_>, common: &Common<'_>) -> Result<Box<dyn Paint>, PdfError> {
     let owner = common.owner.value();
     let [from_across, from_down, to_across, to_down] =
@@ -246,6 +250,10 @@ fn axial(job: &Job<'_>, common: &Common<'_>) -> Result<Box<dyn Paint>, PdfError>
 }
 
 /// A shading of type 1 of `common` (8.7.4.5.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object stream in an unknown filter, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 fn computed(job: &Job<'_>, common: &Common<'_>) -> Result<Box<dyn Paint>, PdfError> {
     let owner = common.owner.value();
     let (none, one) = (Fixed::default(), Fixed::from_i64(1));
@@ -277,6 +285,10 @@ fn product(pairs: [(i128, i128); 3]) -> i128 {
 }
 
 /// A radial shading of `common` (8.7.4.5.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object stream in an unknown filter, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 fn radial(job: &Job<'_>, common: &Common<'_>) -> Result<Box<dyn Paint>, PdfError> {
     let owner = common.owner.value();
     let [from_across, from_down, first, to_across, to_down, second] =
@@ -331,6 +343,10 @@ fn radial(job: &Job<'_>, common: &Common<'_>) -> Result<Box<dyn Paint>, PdfError
 }
 
 /// The shading of type `kind`, 1 to 3, of `common`.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object stream in an unknown filter, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 pub(super) fn read(
     job: &Job<'_>,
     common: &Common<'_>,
@@ -353,6 +369,10 @@ const fn solid(color: [u16; 3]) -> Sample {
 }
 
 /// `Extend` and the colours over `Domain`, which types 2 and 3 share.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object stream in an unknown filter, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 fn varied(job: &Job<'_>, common: &Common<'_>) -> Result<([bool; 2], Ramp), PdfError> {
     let owner = common.owner.value();
     let broken = || job.objects.malformed();
