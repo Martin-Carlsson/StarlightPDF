@@ -281,14 +281,17 @@ def mesh_free() -> bytes:
             for i in range(4):
                 triangles.append((low[i], low[i + 1], high[i + 1]))
                 triangles.append((low[i], high[i + 1], high[i]))
-    out, last = bytearray(), None
+    out = bytearray()
+    last: tuple[Vertex, Vertex, Vertex] | None = None
     for triangle in triangles:
-        if last is not None and triangle[:2] == last[1:]:
-            items = [(1, triangle[2])]
-        elif last is not None and triangle[:2] == (last[0], last[2]):
-            items = [(2, triangle[2])]
-        else:
-            items = [(0, vertex) for vertex in triangle]
+        one, two, three = triangle
+        items = [(0, vertex) for vertex in triangle]
+        if last is not None:
+            first, second, third = last
+            if (one, two) == (second, third):
+                items = [(1, three)]
+            elif (one, two) == (first, third):
+                items = [(2, three)]
         for flag, (place, colour) in items:
             out += struct.pack(">BII3H", flag, *place, *colour)
         last = triangle
