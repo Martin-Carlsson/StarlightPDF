@@ -476,16 +476,13 @@ pub struct Version {
 }
 
 /// The parts this build includes.
-///
-/// # Errors
-///
-/// None.
-pub fn capabilities() -> Result<Vec<Capability>, PdfError> {
-    Ok(if cfg!(feature = "rendering") {
+#[must_use]
+pub fn capabilities() -> Vec<Capability> {
+    if cfg!(feature = "rendering") {
         vec![Capability::Rendering]
     } else {
         Vec::new()
-    })
+    }
 }
 
 /// Reads the version from the header (ISO 32000-2:2020, 7.5.2).

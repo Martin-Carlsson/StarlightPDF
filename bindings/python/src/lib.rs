@@ -1305,15 +1305,12 @@ fn appending(callable: Py<PyAny>) -> PyResult<(output::Sink, Arc<Callback>)> {
 }
 
 /// Calls `starlightpdf::capabilities`; each capability's name.
-///
-/// # Errors
-///
-/// None: [`starlightpdf::capabilities`] never fails.
 #[pyfunction]
-fn capabilities() -> PyResult<Vec<&'static str>> {
+fn capabilities() -> Vec<&'static str> {
     starlightpdf::capabilities()
-        .map(|found| found.into_iter().map(Capability::name).collect())
-        .map_err(|error| to_py(&error))
+        .into_iter()
+        .map(Capability::name)
+        .collect()
 }
 
 /// `result`, unless a callback raised; then the first exception raised.

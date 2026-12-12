@@ -71,14 +71,12 @@ type Segments<'file> = Vec<(u8, &'file [u8])>;
 ///
 /// # Panics
 ///
-/// If `capabilities` fails or its listing of `Rendering` differs from the build.
+/// If the listing of `Rendering` differs from the build.
 #[test]
 fn capabilities_list_rendering() {
     assert_eq!(
-        capabilities()
-            .map(|listed| listed.contains(&Capability::Rendering))
-            .map_err(|error| error.code()),
-        Ok(cfg!(feature = "rendering")),
+        capabilities().contains(&Capability::Rendering),
+        cfg!(feature = "rendering"),
         "capabilities"
     );
 }

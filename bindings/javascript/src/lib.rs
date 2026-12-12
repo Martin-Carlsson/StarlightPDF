@@ -912,20 +912,13 @@ fn camel_case(operation: &str) -> String {
 }
 
 /// Calls `starlightpdf::capabilities`; each capability's name.
-///
-/// # Errors
-///
-/// The core's, as details.
 #[wasm_bindgen(unchecked_return_type = "import(\"../index.js\").Capability[]")]
-pub fn capabilities() -> Result<Vec<String>, JsValue> {
+#[must_use]
+pub fn capabilities() -> Vec<String> {
     starlightpdf::capabilities()
-        .map(|found| {
-            found
-                .into_iter()
-                .map(|capability| capability.name().into())
-                .collect()
-        })
-        .map_err(|error| to_js(&error))
+        .into_iter()
+        .map(|capability| capability.name().into())
+        .collect()
 }
 
 /// String `key` of `options` as the value it names; `None` when undefined.
