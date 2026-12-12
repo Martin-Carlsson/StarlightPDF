@@ -208,8 +208,8 @@ pub(super) struct Walk {
     /// spaces as [`Self::defaults`] tells, those probed and those that cannot be read (8.6.5.6,
     /// 9.6.4).
     pub face: Option<(Rc<Face>, u8)>,
-    /// Of each image, shading and pattern drawn with other resources than first, by number, a
-    /// digest of how first drawn.
+    /// Of each image, shading and pattern drawn with other resources than first, by number, a digest
+    /// of how first drawn.
     pub firsts: BTreeMap<u32, u64>,
     /// Content streams walked where colour may be given, by number, and the Type 3 font and the
     /// patterns they begin in (8.7.3.3, 8.7.4.2, 9.6.4).
