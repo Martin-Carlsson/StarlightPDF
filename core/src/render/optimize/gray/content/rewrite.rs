@@ -271,12 +271,15 @@ impl Make for Recoloured<'_> {
 }
 
 impl content::Walker for Rewriting<'_, '_, '_> {
+    /// Whether it changes.
+    type Stepped = Result<bool, PdfError>;
+
     fn operation(
         &mut self,
         run: &mut Run<'_, '_>,
         operations: &mut Operations<'_>,
         (name, operands): (&[u8], &[Object]),
-    ) -> Result<ControlFlow<()>, PdfError> {
+    ) -> Self::Stepped {
         // After `d1`, which takes a glyph's colours away, its caller sets them (9.6.4).
         if self.glyph && name == b"d1" && operands.len() >= 6 {
             run.locked_color = true;
@@ -299,15 +302,7 @@ impl content::Walker for Rewriting<'_, '_, '_> {
             mem::take(&mut self.opens),
         );
         let mut put = |bytes: &[u8]| greys.put(bytes);
-        if operate(run, state, reading, given, self.span, &mut put)? {
-            self.outcome = Outcome::Changed;
-        }
-        let [_, ended, _] = (self.span)();
-        Ok(if operations.input().position() >= ended {
-            ControlFlow::Break(())
-        } else {
-            ControlFlow::Continue(())
-        })
+        operate(run, state, reading, given, self.span, &mut put)
     }
 
     fn read(
@@ -354,6 +349,24 @@ impl content::Walker for Rewriting<'_, '_, '_> {
             self.opening = Opening::Done;
         }
         Ok(ControlFlow::Continue(()))
+    }
+
+    fn stepped(
+        &mut self,
+        _run: &mut Run<'_, '_>,
+        operations: &mut Operations<'_>,
+        _name: &[u8],
+        stepped: Self::Stepped,
+    ) -> Result<ControlFlow<()>, PdfError> {
+        if stepped? {
+            self.outcome = Outcome::Changed;
+        }
+        let [_, ended, _] = (self.span)();
+        Ok(if operations.input().position() >= ended {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        })
     }
 }
 

@@ -268,30 +268,19 @@ impl Ink {
 }
 
 impl content::Walker for Walking<'_, '_> {
+    /// Where the operation begins, and what its copy is.
+    type Stepped = (u64, Result<Option<String>, PdfError>);
+
     fn operation(
         &mut self,
         run: &mut Run<'_, '_>,
         operations: &mut content::Operations<'_>,
         named: (&[u8], &[Object]),
-    ) -> Result<ControlFlow<()>, PdfError> {
-        let job = run.job;
+    ) -> Self::Stepped {
         let frame = &mut *self.frame;
         let begun = operations.begun();
         frame.span = (begun, operations.input().position());
-        let stepped = step(run, self.cx, frame, operations, named);
-        let changed = job.tolerate(stepped, "7.8.2", content::UNRUN)?;
-        let to = operations.input().position();
-        // An unreadable operator is dropped: what it shows is not known.
-        if frame.mode == Mode::Rewrite
-            && let Some(text) = changed.unwrap_or_else(|| Some(String::new()))
-        {
-            frame.found.edits.push(Edit {
-                from: begun,
-                text,
-                to,
-            });
-        }
-        Ok(ControlFlow::Continue(()))
+        (begun, step(run, self.cx, frame, operations, named))
     }
 
     fn read(
@@ -317,6 +306,29 @@ impl content::Walker for Walking<'_, '_> {
         } else {
             ControlFlow::Break(())
         })
+    }
+
+    fn stepped(
+        &mut self,
+        run: &mut Run<'_, '_>,
+        operations: &mut content::Operations<'_>,
+        _name: &[u8],
+        (begun, stepped): Self::Stepped,
+    ) -> Result<ControlFlow<()>, PdfError> {
+        let frame = &mut *self.frame;
+        let changed = run.job.tolerate(stepped, "7.8.2", content::UNRUN)?;
+        let to = operations.input().position();
+        // An unreadable operator is dropped: what it shows is not known.
+        if frame.mode == Mode::Rewrite
+            && let Some(text) = changed.unwrap_or_else(|| Some(String::new()))
+        {
+            frame.found.edits.push(Edit {
+                from: begun,
+                text,
+                to,
+            });
+        }
+        Ok(ControlFlow::Continue(()))
     }
 }
 

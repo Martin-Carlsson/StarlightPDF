@@ -148,16 +148,16 @@ impl Caches<'_> {
 }
 
 impl content::Walker for Frame {
+    type Stepped = Result<(), PdfError>;
+
     fn operation(
         &mut self,
         run: &mut Run<'_, '_>,
         operations: &mut content::Operations<'_>,
         (name, operands): (&[u8], &[Object]),
-    ) -> Result<ControlFlow<()>, PdfError> {
+    ) -> Self::Stepped {
         run.caches.at = operations.begun();
-        let stepped = step(run, self, operations, name, operands);
-        let _ran: Option<()> = run.job.tolerate(stepped, "7.8.2", content::UNRUN)?;
-        Ok(ControlFlow::Continue(()))
+        step(run, self, operations, name, operands)
     }
 
     fn read(
@@ -167,6 +167,17 @@ impl content::Walker for Frame {
         read: content::Read,
     ) -> Result<ControlFlow<()>, PdfError> {
         content::passed(run.job, read)
+    }
+
+    fn stepped(
+        &mut self,
+        run: &mut Run<'_, '_>,
+        _operations: &mut content::Operations<'_>,
+        _name: &[u8],
+        stepped: Self::Stepped,
+    ) -> Result<ControlFlow<()>, PdfError> {
+        let _ran: Option<()> = run.job.tolerate(stepped, "7.8.2", content::UNRUN)?;
+        Ok(ControlFlow::Continue(()))
     }
 }
 

@@ -641,30 +641,15 @@ impl<V> content::Walker for Walking<'_, '_, V>
 where
     V: Visit,
 {
+    type Stepped = Result<(), PdfError>;
+
     fn operation(
         &mut self,
         run: &mut Run<'_, '_>,
         operations: &mut Operations<'_>,
-        (name, operands): (&[u8], &[Object]),
-    ) -> Result<ControlFlow<()>, PdfError> {
-        let job = run.job;
-        let stepped = step(run, self.visit, (self.frame, operations), (name, operands));
-        let _done: Option<()> = tolerated(job, self.visit, stepped, "7.8.2", content::UNRUN)?;
-        if let Some(page) = self.listed.as_mut() {
-            // An inline image's data may reach streams after.
-            let (begun, after) = (self.begun, operations.input().position());
-            page.tell(
-                run,
-                self.visit,
-                &self.frame.saved,
-                (begun, after, self.ops, true),
-            )?;
-            let long = name != b"BI" && after.saturating_sub(begun) > LONGEST;
-            self.visit
-                .spanned(Some(page.spanned((begun, after), (long, true))));
-        }
-        self.ops = self.ops.saturating_add(1);
-        Ok(ControlFlow::Continue(()))
+        named: (&[u8], &[Object]),
+    ) -> Self::Stepped {
+        step(run, self.visit, (self.frame, operations), named)
     }
 
     fn read(
@@ -711,6 +696,32 @@ where
             }
             Some(None) | None => Ok(ControlFlow::Break(())),
         }
+    }
+
+    fn stepped(
+        &mut self,
+        run: &mut Run<'_, '_>,
+        operations: &mut Operations<'_>,
+        name: &[u8],
+        stepped: Self::Stepped,
+    ) -> Result<ControlFlow<()>, PdfError> {
+        let job = run.job;
+        let _done: Option<()> = tolerated(job, self.visit, stepped, "7.8.2", content::UNRUN)?;
+        if let Some(page) = self.listed.as_mut() {
+            // An inline image's data may reach streams after.
+            let (begun, after) = (self.begun, operations.input().position());
+            page.tell(
+                run,
+                self.visit,
+                &self.frame.saved,
+                (begun, after, self.ops, true),
+            )?;
+            let long = name != b"BI" && after.saturating_sub(begun) > LONGEST;
+            self.visit
+                .spanned(Some(page.spanned((begun, after), (long, true))));
+        }
+        self.ops = self.ops.saturating_add(1);
+        Ok(ControlFlow::Continue(()))
     }
 }
 

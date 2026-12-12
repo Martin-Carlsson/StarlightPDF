@@ -45,13 +45,16 @@ pub(crate) trait Walker {
     /// looks does neither.
     const CHARGED: bool = true;
 
-    /// The operation `named`, a name and operands, runs, read by `operations`: whether to go on.
+    /// What an operation's step gives the work after it.
+    type Stepped;
+
+    /// The operation `named`, a name and operands, runs, read by `operations`, its operands lent.
     fn operation(
         &mut self,
         run: &mut Run<'_, '_>,
         operations: &mut Operations<'_>,
         named: (&[u8], &[Object]),
-    ) -> Result<ControlFlow<()>, PdfError>;
+    ) -> Self::Stepped;
 
     /// An operation is `read`, `operations` past it where malformed, before one is charged:
     /// whether to go on, which at the end it does not.
@@ -60,6 +63,15 @@ pub(crate) trait Walker {
         run: &mut Run<'_, '_>,
         operations: &mut Operations<'_>,
         read: Read,
+    ) -> Result<ControlFlow<()>, PdfError>;
+
+    /// The operation `name` ran, giving `stepped`, its operands no longer lent: whether to go on.
+    fn stepped(
+        &mut self,
+        run: &mut Run<'_, '_>,
+        operations: &mut Operations<'_>,
+        name: &[u8],
+        stepped: Self::Stepped,
     ) -> Result<ControlFlow<()>, PdfError>;
 }
 
@@ -637,12 +649,14 @@ where
 {
     const CHARGED: bool = false;
 
+    type Stepped = Result<ControlFlow<()>, PdfError>;
+
     fn operation(
         &mut self,
         run: &mut Run<'_, '_>,
         operations: &mut Operations<'_>,
         named: (&[u8], &[Object]),
-    ) -> Result<ControlFlow<()>, PdfError> {
+    ) -> Self::Stepped {
         (self.0)(run, operations, Ok(named))
     }
 
@@ -657,6 +671,16 @@ where
             Ok(None) => Ok(ControlFlow::Break(())),
             Err(error) => (self.0)(run, operations, Err(error)),
         }
+    }
+
+    fn stepped(
+        &mut self,
+        _run: &mut Run<'_, '_>,
+        _operations: &mut Operations<'_>,
+        _name: &[u8],
+        stepped: Self::Stepped,
+    ) -> Result<ControlFlow<()>, PdfError> {
+        stepped
     }
 }
 
@@ -699,9 +723,12 @@ where
         } else {
             None
         };
-        let flow = walker.operation(run, operations, (name.bytes(), &operands));
+        let stepped = walker.operation(run, operations, (name.bytes(), &operands));
         drop(lent);
-        if flow?.is_break() {
+        if walker
+            .stepped(run, operations, name.bytes(), stepped)?
+            .is_break()
+        {
             return Ok(());
         }
     }
