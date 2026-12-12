@@ -460,10 +460,11 @@ impl Header {
                 }
                 let count = stages(job, stream.value(), SCAN_ROWS)?;
                 let cursor = Cursor::jpeg(job, &open, &self.parameters, Some(count))?;
+                let layout = cursor.layout();
                 return Ok(Some(Source {
                     decoded: None,
-                    layout: cursor.layout(),
                     fresh: Some(cursor),
+                    layout,
                     stream: reopened,
                 }));
             }
@@ -503,10 +504,11 @@ impl Header {
                 return Ok(found.map(Source::held));
             }
         };
+        let layout = cursor.layout();
         Ok(Some(Source {
             decoded: None,
-            layout: cursor.layout(),
             fresh: Some(cursor),
+            layout,
             stream: Some((stream.clone(), self.parameters.clone())),
         }))
     }
@@ -621,10 +623,12 @@ impl Reach<'_> {
 impl<'data> Source<'data> {
     /// The source of what is held decoded.
     fn held(image: Rc<Decoded>) -> Self {
+        let fresh = Some(Cursor::decoded(&image));
+        let layout = image.layout;
         Self {
-            fresh: Some(Cursor::decoded(&image)),
-            layout: image.layout,
             decoded: Some(image),
+            fresh,
+            layout,
             stream: None,
         }
     }
@@ -986,10 +990,11 @@ where
                 Ok(reader)
             };
             let cursor = Cursor::jpeg(job, &open, &header.parameters, None)?;
+            let layout = cursor.layout();
             Some(Source {
                 decoded: None,
-                layout: cursor.layout(),
                 fresh: Some(cursor),
+                layout,
                 stream: None,
             })
         }

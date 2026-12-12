@@ -84,16 +84,20 @@ def _either(stack: list[str]) -> list[Term]:
     return next(apache, options[0])
 
 
+def _whole(stack: list[str]) -> list[Term]:
+    terms = _either(stack)
+    if stack:
+        raise ValueError
+    return terms
+
+
 def resolve(expression: str) -> list[Term]:
     """Return the licenses SPDX `expression` is used under: Apache-2.0 from an OR."""
     stack = expression.replace("(", " ( ").replace(")", " ) ").split()[::-1]
     try:
-        terms = _either(stack)
-        if stack:
-            raise ValueError  # noqa: TRY301 one message for every parse error
+        return _whole(stack)
     except ValueError:
         sys.exit(f"invalid license expression: {expression}")
-    return terms
 
 
 def read(path: pathlib.Path) -> str:

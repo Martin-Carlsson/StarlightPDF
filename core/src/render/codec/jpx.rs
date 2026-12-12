@@ -663,9 +663,9 @@ fn guard(job: &Job<'_>, stream: &[u8]) -> Result<Frame, PdfError> {
         bitplanes: main.bitplanes.max(walked.bitplanes),
         bytes,
         damaged: walked.damaged || held.iter().any(|tile| tile.parts == 0),
-        samples: pixels.saturating_mul(count),
         depths: size.depths,
         lengths: main.lengths,
+        samples: pixels.saturating_mul(count),
         work: totals.work,
     })
 }

@@ -542,8 +542,7 @@ expect -n "check: records a backslash intact" test "${good}" -eq 1
 reset 'status: working\ncheck: cat secret; false\n'
 echo leaked-output >"${proj}/secret"
 check "check: hides a failing check's output" 1 'fail cat secret; false'
-# shellcheck disable=SC2016 # Shell code for sh -c; it expands its own variables.
-expect sh -c '! grep -q leaked-output "$1" "$2"' - "${tmp}/out" "${tmp}/err"
+expect sh -c "! grep -q leaked-output \"\$1\" \"\$2\"" - "${tmp}/out" "${tmp}/err"
 
 reset 'status: working\ncheck: read x\n'
 check "check: commands get no stdin" 1 'fail read x'
@@ -682,11 +681,6 @@ await() {
     w=$((w + 1))
   done
 }
-# shellcheck disable=SC2329 # await calls it.
-runs() {
-  lines=$(wc -l <"${tmp}/b/runs")
-  [ "${lines}" -ge "$1" ]
-}
 # fresh: a blocking build with no runs yet.
 fresh() {
   reset "status: working\ncheck: true\ncheck: sh ${tmp}/block.sh\n"
@@ -707,11 +701,10 @@ fresh
 good=1
 bg a
 a=$!
-await runs 1
+await test -s "${tmp}/b/runs"
 bg b
 b=$!
-# shellcheck disable=SC2016 # Shell code for eval; it expands its own variables.
-await eval 'test -e "$tmp/b/b.code" || runs 2'
+await sh -c "test -e \"\$1/b.code\" || [ \"\$(wc -l <\"\$1/runs\")\" -ge 2 ]" _ "${tmp}/b"
 sh "${hook}" check >/dev/null 2>&1 && good=0
 : >"${tmp}/b/go.1"
 wait "${a}"
@@ -737,7 +730,7 @@ fresh
 good=1
 sh "${hook}" check >/dev/null 2>&1 &
 k=$!
-await runs 1
+await test -s "${tmp}/b/runs"
 read -r self <"${tmp}/b/runs" || true
 kill -9 "${k}" "${self}" 2>/dev/null || true
 wait "${k}" 2>/dev/null || true
@@ -941,16 +934,14 @@ reset
 gh_says '2 false\n6 true\n' 0 ''
 blocked 2 '20 closed' '21 open'
 run 'next: none' 1 '.'
-# shellcheck disable=SC2016 # Shell code for sh -c; it expands its own variables.
-expect -n 'next: none claims nothing' sh -c '! grep -q "^issue edit" "$1"' _ "${tmp}/gh.log"
+expect -n 'next: none claims nothing' sh -c "! grep -q '^issue edit' \"\$1\"" _ "${tmp}/gh.log"
 
 mode=ready
 reset
 gh_says '9 false
 ' 0 ''
 run 'ready: picks' 0 '^9$'
-# shellcheck disable=SC2016 # Shell code for sh -c; it expands its own variables.
-expect -n 'ready: claims nothing' sh -c '! grep -q "^issue edit" "$1"' _ "${tmp}/gh.log"
+expect -n 'ready: claims nothing' sh -c "! grep -q '^issue edit' \"\$1\"" _ "${tmp}/gh.log"
 mode=stop
 
 # nexts ISSUE...: those issues eligible; next runs a from proj and b from a second worktree, together.
@@ -1020,9 +1011,8 @@ start_is() {
 reset
 gh_says 'false\n' 0 ''
 blocked 40 '11 closed' '12 open' '13 open'
-# shellcheck disable=SC2016 # Shell code for start_is; it expands its own variables.
 start_is "start: open blocker names it and stops" 1 40 \
-  'grep -qw 12 "$tmp/err"' 'grep -qw 13 "$tmp/err"' '! grep -qw 11 "$tmp/err"'
+  "grep -qw 12 \"\${tmp}/err\"" "grep -qw 13 \"\${tmp}/err\"" "! grep -qw 11 \"\${tmp}/err\""
 
 # Another build's issue 77 is not issue 7.
 reset 'status: working\nissue: 77 t\n'
@@ -1041,9 +1031,8 @@ start_is "start: blocked and building refuses" 1 40
 reset
 gh_says 'false\n' 0 ''
 blocked 40 '11 closed' '12 closed'
-# shellcheck disable=SC2016 # Shell code for start_is; it expands its own variables.
 start_is "start: closed blockers builds" 0 40 \
-  'grep -q "issues/40/dependencies/blocked_by" "$tmp/gh.log"'
+  "grep -q issues/40/dependencies/blocked_by \"\${tmp}/gh.log\""
 echo a >"${dir}/unneeded"
 echo a >"${dir}/reviewed"
 sh "${hook}" start 40 </dev/null >/dev/null 2>&1 || true
@@ -1805,10 +1794,8 @@ cmp -s "${tmp}/want" "${tmp}/got" || good=0
 wait "${k}" || true
 expect -n "unneeded: leaves git status, the working tree and a concurrent check alone" test "${good}" -eq 1
 
-# shellcheck disable=SC2329 # await calls it.
-gone() {
-  ! xargs kill -0 <"$1" 2>/dev/null
-}
+# Shell code: true once the process that file $1 names has ended.
+gone="! xargs kill -0 <\"\$1\" 2>/dev/null"
 
 # Over the limit, the test command's child that ignores TERM (u/deaf) ends too.
 pr_base
@@ -1820,7 +1807,7 @@ UNNEEDED_LIMIT=1 sh "${hook}" unneeded "grep -qx slow lib.txt || { (trap '' TERM
   </dev/null >"${tmp}/out" 2>/dev/null || code=$?
 good=1
 printed 'lib.txt:1: a\nlib.txt:3: c\n'
-await gone "${u}/deaf"
+await sh -c "${gone}" _ "${u}/deaf"
 xargs kill -s KILL <"${u}/deaf" 2>/dev/null || true
 expect -n "unneeded: a line over the time limit is needed and the run goes on" test "${good}" -eq 1
 
@@ -1830,8 +1817,7 @@ pr_base
 printf 'keep\nextra\n' >"${proj}/lib.txt"
 commit lib
 rm -f "${u}/cmd" "${u}/child" "${u}/deaf" "${u}/other"
-# shellcheck disable=SC2016 # Shell code for sh -c; it expands its own variables.
-perl -e 'setpgrp(0, 0); exec @ARGV or die' sh -c 'sleep 30 & echo $! >"$1"; exec sh "$2" unneeded "$3"' _ "${u}/other" "${hook}" \
+perl -e 'setpgrp(0, 0); exec @ARGV or die' sh -c "sleep 30 & echo \$! >\"\$1\"; exec sh \"\$2\" unneeded \"\$3\"" _ "${u}/other" "${hook}" \
   "if ! grep -qx extra lib.txt; then sleep 30 & echo \$! >\"${u}/child\"; (trap '' TERM; exec sleep 30) & echo \$! >\"${u}/deaf\"
     echo \$\$ >\"${u}/cmd\"; wait; fi" \
   </dev/null >/dev/null 2>&1 &
@@ -1841,9 +1827,9 @@ await test -s "${u}/cmd"
 p=$(cat "${dir}/unneeded.pid" 2>/dev/null) || p=
 if [ -n "${p}" ]; then
   kill -TERM "${p}" || good=0
-  await gone "${u}/cmd"
-  await gone "${u}/child"
-  await gone "${u}/deaf"
+  await sh -c "${gone}" _ "${u}/cmd"
+  await sh -c "${gone}" _ "${u}/child"
+  await sh -c "${gone}" _ "${u}/deaf"
 else
   good=0
 fi

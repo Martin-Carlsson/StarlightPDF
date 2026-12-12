@@ -67,6 +67,11 @@ py() {
   "$(python_311)" "$@"
 }
 
+# The wheels of bindings/python/requirements-dev.txt, for pip install --no-index.
+wheels() {
+  py -m pip download -q -d target/python --require-hashes --only-binary :all: -r bindings/python/requirements-dev.txt
+}
+
 # Every npm package, by exact version, a check runs with npx --offline.
 npx_cache() {
   for p; do npx -y -p "${p}" -c "exit 0" </dev/null; done
@@ -149,10 +154,9 @@ for area; do
       esac
       ;;
     mods) npx_cache prettier@3.10.1 ;;
-    corpus | python)
-      py -m pip download -q -d target/python --require-hashes --only-binary :all: -r bindings/python/requirements-dev.txt
-      ;;
+    corpus | python) wheels ;;
     ruff)
+      wheels
       tool ruff \
         'astral-sh/ruff/releases/download/0.17.5/ruff-x86_64-unknown-linux-gnu.tar.gz 7d261fc981a784668e19e9fa6ad437bfd95b67f2dc263fc1eab87d54d72fcc90' \
         'astral-sh/ruff/releases/download/0.17.5/ruff-aarch64-apple-darwin.tar.gz 4ffadabec5c5fee1ddb2eecac0787ffe6fa18c665b73da9258b84211f40c5829'

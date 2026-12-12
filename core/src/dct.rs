@@ -320,7 +320,9 @@ impl<'data> Decoder<'data> {
         if header.components.iter().any(|one| one.quant.is_none()) {
             return Err(damage.unwrap_or_else(|| PdfError::new(ErrorCode::Malformed, operation)));
         }
+        let transformed = header.transformed(transform, frame.components);
         Ok(Self {
+            components: header.components,
             damage,
             frame,
             given: 0,
@@ -329,9 +331,8 @@ impl<'data> Decoder<'data> {
             rows: 0,
             sampling,
             scans,
-            transformed: header.transformed(transform, frame.components),
+            transformed,
             units,
-            components: header.components,
         })
     }
 

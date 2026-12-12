@@ -793,6 +793,7 @@ pub(super) fn read(source: &Source, limit: u64) -> Result<Image, PdfError> {
         Ok(())
     })?;
     png.decoded = png.interlaced || png.alpha_channel();
+    let width = png.width;
     Ok(Image {
         bits: png.bits,
         components,
@@ -806,10 +807,10 @@ pub(super) fn read(source: &Source, limit: u64) -> Result<Image, PdfError> {
         },
         orientation: orientation.unwrap_or(1),
         palette: palette.filter(|_| indexed),
+        png: Some(png),
         profile: kept,
         source: source.clone(),
-        width: png.width,
-        png: Some(png),
+        width,
     })
 }
 

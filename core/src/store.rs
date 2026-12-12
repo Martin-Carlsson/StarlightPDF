@@ -1153,11 +1153,11 @@ impl<'store> Objects<'store> {
                 ..self.malformed()
             });
         }
-        if let Some(bounds) = self.bounds {
-            // A render reads again for every band, whose count is not the document's.
-            if !bounds.warned.borrow_mut().insert((clause, message)) {
-                return Ok(());
-            }
+        // A render reads again for every band, whose count is not the document's.
+        if let Some(bounds) = self.bounds
+            && !bounds.warned.borrow_mut().insert((clause, message))
+        {
+            return Ok(());
         }
         let mut warnings = self
             .store

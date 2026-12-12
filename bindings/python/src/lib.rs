@@ -12,7 +12,11 @@ use std::sync::{Mutex, PoisonError};
 
 use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyOverflowError, PyTypeError, PyValueError};
-use pyo3::prelude::*;
+use pyo3::prelude::{
+    Bound, FromPyObjectOwned, Py, PyAny, PyAnyMethods as _, PyDictMethods, PyErr,
+    PyListMethods as _, PyModule, PyModuleMethods as _, PyRef, PyResult, PyTupleMethods as _,
+    Python, pyclass, pyfunction, pymethods, pymodule, wrap_pyfunction,
+};
 use pyo3::pybacked::PyBackedBytes;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyList, PyNone, PyTuple};
 use starlightpdf::annotations::{AddAnnotationOptions, DeleteAnnotationOptions};

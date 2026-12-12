@@ -514,9 +514,9 @@ fn encode(plain: &Plain, coding: Coding) -> Option<Encoded> {
     let filler = plain.filler;
     if matches!(coding, Coding::Stored) {
         return Some(Encoded {
-            head: plain.prefix.clone(),
             body: Box::new(move |_| Some(filler)),
             body_length: run_bytes,
+            head: plain.prefix.clone(),
             tail: plain.suffix.clone(),
         });
     }
@@ -537,7 +537,6 @@ fn encode(plain: &Plain, coding: Coding) -> Option<Encoded> {
     }
     let runs = plain.runs;
     Some(Encoded {
-        head,
         body: Box::new(move |offset| {
             let mut byte = 0_u8;
             for bit in 0..8_u32 {
@@ -549,6 +548,7 @@ fn encode(plain: &Plain, coding: Coding) -> Option<Encoded> {
             Some(byte)
         }),
         body_length: bits.checked_add(7)?.checked_div(8)?,
+        head,
         tail,
     })
 }

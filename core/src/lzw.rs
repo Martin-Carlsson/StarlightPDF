@@ -263,7 +263,7 @@ impl<P: Pull> Pull for Lzw<P> {
 
     fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
         let mut filled = 0_usize;
-        for slot in buf.iter_mut() {
+        for slot in &mut *buf {
             if self.string.is_empty() && (self.done || !self.fetch()?) {
                 break;
             }

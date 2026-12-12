@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
+from typing import cast
 
 EXACT = r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?"
 NAME = r"(?:@[^/@']+/)?[^/@']+"
@@ -37,8 +38,10 @@ errors: list[str] = []
 
 def package_json() -> dict[str, tuple[str, str]]:
     """Return each direct dependency's real package and version, keyed by its key."""
-    data = json.loads(pathlib.Path("website/package.json").read_text())
-    direct = {}
+    data: dict[str, dict[str, str]] = json.loads(
+        pathlib.Path("website/package.json").read_text()
+    )
+    direct: dict[str, tuple[str, str]] = {}
     for section in (
         "dependencies",
         "devDependencies",
@@ -59,8 +62,9 @@ def package_json() -> dict[str, tuple[str, str]]:
 def lockfile() -> set[tuple[str, str]]:
     """Return the name and version of each package in every document."""
     text = pathlib.Path("website/pnpm-lock.yaml").read_text()
-    found = set()
-    for block in re.findall(r"^packages:\n((?:  .*\n|\n)*)", text, re.MULTILINE):
+    found: set[tuple[str, str]] = set()
+    blocks: list[str] = re.findall(r"^packages:\n((?:  .*\n|\n)*)", text, re.MULTILINE)
+    for block in blocks:
         for line in block.splitlines():
             key = re.fullmatch(rf"  '?({NAME})@([^':]+)'?:", line)
             if key:
@@ -81,12 +85,14 @@ def lookup(package: tuple[str, str]) -> str | None:
         text=True,
         check=False,
     )
+    value: object
     try:
-        value = json.loads(done.stdout)["license"]
+        data: dict[str, object] = json.loads(done.stdout)
+        value = data["license"]
     except (ValueError, KeyError, TypeError):
         value = None
     if isinstance(value, dict):
-        value = value.get("type")
+        value = cast("dict[str, object]", value).get("type")
     if done.returncode or not isinstance(value, str):
         sys.stderr.write(
             f"{name}@{version}: no license from the registry: {done.stderr}\n"
@@ -97,7 +103,7 @@ def lookup(package: tuple[str, str]) -> str | None:
 
 def accepted(expression: str, allow: set[str]) -> bool:
     """Return whether SPDX `expression` can be met with the licenses in `allow`."""
-    tokens = TOKEN.findall(expression)
+    tokens: list[str] = TOKEN.findall(expression)
     at = 0
 
     def atom() -> bool:
@@ -149,9 +155,10 @@ def readme_license(name: str, readme: list[str]) -> str | None:
 
 def main() -> int:
     """Run the checks and return the exit status."""
-    allow = set(
-        tomllib.loads(pathlib.Path("deny.toml").read_text())["licenses"]["allow"]
+    deny: dict[str, dict[str, list[str]]] = tomllib.loads(
+        pathlib.Path("deny.toml").read_text()
     )
+    allow = set(deny["licenses"]["allow"])
     direct = package_json()
     packages = lockfile()
     if not packages:
@@ -159,14 +166,16 @@ def main() -> int:
     wanted = sorted(packages | set(direct.values()))
     if sys.argv[1:] == ["fetch"]:
         with ThreadPoolExecutor(max_workers=16) as pool:
-            found = dict(
+            looked_up = dict(
                 zip(map("@".join, wanted), pool.map(lookup, wanted), strict=True)
             )
         FETCHED.parent.mkdir(exist_ok=True)
-        FETCHED.write_text(json.dumps(found))
+        FETCHED.write_text(json.dumps(looked_up))
         return 0
-    fetched = json.loads(FETCHED.read_text()) if FETCHED.exists() else {}
-    licenses = {}
+    fetched: dict[str, str | None] = json.loads(
+        FETCHED.read_text() if FETCHED.exists() else "{}"
+    )
+    licenses: dict[tuple[str, str], str] = {}
     for name, version in wanted:
         licenses[name, version] = fetched.get(f"{name}@{version}") or ""
         if not licenses[name, version]:

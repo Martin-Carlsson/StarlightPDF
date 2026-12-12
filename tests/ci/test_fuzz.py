@@ -171,7 +171,7 @@ def fuzz(
         return run.returncode, run.stdout + run.stderr, corpus
 
 
-def fuzzing_runs(out: str) -> list[str]:
+def fuzzing_runs(out: str) -> list[list[str]]:
     """Return the arguments of each fuzzing run in `out`."""
     return [
         line.removeprefix("Fuzzing: ").split()

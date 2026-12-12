@@ -13,6 +13,7 @@ import sys
 import tempfile
 import unittest
 from collections.abc import Callable
+from functools import partial
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 MPL = "License :: OSI Approved :: Mozilla Public License 2.0 (MPL 2.0)"
@@ -51,7 +52,8 @@ def serve(
     # PEP 503, normalized names.
     key = re.sub(r"[-_.]+", "-", name).lower()
     path = root.parent / "bin/pypi" / f"{key}_{PACKAGES[name][0]}"
-    path.write_text(json.dumps({"info": info}))
+    reply: dict[str, object] = {"info": info}
+    path.write_text(json.dumps(reply))
 
 
 def run(change: Callable[[pathlib.Path], object] | None = None) -> tuple[int, str]:
@@ -149,9 +151,10 @@ class PythonDependencies(unittest.TestCase):
             ("typing-extensions", "MPL-2.0"),
         ):
             with self.subTest((name, expression)):
-                self.fails(
-                    name, off, lambda r, n=name, e=expression: serve(r, n, e, [])
+                change = partial(
+                    serve, name=name, expression=expression, classifiers=list[str]()
                 )
+                self.fails(name, off, change)
 
     def test_no_license(self) -> None:
         """No expression and no single known classifier fails."""
@@ -161,7 +164,9 @@ class PythonDependencies(unittest.TestCase):
                 self.fails(
                     "pathspec",
                     "no license",
-                    lambda r, c=classifiers: serve(r, "pathspec", None, c),
+                    partial(
+                        serve, name="pathspec", expression=None, classifiers=classifiers
+                    ),
                 )
         self.fails(
             "mypy",

@@ -30,7 +30,7 @@ export function details(
 type Declared = keyof typeof api;
 const exact: [Runtime, Declared] extends [Declared, Runtime] ? true : false = true;
 
-export const used = [fromBlob, pages, version, library, parts, failure instanceof PdfError, exact];
+export const used: unknown[] = [fromBlob, pages, version, library, parts, failure instanceof PdfError, exact];
 `;
 
 test("installs from its tarball without Rust or a build step", async () => {

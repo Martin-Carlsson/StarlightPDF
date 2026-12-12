@@ -788,18 +788,20 @@ impl Stroker {
 
     /// Nothing stroked with `pen` in `area`.
     pub(crate) fn new(job: &Job<'_>, pen: Pen, area: Area) -> Result<Self, PdfError> {
+        let cover = Coverage::new(job, area)?;
+        let phase = pen
+            .dashes
+            .as_ref()
+            .map_or_else(Phase::default, |dashes| dashes.first);
         Ok(Self {
             contour: None,
-            cover: Coverage::new(job, area)?,
+            cover,
             current: Point::default(),
             drawn: false,
             leading: None,
             lengthy: false,
-            phase: pen
-                .dashes
-                .as_ref()
-                .map_or_else(Phase::default, |dashes| dashes.first),
             pen,
+            phase,
             start: Point::default(),
         })
     }
