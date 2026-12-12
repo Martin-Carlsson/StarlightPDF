@@ -172,6 +172,10 @@ impl<'case> Request<'case> {
 
 /// What the render of `relative` gives as `args` say, compared with the pixels `expected` names: each one's own
 /// token where it is within its tolerance, else its true colour.
+///
+/// # Errors
+///
+/// For bad arguments, a bad expected value, an unreadable file or a case failure, or, without rendering, an error before the render or a render that fails otherwise than `CapabilityMissing`; a library error is returned as its code.
 pub(crate) fn call(
     operation: &str,
     file: bool,
@@ -281,9 +285,15 @@ pub(crate) fn call(
 }
 
 /// `document`'s every page rendered as `request` says, before and after a save with `case`'s options, compared as
-/// `comparison` says: `same` or `same~T`, every channel of every pixel within T (default 0) of the source's; `grey~T`, every
-/// pixel grey and within T of the source's rendered grey (ISO 32000-2:2020, 10.4.2.2). Gives its `holds` when it holds,
-/// else what differs.
+/// `comparison` says.
+///
+/// `same` or `same~T`, every channel of every pixel within T (default 0) of the source's; `grey~T`, every pixel grey
+/// and within T of the source's rendered grey (ISO 32000-2:2020, 10.4.2.2). Gives its `holds` when it holds, else what
+/// differs.
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure if two saves differ, a render cannot be read, or without rendering one succeeds.
 fn compared(
     document: &Document,
     case: &Case,
@@ -424,6 +434,10 @@ pub(crate) fn pixels(expected: &str) -> Option<Vec<Expected<'_>>> {
 }
 
 /// The clause and message of each warning `document` holds.
+///
+/// # Errors
+///
+/// The failure of the first call that fails.
 fn recorded(document: &Document) -> Result<Vec<(String, String)>, Failure> {
     let found = document.warnings()?;
     let mut all = Vec::new();
@@ -434,6 +448,10 @@ fn recorded(document: &Document) -> Result<Vec<(String, String)>, Failure> {
 }
 
 /// Each page of `document` rendered with `options` and read back.
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure if a render cannot be read.
 fn rendered(document: &Document, options: &RenderOptions) -> Result<Vec<Image>, Failure> {
     let mut images = Vec::new();
     for index in 0..document.page_count()? {
@@ -450,6 +468,10 @@ fn rendered(document: &Document, options: &RenderOptions) -> Result<Vec<Image>, 
 
 /// `document`, or with `part=` that part of it, and its page `index=`, with `counted` after counting its pages; with
 /// `closed`, closed after getting the page.
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure if there is no part `part=`.
 fn shown(
     document: Document,
     case: &Case,
@@ -472,8 +494,13 @@ fn shown(
 }
 
 /// `within-render` when each warning a save of `document` with `case`'s options records is one, of its clause and
-/// message, that a render of every page of `fresh`, the same file opened again, records; else the clauses of those it
-/// does not.
+/// message, that a render of every page of `fresh`, the same file opened again, records.
+///
+/// Else the clauses of those it does not.
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure if `expected` is not `within-render` or a render cannot be read.
 pub(crate) fn within_render(
     document: &Document,
     fresh: &Document,
@@ -500,6 +527,10 @@ pub(crate) fn within_render(
 }
 
 /// Without rendering every case must fail with `CapabilityMissing`, before any option is looked at.
+///
+/// # Errors
+///
+/// Unless `failed` is `CapabilityMissing`.
 fn without_rendering(
     operation: &str,
     failed: Option<PdfError>,

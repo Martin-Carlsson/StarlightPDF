@@ -178,6 +178,10 @@ impl Request {
     }
 
     /// Fails unless the keys go together.
+    ///
+    /// # Errors
+    ///
+    /// When the keys do not go together.
     fn check(&self, redact: bool) -> Result<(), &'static str> {
         let has = |key: &str| self.seen.iter().any(|seen| seen == key);
         if !redact {
@@ -276,6 +280,10 @@ struct Walk<'doc> {
 
 impl Walk<'_> {
     /// Counts the points of `content` drawn with `resources` from `start`, following forms `depth` deep.
+    ///
+    /// # Errors
+    ///
+    /// The failure of the first call that fails, or a case failure for an operator without its numbers or a form the runner cannot read.
     fn content(
         &mut self,
         content: &[u8],
@@ -341,6 +349,10 @@ impl Walk<'_> {
     }
 
     /// Counts the points of the form `label` names in `resources`, if it is one (ISO 32000-2:2020, 8.10.1).
+    ///
+    /// # Errors
+    ///
+    /// The failure of the first call that fails, or a case failure if `label` names no `XObject`, forms nest too deep, or the form cannot be read.
     fn form(
         &mut self,
         label: &str,
@@ -383,6 +395,10 @@ impl Walk<'_> {
 
 /// Adds and deletes as `request` says, saving after when `saved`; the annotations of page `index=`. With `closed`,
 /// closes the document after getting the page.
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure if there is no annotation to delete or two saves differ.
 fn annotated(document: &Document, request: &Request, case: &Case) -> Result<String, Failure> {
     let mut at = PageOptions::default();
     at.index = request.index;
@@ -412,6 +428,10 @@ fn annotated(document: &Document, request: &Request, case: &Case) -> Result<Stri
 }
 
 /// What `operation` on `relative` gives as `args` say: an annotate case's annotations, or a redact case's read.
+///
+/// # Errors
+///
+/// For bad arguments, keys that do not go together, a bad expected value, an unreadable file or a case failure; a library error is returned as its code.
 pub(crate) fn call(
     operation: &str,
     redact: bool,
@@ -488,6 +508,10 @@ fn content_tokens(content: &[u8]) -> Vec<String> {
 }
 
 /// The decoded data of the contents `value` names, each stream followed by a newline.
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure for a stream the runner cannot decode.
 fn contents(document: &Document, value: Option<Object>) -> Result<Vec<u8>, Failure> {
     let streams = match value {
         Some(Object::Reference(id)) => vec![id],
@@ -511,6 +535,10 @@ fn contents(document: &Document, value: Option<Object>) -> Result<Vec<u8>, Failu
 }
 
 /// The data of the stream `id`, inflated by the runner when it is `FlateDecode` (RFC 1950, RFC 1951).
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure if the stream has `DecodeParms`, a filter but `FlateDecode`, or data that does not inflate.
 fn decoded(document: &Document, id: ObjectId) -> Result<Vec<u8>, Failure> {
     let dictionary = object_at(document, id)?;
     if entry(dictionary.clone(), "DecodeParms").is_some() {
@@ -531,6 +559,10 @@ fn find(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
 
 /// `present` when `needle`, its bytes or their hexadecimal form, is in `saved`, in any stream of it once decoded or
 /// in the strings that stream shows, else `absent`.
+///
+/// # Errors
+///
+/// A case failure for a stream the runner cannot read or decode.
 fn found(saved: &[u8], needle: &[u8]) -> Result<String, Failure> {
     let mut places = vec![saved.to_vec()];
     for stream in streams(saved)? {
@@ -587,6 +619,10 @@ fn joined(values: &[f64]) -> String {
 
 /// Fails when `SECRET` is in `saved`, in a stream of it once inflated (any other as stored), or in a string either
 /// holds (ISO 32000-2:2020, 7.3.4, 7.3.8, 12.5.6.23).
+///
+/// # Errors
+///
+/// A case failure if `SECRET` is found, or a stream cannot be read or inflated.
 fn kept_secret(saved: &[u8]) -> Result<(), Failure> {
     let (found, syntax) = stored(saved)?;
     let mut words = tokens(&syntax.into_iter().map(char::from).collect::<String>());
@@ -614,6 +650,10 @@ fn kept_secret(saved: &[u8]) -> Result<(), Failure> {
 }
 
 /// The page object of kid `index` of the root page tree node.
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure if the kid or an entry on the way is missing or an object cannot be parsed.
 fn kid(document: &Document, index: u32) -> Result<Object, Failure> {
     let catalog = object_at(document, document.catalog()?)?;
     let pages = resolve(document, entry(catalog, "Pages"))?;
@@ -628,6 +668,10 @@ fn kid(document: &Document, index: u32) -> Result<Object, Failure> {
 
 /// Page `index`'s annotations as a case gives them, and the areas of its marks in page coordinates: each
 /// quadrilateral's bounds, else the rectangle (ISO 32000-2:2020, 12.5.6.23).
+///
+/// # Errors
+///
+/// The failure of the first call that fails.
 fn listing(document: &Document, index: u32) -> Result<(String, Vec<Area>), Failure> {
     let mut at = PageOptions::default();
     at.index = index;
@@ -696,9 +740,14 @@ fn mark(text: &str) -> Option<Mark> {
     })
 }
 
-/// The samples of the mask of image `id`, whose dictionary is `image`: its soft mask (ISO 32000-2:2020, 11.6.5.3),
-/// its explicit mask (8.9.6.3) or itself if a stencil (8.9.6.2), as hex with 1 for masked; or `key` and the colour
-/// key ranges (8.9.6.4); or `none`.
+/// The samples of the mask of image `id`, whose dictionary is `image`.
+///
+/// Its soft mask (ISO 32000-2:2020, 11.6.5.3), its explicit mask (8.9.6.3) or itself if a stencil (8.9.6.2), as hex
+/// with 1 for masked; or `key` and the colour key ranges (8.9.6.4); or `none`.
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure for a mask the runner cannot read.
 fn mask(document: &Document, image: &Object, id: ObjectId) -> Result<String, Failure> {
     if let Some(Object::Reference(soft)) = entry(image.clone(), "SMask") {
         return Ok(hex(&decoded(document, soft)?));
@@ -724,6 +773,10 @@ fn mask(document: &Document, image: &Object, id: ObjectId) -> Result<String, Fai
 }
 
 /// The value `key` names in category `category` of `resources`, if any.
+///
+/// # Errors
+///
+/// The failure of reading an object, or a case failure if it cannot be parsed.
 fn named(
     document: &Document,
     resources: Option<&Object>,
@@ -740,6 +793,10 @@ fn named(
 }
 
 /// The last `count` of `operands` as numbers.
+///
+/// # Errors
+///
+/// A case failure unless the last `count` operands are numbers.
 fn numbers(operands: &[String], count: usize) -> Result<Vec<f64>, Failure> {
     let bad = || Failure::Case(format!("an operator takes {count} numbers"));
     let start = operands.len().checked_sub(count).ok_or_else(bad)?;
@@ -753,6 +810,10 @@ fn numbers(operands: &[String], count: usize) -> Result<Vec<f64>, Failure> {
 
 /// The image `XObject`s each `Do` of page `index`'s content paints, in order, and how many inline images it has
 /// (ISO 32000-2:2020, 8.8, 8.9.7).
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure for a `Do` without a name or content the runner cannot read.
 fn painted(document: &Document, index: u32) -> Result<(Vec<(ObjectId, Object)>, usize), Failure> {
     let page = kid(document, index)?;
     let resources = entry(page.clone(), "Resources");
@@ -802,6 +863,10 @@ fn places(text: &str) -> Option<[f64; 4]> {
 
 /// The points of page `index`'s paths strictly inside `marks`, in page coordinates: those of `m`, `l`, `c`, `v`, `y`
 /// and the corners of `re`, through `cm` and form matrices (ISO 32000-2:2020, 8.3.4, 8.5.2.1, 8.10.1).
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure for a rotated page or content the runner cannot read.
 fn points(document: &Document, index: u32, marks: &[Area]) -> Result<String, Failure> {
     let mut at = PageOptions::default();
     at.index = index;
@@ -842,6 +907,10 @@ const fn product(first: &[f64; 6], second: &[f64; 6]) -> [f64; 6] {
 
 /// What `read` gives of the saved `document`, whose marks before applying were `marks`, a list a page, and whose
 /// page `index=` rendered as `before` then.
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure if what `read=` names cannot be read.
 fn read(
     document: &Document,
     request: &Request,
@@ -901,6 +970,10 @@ fn read(
 }
 
 /// The number `token` (ISO 32000-2:2020, 7.3.3).
+///
+/// # Errors
+///
+/// A case failure if `token` is not a number.
 fn real(token: &str) -> Result<f64, Failure> {
     let digits = token.strip_prefix(['+', '-']).unwrap_or(token);
     let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
@@ -916,7 +989,13 @@ fn real(token: &str) -> Result<f64, Failure> {
 }
 
 /// Adds `request`'s marks to `document`, applies them, saves, reopens and reads; a failed apply gives its code, with
-/// `changed` unless the document is as before. With `closed`, closes it before applying and gives `ok` or the code.
+/// `changed` unless the document is as before.
+///
+/// With `closed`, closes it before applying and gives `ok` or the code.
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure if two saves differ, `SECRET` remains, the read fails, or without rendering marks apply or fail otherwise than `CapabilityMissing` with the document unchanged.
 fn redacted(
     document: &Document,
     request: &Request,
@@ -992,6 +1071,10 @@ fn redacted(
 }
 
 /// The PNG of page `index` rendered at the defaults.
+///
+/// # Errors
+///
+/// As [`Document::page`] and [`Page::render`](starlightpdf::page::Page::render): [`ErrorCode::BudgetExceeded`], [`ErrorCode::CapabilityMissing`] without rendering built in, [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`] past the last page, [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::NotImplemented`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
 fn rendered(document: &Document, index: u32) -> Result<Vec<u8>, PdfError> {
     let sink = Sink::in_memory(&MemorySinkOptions::default())?;
     let mut at = PageOptions::default();
@@ -1003,6 +1086,10 @@ fn rendered(document: &Document, index: u32) -> Result<Vec<u8>, PdfError> {
 }
 
 /// `same` when the render `before` and page `index`'s now agree on every pixel outside `excluded`, else how many differ.
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure if there is no render before, or the renders cannot be read or differ in size.
 fn same(
     before: Option<Vec<u8>>,
     document: &Document,
@@ -1045,6 +1132,10 @@ fn same(
 }
 
 /// Page `index` rendered and read back; `None` without rendering, where the render fails `CapabilityMissing`.
+///
+/// # Errors
+///
+/// The failure of the render but [`ErrorCode::CapabilityMissing`] without rendering, or a case failure if its file cannot be read.
 fn shown(document: &Document, index: u32) -> Result<Option<Image>, Failure> {
     match rendered(document, index) {
         Ok(bytes) => Ok(Some(
@@ -1060,6 +1151,10 @@ fn shown(document: &Document, index: u32) -> Result<Option<Image>, Failure> {
 }
 
 /// The strings the operands of `Tj`, `TJ`, `'` and `"` in `content` hold, joined in order (ISO 32000-2:2020, 9.4.3).
+///
+/// # Errors
+///
+/// A case failure for a string that cannot be read.
 fn shown_text(content: &[u8]) -> Result<Vec<u8>, Failure> {
     let mut joined = Vec::new();
     let mut strings: Vec<String> = Vec::new();
@@ -1082,6 +1177,10 @@ fn shown_text(content: &[u8]) -> Result<Vec<u8>, Failure> {
 
 /// The samples of a stencil mask whose dictionary is `dictionary`, 1 for masked whatever its `Decode`
 /// (ISO 32000-2:2020, 8.9.6.2).
+///
+/// # Errors
+///
+/// A case failure for a `Decode` that is not numbers or a `Width` that is not whole.
 fn stencil(dictionary: &Object, mut samples: Vec<u8>) -> Result<Vec<u8>, Failure> {
     let Some(Object::Array(decode)) = entry(dictionary.clone(), "Decode") else {
         return Ok(samples);
@@ -1109,6 +1208,10 @@ fn stencil(dictionary: &Object, mut samples: Vec<u8>) -> Result<Vec<u8>, Failure
 
 /// Each stream in the file `saved`, its filters and its data as stored, and the file with that data left out
 /// (ISO 32000-2:2020, 7.3.8).
+///
+/// # Errors
+///
+/// A case failure for a stream without `endstream`, or a dictionary or filter that cannot be read.
 fn stored(saved: &[u8]) -> Result<(Vec<Stored>, Vec<u8>), Failure> {
     let mut found = Vec::new();
     let mut outside = Vec::new();
@@ -1164,6 +1267,10 @@ fn stored(saved: &[u8]) -> Result<(Vec<Stored>, Vec<u8>), Failure> {
 }
 
 /// The data of each stream in the file `saved`, decoded by the runner (ISO 32000-2:2020, 7.3.8).
+///
+/// # Errors
+///
+/// A case failure for a stream that cannot be read or decoded.
 fn streams(saved: &[u8]) -> Result<Vec<Vec<u8>>, Failure> {
     stored(saved)?
         .0
@@ -1173,6 +1280,10 @@ fn streams(saved: &[u8]) -> Result<Vec<Vec<u8>>, Failure> {
 }
 
 /// Every page's annotations and its marks.
+///
+/// # Errors
+///
+/// The failure of the first call that fails.
 fn survey(document: &Document) -> Result<(String, Vec<Vec<Area>>), Failure> {
     let mut shown = Vec::new();
     let mut marks = Vec::new();
@@ -1185,6 +1296,10 @@ fn survey(document: &Document) -> Result<(String, Vec<Vec<Area>>), Failure> {
 }
 
 /// `raw` decoded through `names`, the filters: none or `FlateDecode`.
+///
+/// # Errors
+///
+/// A case failure for a filter but `FlateDecode` or data that does not inflate.
 fn unfiltered(names: &str, raw: Vec<u8>) -> Result<Vec<u8>, Failure> {
     match names {
         "none" => Ok(raw),

@@ -49,6 +49,10 @@ struct Entropy<'data> {
 
 impl Entropy<'_> {
     /// The next bit, past stuffed bytes (ITU-T T.81, F.2.2.5).
+    ///
+    /// # Errors
+    ///
+    /// When the data ends or holds a marker.
     fn bit(&mut self) -> Result<usize, Fault> {
         if self.left == 0 {
             self.byte = self.take()?;
@@ -62,6 +66,10 @@ impl Entropy<'_> {
     }
 
     /// Passes the padding of ones and the marker `code` (ITU-T T.81, B.1.1.5, F.1.2.3).
+    ///
+    /// # Errors
+    ///
+    /// When the padding is not ones or the marker `code` does not follow.
     fn marker(&mut self, code: u8) -> Result<(), Fault> {
         while self.left > 0 {
             if self.bit()? != 1 {
@@ -75,6 +83,10 @@ impl Entropy<'_> {
     }
 
     /// The next signed number of `size` bits (ITU-T T.81, F.2.2.1).
+    ///
+    /// # Errors
+    ///
+    /// When the data ends or holds a marker.
     fn number(&mut self, size: u32) -> Result<i64, Fault> {
         let mut value = 0_i64;
         for _ in 0..size {
@@ -90,6 +102,10 @@ impl Entropy<'_> {
     }
 
     /// The next byte.
+    ///
+    /// # Errors
+    ///
+    /// When the data ends.
     fn take(&mut self) -> Result<u8, Fault> {
         let byte = *self.data.get(self.at).ok_or("the scan's data ends early")?;
         self.at = self.at.saturating_add(1);
@@ -114,6 +130,10 @@ struct Header {
 
 impl Header {
     /// Takes a SOF0 segment (ITU-T T.81, B.2.2).
+    ///
+    /// # Errors
+    ///
+    /// For a frame not of 8-bit samples in 1 or 3 components sampled 1x1, or a second frame.
     fn frame(&mut self, body: &[u8]) -> Result<(), Fault> {
         let Some((&[8, tall_high, tall_low, wide_high, wide_low, count], specs)) =
             body.split_first_chunk()
@@ -146,6 +166,10 @@ impl Header {
     }
 
     /// Takes the Huffman tables of a DHT segment (ITU-T T.81, B.2.4.2).
+    ///
+    /// # Errors
+    ///
+    /// For a short segment, a table baseline JPEG lacks or a code with too many codes.
     fn huffman(&mut self, body: &[u8]) -> Result<(), Fault> {
         let mut rest = body;
         while let Some((&key, after)) = rest.split_first() {
@@ -169,6 +193,10 @@ impl Header {
     }
 
     /// Takes the DC quantisers of a DQT segment (ITU-T T.81, B.2.4.1).
+    ///
+    /// # Errors
+    ///
+    /// For a short segment or a table baseline JPEG lacks.
     fn quantise(&mut self, body: &[u8]) -> Result<(), Fault> {
         let mut rest = body;
         while let Some((&key, after)) = rest.split_first() {
@@ -184,6 +212,10 @@ impl Header {
     }
 
     /// Takes the one interleaved scan's segment (ITU-T T.81, B.2.3).
+    ///
+    /// # Errors
+    ///
+    /// For a short segment, or a scan not of every component of the frame in its order.
     fn scan(&mut self, body: &[u8]) -> Result<(), Fault> {
         let (&count, specs) = body.split_first().ok_or("a short SOS")?;
         let (pairs, tail) = specs
@@ -232,6 +264,10 @@ impl Image {
     }
 
     /// The file `bytes`: a PNG or a baseline JPEG.
+    ///
+    /// # Errors
+    ///
+    /// When `bytes` are neither a PNG nor a baseline JPEG this module reads.
     pub(crate) fn read(bytes: &[u8]) -> Result<Self, Fault> {
         match (
             bytes.strip_prefix(SIGNATURE),
@@ -245,6 +281,10 @@ impl Image {
 }
 
 /// How many blocks cover `size` samples (ITU-T T.81, A.2.4).
+///
+/// # Errors
+///
+/// When `size` is 0.
 fn across(size: usize) -> Result<usize, Fault> {
     Some(size.div_ceil(8))
         .filter(|&count| count > 0)
@@ -252,6 +292,10 @@ fn across(size: usize) -> Result<usize, Fault> {
 }
 
 /// A block's DC difference; its AC symbols are passed.
+///
+/// # Errors
+///
+/// For a symbol the codes or baseline JPEG lack, a block of over 64 coefficients, or data that ends or holds a marker.
 fn block(entropy: &mut Entropy<'_>, direct: &Code, others: &Code) -> Result<i64, Fault> {
     let category = direct.read(|| entropy.bit())?;
     if category > 11 {
@@ -291,6 +335,10 @@ fn crc(kind: &[u8], body: &[u8]) -> u32 {
 }
 
 /// The zlib stream `data`, decoded and checked (RFC 1950, 2.2; RFC 1951, 3.2.3).
+///
+/// # Errors
+///
+/// When `data` is not one zlib stream, decoding to at most 256 MiB and checked.
 pub(crate) fn inflate(data: &[u8]) -> Result<Vec<u8>, Fault> {
     let mut left = MOST;
     let (out, after) = inflate::inflate(data, &mut left)?;
@@ -302,6 +350,10 @@ pub(crate) fn inflate(data: &[u8]) -> Result<Vec<u8>, Fault> {
 }
 
 /// The baseline JPEG of `segments`, those after SOI (ITU-T T.81, B.2).
+///
+/// # Errors
+///
+/// When `segments` are not a baseline JPEG this module reads.
 fn jpeg(segments: &[u8]) -> Result<Image, Fault> {
     let mut header = Header::default();
     let mut rest = segments;
@@ -346,6 +398,10 @@ fn paeth(left: u8, over: u8, corner: u8) -> u8 {
 }
 
 /// The image of each block's mean, in RGB by ITU-T T.871, 7.
+///
+/// # Errors
+///
+/// When the width is 0 or a block's level is missing.
 fn pixels(header: &Header) -> Result<Image, Fault> {
     let columns = across(header.width)?;
     let mut samples = Vec::new();
@@ -391,6 +447,10 @@ fn pixels(header: &Header) -> Result<Image, Fault> {
 }
 
 /// The PNG of `chunks`: IHDR first, IEND last, no transparency (PNG, 5.6, 11.2.1).
+///
+/// # Errors
+///
+/// When `chunks` are not a PNG this module reads.
 fn png(chunks: &[u8]) -> Result<Image, Fault> {
     let mut rest = chunks;
     let mut header = None;
@@ -458,6 +518,10 @@ fn png(chunks: &[u8]) -> Result<Image, Fault> {
 }
 
 /// `header` with every block's DC term, read from the scan's `data` up to EOI (ITU-T T.81, F.2.2).
+///
+/// # Errors
+///
+/// When there are no or too many blocks, a table or quantiser is missing, the data does not decode, or bytes follow EOI.
 fn scanned(mut header: Header, data: &[u8]) -> Result<Header, Fault> {
     let total = across(header.width)?
         .checked_mul(across(header.height)?)
@@ -501,6 +565,10 @@ fn scanned(mut header: Header, data: &[u8]) -> Result<Header, Fault> {
 }
 
 /// The samples of the filtered rows `raw` (PNG, 9.2).
+///
+/// # Errors
+///
+/// When `raw` is not `height` rows of `width` pixels, or a row names an unknown filter.
 fn unfilter(raw: &[u8], width: usize, height: usize, channels: usize) -> Result<Vec<u8>, Fault> {
     let stride = width.checked_mul(channels).ok_or("too wide")?;
     let line = stride.checked_add(1).ok_or("too wide")?;

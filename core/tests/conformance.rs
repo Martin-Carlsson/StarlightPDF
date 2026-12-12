@@ -62,6 +62,10 @@ macro_rules! suites {
 
         $(
             #[doc = concat!("Every case of the suite file `", stringify!($test), "` names passes.")]
+            ///
+            /// # Errors
+            ///
+            /// If the suite file cannot be read, has no case to run, or a case fails or disagrees with another.
             #[test]
             fn $test() -> Result<(), String> {
                 run_file(stringify!($test))
@@ -451,6 +455,10 @@ enum Object {
 }
 
 /// Runs the case `line` at `position`, printing its position first; fails naming it.
+///
+/// # Errors
+///
+/// If stderr cannot be written, the line is malformed or its case fails.
 fn attempt(&(ref position, line): &(String, &str)) -> Result<(), String> {
     writeln!(io::stderr(), "{position}").map_err(|err| format!("{position}: {err}"))?;
     let mut fields = line.split('\t');
@@ -462,6 +470,10 @@ fn attempt(&(ref position, line): &(String, &str)) -> Result<(), String> {
 }
 
 /// Calls `operation`; only operations listed here are known.
+///
+/// # Errors
+///
+/// For an unknown operation, bad arguments, an unreadable file or a case failure; a library error is returned as its code.
 fn call(operation: &str, args: &[&str], expected: &str) -> Result<String, String> {
     if operation == "header_version" {
         return Ok(
@@ -553,6 +565,10 @@ fn cases<'text>(suites: &[(&str, &'text str)]) -> Vec<(String, &'text str)> {
 }
 
 /// Fails unless `operation` on `args` gives `expected`.
+///
+/// # Errors
+///
+/// If the call fails or gives other than `expected`.
 fn check(operation: &str, args: &[&str], expected: &str) -> Result<(), String> {
     let actual = call(operation, args, expected)?;
     if actual == expected {
@@ -566,6 +582,10 @@ fn check(operation: &str, args: &[&str], expected: &str) -> Result<(), String> {
 
 /// The color space `value` names: `DeviceGray`, `DeviceRGB`, `DeviceCMYK`, `ICCBased N`, or
 /// `Indexed <base> <hival> <lookup as hex>` (ISO 32000-2:2020, 8.6).
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure for a color space the runner cannot read.
 fn color_space(document: &Document, value: Option<Object>) -> Result<String, Failure> {
     let resolved = resolve(document, value)?;
     let Object::Array(items) = resolved else {
@@ -604,6 +624,10 @@ fn color_space(document: &Document, value: Option<Object>) -> Result<String, Fai
 
 /// Fails unless `case` combines its keys as `family` allows: save options only with `saved` or `part=`, split
 /// options only with `part=`, and not `saved` and `part=`.
+///
+/// # Errors
+///
+/// When `case` combines its keys otherwise.
 fn combine(operation: &str, family: &str, case: &Case) -> Result<(), String> {
     let has = |key: &str| case.seen.iter().any(|seen| seen == key);
     if !matches!(
@@ -627,6 +651,10 @@ fn combine(operation: &str, family: &str, case: &Case) -> Result<(), String> {
 }
 
 /// Creates a document with `case`'s version, inserts its pages, with `saved` saves and reopens; gives its version.
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure if two saves differ.
 fn created(case: &Case) -> Result<String, Failure> {
     let mut options = CreateOptions::default();
     options.version = case.save.version;
@@ -642,6 +670,10 @@ fn created(case: &Case) -> Result<String, Failure> {
 }
 
 /// A CR LF suite passes as its LF form does.
+///
+/// # Errors
+///
+/// If the CR LF suite fails.
 #[test]
 fn crlf_suite_matches_lf() -> Result<(), String> {
     run(
@@ -697,6 +729,10 @@ fn disagreements(cases: &[(String, &str)]) -> Vec<String> {
 
 /// Draws `path`'s image as `case` says, `draws=` times, on page `index=` of the PDF `on=` or else on a new
 /// document's one page, saves, reopens and reads `read=`.
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure if a file cannot be read, two saves differ or the image cannot be read.
 fn drawn(path: &str, case: &Case) -> Result<String, Failure> {
     let (document, page) = if let Some(on) = case.on.as_deref() {
         let document = open(&from_bytes(on)?, case)?;
@@ -737,6 +773,10 @@ fn entry(dictionary: Object, key: &str) -> Option<Object> {
 }
 
 /// Every `tests/corpus/optimize/gray-*.pdf` has a saved Gray render case expecting grey or an error code.
+///
+/// # Errors
+///
+/// If a directory or suite file cannot be read, or a gray file lacks such a case.
 #[test]
 fn every_gray_file_has_saved_render_case() -> Result<(), String> {
     let suites = suites()?;
@@ -761,6 +801,10 @@ fn every_gray_file_has_saved_render_case() -> Result<(), String> {
 }
 
 /// Every suite file has its test.
+///
+/// # Errors
+///
+/// If a suite file cannot be read or the suite files and tests differ.
 #[test]
 fn every_suite_file_has_its_test() -> Result<(), String> {
     let found: Vec<String> = suites()?.into_iter().map(|pair| pair.0).collect();
@@ -774,6 +818,10 @@ fn every_suite_file_has_its_test() -> Result<(), String> {
 }
 
 /// Bytes and file expectations agree across every suite file, as each file's test checks within it.
+///
+/// # Errors
+///
+/// If a suite file cannot be read or two expectations disagree.
 #[test]
 fn expectations_agree_across_files() -> Result<(), String> {
     let suites = suites()?;
@@ -807,6 +855,10 @@ fn failed(error: &PdfError, expected: &str) -> String {
 }
 
 /// The `Filter` names space-separated, or `none` (ISO 32000-2:2020, 7.4).
+///
+/// # Errors
+///
+/// A case failure for a filter that is not a name.
 fn filter(value: Option<Object>) -> Result<String, Failure> {
     match value {
         None => Ok(String::from("none")),
@@ -825,6 +877,10 @@ fn filter(value: Option<Object>) -> Result<String, Failure> {
 }
 
 /// A filter names a case of a suite file; one naming no file fails here, one naming no line of it in its file's test.
+///
+/// # Errors
+///
+/// If the filter names no suite file.
 #[test]
 fn filter_names_a_suite_file() -> Result<(), String> {
     match case_filter() {
@@ -840,6 +896,10 @@ fn filter_names_a_suite_file() -> Result<(), String> {
 }
 
 /// A filter runs only its case; one matching no case fails.
+///
+/// # Errors
+///
+/// If the filtered run fails, or one matching no case does not fail so.
 #[test]
 fn filter_runs_only_its_case() -> Result<(), String> {
     let suite = [(
@@ -854,6 +914,10 @@ fn filter_runs_only_its_case() -> Result<(), String> {
 }
 
 /// A source over the bytes of the file at `path`.
+///
+/// # Errors
+///
+/// A case failure when the file cannot be read.
 fn from_bytes(path: &str) -> Result<Source, Failure> {
     let file = format!("{ROOT}/{path}");
     let mut options = BytesSourceOptions::default();
@@ -864,6 +928,10 @@ fn from_bytes(path: &str) -> Result<Source, Failure> {
 
 /// Fails naming each of `files` that no saved Gray render case in `suites` covers expecting grey or an error code
 /// (ISO 32000-2:2020, 10.4.2.2), or, of [`GRAY_KEPT`], expecting `same` or `same~T`.
+///
+/// # Errors
+///
+/// When one of `files` is not covered.
 fn gray_covered(suites: &[(&str, &str)], files: &[&str]) -> Result<(), String> {
     let mut covered = BTreeSet::new();
     for &(_, text) in suites {
@@ -901,6 +969,10 @@ fn gray_covered(suites: &[(&str, &str)], files: &[&str]) -> Result<(), String> {
 }
 
 /// A Gray file whose only saved Gray render case expects `same`, or whose Gray render is not saved, fails coverage.
+///
+/// # Errors
+///
+/// If the covered files fail or the uncovered one is not named alone.
 #[test]
 fn gray_file_without_saved_render_case_fails() -> Result<(), String> {
     let files = [
@@ -941,6 +1013,10 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// The ICC profile `value`'s color space holds, directly or as an `Indexed` base, if any.
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure if `value` is missing or an object cannot be parsed.
 fn icc(document: &Document, value: Option<Object>) -> Result<Option<ObjectId>, Failure> {
     let Object::Array(items) = resolve(document, value)? else {
         return Ok(None);
@@ -955,6 +1031,10 @@ fn icc(document: &Document, value: Option<Object>) -> Result<Option<ObjectId>, F
 }
 
 /// What `read` gives of the image the last `Do` paints on kid `index` of `document`'s root page tree node.
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure if the page paints no image the runner can read.
 fn image_read(document: &Document, index: u32, read: &str) -> Result<String, Failure> {
     let page = kid(document, index)?;
     let (label, ctm) = painted(document, page.clone())?;
@@ -963,6 +1043,10 @@ fn image_read(document: &Document, index: u32, read: &str) -> Result<String, Fai
 }
 
 /// What `read` gives of the image `id`; `matrix` is `ctm`, which only a drawn image has.
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure if `id` is not an image `XObject` or a needed entry is missing or of the wrong type.
 fn image_value(
     document: &Document,
     id: ObjectId,
@@ -1032,6 +1116,10 @@ fn image_value(
 }
 
 /// Creates a document, inserts `case`'s pages, saves, reopens and gives each page's `MediaBox`.
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure if two saves differ.
 fn inserted(case: &Case) -> Result<String, Failure> {
     let document = Document::create(None, &CreateOptions::default())?;
     for options in &case.pages {
@@ -1050,6 +1138,10 @@ fn inserted(case: &Case) -> Result<String, Failure> {
 }
 
 /// Reads `family`'s value of `document`; with `closed`, closes it right before the read call.
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure if `case` is wrong for `family` or the runner cannot read the value.
 fn inspect(family: &str, case: &Case, document: &Document) -> Result<String, Failure> {
     if matches!(family, "page" | "page_id" | "boundary" | "rotation") {
         return paged(family, case, document);
@@ -1144,8 +1236,10 @@ fn inspect(family: &str, case: &Case, document: &Document) -> Result<String, Fai
     }
 }
 
-/// A case's integer, `[0-9]+` up to 2^53 - 1, which every runner's language holds exactly; `None` for anything else or
-/// outside `T`, the type the core takes, so that no runner passes the core a value it cannot hold.
+/// A case's integer, `[0-9]+` up to 2^53 - 1, which every runner's language holds exactly.
+///
+/// `None` for anything else or outside `T`, the type the core takes, so that no runner passes the core a value it
+/// cannot hold.
 pub(crate) fn integer<T>(text: &str) -> Option<T>
 where
     T: TryFrom<u64>,
@@ -1251,6 +1345,10 @@ fn keys(family: &str) -> Option<(Vec<&'static str>, &'static [&'static str])> {
 }
 
 /// Kid `index` of `document`'s root page tree node.
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure if the kid or an entry on the way is missing or an object cannot be parsed.
 fn kid(document: &Document, index: u32) -> Result<Object, Failure> {
     let catalog = object_at(document, document.catalog()?)?;
     let pages = resolve(document, entry(catalog, "Pages"))?;
@@ -1294,6 +1392,10 @@ where
 }
 
 /// Fails unless `result` is an error naming exactly `positions`.
+///
+/// # Errors
+///
+/// If `result` is `Ok` or names other positions.
 fn names(result: Result<(), String>, positions: &[&str]) -> Result<(), String> {
     let error = result.err().ok_or("accepted")?;
     let named: BTreeSet<&str> = error
@@ -1315,6 +1417,10 @@ fn names(result: Result<(), String>, positions: &[&str]) -> Result<(), String> {
 }
 
 /// Each failing case is named by its suite file and line, comments counted.
+///
+/// # Errors
+///
+/// If the run's error does not name exactly the failing cases.
 #[test]
 fn names_every_failing_case() -> Result<(), String> {
     names(
@@ -1333,6 +1439,10 @@ fn names_every_failing_case() -> Result<(), String> {
 }
 
 /// The number `value` holds, as the shortest decimal that round-trips.
+///
+/// # Errors
+///
+/// A case failure if `value` is not a number.
 fn number(value: Option<Object>) -> Result<String, Failure> {
     let token = text(value)?;
     token
@@ -1349,6 +1459,10 @@ fn object(case: &Case) -> ObjectOptions {
 }
 
 /// The object `id`, parsed.
+///
+/// # Errors
+///
+/// The failure of [`Document::object`], or a case failure if its syntax cannot be parsed.
 fn object_at(document: &Document, id: ObjectId) -> Result<Object, Failure> {
     let mut options = ObjectOptions::default();
     options.id = id;
@@ -1361,6 +1475,10 @@ fn object_at(document: &Document, id: ObjectId) -> Result<Object, Failure> {
 }
 
 /// Opens `source` with `case`'s options.
+///
+/// # Errors
+///
+/// [`ErrorCode::InvalidArgument`] for a limit of 0 or a `depth_limit` over 1,024; else as [`Document::open`]: [`ErrorCode::InvalidHeader`], [`ErrorCode::InvalidPassword`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::Unsupported`].
 fn open(source: &Source, case: &Case) -> Result<Document, PdfError> {
     let policy = case.policy.as_ref().map(ResourcePolicy::new).transpose()?;
     let mut options = OpenOptions::default();
@@ -1371,6 +1489,10 @@ fn open(source: &Source, case: &Case) -> Result<Document, PdfError> {
 
 /// Reads the page family `family`'s value of page `index=` of `document`, with `counted` after counting its pages; with
 /// `closed`, closes it right before the read call, after getting the page but for `page`.
+///
+/// # Errors
+///
+/// The failure of the first call that fails.
 fn paged(family: &str, case: &Case, document: &Document) -> Result<String, Failure> {
     if has(case, "counted") {
         let _: u32 = document.page_count()?;
@@ -1399,8 +1521,14 @@ fn paged(family: &str, case: &Case, document: &Document) -> Result<String, Failu
 }
 
 /// The name the last `Do` in `page`'s content paints, and the CTM in effect at each `Do` relative to default user space,
-/// `;`-separated: the product of every `cm` in effect (ISO 32000-2:2020, 8.3.4, 8.4.4), each number rounded to 4
-/// fraction digits.
+/// `;`-separated.
+///
+/// The CTM is the product of every `cm` in effect (ISO 32000-2:2020, 8.3.4, 8.4.4), each number rounded to 4 fraction
+/// digits.
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure for a bad `cm` or `Do`, or no `Do`.
 fn painted(document: &Document, page: Object) -> Result<(String, String), Failure> {
     let streams = match entry(page, "Contents") {
         Some(Object::Reference(id)) => vec![id],
@@ -1475,6 +1603,10 @@ fn painted(document: &Document, page: Object) -> Result<(String, String), Failur
 }
 
 /// Parses `args`, accepting only the keys in `takes`, each once but `page=`.
+///
+/// # Errors
+///
+/// For a key not in `takes`, a flag with a value or another key without one, a repeated key or a bad value.
 fn parse(operation: &str, takes: &[&str], args: &[&str]) -> Result<Case, String> {
     let mut case = Case::default();
     for &arg in args {
@@ -1543,6 +1675,10 @@ fn parse_object<'tokens>(
 }
 
 /// The one argument, a path from the repository root, resolved.
+///
+/// # Errors
+///
+/// Unless there is one argument.
 fn path(operation: &str, args: &[&str]) -> Result<String, String> {
     let [relative] = *args else {
         return Err(format!("{operation} takes 1 argument, got {}", args.len()));
@@ -1551,8 +1687,14 @@ fn path(operation: &str, args: &[&str]) -> Result<String, String> {
 }
 
 /// Opens `source` with `case`'s options, performs `family`, after `saved` or `part=` on the document saved with its
-/// save options; with `closed`, a save or split closes it first. Without rendering, a save that needs it must fail
-/// `CapabilityMissing` with the document unchanged, and gives `expected`.
+/// save options; with `closed`, a save or split closes it first.
+///
+/// Without rendering, a save that needs it must fail `CapabilityMissing` with the document unchanged, and gives
+/// `expected`.
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure if `case` is wrong for `family` or a check of the runner fails.
 fn perform(
     family: &str,
     case: &Case,
@@ -1623,6 +1765,10 @@ fn perform(
 }
 
 /// Part `index` of `document` split as `case` says.
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure if there is no part `index`.
 fn picked(document: &Document, case: &Case, index: u32) -> Result<Document, Failure> {
     let parts = document.split(&case.split)?;
     let missing = || Failure::Case(format!("no part {index}"));
@@ -1633,8 +1779,13 @@ fn picked(document: &Document, case: &Case, index: u32) -> Result<Document, Fail
 }
 
 /// The object `path`, `/`-separated keys and array indices, reaches from the catalog through
-/// the references on the way; its last step must be a reference, followed through references to
-/// references (7.3.10) eight at most.
+/// the references on the way.
+///
+/// Its last step must be a reference, followed through references to references (7.3.10) eight at most.
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure if a step is missing or the path does not end at a reference.
 fn reached(document: &Document, path: &str) -> Result<ObjectId, Failure> {
     let missing = |step: &str| Failure::Case(format!("path {path}: no {step}"));
     let mut value = Object::Reference(document.catalog()?);
@@ -1659,6 +1810,10 @@ fn reached(document: &Document, path: &str) -> Result<ObjectId, Failure> {
 }
 
 /// The bytes of the file the one argument names.
+///
+/// # Errors
+///
+/// Unless there is one argument, naming a file that can be read.
 fn read(operation: &str, args: &[&str]) -> Result<Vec<u8>, String> {
     let file = path(operation, args)?;
     fs::read(&file).map_err(|err| format!("{file}: {err}"))
@@ -1670,6 +1825,10 @@ fn rect(rect: Rect) -> String {
 }
 
 /// A successful redaction case whose mark misses a `SECRET` word fails (ISO 32000-2:2020, 12.5.6.23).
+///
+/// # Errors
+///
+/// Unless the case fails and is the only one named.
 #[cfg(feature = "rendering")]
 #[test]
 fn redaction_leaving_secret_outside_marks_fails() -> Result<(), String> {
@@ -1687,6 +1846,10 @@ fn redaction_leaving_secret_outside_marks_fails() -> Result<(), String> {
 }
 
 /// Succeeds only when `suite` fails.
+///
+/// # Errors
+///
+/// When `suite` passes.
 fn rejects(suite: &str) -> Result<(), String> {
     match run(&[("s.tsv", suite)], None) {
         Ok(()) => Err(format!("accepted {suite}")),
@@ -1695,6 +1858,10 @@ fn rejects(suite: &str) -> Result<(), String> {
 }
 
 /// Bytes and file expectations for one corpus file must agree; both lines are named.
+///
+/// # Errors
+///
+/// Unless the run fails naming exactly the four lines.
 #[test]
 fn rejects_expectations_that_differ_by_source() -> Result<(), String> {
     names(
@@ -1721,6 +1888,10 @@ fn rejects_expectations_that_differ_by_source() -> Result<(), String> {
 }
 
 /// Opens `bytes` with `case`'s options.
+///
+/// # Errors
+///
+/// [`ErrorCode::InvalidArgument`] for a limit of 0 or a `depth_limit` over 1,024; else as [`Document::open`]: [`ErrorCode::InvalidHeader`], [`ErrorCode::InvalidPassword`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::Unsupported`].
 fn reopen(bytes: Vec<u8>, case: &Case) -> Result<Document, PdfError> {
     let mut options = BytesSourceOptions::default();
     options.bytes = Arc::new(bytes);
@@ -1728,6 +1899,10 @@ fn reopen(bytes: Vec<u8>, case: &Case) -> Result<Document, PdfError> {
 }
 
 /// The object `value` is, read when it is a reference.
+///
+/// # Errors
+///
+/// The failure of [`Document::object`] for a reference, or a case failure if `value` is missing or the object cannot be parsed.
 fn resolve(document: &Document, value: Option<Object>) -> Result<Object, Failure> {
     match value {
         Some(Object::Reference(id)) => object_at(document, id),
@@ -1751,6 +1926,10 @@ fn round(value: f64) -> String {
 
 /// Runs every case, or only the one at `only` (`file:line`), printing each position first;
 /// fails naming each bad case and each disagreeing pair by `file:line`.
+///
+/// # Errors
+///
+/// When no case is chosen, a case fails or panics, or two cases disagree.
 fn run(suites: &[(&str, &str)], only: Option<&str>) -> Result<(), String> {
     let chosen: Vec<(String, &str)> = cases(suites)
         .into_iter()
@@ -1800,6 +1979,10 @@ fn run(suites: &[(&str, &str)], only: Option<&str>) -> Result<(), String> {
 }
 
 /// Runs the suite file of the test `own`: every case, or the one the filter names; nothing when it names another file.
+///
+/// # Errors
+///
+/// If the suite file cannot be read, has no case to run, or a case fails or disagrees with another.
 fn run_file(own: &str) -> Result<(), String> {
     let name = suite_name(own);
     let only = case_filter();
@@ -1843,6 +2026,10 @@ suites!(
 );
 
 /// Saves `document` to memory with `options`, letting `cancel` progress calls through when given.
+///
+/// # Errors
+///
+/// As [`Document::save`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`] when the progress callback stops it, [`ErrorCode::CapabilityMissing`], [`ErrorCode::DocumentClosed`], [`ErrorCode::IncrementalRefused`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::LossRefused`], [`ErrorCode::Malformed`], [`ErrorCode::NotImplemented`], [`ErrorCode::NotSeekable`], [`ErrorCode::SignaturesWouldBreak`], [`ErrorCode::StaleHandle`].
 fn save_bytes(
     document: &Document,
     options: &SaveOptions,
@@ -1857,6 +2044,10 @@ fn save_bytes(
 
 /// A saved render case expecting an error code fails when the save succeeds, as the same case expecting `same` shows;
 /// without rendering every render case passes on `CapabilityMissing`.
+///
+/// # Errors
+///
+/// If the case expecting `same` fails or the one expecting a code passes.
 #[cfg(feature = "rendering")]
 #[test]
 fn saved_render_expecting_a_code_fails() -> Result<(), String> {
@@ -1865,6 +2056,10 @@ fn saved_render_expecting_a_code_fails() -> Result<(), String> {
 }
 
 /// A saved render case with a malformed expected value fails, as the same case expecting `same` shows.
+///
+/// # Errors
+///
+/// If the case expecting `same` fails or the one with a bad value passes.
 #[test]
 fn saved_render_with_a_bad_expected_value_fails() -> Result<(), String> {
     run(&[("s.tsv", &format!("{SAVED_RENDER}\tsame\n"))], None)?;
@@ -2096,6 +2291,10 @@ fn sheet(value: &str) -> Option<InsertBlankPageOptions> {
 }
 
 /// Closes `document` when `case` gives `closed`.
+///
+/// # Errors
+///
+/// None.
 fn shut(case: &Case, document: &Document) -> Result<(), PdfError> {
     if has(case, "closed") {
         document.close(&CloseOptions::default())
@@ -2106,6 +2305,10 @@ fn shut(case: &Case, document: &Document) -> Result<(), PdfError> {
 
 /// Runs `work`, the case at `position`, once fewer than `limit` cases run across the suite files' tests, which libtest
 /// runs in parallel; its panic as an error.
+///
+/// # Errors
+///
+/// The panic of `work`, if it panics.
 fn slot<T>(limit: usize, position: &str, work: impl FnOnce() -> T) -> thread::Result<T> {
     let mut running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
     while running.len() >= limit {
@@ -2124,6 +2327,10 @@ fn slot<T>(limit: usize, position: &str, work: impl FnOnce() -> T) -> thread::Re
 }
 
 /// A source over the file at `relative`: its path when `file`, else its bytes.
+///
+/// # Errors
+///
+/// When the bytes cannot be read; the inner result is [`ErrorCode::Io`] when the file cannot be opened.
 fn source(relative: &str, file: bool) -> Result<Result<Source, PdfError>, String> {
     let file_path = format!("{ROOT}/{relative}");
     Ok(if file {
@@ -2139,6 +2346,10 @@ fn source(relative: &str, file: bool) -> Result<Result<Source, PdfError>, String
 }
 
 /// The data of the stream `id`, decoded when `decode`.
+///
+/// # Errors
+///
+/// As [`Document::stream_data`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`] when the object is missing or not a stream, [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
 fn stream_bytes(document: &Document, id: ObjectId, decode: bool) -> Result<Vec<u8>, PdfError> {
     let sink = Sink::in_memory(&MemorySinkOptions::default())?;
     let mut options = StreamDataOptions::default();
@@ -2149,15 +2360,25 @@ fn stream_bytes(document: &Document, id: ObjectId, decode: bool) -> Result<Vec<u
 }
 
 /// The data of `case`'s stream, decoded when `decode`, through an in-memory sink.
+///
+/// # Errors
+///
+/// As [`Document::stream_data`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`] when the object is missing or not a stream, [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
 fn stream_data(document: &Document, case: &Case, decode: bool) -> Result<Vec<u8>, PdfError> {
     stream_bytes(document, case.id, decode)
 }
 
-/// What `stream_data` gives of the stream `id=` or `path=` reaches: its `Filter` names with `filter`; else its stored
-/// data, decoded by the library with `decode`, inflated by the runner with `inflate` (RFC 1950, RFC 1951) or
-/// LZW-decoded by it with `unlzw` (ISO 32000-2:2020, 7.4.4.2), as hex, with `sha256` its SHA-256 as hex, with
-/// `sfnt_checksums` whether its checksums balance, or with `find=` `present` or `absent` as it holds those bytes or
-/// not, with `prefix=` as it begins with them; with `closed`, closing the document after reaching the stream.
+/// What `stream_data` gives of the stream `id=` or `path=` reaches.
+///
+/// Its `Filter` names with `filter`; else its stored data, decoded by the library with `decode`, inflated by the runner
+/// with `inflate` (RFC 1950, RFC 1951) or LZW-decoded by it with `unlzw` (ISO 32000-2:2020, 7.4.4.2), as hex, with
+/// `sha256` its SHA-256 as hex, with `sfnt_checksums` whether its checksums balance, or with `find=` `present` or
+/// `absent` as it holds those bytes or not, with `prefix=` as it begins with them; with `closed`, closing the document
+/// after reaching the stream.
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure for keys that do not go together or data the runner cannot decode.
 fn streamed(document: &Document, case: &Case) -> Result<String, Failure> {
     let id = match (has(case, "id"), has(case, "path")) {
         (true, false) => case.id,
@@ -2244,6 +2465,10 @@ fn streamed(document: &Document, case: &Case) -> Result<String, Failure> {
 }
 
 /// The bytes of a string token: hexadecimal or literal (ISO 32000-2:2020, 7.3.4).
+///
+/// # Errors
+///
+/// A case failure if `token` is not a string.
 fn string_bytes(token: &str) -> Result<Vec<u8>, Failure> {
     let bad = || Failure::Case(format!("not a string: {token}"));
     if let Some(inner) = token
@@ -2324,12 +2549,20 @@ fn suite_name(test: &str) -> String {
 }
 
 /// A suite with only a comment fails.
+///
+/// # Errors
+///
+/// If the suite passes.
 #[test]
 fn suite_without_cases_fails() -> Result<(), String> {
     rejects("# operation\targuments\texpected\n")
 }
 
 /// Every suite file's name and text, by name.
+///
+/// # Errors
+///
+/// When the directory or a suite file cannot be read, or a name is not UTF-8.
 fn suites() -> Result<Vec<(String, String)>, String> {
     let dir = format!("{ROOT}/tests/conformance");
     let mut paths = Vec::new();
@@ -2353,6 +2586,10 @@ fn suites() -> Result<Vec<(String, String)>, String> {
 }
 
 /// The token `value` is, when it is a name or another token.
+///
+/// # Errors
+///
+/// A case failure if `value` is missing or neither a name nor another token.
 fn text(value: Option<Object>) -> Result<String, Failure> {
     match value {
         Some(Object::Name(token) | Object::Other(token)) => Ok(token),
@@ -2430,6 +2667,10 @@ fn tokens(syntax: &str) -> Vec<String> {
 }
 
 /// Saves `document` twice to memory; the bytes, or a failure unless both saves give the same.
+///
+/// # Errors
+///
+/// The failure of the first save that fails, or a case failure if the two differ.
 fn twice(
     document: &Document,
     options: &SaveOptions,
@@ -2451,12 +2692,20 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
 }
 
 /// A case with an unknown argument fails.
+///
+/// # Errors
+///
+/// If the case passes.
 #[test]
 fn unknown_argument_fails() -> Result<(), String> {
     rejects("open_bytes\ttests/corpus/header/version-1.7.pdf\tnope\tok\n")
 }
 
 /// A case with an unknown operation fails.
+///
+/// # Errors
+///
+/// If the case passes.
 #[test]
 fn unknown_operation_fails() -> Result<(), String> {
     rejects("nope\tx\ty\n")
@@ -2464,6 +2713,10 @@ fn unknown_operation_fails() -> Result<(), String> {
 
 /// A value off the case grammar fails, an integer outside the core's type among them, and an operation reading no
 /// file with `_bytes` or `_file`, where the plain case passes.
+///
+/// # Errors
+///
+/// If a value on the grammar fails or one off it passes.
 #[test]
 fn values_off_the_grammar_fail() -> Result<(), String> {
     let pairs = [
@@ -2503,8 +2756,14 @@ fn values_off_the_grammar_fail() -> Result<(), String> {
     Ok(())
 }
 
-/// The warnings, with `details` each one's known object, offset and page, or their dropped count, after counting the
-/// pages and, with `id=`, reading that object and any stored stream data; with `closed`, closing then.
+/// The warnings, with `details` each one's known object, offset and page, or their dropped count.
+///
+/// They are taken after counting the pages and, with `id=`, reading that object and any stored stream data; with
+/// `closed`, closing then.
+///
+/// # Errors
+///
+/// The failure of the first call that fails.
 fn warnings(family: &str, case: &Case, document: &Document) -> Result<String, Failure> {
     let _: u32 = document.page_count()?;
     if has(case, "id") {
@@ -2554,6 +2813,10 @@ fn within(expected: &str, word: &str) -> bool {
 }
 
 /// The `XObject` `label` names in `page`'s resources.
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure if the page names no `XObject` `label` by reference.
 fn xobject(document: &Document, page: Object, label: &str) -> Result<ObjectId, Failure> {
     let resources = resolve(document, entry(page, "Resources"))?;
     match entry(resolve(document, entry(resources, "XObject"))?, label) {

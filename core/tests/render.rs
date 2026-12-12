@@ -68,6 +68,10 @@ type Segments<'file> = Vec<(u8, &'file [u8])>;
 
 /// `capabilities` lists `Rendering` exactly where it is built in
 /// (.architecture-decisions/packaging-capabilities-and-versions.md).
+///
+/// # Panics
+///
+/// If `capabilities` fails or its listing of `Rendering` differs from the build.
 #[test]
 fn capabilities_list_rendering() {
     assert_eq!(
@@ -81,6 +85,10 @@ fn capabilities_list_rendering() {
 
 /// The pixels per inch across and down a PNG's `pHYs` and a JPEG's JFIF segment give: per metre over 0.0254 m,
 /// rounded, then dots per inch; none where they give none (W3C PNG, 11.3.5.3; ITU-T T.871, 10.1).
+///
+/// # Errors
+///
+/// When `file` is cut short, a JPEG lacks its JFIF segment or a PNG's `pHYs` is not in metres.
 #[cfg(feature = "rendering")]
 fn density(file: &[u8]) -> Result<Option<(u64, u64)>, Box<dyn Error>> {
     if file.starts_with(&[0xFF, 0xD8]) {
@@ -128,6 +136,10 @@ fn number(bytes: &[u8]) -> u64 {
 }
 
 /// The first page of the corpus file `name` of `tests/corpus/render`.
+///
+/// # Errors
+///
+/// When the file cannot be read or opened or has no page.
 fn page(name: &str) -> Result<(Document, Page), Box<dyn Error>> {
     let mut options = BytesSourceOptions::default();
     options.bytes = Arc::new(fs::read(format!(
@@ -142,6 +154,10 @@ fn page(name: &str) -> Result<(Document, Page), Box<dyn Error>> {
 
 /// Under strict, a render of a valid file of many cross-reference stream updates that its callback stops at any call
 /// fails `Cancelled`, never `Malformed` (ISO 32000-2:2020, 7.5.8).
+///
+/// # Errors
+///
+/// If a call fails or a stopped render does not fail `Cancelled`.
 #[cfg(feature = "rendering")]
 #[test]
 fn render_cancelled_within_updates_is_cancelled() -> Outcome {
@@ -172,9 +188,14 @@ fn render_cancelled_within_updates_is_cancelled() -> Outcome {
     Ok(())
 }
 
-/// An interlaced PNG drawn and not saved is held whole while it renders, and that counts: 1,414 x 1,414 grey and alpha
-/// samples fail `LimitExceeded` under a decoded limit of 4 MiB, where the same image not interlaced renders
-/// (W3C PNG, 8.2).
+/// An interlaced PNG drawn and not saved is held whole while it renders, and that counts.
+///
+/// 1,414 x 1,414 grey and alpha samples fail `LimitExceeded` under a decoded limit of 4 MiB, where the same image not
+/// interlaced renders (W3C PNG, 8.2).
+///
+/// # Errors
+///
+/// If a call fails or the interlaced image does not alone fail `LimitExceeded`.
 #[cfg(feature = "rendering")]
 #[test]
 fn render_counts_a_drawn_interlaced_png() -> Outcome {
@@ -211,8 +232,14 @@ fn render_counts_a_drawn_interlaced_png() -> Outcome {
     Ok(())
 }
 
-/// What render writes reads back: a PNG drawn on a blank page renders, unsaved, to the same bytes; a JPEG at quality
-/// 100 to within 4 of every sample, edges inside its blocks included (ITU-T T.81, A.3, F.1.1, F.2.1).
+/// What render writes reads back.
+///
+/// A PNG drawn on a blank page renders, unsaved, to the same bytes; a JPEG at quality 100 to within 4 of every sample,
+/// edges inside its blocks included (ITU-T T.81, A.3, F.1.1, F.2.1).
+///
+/// # Errors
+///
+/// If a call fails or a render read back differs: the PNG at all, the JPEG by over 4.
 #[cfg(feature = "rendering")]
 #[test]
 fn render_output_reads_back() -> Outcome {
@@ -261,9 +288,14 @@ fn render_output_reads_back() -> Outcome {
     Ok(())
 }
 
-/// Repair on demand pays for each candidate it examines: a page whose resources' entry in the cross-reference table is
-/// wrong, found again by scanning 24 MB of `/` bytes, fails `LimitExceeded` under a decoded limit of 100,000
-/// (ISO 32000-2:2020, 7.5.4).
+/// Repair on demand pays for each candidate it examines.
+///
+/// A page whose resources' entry in the cross-reference table is wrong, found again by scanning 24 MB of `/` bytes,
+/// fails `LimitExceeded` under a decoded limit of 100,000 (ISO 32000-2:2020, 7.5.4).
+///
+/// # Errors
+///
+/// If a call fails or the render does not fail `LimitExceeded`.
 #[cfg(feature = "rendering")]
 #[test]
 fn render_pays_for_repair() -> Outcome {
@@ -318,6 +350,10 @@ fn render_pays_for_repair() -> Outcome {
 }
 
 /// `quality` sets the quantisation (ITU-T T.81, B.2.4.1): finer as it rises, 85 when unset.
+///
+/// # Errors
+///
+/// If a call fails, the quantisation is not finer as quality rises, or unset is not 85.
 #[cfg(feature = "rendering")]
 #[test]
 fn render_quality_sets_jpeg_quality() -> Outcome {
@@ -349,6 +385,10 @@ fn render_quality_sets_jpeg_quality() -> Outcome {
 
 /// PNG and JPEG output carry the pixels per inch the render chose: `resolution`, else what `fit` makes of the page, a
 /// 100-point side at 50 pixels being 36 (W3C PNG, 11.3.5.3; ITU-T T.871, 10.1).
+///
+/// # Errors
+///
+/// If a call fails or an output records another density.
 #[cfg(feature = "rendering")]
 #[test]
 fn render_records_its_density() -> Outcome {
@@ -373,6 +413,10 @@ fn render_records_its_density() -> Outcome {
 }
 
 /// Built without rendering, render fails with `CapabilityMissing`.
+///
+/// # Errors
+///
+/// If a call fails or render does not fail `CapabilityMissing`.
 #[cfg(not(feature = "rendering"))]
 #[test]
 fn render_without_rendering_fails_capability_missing() -> Outcome {
@@ -389,6 +433,10 @@ fn render_without_rendering_fails_capability_missing() -> Outcome {
 }
 
 /// JPEG output is baseline: one SOF0 of 8-bit samples, one scan, Huffman coding (ITU-T T.81, B.2, F.1.1).
+///
+/// # Errors
+///
+/// If a call fails or a JPEG is not one 8-bit SOF0 frame with one scan.
 #[cfg(feature = "rendering")]
 #[test]
 fn render_writes_baseline_jpeg() -> Outcome {
@@ -415,6 +463,10 @@ fn render_writes_baseline_jpeg() -> Outcome {
 }
 
 /// What rendering `shown` with `options` writes.
+///
+/// # Errors
+///
+/// As [`Page::render`]: [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Malformed`] for a damaged page, [`ErrorCode::NotImplemented`] for CMYK, TIFF, HEIF and hidden layers, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::Unsupported`] for a font or image coding not read.
 #[cfg(feature = "rendering")]
 fn rendered(shown: &Page, options: &RenderOptions) -> Result<Vec<u8>, PdfError> {
     let sink = Sink::in_memory(&MemorySinkOptions::default())?;
@@ -423,6 +475,10 @@ fn rendered(shown: &Page, options: &RenderOptions) -> Result<Vec<u8>, PdfError> 
 }
 
 /// The marker segments of a JPEG, those after a scan included, up to a closing EOI (ITU-T T.81, B.1.1).
+///
+/// # Errors
+///
+/// When `file` lacks SOI or EOI or a segment is cut short.
 #[cfg(feature = "rendering")]
 fn segments(file: &[u8]) -> Result<Segments<'_>, Box<dyn Error>> {
     let body = file

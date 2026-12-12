@@ -17,6 +17,11 @@ use starlightpdf::{ErrorCode, PdfError};
 /// Sets one option.
 type Setter = fn(&mut ResourcePolicyOptions);
 
+/// The deepest depth limit saves its deepest object.
+///
+/// # Panics
+///
+/// If the save fails or writes 1,024 bytes or fewer.
 #[test]
 fn deepest_depth_limit_saves_its_deepest_object() {
     let saved = policy(Some(1024)).and_then(|deepest| {
@@ -31,6 +36,11 @@ fn deepest_depth_limit_saves_its_deepest_object() {
     );
 }
 
+/// The default depth reads 256 levels and fails at 257.
+///
+/// # Panics
+///
+/// If a count or code differs.
 #[test]
 fn default_depth_reads_256_levels_and_fails_at_257() {
     let expected = [Ok(1), Err(ErrorCode::LimitExceeded)];
@@ -48,6 +58,11 @@ fn default_depth_reads_256_levels_and_fails_at_257() {
     );
 }
 
+/// A depth limit of eight reads eight levels and fails at nine.
+///
+/// # Panics
+///
+/// If a count or code differs.
 #[test]
 fn depth_limit_eight_reads_eight_levels_and_fails_at_nine() {
     assert_eq!(
@@ -59,6 +74,11 @@ fn depth_limit_eight_reads_eight_levels_and_fails_at_nine() {
     );
 }
 
+/// Documents follow their own policies.
+///
+/// # Panics
+///
+/// If a count or code differs.
 #[test]
 fn documents_follow_their_own_policies() {
     let counts = nested(12).and_then(|source| {
@@ -78,6 +98,10 @@ fn documents_follow_their_own_policies() {
 
 /// A one-page PDF whose catalog holds a value inside `depth` arrays and dictionaries, the
 /// catalog included, alternating (ISO 32000-2:2020, 7.3.6, 7.3.7).
+///
+/// # Errors
+///
+/// None.
 fn nested(depth: usize) -> Result<Source, PdfError> {
     let mut value = String::from("0");
     let mut array = depth.is_multiple_of(2);
@@ -99,6 +123,11 @@ fn nested(depth: usize) -> Result<Source, PdfError> {
     Source::from_bytes(&options)
 }
 
+/// `ResourcePolicy::new` accepts no options or only `depth_limit`.
+///
+/// # Panics
+///
+/// If a policy is refused.
 #[test]
 fn new_accepts_no_options_or_only_depth_limit() {
     for depth_limit in [None, Some(1), Some(8), Some(1024)] {
@@ -112,6 +141,11 @@ fn new_accepts_no_options_or_only_depth_limit() {
     }
 }
 
+/// `ResourcePolicy::new` rejects zero or too deep limits and unimplemented options.
+///
+/// # Panics
+///
+/// If an option is not refused with its code.
 #[test]
 fn new_rejects_zero_or_too_deep_limits_and_unimplemented_options() {
     let zeros: [(&str, Setter); 5] = [
@@ -161,6 +195,10 @@ fn new_rejects_zero_or_too_deep_limits_and_unimplemented_options() {
 }
 
 /// Opens a PDF nested `depth` levels with `policy` and counts its pages.
+///
+/// # Errors
+///
+/// The code of the first call that fails.
 fn page_count(depth: usize, policy: Option<&ResourcePolicy>) -> Result<u32, ErrorCode> {
     nested(depth)
         .and_then(|source| Document::open(&source, policy, &OpenOptions::default()))
@@ -169,6 +207,10 @@ fn page_count(depth: usize, policy: Option<&ResourcePolicy>) -> Result<u32, Erro
 }
 
 /// A policy setting `depth_limit` only.
+///
+/// # Errors
+///
+/// [`ErrorCode::InvalidArgument`] for a `depth_limit` of 0 or over 1,024.
 fn policy(depth_limit: Option<u32>) -> Result<ResourcePolicy, PdfError> {
     let mut options = ResourcePolicyOptions::default();
     options.depth_limit = depth_limit;

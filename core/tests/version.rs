@@ -6,6 +6,10 @@ use starlightpdf::library_version;
 const MANIFEST: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../Cargo.toml"));
 
 /// The version is the workspace's.
+///
+/// # Panics
+///
+/// If the version is not the workspace's.
 #[test]
 fn library_version_is_workspace_version() {
     assert_eq!(

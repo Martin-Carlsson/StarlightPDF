@@ -172,6 +172,10 @@ struct File {
 
 impl File {
     /// Annotation `index` of the page object `page` (12.5.2).
+    ///
+    /// # Errors
+    ///
+    /// When the page or annotation `index` is missing or not a dictionary.
     fn annotation(&self, page: u32, index: usize) -> Result<Dictionary, String> {
         let annotations = self
             .get(&self.dictionary(Value::Reference(page))?, "Annots")
@@ -203,6 +207,10 @@ impl File {
     }
 
     /// `value`, resolved, as a dictionary.
+    ///
+    /// # Errors
+    ///
+    /// When `value` does not resolve to a dictionary.
     fn dictionary(&self, value: Value) -> Result<Dictionary, String> {
         self.resolve(value)
             .dictionary()
@@ -230,6 +238,10 @@ impl File {
     }
 
     /// The pages in order (7.7.3).
+    ///
+    /// # Errors
+    ///
+    /// When the catalog or page tree is missing or malformed.
     fn pages(&self) -> Result<Vec<Page>, String> {
         let mut pages = Vec::new();
         self.walk(
@@ -297,6 +309,10 @@ impl File {
     }
 
     /// The catalog (7.7.2).
+    ///
+    /// # Errors
+    ///
+    /// When the trailer's `Root` is not a dictionary.
     fn root(&self) -> Result<Dictionary, String> {
         self.dictionary(self.get(&self.trailer, "Root"))
     }
@@ -310,6 +326,10 @@ impl File {
     }
 
     /// Appends the pages under `node`, inheriting `resources` (7.7.3.4).
+    ///
+    /// # Errors
+    ///
+    /// When a node is not a referenced dictionary or over 32 deep, `Kids` is missing or a content not a stream.
     fn walk(
         &self,
         node: Value,
@@ -450,6 +470,10 @@ impl Lexer<'_> {
     }
 
     /// A stream's bytes up to `endstream`, after its `stream` keyword (7.3.8.1).
+    ///
+    /// # Errors
+    ///
+    /// When no `endstream` follows.
     fn stream(&mut self) -> Result<Vec<u8>, String> {
         if self.byte() == Some(b'\r') {
             self.bump();
@@ -507,6 +531,10 @@ impl Lexer<'_> {
     }
 
     /// The object that begins with `token` (7.3).
+    ///
+    /// # Errors
+    ///
+    /// When the object is malformed or a dictionary repeats a key.
     fn value(&mut self, token: Token) -> Result<Value, String> {
         Ok(match token {
             Token::ArrayStart => {
@@ -678,6 +706,10 @@ impl Value {
 
 /// A Gray save of a mesh whose `Function` is null, its colours on a line whose grey bends, writes
 /// a grey function, its key once (ISO 32000-2:2020, 7.3.7, 8.7.4.5.5).
+///
+/// # Errors
+///
+/// If a call fails or the saved mesh is not grey, lacks its function or names it twice.
 #[cfg(feature = "rendering")]
 #[test]
 fn a_mesh_greyed_along_a_line_names_its_function_once() -> Result<(), String> {
@@ -704,6 +736,10 @@ fn a_mesh_greyed_along_a_line_names_its_function_once() -> Result<(), String> {
 
 /// A dictionary of tens of thousands of keys, each repeated, saves each key once with its last
 /// value (ISO 32000-2:2020, 7.3.7).
+///
+/// # Errors
+///
+/// If a call fails or a key is not written once with its last value.
 #[test]
 fn a_repeated_key_keeps_its_last_value() -> Result<(), String> {
     const KEYS: u32 = 40_000;
@@ -742,6 +778,10 @@ fn a_repeated_key_keeps_its_last_value() -> Result<(), String> {
 
 /// An Info added to a file whose trailer `Size` is below its objects' numbers takes no number in
 /// use: the page stays a page (ISO 32000-2:2020, 7.5.4, 7.5.5, 14.3.3).
+///
+/// # Errors
+///
+/// If a call fails or the page loses its `MediaBox` or the Info its title.
 #[test]
 fn a_small_size_loses_no_object() -> Result<(), String> {
     let document = open(&corpus("save/small-size.pdf"))?;
@@ -765,6 +805,10 @@ fn a_small_size_loses_no_object() -> Result<(), String> {
 
 /// With `allow_loss`, a link to a page in another part keeps its rectangle and appearance and
 /// loses its destination (ISO 32000-2:2020, 12.5.5, 12.5.6.5).
+///
+/// # Errors
+///
+/// If a call fails or the link changes its rectangle or appearance, or keeps a target.
 #[test]
 fn allow_loss_keeps_the_appearance_of_an_outside_link() -> Result<(), String> {
     let path = "split/outside-link.pdf";
@@ -803,6 +847,10 @@ fn allow_loss_keeps_the_appearance_of_an_outside_link() -> Result<(), String> {
 
 /// With `allow_loss`, a `GoTo` action to a page in another part gives way to its next action,
 /// so no part holds one without its required `D` (ISO 32000-2:2020, 12.6.2, 12.6.4.2 Table 202).
+///
+/// # Errors
+///
+/// If a call fails, the parts are not three, or one holds a `GoTo` action without `D`.
 #[test]
 fn allow_loss_leaves_no_goto_action_without_destination() -> Result<(), String> {
     /// Whether `value` holds a `GoTo` action without `D`.
@@ -858,6 +906,10 @@ fn corpus(relative: &str) -> PathBuf {
 }
 
 /// Emptying the only info entry leaves no information dictionary (ISO 32000-2:2020, 14.3.3).
+///
+/// # Errors
+///
+/// If a call fails or the trailer keeps `Info`.
 #[test]
 fn emptied_info_is_left_out() -> Result<(), String> {
     let document = open(&corpus("info/title-only.pdf"))?;
@@ -874,6 +926,10 @@ fn emptied_info_is_left_out() -> Result<(), String> {
 }
 
 /// Fails with `message` unless `holds`.
+///
+/// # Errors
+///
+/// When not `holds`.
 fn ensure(holds: bool, message: &str) -> Result<(), String> {
     if holds {
         Ok(())
@@ -882,9 +938,15 @@ fn ensure(holds: bool, message: &str) -> Result<(), String> {
     }
 }
 
-/// A Gray save at 16 pixels an inch of an RGB image of 64 x 64 drawn over 1 in on 2 pages, the
-/// second under a `CalRGB` `DefaultRGB`, writes each image it holds, the one that page draws grey
-/// otherwise too, at 16 x 16 (ISO 32000-2:2020, 8.6.5.6, 8.9.5.1, 10.4.2.2).
+/// A Gray save at 16 pixels an inch writes each image it holds at 16 x 16.
+///
+/// Here an RGB image of 64 x 64 is drawn over 1 in on 2 pages, the second under a `CalRGB`
+/// `DefaultRGB`, and the one that page draws is grey otherwise too (ISO 32000-2:2020, 8.6.5.6,
+/// 8.9.5.1, 10.4.2.2).
+///
+/// # Errors
+///
+/// If a call fails or the images are not two of 16 x 16.
 #[cfg(feature = "rendering")]
 #[test]
 fn every_grey_image_is_downsampled() -> Result<(), String> {
@@ -915,6 +977,10 @@ fn every_grey_image_is_downsampled() -> Result<(), String> {
 
 /// A save that fails, refused (ISO 32000-2:2020, 12.8) or cancelled after writing, leaves the
 /// file it would replace and no temporary file.
+///
+/// # Errors
+///
+/// If a call fails, a save ends otherwise, changes the previous file or leaves one, or cancels before writing.
 #[test]
 fn failed_save_keeps_the_previous_file() -> Result<(), String> {
     let dir = scratch("failed")?;
@@ -962,6 +1028,10 @@ fn failure(error: &PdfError) -> String {
 
 /// The file identifier is the MD5 of the bytes before the trailer; a source's first element is
 /// kept (ISO 32000-2:2020, 14.4; RFC 1321).
+///
+/// # Errors
+///
+/// If a call fails or an identifier element is neither the digest nor the source's kept one.
 #[test]
 fn file_identifier_derives_from_content() -> Result<(), String> {
     let ([first, second], plain) = identifier(&save(&open(&corpus("save/unreachable.pdf"))?)?)?;
@@ -991,6 +1061,10 @@ fn file_identifier_derives_from_content() -> Result<(), String> {
 }
 
 /// A sink over the file `path`.
+///
+/// # Errors
+///
+/// When `path` is empty or cannot be resolved.
 fn file_sink(path: &Path) -> Result<Sink, String> {
     let mut options = FileSinkOptions::default();
     options.file = path.to_path_buf();
@@ -998,6 +1072,10 @@ fn file_sink(path: &Path) -> Result<Sink, String> {
 }
 
 /// The first kid of `file`'s page tree root, a page here (7.7.3).
+///
+/// # Errors
+///
+/// When the catalog, page tree or its first kid is missing or not a dictionary.
 fn first_page(file: &File) -> Result<Dictionary, String> {
     let tree = file.dictionary(file.get(&file.root()?, "Pages"))?;
     let kid = file
@@ -1016,6 +1094,10 @@ fn holds(bytes: &[u8], marker: &str) -> bool {
 }
 
 /// The file identifier's two elements and the MD5 of the bytes before the trailer (14.4).
+///
+/// # Errors
+///
+/// When `bytes` do not parse or have no trailer or `ID` pair.
 fn identifier(bytes: &[u8]) -> Result<([Value; 2], Vec<u8>), String> {
     let at = bytes
         .windows(7)
@@ -1030,6 +1112,10 @@ fn identifier(bytes: &[u8]) -> Result<([Value; 2], Vec<u8>), String> {
 
 /// An info dictionary set where `Info` names another generation of an object in use, here the
 /// page, takes a number of its own: the page stays in its tree (ISO 32000-2:2020, 7.3.10, 14.3.3).
+///
+/// # Errors
+///
+/// If a call fails or the page leaves its tree.
 #[test]
 fn info_set_over_another_generation_keeps_that_object() -> Result<(), String> {
     let document = open(&corpus("info/info-generation.pdf"))?;
@@ -1047,6 +1133,10 @@ fn info_set_over_another_generation_keeps_that_object() -> Result<(), String> {
 }
 
 /// The output intent's condition and profile bytes (14.11.5).
+///
+/// # Errors
+///
+/// When the catalog or its first output intent is missing or not a dictionary.
 fn intent(file: &File) -> Result<(Value, Option<Vec<u8>>), String> {
     let first = file
         .get(&file.root()?, "OutputIntents")
@@ -1063,6 +1153,10 @@ fn intent(file: &File) -> Result<(Value, Option<Vec<u8>>), String> {
 }
 
 /// The names of the entries of `dir`, sorted.
+///
+/// # Errors
+///
+/// When `dir` cannot be read.
 fn listing(dir: &Path) -> Result<Vec<String>, String> {
     let mut names = Vec::new();
     for found in fs::read_dir(dir).map_err(|error| error.to_string())? {
@@ -1143,12 +1237,20 @@ fn md5(data: &[u8]) -> [u8; 16] {
 }
 
 /// The mode bits of `path`.
+///
+/// # Errors
+///
+/// When the metadata of `path` cannot be read.
 #[cfg(unix)]
 fn mode(path: &Path) -> io::Result<u32> {
     fs::metadata(path).map(|metadata| metadata.permissions().mode() & 0o777)
 }
 
 /// Whether `path` is read-only: Windows has no mode bits, and std reads no access control list.
+///
+/// # Errors
+///
+/// When the metadata of `path` cannot be read.
 #[cfg(windows)]
 fn mode(path: &Path) -> io::Result<u32> {
     fs::metadata(path).map(|metadata| u32::from(metadata.permissions().readonly()))
@@ -1187,6 +1289,10 @@ fn number(text: &str) -> Value {
 }
 
 /// Opens the file at `path`.
+///
+/// # Errors
+///
+/// When the file cannot be read or opened.
 fn open(path: &Path) -> Result<Document, String> {
     let mut options = FileSourceOptions::default();
     options.file = path.to_path_buf();
@@ -1197,6 +1303,10 @@ fn open(path: &Path) -> Result<Document, String> {
 
 /// Reads `bytes`: every indirect object, stream bytes cut to `Length` (7.3.8.2), and the last
 /// trailer, or a cross-reference stream's dictionary (7.5.8).
+///
+/// # Errors
+///
+/// When `bytes` hold a malformed object or stream, or no trailer.
 fn parse(bytes: &[u8]) -> Result<File, String> {
     let mut lexer = Lexer { at: 0, bytes };
     let mut objects = BTreeMap::new();
@@ -1300,6 +1410,10 @@ fn parse(bytes: &[u8]) -> Result<File, String> {
 }
 
 /// Splits the corpus file `relative` with `options` and saves each part.
+///
+/// # Errors
+///
+/// When the file cannot be opened or split, or a part saved.
 fn parts(relative: &str, options: &SplitOptions) -> Result<Vec<Vec<u8>>, String> {
     let documents = open(&corpus(relative))?
         .split(options)
@@ -1312,11 +1426,19 @@ fn parts(relative: &str, options: &SplitOptions) -> Result<Vec<Vec<u8>>, String>
 }
 
 /// The bytes of the file at `path`.
+///
+/// # Errors
+///
+/// When the file cannot be read.
 fn read(path: &Path) -> Result<Vec<u8>, String> {
     fs::read(path).map_err(|error| format!("{}: {error}", path.display()))
 }
 
 /// A reference whose generation is not its object's is null (ISO 32000-2:2020, 7.3.10).
+///
+/// # Errors
+///
+/// If a call fails, a reference to another generation is kept or a matching one lost.
 #[test]
 fn references_to_another_generation_are_null() -> Result<(), String> {
     let bytes = save(&open(&corpus("save/generations.pdf"))?)?;
@@ -1338,6 +1460,10 @@ fn regular(byte: u8) -> bool {
 
 /// Gives `path` the mode `MODE` and returns `mode`; Windows has no mode bits, so there it only
 /// returns `mode`.
+///
+/// # Errors
+///
+/// When the mode cannot be set or read.
 fn restrict(path: &Path) -> io::Result<u32> {
     #[cfg(unix)]
     fs::set_permissions(path, fs::Permissions::from_mode(MODE))?;
@@ -1345,6 +1471,10 @@ fn restrict(path: &Path) -> io::Result<u32> {
 }
 
 /// `document` saved with the default options to memory.
+///
+/// # Errors
+///
+/// When the save fails.
 fn save(document: &Document) -> Result<Vec<u8>, String> {
     let sink = Sink::in_memory(&MemorySinkOptions::default()).map_err(|error| failure(&error))?;
     let _report = document
@@ -1355,6 +1485,10 @@ fn save(document: &Document) -> Result<Vec<u8>, String> {
 
 /// A rewrite holds only objects reachable from the trailer: no superseded revision (ISO
 /// 32000-2:2020, 7.5.6) nor unreferenced object.
+///
+/// # Errors
+///
+/// If a call fails, the file holds an unreachable object or lost the current content.
 #[test]
 fn saved_file_holds_only_reachable_objects() -> Result<(), String> {
     let bytes = save(&open(&corpus("save/unreachable.pdf"))?)?;
@@ -1383,6 +1517,10 @@ fn saved_file_holds_only_reachable_objects() -> Result<(), String> {
 
 /// Saving over the opened file through a relative symbolic link replaces its target, keeps the
 /// link and the target's permissions.
+///
+/// # Errors
+///
+/// If a call fails, the link or the target's permissions change, the target is not the save, or a file is left.
 #[test]
 fn saving_over_the_opened_file_keeps_permissions_and_resolves_symlinks() -> Result<(), String> {
     let dir = scratch("over")?;
@@ -1414,6 +1552,10 @@ fn saving_over_the_opened_file_keeps_permissions_and_resolves_symlinks() -> Resu
 }
 
 /// Saving to a dangling relative symbolic link keeps the link and creates its target.
+///
+/// # Errors
+///
+/// If a call fails, the link is replaced or its target is not the save.
 #[test]
 fn saving_to_a_dangling_symlink_creates_its_target() -> Result<(), String> {
     let dir = scratch("dangling")?;
@@ -1435,6 +1577,10 @@ fn saving_to_a_dangling_symlink_creates_its_target() -> Result<(), String> {
 
 /// Two openings of a file save to identical bytes: no clock, no randomness (ISO 32000-2:2020,
 /// 14.4).
+///
+/// # Errors
+///
+/// If a call fails or two saves differ.
 #[test]
 fn saving_twice_gives_identical_bytes() -> Result<(), String> {
     for relative in ["split/pages.pdf", "split/info-intents-layers.pdf"] {
@@ -1448,6 +1594,10 @@ fn saving_twice_gives_identical_bytes() -> Result<(), String> {
 }
 
 /// An empty directory for test `name`, unique to this process.
+///
+/// # Errors
+///
+/// When the directory cannot be emptied or made.
 fn scratch(name: &str) -> Result<Scratch, String> {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("save-{}-{name}", process::id()));
     match fs::remove_dir_all(&dir) {
@@ -1459,6 +1609,10 @@ fn scratch(name: &str) -> Result<Scratch, String> {
 }
 
 /// The memory, append and file sinks receive the same bytes.
+///
+/// # Errors
+///
+/// If a call fails or a sink's bytes differ or are empty.
 #[test]
 fn sinks_receive_the_same_bytes() -> Result<(), String> {
     let document = open(&corpus("split/pages.pdf"))?;
@@ -1486,8 +1640,13 @@ fn sinks_receive_the_same_bytes() -> Result<(), String> {
 }
 
 /// Page labels whose tree, kid, `Nums`, keys, values and `St` are each behind a reference to a
-/// reference are carried and moved on (ISO 32000-2:2020, 7.3.10, 7.9.7, 12.4.2: page 1 starts
-/// decimal labels at 7, so page 2, the second part's first, is 8).
+/// reference are carried and moved on (ISO 32000-2:2020, 7.3.10, 7.9.7, 12.4.2).
+///
+/// Page 1 starts decimal labels at 7, so page 2, the second part's first, is 8.
+///
+/// # Errors
+///
+/// If a call fails or the second part's labels are not carried and moved on.
 #[test]
 fn split_carries_page_labels_behind_references() -> Result<(), String> {
     let saved = parts("split/labels-behind-references.pdf", &by_pages(2))?;
@@ -1515,6 +1674,10 @@ fn split_carries_page_labels_behind_references() -> Result<(), String> {
 
 /// Links between pages of one part still lead to them, by destination and by `GoTo` action (ISO
 /// 32000-2:2020, 12.3.2.2, 12.6.4.2).
+///
+/// # Errors
+///
+/// If a call fails, the part is not one of two pages, or a link leads elsewhere.
 #[test]
 fn split_keeps_links_within_a_part() -> Result<(), String> {
     let saved = parts("split/links.pdf", &by_ranges(&[1]))?;
@@ -1542,6 +1705,10 @@ fn split_keeps_links_within_a_part() -> Result<(), String> {
 }
 
 /// A saved part holds as many page objects as it has pages (ISO 32000-2:2020, 7.7.3.3).
+///
+/// # Errors
+///
+/// If a call fails or a part's page objects are not its pages.
 #[test]
 fn split_part_holds_only_its_page_objects() -> Result<(), String> {
     let counts = parts("split/pages.pdf", &by_pages(2))?
@@ -1556,9 +1723,14 @@ fn split_part_holds_only_its_page_objects() -> Result<(), String> {
 }
 
 /// Every part carries the page mode, viewer preferences and extensions, page labels from its
-/// first page and an open action to a page it holds; one to another part's page, view state, is
-/// left out without `allow_loss` (ISO 32000-2:2020, 7.7.2, 12.2, 12.3.2, 12.4.2: pages 0 and 1
-/// are labelled i and ii, 2 and 3 A-5 and A-6).
+/// first page and an open action to a page it holds.
+///
+/// One to another part's page, view state, is left out without `allow_loss` (ISO 32000-2:2020,
+/// 7.7.2, 12.2, 12.3.2, 12.4.2: pages 0 and 1 are labelled i and ii, 2 and 3 A-5 and A-6).
+///
+/// # Errors
+///
+/// If a call fails, a part lacks a catalog entry or keeps an open action to another part.
 #[test]
 fn split_parts_carry_catalog_entries() -> Result<(), String> {
     let saved = parts("split/open-action.pdf", &by_ranges(&[1, 3]))?;
@@ -1627,6 +1799,10 @@ fn split_parts_carry_catalog_entries() -> Result<(), String> {
 
 /// Every part carries the output condition, the profile bytes and the shown layer on (ISO
 /// 32000-2:2020, 8.11.4, 14.11.5); the conformance suite covers the rest.
+///
+/// # Errors
+///
+/// If a call fails or a part lacks the output intent, its profile bytes or the shown layer.
 #[test]
 fn split_parts_carry_info_output_intents_and_layers() -> Result<(), String> {
     let path = "split/info-intents-layers.pdf";
@@ -1663,6 +1839,10 @@ fn split_parts_carry_info_output_intents_and_layers() -> Result<(), String> {
 
 /// Each part holds its pages' content streams in order, and exactly the streams of their own and
 /// inherited resources, byte for byte (ISO 32000-2:2020, 7.7.3.3, 7.7.3.4).
+///
+/// # Errors
+///
+/// If a call fails or a part's contents or streams differ.
 #[test]
 fn split_parts_keep_streams_byte_for_byte() -> Result<(), String> {
     let source = parse(&read(&corpus("split/pages.pdf"))?)?.pages()?;
@@ -1694,6 +1874,10 @@ fn split_parts_keep_streams_byte_for_byte() -> Result<(), String> {
 
 /// Every stream keeps its stored bytes, whatever its filters or Length (ISO 32000-2:2020, 7.3.8,
 /// 7.4).
+///
+/// # Errors
+///
+/// If a call fails or the stream bytes differ.
 #[test]
 fn unchanged_streams_keep_their_bytes() -> Result<(), String> {
     let path = corpus("save/streams.pdf");

@@ -25,6 +25,10 @@ struct Top {
 }
 
 /// `table` or `stream`: what the cross-reference section `startxref` names is (ISO 32000-2:2020, 7.5.4, 7.5.5, 7.5.8).
+///
+/// # Errors
+///
+/// A case failure if `startxref` names no cross-reference section the runner can read.
 fn cross_reference(saved: &[u8]) -> Result<&'static str, Failure> {
     let bad = || Failure::Case(String::from("no cross-reference section at startxref"));
     let at = saved
@@ -104,8 +108,14 @@ fn header(saved: &[u8], from: usize) -> Option<(usize, usize)> {
     }
 }
 
-/// `top=K packed=M xref=table|stream`: the objects `saved` holds at its top level, those its object streams hold, inflated by
-/// the runner, and the kind of its last cross-reference section (ISO 32000-2:2020, 7.5.7, 7.5.8).
+/// `top=K packed=M xref=table|stream`.
+///
+/// The objects `saved` holds at its top level, those its object streams hold, inflated by the runner, and the kind of
+/// its last cross-reference section (ISO 32000-2:2020, 7.5.7, 7.5.8).
+///
+/// # Errors
+///
+/// A case failure for an object, object stream or cross-reference section the runner cannot read.
 pub(crate) fn layout(saved: &[u8]) -> Result<String, Failure> {
     let mut objects = Vec::new();
     let mut from = 0_usize;
@@ -130,6 +140,10 @@ pub(crate) fn layout(saved: &[u8]) -> Result<String, Failure> {
 
 /// The objects the object stream `top` holds: its `N`, once its data, inflated by the runner, starts with `N` pairs of
 /// numbers before `First` (ISO 32000-2:2020, 7.5.7).
+///
+/// # Errors
+///
+/// A case failure if `top` is not an object stream the runner can read.
 fn members(top: &Top) -> Result<usize, Failure> {
     let bad = |why: &str| Failure::Case(format!("an object stream {why}"));
     let whole = |key: &str| match entry(top.value.clone(), key) {
@@ -172,6 +186,10 @@ pub(crate) fn needs_rendering(options: &SaveOptions) -> bool {
 
 /// The object whose body starts at `body`, after its `obj`, and where the bytes after its `endobj` start; a stream's data
 /// ends where its direct `Length` says (ISO 32000-2:2020, 7.3.8.1, 7.3.10).
+///
+/// # Errors
+///
+/// A case failure if the object cannot be parsed or does not end as it should.
 fn object(saved: &[u8], body: usize) -> Result<(usize, Top), Failure> {
     let bad = |why: &str| Failure::Case(format!("an object at {body}: {why}"));
     let end = find(saved, b"endobj", body).ok_or_else(|| bad("no endobj"))?;
@@ -225,10 +243,15 @@ fn object(saved: &[u8], body: usize) -> Result<(usize, Top), Failure> {
     ))
 }
 
-/// `no-larger` when a save with `options` writes no more bytes than one with the defaults, else `larger by N`; where
-/// `expected` is `no-larger-than-plain`, that when it writes no more than one with `options` but `color_space`, else
-/// `larger than plain by N`. Each save's report must count the bytes it wrote; those with `options` let `cancel`
+/// `no-larger` when a save with `options` writes no more bytes than one with the defaults, else `larger by N`.
+///
+/// Where `expected` is `no-larger-than-plain`, that when it writes no more than one with `options` but `color_space`,
+/// else `larger than plain by N`. Each save's report must count the bytes it wrote; those with `options` let `cancel`
 /// progress calls through when given.
+///
+/// # Errors
+///
+/// The failure of the first save that fails, or a case failure if a report miscounts the bytes written.
 pub(crate) fn size(
     document: &Document,
     options: &SaveOptions,
@@ -269,6 +292,10 @@ pub(crate) fn size(
 
 /// A save with `options`, which need rendering, in a build without it: `expected` when it fails `CapabilityMissing` and
 /// leaves `document` as before, the code when it fails otherwise.
+///
+/// # Errors
+///
+/// The failure of a plain save, or a case failure if the save succeeds or fails `CapabilityMissing` with the document changed.
 pub(crate) fn without_rendering(
     document: &Document,
     options: &SaveOptions,

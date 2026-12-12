@@ -266,6 +266,11 @@ fn be(value: u64, width: u32) -> Option<Vec<u8>> {
         .collect()
 }
 
+/// Eight threads count pages through one file source.
+///
+/// # Panics
+///
+/// If the file does not open or a count is not 3.
 #[test]
 fn eight_threads_count_pages_through_one_file_source() {
     let mut options = FileSourceOptions::default();
@@ -344,6 +349,10 @@ fn object(number: u64) -> Option<Vec<u8>> {
 }
 
 /// Opens `generated` without a policy.
+///
+/// # Errors
+///
+/// The code and I/O cause of the first call that fails.
 fn open<T>(generated: &Arc<T>) -> Result<Document, Failure>
 where
     T: ReadAt + 'static,
@@ -359,6 +368,11 @@ fn overflow() -> io::Error {
     io::Error::other("offset overflow")
 }
 
+/// A page count fails with the I/O cause of a failed read.
+///
+/// # Panics
+///
+/// If opening fails or the count does not fail `Io` with `TimedOut`.
 #[test]
 fn page_count_fails_with_the_io_cause_of_a_failed_read() {
     let source = generated();
@@ -375,6 +389,11 @@ fn page_count_fails_with_the_io_cause_of_a_failed_read() {
     );
 }
 
+/// A page count fails with the I/O cause of a failed read in stream data.
+///
+/// # Panics
+///
+/// If the source is not made or the count does not fail `Io` with `ConnectionReset`.
 #[test]
 fn page_count_fails_with_the_io_cause_of_a_failed_read_in_stream_data() {
     let made = Streams::new(true).map(Arc::new);
@@ -389,6 +408,11 @@ fn page_count_fails_with_the_io_cause_of_a_failed_read_in_stream_data() {
     );
 }
 
+/// A page count of a 1 GiB file of streams serves at most 64 KiB of it.
+///
+/// # Panics
+///
+/// If the size or count differs or over 64 KiB are served.
 #[test]
 fn page_count_of_a_1_gib_stream_file_serves_at_most_64_kib() {
     let made = Streams::new(false).map(Arc::new);
@@ -405,6 +429,11 @@ fn page_count_of_a_1_gib_stream_file_serves_at_most_64_kib() {
     assert!(served <= 0x1_0000, "served {served} bytes");
 }
 
+/// A page count serves at most 64 KiB of a 1 GiB source.
+///
+/// # Panics
+///
+/// If the count differs or over 64 KiB are served.
 #[test]
 fn page_count_serves_at_most_64_kib_of_a_1_gib_source() {
     let source = generated();

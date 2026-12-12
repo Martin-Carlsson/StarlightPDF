@@ -33,6 +33,10 @@ pub(crate) struct Code {
 
 impl Code {
     /// The code of `counts` and `symbols`; fails when a length has more codes than fit.
+    ///
+    /// # Errors
+    ///
+    /// When a length has more codes than fit.
     pub(crate) fn checked(counts: Vec<usize>, symbols: Vec<u16>) -> Result<Self, Fault> {
         let mut room = 1_usize;
         for &count in &counts {
@@ -47,6 +51,10 @@ impl Code {
     /// The code of each symbol's length in `lengths`, 0 giving it none; fails, as zlib does, when
     /// incomplete, but for an empty code and, unless `code_lengths`, one of a single 1-bit code
     /// (RFC 1951, 3.2.2, 3.2.7).
+    ///
+    /// # Errors
+    ///
+    /// When a length has more codes than fit, or the code is incomplete as above.
     fn of_lengths(lengths: &[u8], code_lengths: bool) -> Result<Self, Fault> {
         let mut counts = Vec::new();
         let mut symbols = Vec::new();
@@ -71,6 +79,10 @@ impl Code {
     }
 
     /// The next symbol of the bits `next` gives.
+    ///
+    /// # Errors
+    ///
+    /// When `next` fails or the bits are no code.
     pub(crate) fn read<F>(&self, mut next: F) -> Result<u16, Fault>
     where
         F: FnMut() -> Result<usize, Fault>,
@@ -111,6 +123,10 @@ struct Inflate<'data> {
 
 impl Inflate<'_> {
     /// The next bit.
+    ///
+    /// # Errors
+    ///
+    /// When the data ends.
     fn bit(&mut self) -> Result<usize, Fault> {
         let byte = *self
             .data
@@ -122,6 +138,10 @@ impl Inflate<'_> {
     }
 
     /// The next `count` bits as a number, its lowest first.
+    ///
+    /// # Errors
+    ///
+    /// When the data ends.
     fn bits(&mut self, count: usize) -> Result<usize, Fault> {
         let (mut value, mut place) = (0_usize, 1_usize);
         for _ in 0..count {
@@ -132,6 +152,10 @@ impl Inflate<'_> {
     }
 
     /// Decodes a block of symbols (RFC 1951, 3.2.5).
+    ///
+    /// # Errors
+    ///
+    /// When the data ends, holds a symbol no table has or a distance before the start, or decodes past `most`.
     fn block(&mut self, literal: &Code, distance: &Code) -> Result<(), Fault> {
         loop {
             if self.out.len() > self.most {
@@ -170,6 +194,10 @@ impl Inflate<'_> {
     }
 
     /// Decodes every block (RFC 1951, 3.2.3).
+    ///
+    /// # Errors
+    ///
+    /// When a block is of the reserved type or cannot be decoded.
     fn blocks(&mut self) -> Result<(), Fault> {
         loop {
             let last = self.bit()? == 1;
@@ -194,6 +222,10 @@ impl Inflate<'_> {
     }
 
     /// The literal and distance codes of a dynamic block's header (RFC 1951, 3.2.7).
+    ///
+    /// # Errors
+    ///
+    /// When the data ends, or the header has more codes than RFC 1951 defines, a repeat with no length before, lengths past the codes, or a code over-full or incomplete.
     fn dynamic(&mut self) -> Result<(Code, Code), Fault> {
         let literals = self.bits(5)?.saturating_add(257);
         let distances = self.bits(5)?.saturating_add(1);
@@ -234,6 +266,10 @@ impl Inflate<'_> {
     }
 
     /// Copies a stored block (RFC 1951, 3.2.4).
+    ///
+    /// # Errors
+    ///
+    /// When the data ends, LEN and NLEN disagree or the output passes `most`.
     fn stored(&mut self) -> Result<(), Fault> {
         let start = self.at.saturating_add(7).wrapping_shr(3);
         let header = self
@@ -267,6 +303,10 @@ impl Inflate<'_> {
     }
 
     /// The next symbol of `code`.
+    ///
+    /// # Errors
+    ///
+    /// When the data ends or the bits are no code of `code`.
     fn symbol(&mut self, code: &Code) -> Result<u16, Fault> {
         code.read(|| self.bit())
     }
@@ -274,6 +314,10 @@ impl Inflate<'_> {
 
 /// The zlib stream at the start of `data`, decoded to at most `left` bytes, which it takes whether or not it succeeds,
 /// and checked, and what follows it (RFC 1950, 2.2; RFC 1951, 3.2.3).
+///
+/// # Errors
+///
+/// When `data` does not start with a zlib stream that decodes to at most `left` bytes and whose Adler-32 matches.
 pub(crate) fn inflate<'data>(
     data: &'data [u8],
     left: &mut usize,

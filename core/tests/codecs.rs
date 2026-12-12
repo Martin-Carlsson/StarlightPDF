@@ -26,8 +26,13 @@ const QUARTERS: [u8; 4] = [0x28, 0x80, 0xC8, 0xFF];
 /// What a test returns.
 type Outcome = Result<(), Box<dyn Error>>;
 
-/// A progressive scan that fails at an MCU row takes the later refinements of its band with it from that row on,
-/// as their bits follow its coefficients (ITU-T T.81, G.1.2.3): below the damage only DC is left, here 0, grey 128.
+/// A progressive scan that fails at an MCU row takes the later refinements of its band with it from that row on.
+///
+/// Their bits follow its coefficients (ITU-T T.81, G.1.2.3): below the damage only DC is left, here 0, grey 128.
+///
+/// # Errors
+///
+/// If a call fails or the rows are not as the damage leaves them.
 #[test]
 fn dct_damaged_scan_drops_its_refinements() -> Outcome {
     let size = [16, 16];
@@ -67,6 +72,10 @@ fn dct_damaged_scan_drops_its_refinements() -> Outcome {
 
 /// A lost restart marker leaves its interval grey and the next where it belongs: restart markers count modulo 8
 /// (ITU-T T.81, B.2.1, E.1.4), so RST2 where RST1 is due marks the interval between them lost.
+///
+/// # Errors
+///
+/// If a call fails or an interval's level is not where it belongs.
 #[test]
 fn dct_lost_restart_keeps_later_intervals_in_place() -> Outcome {
     let size = [32, 8];
@@ -147,8 +156,13 @@ fn jp2_box(kind: [u8; 4], body: &[u8]) -> Vec<u8> {
     bytes
 }
 
-/// A colour key masks the samples themselves (ISO 32000-2:2020, 8.9.6.4), not the means of a lower resolution: drawn
-/// at 16 x 16, keying the grey 28 hides that whole quarter, and the others keep their grey.
+/// A colour key masks the samples themselves (ISO 32000-2:2020, 8.9.6.4), not the means of a lower resolution.
+///
+/// Drawn at 16 x 16, keying the grey 28 hides that whole quarter, and the others keep their grey.
+///
+/// # Errors
+///
+/// If a call fails or a row differs from the keyed quarters.
 #[test]
 fn jpx_colour_key_masks_whole_resolution_samples() -> Outcome {
     let entries = "/ColorSpace /DeviceGray /BitsPerComponent 8 /Mask [40 40]";
@@ -174,6 +188,10 @@ fn jpx_colour_key_masks_whole_resolution_samples() -> Outcome {
 
 /// PLM only carries information that a decoder may ignore (ITU-T T.800, A.7.2): a codestream with two PLM segments in
 /// its main header renders as it does without them, its quarters grey 28, 80, C8 and FF.
+///
+/// # Errors
+///
+/// If a call fails, the main header is not found, or the renders with and without PLM differ or lack the quarters.
 #[test]
 fn jpx_packet_lengths_in_the_main_header_are_ignored() -> Outcome {
     let codestream = quarters_codestream()?;
@@ -222,6 +240,10 @@ fn jpx_packet_lengths_in_the_main_header_are_ignored() -> Outcome {
 
 /// A palette without a component mapping makes each of its columns a channel indexed by component 0 (ITU-T T.800,
 /// I.5.3.4, I.5.3.5): index v of an sRGB image (I.5.3.3) is the colour v, 255 - v, v >> 1.
+///
+/// # Errors
+///
+/// If a call fails or a quarter is not its palette colour.
 #[test]
 fn jpx_palette_columns_are_channels() -> Outcome {
     let mut palette = vec![1, 0, 3, 7, 7, 7];
@@ -261,6 +283,10 @@ fn quarters(image: &Image) -> [[u8; 3]; 4] {
 }
 
 /// The codestream of a 32 x 32 grey image in quarters of [`QUARTERS`], from the corpus.
+///
+/// # Errors
+///
+/// When the corpus file cannot be read or holds no codestream.
 fn quarters_codestream() -> Result<Vec<u8>, Box<dyn Error>> {
     let corpus = fs::read(format!(
         "{}/../tests/corpus/render/image-filter-jpx.pdf",
@@ -279,6 +305,10 @@ fn quarters_codestream() -> Result<Vec<u8>, Box<dyn Error>> {
 }
 
 /// `jpeg` drawn over a page of its size, rendered to PNG at 72 dpi.
+///
+/// # Errors
+///
+/// When a call fails or the render is JPEG, not PNG.
 fn rendered(jpeg: Vec<u8>, [width, height]: [u8; 2]) -> Result<Image, Box<dyn Error>> {
     let document = Document::create(None, &CreateOptions::default())?;
     let mut sheet = InsertBlankPageOptions::default();
@@ -301,11 +331,19 @@ fn rendered(jpeg: Vec<u8>, [width, height]: [u8; 2]) -> Result<Image, Box<dyn Er
 }
 
 /// The first page of `file`, rendered to PNG at 72 dpi.
+///
+/// # Errors
+///
+/// When opening, rendering or decoding `file` fails.
 fn rendered_file(file: Vec<u8>) -> Result<Image, Box<dyn Error>> {
     rendered_with(file, &RenderOptions::default())
 }
 
 /// The first page of `file`, rendered to PNG with `render`.
+///
+/// # Errors
+///
+/// When opening, rendering or decoding `file` fails.
 fn rendered_with(file: Vec<u8>, render: &RenderOptions) -> Result<Image, Box<dyn Error>> {
     let mut options = BytesSourceOptions::default();
     options.bytes = Arc::new(file);

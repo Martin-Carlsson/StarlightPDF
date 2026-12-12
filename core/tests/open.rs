@@ -116,6 +116,10 @@ impl ReadAt for Trickle {
 }
 
 /// Each page's media and crop boxes in `source`; the code of a failure.
+///
+/// # Errors
+///
+/// The code of the first call that fails.
 fn boxes(source: &Source) -> Result<Boxes, ErrorCode> {
     let boxed = || -> Result<Boxes, PdfError> {
         let document = Document::open(source, None, &OpenOptions::default())?;
@@ -133,6 +137,11 @@ fn boxes(source: &Source) -> Result<Boxes, ErrorCode> {
     boxed().map_err(|error| error.code())
 }
 
+/// Drawing an image from a forward-only source fails `NotSeekable`.
+///
+/// # Panics
+///
+/// If the code differs.
 #[test]
 fn draw_image_from_a_forward_only_source_fails_not_seekable() {
     let read_at: Arc<dyn ReadAt> = Arc::new(Failing);
@@ -160,6 +169,10 @@ const fn header(size: usize) -> Header {
 }
 
 /// Opens a made source without a policy; per step, the failure.
+///
+/// # Errors
+///
+/// The code and I/O cause with which `made` failed.
 fn open(made: Result<Source, PdfError>) -> Result<Result<(), Failure>, Failure> {
     made.map_err(|error| (error.code(), error.io_cause()))
         .map(|source| {
@@ -169,6 +182,11 @@ fn open(made: Result<Source, PdfError>) -> Result<Result<(), Failure>, Failure> 
         })
 }
 
+/// Opening a 1 GiB source does not read its body.
+///
+/// # Panics
+///
+/// If opening fails or over `SERVED_BOUND` bytes are served.
 #[test]
 fn open_does_not_read_the_body_of_a_1_gib_source() {
     let counted = Arc::new(valid(GIB));
@@ -185,6 +203,11 @@ fn open_does_not_read_the_body_of_a_1_gib_source() {
     assert!(served <= SERVED_BOUND, "served {served} bytes");
 }
 
+/// Opening fails with the cause of a failed read.
+///
+/// # Panics
+///
+/// If opening does not fail `Io` with `TimedOut`.
 #[test]
 fn open_fails_with_the_cause_of_a_failed_read() {
     let read_at: Arc<dyn ReadAt> = Arc::new(Failing);
@@ -198,6 +221,11 @@ fn open_fails_with_the_cause_of_a_failed_read() {
     );
 }
 
+/// Opening a forward-only source without a policy fails `NotSeekable`.
+///
+/// # Panics
+///
+/// If opening does not fail `NotSeekable`.
 #[test]
 fn open_forward_only_without_policy_fails_not_seekable() {
     let read_at: Arc<dyn ReadAt> = Arc::new(header(HEADER.len()));
@@ -212,8 +240,14 @@ fn open_forward_only_without_policy_fails_not_seekable() {
 }
 
 /// A `ReadAt` may serve fewer bytes than asked (`ReadAt::read_at`): reads in pieces give the
-/// same pages as one, also where the size claims 1 KiB more, as of a file cut after it was
-/// measured: the data is intact, so repair (ISO 32000-2:2020, 7.5.4) finds every object.
+/// same pages as one.
+///
+/// Also where the size claims 1 KiB more, as of a file cut after it was measured: the data is
+/// intact, so repair (ISO 32000-2:2020, 7.5.4) finds every object.
+///
+/// # Panics
+///
+/// If a read fails, finds no page or the pages differ.
 #[test]
 fn short_reads_give_the_same_pages() {
     for extra in [0, 1024] {
@@ -225,6 +259,11 @@ fn short_reads_give_the_same_pages() {
     }
 }
 
+/// A source over a missing file fails `Io` with `NotFound`.
+///
+/// # Panics
+///
+/// If the code or cause differs.
 #[test]
 fn source_over_missing_file_fails_with_io_not_found() {
     let mut options = FileSourceOptions::default();
@@ -238,6 +277,10 @@ fn source_over_missing_file_fails_with_io_not_found() {
 
 /// The boxes of `pages/nested-tree.pdf` from its bytes, and through `Trickle` reporting `extra`
 /// bytes past them.
+///
+/// # Errors
+///
+/// If the file cannot be read.
 fn trickled(extra: u64) -> Result<[Result<Boxes, ErrorCode>; 2], Box<dyn Error>> {
     let bytes = fs::read(concat!(
         env!("CARGO_MANIFEST_DIR"),

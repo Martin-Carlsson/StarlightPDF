@@ -9,6 +9,10 @@ use starlightpdf::page::Boundary;
 use starlightpdf::{ErrorCode, PdfError};
 
 /// Each value's name is `expected`, and that name parses back to the value.
+///
+/// # Panics
+///
+/// If a name differs or does not parse back.
 fn check_names<T, const N: usize>(name: fn(T) -> &'static str, cases: [(T, &str); N])
 where
     T: Copy + Debug + FromStr<Err = PdfError> + PartialEq,
@@ -60,6 +64,10 @@ where
 }
 
 /// An unknown name, a wrong-case one or an empty one fails `InvalidArgument`.
+///
+/// # Panics
+///
+/// If a code is not `InvalidArgument`.
 #[test]
 fn unknown_name_fails_invalid_argument() {
     let codes = [

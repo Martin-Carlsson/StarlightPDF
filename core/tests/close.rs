@@ -23,6 +23,10 @@ const FILE: &str = concat!(
 
 /// After close, each implemented method of the document, its page, annotation and
 /// iterators fails `DocumentClosed`; a split part closed leaves its source open.
+///
+/// # Errors
+///
+/// If a call before the close fails, or the page count or a code after it differs.
 #[test]
 fn closed_document_fails_every_call() -> Result<(), Box<dyn Error>> {
     let mut source = FileSourceOptions::default();

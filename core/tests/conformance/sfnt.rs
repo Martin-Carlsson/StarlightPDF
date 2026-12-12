@@ -32,7 +32,9 @@ fn sum(data: &[u8]) -> u32 {
 }
 
 /// The tags of the tables whose recorded checksum is not their data's, head's counted with checkSumAdjustment 0, then
-/// `whole` when there is no head or the font does not add to 0xB1B0AFBA; `None` when the directory does not fit.
+/// `whole` when there is no head or the font does not add to 0xB1B0AFBA.
+///
+/// `None` when the directory does not fit.
 fn unbalanced(font: &[u8]) -> Option<Vec<String>> {
     let mut wrong = Vec::new();
     let mut head = false;

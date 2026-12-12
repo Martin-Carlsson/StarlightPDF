@@ -45,6 +45,10 @@ type Located = (ErrorCode, Option<u64>, Option<u32>);
 type Warning = (String, Option<u32>, Option<u64>);
 
 /// Fails with a boxed error, as `?` in a caller's `main` does.
+///
+/// # Errors
+///
+/// Always, with [`ErrorCode::InvalidHeader`].
 fn boxed() -> Result<(), Box<dyn Error>> {
     let _: Version = header_version(b"")?;
     Ok(())
@@ -52,6 +56,10 @@ fn boxed() -> Result<(), Box<dyn Error>> {
 
 /// Stops `operation`, run on a fresh document with a callback, at each of its progress calls in
 /// turn: the operation each cancellation names, until one finishes.
+///
+/// # Errors
+///
+/// The first error of `operation` other than [`ErrorCode::Cancelled`].
 #[cfg(feature = "rendering")]
 fn cancelled<F>(operation: F) -> Result<Vec<String>, Box<dyn Error>>
 where
@@ -78,6 +86,10 @@ where
 
 /// A redaction or a save to Gray cancelled while the renderer walks its pages names itself, not
 /// `Page::render`.
+///
+/// # Errors
+///
+/// If a call fails or the cancellations do not all name their operation.
 #[cfg(feature = "rendering")]
 #[test]
 fn cancelled_render_work_names_its_operation() -> Result<(), Box<dyn Error>> {
@@ -105,6 +117,10 @@ fn cancelled_render_work_names_its_operation() -> Result<(), Box<dyn Error>> {
 }
 
 /// Each code keeps its number: bindings and C callers compile them in.
+///
+/// # Panics
+///
+/// If a code's number changed.
 #[test]
 fn codes_keep_their_numbers() {
     let numbers: [(ErrorCode, u16); 18] = [
@@ -133,6 +149,10 @@ fn codes_keep_their_numbers() {
 }
 
 /// The corpus file `path`, opened.
+///
+/// # Errors
+///
+/// The error of the first call that fails.
 #[cfg(feature = "rendering")]
 fn corpus(path: &str) -> Result<Document, Box<dyn Error>> {
     let mut source = BytesSourceOptions::default();
@@ -148,6 +168,10 @@ fn corpus(path: &str) -> Result<Document, Box<dyn Error>> {
 }
 
 /// `?` carries an error into `Box<dyn Error>` with its code intact.
+///
+/// # Panics
+///
+/// If the boxed error's code is not `InvalidHeader`.
 #[test]
 fn error_converts_into_a_boxed_error() {
     assert_eq!(
@@ -158,6 +182,10 @@ fn error_converts_into_a_boxed_error() {
 }
 
 /// Opening `header/version-3.0.pdf`: the error's code, offset and object number.
+///
+/// # Errors
+///
+/// If the file opens or its error is not a `PdfError`.
 fn header_error() -> Result<Located, Box<dyn Error>> {
     let failure = open("header/version-3.0.pdf").err().ok_or("opened")?;
     let error = failure.downcast_ref::<PdfError>().ok_or("not a PdfError")?;
@@ -166,6 +194,10 @@ fn header_error() -> Result<Located, Box<dyn Error>> {
 
 /// Reading object 4 of `objects/header-malformed.pdf`, whose header `4 ) obj` at 203 holds a `)`
 /// at 205: the warnings.
+///
+/// # Errors
+///
+/// The error of the first call that fails.
 fn header_warnings() -> Result<Vec<Warning>, Box<dyn Error>> {
     let document = open("objects/header-malformed.pdf")?;
     let mut object = ObjectOptions::default();
@@ -176,6 +208,10 @@ fn header_warnings() -> Result<Vec<Warning>, Box<dyn Error>> {
 
 /// A header naming no PDF version this reads fails `InvalidHeader`, with neither an offset nor an
 /// object number (ISO 32000-2:2020, 7.5.2).
+///
+/// # Panics
+///
+/// If the code differs or an offset or object number comes.
 #[test]
 fn invalid_header_carries_neither() {
     assert_eq!(
@@ -186,6 +222,10 @@ fn invalid_header_carries_neither() {
 }
 
 /// Bytes without a header fail with `InvalidHeader` (ISO 32000-2:2020, 7.5.2).
+///
+/// # Panics
+///
+/// If the code is not `InvalidHeader`.
 #[test]
 fn invalid_header_has_its_code() {
     assert_eq!(
@@ -196,6 +236,10 @@ fn invalid_header_has_its_code() {
 }
 
 /// Reading the data of object 4 of `repair/length-wrong.pdf`: the warnings.
+///
+/// # Errors
+///
+/// The error of the first call that fails.
 fn length_warnings() -> Result<Vec<Warning>, Box<dyn Error>> {
     let document = open("repair/length-wrong.pdf")?;
     let mut read = StreamDataOptions::default();
@@ -205,6 +249,10 @@ fn length_warnings() -> Result<Vec<Warning>, Box<dyn Error>> {
 }
 
 /// Opens `path` under `tests/corpus` from its bytes.
+///
+/// # Errors
+///
+/// The error of the first call that fails.
 fn open(path: &str) -> Result<Document, Box<dyn Error>> {
     let mut source = BytesSourceOptions::default();
     source.bytes = Arc::new(fs::read(format!(
@@ -220,6 +268,10 @@ fn open(path: &str) -> Result<Document, Box<dyn Error>> {
 
 /// An unreadable object header rebuilds the table with a warning carrying the object's number
 /// and the offset of the fault (ISO 32000-2:2020, 7.5.4).
+///
+/// # Panics
+///
+/// If the warning is missing.
 #[test]
 fn repair_warning_carries_its_cause() {
     let found = header_warnings().map_err(|error| error.to_string());
@@ -232,6 +284,10 @@ fn repair_warning_carries_its_cause() {
 
 /// Applying, under `strict`, a mark with neither `Rect` nor `QuadPoints`: the code, or why it could
 /// not be read.
+///
+/// # Errors
+///
+/// If the file cannot be read or opened.
 fn strict_mark_without_rect() -> Result<Option<ErrorCode>, Box<dyn Error>> {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -250,6 +306,10 @@ fn strict_mark_without_rect() -> Result<Option<ErrorCode>, Box<dyn Error>> {
 
 /// Under `strict`, a mark without its required `Rect` is malformed, not passed over; the
 /// annotation listing cannot show it, so the conformance suite cannot (ISO 32000-2:2020, 12.5.2).
+///
+/// # Panics
+///
+/// If the code differs.
 #[test]
 fn strict_mark_without_rect_is_malformed() {
     let expected = if cfg!(feature = "rendering") {
@@ -263,6 +323,10 @@ fn strict_mark_without_rect_is_malformed() {
 
 /// A tolerated wrong `Length` in object 4 warns with that object's number and the offset of its
 /// data, after `stream` and LF at 226 (ISO 32000-2:2020, 7.3.8.2).
+///
+/// # Panics
+///
+/// If the warning is missing.
 #[test]
 fn warning_carries_object_number() {
     let found = length_warnings().map_err(|error| error.to_string());
@@ -278,6 +342,10 @@ fn warning_carries_object_number() {
 }
 
 /// Each warning `document` recorded: its clause, object number and offset.
+///
+/// # Errors
+///
+/// The error of the first call that fails.
 fn warnings(document: &Document) -> Result<Vec<Warning>, Box<dyn Error>> {
     let warnings = document.warnings()?;
     let mut found = Vec::new();
