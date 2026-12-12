@@ -6,8 +6,13 @@ mod tests;
 
 use core::fmt::{self, Debug, Formatter};
 
-use stringprep::saslprep;
-use stringprep::tables::unassigned_code_point;
+use stringprep::tables::{
+    ascii_control_character, bidi_l, bidi_r_or_al, change_display_properties_or_deprecated,
+    commonly_mapped_to_nothing, inappropriate_for_canonical_representation,
+    inappropriate_for_plain_text, non_ascii_control_character, non_ascii_space_character,
+    non_character_code_point, private_use, surrogate_code, tagging_character,
+};
+use unicode_normalization::UnicodeNormalization as _;
 
 use crate::crypto::aes::Aes;
 use crate::crypto::md5::Md5;
@@ -827,34 +832,50 @@ fn padded(password: &[u8]) -> [u8; 32] {
     out
 }
 
-/// The UTF-8 bytes to try for `password`, each cut to [`PASSWORD_LIMIT`]: its `SASLprep` form
-/// (ISO 32000-2:2020, 7.6.4.3.3, Algorithm 2.A steps a and b), then the password itself where
-/// that differs, as writers that skip `SASLprep` hash it, or where `SASLprep` fails on a code point
-/// a query allows, unassigned (RFC 3454, 7); none where `SASLprep` prohibits it.
+/// The UTF-8 bytes to try for `password`, each cut to [`PASSWORD_LIMIT`]: its `SASLprep` form as
+/// a query, then the password as typed where that differs or is prohibited, as writers that skip
+/// `SASLprep` hash it (ISO 32000-2:2020, 7.6.4.3.3, Algorithm 2.A steps a and b).
 fn candidates(password: &str) -> Vec<Vec<u8>> {
-    let cut = |text: &str| {
-        let bytes = text.as_bytes();
-        bytes.get(..PASSWORD_LIMIT).unwrap_or(bytes).to_vec()
-    };
-    let typed = cut(password);
-    match saslprep(password) {
-        Ok(prepared) if cut(&prepared) != typed => vec![cut(&prepared), typed],
-        Ok(_) => vec![typed],
-        // Only where the unassigned code points are all it fails on.
-        Err(_)
-            if password.chars().any(unassigned_code_point)
-                && saslprep(
-                    &password
-                        .chars()
-                        .filter(|&character| !unassigned_code_point(character))
-                        .collect::<String>(),
-                )
-                .is_ok() =>
-        {
-            vec![typed]
-        }
-        Err(_) => Vec::new(),
+    let cut = |bytes: &[u8]| bytes.get(..PASSWORD_LIMIT).unwrap_or(bytes).to_vec();
+    let typed = cut(password.as_bytes());
+    match query(password).map(|prepared| cut(prepared.as_bytes())) {
+        Some(prepared) if prepared != typed => vec![prepared, typed],
+        Some(_) | None => vec![typed],
     }
+}
+
+/// `password` prepared by `SASLprep` as a query, its unassigned code points kept (RFC 4013, 2;
+/// RFC 3454, 6 and 7); none where the output is prohibited or its bidirectional text is.
+fn query(password: &str) -> Option<String> {
+    let prepared: String = password
+        .chars()
+        .map(|character| {
+            if non_ascii_space_character(character) {
+                ' '
+            } else {
+                character
+            }
+        })
+        .filter(|&character| !commonly_mapped_to_nothing(character))
+        .nfkc()
+        .collect();
+    let prohibited = |character: char| {
+        non_ascii_space_character(character)
+            || ascii_control_character(character)
+            || non_ascii_control_character(character)
+            || private_use(character)
+            || non_character_code_point(character)
+            || surrogate_code(character)
+            || inappropriate_for_plain_text(character)
+            || inappropriate_for_canonical_representation(character)
+            || change_display_properties_or_deprecated(character)
+            || tagging_character(character)
+    };
+    let right_to_left = prepared.contains(bidi_r_or_al)
+        && (prepared.contains(bidi_l)
+            || !prepared.starts_with(bidi_r_or_al)
+            || !prepared.ends_with(bidi_r_or_al));
+    (!prepared.contains(prohibited) && !right_to_left).then_some(prepared)
 }
 
 /// The file encryption key `wrapped` (`OE` or `UE`) holds, decrypted with `key` by AES-256-CBC

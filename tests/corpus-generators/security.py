@@ -241,7 +241,6 @@ def short_user() -> bytes:
 
 
 PROHIBITED = (
-    stringprep.in_table_a1,
     stringprep.in_table_c12,
     stringprep.in_table_c21_c22,
     stringprep.in_table_c3,
@@ -257,12 +256,11 @@ PROHIBITED = (
 def saslprep(text: str) -> bytes:
     """Return `text` prepared (RFC 4013, 2; RFC 3454, 6), UTF-8, cut to 127 bytes.
 
-    Unassigned code points are prohibited, as for a stored string (RFC 3454, 7).
+    Unassigned code points are kept, as in a query (RFC 3454, 7).
     """
     mapped = "".join(
-        " " if stringprep.in_table_c12(c) else c
+        " " if stringprep.in_table_c12(c) else "" if stringprep.in_table_b1(c) else c
         for c in text
-        if not stringprep.in_table_b1(c)
     )
     out = unicodedata.ucd_3_2_0.normalize("NFKC", mapped)
     if any(table(c) for c in out for table in PROHIBITED):
@@ -292,10 +290,18 @@ def hash_2b(password: bytes, salt: bytes, user: bytes) -> bytes:
             return digest[:32]
 
 
-def r6_password(
-    user: str, owner: str = "owner", prepare: Callable[[str], bytes] = saslprep
+def hash_5(password: bytes, salt: bytes, user: bytes) -> bytes:
+    """Return the revision 5 hash of `password`: SHA-256 once (Algorithm 2.B a)."""
+    return hashlib.sha256(password + salt + user).digest()
+
+
+def aes_256(
+    user: str,
+    owner: str = "owner",
+    prepare: Callable[[str], bytes] = saslprep,
+    revision: int = 6,
 ) -> bytes:
-    """Return a revision 6 file of passwords `user` and `owner` (Algorithms 8 to 10).
+    """Return a revision 5 or 6 file of passwords `user` and `owner` (Algorithm 8-10).
 
     Its Info dictionary's Title is "Secret title". Its cipher is checked against
     FIPS 197, C.3 first.
@@ -306,18 +312,19 @@ def r6_password(
         raise ValueError(expected)
     key = hashlib.sha256(b"file key").digest()
     user_salts, owner_salts = bytes(range(16)), bytes(range(16, 32))
+    hashed = {5: hash_5, 6: hash_2b}[revision]
     prepared = prepare(user)
-    u = hash_2b(prepared, user_salts[:8], b"") + user_salts
-    ue = chain(hash_2b(prepared, user_salts[8:], b""), bytes(16), key)
+    u = hashed(prepared, user_salts[:8], b"") + user_salts
+    ue = chain(hashed(prepared, user_salts[8:], b""), bytes(16), key)
     prepared = prepare(owner)
-    o = hash_2b(prepared, owner_salts[:8], u) + owner_salts
-    oe = chain(hash_2b(prepared, owner_salts[8:], u), bytes(16), key)
+    o = hashed(prepared, owner_salts[:8], u) + owner_salts
+    oe = chain(hashed(prepared, owner_salts[8:], u), bytes(16), key)
     permissions = (P & 0xFFFF_FFFF).to_bytes(4, "little") + b"\xff\xff\xff\xffTadbperm"
     perms = chain(key, bytes(16), permissions)
     title = cbc(key, bytes(range(32, 48)), b"Secret title")
     filters = "/CF << /StdCF << /CFM /AESV3 /AuthEvent /DocOpen /Length 32 >> >>"
     encrypt = (
-        f"<< /Filter /Standard /V 5 /R 6 /Length 256 {filters} "
+        f"<< /Filter /Standard /V 5 /R {revision} /Length 256 {filters} "
         "/StmF /StdCF /StrF /StdCF "
         f"/O <{o.hex()}> /U <{u.hex()}> /OE <{oe.hex()}> /UE <{ue.hex()}> /P {P} "
         f"/Perms <{perms.hex()}> >>"
@@ -343,22 +350,29 @@ def files() -> dict[str, bytes]:
         "encryption/r6-aes-256-perms-mismatch.pdf": r6(b"/P -292", b"/P -260"),
         "encryption/r6-aes-256-user-short.pdf": short_user(),
         # RFC 4013, 2.1: U+00A0 is mapped to a space and U+00AD to nothing.
-        "encryption/r6-no-break-space-password.pdf": r6_password("pass\u00a0word"),
-        "encryption/r6-soft-hyphen-password.pdf": r6_password("pass\u00adword"),
+        "encryption/r6-no-break-space-password.pdf": aes_256("pass\u00a0word"),
+        "encryption/r6-soft-hyphen-password.pdf": aes_256("pass\u00adword"),
         # RFC 4013, 2.2: NFKC composes e and U+0301 and maps U+2168 to IX.
-        "encryption/r6-decomposed-password.pdf": r6_password("cafe\u0301", "\u2168"),
+        "encryption/r6-decomposed-password.pdf": aes_256("cafe\u0301", "\u2168"),
         # Writers that skip RFC 4013; U+1F600 is unassigned in Unicode 3.2 (RFC 3454).
-        "encryption/r6-unassigned-password.pdf": r6_password(
+        "encryption/r6-unassigned-password.pdf": aes_256(
             "smile\U0001f600", prepare=str.encode
         ),
-        "encryption/r6-decomposed-raw-password.pdf": r6_password(
+        "encryption/r6-decomposed-raw-password.pdf": aes_256(
             "cafe\u0301", prepare=str.encode
         ),
+        # A query keeps U+1F600, unassigned in Unicode 3.2 (RFC 3454, 7), maps U+00A0.
+        "encryption/r6-unassigned-mapped-password.pdf": aes_256(
+            "pass\u00a0word\U0001f600"
+        ),
+        "encryption/r5-unassigned-mapped-password.pdf": aes_256(
+            "pass\u00a0word\U0001f600", "\u2168", revision=5
+        ),
         # A writer that skips RFC 4013, which prohibits U+2FF0 (RFC 3454, C.7).
-        "encryption/r6-prohibited-password.pdf": r6_password(
+        "encryption/r6-prohibited-password.pdf": aes_256(
             "a\u2ff0b", prepare=str.encode
         ),
-        "encryption/r6-prohibited-unassigned-password.pdf": r6_password(
+        "encryption/r6-prohibited-unassigned-password.pdf": aes_256(
             "a\u2ff0b\U0001f600", prepare=str.encode
         ),
     }
