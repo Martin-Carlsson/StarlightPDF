@@ -43,6 +43,10 @@ impl Spaces {
     }
 
     /// The curve of `gamma`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the decoded limit beside all held or out of work, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     pub(super) fn curve(
         &mut self,
         job: &Job<'_>,
@@ -97,6 +101,10 @@ impl Spaces {
     }
 
     /// The function `value`, kept as `key`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged function or, outside strict, one past this implementation's limits, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     fn function(
         &mut self,
         job: &Job<'_>,
@@ -191,6 +199,10 @@ impl Spaces {
     }
 
     /// The profile of `components` in `stream`; `None` when unusable, which is warned.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for an unusable profile under strict.
     pub(super) fn profile(
         &mut self,
         job: &Job<'_>,
@@ -228,6 +240,10 @@ impl Spaces {
     }
 
     /// Whether [`Self::profile`] uses the profile.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::profile`]: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for an unusable profile under strict.
     pub(crate) fn profiled(
         &mut self,
         job: &Job<'_>,
@@ -244,6 +260,10 @@ impl Spaces {
     }
 
     /// The `Function` of the shading `shading`; none without one (8.7.4.5.1).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged function or, outside strict, one past this implementation's limits, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     pub(crate) fn shading_function(
         &mut self,
         job: &Job<'_>,
@@ -273,6 +293,10 @@ impl Spaces {
     }
 
     /// The tint transformation `value`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged function or, outside strict, one past this implementation's limits, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     pub(super) fn tint(
         &mut self,
         job: &Job<'_>,

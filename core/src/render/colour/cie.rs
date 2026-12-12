@@ -116,6 +116,10 @@ impl Curve {
     }
 
     /// The curve of `value` in [`STEPS`] steps.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     pub(super) fn compiled(
         job: &Job<'_>,
         value: &dyn Fn(Fixed) -> Fixed,
@@ -135,6 +139,10 @@ impl Curve {
     }
 
     /// The curve x^`gamma`, `gamma` above 0.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::compiled`]: [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     pub(super) fn power(job: &Job<'_>, gamma: Fixed) -> Result<Self, PdfError> {
         if gamma == Fixed::from_i64(1) {
             return Ok(Self::identity());

@@ -118,6 +118,10 @@ trait Convert {
     fn bytes(&self, beside: &Spaces) -> u64;
 
     /// The colour `values` in RGB with `intent`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for too few values, or under strict when a tint transformation fails, [`ErrorCode::LimitExceeded`] when the work runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn rgb(&self, job: &Job<'_>, values: &[Fixed], intent: Intent) -> Result<[u16; 3], PdfError>;
 }
 
@@ -140,6 +144,10 @@ pub(crate) struct Converter {
 
 impl Converter {
     /// Holds `slots` colours, as many as it missed, so few for a small image; those held stay.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] when the work runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::BudgetExceeded`] when memory runs out.
     fn grow(&mut self, job: &Job<'_>, slots: usize) -> Result<(), PdfError> {
         let count = self.space.components();
         job.spend(u64::try_from(slots).unwrap_or(u64::MAX))?;
@@ -166,6 +174,10 @@ impl Converter {
     }
 
     /// Converts colours of `space` with `intent`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Job::spend`]: [`ErrorCode::LimitExceeded`] when the work runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn new(job: &Job<'_>, space: &Rc<Space>, intent: Intent) -> Result<Self, PdfError> {
         job.spend(1)?;
         Ok(Self {
@@ -179,6 +191,10 @@ impl Converter {
     }
 
     /// The colour `values` in RGB.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for too few values, or under strict when a tint transformation fails, [`ErrorCode::LimitExceeded`] when the work runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::BudgetExceeded`] when memory runs out.
     pub(crate) fn rgb(&mut self, job: &Job<'_>, values: &[Fixed]) -> Result<[u16; 3], PdfError> {
         if self.space.direct {
             return self.space.rgb(job, values, self.intent);
@@ -232,6 +248,10 @@ impl Converter {
 
     /// Converts colours of `space` with `intent` that vary continuously, each component in the
     /// steps of its range a ramp takes.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::new`]: [`ErrorCode::LimitExceeded`] when the work runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn smooth(
         job: &Job<'_>,
         space: &Rc<Space>,
@@ -333,6 +353,10 @@ struct Resolver<'run, 'doc> {
 
 impl<'run, 'doc> Resolver<'run, 'doc> {
     /// `CalGray` or `CalRGB`, the latter when `colours`, of the dictionary `owner` (8.6.5.2, 8.6.5.3).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged space or, outside strict, one past this implementation's limits, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn calibrated(&mut self, owner: &Object, colours: bool) -> Result<Rc<Space>, PdfError> {
         let job = self.job;
         let broken = || job.objects.malformed();
@@ -351,6 +375,10 @@ impl<'run, 'doc> Resolver<'run, 'doc> {
     }
 
     /// A Separation space, or with `many` a `DeviceN` space, of the array `items`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged space or, outside strict, one past this implementation's limits, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn colorants(
         &mut self,
         items: &[Object],
@@ -401,6 +429,10 @@ impl<'run, 'doc> Resolver<'run, 'doc> {
 
     /// The device space of `components`, or with `substitute` the scope's default for it
     /// (8.6.5.6).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged space or, outside strict, one past this implementation's limits, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn device(
         &mut self,
         components: usize,
@@ -440,6 +472,10 @@ impl<'run, 'doc> Resolver<'run, 'doc> {
     }
 
     /// An `ICCBased` space of the stream `stream` (8.6.5.5).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged space or, outside strict, one past this implementation's limits, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn icc_based(
         &mut self,
         stream: &Resolved,
@@ -483,6 +519,10 @@ impl<'run, 'doc> Resolver<'run, 'doc> {
     }
 
     /// An Indexed space of the array `items` (8.6.6.3).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged space or, outside strict, one past this implementation's limits, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn indexed(
         &mut self,
         items: &[Object],
@@ -533,6 +573,10 @@ impl<'run, 'doc> Resolver<'run, 'doc> {
     }
 
     /// Counts `space`, whose table has `bytes`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Job::lend`]: [`ErrorCode::LimitExceeded`] past the decoded limit beside all held or out of work, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn kept(&self, space: Space, bytes: u64) -> Result<Rc<Space>, PdfError> {
         let shared = Rc::new(space);
         let size = shared.own().saturating_add(bytes);
@@ -541,6 +585,10 @@ impl<'run, 'doc> Resolver<'run, 'doc> {
     }
 
     /// A Lab space of the dictionary `owner` (8.6.5.4).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged space or, outside strict, one past this implementation's limits, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn lab(&self, owner: &Object) -> Result<Rc<Space>, PdfError> {
         let job = self.job;
         let broken = || job.objects.malformed();
@@ -566,6 +614,10 @@ impl<'run, 'doc> Resolver<'run, 'doc> {
     }
 
     /// The space `value` names or holds, `depth` spaces down.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged space or, outside strict, one past this implementation's limits, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn space(
         &mut self,
         value: &Resolved,
@@ -610,6 +662,10 @@ impl<'run, 'doc> Resolver<'run, 'doc> {
     }
 
     /// `space` with `start`, the initial colour of the space it stands in for (8.6.8).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::kept`]: [`ErrorCode::LimitExceeded`] past the decoded limit beside all held or out of work, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn standing(&self, space: Rc<Space>, start: &[Fixed]) -> Result<Rc<Space>, PdfError> {
         if space.start == start {
             return Ok(space);
@@ -714,6 +770,10 @@ impl Space {
     }
 
     /// The colour `values` in RGB with `intent`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for too few values, or under strict when a tint transformation fails, [`ErrorCode::LimitExceeded`] when the work runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn rgb(
         &self,
         job: &Job<'_>,
@@ -802,6 +862,10 @@ impl Convert for Whole {
 
 /// The gammas and the map to linear sRGB of the dictionary `owner` of `CalGray`, or `CalRGB` where
 /// `colours` (8.6.5.2, 8.6.5.3).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn calibrating(
     job: &Job<'_>,
     owner: &Object,
@@ -849,6 +913,10 @@ fn calibrating(
 
 /// Of the `CalRGB` dictionary `owner`, each component's gamma and the rows of the map from them
 /// raised to linear sRGB, as a render reads them (8.6.5.3).
+///
+/// # Errors
+///
+/// As [`calibrating`]: [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 pub(crate) fn calibration(job: &Job<'_>, owner: &Object) -> Result<CalRgb, PdfError> {
     let (gammas, linear) = calibrating(job, owner, true)?;
     let mut raised = [Fixed::from_i64(1); 3];
@@ -869,6 +937,10 @@ const fn default_key(components: usize) -> Option<&'static [u8]> {
 }
 
 /// Fails where [`device`] with `scope` fails for `components`, without warning (8.6.5.6).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged resource dictionary, or under strict a damaged default or one of other components, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 pub(crate) fn default_read(
     job: &Job<'_>,
     spaces: &mut Spaces,
@@ -892,6 +964,10 @@ pub(crate) fn default_read(
 }
 
 /// The device space of `components`, or the `scope`'s default for it (8.6.5.6).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged space or, outside strict, one past this implementation's limits, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 pub(crate) fn device(
     job: &Job<'_>,
     spaces: &mut Spaces,
@@ -919,6 +995,10 @@ fn plain(components: usize) -> Space {
 
 /// The space of the ICC profile `bytes` of `components`, counted while alive, and the bytes it
 /// holds; `None` when it is unusable, which is warned.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::Malformed`] for an unusable profile under strict.
 pub(crate) fn profile(
     job: &Job<'_>,
     bytes: &[u8],
@@ -947,6 +1027,10 @@ pub(crate) fn profile(
 
 /// The space `value` names or holds; never `Pattern`. One of an object of its own is kept, while
 /// the scope has the defaults it took.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged space or, outside strict, one past this implementation's limits, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 pub(crate) fn resolve(
     job: &Job<'_>,
     spaces: &mut Spaces,
@@ -1013,6 +1097,10 @@ fn step(value: Fixed, [low, high]: [Fixed; 2]) -> Fixed {
 }
 
 /// What `read` gives; a profile that cannot be used is a warning and `None`.
+///
+/// # Errors
+///
+/// `read`'s error, but [`ErrorCode::Malformed`] only under strict; warning, [`ErrorCode::LimitExceeded`] when the work runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn unusable<T>(job: &Job<'_>, read: Result<T, PdfError>) -> Result<Option<T>, PdfError> {
     job.tolerate(read, "8.6.5.5", "an ICC profile cannot be used")
 }
