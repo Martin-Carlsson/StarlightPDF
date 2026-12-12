@@ -6,11 +6,12 @@ use alloc::rc::Rc;
 use crate::PdfError;
 use crate::render::colour::{Converter, Intent, Space};
 use crate::render::fixed::{Fixed, quotient, saturated};
+pub(super) use crate::render::image::packing::largest;
 use crate::render::job::Job;
 use crate::render::{OPERATION, allocate};
 
 /// A share of one.
-const FULL: u16 = u16::MAX;
+pub(super) const FULL: u16 = u16::MAX;
 
 /// The most bytes of a row, which is held whole: 1.4 million pixels of RGB.
 const ROW: u64 = 0x40_0000;
@@ -491,11 +492,6 @@ pub(super) fn full_colour(raw: &mut [u16]) {
         level.saturating_add(blue_off.saturating_mul(116_130)),
     ]
     .map(|value| u16::try_from((value >> 16_u32).clamp(0_i32, 255_i32)).unwrap_or(0));
-}
-
-/// The largest sample of `bits`.
-pub(super) const fn largest(bits: u32) -> u16 {
-    FULL.wrapping_shr(16_u32.saturating_sub(bits))
 }
 
 /// The bits set from bit `from` to bit `to` of `row`, high bit first.

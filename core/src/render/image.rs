@@ -4,6 +4,7 @@
 //! shape, and the colour with the opacity.
 
 mod cursor;
+pub(super) mod packing;
 mod sampler;
 mod samples;
 mod unpacked;
