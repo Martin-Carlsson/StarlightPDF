@@ -34,6 +34,13 @@ pub(crate) struct Drawing {
     start: Point,
 }
 
+impl Drawing {
+    /// Whether a path is being built.
+    pub(crate) const fn building(&self) -> bool {
+        self.path.is_some()
+    }
+}
+
 /// Filling or stroking.
 #[derive(Clone, Copy)]
 pub(crate) enum Which {
@@ -41,13 +48,6 @@ pub(crate) enum Which {
     Fill,
     /// Stroking.
     Stroke,
-}
-
-impl Drawing {
-    /// Whether a path is being built.
-    pub(crate) const fn building(&self) -> bool {
-        self.path.is_some()
-    }
 }
 
 /// Runs a colour operator (8.6.8).
@@ -230,6 +230,59 @@ fn marks(
     }
 }
 
+/// Runs a path-painting operator, then the pending clip (8.5.3, 8.5.4).
+pub(crate) fn painted(
+    run: &mut Run<'_, '_>,
+    drawing: &mut Drawing,
+    name: &[u8],
+) -> Result<(), PdfError> {
+    let job = run.job;
+    let clip = drawing.clip.take();
+    let boxed = take(&mut drawing.boxed);
+    let Some(mut path) = drawing.path.take() else {
+        return Ok(());
+    };
+    if matches!(name, b"b" | b"b*" | b"s") {
+        path.close(job)?;
+    }
+    let rule = match name {
+        b"B" | b"b" | b"f" | b"F" => Some(Rule::NonZero),
+        b"B*" | b"b*" | b"f*" => Some(Rule::EvenOdd),
+        _ => None,
+    };
+    let stroked = matches!(name, b"B" | b"B*" | b"b" | b"b*" | b"s" | b"S");
+    let painting = if run.hidden > 0 {
+        Ok(None)
+    } else {
+        marks(run, &path, rule, stroked)
+    };
+    let (result, filled) = match painting {
+        Ok(found) => (Ok(()), found),
+        Err(error) => (Err(error), None),
+    };
+    if let Some(clipping) = clip {
+        let inside = path
+            .bounds()
+            .intersect(run.surface.area())
+            .intersect(run.state.clip.area);
+        run.state.clip = if boxed {
+            let shape = Shape {
+                area: inside,
+                cover: None,
+            };
+            run.state.clip.within(job, shape)?
+        } else {
+            // The same rule fills the same, the clip being set after painting.
+            let cover = match filled {
+                Some((chosen, plane)) if chosen == clipping => plane,
+                Some(_) | None => path.fill(job, clipping, inside)?,
+            };
+            run.state.clip.cut(job, inside, cover)?
+        };
+    }
+    result
+}
+
 /// Runs a path construction or clipping operator (8.5.2, 8.5.4).
 pub(crate) fn path(
     run: &Run<'_, '_>,
@@ -312,59 +365,6 @@ pub(crate) fn path(
         }
     }
     Ok(())
-}
-
-/// Runs a path-painting operator, then the pending clip (8.5.3, 8.5.4).
-pub(crate) fn painted(
-    run: &mut Run<'_, '_>,
-    drawing: &mut Drawing,
-    name: &[u8],
-) -> Result<(), PdfError> {
-    let job = run.job;
-    let clip = drawing.clip.take();
-    let boxed = take(&mut drawing.boxed);
-    let Some(mut path) = drawing.path.take() else {
-        return Ok(());
-    };
-    if matches!(name, b"b" | b"b*" | b"s") {
-        path.close(job)?;
-    }
-    let rule = match name {
-        b"B" | b"b" | b"f" | b"F" => Some(Rule::NonZero),
-        b"B*" | b"b*" | b"f*" => Some(Rule::EvenOdd),
-        _ => None,
-    };
-    let stroked = matches!(name, b"B" | b"B*" | b"b" | b"b*" | b"s" | b"S");
-    let painting = if run.hidden > 0 {
-        Ok(None)
-    } else {
-        marks(run, &path, rule, stroked)
-    };
-    let (result, filled) = match painting {
-        Ok(found) => (Ok(()), found),
-        Err(error) => (Err(error), None),
-    };
-    if let Some(clipping) = clip {
-        let inside = path
-            .bounds()
-            .intersect(run.surface.area())
-            .intersect(run.state.clip.area);
-        run.state.clip = if boxed {
-            let shape = Shape {
-                area: inside,
-                cover: None,
-            };
-            run.state.clip.within(job, shape)?
-        } else {
-            // The same rule fills the same, the clip being set after painting.
-            let cover = match filled {
-                Some((chosen, plane)) if chosen == clipping => plane,
-                Some(_) | None => path.fill(job, clipping, inside)?,
-            };
-            run.state.clip.cut(job, inside, cover)?
-        };
-    }
-    result
 }
 
 /// Paints `shape` with the pattern `found`, as `which` paints (8.7).

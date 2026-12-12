@@ -15,17 +15,17 @@ use crate::syntax::Value;
 /// How deep a visibility expression nests, the policy permitting.
 const DEPTH: u32 = 64;
 
-/// The longest name a reader takes (Annex C): no intent is longer.
-const NAME: usize = 127;
-
 /// The most cached answers.
 const KNOWN: usize = 4096;
 
-/// The most parts of a visibility expression.
-const PARTS: u32 = 4096;
+/// The longest name a reader takes (Annex C): no intent is longer.
+const NAME: usize = 127;
 
 /// The bytes a node of a set of numbers takes at most.
 const NODE: u64 = 16;
+
+/// The most parts of a visibility expression.
+const PARTS: u32 = 4096;
 
 /// The default configuration (8.11.4.3); by default everything is visible.
 #[derive(Default)]
@@ -40,24 +40,6 @@ struct Configuration {
     on: BTreeSet<u32>,
     /// When printing, the states the usage applications of `AS` set (8.11.4.4).
     printed: BTreeMap<u32, bool>,
-}
-
-/// The visibility found, by object number.
-#[derive(Default)]
-pub(crate) struct Layers {
-    /// The configuration, once read.
-    configuration: Option<Rc<Configuration>>,
-    /// Whether each is visible.
-    known: BTreeMap<u32, bool>,
-}
-
-/// One stream's marked-content levels, counted, as content alone bounds them.
-#[derive(Default)]
-pub(crate) struct Marked {
-    /// How many are open.
-    depth: u64,
-    /// The level that hides.
-    hiding: Option<u64>,
 }
 
 impl Configuration {
@@ -77,6 +59,24 @@ impl Configuration {
             .saturating_mul(NODE)
             .saturating_add(intents)
     }
+}
+
+/// The visibility found, by object number.
+#[derive(Default)]
+pub(crate) struct Layers {
+    /// The configuration, once read.
+    configuration: Option<Rc<Configuration>>,
+    /// Whether each is visible.
+    known: BTreeMap<u32, bool>,
+}
+
+/// One stream's marked-content levels, counted, as content alone bounds them.
+#[derive(Default)]
+pub(crate) struct Marked {
+    /// How many are open.
+    depth: u64,
+    /// The level that hides.
+    hiding: Option<u64>,
 }
 
 /// Whether the `OC` of `owner` lets it show (8.11.3.3).

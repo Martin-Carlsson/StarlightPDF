@@ -59,6 +59,28 @@ pub(crate) struct Caches<'doc> {
     pub tiles: tiling::Tiles,
 }
 
+impl Caches<'_> {
+    /// A number no stream has.
+    pub(crate) const fn number(&mut self) -> u64 {
+        self.begun = self.begun.saturating_add(1);
+        self.begun
+    }
+
+    /// The number of the stream `begun` tells: the same in each pass, so that what it draws is
+    /// found again.
+    fn serial(&mut self, begun: Begun) -> u64 {
+        if let Some(known) = self.serials.get(&begun) {
+            return *known;
+        }
+        let made = self.number();
+        if self.serials.len() >= SERIALS {
+            self.serials.clear();
+        }
+        let _none: Option<u64> = self.serials.insert(begun, made);
+        made
+    }
+}
+
 /// Content that content runs: a form, an appearance, a soft mask's group, a tile, a glyph.
 pub(crate) struct Content {
     /// Its box, in its own space, which clips it.
@@ -90,61 +112,6 @@ struct Frame {
     saved: Vec<state::State>,
     /// The text object.
     text: Option<text::Block>,
-}
-
-/// One pass of content over a surface.
-pub(crate) struct Run<'run, 'doc> {
-    /// The streams being run.
-    pub active: Vec<(ObjectId, &'static str)>,
-    /// The caches.
-    pub caches: &'run mut Caches<'doc>,
-    /// How deep content nests.
-    pub depth: u8,
-    /// How many hidden levels enclose the content.
-    pub hidden: u32,
-    /// The render.
-    pub job: &'run Job<'doc>,
-    /// Colour operators are ignored.
-    pub locked_color: bool,
-    /// The resources.
-    pub scope: Rc<Scope>,
-    /// The graphics state.
-    pub state: state::State,
-    /// What it paints on.
-    pub surface: &'run mut Surface,
-}
-
-/// What an operator takes of the operands given it (7.8.2).
-pub(crate) enum Taken<'operands> {
-    /// These: all for `sc`, `SC`, `scn` and `SCN`, else as many as it has, the last; more were
-    /// given where `surplus`.
-    Given(&'operands [Object], bool),
-    /// They are too few.
-    Short,
-    /// It is no operator.
-    Unknown,
-}
-
-impl Caches<'_> {
-    /// A number no stream has.
-    pub(crate) const fn number(&mut self) -> u64 {
-        self.begun = self.begun.saturating_add(1);
-        self.begun
-    }
-
-    /// The number of the stream `begun` tells: the same in each pass, so that what it draws is
-    /// found again.
-    fn serial(&mut self, begun: Begun) -> u64 {
-        if let Some(known) = self.serials.get(&begun) {
-            return *known;
-        }
-        let made = self.number();
-        if self.serials.len() >= SERIALS {
-            self.serials.clear();
-        }
-        let _none: Option<u64> = self.serials.insert(begun, made);
-        made
-    }
 }
 
 impl content::Walker for Frame {
@@ -181,6 +148,39 @@ impl content::Walker for Frame {
     }
 }
 
+/// One pass of content over a surface.
+pub(crate) struct Run<'run, 'doc> {
+    /// The streams being run.
+    pub active: Vec<(ObjectId, &'static str)>,
+    /// The caches.
+    pub caches: &'run mut Caches<'doc>,
+    /// How deep content nests.
+    pub depth: u8,
+    /// How many hidden levels enclose the content.
+    pub hidden: u32,
+    /// The render.
+    pub job: &'run Job<'doc>,
+    /// Colour operators are ignored.
+    pub locked_color: bool,
+    /// The resources.
+    pub scope: Rc<Scope>,
+    /// The graphics state.
+    pub state: state::State,
+    /// What it paints on.
+    pub surface: &'run mut Surface,
+}
+
+/// What an operator takes of the operands given it (7.8.2).
+pub(crate) enum Taken<'operands> {
+    /// These: all for `sc`, `SC`, `scn` and `SCN`, else as many as it has, the last; more were
+    /// given where `surplus`.
+    Given(&'operands [Object], bool),
+    /// They are too few.
+    Short,
+    /// It is no operator.
+    Unknown,
+}
+
 /// How many operands the operator `name` takes, the colour setters at least; `None` when it is no
 /// operator (Annex A).
 pub(crate) const fn arity(name: &[u8]) -> Option<usize> {
@@ -196,34 +196,6 @@ pub(crate) const fn arity(name: &[u8]) -> Option<usize> {
         b"c" | b"cm" | b"d1" | b"Tm" => 6,
         _ => return None,
     })
-}
-
-/// What the operator `name` takes of `operands` (7.8.2, 8.6.8).
-pub(crate) fn taken<'operands>(name: &[u8], operands: &'operands [Object]) -> Taken<'operands> {
-    let Some(count) = arity(name) else {
-        return Taken::Unknown;
-    };
-    let Some(surplus) = operands.len().checked_sub(count) else {
-        return Taken::Short;
-    };
-    // The colour setters take what there is.
-    let all = matches!(name, b"sc" | b"SC" | b"scn" | b"SCN");
-    let given = operands
-        .get(if all { 0 } else { surplus }..)
-        .unwrap_or_default();
-    Taken::Given(given, surplus > 0 && !all)
-}
-
-/// The operands of `name` the renderer takes of `operands`; none where fewer or it is unknown
-/// (7.8.2, 8.6.8).
-pub(crate) fn takes<'operands>(
-    name: &[u8],
-    operands: &'operands [Object],
-) -> Option<&'operands [Object]> {
-    match taken(name, operands) {
-        Taken::Given(given, _) => Some(given),
-        Taken::Short | Taken::Unknown => None,
-    }
 }
 
 /// The clip within the rectangle `bounds` under the current matrix; one on pixel edges needs no
@@ -565,6 +537,34 @@ fn step(
         _ => state::operator(run, &mut frame.saved, name, given)?,
     }
     Ok(())
+}
+
+/// What the operator `name` takes of `operands` (7.8.2, 8.6.8).
+pub(crate) fn taken<'operands>(name: &[u8], operands: &'operands [Object]) -> Taken<'operands> {
+    let Some(count) = arity(name) else {
+        return Taken::Unknown;
+    };
+    let Some(surplus) = operands.len().checked_sub(count) else {
+        return Taken::Short;
+    };
+    // The colour setters take what there is.
+    let all = matches!(name, b"sc" | b"SC" | b"scn" | b"SCN");
+    let given = operands
+        .get(if all { 0 } else { surplus }..)
+        .unwrap_or_default();
+    Taken::Given(given, surplus > 0 && !all)
+}
+
+/// The operands of `name` the renderer takes of `operands`; none where fewer or it is unknown
+/// (7.8.2, 8.6.8).
+pub(crate) fn takes<'operands>(
+    name: &[u8],
+    operands: &'operands [Object],
+) -> Option<&'operands [Object]> {
+    match taken(name, operands) {
+        Taken::Given(given, _) => Some(given),
+        Taken::Short | Taken::Unknown => None,
+    }
 }
 
 /// Runs an operator that starts, ends or is in a text object (9.4).

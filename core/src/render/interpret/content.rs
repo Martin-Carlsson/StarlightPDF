@@ -15,17 +15,17 @@ use crate::syntax::{Keyword, Reader, Token, is_white_space};
 use crate::writer::size;
 use crate::{ErrorCode, PdfError};
 
-/// The room past a string or name it may keep beside twice its bytes.
-const SPARE: usize = 0x1000;
-
 /// How deep operands nest, the policy permitting.
 const DEPTH: u32 = 64;
+
+/// The bytes of an operator's operands held uncounted while it runs: nesting keeps a few levels'.
+const OPERANDS_LENT: usize = 0x4000;
 
 /// Work of an operand, an item or a key: its token and holding it.
 const OPERAND_WORK: u64 = 5;
 
-/// The bytes of an operator's operands held uncounted while it runs: nesting keeps a few levels'.
-const OPERANDS_LENT: usize = 0x4000;
+/// The room past a string or name it may keep beside twice its bytes.
+const SPARE: usize = 0x1000;
 
 /// The deviation of an operation whose operands cannot be read.
 pub(crate) const UNREAD: &str = "an operand is malformed";
@@ -33,46 +33,53 @@ pub(crate) const UNREAD: &str = "an operand is malformed";
 /// The deviation of an operation that cannot run.
 pub(crate) const UNRUN: &str = "an operator or its objects are malformed";
 
-/// An operation a scan looks at: its name and operands, or why it cannot be read.
-pub(crate) type Looked<'operation> = Result<(&'operation [u8], &'operation [Object]), PdfError>;
+/// A stream's data that ends at damage, warned, so that what comes before it runs (7.8.2).
+pub(crate) struct Ending<'run, 'doc, 'data> {
+    /// The data.
+    data: Box<dyn Pull + 'data>,
+    /// Whether damage ended it.
+    ended: bool,
+    /// The render.
+    job: &'run Job<'doc>,
+}
 
-/// An operation read: its name, none at the end, or why it cannot be read.
-pub(crate) type Read = Result<Option<Name>, PdfError>;
+impl<'run, 'doc, 'data> Ending<'run, 'doc, 'data> {
+    /// `data`, ending at damage.
+    pub(crate) const fn new(job: &'run Job<'doc>, data: Box<dyn Pull + 'data>) -> Self {
+        Self {
+            data,
+            ended: false,
+            job,
+        }
+    }
+}
 
-/// What a walk of content does with the operations [`drive`] reads.
-pub(crate) trait Walker {
-    /// Each operator is charged its work and lends its operands while it runs; a scan that only
-    /// looks does neither.
-    const CHARGED: bool = true;
+impl Pull for Ending<'_, '_, '_> {
+    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
+        Ok(0)
+    }
 
-    /// What an operation's step gives the work after it.
-    type Stepped;
+    fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
+        if self.ended {
+            return Ok(0);
+        }
+        let read =
+            self.job
+                .tolerate(self.data.pull(buf), "7.8.2", "a content stream is damaged")?;
+        self.ended = read.is_none();
+        if self.ended {
+            self.job.damaged.set(true);
+        }
+        Ok(read.unwrap_or(0))
+    }
+}
 
-    /// The operation `named`, a name and operands, runs, read by `operations`, its operands lent.
-    fn operation(
-        &mut self,
-        run: &mut Run<'_, '_>,
-        operations: &mut Operations<'_>,
-        named: (&[u8], &[Object]),
-    ) -> Self::Stepped;
-
-    /// An operation is `read`, `operations` past it where malformed, before one is charged:
-    /// whether to go on, which at the end it does not.
-    fn read(
-        &mut self,
-        run: &mut Run<'_, '_>,
-        operations: &mut Operations<'_>,
-        read: Read,
-    ) -> Result<ControlFlow<()>, PdfError>;
-
-    /// The operation `name` ran, giving `stepped`, its operands no longer lent: whether to go on.
-    fn stepped(
-        &mut self,
-        run: &mut Run<'_, '_>,
-        operations: &mut Operations<'_>,
-        name: &[u8],
-        stepped: Self::Stepped,
-    ) -> Result<ControlFlow<()>, PdfError>;
+/// The streams a [`Joined`] reads: its own, or its caller's.
+enum Items<'run> {
+    /// Its own.
+    Held(Resolved),
+    /// Its caller's.
+    Lent(&'run [Object]),
 }
 
 /// A page's content streams as one, white space between them, from so many bytes into the first;
@@ -92,60 +99,6 @@ pub(crate) struct Joined<'run, 'doc> {
     skip: u64,
     /// Where each stream's data lies.
     track: Option<&'run RefCell<Track>>,
-}
-
-/// A stream's data that ends at damage, warned, so that what comes before it runs (7.8.2).
-pub(crate) struct Ending<'run, 'doc, 'data> {
-    /// The data.
-    data: Box<dyn Pull + 'data>,
-    /// Whether damage ended it.
-    ended: bool,
-    /// The render.
-    job: &'run Job<'doc>,
-}
-
-/// The streams a [`Joined`] reads: its own, or its caller's.
-enum Items<'run> {
-    /// Its own.
-    Held(Resolved),
-    /// Its caller's.
-    Lent(&'run [Object]),
-}
-
-/// An operator's name, as much as tells it apart.
-#[derive(Clone, Copy)]
-pub(crate) struct Name {
-    /// Its first bytes.
-    bytes: [u8; 8],
-    /// How many count.
-    length: usize,
-}
-
-/// One stream's operations.
-pub(crate) struct Operations<'data> {
-    /// Where the last operation starts.
-    begun: u64,
-    /// The bytes of the operands held.
-    held: usize,
-    /// The arrays and dictionaries open.
-    open: u32,
-    /// The tokens.
-    reader: Reader<Feeder<'data>>,
-    /// The bytes each operand counts.
-    weights: Vec<usize>,
-}
-
-/// A walk that only looks: each operation, or why one cannot be read, given to `0`.
-struct Scan<F>(F);
-
-/// Where the data of each content stream a [`Joined`] read lies among the bytes it gave.
-#[derive(Default)]
-pub(crate) struct Track {
-    /// Per stream, the offsets of its first byte and of the one after its last; the most until
-    /// known.
-    pub spans: Vec<[u64; 2]>,
-    /// Some stream could not be opened.
-    pub unopened: bool,
 }
 
 impl<'run, 'doc> Joined<'run, 'doc> {
@@ -180,37 +133,6 @@ impl<'run, 'doc> Joined<'run, 'doc> {
         track: &'run RefCell<Track>,
     ) -> Self {
         Self::of(job, Items::Lent(items), skip, Some(track))
-    }
-}
-
-impl<'run, 'doc, 'data> Ending<'run, 'doc, 'data> {
-    /// `data`, ending at damage.
-    pub(crate) const fn new(job: &'run Job<'doc>, data: Box<dyn Pull + 'data>) -> Self {
-        Self {
-            data,
-            ended: false,
-            job,
-        }
-    }
-}
-
-impl Pull for Ending<'_, '_, '_> {
-    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
-        Ok(0)
-    }
-
-    fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
-        if self.ended {
-            return Ok(0);
-        }
-        let read =
-            self.job
-                .tolerate(self.data.pull(buf), "7.8.2", "a content stream is damaged")?;
-        self.ended = read.is_none();
-        if self.ended {
-            self.job.damaged.set(true);
-        }
-        Ok(read.unwrap_or(0))
     }
 }
 
@@ -290,6 +212,18 @@ impl Pull for Joined<'_, '_> {
     }
 }
 
+/// An operation a scan looks at: its name and operands, or why it cannot be read.
+pub(crate) type Looked<'operation> = Result<(&'operation [u8], &'operation [Object]), PdfError>;
+
+/// An operator's name, as much as tells it apart.
+#[derive(Clone, Copy)]
+pub(crate) struct Name {
+    /// Its first bytes.
+    bytes: [u8; 8],
+    /// How many count.
+    length: usize,
+}
+
 impl Name {
     /// Its bytes.
     pub(crate) fn bytes(&self) -> &[u8] {
@@ -307,6 +241,20 @@ impl Name {
             length: word.len().min(8),
         }
     }
+}
+
+/// One stream's operations.
+pub(crate) struct Operations<'data> {
+    /// Where the last operation starts.
+    begun: u64,
+    /// The bytes of the operands held.
+    held: usize,
+    /// The arrays and dictionaries open.
+    open: u32,
+    /// The tokens.
+    reader: Reader<Feeder<'data>>,
+    /// The bytes each operand counts.
+    weights: Vec<usize>,
 }
 
 impl<'data> Operations<'data> {
@@ -639,6 +587,12 @@ impl<'data> Operations<'data> {
     }
 }
 
+/// An operation read: its name, none at the end, or why it cannot be read.
+pub(crate) type Read = Result<Option<Name>, PdfError>;
+
+/// A walk that only looks: each operation, or why one cannot be read, given to `0`.
+struct Scan<F>(F);
+
 impl<F> Walker for Scan<F>
 where
     F: FnMut(
@@ -684,12 +638,67 @@ where
     }
 }
 
+/// Where the data of each content stream a [`Joined`] read lies among the bytes it gave.
+#[derive(Default)]
+pub(crate) struct Track {
+    /// Per stream, the offsets of its first byte and of the one after its last; the most until
+    /// known.
+    pub spans: Vec<[u64; 2]>,
+    /// Some stream could not be opened.
+    pub unopened: bool,
+}
+
 impl Track {
     /// Where the data of the stream at `place` lies; the most for an end not read, or for a stream
     /// not reached.
     pub(crate) fn span(&self, place: usize) -> [u64; 2] {
         self.spans.get(place).copied().unwrap_or([u64::MAX; 2])
     }
+}
+
+/// What a walk of content does with the operations [`drive`] reads.
+pub(crate) trait Walker {
+    /// Each operator is charged its work and lends its operands while it runs; a scan that only
+    /// looks does neither.
+    const CHARGED: bool = true;
+
+    /// What an operation's step gives the work after it.
+    type Stepped;
+
+    /// The operation `named`, a name and operands, runs, read by `operations`, its operands lent.
+    fn operation(
+        &mut self,
+        run: &mut Run<'_, '_>,
+        operations: &mut Operations<'_>,
+        named: (&[u8], &[Object]),
+    ) -> Self::Stepped;
+
+    /// An operation is `read`, `operations` past it where malformed, before one is charged:
+    /// whether to go on, which at the end it does not.
+    fn read(
+        &mut self,
+        run: &mut Run<'_, '_>,
+        operations: &mut Operations<'_>,
+        read: Read,
+    ) -> Result<ControlFlow<()>, PdfError>;
+
+    /// The operation `name` ran, giving `stepped`, its operands no longer lent: whether to go on.
+    fn stepped(
+        &mut self,
+        run: &mut Run<'_, '_>,
+        operations: &mut Operations<'_>,
+        name: &[u8],
+        stepped: Self::Stepped,
+    ) -> Result<ControlFlow<()>, PdfError>;
+}
+
+/// The data of the content stream `item`; none when null.
+fn begun<'doc>(job: &Job<'doc>, item: Object) -> Result<Option<Box<dyn Pull + 'doc>>, PdfError> {
+    let stream = data::resolved(job, item)?;
+    if matches!(*stream.value(), Object::Null) {
+        return Ok(None);
+    }
+    data::content(job, &stream).map(Some)
 }
 
 /// Reads `operations` to their end, or until `walker` stops, running each with `walker`: the one
@@ -779,15 +788,6 @@ where
 {
     let mut operations = read(run.job, data);
     drive(run, &mut operations, &mut Scan(look))
-}
-
-/// The data of the content stream `item`; none when null.
-fn begun<'doc>(job: &Job<'doc>, item: Object) -> Result<Option<Box<dyn Pull + 'doc>>, PdfError> {
-    let stream = data::resolved(job, item)?;
-    if matches!(*stream.value(), Object::Null) {
-        return Ok(None);
-    }
-    data::content(job, &stream).map(Some)
 }
 
 /// `bytes`, given up the room past them where it is more than they take: so one dropped holds
