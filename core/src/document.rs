@@ -692,7 +692,7 @@ impl Document {
     ///
     /// # Errors
     ///
-    /// Reading, [`ErrorCode::Malformed`] for a missing or damaged trailer or object, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::StaleHandle`] for a part of a document since changed.
+    /// Reading, [`ErrorCode::Malformed`] for a damaged trailer or object, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::StaleHandle`] for a part of a document since changed.
     fn info(
         &self,
         objects: Objects<'_>,

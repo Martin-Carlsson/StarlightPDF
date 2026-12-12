@@ -1980,7 +1980,7 @@ fn run_file(own: &str) -> Result<(), String> {
 ///
 /// # Errors
 ///
-/// As [`Document::save`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`] when the progress callback stops it, [`ErrorCode::CapabilityMissing`], [`ErrorCode::DocumentClosed`], [`ErrorCode::IncrementalRefused`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::LossRefused`], [`ErrorCode::Malformed`], [`ErrorCode::NotImplemented`], [`ErrorCode::NotSeekable`], [`ErrorCode::SignaturesWouldBreak`], [`ErrorCode::StaleHandle`].
+/// As [`Document::save`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`] when the progress callback stops it, [`ErrorCode::CapabilityMissing`], [`ErrorCode::DocumentClosed`], [`ErrorCode::IncrementalRefused`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::NotImplemented`], [`ErrorCode::SignaturesWouldBreak`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
 fn save_bytes(
     document: &Document,
     options: &SaveOptions,

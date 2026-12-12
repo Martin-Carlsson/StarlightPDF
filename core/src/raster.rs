@@ -406,7 +406,8 @@ fn malformed() -> PdfError {
 ///
 /// [`ErrorCode::Unsupported`] for another format or a feature beyond these readers,
 /// [`ErrorCode::Malformed`] for a damaged file or one not of `format`, [`ErrorCode::LimitExceeded`]
-/// past `limit`, [`ErrorCode::NotSeekable`] for a forward-only source, [`ErrorCode::Io`].
+/// past `limit`, [`ErrorCode::NotSeekable`] for a forward-only source, [`ErrorCode::BudgetExceeded`]
+/// when memory runs out, [`ErrorCode::Io`].
 pub(crate) fn read(
     source: &Source,
     format: Option<ImageFormat>,

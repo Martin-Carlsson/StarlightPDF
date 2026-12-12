@@ -77,7 +77,7 @@ impl Produce for Part {
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Malformed`] for other than null or a dictionary or a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory.
+/// [`ErrorCode::Malformed`] for other than null or a dictionary or a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::StaleHandle`] for a part of a document since changed.
 fn dictionary_entries(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -105,7 +105,7 @@ fn dictionary_entries(
 ///
 /// # Errors
 ///
-/// [`ErrorCode::InvalidArgument`] for a size not positive, a corner or size not finite or out of range, or a `frame` other than 0, [`ErrorCode::NotSeekable`] for a forward-only source, [`ErrorCode::Unsupported`] for an image format or feature not read or an object stream in an unknown filter, [`ErrorCode::Malformed`] for a damaged image file, page, resources, contents or object, a page tree node its own ancestor under strict, or an image's ICC profile not of its colour space under strict, [`ErrorCode::LimitExceeded`] past a limit, a placement past the fixed-point range, or out of object numbers, under strict also for a page tree deeper than the depth limit, [`ErrorCode::Io`] if a source fails, [`ErrorCode::BudgetExceeded`] out of memory.
+/// [`ErrorCode::InvalidArgument`] for a size not positive, a corner or size not finite or out of range, or a `frame` other than 0, [`ErrorCode::NotSeekable`] for a forward-only source, [`ErrorCode::Unsupported`] for an image format or feature not read or an object stream in an unknown filter, [`ErrorCode::Malformed`] for a damaged image file, page, resources, contents or object, a page tree node its own ancestor under strict, or an image's ICC profile not of its colour space under strict, [`ErrorCode::LimitExceeded`] past a limit, a placement past the fixed-point range, or out of object numbers, under strict also for a page tree deeper than the depth limit, [`ErrorCode::Io`] if a source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::StaleHandle`] for a part of a document since changed.
 pub(super) fn draw(
     page: &Page,
     source: &Source,

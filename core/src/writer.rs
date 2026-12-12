@@ -478,7 +478,7 @@ impl<'run> Written<'run> {
 ///
 /// # Errors
 ///
-/// As [`write`]: [`ErrorCode::Malformed`] for a damaged object or data, or data not as long as told, [`ErrorCode::LimitExceeded`] past a limit, the object numbers, the policy's objects or the offsets a file takes, [`ErrorCode::Io`] if the source or the output fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for a filter it cannot undo, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
+/// As [`write()`]: [`ErrorCode::Malformed`] for a damaged object or data, or data not as long as told, [`ErrorCode::LimitExceeded`] past a limit, the object numbers, the policy's objects or the offsets a file takes, [`ErrorCode::Io`] if the source or the output fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for a filter it cannot undo, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 fn added(out: &mut Out<'_>, run: &Rewrite<'_>, numbers: &mut Numbers<'_>) -> Result<(), PdfError> {
     numbers.digests.clear();
     while let Some((number, object)) = numbers.added.pop() {
