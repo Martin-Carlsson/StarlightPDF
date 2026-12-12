@@ -22,6 +22,9 @@ use starlightpdf::output::{MemorySinkOptions, Sink};
 use starlightpdf::rendering::ColorSpace;
 use starlightpdf::security::Cipher;
 
+/// An image drawn on an opened page.
+const IMAGE: &[u8] = include_bytes!("../../tests/corpus/render/image-grey-alpha.png");
+
 /// The optimizations, each with the bit of the first byte picking it.
 const OPTIMIZATIONS: [(u8, Optimization); 4] = [
     (1, Optimization::CompressStreams),
@@ -32,9 +35,6 @@ const OPTIMIZATIONS: [(u8, Optimization); 4] = [
 
 /// The most parts split from a document that are saved: each more saves a page as the first did.
 const PARTS: usize = 2;
-
-/// An image drawn on an opened page.
-const IMAGE: &[u8] = include_bytes!("../../tests/corpus/render/image-grey-alpha.png");
 
 /// What `picked`, the bytes before the input's first `%`, choose: the first's bits each
 /// optimization, from 16 grey, from 32 a strict open too and from 64 edits too; the second the JPEG
@@ -67,21 +67,6 @@ fn chosen(picked: &[u8]) -> (SaveOptions, bool, bool) {
     (options, also(32), also(64))
 }
 
-/// The document in `bytes`, its decoded data and objects limited, opened strictly if `strict`.
-fn open(bytes: Vec<u8>, strict: bool) -> Result<Document, PdfError> {
-    let mut source = BytesSourceOptions::default();
-    source.bytes = Arc::new(bytes);
-    let mut limits = policy::limits();
-    limits.object_limit = Some(1 << 16_u32);
-    let mut options = OpenOptions::default();
-    options.strict = strict;
-    Document::open(
-        &Source::from_bytes(&source)?,
-        Some(&ResourcePolicy::new(&limits)?),
-        &options,
-    )
-}
-
 /// Inserts a blank first page, draws `IMAGE` on the page after it, deletes that page's first
 /// annotation and sets the title and modification date, each step past one that fails.
 fn edit(document: &Document) {
@@ -110,26 +95,19 @@ fn edit(document: &Document) {
     drop(document.info_dictionary());
 }
 
-/// Saves `document` decrypted to a sink in memory with `options`; the bytes written.
-fn save(document: &Document, options: &SaveOptions) -> Result<Vec<u8>, PdfError> {
-    let mut given = options.clone();
-    given.break_signatures = true;
-    given.cipher = Some(Cipher::Unencrypted);
-    let sink = Sink::in_memory(&MemorySinkOptions::default())?;
-    drop(document.save(&sink, None, &given)?);
-    sink.take_bytes()
-}
-
-/// Saves `document` as it is and with `options`, then reopens, strictly if `strict`, and saves
-/// what that wrote.
-fn saves(document: &Document, options: &SaveOptions, strict: bool) {
-    let plain = SaveOptions::default();
-    drop(save(document, &plain));
-    drop(
-        save(document, options)
-            .and_then(|bytes| open(bytes, strict))
-            .and_then(|saved| save(&saved, &plain)),
-    );
+/// The document in `bytes`, its decoded data and objects limited, opened strictly if `strict`.
+fn open(bytes: Vec<u8>, strict: bool) -> Result<Document, PdfError> {
+    let mut source = BytesSourceOptions::default();
+    source.bytes = Arc::new(bytes);
+    let mut limits = policy::limits();
+    limits.object_limit = Some(1 << 16_u32);
+    let mut options = OpenOptions::default();
+    options.strict = strict;
+    Document::open(
+        &Source::from_bytes(&source)?,
+        Some(&ResourcePolicy::new(&limits)?),
+        &options,
+    )
 }
 
 /// Saves `document`, then the first [`PARTS`] parts split from it a page apiece, reopening strictly
@@ -168,3 +146,25 @@ libfuzzer_sys::fuzz_target!(|data: &[u8]| {
         run(&document, &options, true);
     }
 });
+
+/// Saves `document` decrypted to a sink in memory with `options`; the bytes written.
+fn save(document: &Document, options: &SaveOptions) -> Result<Vec<u8>, PdfError> {
+    let mut given = options.clone();
+    given.break_signatures = true;
+    given.cipher = Some(Cipher::Unencrypted);
+    let sink = Sink::in_memory(&MemorySinkOptions::default())?;
+    drop(document.save(&sink, None, &given)?);
+    sink.take_bytes()
+}
+
+/// Saves `document` as it is and with `options`, then reopens, strictly if `strict`, and saves
+/// what that wrote.
+fn saves(document: &Document, options: &SaveOptions, strict: bool) {
+    let plain = SaveOptions::default();
+    drop(save(document, &plain));
+    drop(
+        save(document, options)
+            .and_then(|bytes| open(bytes, strict))
+            .and_then(|saved| save(&saved, &plain)),
+    );
+}

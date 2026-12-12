@@ -15,10 +15,10 @@ use starlightpdf::limits::ResourcePolicy;
 use starlightpdf::objects::StreamDataOptions;
 use starlightpdf::output::{MemorySinkOptions, Sink};
 
-/// The catalog, page tree and cross-reference table, up to the stream object at offset 233.
-const BEFORE_STREAM: &[u8] = b"%PDF-2.0\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\nxref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000233 00000 n \ntrailer\n<< /Size 4 /Root 1 0 R >>\n";
 /// After the data; `startxref` is fixed as the table precedes the stream.
 const AFTER_DATA: &[u8] = b"\nendstream\nendobj\nstartxref\n110\n%%EOF\n";
+/// The catalog, page tree and cross-reference table, up to the stream object at offset 233.
+const BEFORE_STREAM: &[u8] = b"%PDF-2.0\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\nxref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000233 00000 n \ntrailer\n<< /Size 4 /Root 1 0 R >>\n";
 /// The filters a stage chooses from by three bits, none first and past the end.
 const FILTERS: [&str; 6] = [
     "",
