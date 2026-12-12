@@ -58,6 +58,10 @@ impl Scope {
 }
 
 /// The category `category` of the resources of `scope`, read once there (7.8.3).
+///
+/// # Errors
+///
+/// As [`entry`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 pub(crate) fn listed<'scope>(
     job: &Job<'_>,
     scope: &'scope Scope,
@@ -89,6 +93,10 @@ pub(crate) fn listed<'scope>(
 }
 
 /// The resource `name` of `category`; `None` when missing.
+///
+/// # Errors
+///
+/// As [`resolve`] and [`space`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 pub(crate) fn named(
     job: &Job<'_>,
     scope: &Scope,
@@ -112,6 +120,10 @@ pub(crate) fn named(
 /// The colour space `value`, followed through references; a stored array too long for one is
 /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) before it is read (ISO 32000-2:2020,
 /// 8.6.3).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for an array too long, else as [`resolve`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 pub(crate) fn space(job: &Job<'_>, value: &Object) -> Result<Resolved, PdfError> {
     if let Object::Reference(id) = *value
         && !job.overlay.is_changed()

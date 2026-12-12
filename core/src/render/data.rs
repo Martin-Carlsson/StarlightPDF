@@ -68,6 +68,10 @@ impl Resolved {
 
     /// A copy of it, which counts nowhere: so only of one of at most [`LENT`] bytes; a larger one
     /// is past a cap, as [`Job::capped`] tells.
+    ///
+    /// # Errors
+    ///
+    /// Past [`LENT`] bytes, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) under strict, else [`ErrorCode::Malformed`](crate::ErrorCode::Malformed).
     pub(crate) fn small(&self, job: &Job<'_>) -> Result<Object, PdfError> {
         if self.bytes > LENT {
             return Err(job.capped());
@@ -83,6 +87,10 @@ impl Resolved {
 
 /// The resolved items of the array `key` of `owner`, at most `most` of them, each checked beside
 /// those before; none when null; another object, or more items, is malformed.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for another object or more items, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if they do not fit, else as [`resolve`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 pub(crate) fn array(
     job: &Job<'_>,
     owner: &Object,
@@ -111,6 +119,10 @@ pub(crate) fn array(
 }
 
 /// The value of `key` of `owner`, resolved; null when missing.
+///
+/// # Errors
+///
+/// As [`resolve`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object stream in an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 pub(crate) fn entry(job: &Job<'_>, owner: &Object, key: &[u8]) -> Result<Resolved, PdfError> {
     let listed = pairs(owner).map_or(&[][..], Vec::as_slice);
     job.spend(wide(listed.len()))?;
@@ -137,6 +149,10 @@ pub(crate) fn items(value: &Object) -> Option<&[Object]> {
 }
 
 /// The matrix `key` of `owner`; the identity when missing.
+///
+/// # Errors
+///
+/// As [`numbers`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for other than six numbers, else [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`resolve`].
 pub(crate) fn matrix(job: &Job<'_>, owner: &Object, key: &[u8]) -> Result<Matrix, PdfError> {
     Ok(numbers(job, owner, key)?.map_or_else(Matrix::identity, |terms| Matrix { terms }))
 }
@@ -158,6 +174,10 @@ pub(crate) fn name(value: &Object) -> Option<&[u8]> {
 }
 
 /// The `COUNT` numbers of the array `key` of `owner`; `None` when null.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for other than `COUNT` numbers, else as [`resolve`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 pub(crate) fn numbers<const COUNT: usize>(
     job: &Job<'_>,
     owner: &Object,

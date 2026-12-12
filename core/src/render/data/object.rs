@@ -140,6 +140,10 @@ pub(crate) fn compact(value: &mut Object) {
 
 /// `value`, just copied or read, its size taken as work, so a large object used often is bounded,
 /// and checked against the decoded limit beside all that is held.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] if it does not fit or work runs out, [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
 pub(super) fn copied(job: &Job<'_>, value: Object) -> Result<Object, PdfError> {
     let mut weight = Weight::default();
     let same = weighed(value, &mut weight);
@@ -150,12 +154,20 @@ pub(super) fn copied(job: &Job<'_>, value: Object) -> Result<Object, PdfError> {
 
 /// The dictionary `entries`, copied once it fits beside all held, shared and counted as what is
 /// resolved is.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] if it does not fit or work runs out, [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
 pub(crate) fn copy(job: &Job<'_>, entries: &Dictionary) -> Result<Resolved, PdfError> {
     job.fits(sized(entries))?;
     resolved(job, Object::Dictionary(entries.clone()))
 }
 
 /// What `found` refers to, when it is a reference; else it again.
+///
+/// # Errors
+///
+/// As [`resolved`]: [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
 pub(crate) fn followed(job: &Job<'_>, found: &Resolved) -> Result<Resolved, PdfError> {
     if let Object::Reference(id) = *found.value {
         resolved(job, Object::Reference(id))
@@ -166,6 +178,10 @@ pub(crate) fn followed(job: &Job<'_>, found: &Resolved) -> Result<Resolved, PdfE
 
 /// `value`, reached by `id`, and the work of copying it, which is taken; a large one counts
 /// against the decoded limit while alive.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] if it does not fit or work runs out, [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
 fn held(job: &Job<'_>, value: Object, id: Option<ObjectId>) -> Result<(Resolved, u64), PdfError> {
     let mut weight = Weight::default();
     let shared = Rc::new(weighed(value, &mut weight));
@@ -183,6 +199,10 @@ fn held(job: &Job<'_>, value: Object, id: Option<ObjectId>) -> Result<(Resolved,
 }
 
 /// `value`, reached by `id`, shared and counted as what is resolved is.
+///
+/// # Errors
+///
+/// As [`held`]: [`ErrorCode::LimitExceeded`] if it does not fit or work runs out, [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
 pub(crate) fn made(
     job: &Job<'_>,
     value: Object,
@@ -202,6 +222,10 @@ pub(crate) fn reference(id: ObjectId) -> Resolved {
 
 /// `value`, followed through references, which count as work; a direct one is checked against the
 /// decoded limit before it is copied.
+///
+/// # Errors
+///
+/// As [`resolved`]: [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
 pub(crate) fn resolve(job: &Job<'_>, value: &Object) -> Result<Resolved, PdfError> {
     if let Object::Reference(id) = *value {
         return resolved(job, Object::Reference(id));
@@ -211,6 +235,10 @@ pub(crate) fn resolve(job: &Job<'_>, value: &Object) -> Result<Resolved, PdfErro
 }
 
 /// `value`, followed through references, which count as work.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
 pub(crate) fn resolved(job: &Job<'_>, value: Object) -> Result<Resolved, PdfError> {
     let Object::Reference(first) = value else {
         // Lent like one reached by reference.

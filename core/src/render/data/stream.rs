@@ -121,6 +121,10 @@ impl Chunks {
     }
 
     /// Them as one, shared and counted while alive.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] if it does not fit or work runs out, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     pub(crate) fn joined(&self, job: &Job<'_>) -> Result<Rc<Bytes>, PdfError> {
         job.fits(wide(self.length))?;
         let mut all = allocate::room(self.length, OPERATION)?;
@@ -212,6 +216,10 @@ impl Streams {
 
 /// All of `data` after `spare` zeros, charged to the decoded limit; `again` opens it anew. More
 /// than `most` bytes fail as [`past`] tells.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] or [`ErrorCode::Malformed`] past `most` bytes, as [`past`] tells, [`ErrorCode::Malformed`] if `again` reads less, else those of reading and holding the data: [`ErrorCode::Malformed`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
 pub(crate) fn all(
     job: &Job<'_>,
     data: &mut dyn Pull,
@@ -235,6 +243,10 @@ pub(crate) fn all(
 
 /// All of `data` in parts of at most [`GROWN`] bytes, read once, each part charged to the decoded
 /// limit beside those before; more than `most` bytes fail as [`past`] tells.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] or [`ErrorCode::Malformed`] past `most` bytes, as [`past`] tells, else those of reading and holding the data: [`ErrorCode::Malformed`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
 pub(crate) fn chunked(job: &Job<'_>, data: &mut dyn Pull, most: u64) -> Result<Chunks, PdfError> {
     let (first, ended) = gathered(job, data, most.min(GROWN), 0)?;
     let (mut length, mut held) = (first.len(), wide(first.capacity()));
@@ -269,6 +281,10 @@ pub(crate) fn chunked(job: &Job<'_>, data: &mut dyn Pull, most: u64) -> Result<C
 
 /// The data of `stream` up to an image filter, with that filter, its bytes counted as work; a
 /// new reader at each call.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for other than a stream, else as [`stream::opened`]: [`ErrorCode::Malformed`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
 pub(crate) fn coded<'doc>(job: &Job<'doc>, stream: &Resolved) -> Result<Opened<'doc>, PdfError> {
     // Only what decoding reads is copied, not the rest of the dictionary.
     let Object::Stream(ref listed, ref shared) = *stream.value else {
@@ -313,6 +329,10 @@ pub(crate) fn coded<'doc>(job: &Job<'doc>, stream: &Resolved) -> Result<Opened<'
 
 /// The data of `stream` as content, whose data must not end at an image filter, its bytes
 /// counted as work; a new reader at each call.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] where it ends at an image filter, else as [`coded`]: [`ErrorCode::Malformed`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
 pub(crate) fn content<'doc>(
     job: &Job<'doc>,
     stream: &Resolved,
@@ -325,6 +345,10 @@ pub(crate) fn content<'doc>(
 }
 
 /// Fills `room` from the start of the data `again` opens.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] if the data is shorter, else the errors of opening and reading it: [`ErrorCode::Malformed`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
 fn filled(job: &Job<'_>, again: &Reopen<'_>, room: &mut [u8]) -> Result<(), PdfError> {
     if pull::fill(&mut again()?, room)? < room.len() {
         // It was longer when measured.
@@ -335,6 +359,10 @@ fn filled(job: &Job<'_>, again: &Reopen<'_>, room: &mut [u8]) -> Result<(), PdfE
 
 /// `data` after `spare` zeros, up to its end or one byte past `most`; whether it ended. The
 /// room doubles, each counted, so that what grows is copied, at most `most` bytes.
+///
+/// # Errors
+///
+/// Those of reading and holding the data: [`ErrorCode::Malformed`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
 fn gathered(
     job: &Job<'_>,
     data: &mut dyn Pull,
@@ -368,9 +396,14 @@ fn gathered(
     }
 }
 
-/// The data of `stream`, held whole and lent for the render's later passes where it is over
-/// [`job::STREAM`] bytes and fits beside all else held and `beside` bytes more, so that each band
-/// reads it without decoding it again; read anew otherwise.
+/// The data of `stream`, held whole and lent for the render's later passes, or read anew.
+///
+/// Held where it is over [`job::STREAM`] bytes and fits beside all else held and `beside` bytes
+/// more, so that each band reads it without decoding it again.
+///
+/// # Errors
+///
+/// As [`open`] and [`content`]: [`ErrorCode::Malformed`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
 pub(crate) fn kept<'doc>(
     job: &Job<'doc>,
     streams: &mut Streams,
@@ -423,6 +456,10 @@ pub(crate) fn kept<'doc>(
 
 /// The decoded data of `stream`, its bytes counted as work; small streams are cached by object
 /// number, so forms and glyph procedures are not inflated again.
+///
+/// # Errors
+///
+/// As [`content`] and [`staged`]: [`ErrorCode::Malformed`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
 pub(crate) fn open<'doc>(
     job: &Job<'doc>,
     streams: &mut Streams,
@@ -495,6 +532,10 @@ fn past(job: &Job<'_>, most: u64) -> PdfError {
 }
 
 /// All of `data`, read to its end; past [`GROWN`] bytes measured, its size then checked.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] or [`ErrorCode::Malformed`] past `most` bytes, as [`past`] tells, else those of reading and holding the data: [`ErrorCode::Malformed`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
 fn read(job: &Job<'_>, data: &mut dyn Pull, (most, spare): (u64, usize)) -> Result<Read, PdfError> {
     let (head, ended) = gathered(job, data, most.min(GROWN), spare)?;
     if ended {
@@ -527,6 +568,10 @@ fn read(job: &Job<'_>, data: &mut dyn Pull, (most, spare): (u64, usize)) -> Resu
 
 /// All of `data`, shared, charged to the decoded limit while alive; `again` opens it anew. More
 /// than `most` bytes fail as [`past`] tells.
+///
+/// # Errors
+///
+/// As [`all`]: [`ErrorCode::Malformed`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
 pub(crate) fn shared(
     job: &Job<'_>,
     data: &mut dyn Pull,
@@ -540,6 +585,10 @@ pub(crate) fn shared(
 
 /// A token lent for what a reader of `stream` left open holds: `head` bytes read ahead and a
 /// window and buffers for each of its filters.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] if they do not fit, else as [`entry`]: [`ErrorCode::Malformed`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
 fn staged(job: &Job<'_>, stream: &Resolved, head: usize) -> Result<Option<Rc<()>>, PdfError> {
     let filters = entry(job, &stream.value, b"Filter")?;
     let count = items(&filters.value).map_or_else(
@@ -557,6 +606,10 @@ fn staged(job: &Job<'_>, stream: &Resolved, head: usize) -> Result<Option<Rc<()>
 
 /// At most `most` bytes of `stream`'s data up to an image filter, charged to the decoded limit,
 /// and whether that is all.
+///
+/// # Errors
+///
+/// As [`coded`] and [`gathered`]: [`ErrorCode::Malformed`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
 pub(crate) fn start(
     job: &Job<'_>,
     stream: &Resolved,
@@ -570,6 +623,10 @@ pub(crate) fn start(
 
 /// All of `stream`'s data up to an image filter after `spare` zeros, for what needs random
 /// access, charged to the decoded limit; more than `most` bytes fail as [`past`] tells.
+///
+/// # Errors
+///
+/// As [`coded`] and [`all`]: [`ErrorCode::Malformed`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
 pub(crate) fn whole(
     job: &Job<'_>,
     stream: &Resolved,
