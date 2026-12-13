@@ -6,6 +6,8 @@ from pdf import BINARY, document, flate
 COMMENT = b"%" + b"x" * 140_000
 CATALOG = "<< /Type /Catalog /Pages 2 0 R >>"
 FLAT = "<< /Filter /FlateDecode "
+# Forms chained: Gray recursed once per form, past 256 KiB of stack.
+CHAINED = 200
 
 
 def pdf(bodies: list[str | bytes]) -> bytes:
@@ -154,21 +156,25 @@ def glyph_page() -> bytes:
     )
 
 
-def chain(count: int = 400) -> bytes:
-    """Return a page drawing `count` forms, last first, each drawing the next (8.10).
+def chain(count: int, *, deepest: bool) -> bytes:
+    """Return a page drawing `count` forms, each drawing the next (8.10).
 
-    Each sets a colour and paints nothing; the page draws in red, the forms in green.
+    The page draws them deepest first where `deepest`, else first first. Each fills
+    a 10 by 10 square of its own in green, 20 a row.
     """
     first = 5
     listed = " ".join(f"/X{n} {first + n} 0 R" for n in range(count))
-    drawn = " ".join(f"/X{n} Do" for n in reversed(range(count)))
-    next_form = b"0 1 0 rg /N Do\n"
+    order = reversed(range(count)) if deepest else range(count)
+    drawn = " ".join(f"/X{n} Do" for n in order)
     form = f"{FLAT}/Type /XObject /Subtype /Form /BBox [0 0 200 200] "
-    forms: list[str | bytes] = [
-        flate(f"{form}/Resources << /XObject << /N {first + n} 0 R >> >> ", next_form)
-        for n in range(1, count)
-    ]
-    forms.append(flate(form, b"0 1 0 rg\n"))
+    forms: list[str | bytes] = []
+    for n in range(count):
+        fill = f"0 1 0 rg {n % 20 * 10} {n // 20 * 10} 10 10 re f"
+        if n + 1 < count:
+            nested = f"/Resources << /XObject << /N {first + n + 1} 0 R >> >> "
+            forms.append(flate(form + nested, f"{fill} /N Do\n".encode()))
+        else:
+            forms.append(flate(form, f"{fill}\n".encode()))
     return pdf(
         [
             CATALOG,
@@ -187,7 +193,8 @@ def files() -> dict[str, bytes]:
         "optimize/gray-across-opening.pdf": opening(),
         "optimize/gray-annotation-references.pdf": referred(),
         "optimize/gray-comment-stop.pdf": stop(),
-        "optimize/gray-forms-chain.pdf": chain(),
+        "optimize/gray-forms-chain.pdf": chain(CHAINED, deepest=True),
+        "optimize/gray-forms-chain-first.pdf": chain(CHAINED, deepest=False),
         "optimize/gray-glyph-page-content.pdf": glyph_page(),
         "optimize/gray-split-malformed.pdf": split(),
     }

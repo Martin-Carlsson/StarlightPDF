@@ -2095,7 +2095,9 @@ render_bytes	tests/corpus/optimize/gray-cycle-page.pdf	saved	color_space=Gray	Li
 # 9.6.4: gray-glyph-page-content.pdf's page shows a glyph whose procedure is the page's content, which draws
 #   nothing as the glyph it shows draws itself
 render_bytes	tests/corpus/optimize/gray-glyph-page-content.pdf	saved	color_space=Gray	grey~2
-# 8.10: gray-forms-chain.pdf's page draws 400 forms, each drawing the next, painting nothing
+# 8.10: color_space=Gray turns grey every form of gray-forms-chain.pdf, whose page draws 200 forms deepest first,
+#   each filling a square of its own in green and drawing the next, and of gray-forms-chain-first.pdf, first first
 render_bytes	tests/corpus/optimize/gray-forms-chain.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-forms-chain-first.pdf	saved	color_space=Gray	grey~2
 # 12.8: color_space=Gray would break gray-signed-limit.pdf's signed field
 render_bytes	tests/corpus/optimize/gray-signed-limit.pdf	saved	color_space=Gray	SignaturesWouldBreak

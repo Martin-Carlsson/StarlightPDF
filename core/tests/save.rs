@@ -706,8 +706,9 @@ impl Value {
     }
 }
 
-/// A Gray save of a page drawing 400 forms, each drawing the next, fits the 512 KiB stack of a
-/// Python thread (ISO 32000-2:2020, 8.10).
+/// A Gray save of a page drawing 200 forms deepest first, each drawing the next, fits 240 KiB of
+/// stack: about twice what it takes, and half what it took recursing once per form (ISO
+/// 32000-2:2020, 8.10).
 ///
 /// # Errors
 ///
@@ -720,7 +721,7 @@ fn a_gray_save_of_chained_forms_fits_a_small_stack() -> Result<(), String> {
     options.color_space = Some(ColorSpace::Gray);
     let sink = Sink::in_memory(&MemorySinkOptions::default()).map_err(|error| failure(&error))?;
     let saved = thread::Builder::new()
-        .stack_size(0x8_0000)
+        .stack_size(0x3_C000)
         .spawn(move || document.save(&sink, None, &options).map(drop))
         .map_err(|error| error.to_string())?
         .join()

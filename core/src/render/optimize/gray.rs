@@ -64,10 +64,11 @@ const COLOURED: [&[u8]; 2] = [b"DefaultCMYK", b"DefaultRGB"];
 /// The default colour spaces, which grey content no longer needs (8.6.5.6).
 const DEFAULTS: [&[u8]; 3] = [b"DefaultCMYK", b"DefaultGray", b"DefaultRGB"];
 
-/// The most digests of uses worked out at once, each inside the one before: twice
-/// [`NESTING`](crate::render::job::NESTING), a use and the one standing for it per level, some
-/// 4 KiB of stack each.
-const DIGESTS: usize = 64;
+/// The most digests of uses worked out at once, each inside the one before.
+///
+/// Each takes some 3 KiB of stack, these less than nested content does; one deeper is worked out
+/// first, from none, then those it waited for again.
+const DIGESTS: usize = 16;
 
 /// The one default colour space that stands for `DeviceGray` (8.6.5.6).
 pub(super) const GRAY: [&[u8]; 1] = [b"DefaultGray"];
@@ -247,8 +248,10 @@ pub(crate) struct Gray {
     /// Per object holding a reference to content drawn otherwise there than at its first use:
     /// that content's number and the use.
     copies: Copies,
+    /// The use past [`DIGESTS`] whose digest was asked, until worked out first.
+    deferred: Cell<Option<(u32, usize)>>,
     /// The digests of what content becomes at a use, by number and use, once known; none where
-    /// working it out needs itself, or nests past [`DIGESTS`].
+    /// working it out needs itself.
     digests: RefCell<Digests>,
     /// [`Self::direct`] of each `Shading` or `Pattern` dictionary by number, and whether of
     /// patterns, once known.
@@ -330,6 +333,8 @@ pub(crate) struct Gray {
     ticked: Cell<bool>,
     /// The work left to convert meshes' own colours past [`Self::checks`], as [`Checks`] tells.
     tries: Checks,
+    /// The uses whose digests wait for that of the use deferred, outermost first.
+    waiting: RefCell<Vec<(u32, usize)>>,
     /// The objects turning grey adds, numbered past the copies.
     written: Written,
 }
@@ -493,6 +498,45 @@ impl Gray {
             job.work.set(found);
         }
         made
+    }
+
+    /// [`Self::digest`] of a use not yet known, worked out inside those [`Self::asked`] holds;
+    /// past [`DIGESTS`] of them deferred, as [`Self::deferred`] tells, and nothing kept.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::digest`]; [`ErrorCode::LimitExceeded`] for references that do not end, too,
+    /// where deferred.
+    fn attempt(
+        &self,
+        read: (Objects<'_>, Option<&dyn Progress>),
+        key: (u32, usize),
+    ) -> Result<[u8; 32], PdfError> {
+        let unended = || PdfError::unended(OPERATION);
+        {
+            let mut asked = self.asked.borrow_mut();
+            if asked.contains(&key) || self.waiting.borrow().contains(&key) {
+                return Err(unended());
+            }
+            if asked.len() >= DIGESTS {
+                self.deferred.set(Some(key));
+                return Err(unended());
+            }
+            asked.push(key);
+        }
+        let worked = self.worked(read, key);
+        let _asked: Option<(u32, usize)> = self.asked.borrow_mut().pop();
+        // Worked out again once the use deferred is known.
+        if self.deferred.get().is_some() {
+            return Err(unended());
+        }
+        let digest = match worked {
+            Ok(found) => Some(found),
+            Err(error) if error.is_unended() => None,
+            Err(error) => return Err(error),
+        };
+        let _before: Option<Option<[u8; 32]>> = self.digests.borrow_mut().insert(key, digest);
+        digest.ok_or_else(unended)
     }
 
     /// Notes in `found` each reference in `object` to a reference, by number, with the number its
@@ -946,32 +990,40 @@ impl Gray {
     /// # Errors
     ///
     /// [`ErrorCode::LimitExceeded`] for references that do not end where working it out needs
-    /// itself, or nests past [`DIGESTS`] (7.3.10); else [`ErrorCode::Cancelled`] by `progress`, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] or [`ErrorCode::BudgetExceeded`] reading objects.
+    /// itself (7.3.10); else [`ErrorCode::Cancelled`] by `progress`, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] or [`ErrorCode::BudgetExceeded`] reading objects.
     fn digest(
         &self,
         read: (Objects<'_>, Option<&dyn Progress>),
         key: (u32, usize),
     ) -> Result<[u8; 32], PdfError> {
-        let unended = || PdfError::unended(OPERATION);
-        if let Some(&known) = self.digests.borrow().get(&key) {
-            return known.ok_or_else(unended);
+        let known = |at| self.digests.borrow().get(&at).copied();
+        if let Some(found) = known(key) {
+            return found.ok_or_else(|| PdfError::unended(OPERATION));
         }
-        {
-            let mut asked = self.asked.borrow_mut();
-            if asked.len() >= DIGESTS || asked.contains(&key) {
-                return Err(unended());
+        if !self.asked.borrow().is_empty() {
+            return self.attempt(read, key);
+        }
+        // The outermost: each use deferred is worked out first, then those waiting for it.
+        let mut current = key;
+        loop {
+            if let Some(found) = known(current) {
+                let Some(next) = self.waiting.borrow_mut().pop() else {
+                    return found.ok_or_else(|| PdfError::unended(OPERATION));
+                };
+                current = next;
+                continue;
             }
-            asked.push(key);
+            let tried = self.attempt(read, current);
+            if let Some(deeper) = self.deferred.take() {
+                self.waiting.borrow_mut().push(current);
+                current = deeper;
+                continue;
+            }
+            if known(current).is_none() {
+                self.waiting.borrow_mut().clear();
+                return tried;
+            }
         }
-        let worked = self.worked(read, key);
-        let _asked: Option<(u32, usize)> = self.asked.borrow_mut().pop();
-        let digest = match worked {
-            Ok(found) => Some(found),
-            Err(error) if error.is_unended() => None,
-            Err(error) => return Err(error),
-        };
-        let _before: Option<Option<[u8; 32]>> = self.digests.borrow_mut().insert(key, digest);
-        digest.ok_or_else(unended)
     }
 
     /// Whether any shading drawn that the `Shading` dictionary `listed`, object `number` of `run`,
@@ -1345,6 +1397,7 @@ impl Gray {
             checks,
             colourful: RefCell::default(),
             copies,
+            deferred: Cell::new(None),
             digests: RefCell::default(),
             direct: RefCell::default(),
             dotted: RefCell::default(),
@@ -1382,6 +1435,7 @@ impl Gray {
             thumbs: walked.thumbs,
             ticked: Cell::new(false),
             tries: Checks::default(),
+            waiting: RefCell::default(),
             written: Written::beside(walked.held),
         })
     }
