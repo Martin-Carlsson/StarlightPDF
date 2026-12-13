@@ -1,8 +1,12 @@
-//! Meshes whose vertices hold colours, turned grey: each colour weighed into one component; where
-//! greys mixed miss the grey of colours mixed, as the renderer mixes them, a place along the line all
-//! lie on and a grey function, else every triangle, cut where its grey bends, and patch split
-//! alike; of an `Indexed` space, its table; the rest copied (ISO 32000-2:2020, 8.6.6.3, 8.7.4.5.5
-//! to 8.7.4.5.8).
+//! Meshes whose vertices hold colours, turned grey.
+//!
+//! Each colour weighed into one component; where greys mixed miss the grey of colours mixed, as the
+//! renderer mixes them, a place along the line all lie on and a grey function, else every triangle,
+//! cut where its grey bends, and patch split alike; of an `Indexed` space, its table; the rest
+//! copied (ISO 32000-2:2020, 8.6.6.3, 8.7.4.5.5 to 8.7.4.5.8).
+
+mod choice;
+mod geometry;
 
 use alloc::rc::Rc;
 use alloc::sync::Arc;
@@ -19,8 +23,12 @@ use crate::render::data::{self, Category};
 use crate::render::fixed::{Fixed, quotient, saturated};
 use crate::render::function::VALUES;
 use crate::render::job::Job;
+use crate::render::optimize::gray::mesh::choice::chosen;
+use crate::render::optimize::gray::mesh::geometry::{
+    Patch, QUARTERS, area, folds, fourths, halved, quarters, raise,
+};
 use crate::render::optimize::gray::shade::{
-    Checks, Greying, PLACES, Packing, TOLERANCE, checked, fitted, granted, greying, number, written,
+    Checks, Greying, PLACES, Packing, TOLERANCE, checked, fitted, granted, greying, number,
 };
 use crate::render::optimize::gray::{
     Behind, GRAY, Lazy, Resources, background, defaulted, depends, grey, listed, readable,
@@ -45,33 +53,25 @@ const ANCHORS: usize = 64;
 /// The steps the grey along a component is first read in, where it bends read again finer.
 const COARSE: i64 = 64;
 
+/// The times each triangle or patch of a mesh is split in four at most.
+const DEPTH: u32 = 3;
+
 /// The steps a bend is found again in, between the steps of the last search beside it.
 const FINE: i64 = 16;
 
 /// The times a bend is found again, each time in [`FINE`] steps.
 const FINER: u32 = 3;
 
-/// The times each triangle or patch of a mesh is split in four at most.
-const DEPTH: u32 = 3;
-
-/// The most points a mesh split writes: past them, each part is split fewer times, as the work of
-/// drawing it grows with them.
-const POINTS: u64 = 0x1_0000;
-
 /// The fewest bits a grey component is written in: those that hold each grey a pixel shows
 /// (8.7.4.5.5, 10.4.2.2).
 const LEAST: u32 = 8;
 
-/// The bits a colour's raw value is held above, so that the mixes of splits are exact.
-const MIXED: u32 = 24;
-
-/// How far, in 16-bit units, the grey of a part of a triangle cut where its grey bends may miss: an
-/// 8-bit step, so that with a render's rounding each pixel stays within two (10.4.2.2).
-const STEP: i64 = 256;
-
 /// Where each middle point of a patch, 4 to 8 as [`QUARTERS`] numbers them, is among [`quarters`]:
 /// a quarter and its corner.
 const MIDDLES: [(usize, usize); 5] = [(0, 1), (2, 2), (1, 2), (0, 3), (0, 2)];
+
+/// The bits a colour's raw value is held above, so that the mixes of splits are exact.
+const MIXED: u32 = 24;
 
 /// Where the corners' colours are mixed to check a patch: weights in quarters of those at u and v
 /// 0 0, 0 1, 1 1 and 1 0 (8.7.4.5.7).
@@ -83,13 +83,17 @@ const PATCH: [&[i64]; 5] = [
     &[1, 1, 1, 1],
 ];
 
-/// The corners of each of [`quarters`] among a patch's nine points: its corners at u and v 0 0,
-/// 0 1, 1 1 and 1 0, then at 0 1/2, 1/2 1, 1 1/2, 1/2 0 and 1/2 1/2.
-const QUARTERS: [[usize; 4]; 4] = [[0, 4, 8, 7], [7, 8, 6, 3], [4, 1, 5, 8], [8, 5, 2, 6]];
-
 /// The steps of a coordinate as read that a point is held in, so that a Coons patch's inner points
 /// and the halves of splits are exact (8.7.4.5.7).
 const PLACED: i128 = 9_i128 << DEPTH.saturating_mul(6);
+
+/// The most points a mesh split writes: past them, each part is split fewer times, as the work of
+/// drawing it grows with them.
+const POINTS: u64 = 0x1_0000;
+
+/// How far, in 16-bit units, the grey of a part of a triangle cut where its grey bends may miss: an
+/// 8-bit step, so that with a render's rounding each pixel stays within two (10.4.2.2).
+const STEP: i64 = 256;
 
 /// Where the corners' colours are mixed to check a triangle: weights in quarters, the middles of its
 /// sides and of its middle quarter's (8.7.4.5.5).
@@ -101,10 +105,6 @@ const TRIANGLE: [&[i64]; 6] = [
     &[1, 1, 2],
     &[2, 1, 1],
 ];
-
-/// A corner of a part of a triangle [`Mesh::cuts`] make, and there the grey of its corners' greys
-/// mixed.
-type Point = (Corner, i64);
 
 /// Past a save's work to convert, the greys of a mesh's colours at points spread across those it
 /// reads, each colour's mixed from those around it, as [`Anchors::tone`] tells.
@@ -119,14 +119,79 @@ struct Anchors {
     work: u64,
 }
 
-/// Where a mesh's greys bend: across it, the sums, weighted, of what its components decode to,
-/// cut there, each part's greys mixed meet the grey of its colours mixed (8.7.4.5.5).
-struct Cut {
-    /// The sums, least first.
-    at: Vec<Fixed>,
-    /// The weights.
-    weights: [Fixed; VALUES],
+impl Anchors {
+    /// The grey of `colour`, raw, of `count` components: the greys of the points around it mixed
+    /// along each component in turn.
+    fn tone(&self, colour: &[i64; VALUES], count: usize) -> i64 {
+        // The first point around it, and of each component it is mixed along, how far apart its
+        // points are held and the way between them, in 30 bits.
+        let (mut first, mut apart) = (0_usize, 1_usize);
+        let (mut ways, mut held) = ([(0_usize, 0_i128); VALUES], 0_usize);
+        let given = self.ends.iter().zip(&self.sizes).zip(colour).take(count);
+        for ((&[low, high], &size), &value) in given {
+            if let Some(last) = size.checked_sub(2) {
+                let span = i128::from(high).saturating_sub(i128::from(low));
+                let steps = i128::try_from(last.saturating_add(1)).unwrap_or(0);
+                let at = i128::from(value)
+                    .saturating_sub(i128::from(low))
+                    .saturating_mul(steps);
+                let cell = at
+                    .checked_div(span)
+                    .unwrap_or(0)
+                    .min(i128::try_from(last).unwrap_or(0));
+                let rest = at.saturating_sub(cell.saturating_mul(span));
+                let way = rest.wrapping_shl(30).checked_div(span).unwrap_or(0);
+                let moved = usize::try_from(cell).unwrap_or(0).saturating_mul(apart);
+                first = first.saturating_add(moved);
+                if let Some(slot) = ways.get_mut(held) {
+                    *slot = (apart, way);
+                    held = held.saturating_add(1);
+                }
+            }
+            apart = apart.saturating_mul(size);
+        }
+        let along = ways.get(..held).unwrap_or_default();
+        let mut tones = [0_i128; ANCHORS];
+        let mut places = [0_usize; ANCHORS];
+        let mut length = 1_usize;
+        if let Some(slot) = places.first_mut() {
+            *slot = first;
+        }
+        for &(step, _way) in along {
+            for at in 0..length {
+                let place = places.get(at).copied().unwrap_or_default();
+                if let Some(slot) = places.get_mut(at.saturating_add(length)) {
+                    *slot = place.saturating_add(step);
+                }
+            }
+            length = length.saturating_mul(2).min(ANCHORS);
+        }
+        for (slot, &place) in tones.iter_mut().zip(&places).take(length) {
+            *slot = i128::from(self.tones.get(place).copied().unwrap_or_default());
+        }
+        for &(_step, way) in along.iter().rev() {
+            let half = length >> 1_u32;
+            for at in 0..half {
+                let one = tones.get(at).copied().unwrap_or_default();
+                let two = tones
+                    .get(at.saturating_add(half))
+                    .copied()
+                    .unwrap_or_default();
+                let moved = two.saturating_sub(one).saturating_mul(way);
+                if let Some(slot) = tones.get_mut(at) {
+                    *slot = one.saturating_add(moved.saturating_add(1 << 29_u32) >> 30_u32);
+                }
+            }
+            length = half;
+        }
+        let found = tones.first().copied().unwrap_or_default();
+        i64::try_from(found).unwrap_or_default()
+    }
 }
+
+/// The ramp along a line checked last: the digest of what it depends on, and whether it lies
+/// [`straight`].
+pub(super) type Checked = Cell<Option<([u8; 32], bool)>>;
 
 /// A corner of a triangle: where it is, in steps of [`PLACED`], and its colour, raw, held as
 /// [`MIXED`] tells.
@@ -136,6 +201,15 @@ struct Corner {
     colour: [i64; VALUES],
     /// Where it is.
     place: [i128; 2],
+}
+
+/// Where a mesh's greys bend: across it, the sums, weighted, of what its components decode to,
+/// cut there, each part's greys mixed meet the grey of its colours mixed (8.7.4.5.5).
+struct Cut {
+    /// The sums, least first.
+    at: Vec<Fixed>,
+    /// The weights.
+    weights: [Fixed; VALUES],
 }
 
 /// The numbers a mesh's dictionary gives its data's layout.
@@ -209,186 +283,6 @@ struct Mesh<'run> {
     way: Way,
 }
 
-/// Where written data goes.
-type Out<'out> = &'out mut dyn FnMut(&[u8]) -> Result<(), PdfError>;
-
-/// A mesh written along a line: its function, way, length, whether deflated, range and bits, and
-/// length with the function.
-type Lined = (Object, Way, u64, bool, [[u32; 2]; 2], u64);
-
-/// Two colours read, raw, the least and most of the sums of the components a pair names, as
-/// [`Mesh::summed`] tells.
-type Projection = ([[i64; VALUES]; 2], [usize; 2]);
-
-/// The ramp along a line checked last: the digest of what it depends on, and whether it lies
-/// [`straight`].
-pub(super) type Checked = Cell<Option<([u8; 32], bool)>>;
-
-/// A patch: its points, in steps of [`PLACED`], as its net across u then v, and the colours at its
-/// corners, as [`Corner`]'s, at u and v 0 0, 0 1, 1 1 and 1 0 (8.7.4.5.8).
-#[derive(Clone, Copy)]
-struct Patch {
-    /// The colours.
-    colours: [[i64; VALUES]; 4],
-    /// The points.
-    net: [[[i128; 2]; 4]; 4],
-}
-
-/// What a mesh's dictionary says of its data.
-struct Read {
-    /// Its background, grey.
-    behind: Option<Object>,
-    /// What each colour component decodes to.
-    decode: Vec<[Fixed; 2]>,
-    /// As [`Mesh::device`].
-    device: bool,
-    /// What its coordinates decode to, across and down.
-    extent: [[Fixed; 2]; 2],
-    /// Its colour space.
-    family: Object,
-    /// Its `Indexed` space grey; none for another.
-    indexed: Option<Object>,
-    /// The layout.
-    layout: Layout,
-    /// What its coordinates and colours decode to, the source's own numbers.
-    places: Vec<Object>,
-}
-
-/// What a mesh's triangles or patches show.
-#[derive(Default)]
-struct Survey {
-    /// How many colours its data holds.
-    colours: u64,
-    /// How many there are.
-    count: u64,
-    /// The fewest times each must be split so that in no part the greys mixed miss the grey of the
-    /// colours mixed, as far as they may be.
-    depth: u32,
-    /// The first colour.
-    first: Option<[i64; VALUES]>,
-    /// Whether a patch may fold over itself, so that split its parts may paint out of order.
-    folded: bool,
-    /// The least of each component of the colours.
-    least: [i64; VALUES],
-    /// Whether in one the greys mixed miss the grey of the colours mixed.
-    missed: bool,
-    /// The most of each.
-    most: [i64; VALUES],
-    /// Whether a colour is off the line through the first and the next other.
-    off: bool,
-    /// The first colour other than the first, and its component that moves most from it.
-    other: Option<([i64; VALUES], usize)>,
-    /// The most of each coordinate of the patches' points, in steps of [`PLACED`].
-    over: [i128; 2],
-    /// The parts a split makes of each, as a power of two.
-    per: u32,
-    /// Each flag a patch shares an edge by, as a bit (8.7.4.5.7).
-    shared: u8,
-    /// Why it checks no more; none while it checks.
-    stop: Option<Stop>,
-    /// The least of each.
-    under: [i128; 2],
-}
-
-/// Why a survey checks no more.
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum Stop {
-    /// Split as far as they may be, a part misses by more than twice [`STEP`].
-    Astray,
-    /// Split as far as they may be, a part misses still, by twice [`STEP`] at most.
-    Close,
-    /// Past the save's work to convert.
-    Past,
-}
-
-/// How a mesh's colours are written grey.
-#[derive(Clone, Copy)]
-enum Way {
-    /// Each its grey.
-    Each,
-    /// Each its place along the line all lie on, its component at this place over the values it
-    /// takes, in [`Mesh::bits`]; a grey function goes along it.
-    Line(usize),
-    /// Its triangles or patches each split this many times.
-    Split(u32),
-}
-
-impl Anchors {
-    /// The grey of `colour`, raw, of `count` components: the greys of the points around it mixed
-    /// along each component in turn.
-    fn tone(&self, colour: &[i64; VALUES], count: usize) -> i64 {
-        // The first point around it, and of each component it is mixed along, how far apart its
-        // points are held and the way between them, in 30 bits.
-        let (mut first, mut apart) = (0_usize, 1_usize);
-        let (mut ways, mut held) = ([(0_usize, 0_i128); VALUES], 0_usize);
-        let given = self.ends.iter().zip(&self.sizes).zip(colour).take(count);
-        for ((&[low, high], &size), &value) in given {
-            if let Some(last) = size.checked_sub(2) {
-                let span = i128::from(high).saturating_sub(i128::from(low));
-                let steps = i128::try_from(last.saturating_add(1)).unwrap_or(0);
-                let at = i128::from(value)
-                    .saturating_sub(i128::from(low))
-                    .saturating_mul(steps);
-                let cell = at
-                    .checked_div(span)
-                    .unwrap_or(0)
-                    .min(i128::try_from(last).unwrap_or(0));
-                let rest = at.saturating_sub(cell.saturating_mul(span));
-                let way = rest.wrapping_shl(30).checked_div(span).unwrap_or(0);
-                let moved = usize::try_from(cell).unwrap_or(0).saturating_mul(apart);
-                first = first.saturating_add(moved);
-                if let Some(slot) = ways.get_mut(held) {
-                    *slot = (apart, way);
-                    held = held.saturating_add(1);
-                }
-            }
-            apart = apart.saturating_mul(size);
-        }
-        let along = ways.get(..held).unwrap_or_default();
-        let mut tones = [0_i128; ANCHORS];
-        let mut places = [0_usize; ANCHORS];
-        let mut length = 1_usize;
-        if let Some(slot) = places.first_mut() {
-            *slot = first;
-        }
-        for &(step, _way) in along {
-            for at in 0..length {
-                let place = places.get(at).copied().unwrap_or_default();
-                if let Some(slot) = places.get_mut(at.saturating_add(length)) {
-                    *slot = place.saturating_add(step);
-                }
-            }
-            length = length.saturating_mul(2).min(ANCHORS);
-        }
-        for (slot, &place) in tones.iter_mut().zip(&places).take(length) {
-            *slot = i128::from(self.tones.get(place).copied().unwrap_or_default());
-        }
-        for &(_step, way) in along.iter().rev() {
-            let half = length >> 1_u32;
-            for at in 0..half {
-                let one = tones.get(at).copied().unwrap_or_default();
-                let two = tones
-                    .get(at.saturating_add(half))
-                    .copied()
-                    .unwrap_or_default();
-                let moved = two.saturating_sub(one).saturating_mul(way);
-                if let Some(slot) = tones.get_mut(at) {
-                    *slot = one.saturating_add(moved.saturating_add(1 << 29_u32) >> 30_u32);
-                }
-            }
-            length = half;
-        }
-        let found = tones.first().copied().unwrap_or_default();
-        i64::try_from(found).unwrap_or_default()
-    }
-}
-
-impl Make for Mesh<'_> {
-    fn write(&self, out: &mut dyn FnMut(&[u8]) -> Result<(), PdfError>) -> Result<(), PdfError> {
-        self.drawn(|job, space| self.written(job, space, out))
-    }
-}
-
 impl Mesh<'_> {
     /// Whether grey is affine along the line through `first` and `other` along component `axis`
     /// where [`Self::ramp`] reads it: in a device space no default space stands for, each
@@ -434,6 +328,12 @@ impl Mesh<'_> {
 
     /// [`Anchors`] in `space`, in `job`, across the colours `survey` read: at most [`ANCHORS`] points
     /// and three for each part it found, more along the components whose points lie farther apart.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::tone`]: [`ErrorCode::LimitExceeded`] past the work left, [`ErrorCode::Malformed`]
+    /// where conversion fails, [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`],
+    /// [`ErrorCode::StaleHandle`].
     fn anchored(
         &self,
         job: &Job<'_>,
@@ -521,6 +421,10 @@ impl Mesh<'_> {
 
     /// Does `check` within the work `checks` has left, which it takes; past it, the survey checks no
     /// more.
+    ///
+    /// # Errors
+    ///
+    /// Those of `check` but [`ErrorCode::LimitExceeded`], past which the survey checks no more.
     fn charged<F>(
         (job, (converter, survey, checks)): (&Job<'_>, (&mut Converter, &mut Survey, &Checks)),
         check: F,
@@ -541,6 +445,13 @@ impl Mesh<'_> {
     }
 
     /// Copies the next colour, grey, or where it lies on a line, its place along it.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] where the data ends within it or is damaged, else as [`Self::raw`]
+    /// and [`Self::tone`]: [`ErrorCode::LimitExceeded`] past a limit or the work left,
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`], [`ErrorCode::Cancelled`],
+    /// [`ErrorCode::StaleHandle`].
     fn colour(
         &self,
         job: &Job<'_>,
@@ -571,6 +482,11 @@ impl Mesh<'_> {
     }
 
     /// Its converter of colours in `space`: the one its passes share, else a new one.
+    ///
+    /// # Errors
+    ///
+    /// As [`Job::spend`]: [`ErrorCode::LimitExceeded`] past the work left,
+    /// [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn converter(&self, job: &Job<'_>, space: &Rc<Space>) -> Result<Converter, PdfError> {
         self.converter
             .take()
@@ -579,6 +495,13 @@ impl Mesh<'_> {
 
     /// Some where its colours' greys, in `space`, take at most the work `checks` has left in `job`;
     /// none past it or where it cannot be read.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged stream, or damaged data under strict,
+    /// [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::LimitExceeded`] past a limit
+    /// opening it, [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`], [`ErrorCode::Cancelled`],
+    /// [`ErrorCode::StaleHandle`].
     fn convertible(
         &self,
         job: &Job<'_>,
@@ -619,6 +542,12 @@ impl Mesh<'_> {
     }
 
     /// The next point and colour of `reading`, in their steps; none past the end.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::point`]: [`ErrorCode::Malformed`] for damaged data, [`ErrorCode::LimitExceeded`]
+    /// past the decoded limit or the work left, [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`],
+    /// [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn corner(&self, reading: &mut Reading<'_>) -> Result<Option<Corner>, PdfError> {
         let Some(place) = self.point(reading)? else {
             return Ok(None);
@@ -662,6 +591,13 @@ impl Mesh<'_> {
     /// work `checks` has left: in `DeviceCMYK`, where an ink with black reaches 0 or 1, in `CalRGB`
     /// of gamma 1, linear sRGB, or where its encoding bends, else where the grey along each
     /// component bends, the others at the middles of theirs (8.6.4, 8.6.5.3, 10.4.2.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past a limit or the work `checks` has left,
+    /// [`ErrorCode::Malformed`] for damaged resources or where conversion fails,
+    /// [`ErrorCode::Unsupported`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`],
+    /// [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn cut(
         &self,
         job: &Job<'_>,
@@ -758,6 +694,13 @@ impl Mesh<'_> {
     }
 
     /// What `task` gives with its colour space, in a job of its own.
+    ///
+    /// # Errors
+    ///
+    /// Those of `task`, and reading its resources and space, [`ErrorCode::Malformed`] for a damaged
+    /// one, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Unsupported`],
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`], [`ErrorCode::Cancelled`],
+    /// [`ErrorCode::StaleHandle`].
     fn drawn<T, F>(&self, task: F) -> Result<T, PdfError>
     where
         F: FnOnce(&Job<'_>, &Rc<Space>) -> Result<T, PdfError>,
@@ -777,6 +720,13 @@ impl Mesh<'_> {
     /// Copies the next vertex, or patch, its colours grey, its flag read as `free` tells, as
     /// [`follows`] does; `false` at the end of the data; malformed where the renderer stops, past
     /// which nothing is written.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] where the data ends within it, for a flag the renderer refuses or
+    /// damaged data, [`ErrorCode::LimitExceeded`] past a limit or the work left,
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`], [`ErrorCode::Cancelled`],
+    /// [`ErrorCode::StaleHandle`].
     fn item(
         &self,
         (job, converter): (&Job<'_>, &mut Converter),
@@ -828,6 +778,13 @@ impl Mesh<'_> {
     /// What [`Self::ramp`] reads along the line through `first` and `other` along component
     /// `axis` depends on in `job`, digested: the default spaces and intent, its space, as named,
     /// what its colours there decode to and the span of [`Self::range`] (8.6.5.6, 8.7.4.5.5).
+    ///
+    /// # Errors
+    ///
+    /// Reading its resources, [`ErrorCode::Malformed`] for damaged ones,
+    /// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Unsupported`],
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`], [`ErrorCode::Cancelled`],
+    /// [`ErrorCode::StaleHandle`].
     fn keyed(
         &self,
         job: &Job<'_>,
@@ -863,6 +820,13 @@ impl Mesh<'_> {
     }
 
     /// [`Self::triangles`] of a type 5 mesh, its row held as the renderer holds it (8.7.4.5.6).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] where the data ends within a vertex or row or is damaged,
+    /// [`ErrorCode::LimitExceeded`] where a row does not fit or past the work left,
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`], [`ErrorCode::Cancelled`],
+    /// [`ErrorCode::StaleHandle`], and those of `each`.
     fn lattice(
         &self,
         job: &Job<'_>,
@@ -926,6 +890,11 @@ impl Mesh<'_> {
     /// [`Self::range`] meeting `greys`, the ramp's there, fitted as `packing` tells; none where,
     /// over the values `used`, neighbouring ramp points miss by more than twice [`TOLERANCE`], as
     /// each pixel takes the nearer (8.7.4.5.3, 8.7.4.5.5).
+    ///
+    /// # Errors
+    ///
+    /// As [`fitted`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`],
+    /// [`ErrorCode::StaleHandle`].
     fn line(
         &self,
         job: &Job<'_>,
@@ -952,6 +921,12 @@ impl Mesh<'_> {
 
     /// Whether each part of `patch` split `level` times meets in grey the colours mixed, as
     /// [`Self::misses`] tells.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::tone`]: [`ErrorCode::LimitExceeded`] past the work left, [`ErrorCode::Malformed`]
+    /// where conversion fails, [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`],
+    /// [`ErrorCode::StaleHandle`].
     fn meets_patch(
         &self,
         (job, converter): (&Job<'_>, &mut Converter),
@@ -972,6 +947,12 @@ impl Mesh<'_> {
 
     /// Whether each part of `corners` split `level` times meets in grey the colours mixed within
     /// `tolerance`, as [`Self::misses`] tells.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::tone`]: [`ErrorCode::LimitExceeded`] past the work left, [`ErrorCode::Malformed`]
+    /// where conversion fails, [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`],
+    /// [`ErrorCode::StaleHandle`].
     fn meets_triangle(
         &self,
         (job, converter): (&Job<'_>, &mut Converter),
@@ -992,6 +973,12 @@ impl Mesh<'_> {
 
     /// Whether at any of `points`, weights in quarters over `colours`, the grey of the colours mixed
     /// misses their greys mixed by more than `tolerance`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::tone`]: [`ErrorCode::LimitExceeded`] past the work left, [`ErrorCode::Malformed`]
+    /// where conversion fails, [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`],
+    /// [`ErrorCode::StaleHandle`].
     fn misses(
         &self,
         (job, converter): (&Job<'_>, &mut Converter),
@@ -1054,6 +1041,12 @@ impl Mesh<'_> {
     }
 
     /// Its data, decoded.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged stream, [`ErrorCode::Unsupported`] for an unknown
+    /// filter, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`],
+    /// [`ErrorCode::Io`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn open<'job>(&self, job: &Job<'job>) -> Result<Box<dyn Pull + 'job>, PdfError> {
         let objects = job.objects;
         let stored = as_stored(objects, &self.data)?;
@@ -1099,6 +1092,13 @@ impl Mesh<'_> {
     /// Gives `each` the patches of the data of `reading`, a type 6 or 7 mesh, as the renderer draws
     /// them, in its order, and their flags, to the end; malformed where it stops (8.7.4.5.7,
     /// 8.7.4.5.8).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] where the data ends within a patch, for a flag the renderer refuses
+    /// or damaged data, [`ErrorCode::LimitExceeded`] past the decoded limit or the work left,
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`], [`ErrorCode::Cancelled`],
+    /// [`ErrorCode::StaleHandle`], and those of `each`.
     fn patches(
         &self,
         reading: &mut Reading<'_>,
@@ -1167,6 +1167,11 @@ impl Mesh<'_> {
     /// The parts [`Self::cuts`] make of the triangle `corners`, of greys `tones`, each with the
     /// greys of those mixed at its corners, each cut taking work in `job` as a renderer's step of
     /// geometry; none past `room` of them.
+    ///
+    /// # Errors
+    ///
+    /// As [`Job::spend`]: [`ErrorCode::LimitExceeded`] past the work left,
+    /// [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn pieces(
         &self,
         job: &Job<'_>,
@@ -1240,6 +1245,13 @@ impl Mesh<'_> {
     }
 
     /// The next point of `reading`, in steps of [`PLACED`] of its coordinates; none past the end.
+    ///
+    /// # Errors
+    ///
+    /// As its data decodes: [`ErrorCode::Malformed`] for damaged data,
+    /// [`ErrorCode::LimitExceeded`] past the decoded limit or the work left,
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`], [`ErrorCode::Cancelled`],
+    /// [`ErrorCode::StaleHandle`].
     fn point(&self, reading: &mut Reading<'_>) -> Result<Option<[i128; 2]>, PdfError> {
         let mut place = [0_i128; 2];
         for slot in &mut place {
@@ -1264,6 +1276,13 @@ impl Mesh<'_> {
     /// `DeviceCMYK`, each component in `DeviceRGB`, and those of its patches' colours lie on a line,
     /// so that its grey bends along one place, the colours of the least and most of the sum that
     /// spreads most, and that sum; else none (10.4.2.2).
+    ///
+    /// # Errors
+    ///
+    /// Reading its resources, space and data, [`ErrorCode::Malformed`] for damaged ones, its data
+    /// only under strict, [`ErrorCode::Unsupported`] for an unknown filter,
+    /// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`],
+    /// [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn projected(&self, job: &Job<'_>) -> Result<Option<Projection>, PdfError> {
         let scope = self.resources.scope(job)?;
         let family = data::resolve(job, &self.family)?;
@@ -1352,6 +1371,12 @@ impl Mesh<'_> {
     /// in four `level` times, the parts by v and then u, so that each edge splits as its
     /// neighbour's does: of a Coons patch, Coons patches, whose inner points their edges imply as
     /// its own do (8.7.4.5.7, 8.7.4.5.8).
+    ///
+    /// # Errors
+    ///
+    /// Those of `out`, and as [`Self::tone`]: [`ErrorCode::LimitExceeded`] past the work left,
+    /// [`ErrorCode::Malformed`] where conversion fails, [`ErrorCode::BudgetExceeded`],
+    /// [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn put_patch(
         &self,
         (job, converter): (&Job<'_>, &mut Converter),
@@ -1406,6 +1431,12 @@ impl Mesh<'_> {
 
     /// Writes the triangle `corners`, of greys `tones`, apart from those before, split in four
     /// `level` times, so that each side splits as its neighbour's does (8.7.4.5.5).
+    ///
+    /// # Errors
+    ///
+    /// Those of `out`, and as [`Self::tone`]: [`ErrorCode::LimitExceeded`] past the work left,
+    /// [`ErrorCode::Malformed`] where conversion fails, [`ErrorCode::BudgetExceeded`],
+    /// [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn put_triangle(
         &self,
         (job, converter): (&Job<'_>, &mut Converter),
@@ -1450,6 +1481,12 @@ impl Mesh<'_> {
     /// `space`, at the renderer's ramp points over what that component decodes to as
     /// [`Self::span`] tells of [`Self::range`]; none where the line has no length there
     /// (8.7.4.5.3, 8.7.4.5.5).
+    ///
+    /// # Errors
+    ///
+    /// As [`Converter::rgb`]: [`ErrorCode::LimitExceeded`] past the work left,
+    /// [`ErrorCode::Malformed`] where conversion fails, [`ErrorCode::BudgetExceeded`],
+    /// [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn ramp(
         &self,
         job: &Job<'_>,
@@ -1484,6 +1521,12 @@ impl Mesh<'_> {
     }
 
     /// The next colour of `reading`, raw, held as [`MIXED`] tells; none past the end.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::point`]: [`ErrorCode::Malformed`] for damaged data, [`ErrorCode::LimitExceeded`]
+    /// past the decoded limit or the work left, [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`],
+    /// [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn raw(&self, reading: &mut Reading<'_>) -> Result<Option<[i64; VALUES]>, PdfError> {
         let mut colour = [0_i64; VALUES];
         for slot in colour.iter_mut().take(self.decode.len()) {
@@ -1503,6 +1546,12 @@ impl Mesh<'_> {
     /// Notes in `survey` the parts [`Self::cuts`] make of the triangle `corners`, whether the grey at
     /// a corner of one misses the greys of `corners` mixed there, and how often each must be split
     /// so that its greys mixed meet, as [`Self::misses`] tells.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::tone`] and [`Self::pieces`]: [`ErrorCode::LimitExceeded`] past the work left,
+    /// [`ErrorCode::Malformed`] where conversion fails, [`ErrorCode::BudgetExceeded`],
+    /// [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn sliced(
         &self,
         (job, converter): (&Job<'_>, &mut Converter),
@@ -1605,6 +1654,13 @@ impl Mesh<'_> {
 
     /// What its triangles or patches, in `space`, show in `job`, their greys converted within the
     /// work `checks` has left.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged stream, or damaged data under strict,
+    /// [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::LimitExceeded`] past a limit
+    /// or the job's work, [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`],
+    /// [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn surveyed(
         &self,
         job: &Job<'_>,
@@ -1695,6 +1751,12 @@ impl Mesh<'_> {
     }
 
     /// The grey of `colour`, raw as [`MIXED`] tells.
+    ///
+    /// # Errors
+    ///
+    /// None under [`Self::anchors`], else as [`Converter::rgb`]: [`ErrorCode::LimitExceeded`] past
+    /// the work left, [`ErrorCode::Malformed`] where conversion fails,
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn tone(
         &self,
         job: &Job<'_>,
@@ -1711,6 +1773,13 @@ impl Mesh<'_> {
 
     /// Gives `each` the triangles of the data of `reading`, a type 4 or 5 mesh, as the renderer
     /// draws them, in its order, to the end; malformed where it stops (8.7.4.5.5, 8.7.4.5.6).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] where the data ends within a triangle, for a flag the renderer
+    /// refuses or damaged data, [`ErrorCode::LimitExceeded`] past a limit or the work left,
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`], [`ErrorCode::Cancelled`],
+    /// [`ErrorCode::StaleHandle`], and those of `each`.
     fn triangles(
         &self,
         job: &Job<'_>,
@@ -1769,6 +1838,13 @@ impl Mesh<'_> {
     }
 
     /// Writes it to `out`, its colours in `space` grey, in `job`.
+    ///
+    /// # Errors
+    ///
+    /// Those of `out`, [`ErrorCode::Malformed`] for a damaged stream, or under strict damaged data
+    /// or a lattice's last row cut short, [`ErrorCode::Unsupported`] for an unknown filter,
+    /// [`ErrorCode::LimitExceeded`] past a limit or the work left, [`ErrorCode::BudgetExceeded`],
+    /// [`ErrorCode::Io`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn written(
         &self,
         job: &Job<'_>,
@@ -1871,6 +1947,90 @@ impl Mesh<'_> {
     }
 }
 
+impl Make for Mesh<'_> {
+    fn write(&self, out: &mut dyn FnMut(&[u8]) -> Result<(), PdfError>) -> Result<(), PdfError> {
+        self.drawn(|job, space| self.written(job, space, out))
+    }
+}
+
+/// Where written data goes.
+type Out<'out> = &'out mut dyn FnMut(&[u8]) -> Result<(), PdfError>;
+
+/// A corner of a part of a triangle [`Mesh::cuts`] make, and there the grey of its corners' greys
+/// mixed.
+type Point = (Corner, i64);
+
+/// Two colours read, raw, the least and most of the sums of the components a pair names, as
+/// [`Mesh::summed`] tells.
+type Projection = ([[i64; VALUES]; 2], [usize; 2]);
+
+/// What a mesh's dictionary says of its data.
+struct Read {
+    /// Its background, grey.
+    behind: Option<Object>,
+    /// What each colour component decodes to.
+    decode: Vec<[Fixed; 2]>,
+    /// As [`Mesh::device`].
+    device: bool,
+    /// What its coordinates decode to, across and down.
+    extent: [[Fixed; 2]; 2],
+    /// Its colour space.
+    family: Object,
+    /// Its `Indexed` space grey; none for another.
+    indexed: Option<Object>,
+    /// The layout.
+    layout: Layout,
+    /// What its coordinates and colours decode to, the source's own numbers.
+    places: Vec<Object>,
+}
+
+/// Why a survey checks no more.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Stop {
+    /// Split as far as they may be, a part misses by more than twice [`STEP`].
+    Astray,
+    /// Split as far as they may be, a part misses still, by twice [`STEP`] at most.
+    Close,
+    /// Past the save's work to convert.
+    Past,
+}
+
+/// What a mesh's triangles or patches show.
+#[derive(Default)]
+struct Survey {
+    /// How many colours its data holds.
+    colours: u64,
+    /// How many there are.
+    count: u64,
+    /// The fewest times each must be split so that in no part the greys mixed miss the grey of the
+    /// colours mixed, as far as they may be.
+    depth: u32,
+    /// The first colour.
+    first: Option<[i64; VALUES]>,
+    /// Whether a patch may fold over itself, so that split its parts may paint out of order.
+    folded: bool,
+    /// The least of each component of the colours.
+    least: [i64; VALUES],
+    /// Whether in one the greys mixed miss the grey of the colours mixed.
+    missed: bool,
+    /// The most of each.
+    most: [i64; VALUES],
+    /// Whether a colour is off the line through the first and the next other.
+    off: bool,
+    /// The first colour other than the first, and its component that moves most from it.
+    other: Option<([i64; VALUES], usize)>,
+    /// The most of each coordinate of the patches' points, in steps of [`PLACED`].
+    over: [i128; 2],
+    /// The parts a split makes of each, as a power of two.
+    per: u32,
+    /// Each flag a patch shares an edge by, as a bit (8.7.4.5.7).
+    shared: u8,
+    /// Why it checks no more; none while it checks.
+    stop: Option<Stop>,
+    /// The least of each.
+    under: [i128; 2],
+}
+
 impl Survey {
     /// Whether a part of `points` is checked: none once one misses split as far as they may be;
     /// where they may not be split, only while the colours lie on a line, for it.
@@ -1952,11 +2112,113 @@ impl Survey {
     }
 }
 
+/// How a mesh's colours are written grey.
+#[derive(Clone, Copy)]
+enum Way {
+    /// Each its grey.
+    Each,
+    /// Each its place along the line all lie on, its component at this place over the values it
+    /// takes, in [`Mesh::bits`]; a grey function goes along it.
+    Line(usize),
+    /// Its triangles or patches each split this many times.
+    Split(u32),
+}
+
+/// What lies `step` of `steps` along from the first of `ends` to the last.
+fn along(ends: [Fixed; 2], step: i64, steps: i64) -> Fixed {
+    let [from, to] = ends.map(|end| i128::from(end.bits()));
+    let moved = quotient(
+        to.saturating_sub(from).saturating_mul(i128::from(step)),
+        i128::from(steps),
+    );
+    Fixed::from_bits(saturated(from.saturating_add(moved.unwrap_or_default())))
+}
+
+/// The point at `across` and `down` of `net`.
+fn at(net: &[[[i128; 2]; 4]; 4], across: usize, down: usize) -> [i128; 2] {
+    net.get(across)
+        .and_then(|line| line.get(down))
+        .copied()
+        .unwrap_or_default()
+}
+
+/// The steps, apart from the ends, where the line through `greys`, evenly spaced, bends, as few as
+/// found going along, so that each lies within `tolerance` of it.
+fn bends(greys: &[u16], tolerance: i128) -> Vec<i64> {
+    let mut made = Vec::new();
+    let value = |at: usize| i128::from(greys.get(at).copied().unwrap_or_default());
+    let (mut start, mut end) = (0_usize, 1_usize);
+    // The least and most slopes the points between allow, as rises over runs.
+    let (mut least, mut most): (Option<[i128; 2]>, Option<[i128; 2]>) = (None, None);
+    while end < greys.len() {
+        let run = i128::try_from(end.saturating_sub(start)).unwrap_or(i128::MAX);
+        let rise = value(end).saturating_sub(value(start));
+        let above =
+            least.is_none_or(|[low, steps]| rise.saturating_mul(steps) >= low.saturating_mul(run));
+        let below =
+            most.is_none_or(|[high, steps]| rise.saturating_mul(steps) <= high.saturating_mul(run));
+        if above && below {
+            let (low, high) = (
+                rise.saturating_sub(tolerance),
+                rise.saturating_add(tolerance),
+            );
+            least = Some(least.map_or([low, run], |[found, steps]| {
+                if low.saturating_mul(steps) > found.saturating_mul(run) {
+                    [low, run]
+                } else {
+                    [found, steps]
+                }
+            }));
+            most = Some(most.map_or([high, run], |[found, steps]| {
+                if high.saturating_mul(steps) < found.saturating_mul(run) {
+                    [high, run]
+                } else {
+                    [found, steps]
+                }
+            }));
+            end = end.saturating_add(1);
+        } else {
+            start = end.saturating_sub(1);
+            made.push(i64::try_from(start).unwrap_or(i64::MAX));
+            (least, most) = (None, None);
+        }
+    }
+    made
+}
+
+/// The spans of the `Decode` of coordinates of `bits` to add below and above it, across and down,
+/// so that the points `survey` found lie within it (8.7.4.5.5).
+fn beyond(survey: &Survey, bits: u32) -> [[i128; 2]; 2] {
+    let span = i128::from(top(bits)).saturating_mul(PLACED);
+    let spans = |past: i128| {
+        past.saturating_add(span.saturating_sub(1))
+            .checked_div(span)
+            .unwrap_or_default()
+            .max(0)
+    };
+    from_fn(|axis| {
+        let low = survey.under.get(axis).copied().unwrap_or_default();
+        let high = survey.over.get(axis).copied().unwrap_or_default();
+        [
+            spans(low.saturating_neg()),
+            spans(high.saturating_sub(span)),
+        ]
+    })
+}
+
 /// The mesh `entries` and `data` of `run`, drawn with `resources` and `intent`, its colours in
-/// its vertices grey, of 8 bits at least, or as [`Way`] tells, deflated where smaller from PDF 1.2,
-/// or of an `Indexed` space, its table (7.4.4); none for one grey already or that cannot be read,
-/// but in `DeviceGray` in the `DefaultGray` that stands for it there, which grey resources no
-/// longer hold (8.6.5.6).
+/// its vertices grey.
+///
+/// Of 8 bits at least, or as [`Way`] tells, deflated where smaller from PDF 1.2, or of an `Indexed`
+/// space, its table (7.4.4); none for one grey already or that cannot be read, but in `DeviceGray`
+/// in the `DefaultGray` that stands for it there, which grey resources no longer hold (8.6.5.6).
+///
+/// # Errors
+///
+/// As [`greyed`]: [`ErrorCode::Malformed`] for a damaged object, or damaged data under strict,
+/// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Unsupported`],
+/// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`], [`ErrorCode::Cancelled`],
+/// [`ErrorCode::StaleHandle`].
 pub(super) fn change<'run>(
     run: &Rewrite<'run>,
     (overlay, ramps, checks): (&Arc<Overlay>, &Checked, [&Checks; 2]),
@@ -1987,225 +2249,51 @@ pub(super) fn change<'run>(
         .map(|found| (found, Body::Kept(data.clone()))))
 }
 
-/// [`settled`] of `made`, written by `run`; past the work `checks` has left to convert, settled as
-/// the greys [`Mesh::anchors`] tell, which it then writes only where converting its own colours
-/// takes, or at the grid's work for each would take, more than the work `tries` has left, or a
-/// job's; none where it cannot be read.
-fn chosen(
-    run: &Rewrite<'_>,
-    made: &mut Mesh<'_>,
-    (ramps, [checks, tries]): (&Checked, [&Checks; 2]),
-) -> Result<Option<(Option<Object>, u64)>, PdfError> {
-    let Some(initial) = surveyed(run, made, checks)? else {
-        return Ok(None);
-    };
-    if initial.stop != Some(Stop::Past) {
-        return settled(run, made, initial, (ramps, checks));
+/// The greatest common divisor of `one` and `other`; the other where one is 0.
+fn common(one: u64, other: u64) -> u64 {
+    let (mut high, mut low) = (one, other);
+    while low != 0 {
+        (high, low) = (low, high.checked_rem(low).unwrap_or(0));
     }
-    let gridded = made.drawn(|job, space| granted(job, || made.anchored(job, space, &initial)));
-    let Some(grid) = readable(gridded)? else {
-        return Ok(None);
-    };
-    made.anchors = Some(grid);
-    let Some(again) = surveyed(run, made, checks)? else {
-        return Ok(None);
-    };
-    let colours = again.colours;
-    let settles = settled(run, made, again, (ramps, checks))?;
-    let Some((None, _length)) = settles else {
-        return Ok(settles);
-    };
-    let anchors = made.anchors.take();
-    // Its colours, each at the work the grid's took.
-    let cost = anchors.as_ref().map_or(0, |held| {
-        let points = u64::try_from(held.tones.len()).unwrap_or(u64::MAX);
-        let all = u128::from(held.work).saturating_mul(u128::from(colours));
-        u64::try_from(all.checked_div(u128::from(points)).unwrap_or(0)).unwrap_or(u64::MAX)
-    });
-    let fits = if tries.holds(cost) {
-        readable(made.drawn(|job, space| made.convertible(job, space, tries)))?.flatten()
-    } else {
-        None
-    };
-    let own = if fits.is_some() {
-        match packed(run, made) {
-            Err(error) if error.code() == ErrorCode::LimitExceeded => None,
-            other => Some(other?),
-        }
-    } else {
-        None
-    };
-    let length = if let Some(length) = own {
-        length
-    } else {
-        made.anchors = anchors;
-        packed(run, made)?
-    };
-    Ok(length.map(|bytes| (None, bytes)))
+    high
 }
 
-/// Chooses how `made`, written by `run`, writes its colours, of `initial`, as [`Way`] tells,
-/// deflated where smaller from PDF 1.2: where greys mixed miss, or the ramp along the line the
-/// colours lie on is not [`straight`], the smaller as written of that line, with its grey
-/// function, and, where they miss, a split that holds, else either, else, as past the work of a
-/// job, each its grey; that function and the length; none where it cannot be read (7.4.4).
-fn settled(
-    run: &Rewrite<'_>,
-    made: &mut Mesh<'_>,
-    initial: Survey,
-    (ramps, checks): (&Checked, &Checks),
-) -> Result<Option<(Option<Object>, u64)>, PdfError> {
-    let survey = refined(run, made, initial, checks)?;
-    let packing = Packing::of(run);
-    // Its function, way, length, whether deflated, range and length with the function.
-    let mut lined: Option<Lined> = None;
-    if let Some((first, next)) = survey.line() {
-        let axis = made.axis(&first, &next);
-        let used = survey.range(axis);
-        let whole = [0, top(made.layout.component)];
-        let line = (first, next, axis);
-        // Where greys mixed meet at the checks, per vertex while the ramp over the values used
-        // lies straight, as between them a render converts each pixel.
-        made.range = used;
-        let mut held = None;
-        let bends = survey.missed || !made.affine(line) && bent(made, &line, (&mut held, ramps))?;
-        // Over its whole `Decode` or the values used, the smaller as written.
-        for range in [Some(whole), (used != whole).then_some(used)]
-            .into_iter()
-            .flatten()
-            .filter(|_range| bends)
-        {
-            made.range = range;
-            let mut greys = if range == used { held.take() } else { None };
-            if greys.is_none() {
-                greys = ramped(made, &line)?;
-            }
-            let Some(read) = greys else {
-                continue;
-            };
-            let fit = match made.drawn(|job, _space| made.line(job, (&read, axis), (packing, used)))
-            {
-                Err(error) if error.code() == ErrorCode::LimitExceeded => None,
-                other => readable(other)?.flatten(),
-            };
-            if let Some(function) = fit {
-                made.way = Way::Line(axis);
-                if let Some(length) = packed(run, made)? {
-                    let total = length.saturating_add(written(&function, packing));
-                    if lined.as_ref().is_none_or(|found| total < found.5) {
-                        let laid = [range, made.bits];
-                        lined = Some((function, made.way, length, made.flate, laid, total));
-                    }
-                }
-            }
-        }
-    }
-    // One whose colours [`Mesh::projection`] moves stays whole, as split its parts may paint out
-    // of order (8.7.4.5.7).
-    if made.projection.is_none() && survey.missed && (lined.is_none() || survey.stop.is_none()) {
-        made.beyond = beyond(&survey, made.layout.coordinate);
-        let least = if lined.is_some() { survey.depth } else { 0 };
-        let limit = run.objects.decoded_limit();
-        if made.stretched().is_some()
-            && let Some(length) = split(run, made, (least, survey.depth, survey.count), limit)?
-            && lined.as_ref().is_none_or(|found| length < found.5)
-        {
-            return Ok(Some((None, length)));
-        }
-        made.beyond = [[0; 2]; 2];
-    }
-    if let Some((function, way, length, flate, [range, bits], _)) = lined {
-        (made.way, made.flate, made.range, made.bits) = (way, flate, range, bits);
-        return Ok(Some((Some(function), length)));
-    }
-    made.way = Way::Each;
-    Ok(packed(run, made)?.map(|length| (None, length)))
+/// The fewest of `widths`, `bits` at most, in which values of `divisor` over `span`, as
+/// [`rescaled`] writes them, are exact; else `bits`.
+fn fewest((divisor, span): (u64, u32), (widths, bits): (&[u32], u32)) -> u32 {
+    let whole = u64::from(span);
+    let steps = whole
+        .checked_div(common(divisor, whole))
+        .unwrap_or(1)
+        .max(1);
+    widths
+        .iter()
+        .copied()
+        .find(|&width| width <= bits && u64::from(top(width)).checked_rem(steps) == Some(0))
+        .unwrap_or(bits)
 }
 
-/// `survey` of `made`, or where they hold better so, as then [`Mesh::cuts`] or [`Mesh::halving`]
-/// tell, the survey of its triangles cut where their greys bend, or of its patches split in halves
-/// only, along u or else v, where none shares an edge along one as one along the other, or of one
-/// that may fold, its colours as [`Mesh::projection`] moves them, within the work `checks` has
-/// left (8.7.4.5.5, 8.7.4.5.7).
-fn refined(
-    run: &Rewrite<'_>,
-    made: &mut Mesh<'_>,
-    survey: Survey,
-    checks: &Checks,
-) -> Result<Survey, PdfError> {
-    let again = |mesh: &Mesh<'_>| {
-        let found = surveyed(run, mesh, checks)?;
-        Ok(found.filter(|got| got.missed && got.stop.is_none()))
-    };
-    if !survey.off {
-        return Ok(survey);
-    }
-    if made.layout.kind < 6 {
-        // Cut where a split misses by more than two steps, or where at its checks it misses
-        // nowhere, as bends may lie between them.
-        if survey.missed && survey.stop != Some(Stop::Astray) {
-            return Ok(survey);
-        }
-        made.cuts = match made.drawn(|job, space| made.cut(job, space, (&survey, checks))) {
-            Err(error) if error.code() == ErrorCode::LimitExceeded => Vec::new(),
-            other => readable(other)?.unwrap_or_default(),
-        };
-        if !made.cuts.is_empty()
-            && let Some(found) = again(made)?
-        {
-            return Ok(found);
-        }
-        made.cuts.clear();
-    } else if survey.missed {
-        if survey.folded {
-            // One that may fold, of a grey one place along a line carries, stays whole; else it
-            // splits in quarters.
-            made.projection = match made.drawn(|job, _space| made.projected(job)) {
-                Err(error) if error.code() == ErrorCode::LimitExceeded => None,
-                other => readable(other)?.flatten(),
-            };
-            if made.projection.is_some() {
-                let found = match made.drawn(|job, space| made.surveyed(job, space, checks)) {
-                    Err(error) if error.code() == ErrorCode::LimitExceeded => None,
-                    other => readable(strictly(run.objects, other)?)?,
-                };
-                if let Some(lined) = found.filter(|on| !on.off && on.stop != Some(Stop::Past)) {
-                    return Ok(lined);
-                }
-            }
-            made.projection = None;
-        } else if survey.shared & 0b1010 == 0 {
-            // None shares an edge along u of the one before as one along v, nor the reverse.
-            for axis in 0..2 {
-                made.halving = Some(axis);
-                if let Some(found) = again(made)? {
-                    return Ok(found);
-                }
-            }
-            made.halving = None;
-        } else {
-            // Its patches split in quarters, as each edge splits as its neighbour's does.
-        }
-    } else {
-        // Its greys mixed meet.
-    }
-    Ok(survey)
-}
-
-/// What [`Mesh::surveyed`] tells of `made` within the work `checks` has left; the default past a
-/// job's work; none where it cannot be read.
-fn surveyed(
-    run: &Rewrite<'_>,
-    made: &Mesh<'_>,
-    checks: &Checks,
-) -> Result<Option<Survey>, PdfError> {
-    match made.drawn(|job, space| made.surveyed(job, space, checks)) {
-        Err(error) if error.code() == ErrorCode::LimitExceeded => Ok(Some(Survey::default())),
-        other => readable(strictly(run.objects, other)?),
+/// Of a type `kind` mesh, after an item of `flag` that follows those `free` tells, how many next
+/// take any flag; `free` none before the first the renderer reads; none where it stops (8.7.4.5.5,
+/// 8.7.4.5.7).
+const fn follows(kind: i64, flag: u32, free: Option<u8>) -> Option<u8> {
+    match (free, flag) {
+        (Some(left @ 1..), _) => Some(left.saturating_sub(1)),
+        (_, 0) => Some(if kind == 4 { 2 } else { 0 }),
+        (Some(_), 1 | 2) => Some(0),
+        (Some(_), 3) if kind > 4 => Some(0),
+        _ => None,
     }
 }
 
 /// [`change`], but none for a mesh that stays in colour.
+///
+/// # Errors
+///
+/// As [`read`] and [`chosen`]: [`ErrorCode::Malformed`] for a damaged object, or damaged data under
+/// strict, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Unsupported`],
+/// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`], [`ErrorCode::Cancelled`],
+/// [`ErrorCode::StaleHandle`].
 fn greyed<'run>(
     run: &Rewrite<'run>,
     (overlay, ramps, checks): (&Arc<Overlay>, &Checked, [&Checks; 2]),
@@ -2316,18 +2404,96 @@ fn greyed<'run>(
     Ok(Some((changed, Body::Made(length, Box::new(made)))))
 }
 
-/// Whether the mesh dictionary `owner`, drawn with `resources` and `intent`, stays as it is.
-pub(super) fn stays(
-    job: &Job<'_>,
-    drawing: (&mut Spaces, &Resources, Intent),
-    owner: &Object,
-) -> Result<bool, PdfError> {
-    Ok(read(job, drawing, owner)?.is_none())
+/// The length of `made` as `run` writes it, as [`packed`] tells.
+///
+/// # Errors
+///
+/// Writing it, [`ErrorCode::Malformed`] for damaged data under strict, [`ErrorCode::LimitExceeded`]
+/// past a limit, [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`], [`ErrorCode::Cancelled`],
+/// [`ErrorCode::StaleHandle`].
+fn measured(run: &Rewrite<'_>, made: &mut Mesh<'_>) -> Result<Option<u64>, PdfError> {
+    made.flate = since(run.version, 2);
+    let Some(length) = readable(strictly(run.objects, measure(&*made))?)? else {
+        return Ok(None);
+    };
+    let plain = made.plain.get();
+    made.flate = made.flate && smaller(plain, length);
+    Ok(Some(if made.flate { length } else { plain }))
 }
 
-/// What the mesh dictionary `owner`, drawn with `resources` and `intent`, says of its data; none
-/// where it cannot be read, paints nothing or the renderer refuses it, and so stays (8.6.6.4,
+/// Weights of 1 at `at`, else 0.
+fn ones(at: [usize; 2]) -> [Fixed; VALUES] {
+    let mut made = [Fixed::default(); VALUES];
+    for index in at {
+        if let Some(slot) = made.get_mut(index) {
+            *slot = Fixed::from_i64(1);
+        }
+    }
+    made
+}
+
+/// The length of `made` as `run` writes it, its colours greyed once.
+///
+/// Deflated where smaller from PDF 1.2, as it then is, its coordinates and places along a line
+/// copied in the fewest bits that hold them exactly; none where it cannot be read (7.4.4,
+/// 8.7.4.5.5).
+///
+/// # Errors
+///
+/// As [`measured`]: [`ErrorCode::Malformed`] for damaged data under strict,
+/// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`],
+/// [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
+fn packed(run: &Rewrite<'_>, made: &mut Mesh<'_>) -> Result<Option<u64>, PdfError> {
+    made.bits = [made.layout.coordinate, made.along()];
+    let found = measured(run, made)?;
+    let [coordinates, places] = made.grid.get();
+    let [low, high] = made.range;
+    let [coordinate, along] = made.bits;
+    let bits = [
+        fewest(
+            (coordinates, top(made.layout.coordinate)),
+            (&[1, 2, 4, 8, 12, 16, 24, 32], coordinate),
+        ),
+        fewest(
+            (places, high.saturating_sub(low)),
+            (&[1, 2, 4, 8, 12, 16], along),
+        ),
+    ];
+    if found.is_none() || matches!(made.way, Way::Split(_)) || bits == made.bits {
+        return Ok(found);
+    }
+    made.bits = bits;
+    measured(run, made)
+}
+
+/// The greys [`Mesh::ramp`] reads of `made` along `line`; none where it reads none or runs out
+/// of a job's work.
+///
+/// # Errors
+///
+/// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`], [`ErrorCode::Cancelled`],
+/// [`ErrorCode::StaleHandle`], as [`Mesh::drawn`] and [`Mesh::ramp`] give them.
+fn ramped(
+    made: &Mesh<'_>,
+    line: &([i64; VALUES], [i64; VALUES], usize),
+) -> Result<Option<Vec<u16>>, PdfError> {
+    match made.drawn(|job, space| made.ramp(job, space, *line)) {
+        Err(error) if error.code() == ErrorCode::LimitExceeded => Ok(None),
+        other => Ok(readable(other)?.flatten()),
+    }
+}
+
+/// What the mesh dictionary `owner`, drawn with `resources` and `intent`, says of its data.
+///
+/// None where it cannot be read, paints nothing or the renderer refuses it, and so stays (8.6.6.4,
 /// 8.7.4.3, 8.7.4.5.5 to 8.7.4.5.8).
+///
+/// # Errors
+///
+/// Reading `owner` and its resources, [`ErrorCode::Malformed`] for a damaged object,
+/// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Unsupported`],
+/// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`], [`ErrorCode::Cancelled`],
+/// [`ErrorCode::StaleHandle`].
 fn read(
     job: &Job<'_>,
     (spaces, resources, intent): (&mut Spaces, &Resources, Intent),
@@ -2406,290 +2572,15 @@ fn read(
     }))
 }
 
-/// The point at `across` and `down` of `net`.
-fn at(net: &[[[i128; 2]; 4]; 4], across: usize, down: usize) -> [i128; 2] {
-    net.get(across)
-        .and_then(|line| line.get(down))
-        .copied()
-        .unwrap_or_default()
-}
-
-/// The spans of the `Decode` of coordinates of `bits` to add below and above it, across and down,
-/// so that the points `survey` found lie within it (8.7.4.5.5).
-fn beyond(survey: &Survey, bits: u32) -> [[i128; 2]; 2] {
-    let span = i128::from(top(bits)).saturating_mul(PLACED);
-    let spans = |past: i128| {
-        past.saturating_add(span.saturating_sub(1))
-            .checked_div(span)
-            .unwrap_or_default()
-            .max(0)
-    };
-    from_fn(|axis| {
-        let low = survey.under.get(axis).copied().unwrap_or_default();
-        let high = survey.over.get(axis).copied().unwrap_or_default();
-        [
-            spans(low.saturating_neg()),
-            spans(high.saturating_sub(span)),
-        ]
-    })
-}
-
-/// Of a type `kind` mesh, after an item of `flag` that follows those `free` tells, how many next
-/// take any flag; `free` none before the first the renderer reads; none where it stops (8.7.4.5.5,
-/// 8.7.4.5.7).
-const fn follows(kind: i64, flag: u32, free: Option<u8>) -> Option<u8> {
-    match (free, flag) {
-        (Some(left @ 1..), _) => Some(left.saturating_sub(1)),
-        (_, 0) => Some(if kind == 4 { 2 } else { 0 }),
-        (Some(_), 1 | 2) => Some(0),
-        (Some(_), 3) if kind > 4 => Some(0),
-        _ => None,
-    }
-}
-
-/// Whether the patch of `net` may fold over itself: the coefficients of its Jacobian, the cross
-/// product of its derivatives along u and v, as a Bernstein polynomial of degree 5 in each, scaled,
-/// take both signs (8.7.4.5.7).
-fn folds(net: &[[[i128; 2]; 4]; 4]) -> bool {
-    const SQUARE: [i128; 3] = [1, 2, 1];
-    const CUBE: [i128; 4] = [1, 3, 3, 1];
-    let step = |[one_across, one_down]: [i128; 2], [two_across, two_down]: [i128; 2]| {
-        [
-            two_across.saturating_sub(one_across),
-            two_down.saturating_sub(one_down),
-        ]
-    };
-    let mut signs = [false; 2];
-    for across in 0..6_usize {
-        for down in 0..6_usize {
-            let mut total = 0_i128;
-            for (wide, &wide_weight) in SQUARE.iter().enumerate() {
-                for (tall, &tall_weight) in CUBE.iter().enumerate() {
-                    let (Some(other_wide), Some(other_tall)) =
-                        (across.checked_sub(wide), down.checked_sub(tall))
-                    else {
-                        continue;
-                    };
-                    let (Some(&other_wide_weight), Some(&other_tall_weight)) =
-                        (CUBE.get(other_wide), SQUARE.get(other_tall))
-                    else {
-                        continue;
-                    };
-                    let [u_across, u_down] =
-                        step(at(net, wide, tall), at(net, wide.saturating_add(1), tall));
-                    let [v_across, v_down] = step(
-                        at(net, other_wide, other_tall),
-                        at(net, other_wide, other_tall.saturating_add(1)),
-                    );
-                    let cross = u_across
-                        .saturating_mul(v_down)
-                        .saturating_sub(u_down.saturating_mul(v_across));
-                    let weight = wide_weight
-                        .saturating_mul(tall_weight)
-                        .saturating_mul(other_wide_weight)
-                        .saturating_mul(other_tall_weight);
-                    total = total.saturating_add(cross.saturating_mul(weight));
-                }
-            }
-            if let Some(slot) = signs
-                .get_mut(usize::from(total > 0))
-                .filter(|_slot| total != 0)
-            {
-                *slot = true;
-            }
-        }
-    }
-    signs == [true; 2]
-}
-
-/// The four triangles the middles of the sides of `corners` split it into, the middle one last
-/// (8.7.4.5.5).
-fn fourths(corners: &[Corner; 3]) -> [[Corner; 3]; 4] {
-    let [one, two, three] = *corners;
-    let (near, far, back) = (
-        middle(&one, &two),
-        middle(&two, &three),
-        middle(&three, &one),
-    );
-    [
-        [one, near, back],
-        [near, two, far],
-        [back, far, three],
-        [near, far, back],
-    ]
-}
-
-/// The halves of the cubic of `points`, split at its middle (8.7.4.5.7).
-fn halves(points: [[i128; 2]; 4]) -> [[[i128; 2]; 4]; 2] {
-    let half = |one: [i128; 2], other: [i128; 2]| {
-        let ([first, second], [third, fourth]) = (one, other);
-        [
-            first.saturating_add(third) >> 1_u32,
-            second.saturating_add(fourth) >> 1_u32,
-        ]
-    };
-    let [start, near, far, end] = points;
-    let (one, two, three) = (half(start, near), half(near, far), half(far, end));
-    let (four, five) = (half(one, two), half(two, three));
-    let six = half(four, five);
-    [[start, one, four, six], [six, five, three, end]]
-}
-
-/// The colour halfway from `one` to `other`.
-fn mean(one: &[i64; VALUES], other: &[i64; VALUES]) -> [i64; VALUES] {
-    let mut made = [0_i64; VALUES];
-    for ((slot, &from), &to) in made.iter_mut().zip(one).zip(other) {
-        *slot = from.saturating_add(to) >> 1_u32;
-    }
-    made
-}
-
-/// The middle of the side from `one` to `other`: where, and the colours mixed (8.7.4.5.5).
-fn middle(one: &Corner, other: &Corner) -> Corner {
-    let mut place = [0_i128; 2];
-    for ((slot, &from), &to) in place.iter_mut().zip(&one.place).zip(&other.place) {
-        *slot = from.saturating_add(to) >> 1_u32;
-    }
-    Corner {
-        colour: mean(&one.colour, &other.colour),
-        place,
-    }
-}
-
-/// The corner held as `values`: its point, then its colour.
-fn unkept(values: &[i64]) -> Corner {
-    let mut made = Corner::default();
-    for (slot, &value) in made.place.iter_mut().zip(values) {
-        *slot = i128::from(value);
-    }
-    for (slot, &value) in made
-        .colour
-        .iter_mut()
-        .zip(values.get(2..).unwrap_or_default())
-    {
-        *slot = value;
-    }
-    made
-}
-
-/// `patch` split at u and v one half, by v and then u (8.7.4.5.8).
-fn quarters(patch: &Patch) -> [Patch; 4] {
-    // Each line along u halved, then each half's along v.
-    let mut sides = [[[[0_i128; 2]; 4]; 4]; 2];
-    for down in 0..4 {
-        let line = from_fn(|across| at(&patch.net, across, down));
-        for (side, half) in sides.iter_mut().zip(halves(line)) {
-            for (column, point) in side.iter_mut().zip(half) {
-                if let Some(slot) = column.get_mut(down) {
-                    *slot = point;
-                }
-            }
-        }
-    }
-    let mut nets = [[[[0_i128; 2]; 4]; 4]; 4];
-    for (left, side) in (0_usize..).zip(&sides) {
-        for (across, &column) in side.iter().enumerate() {
-            for (low, half) in (0_usize..).zip(halves(column)) {
-                let place = low.saturating_mul(2).saturating_add(left);
-                if let Some(slot) = nets.get_mut(place).and_then(|net| net.get_mut(across)) {
-                    *slot = half;
-                }
-            }
-        }
-    }
-    let [first, second, third, fourth] = patch.colours;
-    let (before, above, after, below) = (
-        mean(&first, &second),
-        mean(&second, &third),
-        mean(&third, &fourth),
-        mean(&fourth, &first),
-    );
-    let centre = mean(&mean(&first, &third), &mean(&second, &fourth));
-    let colours = [
-        [first, before, centre, below],
-        [below, centre, after, fourth],
-        [before, second, above, centre],
-        [centre, above, third, after],
-    ];
-    let [one, two, three, four] = nets;
-    let [five, six, seven, eight] = colours;
-    [
-        Patch {
-            colours: five,
-            net: one,
-        },
-        Patch {
-            colours: six,
-            net: two,
-        },
-        Patch {
-            colours: seven,
-            net: three,
-        },
-        Patch {
-            colours: eight,
-            net: four,
-        },
-    ]
-}
-
-/// Of the mesh dictionary `entries`, those its data turned grey keeps: not those of its colours,
-/// coordinates or filters, nor its null `Function`, nor, where it is `parted`, of its layout.
-fn uncoloured(entries: &Dictionary, parted: bool) -> Dictionary {
-    entries
-        .iter()
-        .filter(|pair| {
-            let key = pair.0.as_slice();
-            let laid = matches!(key, b"BitsPerFlag" | b"ShadingType" | b"VerticesPerRow");
-            let dropped = matches!(
-                key,
-                b"Background"
-                    | b"BitsPerComponent"
-                    | b"BitsPerCoordinate"
-                    | b"ColorSpace"
-                    | b"DL"
-                    | b"Decode"
-                    | b"DecodeParms"
-                    | b"Filter"
-                    | b"Function"
-            );
-            !(dropped || (parted && laid))
-        })
-        .cloned()
-        .collect()
-}
-
-/// Puts in `points`, a Coons patch's in the stream's order, the four inner ones its edges imply,
-/// as the renderer does (8.7.4.5.7).
-fn raise(points: &mut [[i128; 2]; 16]) {
-    let edge = *points;
-    for (corner, slot) in (0..12_usize).step_by(3).zip(points.iter_mut().skip(12)) {
-        let on = |offset: usize| {
-            corner
-                .saturating_add(offset)
-                .checked_rem(12)
-                .and_then(|index| edge.get(index))
-                .copied()
-                .unwrap_or_default()
-        };
-        let terms = [
-            (-4_i128, on(0)),
-            (6, on(1)),
-            (6, on(11)),
-            (-2, on(3)),
-            (-2, on(9)),
-            (3, on(4)),
-            (3, on(8)),
-            (-1, on(6)),
-        ];
-        let mut sums = [0_i128; 2];
-        for (weight, point) in terms {
-            for (sum, value) in sums.iter_mut().zip(point) {
-                *sum = sum.saturating_add(weight.saturating_mul(value));
-            }
-        }
-        *slot = sums.map(|sum| quotient(sum, 9).unwrap_or_default());
-    }
+/// `value` over `span` in `bits`, rounded.
+fn rescaled(value: u32, span: u32, bits: u32) -> u32 {
+    let moved = u64::from(value).saturating_mul(u64::from(top(bits)));
+    let found = moved
+        .saturating_add(u64::from(span >> 1_u32))
+        .checked_div(u64::from(span))
+        .unwrap_or(0);
+    let most = top(bits);
+    u32::try_from(found).unwrap_or(most).min(most)
 }
 
 /// `tone`, a 16-bit grey, in `wide` bits, rounded.
@@ -2704,74 +2595,30 @@ fn scaled(tone: i64, wide: u32) -> u32 {
     u32::try_from(found).unwrap_or(most)
 }
 
-/// Splits each of the `count` parts of `made`, its triangles cut as [`Mesh::cuts`] tell, `depth`
-/// times, or fewer, down to `least`, the most within [`POINTS`] whose data, plain, is within the
-/// work of a job and `limit`: its length as `run` writes it, as [`measured`] tells; none, it
-/// unsplit, where none is.
-fn split(
-    run: &Rewrite<'_>,
-    made: &mut Mesh<'_>,
-    (least, depth, count): (u32, u32, u64),
-    limit: u64,
-) -> Result<Option<u64>, PdfError> {
-    // Cut, it may be written unsplit.
-    let fewest = u32::from(made.cuts.is_empty());
-    for times in (least.max(fewest)..=depth).rev() {
-        if !within(count, made.points(), (times, made.per())) {
-            continue;
-        }
-        made.way = Way::Split(times);
-        made.flate = since(run.version, 2);
-        let measured = strictly(made.objects, measure(&*made))?;
-        let plain = made.plain.get();
-        if let Some(length) = kept(measured)?.filter(|_length| plain <= limit) {
-            made.bits = [made.layout.coordinate, made.along()];
-            made.flate = made.flate && smaller(plain, length);
-            return Ok(Some(if made.flate { length } else { plain }));
-        }
-    }
-    made.way = Way::Each;
-    Ok(None)
+/// The least and most sums of `weights` times values within `ends`.
+fn spanned(ends: &[[Fixed; 2]; VALUES], weights: &[Fixed; VALUES]) -> [Fixed; 2] {
+    ends.iter().zip(weights).fold(
+        [Fixed::default(); 2],
+        |[least, most], (&[low, high], &weight)| {
+            let (one, two) = (weight.times(low), weight.times(high));
+            [least.plus(one.min(two)), most.plus(one.max(two))]
+        },
+    )
 }
 
-/// Whether the greys [`ramped`] reads of `made` along `line`, held in `held`, are not
-/// [`straight`]; as `ramps` tells where the last check read alike, which it then tells of this
-/// one.
-fn bent(
-    made: &Mesh<'_>,
-    line: &([i64; VALUES], [i64; VALUES], usize),
-    (held, ramps): (&mut Option<Vec<u16>>, &Checked),
+/// Whether the mesh dictionary `owner`, drawn with `resources` and `intent`, stays as it is.
+///
+/// # Errors
+///
+/// As [`read`]: [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a
+/// limit, [`ErrorCode::Unsupported`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Io`],
+/// [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
+pub(super) fn stays(
+    job: &Job<'_>,
+    drawing: (&mut Spaces, &Resources, Intent),
+    owner: &Object,
 ) -> Result<bool, PdfError> {
-    let key = match made.drawn(|job, _space| made.keyed(job, *line)) {
-        Err(error) if error.code() == ErrorCode::LimitExceeded => None,
-        other => readable(other)?,
-    };
-    if let (Some(found), Some((last, bends))) = (key, ramps.get())
-        && found == last
-    {
-        return Ok(bends);
-    }
-    *held = ramped(made, line)?;
-    let Some(ref greys) = *held else {
-        return Ok(false);
-    };
-    let bends = !straight(greys);
-    if let Some(found) = key {
-        ramps.set(Some((found, bends)));
-    }
-    Ok(bends)
-}
-
-/// The greys [`Mesh::ramp`] reads of `made` along `line`; none where it reads none or runs out
-/// of a job's work.
-fn ramped(
-    made: &Mesh<'_>,
-    line: &([i64; VALUES], [i64; VALUES], usize),
-) -> Result<Option<Vec<u16>>, PdfError> {
-    match made.drawn(|job, space| made.ramp(job, space, *line)) {
-        Err(error) if error.code() == ErrorCode::LimitExceeded => Ok(None),
-        other => Ok(readable(other)?.flatten()),
-    }
+    Ok(read(job, drawing, owner)?.is_none())
 }
 
 /// Whether `greys`, evenly spaced, lie within [`TOLERANCE`] of the straight line through the first
@@ -2793,6 +2640,10 @@ fn straight(greys: &[u16]) -> bool {
 
 /// `result`, but where `objects` are strict its [`ErrorCode::Malformed`] error, as a render's
 /// fails (8.7.4.5).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`], `result`'s, where `objects` are strict.
 fn strictly<T>(
     objects: Objects<'_>,
     result: Result<T, PdfError>,
@@ -2803,135 +2654,14 @@ fn strictly<T>(
     }
 }
 
-/// The length of `made` as `run` writes it, its colours greyed once: deflated where smaller from
-/// PDF 1.2, as it then is, its coordinates and places along a line copied in the fewest bits that
-/// hold them exactly; none where it cannot be read (7.4.4, 8.7.4.5.5).
-fn packed(run: &Rewrite<'_>, made: &mut Mesh<'_>) -> Result<Option<u64>, PdfError> {
-    made.bits = [made.layout.coordinate, made.along()];
-    let found = measured(run, made)?;
-    let [coordinates, places] = made.grid.get();
-    let [low, high] = made.range;
-    let [coordinate, along] = made.bits;
-    let bits = [
-        fewest(
-            (coordinates, top(made.layout.coordinate)),
-            (&[1, 2, 4, 8, 12, 16, 24, 32], coordinate),
-        ),
-        fewest(
-            (places, high.saturating_sub(low)),
-            (&[1, 2, 4, 8, 12, 16], along),
-        ),
-    ];
-    if found.is_none() || matches!(made.way, Way::Split(_)) || bits == made.bits {
-        return Ok(found);
-    }
-    made.bits = bits;
-    measured(run, made)
-}
-
-/// The length of `made` as `run` writes it, as [`packed`] tells.
-fn measured(run: &Rewrite<'_>, made: &mut Mesh<'_>) -> Result<Option<u64>, PdfError> {
-    made.flate = since(run.version, 2);
-    let Some(length) = readable(strictly(run.objects, measure(&*made))?)? else {
-        return Ok(None);
-    };
-    let plain = made.plain.get();
-    made.flate = made.flate && smaller(plain, length);
-    Ok(Some(if made.flate { length } else { plain }))
-}
-
-/// The bits a coordinate of `bits` is written in split: a multiple of them, so that `Decode` maps
-/// each as before, 16 at least where one is (8.7.4.5.5).
-fn widened(bits: u32) -> u32 {
-    match bits {
-        12 | 24 => 24,
-        32 => 32,
-        _ => bits.max(16),
-    }
-}
-
-/// Whether `count` parts of `points` each, split `times` times, each split making two to the power
-/// `per` parts, write no more than [`POINTS`].
-fn within(count: u64, points: u64, (times, per): (u32, u32)) -> bool {
-    let parts = 1_u64
-        .checked_shl(times.saturating_mul(per))
-        .unwrap_or(u64::MAX);
-    count.saturating_mul(points).saturating_mul(parts) <= POINTS
-}
-
-/// Twice the area, signed, of the triangle of `places`.
-const fn area(places: [[i128; 2]; 3]) -> i128 {
-    let [
-        [one_across, one_down],
-        [two_across, two_down],
-        [three_across, three_down],
-    ] = places;
-    let first = two_across
-        .saturating_sub(one_across)
-        .saturating_mul(three_down.saturating_sub(one_down));
-    let second = two_down
-        .saturating_sub(one_down)
-        .saturating_mul(three_across.saturating_sub(one_across));
-    first.saturating_sub(second)
-}
-
-/// The steps, apart from the ends, where the line through `greys`, evenly spaced, bends, as few as
-/// found going along, so that each lies within `tolerance` of it.
-fn bends(greys: &[u16], tolerance: i128) -> Vec<i64> {
-    let mut made = Vec::new();
-    let value = |at: usize| i128::from(greys.get(at).copied().unwrap_or_default());
-    let (mut start, mut end) = (0_usize, 1_usize);
-    // The least and most slopes the points between allow, as rises over runs.
-    let (mut least, mut most): (Option<[i128; 2]>, Option<[i128; 2]>) = (None, None);
-    while end < greys.len() {
-        let run = i128::try_from(end.saturating_sub(start)).unwrap_or(i128::MAX);
-        let rise = value(end).saturating_sub(value(start));
-        let above =
-            least.is_none_or(|[low, steps]| rise.saturating_mul(steps) >= low.saturating_mul(run));
-        let below =
-            most.is_none_or(|[high, steps]| rise.saturating_mul(steps) <= high.saturating_mul(run));
-        if above && below {
-            let (low, high) = (
-                rise.saturating_sub(tolerance),
-                rise.saturating_add(tolerance),
-            );
-            least = Some(least.map_or([low, run], |[found, steps]| {
-                if low.saturating_mul(steps) > found.saturating_mul(run) {
-                    [low, run]
-                } else {
-                    [found, steps]
-                }
-            }));
-            most = Some(most.map_or([high, run], |[found, steps]| {
-                if high.saturating_mul(steps) < found.saturating_mul(run) {
-                    [high, run]
-                } else {
-                    [found, steps]
-                }
-            }));
-            end = end.saturating_add(1);
-        } else {
-            start = end.saturating_sub(1);
-            made.push(i64::try_from(start).unwrap_or(i64::MAX));
-            (least, most) = (None, None);
-        }
-    }
-    made
-}
-
-/// What lies `step` of `steps` along from the first of `ends` to the last.
-fn along(ends: [Fixed; 2], step: i64, steps: i64) -> Fixed {
-    let [from, to] = ends.map(|end| i128::from(end.bits()));
-    let moved = quotient(
-        to.saturating_sub(from).saturating_mul(i128::from(step)),
-        i128::from(steps),
-    );
-    Fixed::from_bits(saturated(from.saturating_add(moved.unwrap_or_default())))
-}
-
-/// Where the greys `sample` gives along `ends` bend, as [`bends`] finds them in `steps` steps, each
-/// group of bends a step or two apart found again between the steps beside it, so that it is found
-/// nearer, at most `finer` times, else kept.
+/// Where the greys `sample` gives along `ends` bend, as [`bends`] finds them in `steps` steps.
+///
+/// Each group of bends a step or two apart found again between the steps beside it, so that it is
+/// found nearer, at most `finer` times, else kept.
+///
+/// # Errors
+///
+/// Those of `sample`.
 fn turns<F>(
     ends: [Fixed; 2],
     (steps, finer): (i64, u32),
@@ -2969,73 +2699,46 @@ where
     Ok(made)
 }
 
-/// `patch` split in halves at u one half where `axis` is 0, else at v (8.7.4.5.8).
-fn halved(patch: &Patch, axis: usize) -> [Patch; 2] {
-    let mut nets = [[[[0_i128; 2]; 4]; 4]; 2];
-    let spot = |line: usize, step: usize| {
-        if axis == 0 {
-            (step, line)
-        } else {
-            (line, step)
-        }
-    };
-    for line in 0..4 {
-        let points = from_fn(|step| {
-            let (across, down) = spot(line, step);
-            at(&patch.net, across, down)
-        });
-        for (net, half) in nets.iter_mut().zip(halves(points)) {
-            for (step, point) in half.into_iter().enumerate() {
-                let (across, down) = spot(line, step);
-                if let Some(slot) = net.get_mut(across).and_then(|column| column.get_mut(down)) {
-                    *slot = point;
-                }
-            }
-        }
-    }
-    // Its corners at u and v 0 0, 0 1, 1 1 and 1 0.
-    let [first, second, third, fourth] = patch.colours;
-    let colours = if axis == 0 {
-        let (low, high) = (mean(&first, &fourth), mean(&second, &third));
-        [[first, second, high, low], [low, high, third, fourth]]
-    } else {
-        let (left, right) = (mean(&first, &second), mean(&fourth, &third));
-        [[first, left, right, fourth], [left, second, third, right]]
-    };
-    let [one, two] = nets;
-    let [three, four] = colours;
-    [
-        Patch {
-            colours: three,
-            net: one,
-        },
-        Patch {
-            colours: four,
-            net: two,
-        },
-    ]
+/// Of the mesh dictionary `entries`, those its data turned grey keeps: not those of its colours,
+/// coordinates or filters, nor its null `Function`, nor, where it is `parted`, of its layout.
+fn uncoloured(entries: &Dictionary, parted: bool) -> Dictionary {
+    entries
+        .iter()
+        .filter(|pair| {
+            let key = pair.0.as_slice();
+            let laid = matches!(key, b"BitsPerFlag" | b"ShadingType" | b"VerticesPerRow");
+            let dropped = matches!(
+                key,
+                b"Background"
+                    | b"BitsPerComponent"
+                    | b"BitsPerCoordinate"
+                    | b"ColorSpace"
+                    | b"DL"
+                    | b"Decode"
+                    | b"DecodeParms"
+                    | b"Filter"
+                    | b"Function"
+            );
+            !(dropped || (parted && laid))
+        })
+        .cloned()
+        .collect()
 }
 
-/// Weights of 1 at `at`, else 0.
-fn ones(at: [usize; 2]) -> [Fixed; VALUES] {
-    let mut made = [Fixed::default(); VALUES];
-    for index in at {
-        if let Some(slot) = made.get_mut(index) {
-            *slot = Fixed::from_i64(1);
-        }
+/// The corner held as `values`: its point, then its colour.
+fn unkept(values: &[i64]) -> Corner {
+    let mut made = Corner::default();
+    for (slot, &value) in made.place.iter_mut().zip(values) {
+        *slot = i128::from(value);
+    }
+    for (slot, &value) in made
+        .colour
+        .iter_mut()
+        .zip(values.get(2..).unwrap_or_default())
+    {
+        *slot = value;
     }
     made
-}
-
-/// The least and most sums of `weights` times values within `ends`.
-fn spanned(ends: &[[Fixed; 2]; VALUES], weights: &[Fixed; VALUES]) -> [Fixed; 2] {
-    ends.iter().zip(weights).fold(
-        [Fixed::default(); 2],
-        |[least, most], (&[low, high], &weight)| {
-            let (one, two) = (weight.times(low), weight.times(high));
-            [least.plus(one.min(two)), most.plus(one.max(two))]
-        },
-    )
 }
 
 /// `tone`, encoded sRGB, weighed by `weight` hundredths, as [`grey`] weighs it.
@@ -3044,37 +2747,21 @@ fn weighed(tone: u16, weight: u32) -> u16 {
     u16::try_from(found.unwrap_or_default()).unwrap_or(u16::MAX)
 }
 
-/// The greatest common divisor of `one` and `other`; the other where one is 0.
-fn common(one: u64, other: u64) -> u64 {
-    let (mut high, mut low) = (one, other);
-    while low != 0 {
-        (high, low) = (low, high.checked_rem(low).unwrap_or(0));
+/// The bits a coordinate of `bits` is written in split: a multiple of them, so that `Decode` maps
+/// each as before, 16 at least where one is (8.7.4.5.5).
+fn widened(bits: u32) -> u32 {
+    match bits {
+        12 | 24 => 24,
+        32 => 32,
+        _ => bits.max(16),
     }
-    high
 }
 
-/// The fewest of `widths`, `bits` at most, in which values of `divisor` over `span`, as
-/// [`rescaled`] writes them, are exact; else `bits`.
-fn fewest((divisor, span): (u64, u32), (widths, bits): (&[u32], u32)) -> u32 {
-    let whole = u64::from(span);
-    let steps = whole
-        .checked_div(common(divisor, whole))
-        .unwrap_or(1)
-        .max(1);
-    widths
-        .iter()
-        .copied()
-        .find(|&width| width <= bits && u64::from(top(width)).checked_rem(steps) == Some(0))
-        .unwrap_or(bits)
-}
-
-/// `value` over `span` in `bits`, rounded.
-fn rescaled(value: u32, span: u32, bits: u32) -> u32 {
-    let moved = u64::from(value).saturating_mul(u64::from(top(bits)));
-    let found = moved
-        .saturating_add(u64::from(span >> 1_u32))
-        .checked_div(u64::from(span))
-        .unwrap_or(0);
-    let most = top(bits);
-    u32::try_from(found).unwrap_or(most).min(most)
+/// Whether `count` parts of `points` each, split `times` times, each split making two to the power
+/// `per` parts, write no more than [`POINTS`].
+fn within(count: u64, points: u64, (times, per): (u32, u32)) -> bool {
+    let parts = 1_u64
+        .checked_shl(times.saturating_mul(per))
+        .unwrap_or(u64::MAX);
+    count.saturating_mul(points).saturating_mul(parts) <= POINTS
 }

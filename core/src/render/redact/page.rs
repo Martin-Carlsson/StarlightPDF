@@ -33,15 +33,23 @@ use crate::store::{Bounds, Objects, Store};
 use crate::syntax::write_name;
 use crate::{ErrorCode, PdfError};
 
-/// Work of a page the last pass reads, beyond that of one redacted.
-const SCAN_WORK: u64 = 0x1000;
-
 /// The operation errors name.
 const OPERATION: &str = "Document::apply_redactions";
 
-/// What walking a page's content found, its streams where changed, its streams, and the content
-/// that draws the marks' overlays.
-type Walked = (Found, Option<Vec<Object>>, Vec<Object>, String);
+/// Work of a page the last pass reads, beyond that of one redacted.
+const SCAN_WORK: u64 = 0x1000;
+
+/// What the annotations of a page become.
+struct Kept {
+    /// Those left.
+    left: Vec<Object>,
+    /// The `StructParent` keys of those removed, and them; then of forms a mark touched.
+    parents: Vec<(i64, Option<ObjectId>)>,
+    /// Those removed that are annotation objects.
+    removed: Vec<ObjectId>,
+    /// The widgets removed, and their parents.
+    widgets: Vec<(ObjectId, Option<ObjectId>)>,
+}
 
 /// Content streams read as [`Joined`] reads them, noting where each ends.
 struct Parts<'run, 'doc, 'ends> {
@@ -85,135 +93,19 @@ impl Pull for Parts<'_, '_, '_> {
     }
 }
 
-/// What the annotations of a page become.
-struct Kept {
-    /// Those left.
-    left: Vec<Object>,
-    /// The `StructParent` keys of those removed, and them; then of forms a mark touched.
-    parents: Vec<(i64, Option<ObjectId>)>,
-    /// Those removed that are annotation objects.
-    removed: Vec<ObjectId>,
-    /// The widgets removed, and their parents.
-    widgets: Vec<(ObjectId, Option<ObjectId>)>,
-}
+/// What walking a page's content found, its streams where changed, its streams, and the content
+/// that draws the marks' overlays.
+type Walked = (Found, Option<Vec<Object>>, Vec<Object>, String);
 
-/// Redacts the pages of `pages`, of `count`, none being all, and removes their marks; all or
-/// nothing.
+/// The annotations `listed` of a page turned `degrees` less the marks.
+///
+/// Left out are those whose `Rect`, or where `NoRotate` its turn upright about its top-left
+/// corner, meets one and their pop-ups; those left are without their `IRT` and `Popup` where these
+/// are gone (12.5.2, 12.5.3, 12.5.6.14).
 ///
 /// # Errors
 ///
-/// As [`crate::document::Document::apply_redactions`].
-pub(crate) fn apply(
-    store: &Arc<Store>,
-    overlay: &Arc<Overlay>,
-    progress: Option<&dyn Progress>,
-    (pages, count): (Option<&[u32]>, u32),
-) -> Result<(), PdfError> {
-    let unbounded = store.objects(OPERATION);
-    let bounds = Bounds::default();
-    // A page's content may be read twice: walked, then copied.
-    let decoded = unbounded.decoded_limit();
-    let work = allowed(
-        unbounded,
-        work_limit(unbounded, 0).saturating_add(decoded.saturating_mul(2)),
-    );
-    bounds.work.set(work);
-    let pace = Pace {
-        checkpoint: Cell::new(work.saturating_sub(WORK_STEP)),
-        done: Cell::new(0),
-        height: Cell::new(pages.map_or_else(
-            || u64::from(count),
-            |listed| u64::try_from(listed.len()).unwrap_or(u64::MAX),
-        )),
-        operation: OPERATION,
-        overlay: Reading::new(overlay),
-        progress,
-        work: &bounds.work,
-    };
-    let objects = unbounded.within(&bounds).paced(&pace);
-    pace.report()?;
-    let (mut stage, mut released, mut widgets) =
-        (Stage::default(), Released::default(), Vec::new());
-    let mut listed = pages.map(<[u32]>::iter);
-    let mut all = if listed.is_none() {
-        Some(Leaves::new(objects, overlay)?)
-    } else {
-        None
-    };
-    let mut changed = false;
-    loop {
-        bounds.work.set(work);
-        pace.checkpoint.set(work.saturating_sub(WORK_STEP));
-        let next = match (listed.as_mut(), all.as_mut()) {
-            (Some(indices), _) => indices
-                .next()
-                .map(|&index| page::find(store, overlay, index).map(|found| found.object()))
-                .transpose()?,
-            (None, Some(leaves)) => leaves.next(objects, overlay)?,
-            (None, None) => None,
-        };
-        let Some(id) = next else {
-            break;
-        };
-        let job = job(objects, (overlay, &pace));
-        changed |= redact(&job, (&mut stage, &mut released, &mut widgets), id)?;
-        pace.done.set(pace.done.get().saturating_add(1));
-        // A root Count below the pages found raises the total.
-        pace.height.set(pace.height.get().max(pace.done.get()));
-        pace.report()?;
-    }
-    if !changed {
-        return Ok(());
-    }
-    // The last pass reads every page as far as its dictionaries.
-    let scan = work.saturating_add(u64::from(count).saturating_mul(SCAN_WORK));
-    bounds.work.set(scan);
-    pace.checkpoint.set(scan.saturating_sub(WORK_STEP));
-    let job = job(objects, (overlay, &pace));
-    detach(&job, &mut stage, widgets)?;
-    let mut caches = Caches::default();
-    let mut surface = Surface::new(&job, Area::default(), None)?;
-    let mut run = Run {
-        active: Vec::new(),
-        caches: &mut caches,
-        depth: 0,
-        hidden: 0,
-        job: &job,
-        locked_color: false,
-        scope: Rc::new(Scope::new(data::made(&job, Object::Null, None)?)),
-        state: State::new(Matrix::identity(), Area::default()),
-        surface: &mut surface,
-    };
-    released.release(&mut run, &mut stage)?;
-    stage.commit(&pace.overlay, OPERATION)
-}
-
-/// A job of `objects` and `overlay` that paints nothing, paced by `pace`.
-fn job<'job>(
-    objects: Objects<'job>,
-    (overlay, pace): (&Arc<Overlay>, &'job Pace<'job>),
-) -> Job<'job> {
-    Job {
-        area: Area::default(),
-        damaged: Cell::new(false),
-        device: Matrix::identity(),
-        known: RefCell::default(),
-        lent: RefCell::default(),
-        objects,
-        overlay: Reading::new(overlay),
-        pace,
-        page: Area::default(),
-        planes: Planes::new(true, OPERATION),
-        refused: Cell::new(false),
-        sharing: Cell::new(false),
-        usage: RenderUsage::Display,
-        work: pace.work,
-    }
-}
-
-/// The annotations `listed` of a page turned `degrees` less the marks, those whose `Rect`, or
-/// where `NoRotate` its turn upright about its top-left corner, meets one and their pop-ups, and
-/// those left without their `IRT` and `Popup` where these are gone (12.5.2, 12.5.3, 12.5.6.14).
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn annotations(
     (job, stage): (&Job<'_>, &mut Stage),
     (marks, degrees): (&Marks, i64),
@@ -312,182 +204,105 @@ fn annotations(
     Ok(kept)
 }
 
-/// The annotation `item`, `value` read from object `id` where one, without its `IRT` and `Popup`
-/// where they refer to one of `gone`; staged where it is its own object (12.5.2, 12.5.6.14).
-fn unlinked(
-    (job, stage): (&Job<'_>, &mut Stage),
-    (item, mut value, id): (Object, Object, Option<ObjectId>),
-    gone: &Ids,
-) -> Result<Object, PdfError> {
-    let mut changed = false;
-    for key in [&b"IRT"[..], b"Popup"] {
-        if let Some(Object::Reference(found)) = value.get(key)
-            && gone.contains(&held(found))
-        {
-            value.set(key, None);
-            changed = true;
-        }
-    }
-    match id {
-        Some(found) if changed => {
-            stage.set(job, found, value)?;
-            Ok(item)
-        }
-        Some(_) | None => Ok(if changed { value } else { item }),
-    }
-}
-
-/// Removes `removed` from the array `key` of `owner`, staging the array where it is its own
-/// object; whether it is empty after.
-fn detached(
-    job: &Job<'_>,
-    stage: &mut Stage,
-    owner: &mut Object,
-    (key, removed): (&[u8], &Ids),
-) -> Result<bool, PdfError> {
-    let keep = |items: &mut Vec<Object>| -> Result<bool, PdfError> {
-        job.spend(u64::try_from(items.len()).unwrap_or(u64::MAX))?;
-        items.retain(
-            |item| !matches!(*item, Object::Reference(found) if removed.contains(&held(found))),
-        );
-        Ok(items.is_empty())
-    };
-    match owner.get(key) {
-        Some(Object::Reference(array)) => {
-            let Object::Array(mut items) = stage.get(job, array)? else {
-                return Ok(false);
-            };
-            let empty = keep(&mut items)?;
-            stage.set(job, array, Object::Array(items))?;
-            Ok(empty)
-        }
-        Some(Object::Array(mut items)) => {
-            let empty = keep(&mut items)?;
-            owner.set(key, Some(Object::Array(items)));
-            Ok(empty)
-        }
-        Some(_) | None => Ok(false),
-    }
-}
-
-/// Removes `widgets`, each with its parent, from their fields, and fields left without widgets
-/// from their parents or the form's `Fields`; what is removed leaves the form's `CO`; each array
-/// read once a level (12.7.3.3, 12.7.4).
-fn detach(
-    job: &Job<'_>,
-    stage: &mut Stage,
-    widgets: Vec<(ObjectId, Option<ObjectId>)>,
+/// Redacts the pages of `pages`, of `count`, none being all, and removes their marks; all or
+/// nothing.
+///
+/// # Errors
+///
+/// [`ErrorCode::InvalidArgument`] for a page past the last, [`ErrorCode::Malformed`] for a damaged object or, under strict, damaged content, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter or content it cannot cut, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
+pub(crate) fn apply(
+    store: &Arc<Store>,
+    overlay: &Arc<Overlay>,
+    progress: Option<&dyn Progress>,
+    (pages, count): (Option<&[u32]>, u32),
 ) -> Result<(), PdfError> {
-    let mut gone: Ids = widgets.iter().map(|widget| held(widget.0)).collect();
-    let mut tops = Ids::new();
-    let mut level = widgets;
-    for _ in 0..=job.objects.depth_limit() {
-        if level.is_empty() {
-            break;
-        }
-        let mut parents = Ids::new();
-        for (kid, parent) in level {
-            let (set, id) = parent.map_or((&mut tops, kid), |found| (&mut parents, found));
-            let _new: bool = set.insert(held(id));
-        }
-        level = Vec::new();
-        for (number, generation) in parents {
-            let parent = ObjectId { generation, number };
-            let mut node = stage.get(job, parent)?;
-            if !matches!(node, Object::Dictionary(_)) {
-                continue;
-            }
-            if detached(job, stage, &mut node, (b"Kids", &gone))? {
-                let above = match node.get(b"Parent") {
-                    Some(Object::Reference(found)) => Some(found),
-                    Some(_) | None => None,
-                };
-                level.push((parent, above));
-            }
-            stage.set(job, parent, node)?;
-        }
-        gone.extend(level.iter().map(|field| held(field.0)));
-    }
-    if !level.is_empty() {
-        return Err(job.limit());
-    }
-    if gone.is_empty() {
-        return Ok(());
-    }
-    let trailer = Object::Dictionary(job.overlay.trailer(job.objects)?);
-    let Some(Object::Reference(root)) = trailer.get(b"Root") else {
-        return Ok(());
+    let unbounded = store.objects(OPERATION);
+    let bounds = Bounds::default();
+    // A page's content may be read twice: walked, then copied.
+    let decoded = unbounded.decoded_limit();
+    let work = allowed(
+        unbounded,
+        work_limit(unbounded, 0).saturating_add(decoded.saturating_mul(2)),
+    );
+    bounds.work.set(work);
+    let pace = Pace {
+        checkpoint: Cell::new(work.saturating_sub(WORK_STEP)),
+        done: Cell::new(0),
+        height: Cell::new(pages.map_or_else(
+            || u64::from(count),
+            |listed| u64::try_from(listed.len()).unwrap_or(u64::MAX),
+        )),
+        operation: OPERATION,
+        overlay: Reading::new(overlay),
+        progress,
+        work: &bounds.work,
     };
-    let mut catalog = stage.get(job, root)?;
-    let (mut form, place) = match catalog.get(b"AcroForm") {
-        Some(Object::Reference(found)) => (stage.get(job, found)?, Some(found)),
-        Some(found @ Object::Dictionary(_)) => (found, None),
-        Some(_) | None => return Ok(()),
-    };
-    for (key, removed) in [(&b"Fields"[..], &tops), (b"CO", &gone)] {
-        let _empty: bool = detached(job, stage, &mut form, (key, removed))?;
-    }
-    if let Some(found) = place {
-        stage.set(job, found, form)
+    let objects = unbounded.within(&bounds).paced(&pace);
+    pace.report()?;
+    let (mut stage, mut released, mut widgets) =
+        (Stage::default(), Released::default(), Vec::new());
+    let mut listed = pages.map(<[u32]>::iter);
+    let mut all = if listed.is_none() {
+        Some(Leaves::new(objects, overlay)?)
     } else {
-        catalog.set(b"AcroForm", Some(form));
-        stage.set(job, root, catalog)
-    }
-}
-
-/// The normalized `Rect` of `annotation`; none when it has none (7.9.5).
-fn rectangle(
-    objects: Objects<'_>,
-    overlay: &Overlay,
-    annotation: &Object,
-) -> Result<Option<[Fixed; 4]>, PdfError> {
-    let Object::Array(items) = overlay.entry(objects, annotation, b"Rect")? else {
-        return Ok(None);
+        None
     };
-    let mut found = Vec::new();
-    for item in items {
-        let Some(number) = Fixed::from_object(&overlay.direct(objects, item)?) else {
-            return Ok(None);
+    let mut changed = false;
+    loop {
+        bounds.work.set(work);
+        pace.checkpoint.set(work.saturating_sub(WORK_STEP));
+        let next = match (listed.as_mut(), all.as_mut()) {
+            (Some(indices), _) => indices
+                .next()
+                .map(|&index| page::find(store, overlay, index).map(|found| found.object()))
+                .transpose()?,
+            (None, Some(leaves)) => leaves.next(objects, overlay)?,
+            (None, None) => None,
         };
-        found.push(number);
+        let Some(id) = next else {
+            break;
+        };
+        let job = job(objects, (overlay, &pace));
+        changed |= redact(&job, (&mut stage, &mut released, &mut widgets), id)?;
+        pace.done.set(pace.done.get().saturating_add(1));
+        // A root Count below the pages found raises the total.
+        pace.height.set(pace.height.get().max(pace.done.get()));
+        pace.report()?;
     }
-    Ok(match *found.as_slice() {
-        [left, bottom, right, top] => Some([
-            left.min(right),
-            bottom.min(top),
-            left.max(right),
-            bottom.max(top),
-        ]),
-        _ => None,
-    })
-}
-
-/// What of default user space the page `dictionary` shows: its crop box within its media box, US
-/// Letter without one; nothing where they cannot be read (7.7.3.3, 14.11.2).
-fn visible(job: &Job<'_>, dictionary: &Object) -> Result<[Fixed; 4], PdfError> {
-    let (objects, reading) = (job.objects, &*job.overlay);
-    let mut boxes = Vec::new();
-    for key in [&b"MediaBox"[..], b"CropBox"] {
-        let found = display::inherited(objects, reading, dictionary, key)
-            .map(|value| Object::Dictionary(vec![(key.to_vec(), value)]))
-            .and_then(|held| data::numbers::<4>(job, &held, key));
-        match found {
-            Ok(read) => boxes.push(read.map(|[one, two, three, four]| {
-                [one.min(three), two.min(four), one.max(three), two.max(four)]
-            })),
-            Err(error) if error.code() == ErrorCode::Malformed => return Ok([Fixed::default(); 4]),
-            Err(error) => return Err(error),
-        }
+    if !changed {
+        return Ok(());
     }
-    let letter = [0, 0, 612, 792].map(Fixed::from_i64);
-    let media = boxes.first().copied().flatten().unwrap_or(letter);
-    let crop = boxes.get(1).copied().flatten().unwrap_or(media);
-    Ok(walk::clipped(Some(media), crop))
+    // The last pass reads every page as far as its dictionaries.
+    let scan = work.saturating_add(u64::from(count).saturating_mul(SCAN_WORK));
+    bounds.work.set(scan);
+    pace.checkpoint.set(scan.saturating_sub(WORK_STEP));
+    let job = job(objects, (overlay, &pace));
+    detach(&job, &mut stage, widgets)?;
+    let mut caches = Caches::default();
+    let mut surface = Surface::new(&job, Area::default(), None)?;
+    let mut run = Run {
+        active: Vec::new(),
+        caches: &mut caches,
+        depth: 0,
+        hidden: 0,
+        job: &job,
+        locked_color: false,
+        scope: Rc::new(Scope::new(data::made(&job, Object::Null, None)?)),
+        state: State::new(Matrix::identity(), Area::default()),
+        surface: &mut surface,
+    };
+    released.release(&mut run, &mut stage)?;
+    stage.commit(&pace.overlay, OPERATION)
 }
 
 /// Walks the content of the page `id`, `dictionary`, for what `marks` meet: what it found, the
-/// content rewritten when changed, and its streams; sets the resources a copy adds, and adds what
-/// it touched and draws as it is to `released`.
+/// content rewritten when changed, and its streams.
+///
+/// It sets the resources a copy adds, and adds what it touched and draws as it is to `released`.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or, under strict, damaged content, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter or content it cannot cut, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn content(
     job: &Job<'_>,
     (marks, stage, released): (&Marks, &mut Stage, &mut Released),
@@ -584,9 +399,120 @@ fn content(
     Ok((found, rewritten, items, overlays))
 }
 
+/// Removes `widgets`, each with its parent, from their fields, and fields left without widgets
+/// from their parents or the form's `Fields`.
+///
+/// What is removed leaves the form's `CO`; each array read once a level (12.7.3.3, 12.7.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
+fn detach(
+    job: &Job<'_>,
+    stage: &mut Stage,
+    widgets: Vec<(ObjectId, Option<ObjectId>)>,
+) -> Result<(), PdfError> {
+    let mut gone: Ids = widgets.iter().map(|widget| held(widget.0)).collect();
+    let mut tops = Ids::new();
+    let mut level = widgets;
+    for _ in 0..=job.objects.depth_limit() {
+        if level.is_empty() {
+            break;
+        }
+        let mut parents = Ids::new();
+        for (kid, parent) in level {
+            let (set, id) = parent.map_or((&mut tops, kid), |found| (&mut parents, found));
+            let _new: bool = set.insert(held(id));
+        }
+        level = Vec::new();
+        for (number, generation) in parents {
+            let parent = ObjectId { generation, number };
+            let mut node = stage.get(job, parent)?;
+            if !matches!(node, Object::Dictionary(_)) {
+                continue;
+            }
+            if detached(job, stage, &mut node, (b"Kids", &gone))? {
+                let above = match node.get(b"Parent") {
+                    Some(Object::Reference(found)) => Some(found),
+                    Some(_) | None => None,
+                };
+                level.push((parent, above));
+            }
+            stage.set(job, parent, node)?;
+        }
+        gone.extend(level.iter().map(|field| held(field.0)));
+    }
+    if !level.is_empty() {
+        return Err(job.limit());
+    }
+    if gone.is_empty() {
+        return Ok(());
+    }
+    let trailer = Object::Dictionary(job.overlay.trailer(job.objects)?);
+    let Some(Object::Reference(root)) = trailer.get(b"Root") else {
+        return Ok(());
+    };
+    let mut catalog = stage.get(job, root)?;
+    let (mut form, place) = match catalog.get(b"AcroForm") {
+        Some(Object::Reference(found)) => (stage.get(job, found)?, Some(found)),
+        Some(found @ Object::Dictionary(_)) => (found, None),
+        Some(_) | None => return Ok(()),
+    };
+    for (key, removed) in [(&b"Fields"[..], &tops), (b"CO", &gone)] {
+        let _empty: bool = detached(job, stage, &mut form, (key, removed))?;
+    }
+    if let Some(found) = place {
+        stage.set(job, found, form)
+    } else {
+        catalog.set(b"AcroForm", Some(form));
+        stage.set(job, root, catalog)
+    }
+}
+
+/// Removes `removed` from the array `key` of `owner`, staging the array where it is its own
+/// object; whether it is empty after.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
+fn detached(
+    job: &Job<'_>,
+    stage: &mut Stage,
+    owner: &mut Object,
+    (key, removed): (&[u8], &Ids),
+) -> Result<bool, PdfError> {
+    let keep = |items: &mut Vec<Object>| -> Result<bool, PdfError> {
+        job.spend(u64::try_from(items.len()).unwrap_or(u64::MAX))?;
+        items.retain(
+            |item| !matches!(*item, Object::Reference(found) if removed.contains(&held(found))),
+        );
+        Ok(items.is_empty())
+    };
+    match owner.get(key) {
+        Some(Object::Reference(array)) => {
+            let Object::Array(mut items) = stage.get(job, array)? else {
+                return Ok(false);
+            };
+            let empty = keep(&mut items)?;
+            stage.set(job, array, Object::Array(items))?;
+            Ok(empty)
+        }
+        Some(Object::Array(mut items)) => {
+            let empty = keep(&mut items)?;
+            owner.set(key, Some(Object::Array(items)));
+            Ok(empty)
+        }
+        Some(_) | None => Ok(false),
+    }
+}
+
 /// Sets the `Contents` of the page `dictionary`: `rewritten` where changed, else its `items`,
 /// then the fill of `marks` in default user space where one has a colour, and `overlays`
 /// (12.5.6.23).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past the decoded limit or when object numbers run out, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn filled(
     (job, stage): (&Job<'_>, &mut Stage),
     dictionary: &mut Object,
@@ -624,60 +550,76 @@ fn filled(
     Ok(())
 }
 
+/// A job of `objects` and `overlay` that paints nothing, paced by `pace`.
+fn job<'job>(
+    objects: Objects<'job>,
+    (overlay, pace): (&Arc<Overlay>, &'job Pace<'job>),
+) -> Job<'job> {
+    Job {
+        area: Area::default(),
+        damaged: Cell::new(false),
+        device: Matrix::identity(),
+        known: RefCell::default(),
+        lent: RefCell::default(),
+        objects,
+        overlay: Reading::new(overlay),
+        pace,
+        page: Area::default(),
+        planes: Planes::new(true, OPERATION),
+        refused: Cell::new(false),
+        sharing: Cell::new(false),
+        usage: RenderUsage::Display,
+        work: pace.work,
+    }
+}
+
 /// A reader of the content stream `item`, as [`Joined`] reads it.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] if the list does not fit or past the work limit, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn part<'run, 'doc>(job: &'run Job<'doc>, item: &Object) -> Result<Joined<'run, 'doc>, PdfError> {
     let listing = data::made(job, Object::Array(vec![item.clone()]), None)?;
     Ok(Joined::new(job, listing))
 }
 
-/// The content streams `items`, ending at `ends` as walked, with `found`'s edits made: each
-/// an edit reaches copied, the rest as they are, or one copy of all where damaged; and those
-/// replaced.
-fn rewrite(
-    job: &Job<'_>,
-    stage: &mut Stage,
-    (found, items, ends): (&Found, &[Object], &[u64]),
-) -> Result<(Option<Vec<Object>>, Vec<Object>), PdfError> {
-    let add = |staged: &mut Stage, bytes: Vec<u8>| -> Result<Object, PdfError> {
-        let mut coded = Object::Stream(Vec::new(), Data::Bytes(Arc::from(bytes)));
-        coded.set(b"Filter", Some(Object::Name(b"FlateDecode".to_vec())));
-        Ok(Object::Reference(staged.add(job, coded)?))
+/// The normalized `Rect` of `annotation`; none when it has none (7.9.5).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
+fn rectangle(
+    objects: Objects<'_>,
+    overlay: &Overlay,
+    annotation: &Object,
+) -> Result<Option<[Fixed; 4]>, PdfError> {
+    let Object::Array(items) = overlay.entry(objects, annotation, b"Rect")? else {
+        return Ok(None);
     };
-    if found.damaged || ends.len() != items.len() {
-        let listing = data::made(job, Object::Array(items.to_vec()), None)?;
-        let all = Box::new(Joined::new(job, listing));
-        let bytes = walk::emit(job, all, (found, 0, u64::MAX), (0, 0), stage.room(job))?;
-        return Ok((Some(vec![add(stage, bytes)?]), items.to_vec()));
+    let mut found = Vec::new();
+    for item in items {
+        let Some(number) = Fixed::from_object(&overlay.direct(objects, item)?) else {
+            return Ok(None);
+        };
+        found.push(number);
     }
-    let (mut made, mut replaced) = (Vec::new(), Vec::new());
-    let (mut next, mut reach, mut from) = (0, 0, 0);
-    for (item, &to) in items.iter().zip(ends) {
-        job.spend(1)?;
-        let (mut reached, first, before) = (reach > from, next, reach);
-        while let Some(edit) = found.edits.get(next).filter(|edit| edit.from < to) {
-            (reached, reach, next) = (true, reach.max(edit.to), next.saturating_add(1));
-        }
-        if reached {
-            let data = Box::new(part(job, item)?);
-            let bytes = walk::emit(
-                job,
-                data,
-                (found, from, to),
-                (first, before),
-                stage.room(job),
-            )?;
-            made.push(add(stage, bytes)?);
-            replaced.push(item.clone());
-        } else {
-            made.push(item.clone());
-        }
-        from = to;
-    }
-    Ok((Some(made), replaced))
+    Ok(match *found.as_slice() {
+        [left, bottom, right, top] => Some([
+            left.min(right),
+            bottom.min(top),
+            left.max(right),
+            bottom.max(top),
+        ]),
+        _ => None,
+    })
 }
 
 /// Redacts the page `id` where it has a mark, staging what changes and adding the widgets it
 /// removes to `widgets`; whether it had one.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, a page that is no dictionary or, under strict, damaged content, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter or content it cannot cut, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn redact(
     job: &Job<'_>,
     (stage, released, widgets): (
@@ -752,4 +694,110 @@ fn redact(
     )?;
     stage.set(job, id, dictionary)?;
     Ok(true)
+}
+
+/// The content streams `items`, ending at `ends` as walked, with `found`'s edits made: each
+/// an edit reaches copied, the rest as they are, or one copy of all where damaged; and those
+/// replaced.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for damaged content data, [`ErrorCode::LimitExceeded`] past the room the stage has left or a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
+fn rewrite(
+    job: &Job<'_>,
+    stage: &mut Stage,
+    (found, items, ends): (&Found, &[Object], &[u64]),
+) -> Result<(Option<Vec<Object>>, Vec<Object>), PdfError> {
+    let add = |staged: &mut Stage, bytes: Vec<u8>| -> Result<Object, PdfError> {
+        let mut coded = Object::Stream(Vec::new(), Data::Bytes(Arc::from(bytes)));
+        coded.set(b"Filter", Some(Object::Name(b"FlateDecode".to_vec())));
+        Ok(Object::Reference(staged.add(job, coded)?))
+    };
+    if found.damaged || ends.len() != items.len() {
+        let listing = data::made(job, Object::Array(items.to_vec()), None)?;
+        let all = Box::new(Joined::new(job, listing));
+        let bytes = walk::emit(job, all, (found, 0, u64::MAX), (0, 0), stage.room(job))?;
+        return Ok((Some(vec![add(stage, bytes)?]), items.to_vec()));
+    }
+    let (mut made, mut replaced) = (Vec::new(), Vec::new());
+    let (mut next, mut reach, mut from) = (0, 0, 0);
+    for (item, &to) in items.iter().zip(ends) {
+        job.spend(1)?;
+        let (mut reached, first, before) = (reach > from, next, reach);
+        while let Some(edit) = found.edits.get(next).filter(|edit| edit.from < to) {
+            (reached, reach, next) = (true, reach.max(edit.to), next.saturating_add(1));
+        }
+        if reached {
+            let data = Box::new(part(job, item)?);
+            let bytes = walk::emit(
+                job,
+                data,
+                (found, from, to),
+                (first, before),
+                stage.room(job),
+            )?;
+            made.push(add(stage, bytes)?);
+            replaced.push(item.clone());
+        } else {
+            made.push(item.clone());
+        }
+        from = to;
+    }
+    Ok((Some(made), replaced))
+}
+
+/// The annotation `item`, `value` read from object `id` where one, without its `IRT` and `Popup`
+/// where they refer to one of `gone`; staged where it is its own object (12.5.2, 12.5.6.14).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
+fn unlinked(
+    (job, stage): (&Job<'_>, &mut Stage),
+    (item, mut value, id): (Object, Object, Option<ObjectId>),
+    gone: &Ids,
+) -> Result<Object, PdfError> {
+    let mut changed = false;
+    for key in [&b"IRT"[..], b"Popup"] {
+        if let Some(Object::Reference(found)) = value.get(key)
+            && gone.contains(&held(found))
+        {
+            value.set(key, None);
+            changed = true;
+        }
+    }
+    match id {
+        Some(found) if changed => {
+            stage.set(job, found, value)?;
+            Ok(item)
+        }
+        Some(_) | None => Ok(if changed { value } else { item }),
+    }
+}
+
+/// What of default user space the page `dictionary` shows: its crop box within its media box, US
+/// Letter without one; nothing where they cannot be read (7.7.3.3, 14.11.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
+fn visible(job: &Job<'_>, dictionary: &Object) -> Result<[Fixed; 4], PdfError> {
+    let (objects, reading) = (job.objects, &*job.overlay);
+    let mut boxes = Vec::new();
+    for key in [&b"MediaBox"[..], b"CropBox"] {
+        let found = display::inherited(objects, reading, dictionary, key)
+            .map(|value| Object::Dictionary(vec![(key.to_vec(), value)]))
+            .and_then(|held| data::numbers::<4>(job, &held, key));
+        match found {
+            Ok(read) => boxes.push(read.map(|[one, two, three, four]| {
+                [one.min(three), two.min(four), one.max(three), two.max(four)]
+            })),
+            Err(error) if error.code() == ErrorCode::Malformed => return Ok([Fixed::default(); 4]),
+            Err(error) => return Err(error),
+        }
+    }
+    let letter = [0, 0, 612, 792].map(Fixed::from_i64);
+    let media = boxes.first().copied().flatten().unwrap_or(letter);
+    let crop = boxes.get(1).copied().flatten().unwrap_or(media);
+    Ok(walk::clipped(Some(media), crop))
 }

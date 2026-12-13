@@ -1,8 +1,23 @@
-//! Counts each thread's heap allocations, for tests of the memory rule.
+//! Counts each thread's heap allocations, and builds and runs inputs, for tests of the memory rule.
 
+extern crate alloc;
+
+#[path = "../../../core/tests/support/pdf.rs"]
+pub mod pdf;
+
+use alloc::sync::Arc;
 use core::alloc::{GlobalAlloc, Layout};
 use core::cell::Cell;
+use core::error::Error;
 use std::alloc::System;
+use std::io;
+
+use starlightpdf::PdfError;
+use starlightpdf::document::{Document, OpenOptions, PageOptions};
+use starlightpdf::input::{BytesSourceOptions, Source};
+use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
+use starlightpdf::output::{Append, AppendSinkOptions, MemorySinkOptions, Sink};
+use starlightpdf::rendering::RenderOptions;
 
 /// The modulus of Adler-32 (RFC 1950, 8.2).
 const ADLER: u64 = 0xFFF1;
@@ -16,6 +31,39 @@ thread_local! {
     static HELD: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
     /// The thread's bytes allocated since [`allocated`] started.
     static TOTAL: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Bits gathered into bytes.
+#[derive(Default)]
+struct Bits {
+    /// The bits of the byte begun.
+    byte: u8,
+    /// Whole bytes.
+    bytes: Vec<u8>,
+    /// Bits in the byte begun.
+    count: u32,
+}
+
+impl Bits {
+    /// Appends a Huffman code of `width` bits, its highest first (RFC 1951, 3.1.1).
+    fn code(&mut self, code: u16, width: u32) {
+        for place in (0..width).rev() {
+            self.push(code.wrapping_shr(place) & 1 == 1);
+        }
+    }
+
+    /// Appends a bit, into each byte's lowest first.
+    fn push(&mut self, one: bool) {
+        if one {
+            self.byte |= 1_u8.wrapping_shl(self.count);
+        }
+        self.count = self.count.saturating_add(1);
+        if self.count == 8 {
+            self.bytes.push(self.byte);
+            self.byte = 0;
+            self.count = 0;
+        }
+    }
 }
 
 /// [`System`], counting allocations on the allocating thread.
@@ -68,58 +116,17 @@ unsafe impl GlobalAlloc for Counting {
     }
 }
 
-/// Adds `size` bytes to the thread's count.
-fn grow(size: usize) {
-    let _ignored = HELD.try_with(|held| {
-        let (current, top) = held.get();
-        let now = current.saturating_add(size);
-        held.set((now, top.max(now)));
-    });
-    let _counted = TOTAL.try_with(|total| total.set(total.get().saturating_add(size)));
+/// Output dropped as written.
+struct Dropped;
+
+impl Append for Dropped {
+    fn append(&self, _bytes: &[u8]) -> io::Result<()> {
+        Ok(())
+    }
 }
 
-/// Removes `size` bytes from the thread's count.
-fn shrink(size: usize) {
-    let _ignored = HELD.try_with(|held| {
-        let (current, top) = held.get();
-        held.set((current.saturating_sub(size), top));
-    });
-}
-
-/// Runs `work` and returns its result and the most bytes it held allocated at once on this
-/// thread; frees of earlier allocations count down to zero, never below.
-pub fn peak<F, T>(work: F) -> (T, usize)
-where
-    F: FnOnce() -> T,
-{
-    HELD.set((0, 0));
-    let result = work();
-    let (_, top) = HELD.get();
-    (result, top)
-}
-
-/// Runs `work` and returns its result and the bytes it allocated on this thread still held after
-/// it; frees of earlier allocations count down to zero, never below.
-pub fn retained<F, T>(work: F) -> (T, usize)
-where
-    F: FnOnce() -> T,
-{
-    HELD.set((0, 0));
-    let result = work();
-    let (now, _) = HELD.get();
-    (result, now)
-}
-
-/// Runs `work` and returns its result and the bytes it allocated on this thread in all, each
-/// reallocation counting its new size.
-pub fn allocated<F, T>(work: F) -> (T, usize)
-where
-    F: FnOnce() -> T,
-{
-    TOTAL.set(0);
-    let result = work();
-    (result, TOTAL.get())
-}
+/// What the steps of a test return.
+pub type Made<T> = Result<T, Box<dyn Error>>;
 
 /// Adler-32 sums `(A, B)` after `count` copies of `byte` follow sums `state` (RFC 1950, 8.2):
 /// `A` gains `count × byte`, `B` gains `count × A + byte × count(count + 1)/2`.
@@ -148,6 +155,100 @@ pub fn adler_value(state: (u64, u64)) -> Option<u32> {
     u32::try_from(state.1.checked_mul(0x0001_0000)?.checked_add(state.0)?).ok()
 }
 
+/// Runs `work` and returns its result and the bytes it allocated on this thread in all, each
+/// reallocation counting its new size.
+pub fn allocated<F, T>(work: F) -> (T, usize)
+where
+    F: FnOnce() -> T,
+{
+    TOTAL.set(0);
+    let result = work();
+    (result, TOTAL.get())
+}
+
+/// A sink dropping the output.
+///
+/// # Errors
+///
+/// As [`Sink::from_append`].
+pub fn dropped() -> Result<Sink, PdfError> {
+    let append: Arc<dyn Append> = Arc::new(Dropped);
+    Sink::from_append(&append, &AppendSinkOptions::default())
+}
+
+/// Adds `size` bytes to the thread's count.
+fn grow(size: usize) {
+    let _ignored = HELD.try_with(|held| {
+        let (current, top) = held.get();
+        let now = current.saturating_add(size);
+        held.set((now, top.max(now)));
+    });
+    let _counted = TOTAL.try_with(|total| total.set(total.get().saturating_add(size)));
+}
+
+/// Runs `work` and returns its result and the most bytes it held allocated at once on this
+/// thread; frees of earlier allocations count down to zero, never below.
+pub fn peak<F, T>(work: F) -> (T, usize)
+where
+    F: FnOnce() -> T,
+{
+    HELD.set((0, 0));
+    let result = work();
+    let (_, top) = HELD.get();
+    (result, top)
+}
+
+/// A policy of decoded limit `decoded`.
+///
+/// # Errors
+///
+/// As [`ResourcePolicy::new`].
+pub fn policy(decoded: u64) -> Result<ResourcePolicy, PdfError> {
+    let mut options = ResourcePolicyOptions::default();
+    options.decoded_limit = Some(decoded);
+    ResourcePolicy::new(&options)
+}
+
+/// The work units rendering the first page of `file` charges.
+///
+/// # Errors
+///
+/// Where opening or rendering fails.
+pub fn render_work(file: Vec<u8>) -> Made<u64> {
+    let mut options = BytesSourceOptions::default();
+    options.bytes = Arc::new(file);
+    let document = Document::open(
+        &Source::from_bytes(&options)?,
+        None,
+        &OpenOptions::default(),
+    )?;
+    let page = document.page(&PageOptions::default())?;
+    let sink = Sink::in_memory(&MemorySinkOptions::default())?;
+    let start = starlightpdf::work_spent();
+    page.render(&sink, None, &RenderOptions::default())?;
+    Ok(starlightpdf::work_spent().saturating_sub(start))
+}
+
+/// Runs `work` and returns its result and the bytes it allocated on this thread still held after
+/// it; frees of earlier allocations count down to zero, never below.
+pub fn retained<F, T>(work: F) -> (T, usize)
+where
+    F: FnOnce() -> T,
+{
+    HELD.set((0, 0));
+    let result = work();
+    let (now, _) = HELD.get();
+    (result, now)
+}
+
+/// Removes `size` bytes from the thread's count.
+fn shrink(size: usize) {
+    let _ignored = HELD.try_with(|held| {
+        let (current, top) = held.get();
+        held.set((current.saturating_sub(size), top));
+    });
+}
+
 /// `LEN` and `NLEN` of a stored block of `length` bytes, after its header (RFC 1951, 3.2.4).
 #[must_use]
 pub fn stored_lengths(length: u16) -> Option<[u8; 4]> {
@@ -160,4 +261,66 @@ pub fn stored_lengths(length: u16) -> Option<[u8; 4]> {
         low(complement)?,
         high(complement)?,
     ])
+}
+
+/// A zlib stream of `data` in one fixed-Huffman block: each run's first byte a literal, then repeats of the byte before
+/// (RFC 1951, 3.2.6).
+///
+/// # Errors
+///
+/// Never in practice: on arithmetic overflow.
+pub fn zlib(data: &[u8]) -> Made<Vec<u8>> {
+    let runs = data
+        .chunk_by(|one, other| one == other)
+        .map(|run| -> Made<(u8, u64)> {
+            Ok((*run.first().ok_or("a run")?, u64::try_from(run.len())?))
+        })
+        .collect::<Made<Vec<_>>>()?;
+    zlib_runs(&runs)
+}
+
+/// A zlib stream of `runs`, each so many copies of a byte, in one fixed-Huffman block: each run's first byte a
+/// literal, then repeats of the byte before (RFC 1951, 3.2.6).
+///
+/// # Errors
+///
+/// On an empty run, or on arithmetic overflow.
+pub fn zlib_runs(runs: &[(u8, u64)]) -> Made<Vec<u8>> {
+    let mut bits = Bits::default();
+    bits.bytes.extend_from_slice(&[0x78, 0x01]);
+    for bit in [true, true, false] {
+        bits.push(bit);
+    }
+    let mut sum = (1, 0);
+    for &(byte, count) in runs {
+        let literal = |out: &mut Bits| {
+            if byte < 144 {
+                out.code(u16::from(byte).saturating_add(0x30), 8);
+            } else {
+                out.code(u16::from(byte).saturating_add(0x100), 9);
+            }
+        };
+        literal(&mut bits);
+        let mut rest = count.checked_sub(1).ok_or("an empty run")?;
+        while rest >= 258 {
+            // Length 258 is code 285; distance 1 is code 0.
+            bits.code(0xC5, 8);
+            bits.code(0, 5);
+            rest = rest.saturating_sub(258);
+        }
+        for _ in 0..rest {
+            literal(&mut bits);
+        }
+        sum = adler_run(sum, byte, count).ok_or("Adler-32")?;
+    }
+    bits.code(0, 7);
+    while bits.count > 0 {
+        bits.push(false);
+    }
+    let value = adler_value(sum).ok_or("Adler-32")?;
+    for shift in [24_u32, 16, 8, 0] {
+        bits.bytes
+            .push(u8::try_from(value.wrapping_shr(shift) & 0xFF)?);
+    }
+    Ok(bits.bytes)
 }

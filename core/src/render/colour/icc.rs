@@ -8,8 +8,15 @@ use crate::pull;
 use crate::render::colour::Intent;
 use crate::render::colour::cie::{self, Curve, Linear, ONE};
 use crate::render::fixed::Fixed;
-use crate::render::function::{elementary, room};
+use crate::render::function::elementary;
 use crate::render::job::Job;
+use crate::render::{OPERATION, allocate};
+
+/// Work of a table's corner, for its three outputs.
+const CORNER_WORK: u64 = 4;
+
+/// Work of a curve.
+const CURVE_WORK: u64 = 2;
 
 /// The illuminant of the connection space (7.2.16).
 const D50: [Fixed; 3] = [
@@ -24,15 +31,6 @@ const DIRECTORY: usize = 128;
 /// The most bytes a profile's tables hold.
 const HELD: u64 = 0x80_0000;
 
-/// Work of a table's corner, for its three outputs.
-const CORNER_WORK: u64 = 4;
-
-/// Work of a curve.
-const CURVE_WORK: u64 = 2;
-
-/// Work of a transform besides its parts: the matrix to RGB and its transfer.
-const TRANSFORM_WORK: u64 = 16;
-
 /// The most inputs.
 const INPUTS: usize = 4;
 
@@ -42,6 +40,9 @@ const LEGACY: i64 = 65_281;
 
 /// The most tags.
 const TAGS: usize = 1024;
+
+/// Work of a transform besides its parts: the matrix to RGB and its transfer.
+const TRANSFORM_WORK: u64 = 16;
 
 /// How the values at a transform's end give a colour (6.3.4.2).
 #[derive(Clone, Copy)]
@@ -66,59 +67,6 @@ struct Grid {
     table: Vec<u8>,
     /// Whether a value has two bytes.
     wide: bool,
-}
-
-/// What reading one profile keeps.
-struct Parser<'run, 'doc> {
-    /// The profile.
-    bytes: &'run [u8],
-    /// The curves read, by where they start.
-    curves: Vec<(usize, Rc<Curve>)>,
-    /// The bytes held.
-    held: u64,
-    /// The inputs.
-    inputs: usize,
-    /// The job.
-    job: &'run Job<'doc>,
-    /// Whether the connection space is L*a*b*.
-    lab: bool,
-    /// Whether the colours given are L*a*b*.
-    lab_data: bool,
-    /// The transforms read, by where they start.
-    transforms: Vec<(usize, Rc<Transform>)>,
-}
-
-/// A usable profile.
-pub(super) struct Profile {
-    /// To RGB with the media white kept (6.3.2).
-    absolute: Linear,
-    /// The bytes it holds.
-    bytes: u64,
-    /// To RGB with the media white as white.
-    relative: Linear,
-    /// The perceptual, colorimetric and saturation transforms.
-    transforms: [Rc<Transform>; 3],
-    /// The work of a colour through its dearest transform.
-    work: u64,
-}
-
-/// A way from colours to the connection space: curves, table, curves, matrix, curves, each
-/// optional.
-struct Transform {
-    /// How it ends.
-    ending: Ending,
-    /// The curves of the inputs.
-    first: Vec<Rc<Curve>>,
-    /// The table.
-    grid: Option<Grid>,
-    /// The curves of the outputs.
-    last: Vec<Rc<Curve>>,
-    /// The matrix by rows, then its offsets, s15.16.
-    matrix: Option<[i64; 12]>,
-    /// The curves before the matrix.
-    middle: Vec<Rc<Curve>>,
-    /// What the colours given are scaled by.
-    scale: i64,
 }
 
 impl Grid {
@@ -183,8 +131,32 @@ impl Grid {
     }
 }
 
+/// What reading one profile keeps.
+struct Parser<'run, 'doc> {
+    /// The profile.
+    bytes: &'run [u8],
+    /// The curves read, by where they start.
+    curves: Vec<(usize, Rc<Curve>)>,
+    /// The bytes held.
+    held: u64,
+    /// The inputs.
+    inputs: usize,
+    /// The job.
+    job: &'run Job<'doc>,
+    /// Whether the connection space is L*a*b*.
+    lab: bool,
+    /// Whether the colours given are L*a*b*.
+    lab_data: bool,
+    /// The transforms read, by where they start.
+    transforms: Vec<(usize, Rc<Transform>)>,
+}
+
 impl<'run> Parser<'run, '_> {
     /// The A-to-B transform at `at` (10.10 to 10.12).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged profile or, outside strict, one past this implementation's limits, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     fn a_to_b(&mut self, at: usize) -> Result<Rc<Transform>, PdfError> {
         if let Some(found) = self.transforms.iter().find(|known| known.0 == at) {
             return Ok(Rc::clone(&found.1));
@@ -206,6 +178,10 @@ impl<'run> Parser<'run, '_> {
     }
 
     /// The curve at `at` and the bytes it takes (10.6, 10.18).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged profile or, outside strict, one past this implementation's limits, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     fn curve(&mut self, at: usize) -> Result<(Rc<Curve>, usize), PdfError> {
         let kind = self.taken(at, 4)?;
         let parametric = kind == b"para";
@@ -256,6 +232,10 @@ impl<'run> Parser<'run, '_> {
     }
 
     /// `count` curves one after another from `at`, each padded to 4 bytes; none without `at`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged profile or, outside strict, one past this implementation's limits, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     fn curve_list(&mut self, at: Option<usize>, count: usize) -> Result<Vec<Rc<Curve>>, PdfError> {
         let Some(start) = at else {
             return Ok(Vec::new());
@@ -271,6 +251,10 @@ impl<'run> Parser<'run, '_> {
     }
 
     /// A lutAToBType transform (10.12).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged profile or, outside strict, one past this implementation's limits, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     fn elements(&mut self, at: usize) -> Result<Transform, PdfError> {
         let inputs = self.number(at.saturating_add(8), 1)?;
         let outputs = self.number(at.saturating_add(9), 1)?;
@@ -321,6 +305,10 @@ impl<'run> Parser<'run, '_> {
     }
 
     /// The table of `points` at `at`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged profile or, outside strict, one past this implementation's limits, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     fn grid(&mut self, at: usize, points: Vec<usize>, wide: bool) -> Result<Grid, PdfError> {
         let values = points
             .iter()
@@ -330,7 +318,7 @@ impl<'run> Parser<'run, '_> {
             .ok_or_else(|| self.broken())?;
         let data = self.taken(at, values)?;
         self.hold(u64::try_from(values).unwrap_or(u64::MAX))?;
-        let mut table = room(values)?;
+        let mut table = allocate::room(values, OPERATION)?;
         table.extend_from_slice(data);
         Ok(Grid {
             points,
@@ -340,6 +328,10 @@ impl<'run> Parser<'run, '_> {
     }
 
     /// Counts `bytes` more, beside all that is held.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the bytes a profile may hold (under strict; else [`ErrorCode::Malformed`](crate::ErrorCode::Malformed)), past the decoded limit beside all held, or out of work, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     fn hold(&mut self, bytes: u64) -> Result<(), PdfError> {
         self.held = self.held.saturating_add(bytes);
         if self.held > HELD {
@@ -350,11 +342,19 @@ impl<'run> Parser<'run, '_> {
     }
 
     /// The number of `length` bytes at `at`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) past the end or for a number too large.
     fn number(&self, at: usize, length: usize) -> Result<usize, PdfError> {
         usize::try_from(pull::number(self.taken(at, length)?)).map_err(|_error| self.broken())
     }
 
     /// The parametric curve of parameters `body` (10.18).
+    ///
+    /// # Errors
+    ///
+    /// As [`Curve::compiled`]: [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     fn parametric(&self, body: &[u8]) -> Result<Curve, PdfError> {
         let mut held = [Fixed::default(); 7];
         let fields = body.as_chunks::<4>().0;
@@ -391,12 +391,19 @@ impl<'run> Parser<'run, '_> {
     }
 
     /// The samples in `data` of 8 or, when `wide`, 16 bits, as 16 bits.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     fn samples(&self, data: &[u8], wide: bool) -> Result<Vec<u16>, PdfError> {
-        let mut found = room(if wide {
-            data.len() >> 1_u32
-        } else {
-            data.len()
-        })?;
+        let mut found = allocate::room(
+            if wide {
+                data.len() >> 1_u32
+            } else {
+                data.len()
+            },
+            OPERATION,
+        )?;
         if wide {
             for &pair in data.as_chunks::<2>().0 {
                 found.push(u16::try_from(pull::number(&pair)).map_err(|_error| self.broken())?);
@@ -411,6 +418,10 @@ impl<'run> Parser<'run, '_> {
     }
 
     /// The transform of one curve a component, for RGB through a matrix (Annex F).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged profile or, outside strict, one past this implementation's limits, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     fn shaped(&mut self) -> Result<Option<Rc<Transform>>, PdfError> {
         let mut first = Vec::new();
         let mut matrix = [0_i64; 12];
@@ -460,11 +471,19 @@ impl<'run> Parser<'run, '_> {
     }
 
     /// The s15.16 number at `at`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) past the end.
     fn signed(&self, at: usize) -> Result<i64, PdfError> {
         self.taken(at, 4).map(|field| sign(pull::number(field)))
     }
 
     /// The curve of `length` bytes of table at `at`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged profile or, outside strict, one past this implementation's limits, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     fn table_curve(&mut self, at: usize, length: usize, wide: bool) -> Result<Rc<Curve>, PdfError> {
         let found = Curve::sampled(self.samples(self.taken(at, length)?, wide)?);
         self.hold(found.bytes())?;
@@ -472,6 +491,10 @@ impl<'run> Parser<'run, '_> {
     }
 
     /// A lut8Type or, when `wide`, lut16Type transform (10.10, 10.11).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged profile or, outside strict, one past this implementation's limits, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     fn tables(&mut self, at: usize, wide: bool) -> Result<Transform, PdfError> {
         let inputs = self.number(at.saturating_add(8), 1)?;
         let outputs = self.number(at.saturating_add(9), 1)?;
@@ -521,6 +544,10 @@ impl<'run> Parser<'run, '_> {
     }
 
     /// Where the tag `name` starts; `None` when missing.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged directory, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past its limit of tags under strict (else [`ErrorCode::Malformed`](crate::ErrorCode::Malformed)).
     fn tag(&self, name: [u8; 4]) -> Result<Option<usize>, PdfError> {
         let count = self.number(DIRECTORY, 4)?;
         if count > TAGS {
@@ -542,6 +569,10 @@ impl<'run> Parser<'run, '_> {
     }
 
     /// `length` bytes from `at`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) past the end.
     fn taken(&self, at: usize, length: usize) -> Result<&'run [u8], PdfError> {
         at.checked_add(length)
             .and_then(|end| self.bytes.get(at..end))
@@ -549,6 +580,10 @@ impl<'run> Parser<'run, '_> {
     }
 
     /// The numbers of the `XYZ ` tag at `at` (10.31).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for other than an `XYZ ` tag or past the end.
     fn triple(&self, at: usize) -> Result<[i64; 3], PdfError> {
         if self.taken(at, 4)? != b"XYZ " {
             return Err(self.broken());
@@ -561,6 +596,20 @@ impl<'run> Parser<'run, '_> {
     }
 }
 
+/// A usable profile.
+pub(super) struct Profile {
+    /// To RGB with the media white kept (6.3.2).
+    absolute: Linear,
+    /// The bytes it holds.
+    bytes: u64,
+    /// To RGB with the media white as white.
+    relative: Linear,
+    /// The perceptual, colorimetric and saturation transforms.
+    transforms: [Rc<Transform>; 3],
+    /// The work of a colour through its dearest transform.
+    work: u64,
+}
+
 impl Profile {
     /// The bytes it holds.
     pub(super) const fn bytes(&self) -> u64 {
@@ -568,6 +617,10 @@ impl Profile {
     }
 
     /// The profile `bytes` of `inputs` components; malformed when it cannot be used.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged profile or, outside strict, one past this implementation's limits, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     pub(super) fn read(job: &Job<'_>, bytes: &[u8], inputs: usize) -> Result<Self, PdfError> {
         let field = |from: usize| bytes.get(from..from.saturating_add(4)).unwrap_or_default();
         let space: &[u8] = field(16);
@@ -663,6 +716,25 @@ impl Profile {
     pub(super) const fn work(&self) -> u64 {
         self.work
     }
+}
+
+/// A way from colours to the connection space: curves, table, curves, matrix, curves, each
+/// optional.
+struct Transform {
+    /// How it ends.
+    ending: Ending,
+    /// The curves of the inputs.
+    first: Vec<Rc<Curve>>,
+    /// The table.
+    grid: Option<Grid>,
+    /// The curves of the outputs.
+    last: Vec<Rc<Curve>>,
+    /// The matrix by rows, then its offsets, s15.16.
+    matrix: Option<[i64; 12]>,
+    /// The curves before the matrix.
+    middle: Vec<Rc<Curve>>,
+    /// What the colours given are scaled by.
+    scale: i64,
 }
 
 impl Transform {

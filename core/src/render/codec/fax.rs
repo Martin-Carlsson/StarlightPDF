@@ -14,11 +14,11 @@ use crate::render::job::Job;
 /// The bytes of a decoder's fixed state.
 const BASE: u64 = 64;
 
-/// The most columns: their positions stay far from overflow.
-const COLUMNS: u32 = 0x100_0000;
-
 /// The bytes a change of colour takes: two lists that grow by doubling.
 const CHANGE: u64 = 24;
+
+/// The most columns: their positions stay far from overflow.
+const COLUMNS: u32 = 0x100_0000;
 
 /// The rows decoded so far.
 struct Rows<'row> {
@@ -47,6 +47,17 @@ impl Decoder for Rows<'_> {
 }
 
 /// The samples of `data`: as many rows as the image has, those missing white.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) for data, samples or work past a
+/// limit, [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for bad parameters or, under
+/// strict, damaged data, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown
+/// filter or security handler, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when
+/// memory runs out, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) by the progress callback or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, as
+/// [`settings`] and [`codec::filled`].
 pub(crate) fn decode(
     job: &Job<'_>,
     data: &[u8],
@@ -91,6 +102,17 @@ pub(crate) fn decode(
 }
 
 /// The Boolean `key` of `parameters`, `default` when missing.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged value or one not a Boolean,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work,
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or security
+/// handler, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) by the progress callback or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, as
+/// [`data::entry`].
 fn flag(job: &Job<'_>, parameters: &Object, key: &[u8], default: bool) -> Result<bool, PdfError> {
     match *data::entry(job, parameters, key)?.value() {
         Object::Null => Ok(default),
@@ -130,6 +152,17 @@ fn flip(row: &mut [u8], start: u32, end: u32) {
 }
 
 /// The integer `key` of `parameters`, `default` when missing.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged value or one not an integer,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work,
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or security
+/// handler, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) by the progress callback or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, as
+/// [`data::entry`].
 fn integer(job: &Job<'_>, parameters: &Object, key: &[u8], default: i64) -> Result<i64, PdfError> {
     match *data::entry(job, parameters, key)?.value() {
         Object::Null => Ok(default),
@@ -147,6 +180,18 @@ fn integer(job: &Job<'_>, parameters: &Object, key: &[u8], default: i64) -> Resu
 
 /// The decoder's settings (Table 11). `Rows` gives way to the image's height, which is never 0:
 /// without rows the decoder has no end.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for `Columns` below 1, no rows or a
+/// damaged or mistyped entry, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past
+/// [`COLUMNS`] columns, a limit or the work,
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or security
+/// handler, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) by the progress callback or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, as
+/// [`integer`] and [`flag`].
 fn settings(
     job: &Job<'_>,
     parameters: &Object,

@@ -6,21 +6,21 @@ use crate::deflate::Deflate;
 use crate::overlay::Object;
 use crate::writer::{DONE, Numbers, Out, PACKED, size, value};
 
-/// The most members of an object stream.
-const MEMBERS: usize = 100;
-
-/// The bytes of its members' texts at which an object stream is full.
-const TEXTS: usize = 0x1_0000;
+/// The most an entry in a cross-reference stream takes.
+const ENTRY: u64 = 8;
 
 /// The fewest bytes a cross-reference stream entry saves over a table entry (7.5.4, 7.5.8).
 const GAIN: u64 = 12;
 
-/// The most an entry in a cross-reference stream takes.
-const ENTRY: u64 = 8;
+/// The most members of an object stream.
+const MEMBERS: usize = 100;
 
 /// The most bytes a cross-reference stream's wrapping and own entry take beyond a table's head
 /// and trailer: charged to the first object stream, which gains [`GAIN`] per object numbered.
 const SWITCH: u64 = 110;
+
+/// The bytes of its members' texts at which an object stream is full.
+const TEXTS: usize = 0x1_0000;
 
 /// Objects gathered for one object stream.
 #[derive(Default)]
@@ -35,6 +35,10 @@ pub(super) struct Chunk {
 
 impl Chunk {
     /// Adds `object`, new number `number`, writing the chunk once full.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, the object numbers or the offsets a file takes, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source or the output fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when the progress callback cancels, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     pub(super) fn add(
         &mut self,
         out: &mut Out<'_>,
@@ -54,6 +58,10 @@ impl Chunk {
     }
 
     /// Writes what is left; whether an object stream was written.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the object numbers, the policy's object limit or the offsets a file takes, [`ErrorCode::Io`](crate::ErrorCode::Io) if the output fails.
     pub(super) fn finish(
         &mut self,
         out: &mut Out<'_>,
@@ -64,6 +72,10 @@ impl Chunk {
     }
 
     /// Writes the members as a deflated object stream where smaller, else as they are.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the object numbers, the policy's object limit or the offsets a file takes, [`ErrorCode::Io`](crate::ErrorCode::Io) if the output fails.
     fn write(&mut self, out: &mut Out<'_>, numbers: &mut Numbers<'_>) -> Result<(), PdfError> {
         let ends = self
             .members

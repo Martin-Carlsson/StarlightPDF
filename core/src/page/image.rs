@@ -73,10 +73,39 @@ impl Produce for Part {
     }
 }
 
-/// Draws the image file in `source` on `page` as `options` say: an image `XObject` named in the
-/// page's resources, painted by a content stream appended after the page's content, which is
-/// wrapped in `q` … `Q` so its graphics state does not reach the image (ISO 32000-2:2020, 7.8.2,
-/// 8.4.2, 8.8, 8.9.5).
+/// The entries of the dictionary `value`; none when null.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for other than null or a dictionary or a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::StaleHandle`] for a part of a document since changed.
+fn dictionary_entries(
+    objects: Objects<'_>,
+    overlay: &Overlay,
+    value: Object,
+) -> Result<Dictionary, PdfError> {
+    match overlay.direct(objects, value)? {
+        Object::Null => Ok(Vec::new()),
+        Object::Dictionary(entries) => Ok(entries),
+        Object::Array(_)
+        | Object::Boolean(_)
+        | Object::Integer(_)
+        | Object::Name(_)
+        | Object::Real(_)
+        | Object::Reference(_)
+        | Object::Stream(..)
+        | Object::String(_) => Err(objects.malformed()),
+    }
+}
+
+/// Draws the image file in `source` on `page` as `options` say (ISO 32000-2:2020, 7.8.2, 8.4.2,
+/// 8.8, 8.9.5).
+///
+/// An image `XObject` named in the page's resources, painted by a content stream appended after the
+/// page's content, which is wrapped in `q` … `Q` so its graphics state does not reach the image.
+///
+/// # Errors
+///
+/// [`ErrorCode::InvalidArgument`] for a size not positive, a corner or size not finite or out of range, or a `frame` other than 0, [`ErrorCode::NotSeekable`] for a forward-only source, [`ErrorCode::Unsupported`] for an image format or feature not read or an object stream in an unknown filter, [`ErrorCode::Malformed`] for a damaged image file, page, resources, contents or object, a page tree node its own ancestor under strict, or an image's ICC profile not of its colour space under strict, [`ErrorCode::LimitExceeded`] past a limit, a placement past the fixed-point range, or out of object numbers, under strict also for a page tree deeper than the depth limit, [`ErrorCode::Io`] if a source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::StaleHandle`] for a part of a document since changed.
 pub(super) fn draw(
     page: &Page,
     source: &Source,
@@ -185,29 +214,11 @@ pub(super) fn draw(
     Ok(())
 }
 
-/// The entries of the dictionary `value`; none when null.
-fn dictionary_entries(
-    objects: Objects<'_>,
-    overlay: &Overlay,
-    value: Object,
-) -> Result<Dictionary, PdfError> {
-    match overlay.direct(objects, value)? {
-        Object::Null => Ok(Vec::new()),
-        Object::Dictionary(entries) => Ok(entries),
-        Object::Array(_)
-        | Object::Boolean(_)
-        | Object::Integer(_)
-        | Object::Name(_)
-        | Object::Real(_)
-        | Object::Reference(_)
-        | Object::Stream(..)
-        | Object::String(_) => Err(objects.malformed()),
-    }
-}
-
 /// The `cm` operands that paint the unit square as `image` shown in Exif `orientation`
-/// (CIPA DC-008-2019, 4.6.4 A), its top-left corner at `corner` and `size` points on the page as
-/// displayed, which `display` maps to user space; `None` past the fixed-point range.
+/// (CIPA DC-008-2019, 4.6.4 A).
+///
+/// Its top-left corner at `corner` and `size` points on the page as displayed, which `display` maps
+/// to user space; `None` past the fixed-point range.
 fn place(
     image: &Image,
     orientation: u8,
@@ -266,6 +277,10 @@ fn place(
 
 /// Adds `image` as an image `XObject`, with its soft mask and ICC profile, its data read from the
 /// file at save (ISO 32000-2:2020, 7.4.4.4, 7.4.8, 8.6.5.5, 8.6.6.3, 8.9.5, 11.6.5.3).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a palette of fewer than three bytes, [`ErrorCode::LimitExceeded`] out of object numbers.
 fn xobject(overlay: &Overlay, image: Image) -> Result<ObjectId, PdfError> {
     let shared = Arc::new(image);
     let part = |kind| {

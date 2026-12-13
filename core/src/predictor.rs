@@ -5,17 +5,17 @@ use core::mem::swap;
 use crate::pull::Pull;
 use crate::{ErrorCode, PdfError};
 
-/// The error operation name.
-const OPERATION: &str = "predictor";
-
-/// The most pixels a row may hold.
-pub(crate) const MAX_COLUMNS: u64 = 0x1_0000;
+/// Bytes a row grows by as its data arrives.
+const GROWTH: usize = 4096;
 
 /// The most components a pixel may hold: a `DeviceN` space's most (ISO 32000-2:2020, Annex C).
 const MAX_COLORS: u64 = 32;
 
-/// Bytes a row grows by as its data arrives.
-const GROWTH: usize = 4096;
+/// The most pixels a row may hold.
+pub(crate) const MAX_COLUMNS: u64 = 0x1_0000;
+
+/// The error operation name.
+const OPERATION: &str = "predictor";
 
 /// Undoes a predictor.
 #[derive(Debug)]
@@ -44,6 +44,10 @@ pub(crate) struct Predictor<P> {
 
 impl<P: Pull> Predictor<P> {
     /// Reads the next row into `current`; `false` at the end of the data.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a short row, an unknown PNG filter type or damaged input, [`ErrorCode::BudgetExceeded`] when a row cannot grow; from the input, also [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn fetch(&mut self) -> Result<bool, PdfError> {
         swap(&mut self.previous, &mut self.current);
         let mut kind = [0_u8; 1];
@@ -96,6 +100,10 @@ impl<P: Pull> Predictor<P> {
     }
 
     /// Undoes the PNG filter of row type `kind` on `current` (ISO/IEC 15948:2004, 9.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for an unknown filter type `kind`.
     fn png_row(&mut self, kind: u8) -> Result<(), PdfError> {
         let pixel = self.pixel;
         let row = &mut self.current;
@@ -129,6 +137,10 @@ impl<P: Pull> Predictor<P> {
     }
 
     /// Undoes TIFF predictor 2 on `current`: each component adds the one a pixel before it.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a component outside the row.
     fn tiff_row(&mut self) -> Result<(), PdfError> {
         let width = self.bits;
         let mask = u16::MAX.wrapping_shr(16_u32.wrapping_sub(width));
@@ -231,6 +243,10 @@ impl<P: Pull> Pull for Predictor<P> {
 }
 
 /// Component `index` of `row`, of `width` bits, packed from the most significant bit.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a component outside `row`.
 fn component(row: &[u8], index: usize, width: u32) -> Result<u16, PdfError> {
     let (at, shift) = place(index, width)?;
     let high = u16::from(*row.get(at).ok_or_else(malformed)?);
@@ -263,6 +279,10 @@ fn paeth(left: u8, upper: u8, upper_left: u8) -> u8 {
 }
 
 /// The byte holding component `index` of `width` bits and its shift from the byte's low end.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] if the bit offset overflows.
 fn place(index: usize, width: u32) -> Result<(usize, u32), PdfError> {
     let bit = index
         .checked_mul(usize::try_from(width).ok().ok_or_else(malformed)?)
@@ -275,6 +295,10 @@ fn place(index: usize, width: u32) -> Result<(usize, u32), PdfError> {
 }
 
 /// Sets component `index` of `row`, of `width` bits, to `value`.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a component outside `row`.
 fn set_component(row: &mut [u8], index: usize, width: u32, value: u16) -> Result<(), PdfError> {
     let (at, shift) = place(index, width)?;
     if width == 16 {

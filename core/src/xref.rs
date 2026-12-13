@@ -14,14 +14,14 @@ const ENTRY_LEN: u64 = 20;
 /// Bytes of an entry before its end-of-line marker (ISO 32000-2:2020, 7.5.4).
 const FIELDS: usize = 18;
 
-/// The keyword a section starts with (ISO 32000-2:2020, 7.5.4).
-const XREF: &[u8] = b"xref";
-
 /// The keyword before the newest section's offset (ISO 32000-2:2020, 7.5.5).
 const STARTXREF: &[u8] = b"startxref";
 
 /// Bytes from the end searched for [`STARTXREF`].
 const TAIL_LEN: u64 = 1024;
+
+/// The keyword a section starts with (ISO 32000-2:2020, 7.5.4).
+const XREF: &[u8] = b"xref";
 
 /// Detects a loop in the `Prev` chain in constant memory (Brent's algorithm).
 struct Chain {
@@ -31,6 +31,35 @@ struct Chain {
     saved: u64,
     /// Steps since `saved` moved.
     steps: u64,
+}
+
+impl Chain {
+    /// A chain from `offset`.
+    const fn new(offset: u64) -> Self {
+        Self {
+            power: 1,
+            saved: offset,
+            steps: 0,
+        }
+    }
+
+    /// Records the next offset; a repeat fails with [`ErrorCode::Malformed`].
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a repeat.
+    fn step(&mut self, offset: u64, operation: &'static str) -> Result<(), PdfError> {
+        if offset == self.saved {
+            return Err(PdfError::new(ErrorCode::Malformed, operation));
+        }
+        self.steps = self.steps.saturating_add(1);
+        if self.steps == self.power {
+            self.saved = offset;
+            self.power = self.power.saturating_mul(2);
+            self.steps = 0;
+        }
+        Ok(())
+    }
 }
 
 /// What a section holds for a request.
@@ -53,45 +82,27 @@ enum Want {
     Trailer,
 }
 
-impl Chain {
-    /// A chain from `offset`.
-    const fn new(offset: u64) -> Self {
-        Self {
-            power: 1,
-            saved: offset,
-            steps: 0,
+/// The value of ASCII decimal `digits`.
+fn decimal(digits: &[u8]) -> Option<u64> {
+    digits.iter().try_fold(0_u64, |value, digit| {
+        if digit.is_ascii_digit() {
+            value
+                .checked_mul(10)?
+                .checked_add(u64::from(digit.wrapping_sub(b'0')))
+        } else {
+            None
         }
-    }
-
-    /// Records the next offset; a repeat fails with [`ErrorCode::Malformed`].
-    fn step(&mut self, offset: u64, operation: &'static str) -> Result<(), PdfError> {
-        if offset == self.saved {
-            return Err(PdfError::new(ErrorCode::Malformed, operation));
-        }
-        self.steps = self.steps.saturating_add(1);
-        if self.steps == self.power {
-            self.saved = offset;
-            self.power = self.power.saturating_mul(2);
-            self.steps = 0;
-        }
-        Ok(())
-    }
-}
-
-/// The non-negative integer at `key` of `trailer`, when present.
-fn offset_at(objects: Objects<'_>, trailer: At, key: &[u8]) -> Result<Option<u64>, PdfError> {
-    objects.get(trailer, key)?.map_or(Ok(None), |found| {
-        found
-            .integer()
-            .and_then(|offset| u64::try_from(offset).ok())
-            .map(Some)
-            .ok_or_else(|| objects.malformed())
     })
 }
 
 /// The newest entry for object `number` along the `Prev` chain from `newest`, and whether the
-/// lookup walked past a section or read a stream's, so that a render keeps what it found
-/// (ISO 32000-2:2020, 7.5.6 and 7.5.8.4).
+/// lookup walked past a section or read a stream's.
+///
+/// With it, a render keeps what it found (ISO 32000-2:2020, 7.5.6 and 7.5.8.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged section, trailer or entry, or a loop in the `Prev` chain, [`ErrorCode::Unsupported`] for a stream in an image or unknown filter, [`ErrorCode::LimitExceeded`] past a limit, a field wider than 8 bytes, a stream's entries past the room or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 pub(crate) fn entry(
     objects: Objects<'_>,
     newest: u64,
@@ -131,22 +142,38 @@ pub(crate) fn entry(
     }
 }
 
+/// Whether `read` bytes of an entry end as an entry `step` bytes long does: 20, with an
+/// end-of-line marker of two bytes, or 19 or 21, of one or three (ISO 32000-2:2020, 7.5.4).
+fn fits(bytes: &[u8; 21], read: usize, step: u64) -> bool {
+    let end = bytes.get(FIELDS..read).unwrap_or_default();
+    let eol = |byte: &u8| matches!(byte, b'\r' | b'\n');
+    match step {
+        19 => end.first().is_some_and(eol),
+        20 => matches!(*end, [b' ', b'\r' | b'\n', ..] | [b'\r', b'\n', ..]),
+        21 => end.get(..3).is_some_and(|marker| {
+            marker.len() == 3
+                && marker.iter().all(|&byte| is_white_space(byte))
+                && marker.iter().any(eol)
+        }),
+        _ => false,
+    }
+}
+
 /// The entries in use the sections along the `Prev` chain from `newest` hold, an object
 /// counted once per section that lists it.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged section or trailer, a loop in the `Prev` chain, [`ErrorCode::Unsupported`] for a stream in an image or unknown filter, [`ErrorCode::LimitExceeded`] past a limit or a field wider than 8 bytes, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget.
 pub(crate) fn in_use(objects: Objects<'_>, newest: u64) -> Result<u64, PdfError> {
     walk_for(objects, newest, Want::Count).map(|(_, used, _)| used)
 }
 
-/// Whether a cross-reference table, not a stream, starts at `offset` (ISO 32000-2:2020, 7.5.4).
-fn is_table(objects: Objects<'_>, offset: u64) -> Result<bool, PdfError> {
-    let mut keyword = [0; XREF.len()];
-    let read = objects
-        .source()
-        .read(offset, &mut keyword, objects.operation())?;
-    Ok(read == keyword.len() && keyword.as_slice() == XREF)
-}
-
 /// Whether a cross-reference table or stream starts at `offset` (ISO 32000-2:2020, 7.5.4 and 7.5.8).
+///
+/// # Errors
+///
+/// [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged syntax where an object header may start.
 pub(crate) fn is_section(objects: Objects<'_>, offset: u64) -> Result<bool, PdfError> {
     let mut keyword = [0; XREF.len() + 1];
     let read = objects
@@ -161,6 +188,19 @@ pub(crate) fn is_section(objects: Objects<'_>, offset: u64) -> Result<bool, PdfE
     }
     let mut reader = Reader::new(objects.source(), offset, objects.operation());
     Ok(object_header(&mut reader, objects)?.is_some())
+}
+
+/// Whether a cross-reference table, not a stream, starts at `offset` (ISO 32000-2:2020, 7.5.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] out of work, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
+fn is_table(objects: Objects<'_>, offset: u64) -> Result<bool, PdfError> {
+    let mut keyword = [0; XREF.len()];
+    let read = objects
+        .source()
+        .read(offset, &mut keyword, objects.operation())?;
+    Ok(read == keyword.len() && keyword.as_slice() == XREF)
 }
 
 /// `error`, or [`ErrorCode::Malformed`] unless it is that, [`ErrorCode::Io`] or the operation's
@@ -179,9 +219,33 @@ fn malformed_unless_io(error: PdfError, objects: Objects<'_>) -> PdfError {
     }
 }
 
+/// The bytes each of the `entries` of the subsection at `start` takes, measured on its first
+/// (ISO 32000-2:2020, 7.5.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a first entry no length fits, [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] out of work, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
+fn measure(objects: Objects<'_>, start: u64, entries: u64) -> Result<u64, PdfError> {
+    if entries == 0 {
+        return Ok(ENTRY_LEN);
+    }
+    let mut bytes = [0; 21];
+    let read = objects
+        .source()
+        .read(start, &mut bytes, objects.operation())?;
+    stride(&bytes, read, entries == 1).ok_or_else(|| PdfError {
+        offset: Some(start),
+        ..objects.malformed()
+    })
+}
+
 /// `number generation obj` right at the reader, the start of an indirect object
 /// (ISO 32000-2:2020, 7.3.10); a failure other than [`ErrorCode::Io`] or the operation's end is
 /// [`ErrorCode::Malformed`].
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for damaged syntax or, past the first byte, a failure other than these, [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels; reading the first byte, also [`ErrorCode::LimitExceeded`] past the decoded limit and [`ErrorCode::StaleHandle`] once the document changed.
 pub(crate) fn object_header<I>(
     reader: &mut Reader<I>,
     objects: Objects<'_>,
@@ -207,56 +271,27 @@ where
     }
 }
 
-/// Whether `read` bytes of an entry end as an entry `step` bytes long does: 20, with an
-/// end-of-line marker of two bytes, or 19 or 21, of one or three (ISO 32000-2:2020, 7.5.4).
-fn fits(bytes: &[u8; 21], read: usize, step: u64) -> bool {
-    let end = bytes.get(FIELDS..read).unwrap_or_default();
-    let eol = |byte: &u8| matches!(byte, b'\r' | b'\n');
-    match step {
-        19 => end.first().is_some_and(eol),
-        20 => matches!(*end, [b' ', b'\r' | b'\n', ..] | [b'\r', b'\n', ..]),
-        21 => end.get(..3).is_some_and(|marker| {
-            marker.len() == 3
-                && marker.iter().all(|&byte| is_white_space(byte))
-                && marker.iter().any(eol)
-        }),
-        _ => false,
-    }
-}
-
-/// The bytes each entry of a subsection takes, as `read` bytes of its first measure, `alone` where
-/// it is the only one, so that white space may follow it; none where no length fits
-/// (ISO 32000-2:2020, 7.5.4).
-fn stride(bytes: &[u8; 21], read: usize, alone: bool) -> Option<u64> {
-    let white = |at: usize| at < read && bytes.get(at).copied().is_some_and(is_white_space);
-    let next = |step: u64| usize::try_from(step).is_ok_and(|at| alone || !white(at));
-    [
-        ENTRY_LEN,
-        ENTRY_LEN.saturating_sub(1),
-        ENTRY_LEN.saturating_add(1),
-    ]
-    .into_iter()
-    .find(|&step| fits(bytes, read, step) && (step > ENTRY_LEN || next(step)))
-}
-
-/// The bytes each of the `entries` of the subsection at `start` takes, measured on its first
-/// (ISO 32000-2:2020, 7.5.4).
-fn measure(objects: Objects<'_>, start: u64, entries: u64) -> Result<u64, PdfError> {
-    if entries == 0 {
-        return Ok(ENTRY_LEN);
-    }
-    let mut bytes = [0; 21];
-    let read = objects
-        .source()
-        .read(start, &mut bytes, objects.operation())?;
-    stride(&bytes, read, entries == 1).ok_or_else(|| PdfError {
-        offset: Some(start),
-        ..objects.malformed()
+/// The non-negative integer at `key` of `trailer`, when present.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged dictionary or a value no non-negative integer, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
+fn offset_at(objects: Objects<'_>, trailer: At, key: &[u8]) -> Result<Option<u64>, PdfError> {
+    objects.get(trailer, key)?.map_or(Ok(None), |found| {
+        found
+            .integer()
+            .and_then(|offset| u64::try_from(offset).ok())
+            .map(Some)
+            .ok_or_else(|| objects.malformed())
     })
 }
 
 /// The entry at `offset` for object `number`, each entry `step` bytes, if it fits
 /// (ISO 32000-2:2020, 7.5.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for an entry that does not fit or is damaged, [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] out of work, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 fn read_entry(
     objects: Objects<'_>,
     offset: u64,
@@ -315,6 +350,10 @@ fn read_entry(
 ///
 /// Unless counting, reads only the subsection headers, the entry and, for its trailer, the last
 /// entry of each other subsection.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged section, trailer or entry or, when strict, table entries not 20 bytes, [`ErrorCode::Unsupported`] for a stream in an image or unknown filter, [`ErrorCode::LimitExceeded`] past a limit, a field wider than 8 bytes, a stream's entries past the room or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 fn section(objects: Objects<'_>, offset: u64, want: Want) -> Result<Lookup, PdfError> {
     // Held: a table's entry read alone, a stream's nothing.
     if let Want::Entry(number) = want
@@ -416,9 +455,125 @@ fn section(objects: Objects<'_>, offset: u64, want: Want) -> Result<Lookup, PdfE
     }
 }
 
-/// The entry of object `number` in the table at `offset`, else its trailer; unless its first
-/// subsection has it, the subsections held where they fit, so that later lookups read only their
-/// entry (ISO 32000-2:2020, 7.5.4).
+/// The offset of the newest section, from `startxref` in the last 1 KiB (ISO 32000-2:2020, 7.5.5).
+///
+/// # Errors
+///
+/// [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for no `startxref` in the last 1 KiB or no offset after it.
+pub(crate) fn startxref(objects: Objects<'_>) -> Result<u64, PdfError> {
+    let malformed = || objects.malformed();
+    let source = objects.source();
+    let size = source.size(objects.operation())?;
+    let tail_start = size.saturating_sub(TAIL_LEN);
+    let mut tail = [0; 1024];
+    let count = source.read(tail_start, &mut tail, objects.operation())?;
+    let keyword = tail
+        .get(..count)
+        .and_then(|bytes| {
+            bytes
+                .windows(STARTXREF.len())
+                .rposition(|window| window == STARTXREF)
+        })
+        .and_then(|index| u64::try_from(index.saturating_add(STARTXREF.len())).ok())
+        .ok_or_else(malformed)?;
+    let mut reader = Reader::new(
+        source,
+        tail_start.saturating_add(keyword),
+        objects.operation(),
+    );
+    let Token::Integer(newest) = reader.token()? else {
+        return Err(malformed());
+    };
+    u64::try_from(newest).ok().ok_or_else(malformed)
+}
+
+/// What the cross-reference stream at `offset` holds for `want`; its dictionary is its trailer
+/// (ISO 32000-2:2020, 7.5.8).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, dictionary or entry, one no `XRef` stream, an indirect `Filter` or `DecodeParms` or, when strict, data past the entries, [`ErrorCode::Unsupported`] for a stream in an image or unknown filter, [`ErrorCode::LimitExceeded`] past a limit, a field wider than 8 bytes, a stream's entries past the room or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
+fn stream_section(objects: Objects<'_>, offset: u64, want: Want) -> Result<Lookup, PdfError> {
+    let operation = objects.operation();
+    let mut reader = Reader::new(objects.source(), offset, operation);
+    let Some((id, _)) = object_header(&mut reader, objects)? else {
+        return Err(objects.malformed());
+    };
+    let dictionary = reader
+        .value(objects.depth_limit())
+        .map_err(|error| malformed_unless_io(error, objects))?
+        .dictionary()
+        .ok_or_else(|| objects.malformed())?;
+    objects.charge(&mut reader)?;
+    if !objects
+        .get(dictionary, b"Type")?
+        .is_some_and(|kind| kind.is_name(b"XRef"))
+    {
+        return Err(objects.malformed());
+    }
+    if want == Want::Trailer {
+        let (declared, size) = xref_stream::declared(objects, dictionary)?;
+        return Ok(Lookup::Trailer(dictionary, declared, size));
+    }
+    let (start, length) = objects.extent(
+        &mut reader,
+        dictionary,
+        Lengths::Direct,
+        u32::try_from(id).ok(),
+    )?;
+    let room = objects.section_room();
+    if matches!(want, Want::Entry(_)) && objects.refused_section(offset, room) {
+        return Err(PdfError::new(ErrorCode::LimitExceeded, operation));
+    }
+    let mut data = decoder(objects, None, start, length, dictionary, true)?;
+    let Want::Entry(number) = want else {
+        let used = xref_stream::count(objects, dictionary, &mut *data)?;
+        return Ok(Lookup::Trailer(dictionary, used, 0));
+    };
+    // Looked in for every object: held, decoded once; past the room or the decoded limit, refused
+    // without decoding it again.
+    let links = (
+        offset_at(objects, dictionary, b"XRefStm")?,
+        offset_at(objects, dictionary, b"Prev")?,
+    );
+    let held =
+        xref_stream::hold(objects, (dictionary, links), &mut *data, room).inspect_err(|error| {
+            if error.code() == ErrorCode::LimitExceeded
+                && !objects.work().is_some_and(Meter::exhausted)
+            {
+                objects.refuse_section(offset, room);
+            }
+        })?;
+    drop(data);
+    let found = objects
+        .keep_section(offset, held)
+        .entry(number, objects.operation())?;
+    Ok(found.map_or(Lookup::Trailer(dictionary, 0, 0), Lookup::Entry))
+}
+
+/// The bytes each entry of a subsection takes, as `read` bytes of its first measure, `alone` where
+/// it is the only one, so that white space may follow it; none where no length fits
+/// (ISO 32000-2:2020, 7.5.4).
+fn stride(bytes: &[u8; 21], read: usize, alone: bool) -> Option<u64> {
+    let white = |at: usize| at < read && bytes.get(at).copied().is_some_and(is_white_space);
+    let next = |step: u64| usize::try_from(step).is_ok_and(|at| alone || !white(at));
+    [
+        ENTRY_LEN,
+        ENTRY_LEN.saturating_sub(1),
+        ENTRY_LEN.saturating_add(1),
+    ]
+    .into_iter()
+    .find(|&step| fits(bytes, read, step) && (step > ENTRY_LEN || next(step)))
+}
+
+/// The entry of object `number` in the table at `offset`, else its trailer.
+///
+/// Unless its first subsection has it, the subsections are held where they fit, so that later
+/// lookups read only their entry (ISO 32000-2:2020, 7.5.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged table, trailer or entry, or neither entry nor trailer, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 fn table_entry(objects: Objects<'_>, offset: u64, number: u32) -> Result<Lookup, PdfError> {
     let malformed = || objects.malformed();
     let room = objects.section_room();
@@ -501,103 +656,24 @@ fn table_entry(objects: Objects<'_>, offset: u64, number: u32) -> Result<Lookup,
     }
 }
 
-/// The offset of the newest section, from `startxref` in the last 1 KiB (ISO 32000-2:2020, 7.5.5).
-pub(crate) fn startxref(objects: Objects<'_>) -> Result<u64, PdfError> {
-    let malformed = || objects.malformed();
-    let source = objects.source();
-    let size = source.size(objects.operation())?;
-    let tail_start = size.saturating_sub(TAIL_LEN);
-    let mut tail = [0; 1024];
-    let count = source.read(tail_start, &mut tail, objects.operation())?;
-    let keyword = tail
-        .get(..count)
-        .and_then(|bytes| {
-            bytes
-                .windows(STARTXREF.len())
-                .rposition(|window| window == STARTXREF)
-        })
-        .and_then(|index| u64::try_from(index.saturating_add(STARTXREF.len())).ok())
-        .ok_or_else(malformed)?;
-    let mut reader = Reader::new(
-        source,
-        tail_start.saturating_add(keyword),
-        objects.operation(),
-    );
-    let Token::Integer(newest) = reader.token()? else {
-        return Err(malformed());
-    };
-    u64::try_from(newest).ok().ok_or_else(malformed)
-}
-
-/// What the cross-reference stream at `offset` holds for `want`; its dictionary is its trailer
-/// (ISO 32000-2:2020, 7.5.8).
-fn stream_section(objects: Objects<'_>, offset: u64, want: Want) -> Result<Lookup, PdfError> {
-    let operation = objects.operation();
-    let mut reader = Reader::new(objects.source(), offset, operation);
-    let Some((id, _)) = object_header(&mut reader, objects)? else {
-        return Err(objects.malformed());
-    };
-    let dictionary = reader
-        .value(objects.depth_limit())
-        .map_err(|error| malformed_unless_io(error, objects))?
-        .dictionary()
-        .ok_or_else(|| objects.malformed())?;
-    objects.charge(&mut reader)?;
-    if !objects
-        .get(dictionary, b"Type")?
-        .is_some_and(|kind| kind.is_name(b"XRef"))
-    {
-        return Err(objects.malformed());
-    }
-    if want == Want::Trailer {
-        let (declared, size) = xref_stream::declared(objects, dictionary)?;
-        return Ok(Lookup::Trailer(dictionary, declared, size));
-    }
-    let (start, length) = objects.extent(
-        &mut reader,
-        dictionary,
-        Lengths::Direct,
-        u32::try_from(id).ok(),
-    )?;
-    let room = objects.section_room();
-    if matches!(want, Want::Entry(_)) && objects.refused_section(offset, room) {
-        return Err(PdfError::new(ErrorCode::LimitExceeded, operation));
-    }
-    let mut data = decoder(objects, None, start, length, dictionary, true)?;
-    let Want::Entry(number) = want else {
-        let used = xref_stream::count(objects, dictionary, &mut *data)?;
-        return Ok(Lookup::Trailer(dictionary, used, 0));
-    };
-    // Looked in for every object: held, decoded once; past the room or the decoded limit, refused
-    // without decoding it again.
-    let links = (
-        offset_at(objects, dictionary, b"XRefStm")?,
-        offset_at(objects, dictionary, b"Prev")?,
-    );
-    let held =
-        xref_stream::hold(objects, (dictionary, links), &mut *data, room).inspect_err(|error| {
-            if error.code() == ErrorCode::LimitExceeded
-                && !objects.work().is_some_and(Meter::exhausted)
-            {
-                objects.refuse_section(offset, room);
-            }
-        })?;
-    drop(data);
-    let found = objects
-        .keep_section(offset, held)
-        .entry(number, objects.operation())?;
-    Ok(found.map_or(Lookup::Trailer(dictionary, 0, 0), Lookup::Entry))
-}
-
 /// The newest trailer, the entries the sections along the `Prev` chain from `newest` declare
-/// and one more than the highest object number they declare, whatever a trailer's `Size` says
-/// (ISO 32000-2:2020, 7.5.4, 7.5.6 and 7.5.8).
+/// and one more than the highest object number they declare.
+///
+/// Trailers' `Size` is not used (ISO 32000-2:2020, 7.5.4, 7.5.6 and 7.5.8).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged section or trailer, a loop in the `Prev` chain or, when strict, table entries not 20 bytes, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget.
 pub(crate) fn walk(objects: Objects<'_>, newest: u64) -> Result<(At, u64, u64), PdfError> {
     walk_for(objects, newest, Want::Trailer)
 }
 
 /// The newest trailer, the sum over the sections along the `Prev` chain of what `want` counts
 /// and one more than the highest object number they declare.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged section or trailer, a loop in the `Prev` chain or, when strict, table entries not 20 bytes, [`ErrorCode::Unsupported`] for a stream in an image or unknown filter, [`ErrorCode::LimitExceeded`] past a limit or a field wider than 8 bytes, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget.
 fn walk_for(objects: Objects<'_>, newest: u64, want: Want) -> Result<(At, u64, u64), PdfError> {
     let mut chain = Chain::new(newest);
     let mut offset = newest;
@@ -625,17 +701,4 @@ fn walk_for(objects: Objects<'_>, newest: u64, want: Want) -> Result<(At, u64, u
             None => return Ok((newest_trailer, total, size)),
         }
     }
-}
-
-/// The value of ASCII decimal `digits`.
-fn decimal(digits: &[u8]) -> Option<u64> {
-    digits.iter().try_fold(0_u64, |value, digit| {
-        if digit.is_ascii_digit() {
-            value
-                .checked_mul(10)?
-                .checked_add(u64::from(digit.wrapping_sub(b'0')))
-        } else {
-            None
-        }
-    })
 }

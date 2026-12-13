@@ -19,20 +19,40 @@ use crate::syntax::{Reader, Token};
 /// How far `UseCMap` nests.
 const DEPTH: u8 = 8;
 
-/// Work of putting a range in a map, which may split others.
-const RANGE_WORK: u64 = 64;
-
-/// Work of a token.
-const TOKEN_WORK: u64 = 6;
-
 /// The bytes a range takes.
 pub(super) const RANGE: u64 = 64;
 
 /// The most ranges of a `CMap` and those it uses.
 const RANGES: u64 = 0x4_0000;
 
+/// Work of putting a range in a map, which may split others.
+const RANGE_WORK: u64 = 64;
+
 /// The most codespace ranges, as each code is held against all.
 const SPACES: usize = 256;
+
+/// Work of a token.
+const TOKEN_WORK: u64 = 6;
+
+/// Bytes of a bundled `CMap` as they inflate, each a unit of work, as an embedded one's.
+struct Charged<'job, 'doc, P> {
+    /// The bytes.
+    data: P,
+    /// What pays.
+    job: &'job Job<'doc>,
+}
+
+impl<P: Pull> Pull for Charged<'_, '_, P> {
+    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
+        Ok(0)
+    }
+
+    fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
+        let count = self.data.pull(buf)?;
+        self.job.spend(u64::try_from(count).unwrap_or(u64::MAX))?;
+        Ok(count)
+    }
+}
 
 /// A `CMap`: from codes to CIDs.
 #[derive(Default)]
@@ -47,60 +67,6 @@ pub(super) struct Cmap {
     spaces: Vec<Codespace>,
     /// `WMode` 1.
     vertical: bool,
-}
-
-/// Bytes of a bundled `CMap` as they inflate, each a unit of work, as an embedded one's.
-struct Charged<'job, 'doc, P> {
-    /// The bytes.
-    data: P,
-    /// What pays.
-    job: &'job Job<'doc>,
-}
-
-/// A codespace range: a span for each byte.
-#[derive(Clone, Copy)]
-struct Codespace {
-    /// The most of each byte.
-    high: [u8; 4],
-    /// The bytes of a code.
-    length: usize,
-    /// The least of each byte.
-    low: [u8; 4],
-}
-
-/// A value for each key, by ranges; the one put last wins.
-pub(super) struct Ranges<T> {
-    /// Each range's last key and value, by its first: none overlap.
-    map: BTreeMap<u64, (u64, T)>,
-}
-
-/// A `CMap`'s program being read.
-struct Reading {
-    /// The dictionary names the `CMap` used.
-    based: bool,
-    /// What it gives.
-    cmap: Cmap,
-    /// The codes before a CID or in a codespace range.
-    codes: Vec<(u32, usize)>,
-    /// Whether the token just read is a name, which [`Reader::named`] gives.
-    named: bool,
-    /// It uses a `CMap` not known.
-    predefined: bool,
-    /// The section.
-    section: Section,
-}
-
-/// A section of a `CMap`'s program.
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum Section {
-    /// CID ranges or characters.
-    Cid,
-    /// Notdef ranges or characters.
-    Missing,
-    /// None that counts.
-    Other,
-    /// Codespace ranges.
-    Space,
 }
 
 impl Cmap {
@@ -135,6 +101,10 @@ impl Cmap {
 
     /// The predefined `CMap` `name`, its bundled program read with `cache`; `None` when it is
     /// not known (9.7.5.2).
+    ///
+    /// # Errors
+    ///
+    /// As [`Reading::all`] on the bundled program: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when it does not fit or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
     pub(super) fn named(
         job: &Job<'_>,
         cache: &mut Cache,
@@ -163,6 +133,10 @@ impl Cmap {
 
     /// The CID and the length of the code that starts `bytes` (9.7.6.2, 9.7.6.3); `None` when it
     /// is cut short.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
     pub(super) fn next(
         &self,
         job: &Job<'_>,
@@ -209,6 +183,10 @@ impl Cmap {
     }
 
     /// The `CMap` in `stream`; `None` when it uses one not known.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or, under strict, a damaged `CMap` or one without a codespace, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Io`](crate::ErrorCode::Io) when the file cannot be read, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
     pub(super) fn read(run: &mut Run<'_, '_>, stream: &Resolved) -> Result<Option<Self>, PdfError> {
         let Some(mut cmap) = Self::used(run, stream, 0)? else {
             return Ok(None);
@@ -225,6 +203,10 @@ impl Cmap {
     }
 
     /// The `CMap` in `stream` over those it uses, `depth` down.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) under strict past [`DEPTH`] levels of `UseCMap`; [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or, under strict, a damaged `CMap`, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Io`](crate::ErrorCode::Io) when the file cannot be read, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
     fn used(run: &mut Run<'_, '_>, stream: &Resolved, depth: u8) -> Result<Option<Self>, PdfError> {
         let job = run.job;
         let owner = stream.value();
@@ -267,24 +249,21 @@ impl Cmap {
     }
 }
 
-impl<P: Pull> Pull for Charged<'_, '_, P> {
-    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
-        Ok(0)
-    }
-
-    fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
-        let count = self.data.pull(buf)?;
-        self.job.spend(u64::try_from(count).unwrap_or(u64::MAX))?;
-        Ok(count)
-    }
+/// A codespace range: a span for each byte.
+#[derive(Clone, Copy)]
+struct Codespace {
+    /// The most of each byte.
+    high: [u8; 4],
+    /// The bytes of a code.
+    length: usize,
+    /// The least of each byte.
+    low: [u8; 4],
 }
 
-impl<T> Default for Ranges<T> {
-    fn default() -> Self {
-        Self {
-            map: BTreeMap::new(),
-        }
-    }
+/// A value for each key, by ranges; the one put last wins.
+pub(super) struct Ranges<T> {
+    /// Each range's last key and value, by its first: none overlap.
+    map: BTreeMap<u64, (u64, T)>,
 }
 
 impl<T: Copy> Ranges<T> {
@@ -330,8 +309,36 @@ impl<T: Copy> Ranges<T> {
     }
 }
 
+impl<T> Default for Ranges<T> {
+    fn default() -> Self {
+        Self {
+            map: BTreeMap::new(),
+        }
+    }
+}
+
+/// A `CMap`'s program being read.
+struct Reading {
+    /// The dictionary names the `CMap` used.
+    based: bool,
+    /// What it gives.
+    cmap: Cmap,
+    /// The codes before a CID or in a codespace range.
+    codes: Vec<(u32, usize)>,
+    /// Whether the token just read is a name, which [`Reader::named`] gives.
+    named: bool,
+    /// It uses a `CMap` not known.
+    predefined: bool,
+    /// The section.
+    section: Section,
+}
+
 impl Reading {
     /// Reads the program in `input` to its end, the `CMaps` it uses read with `cache`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for damaged syntax or, under strict, a malformed range, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`, and the errors of `input`.
     fn all(&mut self, job: &Job<'_>, cache: &mut Cache, input: Feeder<'_>) -> Result<(), PdfError> {
         let mut reader = Reader::new(input, 0, OPERATION);
         reader.set_content();
@@ -370,6 +377,10 @@ impl Reading {
 
     /// Counts one range more and takes its work; fails unless two map entries more fit beside
     /// all that is held, as a range may split another.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) under strict past [`RANGES`] ranges, else [`ErrorCode::Malformed`](crate::ErrorCode::Malformed); [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) also when they do not fit or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
     fn counted(&mut self, job: &Job<'_>) -> Result<(), PdfError> {
         self.cmap.count = self.cmap.count.saturating_add(1);
         if self.cmap.count > RANGES {
@@ -381,6 +392,10 @@ impl Reading {
 
     /// Takes the keyword that starts with `word`, after `name`, the `CMaps` it uses read with
     /// `cache`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Reading::used`] for `usecmap`: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) under strict past the ranges kept, else [`ErrorCode::Malformed`](crate::ErrorCode::Malformed); [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) also when they do not fit or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
     fn keyword(
         &mut self,
         job: &Job<'_>,
@@ -419,6 +434,10 @@ impl Reading {
     }
 
     /// Takes the CID `value` of the codes before it.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) under strict for a malformed range, else as [`Reading::counted`]: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) under strict past [`RANGES`] ranges, else [`ErrorCode::Malformed`](crate::ErrorCode::Malformed); [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) also when they do not fit or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
     fn number(&mut self, job: &Job<'_>, value: i64) -> Result<(), PdfError> {
         if !matches!(self.section, Section::Cid | Section::Missing) {
             return Ok(());
@@ -443,6 +462,10 @@ impl Reading {
     }
 
     /// Takes the code `bytes`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) under strict for a malformed range; [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) under strict past [`SPACES`] codespace ranges, else [`ErrorCode::Malformed`](crate::ErrorCode::Malformed); [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) also when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
     fn string(&mut self, job: &Job<'_>, bytes: &[u8]) -> Result<(), PdfError> {
         if self.section == Section::Other {
             return Ok(());
@@ -476,6 +499,10 @@ impl Reading {
 
     /// Uses the predefined `CMap` `name`, read with `cache`: takes its codespace and ranges
     /// (9.7.5.3).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) under strict past [`SPACES`] codespace ranges or [`RANGES`] ranges, else [`ErrorCode::Malformed`](crate::ErrorCode::Malformed); [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) also when they do not fit or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
     fn used(
         &mut self,
         job: &Job<'_>,
@@ -504,6 +531,19 @@ impl Reading {
         }
         Ok(())
     }
+}
+
+/// A section of a `CMap`'s program.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Section {
+    /// CID ranges or characters.
+    Cid,
+    /// Notdef ranges or characters.
+    Missing,
+    /// None that counts.
+    Other,
+    /// Codespace ranges.
+    Space,
 }
 
 /// The bytes of a code of `length` from its first.

@@ -4,6 +4,7 @@
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::Rc;
 use core::mem;
+use core::ops::ControlFlow;
 
 use crate::objects::ObjectId;
 use crate::overlay::Object;
@@ -26,14 +27,15 @@ const INSIDE: [&[u8]; 2] = [b"Resources", b"Properties"];
 /// Work of a page or of content it runs.
 const NODE_WORK: u64 = 64;
 
-/// Names.
-type Names = BTreeSet<Vec<u8>>;
-
 /// An object's number and generation.
 pub(super) type Id = (u32, u16);
 
 /// Objects by number and generation.
 pub(super) type Ids = BTreeSet<Id>;
+
+/// Resources pages use, by the object they are or the parent they inherit them from, where they
+/// are and what of them they name.
+type Inherited = ((ObjectId, bool), Rc<Scope>, Place, Naming);
 
 /// An object, or a property list one holds directly: that one, how deep (0: it is the
 /// `Properties`, 1: the `Resources`, 2: it holds the `Resources`) and the list's name.
@@ -42,24 +44,20 @@ pub(super) type Key = ((u32, u16), Option<(u8, Vec<u8>)>);
 /// Objects and property lists.
 pub(super) type Keys = BTreeSet<Key>;
 
-/// Where resources are: the object they are, 1 deep, or that holds them directly, 2 deep.
-pub(super) type Place = Option<(ObjectId, u8)>;
+/// A resource's category and name.
+type Named = (&'static [u8], Vec<u8>);
 
-/// Resources pages use, by the object they are or the parent they inherit them from, where they
-/// are and what of them they name.
-type Inherited = ((ObjectId, bool), Rc<Scope>, Place, Naming);
+/// Names.
+type Names = BTreeSet<Vec<u8>>;
 
 /// Names of resources and the objects of those it draws.
 type Naming = BTreeMap<Vec<u8>, Keys>;
 
-/// A resource's category and name.
-type Named = (&'static [u8], Vec<u8>);
-
 /// Content opened, or why it could not be.
 type Opened<'data> = Result<Box<dyn Pull + 'data>, PdfError>;
 
-/// An appearance stream and its own resources, where it has them.
-pub(super) type Shown = (Resolved, Option<Resolved>);
+/// Where resources are: the object they are, 1 deep, or that holds them directly, 2 deep.
+pub(super) type Place = Option<(ObjectId, u8)>;
 
 /// The forms, images and property lists a mark touched and the content streams replaced, and
 /// what still draws them.
@@ -128,6 +126,10 @@ impl Released {
 
     /// Of the objects, the names `resources`, at `place`, gives those, or what uses them as it
     /// is drawn.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn naming(
         &self,
         job: &Job<'_>,
@@ -181,6 +183,10 @@ impl Released {
     }
 
     /// Whether an overlay draws one of `removed`, or may (12.5.6.23).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn overlaid(&self, run: &mut Run<'_, '_>, removed: &Keys) -> Result<bool, PdfError> {
         let job = run.job;
         for &(id, ref page) in &self.overlays {
@@ -214,6 +220,10 @@ impl Released {
     /// own, or where `all`, through `resources`, each once, what it draws of the objects is
     /// drawn, or drawn where it is drawn when one of them; and so on within them, `depth` deep;
     /// past the deepest, all are drawn (7.8.3, 8.10.1).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn owners(
         &mut self,
         run: &mut Run<'_, '_>,
@@ -279,6 +289,10 @@ impl Released {
     /// Reads the page `node`, as staged, object `id`, for what it, its annotations' appearances
     /// and content with resources of its own draw; a page that cannot be drawn draws nothing
     /// (7.7.3.3, 7.7.3.4, 12.5.5).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] under strict for damaged resources or contents, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn page(
         &mut self,
         run: &mut Run<'_, '_>,
@@ -395,6 +409,10 @@ impl Released {
     /// are drawn where the templates cannot be read. Fails [`crate::ErrorCode::Unsupported`]
     /// where a mesh a copy stands for is still drawn, or a mark's overlay draws one so made null
     /// (7.3.10, 7.7.4, 8.7.4.5.5, 12.5.5, 12.5.6.23).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter or where a mesh a copy stands for is still drawn or a mark's overlay draws an object made null, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     pub(super) fn release(
         mut self,
         run: &mut Run<'_, '_>,
@@ -487,9 +505,17 @@ impl Released {
     }
 }
 
+/// An appearance stream and its own resources, where it has them.
+pub(super) type Shown = (Resolved, Option<Resolved>);
+
 /// The appearance streams of the annotations `listed`, normal, rollover and down, of each state,
-/// and the icons of widgets, with their own resources; those that cannot be read draw nothing
-/// (12.5.3, 12.5.5, 12.5.6.19).
+/// and the icons of widgets, with their own resources.
+///
+/// Those that cannot be read draw nothing (12.5.3, 12.5.5, 12.5.6.19).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 pub(super) fn appearances(job: &Job<'_>, listed: &[Object]) -> Result<Vec<Shown>, PdfError> {
     let mut streams = Vec::new();
     let read: [(&[u8], [&[u8]; 3]); 2] =
@@ -537,6 +563,10 @@ pub(super) fn appearances(job: &Job<'_>, listed: &[Object]) -> Result<Vec<Shown>
 
 /// Of `removed`, by category and name, those that the streams `shown` without resources of
 /// their own name, run within the resources of their page; all where one cannot be read (12.5.5).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 pub(super) fn drawn(
     run: &mut Run<'_, '_>,
     (shown, removed): (&[Shown], &[Named]),
@@ -562,9 +592,45 @@ pub(super) fn drawn(
         .collect())
 }
 
+/// Whether content `data`, run `depth` deep within `scope`, draws one of `removed` by name, or
+/// may: past the deepest or where it cannot be read.
+///
+/// Each stream with resources of its own is read once, its object in `seen` (7.8.3, 8.10.1).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
+fn draws(
+    run: &mut Run<'_, '_>,
+    (data, scope, depth): (Opened<'_>, Rc<Scope>, u8),
+    removed: &Keys,
+    seen: &mut Ids,
+) -> Result<bool, PdfError> {
+    if depth >= job::NESTING {
+        return Ok(true);
+    }
+    let outer = mem::replace(&mut run.scope, scope);
+    let result = data.and_then(|opened| named_in(run, opened, (removed, depth), seen));
+    run.scope = outer;
+    match result {
+        Err(error) if error.code() == ErrorCode::Malformed => Ok(true),
+        other => other,
+    }
+}
+
+/// `id` as [`Ids`] hold it.
+pub(super) const fn held(id: ObjectId) -> (u32, u16) {
+    (id.number, id.generation)
+}
+
 /// The streams that the tiling patterns, Type 3 fonts and shading patterns' soft mask groups of
-/// `resources` without resources of their own run within it; those that cannot be read draw
-/// nothing (7.8.3, 8.7.3.1, 9.6.4, 11.6.5.2).
+/// `resources` without resources of their own run within it.
+///
+/// Those that cannot be read draw nothing (7.8.3, 8.7.3.1, 9.6.4, 11.6.5.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 pub(super) fn inheriting(job: &Job<'_>, resources: &Object) -> Result<Vec<Shown>, PdfError> {
     let mut shown = Vec::new();
     for category in [&b"Pattern"[..], b"Font"] {
@@ -592,39 +658,6 @@ pub(super) fn inheriting(job: &Job<'_>, resources: &Object) -> Result<Vec<Shown>
     Ok(shown)
 }
 
-/// The template pages the catalog's `Templates` name tree holds, each node read once (7.7.4,
-/// 7.9.6).
-fn templates(job: &Job<'_>) -> Result<Vec<Object>, PdfError> {
-    let (objects, overlay) = (job.objects, &*job.overlay);
-    let trailer = Object::Dictionary(overlay.trailer(objects)?);
-    let catalog = overlay.entry(objects, &trailer, b"Root")?;
-    let names = overlay.entry(objects, &catalog, b"Names")?;
-    let mut stack = vec![overlay.entry(objects, &names, b"Templates")?];
-    let (mut seen, mut pages) = (Ids::new(), Vec::new());
-    while let Some(node) = stack.pop() {
-        job.spend(NODE_WORK)?;
-        if let Object::Array(pairs) = overlay.entry(objects, &node, b"Names")? {
-            job.spend(u64::try_from(pairs.len()).unwrap_or(u64::MAX))?;
-            pages.extend(pairs.into_iter().skip(1).step_by(2));
-        }
-        if let Object::Array(kids) = overlay.entry(objects, &node, b"Kids")? {
-            for kid in kids {
-                job.spend(1)?;
-                let (child, reached) = overlay.ended(objects, kid)?;
-                if reached.is_none_or(|id| seen.insert(held(id))) {
-                    stack.push(child);
-                }
-            }
-        }
-    }
-    Ok(pages)
-}
-
-/// `id` as [`Ids`] hold it.
-pub(super) const fn held(id: ObjectId) -> (u32, u16) {
-    (id.number, id.generation)
-}
-
 /// `id` as [`Keys`] hold it.
 pub(super) const fn key(id: ObjectId) -> Key {
     (held(id), None)
@@ -645,6 +678,10 @@ pub(super) fn list(
 
 /// Where the page `node`, object `id`, has its resources or inherits them from; none where not
 /// known (7.7.3.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 pub(super) fn located(
     job: &Job<'_>,
     node: &Object,
@@ -672,128 +709,15 @@ pub(super) fn located(
     Ok(None)
 }
 
-/// Where `resources`, those of the object `owner` where its own, are.
-pub(super) fn own_place(resources: &Resolved, owner: Option<ObjectId>) -> Place {
-    resources
-        .id()
-        .map(|found| (found, 1))
-        .or_else(|| owner.map(|found| (found, 2)))
-}
-
-/// The objects `items` refer to.
-fn references(items: &[Object]) -> impl Iterator<Item = Key> + '_ {
-    items.iter().filter_map(|item| {
-        if let Object::Reference(found) = *item {
-            Some(key(found))
-        } else {
-            None
-        }
-    })
-}
-
-/// Removes the entry `name` from the dictionary `keys` lead to within `value`, each direct;
-/// whether there was one.
-fn without(value: &mut Object, keys: &[&[u8]], name: &[u8]) -> bool {
-    let Some((first, rest)) = keys.split_first() else {
-        let had = value.get(name).is_some();
-        value.set(name, None);
-        return had;
-    };
-    let Some(mut inner) = value.get(first) else {
-        return false;
-    };
-    let had = without(&mut inner, rest, name);
-    if had {
-        value.set(first, Some(inner));
-    }
-    had
-}
-
-/// Whether content `data`, run `depth` deep within `scope`, draws one of `removed` by name, or
-/// may: past the deepest or where it cannot be read. Each stream with resources of its own is
-/// read once, its object in `seen` (7.8.3, 8.10.1).
-fn draws(
-    run: &mut Run<'_, '_>,
-    (data, scope, depth): (Opened<'_>, Rc<Scope>, u8),
-    removed: &Keys,
-    seen: &mut Ids,
-) -> Result<bool, PdfError> {
-    if depth >= job::NESTING {
-        return Ok(true);
-    }
-    let outer = mem::replace(&mut run.scope, scope);
-    let result = data.and_then(|opened| named_in(run, opened, (removed, depth), seen));
-    run.scope = outer;
-    match result {
-        Err(error) if error.code() == ErrorCode::Malformed => Ok(true),
-        other => other,
-    }
-}
-
-/// [`draws`] of `data` within `run.scope`.
-fn named_in(
-    run: &mut Run<'_, '_>,
-    data: Box<dyn Pull + '_>,
-    (removed, depth): (&Keys, u8),
-    seen: &mut Ids,
-) -> Result<bool, PdfError> {
-    let job = run.job;
-    let ending: Box<dyn Pull + '_> = Box::new(content::Ending::new(job, data));
-    let mut operations = Box::new(content::Operations::new(ending));
-    let mut operands = Vec::new();
-    while let Some(name) = operations.next(job, &mut operands)? {
-        let category = match name.bytes() {
-            b"BI" => {
-                let _named: Option<Vec<u8>> = inline::pass(run, &mut operations)?;
-                continue;
-            }
-            b"Do" => Category::XObject,
-            b"Tf" => Category::Font,
-            b"gs" => Category::ExtGState,
-            b"SCN" | b"scn" => Category::Pattern,
-            b"sh" => Category::Shading,
-            _ => continue,
-        };
-        let Some(label) = operands.iter().find_map(data::name) else {
-            continue;
-        };
-        let Some(found) = data::named(job, &run.scope, category, label)? else {
-            continue;
-        };
-        if referenced(job, &found)?
-            .iter()
-            .any(|key| removed.contains(key))
-        {
-            return Ok(true);
-        }
-        for (owner, streams) in runs(job, &found)? {
-            job.spend(NODE_WORK)?;
-            let own = data::entry(job, owner.value(), b"Resources")?;
-            let inherits = !matches!(*own.value(), Object::Dictionary(_));
-            let scope = if inherits {
-                Rc::clone(&run.scope)
-            } else {
-                Rc::new(Scope::new(own))
-            };
-            for stream in streams {
-                if !inherits && stream.id().is_some_and(|id| !seen.insert(held(id))) {
-                    continue;
-                }
-                let opened = data::open(job, &mut run.caches.streams, &stream);
-                let next = (opened, Rc::clone(&scope), depth.saturating_add(1));
-                if draws(run, next, removed, seen)? {
-                    return Ok(true);
-                }
-            }
-        }
-    }
-    Ok(false)
-}
-
 /// Removes from `names` those that `data` names, `depth` deep, or content it runs through the
-/// same resources names: forms, Type 3 glyph procedures, soft mask groups and tiling pattern
-/// cells that have none of their own; all past the deepest (7.8.2, 8.7.3.1, 8.10.1, 9.6.4,
-/// 11.6.5.2).
+/// same resources names.
+///
+/// That content is forms, Type 3 glyph procedures, soft mask groups and tiling pattern cells that
+/// have none of their own; all past the deepest (7.8.2, 8.7.3.1, 8.10.1, 9.6.4, 11.6.5.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn mentioned(
     run: &mut Run<'_, '_>,
     data: Box<dyn Pull + '_>,
@@ -804,34 +728,32 @@ fn mentioned(
         names.clear();
         return Ok(());
     }
-    let ending: Box<dyn Pull + '_> = Box::new(content::Ending::new(job, data));
-    let mut operations = Box::new(content::Operations::new(ending));
-    let mut operands = Vec::new();
-    while let Some(name) = operations.next(job, &mut operands)? {
-        for operand in &operands {
+    content::scan(run, data, |scanned, operations, looked| {
+        let (name, operands) = looked?;
+        for operand in operands {
             if let Some(found) = data::name(operand) {
                 let _named: bool = names.remove(found);
             }
         }
         if names.is_empty() {
-            return Ok(());
+            return Ok(ControlFlow::Break(()));
         }
-        let category = match name.bytes() {
+        let category = match name {
             b"BI" => {
-                let _named: Option<Vec<u8>> = inline::pass(run, &mut operations)?;
-                continue;
+                let _named: Option<Vec<u8>> = inline::pass(scanned, operations)?;
+                return Ok(ControlFlow::Continue(()));
             }
             b"Do" => Category::XObject,
             b"Tf" => Category::Font,
             b"gs" => Category::ExtGState,
             b"SCN" | b"scn" => Category::Pattern,
-            _ => continue,
+            _ => return Ok(ControlFlow::Continue(())),
         };
         let Some(label) = operands.iter().find_map(data::name) else {
-            continue;
+            return Ok(ControlFlow::Continue(()));
         };
-        let Some(found) = data::named(job, &run.scope, category, label)? else {
-            continue;
+        let Some(found) = data::named(job, &scanned.scope, category, label)? else {
+            return Ok(ControlFlow::Continue(()));
         };
         for (owner, streams) in runs(job, &found)? {
             job.spend(NODE_WORK)?;
@@ -840,15 +762,92 @@ fn mentioned(
                 continue;
             }
             for stream in streams {
-                let opened = data::open(job, &mut run.caches.streams, &stream)?;
-                mentioned(run, opened, (&mut *names, depth.saturating_add(1)))?;
+                let opened = data::open(job, &mut scanned.caches.streams, &stream)?;
+                mentioned(scanned, opened, (&mut *names, depth.saturating_add(1)))?;
             }
         }
-    }
-    Ok(())
+        Ok(ControlFlow::Continue(()))
+    })
+}
+
+/// [`draws`] of `data` within `run.scope`.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
+fn named_in(
+    run: &mut Run<'_, '_>,
+    data: Box<dyn Pull + '_>,
+    (removed, depth): (&Keys, u8),
+    seen: &mut Ids,
+) -> Result<bool, PdfError> {
+    let job = run.job;
+    let mut drawn = false;
+    content::scan(run, data, |scanned, operations, looked| {
+        let (name, operands) = looked?;
+        let category = match name {
+            b"BI" => {
+                let _named: Option<Vec<u8>> = inline::pass(scanned, operations)?;
+                return Ok(ControlFlow::Continue(()));
+            }
+            b"Do" => Category::XObject,
+            b"Tf" => Category::Font,
+            b"gs" => Category::ExtGState,
+            b"SCN" | b"scn" => Category::Pattern,
+            b"sh" => Category::Shading,
+            _ => return Ok(ControlFlow::Continue(())),
+        };
+        let Some(label) = operands.iter().find_map(data::name) else {
+            return Ok(ControlFlow::Continue(()));
+        };
+        let Some(found) = data::named(job, &scanned.scope, category, label)? else {
+            return Ok(ControlFlow::Continue(()));
+        };
+        drawn = referenced(job, &found)?
+            .iter()
+            .any(|key| removed.contains(key));
+        if drawn {
+            return Ok(ControlFlow::Break(()));
+        }
+        for (owner, streams) in runs(job, &found)? {
+            job.spend(NODE_WORK)?;
+            let own = data::entry(job, owner.value(), b"Resources")?;
+            let inherits = !matches!(*own.value(), Object::Dictionary(_));
+            let scope = if inherits {
+                Rc::clone(&scanned.scope)
+            } else {
+                Rc::new(Scope::new(own))
+            };
+            for stream in streams {
+                if !inherits && stream.id().is_some_and(|id| !seen.insert(held(id))) {
+                    continue;
+                }
+                let opened = data::open(job, &mut scanned.caches.streams, &stream);
+                let next = (opened, Rc::clone(&scope), depth.saturating_add(1));
+                drawn = draws(scanned, next, removed, seen)?;
+                if drawn {
+                    return Ok(ControlFlow::Break(()));
+                }
+            }
+        }
+        Ok(ControlFlow::Continue(()))
+    })?;
+    Ok(drawn)
+}
+
+/// Where `resources`, those of the object `owner` where its own, are.
+pub(super) fn own_place(resources: &Resolved, owner: Option<ObjectId>) -> Place {
+    resources
+        .id()
+        .map(|found| (found, 1))
+        .or_else(|| owner.map(|found| (found, 2)))
 }
 
 /// `found` and its glyph procedures where it is a Type 3 font (9.6.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn procedures(
     job: &Job<'_>,
     found: &Resolved,
@@ -866,9 +865,69 @@ fn procedures(
     Ok(Some((found.clone(), streams)))
 }
 
-/// What runs content that `found`, a resource, names, and its streams: a form, a Type 3 font's
-/// glyph procedures, a soft mask's group or font of a graphics state, a tiling pattern, a shading
-/// pattern's soft mask group (8.4.5, 8.7.3.1, 8.7.4.2, 8.10.1, 9.6.4, 11.6.5.2).
+/// `found`, a resource, and what it uses as it is drawn.
+///
+/// That is an image's soft mask and mask, the soft mask group of a graphics state or a shading
+/// pattern's, a shading pattern's shading, a Type 3 font's glyph procedures, which may be forms too
+/// (8.7.4.2, 8.9.6, 9.6.4, 11.6.5.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
+pub(super) fn referenced(job: &Job<'_>, found: &Resolved) -> Result<Keys, PdfError> {
+    let mut ids: Keys = found.id().map(key).into_iter().collect();
+    let value = found.value();
+    let group = |owner: &Object| -> Result<Resolved, PdfError> {
+        let mask = data::entry(job, owner, b"SMask")?;
+        data::entry(job, mask.value(), b"G")
+    };
+    let used = [
+        data::entry(job, value, b"SMask"),
+        data::entry(job, value, b"Mask"),
+        group(value),
+        data::entry(job, value, b"ExtGState").and_then(|parameters| group(parameters.value())),
+        data::entry(job, value, b"Shading"),
+    ];
+    for given in used {
+        match given {
+            Ok(entry) => ids.extend(entry.id().map(key)),
+            Err(error) if error.code() != ErrorCode::Malformed => return Err(error),
+            Err(_) => {}
+        }
+    }
+    let listed = match data::entry(job, value, b"CharProcs") {
+        Err(error) if error.code() == ErrorCode::Malformed => return Ok(ids),
+        other => other?,
+    };
+    for pair in data::pairs(listed.value()).map_or(&[][..], Vec::as_slice) {
+        job.spend(1)?;
+        if let Object::Reference(id) = pair.1 {
+            let _new: bool = ids.insert(key(id));
+        }
+    }
+    Ok(ids)
+}
+
+/// The objects `items` refer to.
+fn references(items: &[Object]) -> impl Iterator<Item = Key> + '_ {
+    items.iter().filter_map(|item| {
+        if let Object::Reference(found) = *item {
+            Some(key(found))
+        } else {
+            None
+        }
+    })
+}
+
+/// What runs content that `found`, a resource, names, and its streams.
+///
+/// That is a form, a Type 3 font's glyph procedures, a soft mask's group or font of a graphics
+/// state, a tiling pattern, a shading pattern's soft mask group (8.4.5, 8.7.3.1, 8.7.4.2, 8.10.1,
+/// 9.6.4, 11.6.5.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 pub(super) fn runs(
     job: &Job<'_>,
     found: &Resolved,
@@ -904,45 +963,12 @@ pub(super) fn runs(
     Ok(made)
 }
 
-/// `found`, a resource, and what it uses as it is drawn: an image's soft mask and mask, the soft
-/// mask group of a graphics state or a shading pattern's, a shading pattern's shading, a Type 3
-/// font's glyph procedures, which may be forms too (8.7.4.2, 8.9.6, 9.6.4, 11.6.5.2).
-pub(super) fn referenced(job: &Job<'_>, found: &Resolved) -> Result<Keys, PdfError> {
-    let mut ids: Keys = found.id().map(key).into_iter().collect();
-    let value = found.value();
-    let group = |owner: &Object| -> Result<Resolved, PdfError> {
-        let mask = data::entry(job, owner, b"SMask")?;
-        data::entry(job, mask.value(), b"G")
-    };
-    let used = [
-        data::entry(job, value, b"SMask"),
-        data::entry(job, value, b"Mask"),
-        group(value),
-        data::entry(job, value, b"ExtGState").and_then(|parameters| group(parameters.value())),
-        data::entry(job, value, b"Shading"),
-    ];
-    for given in used {
-        match given {
-            Ok(entry) => ids.extend(entry.id().map(key)),
-            Err(error) if error.code() != ErrorCode::Malformed => return Err(error),
-            Err(_) => {}
-        }
-    }
-    let listed = match data::entry(job, value, b"CharProcs") {
-        Err(error) if error.code() == ErrorCode::Malformed => return Ok(ids),
-        other => other?,
-    };
-    for pair in data::pairs(listed.value()).map_or(&[][..], Vec::as_slice) {
-        job.spend(1)?;
-        if let Object::Reference(id) = pair.1 {
-            let _new: bool = ids.insert(key(id));
-        }
-    }
-    Ok(ids)
-}
-
 /// Of `named`, the objects of the names that `data`, run `depth` deep within `scope`, draws;
 /// all where it cannot be read.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn scanned(
     run: &mut Run<'_, '_>,
     (data, scope, depth): (Opened<'_>, Rc<Scope>, u8),
@@ -961,4 +987,54 @@ fn scanned(
         .filter(|entry| !left.contains(entry.0))
         .flat_map(|entry| entry.1.iter().cloned())
         .collect())
+}
+
+/// The template pages the catalog's `Templates` name tree holds, each node read once (7.7.4,
+/// 7.9.6).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
+fn templates(job: &Job<'_>) -> Result<Vec<Object>, PdfError> {
+    let (objects, overlay) = (job.objects, &*job.overlay);
+    let trailer = Object::Dictionary(overlay.trailer(objects)?);
+    let catalog = overlay.entry(objects, &trailer, b"Root")?;
+    let names = overlay.entry(objects, &catalog, b"Names")?;
+    let mut stack = vec![overlay.entry(objects, &names, b"Templates")?];
+    let (mut seen, mut pages) = (Ids::new(), Vec::new());
+    while let Some(node) = stack.pop() {
+        job.spend(NODE_WORK)?;
+        if let Object::Array(pairs) = overlay.entry(objects, &node, b"Names")? {
+            job.spend(u64::try_from(pairs.len()).unwrap_or(u64::MAX))?;
+            pages.extend(pairs.into_iter().skip(1).step_by(2));
+        }
+        if let Object::Array(kids) = overlay.entry(objects, &node, b"Kids")? {
+            for kid in kids {
+                job.spend(1)?;
+                let (child, reached) = overlay.ended(objects, kid)?;
+                if reached.is_none_or(|id| seen.insert(held(id))) {
+                    stack.push(child);
+                }
+            }
+        }
+    }
+    Ok(pages)
+}
+
+/// Removes the entry `name` from the dictionary `keys` lead to within `value`, each direct;
+/// whether there was one.
+fn without(value: &mut Object, keys: &[&[u8]], name: &[u8]) -> bool {
+    let Some((first, rest)) = keys.split_first() else {
+        let had = value.get(name).is_some();
+        value.set(name, None);
+        return had;
+    };
+    let Some(mut inner) = value.get(first) else {
+        return false;
+    };
+    let had = without(&mut inner, rest, name);
+    if had {
+        value.set(first, Some(inner));
+    }
+    had
 }

@@ -5,8 +5,19 @@ use std::path::PathBuf;
 use starlightpdf::PdfError;
 use starlightpdf::document::{Document, OpenOptions, PageOptions};
 use starlightpdf::input::{FileSourceOptions, Source};
-use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
-use starlightpdf_memory::allocated;
+use starlightpdf::limits::ResourcePolicy;
+use starlightpdf_memory::{allocated, policy};
+
+/// Most bytes opening the file, listing the annotations and reading each may allocate in all;
+/// measured 16,217,725 without a policy and 20,094,270 under [`DECODED`].
+///
+/// Decoding the stream again for each allocated over 400 MB without a policy and 7 GB under
+/// [`DECODED`].
+const BOUND: usize = 32 << 20;
+
+/// A decoded limit under which the store keeps a quarter of it, too little to keep the object
+/// stream whole.
+const DECODED: u64 = 1 << 20;
 
 /// 5,000 annotations in one object stream that decodes to 558,416 bytes (ISO 32000-2:2020,
 /// 7.5.7).
@@ -15,14 +26,26 @@ const FILE: &str = concat!(
     "/../corpus/render/render-annotations-one-stream.pdf"
 );
 
-/// Most bytes opening the file, listing the annotations and reading each may allocate in all;
-/// measured 16,217,725 without a policy and 20,094,270 under [`DECODED`]. Decoding the stream
-/// again for each allocated over 400 MB without a policy and 7 GB under [`DECODED`].
-const BOUND: usize = 32 << 20;
-
-/// A decoded limit under which the store keeps a quarter of it, too little to keep the object
-/// stream whole.
-const DECODED: u64 = 1 << 20;
+/// Each annotation is read without decoding its object stream again from its start, also where
+/// too little of it is kept to keep it whole.
+///
+/// # Panics
+///
+/// If the policy fails, the count is not 5,000 or the bytes pass [`BOUND`].
+#[test]
+fn annotations_in_one_object_stream_decode_it_once() {
+    let tight = policy(DECODED);
+    assert!(tight.is_ok(), "policy");
+    for policy in [None, tight.as_ref().ok()] {
+        let (count, bytes) = read_each(policy);
+        assert_eq!(
+            count.map_err(|error| error.code()),
+            Ok(5_000),
+            "annotations"
+        );
+        assert!(bytes <= BOUND, "{bytes} bytes");
+    }
+}
 
 /// Opens the file under `policy`, lists the annotations and reads each; how many, and the bytes
 /// allocated.
@@ -44,23 +67,4 @@ fn read_each(policy: Option<&ResourcePolicy>) -> (Result<usize, PdfError>, usize
         }
         Ok(count)
     })
-}
-
-/// Each annotation is read without decoding its object stream again from its start, also where
-/// too little of it is kept to keep it whole.
-#[test]
-fn annotations_in_one_object_stream_decode_it_once() {
-    let mut options = ResourcePolicyOptions::default();
-    options.decoded_limit = Some(DECODED);
-    let tight = ResourcePolicy::new(&options);
-    assert!(tight.is_ok(), "policy");
-    for policy in [None, tight.as_ref().ok()] {
-        let (count, bytes) = read_each(policy);
-        assert_eq!(
-            count.map_err(|error| error.code()),
-            Ok(5_000),
-            "annotations"
-        );
-        assert!(bytes <= BOUND, "{bytes} bytes");
-    }
 }

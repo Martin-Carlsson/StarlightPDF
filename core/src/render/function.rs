@@ -9,10 +9,10 @@ use core::slice;
 use crate::PdfError;
 use crate::overlay::Object;
 use crate::pull;
-use crate::render::OPERATION;
 use crate::render::data::{self, Resolved};
 use crate::render::fixed::{Fixed, quotient, saturated};
 use crate::render::job::{Job, RESOLVE_WORK};
+use crate::render::{OPERATION, allocate};
 
 /// How deep stitching nests.
 const DEPTH: u8 = 8;
@@ -38,54 +38,14 @@ const NODE_SIZE: u64 = 256;
 /// Work of a power.
 const POWER_WORK: u64 = 96;
 
-/// Work of a sample a spline reads and weighs.
-const SPLINE_WORK: usize = 2;
-
 /// The most bytes of a calculator's program.
 const PROGRAM: u64 = 0x1_0000;
 
+/// Work of a sample a spline reads and weighs.
+const SPLINE_WORK: usize = 2;
+
 /// The most inputs or outputs.
 pub(crate) const VALUES: usize = 32;
-
-/// A calculator function.
-struct Calculated {
-    /// What it gives when it fails: the low ends of `Range`.
-    low: Vec<Fixed>,
-    /// The program.
-    program: calculator::Program,
-}
-
-/// An exponential function (7.10.3).
-struct Exponential {
-    /// `C0` and the way to `C1`, per output.
-    ends: Vec<[Fixed; 2]>,
-    /// `N`.
-    exponent: Fixed,
-}
-
-/// A function, or an array of them.
-pub(crate) struct Function {
-    /// The bytes it holds.
-    bytes: u64,
-    /// The bounds of each input.
-    domain: Vec<[Fixed; 2]>,
-    /// What gives the outputs.
-    kind: Box<dyn Evaluate>,
-    /// Its outputs.
-    outputs: usize,
-    /// The bounds of each output; none without `Range`.
-    range: Vec<[Fixed; 2]>,
-}
-
-/// What reading one function adds up.
-struct Reader<'job, 'doc> {
-    /// The bytes held.
-    held: u64,
-    /// The job.
-    job: &'job Job<'doc>,
-    /// The functions read.
-    nodes: u32,
-}
 
 /// One input of a sampled function.
 struct Axis {
@@ -97,59 +57,12 @@ struct Axis {
     stride: usize,
 }
 
-/// A sampled function (7.10.2).
-struct Sampled {
-    /// The inputs.
-    axes: Vec<Axis>,
-    /// The bits of a sample.
-    bits: u32,
-    /// Whether it interpolates by cubic spline, `Order` 3, not linearly.
-    cubic: bool,
-    /// The samples.
-    data: Vec<u8>,
-    /// Where each output's samples map to.
-    decode: Vec<[Fixed; 2]>,
-}
-
-/// Where an input falls between a sampled function's samples on one axis.
-#[derive(Clone, Copy, Default)]
-struct Span {
-    /// The way from the sample `whole` to the next.
-    fraction: Fixed,
-    /// The last sample.
-    last: i64,
-    /// The samples from one of its values to the next.
-    stride: usize,
-    /// The sample at or before it.
-    whole: i64,
-}
-
-/// An array of functions of one output each.
-struct Several {
-    /// The functions.
-    parts: Vec<Function>,
-}
-
-/// A stitching function (7.10.4).
-struct Stitched {
-    /// `Bounds`.
-    bounds: Vec<Fixed>,
-    /// Where each subdomain maps to.
-    encode: Vec<[Fixed; 2]>,
-    /// The functions stitched.
-    parts: Vec<Function>,
-}
-
-/// What gives a function's outputs for inputs within its domain.
-trait Evaluate {
-    /// The outputs for `input`, within `domain`, into `out`, which has their number.
-    fn evaluate(
-        &self,
-        job: &Job<'_>,
-        domain: &[[Fixed; 2]],
-        input: &[Fixed],
-        out: &mut [Fixed],
-    ) -> Result<(), PdfError>;
+/// A calculator function.
+struct Calculated {
+    /// What it gives when it fails: the low ends of `Range`.
+    low: Vec<Fixed>,
+    /// The program.
+    program: calculator::Program,
 }
 
 impl Evaluate for Calculated {
@@ -169,6 +82,30 @@ impl Evaluate for Calculated {
         }
         Ok(())
     }
+}
+
+/// What gives a function's outputs for inputs within its domain.
+trait Evaluate {
+    /// The outputs for `input`, within `domain`, into `out`, which has their number.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for inputs or outputs that do not fit, or under strict when a calculator or exponential function fails.
+    fn evaluate(
+        &self,
+        job: &Job<'_>,
+        domain: &[[Fixed; 2]],
+        input: &[Fixed],
+        out: &mut [Fixed],
+    ) -> Result<(), PdfError>;
+}
+
+/// An exponential function (7.10.3).
+struct Exponential {
+    /// `C0` and the way to `C1`, per output.
+    ends: Vec<[Fixed; 2]>,
+    /// `N`.
+    exponent: Fixed,
 }
 
 impl Evaluate for Exponential {
@@ -199,112 +136,18 @@ impl Evaluate for Exponential {
     }
 }
 
-impl Evaluate for Sampled {
-    fn evaluate(
-        &self,
-        job: &Job<'_>,
-        domain: &[[Fixed; 2]],
-        input: &[Fixed],
-        out: &mut [Fixed],
-    ) -> Result<(), PdfError> {
-        let nought = Fixed::default();
-        let mixed = self.axes.len() <= MIXED;
-        let mut base = 0_usize;
-        let mut between = [(0_usize, nought); MIXED];
-        let mut spans = [Span::default(); MIXED];
-        let mut dimensions = 0_usize;
-        for ((axis, &from), &value) in self.axes.iter().zip(domain).zip(input) {
-            let place = interpolate(value, from, axis.encode).clamp(nought, axis.last);
-            let nearest = place.plus(Fixed::from_bits(0x8000_0000)).floor();
-            let whole = if mixed { place.floor() } else { nearest };
-            let step = usize::try_from(whole).unwrap_or(0);
-            base = base.saturating_add(step.saturating_mul(axis.stride));
-            let fraction = place.minus(Fixed::from_i64(whole));
-            if mixed
-                && fraction > nought
-                && let Some(slot) = between.get_mut(dimensions)
-                && let Some(span) = spans.get_mut(dimensions)
-            {
-                *slot = (axis.stride, fraction);
-                *span = Span {
-                    fraction,
-                    last: axis.last.floor(),
-                    stride: axis.stride,
-                    whole,
-                };
-                dimensions = dimensions.saturating_add(1);
-            }
-        }
-        let used = between.get(..dimensions).unwrap_or_default();
-        // Linear mixing reads 2 samples a dimension, the spline 4 at a cost of its own.
-        let (shift, each) = if self.cubic { (2, SPLINE_WORK) } else { (1, 1) };
-        let count =
-            1_usize.wrapping_shl(u32::try_from(dimensions.saturating_mul(shift)).unwrap_or(0));
-        let mappings = self.axes.len().saturating_add(out.len());
-        let work = count
-            .saturating_mul(each)
-            .saturating_mul(out.len())
-            .saturating_add(mappings.saturating_mul(MAPPING_WORK))
-            .saturating_add(1);
-        job.spend(u64::try_from(work).unwrap_or(u64::MAX))?;
-        if self.cubic {
-            self.splined(base, spans.get(..dimensions).unwrap_or_default(), out);
-            return Ok(());
-        }
-        // Arrays sized to the corners, as filling them costs as much as mixing.
-        match dimensions {
-            0..=2 => self.mixed::<4>(base, used, out),
-            3..=4 => self.mixed::<16>(base, used, out),
-            5..=6 => self.mixed::<64>(base, used, out),
-            _ => self.mixed::<{ 1 << MIXED }>(base, used, out),
-        }
-        Ok(())
-    }
-}
-
-impl Evaluate for Several {
-    fn evaluate(
-        &self,
-        job: &Job<'_>,
-        _domain: &[[Fixed; 2]],
-        input: &[Fixed],
-        out: &mut [Fixed],
-    ) -> Result<(), PdfError> {
-        for (slot, part) in out.iter_mut().zip(&self.parts) {
-            part.evaluate(job, input, slice::from_mut(slot))?;
-        }
-        Ok(())
-    }
-}
-
-impl Evaluate for Stitched {
-    fn evaluate(
-        &self,
-        job: &Job<'_>,
-        domain: &[[Fixed; 2]],
-        input: &[Fixed],
-        out: &mut [Fixed],
-    ) -> Result<(), PdfError> {
-        job.spend(1)?;
-        let value = input.first().copied().unwrap_or_default();
-        let [low, high] = domain.first().copied().unwrap_or_default();
-        // Half open, but the first is its one point when Bounds starts with the domain.
-        let chosen = if value == low && self.bounds.first() == Some(&low) {
-            0
-        } else {
-            self.bounds.partition_point(|bound| *bound <= value)
-        };
-        let start = chosen
-            .checked_sub(1)
-            .and_then(|before| self.bounds.get(before))
-            .copied()
-            .unwrap_or(low);
-        let end = self.bounds.get(chosen).copied().unwrap_or(high);
-        let (Some(part), Some(&encode)) = (self.parts.get(chosen), self.encode.get(chosen)) else {
-            return Err(job.objects.malformed());
-        };
-        part.evaluate(job, &[interpolate(value, [start, end], encode)], out)
-    }
+/// A function, or an array of them.
+pub(crate) struct Function {
+    /// The bytes it holds.
+    bytes: u64,
+    /// The bounds of each input.
+    domain: Vec<[Fixed; 2]>,
+    /// What gives the outputs.
+    kind: Box<dyn Evaluate>,
+    /// Its outputs.
+    outputs: usize,
+    /// The bounds of each output; none without `Range`.
+    range: Vec<[Fixed; 2]>,
 }
 
 impl Function {
@@ -314,6 +157,10 @@ impl Function {
     }
 
     /// The outputs for `input`, into `out`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for inputs or outputs that do not fit, or under strict when a calculator or exponential function fails, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     pub(crate) fn evaluate(
         &self,
         job: &Job<'_>,
@@ -349,6 +196,10 @@ impl Function {
     }
 
     /// The function `value`, or the array of functions of one output each.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged function or, outside strict, one past this implementation's limits, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     pub(crate) fn read(job: &Job<'_>, value: &Resolved) -> Result<Rc<Self>, PdfError> {
         let mut reader = Reader {
             held: 0,
@@ -366,8 +217,22 @@ impl Function {
     }
 }
 
+/// What reading one function adds up.
+struct Reader<'job, 'doc> {
+    /// The bytes held.
+    held: u64,
+    /// The job.
+    job: &'job Job<'doc>,
+    /// The functions read.
+    nodes: u32,
+}
+
 impl Reader<'_, '_> {
     /// A calculator function of `outputs`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged function or, outside strict, one past this implementation's limits, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     fn calculated(
         &mut self,
         value: &Resolved,
@@ -389,6 +254,10 @@ impl Reader<'_, '_> {
     }
 
     /// An exponential function.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged function or, outside strict, one past this implementation's limits, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     fn exponential(&self, owner: &Object) -> Result<(Box<dyn Evaluate>, usize), PdfError> {
         let job = self.job;
         let or = |found: Vec<Fixed>, usual: i64| {
@@ -414,6 +283,10 @@ impl Reader<'_, '_> {
     }
 
     /// The function `value`, `depth` functions down.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged function or, outside strict, one past this implementation's limits, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     fn function(&mut self, value: &Resolved, depth: u8) -> Result<Function, PdfError> {
         let job = self.job;
         self.nodes = self.nodes.saturating_add(1);
@@ -464,6 +337,10 @@ impl Reader<'_, '_> {
     }
 
     /// Counts `bytes` more.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the bytes a function may hold (under strict; else [`ErrorCode::Malformed`](crate::ErrorCode::Malformed)) or past the decoded limit beside all held, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     fn hold(&mut self, bytes: u64) -> Result<(), PdfError> {
         self.held = self.held.saturating_add(bytes);
         if self.held > HELD {
@@ -473,6 +350,10 @@ impl Reader<'_, '_> {
     }
 
     /// A sampled function of `inputs` and the outputs of `range`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged function or, outside strict, one past this implementation's limits, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     fn sampled(
         &mut self,
         value: &Resolved,
@@ -526,7 +407,7 @@ impl Reader<'_, '_> {
             .div_ceil(8);
         self.hold(needed)?;
         let length = usize::try_from(needed).map_err(|_error| job.limit())?;
-        let mut samples = room(length)?;
+        let mut samples = allocate::room(length, OPERATION)?;
         samples.resize(length, 0);
         let mut opened = data::coded(job, value)?;
         if opened.image.is_some() {
@@ -545,6 +426,10 @@ impl Reader<'_, '_> {
     }
 
     /// An array of functions of one output each.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged function or, outside strict, one past this implementation's limits, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     fn several(&mut self, items: &[Object]) -> Result<Function, PdfError> {
         let job = self.job;
         if items.len() > VALUES {
@@ -576,6 +461,10 @@ impl Reader<'_, '_> {
     }
 
     /// A stitching function, `depth` functions down.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged function or, outside strict, one past this implementation's limits, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     fn stitched(
         &mut self,
         owner: &Object,
@@ -594,7 +483,7 @@ impl Reader<'_, '_> {
         if bounds.len().saturating_add(1) != items.len() || encode.len() != items.len() {
             return Err(broken());
         }
-        let mut parts: Vec<Function> = room(items.len())?;
+        let mut parts: Vec<Function> = allocate::room(items.len(), OPERATION)?;
         for item in items {
             let found = data::resolve(job, item)?;
             let part = self.function(&found, depth.saturating_add(1))?;
@@ -614,6 +503,20 @@ impl Reader<'_, '_> {
         };
         Ok((Box::new(stitched), outputs))
     }
+}
+
+/// A sampled function (7.10.2).
+struct Sampled {
+    /// The inputs.
+    axes: Vec<Axis>,
+    /// The bits of a sample.
+    bits: u32,
+    /// Whether it interpolates by cubic spline, `Order` 3, not linearly.
+    cubic: bool,
+    /// The samples.
+    data: Vec<u8>,
+    /// Where each output's samples map to.
+    decode: Vec<[Fixed; 2]>,
 }
 
 impl Sampled {
@@ -712,6 +615,143 @@ impl Sampled {
     }
 }
 
+impl Evaluate for Sampled {
+    fn evaluate(
+        &self,
+        job: &Job<'_>,
+        domain: &[[Fixed; 2]],
+        input: &[Fixed],
+        out: &mut [Fixed],
+    ) -> Result<(), PdfError> {
+        let nought = Fixed::default();
+        let mixed = self.axes.len() <= MIXED;
+        let mut base = 0_usize;
+        let mut between = [(0_usize, nought); MIXED];
+        let mut spans = [Span::default(); MIXED];
+        let mut dimensions = 0_usize;
+        for ((axis, &from), &value) in self.axes.iter().zip(domain).zip(input) {
+            let place = interpolate(value, from, axis.encode).clamp(nought, axis.last);
+            let nearest = place.plus(Fixed::from_bits(0x8000_0000)).floor();
+            let whole = if mixed { place.floor() } else { nearest };
+            let step = usize::try_from(whole).unwrap_or(0);
+            base = base.saturating_add(step.saturating_mul(axis.stride));
+            let fraction = place.minus(Fixed::from_i64(whole));
+            if mixed
+                && fraction > nought
+                && let Some(slot) = between.get_mut(dimensions)
+                && let Some(span) = spans.get_mut(dimensions)
+            {
+                *slot = (axis.stride, fraction);
+                *span = Span {
+                    fraction,
+                    last: axis.last.floor(),
+                    stride: axis.stride,
+                    whole,
+                };
+                dimensions = dimensions.saturating_add(1);
+            }
+        }
+        let used = between.get(..dimensions).unwrap_or_default();
+        // Linear mixing reads 2 samples a dimension, the spline 4 at a cost of its own.
+        let (shift, each) = if self.cubic { (2, SPLINE_WORK) } else { (1, 1) };
+        let count =
+            1_usize.wrapping_shl(u32::try_from(dimensions.saturating_mul(shift)).unwrap_or(0));
+        let mappings = self.axes.len().saturating_add(out.len());
+        let work = count
+            .saturating_mul(each)
+            .saturating_mul(out.len())
+            .saturating_add(mappings.saturating_mul(MAPPING_WORK))
+            .saturating_add(1);
+        job.spend(u64::try_from(work).unwrap_or(u64::MAX))?;
+        if self.cubic {
+            self.splined(base, spans.get(..dimensions).unwrap_or_default(), out);
+            return Ok(());
+        }
+        // Arrays sized to the corners, as filling them costs as much as mixing.
+        match dimensions {
+            0..=2 => self.mixed::<4>(base, used, out),
+            3..=4 => self.mixed::<16>(base, used, out),
+            5..=6 => self.mixed::<64>(base, used, out),
+            _ => self.mixed::<{ 1 << MIXED }>(base, used, out),
+        }
+        Ok(())
+    }
+}
+
+/// An array of functions of one output each.
+struct Several {
+    /// The functions.
+    parts: Vec<Function>,
+}
+
+impl Evaluate for Several {
+    fn evaluate(
+        &self,
+        job: &Job<'_>,
+        _domain: &[[Fixed; 2]],
+        input: &[Fixed],
+        out: &mut [Fixed],
+    ) -> Result<(), PdfError> {
+        for (slot, part) in out.iter_mut().zip(&self.parts) {
+            part.evaluate(job, input, slice::from_mut(slot))?;
+        }
+        Ok(())
+    }
+}
+
+/// Where an input falls between a sampled function's samples on one axis.
+#[derive(Clone, Copy, Default)]
+struct Span {
+    /// The way from the sample `whole` to the next.
+    fraction: Fixed,
+    /// The last sample.
+    last: i64,
+    /// The samples from one of its values to the next.
+    stride: usize,
+    /// The sample at or before it.
+    whole: i64,
+}
+
+/// A stitching function (7.10.4).
+struct Stitched {
+    /// `Bounds`.
+    bounds: Vec<Fixed>,
+    /// Where each subdomain maps to.
+    encode: Vec<[Fixed; 2]>,
+    /// The functions stitched.
+    parts: Vec<Function>,
+}
+
+impl Evaluate for Stitched {
+    fn evaluate(
+        &self,
+        job: &Job<'_>,
+        domain: &[[Fixed; 2]],
+        input: &[Fixed],
+        out: &mut [Fixed],
+    ) -> Result<(), PdfError> {
+        job.spend(1)?;
+        let value = input.first().copied().unwrap_or_default();
+        let [low, high] = domain.first().copied().unwrap_or_default();
+        // Half open, but the first is its one point when Bounds starts with the domain.
+        let chosen = if value == low && self.bounds.first() == Some(&low) {
+            0
+        } else {
+            self.bounds.partition_point(|bound| *bound <= value)
+        };
+        let start = chosen
+            .checked_sub(1)
+            .and_then(|before| self.bounds.get(before))
+            .copied()
+            .unwrap_or(low);
+        let end = self.bounds.get(chosen).copied().unwrap_or(high);
+        let (Some(part), Some(&encode)) = (self.parts.get(chosen), self.encode.get(chosen)) else {
+            return Err(job.objects.malformed());
+        };
+        part.evaluate(job, &[interpolate(value, [start, end], encode)], out)
+    }
+}
+
 /// The Catmull-Rom spline through `values`, a sample either side of the two it is between, at
 /// `fraction` of the way from the second to the third.
 fn catmull(values: [Fixed; 4], fraction: Fixed) -> Fixed {
@@ -749,6 +789,10 @@ pub(crate) fn interpolate(value: Fixed, from: [Fixed; 2], onto: [Fixed; 2]) -> F
 }
 
 /// The numbers of the array `key` of `owner`; none when null.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for other than an array of numbers, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past its limit under strict (else [`ErrorCode::Malformed`](crate::ErrorCode::Malformed)), and as [`data::entry`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object stream in an unknown filter, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 pub(crate) fn numbers(job: &Job<'_>, owner: &Object, key: &[u8]) -> Result<Vec<Fixed>, PdfError> {
     let listed = data::entry(job, owner, key)?;
     if matches!(*listed.value(), Object::Null) {
@@ -769,6 +813,10 @@ pub(crate) fn numbers(job: &Job<'_>, owner: &Object, key: &[u8]) -> Result<Vec<F
 }
 
 /// `values` as intervals, none of them backwards.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for an odd count or a backwards interval.
 pub(crate) fn pairs(job: &Job<'_>, values: &[Fixed]) -> Result<Vec<[Fixed; 2]>, PdfError> {
     let (found, odd) = values.as_chunks::<2>();
     if odd.is_empty() && found.iter().all(|&[low, high]| low <= high) {
@@ -776,9 +824,4 @@ pub(crate) fn pairs(job: &Job<'_>, values: &[Fixed]) -> Result<Vec<[Fixed; 2]>, 
     } else {
         Err(job.objects.malformed())
     }
-}
-
-/// An empty list with room for `count`, sized by the file.
-pub(crate) fn room<T>(count: usize) -> Result<Vec<T>, PdfError> {
-    pull::room(count, OPERATION)
 }

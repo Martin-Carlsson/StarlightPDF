@@ -21,6 +21,16 @@ const TEST_WORK: u64 = 8;
 /// An area of [`Marks`]: its box, its mark and its place there.
 type Entry = ([Fixed; 4], usize, usize);
 
+/// A redaction mark.
+pub(super) struct Mark {
+    /// Its areas in default user space: convex polygons, counterclockwise.
+    pub areas: Vec<Vec<Point>>,
+    /// `IC`; empty leaves the area empty.
+    pub color: Vec<Fixed>,
+    /// `RO` and the lower-left corner of `Rect`, where it is drawn instead of `IC`.
+    pub overlay: Option<(ObjectId, Point)>,
+}
+
 /// The marks of a page, their areas in a tree of boxes halving them by turns across and up, so
 /// that finding those a shape meets tests few.
 pub(super) struct Marks {
@@ -32,23 +42,13 @@ pub(super) struct Marks {
     nodes: Vec<[Fixed; 4]>,
 }
 
-/// A redaction mark.
-pub(super) struct Mark {
-    /// Its areas in default user space: convex polygons, counterclockwise.
-    pub areas: Vec<Vec<Point>>,
-    /// `IC`; empty leaves the area empty.
-    pub color: Vec<Fixed>,
-    /// `RO` and the lower-left corner of `Rect`, where it is drawn instead of `IC`.
-    pub overlay: Option<(ObjectId, Point)>,
-}
-
 impl Marks {
     /// The areas of `list` that `shape` meets, by mark and place, in order; only the first unless
     /// `all`. Each box tested is counted.
     ///
     /// # Errors
     ///
-    /// [`crate::ErrorCode::LimitExceeded`] past the work limit.
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the work limit, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     pub(super) fn find(
         &self,
         job: &Job<'_>,
@@ -77,7 +77,7 @@ impl Marks {
     ///
     /// # Errors
     ///
-    /// As [`Self::find`].
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the work limit, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     pub(super) fn meets(&self, job: &Job<'_>, shape: &[Point]) -> Result<bool, PdfError> {
         Ok(!self.find(job, shape, false)?.is_empty())
     }
@@ -101,6 +101,10 @@ impl Marks {
 
     /// Adds to `found` the areas from `low` to `high` under `node` that `shape`, within
     /// `bounds`, meets; stops at the first unless `all`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Job::spend`]: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the work limit, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     fn visit(
         &self,
         job: &Job<'_>,
@@ -210,6 +214,16 @@ pub(super) fn decimal(out: &mut String, value: Fixed) {
     }
 }
 
+/// The box of `points`: left, bottom, right and top; none where there are none.
+pub(super) fn extent(points: &[Point]) -> Option<[Fixed; 4]> {
+    points.iter().fold(None, |held, point| {
+        Some(walk::joined(
+            held,
+            [point.across, point.down, point.across, point.down],
+        ))
+    })
+}
+
 /// Content that fills each mark's area with its colour (8.5.3.3).
 pub(super) fn fill(marks: &[Mark]) -> String {
     let mut out = String::new();
@@ -268,6 +282,10 @@ pub(super) fn hull(mut points: Vec<Point>) -> Vec<Point> {
 }
 
 /// The numbers of the array `value`, through references; `None` when another object.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 fn numbers(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -317,6 +335,10 @@ pub(super) fn overlap(first: &[Point], second: &[Point]) -> bool {
 
 /// The mark `annotation` is, when it is one: over its `QuadPoints`, else, or where they cover no
 /// area, its `Rect`; none, with a warning, where it has neither.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or, under strict, a mark without an area, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 pub(super) fn read(job: &Job<'_>, annotation: &Object) -> Result<Option<Mark>, PdfError> {
     let (objects, overlay) = (job.objects, &*job.overlay);
     let kind = overlay.entry(objects, annotation, b"Subtype")?;
@@ -405,16 +427,6 @@ pub(super) fn rectangle(corners: [Fixed; 4]) -> Vec<Point> {
     [(left, bottom), (right, bottom), (right, top), (left, top)]
         .map(|(across, down)| Point { across, down })
         .to_vec()
-}
-
-/// The box of `points`: left, bottom, right and top; none where there are none.
-pub(super) fn extent(points: &[Point]) -> Option<[Fixed; 4]> {
-    points.iter().fold(None, |held, point| {
-        Some(walk::joined(
-            held,
-            [point.across, point.down, point.across, point.down],
-        ))
-    })
 }
 
 /// The least and most of `polygon` along `axis`.

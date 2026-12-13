@@ -1,5 +1,8 @@
 //! The inverse DCT, upsampling and colour transform (ITU-T T.81, A.3.3 and A.1.1; T.871, 7).
 
+/// Fraction bits of the factors here.
+const BITS: u32 = 13;
+
 /// The cosine of pi/16, with [`BITS`] fraction bits.
 const C1: i32 = 8035;
 
@@ -21,9 +24,6 @@ const C6: i32 = 3135;
 /// The cosine of 7 pi/16.
 const C7: i32 = 1598;
 
-/// Fraction bits of the factors here.
-const BITS: u32 = 13;
-
 /// The most a value between the two passes may be: past it, no image's, the second could overflow.
 const FIRST: i32 = 0x7FFF;
 
@@ -35,6 +35,11 @@ const LEVEL: i32 = 128;
 
 /// The factors of T.871's conversion: 1.402, 0.344136, 0.714136 and 1.772.
 const YCC: [i32; 4] = [11_485, 2819, 5850, 14_516];
+
+/// A value held within 0 to 255.
+fn clamped(value: i32) -> u8 {
+    u8::try_from(value.clamp(0, 255)).unwrap_or_default()
+}
 
 /// Turns interleaved Y, Cb, Cr into R, G, B or, with a fourth component, into C, M, Y beside the
 /// K as it is.
@@ -52,6 +57,13 @@ pub(super) fn coloured(out: &mut [u8], components: usize) {
     } else {
         // T.871 and 7.4.8 define no transform for other counts.
     }
+}
+
+/// `value` without its lowest `bits`, rounded to nearest, halves up.
+const fn descaled(value: i32, bits: u32) -> i32 {
+    value
+        .wrapping_add(1_i32.wrapping_shl(bits.saturating_sub(1)))
+        .wrapping_shr(bits)
 }
 
 /// The samples of the block `coefficients`, scaled by `quant`, into the eight lines of `samples`
@@ -105,37 +117,6 @@ pub(super) fn inverse(
     }
 }
 
-/// Copies `source` into every `step`th byte of `out`, each output column taking the sample whose
-/// centre is nearest when the component has `part` of `whole` columns.
-pub(super) fn upsampled(source: &[u8], out: &mut [u8], step: usize, (part, whole): (usize, usize)) {
-    if part == whole {
-        for (slot, value) in out.iter_mut().step_by(step).zip(source) {
-            *slot = *value;
-        }
-        return;
-    }
-    let period = whole.saturating_mul(2);
-    let advance = part.saturating_mul(2);
-    let mut position = part;
-    let mut rest = source.iter().copied();
-    let mut current = rest.next().unwrap_or_default();
-    for slot in out.iter_mut().step_by(step) {
-        if position >= period {
-            position = position.saturating_sub(period);
-            current = rest.next().unwrap_or(current);
-        }
-        *slot = current;
-        position = position.saturating_add(advance);
-    }
-}
-
-/// `value` without its lowest `bits`, rounded to nearest, halves up.
-const fn descaled(value: i32, bits: u32) -> i32 {
-    value
-        .wrapping_add(1_i32.wrapping_shl(bits.saturating_sub(1)))
-        .wrapping_shr(bits)
-}
-
 /// Writes one block's line.
 fn put(line: &mut [u8], left: usize, values: [u8; 8]) {
     if let Some(slots) = line.get_mut(left..).and_then(<[u8]>::first_chunk_mut::<8>) {
@@ -168,11 +149,6 @@ fn scaled(value: i16, factor: u16) -> i32 {
     i32::from(value)
         .wrapping_mul(i32::from(factor))
         .clamp(i32::from(i16::MIN), i32::from(i16::MAX))
-}
-
-/// A value held within 0 to 255.
-fn clamped(value: i32) -> u8 {
-    u8::try_from(value.clamp(0, 255)).unwrap_or_default()
 }
 
 /// Eight terms of the one-dimensional inverse DCT, times 2 to the power of [`BITS`] plus one.
@@ -217,4 +193,28 @@ const fn transform([f0, f1, f2, f3, f4, f5, f6, f7]: [i32; 8]) -> [i32; 8] {
         even1.wrapping_sub(odd1),
         even0.wrapping_sub(odd0),
     ]
+}
+
+/// Copies `source` into every `step`th byte of `out`, each output column taking the sample whose
+/// centre is nearest when the component has `part` of `whole` columns.
+pub(super) fn upsampled(source: &[u8], out: &mut [u8], step: usize, (part, whole): (usize, usize)) {
+    if part == whole {
+        for (slot, value) in out.iter_mut().step_by(step).zip(source) {
+            *slot = *value;
+        }
+        return;
+    }
+    let period = whole.saturating_mul(2);
+    let advance = part.saturating_mul(2);
+    let mut position = part;
+    let mut rest = source.iter().copied();
+    let mut current = rest.next().unwrap_or_default();
+    for slot in out.iter_mut().step_by(step) {
+        if position >= period {
+            position = position.saturating_sub(period);
+            current = rest.next().unwrap_or(current);
+        }
+        *slot = current;
+        position = position.saturating_add(advance);
+    }
 }

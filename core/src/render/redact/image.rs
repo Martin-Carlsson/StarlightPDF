@@ -10,6 +10,7 @@ use crate::overlay::{Data, Object};
 use crate::render::data::{self, Resolved};
 use crate::render::fixed::Fixed;
 use crate::render::geometry::{Matrix, Point};
+use crate::render::image::packing::largest;
 use crate::render::image::{self as images, Unpacked};
 use crate::render::interpret::{Run, content, inline};
 use crate::render::job::Job;
@@ -19,9 +20,6 @@ use crate::render::redact::{cut, mesh};
 
 /// Work of a sample's area, beside testing it against the marks.
 const CELL_WORK: u64 = 8;
-
-/// Work of testing a sample's area against one area of a mark.
-const OVERLAP_WORK: u64 = 48;
 
 /// Keys a copy leaves out: its data is new, no alternate keeps the samples, and what describes
 /// the original goes (7.3.8.2, 8.9.5.4, 14.3.2, 14.11.7, 14.13).
@@ -41,24 +39,11 @@ const LEFT_OUT: [&[u8]; 13] = [
     b"SMaskInData",
 ];
 
+/// Work of testing a sample's area against one area of a mark.
+const OVERLAP_WORK: u64 = 48;
+
 /// The message for an image that cannot be drawn.
 const UNUSABLE: &str = "an image cannot be drawn";
-
-/// A key of a dictionary and its value; none removes it.
-type Entry = (&'static [u8], Option<Object>);
-
-/// Where samples lie: bits per sample, samples per pixel and bytes per row.
-type Packing = (u32, usize, usize);
-
-/// Gives each sample of a row a mark replaces, before a column, to a closure; how many.
-type Cover<'cover> = dyn FnMut(u32, u32, &mut dyn FnMut(u32)) -> Result<u64, PdfError> + 'cover;
-
-/// Samples coded, those of a plane beside them, and how many a mark meets.
-type Streamed = (Vec<u8>, Option<Vec<u8>>, u64);
-
-/// The columns, then the rows, a box of samples spans, past the last excluded, and the area of a
-/// mark it holds.
-type Span<'marks> = ([u32; 4], &'marks [Point]);
 
 /// Samples Flate-coded as they come.
 struct Coder {
@@ -66,22 +51,6 @@ struct Coder {
     deflate: Deflate,
     /// What it wrote.
     out: Vec<u8>,
-}
-
-/// How the samples a mark meets become transparent.
-enum Veil {
-    /// A stencil mask of the image's size is added (8.9.6.3).
-    Added,
-    /// Its explicit mask is copied (8.9.6.3).
-    Explicit(Resolved),
-    /// They take the low ends of its colour key (8.9.6.4).
-    Key(Vec<u16>),
-    /// The channel of its JPX data that is opacity becomes a soft mask (7.4.9).
-    Opacity,
-    /// Its soft mask is copied (11.6.5.3).
-    Soft(Resolved),
-    /// It is an image mask: they take this sample, which leaves the page as it is (8.9.6.2).
-    Stencil(u16),
 }
 
 impl Coder {
@@ -104,26 +73,36 @@ impl Coder {
     }
 }
 
-/// The samples of row `row` of an image of `size` under `matrix`, before column `present`, whose
-/// area meets a span of `spans`, given to `each`; how many.
-fn covered(
-    job: &Job<'_>,
-    (spans, matrix): (&[Span<'_>], &Matrix),
-    (size, row, present): ([u32; 2], u32, u32),
-    each: &mut dyn FnMut(u32),
-) -> Result<u64, PdfError> {
-    let near = at(spans, row);
-    let mut count = 0_u64;
-    for (from, to) in across(&near) {
-        for column in from..to.min(present) {
-            job.spend(CELL_WORK)?;
-            if meets(job, &near, column, &cell(matrix, size, column, row))? {
-                each(column);
-                count = count.saturating_add(1);
-            }
-        }
-    }
-    Ok(count)
+/// Gives each sample of a row a mark replaces, before a column, to a closure; how many.
+type Cover<'cover> = dyn FnMut(u32, u32, &mut dyn FnMut(u32)) -> Result<u64, PdfError> + 'cover;
+
+/// A key of a dictionary and its value; none removes it.
+type Entry = (&'static [u8], Option<Object>);
+
+/// Where samples lie: bits per sample, samples per pixel and bytes per row.
+type Packing = (u32, usize, usize);
+
+/// The columns, then the rows, a box of samples spans, past the last excluded, and the area of a
+/// mark it holds.
+type Span<'marks> = ([u32; 4], &'marks [Point]);
+
+/// Samples coded, those of a plane beside them, and how many a mark meets.
+type Streamed = (Vec<u8>, Option<Vec<u8>>, u64);
+
+/// How the samples a mark meets become transparent.
+enum Veil {
+    /// A stencil mask of the image's size is added (8.9.6.3).
+    Added,
+    /// Its explicit mask is copied (8.9.6.3).
+    Explicit(Resolved),
+    /// They take the low ends of its colour key (8.9.6.4).
+    Key(Vec<u16>),
+    /// The channel of its JPX data that is opacity becomes a soft mask (7.4.9).
+    Opacity,
+    /// Its soft mask is copied (11.6.5.3).
+    Soft(Resolved),
+    /// It is an image mask: they take this sample, which leaves the page as it is (8.9.6.2).
+    Stencil(u16),
 }
 
 /// The columns of `spans`, joined where they overlap.
@@ -170,6 +149,10 @@ fn cell(matrix: &Matrix, [columns, rows]: [u32; 2], column: u32, row: u32) -> [P
 }
 
 /// A copy of the image `owner` holding `coded`, Flate-coded samples, with `set` set.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the decoded limit or when object numbers run out, [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 fn copy(
     job: &Job<'_>,
     stage: &mut Stage,
@@ -192,7 +175,37 @@ fn copy(
     stage.add(job, made)
 }
 
+/// The samples of row `row` of an image of `size` under `matrix`, before column `present`, whose
+/// area meets a span of `spans`, given to `each`; how many.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the work limit, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
+fn covered(
+    job: &Job<'_>,
+    (spans, matrix): (&[Span<'_>], &Matrix),
+    (size, row, present): ([u32; 2], u32, u32),
+    each: &mut dyn FnMut(u32),
+) -> Result<u64, PdfError> {
+    let near = at(spans, row);
+    let mut count = 0_u64;
+    for (from, to) in across(&near) {
+        for column in from..to.min(present) {
+            job.spend(CELL_WORK)?;
+            if meets(job, &near, column, &cell(matrix, size, column, row))? {
+                each(column);
+                count = count.saturating_add(1);
+            }
+        }
+    }
+    Ok(count)
+}
+
 /// Whether `owner` is an image mask (8.9.6.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 fn flagged(job: &Job<'_>, owner: &Object) -> Result<bool, PdfError> {
     data::entry(job, owner, b"ImageMask")
         .map(|found| matches!(*found.value(), Object::Boolean(true)))
@@ -200,6 +213,10 @@ fn flagged(job: &Job<'_>, owner: &Object) -> Result<bool, PdfError> {
 
 /// An inline image a mark meets, read past: none where it is removed, else its copy as an image
 /// `XObject` (8.9.7).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or mask, an unread inline image or, under strict, a damaged image, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature or a pattern [`cut::cell`] refuses, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 pub(super) fn inline(
     run: &mut Run<'_, '_>,
     (marks, stage, decided): (&Marks, &mut Stage, &mut mesh::Decided),
@@ -225,7 +242,7 @@ fn keyed(mask: &Object, components: usize, bits: u32) -> Vec<u16> {
     if numbers.len() != components.saturating_mul(2) {
         return Vec::new();
     }
-    let (pairs, top) = (numbers.as_chunks::<2>().0, i64::from(most(bits)));
+    let (pairs, top) = (numbers.as_chunks::<2>().0, i64::from(largest(bits)));
     if pairs
         .iter()
         .any(|&[low, high]| low.floor() > high.floor().min(top) || high.floor() < 0)
@@ -240,6 +257,10 @@ fn keyed(mask: &Object, components: usize, bits: u32) -> Vec<u16> {
 
 /// The mask image `mask`, soft when `soft`, of an image of `size`, with each sample that meets a
 /// sample of the image a mark meets transparent.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or image, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 fn masked(
     run: &mut Run<'_, '_>,
     (marks, stage, matrix): (&[Mark], &mut Stage, &Matrix),
@@ -294,7 +315,7 @@ fn masked(
     let value = if soft {
         let decode = numbers(job, mask.value(), b"Decode")?;
         match *decode.as_slice() {
-            [low, high] if low > high => most(found.bits),
+            [low, high] if low > high => largest(found.bits),
             _ => 0,
         }
     } else {
@@ -308,6 +329,10 @@ fn masked(
 }
 
 /// Whether the area of a span of `spans` holding `column` meets `shape`.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the work limit, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 fn meets(
     job: &Job<'_>,
     spans: &[&Span<'_>],
@@ -325,17 +350,16 @@ fn meets(
     Ok(false)
 }
 
-/// The largest sample of `bits`.
-const fn most(bits: u32) -> u16 {
-    u16::MAX.wrapping_shr(16_u32.saturating_sub(bits))
-}
-
 /// The name `bytes`.
 fn name(bytes: &[u8]) -> Object {
     Object::Name(bytes.to_vec())
 }
 
 /// The numbers of the array `key` of `owner`; empty when none.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 fn numbers(job: &Job<'_>, owner: &Object, key: &[u8]) -> Result<Vec<Fixed>, PdfError> {
     let found = data::entry(job, owner, key)?;
     Ok(data::items(found.value())
@@ -347,6 +371,10 @@ fn numbers(job: &Job<'_>, owner: &Object, key: &[u8]) -> Result<Vec<Fixed>, PdfE
 
 /// The image `XObject` `found` a mark meets: none where the marks cover it or it paints nothing,
 /// else its copy, each sample a mark meets transparent through a mask (8.9.5, 8.9.6, 11.6.5.3).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or mask or, under strict, a damaged image, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature or a pattern [`cut::cell`] refuses, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 pub(super) fn painted(
     run: &mut Run<'_, '_>,
     (tree, stage, decided): (&Marks, &mut Stage, &mut mesh::Decided),
@@ -463,13 +491,38 @@ fn put(
     let shift = 8_u32
         .saturating_sub(bits)
         .saturating_sub(u32::try_from(bit & 7).unwrap_or(0));
-    let held = u8::try_from(most(bits))
+    let held = u8::try_from(largest(bits))
         .unwrap_or(u8::MAX)
         .wrapping_shl(shift);
     *slot = (*slot & !held) | (low.wrapping_shl(shift) & held);
 }
 
+/// Sample `component` at `column` of `row` of `samples`, packed as `packing`.
+fn sample(samples: &[u8], (bits, components, stride): Packing, place: (u32, u32, usize)) -> u16 {
+    let (column, row, component) = place;
+    let index = u64::from(column)
+        .saturating_mul(u64::try_from(components).unwrap_or(u64::MAX))
+        .saturating_add(u64::try_from(component).unwrap_or(u64::MAX));
+    let bit = index.saturating_mul(u64::from(bits));
+    let start = usize::try_from(row)
+        .unwrap_or(usize::MAX)
+        .saturating_mul(stride)
+        .saturating_add(usize::try_from(bit >> 3_u32).unwrap_or(usize::MAX));
+    let byte = |at: usize| samples.get(at).copied().unwrap_or(0);
+    if bits == 16 {
+        return u16::from(byte(start)).wrapping_shl(8) | u16::from(byte(start.saturating_add(1)));
+    }
+    let shift = 8_u32
+        .saturating_sub(bits)
+        .saturating_sub(u32::try_from(bit & 7).unwrap_or(0));
+    u16::from(byte(start).wrapping_shr(shift)) & largest(bits)
+}
+
 /// The side `key` of `owner`; 0 when it has none.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 fn side(job: &Job<'_>, owner: &Object, key: &[u8]) -> Result<u32, PdfError> {
     let found = data::entry(job, owner, key)?;
     Ok(Fixed::from_object(found.value())
@@ -487,36 +540,6 @@ fn sizes(found: &Unpacked<'_>) -> Vec<Entry> {
             Some(Object::Integer(i64::from(found.bits))),
         ),
     ]
-}
-
-/// The colour space `found`'s copy, of `colours` samples a pixel, names in place of its own: the
-/// ICC profile or device space of JPX data, or the device space of samples whose dictionary names
-/// none (8.9.5, 7.4.9).
-fn spelled(
-    job: &Job<'_>,
-    stage: &mut Stage,
-    found: &mut Unpacked<'_>,
-    colours: usize,
-) -> Result<Option<Entry>, PdfError> {
-    if let Some(profile) = found.profile.take() {
-        let components = i64::try_from(colours).unwrap_or(i64::MAX);
-        let icc = Object::Stream(
-            vec![(b"N".to_vec(), Object::Integer(components))],
-            Data::Bytes(Arc::from(profile)),
-        );
-        let made = stage.add(job, icc)?;
-        let space = Object::Array(vec![name(b"ICCBased"), Object::Reference(made)]);
-        return Ok(Some((b"ColorSpace", Some(space))));
-    }
-    if !found.device {
-        return Ok(None);
-    }
-    let space: &[u8] = match colours {
-        1 => b"DeviceGray",
-        4 => b"DeviceCMYK",
-        _ => b"DeviceRGB",
-    };
-    Ok(Some((b"ColorSpace", Some(name(space)))))
 }
 
 /// The columns and rows of samples each mark's area may meet in an image of `size` under
@@ -569,11 +592,51 @@ fn spanned<'marks>(
     found
 }
 
-/// The samples of `base` row by row, each sample `cover` gives `blank`, without
-/// its channel that is no colour, and beside them a plane where one is given: its packing, and
-/// the sample those a mark meets take; its rows are that channel where it is opacity, else 0.
-/// Both Flate-coded within `room` bytes, the samples ending where the data does, and how many
+/// The colour space `found`'s copy, of `colours` samples a pixel, names in place of its own.
+///
+/// It is the ICC profile or device space of JPX data, or the device space of samples whose
+/// dictionary names none (8.9.5, 7.4.9).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the decoded limit or when object numbers run out, [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
+fn spelled(
+    job: &Job<'_>,
+    stage: &mut Stage,
+    found: &mut Unpacked<'_>,
+    colours: usize,
+) -> Result<Option<Entry>, PdfError> {
+    if let Some(profile) = found.profile.take() {
+        let components = i64::try_from(colours).unwrap_or(i64::MAX);
+        let icc = Object::Stream(
+            vec![(b"N".to_vec(), Object::Integer(components))],
+            Data::Bytes(Arc::from(profile)),
+        );
+        let made = stage.add(job, icc)?;
+        let space = Object::Array(vec![name(b"ICCBased"), Object::Reference(made)]);
+        return Ok(Some((b"ColorSpace", Some(space))));
+    }
+    if !found.device {
+        return Ok(None);
+    }
+    let space: &[u8] = match colours {
+        1 => b"DeviceGray",
+        4 => b"DeviceCMYK",
+        _ => b"DeviceRGB",
+    };
+    Ok(Some((b"ColorSpace", Some(name(space)))))
+}
+
+/// The samples of `base` row by row, each sample `cover` gives `blank`, without its channel that
+/// is no colour.
+///
+/// Beside them is a plane where one is given: its packing, and the sample those a mark meets take;
+/// its rows are that channel where it is opacity, else 0. Both Flate-coded within `room` bytes, the samples ending where the data does, and how many
 /// samples a mark meets or the data lacks (7.4.9, 8.9.5).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for damaged image data, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past `room` bytes or a limit, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 fn streamed(
     job: &Job<'_>,
     cover: &mut Cover<'_>,
@@ -660,29 +723,25 @@ fn stride(columns: u32, components: usize, bits: u32) -> usize {
     usize::try_from(total.div_ceil(8)).unwrap_or(usize::MAX)
 }
 
-/// Sample `component` at `column` of `row` of `samples`, packed as `packing`.
-fn sample(samples: &[u8], (bits, components, stride): Packing, place: (u32, u32, usize)) -> u16 {
-    let (column, row, component) = place;
-    let index = u64::from(column)
-        .saturating_mul(u64::try_from(components).unwrap_or(u64::MAX))
-        .saturating_add(u64::try_from(component).unwrap_or(u64::MAX));
-    let bit = index.saturating_mul(u64::from(bits));
-    let start = usize::try_from(row)
-        .unwrap_or(usize::MAX)
-        .saturating_mul(stride)
-        .saturating_add(usize::try_from(bit >> 3_u32).unwrap_or(usize::MAX));
-    let byte = |at: usize| samples.get(at).copied().unwrap_or(0);
-    if bits == 16 {
-        return u16::from(byte(start)).wrapping_shl(8) | u16::from(byte(start.saturating_add(1)));
-    }
-    let shift = 8_u32
-        .saturating_sub(bits)
-        .saturating_sub(u32::try_from(bit & 7).unwrap_or(0));
-    u16::from(byte(start).wrapping_shr(shift)) & most(bits)
+/// The sample of an image mask `owner` that leaves the page as it is: 1, or 0 where its
+/// `Decode` is [1 0] (8.9.6.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
+fn unpainted(job: &Job<'_>, owner: &Object) -> Result<u16, PdfError> {
+    let decode = numbers(job, owner, b"Decode")?;
+    Ok(u16::from(
+        decode.first().is_none_or(|low| *low < Fixed::from_i64(1)),
+    ))
 }
 
 /// How the samples of the image `owner`, of `colours` samples a pixel, that a mark meets become
 /// transparent; `opacity`: a channel of its JPX data is opacity (7.4.9, 11.6.4.3).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 fn veil(
     job: &Job<'_>,
     owner: &Object,
@@ -712,6 +771,10 @@ fn veil(
 
 /// The entry that gives `base`'s copy the mask `veil` makes, where one does, of `plane`, the
 /// samples coded for it where it adds them.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or image, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 fn veiled(
     run: &mut Run<'_, '_>,
     (marks, stage, matrix): (&[Mark], &mut Stage, &Matrix),
@@ -773,16 +836,11 @@ fn veiled(
     Ok(Some((key, Some(Object::Reference(made)))))
 }
 
-/// The sample of an image mask `owner` that leaves the page as it is: 1, or 0 where its
-/// `Decode` is [1 0] (8.9.6.2).
-fn unpainted(job: &Job<'_>, owner: &Object) -> Result<u16, PdfError> {
-    let decode = numbers(job, owner, b"Decode")?;
-    Ok(u16::from(
-        decode.first().is_none_or(|low| *low < Fixed::from_i64(1)),
-    ))
-}
-
 /// Whether every sample of an image of `size` under `matrix` meets a mark.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the work limit, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 fn whole(
     job: &Job<'_>,
     (marks, matrix): (&[Mark], &Matrix),

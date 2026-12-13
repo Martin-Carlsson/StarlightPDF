@@ -1,5 +1,13 @@
 //! MD5 (RFC 1321).
 
+/// The shift amounts of each round's steps (RFC 1321, 3.4).
+const SHIFTS: [[u32; 4]; 4] = [
+    [7, 12, 17, 22],
+    [5, 9, 14, 20],
+    [4, 11, 16, 23],
+    [6, 10, 15, 21],
+];
+
 /// The sine table (RFC 1321, 3.4).
 const SINES: [u32; 64] = [
     0xD76A_A478,
@@ -68,14 +76,6 @@ const SINES: [u32; 64] = [
     0xEB86_D391,
 ];
 
-/// The shift amounts of each round's steps (RFC 1321, 3.4).
-const SHIFTS: [[u32; 4]; 4] = [
-    [7, 12, 17, 22],
-    [5, 9, 14, 20],
-    [4, 11, 16, 23],
-    [6, 10, 15, 21],
-];
-
 /// An MD5 digest being computed (RFC 1321, 3).
 #[derive(Clone, Debug)]
 pub(crate) struct Md5 {
@@ -85,16 +85,6 @@ pub(crate) struct Md5 {
     length: u64,
     /// The buffer A, B, C, D (RFC 1321, 3.3).
     state: [u32; 4],
-}
-
-impl Default for Md5 {
-    fn default() -> Self {
-        Self {
-            buffer: [0; 64],
-            length: 0,
-            state: [0x6745_2301, 0xEFCD_AB89, 0x98BA_DCFE, 0x1032_5476],
-        }
-    }
 }
 
 impl Md5 {
@@ -163,6 +153,16 @@ impl Md5 {
             if position == 63 {
                 self.compress();
             }
+        }
+    }
+}
+
+impl Default for Md5 {
+    fn default() -> Self {
+        Self {
+            buffer: [0; 64],
+            length: 0,
+            state: [0x6745_2301, 0xEFCD_AB89, 0x98BA_DCFE, 0x1032_5476],
         }
     }
 }

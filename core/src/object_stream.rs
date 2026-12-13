@@ -17,6 +17,9 @@ const REFUSED: usize = 4096;
 /// The most object streams read in order at once: each holds two readers.
 const SEQUENCES: usize = 4;
 
+/// `First` and each member's number and offset after it.
+pub(crate) type Listed = (u64, Vec<(u32, u64)>);
+
 /// An object stream's decoded data read on once, its last bytes kept, so that a member's reads
 /// get what reading it again from the start gets, a failure where that meets one included.
 struct Replay<'data> {
@@ -30,117 +33,13 @@ struct Replay<'data> {
     kept: VecDeque<u8>,
 }
 
-/// A member's reads of a [`Replay`].
-pub(crate) struct Replaying<'run, 'data>(&'run mut Replay<'data>);
-
-/// The members of one object stream read in index order, each from where the one before ended,
-/// with what reading it again from the start gives, so that reading them all decodes it twice,
-/// not once a member.
-pub(crate) struct Sequence<'data> {
-    /// `N`.
-    count: u64,
-    /// Its data, read on to the next member's object.
-    data: Replay<'data>,
-    /// `First`.
-    first: u64,
-    /// The index of the next number and offset pair.
-    next: u64,
-    /// Its data, read on to the next number and offset pair.
-    pairs: Reader<Feeder<'data>>,
-    /// Its object number.
-    stream: u32,
-}
-
-/// The members of a few object streams read in order, as their reads interleave; the least
-/// recently opened gives way to the next.
-#[derive(Default)]
-pub(crate) struct Sequences<'data> {
-    /// The object streams that failed read in order, at most [`REFUSED`].
-    failed: BTreeSet<u32>,
-    /// Those open, the least recently opened first.
-    open: Vec<Sequence<'data>>,
-    /// Whether the store was rebuilt when they were opened.
-    rebuilt: bool,
-    /// The object streams whose members are read alone, at most [`REFUSED`].
-    refused: BTreeSet<u32>,
-    /// Decoders of the object streams kept, held between reads.
-    resumes: Resumes<'data>,
-}
-
-impl<'data> Sequences<'data> {
-    /// Reads object stream `number`'s members alone from now on, as reading them in order failed.
-    pub(crate) fn fail(&mut self, number: u32) {
-        self.refuse(number);
-        if self.failed.len() >= REFUSED {
-            self.failed.clear();
-        }
-        let _new = self.failed.insert(number);
-    }
-
-    /// Whether reading object stream `number`'s members in order failed.
-    pub(crate) fn fails(&self, number: u32) -> bool {
-        self.failed.contains(&number)
-    }
-
-    /// The one reading object stream `number`, opened with `open` where none is.
-    pub(crate) fn of(
-        &mut self,
-        number: u32,
-        open: impl FnOnce() -> Result<Sequence<'data>, PdfError>,
-    ) -> Result<&mut Sequence<'data>, PdfError> {
-        let found = self.open.iter().position(|sequence| sequence.reads(number));
-        let at = if let Some(at) = found {
-            at
-        } else {
-            if self.open.len() >= SEQUENCES {
-                // Reads that thrash read alone: opened again, it would decode it again.
-                let gone = self.open.remove(0);
-                self.refuse(gone.stream);
-            }
-            self.open.push(open()?);
-            self.open.len().saturating_sub(1)
-        };
-        self.open
-            .get_mut(at)
-            .ok_or_else(|| PdfError::new(ErrorCode::Malformed, "object stream"))
-    }
-
-    /// Reads object stream `number`'s members alone from now on.
-    pub(crate) fn refuse(&mut self, number: u32) {
-        self.open.retain(|sequence| !sequence.reads(number));
-        if self.refused.len() >= REFUSED {
-            self.refused.clear();
-        }
-        let _new = self.refused.insert(number);
-    }
-
-    /// Whether object stream `number`'s members are read alone.
-    pub(crate) fn refuses(&self, number: u32) -> bool {
-        self.refused.contains(&number)
-    }
-
-    /// Gives up all, when the store was rebuilt since they were opened: they read old data.
-    pub(crate) fn renew(&mut self, rebuilt: bool) {
-        if rebuilt != self.rebuilt {
-            self.failed.clear();
-            self.open.clear();
-            self.refused.clear();
-            self.rebuilt = rebuilt;
-        }
-    }
-
-    /// Where decoders of the object streams kept are held between reads.
-    pub(crate) const fn resumes(&self) -> &Resumes<'data> {
-        &self.resumes
-    }
-}
-
-/// `First` and each member's number and offset after it.
-pub(crate) type Listed = (u64, Vec<(u32, u64)>);
-
 impl Replay<'_> {
     /// The bytes at `offset` into `buffer`, as a reader of the data from its start fills it: a
     /// failure before the buffer's end fails, an end before `offset` gives none.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for an offset before the bytes kept; where pulling `data` failed before the buffer's end, that failure's code: [`ErrorCode::Malformed`] for damaged data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn fill(
         &mut self,
         offset: u64,
@@ -191,6 +90,9 @@ impl Replay<'_> {
     }
 }
 
+/// A member's reads of a [`Replay`].
+pub(crate) struct Replaying<'run, 'data>(&'run mut Replay<'data>);
+
 impl Input for Replaying<'_, '_> {
     fn fill(
         &mut self,
@@ -206,10 +108,33 @@ impl Input for Replaying<'_, '_> {
     }
 }
 
+/// The members of one object stream read in index order, each from where the one before ended,
+/// with what reading it again from the start gives.
+///
+/// Reading them all so decodes it twice, not once a member.
+pub(crate) struct Sequence<'data> {
+    /// `N`.
+    count: u64,
+    /// Its data, read on to the next member's object.
+    data: Replay<'data>,
+    /// `First`.
+    first: u64,
+    /// The index of the next number and offset pair.
+    next: u64,
+    /// Its data, read on to the next number and offset pair.
+    pairs: Reader<Feeder<'data>>,
+    /// Its object number.
+    stream: u32,
+}
+
 impl<'data> Sequence<'data> {
     /// A reader at object `number`, at `index` in it, that reads what one from its start would;
     /// none where that is before the last read, or its object starts before where the pairs read
     /// so far start.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for an `index` past `N`, damaged pairs or data, or a pair of another number, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn member(
         &mut self,
         objects: Objects<'_>,
@@ -265,31 +190,99 @@ impl<'data> Sequence<'data> {
     }
 }
 
-/// The members of object stream `stream`, whose dictionary is at `dictionary`, read in order
-/// from `pairs` and `data`, each its decoded data.
-pub(crate) fn sequence<'data>(
-    objects: Objects<'_>,
-    (pairs, data): (Box<dyn Pull + 'data>, Box<dyn Pull + 'data>),
-    dictionary: At,
-    stream: u32,
-) -> Result<Sequence<'data>, PdfError> {
-    let (first, count) = counts(objects, dictionary)?;
-    Ok(Sequence {
-        count,
-        data: Replay {
-            data,
-            end: 0,
-            ended: None,
-            kept: VecDeque::new(),
-        },
-        first,
-        next: 0,
-        pairs: Reader::new(Feeder::new(pairs), 0, objects.operation()),
-        stream,
-    })
+/// The members of a few object streams read in order, as their reads interleave; the least
+/// recently opened gives way to the next.
+#[derive(Default)]
+pub(crate) struct Sequences<'data> {
+    /// The object streams that failed read in order, at most [`REFUSED`].
+    failed: BTreeSet<u32>,
+    /// Those open, the least recently opened first.
+    open: Vec<Sequence<'data>>,
+    /// Whether the store was rebuilt when they were opened.
+    rebuilt: bool,
+    /// The object streams whose members are read alone, at most [`REFUSED`].
+    refused: BTreeSet<u32>,
+    /// Decoders of the object streams kept, held between reads.
+    resumes: Resumes<'data>,
+}
+
+impl<'data> Sequences<'data> {
+    /// Reads object stream `number`'s members alone from now on, as reading them in order failed.
+    pub(crate) fn fail(&mut self, number: u32) {
+        self.refuse(number);
+        if self.failed.len() >= REFUSED {
+            self.failed.clear();
+        }
+        let _new = self.failed.insert(number);
+    }
+
+    /// Whether reading object stream `number`'s members in order failed.
+    pub(crate) fn fails(&self, number: u32) -> bool {
+        self.failed.contains(&number)
+    }
+
+    /// The one reading object stream `number`, opened with `open` where none is.
+    ///
+    /// # Errors
+    ///
+    /// The error `open` returns: in the store, [`ErrorCode::Malformed`] for a damaged object stream or one not only Flate or unfiltered, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
+    pub(crate) fn of(
+        &mut self,
+        number: u32,
+        open: impl FnOnce() -> Result<Sequence<'data>, PdfError>,
+    ) -> Result<&mut Sequence<'data>, PdfError> {
+        let found = self.open.iter().position(|sequence| sequence.reads(number));
+        let at = if let Some(at) = found {
+            at
+        } else {
+            if self.open.len() >= SEQUENCES {
+                // Reads that thrash read alone: opened again, it would decode it again.
+                let gone = self.open.remove(0);
+                self.refuse(gone.stream);
+            }
+            self.open.push(open()?);
+            self.open.len().saturating_sub(1)
+        };
+        self.open
+            .get_mut(at)
+            .ok_or_else(|| PdfError::new(ErrorCode::Malformed, "object stream"))
+    }
+
+    /// Reads object stream `number`'s members alone from now on.
+    pub(crate) fn refuse(&mut self, number: u32) {
+        self.open.retain(|sequence| !sequence.reads(number));
+        if self.refused.len() >= REFUSED {
+            self.refused.clear();
+        }
+        let _new = self.refused.insert(number);
+    }
+
+    /// Whether object stream `number`'s members are read alone.
+    pub(crate) fn refuses(&self, number: u32) -> bool {
+        self.refused.contains(&number)
+    }
+
+    /// Gives up all, when the store was rebuilt since they were opened: they read old data.
+    pub(crate) fn renew(&mut self, rebuilt: bool) {
+        if rebuilt != self.rebuilt {
+            self.failed.clear();
+            self.open.clear();
+            self.refused.clear();
+            self.rebuilt = rebuilt;
+        }
+    }
+
+    /// Where decoders of the object streams kept are held between reads.
+    pub(crate) const fn resumes(&self) -> &Resumes<'data> {
+        &self.resumes
+    }
 }
 
 /// `First` and `N` of the object stream whose dictionary is at `dictionary`.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or a `First` or `N` missing or negative, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 pub(crate) fn counts(objects: Objects<'_>, dictionary: At) -> Result<(u64, u64), PdfError> {
     let non_negative = |key: &[u8]| {
         objects
@@ -302,35 +295,12 @@ pub(crate) fn counts(objects: Objects<'_>, dictionary: At) -> Result<(u64, u64),
     Ok((non_negative(b"First")?, non_negative(b"N")?))
 }
 
-/// The object numbers the object stream whose dictionary is at `dictionary` and whose decoded
-/// data is `data` holds, in index order; more than `limit` is [`ErrorCode::LimitExceeded`].
-pub(crate) fn numbers(
-    objects: Objects<'_>,
-    data: Box<dyn Pull + '_>,
-    dictionary: At,
-    limit: u64,
-) -> Result<Vec<u32>, PdfError> {
-    let (_, count) = counts(objects, dictionary)?;
-    if count > limit {
-        return Err(PdfError::new(ErrorCode::LimitExceeded, objects.operation()));
-    }
-    let mut reader = Reader::new(Feeder::new(data), 0, objects.operation());
-    let mut numbers = Vec::new();
-    for _ in 0..count {
-        let (Token::Integer(number), Token::Integer(_)) = (reader.token()?, reader.token()?) else {
-            return Err(objects.malformed());
-        };
-        numbers.push(
-            u32::try_from(number)
-                .ok()
-                .ok_or_else(|| objects.malformed())?,
-        );
-    }
-    Ok(numbers)
-}
-
 /// A reader at object `number`, at `index` in the object stream whose `First` and `N` are
 /// `first` and `count` and whose decoded data is `data`.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for an `index` past `count`, damaged pairs or data, or a pair of another number, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 pub(crate) fn member<'data>(
     objects: Objects<'_>,
     data: Box<dyn Pull + 'data>,
@@ -361,8 +331,13 @@ pub(crate) fn member<'data>(
 }
 
 /// `First` and each member's number and offset after it, of the object stream whose dictionary is
-/// at `dictionary` and whose decoded data is `data`, of `bytes`; none where it lists more than
-/// that many bytes could hold, or more than there is room for.
+/// at `dictionary` and whose decoded data is `data`, of `bytes`.
+///
+/// None where it lists more than that many bytes could hold, or more than there is room for.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, pairs or data, or a `First` or `N` missing or negative, [`ErrorCode::BudgetExceeded`] where the pairs do not fit in memory; [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 pub(crate) fn members(
     objects: Objects<'_>,
     data: Box<dyn Pull + '_>,
@@ -394,4 +369,63 @@ pub(crate) fn members(
     }
     objects.charge(&mut reader)?;
     Ok(Some((first, members)))
+}
+
+/// The object numbers the object stream whose dictionary is at `dictionary` and whose decoded
+/// data is `data` holds, in index order; more than `limit` is [`ErrorCode::LimitExceeded`].
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] for more than `limit`, [`ErrorCode::Malformed`] for a damaged object, pairs or data, or a `First` or `N` missing or negative, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
+pub(crate) fn numbers(
+    objects: Objects<'_>,
+    data: Box<dyn Pull + '_>,
+    dictionary: At,
+    limit: u64,
+) -> Result<Vec<u32>, PdfError> {
+    let (_, count) = counts(objects, dictionary)?;
+    if count > limit {
+        return Err(PdfError::new(ErrorCode::LimitExceeded, objects.operation()));
+    }
+    let mut reader = Reader::new(Feeder::new(data), 0, objects.operation());
+    let mut numbers = Vec::new();
+    for _ in 0..count {
+        let (Token::Integer(number), Token::Integer(_)) = (reader.token()?, reader.token()?) else {
+            return Err(objects.malformed());
+        };
+        numbers.push(
+            u32::try_from(number)
+                .ok()
+                .ok_or_else(|| objects.malformed())?,
+        );
+    }
+    Ok(numbers)
+}
+
+/// The members of object stream `stream`, whose dictionary is at `dictionary`, read in order
+/// from `pairs` and `data`, each its decoded data.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or a `First` or `N` missing or negative, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
+pub(crate) fn sequence<'data>(
+    objects: Objects<'_>,
+    (pairs, data): (Box<dyn Pull + 'data>, Box<dyn Pull + 'data>),
+    dictionary: At,
+    stream: u32,
+) -> Result<Sequence<'data>, PdfError> {
+    let (first, count) = counts(objects, dictionary)?;
+    Ok(Sequence {
+        count,
+        data: Replay {
+            data,
+            end: 0,
+            ended: None,
+            kept: VecDeque::new(),
+        },
+        first,
+        next: 0,
+        pairs: Reader::new(Feeder::new(pairs), 0, objects.operation()),
+        stream,
+    })
 }

@@ -53,6 +53,12 @@ while IFS= read -r path || [ -n "${path}" ]; do
     bindings/python/requirements-dev.txt | tests/corpus-generators/* | tests/corpus/*) select_areas corpus ;;
     *) ;;
   esac
+  # Corpus files fuzz targets compile in.
+  case ${path} in
+    tests/corpus/render/font-cff.cff | tests/corpus/render/font-truetype.ttf) select_areas fuzz ;;
+    tests/corpus/render/image-grey-alpha.png) select_areas fuzz fuzz-save fuzz-save-2 fuzz-save-3 fuzz-save-4 ;;
+    *) ;;
+  esac
   case ${path} in
     README.md) select_areas ci-dependencies dependencies website-dependencies ;;
     website/package.json) select_areas website website-dependencies ;;
@@ -116,7 +122,8 @@ while IFS= read -r path || [ -n "${path}" ]; do
     bindings/python/*) select_areas python ;;
     LICENSE) select_areas javascript javascript-main-thread javascript-node javascript-worker python website ;;
     tests/ci/* | tests/corpus-generators/*) ;;
-    core/tests/conformance/inflate.rs) select_areas core fuzz fuzz-redact ;;
+    core/tests/conformance/inflate.rs | core/tests/support/syntax.rs) select_areas core fuzz fuzz-redact ;;
+    core/tests/support/pdf.rs) select_areas core memory memory-pages ;;
     core/tests/*) select_areas core ;;
     tests/memory/*) select_areas memory memory-pages ;;
     core/*)

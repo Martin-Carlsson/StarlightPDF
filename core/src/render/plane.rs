@@ -25,37 +25,12 @@ pub(crate) struct Plane<T> {
     pub values: Vec<T>,
 }
 
-/// Each row's runs of columns of a plane outside which its values are 0.
-#[derive(Default)]
-pub(crate) struct Spans {
-    /// The runs of the row being found, from its first column, near ones joined.
-    found: Vec<(usize, usize)>,
-    /// Where each row's runs end in `runs`.
-    rows: Vec<usize>,
-    /// The runs, each row's after the one before's.
-    runs: Vec<(i32, i32)>,
-}
-
-/// The planes alive, counted in bytes per row.
-#[derive(Clone)]
-pub(crate) struct Planes {
-    /// The bytes now and at most.
-    count: Rc<Cell<(u64, u64)>>,
-    /// Whether planes only count.
-    measure: bool,
-    /// The operation that renders, which errors name.
-    operation: &'static str,
-}
-
-impl<T> Drop for Plane<T> {
-    fn drop(&mut self) {
-        let (now, peak) = self.planes.count.get();
-        self.planes.count.set((now.saturating_sub(self.size), peak));
-    }
-}
-
 impl<T: Copy> Plane<T> {
     /// A plane over `area` that only counts its bytes, its values held elsewhere.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] if a row's bytes overflow.
     pub(crate) fn counted(planes: &Planes, area: Area) -> Result<Self, PdfError> {
         let size = area
             .width()
@@ -79,6 +54,10 @@ impl<T: Copy> Plane<T> {
     }
 
     /// A plane of `fill` over `area`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] if its size overflows, [`ErrorCode::BudgetExceeded`] when memory runs out.
     pub(crate) fn new(planes: &Planes, area: Area, fill: T) -> Result<Self, PdfError> {
         let limit = || PdfError::new(ErrorCode::LimitExceeded, planes.operation);
         let size = area
@@ -116,6 +95,24 @@ impl<T: Copy> Plane<T> {
     }
 }
 
+impl<T> Drop for Plane<T> {
+    fn drop(&mut self) {
+        let (now, peak) = self.planes.count.get();
+        self.planes.count.set((now.saturating_sub(self.size), peak));
+    }
+}
+
+/// The planes alive, counted in bytes per row.
+#[derive(Clone)]
+pub(crate) struct Planes {
+    /// The bytes now and at most.
+    count: Rc<Cell<(u64, u64)>>,
+    /// Whether planes only count.
+    measure: bool,
+    /// The operation that renders, which errors name.
+    operation: &'static str,
+}
+
 impl Planes {
     /// Counts `size` until the plane is dropped.
     fn hold(&self, size: u64) {
@@ -147,6 +144,17 @@ impl Planes {
     pub(crate) fn peak(&self) -> u64 {
         self.count.get().1
     }
+}
+
+/// Each row's runs of columns of a plane outside which its values are 0.
+#[derive(Default)]
+pub(crate) struct Spans {
+    /// The runs of the row being found, from its first column, near ones joined.
+    found: Vec<(usize, usize)>,
+    /// Where each row's runs end in `runs`.
+    rows: Vec<usize>,
+    /// The runs, each row's after the one before's.
+    runs: Vec<(i32, i32)>,
 }
 
 impl Spans {
@@ -188,6 +196,10 @@ impl Spans {
 
     /// Room for the runs of `rows` rows of `width` columns, all a row can have, so that finding
     /// them never allocates; `operation` asks.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`] when memory runs out.
     pub(crate) fn reserve(
         &mut self,
         (rows, width): (usize, usize),

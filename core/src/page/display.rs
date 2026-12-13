@@ -15,34 +15,30 @@ use crate::{ErrorCode, PdfError};
 /// The deviation of a page tree node met again among its own ancestors.
 pub(crate) const CYCLE: &str = "a page tree node is its own ancestor";
 
-/// The deviation of a `Rotate` that is not 0, 90, 180 or 270 modulo 360.
-pub(crate) const ROTATE: &str = "Rotate not an integer multiple of 90";
-
-/// Page tree nodes a walk up meets before it allocates.
-const NEAR: usize = 32;
-
-/// Bytes of a page tree node worth keeping its values read, like a flat tree's root, at least.
-const LARGE_NODE: u32 = 0x1000;
-
 /// The deviation of a page tree deeper than read.
 pub(crate) const DEEP: &str = "a page tree is deeper than this implementation reads";
 
 /// Fraction digits of a fixed-point number.
 pub(crate) const DIGITS: usize = 12;
 
+/// Bytes of a page tree node worth keeping its values read, like a flat tree's root, at least.
+const LARGE_NODE: u32 = 0x1000;
+
 /// The media box of a page without one: US Letter, as [`Page::boundary`](super::Page::boundary)
 /// gives it.
 const LETTER: [i128; 4] = [0, 0, 612 * SCALE, 792 * SCALE];
+
+/// Page tree nodes a walk up meets before it allocates.
+const NEAR: usize = 32;
+
+/// The deviation of a `Rotate` that is not 0, 90, 180 or 270 modulo 360.
+pub(crate) const ROTATE: &str = "Rotate not an integer multiple of 90";
 
 /// Fixed-point units per point: 10 to the [`DIGITS`].
 pub(crate) const SCALE: i128 = 1_000_000_000_000;
 
 /// An affine map in fixed point: x' = a·x + c·y + e, y' = b·x + d·y + f, as `cm` operands.
 pub(crate) type Affine = [i128; 6];
-
-/// The values of a page tree node's key and `Parent`, else what it is when not a dictionary:
-/// another reference, or null when free, missing or another generation (ISO 32000-2:2020, 7.3.10).
-type Entries = Result<(Option<Object>, Option<Object>), Object>;
 
 /// A page as displayed.
 pub(crate) struct Display {
@@ -65,6 +61,10 @@ pub(crate) struct Display {
     #[cfg(feature = "rendering")]
     pub unit: i128,
 }
+
+/// The values of a page tree node's key and `Parent`, else what it is when not a dictionary:
+/// another reference, or null when free, missing or another generation (ISO 32000-2:2020, 7.3.10).
+type Entries = Result<(Option<Object>, Option<Object>), Object>;
 
 /// Page tree nodes met, the first [`NEAR`] in place: a walk up a tree of usual depth allocates
 /// nothing.
@@ -98,6 +98,27 @@ impl Met {
     }
 }
 
+/// The value of `key` in the page tree node `node`, a dictionary or a reference to one, or with
+/// `inherit` in the nearest ancestor that has it, resolved; null when none has it, as [`nearest`]
+/// walks.
+///
+/// # Errors
+///
+/// As [`nearest`]: [`ErrorCode::Malformed`] for a `Parent` neither null nor a dictionary, a damaged object or, under strict, a node its own ancestor, [`ErrorCode::LimitExceeded`] past a limit or out of work, under strict also for a tree deeper than the depth limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
+pub(crate) fn attribute(
+    objects: Objects<'_>,
+    overlay: &Overlay,
+    node: &Object,
+    key: &[u8],
+    inherit: bool,
+) -> Result<Object, PdfError> {
+    Ok(match nearest(objects, overlay, node, key, inherit)? {
+        Some((_, Some(resolved))) => resolved,
+        Some((written, None)) => written,
+        None => Object::Null,
+    })
+}
+
 /// `units` as the shortest decimal in points.
 pub(crate) fn decimal(units: i128) -> String {
     let magnitude = units.unsigned_abs();
@@ -118,6 +139,10 @@ pub(crate) fn decimal(units: i128) -> String {
 
 /// The page `dictionary` as displayed: through `Rotate`, the crop box clipped to the media box,
 /// and `UserUnit` (ISO 32000-2:2020, 7.7.3.3, 14.11.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a box not four numbers, a `Parent` neither null nor a dictionary, a damaged object or, under strict, a node its own ancestor, [`ErrorCode::LimitExceeded`] past a limit or out of work, under strict also for a tree deeper than the depth limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 pub(crate) fn display(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -186,41 +211,6 @@ pub(crate) fn display(
     })
 }
 
-/// The `Rotate` of the page `dictionary`, inherited, as 0, 90, 180 or 270, and whether it is
-/// wrong: one not a multiple of 90 counts as 0, a real multiple of 90 as that integer, as viewers
-/// show it (ISO 32000-2:2020, 7.7.3.3).
-pub(crate) fn rotation(
-    objects: Objects<'_>,
-    overlay: &Overlay,
-    dictionary: &Object,
-) -> Result<(i64, bool), PdfError> {
-    let right = 90_i128.saturating_mul(SCALE);
-    Ok(match inherited(objects, overlay, dictionary, b"Rotate")? {
-        Object::Integer(degrees) if degrees.checked_rem(90) == Some(0) => {
-            (degrees.checked_rem_euclid(360).unwrap_or_default(), false)
-        }
-        Object::Null => (0, false),
-        real @ Object::Real(_) => {
-            let quarters = units(&real)
-                .filter(|found| found.checked_rem(right) == Some(0))
-                .and_then(|found| found.checked_div(right));
-            let turned = quarters
-                .and_then(|found| found.checked_rem_euclid(4))
-                .and_then(|found| i64::try_from(found).ok())
-                .and_then(|found| found.checked_mul(90));
-            (turned.unwrap_or_default(), true)
-        }
-        Object::Array(_)
-        | Object::Boolean(_)
-        | Object::Dictionary(_)
-        | Object::Integer(_)
-        | Object::Name(_)
-        | Object::Reference(_)
-        | Object::Stream(..)
-        | Object::String(_) => (0, true),
-    })
-}
-
 /// `value` in fixed point, its shortest decimal cut to [`DIGITS`] fraction digits; `None` when
 /// not finite or too large.
 pub(crate) fn fixed(value: f64) -> Option<i128> {
@@ -241,6 +231,10 @@ pub(crate) fn fixed(value: f64) -> Option<i128> {
 
 /// The value of `key` in the page tree node `node`, a dictionary or a reference to one, or the
 /// nearest ancestor that has it, resolved; null when none has it, as [`attribute`] walks.
+///
+/// # Errors
+///
+/// As [`nearest`]: [`ErrorCode::Malformed`] for a `Parent` neither null nor a dictionary, a damaged object or, under strict, a node its own ancestor, [`ErrorCode::LimitExceeded`] past a limit or out of work, under strict also for a tree deeper than the depth limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 pub(crate) fn inherited(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -251,28 +245,16 @@ pub(crate) fn inherited(
 }
 
 /// The value of `key` in the page tree node `node`, a dictionary or a reference to one, or with
-/// `inherit` in the nearest ancestor that has it, resolved; null when none has it, as [`nearest`]
-/// walks.
-pub(crate) fn attribute(
-    objects: Objects<'_>,
-    overlay: &Overlay,
-    node: &Object,
-    key: &[u8],
-    inherit: bool,
-) -> Result<Object, PdfError> {
-    Ok(match nearest(objects, overlay, node, key, inherit)? {
-        Some((_, Some(resolved))) => resolved,
-        Some((written, None)) => written,
-        None => Object::Null,
-    })
-}
-
-/// The value of `key` in the page tree node `node`, a dictionary or a reference to one, or with
-/// `inherit` in the nearest ancestor that has it, as written and, when a reference, resolved;
-/// none when none has it other than null. Each node is read for `key` and `Parent` only, in place where the overlay
-/// does not hold it. A `Parent`, through references, neither null nor a dictionary is malformed;
-/// an ancestor met again ends the walk with a warning, as does one deeper than the depth limit,
-/// which strict refuses (ISO 32000-2:2020, 7.3.9, 7.3.10, 7.7.3.4).
+/// `inherit` in the nearest ancestor that has it, as written and, when a reference, resolved.
+///
+/// None when none has it other than null. Each node is read for `key` and `Parent` only, in place
+/// where the overlay does not hold it. A `Parent`, through references, neither null nor a
+/// dictionary is malformed; an ancestor met again ends the walk with a warning, as does one deeper
+/// than the depth limit, which strict refuses (ISO 32000-2:2020, 7.3.9, 7.3.10, 7.7.3.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a `Parent` neither null nor a dictionary, a damaged object or, under strict, a node its own ancestor, [`ErrorCode::LimitExceeded`] past a limit or out of work, under strict also for a tree deeper than the depth limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 pub(crate) fn nearest(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -348,40 +330,12 @@ pub(crate) fn nearest(
     Ok(None)
 }
 
-/// `written` and, when a reference, what it resolves to; none when that is null (ISO 32000-2:2020,
-/// 7.3.9, 7.3.10).
-fn present(
-    objects: Objects<'_>,
-    overlay: &Overlay,
-    written: Object,
-) -> Result<Option<(Object, Option<Object>)>, PdfError> {
-    Ok(match written {
-        Object::Null => None,
-        Object::Reference(_) => match overlay.direct(objects, written.clone())? {
-            Object::Null => None,
-            resolved @ (Object::Array(_)
-            | Object::Boolean(_)
-            | Object::Dictionary(_)
-            | Object::Integer(_)
-            | Object::Name(_)
-            | Object::Real(_)
-            | Object::Reference(_)
-            | Object::Stream(..)
-            | Object::String(_)) => Some((written, Some(resolved))),
-        },
-        Object::Array(_)
-        | Object::Boolean(_)
-        | Object::Dictionary(_)
-        | Object::Integer(_)
-        | Object::Name(_)
-        | Object::Real(_)
-        | Object::Stream(..)
-        | Object::String(_) => Some((written, None)),
-    })
-}
-
 /// [`Entries`] of `key` of object `id`, the overlay's or read in place; a node neither a
 /// dictionary, a reference nor null is malformed.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a node neither a dictionary, a reference nor null or a damaged object, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn node_entries(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -439,6 +393,42 @@ fn node_entries(
     })
 }
 
+/// `written` and, when a reference, what it resolves to; none when that is null (ISO 32000-2:2020,
+/// 7.3.9, 7.3.10).
+///
+/// # Errors
+///
+/// As [`Overlay::direct`]: [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, for a chain of references longer than the depth limit or out of work, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
+fn present(
+    objects: Objects<'_>,
+    overlay: &Overlay,
+    written: Object,
+) -> Result<Option<(Object, Option<Object>)>, PdfError> {
+    Ok(match written {
+        Object::Null => None,
+        Object::Reference(_) => match overlay.direct(objects, written.clone())? {
+            Object::Null => None,
+            resolved @ (Object::Array(_)
+            | Object::Boolean(_)
+            | Object::Dictionary(_)
+            | Object::Integer(_)
+            | Object::Name(_)
+            | Object::Real(_)
+            | Object::Reference(_)
+            | Object::Stream(..)
+            | Object::String(_)) => Some((written, Some(resolved))),
+        },
+        Object::Array(_)
+        | Object::Boolean(_)
+        | Object::Dictionary(_)
+        | Object::Integer(_)
+        | Object::Name(_)
+        | Object::Real(_)
+        | Object::Stream(..)
+        | Object::String(_) => Some((written, None)),
+    })
+}
+
 /// The fixed-point product of `left` and `right`.
 pub(crate) fn product(left: i128, right: i128) -> Option<i128> {
     left.checked_mul(right)?.checked_div(SCALE)
@@ -446,6 +436,10 @@ pub(crate) fn product(left: i128, right: i128) -> Option<i128> {
 
 /// The rectangle `value`, normalized to `[left, bottom, right, top]`; `None` when null
 /// (ISO 32000-2:2020, 7.9.5).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for other than null or an array of four numbers or a damaged object, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn rectangle(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -472,7 +466,82 @@ fn rectangle(
     Ok(Some([x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)]))
 }
 
+/// The `Rotate` of the page `dictionary`, inherited, as 0, 90, 180 or 270, and whether it is
+/// wrong (ISO 32000-2:2020, 7.7.3.3).
+///
+/// One not a multiple of 90 counts as 0, a real multiple of 90 as that integer, as viewers show it.
+///
+/// # Errors
+///
+/// As [`inherited`]: [`ErrorCode::Malformed`] for a `Parent` neither null nor a dictionary, a damaged object or, under strict, a node its own ancestor, [`ErrorCode::LimitExceeded`] past a limit or out of work, under strict also for a tree deeper than the depth limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
+pub(crate) fn rotation(
+    objects: Objects<'_>,
+    overlay: &Overlay,
+    dictionary: &Object,
+) -> Result<(i64, bool), PdfError> {
+    let right = 90_i128.saturating_mul(SCALE);
+    Ok(match inherited(objects, overlay, dictionary, b"Rotate")? {
+        Object::Integer(degrees) if degrees.checked_rem(90) == Some(0) => {
+            (degrees.checked_rem_euclid(360).unwrap_or_default(), false)
+        }
+        Object::Null => (0, false),
+        real @ Object::Real(_) => {
+            let quarters = units(&real)
+                .filter(|found| found.checked_rem(right) == Some(0))
+                .and_then(|found| found.checked_div(right));
+            let turned = quarters
+                .and_then(|found| found.checked_rem_euclid(4))
+                .and_then(|found| i64::try_from(found).ok())
+                .and_then(|found| found.checked_mul(90));
+            (turned.unwrap_or_default(), true)
+        }
+        Object::Array(_)
+        | Object::Boolean(_)
+        | Object::Dictionary(_)
+        | Object::Integer(_)
+        | Object::Name(_)
+        | Object::Reference(_)
+        | Object::Stream(..)
+        | Object::String(_) => (0, true),
+    })
+}
+
+/// Whether `value` is a scalar, a short string, or an array or dictionary of a few scalars.
+fn small(value: &Object) -> bool {
+    /// The most items or bytes of a small value.
+    const ITEMS: usize = 8;
+    let scalar = |item: &Object| {
+        matches!(
+            *item,
+            Object::Boolean(_)
+                | Object::Integer(_)
+                | Object::Name(_)
+                | Object::Null
+                | Object::Real(_)
+                | Object::Reference(_)
+        )
+    };
+    match *value {
+        Object::Array(ref items) => items.len() <= ITEMS && items.iter().all(scalar),
+        Object::Dictionary(ref entries) => {
+            entries.len() <= ITEMS && entries.iter().all(|entry| scalar(&entry.1))
+        }
+        Object::String(ref bytes) => bytes.len() <= ITEMS.saturating_mul(32),
+        Object::Stream(..) => false,
+        Object::Boolean(_)
+        | Object::Integer(_)
+        | Object::Name(_)
+        | Object::Null
+        | Object::Real(_)
+        | Object::Reference(_) => true,
+    }
+}
+
 /// The content streams `contents` names, in order (ISO 32000-2:2020, 7.7.3.3).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for other than null, an array or a stream or a damaged object, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 pub(crate) fn streams(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -508,36 +577,5 @@ pub(crate) fn units(value: &Object) -> Option<i128> {
         | Object::Reference(_)
         | Object::Stream(..)
         | Object::String(_) => None,
-    }
-}
-
-/// Whether `value` is a scalar, a short string, or an array or dictionary of a few scalars.
-fn small(value: &Object) -> bool {
-    /// The most items or bytes of a small value.
-    const ITEMS: usize = 8;
-    let scalar = |item: &Object| {
-        matches!(
-            *item,
-            Object::Boolean(_)
-                | Object::Integer(_)
-                | Object::Name(_)
-                | Object::Null
-                | Object::Real(_)
-                | Object::Reference(_)
-        )
-    };
-    match *value {
-        Object::Array(ref items) => items.len() <= ITEMS && items.iter().all(scalar),
-        Object::Dictionary(ref entries) => {
-            entries.len() <= ITEMS && entries.iter().all(|entry| scalar(&entry.1))
-        }
-        Object::String(ref bytes) => bytes.len() <= ITEMS.saturating_mul(32),
-        Object::Stream(..) => false,
-        Object::Boolean(_)
-        | Object::Integer(_)
-        | Object::Name(_)
-        | Object::Null
-        | Object::Real(_)
-        | Object::Reference(_) => true,
     }
 }

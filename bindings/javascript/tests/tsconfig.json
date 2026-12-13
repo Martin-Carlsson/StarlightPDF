@@ -9,5 +9,5 @@
     "noEmit": true,
     "rootDir": ".."
   },
-  "include": ["*.mts", "*.mjs", "../node.d.ts"]
+  "include": ["*.mts", "*.mjs", "conformance/*.mjs", "../node.d.ts"]
 }

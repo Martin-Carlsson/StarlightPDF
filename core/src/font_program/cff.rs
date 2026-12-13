@@ -16,9 +16,6 @@ const DICTS: usize = 0x4_0000;
 /// Operands a DICT holds.
 const OPERANDS: usize = 48;
 
-/// Local subroutines and where they start, when given.
-type Routines = (Index, Option<usize>);
-
 /// What the library needs of a DICT: of each operator its last entry, of each entry its first
 /// [`OPERANDS`] operands.
 #[derive(Default)]
@@ -45,68 +42,12 @@ struct Dict {
     select: Option<usize>,
 }
 
-/// A CFF font.
-pub(crate) struct Font {
-    /// Each id of the charset with its glyph, sorted: SIDs, or CIDs when keyed.
-    charset: Vec<[u16; 2]>,
-    /// The glyph of each code.
-    codes: Vec<u16>,
-    /// The global subroutines.
-    globals: Index,
-    /// The charstrings.
-    glyphs: Index,
-    /// Each font DICT's part; one when not keyed.
-    groups: Vec<Group>,
-    /// Whether CID-keyed.
-    keyed: bool,
-    /// The glyphs by name; none when keyed.
-    names: Names,
-    /// `FDSelect`'s position.
-    select: Option<usize>,
-    /// Where it lies in the program.
-    span: Span,
-    /// The Top DICT.
-    top: Dict,
-}
-
-/// What a glyph takes from its font DICT.
-#[derive(Clone, Copy)]
-struct Group {
-    /// The whole `FontMatrix`, when one is given.
-    matrix: Option<[i64; 6]>,
-    /// The Private DICT read: its length and position.
-    private: Option<[usize; 2]>,
-    /// The local subroutines.
-    routines: Index,
-    /// Where they start, when the Private DICT gives them.
-    subrs: Option<usize>,
-}
-
-/// An INDEX (TN 5176, 5).
-#[derive(Clone, Copy, Default)]
-struct Index {
-    /// How many objects it has.
-    count: u16,
-    /// The byte before the objects.
-    data: usize,
-    /// The offsets' position.
-    offsets: usize,
-    /// The bytes of an offset.
-    width: usize,
-}
-
-/// A glyph's surroundings while its charstring runs.
-struct View<'font> {
-    /// The font's bytes.
-    data: &'font [u8],
-    /// The font.
-    font: &'font Font,
-    /// The local subroutines.
-    routines: Index,
-}
-
 impl Dict {
     /// The DICT in `data` (TN 5176, 4), taken from what is `left` of the limit.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Limit`] past the bytes `left`, [`Fault::Broken`] for a damaged DICT.
     fn read(data: &[u8], left: &mut usize) -> Result<Self, Fault> {
         *left = left.checked_sub(data.len()).ok_or(Fault::Limit)?;
         let mut dict = Self::default();
@@ -142,6 +83,30 @@ impl Dict {
             _ => {}
         }
     }
+}
+
+/// A CFF font.
+pub(crate) struct Font {
+    /// Each id of the charset with its glyph, sorted: SIDs, or CIDs when keyed.
+    charset: Vec<[u16; 2]>,
+    /// The glyph of each code.
+    codes: Vec<u16>,
+    /// The global subroutines.
+    globals: Index,
+    /// The charstrings.
+    glyphs: Index,
+    /// Each font DICT's part; one when not keyed.
+    groups: Vec<Group>,
+    /// Whether CID-keyed.
+    keyed: bool,
+    /// The glyphs by name; none when keyed.
+    names: Names,
+    /// `FDSelect`'s position.
+    select: Option<usize>,
+    /// Where it lies in the program.
+    span: Span,
+    /// The Top DICT.
+    top: Dict,
 }
 
 impl Font {
@@ -205,6 +170,10 @@ impl Font {
     }
 
     /// Passes the outline of `glyph` to `out`.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Broken`] for a missing or damaged glyph or [`Fault::Limit`] past a limit, with the steps taken.
     pub(crate) fn outline(
         &self,
         bytes: &[u8],
@@ -226,6 +195,10 @@ impl Font {
 
     /// The font in `span` of `bytes`; adds the work reading it took past its bytes to `spent`,
     /// though it fails: DICT bytes, 16 a glyph and sorting names.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Broken`] for a damaged font, [`Fault::Limit`] past [`DICTS`] bytes of DICTs.
     pub(crate) fn parse(bytes: &[u8], span: Span, spent: &mut u64) -> Result<Self, Fault> {
         let mut left = DICTS;
         let parsed = Self::read(bytes, span, &mut left, spent);
@@ -235,6 +208,10 @@ impl Font {
     }
 
     /// [`Self::parse`], DICT bytes taken from `left`.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Broken`] for a damaged font, [`Fault::Limit`] past the DICT bytes `left`.
     fn read(bytes: &[u8], span: Span, left: &mut usize, spent: &mut u64) -> Result<Self, Fault> {
         let data = span
             .of(bytes)
@@ -284,6 +261,32 @@ impl Font {
     }
 }
 
+/// What a glyph takes from its font DICT.
+#[derive(Clone, Copy)]
+struct Group {
+    /// The whole `FontMatrix`, when one is given.
+    matrix: Option<[i64; 6]>,
+    /// The Private DICT read: its length and position.
+    private: Option<[usize; 2]>,
+    /// The local subroutines.
+    routines: Index,
+    /// Where they start, when the Private DICT gives them.
+    subrs: Option<usize>,
+}
+
+/// An INDEX (TN 5176, 5).
+#[derive(Clone, Copy, Default)]
+struct Index {
+    /// How many objects it has.
+    count: u16,
+    /// The byte before the objects.
+    data: usize,
+    /// The offsets' position.
+    offsets: usize,
+    /// The bytes of an offset.
+    width: usize,
+}
+
 impl Index {
     /// The bytes of the object `index`.
     fn object(self, data: &[u8], index: usize) -> Option<&[u8]> {
@@ -308,6 +311,10 @@ impl Index {
     }
 
     /// The INDEX at `at` and the position past it.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Broken`] for a damaged INDEX.
     fn read(data: &[u8], at: usize) -> Result<(Self, usize), Fault> {
         let count = short(data, at).ok_or(Fault::Broken)?;
         let offsets = at.saturating_add(3);
@@ -330,6 +337,19 @@ impl Index {
             .ok_or(Fault::Broken)?;
         Ok((index, end))
     }
+}
+
+/// Local subroutines and where they start, when given.
+type Routines = (Index, Option<usize>);
+
+/// A glyph's surroundings while its charstring runs.
+struct View<'font> {
+    /// The font's bytes.
+    data: &'font [u8],
+    /// The font.
+    font: &'font Font,
+    /// The local subroutines.
+    routines: Index,
 }
 
 impl Source for View<'_> {
@@ -464,6 +484,10 @@ fn find(charset: &[[u16; 2]], id: u16) -> Option<u16> {
 }
 
 /// What each font DICT gives its glyphs.
+///
+/// # Errors
+///
+/// [`Fault::Broken`] for a damaged DICT or INDEX, [`Fault::Limit`] past the DICT bytes `left`.
 fn groups(data: &[u8], top: &Dict, left: &mut usize) -> Result<Vec<Group>, Fault> {
     let Some(at) = top.fonts.filter(|_at| top.keyed) else {
         let (routines, subrs) = routines(data, top, left)?;
@@ -600,6 +624,10 @@ fn product(first: [i64; 6], after: [i64; 6]) -> [i64; 6] {
 }
 
 /// The local subroutines of `dict` and where they start, when its Private DICT gives them.
+///
+/// # Errors
+///
+/// [`Fault::Broken`] for a damaged Private DICT or INDEX, [`Fault::Limit`] past the DICT bytes `left`.
 fn routines(data: &[u8], dict: &Dict, left: &mut usize) -> Result<Routines, Fault> {
     let Some([length, at]) = private(dict) else {
         return Ok((Index::default(), None));
@@ -645,6 +673,10 @@ fn selected(data: &[u8], at: usize, glyph: u32) -> Option<usize> {
 
 /// Passes `each` every entry of the DICT `data`: its operator, an escaped one from `0x0C00`, its
 /// operands as written and the values of the first [`OPERANDS`] (TN 5176, 4).
+///
+/// # Errors
+///
+/// [`Fault::Broken`] for a cut operator or a damaged operand.
 fn walk<'data, F>(data: &'data [u8], mut each: F) -> Result<(), Fault>
 where
     F: FnMut(u16, &'data [u8], &[i64]),

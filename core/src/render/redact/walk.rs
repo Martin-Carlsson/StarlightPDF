@@ -5,6 +5,7 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::Rc;
 use alloc::sync::Arc;
 use core::mem;
+use core::ops::ControlFlow;
 
 use crate::deflate::Deflate;
 use crate::objects::ObjectId;
@@ -14,7 +15,9 @@ use crate::render::data::{self, Category, Resolved, Scope};
 use crate::render::fixed::Fixed;
 use crate::render::geometry::{Matrix, Point};
 use crate::render::interpret::state::State;
-use crate::render::interpret::{self, Run, content, inline, name_operand, numbers, paint, state};
+use crate::render::interpret::{
+    self, Run, Taken, content, inline, name_operand, numbers, paint, state, taken,
+};
 use crate::render::job;
 use crate::render::redact::cut::{self, Outline};
 use crate::render::redact::marks::{self, Marks};
@@ -25,9 +28,6 @@ use crate::render::redact::{glyph, image, mesh};
 use crate::render::text::{self, Block};
 use crate::syntax::write_name;
 use crate::{ErrorCode, PdfError};
-
-/// The bytes of an operator's operands held uncounted while it runs.
-const OPERANDS_LENT: usize = 0x4000;
 
 /// The resource categories copies replace entries of.
 const REPLACED: [&[u8]; 3] = [b"ExtGState", b"Properties", b"XObject"];
@@ -49,9 +49,6 @@ const UNFILTERED: [&[u8]; 13] = [
     b"PtData",
     b"Ref",
 ];
-
-/// A pattern or shading by category and name, and the copy of its mesh.
-type Renamed = (&'static [u8], Vec<u8>, shared::Id);
 
 /// What a walk needs beside the run.
 pub(super) struct Context<'cx> {
@@ -133,6 +130,13 @@ pub(super) struct Found {
     pub used: BTreeSet<(&'static [u8], Vec<u8>)>,
 }
 
+impl Found {
+    /// Whether its stream must be copied.
+    pub(super) const fn changed(&self) -> bool {
+        self.damaged || !self.edits.is_empty() || !self.added.is_empty()
+    }
+}
+
 /// What lasts as long as one stream.
 struct Frame {
     /// The box of the clip; none: unclipped.
@@ -174,43 +178,6 @@ struct Frame {
     text: Option<Block>,
 }
 
-/// Where content paints.
-#[derive(Clone, Copy, Default)]
-pub(super) struct Ink {
-    /// It may paint anywhere.
-    pub all: bool,
-    /// The box of what it paints: left, bottom, right and top.
-    pub area: Option<[Fixed; 4]>,
-}
-
-/// Whether a walk changes content or measures where it paints.
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub(super) enum Mode {
-    /// Measures.
-    Measure,
-    /// Changes what the marks meet.
-    Rewrite,
-}
-
-/// A shading pattern of a mesh `scn` or `SCN` selects.
-struct Selection {
-    /// What a copy of its mesh is made for.
-    key: mesh::Placed,
-    /// The operator and its operands before the name, written.
-    operator: (String, &'static str),
-    /// The pattern, and its name.
-    pattern: (Resolved, Vec<u8>),
-    /// Where the operator is.
-    span: (u64, u64),
-}
-
-impl Found {
-    /// Whether its stream must be copied.
-    pub(super) const fn changed(&self) -> bool {
-        self.damaged || !self.edits.is_empty() || !self.added.is_empty()
-    }
-}
-
 impl Frame {
     /// Whether the content is within marked content that structure keeps.
     fn kept(&self) -> bool {
@@ -218,6 +185,10 @@ impl Frame {
     }
 
     /// Whether what paints `shape`, none being anywhere, meets a mark; measuring, it is counted.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past the work limit, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn reach(
         &mut self,
         job: &job::Job<'_>,
@@ -233,6 +204,15 @@ impl Frame {
             |found| marks.meets(job, found),
         )
     }
+}
+
+/// Where content paints.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Ink {
+    /// It may paint anywhere.
+    pub all: bool,
+    /// The box of what it paints: left, bottom, right and top.
+    pub area: Option<[Fixed; 4]>,
 }
 
 impl Ink {
@@ -259,9 +239,115 @@ impl Ink {
     }
 }
 
+/// Whether a walk changes content or measures where it paints.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum Mode {
+    /// Measures.
+    Measure,
+    /// Changes what the marks meet.
+    Rewrite,
+}
+
+/// A pattern or shading by category and name, and the copy of its mesh.
+type Renamed = (&'static [u8], Vec<u8>, shared::Id);
+
+/// A shading pattern of a mesh `scn` or `SCN` selects.
+struct Selection {
+    /// What a copy of its mesh is made for.
+    key: mesh::Placed,
+    /// The operator and its operands before the name, written.
+    operator: (String, &'static str),
+    /// The pattern, and its name.
+    pattern: (Resolved, Vec<u8>),
+    /// Where the operator is.
+    span: (u64, u64),
+}
+
+/// A stream walked: what the walk needs, and what lasts as long as the stream.
+struct Walking<'walk, 'cx> {
+    /// What the walk needs.
+    cx: &'walk mut Context<'cx>,
+    /// What lasts as long as the stream.
+    frame: Box<Frame>,
+}
+
+impl content::Walker for Walking<'_, '_> {
+    /// Where the operation begins, and what its copy is.
+    type Stepped = (u64, Result<Option<String>, PdfError>);
+
+    fn operation(
+        &mut self,
+        run: &mut Run<'_, '_>,
+        operations: &mut content::Operations<'_>,
+        named: (&[u8], &[Object]),
+    ) -> Self::Stepped {
+        let frame = &mut *self.frame;
+        let begun = operations.begun();
+        frame.span = (begun, operations.input().position());
+        (begun, step(run, self.cx, frame, operations, named))
+    }
+
+    fn read(
+        &mut self,
+        run: &mut Run<'_, '_>,
+        operations: &mut content::Operations<'_>,
+        read: content::Read,
+    ) -> Result<ControlFlow<()>, PdfError> {
+        let Some(next) = run.job.tolerate(read, "7.8.2", content::UNREAD)? else {
+            // The renderer passes over it; its copy leaves it out.
+            let to = operations.input().position();
+            if self.frame.mode == Mode::Rewrite {
+                self.frame.found.edits.push(Edit {
+                    from: operations.begun(),
+                    text: String::new(),
+                    to,
+                });
+            }
+            return Ok(ControlFlow::Continue(()));
+        };
+        Ok(if next.is_some() {
+            ControlFlow::Continue(())
+        } else {
+            ControlFlow::Break(())
+        })
+    }
+
+    fn stepped(
+        &mut self,
+        run: &mut Run<'_, '_>,
+        operations: &mut content::Operations<'_>,
+        _name: &[u8],
+        (begun, stepped): Self::Stepped,
+    ) -> Result<ControlFlow<()>, PdfError> {
+        let frame = &mut *self.frame;
+        let changed = run.job.tolerate(stepped, "7.8.2", content::UNRUN)?;
+        let to = operations.input().position();
+        // An unreadable operator is dropped: what it shows is not known.
+        if frame.mode == Mode::Rewrite
+            && let Some(text) = changed.unwrap_or_else(|| Some(String::new()))
+        {
+            frame.found.edits.push(Edit {
+                from: begun,
+                text,
+                to,
+            });
+        }
+        Ok(ControlFlow::Continue(()))
+    }
+}
+
+/// `area` within `held`, a box a clip surely keeps, none being all.
+pub(super) fn clipped(held: Option<[Fixed; 4]>, area: [Fixed; 4]) -> [Fixed; 4] {
+    held.map_or(area, |found| intersected(found, area))
+}
+
 /// A colour operator `name` of `operands`, run: where `scn` or `SCN` selects a shading pattern of
 /// a mesh, a copy of which stands for it, the copy, else as it is once that is known (8.7.3.1,
 /// 8.7.4.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or, outside strict, a pattern too large to copy, [`ErrorCode::LimitExceeded`] past a limit or when names run out, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn coloured(
     run: &mut Run<'_, '_>,
     cx: &mut Context<'_>,
@@ -337,9 +423,32 @@ pub(super) fn corners(matrix: &Matrix, corners: [Fixed; 4]) -> Vec<Point> {
         .collect()
 }
 
+/// `Do` of the `XObject` `made`, under a name `frame`'s copy adds.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or when names run out, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
+fn drawn(run: &Run<'_, '_>, frame: &mut Frame, made: ObjectId) -> Result<String, PdfError> {
+    let name = fresh(run, &mut frame.found.named, Category::XObject)?;
+    let mut text = String::new();
+    write_name(&mut text, &name);
+    text.push_str(" Do");
+    frame
+        .found
+        .added
+        .push((b"XObject", name, Object::Reference(made)));
+    Ok(text)
+}
+
 /// `data`, the bytes `from` up to `to` of what `found` walked, with the edits begun there made,
-/// Flate-coded within `room` bytes. Its edits from `first` on begin at
-/// `from` or later; those before, written where they begin, reach `reach`.
+/// Flate-coded within `room` bytes.
+///
+/// Its edits from `first` on begin at `from` or later; those before, written where they begin,
+/// reach `reach`.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for damaged data, [`ErrorCode::LimitExceeded`] past `room` bytes or a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 pub(super) fn emit(
     job: &job::Job<'_>,
     data: Box<dyn Pull + '_>,
@@ -387,39 +496,72 @@ pub(super) fn emit(
     Ok(out)
 }
 
-/// `Do` of the `XObject` `made`, under a name `frame`'s copy adds.
-fn drawn(run: &Run<'_, '_>, frame: &mut Frame, made: ObjectId) -> Result<String, PdfError> {
-    let name = fresh(run, &mut frame.found.named, Category::XObject)?;
-    let mut text = String::new();
-    write_name(&mut text, &name);
-    text.push_str(" Do");
-    frame
-        .found
-        .added
-        .push((b"XObject", name, Object::Reference(made)));
-    Ok(text)
-}
-
-/// A name of `category` that `run`'s resources lack, numbered past `named`, which becomes its
-/// number.
-pub(super) fn fresh(
+/// The marked-content level `level` closed: where content a mark meets is in it, its property
+/// list without its words, and its `MCID` struck (14.6, 14.7.4.4, 14.9.3 to 14.9.5).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or when names run out, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
+fn ended(
     run: &Run<'_, '_>,
-    named: &mut u32,
-    category: Category,
-) -> Result<Vec<u8>, PdfError> {
-    let job = run.job;
-    while let Some(number) = named.checked_add(1) {
-        *named = number;
-        let name = format!("Redacted{number}").into_bytes();
-        if data::named(job, &run.scope, category, &name)?.is_none() {
-            return Ok(name);
-        }
+    cx: &mut Context<'_>,
+    frame: &mut Frame,
+    level: Level,
+) -> Result<(), PdfError> {
+    let listed = match (level.name.as_deref(), level.properties.as_ref()) {
+        (Some(key), Some(list)) => listed(run, cx, key, list)?,
+        _ => None,
+    };
+    let named = level.name.map(|key| (&b"Properties"[..], key));
+    let mut rewritten = level
+        .properties
+        .filter(|_list| level.touched && frame.mode == Mode::Rewrite);
+    if level.touched
+        && let (Some(key), Some(id)) = (cx.parents, level.id)
+    {
+        frame.found.struck.push((key, id));
     }
-    Err(job.limit())
+    // Visibility goes by an optional content object, so it keeps its number (8.11.3.2, 8.11.4).
+    if let Some(list) = rewritten.as_ref()
+        && let Some(id) = list.id()
+        && level.tag == b"OC"
+    {
+        let held = cx.stage.get(run.job, id)?;
+        if structure::worded(&held) {
+            cx.stage.set(run.job, id, structure::stripped(&held))?;
+        }
+        rewritten = None;
+    }
+    let Some(list) = rewritten else {
+        let _new: Option<bool> = named.map(|entry| frame.found.used.insert(entry));
+        cx.drawn.extend(listed);
+        return Ok(());
+    };
+    frame.found.lists.extend(listed);
+    let mut text = String::new();
+    write_name(&mut text, &level.tag);
+    text.push(' ');
+    let made = structure::stripped(list.value());
+    if let Some(entry) = named {
+        frame.replaced.push(entry);
+        let name = fresh(run, &mut frame.found.named, Category::Properties)?;
+        write_name(&mut text, &name);
+        frame.found.added.push((b"Properties", name, made));
+    } else {
+        made.syntax(&mut text);
+    }
+    text.push_str(" BDC");
+    let (from, to) = level.span;
+    frame.found.edits.push(Edit { from, text, to });
+    Ok(())
 }
 
 /// The form `found` drawn: walked under its matrix (8.10.1). Where a mark meets it, its copy,
 /// or none where it is left out; nothing where it stays.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or, under strict, damaged content, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter or content it cannot cut, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn form(
     run: &mut Run<'_, '_>,
     cx: &mut Context<'_>,
@@ -461,31 +603,31 @@ fn form(
         other => other?,
     };
     let opened = data::open(job, &mut run.caches.streams, found)?;
-    let (saved, scope) = (Box::new(run.state.clone()), Rc::clone(&run.scope));
-    run.state.matrix = matrix.then(&run.state.matrix);
+    let placed = matrix.then(&run.state.matrix);
     // It clips to its box (8.10.2).
     let boxed = bounds
-        .filter(|_| cut::upright(&run.state.matrix))
-        .map(|[one, two, three, four]| run.state.matrix.extent([one, two, three, four]));
+        .filter(|_| cut::upright(&placed))
+        .map(|[one, two, three, four]| placed.extent([one, two, three, four]));
     let held = clipped(frame.held, boxed.unwrap_or_default());
-    let place = cx.place;
-    if !matches!(*resources.value(), Object::Null) && !resources.same(&run.scope.resources) {
-        cx.place = shared::own_place(&resources, id);
-        run.scope = Rc::new(Scope::new(resources));
-    }
-    let inner = Rc::clone(&run.scope);
-    let shared = Rc::ptr_eq(&inner, &scope);
-    run.depth = run.depth.saturating_add(1);
-    run.active.extend(id.map(|reached| (reached, "8.10.1")));
+    let (place, scope) = (cx.place, Rc::clone(&run.scope));
     let parents = mem::replace(&mut cx.parents, own_parents);
-    let result = stream(run, cx, opened, frame.mode, (frame.kept(), Some(held)));
+    let given = Some(&resources).filter(|listed| !matches!(*listed.value(), Object::Null));
+    let result = interpret::enter(
+        run,
+        (placed, given),
+        (id.map(|reached| (reached, "8.10.1")), 1),
+        |inside| {
+            let inner = Rc::clone(&inside.scope);
+            if !Rc::ptr_eq(&inner, &scope) {
+                cx.place = shared::own_place(&resources, id);
+            }
+            let within = (frame.kept(), Some(held));
+            stream(inside, cx, opened, frame.mode, within).map(|walked| (walked, inner))
+        },
+    );
     (cx.parents, cx.place) = (parents, place);
-    if id.is_some() {
-        let _ended: Option<(ObjectId, &str)> = run.active.pop();
-    }
-    run.depth = run.depth.saturating_sub(1);
-    (run.state, run.scope) = (*saved, scope);
-    let walked = result?;
+    let (walked, inner) = result?;
+    let shared = Rc::ptr_eq(&inner, &scope);
     frame.found.struck.extend_from_slice(&walked.struck);
     frame.found.elements.extend_from_slice(&walked.elements);
     frame.found.lists.extend(walked.lists.iter().cloned());
@@ -522,9 +664,35 @@ fn form(
     Ok(Copied::Made(made))
 }
 
+/// A name of `category` that `run`'s resources lack, numbered past `named`, which becomes its
+/// number.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or when names run out, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
+pub(super) fn fresh(
+    run: &Run<'_, '_>,
+    named: &mut u32,
+    category: Category,
+) -> Result<Vec<u8>, PdfError> {
+    let job = run.job;
+    while let Some(number) = named.checked_add(1) {
+        *named = number;
+        let name = format!("Redacted{number}").into_bytes();
+        if data::named(job, &run.scope, category, &name)?.is_none() {
+            return Ok(name);
+        }
+    }
+    Err(job.limit())
+}
+
 /// `gs` of the `ExtGState` resource `key`: its parameters, and its soft mask's group walked as a
 /// form, in a copy where a mark meets it or without the mask where the group cannot be walked
 /// (8.4.5, 11.6.5.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or, under strict, damaged content, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter or content it cannot cut, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn graphics(
     run: &mut Run<'_, '_>,
     cx: &mut Context<'_>,
@@ -582,6 +750,19 @@ fn graphics(
     Ok(Some(text))
 }
 
+/// The box both `first` and `second` hold, empty where none.
+fn intersected(first: [Fixed; 4], second: [Fixed; 4]) -> [Fixed; 4] {
+    let [left, bottom, right, top] = first;
+    let [other_left, other_bottom, other_right, other_top] = second;
+    let (low_x, low_y) = (left.max(other_left), bottom.max(other_bottom));
+    [
+        low_x,
+        low_y,
+        right.min(other_right).max(low_x),
+        top.min(other_top).max(low_y),
+    ]
+}
+
 /// The least box holding `area` and `more`.
 pub(super) fn joined(area: Option<[Fixed; 4]>, more: [Fixed; 4]) -> [Fixed; 4] {
     let Some([left, bottom, right, top]) = area else {
@@ -596,63 +777,11 @@ pub(super) fn joined(area: Option<[Fixed; 4]>, more: [Fixed; 4]) -> [Fixed; 4] {
     ]
 }
 
-/// The marked-content level `level` closed: where content a mark meets is in it, its property
-/// list without its words, and its `MCID` struck (14.6, 14.7.4.4, 14.9.3 to 14.9.5).
-fn ended(
-    run: &Run<'_, '_>,
-    cx: &mut Context<'_>,
-    frame: &mut Frame,
-    level: Level,
-) -> Result<(), PdfError> {
-    let listed = match (level.name.as_deref(), level.properties.as_ref()) {
-        (Some(key), Some(list)) => listed(run, cx, key, list)?,
-        _ => None,
-    };
-    let named = level.name.map(|key| (&b"Properties"[..], key));
-    let mut rewritten = level
-        .properties
-        .filter(|_list| level.touched && frame.mode == Mode::Rewrite);
-    if level.touched
-        && let (Some(key), Some(id)) = (cx.parents, level.id)
-    {
-        frame.found.struck.push((key, id));
-    }
-    // Visibility goes by an optional content object, so it keeps its number (8.11.3.2, 8.11.4).
-    if let Some(list) = rewritten.as_ref()
-        && let Some(id) = list.id()
-        && level.tag == b"OC"
-    {
-        let held = cx.stage.get(run.job, id)?;
-        if structure::worded(&held) {
-            cx.stage.set(run.job, id, structure::stripped(&held))?;
-        }
-        rewritten = None;
-    }
-    let Some(list) = rewritten else {
-        let _new: Option<bool> = named.map(|entry| frame.found.used.insert(entry));
-        cx.drawn.extend(listed);
-        return Ok(());
-    };
-    frame.found.lists.extend(listed);
-    let mut text = String::new();
-    write_name(&mut text, &level.tag);
-    text.push(' ');
-    let made = structure::stripped(list.value());
-    if let Some(entry) = named {
-        frame.replaced.push(entry);
-        let name = fresh(run, &mut frame.found.named, Category::Properties)?;
-        write_name(&mut text, &name);
-        frame.found.added.push((b"Properties", name, made));
-    } else {
-        made.syntax(&mut text);
-    }
-    text.push_str(" BDC");
-    let (from, to) = level.span;
-    frame.found.edits.push(Edit { from, text, to });
-    Ok(())
-}
-
 /// The property list `name`, `list`, of the resources walked.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn listed(
     run: &Run<'_, '_>,
     cx: &Context<'_>,
@@ -664,6 +793,10 @@ fn listed(
 }
 
 /// A marked-content operator (14.6).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or, under strict, an `EMC` without a level, [`ErrorCode::LimitExceeded`] past [`job::SAVED`] levels or another limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn marked(
     run: &Run<'_, '_>,
     cx: &mut Context<'_>,
@@ -698,6 +831,10 @@ fn marked(
 }
 
 /// A path painted, clipped or ended: `name` (8.5.3, 8.5.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or, under strict, a mesh's damaged data, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, a pattern [`cut::cell`] refuses or a matrix with no inverse, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn painted(
     run: &mut Run<'_, '_>,
     cx: &mut Context<'_>,
@@ -763,25 +900,11 @@ fn painted(
     Ok(Some(text))
 }
 
-/// The box both `first` and `second` hold, empty where none.
-fn intersected(first: [Fixed; 4], second: [Fixed; 4]) -> [Fixed; 4] {
-    let [left, bottom, right, top] = first;
-    let [other_left, other_bottom, other_right, other_top] = second;
-    let (low_x, low_y) = (left.max(other_left), bottom.max(other_bottom));
-    [
-        low_x,
-        low_y,
-        right.min(other_right).max(low_x),
-        top.min(other_top).max(low_y),
-    ]
-}
-
-/// `area` within `held`, a box a clip surely keeps, none being all.
-pub(super) fn clipped(held: Option<[Fixed; 4]>, area: [Fixed; 4]) -> [Fixed; 4] {
-    held.map_or(area, |found| intersected(found, area))
-}
-
 /// A path construction operator `name`: its points widen the path's box (8.5.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for operands that are not the operator's numbers.
 fn path(
     run: &Run<'_, '_>,
     frame: &mut Frame,
@@ -825,9 +948,47 @@ fn path(
     Ok(())
 }
 
-/// The resources of `scope` with what `found` adds, of the categories copies replace keeping
-/// only what it uses unchanged, `measured` holds, or the appearances `shown` or content of
-/// `scope` without resources of its own names (7.8.3, 8.7.3.1, 9.6.4, 12.5.5).
+/// The operator of `found` selecting the copy of its pattern that the copy `made` of its mesh
+/// stands in, under a name `frame`'s copy adds (8.7.4.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or, outside strict, a pattern too large to copy, [`ErrorCode::LimitExceeded`] past a limit or when names run out, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
+fn renamed(
+    run: &Run<'_, '_>,
+    frame: &mut Frame,
+    found: &Selection,
+    made: ObjectId,
+) -> Result<String, PdfError> {
+    let (ref pattern, ref label) = found.pattern;
+    let key = (&b"Pattern"[..], label.clone(), shared::held(made));
+    let name = if let Some(known) = frame.renamed.get(&key) {
+        known.clone()
+    } else {
+        let name = fresh(run, &mut frame.found.named, Category::Pattern)?;
+        let mut copy = pattern.small(run.job)?;
+        copy.set(b"Shading", Some(Object::Reference(made)));
+        frame.found.added.push((b"Pattern", name.clone(), copy));
+        let _none: Option<Vec<u8>> = frame.renamed.insert(key, name.clone());
+        name
+    };
+    let (ref before, operator) = found.operator;
+    let mut text = before.clone();
+    write_name(&mut text, &name);
+    text.push(' ');
+    text.push_str(operator);
+    Ok(text)
+}
+
+/// The resources of `scope` with what `found` adds.
+///
+/// Of the categories copies replace, it keeps only what it uses unchanged, `measured` holds, or
+/// the appearances `shown` or content of `scope` without resources of its own names (7.8.3,
+/// 8.7.3.1, 9.6.4, 12.5.5).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 pub(super) fn resources_with(
     run: &mut Run<'_, '_>,
     (scope, shown): (&Rc<Scope>, &[shared::Shown]),
@@ -892,35 +1053,11 @@ pub(super) fn resources_with(
     Ok(made)
 }
 
-/// The operator of `found` selecting the copy of its pattern that the copy `made` of its mesh
-/// stands in, under a name `frame`'s copy adds (8.7.4.2).
-fn renamed(
-    run: &Run<'_, '_>,
-    frame: &mut Frame,
-    found: &Selection,
-    made: ObjectId,
-) -> Result<String, PdfError> {
-    let (ref pattern, ref label) = found.pattern;
-    let key = (&b"Pattern"[..], label.clone(), shared::held(made));
-    let name = if let Some(known) = frame.renamed.get(&key) {
-        known.clone()
-    } else {
-        let name = fresh(run, &mut frame.found.named, Category::Pattern)?;
-        let mut copy = pattern.small(run.job)?;
-        copy.set(b"Shading", Some(Object::Reference(made)));
-        frame.found.added.push((b"Pattern", name.clone(), copy));
-        let _none: Option<Vec<u8>> = frame.renamed.insert(key, name.clone());
-        name
-    };
-    let (ref before, operator) = found.operator;
-    let mut text = before.clone();
-    write_name(&mut text, &name);
-    text.push(' ');
-    text.push_str(operator);
-    Ok(text)
-}
-
 /// `sh` of `operands` (8.7.4.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or operand or, under strict, a mesh's damaged data, [`ErrorCode::LimitExceeded`] past a limit or when names run out, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter or a mesh it cannot copy, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn sh(
     run: &mut Run<'_, '_>,
     cx: &mut Context<'_>,
@@ -955,6 +1092,10 @@ fn sh(
 
 /// `sh` of the shading `key`, as [`cut::shading`] writes it, of the copy of a mesh without what the
 /// marks meet where they meet it (8.7.4.2, 8.7.4.5.5).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or, under strict, a mesh's damaged data, [`ErrorCode::LimitExceeded`] past a limit or when names run out, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter or a mesh it cannot copy, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn shaded(
     run: &mut Run<'_, '_>,
     cx: &mut Context<'_>,
@@ -987,30 +1128,11 @@ fn shaded(
     cut::shading(run, (cx.marks, clip), &name)
 }
 
-/// A text showing operator `name` (9.4.3).
-fn shown(
-    run: &mut Run<'_, '_>,
-    cx: &mut Context<'_>,
-    frame: &mut Frame,
-    name: &[u8],
-    operands: &[Object],
-) -> Result<Option<String>, PdfError> {
-    let job = run.job;
-    let Some(mut block) = frame.text.take() else {
-        job.warn("9.4.1", "a text operator outside a text object")?;
-        if frame.mode == Mode::Measure {
-            return Ok(None);
-        }
-        // Drawn nowhere here, and where others would draw it is not known.
-        touched(run, frame)?;
-        return Ok(Some(String::new()));
-    };
-    let result = showing(run, cx, frame, &mut block, (name, operands));
-    frame.text = Some(block);
-    result
-}
-
 /// A text showing operator `name` within the text object `block`, as the renderer runs it.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or, under strict, damaged content, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter or content it cannot cut, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn showing(
     run: &mut Run<'_, '_>,
     cx: &mut Context<'_>,
@@ -1082,7 +1204,38 @@ fn showing(
     Ok(Some(before))
 }
 
+/// A text showing operator `name` (9.4.3).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or, under strict, damaged content, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter or content it cannot cut, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
+fn shown(
+    run: &mut Run<'_, '_>,
+    cx: &mut Context<'_>,
+    frame: &mut Frame,
+    name: &[u8],
+    operands: &[Object],
+) -> Result<Option<String>, PdfError> {
+    let job = run.job;
+    let Some(mut block) = frame.text.take() else {
+        job.warn("9.4.1", "a text operator outside a text object")?;
+        if frame.mode == Mode::Measure {
+            return Ok(None);
+        }
+        // Drawn nowhere here, and where others would draw it is not known.
+        touched(run, frame)?;
+        return Ok(Some(String::new()));
+    };
+    let result = showing(run, cx, frame, &mut block, (name, operands));
+    frame.text = Some(block);
+    result
+}
+
 /// Runs the operator `name`; what it becomes, when changed.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or, under strict, damaged content, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter or content it cannot cut, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn step(
     run: &mut Run<'_, '_>,
     cx: &mut Context<'_>,
@@ -1091,17 +1244,14 @@ fn step(
     (name, operands): (&[u8], &[Object]),
 ) -> Result<Option<String>, PdfError> {
     let job = run.job;
-    let Some(count) = interpret::arity(name) else {
-        return Ok(None);
+    let given = match taken(name, operands) {
+        Taken::Given(given, _) => given,
+        Taken::Short => {
+            job.warn("7.8.2", "an operator has too few operands")?;
+            return Ok(Some(String::new()));
+        }
+        Taken::Unknown => return Ok(None),
     };
-    let Some(surplus) = operands.len().checked_sub(count) else {
-        job.warn("7.8.2", "an operator has too few operands")?;
-        return Ok(Some(String::new()));
-    };
-    let all = matches!(name, b"sc" | b"SC" | b"scn" | b"SCN");
-    let given = operands
-        .get(if all { 0 } else { surplus }..)
-        .unwrap_or_default();
     match name {
         b"q" => {
             // Fewer deeper, so nesting does not multiply them.
@@ -1178,9 +1328,13 @@ fn step(
 
 /// Walks the content `data`, within marked content structure keeps when `inside`, its clip surely
 /// keeping `surely`, a box of default user space, none being all.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or, under strict, damaged content, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter or content it cannot cut, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 pub(super) fn stream(
     run: &mut Run<'_, '_>,
-    cx: &mut Context<'_>,
+    context: &mut Context<'_>,
     data: Box<dyn Pull + '_>,
     mode: Mode,
     (inside, surely): (bool, Option<[Fixed; 4]>),
@@ -1189,79 +1343,33 @@ pub(super) fn stream(
     let outer = job.damaged.replace(false);
     // Patterns it selects paint in its space (8.7.3.1).
     run.state.begin(run.active.len(), run.caches.number());
+    let mut operations = content::read(job, data);
     // Boxed: content nests, and the stack is small on WebAssembly.
-    let ending: Box<dyn Pull + '_> = Box::new(content::Ending::new(job, data));
-    let mut operations = Box::new(content::Operations::new(ending));
-    let mut frame = Box::new(Frame {
-        clip: None,
-        clipping: false,
-        clips: (false, false),
-        found: Found::default(),
-        held: surely,
-        inside,
-        marked: Vec::new(),
-        mode,
-        outline: Outline::default(),
-        path: None,
-        pieces: Vec::new(),
-        renamed: BTreeMap::new(),
-        replaced: Vec::new(),
-        saved: Vec::new(),
-        selections: Vec::new(),
-        solid: None,
-        span: (0, 0),
-        text: None,
-    });
-    let mut operands = Vec::new();
-    loop {
-        let read = operations.next(job, &mut operands);
-        let Some(next) = job.tolerate(read, "7.8.2", "an operand is malformed")? else {
-            // The renderer passes over it; its copy leaves it out.
-            let to = operations.input().position();
-            if mode == Mode::Rewrite {
-                frame.found.edits.push(Edit {
-                    from: operations.begun(),
-                    text: String::new(),
-                    to,
-                });
-            }
-            continue;
-        };
-        let Some(name) = next else {
-            break;
-        };
-        job.spend(job::OPERATOR_WORK)?;
-        let held = operations.held();
-        let lent = if held > OPERANDS_LENT {
-            let token = Rc::new(());
-            job.lend(&token, u64::try_from(held).unwrap_or(u64::MAX))?;
-            Some(token)
-        } else {
-            None
-        };
-        let begun = operations.begun();
-        frame.span = (begun, operations.input().position());
-        let stepped = step(
-            run,
-            cx,
-            &mut frame,
-            &mut operations,
-            (name.bytes(), &operands),
-        );
-        drop(lent);
-        let changed = job.tolerate(stepped, "7.8.2", "an operator or its objects are malformed")?;
-        let to = operations.input().position();
-        // An unreadable operator is dropped: what it shows is not known.
-        if mode == Mode::Rewrite
-            && let Some(text) = changed.unwrap_or_else(|| Some(String::new()))
-        {
-            frame.found.edits.push(Edit {
-                from: begun,
-                text,
-                to,
-            });
-        }
-    }
+    let mut walking = Walking {
+        cx: context,
+        frame: Box::new(Frame {
+            clip: None,
+            clipping: false,
+            clips: (false, false),
+            found: Found::default(),
+            held: surely,
+            inside,
+            marked: Vec::new(),
+            mode,
+            outline: Outline::default(),
+            path: None,
+            pieces: Vec::new(),
+            renamed: BTreeMap::new(),
+            replaced: Vec::new(),
+            saved: Vec::new(),
+            selections: Vec::new(),
+            solid: None,
+            span: (0, 0),
+            text: None,
+        }),
+    };
+    content::drive(run, &mut operations, &mut walking)?;
+    let Walking { cx, mut frame } = walking;
     frame.found.damaged |= job.damaged.replace(outer);
     frame.found.marked = frame.marked.len();
     while let Some(level) = frame.marked.pop() {
@@ -1289,6 +1397,10 @@ pub(super) fn stream(
 
 /// Content a mark meets: the marked content around it is touched, and that around the form it
 /// is in where structure keeps that.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past the work limit, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn touched(run: &Run<'_, '_>, frame: &mut Frame) -> Result<(), PdfError> {
     run.job
         .spend(u64::try_from(frame.marked.len()).unwrap_or(u64::MAX))?;
@@ -1325,6 +1437,10 @@ fn widened(state: &State, area: [Fixed; 4]) -> [Fixed; 4] {
 }
 
 /// `Do` of the `XObject` resource `key` (8.8).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or, under strict, damaged content, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter or content it cannot cut, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn xobject(
     run: &mut Run<'_, '_>,
     cx: &mut Context<'_>,

@@ -17,8 +17,9 @@ use file::file;
 pub(crate) use file::stream;
 
 /// Renders a page of `content` with `resources` at 32 pixels, and for one input in 16 also a strip of it a pixel
-/// wide and 2100 tall, which takes three bands; `objects` are numbered from 5. One input in five also opens
-/// strictly and renders again. Returns the clauses each render warned of.
+/// wide and 2100 tall, which takes three bands; `objects` are numbered from 5.
+///
+/// One input in five also opens strictly and renders again. Returns the clauses each render warned of.
 pub(crate) fn render(content: &[u8], resources: &str, objects: Vec<Vec<u8>>) -> Vec<Vec<String>> {
     let mut all = vec![
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),

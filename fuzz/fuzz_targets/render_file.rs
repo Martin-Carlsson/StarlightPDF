@@ -18,6 +18,10 @@ use starlightpdf::output::{MemorySinkOptions, Sink};
 use starlightpdf::rendering::{RenderOptions, RenderUsage};
 
 /// Renders the first page of `document` small, for `usage`.
+///
+/// # Errors
+///
+/// [`ErrorCode::BudgetExceeded`](starlightpdf::ErrorCode::BudgetExceeded), [`ErrorCode::CapabilityMissing`](starlightpdf::ErrorCode::CapabilityMissing), [`ErrorCode::DocumentClosed`](starlightpdf::ErrorCode::DocumentClosed), [`ErrorCode::InvalidArgument`](starlightpdf::ErrorCode::InvalidArgument), [`ErrorCode::Io`](starlightpdf::ErrorCode::Io), [`ErrorCode::LimitExceeded`](starlightpdf::ErrorCode::LimitExceeded), [`ErrorCode::Malformed`](starlightpdf::ErrorCode::Malformed), [`ErrorCode::NotImplemented`](starlightpdf::ErrorCode::NotImplemented), [`ErrorCode::StaleHandle`](starlightpdf::ErrorCode::StaleHandle), [`ErrorCode::Unsupported`](starlightpdf::ErrorCode::Unsupported).
 fn render(document: &Document, usage: RenderUsage) -> Result<(), PdfError> {
     let mut options = RenderOptions::default();
     options.fit = Some(32);

@@ -61,6 +61,15 @@ struct Palette<'data> {
 
 impl Palette<'_> {
     /// Column `column` in 8 bits.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a column the palette lacks,
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) for a table past the room or
+    /// out of work, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory
+    /// runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) by the progress callback or
+    /// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, as
+    /// [`codec::reserved`].
     fn table(&self, job: &Job<'_>, column: usize) -> Result<Vec<u8>, PdfError> {
         let depth = self
             .depths
@@ -97,6 +106,14 @@ impl Palette<'_> {
 }
 
 /// The colour space of a `colr` box (I.5.3.3); none where no enumerated or ICC space is known.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) for a profile past the room or out
+/// of work, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) by the progress callback or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, as
+/// [`codec::reserved`].
 fn colour(job: &Job<'_>, body: &[u8]) -> Result<Option<Implied>, PdfError> {
     let mut reader = Reader::new(body);
     let method = reader.byte();
@@ -116,6 +133,14 @@ fn colour(job: &Job<'_>, body: &[u8]) -> Result<Option<Implied>, PdfError> {
 }
 
 /// Orders `channels` by `cdef` (I.5.3.6): colour by association, then one opacity.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) under strict for invalid definitions or
+/// several opacity channels, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) out of
+/// work, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) by the progress callback or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, as
+/// [`Job::warn`].
 fn defined(job: &Job<'_>, layout: &mut Layout, body: &[u8]) -> Result<(), PdfError> {
     let count = layout.channels.len();
     let Some(kinds) = definitions(body, count) else {
@@ -195,6 +220,17 @@ const fn enumerated(code: u32) -> Option<Implied> {
 }
 
 /// The channels of an image of `components`.
+///
+/// # Errors
+///
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) past [`CHANNELS`] channels,
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for an invalid palette or `cmap`, or under
+/// strict for invalid `cdef`, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) for a
+/// palette past the room or out of work,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) by the progress callback or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, as
+/// [`mapped`] and [`defined`].
 pub(super) fn layout(
     job: &Job<'_>,
     file: &File<'_>,
@@ -223,6 +259,16 @@ pub(super) fn layout(
 
 /// The channels `cmap` makes of the components and the palette `body` (I.5.3.5); without it each
 /// column is one, indexed by component 0.
+///
+/// # Errors
+///
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) past [`CHANNELS`] channels,
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for an invalid palette or `cmap`,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) for a table past the room or out
+/// of work, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) by the progress callback or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, as
+/// [`Palette::table`].
 fn mapped(
     job: &Job<'_>,
     channels: &mut Vec<Channel>,
@@ -306,6 +352,15 @@ fn palette(body: &[u8]) -> Option<Palette<'_>> {
 }
 
 /// What `data` holds: the boxes of a JP2 or JPX file, or a bare codestream.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) without a codestream,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) for a profile past the room or out
+/// of work, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) by the progress callback or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, as
+/// [`colour`].
 pub(super) fn read<'data>(job: &Job<'_>, data: &'data [u8]) -> Result<File<'data>, PdfError> {
     let mut file = File::default();
     if data.starts_with(START) {

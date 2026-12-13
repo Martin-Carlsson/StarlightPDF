@@ -53,6 +53,10 @@ fn objects(data: &[u8]) -> Vec<Vec<u8>> {
 }
 
 /// The document in `bytes`, its decoded data limited, opened strictly if `strict`.
+///
+/// # Errors
+///
+/// [`ErrorCode::InvalidHeader`](starlightpdf::ErrorCode::InvalidHeader), [`ErrorCode::InvalidPassword`](starlightpdf::ErrorCode::InvalidPassword), [`ErrorCode::Io`](starlightpdf::ErrorCode::Io), [`ErrorCode::LimitExceeded`](starlightpdf::ErrorCode::LimitExceeded), [`ErrorCode::Malformed`](starlightpdf::ErrorCode::Malformed), [`ErrorCode::NotSeekable`](starlightpdf::ErrorCode::NotSeekable), [`ErrorCode::Unsupported`](starlightpdf::ErrorCode::Unsupported).
 fn open(bytes: Vec<u8>, strict: bool) -> Result<Document, PdfError> {
     let mut options = OpenOptions::default();
     options.strict = strict;
@@ -68,6 +72,10 @@ fn open(bytes: Vec<u8>, strict: bool) -> Result<Document, PdfError> {
 
 /// Saves the file of `data`'s programs with `SubsetFonts`, then renders the saved one, opening each strictly if
 /// `strict`.
+///
+/// # Errors
+///
+/// [`ErrorCode::BudgetExceeded`](starlightpdf::ErrorCode::BudgetExceeded), [`ErrorCode::CapabilityMissing`](starlightpdf::ErrorCode::CapabilityMissing), [`ErrorCode::DocumentClosed`](starlightpdf::ErrorCode::DocumentClosed), [`ErrorCode::IncrementalRefused`](starlightpdf::ErrorCode::IncrementalRefused), [`ErrorCode::InvalidArgument`](starlightpdf::ErrorCode::InvalidArgument), [`ErrorCode::InvalidHeader`](starlightpdf::ErrorCode::InvalidHeader), [`ErrorCode::InvalidPassword`](starlightpdf::ErrorCode::InvalidPassword), [`ErrorCode::Io`](starlightpdf::ErrorCode::Io), [`ErrorCode::LimitExceeded`](starlightpdf::ErrorCode::LimitExceeded), [`ErrorCode::LossRefused`](starlightpdf::ErrorCode::LossRefused), [`ErrorCode::Malformed`](starlightpdf::ErrorCode::Malformed), [`ErrorCode::NotImplemented`](starlightpdf::ErrorCode::NotImplemented), [`ErrorCode::NotSeekable`](starlightpdf::ErrorCode::NotSeekable), [`ErrorCode::SignaturesWouldBreak`](starlightpdf::ErrorCode::SignaturesWouldBreak), [`ErrorCode::StaleHandle`](starlightpdf::ErrorCode::StaleHandle), [`ErrorCode::Unsupported`](starlightpdf::ErrorCode::Unsupported).
 fn saved(data: &[u8], strict: bool) -> Result<(), PdfError> {
     let all = objects(data);
     let mut file = b"%PDF-1.7\n".to_vec();

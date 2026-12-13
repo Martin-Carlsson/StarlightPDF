@@ -14,6 +14,8 @@ mod redact;
 mod render;
 #[path = "conformance/sfnt.rs"]
 mod sfnt;
+#[path = "conformance/suite.rs"]
+mod suite;
 
 use alloc::collections::BTreeSet;
 use alloc::sync::Arc;
@@ -50,25 +52,6 @@ use starlightpdf::progress::Progress;
 use starlightpdf::rendering::ColorSpace;
 use starlightpdf::security::{Cipher, Permission};
 use starlightpdf::{ErrorCode, PdfError, Version};
-
-/// A test per suite file, named for it, `boundary.tsv` by `boundary_tsv`, so that libtest runs them in parallel, and
-/// `tests`, their names.
-macro_rules! suites {
-    ($($test:ident),+ $(,)?) => {
-        /// The name of the test of each suite file.
-        const fn tests() -> &'static [&'static str] {
-            &[$(stringify!($test)),+]
-        }
-
-        $(
-            #[doc = concat!("Every case of the suite file `", stringify!($test), "` names passes.")]
-            #[test]
-            fn $test() -> Result<(), String> {
-                run_file(stringify!($test))
-            }
-        )+
-    };
-}
 
 /// Each `box=` value's boundary.
 const BOXES: [(&str, Boundary); 5] = [
@@ -119,6 +102,9 @@ const FORMATS: [(ImageFormat, &str); 3] = [
     (ImageFormat::Jpeg, "Jpeg"),
     (ImageFormat::Png, "Png"),
 ];
+
+/// Signalled when a case stops running.
+static FREED: Condvar = Condvar::new();
 
 /// Gray files that stay in colour, covered by `same~T`: #172 leaves malformed or undefined parts unconverted.
 const GRAY_KEPT: [&str; 7] = [
@@ -196,12 +182,6 @@ const READS: [&str; 12] = [
     "size",
 ];
 
-/// Signalled when a case stops running.
-static FREED: Condvar = Condvar::new();
-
-/// The positions of the cases running across the suite files' tests.
-static RUNNING: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
 /// The repository root, against which case paths resolve.
 const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
 
@@ -273,6 +253,9 @@ const ROUNDS: [u32; 64] = [
     0xC671_78F2,
 ];
 
+/// The positions of the cases running across the suite files' tests.
+static RUNNING: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
 /// The save options' keys.
 const SAVE: [&str; 15] = [
     "allow_loss",
@@ -321,6 +304,49 @@ const SPLITS: [(SplitBy, &str); 4] = [
 
 /// Each `standards=` value.
 const STANDARDS: [(Standard, &str); 1] = [(Standard::PdfA2B, "PdfA2B")];
+
+/// A progress callback that returns false after `allowed` calls, on more done than a known total, or, when it
+/// keeps the most done, on less.
+struct After {
+    /// The calls let through.
+    allowed: u64,
+    /// The calls so far.
+    calls: AtomicU64,
+    /// The most done so far, kept for a save.
+    most: Option<AtomicU64>,
+}
+
+impl After {
+    /// A callback letting `allowed` calls through.
+    const fn new(allowed: u64) -> Self {
+        Self {
+            allowed,
+            calls: AtomicU64::new(0),
+            most: None,
+        }
+    }
+
+    /// A callback for a save letting `allowed` calls through, none with less done than one before.
+    const fn onward(allowed: u64) -> Self {
+        Self {
+            allowed,
+            calls: AtomicU64::new(0),
+            most: Some(AtomicU64::new(0)),
+        }
+    }
+}
+
+impl Progress for After {
+    fn update(&self, done: u64, total: u64) -> bool {
+        let fell = self
+            .most
+            .as_ref()
+            .is_some_and(|most| most.fetch_max(done, Ordering::Relaxed) > done);
+        self.calls.fetch_add(1, Ordering::Relaxed) < self.allowed
+            && (total == 0 || done <= total)
+            && !fell
+    }
+}
 
 /// A case's arguments after its path.
 #[derive(Debug, Default)]
@@ -377,17 +403,6 @@ struct Case {
     strict: bool,
 }
 
-/// A progress callback that returns false after `allowed` calls, on more done than a known total, or, when it
-/// keeps the most done, on less.
-struct After {
-    /// The calls let through.
-    allowed: u64,
-    /// The calls so far.
-    calls: AtomicU64,
-    /// The most done so far, kept for a save.
-    most: Option<AtomicU64>,
-}
-
 /// Why a case gives no value: a library error, whose code is the value, or a fault of the case.
 #[derive(Debug)]
 enum Failure {
@@ -395,6 +410,12 @@ enum Failure {
     Case(String),
     /// The library failed.
     Pdf(PdfError),
+}
+
+impl From<PdfError> for Failure {
+    fn from(error: PdfError) -> Self {
+        Self::Pdf(error)
+    }
 }
 
 /// An object parsed from its syntax (ISO 32000-2:2020, 7.3), as far as the runner reads it.
@@ -412,69 +433,26 @@ enum Object {
     Reference(ObjectId),
 }
 
-impl After {
-    /// A callback letting `allowed` calls through.
-    const fn new(allowed: u64) -> Self {
-        Self {
-            allowed,
-            calls: AtomicU64::new(0),
-            most: None,
-        }
-    }
-
-    /// A callback for a save letting `allowed` calls through, none with less done than one before.
-    const fn onward(allowed: u64) -> Self {
-        Self {
-            allowed,
-            calls: AtomicU64::new(0),
-            most: Some(AtomicU64::new(0)),
-        }
-    }
-}
-
-impl From<PdfError> for Failure {
-    fn from(error: PdfError) -> Self {
-        Self::Pdf(error)
-    }
-}
-
-impl Progress for After {
-    fn update(&self, done: u64, total: u64) -> bool {
-        let fell = self
-            .most
-            .as_ref()
-            .is_some_and(|most| most.fetch_max(done, Ordering::Relaxed) > done);
-        self.calls.fetch_add(1, Ordering::Relaxed) < self.allowed
-            && (total == 0 || done <= total)
-            && !fell
-    }
-}
-
-/// Fails unless `case` combines its keys as `family` allows: save options only with `saved` or `part=`, split
-/// options only with `part=`, and not `saved` and `part=`.
-fn combine(operation: &str, family: &str, case: &Case) -> Result<(), String> {
-    let has = |key: &str| case.seen.iter().any(|seen| seen == key);
-    if !matches!(
-        family,
-        "save" | "split" | "create" | "draw_image" | "insert_blank_page"
-    ) {
-        let saved = has("saved");
-        let part = has("part");
-        let lone = |keys: &[&str]| keys.iter().any(|&key| key != "allow_loss" && has(key));
-        if saved && part
-            || lone(&SAVE) && !saved && !part
-            || lone(&SPLIT) && !part
-            || has("allow_loss") && !saved && !part
-        {
-            return Err(format!(
-                "{operation}: save options need saved or part=, split options part=, and not both"
-            ));
-        }
-    }
-    Ok(())
+/// Runs the case `line` at `position`, printing its position first; fails naming it.
+///
+/// # Errors
+///
+/// If stderr cannot be written, the line is malformed or its case fails.
+fn attempt(&(ref position, line): &(String, &str)) -> Result<(), String> {
+    writeln!(io::stderr(), "{position}").map_err(|err| format!("{position}: {err}"))?;
+    let mut fields = line.split('\t');
+    let (Some(operation), Some(expected)) = (fields.next(), fields.next_back()) else {
+        return Err(format!("{position}: malformed line '{line}'"));
+    };
+    let args: Vec<&str> = fields.collect();
+    check(operation, &args, expected).map_err(|error| format!("{position}: {error}"))
 }
 
 /// Calls `operation`; only operations listed here are known.
+///
+/// # Errors
+///
+/// For an unknown operation, bad arguments, an unreadable file or a case failure; a library error is returned as its code.
 fn call(operation: &str, args: &[&str], expected: &str) -> Result<String, String> {
     if operation == "header_version" {
         return Ok(
@@ -546,25 +524,47 @@ fn call(operation: &str, args: &[&str], expected: &str) -> Result<String, String
     }
 }
 
-/// `error`'s code, followed by its known ` object=N` and ` offset=O` when `expected` gives either.
-fn failed(error: &PdfError, expected: &str) -> String {
-    let code = error.code().name();
-    if !expected.split_once(' ').is_some_and(|(_, details)| {
-        details.starts_with("object=") || details.starts_with("offset=")
-    }) {
-        return String::from(code);
+/// The filter `STARLIGHTPDF_CASE` gives, `file:line`, if any.
+fn case_filter() -> Option<String> {
+    env::var("STARLIGHTPDF_CASE").ok()
+}
+
+/// Each case line of `suites` without its CR, with its `file:line`, comments counted but skipped.
+fn cases<'text>(suites: &[(&str, &'text str)]) -> Vec<(String, &'text str)> {
+    let mut found = Vec::new();
+    for &(name, text) in suites {
+        for (raw, number) in text.split_terminator('\n').zip(1_u32..) {
+            let line = raw.strip_suffix('\r').unwrap_or(raw);
+            if !line.starts_with('#') {
+                found.push((format!("{name}:{number}"), line));
+            }
+        }
     }
-    let object = error
-        .object_number()
-        .map_or_else(String::new, |number| format!(" object={number}"));
-    let offset = error
-        .offset()
-        .map_or_else(String::new, |offset| format!(" offset={offset}"));
-    format!("{code}{object}{offset}")
+    found
+}
+
+/// Fails unless `operation` on `args` gives `expected`.
+///
+/// # Errors
+///
+/// If the call fails or gives other than `expected`.
+fn check(operation: &str, args: &[&str], expected: &str) -> Result<(), String> {
+    let actual = call(operation, args, expected)?;
+    if actual == expected {
+        Ok(())
+    } else {
+        Err(format!(
+            "{operation}: expected '{expected}', got '{actual}'"
+        ))
+    }
 }
 
 /// The color space `value` names: `DeviceGray`, `DeviceRGB`, `DeviceCMYK`, `ICCBased N`, or
 /// `Indexed <base> <hival> <lookup as hex>` (ISO 32000-2:2020, 8.6).
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure for a color space the runner cannot read.
 fn color_space(document: &Document, value: Option<Object>) -> Result<String, Failure> {
     let resolved = resolve(document, value)?;
     let Object::Array(items) = resolved else {
@@ -601,8 +601,117 @@ fn color_space(document: &Document, value: Option<Object>) -> Result<String, Fai
     }
 }
 
+/// Fails unless `case` combines its keys as `family` allows: save options only with `saved` or `part=`, split
+/// options only with `part=`, and not `saved` and `part=`.
+///
+/// # Errors
+///
+/// When `case` combines its keys otherwise.
+fn combine(operation: &str, family: &str, case: &Case) -> Result<(), String> {
+    let has = |key: &str| case.seen.iter().any(|seen| seen == key);
+    if !matches!(
+        family,
+        "save" | "split" | "create" | "draw_image" | "insert_blank_page"
+    ) {
+        let saved = has("saved");
+        let part = has("part");
+        let lone = |keys: &[&str]| keys.iter().any(|&key| key != "allow_loss" && has(key));
+        if saved && part
+            || lone(&SAVE) && !saved && !part
+            || lone(&SPLIT) && !part
+            || has("allow_loss") && !saved && !part
+        {
+            return Err(format!(
+                "{operation}: save options need saved or part=, split options part=, and not both"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Creates a document with `case`'s version, inserts its pages, with `saved` saves and reopens; gives its version.
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure if two saves differ.
+fn created(case: &Case) -> Result<String, Failure> {
+    let mut options = CreateOptions::default();
+    options.version = case.save.version;
+    let mut document = Document::create(None, &options)?;
+    for page in &case.pages {
+        drop(document.insert_blank_page(page)?);
+    }
+    if has(case, "saved") {
+        document = reopen(twice(&document, &SaveOptions::default(), None)?, case)?;
+    }
+    let version = document.version()?;
+    Ok(format!("{}.{}", version.major, version.minor))
+}
+
+/// A CR LF suite passes as its LF form does.
+///
+/// # Errors
+///
+/// If the CR LF suite fails.
+#[test]
+fn crlf_suite_matches_lf() -> Result<(), String> {
+    run(
+        &[(
+            "s.tsv",
+            "# c\r\nheader_version\ttests/corpus/header/version-1.7.pdf\t1.7\r\n",
+        )],
+        None,
+    )
+}
+
+/// A case's real, `-?([0-9]+(\.[0-9]*)?|\.[0-9]+)`; `None` for anything else.
+pub(crate) fn decimal(text: &str) -> Option<f64> {
+    let unsigned = text.strip_prefix('-').unwrap_or(text);
+    let (whole, fraction) = unsigned
+        .split_once('.')
+        .map_or((unsigned, None), |(head, tail)| (head, Some(tail)));
+    let digits = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
+    let some = !whole.is_empty() || fraction.is_some_and(|tail| !tail.is_empty());
+    if !some || !digits(whole) || !fraction.is_none_or(digits) {
+        return None;
+    }
+    text.parse().ok()
+}
+
+/// Each of `cases` whose expected value differs from an earlier one's of the same family and arguments, by
+/// `file:line`, read as bytes or from a file.
+fn disagreements(cases: &[(String, &str)]) -> Vec<String> {
+    let mut failures = Vec::new();
+    let mut first: HashMap<String, (&str, &str)> = HashMap::new();
+    for &(ref position, line) in cases {
+        let mut fields = line.split('\t');
+        let (Some(operation), Some(expected)) = (fields.next(), fields.next_back()) else {
+            continue;
+        };
+        let args: Vec<&str> = fields.collect();
+        let family = operation
+            .strip_suffix("_bytes")
+            .or_else(|| operation.strip_suffix("_file"))
+            .unwrap_or(operation);
+        let earlier = first
+            .entry(format!("{family}\t{}", args.join("\t")))
+            .or_insert((position, expected));
+        if earlier.1 != expected {
+            failures.push(format!(
+                "{position}: expects '{expected}', {} expects '{}'",
+                earlier.0, earlier.1
+            ));
+        }
+    }
+    failures
+}
+
 /// Draws `path`'s image as `case` says, `draws=` times, on page `index=` of the PDF `on=` or else on a new
 /// document's one page, saves, reopens and reads `read=`.
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure if a file cannot be read, two saves differ or the image cannot be read.
 fn drawn(path: &str, case: &Case) -> Result<String, Failure> {
     let (document, page) = if let Some(on) = case.on.as_deref() {
         let document = open(&from_bytes(on)?, case)?;
@@ -642,7 +751,93 @@ fn entry(dictionary: Object, key: &str) -> Option<Object> {
         .map(|pair| pair.1)
 }
 
+/// Every `tests/corpus/optimize/gray-*.pdf` has a saved Gray render case expecting grey or an error code.
+///
+/// # Errors
+///
+/// If a directory or suite file cannot be read, or a gray file lacks such a case.
+#[test]
+fn every_gray_file_has_saved_render_case() -> Result<(), String> {
+    let suites = suites()?;
+    let pairs: Vec<(&str, &str)> = suites
+        .iter()
+        .map(|pair| (pair.0.as_str(), pair.1.as_str()))
+        .collect();
+    let dir = format!("{ROOT}/tests/corpus/optimize");
+    let mut files = Vec::new();
+    for entry in fs::read_dir(&dir).map_err(|err| format!("{dir}: {err}"))? {
+        let path = entry.map_err(|err| format!("{dir}: {err}"))?.path();
+        if path.extension() == Some(OsStr::new("pdf"))
+            && let Some(name) = path.file_name().and_then(OsStr::to_str)
+            && name.starts_with("gray-")
+        {
+            files.push(format!("tests/corpus/optimize/{name}"));
+        }
+    }
+    files.sort();
+    let paths: Vec<&str> = files.iter().map(String::as_str).collect();
+    gray_covered(&pairs, &paths)
+}
+
+/// Every suite file has its test.
+///
+/// # Errors
+///
+/// If a suite file cannot be read or the suite files and tests differ.
+#[test]
+fn every_suite_file_has_its_test() -> Result<(), String> {
+    let found: Vec<String> = suites()?.into_iter().map(|pair| pair.0).collect();
+    let mut listed: Vec<String> = suite::TESTS.iter().map(|test| suite_name(test)).collect();
+    listed.sort_unstable();
+    if found == listed {
+        Ok(())
+    } else {
+        Err(format!("suite files {found:?}, tests {listed:?}"))
+    }
+}
+
+/// Bytes and file expectations agree across every suite file, as each file's test checks within it.
+///
+/// # Errors
+///
+/// If a suite file cannot be read or two expectations disagree.
+#[test]
+fn expectations_agree_across_files() -> Result<(), String> {
+    let suites = suites()?;
+    let pairs: Vec<(&str, &str)> = suites
+        .iter()
+        .map(|pair| (pair.0.as_str(), pair.1.as_str()))
+        .collect();
+    let failures = disagreements(&cases(&pairs));
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n"))
+    }
+}
+
+/// `error`'s code, followed by its known ` object=N` and ` offset=O` when `expected` gives either.
+fn failed(error: &PdfError, expected: &str) -> String {
+    let code = error.code().name();
+    if !expected.split_once(' ').is_some_and(|(_, details)| {
+        details.starts_with("object=") || details.starts_with("offset=")
+    }) {
+        return String::from(code);
+    }
+    let object = error
+        .object_number()
+        .map_or_else(String::new, |number| format!(" object={number}"));
+    let offset = error
+        .offset()
+        .map_or_else(String::new, |offset| format!(" offset={offset}"));
+    format!("{code}{object}{offset}")
+}
+
 /// The `Filter` names space-separated, or `none` (ISO 32000-2:2020, 7.4).
+///
+/// # Errors
+///
+/// A case failure for a filter that is not a name.
 fn filter(value: Option<Object>) -> Result<String, Failure> {
     match value {
         None => Ok(String::from("none")),
@@ -660,13 +855,125 @@ fn filter(value: Option<Object>) -> Result<String, Failure> {
     }
 }
 
+/// A filter names a case of a suite file; one naming no file fails here, one naming no line of it in its file's test.
+///
+/// # Errors
+///
+/// If the filter names no suite file.
+#[test]
+fn filter_names_a_suite_file() -> Result<(), String> {
+    match case_filter() {
+        Some(case)
+            if !case
+                .rsplit_once(':')
+                .is_some_and(|pair| suite::TESTS.iter().any(|test| suite_name(test) == pair.0)) =>
+        {
+            Err(format!("no case matches {case}"))
+        }
+        Some(_) | None => Ok(()),
+    }
+}
+
+/// A filter runs only its case; one matching no case fails.
+///
+/// # Errors
+///
+/// If the filtered run fails, or one matching no case does not fail so.
+#[test]
+fn filter_runs_only_its_case() -> Result<(), String> {
+    let suite = [(
+        "s.tsv",
+        "# c\nheader_version\ttests/corpus/header/version-2.9.pdf\t1.7\nheader_version\ttests/corpus/header/version-1.7.pdf\t1.7\n",
+    )];
+    run(&suite, Some("s.tsv:3"))?;
+    match run(&suite, Some("s.tsv:1")) {
+        Err(error) if error == "no case matches s.tsv:1" => Ok(()),
+        other => Err(format!("{other:?}")),
+    }
+}
+
 /// A source over the bytes of the file at `path`.
+///
+/// # Errors
+///
+/// A case failure when the file cannot be read.
 fn from_bytes(path: &str) -> Result<Source, Failure> {
     let file = format!("{ROOT}/{path}");
     let mut options = BytesSourceOptions::default();
     options.bytes =
         Arc::new(fs::read(&file).map_err(|err| Failure::Case(format!("{file}: {err}")))?);
     Ok(Source::from_bytes(&options)?)
+}
+
+/// Fails naming each of `files` that no saved Gray render case in `suites` covers expecting grey or an error code
+/// (ISO 32000-2:2020, 10.4.2.2), or, of [`GRAY_KEPT`], expecting `same` or `same~T`.
+///
+/// # Errors
+///
+/// When one of `files` is not covered.
+fn gray_covered(suites: &[(&str, &str)], files: &[&str]) -> Result<(), String> {
+    let mut covered = BTreeSet::new();
+    for &(_, text) in suites {
+        for raw in text.split_terminator('\n') {
+            let fields: Vec<&str> = raw.strip_suffix('\r').unwrap_or(raw).split('\t').collect();
+            if let &[operation, path, ref args @ .., expected] = fields.as_slice()
+                && matches!(operation, "render_bytes" | "render_file")
+                && args.contains(&"saved")
+                && args.contains(&"color_space=Gray")
+                && if GRAY_KEPT.contains(&path) {
+                    expected == "same" || within(expected, "same")
+                } else {
+                    within(expected, "grey")
+                        || expected.starts_with(|character: char| character.is_ascii_uppercase())
+                            && expected.bytes().all(|byte| byte.is_ascii_alphanumeric())
+                }
+            {
+                let _new: bool = covered.insert(path);
+            }
+        }
+    }
+    let missing: Vec<&str> = files
+        .iter()
+        .copied()
+        .filter(|file| !covered.contains(file))
+        .collect();
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "no saved Gray render case expecting grey or a code: {}",
+            missing.join(" ")
+        ))
+    }
+}
+
+/// A Gray file whose only saved Gray render case expects `same`, or whose Gray render is not saved, fails coverage.
+///
+/// # Errors
+///
+/// If the covered files fail or the uncovered one is not named alone.
+#[test]
+fn gray_file_without_saved_render_case_fails() -> Result<(), String> {
+    let files = [
+        "tests/corpus/optimize/gray-a.pdf",
+        "tests/corpus/optimize/gray-b.pdf",
+        "tests/corpus/optimize/gray-c.pdf",
+    ];
+    let suite = [(
+        "render.tsv",
+        "render_bytes\ttests/corpus/optimize/gray-a.pdf\tsaved\tcolor_space=Gray\tgrey~2\nrender_file\ttests/corpus/optimize/gray-b.pdf\tsaved\tcolor_space=Gray\tLimitExceeded\nrender_bytes\ttests/corpus/optimize/gray-c.pdf\tsaved\tcolor_space=Gray\tsame\nrender_bytes\ttests/corpus/optimize/gray-c.pdf\tcolor_space=Gray\tgrey~2\n",
+    )];
+    gray_covered(&suite, &files[..2])?;
+    match gray_covered(&suite, &files) {
+        Err(error)
+            if error.contains("gray-c.pdf")
+                && !error.contains("gray-a.pdf")
+                && !error.contains("gray-b.pdf") =>
+        {
+            Ok(())
+        }
+        other => Err(format!("{other:?}")),
+    }
 }
 
 /// Whether `case` gives `key`.
@@ -685,6 +992,10 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// The ICC profile `value`'s color space holds, directly or as an `Indexed` base, if any.
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure if `value` is missing or an object cannot be parsed.
 fn icc(document: &Document, value: Option<Object>) -> Result<Option<ObjectId>, Failure> {
     let Object::Array(items) = resolve(document, value)? else {
         return Ok(None);
@@ -699,6 +1010,10 @@ fn icc(document: &Document, value: Option<Object>) -> Result<Option<ObjectId>, F
 }
 
 /// What `read` gives of the image the last `Do` paints on kid `index` of `document`'s root page tree node.
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure if the page paints no image the runner can read.
 fn image_read(document: &Document, index: u32, read: &str) -> Result<String, Failure> {
     let page = kid(document, index)?;
     let (label, ctm) = painted(document, page.clone())?;
@@ -707,6 +1022,10 @@ fn image_read(document: &Document, index: u32, read: &str) -> Result<String, Fai
 }
 
 /// What `read` gives of the image `id`; `matrix` is `ctm`, which only a drawn image has.
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure if `id` is not an image `XObject` or a needed entry is missing or of the wrong type.
 fn image_value(
     document: &Document,
     id: ObjectId,
@@ -775,30 +1094,11 @@ fn image_value(
     }
 }
 
-/// Kid `index` of `document`'s root page tree node.
-fn kid(document: &Document, index: u32) -> Result<Object, Failure> {
-    let catalog = object_at(document, document.catalog()?)?;
-    let pages = resolve(document, entry(catalog, "Pages"))?;
-    let kid = match resolve(document, entry(pages, "Kids"))? {
-        Object::Array(items) => items
-            .into_iter()
-            .nth(usize::try_from(index).unwrap_or(usize::MAX)),
-        Object::Dictionary(_) | Object::Name(_) | Object::Other(_) | Object::Reference(_) => None,
-    };
-    resolve(document, kid)
-}
-
-/// The `XObject` `label` names in `page`'s resources.
-fn xobject(document: &Document, page: Object, label: &str) -> Result<ObjectId, Failure> {
-    let resources = resolve(document, entry(page, "Resources"))?;
-    match entry(resolve(document, entry(resources, "XObject"))?, label) {
-        Some(Object::Reference(id)) => Ok(id),
-        Some(Object::Array(_) | Object::Dictionary(_) | Object::Name(_) | Object::Other(_))
-        | None => Err(Failure::Case(format!("no XObject /{label} on the page"))),
-    }
-}
-
 /// Creates a document, inserts `case`'s pages, saves, reopens and gives each page's `MediaBox`.
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure if two saves differ.
 fn inserted(case: &Case) -> Result<String, Failure> {
     let document = Document::create(None, &CreateOptions::default())?;
     for options in &case.pages {
@@ -816,470 +1116,11 @@ fn inserted(case: &Case) -> Result<String, Failure> {
     Ok(boxes.join(";"))
 }
 
-/// Creates a document with `case`'s version, inserts its pages, with `saved` saves and reopens; gives its version.
-fn created(case: &Case) -> Result<String, Failure> {
-    let mut options = CreateOptions::default();
-    options.version = case.save.version;
-    let mut document = Document::create(None, &options)?;
-    for page in &case.pages {
-        drop(document.insert_blank_page(page)?);
-    }
-    if has(case, "saved") {
-        document = reopen(twice(&document, &SaveOptions::default(), None)?, case)?;
-    }
-    let version = document.version()?;
-    Ok(format!("{}.{}", version.major, version.minor))
-}
-
-/// The keys `family` takes, then those it needs; `None` for an unknown family.
-fn keys(family: &str) -> Option<(Vec<&'static str>, &'static [&'static str])> {
-    let (own, needs): (&[&str], &[&str]) = match family {
-        "open" => (&[], &[]),
-        "page_count" | "catalog" | "encryption" | "version" | "close" => (&["closed"], &[]),
-        "has_changes" => {
-            return Some((
-                [
-                    OPEN.as_slice(),
-                    &SET_INFO,
-                    &["closed", "saved", "part"],
-                    &SAVE,
-                    &SPLIT,
-                ]
-                .concat(),
-                &[],
-            ));
-        }
-        "object" => (&["closed", "id", "path"], &[]),
-        "stream_data" => (
-            &[
-                "closed",
-                "id",
-                "decode",
-                "filter",
-                "find",
-                "inflate",
-                "path",
-                "prefix",
-                "sfnt_checksums",
-                "sha256",
-                "unlzw",
-            ],
-            &[],
-        ),
-        "image" => (&["index", "name", "path", "read"], &["read"]),
-        "page" | "rotation" | "page_id" => (&["index", "closed", "counted"], &["index"]),
-        "boundary" => (&["index", "box", "closed", "counted"], &["index", "box"]),
-        "warnings" => (&["id", "closed", "details"], &[]),
-        "dropped_warnings" => (&["id", "closed"], &[]),
-        "info" => {
-            return Some((
-                [
-                    OPEN.as_slice(),
-                    &["key", "closed", "saved", "part"],
-                    &SET_INFO,
-                    &SAVE,
-                    &SPLIT,
-                ]
-                .concat(),
-                &["key"],
-            ));
-        }
-        "save" => {
-            return Some(([OPEN.as_slice(), &SAVE, &["closed", "read"]].concat(), &[]));
-        }
-        "split" => return Some(([OPEN.as_slice(), &SPLIT, &["closed"]].concat(), &[])),
-        "insert_blank_page" => return Some((vec!["page"], &[])),
-        "create" => return Some((vec!["page", "saved", "version"], &[])),
-        "draw_image" => {
-            return Some((
-                vec![
-                    "decoded_limit",
-                    "draws",
-                    "format",
-                    "frame",
-                    "height",
-                    "ignore_orientation",
-                    "index",
-                    "mask",
-                    "on",
-                    "opacity",
-                    "page_height",
-                    "page_width",
-                    "read",
-                    "strict",
-                    "width",
-                    "x",
-                    "y",
-                ],
-                &["read"],
-            ));
-        }
-        _ => return None,
-    };
-    Some((
-        [OPEN.as_slice(), own, &["saved", "part"], &SAVE, &SPLIT].concat(),
-        needs,
-    ))
-}
-
-/// The value `names` gives `text`.
-fn lookup<T>(names: &[(T, &str)], text: &str) -> Option<T>
-where
-    T: Copy,
-{
-    names.iter().find(|pair| pair.1 == text).map(|pair| pair.0)
-}
-
-/// The values `names` gives the comma-separated `text`; empty for empty text.
-fn lookups<T>(names: &[(T, &str)], text: &str) -> Option<Vec<T>>
-where
-    T: Copy,
-{
-    if text.is_empty() {
-        return Some(Vec::new());
-    }
-    text.split(',').map(|item| lookup(names, item)).collect()
-}
-
-/// The name the last `Do` in `page`'s content paints, and the CTM in effect at each `Do` relative to default user space,
-/// `;`-separated: the product of every `cm` in effect (ISO 32000-2:2020, 8.3.4, 8.4.4), each number rounded to 4
-/// fraction digits.
-fn painted(document: &Document, page: Object) -> Result<(String, String), Failure> {
-    let streams = match entry(page, "Contents") {
-        Some(Object::Reference(id)) => vec![id],
-        Some(Object::Array(items)) => items
-            .into_iter()
-            .filter_map(|item| match item {
-                Object::Reference(id) => Some(id),
-                Object::Array(_) | Object::Dictionary(_) | Object::Name(_) | Object::Other(_) => {
-                    None
-                }
-            })
-            .collect(),
-        Some(Object::Dictionary(_) | Object::Name(_) | Object::Other(_)) | None => Vec::new(),
-    };
-    let mut content = Vec::new();
-    for id in streams {
-        content.extend(stream_bytes(document, id, true)?);
-        content.push(b'\n');
-    }
-    let text = String::from_utf8_lossy(&content);
-    let mut states: Vec<[f64; 6]> = Vec::new();
-    let mut current = [1.0_f64, 0.0_f64, 0.0_f64, 1.0_f64, 0.0_f64, 0.0_f64];
-    let mut operands: Vec<String> = Vec::new();
-    let mut last = None;
-    let mut ctms = Vec::new();
-    for token in tokens(&text) {
-        match token.as_str() {
-            "q" => states.push(current),
-            "Q" => current = states.pop().unwrap_or(current),
-            "cm" => {
-                let values: Vec<f64> = operands
-                    .iter()
-                    .rev()
-                    .take(6)
-                    .rev()
-                    .filter_map(|operand| operand.parse().ok())
-                    .collect();
-                let [ma, mb, mc, md, me, mf] = *values.as_slice() else {
-                    return Err(Failure::Case(String::from("cm takes 6 numbers")));
-                };
-                let [ca, cb, cc, cd, ce, cf] = current;
-                current = [
-                    ma.mul_add(ca, mb.mul_add(cc, 0.0)),
-                    ma.mul_add(cb, mb.mul_add(cd, 0.0)),
-                    mc.mul_add(ca, md.mul_add(cc, 0.0)),
-                    mc.mul_add(cb, md.mul_add(cd, 0.0)),
-                    me.mul_add(ca, mf.mul_add(cc, ce)),
-                    me.mul_add(cb, mf.mul_add(cd, cf)),
-                ];
-            }
-            "Do" => {
-                let label = operands
-                    .last()
-                    .and_then(|operand| operand.strip_prefix('/'));
-                last =
-                    Some(String::from(label.ok_or_else(|| {
-                        Failure::Case(String::from("Do takes a name"))
-                    })?));
-                ctms.push(current.map(round).join(" "));
-            }
-            _ => {}
-        }
-        let first = token.chars().next().unwrap_or(' ');
-        if first.is_ascii_alphabetic() || first == '\'' || first == '"' {
-            operands.clear();
-        } else {
-            operands.push(token);
-        }
-    }
-    let label = last.ok_or_else(|| Failure::Case(String::from("no Do in the page's content")))?;
-    Ok((label, ctms.join(";")))
-}
-
-/// The value `names` gives `value`, or `unknown`.
-fn name<T>(names: &[(T, &'static str)], value: T) -> &'static str
-where
-    T: Copy + PartialEq,
-{
-    names
-        .iter()
-        .find(|pair| pair.0 == value)
-        .map_or("unknown", |pair| pair.1)
-}
-
-/// The number `value` holds, as the shortest decimal that round-trips.
-fn number(value: Option<Object>) -> Result<String, Failure> {
-    let token = text(value)?;
-    token
-        .parse::<f64>()
-        .map(|parsed| parsed.to_string())
-        .map_err(|_err| Failure::Case(format!("not a number: {token}")))
-}
-
-/// Options for reading `case`'s object.
-fn object(case: &Case) -> ObjectOptions {
-    let mut options = ObjectOptions::default();
-    options.id = case.id;
-    options
-}
-
-/// The object `id`, parsed.
-fn object_at(document: &Document, id: ObjectId) -> Result<Object, Failure> {
-    let mut options = ObjectOptions::default();
-    options.id = id;
-    let syntax = document.object(&options)?;
-    let words = tokens(&syntax);
-    let refs: Vec<&str> = words.iter().map(String::as_str).collect();
-    parse_object(&refs)
-        .map(|pair| pair.0)
-        .ok_or_else(|| Failure::Case(format!("cannot parse {syntax}")))
-}
-
-/// The object `path`, `/`-separated keys and array indices, reaches from the catalog through
-/// the references on the way; its last step must be a reference, followed through references to
-/// references (7.3.10) eight at most.
-fn reached(document: &Document, path: &str) -> Result<ObjectId, Failure> {
-    let missing = |step: &str| Failure::Case(format!("path {path}: no {step}"));
-    let mut value = Object::Reference(document.catalog()?);
-    for step in path.split('/') {
-        value = match resolve(document, Some(value))? {
-            Object::Array(items) => integer::<usize>(step).and_then(|at| items.into_iter().nth(at)),
-            dictionary @ Object::Dictionary(_) => entry(dictionary, step),
-            Object::Name(_) | Object::Other(_) | Object::Reference(_) => None,
-        }
-        .ok_or_else(|| missing(step))?;
-    }
-    let Object::Reference(mut id) = value else {
-        return Err(missing("reference at its end"));
-    };
-    for _hop in 0_u8..8_u8 {
-        let Object::Reference(next) = object_at(document, id)? else {
-            break;
-        };
-        id = next;
-    }
-    Ok(id)
-}
-
-/// Opens `source` with `case`'s options.
-fn open(source: &Source, case: &Case) -> Result<Document, PdfError> {
-    let policy = case.policy.as_ref().map(ResourcePolicy::new).transpose()?;
-    let mut options = OpenOptions::default();
-    options.password.clone_from(&case.password);
-    options.strict = case.strict;
-    Document::open(source, policy.as_ref(), &options)
-}
-
-/// Parses `args`, accepting only the keys in `takes`, each once but `page=`.
-fn parse(operation: &str, takes: &[&str], args: &[&str]) -> Result<Case, String> {
-    let mut case = Case::default();
-    for &arg in args {
-        let (key, value) = arg.split_once('=').unwrap_or((arg, ""));
-        let bad = || format!("{operation}: bad argument '{arg}'");
-        // `cancel=N` is `cancel` letting N progress calls through.
-        let counted =
-            key == "cancel" && !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit());
-        if !takes.contains(&key)
-            || FLAGS.contains(&key) == arg.contains('=') && !counted
-            || key != "page" && case.seen.iter().any(|seen| seen == key)
-        {
-            return Err(bad());
-        }
-        case.seen.push(String::from(key));
-        set(&mut case, key, value).ok_or_else(bad)?;
-    }
-    Ok(case)
-}
-
-/// The first object of `tokens` and the tokens after it.
-fn parse_object<'tokens>(
-    tokens: &'tokens [&'tokens str],
-) -> Option<(Object, &'tokens [&'tokens str])> {
-    let (&first, mut rest) = tokens.split_first()?;
-    match first {
-        "<<" => {
-            let mut entries = Vec::new();
-            loop {
-                let (&key, after) = rest.split_first()?;
-                if key == ">>" {
-                    return Some((Object::Dictionary(entries), after));
-                }
-                let (value, next) = parse_object(after)?;
-                entries.push((String::from(key.strip_prefix('/')?), value));
-                rest = next;
-            }
-        }
-        "[" => {
-            let mut items = Vec::new();
-            loop {
-                if let Some((&"]", after)) = rest.split_first() {
-                    return Some((Object::Array(items), after));
-                }
-                let (value, next) = parse_object(rest)?;
-                items.push(value);
-                rest = next;
-            }
-        }
-        _ => {
-            if let Some(name) = first.strip_prefix('/') {
-                return Some((Object::Name(String::from(name)), rest));
-            }
-            if let Some((&generation, tail)) = rest.split_first()
-                && let Some((&"R", after)) = tail.split_first()
-                && let (Some(number), Some(parsed)) = (integer(first), integer(generation))
-            {
-                let mut id = ObjectId::default();
-                id.number = number;
-                id.generation = parsed;
-                return Some((Object::Reference(id), after));
-            }
-            Some((Object::Other(String::from(first)), rest))
-        }
-    }
-}
-
-/// Opens `source` with `case`'s options, performs `family`, after `saved` or `part=` on the document saved with its
-/// save options; with `closed`, a save or split closes it first. Without rendering, a save that needs it must fail
-/// `CapabilityMissing` with the document unchanged, and gives `expected`.
-fn perform(
-    family: &str,
-    case: &Case,
-    source: Result<Source, PdfError>,
-    expected: &str,
-) -> Result<String, Failure> {
-    let found = source?;
-    let document = open(&found, case)?;
-    if case.seen.iter().any(|key| key.starts_with("set_")) {
-        document.set_info_dictionary(&case.info)?;
-    }
-    let saving = family == "save" || has(case, "saved") || has(case, "part");
-    if saving && !cfg!(feature = "rendering") && optimize::needs_rendering(&case.save) {
-        return optimize::without_rendering(&document, &case.save, expected);
-    }
-    if matches!(family, "save" | "split") {
-        shut(case, &document)?;
-    }
-    match family {
-        "save" if has(case, "read") => {
-            return match case.read.as_str() {
-                "size" => optimize::size(&document, &case.save, case.cancel, expected),
-                "layout" => optimize::layout(&twice(&document, &case.save, case.cancel)?),
-                "warnings" => {
-                    render::within_render(&document, &open(&found, case)?, case, expected)
-                }
-                other => Err(Failure::Case(format!("save cannot read {other}"))),
-            };
-        }
-        "save" => {
-            let sink = Sink::in_memory(&MemorySinkOptions::default())?;
-            let counted = case.cancel.map(After::onward);
-            let stop = counted.as_ref().map(|after| -> &dyn Progress { after });
-            let report = document.save(&sink, stop, &case.save)?;
-            return Ok(if report.broken_signatures.is_empty() {
-                String::from("ok")
-            } else {
-                report.broken_signatures.join(",")
-            });
-        }
-        "split" => {
-            let parts = document.split(&case.split)?;
-            let mut counts = Vec::new();
-            while let Some(part) = parts.next()? {
-                counts.push(part.page_count()?.to_string());
-            }
-            return Ok(if counts.is_empty() {
-                String::from("none")
-            } else {
-                counts.join(" ")
-            });
-        }
-        _ => {}
-    }
-    if has(case, "saved") {
-        let bytes = twice(&document, &case.save, case.cancel)?;
-        return inspect(family, case, &reopen(bytes, case)?);
-    }
-    if let Some(index) = case.part {
-        let part = picked(&document, case, index)?;
-        let mut options = case.save.clone();
-        // There it is the split's.
-        options.allow_loss = false;
-        let bytes = twice(&part, &options, case.cancel)?;
-        return inspect(family, case, &reopen(bytes, case)?);
-    }
-    inspect(family, case, &document)
-}
-
-/// Reads the page family `family`'s value of page `index=` of `document`, with `counted` after counting its pages; with
-/// `closed`, closes it right before the read call, after getting the page but for `page`.
-fn paged(family: &str, case: &Case, document: &Document) -> Result<String, Failure> {
-    if has(case, "counted") {
-        let _: u32 = document.page_count()?;
-    }
-    let mut options = PageOptions::default();
-    options.index = case.index;
-    if family == "page" {
-        shut(case, document)?;
-        return Ok(document.page(&options).map(|_page| String::from("ok"))?);
-    }
-    let page = document.page(&options)?;
-    shut(case, document)?;
-    match family {
-        "page_id" => {
-            let id = page.id()?;
-            Ok(format!("{} {}", id.number, id.generation))
-        }
-        "boundary" => {
-            let mut boundary = BoundaryOptions::default();
-            boundary.kind = case.kind;
-            Ok(rect(page.boundary(&boundary)?))
-        }
-        // `rotation`.
-        _ => Ok(page.rotation()?.to_string()),
-    }
-}
-
-/// Part `index` of `document` split as `case` says.
-fn picked(document: &Document, case: &Case, index: u32) -> Result<Document, Failure> {
-    let parts = document.split(&case.split)?;
-    let missing = || Failure::Case(format!("no part {index}"));
-    for _ in 0..index {
-        drop(parts.next()?.ok_or_else(missing)?);
-    }
-    parts.next()?.ok_or_else(missing)
-}
-
-/// Closes `document` when `case` gives `closed`.
-fn shut(case: &Case, document: &Document) -> Result<(), PdfError> {
-    if has(case, "closed") {
-        document.close(&CloseOptions::default())
-    } else {
-        Ok(())
-    }
-}
-
 /// Reads `family`'s value of `document`; with `closed`, closes it right before the read call.
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure if `case` is wrong for `family` or the runner cannot read the value.
 fn inspect(family: &str, case: &Case, document: &Document) -> Result<String, Failure> {
     if matches!(family, "page" | "page_id" | "boundary" | "rotation") {
         return paged(family, case, document);
@@ -1374,7 +1215,449 @@ fn inspect(family: &str, case: &Case, document: &Document) -> Result<String, Fai
     }
 }
 
+/// A case's integer, `[0-9]+` up to 2^53 - 1, which every runner's language holds exactly.
+///
+/// `None` for anything else or outside `T`, the type the core takes, so that no runner passes the core a value it
+/// cannot hold.
+pub(crate) fn integer<T>(text: &str) -> Option<T>
+where
+    T: TryFrom<u64>,
+{
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let value: u64 = text.parse().ok()?;
+    T::try_from(value)
+        .ok()
+        .filter(|_fits| value < 1_u64 << 53_u32)
+}
+
+/// The keys `family` takes, then those it needs; `None` for an unknown family.
+fn keys(family: &str) -> Option<(Vec<&'static str>, &'static [&'static str])> {
+    let (own, needs): (&[&str], &[&str]) = match family {
+        "open" => (&[], &[]),
+        "page_count" | "catalog" | "encryption" | "version" | "close" => (&["closed"], &[]),
+        "has_changes" => {
+            return Some((
+                [
+                    OPEN.as_slice(),
+                    &SET_INFO,
+                    &["closed", "saved", "part"],
+                    &SAVE,
+                    &SPLIT,
+                ]
+                .concat(),
+                &[],
+            ));
+        }
+        "object" => (&["closed", "id", "path"], &[]),
+        "stream_data" => (
+            &[
+                "closed",
+                "id",
+                "decode",
+                "filter",
+                "find",
+                "inflate",
+                "path",
+                "prefix",
+                "sfnt_checksums",
+                "sha256",
+                "unlzw",
+            ],
+            &[],
+        ),
+        "image" => (&["index", "name", "path", "read"], &["read"]),
+        "page" | "rotation" | "page_id" => (&["index", "closed", "counted"], &["index"]),
+        "boundary" => (&["index", "box", "closed", "counted"], &["index", "box"]),
+        "warnings" => (&["id", "closed", "details"], &[]),
+        "dropped_warnings" => (&["id", "closed"], &[]),
+        "info" => {
+            return Some((
+                [
+                    OPEN.as_slice(),
+                    &["key", "closed", "saved", "part"],
+                    &SET_INFO,
+                    &SAVE,
+                    &SPLIT,
+                ]
+                .concat(),
+                &["key"],
+            ));
+        }
+        "save" => {
+            return Some(([OPEN.as_slice(), &SAVE, &["closed", "read"]].concat(), &[]));
+        }
+        "split" => return Some(([OPEN.as_slice(), &SPLIT, &["closed"]].concat(), &[])),
+        "insert_blank_page" => return Some((vec!["page"], &[])),
+        "create" => return Some((vec!["page", "saved", "version"], &[])),
+        "draw_image" => {
+            return Some((
+                vec![
+                    "decoded_limit",
+                    "draws",
+                    "format",
+                    "frame",
+                    "height",
+                    "ignore_orientation",
+                    "index",
+                    "mask",
+                    "on",
+                    "opacity",
+                    "page_height",
+                    "page_width",
+                    "read",
+                    "strict",
+                    "width",
+                    "x",
+                    "y",
+                ],
+                &["read"],
+            ));
+        }
+        _ => return None,
+    };
+    Some((
+        [OPEN.as_slice(), own, &["saved", "part"], &SAVE, &SPLIT].concat(),
+        needs,
+    ))
+}
+
+/// Kid `index` of `document`'s root page tree node.
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure if the kid or an entry on the way is missing or an object cannot be parsed.
+fn kid(document: &Document, index: u32) -> Result<Object, Failure> {
+    let catalog = object_at(document, document.catalog()?)?;
+    let pages = resolve(document, entry(catalog, "Pages"))?;
+    let kid = match resolve(document, entry(pages, "Kids"))? {
+        Object::Array(items) => items
+            .into_iter()
+            .nth(usize::try_from(index).unwrap_or(usize::MAX)),
+        Object::Dictionary(_) | Object::Name(_) | Object::Other(_) | Object::Reference(_) => None,
+    };
+    resolve(document, kid)
+}
+
+/// The value `names` gives `text`.
+fn lookup<T>(names: &[(T, &str)], text: &str) -> Option<T>
+where
+    T: Copy,
+{
+    names.iter().find(|pair| pair.1 == text).map(|pair| pair.0)
+}
+
+/// The values `names` gives the comma-separated `text`; empty for empty text.
+fn lookups<T>(names: &[(T, &str)], text: &str) -> Option<Vec<T>>
+where
+    T: Copy,
+{
+    if text.is_empty() {
+        return Some(Vec::new());
+    }
+    text.split(',').map(|item| lookup(names, item)).collect()
+}
+
+/// The value `names` gives `value`, or `unknown`.
+fn name<T>(names: &[(T, &'static str)], value: T) -> &'static str
+where
+    T: Copy + PartialEq,
+{
+    names
+        .iter()
+        .find(|pair| pair.0 == value)
+        .map_or("unknown", |pair| pair.1)
+}
+
+/// Fails unless `result` is an error naming exactly `positions`.
+///
+/// # Errors
+///
+/// If `result` is `Ok` or names other positions.
+fn names(result: Result<(), String>, positions: &[&str]) -> Result<(), String> {
+    let error = result.err().ok_or("accepted")?;
+    let named: BTreeSet<&str> = error
+        .split(|character: char| !(character.is_alphanumeric() || "._-:".contains(character)))
+        .map(|token| token.trim_end_matches(':'))
+        .filter(|token| {
+            token.rsplit_once(':').is_some_and(|(file, line)| {
+                Path::new(file).extension() == Some(OsStr::new("tsv"))
+                    && !line.is_empty()
+                    && line.bytes().all(|byte| byte.is_ascii_digit())
+            })
+        })
+        .collect();
+    if named == positions.iter().copied().collect() {
+        Ok(())
+    } else {
+        Err(format!("named {named:?}, not {positions:?}, in: {error}"))
+    }
+}
+
+/// Each failing case is named by its suite file and line, comments counted.
+///
+/// # Errors
+///
+/// If the run's error does not name exactly the failing cases.
+#[test]
+fn names_every_failing_case() -> Result<(), String> {
+    names(
+        run(
+            &[
+                (
+                    "a.tsv",
+                    "# c\nheader_version\ttests/corpus/header/version-1.7.pdf\t1.7\nheader_version\ttests/corpus/header/version-2.9.pdf\t1.7\n",
+                ),
+                ("b.tsv", "open_bytes\ttests/corpus/header/empty.pdf\tok\n"),
+            ],
+            None,
+        ),
+        &["a.tsv:3", "b.tsv:1"],
+    )
+}
+
+/// The number `value` holds, as the shortest decimal that round-trips.
+///
+/// # Errors
+///
+/// A case failure if `value` is not a number.
+fn number(value: Option<Object>) -> Result<String, Failure> {
+    let token = text(value)?;
+    token
+        .parse::<f64>()
+        .map(|parsed| parsed.to_string())
+        .map_err(|_err| Failure::Case(format!("not a number: {token}")))
+}
+
+/// Options for reading `case`'s object.
+fn object(case: &Case) -> ObjectOptions {
+    let mut options = ObjectOptions::default();
+    options.id = case.id;
+    options
+}
+
+/// The object `id`, parsed.
+///
+/// # Errors
+///
+/// The failure of [`Document::object`], or a case failure if its syntax cannot be parsed.
+fn object_at(document: &Document, id: ObjectId) -> Result<Object, Failure> {
+    let mut options = ObjectOptions::default();
+    options.id = id;
+    let syntax = document.object(&options)?;
+    let words = tokens(&syntax);
+    let refs: Vec<&str> = words.iter().map(String::as_str).collect();
+    parse_object(&refs)
+        .map(|pair| pair.0)
+        .ok_or_else(|| Failure::Case(format!("cannot parse {syntax}")))
+}
+
+/// Opens `source` with `case`'s options.
+///
+/// # Errors
+///
+/// [`ErrorCode::InvalidArgument`] for a limit of 0 or a `depth_limit` over 1,024; else as [`Document::open`]: [`ErrorCode::InvalidHeader`], [`ErrorCode::InvalidPassword`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::Unsupported`].
+fn open(source: &Source, case: &Case) -> Result<Document, PdfError> {
+    let policy = case.policy.as_ref().map(ResourcePolicy::new).transpose()?;
+    let mut options = OpenOptions::default();
+    options.password.clone_from(&case.password);
+    options.strict = case.strict;
+    Document::open(source, policy.as_ref(), &options)
+}
+
+/// Reads the page family `family`'s value of page `index=` of `document`, with `counted` after counting its pages; with
+/// `closed`, closes it right before the read call, after getting the page but for `page`.
+///
+/// # Errors
+///
+/// The failure of the first call that fails.
+fn paged(family: &str, case: &Case, document: &Document) -> Result<String, Failure> {
+    if has(case, "counted") {
+        let _: u32 = document.page_count()?;
+    }
+    let mut options = PageOptions::default();
+    options.index = case.index;
+    if family == "page" {
+        shut(case, document)?;
+        return Ok(document.page(&options).map(|_page| String::from("ok"))?);
+    }
+    let page = document.page(&options)?;
+    shut(case, document)?;
+    match family {
+        "page_id" => {
+            let id = page.id()?;
+            Ok(format!("{} {}", id.number, id.generation))
+        }
+        "boundary" => {
+            let mut boundary = BoundaryOptions::default();
+            boundary.kind = case.kind;
+            Ok(rect(page.boundary(&boundary)?))
+        }
+        // `rotation`.
+        _ => Ok(page.rotation()?.to_string()),
+    }
+}
+
+/// The name the last `Do` in `page`'s content paints, and the CTM in effect at each `Do` relative to default user space,
+/// `;`-separated.
+///
+/// The CTM is the product of every `cm` in effect (ISO 32000-2:2020, 8.3.4, 8.4.4), each number rounded to 4 fraction
+/// digits.
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure for a bad `cm` or `Do`, or no `Do`.
+fn painted(document: &Document, page: Object) -> Result<(String, String), Failure> {
+    let streams = match entry(page, "Contents") {
+        Some(Object::Reference(id)) => vec![id],
+        Some(Object::Array(items)) => items
+            .into_iter()
+            .filter_map(|item| match item {
+                Object::Reference(id) => Some(id),
+                Object::Array(_) | Object::Dictionary(_) | Object::Name(_) | Object::Other(_) => {
+                    None
+                }
+            })
+            .collect(),
+        Some(Object::Dictionary(_) | Object::Name(_) | Object::Other(_)) | None => Vec::new(),
+    };
+    let mut content = Vec::new();
+    for id in streams {
+        content.extend(stream_bytes(document, id, true)?);
+        content.push(b'\n');
+    }
+    let text = String::from_utf8_lossy(&content);
+    let mut states: Vec<[f64; 6]> = Vec::new();
+    let mut current = [1.0_f64, 0.0_f64, 0.0_f64, 1.0_f64, 0.0_f64, 0.0_f64];
+    let mut operands: Vec<String> = Vec::new();
+    let mut last = None;
+    let mut ctms = Vec::new();
+    for token in tokens(&text) {
+        match token.as_str() {
+            "q" => states.push(current),
+            "Q" => current = states.pop().unwrap_or(current),
+            "cm" => {
+                let values: Vec<f64> = operands
+                    .iter()
+                    .rev()
+                    .take(6)
+                    .rev()
+                    .filter_map(|operand| operand.parse().ok())
+                    .collect();
+                let [ma, mb, mc, md, me, mf] = *values.as_slice() else {
+                    return Err(Failure::Case(String::from("cm takes 6 numbers")));
+                };
+                let [ca, cb, cc, cd, ce, cf] = current;
+                current = [
+                    ma.mul_add(ca, mb.mul_add(cc, 0.0)),
+                    ma.mul_add(cb, mb.mul_add(cd, 0.0)),
+                    mc.mul_add(ca, md.mul_add(cc, 0.0)),
+                    mc.mul_add(cb, md.mul_add(cd, 0.0)),
+                    me.mul_add(ca, mf.mul_add(cc, ce)),
+                    me.mul_add(cb, mf.mul_add(cd, cf)),
+                ];
+            }
+            "Do" => {
+                let label = operands
+                    .last()
+                    .and_then(|operand| operand.strip_prefix('/'));
+                last =
+                    Some(String::from(label.ok_or_else(|| {
+                        Failure::Case(String::from("Do takes a name"))
+                    })?));
+                ctms.push(current.map(round).join(" "));
+            }
+            _ => {}
+        }
+        let first = token.chars().next().unwrap_or(' ');
+        if first.is_ascii_alphabetic() || first == '\'' || first == '"' {
+            operands.clear();
+        } else {
+            operands.push(token);
+        }
+    }
+    let label = last.ok_or_else(|| Failure::Case(String::from("no Do in the page's content")))?;
+    Ok((label, ctms.join(";")))
+}
+
+/// Parses `args`, accepting only the keys in `takes`, each once but `page=`.
+///
+/// # Errors
+///
+/// For a key not in `takes`, a flag with a value or another key without one, a repeated key or a bad value.
+fn parse(operation: &str, takes: &[&str], args: &[&str]) -> Result<Case, String> {
+    let mut case = Case::default();
+    for &arg in args {
+        let (key, value) = arg.split_once('=').unwrap_or((arg, ""));
+        let bad = || format!("{operation}: bad argument '{arg}'");
+        // `cancel=N` is `cancel` letting N progress calls through.
+        let counted =
+            key == "cancel" && !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit());
+        if !takes.contains(&key)
+            || FLAGS.contains(&key) == arg.contains('=') && !counted
+            || key != "page" && case.seen.iter().any(|seen| seen == key)
+        {
+            return Err(bad());
+        }
+        case.seen.push(String::from(key));
+        set(&mut case, key, value).ok_or_else(bad)?;
+    }
+    Ok(case)
+}
+
+/// The first object of `tokens` and the tokens after it.
+fn parse_object<'tokens>(
+    tokens: &'tokens [&'tokens str],
+) -> Option<(Object, &'tokens [&'tokens str])> {
+    let (&first, mut rest) = tokens.split_first()?;
+    match first {
+        "<<" => {
+            let mut entries = Vec::new();
+            loop {
+                let (&key, after) = rest.split_first()?;
+                if key == ">>" {
+                    return Some((Object::Dictionary(entries), after));
+                }
+                let (value, next) = parse_object(after)?;
+                entries.push((String::from(key.strip_prefix('/')?), value));
+                rest = next;
+            }
+        }
+        "[" => {
+            let mut items = Vec::new();
+            loop {
+                if let Some((&"]", after)) = rest.split_first() {
+                    return Some((Object::Array(items), after));
+                }
+                let (value, next) = parse_object(rest)?;
+                items.push(value);
+                rest = next;
+            }
+        }
+        _ => {
+            if let Some(name) = first.strip_prefix('/') {
+                return Some((Object::Name(String::from(name)), rest));
+            }
+            if let Some((&generation, tail)) = rest.split_first()
+                && let Some((&"R", after)) = tail.split_first()
+                && let (Some(number), Some(parsed)) = (integer(first), integer(generation))
+            {
+                let mut id = ObjectId::default();
+                id.number = number;
+                id.generation = parsed;
+                return Some((Object::Reference(id), after));
+            }
+            Some((Object::Other(String::from(first)), rest))
+        }
+    }
+}
+
 /// The one argument, a path from the repository root, resolved.
+///
+/// # Errors
+///
+/// Unless there is one argument.
 fn path(operation: &str, args: &[&str]) -> Result<String, String> {
     let [relative] = *args else {
         return Err(format!("{operation} takes 1 argument, got {}", args.len()));
@@ -1382,7 +1665,134 @@ fn path(operation: &str, args: &[&str]) -> Result<String, String> {
     Ok(format!("{ROOT}/{relative}"))
 }
 
+/// Opens `source` with `case`'s options, performs `family`, after `saved` or `part=` on the document saved with its
+/// save options; with `closed`, a save or split closes it first.
+///
+/// Without rendering, a save that needs it must fail `CapabilityMissing` with the document unchanged, and gives
+/// `expected`.
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure if `case` is wrong for `family` or a check of the runner fails.
+fn perform(
+    family: &str,
+    case: &Case,
+    source: Result<Source, PdfError>,
+    expected: &str,
+) -> Result<String, Failure> {
+    let found = source?;
+    let document = open(&found, case)?;
+    if case.seen.iter().any(|key| key.starts_with("set_")) {
+        document.set_info_dictionary(&case.info)?;
+    }
+    let saving = family == "save" || has(case, "saved") || has(case, "part");
+    if saving && !cfg!(feature = "rendering") && optimize::needs_rendering(&case.save) {
+        return optimize::without_rendering(&document, &case.save, expected);
+    }
+    if matches!(family, "save" | "split") {
+        shut(case, &document)?;
+    }
+    match family {
+        "save" if has(case, "read") => {
+            return match case.read.as_str() {
+                "size" => optimize::size(&document, &case.save, case.cancel, expected),
+                "layout" => optimize::layout(&twice(&document, &case.save, case.cancel)?),
+                "warnings" => {
+                    render::within_render(&document, &open(&found, case)?, case, expected)
+                }
+                other => Err(Failure::Case(format!("save cannot read {other}"))),
+            };
+        }
+        "save" => {
+            let sink = Sink::in_memory(&MemorySinkOptions::default())?;
+            let counted = case.cancel.map(After::onward);
+            let stop = counted.as_ref().map(|after| -> &dyn Progress { after });
+            let report = document.save(&sink, stop, &case.save)?;
+            return Ok(if report.broken_signatures.is_empty() {
+                String::from("ok")
+            } else {
+                report.broken_signatures.join(",")
+            });
+        }
+        "split" => {
+            let parts = document.split(&case.split)?;
+            let mut counts = Vec::new();
+            while let Some(part) = parts.next()? {
+                counts.push(part.page_count()?.to_string());
+            }
+            return Ok(if counts.is_empty() {
+                String::from("none")
+            } else {
+                counts.join(" ")
+            });
+        }
+        _ => {}
+    }
+    if has(case, "saved") {
+        let bytes = twice(&document, &case.save, case.cancel)?;
+        return inspect(family, case, &reopen(bytes, case)?);
+    }
+    if let Some(index) = case.part {
+        let part = picked(&document, case, index)?;
+        let mut options = case.save.clone();
+        // There it is the split's.
+        options.allow_loss = false;
+        let bytes = twice(&part, &options, case.cancel)?;
+        return inspect(family, case, &reopen(bytes, case)?);
+    }
+    inspect(family, case, &document)
+}
+
+/// Part `index` of `document` split as `case` says.
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure if there is no part `index`.
+fn picked(document: &Document, case: &Case, index: u32) -> Result<Document, Failure> {
+    let parts = document.split(&case.split)?;
+    let missing = || Failure::Case(format!("no part {index}"));
+    for _ in 0..index {
+        drop(parts.next()?.ok_or_else(missing)?);
+    }
+    parts.next()?.ok_or_else(missing)
+}
+
+/// The object `path`, `/`-separated keys and array indices, reaches from the catalog through
+/// the references on the way.
+///
+/// Its last step must be a reference, followed through references to references (7.3.10) eight at most.
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure if a step is missing or the path does not end at a reference.
+fn reached(document: &Document, path: &str) -> Result<ObjectId, Failure> {
+    let missing = |step: &str| Failure::Case(format!("path {path}: no {step}"));
+    let mut value = Object::Reference(document.catalog()?);
+    for step in path.split('/') {
+        value = match resolve(document, Some(value))? {
+            Object::Array(items) => integer::<usize>(step).and_then(|at| items.into_iter().nth(at)),
+            dictionary @ Object::Dictionary(_) => entry(dictionary, step),
+            Object::Name(_) | Object::Other(_) | Object::Reference(_) => None,
+        }
+        .ok_or_else(|| missing(step))?;
+    }
+    let Object::Reference(mut id) = value else {
+        return Err(missing("reference at its end"));
+    };
+    for _hop in 0_u8..8_u8 {
+        let Object::Reference(next) = object_at(document, id)? else {
+            break;
+        };
+        id = next;
+    }
+    Ok(id)
+}
+
 /// The bytes of the file the one argument names.
+///
+/// # Errors
+///
+/// Unless there is one argument, naming a file that can be read.
 fn read(operation: &str, args: &[&str]) -> Result<Vec<u8>, String> {
     let file = path(operation, args)?;
     fs::read(&file).map_err(|err| format!("{file}: {err}"))
@@ -1393,7 +1803,74 @@ fn rect(rect: Rect) -> String {
     format!("{} {} {} {}", rect.x, rect.y, rect.width, rect.height)
 }
 
+/// A successful redaction case whose mark misses a `SECRET` word fails (ISO 32000-2:2020, 12.5.6.23).
+///
+/// # Errors
+///
+/// Unless the case fails and is the only one named.
+#[cfg(feature = "rendering")]
+#[test]
+fn redaction_leaving_secret_outside_marks_fails() -> Result<(), String> {
+    let case = "redact_bytes\ttests/corpus/redact/text-embedded.pdf\tmarks=0@10,10,20,20";
+    names(
+        run(
+            &[(
+                "s.tsv",
+                &format!("{case}\tread=text\tbytes=53454352455442\tpresent\n"),
+            )],
+            None,
+        ),
+        &["s.tsv:1"],
+    )
+}
+
+/// Succeeds only when `suite` fails.
+///
+/// # Errors
+///
+/// When `suite` passes.
+fn rejects(suite: &str) -> Result<(), String> {
+    match run(&[("s.tsv", suite)], None) {
+        Ok(()) => Err(format!("accepted {suite}")),
+        Err(_) => Ok(()),
+    }
+}
+
+/// Bytes and file expectations for one corpus file must agree; both lines are named.
+///
+/// # Errors
+///
+/// Unless the run fails naming exactly the four lines.
+#[test]
+fn rejects_expectations_that_differ_by_source() -> Result<(), String> {
+    names(
+        run(
+            &[
+                (
+                    "open.tsv",
+                    "open_bytes\ttests/corpus/header/version-1.7.pdf\tok\nopen_file\ttests/corpus/header/version-1.7.pdf\tInvalidHeader\n",
+                ),
+                (
+                    "page_count.tsv",
+                    "page_count_bytes\ttests/corpus/page-count/one-page.pdf\t1\npage_count_file\ttests/corpus/page-count/one-page.pdf\t2\n",
+                ),
+            ],
+            None,
+        ),
+        &[
+            "open.tsv:1",
+            "open.tsv:2",
+            "page_count.tsv:1",
+            "page_count.tsv:2",
+        ],
+    )
+}
+
 /// Opens `bytes` with `case`'s options.
+///
+/// # Errors
+///
+/// [`ErrorCode::InvalidArgument`] for a limit of 0 or a `depth_limit` over 1,024; else as [`Document::open`]: [`ErrorCode::InvalidHeader`], [`ErrorCode::InvalidPassword`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::Unsupported`].
 fn reopen(bytes: Vec<u8>, case: &Case) -> Result<Document, PdfError> {
     let mut options = BytesSourceOptions::default();
     options.bytes = Arc::new(bytes);
@@ -1401,6 +1878,10 @@ fn reopen(bytes: Vec<u8>, case: &Case) -> Result<Document, PdfError> {
 }
 
 /// The object `value` is, read when it is a reference.
+///
+/// # Errors
+///
+/// The failure of [`Document::object`] for a reference, or a case failure if `value` is missing or the object cannot be parsed.
 fn resolve(document: &Document, value: Option<Object>) -> Result<Object, Failure> {
     match value {
         Some(Object::Reference(id)) => object_at(document, id),
@@ -1422,7 +1903,84 @@ fn round(value: f64) -> String {
     }
 }
 
+/// Runs every case, or only the one at `only` (`file:line`), printing each position first;
+/// fails naming each bad case and each disagreeing pair by `file:line`.
+///
+/// # Errors
+///
+/// When no case is chosen, a case fails or panics, or two cases disagree.
+fn run(suites: &[(&str, &str)], only: Option<&str>) -> Result<(), String> {
+    let chosen: Vec<(String, &str)> = cases(suites)
+        .into_iter()
+        .filter(|pair| only.is_none_or(|case| case == pair.0))
+        .collect();
+    if chosen.is_empty() {
+        return Err(only.map_or_else(
+            || String::from("no cases"),
+            |case| format!("no case matches {case}"),
+        ));
+    }
+    let mut failures = disagreements(&chosen);
+    // Cases in turn across workers, a render file's taking most of the suite's time.
+    let cores = thread::available_parallelism().map_or(1, NonZero::get);
+    let workers = cores.min(chosen.len());
+    let mut found: Vec<(usize, String)> = thread::scope(|scope| {
+        // All spawned before any is joined.
+        let mut handles = Vec::new();
+        for worker in 0..workers {
+            let mine = chosen.iter().enumerate().skip(worker).step_by(workers);
+            handles.push(scope.spawn(move || {
+                mine.filter_map(|(at, pair)| {
+                    slot(cores, &pair.0, || attempt(pair))
+                        .unwrap_or_else(|_panic| Err(format!("{}: panicked", pair.0)))
+                        .err()
+                        .map(|why| (at, why))
+                })
+                .collect::<Vec<(usize, String)>>()
+            }));
+        }
+        handles
+            .into_iter()
+            .flat_map(|handle| {
+                handle
+                    .join()
+                    .unwrap_or_else(|_panic| vec![(usize::MAX, String::from("a worker panicked"))])
+            })
+            .collect()
+    });
+    found.sort_unstable();
+    failures.extend(found.into_iter().map(|pair| pair.1));
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n"))
+    }
+}
+
+/// Runs the suite file of the test `own`: every case, or the one the filter names; nothing when it names another file.
+///
+/// # Errors
+///
+/// If the suite file cannot be read, has no case to run, or a case fails or disagrees with another.
+fn run_file(own: &str) -> Result<(), String> {
+    let name = suite_name(own);
+    let only = case_filter();
+    if only
+        .as_deref()
+        .is_some_and(|case| case.rsplit_once(':').is_none_or(|pair| pair.0 != name))
+    {
+        return Ok(());
+    }
+    let file = format!("{ROOT}/tests/conformance/{name}");
+    let text = fs::read_to_string(&file).map_err(|err| format!("{file}: {err}"))?;
+    run(&[(name.as_str(), &text)], only.as_deref())
+}
+
 /// Saves `document` to memory with `options`, letting `cancel` progress calls through when given.
+///
+/// # Errors
+///
+/// As [`Document::save`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`] when the progress callback stops it, [`ErrorCode::CapabilityMissing`], [`ErrorCode::DocumentClosed`], [`ErrorCode::IncrementalRefused`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::NotImplemented`], [`ErrorCode::SignaturesWouldBreak`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
 fn save_bytes(
     document: &Document,
     options: &SaveOptions,
@@ -1435,33 +1993,28 @@ fn save_bytes(
     sink.take_bytes()
 }
 
-/// A case's integer, `[0-9]+` up to 2^53 - 1, which every runner's language holds exactly; `None` for anything else or
-/// outside `T`, the type the core takes, so that no runner passes the core a value it cannot hold.
-pub(crate) fn integer<T>(text: &str) -> Option<T>
-where
-    T: TryFrom<u64>,
-{
-    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    let value: u64 = text.parse().ok()?;
-    T::try_from(value)
-        .ok()
-        .filter(|_fits| value < 1_u64 << 53_u32)
+/// A saved render case expecting an error code fails when the save succeeds, as the same case expecting `same` shows;
+/// without rendering every render case passes on `CapabilityMissing`.
+///
+/// # Errors
+///
+/// If the case expecting `same` fails or the one expecting a code passes.
+#[cfg(feature = "rendering")]
+#[test]
+fn saved_render_expecting_a_code_fails() -> Result<(), String> {
+    run(&[("s.tsv", &format!("{SAVED_RENDER}\tsame\n"))], None)?;
+    rejects(&format!("{SAVED_RENDER}\tLimitExceeded\n"))
 }
 
-/// A case's real, `-?([0-9]+(\.[0-9]*)?|\.[0-9]+)`; `None` for anything else.
-pub(crate) fn decimal(text: &str) -> Option<f64> {
-    let unsigned = text.strip_prefix('-').unwrap_or(text);
-    let (whole, fraction) = unsigned
-        .split_once('.')
-        .map_or((unsigned, None), |(head, tail)| (head, Some(tail)));
-    let digits = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
-    let some = !whole.is_empty() || fraction.is_some_and(|tail| !tail.is_empty());
-    if !some || !digits(whole) || !fraction.is_none_or(digits) {
-        return None;
-    }
-    text.parse().ok()
+/// A saved render case with a malformed expected value fails, as the same case expecting `same` shows.
+///
+/// # Errors
+///
+/// If the case expecting `same` fails or the one with a bad value passes.
+#[test]
+fn saved_render_with_a_bad_expected_value_fails() -> Result<(), String> {
+    run(&[("s.tsv", &format!("{SAVED_RENDER}\tsame\n"))], None)?;
+    rejects(&format!("{SAVED_RENDER}\tsmae\n"))
 }
 
 /// Sets `key`'s `value` in `case`; `None` when the value is bad.
@@ -1688,7 +2241,47 @@ fn sheet(value: &str) -> Option<InsertBlankPageOptions> {
     Some(options)
 }
 
+/// Closes `document` when `case` gives `closed`.
+///
+/// # Errors
+///
+/// None.
+fn shut(case: &Case, document: &Document) -> Result<(), PdfError> {
+    if has(case, "closed") {
+        document.close(&CloseOptions::default())
+    } else {
+        Ok(())
+    }
+}
+
+/// Runs `work`, the case at `position`, once fewer than `limit` cases run across the suite files' tests, which libtest
+/// runs in parallel; its panic as an error.
+///
+/// # Errors
+///
+/// The panic of `work`, if it panics.
+fn slot<T>(limit: usize, position: &str, work: impl FnOnce() -> T) -> thread::Result<T> {
+    let mut running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
+    while running.len() >= limit {
+        running = FREED.wait(running).unwrap_or_else(PoisonError::into_inner);
+    }
+    running.push(String::from(position));
+    drop(running);
+    let done = panic::catch_unwind(AssertUnwindSafe(work));
+    let mut left = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(at) = left.iter().position(|held| held == position) {
+        drop(left.swap_remove(at));
+    }
+    drop(left);
+    FREED.notify_one();
+    done
+}
+
 /// A source over the file at `relative`: its path when `file`, else its bytes.
+///
+/// # Errors
+///
+/// When the bytes cannot be read; the inner result is [`ErrorCode::Io`] when the file cannot be opened.
 fn source(relative: &str, file: bool) -> Result<Result<Source, PdfError>, String> {
     let file_path = format!("{ROOT}/{relative}");
     Ok(if file {
@@ -1704,6 +2297,10 @@ fn source(relative: &str, file: bool) -> Result<Result<Source, PdfError>, String
 }
 
 /// The data of the stream `id`, decoded when `decode`.
+///
+/// # Errors
+///
+/// As [`Document::stream_data`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`] when the object is missing or not a stream, [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
 fn stream_bytes(document: &Document, id: ObjectId, decode: bool) -> Result<Vec<u8>, PdfError> {
     let sink = Sink::in_memory(&MemorySinkOptions::default())?;
     let mut options = StreamDataOptions::default();
@@ -1714,15 +2311,25 @@ fn stream_bytes(document: &Document, id: ObjectId, decode: bool) -> Result<Vec<u
 }
 
 /// The data of `case`'s stream, decoded when `decode`, through an in-memory sink.
+///
+/// # Errors
+///
+/// As [`Document::stream_data`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`] when the object is missing or not a stream, [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
 fn stream_data(document: &Document, case: &Case, decode: bool) -> Result<Vec<u8>, PdfError> {
     stream_bytes(document, case.id, decode)
 }
 
-/// What `stream_data` gives of the stream `id=` or `path=` reaches: its `Filter` names with `filter`; else its stored
-/// data, decoded by the library with `decode`, inflated by the runner with `inflate` (RFC 1950, RFC 1951) or
-/// LZW-decoded by it with `unlzw` (ISO 32000-2:2020, 7.4.4.2), as hex, with `sha256` its SHA-256 as hex, with
-/// `sfnt_checksums` whether its checksums balance, or with `find=` `present` or `absent` as it holds those bytes or
-/// not, with `prefix=` as it begins with them; with `closed`, closing the document after reaching the stream.
+/// What `stream_data` gives of the stream `id=` or `path=` reaches.
+///
+/// Its `Filter` names with `filter`; else its stored data, decoded by the library with `decode`, inflated by the runner
+/// with `inflate` (RFC 1950, RFC 1951) or LZW-decoded by it with `unlzw` (ISO 32000-2:2020, 7.4.4.2), as hex, with
+/// `sha256` its SHA-256 as hex, with `sfnt_checksums` whether its checksums balance, or with `find=` `present` or
+/// `absent` as it holds those bytes or not, with `prefix=` as it begins with them; with `closed`, closing the document
+/// after reaching the stream.
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure for keys that do not go together or data the runner cannot decode.
 fn streamed(document: &Document, case: &Case) -> Result<String, Failure> {
     let id = match (has(case, "id"), has(case, "path")) {
         (true, false) => case.id,
@@ -1809,6 +2416,10 @@ fn streamed(document: &Document, case: &Case) -> Result<String, Failure> {
 }
 
 /// The bytes of a string token: hexadecimal or literal (ISO 32000-2:2020, 7.3.4).
+///
+/// # Errors
+///
+/// A case failure if `token` is not a string.
 fn string_bytes(token: &str) -> Result<Vec<u8>, Failure> {
     let bad = || Failure::Case(format!("not a string: {token}"));
     if let Some(inner) = token
@@ -1883,7 +2494,53 @@ fn string_bytes(token: &str) -> Result<Vec<u8>, Failure> {
     Ok(bytes)
 }
 
+/// The suite file the test `test` runs: `boundary.tsv` for `boundary_tsv`.
+fn suite_name(test: &str) -> String {
+    format!("{}.tsv", test.strip_suffix("_tsv").unwrap_or(test))
+}
+
+/// A suite with only a comment fails.
+///
+/// # Errors
+///
+/// If the suite passes.
+#[test]
+fn suite_without_cases_fails() -> Result<(), String> {
+    rejects("# operation\targuments\texpected\n")
+}
+
+/// Every suite file's name and text, by name.
+///
+/// # Errors
+///
+/// When the directory or a suite file cannot be read, or a name is not UTF-8.
+fn suites() -> Result<Vec<(String, String)>, String> {
+    let dir = format!("{ROOT}/tests/conformance");
+    let mut paths = Vec::new();
+    for entry in fs::read_dir(&dir).map_err(|err| format!("{dir}: {err}"))? {
+        let path = entry.map_err(|err| format!("{dir}: {err}"))?.path();
+        if path.extension() == Some(OsStr::new("tsv")) {
+            paths.push(path);
+        }
+    }
+    paths.sort();
+    let mut suites = Vec::new();
+    for path in &paths {
+        let text = fs::read_to_string(path).map_err(|err| format!("{}: {err}", path.display()))?;
+        let name = path
+            .file_name()
+            .and_then(OsStr::to_str)
+            .ok_or_else(|| format!("{}: no file name", path.display()))?;
+        suites.push((String::from(name), text));
+    }
+    Ok(suites)
+}
+
 /// The token `value` is, when it is a name or another token.
+///
+/// # Errors
+///
+/// A case failure if `value` is missing or neither a name nor another token.
 fn text(value: Option<Object>) -> Result<String, Failure> {
     match value {
         Some(Object::Name(token) | Object::Other(token)) => Ok(token),
@@ -1961,6 +2618,10 @@ fn tokens(syntax: &str) -> Vec<String> {
 }
 
 /// Saves `document` twice to memory; the bytes, or a failure unless both saves give the same.
+///
+/// # Errors
+///
+/// The failure of the first save that fails, or a case failure if the two differ.
 fn twice(
     document: &Document,
     options: &SaveOptions,
@@ -1981,440 +2642,32 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
     string_bytes(&format!("<{text}>")).ok()
 }
 
-/// The warnings, with `details` each one's known object, offset and page, or their dropped count, after counting the
-/// pages and, with `id=`, reading that object and any stored stream data; with `closed`, closing then.
-fn warnings(family: &str, case: &Case, document: &Document) -> Result<String, Failure> {
-    let _: u32 = document.page_count()?;
-    if has(case, "id") {
-        drop(document.object(&object(case))?);
-        match stream_data(document, case, false) {
-            Err(error) if error.code() == ErrorCode::InvalidArgument => {}
-            read => drop(read?),
-        }
-    }
-    shut(case, document)?;
-    if family == "dropped_warnings" {
-        return Ok(document.dropped_warnings()?.to_string());
-    }
-    let found = document.warnings()?;
-    let mut clauses = Vec::new();
-    while let Some(deviation) = found.next()? {
-        let mut clause = deviation.clause;
-        if has(case, "details") {
-            let known = [
-                ("object", deviation.object_number.map(u64::from)),
-                ("offset", deviation.offset),
-                ("page", deviation.page.map(u64::from)),
-            ];
-            for (label, value) in known {
-                if let Some(number) = value {
-                    write!(clause, " {label}={number}")
-                        .map_err(|err| Failure::Case(err.to_string()))?;
-                }
-            }
-        }
-        clauses.push(clause);
-    }
-    Ok(if clauses.is_empty() {
-        String::from("none")
-    } else {
-        clauses.join(";")
-    })
-}
-
-/// Fails unless `operation` on `args` gives `expected`.
-fn check(operation: &str, args: &[&str], expected: &str) -> Result<(), String> {
-    let actual = call(operation, args, expected)?;
-    if actual == expected {
-        Ok(())
-    } else {
-        Err(format!(
-            "{operation}: expected '{expected}', got '{actual}'"
-        ))
-    }
-}
-
-/// Each case line of `suites` without its CR, with its `file:line`, comments counted but skipped.
-fn cases<'text>(suites: &[(&str, &'text str)]) -> Vec<(String, &'text str)> {
-    let mut found = Vec::new();
-    for &(name, text) in suites {
-        for (raw, number) in text.split_terminator('\n').zip(1_u32..) {
-            let line = raw.strip_suffix('\r').unwrap_or(raw);
-            if !line.starts_with('#') {
-                found.push((format!("{name}:{number}"), line));
-            }
-        }
-    }
-    found
-}
-
-/// Each of `cases` whose expected value differs from an earlier one's of the same family and arguments, by
-/// `file:line`, read as bytes or from a file.
-fn disagreements(cases: &[(String, &str)]) -> Vec<String> {
-    let mut failures = Vec::new();
-    let mut first: HashMap<String, (&str, &str)> = HashMap::new();
-    for &(ref position, line) in cases {
-        let mut fields = line.split('\t');
-        let (Some(operation), Some(expected)) = (fields.next(), fields.next_back()) else {
-            continue;
-        };
-        let args: Vec<&str> = fields.collect();
-        let family = operation
-            .strip_suffix("_bytes")
-            .or_else(|| operation.strip_suffix("_file"))
-            .unwrap_or(operation);
-        let earlier = first
-            .entry(format!("{family}\t{}", args.join("\t")))
-            .or_insert((position, expected));
-        if earlier.1 != expected {
-            failures.push(format!(
-                "{position}: expects '{expected}', {} expects '{}'",
-                earlier.0, earlier.1
-            ));
-        }
-    }
-    failures
-}
-
-/// Runs the case `line` at `position`, printing its position first; fails naming it.
-fn attempt(&(ref position, line): &(String, &str)) -> Result<(), String> {
-    writeln!(io::stderr(), "{position}").map_err(|err| format!("{position}: {err}"))?;
-    let mut fields = line.split('\t');
-    let (Some(operation), Some(expected)) = (fields.next(), fields.next_back()) else {
-        return Err(format!("{position}: malformed line '{line}'"));
-    };
-    let args: Vec<&str> = fields.collect();
-    check(operation, &args, expected).map_err(|error| format!("{position}: {error}"))
-}
-
-/// Runs `work`, the case at `position`, once fewer than `limit` cases run across the suite files' tests, which libtest
-/// runs in parallel; its panic as an error.
-fn slot<T>(limit: usize, position: &str, work: impl FnOnce() -> T) -> thread::Result<T> {
-    let mut running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
-    while running.len() >= limit {
-        running = FREED.wait(running).unwrap_or_else(PoisonError::into_inner);
-    }
-    running.push(String::from(position));
-    drop(running);
-    let done = panic::catch_unwind(AssertUnwindSafe(work));
-    let mut left = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(at) = left.iter().position(|held| held == position) {
-        drop(left.swap_remove(at));
-    }
-    drop(left);
-    FREED.notify_one();
-    done
-}
-
-/// Runs every case, or only the one at `only` (`file:line`), printing each position first;
-/// fails naming each bad case and each disagreeing pair by `file:line`.
-fn run(suites: &[(&str, &str)], only: Option<&str>) -> Result<(), String> {
-    let chosen: Vec<(String, &str)> = cases(suites)
-        .into_iter()
-        .filter(|pair| only.is_none_or(|case| case == pair.0))
-        .collect();
-    if chosen.is_empty() {
-        return Err(only.map_or_else(
-            || String::from("no cases"),
-            |case| format!("no case matches {case}"),
-        ));
-    }
-    let mut failures = disagreements(&chosen);
-    // Cases in turn across workers, a render file's taking most of the suite's time.
-    let cores = thread::available_parallelism().map_or(1, NonZero::get);
-    let workers = cores.min(chosen.len());
-    let mut found: Vec<(usize, String)> = thread::scope(|scope| {
-        // All spawned before any is joined.
-        let mut handles = Vec::new();
-        for worker in 0..workers {
-            let mine = chosen.iter().enumerate().skip(worker).step_by(workers);
-            handles.push(scope.spawn(move || {
-                mine.filter_map(|(at, pair)| {
-                    slot(cores, &pair.0, || attempt(pair))
-                        .unwrap_or_else(|_panic| Err(format!("{}: panicked", pair.0)))
-                        .err()
-                        .map(|why| (at, why))
-                })
-                .collect::<Vec<(usize, String)>>()
-            }));
-        }
-        handles
-            .into_iter()
-            .flat_map(|handle| {
-                handle
-                    .join()
-                    .unwrap_or_else(|_panic| vec![(usize::MAX, String::from("a worker panicked"))])
-            })
-            .collect()
-    });
-    found.sort_unstable();
-    failures.extend(found.into_iter().map(|pair| pair.1));
-    if failures.is_empty() {
-        Ok(())
-    } else {
-        Err(failures.join("\n"))
-    }
-}
-
-/// Succeeds only when `suite` fails.
-fn rejects(suite: &str) -> Result<(), String> {
-    match run(&[("s.tsv", suite)], None) {
-        Ok(()) => Err(format!("accepted {suite}")),
-        Err(_) => Ok(()),
-    }
-}
-
-/// Fails unless `result` is an error naming exactly `positions`.
-fn names(result: Result<(), String>, positions: &[&str]) -> Result<(), String> {
-    let error = result.err().ok_or("accepted")?;
-    let named: BTreeSet<&str> = error
-        .split(|character: char| !(character.is_alphanumeric() || "._-:".contains(character)))
-        .map(|token| token.trim_end_matches(':'))
-        .filter(|token| {
-            token.rsplit_once(':').is_some_and(|(file, line)| {
-                Path::new(file).extension() == Some(OsStr::new("tsv"))
-                    && !line.is_empty()
-                    && line.bytes().all(|byte| byte.is_ascii_digit())
-            })
-        })
-        .collect();
-    if named == positions.iter().copied().collect() {
-        Ok(())
-    } else {
-        Err(format!("named {named:?}, not {positions:?}, in: {error}"))
-    }
-}
-
-/// Whether `expected` is `word~T` of a tolerance T.
-fn within(expected: &str, word: &str) -> bool {
-    expected.strip_prefix(word).is_some_and(|rest| {
-        rest.strip_prefix('~').is_some_and(|tolerance| {
-            !tolerance.is_empty() && tolerance.bytes().all(|byte| byte.is_ascii_digit())
-        })
-    })
-}
-
-/// Fails naming each of `files` that no saved Gray render case in `suites` covers expecting grey or an error code
-/// (ISO 32000-2:2020, 10.4.2.2), or, of [`GRAY_KEPT`], expecting `same` or `same~T`.
-fn gray_covered(suites: &[(&str, &str)], files: &[&str]) -> Result<(), String> {
-    let mut covered = BTreeSet::new();
-    for &(_, text) in suites {
-        for raw in text.split_terminator('\n') {
-            let fields: Vec<&str> = raw.strip_suffix('\r').unwrap_or(raw).split('\t').collect();
-            if let &[operation, path, ref args @ .., expected] = fields.as_slice()
-                && matches!(operation, "render_bytes" | "render_file")
-                && args.contains(&"saved")
-                && args.contains(&"color_space=Gray")
-                && if GRAY_KEPT.contains(&path) {
-                    expected == "same" || within(expected, "same")
-                } else {
-                    within(expected, "grey")
-                        || expected.starts_with(|character: char| character.is_ascii_uppercase())
-                            && expected.bytes().all(|byte| byte.is_ascii_alphanumeric())
-                }
-            {
-                let _new: bool = covered.insert(path);
-            }
-        }
-    }
-    let missing: Vec<&str> = files
-        .iter()
-        .copied()
-        .filter(|file| !covered.contains(file))
-        .collect();
-    if missing.is_empty() {
-        Ok(())
-    } else {
-        Err(format!(
-            "no saved Gray render case expecting grey or a code: {}",
-            missing.join(" ")
-        ))
-    }
-}
-
-/// Every suite file's name and text, by name.
-fn suites() -> Result<Vec<(String, String)>, String> {
-    let dir = format!("{ROOT}/tests/conformance");
-    let mut paths = Vec::new();
-    for entry in fs::read_dir(&dir).map_err(|err| format!("{dir}: {err}"))? {
-        let path = entry.map_err(|err| format!("{dir}: {err}"))?.path();
-        if path.extension() == Some(OsStr::new("tsv")) {
-            paths.push(path);
-        }
-    }
-    paths.sort();
-    let mut suites = Vec::new();
-    for path in &paths {
-        let text = fs::read_to_string(path).map_err(|err| format!("{}: {err}", path.display()))?;
-        let name = path
-            .file_name()
-            .and_then(OsStr::to_str)
-            .ok_or_else(|| format!("{}: no file name", path.display()))?;
-        suites.push((String::from(name), text));
-    }
-    Ok(suites)
-}
-
-/// The suite file the test `test` runs: `boundary.tsv` for `boundary_tsv`.
-fn suite_name(test: &str) -> String {
-    format!("{}.tsv", test.strip_suffix("_tsv").unwrap_or(test))
-}
-
-/// The filter `STARLIGHTPDF_CASE` gives, `file:line`, if any.
-fn case_filter() -> Option<String> {
-    env::var("STARLIGHTPDF_CASE").ok()
-}
-
-/// Runs the suite file of the test `own`: every case, or the one the filter names; nothing when it names another file.
-fn run_file(own: &str) -> Result<(), String> {
-    let name = suite_name(own);
-    let only = case_filter();
-    if only
-        .as_deref()
-        .is_some_and(|case| case.rsplit_once(':').is_none_or(|pair| pair.0 != name))
-    {
-        return Ok(());
-    }
-    let file = format!("{ROOT}/tests/conformance/{name}");
-    let text = fs::read_to_string(&file).map_err(|err| format!("{file}: {err}"))?;
-    run(&[(name.as_str(), &text)], only.as_deref())
-}
-
-suites!(
-    boundary_tsv,
-    catalog_tsv,
-    close_tsv,
-    create_tsv,
-    draw_image_tsv,
-    dropped_warnings_tsv,
-    encryption_tsv,
-    has_changes_tsv,
-    header_version_tsv,
-    image_tsv,
-    info_tsv,
-    insert_blank_page_tsv,
-    object_tsv,
-    open_tsv,
-    page_count_tsv,
-    page_id_tsv,
-    page_tsv,
-    redact_tsv,
-    render_tsv,
-    rotation_tsv,
-    save_tsv,
-    split_tsv,
-    stream_data_tsv,
-    version_tsv,
-    warnings_tsv,
-);
-
-/// Every suite file has its test.
-#[test]
-fn every_suite_file_has_its_test() -> Result<(), String> {
-    let found: Vec<String> = suites()?.into_iter().map(|pair| pair.0).collect();
-    let mut listed: Vec<String> = tests().iter().map(|test| suite_name(test)).collect();
-    listed.sort_unstable();
-    if found == listed {
-        Ok(())
-    } else {
-        Err(format!("suite files {found:?}, tests {listed:?}"))
-    }
-}
-
-/// A filter names a case of a suite file; one naming no file fails here, one naming no line of it in its file's test.
-#[test]
-fn filter_names_a_suite_file() -> Result<(), String> {
-    match case_filter() {
-        Some(case)
-            if !case
-                .rsplit_once(':')
-                .is_some_and(|pair| tests().iter().any(|test| suite_name(test) == pair.0)) =>
-        {
-            Err(format!("no case matches {case}"))
-        }
-        Some(_) | None => Ok(()),
-    }
-}
-
-/// Bytes and file expectations agree across every suite file, as each file's test checks within it.
-#[test]
-fn expectations_agree_across_files() -> Result<(), String> {
-    let suites = suites()?;
-    let pairs: Vec<(&str, &str)> = suites
-        .iter()
-        .map(|pair| (pair.0.as_str(), pair.1.as_str()))
-        .collect();
-    let failures = disagreements(&cases(&pairs));
-    if failures.is_empty() {
-        Ok(())
-    } else {
-        Err(failures.join("\n"))
-    }
-}
-
-/// Every `tests/corpus/optimize/gray-*.pdf` has a saved Gray render case expecting grey or an error code.
-#[test]
-fn every_gray_file_has_saved_render_case() -> Result<(), String> {
-    let suites = suites()?;
-    let pairs: Vec<(&str, &str)> = suites
-        .iter()
-        .map(|pair| (pair.0.as_str(), pair.1.as_str()))
-        .collect();
-    let dir = format!("{ROOT}/tests/corpus/optimize");
-    let mut files = Vec::new();
-    for entry in fs::read_dir(&dir).map_err(|err| format!("{dir}: {err}"))? {
-        let path = entry.map_err(|err| format!("{dir}: {err}"))?.path();
-        if path.extension() == Some(OsStr::new("pdf"))
-            && let Some(name) = path.file_name().and_then(OsStr::to_str)
-            && name.starts_with("gray-")
-        {
-            files.push(format!("tests/corpus/optimize/{name}"));
-        }
-    }
-    files.sort();
-    let paths: Vec<&str> = files.iter().map(String::as_str).collect();
-    gray_covered(&pairs, &paths)
-}
-
-/// A Gray file whose only saved Gray render case expects `same`, or whose Gray render is not saved, fails coverage.
-#[test]
-fn gray_file_without_saved_render_case_fails() -> Result<(), String> {
-    let files = [
-        "tests/corpus/optimize/gray-a.pdf",
-        "tests/corpus/optimize/gray-b.pdf",
-        "tests/corpus/optimize/gray-c.pdf",
-    ];
-    let suite = [(
-        "render.tsv",
-        "render_bytes\ttests/corpus/optimize/gray-a.pdf\tsaved\tcolor_space=Gray\tgrey~2\nrender_file\ttests/corpus/optimize/gray-b.pdf\tsaved\tcolor_space=Gray\tLimitExceeded\nrender_bytes\ttests/corpus/optimize/gray-c.pdf\tsaved\tcolor_space=Gray\tsame\nrender_bytes\ttests/corpus/optimize/gray-c.pdf\tcolor_space=Gray\tgrey~2\n",
-    )];
-    gray_covered(&suite, &files[..2])?;
-    match gray_covered(&suite, &files) {
-        Err(error)
-            if error.contains("gray-c.pdf")
-                && !error.contains("gray-a.pdf")
-                && !error.contains("gray-b.pdf") =>
-        {
-            Ok(())
-        }
-        other => Err(format!("{other:?}")),
-    }
-}
-
-/// A case with an unknown operation fails.
-#[test]
-fn unknown_operation_fails() -> Result<(), String> {
-    rejects("nope\tx\ty\n")
-}
-
 /// A case with an unknown argument fails.
+///
+/// # Errors
+///
+/// If the case passes.
 #[test]
 fn unknown_argument_fails() -> Result<(), String> {
     rejects("open_bytes\ttests/corpus/header/version-1.7.pdf\tnope\tok\n")
 }
 
+/// A case with an unknown operation fails.
+///
+/// # Errors
+///
+/// If the case passes.
+#[test]
+fn unknown_operation_fails() -> Result<(), String> {
+    rejects("nope\tx\ty\n")
+}
+
 /// A value off the case grammar fails, an integer outside the core's type among them, and an operation reading no
 /// file with `_bytes` or `_file`, where the plain case passes.
+///
+/// # Errors
+///
+/// If a value on the grammar fails or one off it passes.
 #[test]
 fn values_off_the_grammar_fail() -> Result<(), String> {
     let pairs = [
@@ -2454,111 +2707,72 @@ fn values_off_the_grammar_fail() -> Result<(), String> {
     Ok(())
 }
 
-/// A suite with only a comment fails.
-#[test]
-fn suite_without_cases_fails() -> Result<(), String> {
-    rejects("# operation\targuments\texpected\n")
-}
-
-/// A filter runs only its case; one matching no case fails.
-#[test]
-fn filter_runs_only_its_case() -> Result<(), String> {
-    let suite = [(
-        "s.tsv",
-        "# c\nheader_version\ttests/corpus/header/version-2.9.pdf\t1.7\nheader_version\ttests/corpus/header/version-1.7.pdf\t1.7\n",
-    )];
-    run(&suite, Some("s.tsv:3"))?;
-    match run(&suite, Some("s.tsv:1")) {
-        Err(error) if error == "no case matches s.tsv:1" => Ok(()),
-        other => Err(format!("{other:?}")),
+/// The warnings, with `details` each one's known object, offset and page, or their dropped count.
+///
+/// They are taken after counting the pages and, with `id=`, reading that object and any stored stream data; with
+/// `closed`, closing then.
+///
+/// # Errors
+///
+/// The failure of the first call that fails.
+fn warnings(family: &str, case: &Case, document: &Document) -> Result<String, Failure> {
+    let _: u32 = document.page_count()?;
+    if has(case, "id") {
+        drop(document.object(&object(case))?);
+        match stream_data(document, case, false) {
+            Err(error) if error.code() == ErrorCode::InvalidArgument => {}
+            read => drop(read?),
+        }
     }
+    shut(case, document)?;
+    if family == "dropped_warnings" {
+        return Ok(document.dropped_warnings()?.to_string());
+    }
+    let found = document.warnings()?;
+    let mut clauses = Vec::new();
+    while let Some(deviation) = found.next()? {
+        let mut clause = deviation.clause;
+        if has(case, "details") {
+            let known = [
+                ("object", deviation.object_number.map(u64::from)),
+                ("offset", deviation.offset),
+                ("page", deviation.page.map(u64::from)),
+            ];
+            for (label, value) in known {
+                if let Some(number) = value {
+                    write!(clause, " {label}={number}")
+                        .map_err(|err| Failure::Case(err.to_string()))?;
+                }
+            }
+        }
+        clauses.push(clause);
+    }
+    Ok(if clauses.is_empty() {
+        String::from("none")
+    } else {
+        clauses.join(";")
+    })
 }
 
-/// Each failing case is named by its suite file and line, comments counted.
-#[test]
-fn names_every_failing_case() -> Result<(), String> {
-    names(
-        run(
-            &[
-                (
-                    "a.tsv",
-                    "# c\nheader_version\ttests/corpus/header/version-1.7.pdf\t1.7\nheader_version\ttests/corpus/header/version-2.9.pdf\t1.7\n",
-                ),
-                ("b.tsv", "open_bytes\ttests/corpus/header/empty.pdf\tok\n"),
-            ],
-            None,
-        ),
-        &["a.tsv:3", "b.tsv:1"],
-    )
+/// Whether `expected` is `word~T` of a tolerance T.
+fn within(expected: &str, word: &str) -> bool {
+    expected.strip_prefix(word).is_some_and(|rest| {
+        rest.strip_prefix('~').is_some_and(|tolerance| {
+            !tolerance.is_empty() && tolerance.bytes().all(|byte| byte.is_ascii_digit())
+        })
+    })
 }
 
-/// Bytes and file expectations for one corpus file must agree; both lines are named.
-#[test]
-fn rejects_expectations_that_differ_by_source() -> Result<(), String> {
-    names(
-        run(
-            &[
-                (
-                    "open.tsv",
-                    "open_bytes\ttests/corpus/header/version-1.7.pdf\tok\nopen_file\ttests/corpus/header/version-1.7.pdf\tInvalidHeader\n",
-                ),
-                (
-                    "page_count.tsv",
-                    "page_count_bytes\ttests/corpus/page-count/one-page.pdf\t1\npage_count_file\ttests/corpus/page-count/one-page.pdf\t2\n",
-                ),
-            ],
-            None,
-        ),
-        &[
-            "open.tsv:1",
-            "open.tsv:2",
-            "page_count.tsv:1",
-            "page_count.tsv:2",
-        ],
-    )
-}
-
-/// A CR LF suite passes as its LF form does.
-#[test]
-fn crlf_suite_matches_lf() -> Result<(), String> {
-    run(
-        &[(
-            "s.tsv",
-            "# c\r\nheader_version\ttests/corpus/header/version-1.7.pdf\t1.7\r\n",
-        )],
-        None,
-    )
-}
-
-/// A saved render case expecting an error code fails when the save succeeds, as the same case expecting `same` shows;
-/// without rendering every render case passes on `CapabilityMissing`.
-#[cfg(feature = "rendering")]
-#[test]
-fn saved_render_expecting_a_code_fails() -> Result<(), String> {
-    run(&[("s.tsv", &format!("{SAVED_RENDER}\tsame\n"))], None)?;
-    rejects(&format!("{SAVED_RENDER}\tLimitExceeded\n"))
-}
-
-/// A saved render case with a malformed expected value fails, as the same case expecting `same` shows.
-#[test]
-fn saved_render_with_a_bad_expected_value_fails() -> Result<(), String> {
-    run(&[("s.tsv", &format!("{SAVED_RENDER}\tsame\n"))], None)?;
-    rejects(&format!("{SAVED_RENDER}\tsmae\n"))
-}
-
-/// A successful redaction case whose mark misses a `SECRET` word fails (ISO 32000-2:2020, 12.5.6.23).
-#[cfg(feature = "rendering")]
-#[test]
-fn redaction_leaving_secret_outside_marks_fails() -> Result<(), String> {
-    let case = "redact_bytes\ttests/corpus/redact/text-embedded.pdf\tmarks=0@10,10,20,20";
-    names(
-        run(
-            &[(
-                "s.tsv",
-                &format!("{case}\tread=text\tbytes=53454352455442\tpresent\n"),
-            )],
-            None,
-        ),
-        &["s.tsv:1"],
-    )
+/// The `XObject` `label` names in `page`'s resources.
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure if the page names no `XObject` `label` by reference.
+fn xobject(document: &Document, page: Object, label: &str) -> Result<ObjectId, Failure> {
+    let resources = resolve(document, entry(page, "Resources"))?;
+    match entry(resolve(document, entry(resources, "XObject"))?, label) {
+        Some(Object::Reference(id)) => Ok(id),
+        Some(Object::Array(_) | Object::Dictionary(_) | Object::Name(_) | Object::Other(_))
+        | None => Err(Failure::Case(format!("no XObject /{label} on the page"))),
+    }
 }

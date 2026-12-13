@@ -20,11 +20,11 @@ const ARC_WORK: u64 = 4;
 /// Work of a dash.
 const DASH_WORK: u64 = 80;
 
-/// How often an arc of at most a quarter circle is halved.
-const HALVINGS: u8 = 8;
-
 /// Half a pixel, the least radius of the pen.
 const HALF: Fixed = Fixed::from_bits(1 << 31_u32);
+
+/// How often an arc of at most a quarter circle is halved.
+const HALVINGS: u8 = 8;
 
 /// One.
 const ONE: Fixed = Fixed::from_i64(1);
@@ -41,28 +41,6 @@ const TRIM: Fixed = Fixed::from_i64(4);
 /// Two.
 const TWO: Fixed = Fixed::from_i64(2);
 
-/// A line's ends (8.4.3.3).
-#[derive(Clone, Copy)]
-pub(crate) enum Cap {
-    /// Squared off at the end.
-    Butt,
-    /// A half circle.
-    Round,
-    /// Half the width beyond the end.
-    Square,
-}
-
-/// A path's corners (8.4.3.4).
-#[derive(Clone, Copy)]
-pub(crate) enum Join {
-    /// Cut off.
-    Bevel,
-    /// The edges extended.
-    Miter,
-    /// An arc.
-    Round,
-}
-
 /// How two pieces meet.
 #[derive(Clone, Copy)]
 struct Bend {
@@ -74,6 +52,17 @@ struct Bend {
     meeting: Option<Point>,
     /// The cosine of the angle turned, and one.
     spread: Fixed,
+}
+
+/// A line's ends (8.4.3.3).
+#[derive(Clone, Copy)]
+pub(crate) enum Cap {
+    /// Squared off at the end.
+    Butt,
+    /// A half circle.
+    Round,
+    /// Half the width beyond the end.
+    Square,
 }
 
 /// One outline being drawn: a subpath, or a dash of it.
@@ -106,105 +95,6 @@ struct Dashes {
     period: i128,
 }
 
-/// A contour's first piece, kept until it is known what it starts with.
-#[derive(Clone, Copy)]
-struct Head {
-    /// Where it starts.
-    at: Point,
-    /// Where both its sides end.
-    ends: [Point; 2],
-    /// The piece.
-    segment: Segment,
-}
-
-/// A stroke's pen.
-pub(crate) struct Pen {
-    /// The map from pixels to radii.
-    back: Matrix,
-    /// The ends.
-    cap: Cap,
-    /// The dashes; none: solid.
-    dashes: Option<Dashes>,
-    /// The map from radii to pixels.
-    forward: Matrix,
-    /// The corners.
-    join: Join,
-    /// The square of the miter limit.
-    miter: Fixed,
-    /// The longest radius, in pixels.
-    radius: Fixed,
-    /// How far beyond its points a stroke reaches, in pixels.
-    spill: Fixed,
-}
-
-/// A place in the dashes.
-#[derive(Clone, Copy, Default)]
-struct Phase {
-    /// The entry; an even one paints.
-    index: usize,
-    /// What is left of it.
-    left: i128,
-}
-
-/// A point of the pen's circle.
-#[derive(Clone, Copy)]
-struct Rim {
-    /// In pixels.
-    place: Point,
-    /// In radii from the centre.
-    radial: Point,
-}
-
-/// A straight piece.
-#[derive(Clone, Copy)]
-struct Segment {
-    /// Its direction, one radius long.
-    direction: Point,
-    /// Its length, in radii.
-    length: Fixed,
-    /// The radius to its side, in pixels.
-    normal: Point,
-}
-
-/// Turns segments into the edges of their stroke.
-pub(crate) struct Stroker {
-    /// The outline being drawn.
-    contour: Option<Contour>,
-    /// What is covered.
-    cover: Coverage,
-    /// The current point.
-    current: Point,
-    /// The subpath has more than its first point.
-    drawn: bool,
-    /// The first dash, which closing joins to.
-    leading: Option<Head>,
-    /// The subpath has length.
-    lengthy: bool,
-    /// The pen.
-    pen: Pen,
-    /// Where the subpath is in the dashes.
-    phase: Phase,
-    /// Where the subpath started.
-    start: Point,
-}
-
-/// How lines are stroked, in user space.
-#[derive(Clone)]
-pub(crate) struct Style {
-    /// The ends.
-    pub cap: Cap,
-    /// Dashes and gaps; none: solid.
-    pub dash: Rc<[Fixed]>,
-    /// The corners.
-    pub join: Join,
-    /// The miter limit.
-    pub miter: Fixed,
-    /// Where in the dashes a line starts.
-    pub phase: Fixed,
-    /// The width.
-    pub width: Fixed,
-}
-
 impl Dashes {
     /// Entry `index` of the cycle.
     fn entry(&self, index: usize) -> i128 {
@@ -224,6 +114,10 @@ impl Dashes {
     }
 
     /// The dashes of `style`, `inverse` giving lengths in user space; none: solid.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for an invalid dash pattern under strict.
     fn read(
         job: &Job<'_>,
         style: &Style,
@@ -271,6 +165,48 @@ impl Dashes {
     }
 }
 
+/// A contour's first piece, kept until it is known what it starts with.
+#[derive(Clone, Copy)]
+struct Head {
+    /// Where it starts.
+    at: Point,
+    /// Where both its sides end.
+    ends: [Point; 2],
+    /// The piece.
+    segment: Segment,
+}
+
+/// A path's corners (8.4.3.4).
+#[derive(Clone, Copy)]
+pub(crate) enum Join {
+    /// Cut off.
+    Bevel,
+    /// The edges extended.
+    Miter,
+    /// An arc.
+    Round,
+}
+
+/// A stroke's pen.
+pub(crate) struct Pen {
+    /// The map from pixels to radii.
+    back: Matrix,
+    /// The ends.
+    cap: Cap,
+    /// The dashes; none: solid.
+    dashes: Option<Dashes>,
+    /// The map from radii to pixels.
+    forward: Matrix,
+    /// The corners.
+    join: Join,
+    /// The square of the miter limit.
+    miter: Fixed,
+    /// The longest radius, in pixels.
+    radius: Fixed,
+    /// How far beyond its points a stroke reaches, in pixels.
+    spill: Fixed,
+}
+
 impl Pen {
     /// The margin outside which a piece without a join covers nothing.
     fn margin(&self) -> Fixed {
@@ -278,6 +214,10 @@ impl Pen {
     }
 
     /// The pen of `style` under `matrix`, at least a pixel wide.
+    ///
+    /// # Errors
+    ///
+    /// As [`Dashes::read`]: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for an invalid dash pattern under strict.
     pub(crate) fn new(job: &Job<'_>, style: &Style, matrix: &Matrix) -> Result<Self, PdfError> {
         let none = Fixed::default();
         let [aa, bb, cc, dd, _, _] = matrix.terms;
@@ -333,8 +273,63 @@ impl Pen {
     }
 }
 
+/// A place in the dashes.
+#[derive(Clone, Copy, Default)]
+struct Phase {
+    /// The entry; an even one paints.
+    index: usize,
+    /// What is left of it.
+    left: i128,
+}
+
+/// A point of the pen's circle.
+#[derive(Clone, Copy)]
+struct Rim {
+    /// In pixels.
+    place: Point,
+    /// In radii from the centre.
+    radial: Point,
+}
+
+/// A straight piece.
+#[derive(Clone, Copy)]
+struct Segment {
+    /// Its direction, one radius long.
+    direction: Point,
+    /// Its length, in radii.
+    length: Fixed,
+    /// The radius to its side, in pixels.
+    normal: Point,
+}
+
+/// Turns segments into the edges of their stroke.
+pub(crate) struct Stroker {
+    /// The outline being drawn.
+    contour: Option<Contour>,
+    /// What is covered.
+    cover: Coverage,
+    /// The current point.
+    current: Point,
+    /// The subpath has more than its first point.
+    drawn: bool,
+    /// The first dash, which closing joins to.
+    leading: Option<Head>,
+    /// The subpath has length.
+    lengthy: bool,
+    /// The pen.
+    pen: Pen,
+    /// Where the subpath is in the dashes.
+    phase: Phase,
+    /// Where the subpath started.
+    start: Point,
+}
+
 impl Stroker {
     /// The arc about `centre` from `from` to `to`, at most a quarter circle.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     fn arc(
         &mut self,
         job: &Job<'_>,
@@ -408,6 +403,10 @@ impl Stroker {
     }
 
     /// Both sides of a piece from `starts` to `ends`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     fn body(
         &mut self,
         job: &Job<'_>,
@@ -420,6 +419,10 @@ impl Stroker {
     }
 
     /// The cap at `at` of a piece that ends there along `segment`; gives both its sides there.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     fn cap(&mut self, job: &Job<'_>, at: Point, segment: Segment) -> Result<[Point; 2], PdfError> {
         let ends = sides(at, segment.normal);
         let [left, right] = ends;
@@ -451,6 +454,10 @@ impl Stroker {
     }
 
     /// Joins the subpath's end to its start (8.5.2.1).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     fn close(&mut self, job: &Job<'_>) -> Result<(), PdfError> {
         self.line(job, self.start, self.pen.join)?;
         if let Some(contour) = self.contour {
@@ -479,6 +486,10 @@ impl Stroker {
 
     /// The join at `at` of the pieces `pair`; gives where the first's sides end and the second's
     /// start.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     fn corner(
         &mut self,
         job: &Job<'_>,
@@ -541,6 +552,10 @@ impl Stroker {
     }
 
     /// The curve by `points`: round within, the pen's join where it starts.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     fn curve(&mut self, job: &Job<'_>, points: [Point; 3]) -> Result<(), PdfError> {
         let curve = Curve::new(self.current, points);
         let count = curve.pieces();
@@ -562,6 +577,10 @@ impl Stroker {
     }
 
     /// The dashes along a line from `from` to `to`, which is `segment`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     fn dashed(
         &mut self,
         job: &Job<'_>,
@@ -630,6 +649,10 @@ impl Stroker {
     }
 
     /// Ends the open subpath: its caps, or a dot for one without length.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     pub(crate) fn end(&mut self, job: &Job<'_>) -> Result<(), PdfError> {
         if self.drawn && !self.lengthy && matches!(self.pen.cap, Cap::Round) {
             let direction = Point {
@@ -663,6 +686,10 @@ impl Stroker {
     }
 
     /// Ends the outline being drawn with a cap.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     fn end_dash(&mut self, job: &Job<'_>) -> Result<(), PdfError> {
         let Some(contour) = self.contour.take() else {
             return Ok(());
@@ -678,6 +705,10 @@ impl Stroker {
     }
 
     /// Adds `event`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     pub(crate) fn event(&mut self, job: &Job<'_>, event: Event) -> Result<(), PdfError> {
         match event {
             Event::Close => {
@@ -701,6 +732,10 @@ impl Stroker {
     }
 
     /// Continues the outline with a piece between `ends`, or begins one.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     fn extend(
         &mut self,
         job: &Job<'_>,
@@ -739,11 +774,19 @@ impl Stroker {
     }
 
     /// What it covers.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if its size overflows or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     pub(crate) fn finish(self, job: &Job<'_>) -> Result<Plane<u8>, PdfError> {
         self.cover.finish(job, Rule::NonZero)
     }
 
     /// The arc about `centre` between `rims` by way of `middle`, at most half a circle.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     fn halved(
         &mut self,
         job: &Job<'_>,
@@ -766,6 +809,10 @@ impl Stroker {
     }
 
     /// A line to `point`, joined as `join` says.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     fn line(&mut self, job: &Job<'_>, point: Point, join: Join) -> Result<(), PdfError> {
         job.spend(PIECE_WORK)?;
         let Some(segment) = self.pen.segment(between(self.current, point)) else {
@@ -782,11 +829,19 @@ impl Stroker {
     }
 
     /// The covered share of `area`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if its size overflows or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     pub(crate) fn mask(&self, job: &Job<'_>, area: Area) -> Result<Plane<u8>, PdfError> {
         self.cover.mask(job, Rule::NonZero, area)
     }
 
     /// Nothing stroked with `pen` in `area`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if a row's bytes overflow or memory runs out.
     pub(crate) fn new(job: &Job<'_>, pen: Pen, area: Area) -> Result<Self, PdfError> {
         let cover = Coverage::new(job, area)?;
         let phase = pen
@@ -807,6 +862,10 @@ impl Stroker {
     }
 
     /// The cap and sides that begin a contour with `head`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     fn open_head(&mut self, job: &Job<'_>, head: Head) -> Result<(), PdfError> {
         let reversed = Segment {
             direction: math::opposite(head.segment.direction),
@@ -818,6 +877,10 @@ impl Stroker {
     }
 
     /// The outer side of a join at `at`, between `rims`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     fn outside(
         &mut self,
         job: &Job<'_>,
@@ -889,6 +952,10 @@ impl Stroker {
     }
 
     /// Ends `contour`'s last piece at `ends`; gives its first.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     fn tail(
         &mut self,
         job: &Job<'_>,
@@ -906,6 +973,23 @@ impl Stroker {
             }),
         }
     }
+}
+
+/// How lines are stroked, in user space.
+#[derive(Clone)]
+pub(crate) struct Style {
+    /// The ends.
+    pub cap: Cap,
+    /// Dashes and gaps; none: solid.
+    pub dash: Rc<[Fixed]>,
+    /// The corners.
+    pub join: Join,
+    /// The miter limit.
+    pub miter: Fixed,
+    /// Where in the dashes a line starts.
+    pub phase: Fixed,
+    /// The width.
+    pub width: Fixed,
 }
 
 /// The point `done` of `length` along the line between `ends`.
@@ -935,6 +1019,15 @@ const fn between(from: Point, to: Point) -> Point {
 /// How far `one` goes along `two`.
 fn dot(one: Point, two: Point) -> Fixed {
     one.across.times(two.across).plus(one.down.times(two.down))
+}
+
+/// Whether the dashes of `style` are invalid: some below 0, or none above (8.4.3.6).
+pub(crate) fn invalid(style: &Style) -> bool {
+    let entries = &style.dash;
+    let total = entries.iter().fold(0_i128, |sum, entry| {
+        sum.saturating_add(i128::from(entry.bits()))
+    });
+    !entries.is_empty() && (total <= 0 || entries.iter().any(|entry| *entry < Fixed::default()))
 }
 
 /// `point` moved by `vector`.
@@ -1006,13 +1099,4 @@ fn widened(terms: [Fixed; 6]) -> Option<(Matrix, Fixed)> {
         none,
     ];
     Some((Matrix { terms: widest }, longest))
-}
-
-/// Whether the dashes of `style` are invalid: some below 0, or none above (8.4.3.6).
-pub(crate) fn invalid(style: &Style) -> bool {
-    let entries = &style.dash;
-    let total = entries.iter().fold(0_i128, |sum, entry| {
-        sum.saturating_add(i128::from(entry.bits()))
-    });
-    !entries.is_empty() && (total <= 0 || entries.iter().any(|entry| *entry < Fixed::default()))
 }

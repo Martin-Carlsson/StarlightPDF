@@ -1,15 +1,14 @@
 //! Glyphs a mark meets: their boxes, and the text that shows the rest where they were
 //! (ISO 32000-2:2020, 9.2.4, 9.4.3, 9.4.4, 9.6.4).
 
-use alloc::rc::Rc;
 use core::mem;
 
 use crate::objects::ObjectId;
 use crate::overlay::Object;
-use crate::render::data::{self, Scope};
+use crate::render::data;
 use crate::render::fixed::Fixed;
 use crate::render::geometry::{Matrix, Point};
-use crate::render::interpret::Run;
+use crate::render::interpret::{self, Run};
 use crate::render::job;
 use crate::render::redact::marks::{self, Marks};
 use crate::render::redact::stage::Stage;
@@ -49,8 +48,30 @@ fn backward(code: &Code, size: Fixed, divisor: Fixed, spacing: Fixed) -> Option<
     thousandths.map(|found| Fixed::default().minus(found))
 }
 
+/// A code of `shown` that moves as far as `code` at size 0 and is no text: zeros as long, or
+/// the space word spacing follows (9.3.3).
+///
+/// # Errors
+///
+/// [`ErrorCode::Unsupported`] where no such code is, [`ErrorCode::LimitExceeded`] past the work limit, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
+fn blank(job: &job::Job<'_>, shown: &Font, code: &Code) -> Result<Vec<u8>, PdfError> {
+    let bytes = if code.spaced {
+        vec![b' ']
+    } else {
+        vec![0; code.length]
+    };
+    match shown.next(job, &bytes)? {
+        Some(found) if found.length == code.length && found.spaced == code.spaced => Ok(bytes),
+        _ => Err(job.unsupported()),
+    }
+}
+
 /// The box of the glyph `code` of `shown` at the text matrix of `block`, in default user space;
 /// none: it may paint anywhere (9.2.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or, under strict, a damaged font descriptor or glyph procedure, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter or a glyph procedure it cannot measure, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn boxed(
     run: &mut Run<'_, '_>,
     cx: &mut Context<'_>,
@@ -113,9 +134,40 @@ fn boxed(
     Ok(Some(walk::corners(&user.then(&run.state.matrix), area)))
 }
 
-/// Where the glyph procedure `id` of `procedures`, of the font `font`, paints, in glyph space,
-/// measured once for each line width and miter limit its strokes start with and resources it runs
-/// with, where those are known (8.4.3.2, 9.6.4).
+/// Fails [`crate::ErrorCode::Unsupported`] where a pattern paints glyphs of `shown` in the
+/// current mode under `marks`, as [`cut::cell`] does where what a glyph surely paints is not
+/// known (8.7.3.1, 9.3.6).
+///
+/// # Errors
+///
+/// [`ErrorCode::Unsupported`] for such a pattern or an unknown filter, [`ErrorCode::Malformed`] for a damaged object or, under strict, a mesh's damaged data, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
+fn patterned(
+    run: &mut Run<'_, '_>,
+    (marks, shown): (&Marks, &Font),
+    (stage, decided): (&mut Stage, &mut mesh::Decided),
+) -> Result<(), PdfError> {
+    let mode = run.state.text.mode;
+    let procedural = shown.procedures().is_some() && !matches!(mode, 3 | 7);
+    let paints = [
+        (matches!(mode, 0 | 2 | 4 | 6), run.state.fill.clone()),
+        (matches!(mode, 1 | 2 | 5 | 6), run.state.stroke.clone()),
+    ];
+    for (used, paint) in paints {
+        if used || procedural {
+            cut::cell(run, (marks, &paint), None, (&mut *stage, &mut *decided))?;
+        }
+    }
+    Ok(())
+}
+
+/// Where the glyph procedure `id` of `procedures`, of the font `font`, paints, in glyph space.
+///
+/// It is measured once for each line width and miter limit its strokes start with and resources it
+/// runs with, where those are known (8.4.3.2, 9.6.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or, under strict, a damaged glyph procedure, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter or a glyph procedure it cannot measure, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn procedure(
     run: &mut Run<'_, '_>,
     cx: &mut Context<'_>,
@@ -150,22 +202,16 @@ fn procedure(
         return Ok(Ink::default());
     }
     let opened = data::open(job, &mut run.caches.streams, &found)?;
-    let (saved, scope) = (Box::new(run.state.clone()), Rc::clone(&run.scope));
-    run.state.matrix = Matrix::identity();
-    if let Some(resources) = procedures.resources()
-        && !resources.same(&run.scope.resources)
-    {
-        run.scope = Rc::new(Scope::new(resources.clone()));
-    }
-    // Counted by its stack: see job::NESTING.
-    run.depth = run.depth.saturating_add(2);
-    run.active.push((id, "9.6.4"));
     let outer = mem::replace(&mut cx.place, place);
-    let result = walk::stream(run, cx, opened, Mode::Measure, (false, None));
+    // Counted by its stack: see job::NESTING.
+    let entered = (Some((id, "9.6.4")), 2);
+    let result = interpret::enter(
+        run,
+        (Matrix::identity(), procedures.resources()),
+        entered,
+        |inside| walk::stream(inside, cx, opened, Mode::Measure, (false, None)),
+    );
     cx.place = outer;
-    let _ended: Option<(ObjectId, &str)> = run.active.pop();
-    run.depth = run.depth.saturating_sub(2);
-    (run.state, run.scope) = (*saved, scope);
     let ink = match result {
         Ok(walked) => walked.ink,
         Err(error) if error.code() == ErrorCode::Malformed => {
@@ -180,9 +226,14 @@ fn procedure(
     Ok(ink)
 }
 
-/// Shows `items`, strings and moves as `TJ` takes them, from `block`'s text matrix: the array
-/// that shows the same but the glyphs whose boxes meet `marks`, moving past them instead, when
-/// any do, where all the glyphs paint, and whether it still shows any (9.4.3).
+/// Shows `items`, strings and moves as `TJ` takes them, from `block`'s text matrix.
+///
+/// It gives the array that shows the same but the glyphs whose boxes meet `marks`, moving past
+/// them instead, when any do, where all the glyphs paint, and whether it still shows any (9.4.3).
+///
+/// # Errors
+///
+/// [`ErrorCode::Unsupported`] for an unknown filter or text it cannot cut, such as text without a font or in one it cannot read, [`ErrorCode::Malformed`] for a damaged object or, under strict, a damaged string or glyph procedure, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 pub(super) fn show(
     run: &mut Run<'_, '_>,
     cx: &mut Context<'_>,
@@ -290,42 +341,6 @@ pub(super) fn show(
         patterned(run, (found, &shown), (&mut *cx.stage, &mut cx.meshes))?;
     }
     Ok((Some(written(pieces)), ink, remains))
-}
-
-/// A code of `shown` that moves as far as `code` at size 0 and is no text: zeros as long, or
-/// the space word spacing follows (9.3.3).
-fn blank(job: &job::Job<'_>, shown: &Font, code: &Code) -> Result<Vec<u8>, PdfError> {
-    let bytes = if code.spaced {
-        vec![b' ']
-    } else {
-        vec![0; code.length]
-    };
-    match shown.next(job, &bytes)? {
-        Some(found) if found.length == code.length && found.spaced == code.spaced => Ok(bytes),
-        _ => Err(job.unsupported()),
-    }
-}
-
-/// Fails [`crate::ErrorCode::Unsupported`] where a pattern paints glyphs of `shown` in the
-/// current mode under `marks`, as [`cut::cell`] does where what a glyph surely paints is not
-/// known (8.7.3.1, 9.3.6).
-fn patterned(
-    run: &mut Run<'_, '_>,
-    (marks, shown): (&Marks, &Font),
-    (stage, decided): (&mut Stage, &mut mesh::Decided),
-) -> Result<(), PdfError> {
-    let mode = run.state.text.mode;
-    let procedural = shown.procedures().is_some() && !matches!(mode, 3 | 7);
-    let paints = [
-        (matches!(mode, 0 | 2 | 4 | 6), run.state.fill.clone()),
-        (matches!(mode, 1 | 2 | 5 | 6), run.state.stroke.clone()),
-    ];
-    for (used, paint) in paints {
-        if used || procedural {
-            cut::cell(run, (marks, &paint), None, (&mut *stage, &mut *decided))?;
-        }
-    }
-    Ok(())
 }
 
 /// `pieces` as a `TJ` array, moves next to each other added up.

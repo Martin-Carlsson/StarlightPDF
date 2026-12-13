@@ -40,9 +40,6 @@ const RASTERS: [(RasterFormat, &str); 4] = [
     (RasterFormat::Tiff, "Tiff"),
 ];
 
-/// The expected value of a save whose warnings a render records too.
-const WITHIN: &str = "within-render";
-
 /// The keys of a render after a save, besides those of open and of the save.
 const SAVED: [&str; 3] = ["resolution", "saved", "usage"];
 
@@ -52,18 +49,22 @@ const USAGES: [(RenderUsage, &str); 2] = [
     (RenderUsage::Print, "Print"),
 ];
 
-/// A pixel a case names.
-pub(crate) struct Expected<'case> {
-    /// The colour, a byte a channel.
-    colour: Vec<u8>,
-    /// Pixels from the left.
-    column: usize,
-    /// Pixels from the top.
-    row: usize,
-    /// The token.
-    token: &'case str,
-    /// The most each channel may differ.
-    tolerance: u8,
+/// The expected value of a save whose warnings a render records too.
+const WITHIN: &str = "within-render";
+
+/// A progress callback that returns false after `allowed` calls.
+struct After {
+    /// The calls let through.
+    allowed: u64,
+    /// The calls so far.
+    calls: AtomicU64,
+}
+
+impl Progress for After {
+    fn update(&self, done: u64, total: u64) -> bool {
+        let _: (u64, u64) = (done, total);
+        self.calls.fetch_add(1, Ordering::Relaxed) < self.allowed
+    }
 }
 
 /// How a render after a save is compared.
@@ -76,33 +77,6 @@ struct Comparison<'case> {
     holds: &'case str,
     /// The most each channel may differ.
     tolerance: u8,
-}
-
-/// A progress callback that returns false after `allowed` calls.
-struct After {
-    /// The calls let through.
-    allowed: u64,
-    /// The calls so far.
-    calls: AtomicU64,
-}
-
-/// A case's render.
-#[derive(Default)]
-struct Request<'case> {
-    /// `cancel` (0) or `cancel=N`: the progress calls let through before one returns false.
-    cancel: Option<u64>,
-    /// `closed`: close the document right before the render, which then fails before checking the capability.
-    closed: bool,
-    /// `counted`: count the pages before getting the page.
-    counted: bool,
-    /// `index=`.
-    index: u32,
-    /// The options.
-    options: RenderOptions,
-    /// The keys given.
-    seen: Vec<&'case str>,
-    /// `read=warnings`.
-    warnings: bool,
 }
 
 impl<'case> Comparison<'case> {
@@ -135,11 +109,37 @@ impl<'case> Comparison<'case> {
     }
 }
 
-impl Progress for After {
-    fn update(&self, done: u64, total: u64) -> bool {
-        let _: (u64, u64) = (done, total);
-        self.calls.fetch_add(1, Ordering::Relaxed) < self.allowed
-    }
+/// A pixel a case names.
+pub(crate) struct Expected<'case> {
+    /// The colour, a byte a channel.
+    colour: Vec<u8>,
+    /// Pixels from the left.
+    column: usize,
+    /// Pixels from the top.
+    row: usize,
+    /// The token.
+    token: &'case str,
+    /// The most each channel may differ.
+    tolerance: u8,
+}
+
+/// A case's render.
+#[derive(Default)]
+struct Request<'case> {
+    /// `cancel` (0) or `cancel=N`: the progress calls let through before one returns false.
+    cancel: Option<u64>,
+    /// `closed`: close the document right before the render, which then fails before checking the capability.
+    closed: bool,
+    /// `counted`: count the pages before getting the page.
+    counted: bool,
+    /// `index=`.
+    index: u32,
+    /// The options.
+    options: RenderOptions,
+    /// The keys given.
+    seen: Vec<&'case str>,
+    /// `read=warnings`.
+    warnings: bool,
 }
 
 impl<'case> Request<'case> {
@@ -172,6 +172,10 @@ impl<'case> Request<'case> {
 
 /// What the render of `relative` gives as `args` say, compared with the pixels `expected` names: each one's own
 /// token where it is within its tolerance, else its true colour.
+///
+/// # Errors
+///
+/// For bad arguments, a bad expected value, an unreadable file or a case failure, or, without rendering, an error before the render or a render that fails otherwise than `CapabilityMissing`; a library error is returned as its code.
 pub(crate) fn call(
     operation: &str,
     file: bool,
@@ -280,33 +284,16 @@ pub(crate) fn call(
     Ok(parts.join(" "))
 }
 
-/// `document`, or with `part=` that part of it, and its page `index=`, with `counted` after counting its pages; with
-/// `closed`, closed after getting the page.
-fn shown(
-    document: Document,
-    case: &Case,
-    request: &Request<'_>,
-) -> Result<(Document, Page), Failure> {
-    let chosen = match case.part {
-        Some(part) => picked(&document, case, part)?,
-        None => document,
-    };
-    if request.counted {
-        let _: u32 = chosen.page_count()?;
-    }
-    let mut options = PageOptions::default();
-    options.index = request.index;
-    let page = chosen.page(&options)?;
-    if request.closed {
-        chosen.close(&CloseOptions::default())?;
-    }
-    Ok((chosen, page))
-}
-
 /// `document`'s every page rendered as `request` says, before and after a save with `case`'s options, compared as
-/// `comparison` says: `same` or `same~T`, every channel of every pixel within T (default 0) of the source's; `grey~T`, every
-/// pixel grey and within T of the source's rendered grey (ISO 32000-2:2020, 10.4.2.2). Gives its `holds` when it holds,
-/// else what differs.
+/// `comparison` says.
+///
+/// `same` or `same~T`, every channel of every pixel within T (default 0) of the source's; `grey~T`, every pixel grey
+/// and within T of the source's rendered grey (ISO 32000-2:2020, 10.4.2.2). Gives its `holds` when it holds, else what
+/// differs.
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure if two saves differ, a render cannot be read, or without rendering one succeeds.
 fn compared(
     document: &Document,
     case: &Case,
@@ -392,59 +379,6 @@ fn compared(
     })
 }
 
-/// `within-render` when each warning a save of `document` with `case`'s options records is one, of its clause and
-/// message, that a render of every page of `fresh`, the same file opened again, records; else the clauses of those it
-/// does not.
-pub(crate) fn within_render(
-    document: &Document,
-    fresh: &Document,
-    case: &Case,
-    expected: &str,
-) -> Result<String, Failure> {
-    if expected != WITHIN {
-        return Err(Failure::Case(format!("bad expected value '{expected}'")));
-    }
-    drop(save_bytes(document, &case.save, case.cancel)?);
-    let saved = recorded(document)?;
-    drop(rendered(fresh, &RenderOptions::default())?);
-    let drawn = recorded(fresh)?;
-    let missing: Vec<String> = saved
-        .into_iter()
-        .filter(|found| !drawn.contains(found))
-        .map(|found| found.0)
-        .collect();
-    Ok(if missing.is_empty() {
-        String::from(WITHIN)
-    } else {
-        format!("not in a render: {}", missing.join(";"))
-    })
-}
-
-/// The clause and message of each warning `document` holds.
-fn recorded(document: &Document) -> Result<Vec<(String, String)>, Failure> {
-    let found = document.warnings()?;
-    let mut all = Vec::new();
-    while let Some(deviation) = found.next()? {
-        all.push((deviation.clause, deviation.message));
-    }
-    Ok(all)
-}
-
-/// Each page of `document` rendered with `options` and read back.
-fn rendered(document: &Document, options: &RenderOptions) -> Result<Vec<Image>, Failure> {
-    let mut images = Vec::new();
-    for index in 0..document.page_count()? {
-        let mut at = PageOptions::default();
-        at.index = index;
-        let sink = Sink::in_memory(&MemorySinkOptions::default())?;
-        document.page(&at)?.render(&sink, None, options)?;
-        images.push(
-            Image::read(&sink.take_bytes()?).map_err(|why| Failure::Case(String::from(why)))?,
-        );
-    }
-    Ok(images)
-}
-
 /// Whether `expected` is an error code's name rather than pixels.
 pub(crate) fn is_code(expected: &str) -> bool {
     !expected.is_empty() && expected.bytes().all(|byte| byte.is_ascii_alphabetic())
@@ -466,14 +400,6 @@ pub(crate) fn matched(image: &Image, pixel: &Expected<'_>) -> String {
     } else {
         format!("{place}={}", crate::hex(found))
     }
-}
-
-/// The pixels of `WxH x,y=colour[~T]...`; `None` unless it is of that form with at least one.
-pub(crate) fn pixels(expected: &str) -> Option<Vec<Expected<'_>>> {
-    let (size, tokens) = expected.split_once(' ')?;
-    let (width, height) = size.split_once('x')?;
-    let _: (u32, u32) = (integer(width)?, integer(height)?);
-    tokens.split(' ').map(pixel).collect()
 }
 
 /// The pixel `token` names.
@@ -499,7 +425,112 @@ fn pixel(token: &str) -> Option<Expected<'_>> {
     })
 }
 
+/// The pixels of `WxH x,y=colour[~T]...`; `None` unless it is of that form with at least one.
+pub(crate) fn pixels(expected: &str) -> Option<Vec<Expected<'_>>> {
+    let (size, tokens) = expected.split_once(' ')?;
+    let (width, height) = size.split_once('x')?;
+    let _: (u32, u32) = (integer(width)?, integer(height)?);
+    tokens.split(' ').map(pixel).collect()
+}
+
+/// The clause and message of each warning `document` holds.
+///
+/// # Errors
+///
+/// The failure of the first call that fails.
+fn recorded(document: &Document) -> Result<Vec<(String, String)>, Failure> {
+    let found = document.warnings()?;
+    let mut all = Vec::new();
+    while let Some(deviation) = found.next()? {
+        all.push((deviation.clause, deviation.message));
+    }
+    Ok(all)
+}
+
+/// Each page of `document` rendered with `options` and read back.
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure if a render cannot be read.
+fn rendered(document: &Document, options: &RenderOptions) -> Result<Vec<Image>, Failure> {
+    let mut images = Vec::new();
+    for index in 0..document.page_count()? {
+        let mut at = PageOptions::default();
+        at.index = index;
+        let sink = Sink::in_memory(&MemorySinkOptions::default())?;
+        document.page(&at)?.render(&sink, None, options)?;
+        images.push(
+            Image::read(&sink.take_bytes()?).map_err(|why| Failure::Case(String::from(why)))?,
+        );
+    }
+    Ok(images)
+}
+
+/// `document`, or with `part=` that part of it, and its page `index=`, with `counted` after counting its pages; with
+/// `closed`, closed after getting the page.
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure if there is no part `part=`.
+fn shown(
+    document: Document,
+    case: &Case,
+    request: &Request<'_>,
+) -> Result<(Document, Page), Failure> {
+    let chosen = match case.part {
+        Some(part) => picked(&document, case, part)?,
+        None => document,
+    };
+    if request.counted {
+        let _: u32 = chosen.page_count()?;
+    }
+    let mut options = PageOptions::default();
+    options.index = request.index;
+    let page = chosen.page(&options)?;
+    if request.closed {
+        chosen.close(&CloseOptions::default())?;
+    }
+    Ok((chosen, page))
+}
+
+/// `within-render` when each warning a save of `document` with `case`'s options records is one, of its clause and
+/// message, that a render of every page of `fresh`, the same file opened again, records.
+///
+/// Else the clauses of those it does not.
+///
+/// # Errors
+///
+/// The failure of the first call that fails, or a case failure if `expected` is not `within-render` or a render cannot be read.
+pub(crate) fn within_render(
+    document: &Document,
+    fresh: &Document,
+    case: &Case,
+    expected: &str,
+) -> Result<String, Failure> {
+    if expected != WITHIN {
+        return Err(Failure::Case(format!("bad expected value '{expected}'")));
+    }
+    drop(save_bytes(document, &case.save, case.cancel)?);
+    let saved = recorded(document)?;
+    drop(rendered(fresh, &RenderOptions::default())?);
+    let drawn = recorded(fresh)?;
+    let missing: Vec<String> = saved
+        .into_iter()
+        .filter(|found| !drawn.contains(found))
+        .map(|found| found.0)
+        .collect();
+    Ok(if missing.is_empty() {
+        String::from(WITHIN)
+    } else {
+        format!("not in a render: {}", missing.join(";"))
+    })
+}
+
 /// Without rendering every case must fail with `CapabilityMissing`, before any option is looked at.
+///
+/// # Errors
+///
+/// Unless `failed` is `CapabilityMissing`.
 fn without_rendering(
     operation: &str,
     failed: Option<PdfError>,

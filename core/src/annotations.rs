@@ -5,6 +5,7 @@ use core::str;
 use std::sync::{Mutex, PoisonError};
 
 use crate::input::Source;
+use crate::names::names;
 use crate::objects::ObjectId;
 use crate::output::Sink;
 use crate::overlay::{Object, Overlay};
@@ -79,7 +80,7 @@ impl Annotation {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Busy`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     pub fn delete(&self, options: &DeleteAnnotationOptions) -> Result<(), PdfError> {
         /// The operation.
         const DELETE: &str = "Annotation::delete";
@@ -116,7 +117,7 @@ impl Annotation {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     pub fn info(&self) -> Result<AnnotationInfo, PdfError> {
         /// The operation.
         const INFO: &str = "Annotation::info";
@@ -129,6 +130,10 @@ impl Annotation {
     }
 
     /// [`Self::info`] of `annotation`, on a page displayed through `matrix`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged object or a `Rect` not four numbers, [`ErrorCode::LimitExceeded`] past a limit or for coordinates that overflow, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once a part's source changed.
     fn info_of(
         &self,
         objects: Objects<'_>,
@@ -195,6 +200,10 @@ impl Annotation {
 
     /// The page, its `Annots` and where they list this, looked for first where the listing had
     /// it; [`ErrorCode::StaleHandle`] once they do not.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged object, a page not a dictionary or `Annots` not an array, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once the page no longer lists it or a part's source changed.
     fn listed(&self, objects: Objects<'_>) -> Result<(Object, Vec<Object>, usize), PdfError> {
         let page = page_dictionary(objects, &self.overlay, self.page)?;
         let annots = annots(objects, &self.overlay, &page)?;
@@ -222,6 +231,10 @@ impl Annotation {
 
     /// The annotation and its page's display matrix: as listed, the matrix computed once, while
     /// the document has not changed since, else read again (ISO 32000-2:2020, 12.5.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged object, a page not a dictionary or `Annots` not an array, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once the page no longer lists it or a part's source changed.
     fn read(&self, objects: Objects<'_>) -> Result<(Object, Affine), PdfError> {
         let overlay = &*self.overlay;
         let (listing, at) = (&self.listing.0, self.listing.1);
@@ -425,7 +438,7 @@ impl Annotations {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     pub fn next(&self) -> Result<Option<Annotation>, PdfError> {
         /// The operation.
         const NEXT: &str = "Annotations::next";
@@ -499,17 +512,6 @@ enum Key {
     Indirect(ObjectId),
 }
 
-/// A page's `Annots` as read, what [`kept`] gave then, and its display matrix once computed.
-#[derive(Debug)]
-struct Listing {
-    /// The items.
-    annots: Vec<Object>,
-    /// What [`kept`] gave when read.
-    kept: Option<(u64, bool)>,
-    /// The page's display matrix, once computed.
-    matrix: Mutex<Option<Affine>>,
-}
-
 /// How a line ends.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
@@ -528,6 +530,17 @@ names!(LineEnding {
     OpenArrow,
     Plain
 });
+
+/// A page's `Annots` as read, what [`kept`] gave then, and its display matrix once computed.
+#[derive(Debug)]
+struct Listing {
+    /// The items.
+    annots: Vec<Object>,
+    /// What [`kept`] gave when read.
+    kept: Option<(u64, bool)>,
+    /// The page's display matrix, once computed.
+    matrix: Mutex<Option<Affine>>,
+}
 
 /// Options for [`Annotation::set_info`]; `None` leaves a property unchanged.
 #[derive(Clone, Debug, Default)]
@@ -561,6 +574,10 @@ pub struct WriteAnnotationOptions;
 /// Adds to page `page` the annotation `options` describe: a redaction mark over `quads`, else
 /// the rectangle, with `color` its interior colour (ISO 32000-2:2020, 12.5.6.23); `data` must be
 /// `None`.
+///
+/// # Errors
+///
+/// [`ErrorCode::NotImplemented`] for a kind other than [`AnnotationKind::Redact`], [`ErrorCode::InvalidArgument`] for `data` or a colour, quadrilaterals or rectangle not valid, [`ErrorCode::Malformed`] for a damaged object, a page not a dictionary or `Annots` not an array, [`ErrorCode::LimitExceeded`] past a limit, for coordinates that overflow or once object numbers run out, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once a part's source changed.
 pub(crate) fn add(
     page: ObjectId,
     (store, overlay): (&Arc<Store>, &Arc<Overlay>),
@@ -642,6 +659,10 @@ pub(crate) fn add(
 }
 
 /// The `Annots` of the page `dictionary`; none when missing (ISO 32000-2:2020, 7.7.3.3).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or `Annots` not an array, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once a part's source changed.
 fn annots(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -670,24 +691,6 @@ fn bounds(points: &[i128]) -> [i128; 4] {
         found = [left.min(x), bottom.min(y), right.max(x), top.max(y)];
     }
     found
-}
-
-/// Whether the quadrilateral `quad`, four points, has an area: they are not all on one line.
-fn spread(quad: &[i128]) -> bool {
-    let &[first, second, third, fourth] = quad.as_chunks::<2>().0 else {
-        return false;
-    };
-    let crossed = |[ax, ay]: [i128; 2], [bx, by]: [i128; 2], [cx, cy]: [i128; 2]| {
-        let along = bx.checked_sub(ax)?.checked_mul(cy.checked_sub(ay)?)?;
-        along.checked_sub(by.checked_sub(ay)?.checked_mul(cx.checked_sub(ax)?)?)
-    };
-    [
-        crossed(first, second, third),
-        crossed(first, second, fourth),
-        crossed(first, third, fourth),
-    ]
-    .iter()
-    .any(|found| *found != Some(0))
 }
 
 /// The components, in fixed point, of the colour `text`: `#rgb`, `#rrggbb` or `device-cmyk()`
@@ -790,6 +793,10 @@ const fn kind(subtype: &[u8]) -> AnnotationKind {
 
 /// The annotations page `page` lists in `Annots`, each read when taken (ISO 32000-2:2020,
 /// 12.5.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, a page not a dictionary or `Annots` not an array, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once a part's source changed.
 pub(crate) fn list(
     page: ObjectId,
     (store, overlay): (&Arc<Store>, &Arc<Overlay>),
@@ -838,6 +845,10 @@ fn number(units: i128) -> Object {
 }
 
 /// The numbers of the array `value` in fixed point; `None` when it is not an array of numbers.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once a part's source changed.
 fn numbers(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -857,6 +868,10 @@ fn numbers(
 }
 
 /// The page object `page`, a dictionary.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or one not a dictionary, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once a part's source changed.
 fn page_dictionary(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -868,6 +883,11 @@ fn page_dictionary(
     } else {
         Err(objects.malformed())
     }
+}
+
+/// The fixed-point `units` as a float, from their shortest decimal.
+fn real(units: i128) -> f64 {
+    decimal(units).parse().unwrap_or_default()
 }
 
 /// Whether the direct objects `first` and `second` are equal; streams never are.
@@ -891,9 +911,22 @@ pub(crate) fn same(first: &Object, second: &Object) -> bool {
     }
 }
 
-/// The fixed-point `units` as a float, from their shortest decimal.
-fn real(units: i128) -> f64 {
-    decimal(units).parse().unwrap_or_default()
+/// Whether the quadrilateral `quad`, four points, has an area: they are not all on one line.
+fn spread(quad: &[i128]) -> bool {
+    let &[first, second, third, fourth] = quad.as_chunks::<2>().0 else {
+        return false;
+    };
+    let crossed = |[ax, ay]: [i128; 2], [bx, by]: [i128; 2], [cx, cy]: [i128; 2]| {
+        let along = bx.checked_sub(ax)?.checked_mul(cy.checked_sub(ay)?)?;
+        along.checked_sub(by.checked_sub(ay)?.checked_mul(cx.checked_sub(ax)?)?)
+    };
+    [
+        crossed(first, second, third),
+        crossed(first, second, fourth),
+        crossed(first, third, fourth),
+    ]
+    .iter()
+    .any(|found| *found != Some(0))
 }
 
 /// The x, y pairs `points` mapped by `matrix`, or with `inverse` by its inverse.

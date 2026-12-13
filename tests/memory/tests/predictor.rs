@@ -43,6 +43,10 @@ fn pdf() -> Option<Vec<u8>> {
 }
 
 /// A predictor holds rows as their data arrives: no data, no row (ISO 32000-2:2020, 7.4.4.4).
+///
+/// # Panics
+///
+/// Unless the data is empty with a peak within [`BOUND`].
 #[test]
 fn predictor_rows_grow_with_data() {
     let mut options = StreamDataOptions::default();

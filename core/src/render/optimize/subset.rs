@@ -15,23 +15,23 @@ use crate::overlay::{Data, Dictionary, Object, Overlay};
 use crate::progress::Progress;
 use crate::pull::Pull;
 use crate::render::data;
-use crate::render::function::room;
 use crate::render::job::Job;
 use crate::render::optimize::resample::{Coding, Packed};
 use crate::render::optimize::walk::within;
 use crate::render::optimize::{counted, kept, readable};
+use crate::render::{OPERATION, allocate};
 use crate::store::{Bounds, Objects, Store};
 use crate::stream::{self, as_stored, staged};
 use crate::writer::{Body, CHUNK, Change, Rewrite, Written, digits, external, since, size};
+
+/// The fewest bytes a reference takes: `1 0 R` (7.3.10).
+const REFERENCE: u64 = 5;
 
 /// The letters of a subset's tag (9.9.2).
 const TAG: usize = 6;
 
 /// The tags there are: 26 letters each.
 const TAGS: u32 = 308_915_776;
-
-/// The fewest bytes a reference takes: `1 0 R` (7.3.10).
-const REFERENCE: u64 = 5;
 
 /// A program's dictionary and data as written.
 type Made = (Dictionary, Arc<[u8]>);
@@ -56,6 +56,394 @@ pub(crate) struct Subset {
     used: walk::Used,
     /// The programs that stay whole, by number.
     whole: BTreeSet<u32>,
+}
+
+impl Subset {
+    /// The number of the program kept for the program `number`, merged or not.
+    fn first(&self, number: u32) -> u32 {
+        self.kept.borrow().get(&number).copied().unwrap_or(number)
+    }
+
+    /// Whether the program `id` loses glyphs, as written: with those merged with it.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+    /// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object or stored data it
+    /// cannot read, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or
+    /// the policy's objects, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails,
+    /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+    /// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+    /// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) from pacing; a program that cannot
+    /// be read or subset does not lose glyphs.
+    fn loses(&self, run: &Rewrite<'_>, id: ObjectId) -> Result<bool, PdfError> {
+        let first = self.first(id.number);
+        if let Some(known) = self.losing.borrow().get(&first) {
+            return Ok(*known);
+        }
+        let alike = |number: &u32| self.first(*number) == first;
+        let shown = self.used.keys().any(alike);
+        let decided = if !shown || self.whole.iter().any(alike) {
+            false
+        } else if let Object::Stream(entries, data) = run.overlay.resolve(run.objects, id)? {
+            // Subset only where held, counted, until written: its names and data agree.
+            let found = self.written(run, (&entries, &data), first)?;
+            found.is_some_and(|(changed, bytes)| {
+                let length = size(bytes.len());
+                let fits = run.objects.fits_room(length).is_ok();
+                if fits {
+                    let holding = run.bounds.holding.get();
+                    run.bounds.set_holding(holding.saturating_add(length));
+                    let _before: Option<Made> = self
+                        .made
+                        .borrow_mut()
+                        .insert(first, (changed, Arc::from(bytes)));
+                }
+                fits
+            })
+        } else {
+            false
+        };
+        let _before: Option<bool> = self.losing.borrow_mut().insert(first, decided);
+        Ok(decided)
+    }
+
+    /// The `BaseFont` or `FontName` of the font or font descriptor `entries`, tagged where its
+    /// program loses glyphs; none for another (9.9.2).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::loses`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+    /// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object or stored data it
+    /// cannot read, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or
+    /// the policy's objects, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails,
+    /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+    /// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+    /// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) from pacing; a program that cannot
+    /// be read or subset does not lose glyphs.
+    fn named(
+        &self,
+        run: &Rewrite<'_>,
+        entries: &Dictionary,
+    ) -> Result<Option<(usize, Vec<u8>)>, PdfError> {
+        let Some((at, name, id)) = naming(run.objects, run.overlay, entries)? else {
+            return Ok(None);
+        };
+        if !self.loses(run, id)? {
+            return Ok(None);
+        }
+        // Merged copies are one program, of one tag.
+        let tag = self.untagged(run, self.first(id.number))?.1;
+        Ok(Some((at, tagged(&name, tag))))
+    }
+
+    /// How the fonts of the document of `store` and `overlay`, walked in `bounds`, lose the glyphs
+    /// not shown; none when some content cannot be read. `progress` may cancel.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+    /// [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails,
+    /// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when progress cancels,
+    /// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed; content
+    /// that cannot be read or is past a limit gives none.
+    pub(crate) fn new(
+        (store, bounds): (&Arc<Store>, &Bounds),
+        overlay: &Arc<Overlay>,
+        progress: Option<&dyn Progress>,
+    ) -> Result<Option<Self>, PdfError> {
+        Ok(
+            walk::glyphs((store, bounds), overlay, progress)?.map(|(used, whole)| Self {
+                kept: RefCell::default(),
+                losing: RefCell::default(),
+                made: RefCell::default(),
+                names: RefCell::default(),
+                overlay: Arc::clone(overlay),
+                used,
+                whole,
+            }),
+        )
+    }
+
+    /// `object` with each font and font descriptor it is or holds directly named as a subset
+    /// where its program loses glyphs; none where none is (9.9.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or the policy's
+    /// objects, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs
+    /// out, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails,
+    /// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when progress cancels,
+    /// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed; a name
+    /// that cannot be read stays.
+    fn tag(&self, run: &Rewrite<'_>, object: &Object) -> Result<Option<Object>, PdfError> {
+        match *object {
+            Object::Array(ref items) => {
+                let mut changed: Option<Vec<Object>> = None;
+                for (at, item) in items.iter().enumerate() {
+                    if let Some(made) = self.tag(run, item)?
+                        && let Some(slot) = changed.get_or_insert_with(|| items.clone()).get_mut(at)
+                    {
+                        *slot = made;
+                    }
+                }
+                Ok(changed.map(Object::Array))
+            }
+            Object::Dictionary(ref entries) => Ok(self.tags(run, entries)?.map(Object::Dictionary)),
+            Object::Boolean(_)
+            | Object::Integer(_)
+            | Object::Name(_)
+            | Object::Null
+            | Object::Real(_)
+            | Object::Reference(_)
+            | Object::Stream(..)
+            | Object::String(_) => Ok(None),
+        }
+    }
+
+    /// The dictionary `entries` with each font and font descriptor it is or holds directly
+    /// named as a subset where its program loses glyphs; none where none is (9.9.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or the policy's
+    /// objects, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs
+    /// out, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails,
+    /// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when progress cancels,
+    /// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed; a name
+    /// that cannot be read stays.
+    pub(crate) fn tags(
+        &self,
+        run: &Rewrite<'_>,
+        entries: &Dictionary,
+    ) -> Result<Option<Dictionary>, PdfError> {
+        let mut changed: Option<Dictionary> = None;
+        // A name that cannot be read stays.
+        if let Some((at, name)) = readable(self.named(run, entries))?.flatten()
+            && let Some(slot) = changed.get_or_insert_with(|| entries.clone()).get_mut(at)
+        {
+            slot.1 = Object::Name(name);
+        }
+        for (at, pair) in entries.iter().enumerate() {
+            if let Some(made) = self.tag(run, &pair.1)?
+                && let Some(slot) = changed.get_or_insert_with(|| entries.clone()).get_mut(at)
+            {
+                slot.1 = made;
+            }
+        }
+        Ok(changed)
+    }
+
+    /// The most bytes tagging the names, in the objects of `run`, of the program kept as `first`
+    /// and those merged with it adds, and its subset's tag: the first counting up from its number
+    /// that no name has and no program before it that content lists or shows takes; read once for
+    /// all (9.9.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the policy's objects,
+    /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+    /// [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails,
+    /// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when progress cancels,
+    /// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed; an
+    /// object that cannot be read is passed over.
+    fn untagged(&self, run: &Rewrite<'_>, first: u32) -> Result<(u64, u32), PdfError> {
+        if self.names.borrow().is_none() {
+            let shown: BTreeSet<u32> = self.used.keys().map(|number| self.first(*number)).collect();
+            let (mut names, mut taken) = (BTreeMap::new(), BTreeSet::new());
+            let mut written = Written::default();
+            for number in 1..run.past() {
+                // The writer fails on one it cannot read that it reaches, and writes no other.
+                let counted = written.read(run, number).and_then(|found| {
+                    self.untagged_in(run, &found, (&shown, &mut names, &mut taken))
+                });
+                let _read: Option<()> = kept(counted)?;
+            }
+            let (mut found, mut next) = (BTreeMap::new(), 0);
+            for program in shown {
+                // Each from the program before it up to its tag is taken.
+                let mut tag = program.checked_rem(TAGS).unwrap_or_default().max(next);
+                counted(run.objects, taken.len())?;
+                while !taken.insert(tag) {
+                    tag = tag.saturating_add(1).checked_rem(TAGS).unwrap_or_default();
+                }
+                next = tag.saturating_add(1);
+                let count = names.get(&program).copied().unwrap_or_default();
+                let _before: Option<(u64, u32)> = found.insert(program, (count, tag));
+            }
+            *self.names.borrow_mut() = Some(found);
+        }
+        Ok(self
+            .names
+            .borrow()
+            .as_ref()
+            .and_then(|names| names.get(&first))
+            .copied()
+            .unwrap_or((0, first)))
+    }
+
+    /// Adds in `names`, by the program kept, the most bytes tagging the names in `object` of the
+    /// programs of `shown` adds, and puts in `taken` the tags of the others (7.3.10, 9.9.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+    /// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object it cannot read,
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or the policy's
+    /// objects, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails,
+    /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+    /// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+    /// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) from pacing.
+    fn untagged_in(
+        &self,
+        run: &Rewrite<'_>,
+        object: &Object,
+        (shown, names, taken): (&BTreeSet<u32>, &mut BTreeMap<u32, u64>, &mut BTreeSet<u32>),
+    ) -> Result<(), PdfError> {
+        match *object {
+            Object::Array(ref items) => {
+                for item in items {
+                    self.untagged_in(run, item, (shown, &mut *names, &mut *taken))?;
+                }
+            }
+            Object::Dictionary(ref entries) | Object::Stream(ref entries, _) => {
+                if let Some(tag) = held(run.objects, run.overlay, entries)? {
+                    counted(run.objects, taken.len())?;
+                    let _new: bool = taken.insert(tag);
+                }
+                let found = naming(run.objects, run.overlay, entries)?
+                    .filter(|found| shown.contains(&self.first(found.2.number)));
+                if let Some((at, name, id)) = found {
+                    // A tag replaces one there is; a name given by reference is written in its
+                    // place.
+                    let mut grown = if is_tagged(&name) {
+                        0
+                    } else {
+                        size(TAG.saturating_add(1))
+                    };
+                    if matches!(entries.get(at), Some(&(_, Object::Reference(_)))) {
+                        let mut text = String::new();
+                        Object::Name(name).syntax(&mut text);
+                        grown = grown.saturating_add(size(text.len()).saturating_sub(REFERENCE));
+                    }
+                    let count = names.entry(self.first(id.number)).or_default();
+                    *count = count.saturating_add(grown);
+                }
+                for entry in entries {
+                    self.untagged_in(run, &entry.1, (shown, &mut *names, &mut *taken))?;
+                }
+            }
+            Object::Boolean(_)
+            | Object::Integer(_)
+            | Object::Name(_)
+            | Object::Null
+            | Object::Real(_)
+            | Object::Reference(_)
+            | Object::String(_) => {}
+        }
+        Ok(())
+    }
+
+    /// The program stream `entries` and `data` of `run`, kept as `first`, keeping only the glyphs
+    /// it and those merged with it show, its data stored with `FlateDecode` where the version has
+    /// it, else `LZWDecode`, where that is shorter, and its `Length1` the new length; none where
+    /// the file would not be smaller, its names tagged, is no program that loses glyphs or takes
+    /// more than a render's work (7.4.4, 9.9).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+    /// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object or stored data it
+    /// cannot read, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or
+    /// the policy's objects, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails,
+    /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+    /// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+    /// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) from pacing; a program that cannot
+    /// be read or is past a limit gives none.
+    fn written(
+        &self,
+        run: &Rewrite<'_>,
+        (entries, data): (&Dictionary, &Data),
+        first: u32,
+    ) -> Result<Option<(Dictionary, Vec<u8>)>, PdfError> {
+        // External data is not this stream's to change (7.3.8.2).
+        if external(run.objects, run.overlay, entries)? {
+            return Ok(None);
+        }
+        let used: BTreeSet<u32> = self
+            .used
+            .iter()
+            .filter(|pair| self.first(*pair.0) == first)
+            .flat_map(|pair| pair.1.iter().copied())
+            .collect();
+        // FlateDecode is PDF 1.2 (7.4.4).
+        let coding = if since(run.version, 2) {
+            Coding::Flate
+        } else {
+            Coding::Lzw
+        };
+        let beside = coding.beside(0, (1, 8));
+        let subset = within(run.objects, &self.overlay, run.progress, |job| {
+            let Some(bytes) = read(job, run.overlay, (entries, data))? else {
+                return Ok(None);
+            };
+            let mut spent = 0;
+            let parsed = Program::parse(bytes, &mut spent);
+            job.spend(spent)?;
+            let found = parsed.map_or(Ok(None), |program| {
+                // The program rebuilt is held beside its source; past the limit it stays whole.
+                let held = program.held();
+                let rebuilt = |length: usize| {
+                    job.fits(held.saturating_add(size(length)))?;
+                    allocate::room(length, OPERATION)
+                };
+                smaller(&program, &used, &|steps| job.spend(steps), &rebuilt)
+            })?;
+            let Some(made) = found else {
+                return Ok(None);
+            };
+            let shorter = coded(job, (coding, beside), &made)?;
+            Ok(Some((made, shorter)))
+        });
+        let Some((made, shorter)) = kept(subset)?.flatten() else {
+            return Ok(None);
+        };
+        let raw = size(made.len());
+        let (chosen, filter) = match shorter {
+            Some(found) => {
+                drop(made);
+                (found, coding.filter())
+            }
+            None => (made, None),
+        };
+        let length = size(chosen.len());
+        let named = if filter.is_some() { beside } else { 0 };
+        let stored = stream::length(run.objects, data.clone())?;
+        // Each name not yet tagged grows by a tag.
+        let tags = self.untagged(run, first)?.0;
+        if length
+            .saturating_add(named)
+            .saturating_add(digits(length))
+            .saturating_add(tags)
+            >= stored.saturating_add(digits(stored))
+        {
+            return Ok(None);
+        }
+        let mut changed: Dictionary = entries
+            .iter()
+            .filter(|entry| !matches!(entry.0.as_slice(), b"DL" | b"DecodeParms" | b"Filter"))
+            .cloned()
+            .collect();
+        for entry in &mut changed {
+            if entry.0 == b"Length1" {
+                entry.1 = Object::Integer(i64::try_from(raw).unwrap_or(i64::MAX));
+            }
+        }
+        if let Some(name) = filter {
+            changed.push((b"Filter".to_vec(), Object::Name(name.to_vec())));
+        }
+        Ok(Some((changed, chosen)))
+    }
 }
 
 impl Change for Subset {
@@ -118,318 +506,14 @@ impl Change for Subset {
     }
 }
 
-impl Subset {
-    /// The number of the program kept for the program `number`, merged or not.
-    fn first(&self, number: u32) -> u32 {
-        self.kept.borrow().get(&number).copied().unwrap_or(number)
-    }
-
-    /// Whether the program `id` loses glyphs, as written: with those merged with it.
-    fn loses(&self, run: &Rewrite<'_>, id: ObjectId) -> Result<bool, PdfError> {
-        let first = self.first(id.number);
-        if let Some(known) = self.losing.borrow().get(&first) {
-            return Ok(*known);
-        }
-        let alike = |number: &u32| self.first(*number) == first;
-        let shown = self.used.keys().any(alike);
-        let decided = if !shown || self.whole.iter().any(alike) {
-            false
-        } else if let Object::Stream(entries, data) = run.overlay.resolve(run.objects, id)? {
-            // Subset only where held, counted, until written: its names and data agree.
-            let found = self.written(run, (&entries, &data), first)?;
-            found.is_some_and(|(changed, bytes)| {
-                let length = size(bytes.len());
-                let fits = run.objects.fits_room(length).is_ok();
-                if fits {
-                    let holding = run.bounds.holding.get();
-                    run.bounds.set_holding(holding.saturating_add(length));
-                    let _before: Option<Made> = self
-                        .made
-                        .borrow_mut()
-                        .insert(first, (changed, Arc::from(bytes)));
-                }
-                fits
-            })
-        } else {
-            false
-        };
-        let _before: Option<bool> = self.losing.borrow_mut().insert(first, decided);
-        Ok(decided)
-    }
-
-    /// The `BaseFont` or `FontName` of the font or font descriptor `entries`, tagged where its
-    /// program loses glyphs; none for another (9.9.2).
-    fn named(
-        &self,
-        run: &Rewrite<'_>,
-        entries: &Dictionary,
-    ) -> Result<Option<(usize, Vec<u8>)>, PdfError> {
-        let Some((at, name, id)) = naming(run.objects, run.overlay, entries)? else {
-            return Ok(None);
-        };
-        if !self.loses(run, id)? {
-            return Ok(None);
-        }
-        // Merged copies are one program, of one tag.
-        let tag = self.untagged(run, self.first(id.number))?.1;
-        Ok(Some((at, tagged(&name, tag))))
-    }
-
-    /// How the fonts of the document of `store` and `overlay`, walked in `bounds`, lose the glyphs
-    /// not shown; none when some content cannot be read. `progress` may cancel.
-    pub(crate) fn new(
-        (store, bounds): (&Arc<Store>, &Bounds),
-        overlay: &Arc<Overlay>,
-        progress: Option<&dyn Progress>,
-    ) -> Result<Option<Self>, PdfError> {
-        Ok(
-            walk::glyphs((store, bounds), overlay, progress)?.map(|(used, whole)| Self {
-                kept: RefCell::default(),
-                losing: RefCell::default(),
-                made: RefCell::default(),
-                names: RefCell::default(),
-                overlay: Arc::clone(overlay),
-                used,
-                whole,
-            }),
-        )
-    }
-
-    /// `object` with each font and font descriptor it is or holds directly named as a subset
-    /// where its program loses glyphs; none where none is (9.9.2).
-    fn tag(&self, run: &Rewrite<'_>, object: &Object) -> Result<Option<Object>, PdfError> {
-        match *object {
-            Object::Array(ref items) => {
-                let mut changed: Option<Vec<Object>> = None;
-                for (at, item) in items.iter().enumerate() {
-                    if let Some(made) = self.tag(run, item)?
-                        && let Some(slot) = changed.get_or_insert_with(|| items.clone()).get_mut(at)
-                    {
-                        *slot = made;
-                    }
-                }
-                Ok(changed.map(Object::Array))
-            }
-            Object::Dictionary(ref entries) => Ok(self.tags(run, entries)?.map(Object::Dictionary)),
-            Object::Boolean(_)
-            | Object::Integer(_)
-            | Object::Name(_)
-            | Object::Null
-            | Object::Real(_)
-            | Object::Reference(_)
-            | Object::Stream(..)
-            | Object::String(_) => Ok(None),
-        }
-    }
-
-    /// The dictionary `entries` with each font and font descriptor it is or holds directly
-    /// named as a subset where its program loses glyphs; none where none is (9.9.2).
-    pub(crate) fn tags(
-        &self,
-        run: &Rewrite<'_>,
-        entries: &Dictionary,
-    ) -> Result<Option<Dictionary>, PdfError> {
-        let mut changed: Option<Dictionary> = None;
-        // A name that cannot be read stays.
-        if let Some((at, name)) = readable(self.named(run, entries))?.flatten()
-            && let Some(slot) = changed.get_or_insert_with(|| entries.clone()).get_mut(at)
-        {
-            slot.1 = Object::Name(name);
-        }
-        for (at, pair) in entries.iter().enumerate() {
-            if let Some(made) = self.tag(run, &pair.1)?
-                && let Some(slot) = changed.get_or_insert_with(|| entries.clone()).get_mut(at)
-            {
-                slot.1 = made;
-            }
-        }
-        Ok(changed)
-    }
-
-    /// The most bytes tagging the names, in the objects of `run`, of the program kept as `first`
-    /// and those merged with it adds, and its subset's tag: the first counting up from its number
-    /// that no name has and no program before it that content lists or shows takes; read once for
-    /// all (9.9.2).
-    fn untagged(&self, run: &Rewrite<'_>, first: u32) -> Result<(u64, u32), PdfError> {
-        if self.names.borrow().is_none() {
-            let shown: BTreeSet<u32> = self.used.keys().map(|number| self.first(*number)).collect();
-            let (mut names, mut taken) = (BTreeMap::new(), BTreeSet::new());
-            let mut written = Written::default();
-            for number in 1..run.past() {
-                // The writer fails on one it cannot read that it reaches, and writes no other.
-                let counted = written.read(run, number).and_then(|found| {
-                    self.untagged_in(run, &found, (&shown, &mut names, &mut taken))
-                });
-                let _read: Option<()> = kept(counted)?;
-            }
-            let (mut found, mut next) = (BTreeMap::new(), 0);
-            for program in shown {
-                // Each from the program before it up to its tag is taken.
-                let mut tag = program.checked_rem(TAGS).unwrap_or_default().max(next);
-                counted(run.objects, taken.len())?;
-                while !taken.insert(tag) {
-                    tag = tag.saturating_add(1).checked_rem(TAGS).unwrap_or_default();
-                }
-                next = tag.saturating_add(1);
-                let count = names.get(&program).copied().unwrap_or_default();
-                let _before: Option<(u64, u32)> = found.insert(program, (count, tag));
-            }
-            *self.names.borrow_mut() = Some(found);
-        }
-        Ok(self
-            .names
-            .borrow()
-            .as_ref()
-            .and_then(|names| names.get(&first))
-            .copied()
-            .unwrap_or((0, first)))
-    }
-
-    /// Adds in `names`, by the program kept, the most bytes tagging the names in `object` of the
-    /// programs of `shown` adds, and puts in `taken` the tags of the others (7.3.10, 9.9.2).
-    fn untagged_in(
-        &self,
-        run: &Rewrite<'_>,
-        object: &Object,
-        (shown, names, taken): (&BTreeSet<u32>, &mut BTreeMap<u32, u64>, &mut BTreeSet<u32>),
-    ) -> Result<(), PdfError> {
-        match *object {
-            Object::Array(ref items) => {
-                for item in items {
-                    self.untagged_in(run, item, (shown, &mut *names, &mut *taken))?;
-                }
-            }
-            Object::Dictionary(ref entries) | Object::Stream(ref entries, _) => {
-                if let Some(tag) = held(run.objects, run.overlay, entries)? {
-                    counted(run.objects, taken.len())?;
-                    let _new: bool = taken.insert(tag);
-                }
-                let found = naming(run.objects, run.overlay, entries)?
-                    .filter(|found| shown.contains(&self.first(found.2.number)));
-                if let Some((at, name, id)) = found {
-                    // A tag replaces one there is; a name given by reference is written in its
-                    // place.
-                    let mut grown = if is_tagged(&name) {
-                        0
-                    } else {
-                        size(TAG.saturating_add(1))
-                    };
-                    if matches!(entries.get(at), Some(&(_, Object::Reference(_)))) {
-                        let mut text = String::new();
-                        Object::Name(name).syntax(&mut text);
-                        grown = grown.saturating_add(size(text.len()).saturating_sub(REFERENCE));
-                    }
-                    let count = names.entry(self.first(id.number)).or_default();
-                    *count = count.saturating_add(grown);
-                }
-                for entry in entries {
-                    self.untagged_in(run, &entry.1, (shown, &mut *names, &mut *taken))?;
-                }
-            }
-            Object::Boolean(_)
-            | Object::Integer(_)
-            | Object::Name(_)
-            | Object::Null
-            | Object::Real(_)
-            | Object::Reference(_)
-            | Object::String(_) => {}
-        }
-        Ok(())
-    }
-
-    /// The program stream `entries` and `data` of `run`, kept as `first`, keeping only the glyphs
-    /// it and those merged with it show, its data stored with `FlateDecode` where the version has
-    /// it, else `LZWDecode`, where that is shorter, and its `Length1` the new length; none where
-    /// the file would not be smaller, its names tagged, is no program that loses glyphs or takes
-    /// more than a render's work (7.4.4, 9.9).
-    fn written(
-        &self,
-        run: &Rewrite<'_>,
-        (entries, data): (&Dictionary, &Data),
-        first: u32,
-    ) -> Result<Option<(Dictionary, Vec<u8>)>, PdfError> {
-        // External data is not this stream's to change (7.3.8.2).
-        if external(run.objects, run.overlay, entries)? {
-            return Ok(None);
-        }
-        let used: BTreeSet<u32> = self
-            .used
-            .iter()
-            .filter(|pair| self.first(*pair.0) == first)
-            .flat_map(|pair| pair.1.iter().copied())
-            .collect();
-        // FlateDecode is PDF 1.2 (7.4.4).
-        let coding = if since(run.version, 2) {
-            Coding::Flate
-        } else {
-            Coding::Lzw
-        };
-        let beside = coding.beside(0, (1, 8));
-        let subset = within(run.objects, &self.overlay, run.progress, |job| {
-            let Some(bytes) = read(job, run.overlay, (entries, data))? else {
-                return Ok(None);
-            };
-            let mut spent = 0;
-            let parsed = Program::parse(bytes, &mut spent);
-            job.spend(spent)?;
-            let found = parsed.map_or(Ok(None), |program| {
-                // The program rebuilt is held beside its source; past the limit it stays whole.
-                let held = program.held();
-                let rebuilt = |length: usize| {
-                    job.fits(held.saturating_add(size(length)))?;
-                    room(length)
-                };
-                smaller(&program, &used, &|steps| job.spend(steps), &rebuilt)
-            })?;
-            let Some(made) = found else {
-                return Ok(None);
-            };
-            let shorter = coded(job, (coding, beside), &made)?;
-            Ok(Some((made, shorter)))
-        });
-        let Some((made, shorter)) = kept(subset)?.flatten() else {
-            return Ok(None);
-        };
-        let raw = size(made.len());
-        let (chosen, filter) = match shorter {
-            Some(found) => {
-                drop(made);
-                (found, coding.filter())
-            }
-            None => (made, None),
-        };
-        let length = size(chosen.len());
-        let named = if filter.is_some() { beside } else { 0 };
-        let stored = stream::length(run.objects, data.clone())?;
-        // Each name not yet tagged grows by a tag.
-        let tags = self.untagged(run, first)?.0;
-        if length
-            .saturating_add(named)
-            .saturating_add(digits(length))
-            .saturating_add(tags)
-            >= stored.saturating_add(digits(stored))
-        {
-            return Ok(None);
-        }
-        let mut changed: Dictionary = entries
-            .iter()
-            .filter(|entry| !matches!(entry.0.as_slice(), b"DL" | b"DecodeParms" | b"Filter"))
-            .cloned()
-            .collect();
-        for entry in &mut changed {
-            if entry.0 == b"Length1" {
-                entry.1 = Object::Integer(i64::try_from(raw).unwrap_or(i64::MAX));
-            }
-        }
-        if let Some(name) = filter {
-            changed.push((b"Filter".to_vec(), Object::Name(name.to_vec())));
-        }
-        Ok(Some((changed, chosen)))
-    }
-}
-
 /// `made` coded as `coding`, in room of its length charged beside it to the decoded limit of
 /// `job`; none where that and the `beside` bytes its filter takes are no shorter (7.4.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) where twice `made` does not fit
+/// `job` or memory or work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) from pacing.
 fn coded(
     job: &Job<'_>,
     (coding, beside): (Coding, u64),
@@ -466,6 +550,16 @@ fn coded(
 
 /// The tag the `BaseFont` or `FontName` of the font or font descriptor `entries` of `objects` and
 /// `overlay` has, as a number; none for another (7.3.10, 9.9.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object it cannot read,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) from pacing.
 fn held(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -510,6 +604,16 @@ fn listed(descriptor: &Object) -> Option<ObjectId> {
 
 /// Where in the font or font descriptor `entries` of `objects` and `overlay` its `BaseFont` or
 /// `FontName` is, and that name, resolved; none for another (7.3.10, 9.9.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object it cannot read,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) from pacing.
 fn name(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -543,6 +647,16 @@ fn name(
 /// Where in the font or font descriptor `entries` of `objects` and `overlay` its `BaseFont` or
 /// `FontName` is, that name, resolved, and the program it names; none for another (7.3.10,
 /// 9.8.1, 9.9.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object it cannot read,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) from pacing.
 fn naming(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -561,6 +675,16 @@ fn naming(
 }
 
 /// The program the font `font` embeds, its descendant's for a Type 0 font (9.7.6.1, 9.8.1).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) or
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object it cannot read,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) from pacing.
 fn program(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -587,6 +711,14 @@ fn program(
 
 /// The decoded data of the stream `entries` and `data`, in room of its size charged to the
 /// decoded limit of `job`; none past it or when it cannot be decoded.
+///
+/// # Errors
+///
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when progress cancels,
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed; data that
+/// cannot be decoded or is past a limit gives none.
 fn read(
     job: &Job<'_>,
     overlay: &Overlay,

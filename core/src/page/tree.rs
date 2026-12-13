@@ -27,66 +27,6 @@ pub(crate) struct Cursor {
     page: ObjectId,
 }
 
-/// A node being walked: its id, none for a root written in the catalog, its kids from the next,
-/// its `Count` and the pages under the kids read.
-struct Frame<'store> {
-    /// Its `Count`, where an integer.
-    declared: Option<i64>,
-    /// Its id.
-    id: Option<ObjectId>,
-    /// Its kids.
-    kids: Kids<'store>,
-    /// Pages under the kids read.
-    pages: u64,
-}
-
-/// A node a walk left open: [`Frame`] but where its next kid is.
-#[derive(Clone, Debug)]
-struct Mark {
-    /// Its `Count`, where an integer.
-    declared: Option<i64>,
-    /// Its id.
-    id: Option<ObjectId>,
-    /// Where its next kid is.
-    kids: Resume,
-    /// Pages under the kids read.
-    pages: u64,
-}
-
-/// Where a node's next kid is: the index, of a root written in the catalog or of a node the
-/// overlay holds, or for a node read in place, the node, its `Kids` array, the place and index;
-/// boxed, as the others are small.
-#[derive(Clone, Debug)]
-enum Resume {
-    /// Of the root written in the catalog.
-    Direct(usize),
-    /// Of a node the overlay holds.
-    Held(ObjectId, usize),
-    /// Of a node read in place.
-    Stored(Box<(At, At, u64)>, usize),
-}
-
-/// A walk under way: the kids it may still reach, the pages before the next and the nodes open.
-struct Walk<'store> {
-    /// The kids it may still reach: more than the document has objects is malformed.
-    left: u32,
-    /// The pages before the next.
-    seen: u64,
-    /// The nodes open.
-    stack: Vec<Frame<'store>>,
-    /// For a walk of the whole tree, the changes when it began, while every `Count` it closed was
-    /// right.
-    whole: Option<u64>,
-}
-
-/// Where a walk ended: at the page sought, or past the last page, with the pages.
-pub(crate) enum Walked {
-    /// Where it stopped.
-    Found(Cursor),
-    /// The pages.
-    Past(u64),
-}
-
 impl Cursor {
     /// The page.
     pub(crate) const fn page(&self) -> ObjectId {
@@ -108,8 +48,25 @@ impl Cursor {
     }
 }
 
+/// A node being walked: its id, none for a root written in the catalog, its kids from the next,
+/// its `Count` and the pages under the kids read.
+struct Frame<'store> {
+    /// Its `Count`, where an integer.
+    declared: Option<i64>,
+    /// Its id.
+    id: Option<ObjectId>,
+    /// Its kids.
+    kids: Kids<'store>,
+    /// Pages under the kids read.
+    pages: u64,
+}
+
 impl<'store> Frame<'store> {
     /// The node `node`, which the overlay holds or which is written in the catalog.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for `Kids` not an array or a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::StaleHandle`] for a part of a document since changed.
     fn held(
         objects: Objects<'store>,
         overlay: &Overlay,
@@ -152,6 +109,10 @@ impl<'store> Frame<'store> {
 
     /// The kid `id` read through `overlay`, of which only `Kids` and `Count` are read; none for a
     /// page; one not a dictionary is malformed.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a kid not a dictionary, `Kids` not an array or a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::StaleHandle`] for a part of a document since changed.
     fn open(
         objects: Objects<'store>,
         overlay: &Overlay,
@@ -181,6 +142,10 @@ impl<'store> Frame<'store> {
     /// The node `mark` left, through `overlay`, which has not changed since. One the overlay holds
     /// gives its kids one at a time, as copying them for every lookup would cost as many as it
     /// holds; through a view, which would read the whole node for each, they are copied.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged object or page tree, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::StaleHandle`] for a part of a document since changed.
     fn resume(objects: Objects<'store>, overlay: &Overlay, mark: &Mark) -> Result<Self, PdfError> {
         let kids = match mark.kids {
             Resume::Held(id, at) => Kids::Held(id, at),
@@ -218,6 +183,10 @@ impl<'store> Frame<'store> {
     }
 
     /// The root of the page tree through `overlay`; a page there is malformed.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for no trailer, a catalog or root not a dictionary, a root without `Kids` or a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::StaleHandle`] for a part of a document since changed.
     fn root(objects: Objects<'store>, overlay: &Overlay) -> Result<Self, PdfError> {
         let id = if overlay.is_changed() {
             match overlay.catalog(objects)?.1.take(b"Pages") {
@@ -244,6 +213,10 @@ impl<'store> Frame<'store> {
     }
 
     /// The node at `node`, read in place.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for `Kids` missing or not an array or a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory.
     fn stored(
         objects: Objects<'store>,
         overlay: &Overlay,
@@ -286,6 +259,46 @@ impl<'store> Frame<'store> {
     }
 }
 
+/// A node a walk left open: [`Frame`] but where its next kid is.
+#[derive(Clone, Debug)]
+struct Mark {
+    /// Its `Count`, where an integer.
+    declared: Option<i64>,
+    /// Its id.
+    id: Option<ObjectId>,
+    /// Where its next kid is.
+    kids: Resume,
+    /// Pages under the kids read.
+    pages: u64,
+}
+
+/// Where a node's next kid is.
+///
+/// The index, of a root written in the catalog or of a node the overlay holds, or for a node read
+/// in place, the node, its `Kids` array, the place and index; boxed, as the others are small.
+#[derive(Clone, Debug)]
+enum Resume {
+    /// Of the root written in the catalog.
+    Direct(usize),
+    /// Of a node the overlay holds.
+    Held(ObjectId, usize),
+    /// Of a node read in place.
+    Stored(Box<(At, At, u64)>, usize),
+}
+
+/// A walk under way: the kids it may still reach, the pages before the next and the nodes open.
+struct Walk<'store> {
+    /// The kids it may still reach: more than the document has objects is malformed.
+    left: u32,
+    /// The pages before the next.
+    seen: u64,
+    /// The nodes open.
+    stack: Vec<Frame<'store>>,
+    /// For a walk of the whole tree, the changes when it began, while every `Count` it closed was
+    /// right.
+    whole: Option<u64>,
+}
+
 impl<'store> Walk<'store> {
     /// A walk of the tree under `top`.
     fn new(objects: Objects<'store>, overlay: &Overlay, top: Frame<'store>) -> Self {
@@ -298,6 +311,10 @@ impl<'store> Walk<'store> {
     }
 
     /// The walk `cursor` left, through `overlay`, which has not changed since.
+    ///
+    /// # Errors
+    ///
+    /// As [`Frame::resume`]: [`ErrorCode::Malformed`] for a damaged object or page tree, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::StaleHandle`] for a part of a document since changed.
     fn resumed(
         objects: Objects<'store>,
         overlay: &Overlay,
@@ -316,6 +333,10 @@ impl<'store> Walk<'store> {
     }
 
     /// A walk of the whole tree through `overlay`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Frame::root`]: [`ErrorCode::Malformed`] for no trailer, a catalog or root not a dictionary, a root without `Kids` or a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::StaleHandle`] for a part of a document since changed.
     fn root(objects: Objects<'store>, overlay: &Overlay) -> Result<Self, PdfError> {
         let changes = overlay.changes();
         Ok(Self {
@@ -325,9 +346,45 @@ impl<'store> Walk<'store> {
     }
 }
 
-/// The page at `index` through `overlay` as the page tree's `Kids` give it, none past the last:
-/// the pages counted, which records a wrong `Count`, then walked from where the last walk to a
-/// page stopped, if before it (ISO 32000-2:2020, 7.7.3.2).
+/// Where a walk ended: at the page sought, or past the last page, with the pages.
+pub(crate) enum Walked {
+    /// Where it stopped.
+    Found(Cursor),
+    /// The pages.
+    Past(u64),
+}
+
+/// [`pages`], counted by a walk.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or page tree or, under strict, a wrong `Count`, [`ErrorCode::LimitExceeded`] past a limit or for a tree deeper than the depth limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::StaleHandle`] for a part of a document since changed.
+fn count(objects: Objects<'_>, overlay: &Overlay) -> Result<u64, PdfError> {
+    let key = (overlay.changes(), objects.rebuilt());
+    match walk(
+        objects,
+        overlay,
+        Walk::root(objects, overlay)?,
+        None,
+        &mut [],
+    )? {
+        Walked::Past(found) => {
+            overlay.keep_count(key, found);
+            Ok(found)
+        }
+        Walked::Found(_) => Err(objects.malformed()),
+    }
+}
+
+/// The page at `index` through `overlay` as the page tree's `Kids` give it, none past the last
+/// (ISO 32000-2:2020, 7.7.3.2).
+///
+/// The pages counted, which records a wrong `Count`, then walked from where the last walk to a
+/// page stopped, if before it.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or page tree or, under strict, a wrong `Count`, [`ErrorCode::LimitExceeded`] past a limit or for a tree deeper than the depth limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::StaleHandle`] for a part of a document since changed.
 pub(crate) fn find(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -342,29 +399,12 @@ pub(crate) fn find(
     })
 }
 
-/// The page at `index` through `overlay`, found by walking the page tree in `Kids` order from where
-/// the last walk to a page stopped, if before it, else from the root; else the pages
-/// (ISO 32000-2:2020, 7.7.3.2).
-pub(crate) fn walked(
-    objects: Objects<'_>,
-    overlay: &Overlay,
-    index: u64,
-) -> Result<Walked, PdfError> {
-    let key = (overlay.changes(), objects.rebuilt());
-    let start = match overlay.cursor(key) {
-        Some(cursor) if cursor.index == index => return Ok(Walked::Found(cursor)),
-        Some(cursor) if cursor.index < index => Walk::resumed(objects, overlay, &cursor)?,
-        Some(_) | None => Walk::root(objects, overlay)?,
-    };
-    let found = walk(objects, overlay, start, Some(index), &mut [])?;
-    if let Walked::Found(ref cursor) = found {
-        overlay.keep_cursor(key, cursor.clone());
-    }
-    Ok(found)
-}
-
 /// The `Count` of `node`, which the overlay holds or which is written in the catalog, where an
 /// integer.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::StaleHandle`] for a part of a document since changed.
 fn held_count(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -384,8 +424,24 @@ fn held_count(
     })
 }
 
+/// The pages of the page tree through `overlay`, as its `Kids` give them; kept while the overlay
+/// and store are as they were (ISO 32000-2:2020, 7.7.3.2).
+///
+/// # Errors
+///
+/// As [`count`]: [`ErrorCode::Malformed`] for a damaged object or page tree or, under strict, a wrong `Count`, [`ErrorCode::LimitExceeded`] past a limit or for a tree deeper than the depth limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::StaleHandle`] for a part of a document since changed.
+pub(crate) fn pages(objects: Objects<'_>, overlay: &Overlay) -> Result<u64, PdfError> {
+    overlay
+        .counted(objects.rebuilt())
+        .map_or_else(|| count(objects, overlay), Ok)
+}
+
 /// The pages under each of the nodes `path` through `overlay`, from one walk of the page tree,
 /// whose pages are kept as [`pages`] keeps them (ISO 32000-2:2020, 7.7.3.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a node of `path` the walk does not meet, a damaged object or page tree or, under strict, a wrong `Count`, [`ErrorCode::LimitExceeded`] past a limit or for a tree deeper than the depth limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::StaleHandle`] for a part of a document since changed.
 pub(crate) fn path_pages(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -409,49 +465,14 @@ pub(crate) fn path_pages(
         .collect()
 }
 
-/// The pages of the page tree through `overlay`, as its `Kids` give them; kept while the overlay
-/// and store are as they were (ISO 32000-2:2020, 7.7.3.2).
-pub(crate) fn pages(objects: Objects<'_>, overlay: &Overlay) -> Result<u64, PdfError> {
-    overlay
-        .counted(objects.rebuilt())
-        .map_or_else(|| count(objects, overlay), Ok)
-}
-
-/// [`pages`], counted by a walk.
-fn count(objects: Objects<'_>, overlay: &Overlay) -> Result<u64, PdfError> {
-    let key = (overlay.changes(), objects.rebuilt());
-    match walk(
-        objects,
-        overlay,
-        Walk::root(objects, overlay)?,
-        None,
-        &mut [],
-    )? {
-        Walked::Past(found) => {
-            overlay.keep_count(key, found);
-            Ok(found)
-        }
-        Walked::Found(_) => Err(objects.malformed()),
-    }
-}
-
-/// The node a walk found a wrong `Count` at, by number, 0 for a root written in the catalog, none
-/// where none: as one found since the last change, else as a walk of the whole tree now finds
-/// (ISO 32000-2:2020, 7.7.3.2).
-pub(crate) fn wrong(objects: Objects<'_>, overlay: &Overlay) -> Result<Option<u32>, PdfError> {
-    let rebuilt = objects.rebuilt();
-    match overlay.wrong(rebuilt) {
-        Some((changes, _)) if changes != overlay.changes() => {
-            let _: u64 = count(objects, overlay)?;
-            Ok(overlay.wrong(rebuilt).map(|found| found.1))
-        }
-        found => Ok(found.map(|kept| kept.1)),
-    }
-}
-
 /// The nodes from `top`, the root, to the one whose `Kids` hold the page at `index` through
-/// `overlay`, and its index there, found by each kid's `Count`, as a walk found every `Count`
-/// right; none past the last page (ISO 32000-2:2020, 7.7.3.2).
+/// `overlay`, and its index there (ISO 32000-2:2020, 7.7.3.2).
+///
+/// Found by each kid's `Count`, as a walk found every `Count` right; none past the last page.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a `Count` not a whole number, a node its own ancestor or a damaged object or page tree, [`ErrorCode::LimitExceeded`] past a limit or for a tree deeper than the depth limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::StaleHandle`] for a part of a document since changed.
 pub(crate) fn placed(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -491,6 +512,10 @@ pub(crate) fn placed(
 }
 
 /// The `Count` of the node at `node`, read in place, where an integer.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory.
 fn stored_count(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -518,8 +543,14 @@ fn stored_count(
 }
 
 /// Whether the kid `id` of a page tree node is a node, read through `overlay`, and the pages a
-/// lookup takes under it: 1 for a page, a node's `Count`; none where that is not a whole number.
-/// Only `Kids` and `Count` are read (ISO 32000-2:2020, 7.7.3.2).
+/// lookup takes under it (ISO 32000-2:2020, 7.7.3.2).
+///
+/// 1 for a page, a node's `Count`; none where that is not a whole number. Only `Kids` and `Count`
+/// are read.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a kid not a dictionary or a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::StaleHandle`] for a part of a document since changed.
 pub(crate) fn taken(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -557,6 +588,10 @@ pub(crate) fn taken(
 
 /// The pages under node `id` through `overlay`: its `Count` where a whole number, else as its
 /// `Kids` give them (ISO 32000-2:2020, 7.7.3.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or page tree or, under strict, a wrong `Count`, [`ErrorCode::LimitExceeded`] past a limit or for a tree deeper than the depth limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::StaleHandle`] for a part of a document since changed.
 pub(crate) fn under(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -581,11 +616,17 @@ pub(crate) fn under(
 }
 
 /// The page tree walked in `Kids` order from where `walk` is to the page at `index`, else to its
-/// end, the pages under each node of `counted` noted. A `Count` other than the pages under its
-/// node's `Kids` records a deviation, and the overlay keeps that it found one until a walk of the
-/// whole tree finds every `Count` right; a node within itself, or more kids reached than the
-/// document has objects, is malformed, as to [`crate::part::Leaves`]; deeper than the depth limit
-/// is [`ErrorCode::LimitExceeded`] (ISO 32000-2:2020, 7.7.3.2).
+/// end, the pages under each node of `counted` noted.
+///
+/// A `Count` other than the pages under its node's `Kids` records a deviation, and the overlay
+/// keeps that it found one until a walk of the whole tree finds every `Count` right; a node within
+/// itself, or more kids reached than the document has objects, is malformed, as to
+/// [`crate::part::Leaves`]; deeper than the depth limit is [`ErrorCode::LimitExceeded`]
+/// (ISO 32000-2:2020, 7.7.3.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a node within itself, more kids than objects, a damaged object or page tree or, under strict, a wrong `Count`, [`ErrorCode::LimitExceeded`] past a limit or for a tree deeper than the depth limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::StaleHandle`] for a part of a document since changed.
 fn walk<'store>(
     objects: Objects<'store>,
     overlay: &Overlay,
@@ -654,4 +695,49 @@ fn walk<'store>(
         parent.pages = parent.pages.saturating_add(pages);
     }
     Err(objects.malformed())
+}
+
+/// The page at `index` through `overlay`, else the pages (ISO 32000-2:2020, 7.7.3.2).
+///
+/// Found by walking the page tree in `Kids` order from where the last walk to a page stopped, if
+/// before it, else from the root.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or page tree or, under strict, a wrong `Count`, [`ErrorCode::LimitExceeded`] past a limit or for a tree deeper than the depth limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::StaleHandle`] for a part of a document since changed.
+pub(crate) fn walked(
+    objects: Objects<'_>,
+    overlay: &Overlay,
+    index: u64,
+) -> Result<Walked, PdfError> {
+    let key = (overlay.changes(), objects.rebuilt());
+    let start = match overlay.cursor(key) {
+        Some(cursor) if cursor.index == index => return Ok(Walked::Found(cursor)),
+        Some(cursor) if cursor.index < index => Walk::resumed(objects, overlay, &cursor)?,
+        Some(_) | None => Walk::root(objects, overlay)?,
+    };
+    let found = walk(objects, overlay, start, Some(index), &mut [])?;
+    if let Walked::Found(ref cursor) = found {
+        overlay.keep_cursor(key, cursor.clone());
+    }
+    Ok(found)
+}
+
+/// The node a walk found a wrong `Count` at, by number, 0 for a root written in the catalog, none
+/// where none (ISO 32000-2:2020, 7.7.3.2).
+///
+/// As one found since the last change, else as a walk of the whole tree now finds.
+///
+/// # Errors
+///
+/// As [`count`], where a walk is due: [`ErrorCode::Malformed`] for a damaged object or page tree or, under strict, a wrong `Count`, [`ErrorCode::LimitExceeded`] past a limit or for a tree deeper than the depth limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::StaleHandle`] for a part of a document since changed.
+pub(crate) fn wrong(objects: Objects<'_>, overlay: &Overlay) -> Result<Option<u32>, PdfError> {
+    let rebuilt = objects.rebuilt();
+    match overlay.wrong(rebuilt) {
+        Some((changes, _)) if changes != overlay.changes() => {
+            let _: u64 = count(objects, overlay)?;
+            Ok(overlay.wrong(rebuilt).map(|found| found.1))
+        }
+        found => Ok(found.map(|kept| kept.1)),
+    }
 }

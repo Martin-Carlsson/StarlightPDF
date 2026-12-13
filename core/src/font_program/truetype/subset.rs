@@ -32,23 +32,6 @@ pub(crate) struct Glyphs<'font> {
     lengths: [usize; 2],
 }
 
-/// A table of a record: the source's, or made anew of a length.
-enum Part<'source> {
-    /// The source's bytes.
-    Kept(&'source [u8]),
-    /// Made anew.
-    Made(usize),
-}
-
-/// Tables made anew, of lengths known before they are written.
-pub(crate) trait Tables {
-    /// The bytes the table of `tag` made anew takes; none for one kept.
-    fn length(&self, tag: &[u8]) -> Option<usize>;
-
-    /// Appends the table of `tag` to `out`; none when it is broken.
-    fn write(&self, tag: &[u8], out: &mut Vec<u8>) -> Option<()>;
-}
-
 impl Tables for Glyphs<'_> {
     fn length(&self, tag: &[u8]) -> Option<usize> {
         let [glyf, loca] = self.lengths;
@@ -69,6 +52,14 @@ impl Tables for Glyphs<'_> {
     }
 }
 
+/// A table of a record: the source's, or made anew of a length.
+enum Part<'source> {
+    /// The source's bytes.
+    Kept(&'source [u8]),
+    /// Made anew.
+    Made(usize),
+}
+
 impl Part<'_> {
     /// The bytes it takes.
     const fn length(&self) -> usize {
@@ -79,8 +70,32 @@ impl Part<'_> {
     }
 }
 
+/// Tables made anew, of lengths known before they are written.
+pub(crate) trait Tables {
+    /// The bytes the table of `tag` made anew takes; none for one kept.
+    fn length(&self, tag: &[u8]) -> Option<usize>;
+
+    /// Appends the table of `tag` to `out`; none when it is broken.
+    fn write(&self, tag: &[u8], out: &mut Vec<u8>) -> Option<()>;
+}
+
+/// The sum of `data`'s 32-bit words (5.2).
+fn checksum(data: &[u8]) -> u32 {
+    data.chunks(4).fold(0, |sum: u32, word| {
+        let padded = word.iter().chain([0; 3].iter()).take(4);
+        let value = padded.fold(0_u32, |value, byte| {
+            value.wrapping_shl(8) | u32::from(*byte)
+        });
+        sum.wrapping_add(value)
+    })
+}
+
 /// The glyphs to keep: those of `used`, glyph 0 and the components of those, `spend` taking
 /// the steps reading the components takes; none when one is broken.
+///
+/// # Errors
+///
+/// What `spend` fails with: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) once the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 fn closure(
     font: &Font,
     bytes: &[u8],
@@ -122,20 +137,15 @@ fn closure(
     Ok(Some(kept))
 }
 
-/// The sum of `data`'s 32-bit words (5.2).
-fn checksum(data: &[u8]) -> u32 {
-    data.chunks(4).fold(0, |sum: u32, word| {
-        let padded = word.iter().chain([0; 3].iter()).take(4);
-        let value = padded.fold(0_u32, |value, byte| {
-            value.wrapping_shl(8) | u32::from(*byte)
-        });
-        sum.wrapping_add(value)
-    })
-}
-
 /// `glyf` and `loca` keeping the glyphs of `used`, glyph 0 and the components of those, the
-/// others empty, `spend` taking the steps finding the components takes; none when that empties
-/// none, a glyph is broken or the glyphs kept, which may share bytes, take more than `glyf`.
+/// others empty, `spend` taking the steps finding the components takes.
+///
+/// None when that empties none, a glyph is broken or the glyphs kept, which may share bytes, take
+/// more than `glyf`.
+///
+/// # Errors
+///
+/// What `spend` fails with: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) once the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 pub(crate) fn glyphs<'font>(
     font: &'font Font,
     bytes: &'font [u8],
@@ -160,8 +170,9 @@ pub(crate) fn glyphs<'font>(
 }
 
 /// Appends `glyf` keeping the glyphs `kept`, the others empty, to the first of `tables` and its
-/// `loca` to the second, where given; the bytes that `glyf` takes. None when a glyph is broken
-/// or those kept take more than `glyf`.
+/// `loca` to the second, where given; the bytes that `glyf` takes.
+///
+/// None when a glyph is broken or those kept take more than `glyf`.
 fn laid(
     font: &Font,
     bytes: &[u8],
@@ -202,6 +213,22 @@ fn laid(
     Some(length)
 }
 
+/// The bytes the sfnt `bytes` takes with the tables `made` makes in place of those of their tags,
+/// each aligned; none when it is broken or would take more than `bytes`.
+fn length(bytes: &[u8], made: &dyn Tables) -> Option<usize> {
+    let count = usize::from(short(bytes, 4)?);
+    let mut end = count.checked_mul(RECORD)?.checked_add(HEADER)?;
+    for index in 0..count {
+        let (_, part) = table(bytes, made, index)?;
+        // Records may share bytes, which apart take more.
+        end = end.checked_add(part.length())?.checked_add(3)? & !3;
+        if end > bytes.len() {
+            return None;
+        }
+    }
+    Some(end)
+}
+
 /// Marks `glyph` kept and to be read where it is not yet.
 fn met((kept, pending): (&mut [bool], &mut Vec<u32>), glyph: u32) {
     if let Some(slot) = kept.get_mut(size(glyph)).filter(|slot| !**slot) {
@@ -226,25 +253,13 @@ fn record(data: &[u8], at: usize) -> Option<(u32, u16, usize)> {
     Some((component, flags, scaling(data, after, flags)?.1))
 }
 
-/// The bytes the sfnt `bytes` takes with the tables `made` makes in place of those of their tags,
-/// each aligned; none when it is broken or would take more than `bytes`.
-fn length(bytes: &[u8], made: &dyn Tables) -> Option<usize> {
-    let count = usize::from(short(bytes, 4)?);
-    let mut end = count.checked_mul(RECORD)?.checked_add(HEADER)?;
-    for index in 0..count {
-        let (_, part) = table(bytes, made, index)?;
-        // Records may share bytes, which apart take more.
-        end = end.checked_add(part.length())?.checked_add(3)? & !3;
-        if end > bytes.len() {
-            return None;
-        }
-    }
-    Some(end)
-}
-
 /// The sfnt `bytes` with the tables `made` makes in place of those of their tags, each table
 /// aligned and summed again, in one buffer `room` gives; none when it is broken or would take
 /// more than `bytes`.
+///
+/// # Errors
+///
+/// What `room` fails with: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the room, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 pub(crate) fn replaced(
     bytes: &[u8],
     made: &dyn Tables,

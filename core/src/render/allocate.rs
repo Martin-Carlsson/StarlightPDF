@@ -3,6 +3,10 @@
 use crate::{ErrorCode, PdfError};
 
 /// Grows `values` by doubling to room for `extra` more, never past `most` unless they need it.
+///
+/// # Errors
+///
+/// [`ErrorCode::BudgetExceeded`] when memory runs out.
 pub(crate) fn grow<T>(
     values: &mut Vec<T>,
     extra: usize,
@@ -21,6 +25,10 @@ pub(crate) fn grow<T>(
 }
 
 /// Makes `values` `count` times `fill`.
+///
+/// # Errors
+///
+/// [`ErrorCode::BudgetExceeded`] when memory runs out.
 pub(crate) fn refill<T>(
     values: &mut Vec<T>,
     (count, fill): (usize, T),
@@ -36,6 +44,10 @@ where
 }
 
 /// Makes room for exactly `extra` more in `values`.
+///
+/// # Errors
+///
+/// [`ErrorCode::BudgetExceeded`] when memory runs out.
 pub(crate) fn reserve<T>(
     values: &mut Vec<T>,
     extra: usize,
@@ -44,4 +56,15 @@ pub(crate) fn reserve<T>(
     values
         .try_reserve_exact(extra)
         .map_err(|_error| PdfError::new(ErrorCode::BudgetExceeded, operation))
+}
+
+/// An empty list with room for exactly `count`.
+///
+/// # Errors
+///
+/// [`ErrorCode::BudgetExceeded`] when memory runs out.
+pub(crate) fn room<T>(count: usize, operation: &'static str) -> Result<Vec<T>, PdfError> {
+    let mut values = Vec::new();
+    reserve(&mut values, count, operation)?;
+    Ok(values)
 }

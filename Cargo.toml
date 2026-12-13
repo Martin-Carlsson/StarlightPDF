@@ -9,6 +9,8 @@ rust-version = "1.100.0"
 license = "Apache-2.0"
 description = "An open-source PDF library that aims to cover everything you can do with a PDF."
 repository = "https://github.com/Martin-Carlsson/StarlightPDF"
+# The website, website/wrangler.jsonc.
+homepage = "https://starlightpdf.com"
 keywords = ["pdf"]
 categories = ["text-processing"]
 

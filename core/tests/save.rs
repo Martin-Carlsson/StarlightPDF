@@ -3,6 +3,11 @@
 
 extern crate alloc;
 
+#[path = "support/pdf.rs"]
+pub mod pdf;
+#[path = "support/syntax.rs"]
+mod syntax;
+
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::sync::Arc;
 use core::fmt::Write as _;
@@ -111,12 +116,6 @@ const MD5_SINES: [u32; 64] = [
 #[cfg(unix)]
 const MODE: u32 = 0o640;
 
-/// A dictionary's entries.
-type Dictionary = BTreeMap<Vec<u8>, Value>;
-
-/// Collects what a save appends.
-struct Collected(Mutex<Vec<u8>>);
-
 /// Cancels at its second call, the first after bytes are written, noting the bytes its
 /// directory's other files then hold.
 struct Cancel {
@@ -126,94 +125,6 @@ struct Cancel {
     dir: PathBuf,
     /// Bytes of the files other than the previous one at the second call.
     written: Mutex<u64>,
-}
-
-/// A file read here: its objects, a later definition replacing an earlier (7.5.6), and trailer.
-struct File {
-    /// Indirect objects by number.
-    objects: BTreeMap<u32, Object>,
-    /// The trailer dictionary.
-    trailer: Dictionary,
-}
-
-/// Reads tokens (7.2, 7.3).
-struct Lexer<'data> {
-    /// The next byte's offset.
-    at: usize,
-    /// The file.
-    bytes: &'data [u8],
-}
-
-/// An indirect object.
-struct Object {
-    /// A stream's stored bytes (7.3.8).
-    data: Option<Vec<u8>>,
-    /// The object, or a stream's dictionary.
-    value: Value,
-}
-
-/// A page, read through its tree with inheritance (7.7.3.4).
-struct Page {
-    /// Its content streams' stored bytes, in order (7.7.3.3).
-    contents: Vec<Vec<u8>>,
-    /// Its object number.
-    number: u32,
-    /// The stored bytes of every stream its resources reach.
-    resources: BTreeSet<Vec<u8>>,
-}
-
-/// A directory removed when dropped.
-struct Scratch(PathBuf);
-
-/// A token (7.2.3).
-enum Token {
-    /// `]`.
-    ArrayEnd,
-    /// `[`.
-    ArrayStart,
-    /// `>>`.
-    DictionaryEnd,
-    /// `<<`.
-    DictionaryStart,
-    /// A keyword or other regular characters.
-    Keyword(Vec<u8>),
-    /// A name, `#` escapes decoded.
-    Name(Vec<u8>),
-    /// A number, normalized.
-    Number(String),
-    /// A string's bytes.
-    String(Vec<u8>),
-}
-
-/// An object (7.3); numbers are compared by normalized text, references by object number.
-#[derive(Clone, Eq, PartialEq)]
-enum Value {
-    /// An array.
-    Array(Vec<Self>),
-    /// A boolean.
-    Bool(bool),
-    /// A dictionary.
-    Dictionary(Dictionary),
-    /// A name.
-    Name(Vec<u8>),
-    /// Null, or a missing entry.
-    Null,
-    /// A number without sign on zero, leading or trailing zeros.
-    Number(String),
-    /// An indirect reference's object number.
-    Reference(u32),
-    /// A string.
-    String(Vec<u8>),
-}
-
-impl Append for Collected {
-    fn append(&self, bytes: &[u8]) -> io::Result<()> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .extend_from_slice(bytes);
-        Ok(())
-    }
 }
 
 impl Progress for Cancel {
@@ -235,22 +146,36 @@ impl Progress for Cancel {
     }
 }
 
-impl Deref for Scratch {
-    type Target = Path;
+/// Collects what a save appends.
+struct Collected(Mutex<Vec<u8>>);
 
-    fn deref(&self) -> &Path {
-        &self.0
+impl Append for Collected {
+    fn append(&self, bytes: &[u8]) -> io::Result<()> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend_from_slice(bytes);
+        Ok(())
     }
 }
 
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _removed = fs::remove_dir_all(&self.0);
-    }
+/// A dictionary's entries.
+type Dictionary = BTreeMap<Vec<u8>, Value>;
+
+/// A file read here: its objects, a later definition replacing an earlier (7.5.6), and trailer.
+struct File {
+    /// Indirect objects by number.
+    objects: BTreeMap<u32, Object>,
+    /// The trailer dictionary.
+    trailer: Dictionary,
 }
 
 impl File {
     /// Annotation `index` of the page object `page` (12.5.2).
+    ///
+    /// # Errors
+    ///
+    /// When the page or annotation `index` is missing or not a dictionary.
     fn annotation(&self, page: u32, index: usize) -> Result<Dictionary, String> {
         let annotations = self
             .get(&self.dictionary(Value::Reference(page))?, "Annots")
@@ -282,6 +207,10 @@ impl File {
     }
 
     /// `value`, resolved, as a dictionary.
+    ///
+    /// # Errors
+    ///
+    /// When `value` does not resolve to a dictionary.
     fn dictionary(&self, value: Value) -> Result<Dictionary, String> {
         self.resolve(value)
             .dictionary()
@@ -309,6 +238,10 @@ impl File {
     }
 
     /// The pages in order (7.7.3).
+    ///
+    /// # Errors
+    ///
+    /// When the catalog or page tree is missing or malformed.
     fn pages(&self) -> Result<Vec<Page>, String> {
         let mut pages = Vec::new();
         self.walk(
@@ -376,6 +309,10 @@ impl File {
     }
 
     /// The catalog (7.7.2).
+    ///
+    /// # Errors
+    ///
+    /// When the trailer's `Root` is not a dictionary.
     fn root(&self) -> Result<Dictionary, String> {
         self.dictionary(self.get(&self.trailer, "Root"))
     }
@@ -389,6 +326,10 @@ impl File {
     }
 
     /// Appends the pages under `node`, inheriting `resources` (7.7.3.4).
+    ///
+    /// # Errors
+    ///
+    /// When a node is not a referenced dictionary or over 32 deep, `Kids` is missing or a content not a stream.
     fn walk(
         &self,
         node: Value,
@@ -438,6 +379,14 @@ impl File {
     }
 }
 
+/// Reads tokens (7.2, 7.3).
+struct Lexer<'data> {
+    /// The next byte's offset.
+    at: usize,
+    /// The file.
+    bytes: &'data [u8],
+}
+
 impl Lexer<'_> {
     /// Moves past the next byte.
     const fn bump(&mut self) {
@@ -474,55 +423,9 @@ impl Lexer<'_> {
 
     /// A literal string's bytes, after its `(` (7.3.4.2).
     fn literal(&mut self) -> Vec<u8> {
-        let mut out = Vec::new();
-        let mut depth = 0_u32;
-        while let Some(byte) = self.byte() {
-            self.bump();
-            match byte {
-                b'\\' => {
-                    let Some(escaped) = self.byte() else { break };
-                    self.bump();
-                    match escaped {
-                        b'n' => out.push(b'\n'),
-                        b'r' => out.push(b'\r'),
-                        b't' => out.push(b'\t'),
-                        b'b' => out.push(8),
-                        b'f' => out.push(12),
-                        b'0'..=b'7' => {
-                            let mut code = u32::from(escaped.wrapping_sub(b'0'));
-                            for _ in 0..2_u8 {
-                                let Some(digit @ b'0'..=b'7') = self.byte() else {
-                                    break;
-                                };
-                                self.bump();
-                                code = code
-                                    .wrapping_mul(8)
-                                    .wrapping_add(u32::from(digit.wrapping_sub(b'0')));
-                            }
-                            out.push(u8::try_from(code & 0xFF).unwrap_or_default());
-                        }
-                        b'\r' => {
-                            if self.byte() == Some(b'\n') {
-                                self.bump();
-                            }
-                        }
-                        b'\n' => {}
-                        other => out.push(other),
-                    }
-                }
-                b')' if depth == 0 => break,
-                b')' => {
-                    depth = depth.saturating_sub(1);
-                    out.push(byte);
-                }
-                b'(' => {
-                    depth = depth.saturating_add(1);
-                    out.push(byte);
-                }
-                other => out.push(other),
-            }
-        }
-        out
+        let (string, rest) = syntax::literal(self.bytes.get(self.at..).unwrap_or_default());
+        self.at = self.bytes.len().saturating_sub(rest.len());
+        string
     }
 
     /// A name's bytes, after its `/` (7.3.5).
@@ -567,6 +470,10 @@ impl Lexer<'_> {
     }
 
     /// A stream's bytes up to `endstream`, after its `stream` keyword (7.3.8.1).
+    ///
+    /// # Errors
+    ///
+    /// When no `endstream` follows.
     fn stream(&mut self) -> Result<Vec<u8>, String> {
         if self.byte() == Some(b'\r') {
             self.bump();
@@ -624,6 +531,10 @@ impl Lexer<'_> {
     }
 
     /// The object that begins with `token` (7.3).
+    ///
+    /// # Errors
+    ///
+    /// When the object is malformed or a dictionary repeats a key.
     fn value(&mut self, token: Token) -> Result<Value, String> {
         Ok(match token {
             Token::ArrayStart => {
@@ -697,6 +608,82 @@ impl Lexer<'_> {
     }
 }
 
+/// An indirect object.
+struct Object {
+    /// A stream's stored bytes (7.3.8).
+    data: Option<Vec<u8>>,
+    /// The object, or a stream's dictionary.
+    value: Value,
+}
+
+/// A page, read through its tree with inheritance (7.7.3.4).
+struct Page {
+    /// Its content streams' stored bytes, in order (7.7.3.3).
+    contents: Vec<Vec<u8>>,
+    /// Its object number.
+    number: u32,
+    /// The stored bytes of every stream its resources reach.
+    resources: BTreeSet<Vec<u8>>,
+}
+
+/// A directory removed when dropped.
+struct Scratch(PathBuf);
+
+impl Deref for Scratch {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _removed = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A token (7.2.3).
+enum Token {
+    /// `]`.
+    ArrayEnd,
+    /// `[`.
+    ArrayStart,
+    /// `>>`.
+    DictionaryEnd,
+    /// `<<`.
+    DictionaryStart,
+    /// A keyword or other regular characters.
+    Keyword(Vec<u8>),
+    /// A name, `#` escapes decoded.
+    Name(Vec<u8>),
+    /// A number, normalized.
+    Number(String),
+    /// A string's bytes.
+    String(Vec<u8>),
+}
+
+/// An object (7.3); numbers are compared by normalized text, references by object number.
+#[derive(Clone, Eq, PartialEq)]
+enum Value {
+    /// An array.
+    Array(Vec<Self>),
+    /// A boolean.
+    Bool(bool),
+    /// A dictionary.
+    Dictionary(Dictionary),
+    /// A name.
+    Name(Vec<u8>),
+    /// Null, or a missing entry.
+    Null,
+    /// A number without sign on zero, leading or trailing zeros.
+    Number(String),
+    /// An indirect reference's object number.
+    Reference(u32),
+    /// A string.
+    String(Vec<u8>),
+}
+
 impl Value {
     /// The items, when an array.
     fn array(&self) -> Option<Vec<Self>> {
@@ -715,6 +702,186 @@ impl Value {
             None
         }
     }
+}
+
+/// A Gray save of a mesh whose `Function` is null, its colours on a line whose grey bends, writes
+/// a grey function, its key once (ISO 32000-2:2020, 7.3.7, 8.7.4.5.5).
+///
+/// # Errors
+///
+/// If a call fails or the saved mesh is not grey, lacks its function or names it twice.
+#[cfg(feature = "rendering")]
+#[test]
+fn a_mesh_greyed_along_a_line_names_its_function_once() -> Result<(), String> {
+    let document = open(&corpus("optimize/gray-mesh-line-null.pdf"))?;
+    let mut options = SaveOptions::default();
+    options.color_space = Some(ColorSpace::Gray);
+    let sink = Sink::in_memory(&MemorySinkOptions::default()).map_err(|error| failure(&error))?;
+    let _report = document
+        .save(&sink, None, &options)
+        .map_err(|error| failure(&error))?;
+    let file = parse(&sink.take_bytes().map_err(|error| failure(&error))?)?;
+    let resources = file.dictionary(file.get(&first_page(&file)?, "Resources"))?;
+    let shadings = file.dictionary(file.get(&resources, "Shading"))?;
+    let mesh = file.dictionary(file.get(&shadings, "Sh0"))?;
+    ensure(
+        file.get(&mesh, "ColorSpace") == name("DeviceGray"),
+        "the mesh is not grey",
+    )?;
+    ensure(
+        file.get(&mesh, "Function") != Value::Null,
+        "no grey function",
+    )
+}
+
+/// A dictionary of tens of thousands of keys, each repeated, saves each key once with its last
+/// value (ISO 32000-2:2020, 7.3.7).
+///
+/// # Errors
+///
+/// If a call fails or a key is not written once with its last value.
+#[test]
+fn a_repeated_key_keeps_its_last_value() -> Result<(), String> {
+    const KEYS: u32 = 40_000;
+    let mut text = String::from("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10]");
+    for pass in 0..2 {
+        for key in 0..KEYS {
+            write!(text, " /K{key} {}", key + pass).map_err(|error| error.to_string())?;
+        }
+    }
+    text.push_str(" >>");
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        text.as_str(),
+    ];
+    let mut options = BytesSourceOptions::default();
+    options.bytes = Arc::new(pdf::file("2.0", "\r\n", &objects));
+    let document = Source::from_bytes(&options)
+        .and_then(|source| Document::open(&source, None, &OpenOptions::default()))
+        .map_err(|error| failure(&error))?;
+    let saved = save(&document)?;
+    let keys = saved
+        .windows(3)
+        .filter(|window| window.starts_with(b"/K") && window.get(2).is_some_and(u8::is_ascii_digit))
+        .count();
+    ensure(keys == 40_000, &format!("{keys} keys written, not {KEYS}"))?;
+    let file = parse(&saved)?;
+    let page = first_page(&file)?;
+    ensure(
+        (0..KEYS).all(|key| {
+            page.get(format!("K{key}").as_bytes()) == Some(&number(&(key + 1).to_string()))
+        }),
+        "a key lost its last value",
+    )
+}
+
+/// An Info added to a file whose trailer `Size` is below its objects' numbers takes no number in
+/// use: the page stays a page (ISO 32000-2:2020, 7.5.4, 7.5.5, 14.3.3).
+///
+/// # Errors
+///
+/// If a call fails or the page loses its `MediaBox` or the Info its title.
+#[test]
+fn a_small_size_loses_no_object() -> Result<(), String> {
+    let document = open(&corpus("save/small-size.pdf"))?;
+    let mut options = SetInfoDictionaryOptions::default();
+    options.title = Some(String::from("Small"));
+    document
+        .set_info_dictionary(&options)
+        .map_err(|error| failure(&error))?;
+    let file = parse(&save(&document)?)?;
+    let page = first_page(&file)?;
+    ensure(
+        file.get(&page, "MediaBox") == Value::Array(["0", "0", "300", "400"].map(number).to_vec()),
+        "the page lost its MediaBox",
+    )?;
+    let info = file.dictionary(file.get(&file.trailer, "Info"))?;
+    ensure(
+        file.get(&info, "Title") == Value::String(b"Small".to_vec()),
+        "the Info lost its Title",
+    )
+}
+
+/// With `allow_loss`, a link to a page in another part keeps its rectangle and appearance and
+/// loses its destination (ISO 32000-2:2020, 12.5.5, 12.5.6.5).
+///
+/// # Errors
+///
+/// If a call fails or the link changes its rectangle or appearance, or keeps a target.
+#[test]
+fn allow_loss_keeps_the_appearance_of_an_outside_link() -> Result<(), String> {
+    let path = "split/outside-link.pdf";
+    let source = parse(&read(&corpus(path))?)?;
+    let source_page = source
+        .pages()?
+        .first()
+        .map(|page| page.number)
+        .ok_or("no page")?;
+    let original = source.annotation(source_page, 0)?;
+    let mut options = by_pages(1);
+    options.allow_loss = true;
+    let saved = parts(path, &options)?;
+    ensure(saved.len() == 2, "not two parts")?;
+    let file = parse(saved.first().ok_or("no part")?)?;
+    let page = file
+        .pages()?
+        .first()
+        .map(|page| page.number)
+        .ok_or("no page")?;
+    let link = file.annotation(page, 0)?;
+    ensure(file.get(&link, "Subtype") == name("Link"), "not a link")?;
+    ensure(
+        file.get(&link, "Rect") == source.get(&original, "Rect"),
+        "rectangle changed",
+    )?;
+    ensure(
+        file.appearance(&link).is_some() && file.appearance(&link) == source.appearance(&original),
+        "appearance stream bytes changed",
+    )?;
+    ensure(
+        !link.contains_key(b"Dest".as_slice()) && !link.contains_key(b"A".as_slice()),
+        "link keeps a target",
+    )
+}
+
+/// With `allow_loss`, a `GoTo` action to a page in another part gives way to its next action,
+/// so no part holds one without its required `D` (ISO 32000-2:2020, 12.6.2, 12.6.4.2 Table 202).
+///
+/// # Errors
+///
+/// If a call fails, the parts are not three, or one holds a `GoTo` action without `D`.
+#[test]
+fn allow_loss_leaves_no_goto_action_without_destination() -> Result<(), String> {
+    /// Whether `value` holds a `GoTo` action without `D`.
+    fn bare(value: &Value) -> bool {
+        match *value {
+            Value::Array(ref items) => items.iter().any(bare),
+            Value::Dictionary(ref entries) => {
+                entries.get(b"S".as_slice()) == Some(&name("GoTo"))
+                    && !entries.contains_key(b"D".as_slice())
+                    || entries.values().any(bare)
+            }
+            Value::Bool(_)
+            | Value::Name(_)
+            | Value::Null
+            | Value::Number(_)
+            | Value::Reference(_)
+            | Value::String(_) => false,
+        }
+    }
+    let mut options = by_pages(1);
+    options.allow_loss = true;
+    let saved = parts("split/outside-actions.pdf", &options)?;
+    ensure(saved.len() == 3, "not three parts")?;
+    for bytes in &saved {
+        let file = parse(bytes)?;
+        ensure(
+            !file.objects.values().any(|object| bare(&object.value)),
+            "a GoTo action without D",
+        )?;
+    }
+    Ok(())
 }
 
 /// A split by `count` pages.
@@ -738,12 +905,199 @@ fn corpus(relative: &str) -> PathBuf {
     PathBuf::from(format!("{CORPUS}/{relative}"))
 }
 
+/// Emptying the only info entry leaves no information dictionary (ISO 32000-2:2020, 14.3.3).
+///
+/// # Errors
+///
+/// If a call fails or the trailer keeps `Info`.
+#[test]
+fn emptied_info_is_left_out() -> Result<(), String> {
+    let document = open(&corpus("info/title-only.pdf"))?;
+    let mut options = SetInfoDictionaryOptions::default();
+    options.title = Some(String::new());
+    document
+        .set_info_dictionary(&options)
+        .map_err(|error| failure(&error))?;
+    let file = parse(&save(&document)?)?;
+    ensure(
+        !file.trailer.contains_key(b"Info".as_slice()),
+        "trailer keeps Info",
+    )
+}
+
+/// Fails with `message` unless `holds`.
+///
+/// # Errors
+///
+/// When not `holds`.
+fn ensure(holds: bool, message: &str) -> Result<(), String> {
+    if holds {
+        Ok(())
+    } else {
+        Err(String::from(message))
+    }
+}
+
+/// A Gray save at 16 pixels an inch writes each image it holds at 16 x 16.
+///
+/// Here an RGB image of 64 x 64 is drawn over 1 in on 2 pages, the second under a `CalRGB`
+/// `DefaultRGB`, and the one that page draws is grey otherwise too (ISO 32000-2:2020, 8.6.5.6,
+/// 8.9.5.1, 10.4.2.2).
+///
+/// # Errors
+///
+/// If a call fails or the images are not two of 16 x 16.
+#[cfg(feature = "rendering")]
+#[test]
+fn every_grey_image_is_downsampled() -> Result<(), String> {
+    let document = open(&corpus("optimize/images-gray-copy.pdf"))?;
+    let mut options = SaveOptions::default();
+    options.color_space = Some(ColorSpace::Gray);
+    options.image_resolution = Some(16);
+    let sink = Sink::in_memory(&MemorySinkOptions::default()).map_err(|error| failure(&error))?;
+    let _report = document
+        .save(&sink, None, &options)
+        .map_err(|error| failure(&error))?;
+    let file = parse(&sink.take_bytes().map_err(|error| failure(&error))?)?;
+    let sizes: Vec<[Value; 2]> = file
+        .objects
+        .values()
+        .filter_map(|object| object.value.dictionary())
+        .filter(|entries| file.get(entries, "Subtype") == name("Image"))
+        .map(|entries| [file.get(&entries, "Width"), file.get(&entries, "Height")])
+        .collect();
+    ensure(sizes.len() == 2, "not an image for each page")?;
+    ensure(
+        sizes
+            .iter()
+            .all(|size| *size == [number("16"), number("16")]),
+        "an image is not 16 x 16",
+    )
+}
+
+/// A save that fails, refused (ISO 32000-2:2020, 12.8) or cancelled after writing, leaves the
+/// file it would replace and no temporary file.
+///
+/// # Errors
+///
+/// If a call fails, a save ends otherwise, changes the previous file or leaves one, or cancels before writing.
+#[test]
+fn failed_save_keeps_the_previous_file() -> Result<(), String> {
+    let dir = scratch("failed")?;
+    let target = dir.join("previous.pdf");
+    let previous = b"previous bytes".to_vec();
+    let stop = Cancel {
+        calls: AtomicU32::new(0),
+        dir: dir.to_path_buf(),
+        written: Mutex::new(0),
+    };
+    let cancel: &dyn Progress = &stop;
+    for (relative, progress, code) in [
+        ("save/signed.pdf", None, ErrorCode::SignaturesWouldBreak),
+        ("split/pages.pdf", Some(cancel), ErrorCode::Cancelled),
+    ] {
+        fs::write(&target, &previous).map_err(|error| error.to_string())?;
+        let document = open(&corpus(relative))?;
+        let sink = file_sink(&target)?;
+        let saved = document.save(&sink, progress, &SaveOptions::default());
+        drop(sink);
+        let got = saved.map_or_else(|error| error.code().name(), |_report| "ok");
+        ensure(
+            got == code.name(),
+            &format!("{relative}: {got}, not {}", code.name()),
+        )?;
+        ensure(
+            read(&target)? == previous,
+            &format!("{relative}: previous file changed"),
+        )?;
+        ensure(
+            listing(&dir)? == ["previous.pdf"],
+            &format!("{relative}: files left"),
+        )?;
+    }
+    ensure(
+        *stop.written.lock().unwrap_or_else(PoisonError::into_inner) > 0,
+        "cancelled before writing",
+    )
+}
+
 /// An error's code and message.
 fn failure(error: &PdfError) -> String {
     format!("{}: {error}", error.code().name())
 }
 
+/// The file identifier is the MD5 of the bytes before the trailer; a source's first element is
+/// kept (ISO 32000-2:2020, 14.4; RFC 1321).
+///
+/// # Errors
+///
+/// If a call fails or an identifier element is neither the digest nor the source's kept one.
+#[test]
+fn file_identifier_derives_from_content() -> Result<(), String> {
+    let ([first, second], plain) = identifier(&save(&open(&corpus("save/unreachable.pdf"))?)?)?;
+    ensure(
+        first == Value::String(plain.clone()) && second == first,
+        "a new identifier is not the digest twice",
+    )?;
+    let ([kept, changed], derived) = identifier(&save(&open(&corpus("save/streams.pdf"))?)?)?;
+    ensure(
+        kept == Value::String(vec![
+            0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD,
+            0xEE, 0xFF,
+        ]),
+        "source's first element not kept",
+    )?;
+    ensure(
+        changed == Value::String(derived.clone()),
+        "second element not the digest",
+    )?;
+    ensure(derived != plain, "different content, same identifier")?;
+    let part = parts("save/streams.pdf", &by_pages(1))?;
+    let ([own, again], digest) = identifier(part.first().ok_or("no part")?)?;
+    ensure(
+        own == Value::String(digest) && again == own,
+        "a part's identifier is not the digest twice",
+    )
+}
+
+/// A sink over the file `path`.
+///
+/// # Errors
+///
+/// When `path` is empty or cannot be resolved.
+fn file_sink(path: &Path) -> Result<Sink, String> {
+    let mut options = FileSinkOptions::default();
+    options.file = path.to_path_buf();
+    Sink::from_file(&options).map_err(|error| failure(&error))
+}
+
+/// The first kid of `file`'s page tree root, a page here (7.7.3).
+///
+/// # Errors
+///
+/// When the catalog, page tree or its first kid is missing or not a dictionary.
+fn first_page(file: &File) -> Result<Dictionary, String> {
+    let tree = file.dictionary(file.get(&file.root()?, "Pages"))?;
+    let kid = file
+        .get(&tree, "Kids")
+        .array()
+        .and_then(|kids| kids.first().cloned())
+        .ok_or("no kid")?;
+    file.dictionary(kid)
+}
+
+/// Whether `bytes` holds `marker`.
+fn holds(bytes: &[u8], marker: &str) -> bool {
+    bytes
+        .windows(marker.len())
+        .any(|window| window == marker.as_bytes())
+}
+
 /// The file identifier's two elements and the MD5 of the bytes before the trailer (14.4).
+///
+/// # Errors
+///
+/// When `bytes` do not parse or have no trailer or `ID` pair.
 fn identifier(bytes: &[u8]) -> Result<([Value; 2], Vec<u8>), String> {
     let at = bytes
         .windows(7)
@@ -756,7 +1110,33 @@ fn identifier(bytes: &[u8]) -> Result<([Value; 2], Vec<u8>), String> {
     Ok((pair, digest))
 }
 
+/// An info dictionary set where `Info` names another generation of an object in use, here the
+/// page, takes a number of its own: the page stays in its tree (ISO 32000-2:2020, 7.3.10, 14.3.3).
+///
+/// # Errors
+///
+/// If a call fails or the page leaves its tree.
+#[test]
+fn info_set_over_another_generation_keeps_that_object() -> Result<(), String> {
+    let document = open(&corpus("info/info-generation.pdf"))?;
+    let mut options = SetInfoDictionaryOptions::default();
+    options.title = Some(String::from("T"));
+    document
+        .set_info_dictionary(&options)
+        .map_err(|error| failure(&error))?;
+    let file = parse(&save(&document)?)?;
+    let page = first_page(&file)?;
+    ensure(
+        page.get(b"Type".as_slice()) == Some(&name("Page")),
+        "the page left its tree",
+    )
+}
+
 /// The output intent's condition and profile bytes (14.11.5).
+///
+/// # Errors
+///
+/// When the catalog or its first output intent is missing or not a dictionary.
 fn intent(file: &File) -> Result<(Value, Option<Vec<u8>>), String> {
     let first = file
         .get(&file.root()?, "OutputIntents")
@@ -773,6 +1153,10 @@ fn intent(file: &File) -> Result<(Value, Option<Vec<u8>>), String> {
 }
 
 /// The names of the entries of `dir`, sorted.
+///
+/// # Errors
+///
+/// When `dir` cannot be read.
 fn listing(dir: &Path) -> Result<Vec<String>, String> {
     let mut names = Vec::new();
     for found in fs::read_dir(dir).map_err(|error| error.to_string())? {
@@ -852,6 +1236,26 @@ fn md5(data: &[u8]) -> [u8; 16] {
     digest
 }
 
+/// The mode bits of `path`.
+///
+/// # Errors
+///
+/// When the metadata of `path` cannot be read.
+#[cfg(unix)]
+fn mode(path: &Path) -> io::Result<u32> {
+    fs::metadata(path).map(|metadata| metadata.permissions().mode() & 0o777)
+}
+
+/// Whether `path` is read-only: Windows has no mode bits, and std reads no access control list.
+///
+/// # Errors
+///
+/// When the metadata of `path` cannot be read.
+#[cfg(windows)]
+fn mode(path: &Path) -> io::Result<u32> {
+    fs::metadata(path).map(|metadata| u32::from(metadata.permissions().readonly()))
+}
+
 /// The name `text`.
 fn name(text: &str) -> Value {
     Value::Name(text.as_bytes().to_vec())
@@ -884,18 +1288,11 @@ fn number(text: &str) -> Value {
     Value::Number(normalize(text.as_bytes()))
 }
 
-/// The first kid of `file`'s page tree root, a page here (7.7.3).
-fn first_page(file: &File) -> Result<Dictionary, String> {
-    let tree = file.dictionary(file.get(&file.root()?, "Pages"))?;
-    let kid = file
-        .get(&tree, "Kids")
-        .array()
-        .and_then(|kids| kids.first().cloned())
-        .ok_or("no kid")?;
-    file.dictionary(kid)
-}
-
 /// Opens the file at `path`.
+///
+/// # Errors
+///
+/// When the file cannot be read or opened.
 fn open(path: &Path) -> Result<Document, String> {
     let mut options = FileSourceOptions::default();
     options.file = path.to_path_buf();
@@ -906,6 +1303,10 @@ fn open(path: &Path) -> Result<Document, String> {
 
 /// Reads `bytes`: every indirect object, stream bytes cut to `Length` (7.3.8.2), and the last
 /// trailer, or a cross-reference stream's dictionary (7.5.8).
+///
+/// # Errors
+///
+/// When `bytes` hold a malformed object or stream, or no trailer.
 fn parse(bytes: &[u8]) -> Result<File, String> {
     let mut lexer = Lexer { at: 0, bytes };
     let mut objects = BTreeMap::new();
@@ -1009,6 +1410,10 @@ fn parse(bytes: &[u8]) -> Result<File, String> {
 }
 
 /// Splits the corpus file `relative` with `options` and saves each part.
+///
+/// # Errors
+///
+/// When the file cannot be opened or split, or a part saved.
 fn parts(relative: &str, options: &SplitOptions) -> Result<Vec<Vec<u8>>, String> {
     let documents = open(&corpus(relative))?
         .split(options)
@@ -1020,27 +1425,56 @@ fn parts(relative: &str, options: &SplitOptions) -> Result<Vec<Vec<u8>>, String>
     Ok(saved)
 }
 
+/// The bytes of the file at `path`.
+///
+/// # Errors
+///
+/// When the file cannot be read.
+fn read(path: &Path) -> Result<Vec<u8>, String> {
+    fs::read(path).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// A reference whose generation is not its object's is null (ISO 32000-2:2020, 7.3.10).
+///
+/// # Errors
+///
+/// If a call fails, a reference to another generation is kept or a matching one lost.
+#[test]
+fn references_to_another_generation_are_null() -> Result<(), String> {
+    let bytes = save(&open(&corpus("save/generations.pdf"))?)?;
+    ensure(!holds(&bytes, "wrong-generation"), "a newer reference kept")?;
+    ensure(
+        !holds(&bytes, "newer-generation"),
+        "an older reference kept",
+    )?;
+    ensure(
+        holds(&bytes, "right-generation"),
+        "a matching reference lost",
+    )
+}
+
+/// Whether `byte` is a regular character (7.2.3).
+fn regular(byte: u8) -> bool {
+    !b"\0\t\n\x0c\r ()<>[]{}/%".contains(&byte)
+}
+
 /// Gives `path` the mode `MODE` and returns `mode`; Windows has no mode bits, so there it only
 /// returns `mode`.
+///
+/// # Errors
+///
+/// When the mode cannot be set or read.
 fn restrict(path: &Path) -> io::Result<u32> {
     #[cfg(unix)]
     fs::set_permissions(path, fs::Permissions::from_mode(MODE))?;
     mode(path)
 }
 
-/// The mode bits of `path`.
-#[cfg(unix)]
-fn mode(path: &Path) -> io::Result<u32> {
-    fs::metadata(path).map(|metadata| metadata.permissions().mode() & 0o777)
-}
-
-/// Whether `path` is read-only: Windows has no mode bits, and std reads no access control list.
-#[cfg(windows)]
-fn mode(path: &Path) -> io::Result<u32> {
-    fs::metadata(path).map(|metadata| u32::from(metadata.permissions().readonly()))
-}
-
 /// `document` saved with the default options to memory.
+///
+/// # Errors
+///
+/// When the save fails.
 fn save(document: &Document) -> Result<Vec<u8>, String> {
     let sink = Sink::in_memory(&MemorySinkOptions::default()).map_err(|error| failure(&error))?;
     let _report = document
@@ -1049,116 +1483,44 @@ fn save(document: &Document) -> Result<Vec<u8>, String> {
     sink.take_bytes().map_err(|error| failure(&error))
 }
 
-/// A sink over the file `path`.
-fn file_sink(path: &Path) -> Result<Sink, String> {
-    let mut options = FileSinkOptions::default();
-    options.file = path.to_path_buf();
-    Sink::from_file(&options).map_err(|error| failure(&error))
-}
-
-/// An empty directory for test `name`, unique to this process.
-fn scratch(name: &str) -> Result<Scratch, String> {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("save-{}-{name}", process::id()));
-    match fs::remove_dir_all(&dir) {
-        Err(error) if error.kind() != ErrorKind::NotFound => return Err(error.to_string()),
-        Ok(()) | Err(_) => {}
-    }
-    fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
-    Ok(Scratch(dir))
-}
-
-/// Whether `bytes` holds `marker`.
-fn holds(bytes: &[u8], marker: &str) -> bool {
-    bytes
-        .windows(marker.len())
-        .any(|window| window == marker.as_bytes())
-}
-
-/// Fails with `message` unless `holds`.
-fn ensure(holds: bool, message: &str) -> Result<(), String> {
-    if holds {
-        Ok(())
-    } else {
-        Err(String::from(message))
-    }
-}
-
-/// The bytes of the file at `path`.
-fn read(path: &Path) -> Result<Vec<u8>, String> {
-    fs::read(path).map_err(|error| format!("{}: {error}", path.display()))
-}
-
-/// The memory, append and file sinks receive the same bytes.
+/// A rewrite holds only objects reachable from the trailer: no superseded revision (ISO
+/// 32000-2:2020, 7.5.6) nor unreferenced object.
+///
+/// # Errors
+///
+/// If a call fails, the file holds an unreachable object or lost the current content.
 #[test]
-fn sinks_receive_the_same_bytes() -> Result<(), String> {
-    let document = open(&corpus("split/pages.pdf"))?;
-    let memory = save(&document)?;
-    let collected = Arc::new(Collected(Mutex::new(Vec::new())));
-    let append: Arc<dyn Append> = Arc::<Collected>::clone(&collected);
-    let sink = Sink::from_append(&append, &AppendSinkOptions::default())
-        .map_err(|error| failure(&error))?;
-    let _report = document
-        .save(&sink, None, &SaveOptions::default())
-        .map_err(|error| failure(&error))?;
-    let appended = collected
-        .0
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
-    let dir = scratch("sinks")?;
-    let file = dir.join("out.pdf");
-    let _written = document
-        .save(&file_sink(&file)?, None, &SaveOptions::default())
-        .map_err(|error| failure(&error))?;
-    ensure(!memory.is_empty(), "memory sink empty")?;
-    ensure(appended == memory, "append sink differs")?;
-    ensure(read(&file)? == memory, "file sink differs")
-}
-
-/// A save that fails, refused (ISO 32000-2:2020, 12.8) or cancelled after writing, leaves the
-/// file it would replace and no temporary file.
-#[test]
-fn failed_save_keeps_the_previous_file() -> Result<(), String> {
-    let dir = scratch("failed")?;
-    let target = dir.join("previous.pdf");
-    let previous = b"previous bytes".to_vec();
-    let stop = Cancel {
-        calls: AtomicU32::new(0),
-        dir: dir.to_path_buf(),
-        written: Mutex::new(0),
-    };
-    let cancel: &dyn Progress = &stop;
-    for (relative, progress, code) in [
-        ("save/signed.pdf", None, ErrorCode::SignaturesWouldBreak),
-        ("split/pages.pdf", Some(cancel), ErrorCode::Cancelled),
+fn saved_file_holds_only_reachable_objects() -> Result<(), String> {
+    let bytes = save(&open(&corpus("save/unreachable.pdf"))?)?;
+    for marker in [
+        "old-revision",
+        "orphan-dictionary",
+        "orphan-stream",
+        "orphan-cycle",
     ] {
-        fs::write(&target, &previous).map_err(|error| error.to_string())?;
-        let document = open(&corpus(relative))?;
-        let sink = file_sink(&target)?;
-        let saved = document.save(&sink, progress, &SaveOptions::default());
-        drop(sink);
-        let got = saved.map_or_else(|error| error.code().name(), |_report| "ok");
-        ensure(
-            got == code.name(),
-            &format!("{relative}: {got}, not {}", code.name()),
-        )?;
-        ensure(
-            read(&target)? == previous,
-            &format!("{relative}: previous file changed"),
-        )?;
-        ensure(
-            listing(&dir)? == ["previous.pdf"],
-            &format!("{relative}: files left"),
-        )?;
+        ensure(!holds(&bytes, marker), &format!("holds {marker}"))?;
     }
+    ensure(holds(&bytes, "new-revision"), "lost the current content")?;
+    let file = parse(&bytes)?;
+    let mut reached = BTreeSet::new();
+    file.reach(
+        &Value::Dictionary(file.trailer.clone()),
+        true,
+        &mut reached,
+        &mut BTreeSet::new(),
+    );
     ensure(
-        *stop.written.lock().unwrap_or_else(PoisonError::into_inner) > 0,
-        "cancelled before writing",
+        file.objects.keys().copied().collect::<BTreeSet<u32>>() == reached,
+        "holds an object the trailer does not reach",
     )
 }
 
 /// Saving over the opened file through a relative symbolic link replaces its target, keeps the
 /// link and the target's permissions.
+///
+/// # Errors
+///
+/// If a call fails, the link or the target's permissions change, the target is not the save, or a file is left.
 #[test]
 fn saving_over_the_opened_file_keeps_permissions_and_resolves_symlinks() -> Result<(), String> {
     let dir = scratch("over")?;
@@ -1190,6 +1552,10 @@ fn saving_over_the_opened_file_keeps_permissions_and_resolves_symlinks() -> Resu
 }
 
 /// Saving to a dangling relative symbolic link keeps the link and creates its target.
+///
+/// # Errors
+///
+/// If a call fails, the link is replaced or its target is not the save.
 #[test]
 fn saving_to_a_dangling_symlink_creates_its_target() -> Result<(), String> {
     let dir = scratch("dangling")?;
@@ -1209,211 +1575,12 @@ fn saving_to_a_dangling_symlink_creates_its_target() -> Result<(), String> {
     )
 }
 
-/// Emptying the only info entry leaves no information dictionary (ISO 32000-2:2020, 14.3.3).
-#[test]
-fn emptied_info_is_left_out() -> Result<(), String> {
-    let document = open(&corpus("info/title-only.pdf"))?;
-    let mut options = SetInfoDictionaryOptions::default();
-    options.title = Some(String::new());
-    document
-        .set_info_dictionary(&options)
-        .map_err(|error| failure(&error))?;
-    let file = parse(&save(&document)?)?;
-    ensure(
-        !file.trailer.contains_key(b"Info".as_slice()),
-        "trailer keeps Info",
-    )
-}
-
-/// An info dictionary set where `Info` names another generation of an object in use, here the
-/// page, takes a number of its own: the page stays in its tree (ISO 32000-2:2020, 7.3.10, 14.3.3).
-#[test]
-fn info_set_over_another_generation_keeps_that_object() -> Result<(), String> {
-    let document = open(&corpus("info/info-generation.pdf"))?;
-    let mut options = SetInfoDictionaryOptions::default();
-    options.title = Some(String::from("T"));
-    document
-        .set_info_dictionary(&options)
-        .map_err(|error| failure(&error))?;
-    let file = parse(&save(&document)?)?;
-    let page = first_page(&file)?;
-    ensure(
-        page.get(b"Type".as_slice()) == Some(&name("Page")),
-        "the page left its tree",
-    )
-}
-
-/// A dictionary of tens of thousands of keys, each repeated, saves each key once with its last
-/// value (ISO 32000-2:2020, 7.3.7).
-#[test]
-fn a_repeated_key_keeps_its_last_value() -> Result<(), String> {
-    const KEYS: u32 = 40_000;
-    let mut text = String::from("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10]");
-    for pass in 0..2 {
-        for key in 0..KEYS {
-            write!(text, " /K{key} {}", key + pass).map_err(|error| error.to_string())?;
-        }
-    }
-    text.push_str(" >>");
-    let mut bytes = b"%PDF-2.0\n".to_vec();
-    let mut offsets = Vec::new();
-    for body in [
-        "<< /Type /Catalog /Pages 2 0 R >>",
-        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-        text.as_str(),
-    ] {
-        offsets.push(bytes.len());
-        bytes.extend(format!("{} 0 obj\n{body}\nendobj\n", offsets.len()).into_bytes());
-    }
-    let table = bytes.len();
-    bytes.extend(b"xref\n0 4\n0000000000 65535 f\r\n");
-    for offset in offsets {
-        bytes.extend(format!("{offset:010} 00000 n\r\n").into_bytes());
-    }
-    bytes.extend(
-        format!("trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{table}\n%%EOF\n").into_bytes(),
-    );
-    let mut options = BytesSourceOptions::default();
-    options.bytes = Arc::new(bytes);
-    let document = Source::from_bytes(&options)
-        .and_then(|source| Document::open(&source, None, &OpenOptions::default()))
-        .map_err(|error| failure(&error))?;
-    let saved = save(&document)?;
-    let keys = saved
-        .windows(3)
-        .filter(|window| window.starts_with(b"/K") && window.get(2).is_some_and(u8::is_ascii_digit))
-        .count();
-    ensure(keys == 40_000, &format!("{keys} keys written, not {KEYS}"))?;
-    let file = parse(&saved)?;
-    let page = first_page(&file)?;
-    ensure(
-        (0..KEYS).all(|key| {
-            page.get(format!("K{key}").as_bytes()) == Some(&number(&(key + 1).to_string()))
-        }),
-        "a key lost its last value",
-    )
-}
-
-/// A Gray save of a mesh whose `Function` is null, its colours on a line whose grey bends, writes
-/// a grey function, its key once (ISO 32000-2:2020, 7.3.7, 8.7.4.5.5).
-#[cfg(feature = "rendering")]
-#[test]
-fn a_mesh_greyed_along_a_line_names_its_function_once() -> Result<(), String> {
-    let document = open(&corpus("optimize/gray-mesh-line-null.pdf"))?;
-    let mut options = SaveOptions::default();
-    options.color_space = Some(ColorSpace::Gray);
-    let sink = Sink::in_memory(&MemorySinkOptions::default()).map_err(|error| failure(&error))?;
-    let _report = document
-        .save(&sink, None, &options)
-        .map_err(|error| failure(&error))?;
-    let file = parse(&sink.take_bytes().map_err(|error| failure(&error))?)?;
-    let resources = file.dictionary(file.get(&first_page(&file)?, "Resources"))?;
-    let shadings = file.dictionary(file.get(&resources, "Shading"))?;
-    let mesh = file.dictionary(file.get(&shadings, "Sh0"))?;
-    ensure(
-        file.get(&mesh, "ColorSpace") == name("DeviceGray"),
-        "the mesh is not grey",
-    )?;
-    ensure(
-        file.get(&mesh, "Function") != Value::Null,
-        "no grey function",
-    )
-}
-
-/// A Gray save at 16 pixels an inch of an RGB image of 64 x 64 drawn over 1 in on 2 pages, the
-/// second under a `CalRGB` `DefaultRGB`, writes each image it holds, the one that page draws grey
-/// otherwise too, at 16 x 16 (ISO 32000-2:2020, 8.6.5.6, 8.9.5.1, 10.4.2.2).
-#[cfg(feature = "rendering")]
-#[test]
-fn every_grey_image_is_downsampled() -> Result<(), String> {
-    let document = open(&corpus("optimize/images-gray-copy.pdf"))?;
-    let mut options = SaveOptions::default();
-    options.color_space = Some(ColorSpace::Gray);
-    options.image_resolution = Some(16);
-    let sink = Sink::in_memory(&MemorySinkOptions::default()).map_err(|error| failure(&error))?;
-    let _report = document
-        .save(&sink, None, &options)
-        .map_err(|error| failure(&error))?;
-    let file = parse(&sink.take_bytes().map_err(|error| failure(&error))?)?;
-    let sizes: Vec<[Value; 2]> = file
-        .objects
-        .values()
-        .filter_map(|object| object.value.dictionary())
-        .filter(|entries| file.get(entries, "Subtype") == name("Image"))
-        .map(|entries| [file.get(&entries, "Width"), file.get(&entries, "Height")])
-        .collect();
-    ensure(sizes.len() == 2, "not an image for each page")?;
-    ensure(
-        sizes
-            .iter()
-            .all(|size| *size == [number("16"), number("16")]),
-        "an image is not 16 x 16",
-    )
-}
-
-/// An Info added to a file whose trailer `Size` is below its objects' numbers takes no number in
-/// use: the page stays a page (ISO 32000-2:2020, 7.5.4, 7.5.5, 14.3.3).
-#[test]
-fn a_small_size_loses_no_object() -> Result<(), String> {
-    let document = open(&corpus("save/small-size.pdf"))?;
-    let mut options = SetInfoDictionaryOptions::default();
-    options.title = Some(String::from("Small"));
-    document
-        .set_info_dictionary(&options)
-        .map_err(|error| failure(&error))?;
-    let file = parse(&save(&document)?)?;
-    let page = first_page(&file)?;
-    ensure(
-        file.get(&page, "MediaBox") == Value::Array(["0", "0", "300", "400"].map(number).to_vec()),
-        "the page lost its MediaBox",
-    )?;
-    let info = file.dictionary(file.get(&file.trailer, "Info"))?;
-    ensure(
-        file.get(&info, "Title") == Value::String(b"Small".to_vec()),
-        "the Info lost its Title",
-    )
-}
-
-/// A rewrite holds only objects reachable from the trailer: no superseded revision (ISO
-/// 32000-2:2020, 7.5.6) nor unreferenced object.
-#[test]
-fn saved_file_holds_only_reachable_objects() -> Result<(), String> {
-    let bytes = save(&open(&corpus("save/unreachable.pdf"))?)?;
-    for marker in [
-        "old-revision",
-        "orphan-dictionary",
-        "orphan-stream",
-        "orphan-cycle",
-    ] {
-        ensure(!holds(&bytes, marker), &format!("holds {marker}"))?;
-    }
-    ensure(holds(&bytes, "new-revision"), "lost the current content")?;
-    let file = parse(&bytes)?;
-    let mut reached = BTreeSet::new();
-    file.reach(
-        &Value::Dictionary(file.trailer.clone()),
-        true,
-        &mut reached,
-        &mut BTreeSet::new(),
-    );
-    ensure(
-        file.objects.keys().copied().collect::<BTreeSet<u32>>() == reached,
-        "holds an object the trailer does not reach",
-    )
-}
-
-/// Every stream keeps its stored bytes, whatever its filters or Length (ISO 32000-2:2020, 7.3.8,
-/// 7.4).
-#[test]
-fn unchanged_streams_keep_their_bytes() -> Result<(), String> {
-    let path = corpus("save/streams.pdf");
-    let source = parse(&read(&path)?)?;
-    let saved = parse(&save(&open(&path)?)?)?;
-    ensure(saved.streams() == source.streams(), "stream bytes differ")
-}
-
 /// Two openings of a file save to identical bytes: no clock, no randomness (ISO 32000-2:2020,
 /// 14.4).
+///
+/// # Errors
+///
+/// If a call fails or two saves differ.
 #[test]
 fn saving_twice_gives_identical_bytes() -> Result<(), String> {
     for relative in ["split/pages.pdf", "split/info-intents-layers.pdf"] {
@@ -1426,83 +1593,91 @@ fn saving_twice_gives_identical_bytes() -> Result<(), String> {
     Ok(())
 }
 
-/// The file identifier is the MD5 of the bytes before the trailer; a source's first element is
-/// kept (ISO 32000-2:2020, 14.4; RFC 1321).
-#[test]
-fn file_identifier_derives_from_content() -> Result<(), String> {
-    let ([first, second], plain) = identifier(&save(&open(&corpus("save/unreachable.pdf"))?)?)?;
-    ensure(
-        first == Value::String(plain.clone()) && second == first,
-        "a new identifier is not the digest twice",
-    )?;
-    let ([kept, changed], derived) = identifier(&save(&open(&corpus("save/streams.pdf"))?)?)?;
-    ensure(
-        kept == Value::String(vec![
-            0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD,
-            0xEE, 0xFF,
-        ]),
-        "source's first element not kept",
-    )?;
-    ensure(
-        changed == Value::String(derived.clone()),
-        "second element not the digest",
-    )?;
-    ensure(derived != plain, "different content, same identifier")?;
-    let part = parts("save/streams.pdf", &by_pages(1))?;
-    let ([own, again], digest) = identifier(part.first().ok_or("no part")?)?;
-    ensure(
-        own == Value::String(digest) && again == own,
-        "a part's identifier is not the digest twice",
-    )
-}
-
-/// Each part holds its pages' content streams in order, and exactly the streams of their own and
-/// inherited resources, byte for byte (ISO 32000-2:2020, 7.7.3.3, 7.7.3.4).
-#[test]
-fn split_parts_keep_streams_byte_for_byte() -> Result<(), String> {
-    let source = parse(&read(&corpus("split/pages.pdf"))?)?.pages()?;
-    let saved = parts("split/pages.pdf", &by_ranges(&[1, 3]))?;
-    let ranges: [Range<usize>; 2] = [1..3, 3..5];
-    ensure(saved.len() == ranges.len(), "not two parts")?;
-    for (bytes, range) in saved.iter().zip(ranges) {
-        let file = parse(bytes)?;
-        let expected = source.get(range.clone()).unwrap_or_default();
-        let contents: Vec<Vec<Vec<u8>>> = file
-            .pages()?
-            .into_iter()
-            .map(|page| page.contents)
-            .collect();
-        let wanted: Vec<Vec<Vec<u8>>> = expected.iter().map(|page| page.contents.clone()).collect();
-        let label = format!("part of pages {}..{}", range.start, range.end);
-        ensure(contents == wanted, &format!("{label}: contents differ"))?;
-        let streams: BTreeSet<Vec<u8>> = expected
-            .iter()
-            .flat_map(|page| page.contents.iter().chain(&page.resources).cloned())
-            .collect();
-        ensure(
-            file.streams() == streams,
-            &format!("{label}: streams differ"),
-        )?;
+/// An empty directory for test `name`, unique to this process.
+///
+/// # Errors
+///
+/// When the directory cannot be emptied or made.
+fn scratch(name: &str) -> Result<Scratch, String> {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("save-{}-{name}", process::id()));
+    match fs::remove_dir_all(&dir) {
+        Err(error) if error.kind() != ErrorKind::NotFound => return Err(error.to_string()),
+        Ok(()) | Err(_) => {}
     }
-    Ok(())
+    fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    Ok(Scratch(dir))
 }
 
-/// A saved part holds as many page objects as it has pages (ISO 32000-2:2020, 7.7.3.3).
+/// The memory, append and file sinks receive the same bytes.
+///
+/// # Errors
+///
+/// If a call fails or a sink's bytes differ or are empty.
 #[test]
-fn split_part_holds_only_its_page_objects() -> Result<(), String> {
-    let counts = parts("split/pages.pdf", &by_pages(2))?
-        .iter()
-        .map(|bytes| parse(bytes).map(|file| file.page_objects().to_string()))
-        .collect::<Result<Vec<_>, _>>()?
-        .join(" ");
-    ensure(
-        counts == "2 2 1",
-        &format!("page objects per part: {counts}"),
-    )
+fn sinks_receive_the_same_bytes() -> Result<(), String> {
+    let document = open(&corpus("split/pages.pdf"))?;
+    let memory = save(&document)?;
+    let collected = Arc::new(Collected(Mutex::new(Vec::new())));
+    let append: Arc<dyn Append> = Arc::<Collected>::clone(&collected);
+    let sink = Sink::from_append(&append, &AppendSinkOptions::default())
+        .map_err(|error| failure(&error))?;
+    let _report = document
+        .save(&sink, None, &SaveOptions::default())
+        .map_err(|error| failure(&error))?;
+    let appended = collected
+        .0
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let dir = scratch("sinks")?;
+    let file = dir.join("out.pdf");
+    let _written = document
+        .save(&file_sink(&file)?, None, &SaveOptions::default())
+        .map_err(|error| failure(&error))?;
+    ensure(!memory.is_empty(), "memory sink empty")?;
+    ensure(appended == memory, "append sink differs")?;
+    ensure(read(&file)? == memory, "file sink differs")
+}
+
+/// Page labels whose tree, kid, `Nums`, keys, values and `St` are each behind a reference to a
+/// reference are carried and moved on (ISO 32000-2:2020, 7.3.10, 7.9.7, 12.4.2).
+///
+/// Page 1 starts decimal labels at 7, so page 2, the second part's first, is 8.
+///
+/// # Errors
+///
+/// If a call fails or the second part's labels are not carried and moved on.
+#[test]
+fn split_carries_page_labels_behind_references() -> Result<(), String> {
+    let saved = parts("split/labels-behind-references.pdf", &by_pages(2))?;
+    let file = parse(saved.get(1).ok_or("no second part")?)?;
+    let page_labels = file.dictionary(file.get(&file.root()?, "PageLabels"))?;
+    let found: Vec<Value> = file
+        .get(&page_labels, "Nums")
+        .array()
+        .ok_or("no Nums")?
+        .into_iter()
+        .map(|item| {
+            file.dictionary(item.clone())
+                .map_or(item, Value::Dictionary)
+        })
+        .collect();
+    let expected = vec![
+        number("0"),
+        Value::Dictionary(Dictionary::from([
+            (b"S".to_vec(), name("D")),
+            (b"St".to_vec(), number("8")),
+        ])),
+    ];
+    ensure(found == expected, "page labels not carried and moved on")
 }
 
 /// Links between pages of one part still lead to them, by destination and by `GoTo` action (ISO
 /// 32000-2:2020, 12.3.2.2, 12.6.4.2).
+///
+/// # Errors
+///
+/// If a call fails, the part is not one of two pages, or a link leads elsewhere.
 #[test]
 fn split_keeps_links_within_a_part() -> Result<(), String> {
     let saved = parts("split/links.pdf", &by_ranges(&[1]))?;
@@ -1529,119 +1704,33 @@ fn split_keeps_links_within_a_part() -> Result<(), String> {
     )
 }
 
-/// With `allow_loss`, a `GoTo` action to a page in another part gives way to its next action,
-/// so no part holds one without its required `D` (ISO 32000-2:2020, 12.6.2, 12.6.4.2 Table 202).
+/// A saved part holds as many page objects as it has pages (ISO 32000-2:2020, 7.7.3.3).
+///
+/// # Errors
+///
+/// If a call fails or a part's page objects are not its pages.
 #[test]
-fn allow_loss_leaves_no_goto_action_without_destination() -> Result<(), String> {
-    /// Whether `value` holds a `GoTo` action without `D`.
-    fn bare(value: &Value) -> bool {
-        match *value {
-            Value::Array(ref items) => items.iter().any(bare),
-            Value::Dictionary(ref entries) => {
-                entries.get(b"S".as_slice()) == Some(&name("GoTo"))
-                    && !entries.contains_key(b"D".as_slice())
-                    || entries.values().any(bare)
-            }
-            Value::Bool(_)
-            | Value::Name(_)
-            | Value::Null
-            | Value::Number(_)
-            | Value::Reference(_)
-            | Value::String(_) => false,
-        }
-    }
-    let mut options = by_pages(1);
-    options.allow_loss = true;
-    let saved = parts("split/outside-actions.pdf", &options)?;
-    ensure(saved.len() == 3, "not three parts")?;
-    for bytes in &saved {
-        let file = parse(bytes)?;
-        ensure(
-            !file.objects.values().any(|object| bare(&object.value)),
-            "a GoTo action without D",
-        )?;
-    }
-    Ok(())
-}
-
-/// Every part carries the output condition, the profile bytes and the shown layer on (ISO
-/// 32000-2:2020, 8.11.4, 14.11.5); the conformance suite covers the rest.
-#[test]
-fn split_parts_carry_info_output_intents_and_layers() -> Result<(), String> {
-    let path = "split/info-intents-layers.pdf";
-    let source = parse(&read(&corpus(path))?)?;
-    let saved = parts(path, &by_pages(1))?;
-    ensure(saved.len() == 2, "not two parts")?;
-    for bytes in &saved {
-        let file = parse(bytes)?;
-        let (condition, profile) = intent(&file)?;
-        ensure(
-            condition == Value::String(b"Carried condition".to_vec()),
-            "output condition",
-        )?;
-        ensure(
-            profile.is_some() && profile == intent(&source)?.1,
-            "output profile bytes",
-        )?;
-        let properties = file.dictionary(file.get(&file.root()?, "OCProperties"))?;
-        let default = file.dictionary(file.get(&properties, "D"))?;
-        let off = file.get(&default, "OFF").array().unwrap_or_default();
-        let base_off = file.get(&default, "BaseState") == name("OFF");
-        let mut shown = false;
-        for group in file.get(&properties, "OCGs").array().ok_or("no OCGs")? {
-            let named = file.get(&file.dictionary(group.clone())?, "Name");
-            if named == Value::String(b"Shown".to_vec()) {
-                let on = file.get(&default, "ON").array().unwrap_or_default();
-                shown = !off.contains(&group) && (on.contains(&group) || !base_off);
-            }
-        }
-        ensure(shown, "shown layer")?;
-    }
-    Ok(())
-}
-
-/// With `allow_loss`, a link to a page in another part keeps its rectangle and appearance and
-/// loses its destination (ISO 32000-2:2020, 12.5.5, 12.5.6.5).
-#[test]
-fn allow_loss_keeps_the_appearance_of_an_outside_link() -> Result<(), String> {
-    let path = "split/outside-link.pdf";
-    let source = parse(&read(&corpus(path))?)?;
-    let source_page = source
-        .pages()?
-        .first()
-        .map(|page| page.number)
-        .ok_or("no page")?;
-    let original = source.annotation(source_page, 0)?;
-    let mut options = by_pages(1);
-    options.allow_loss = true;
-    let saved = parts(path, &options)?;
-    ensure(saved.len() == 2, "not two parts")?;
-    let file = parse(saved.first().ok_or("no part")?)?;
-    let page = file
-        .pages()?
-        .first()
-        .map(|page| page.number)
-        .ok_or("no page")?;
-    let link = file.annotation(page, 0)?;
-    ensure(file.get(&link, "Subtype") == name("Link"), "not a link")?;
+fn split_part_holds_only_its_page_objects() -> Result<(), String> {
+    let counts = parts("split/pages.pdf", &by_pages(2))?
+        .iter()
+        .map(|bytes| parse(bytes).map(|file| file.page_objects().to_string()))
+        .collect::<Result<Vec<_>, _>>()?
+        .join(" ");
     ensure(
-        file.get(&link, "Rect") == source.get(&original, "Rect"),
-        "rectangle changed",
-    )?;
-    ensure(
-        file.appearance(&link).is_some() && file.appearance(&link) == source.appearance(&original),
-        "appearance stream bytes changed",
-    )?;
-    ensure(
-        !link.contains_key(b"Dest".as_slice()) && !link.contains_key(b"A".as_slice()),
-        "link keeps a target",
+        counts == "2 2 1",
+        &format!("page objects per part: {counts}"),
     )
 }
 
 /// Every part carries the page mode, viewer preferences and extensions, page labels from its
-/// first page and an open action to a page it holds; one to another part's page, view state, is
-/// left out without `allow_loss` (ISO 32000-2:2020, 7.7.2, 12.2, 12.3.2, 12.4.2: pages 0 and 1
-/// are labelled i and ii, 2 and 3 A-5 and A-6).
+/// first page and an open action to a page it holds.
+///
+/// One to another part's page, view state, is left out without `allow_loss` (ISO 32000-2:2020,
+/// 7.7.2, 12.2, 12.3.2, 12.4.2: pages 0 and 1 are labelled i and ii, 2 and 3 A-5 and A-6).
+///
+/// # Errors
+///
+/// If a call fails, a part lacks a catalog entry or keeps an open action to another part.
 #[test]
 fn split_parts_carry_catalog_entries() -> Result<(), String> {
     let saved = parts("split/open-action.pdf", &by_ranges(&[1, 3]))?;
@@ -1708,50 +1797,91 @@ fn split_parts_carry_catalog_entries() -> Result<(), String> {
     Ok(())
 }
 
-/// Page labels whose tree, kid, `Nums`, keys, values and `St` are each behind a reference to a
-/// reference are carried and moved on (ISO 32000-2:2020, 7.3.10, 7.9.7, 12.4.2: page 1 starts
-/// decimal labels at 7, so page 2, the second part's first, is 8).
+/// Every part carries the output condition, the profile bytes and the shown layer on (ISO
+/// 32000-2:2020, 8.11.4, 14.11.5); the conformance suite covers the rest.
+///
+/// # Errors
+///
+/// If a call fails or a part lacks the output intent, its profile bytes or the shown layer.
 #[test]
-fn split_carries_page_labels_behind_references() -> Result<(), String> {
-    let saved = parts("split/labels-behind-references.pdf", &by_pages(2))?;
-    let file = parse(saved.get(1).ok_or("no second part")?)?;
-    let page_labels = file.dictionary(file.get(&file.root()?, "PageLabels"))?;
-    let found: Vec<Value> = file
-        .get(&page_labels, "Nums")
-        .array()
-        .ok_or("no Nums")?
-        .into_iter()
-        .map(|item| {
-            file.dictionary(item.clone())
-                .map_or(item, Value::Dictionary)
-        })
-        .collect();
-    let expected = vec![
-        number("0"),
-        Value::Dictionary(Dictionary::from([
-            (b"S".to_vec(), name("D")),
-            (b"St".to_vec(), number("8")),
-        ])),
-    ];
-    ensure(found == expected, "page labels not carried and moved on")
+fn split_parts_carry_info_output_intents_and_layers() -> Result<(), String> {
+    let path = "split/info-intents-layers.pdf";
+    let source = parse(&read(&corpus(path))?)?;
+    let saved = parts(path, &by_pages(1))?;
+    ensure(saved.len() == 2, "not two parts")?;
+    for bytes in &saved {
+        let file = parse(bytes)?;
+        let (condition, profile) = intent(&file)?;
+        ensure(
+            condition == Value::String(b"Carried condition".to_vec()),
+            "output condition",
+        )?;
+        ensure(
+            profile.is_some() && profile == intent(&source)?.1,
+            "output profile bytes",
+        )?;
+        let properties = file.dictionary(file.get(&file.root()?, "OCProperties"))?;
+        let default = file.dictionary(file.get(&properties, "D"))?;
+        let off = file.get(&default, "OFF").array().unwrap_or_default();
+        let base_off = file.get(&default, "BaseState") == name("OFF");
+        let mut shown = false;
+        for group in file.get(&properties, "OCGs").array().ok_or("no OCGs")? {
+            let named = file.get(&file.dictionary(group.clone())?, "Name");
+            if named == Value::String(b"Shown".to_vec()) {
+                let on = file.get(&default, "ON").array().unwrap_or_default();
+                shown = !off.contains(&group) && (on.contains(&group) || !base_off);
+            }
+        }
+        ensure(shown, "shown layer")?;
+    }
+    Ok(())
 }
 
-/// A reference whose generation is not its object's is null (ISO 32000-2:2020, 7.3.10).
+/// Each part holds its pages' content streams in order, and exactly the streams of their own and
+/// inherited resources, byte for byte (ISO 32000-2:2020, 7.7.3.3, 7.7.3.4).
+///
+/// # Errors
+///
+/// If a call fails or a part's contents or streams differ.
 #[test]
-fn references_to_another_generation_are_null() -> Result<(), String> {
-    let bytes = save(&open(&corpus("save/generations.pdf"))?)?;
-    ensure(!holds(&bytes, "wrong-generation"), "a newer reference kept")?;
-    ensure(
-        !holds(&bytes, "newer-generation"),
-        "an older reference kept",
-    )?;
-    ensure(
-        holds(&bytes, "right-generation"),
-        "a matching reference lost",
-    )
+fn split_parts_keep_streams_byte_for_byte() -> Result<(), String> {
+    let source = parse(&read(&corpus("split/pages.pdf"))?)?.pages()?;
+    let saved = parts("split/pages.pdf", &by_ranges(&[1, 3]))?;
+    let ranges: [Range<usize>; 2] = [1..3, 3..5];
+    ensure(saved.len() == ranges.len(), "not two parts")?;
+    for (bytes, range) in saved.iter().zip(ranges) {
+        let file = parse(bytes)?;
+        let expected = source.get(range.clone()).unwrap_or_default();
+        let contents: Vec<Vec<Vec<u8>>> = file
+            .pages()?
+            .into_iter()
+            .map(|page| page.contents)
+            .collect();
+        let wanted: Vec<Vec<Vec<u8>>> = expected.iter().map(|page| page.contents.clone()).collect();
+        let label = format!("part of pages {}..{}", range.start, range.end);
+        ensure(contents == wanted, &format!("{label}: contents differ"))?;
+        let streams: BTreeSet<Vec<u8>> = expected
+            .iter()
+            .flat_map(|page| page.contents.iter().chain(&page.resources).cloned())
+            .collect();
+        ensure(
+            file.streams() == streams,
+            &format!("{label}: streams differ"),
+        )?;
+    }
+    Ok(())
 }
 
-/// Whether `byte` is a regular character (7.2.3).
-fn regular(byte: u8) -> bool {
-    !b"\0\t\n\x0c\r ()<>[]{}/%".contains(&byte)
+/// Every stream keeps its stored bytes, whatever its filters or Length (ISO 32000-2:2020, 7.3.8,
+/// 7.4).
+///
+/// # Errors
+///
+/// If a call fails or the stream bytes differ.
+#[test]
+fn unchanged_streams_keep_their_bytes() -> Result<(), String> {
+    let path = corpus("save/streams.pdf");
+    let source = parse(&read(&path)?)?;
+    let saved = parse(&save(&open(&path)?)?)?;
+    ensure(saved.streams() == source.streams(), "stream bytes differ")
 }

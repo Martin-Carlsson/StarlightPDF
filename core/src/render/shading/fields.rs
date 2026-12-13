@@ -18,6 +18,29 @@ pub(crate) struct Reading<'data> {
     pub held: u64,
 }
 
+impl Reading<'_> {
+    /// The next byte; none at the end.
+    ///
+    /// # Errors
+    ///
+    /// As [`Pull::pull`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for damaged data, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
+    pub(crate) fn byte(&mut self) -> Result<Option<u8>, PdfError> {
+        pulled(&mut *self.data)
+    }
+
+    /// The next number of `width` bits, at most 32; none past the end.
+    ///
+    /// # Errors
+    ///
+    /// As [`Pull::pull`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for damaged data, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
+    pub(crate) fn field(&mut self, width: u32) -> Result<Option<u32>, PdfError> {
+        let data = &mut self.data;
+        field((&mut self.held, &mut self.count), width, || {
+            pulled(&mut **data)
+        })
+    }
+}
+
 /// Bits written, highest first, then deflated.
 pub(crate) struct Writing {
     /// How many bits are held.
@@ -36,29 +59,6 @@ pub(crate) struct Writing {
     pub plain: u64,
 }
 
-impl Reading<'_> {
-    /// The next byte; none at the end.
-    pub(crate) fn byte(&mut self) -> Result<Option<u8>, PdfError> {
-        let mut one = [0_u8];
-        let count = self.data.pull(&mut one)?;
-        Ok(one.first().copied().filter(|_byte| count > 0))
-    }
-
-    /// The next number of `width` bits, at most 32; none past the end.
-    pub(crate) fn field(&mut self, width: u32) -> Result<Option<u32>, PdfError> {
-        while self.count < width {
-            let Some(next) = self.byte()? else {
-                return Ok(None);
-            };
-            self.held = self.held.wrapping_shl(8) | u64::from(next);
-            self.count = self.count.saturating_add(8);
-        }
-        self.count = self.count.saturating_sub(width);
-        let mask = u64::from(top(width));
-        Ok(u32::try_from(self.held.wrapping_shr(self.count) & mask).ok())
-    }
-}
-
 impl Writing {
     /// Pads the item to a whole byte.
     pub(crate) fn align(&mut self) {
@@ -71,6 +71,10 @@ impl Writing {
     }
 
     /// Deflates the item, or when plain gathers it, giving what is gathered to `out`.
+    ///
+    /// # Errors
+    ///
+    /// `out`'s error, unchanged: [`ErrorCode::Io`](crate::ErrorCode::Io) when the writer's output fails, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a redaction's room.
     pub(crate) fn commit(
         &mut self,
         out: &mut dyn FnMut(&[u8]) -> Result<(), PdfError>,
@@ -90,6 +94,10 @@ impl Writing {
     }
 
     /// Ends the data.
+    ///
+    /// # Errors
+    ///
+    /// `out`'s error, unchanged: [`ErrorCode::Io`](crate::ErrorCode::Io) when the writer's output fails, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a redaction's room.
     pub(crate) fn finish(
         mut self,
         out: &mut dyn FnMut(&[u8]) -> Result<(), PdfError>,
@@ -110,6 +118,43 @@ impl Writing {
                 .push(u8::try_from(self.held.wrapping_shr(self.count) & 0xFF).unwrap_or(0));
         }
     }
+}
+
+/// The next number of `width` bits, at most 32, of the `count` bits `held` and the bytes `next`
+/// gives; none past the end.
+///
+/// # Errors
+///
+/// `next`'s error, unchanged: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for damaged data, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
+pub(crate) fn field<F>(
+    (held, count): (&mut u64, &mut u32),
+    width: u32,
+    mut next: F,
+) -> Result<Option<u32>, PdfError>
+where
+    F: FnMut() -> Result<Option<u8>, PdfError>,
+{
+    while *count < width {
+        let Some(byte) = next()? else {
+            return Ok(None);
+        };
+        *held = held.wrapping_shl(8) | u64::from(byte);
+        *count = count.saturating_add(8);
+    }
+    *count = count.saturating_sub(width);
+    let mask = u64::from(top(width));
+    Ok(u32::try_from(held.wrapping_shr(*count) & mask).ok())
+}
+
+/// The next byte `data` gives; none at the end.
+///
+/// # Errors
+///
+/// As [`Pull::pull`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for damaged data, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
+fn pulled(data: &mut (dyn Pull + '_)) -> Result<Option<u8>, PdfError> {
+    let mut one = [0_u8];
+    let count = data.pull(&mut one)?;
+    Ok(one.first().copied().filter(|_byte| count > 0))
 }
 
 /// The most a number of `bits` holds.

@@ -20,36 +20,12 @@ pub(crate) struct Buffered<P> {
     position: usize,
 }
 
-/// Bytes held, read in order.
-pub(crate) struct Held<B> {
-    /// The bytes.
-    bytes: B,
-    /// The next unread byte.
-    position: usize,
-}
-
-/// A source of bytes read on demand.
-pub(crate) trait Pull {
-    /// Passes over up to `count` bytes where that reads nothing and so costs nothing; returns how many, 0 where it
-    /// cannot.
-    ///
-    /// # Errors
-    ///
-    /// Whatever the source fails with, unchanged.
-    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
-        Ok(0)
-    }
-
-    /// Fills up to `buf.len()` bytes and returns how many; returns 0 only at the end of the data.
-    ///
-    /// # Errors
-    ///
-    /// Whatever the source fails with, unchanged.
-    fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError>;
-}
-
 impl<P: Pull> Buffered<P> {
     /// The next byte, or `None` at the end of the data.
+    ///
+    /// # Errors
+    ///
+    /// As `inner`'s [`Pull::pull`], unchanged: [`ErrorCode::Malformed`] for damaged data, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn byte(&mut self) -> Result<Option<u8>, PdfError> {
         if self.position >= self.end {
             self.end = self.inner.pull(&mut self.buffer)?.min(self.buffer.len());
@@ -72,6 +48,14 @@ impl<P: Pull> Buffered<P> {
             position: 0,
         }
     }
+}
+
+/// Bytes held, read in order.
+pub(crate) struct Held<B> {
+    /// The bytes.
+    bytes: B,
+    /// The next unread byte.
+    position: usize,
 }
 
 impl<B> Held<B>
@@ -134,7 +118,31 @@ impl Pull for &[u8] {
     }
 }
 
+/// A source of bytes read on demand.
+pub(crate) trait Pull {
+    /// Passes over up to `count` bytes where that reads nothing and so costs nothing; returns how many, 0 where it
+    /// cannot.
+    ///
+    /// # Errors
+    ///
+    /// Whatever the source fails with, unchanged.
+    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
+        Ok(0)
+    }
+
+    /// Fills up to `buf.len()` bytes and returns how many; returns 0 only at the end of the data.
+    ///
+    /// # Errors
+    ///
+    /// Whatever the source fails with, unchanged.
+    fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError>;
+}
+
 /// Pulls until `out` is full or the data ends; returns the count.
+///
+/// # Errors
+///
+/// As `data`'s [`Pull::pull`], unchanged: [`ErrorCode::Malformed`] for damaged data, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 pub(crate) fn fill(data: &mut dyn Pull, out: &mut [u8]) -> Result<usize, PdfError> {
     let mut filled = 0_usize;
     while let Some(rest) = out.get_mut(filled..).filter(|rest| !rest.is_empty()) {
@@ -147,6 +155,10 @@ pub(crate) fn fill(data: &mut dyn Pull, out: &mut [u8]) -> Result<usize, PdfErro
 }
 
 /// `count` copies of `value`, failing as [`room`] does.
+///
+/// # Errors
+///
+/// [`ErrorCode::BudgetExceeded`] where memory is short.
 pub(crate) fn filled<T>(count: usize, value: T, operation: &'static str) -> Result<Vec<T>, PdfError>
 where
     T: Clone,
@@ -165,6 +177,10 @@ pub(crate) fn number(bytes: &[u8]) -> u32 {
 
 /// An empty list with room for `count`, sized by the file; `BudgetExceeded`, failing as `operation`, where memory
 /// is short.
+///
+/// # Errors
+///
+/// [`ErrorCode::BudgetExceeded`] where memory is short.
 pub(crate) fn room<T>(count: usize, operation: &'static str) -> Result<Vec<T>, PdfError> {
     let mut list = Vec::new();
     list.try_reserve_exact(count)

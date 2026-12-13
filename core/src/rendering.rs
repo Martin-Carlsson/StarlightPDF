@@ -2,6 +2,7 @@
 
 use crate::images::RasterFormat;
 use crate::layers::Layer;
+use crate::names::names;
 
 /// A device color space.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

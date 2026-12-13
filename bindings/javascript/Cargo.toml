@@ -6,8 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 description.workspace = true
 repository.workspace = true
-# The website, website/wrangler.jsonc.
-homepage = "https://starlightpdf.com"
+homepage.workspace = true
 keywords.workspace = true
 categories.workspace = true
 # On npm or PyPI, not crates.io.

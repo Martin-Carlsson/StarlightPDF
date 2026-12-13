@@ -204,6 +204,18 @@ class AreasTest(unittest.TestCase):
                 "fuzz-redact",
                 "licenses",
             },
+            "core/tests/support/syntax.rs": {
+                "core",
+                "fuzz",
+                "fuzz-redact",
+                "licenses",
+            },
+            "core/tests/support/pdf.rs": {
+                "core",
+                "licenses",
+                "memory",
+                "memory-pages",
+            },
             "tests/memory/src/lib.rs": {"licenses", "memory", "memory-pages"},
             "supply-chain/audits.toml": {"audits", "licenses"},
             "deny.toml": {
@@ -302,8 +314,26 @@ class AreasTest(unittest.TestCase):
             "tests/corpus/render/text-cff.pdf": PDF_FUZZ,
             "tests/corpus/render/cmap.txt": {"fuzz"},
             "tests/corpus/render/shading-coons.bin": {"fuzz-shading"},
-            "tests/corpus/render/font-truetype.ttf": {"fuzz-fonts"},
+            "tests/corpus/render/font-truetype-named.ttf": {"fuzz-fonts"},
             "tests/corpus/.gitattributes": set(),
+        }
+        for path, expected in cases.items():
+            with self.subTest(path=path):
+                self.assertEqual(expected, FUZZ & areas(path))
+
+    def test_corpus_file_a_fuzz_target_compiles_in(self) -> None:
+        """A corpus file a fuzz target compiles in selects the areas building it."""
+        cases = {
+            "tests/corpus/render/font-cff.cff": {"fuzz", "fuzz-fonts"},
+            "tests/corpus/render/font-truetype.ttf": {"fuzz", "fuzz-fonts"},
+            "tests/corpus/render/image-grey-alpha.png": {
+                "fuzz",
+                "fuzz-files",
+                "fuzz-save",
+                "fuzz-save-2",
+                "fuzz-save-3",
+                "fuzz-save-4",
+            },
         }
         for path, expected in cases.items():
             with self.subTest(path=path):

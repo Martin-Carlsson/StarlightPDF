@@ -105,6 +105,10 @@ pub(crate) struct Subject<'doc> {
 }
 
 /// The options, checked: the ranges first, then what is not implemented.
+///
+/// # Errors
+///
+/// [`ErrorCode::InvalidArgument`] for a quality, resolution or fit out of range, [`ErrorCode::NotImplemented`] for HEIF, TIFF, CMYK or hidden layers.
 fn asked(options: &RenderOptions) -> Result<Asked, PdfError> {
     let quality = options.quality.unwrap_or(QUALITY);
     let resolution = options.resolution.unwrap_or(72);
@@ -160,6 +164,24 @@ fn device(shown: &Display, scale: i128) -> Option<Matrix> {
     Some(Matrix {
         terms: terms.map(|bits| Fixed::from_bits(saturated(bits))),
     })
+}
+
+/// Warns of what is wrong in the boxes and display entries `shown` gives (7.7.3.3).
+///
+/// # Errors
+///
+/// As [`Job::warn`]: [`ErrorCode::Malformed`] under strict, [`ErrorCode::LimitExceeded`] once work runs out, [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
+fn flawed(job: &Job<'_>, shown: &Display) -> Result<(), PdfError> {
+    for (bad, message) in [
+        (shown.missing_media, "MediaBox missing"),
+        (shown.bad_rotate, ROTATE),
+        (shown.bad_unit, "UserUnit not a positive number"),
+    ] {
+        if bad {
+            job.warn("7.7.3.3", message)?;
+        }
+    }
+    Ok(())
 }
 
 /// The image of the page `shown`: one factor for both sides, each rounded to the nearest pixel, at
@@ -219,22 +241,11 @@ fn frame(shown: &Display, asked: &Asked) -> Option<Frame> {
     })
 }
 
-/// The entries of the stored page `id` that rendering reads, those inherited taken from its
-/// nearest ancestor that has them (ISO 32000-2:2020, 7.7.3.4); others are not read.
-fn stored(objects: Objects<'_>, overlay: &Overlay, id: ObjectId) -> Result<Object, PdfError> {
-    let page = objects.dictionary(Some(Value::Reference(id)))?;
-    let own = [&b"Annots"[..], b"Contents", b"Group", b"UserUnit"];
-    let mut entries = objects.owned_entries(id, page, &own)?;
-    for key in [&b"CropBox"[..], b"MediaBox", b"Resources", b"Rotate"] {
-        // As written: a reference is read when used.
-        if let Some((written, _)) = nearest(objects, overlay, &Object::Reference(id), key, true)? {
-            entries.push((key.to_vec(), written));
-        }
-    }
-    Ok(Object::Dictionary(entries))
-}
-
 /// The pass that measures: the rows of a band whose planes fit [`BAND`].
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] when a row's planes pass [`BAND`] bytes and 128 a column, else those of running content: [`ErrorCode::Malformed`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
 fn measure<'doc>(
     job: &Job<'doc>,
     caches: &mut Caches<'doc>,
@@ -253,21 +264,11 @@ fn measure<'doc>(
     Ok(u32::try_from(rows.clamp(1, BAND_ROWS)).unwrap_or(1))
 }
 
-/// Warns of what is wrong in the boxes and display entries `shown` gives (7.7.3.3).
-fn flawed(job: &Job<'_>, shown: &Display) -> Result<(), PdfError> {
-    for (bad, message) in [
-        (shown.missing_media, "MediaBox missing"),
-        (shown.bad_rotate, ROTATE),
-        (shown.bad_unit, "UserUnit not a positive number"),
-    ] {
-        if bad {
-            job.warn("7.7.3.3", message)?;
-        }
-    }
-    Ok(())
-}
-
 /// Renders the page `target` to `sink` as `options` say; the caller finishes the sink.
+///
+/// # Errors
+///
+/// [`ErrorCode::InvalidArgument`], [`ErrorCode::NotImplemented`] as [`asked`], [`ErrorCode::Malformed`] for a damaged page or, under strict, a warning, [`ErrorCode::LimitExceeded`] past a size, limit or the work, [`ErrorCode::Io`] when the source or sink fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, font or coding, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 pub(crate) fn page(
     target: &Subject<'_>,
     sink: &Sink,
@@ -372,4 +373,23 @@ pub(crate) fn page(
         top = bottom;
     }
     encoder.finish()
+}
+
+/// The entries of the stored page `id` that rendering reads, those inherited taken from its
+/// nearest ancestor that has them (ISO 32000-2:2020, 7.7.3.4); others are not read.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or a page not a dictionary, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
+fn stored(objects: Objects<'_>, overlay: &Overlay, id: ObjectId) -> Result<Object, PdfError> {
+    let page = objects.dictionary(Some(Value::Reference(id)))?;
+    let own = [&b"Annots"[..], b"Contents", b"Group", b"UserUnit"];
+    let mut entries = objects.owned_entries(id, page, &own)?;
+    for key in [&b"CropBox"[..], b"MediaBox", b"Resources", b"Rotate"] {
+        // As written: a reference is read when used.
+        if let Some((written, _)) = nearest(objects, overlay, &Object::Reference(id), key, true)? {
+            entries.push((key.to_vec(), written));
+        }
+    }
+    Ok(Object::Dictionary(entries))
 }

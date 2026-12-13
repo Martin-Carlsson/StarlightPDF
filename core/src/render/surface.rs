@@ -29,6 +29,66 @@ pub(crate) struct Clip {
     pub mask: Option<Rc<Plane<u8>>>,
 }
 
+impl Clip {
+    /// This clip within `area` and `cover` too: `cover` itself where nothing masks it yet.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if its size overflows or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
+    pub(crate) fn cut(
+        &self,
+        job: &Job<'_>,
+        area: Area,
+        cover: Plane<u8>,
+    ) -> Result<Self, PdfError> {
+        if self.mask.is_none() && self.area.intersect(area).intersect(cover.area) == cover.area {
+            return Ok(Self {
+                area: cover.area,
+                mask: Some(Rc::new(cover)),
+            });
+        }
+        self.within(
+            job,
+            Shape {
+                area,
+                cover: Some(&cover),
+            },
+        )
+    }
+
+    /// This clip within `shape` too.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if its size overflows or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
+    pub(crate) fn within(&self, job: &Job<'_>, shape: Shape<'_>) -> Result<Self, PdfError> {
+        let area = self.area.intersect(shape.area);
+        let Some(cover) = shape.cover else {
+            return Ok(Self {
+                area,
+                mask: self.mask.clone(),
+            });
+        };
+        let within = area.intersect(cover.area);
+        let mut mask = Plane::new(&job.planes, within, 0_u8)?;
+        if !job.planes.measuring() {
+            for row in within.top..within.bottom {
+                job.spend(visited(within))?;
+                let covered = track(Some(cover), row, 0);
+                let held = track(self.mask.as_deref(), row, 0);
+                // The values first: past the last the column may overflow.
+                for (value, column) in mask.row_mut(row).iter_mut().zip(within.left..) {
+                    *value = fixed::byte(fixed::unit(covered.at(column), held.at(column)));
+                }
+            }
+        }
+        Ok(Self {
+            area: within,
+            mask: Some(Rc::new(mask)),
+        })
+    }
+}
+
 /// How a source joins what is painted.
 pub(crate) struct Composite {
     /// The constant alpha.
@@ -66,197 +126,6 @@ pub(crate) struct Layer {
     pixels: Plane<[u16; 4]>,
     /// Its shape, where a group around it knocks out.
     shape: Option<Plane<u16>>,
-}
-
-/// What joins one row of a layer.
-struct Marks<'row> {
-    /// The clip.
-    clip: Track<'row>,
-    /// The coverage.
-    cover: Track<'row>,
-    /// The first column.
-    left: i32,
-    /// The row.
-    row: i32,
-    /// The source.
-    samples: &'row [Sample],
-    /// The soft mask.
-    soft: Track<'row>,
-    /// What the layer started over; empty: nothing.
-    under: &'row [[u16; 4]],
-}
-
-/// One pixel of a source.
-#[derive(Clone, Copy, Default)]
-pub(crate) struct Sample {
-    /// The colour, not premultiplied.
-    pub color: [u16; 3],
-    /// The opacity.
-    pub opacity: u16,
-    /// The shape.
-    pub shape: u16,
-}
-
-/// The pixels a source paints.
-#[derive(Clone, Copy)]
-pub(crate) struct Shape<'mask> {
-    /// The pixels.
-    pub area: Area,
-    /// The share of each; none: all.
-    pub cover: Option<&'mask Plane<u8>>,
-}
-
-/// A soft mask.
-#[derive(Clone)]
-pub(crate) struct Soft {
-    /// Its value outside its plane.
-    pub outside: u8,
-    /// Its values.
-    pub values: Rc<Plane<u8>>,
-}
-
-/// One colour everywhere.
-pub(crate) struct Solid {
-    /// The colour.
-    pub color: [u16; 3],
-}
-
-/// Layers over one area.
-pub(crate) struct Surface {
-    /// The area.
-    area: Area,
-    /// The layers, the group being painted last.
-    layers: Vec<Layer>,
-    /// What every pass shares, which holds the area: the page's image, or a cell's grid.
-    whole: Area,
-}
-
-/// One row of a mask.
-#[derive(Clone, Copy)]
-struct Track<'plane> {
-    /// Its first column.
-    left: i32,
-    /// Its value elsewhere.
-    outside: u8,
-    /// Its values.
-    values: &'plane [u8],
-}
-
-/// A source of colour, asked by row, rows rising within one draw.
-pub(crate) trait Paint {
-    /// Fills `out`, which starts unpainted, from column `left` of row `row`.
-    ///
-    /// # Errors
-    ///
-    /// Whatever making the colours fails with.
-    fn row(
-        &mut self,
-        job: &Job<'_>,
-        row: i32,
-        left: i32,
-        out: &mut [Sample],
-    ) -> Result<(), PdfError>;
-}
-
-impl Paint for Layer {
-    fn row(
-        &mut self,
-        _job: &Job<'_>,
-        row: i32,
-        left: i32,
-        out: &mut [Sample],
-    ) -> Result<(), PdfError> {
-        let from = offset(self.pixels.area.left, left);
-        let pixels = self.pixels.row(row).get(from..).unwrap_or_default();
-        let shapes = self
-            .shape
-            .as_ref()
-            .and_then(|plane| plane.row(row).get(from..))
-            .unwrap_or_default();
-        for (index, (sample, pixel)) in out.iter_mut().zip(pixels).enumerate() {
-            let [_, _, _, alpha] = *pixel;
-            let shape = shapes.get(index).copied().unwrap_or(u16::MAX);
-            *sample = Sample {
-                color: straight(*pixel),
-                opacity: if shape == u16::MAX {
-                    alpha
-                } else {
-                    blend::ratio(alpha, shape)
-                },
-                shape,
-            };
-        }
-        Ok(())
-    }
-}
-
-impl Paint for Solid {
-    fn row(
-        &mut self,
-        _job: &Job<'_>,
-        _row: i32,
-        _left: i32,
-        out: &mut [Sample],
-    ) -> Result<(), PdfError> {
-        out.fill(Sample {
-            color: self.color,
-            opacity: u16::MAX,
-            shape: u16::MAX,
-        });
-        Ok(())
-    }
-}
-
-impl Clip {
-    /// This clip within `area` and `cover` too: `cover` itself where nothing masks it yet.
-    pub(crate) fn cut(
-        &self,
-        job: &Job<'_>,
-        area: Area,
-        cover: Plane<u8>,
-    ) -> Result<Self, PdfError> {
-        if self.mask.is_none() && self.area.intersect(area).intersect(cover.area) == cover.area {
-            return Ok(Self {
-                area: cover.area,
-                mask: Some(Rc::new(cover)),
-            });
-        }
-        self.within(
-            job,
-            Shape {
-                area,
-                cover: Some(&cover),
-            },
-        )
-    }
-
-    /// This clip within `shape` too.
-    pub(crate) fn within(&self, job: &Job<'_>, shape: Shape<'_>) -> Result<Self, PdfError> {
-        let area = self.area.intersect(shape.area);
-        let Some(cover) = shape.cover else {
-            return Ok(Self {
-                area,
-                mask: self.mask.clone(),
-            });
-        };
-        let within = area.intersect(cover.area);
-        let mut mask = Plane::new(&job.planes, within, 0_u8)?;
-        if !job.planes.measuring() {
-            for row in within.top..within.bottom {
-                job.spend(visited(within))?;
-                let covered = track(Some(cover), row, 0);
-                let held = track(self.mask.as_deref(), row, 0);
-                // The values first: past the last the column may overflow.
-                for (value, column) in mask.row_mut(row).iter_mut().zip(within.left..) {
-                    *value = fixed::byte(fixed::unit(covered.at(column), held.at(column)));
-                }
-            }
-        }
-        Ok(Self {
-            area: within,
-            mask: Some(Rc::new(mask)),
-        })
-    }
 }
 
 impl Layer {
@@ -308,6 +177,10 @@ impl Layer {
     }
 
     /// The box of what it painted: the pixels of any shape, else of any alpha.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     fn painted(&self, job: &Job<'_>) -> Result<Area, PdfError> {
         let whole = self.pixels.area;
         let mut found = Area {
@@ -342,8 +215,140 @@ impl Layer {
     }
 }
 
+impl Paint for Layer {
+    fn row(
+        &mut self,
+        _job: &Job<'_>,
+        row: i32,
+        left: i32,
+        out: &mut [Sample],
+    ) -> Result<(), PdfError> {
+        let from = offset(self.pixels.area.left, left);
+        let pixels = self.pixels.row(row).get(from..).unwrap_or_default();
+        let shapes = self
+            .shape
+            .as_ref()
+            .and_then(|plane| plane.row(row).get(from..))
+            .unwrap_or_default();
+        for (index, (sample, pixel)) in out.iter_mut().zip(pixels).enumerate() {
+            let [_, _, _, alpha] = *pixel;
+            let shape = shapes.get(index).copied().unwrap_or(u16::MAX);
+            *sample = Sample {
+                color: straight(*pixel),
+                opacity: if shape == u16::MAX {
+                    alpha
+                } else {
+                    blend::ratio(alpha, shape)
+                },
+                shape,
+            };
+        }
+        Ok(())
+    }
+}
+
+/// What joins one row of a layer.
+struct Marks<'row> {
+    /// The clip.
+    clip: Track<'row>,
+    /// The coverage.
+    cover: Track<'row>,
+    /// The first column.
+    left: i32,
+    /// The row.
+    row: i32,
+    /// The source.
+    samples: &'row [Sample],
+    /// The soft mask.
+    soft: Track<'row>,
+    /// What the layer started over; empty: nothing.
+    under: &'row [[u16; 4]],
+}
+
+/// A source of colour, asked by row, rows rising within one draw.
+pub(crate) trait Paint {
+    /// Fills `out`, which starts unpainted, from column `left` of row `row`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) where a shading's function or colour cannot be evaluated, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
+    fn row(
+        &mut self,
+        job: &Job<'_>,
+        row: i32,
+        left: i32,
+        out: &mut [Sample],
+    ) -> Result<(), PdfError>;
+}
+
+/// One pixel of a source.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Sample {
+    /// The colour, not premultiplied.
+    pub color: [u16; 3],
+    /// The opacity.
+    pub opacity: u16,
+    /// The shape.
+    pub shape: u16,
+}
+
+/// The pixels a source paints.
+#[derive(Clone, Copy)]
+pub(crate) struct Shape<'mask> {
+    /// The pixels.
+    pub area: Area,
+    /// The share of each; none: all.
+    pub cover: Option<&'mask Plane<u8>>,
+}
+
+/// A soft mask.
+#[derive(Clone)]
+pub(crate) struct Soft {
+    /// Its value outside its plane.
+    pub outside: u8,
+    /// Its values.
+    pub values: Rc<Plane<u8>>,
+}
+
+/// One colour everywhere.
+pub(crate) struct Solid {
+    /// The colour.
+    pub color: [u16; 3],
+}
+
+impl Paint for Solid {
+    fn row(
+        &mut self,
+        _job: &Job<'_>,
+        _row: i32,
+        _left: i32,
+        out: &mut [Sample],
+    ) -> Result<(), PdfError> {
+        out.fill(Sample {
+            color: self.color,
+            opacity: u16::MAX,
+            shape: u16::MAX,
+        });
+        Ok(())
+    }
+}
+
+/// Layers over one area.
+pub(crate) struct Surface {
+    /// The area.
+    area: Area,
+    /// The layers, the group being painted last.
+    layers: Vec<Layer>,
+    /// What every pass shares, which holds the area: the page's image, or a cell's grid.
+    whole: Area,
+}
+
 impl Surface {
     /// Its alpha as a soft mask, through `transfer` (11.5.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if its size overflows or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     pub(crate) fn alpha_mask(
         self,
         job: &Job<'_>,
@@ -358,6 +363,10 @@ impl Surface {
     }
 
     /// Begins a group (11.4).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if its size overflows or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     pub(crate) fn begin(&mut self, job: &Job<'_>, group: Group) -> Result<(), PdfError> {
         self.reach(job, group.area)?;
         let parent = self.layers.last();
@@ -388,6 +397,10 @@ impl Surface {
     }
 
     /// Paints `paint` where `shape` covers; at once done while measuring.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if its size overflows or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, and those of `paint`.
     pub(crate) fn draw(
         &mut self,
         job: &Job<'_>,
@@ -493,6 +506,10 @@ impl Surface {
     }
 
     /// Composites the group begun last into what holds it.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if its size overflows or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     pub(crate) fn end(&mut self, job: &Job<'_>, how: &Composite) -> Result<(), PdfError> {
         if self.layers.len() > 1
             && let Some(mut group) = self.layers.pop()
@@ -509,6 +526,10 @@ impl Surface {
 
     /// While measuring, lets the group begun last grow to `area`, its old planes and new counted at
     /// once, as a band may grow it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Plane::new`]: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if its size overflows, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     pub(crate) fn grow(&mut self, job: &Job<'_>, area: Area) -> Result<(), PdfError> {
         if job.planes.measuring() {
             self.widen(job, area)?;
@@ -517,6 +538,10 @@ impl Surface {
     }
 
     /// Its luminosity as a soft mask, through `transfer` (11.5.3).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if its size overflows or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     pub(crate) fn luminosity_mask(
         self,
         job: &Job<'_>,
@@ -529,6 +554,10 @@ impl Surface {
     }
 
     /// A surface over `area`, transparent or of the colour `backdrop`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Plane::new`]: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if its size overflows, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     pub(crate) fn new(
         job: &Job<'_>,
         area: Area,
@@ -556,6 +585,10 @@ impl Surface {
     }
 
     /// Widens the group begun last, where it grows, to what `area` paints within its bound.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if its size overflows or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     fn reach(&mut self, job: &Job<'_>, area: Area) -> Result<(), PdfError> {
         let Some(top) = self.layers.last() else {
             return Ok(());
@@ -605,6 +638,10 @@ impl Surface {
 
     /// Widens the group begun last to `area`, which holds its own, within what holds it: as if it
     /// had begun so wide, as what lies outside its pixels is transparent.
+    ///
+    /// # Errors
+    ///
+    /// As [`Plane::new`]: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if its size overflows, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     fn widen(&mut self, job: &Job<'_>, area: Area) -> Result<(), PdfError> {
         let count = self.layers.len();
         let below = count
@@ -634,6 +671,17 @@ impl Surface {
     }
 }
 
+/// One row of a mask.
+#[derive(Clone, Copy)]
+struct Track<'plane> {
+    /// Its first column.
+    left: i32,
+    /// Its value elsewhere.
+    outside: u8,
+    /// Its values.
+    values: &'plane [u8],
+}
+
 impl Track<'_> {
     /// Its value at `column`.
     fn at(&self, column: i32) -> u16 {
@@ -661,22 +709,11 @@ impl Track<'_> {
     }
 }
 
-/// Copies the rows of `from` into `into`, whose area holds its own.
-fn moved<T>(from: &Plane<T>, into: &mut Plane<T>)
-where
-    T: Copy,
-{
-    let start = offset(into.area.left, from.area.left);
-    for row in from.area.top..from.area.bottom {
-        let source = from.row(row);
-        let end = start.saturating_add(source.len());
-        if let Some(slots) = into.row_mut(row).get_mut(start..end) {
-            slots.copy_from_slice(source);
-        }
-    }
-}
-
 /// Lays into `out` what the top layer started over, off the layers `below` it (11.4.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 fn backdrop(
     job: &Job<'_>,
     below: &[Layer],
@@ -756,6 +793,10 @@ fn join(below: [u16; 4], share: u16, above: [u16; 4]) -> [u16; 4] {
 }
 
 /// The root of `surface` as a soft mask of `value` through `transfer`.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if its size overflows or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
 fn masked(
     surface: &Surface,
     job: &Job<'_>,
@@ -778,6 +819,21 @@ fn masked(
         }
     }
     Ok(mask)
+}
+
+/// Copies the rows of `from` into `into`, whose area holds its own.
+fn moved<T>(from: &Plane<T>, into: &mut Plane<T>)
+where
+    T: Copy,
+{
+    let start = offset(into.area.left, from.area.left);
+    for row in from.area.top..from.area.bottom {
+        let source = from.row(row);
+        let end = start.saturating_add(source.len());
+        if let Some(slots) = into.row_mut(row).get_mut(start..end) {
+            slots.copy_from_slice(source);
+        }
+    }
 }
 
 /// Where column `left` is in a row that starts at `origin`; past it when before that.

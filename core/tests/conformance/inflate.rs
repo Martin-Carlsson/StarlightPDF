@@ -3,11 +3,8 @@
 
 use core::iter::repeat_n;
 
-/// Each length code's shortest length (RFC 1951, 3.2.5).
-const LENGTHS: [u16; 29] = [
-    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131,
-    163, 195, 227, 258,
-];
+/// The modulus of Adler-32 (RFC 1950, 8.2).
+const ADLER: u32 = 0xFFF1;
 
 /// Each distance code's shortest distance (RFC 1951, 3.2.5).
 const DISTANCES: [u16; 30] = [
@@ -15,16 +12,16 @@ const DISTANCES: [u16; 30] = [
     2049, 3073, 4097, 6145, 8193, 0x3001, 0x4001, 0x6001,
 ];
 
+/// Each length code's shortest length (RFC 1951, 3.2.5).
+const LENGTHS: [u16; 29] = [
+    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131,
+    163, 195, 227, 258,
+];
+
 /// The order of the code length code lengths (RFC 1951, 3.2.7).
 const ORDER: [usize; 19] = [
     16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
 ];
-
-/// The modulus of Adler-32 (RFC 1950, 8.2).
-const ADLER: u32 = 0xFFF1;
-
-/// A fault in the file.
-pub(crate) type Fault = &'static str;
 
 /// A canonical Huffman code (RFC 1951, 3.2.2; ITU-T T.81, Annex C).
 pub(crate) struct Code {
@@ -34,20 +31,12 @@ pub(crate) struct Code {
     symbols: Vec<u16>,
 }
 
-/// RFC 1951's bits, each byte's lowest first.
-struct Inflate<'data> {
-    /// The index of the next bit.
-    at: usize,
-    /// The compressed data.
-    data: &'data [u8],
-    /// Most bytes `out` may hold.
-    most: usize,
-    /// What is decoded so far.
-    out: Vec<u8>,
-}
-
 impl Code {
     /// The code of `counts` and `symbols`; fails when a length has more codes than fit.
+    ///
+    /// # Errors
+    ///
+    /// When a length has more codes than fit.
     pub(crate) fn checked(counts: Vec<usize>, symbols: Vec<u16>) -> Result<Self, Fault> {
         let mut room = 1_usize;
         for &count in &counts {
@@ -62,6 +51,10 @@ impl Code {
     /// The code of each symbol's length in `lengths`, 0 giving it none; fails, as zlib does, when
     /// incomplete, but for an empty code and, unless `code_lengths`, one of a single 1-bit code
     /// (RFC 1951, 3.2.2, 3.2.7).
+    ///
+    /// # Errors
+    ///
+    /// When a length has more codes than fit, or the code is incomplete as above.
     fn of_lengths(lengths: &[u8], code_lengths: bool) -> Result<Self, Fault> {
         let mut counts = Vec::new();
         let mut symbols = Vec::new();
@@ -86,6 +79,10 @@ impl Code {
     }
 
     /// The next symbol of the bits `next` gives.
+    ///
+    /// # Errors
+    ///
+    /// When `next` fails or the bits are no code.
     pub(crate) fn read<F>(&self, mut next: F) -> Result<u16, Fault>
     where
         F: FnMut() -> Result<usize, Fault>,
@@ -109,8 +106,27 @@ impl Code {
     }
 }
 
+/// A fault in the file.
+pub(crate) type Fault = &'static str;
+
+/// RFC 1951's bits, each byte's lowest first.
+struct Inflate<'data> {
+    /// The index of the next bit.
+    at: usize,
+    /// The compressed data.
+    data: &'data [u8],
+    /// Most bytes `out` may hold.
+    most: usize,
+    /// What is decoded so far.
+    out: Vec<u8>,
+}
+
 impl Inflate<'_> {
     /// The next bit.
+    ///
+    /// # Errors
+    ///
+    /// When the data ends.
     fn bit(&mut self) -> Result<usize, Fault> {
         let byte = *self
             .data
@@ -122,6 +138,10 @@ impl Inflate<'_> {
     }
 
     /// The next `count` bits as a number, its lowest first.
+    ///
+    /// # Errors
+    ///
+    /// When the data ends.
     fn bits(&mut self, count: usize) -> Result<usize, Fault> {
         let (mut value, mut place) = (0_usize, 1_usize);
         for _ in 0..count {
@@ -132,6 +152,10 @@ impl Inflate<'_> {
     }
 
     /// Decodes a block of symbols (RFC 1951, 3.2.5).
+    ///
+    /// # Errors
+    ///
+    /// When the data ends, holds a symbol no table has or a distance before the start, or decodes past `most`.
     fn block(&mut self, literal: &Code, distance: &Code) -> Result<(), Fault> {
         loop {
             if self.out.len() > self.most {
@@ -170,6 +194,10 @@ impl Inflate<'_> {
     }
 
     /// Decodes every block (RFC 1951, 3.2.3).
+    ///
+    /// # Errors
+    ///
+    /// When a block is of the reserved type or cannot be decoded.
     fn blocks(&mut self) -> Result<(), Fault> {
         loop {
             let last = self.bit()? == 1;
@@ -194,6 +222,10 @@ impl Inflate<'_> {
     }
 
     /// The literal and distance codes of a dynamic block's header (RFC 1951, 3.2.7).
+    ///
+    /// # Errors
+    ///
+    /// When the data ends, or the header has more codes than RFC 1951 defines, a repeat with no length before, lengths past the codes, or a code over-full or incomplete.
     fn dynamic(&mut self) -> Result<(Code, Code), Fault> {
         let literals = self.bits(5)?.saturating_add(257);
         let distances = self.bits(5)?.saturating_add(1);
@@ -234,6 +266,10 @@ impl Inflate<'_> {
     }
 
     /// Copies a stored block (RFC 1951, 3.2.4).
+    ///
+    /// # Errors
+    ///
+    /// When the data ends, LEN and NLEN disagree or the output passes `most`.
     fn stored(&mut self) -> Result<(), Fault> {
         let start = self.at.saturating_add(7).wrapping_shr(3);
         let header = self
@@ -267,20 +303,21 @@ impl Inflate<'_> {
     }
 
     /// The next symbol of `code`.
+    ///
+    /// # Errors
+    ///
+    /// When the data ends or the bits are no code of `code`.
     fn symbol(&mut self, code: &Code) -> Result<u16, Fault> {
         code.read(|| self.bit())
     }
 }
 
-/// The big-endian number `bytes` hold.
-pub(crate) fn number(bytes: &[u8]) -> usize {
-    bytes.iter().fold(0, |value: usize, &byte| {
-        value.saturating_mul(256).saturating_add(usize::from(byte))
-    })
-}
-
 /// The zlib stream at the start of `data`, decoded to at most `left` bytes, which it takes whether or not it succeeds,
 /// and checked, and what follows it (RFC 1950, 2.2; RFC 1951, 3.2.3).
+///
+/// # Errors
+///
+/// When `data` does not start with a zlib stream that decodes to at most `left` bytes and whose Adler-32 matches.
 pub(crate) fn inflate<'data>(
     data: &'data [u8],
     left: &mut usize,
@@ -319,4 +356,11 @@ pub(crate) fn inflate<'data>(
         return Err("a wrong Adler-32");
     }
     Ok((state.out, after))
+}
+
+/// The big-endian number `bytes` hold.
+pub(crate) fn number(bytes: &[u8]) -> usize {
+    bytes.iter().fold(0, |value: usize, &byte| {
+        value.saturating_mul(256).saturating_add(usize::from(byte))
+    })
 }

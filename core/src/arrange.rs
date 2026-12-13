@@ -1,5 +1,7 @@
 //! Page operations across a document.
 
+use crate::names::names;
+
 /// Options for [`Document::impose`](crate::document::Document::impose).
 #[derive(Clone, Copy, Debug, Default)]
 #[non_exhaustive]

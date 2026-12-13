@@ -25,64 +25,22 @@ pub(crate) const FILTERS: usize = 16;
 /// Bytes discarded or read at a time.
 const STEP: usize = 4096;
 
+impl Pull for Box<dyn Pull + '_> {
+    fn pass(&mut self, count: u64) -> Result<u64, PdfError> {
+        (**self).pass(count)
+    }
+
+    fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
+        (**self).pull(buf)
+    }
+}
+
 /// Decoded stream data as bytes at an offset that only moves forward.
 pub(crate) struct Feeder<'data> {
     /// The data.
     data: Box<dyn Pull + 'data>,
     /// The offset of the next byte to pull.
     end: u64,
-}
-
-/// Stream data opened up to an image filter.
-#[cfg(feature = "rendering")]
-pub(crate) struct Opened<'store> {
-    /// The data, the filters before an image filter undone.
-    pub data: Box<dyn Pull + 'store>,
-    /// The bytes its reader holds whole.
-    pub held: u64,
-    /// The image filter left and its parameters.
-    pub image: Option<(Vec<u8>, Object)>,
-}
-
-/// A filter's integer parameter by key, or the default given.
-type Parameter<'lookup> = dyn Fn(&[u8], i64) -> Result<i64, PdfError> + 'lookup;
-
-/// A stream's stored bytes and, when known, their count.
-pub(crate) type Stored<'data> = (Box<dyn Pull + 'data>, Option<u64>);
-
-/// Which indirect references a stream's `Filter` and `DecodeParms` may hold.
-#[derive(Clone, Copy)]
-enum Indirect {
-    /// Any.
-    Any,
-    /// None.
-    Never,
-    /// Those to objects outside object streams.
-    Outside,
-}
-
-/// Data that fails with [`ErrorCode::LimitExceeded`] past a count of bytes or the work left.
-struct Limited<'data> {
-    /// The data.
-    data: Box<dyn Pull + 'data>,
-    /// Bytes still allowed.
-    left: u64,
-    /// The operation errors name.
-    operation: &'static str,
-    /// The work left, a unit a byte, where it is bounded.
-    work: Option<Meter<'data>>,
-}
-
-/// The raw bytes of a stream.
-struct Raw<'source> {
-    /// The operation errors name.
-    operation: &'static str,
-    /// The offset of the next byte.
-    position: u64,
-    /// Bytes left.
-    remaining: u64,
-    /// The source.
-    source: Reads<'source>,
 }
 
 impl<'data> Feeder<'data> {
@@ -97,6 +55,10 @@ impl<'data> Feeder<'data> {
     }
 
     /// Pulls into `buffer`; returns the count.
+    ///
+    /// # Errors
+    ///
+    /// As `data`'s [`Pull::pull`]: [`ErrorCode::Malformed`] for damaged data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn pull(&mut self, buffer: &mut [u8]) -> Result<usize, PdfError> {
         let count = self.data.pull(buffer)?;
         self.end = self
@@ -141,14 +103,27 @@ impl Input for Feeder<'_> {
     }
 }
 
-impl Pull for Box<dyn Pull + '_> {
-    fn pass(&mut self, count: u64) -> Result<u64, PdfError> {
-        (**self).pass(count)
-    }
+/// Which indirect references a stream's `Filter` and `DecodeParms` may hold.
+#[derive(Clone, Copy)]
+enum Indirect {
+    /// Any.
+    Any,
+    /// None.
+    Never,
+    /// Those to objects outside object streams.
+    Outside,
+}
 
-    fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
-        (**self).pull(buf)
-    }
+/// Data that fails with [`ErrorCode::LimitExceeded`] past a count of bytes or the work left.
+struct Limited<'data> {
+    /// The data.
+    data: Box<dyn Pull + 'data>,
+    /// Bytes still allowed.
+    left: u64,
+    /// The operation errors name.
+    operation: &'static str,
+    /// The work left, a unit a byte, where it is bounded.
+    work: Option<Meter<'data>>,
 }
 
 impl Pull for Limited<'_> {
@@ -170,6 +145,32 @@ impl Pull for Limited<'_> {
         }
         Ok(count)
     }
+}
+
+/// Stream data opened up to an image filter.
+#[cfg(feature = "rendering")]
+pub(crate) struct Opened<'store> {
+    /// The data, the filters before an image filter undone.
+    pub data: Box<dyn Pull + 'store>,
+    /// The bytes its reader holds whole.
+    pub held: u64,
+    /// The image filter left and its parameters.
+    pub image: Option<(Vec<u8>, Object)>,
+}
+
+/// A filter's integer parameter by key, or the default given.
+type Parameter<'lookup> = dyn Fn(&[u8], i64) -> Result<i64, PdfError> + 'lookup;
+
+/// The raw bytes of a stream.
+struct Raw<'source> {
+    /// The operation errors name.
+    operation: &'static str,
+    /// The offset of the next byte.
+    position: u64,
+    /// Bytes left.
+    remaining: u64,
+    /// The source.
+    source: Reads<'source>,
 }
 
 impl Pull for Raw<'_> {
@@ -195,9 +196,33 @@ impl Pull for Raw<'_> {
     }
 }
 
+/// A stream's stored bytes and, when known, their count.
+pub(crate) type Stored<'data> = (Box<dyn Pull + 'data>, Option<u64>);
+
+/// Stream data `data` as stored, read from the start (ISO 32000-2:2020, 7.3.8).
+///
+/// # Errors
+///
+/// For stored data, [`ErrorCode::Malformed`] for a damaged object, one no stream, a key the cipher does not take, stored data shorter than declared or, when strict, a crypt filter missing from `CF`, [`ErrorCode::Unsupported`] for an object stream in an unknown filter or a crypt filter it cannot use, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
+pub(crate) fn as_stored<'store>(
+    store: Objects<'store>,
+    data: &Data,
+) -> Result<Box<dyn Pull + 'store>, PdfError> {
+    Ok(match *data {
+        Data::Bytes(ref bytes) => Box::new(Held::new(Arc::clone(bytes))),
+        Data::Produced(ref producer) => producer.reader(),
+        Data::Stored(id) => stored_data(store, id)?.ok_or_else(|| store.malformed())?.0,
+    })
+}
+
 /// `data` with the filters of the stream whose dictionary is at `dictionary` undone, each stage at
-/// most the policy's decoded limit; an image or unknown filter is [`ErrorCode::Unsupported`]
-/// (ISO 32000-2:2020, 7.4).
+/// most the policy's decoded limit.
+///
+/// An image or unknown filter is [`ErrorCode::Unsupported`] (ISO 32000-2:2020, 7.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Unsupported`] for an image or unknown filter or an object stream in an unknown filter, [`ErrorCode::Malformed`] for a damaged object, a filter no name, parameters no dictionary or out of range, or a reference `indirect` does not allow, [`ErrorCode::LimitExceeded`] past [`FILTERS`] filters, a predictor's limits, the room for its rows, a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 fn chain<'store>(
     store: Objects<'store>,
     stored: Box<dyn Pull + 'store>,
@@ -252,9 +277,14 @@ fn chain<'store>(
 }
 
 /// The data of stream `id`, decrypted unless `id` is none, at `start`, decoded as [`chain`] does.
+///
 /// An indirect `Filter` or `DecodeParms` is [`ErrorCode::Malformed`] when `direct_only`
 /// (ISO 32000-2:2020, 7.5.8.2), and one in an object stream otherwise, so object streams never
 /// need each other.
+///
+/// # Errors
+///
+/// [`ErrorCode::Unsupported`] for an image or unknown filter, an object stream in an unknown filter or a crypt filter it cannot use, [`ErrorCode::Malformed`] for a damaged object, a key the cipher does not take, an indirect `Filter` or `DecodeParms` it does not allow, a filter no name, parameters no dictionary or out of range or, when strict, a crypt filter missing from `CF`, [`ErrorCode::LimitExceeded`] past [`FILTERS`] filters, a predictor's limits, the room for its rows, a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 pub(crate) fn decoder<'store>(
     store: Objects<'store>,
     id: Option<ObjectId>,
@@ -278,6 +308,10 @@ pub(crate) fn decoder<'store>(
 
 /// The first `most` elements of `entry` when it is an array, else `entry` itself, none when
 /// absent, references resolved as `indirect` allows.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or a reference `indirect` does not allow, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 fn entries(
     store: Objects<'_>,
     entry: Option<Value>,
@@ -311,6 +345,10 @@ fn entries(
 
 /// The filters of the stream whose dictionary is `entries` and their parameters, resolved
 /// through `overlay`; more than [`FILTERS`] is too many (ISO 32000-2:2020, 7.3.8, 7.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, a filter no name or parameters no dictionary, [`ErrorCode::LimitExceeded`] past [`FILTERS`] filters, a limit, references that never end or out of work, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 pub(crate) fn filters(
     store: Objects<'_>,
     overlay: &Overlay,
@@ -356,8 +394,13 @@ pub(crate) fn filters(
 }
 
 /// Writes `data`, of a stream held in memory whose dictionary is `entries`, to `sink`, decoded
-/// when `decode` by its filters resolved through `overlay`; the source's stream as [`write()`]
-/// writes it (ISO 32000-2:2020, 7.3.8, 7.4).
+/// when `decode` by its filters resolved through `overlay`.
+///
+/// The source's stream as [`write()`] writes it (ISO 32000-2:2020, 7.3.8, 7.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::InvalidArgument`] for stored data of a missing object or one no stream, [`ErrorCode::Unsupported`] for an image or unknown filter, an object stream in an unknown filter or a crypt filter it cannot use, [`ErrorCode::Malformed`] for a damaged object or data, a key the cipher does not take, a filter no name, parameters no dictionary or out of range or, when strict, a crypt filter missing from `CF`, [`ErrorCode::LimitExceeded`] past [`FILTERS`] filters, a predictor's limits, the room for its rows, the decoded limit, a limit or out of work, [`ErrorCode::Io`] if the source or `sink` fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 pub(crate) fn held(
     store: Objects<'_>,
     overlay: &Overlay,
@@ -387,6 +430,10 @@ pub(crate) fn held(
 }
 
 /// Takes the image filter off the end of `listed`, the only place it may be.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for an image filter before another.
 #[cfg(feature = "rendering")]
 fn image_filter(
     store: Objects<'_>,
@@ -406,6 +453,10 @@ fn image_filter(
 
 /// The bytes of `data`, of a stream held in memory; the source's stream's read through to count
 /// them when encrypted (ISO 32000-2:2020, 7.3.8).
+///
+/// # Errors
+///
+/// For stored data, [`ErrorCode::Malformed`] for a damaged object, one no stream, a key the cipher does not take, stored data shorter than declared or, when strict, a crypt filter missing from `CF`, [`ErrorCode::Unsupported`] for an object stream in an unknown filter or a crypt filter it cannot use, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 pub(crate) fn length(store: Objects<'_>, data: Data) -> Result<u64, PdfError> {
     match data {
         Data::Bytes(bytes) => u64::try_from(bytes.len()).map_err(|_error| store.malformed()),
@@ -442,6 +493,10 @@ fn limited<'data>(store: Objects<'data>, data: Box<dyn Pull + 'data>) -> Box<dyn
 /// The data of a stream whose dictionary is `entries` with its filters undone up to an image
 /// filter, which must be the last, as a reader that borrows the store only
 /// (ISO 32000-2:2020, 7.4, 8.9.5).
+///
+/// # Errors
+///
+/// [`ErrorCode::Unsupported`] for an unknown filter, an object stream in an unknown filter or a crypt filter it cannot use, [`ErrorCode::Malformed`] for a damaged object, one no stream, a key the cipher does not take, stored data shorter than declared, an image filter before another, a filter no name, parameters no dictionary or out of range or, when strict, a crypt filter missing from `CF`, [`ErrorCode::LimitExceeded`] past [`FILTERS`] filters, a predictor's limits, the room for its rows, a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 #[cfg(feature = "rendering")]
 pub(crate) fn opened<'store>(
     store: Objects<'store>,
@@ -460,6 +515,10 @@ pub(crate) fn opened<'store>(
 
 /// Writes `stored` to `sink`, when decoding with `filters` and their parameters undone, each
 /// stage at most the policy's decoded limit (ISO 32000-2:2020, 7.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Unsupported`] for an image or unknown filter or an object stream in an unknown filter, [`ErrorCode::Malformed`] for a damaged object or data or a filter parameter out of range, [`ErrorCode::LimitExceeded`] past a predictor's limits, the room for its rows, the decoded limit, a limit or out of work, [`ErrorCode::Io`] if the source or `sink` fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 fn pour<'data>(
     store: Objects<'data>,
     overlay: &Overlay,
@@ -486,6 +545,10 @@ fn pour<'data>(
 
 /// `value`, or the object it refers to as `indirect` allows; a reference it does not allow is
 /// [`ErrorCode::Malformed`].
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or a reference `indirect` does not allow, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 fn resolve(store: Objects<'_>, value: Value, indirect: Indirect) -> Result<Value, PdfError> {
     let Value::Reference(id) = value else {
         return Ok(value);
@@ -506,6 +569,10 @@ fn resolve(store: Objects<'_>, value: Value, indirect: Indirect) -> Result<Value
 
 /// `data` with filter `name` undone, with the integer parameters `integer` gives by key and
 /// default; `Crypt` was undone with the stored data (ISO 32000-2:2020, 7.4.2 to 7.4.5 and 7.4.10).
+///
+/// # Errors
+///
+/// [`ErrorCode::Unsupported`] for an image or unknown filter, [`ErrorCode::Malformed`] for a filter parameter out of range, [`ErrorCode::LimitExceeded`] past a predictor's limits or the room for its rows; reading parameters through `integer`, also [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 fn stage<'store>(
     store: Objects<'store>,
     data: Box<dyn Pull + 'store>,
@@ -549,6 +616,10 @@ fn stage<'store>(
 
 /// `first` with `filters` and their parameters undone, each stage at most the policy's decoded
 /// limit (ISO 32000-2:2020, 7.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Unsupported`] for an image or unknown filter or an object stream in an unknown filter, [`ErrorCode::Malformed`] for a damaged object or a filter parameter out of range, [`ErrorCode::LimitExceeded`] past a predictor's limits, the room for its rows, a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 pub(crate) fn staged<'data>(
     store: Objects<'data>,
     overlay: &Overlay,
@@ -577,9 +648,14 @@ pub(crate) fn staged<'data>(
     Ok((data, held))
 }
 
-/// The stored bytes of stream `id`, decrypted unless `id` is none, whose data is `length` bytes
-/// at `start` and dictionary at `dictionary`, with the crypt filter its first `Crypt` filter
-/// names, else the default, and how, where decrypted (ISO 32000-2:2020, 7.4.10 and 7.6).
+/// The stored bytes of stream `id`, decrypted unless `id` is none, and how, where decrypted.
+///
+/// Its data is `length` bytes at `start` and its dictionary at `dictionary`; the crypt filter is
+/// the one its first `Crypt` filter names, else the default (ISO 32000-2:2020, 7.4.10 and 7.6).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, a reference `indirect` does not allow, a key the cipher does not take or, when strict, a crypt filter missing from `CF`, [`ErrorCode::Unsupported`] for an object stream in an unknown filter or a crypt filter it cannot use, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 fn stored<'store>(
     store: Objects<'store>,
     id: Option<ObjectId>,
@@ -620,20 +696,12 @@ fn stored<'store>(
     Ok((data, Some(method)))
 }
 
-/// Stream data `data` as stored, read from the start (ISO 32000-2:2020, 7.3.8).
-pub(crate) fn as_stored<'store>(
-    store: Objects<'store>,
-    data: &Data,
-) -> Result<Box<dyn Pull + 'store>, PdfError> {
-    Ok(match *data {
-        Data::Bytes(ref bytes) => Box::new(Held::new(Arc::clone(bytes))),
-        Data::Produced(ref producer) => producer.reader(),
-        Data::Stored(id) => stored_data(store, id)?.ok_or_else(|| store.malformed())?.0,
-    })
-}
-
 /// The stored bytes of stream `id`, decrypted, and their count, known without decrypting them;
 /// `None` when `id` is not a stream (ISO 32000-2:2020, 7.3.8, 7.6).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, a key the cipher does not take, stored data shorter than declared or, when strict, a crypt filter missing from `CF`, [`ErrorCode::Unsupported`] for an object stream in an unknown filter or a crypt filter it cannot use, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 pub(crate) fn stored_data(
     store: Objects<'_>,
     id: ObjectId,
@@ -642,6 +710,10 @@ pub(crate) fn stored_data(
 }
 
 /// [`stored_data`], its errors without the object number.
+///
+/// # Errors
+///
+/// As [`stored_data`]: [`ErrorCode::Malformed`] for a damaged object, a key the cipher does not take, stored data shorter than declared or, when strict, a crypt filter missing from `CF`, [`ErrorCode::Unsupported`] for an object stream in an unknown filter or a crypt filter it cannot use, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 fn stored_unnumbered(store: Objects<'_>, id: ObjectId) -> Result<Option<Stored<'_>>, PdfError> {
     let Some(mut reader) = store.located(id)? else {
         return Ok(None);
@@ -665,6 +737,10 @@ fn stored_unnumbered(store: Objects<'_>, id: ObjectId) -> Result<Option<Stored<'
 
 /// `stored`, the data as stored of a stream or inline image whose dictionary is `entries`, as
 /// [`opened`] gives a stream's (ISO 32000-2:2020, 7.4, 8.9.7).
+///
+/// # Errors
+///
+/// [`ErrorCode::Unsupported`] for an unknown filter or an object stream in an unknown filter, [`ErrorCode::Malformed`] for a damaged object, an image filter before another, a filter no name, or parameters no dictionary or out of range, [`ErrorCode::LimitExceeded`] past [`FILTERS`] filters, a predictor's limits, the room for its rows, a limit, references that never end or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 #[cfg(feature = "rendering")]
 pub(crate) fn undone<'data>(
     store: Objects<'data>,
@@ -681,6 +757,10 @@ pub(crate) fn undone<'data>(
 
 /// Writes the data of stream `id` to `sink`, decoded when `decode`; a missing object or one that
 /// is not a stream is [`ErrorCode::InvalidArgument`] (ISO 32000-2:2020, 7.3.8).
+///
+/// # Errors
+///
+/// [`ErrorCode::InvalidArgument`] for a missing object or one no stream, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, a crypt filter it cannot use or, decoding, an image or unknown filter, [`ErrorCode::Malformed`] for a damaged object or data, a key the cipher does not take, when strict a crypt filter missing from `CF`, or, decoding, a filter no name or parameters no dictionary or out of range, [`ErrorCode::LimitExceeded`] past a limit or out of work, or, decoding, past [`FILTERS`] filters, a predictor's limits, the room for its rows or the decoded limit, [`ErrorCode::Io`] if the source or `sink` fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 pub(crate) fn write(
     store: Objects<'_>,
     id: ObjectId,
@@ -691,6 +771,10 @@ pub(crate) fn write(
 }
 
 /// [`write()`], its errors without the object number.
+///
+/// # Errors
+///
+/// As [`write()`]: [`ErrorCode::InvalidArgument`] for a missing object or one no stream, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, a crypt filter it cannot use or, decoding, an image or unknown filter, [`ErrorCode::Malformed`] for a damaged object or data, a key the cipher does not take, when strict a crypt filter missing from `CF`, or, decoding, a filter no name or parameters no dictionary or out of range, [`ErrorCode::LimitExceeded`] past a limit or out of work, or, decoding, past [`FILTERS`] filters, a predictor's limits, the room for its rows or the decoded limit, [`ErrorCode::Io`] if the source or `sink` fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 fn write_unnumbered(
     store: Objects<'_>,
     id: ObjectId,

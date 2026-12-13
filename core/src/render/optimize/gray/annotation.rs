@@ -89,6 +89,24 @@ fn array(value: &Object, copies: usize) -> Option<Object> {
     device(&values).map(|colour| Object::Array(vec![real(grey(colour)); copies]))
 }
 
+/// `items` with each that `turn` changes changed, copied from the first change; none where none
+/// changes.
+fn changed<T>(items: &[T], mut turn: impl FnMut(&T) -> Option<T>) -> Option<Vec<T>>
+where
+    T: Clone,
+{
+    let (first, found) = items
+        .iter()
+        .enumerate()
+        .find_map(|(index, item)| Some((index, turn(item)?)))?;
+    let mut made = items.get(..first)?.to_vec();
+    made.push(found);
+    for item in items.get(first.saturating_add(1)..)? {
+        made.push(turn(item).unwrap_or_else(|| item.clone()));
+    }
+    Some(made)
+}
+
 /// The colour `values`, in `DeviceRGB` or `DeviceCMYK` by their count, in RGB as the renderer
 /// shows it; none for another count (8.6.4).
 fn device(values: &[Fixed]) -> Option<[u16; 3]> {
@@ -114,29 +132,13 @@ fn direct<'value>(
     Some(Cow::Borrowed(value))
 }
 
-/// `items` with each that `turn` changes changed, copied from the first change; none where none
-/// changes.
-fn changed<T>(items: &[T], mut turn: impl FnMut(&T) -> Option<T>) -> Option<Vec<T>>
-where
-    T: Clone,
-{
-    let (first, found) = items
-        .iter()
-        .enumerate()
-        .find_map(|(index, item)| Some((index, turn(item)?)))?;
-    let mut made = items.get(..first)?.to_vec();
-    made.push(found);
-    for item in items.get(first.saturating_add(1)..)? {
-        made.push(turn(item).unwrap_or_else(|| item.clone()));
-    }
-    Some(made)
-}
-
-/// `object` with the colours viewers take from it grey: of a dictionary, an annotation's `C` and
-/// `IC`, an outline item's `C`, the `BG` and `BC` of appearance characteristics, those `DA` sets,
-/// each given by reference read with `read` and written in place, and so in `MK`, `AcroForm` and
-/// annotations given directly in `Annots`; of an array, each annotation given directly; none where
-/// none changes (7.3.10, 12.3.3, 12.5.2, 12.5.6.19, 12.7.3, 12.7.4.3).
+/// `object` with the colours viewers take from it grey.
+///
+/// Of a dictionary, an annotation's `C` and `IC`, an outline item's `C`, the `BG` and `BC` of
+/// appearance characteristics, those `DA` sets, each given by reference read with `read` and
+/// written in place, and so in `MK`, `AcroForm` and annotations given directly in `Annots`; of an
+/// array, each annotation given directly; none where none changes (7.3.10, 12.3.3, 12.5.2,
+/// 12.5.6.19, 12.7.3, 12.7.4.3).
 pub(super) fn greyed(object: &Object, read: &dyn Fn(ObjectId) -> Option<Object>) -> Option<Object> {
     if let Object::Array(ref items) = *object {
         let annotation = |item: &Object| {

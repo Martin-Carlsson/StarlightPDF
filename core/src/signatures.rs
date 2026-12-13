@@ -7,6 +7,7 @@
 use alloc::sync::Arc;
 use core::fmt::{self, Debug, Formatter};
 
+use crate::names::names;
 use crate::{ErrorCode, PdfError};
 
 /// Options for [`Document::add_verification_data`](crate::document::Document::add_verification_data).
@@ -262,6 +263,20 @@ impl Signatures {
     }
 }
 
+/// A signature check.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct Verification {
+    /// Changes after signing.
+    pub changes: ChangeStatus,
+    /// The signed bytes are unchanged.
+    pub intact: bool,
+    /// The signer certificate's revocation status.
+    pub revocation: Revocation,
+    /// The chain reaches a trusted root.
+    pub trusted: bool,
+}
+
 /// A certificate, certificate revocation list or OCSP response stored for long-term validation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
@@ -311,20 +326,6 @@ impl VerificationItems {
             "VerificationItems::next",
         ))
     }
-}
-
-/// A signature check.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[non_exhaustive]
-pub struct Verification {
-    /// Changes after signing.
-    pub changes: ChangeStatus,
-    /// The signed bytes are unchanged.
-    pub intact: bool,
-    /// The signer certificate's revocation status.
-    pub revocation: Revocation,
-    /// The chain reaches a trusted root.
-    pub trusted: bool,
 }
 
 /// Options for [`Signature::verify`].

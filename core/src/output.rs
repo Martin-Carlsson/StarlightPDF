@@ -25,14 +25,6 @@ pub trait Append: Send + Sync {
 #[non_exhaustive]
 pub struct AppendSinkOptions;
 
-/// A file written beside its target, then renamed over it.
-struct FileTarget {
-    /// The file written, while a write is under way, and its path.
-    pending: Mutex<Option<(File, PathBuf)>>,
-    /// The target, symbolic links resolved.
-    target: PathBuf,
-}
-
 /// Options for [`Sink::from_file`].
 #[derive(Clone, Debug, Default)]
 #[non_exhaustive]
@@ -41,41 +33,20 @@ pub struct FileSinkOptions {
     pub file: PathBuf,
 }
 
-/// Bytes held in memory.
-struct Memory(Mutex<Vec<u8>>);
-
-/// Options for [`Sink::in_memory`].
-#[derive(Clone, Copy, Debug, Default)]
-#[non_exhaustive]
-pub struct MemorySinkOptions;
-
-/// Output that only appends.
-#[derive(Clone)]
-pub struct Sink {
-    /// The output.
-    append: Arc<dyn Append>,
-    /// The output, when it is a file.
-    file: Option<Arc<FileTarget>>,
-    /// The output, when it is in memory.
-    memory: Option<Arc<Memory>>,
-}
-
-impl Append for FileTarget {
-    fn append(&self, bytes: &[u8]) -> io::Result<()> {
-        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
-        if pending.is_none() {
-            *pending = Some(self.temporary()?);
-        }
-        let written = pending
-            .as_mut()
-            .map_or(Ok(()), |&mut (ref mut file, _)| file.write_all(bytes));
-        drop(pending);
-        written
-    }
+/// A file written beside its target, then renamed over it.
+struct FileTarget {
+    /// The file written, while a write is under way, and its path.
+    pending: Mutex<Option<(File, PathBuf)>>,
+    /// The target, symbolic links resolved.
+    target: PathBuf,
 }
 
 impl FileTarget {
     /// Makes `file` at `path` durable and renames it over `target`, with its permissions.
+    ///
+    /// # Errors
+    ///
+    /// When syncing, reading the target's metadata (unless missing), setting permissions or renaming fails.
     fn commit(file: &File, path: &Path, target: &Path) -> io::Result<()> {
         file.sync_all()?;
         match fs::metadata(target) {
@@ -88,6 +59,10 @@ impl FileTarget {
 
     /// Ends the write under way: on success renames the file over the target, given the
     /// target's permissions, else removes it.
+    ///
+    /// # Errors
+    ///
+    /// Only on success, when making the file or [`Self::commit`] fails.
     fn finish(&self, success: bool) -> io::Result<()> {
         let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
         if success && pending.is_none() {
@@ -113,6 +88,10 @@ impl FileTarget {
     }
 
     /// A new file beside the target, named after it.
+    ///
+    /// # Errors
+    ///
+    /// When creating it fails, or 1,001 names are taken.
     fn temporary(&self) -> io::Result<(File, PathBuf)> {
         let name = self
             .target
@@ -132,6 +111,23 @@ impl FileTarget {
     }
 }
 
+impl Append for FileTarget {
+    fn append(&self, bytes: &[u8]) -> io::Result<()> {
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        if pending.is_none() {
+            *pending = Some(self.temporary()?);
+        }
+        let written = pending
+            .as_mut()
+            .map_or(Ok(()), |&mut (ref mut file, _)| file.write_all(bytes));
+        drop(pending);
+        written
+    }
+}
+
+/// Bytes held in memory.
+struct Memory(Mutex<Vec<u8>>);
+
 impl Append for Memory {
     fn append(&self, bytes: &[u8]) -> io::Result<()> {
         let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
@@ -143,15 +139,29 @@ impl Append for Memory {
     }
 }
 
-impl Debug for Sink {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Sink").finish_non_exhaustive()
-    }
+/// Options for [`Sink::in_memory`].
+#[derive(Clone, Copy, Debug, Default)]
+#[non_exhaustive]
+pub struct MemorySinkOptions;
+
+/// Output that only appends.
+#[derive(Clone)]
+pub struct Sink {
+    /// The output.
+    append: Arc<dyn Append>,
+    /// The output, when it is a file.
+    file: Option<Arc<FileTarget>>,
+    /// The output, when it is in memory.
+    memory: Option<Arc<Memory>>,
 }
 
 impl Sink {
     /// Ends an operation's writes with its `result`: a file sink's file replaces its target on
     /// success and is removed on failure.
+    ///
+    /// # Errors
+    ///
+    /// `result`'s error, else [`ErrorCode::Io`] when replacing the target fails.
     pub(crate) fn finish<T>(
         &self,
         result: Result<T, PdfError>,
@@ -238,6 +248,10 @@ impl Sink {
     }
 
     /// Appends `bytes`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Io`] when appending fails.
     pub(crate) fn write(&self, bytes: &[u8], operation: &'static str) -> Result<(), PdfError> {
         self.append
             .append(bytes)
@@ -245,7 +259,17 @@ impl Sink {
     }
 }
 
+impl Debug for Sink {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Sink").finish_non_exhaustive()
+    }
+}
+
 /// `path`, absolute, with its symbolic links resolved, a dangling one followed to where it leads.
+///
+/// # Errors
+///
+/// When it cannot be made absolute, resolved or a link read, and [`ErrorKind::InvalidInput`] past 40 links.
 fn resolve(path: &Path) -> io::Result<PathBuf> {
     /// Links followed before giving up, as Linux's `SYMLOOP_MAX`.
     const LINKS: u32 = 40;

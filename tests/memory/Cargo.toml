@@ -13,7 +13,7 @@ publish = false
 [lib]
 test = false
 
-[dev-dependencies]
+[dependencies]
 starlightpdf = { path = "../../core", features = ["work-count"] }
 
 [lints]
