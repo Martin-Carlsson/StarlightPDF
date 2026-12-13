@@ -135,6 +135,51 @@ def opening() -> bytes:
     )
 
 
+def glyph_page() -> bytes:
+    """Return a page showing a Type 3 glyph whose procedure is its content (9.6.4)."""
+    font = (
+        "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] "
+        "/FontMatrix [0.001 0 0 0.001 0 0] /FirstChar 65 /LastChar 65 "
+        "/Widths [1000] /Encoding << /Differences [65 /g] >> "
+        "/CharProcs << /g 4 0 R >> /Resources << >> >>"
+    )
+    return pdf(
+        [
+            CATALOG,
+            tree(1),
+            page("4 0 R", "/Font << /F 5 0 R >> "),
+            flate(FLAT, b"1 0 0 rg BT /F 10 Tf 20 100 Td (A) Tj ET\n"),
+            font,
+        ],
+    )
+
+
+def chain(count: int = 400) -> bytes:
+    """Return a page drawing `count` forms, last first, each drawing the next (8.10).
+
+    Each sets a colour and paints nothing; the page draws in red, the forms in green.
+    """
+    first = 5
+    listed = " ".join(f"/X{n} {first + n} 0 R" for n in range(count))
+    drawn = " ".join(f"/X{n} Do" for n in reversed(range(count)))
+    next_form = b"0 1 0 rg /N Do\n"
+    form = f"{FLAT}/Type /XObject /Subtype /Form /BBox [0 0 200 200] "
+    forms: list[str | bytes] = [
+        flate(f"{form}/Resources << /XObject << /N {first + n} 0 R >> >> ", next_form)
+        for n in range(1, count)
+    ]
+    forms.append(flate(form, b"0 1 0 rg\n"))
+    return pdf(
+        [
+            CATALOG,
+            tree(1),
+            page("4 0 R", f"/XObject << {listed} >> "),
+            flate(FLAT, f"1 0 0 rg {drawn}\n".encode()),
+            *forms,
+        ],
+    )
+
+
 def files() -> dict[str, bytes]:
     """Return each file by its path under tests/corpus."""
     return {
@@ -142,5 +187,7 @@ def files() -> dict[str, bytes]:
         "optimize/gray-across-opening.pdf": opening(),
         "optimize/gray-annotation-references.pdf": referred(),
         "optimize/gray-comment-stop.pdf": stop(),
+        "optimize/gray-forms-chain.pdf": chain(),
+        "optimize/gray-glyph-page-content.pdf": glyph_page(),
         "optimize/gray-split-malformed.pdf": split(),
     }

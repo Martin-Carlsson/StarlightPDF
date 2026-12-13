@@ -64,6 +64,11 @@ const COLOURED: [&[u8]; 2] = [b"DefaultCMYK", b"DefaultRGB"];
 /// The default colour spaces, which grey content no longer needs (8.6.5.6).
 const DEFAULTS: [&[u8]; 3] = [b"DefaultCMYK", b"DefaultGray", b"DefaultRGB"];
 
+/// The most digests of uses worked out at once, each inside the one before: twice
+/// [`NESTING`](crate::render::job::NESTING), a use and the one standing for it per level, some
+/// 4 KiB of stack each.
+const DIGESTS: usize = 64;
+
 /// The one default colour space that stands for `DeviceGray` (8.6.5.6).
 pub(super) const GRAY: [&[u8]; 1] = [b"DefaultGray"];
 
@@ -188,6 +193,9 @@ enum Copied {
 /// number: that content's number and the use.
 type Copies = BTreeMap<u32, Vec<(u32, usize)>>;
 
+/// As [`Gray::digests`] holds them.
+type Digests = BTreeMap<(u32, usize), Option<[u8; 32]>>;
+
 /// As [`Gray::dotted`] keys it.
 type Dotted = (u32, Option<bool>, &'static [u8], Vec<u8>);
 
@@ -226,6 +234,8 @@ pub(crate) struct Gray {
     /// Pages by number whose `Contents` refers to an array, which another page may share: that
     /// array (7.7.3.3).
     arrays: BTreeMap<u32, ObjectId>,
+    /// The uses, by number and use, whose digests are being worked out, each inside the one before.
+    asked: RefCell<Vec<(u32, usize)>>,
     /// The `ExtGState`, `Font`, `Pattern` and `Shading` dictionaries the resources walked refer to,
     /// by number: resources by name (7.8.3).
     categories: BTreeSet<u32>,
@@ -237,8 +247,9 @@ pub(crate) struct Gray {
     /// Per object holding a reference to content drawn otherwise there than at its first use:
     /// that content's number and the use.
     copies: Copies,
-    /// The digests of what content becomes at a use, by number and use, once known.
-    digests: RefCell<BTreeMap<(u32, usize), [u8; 32]>>,
+    /// The digests of what content becomes at a use, by number and use, once known; none where
+    /// working it out needs itself, or nests past [`DIGESTS`].
+    digests: RefCell<Digests>,
     /// [`Self::direct`] of each `Shading` or `Pattern` dictionary by number, and whether of
     /// patterns, once known.
     direct: RefCell<BTreeMap<(u32, bool), bool>>,
@@ -341,7 +352,10 @@ impl Gray {
             let Some(rename) = self.renames.get(key) else {
                 continue;
             };
-            if let Some(name) = self.renamed((run.objects, run.progress), rename)? {
+            // One whose references do not end stays as drawn first (7.3.10).
+            if let Some(name) =
+                readable(self.renamed((run.objects, run.progress), rename))?.flatten()
+            {
                 named.push(((rename.place.1, rename.category), rename, name));
             }
         }
@@ -931,37 +945,33 @@ impl Gray {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::Cancelled`] by `progress`, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] or [`ErrorCode::BudgetExceeded`] reading objects.
+    /// [`ErrorCode::LimitExceeded`] for references that do not end where working it out needs
+    /// itself, or nests past [`DIGESTS`] (7.3.10); else [`ErrorCode::Cancelled`] by `progress`, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] or [`ErrorCode::BudgetExceeded`] reading objects.
     fn digest(
         &self,
-        (objects, progress): (Objects<'_>, Option<&dyn Progress>),
-        (number, index): (u32, usize),
+        read: (Objects<'_>, Option<&dyn Progress>),
+        key: (u32, usize),
     ) -> Result<[u8; 32], PdfError> {
-        if let Some(known) = self.digests.borrow().get(&(number, index)) {
-            return Ok(*known);
+        let unended = || PdfError::unended(OPERATION);
+        if let Some(&known) = self.digests.borrow().get(&key) {
+            return known.ok_or_else(unended);
         }
-        self.paced(progress)?;
-        let digest = if let Some(drawn) = self.drawn.get(&number)
-            && let Some(Object::Stream(entries, data)) =
-                readable(self.overlay.resolve(objects, drawn.id))?
-            && let Some(context) = self.context((objects, progress), (number, index))?
-            && let Some(made) = readable(
-                match content::digest(
-                    (objects, progress),
-                    &self.overlay,
-                    (&entries, &data),
-                    context,
-                ) {
-                    Err(error) if error.is_unended() => Ok(UNENDED),
-                    other => other,
-                },
-            )? {
-            made
-        } else {
-            [0; 32]
+        {
+            let mut asked = self.asked.borrow_mut();
+            if asked.len() >= DIGESTS || asked.contains(&key) {
+                return Err(unended());
+            }
+            asked.push(key);
+        }
+        let worked = self.worked(read, key);
+        let _asked: Option<(u32, usize)> = self.asked.borrow_mut().pop();
+        let digest = match worked {
+            Ok(found) => Some(found),
+            Err(error) if error.is_unended() => None,
+            Err(error) => return Err(error),
         };
-        let _before: Option<[u8; 32]> = self.digests.borrow_mut().insert((number, index), digest);
-        Ok(digest)
+        let _before: Option<Option<[u8; 32]>> = self.digests.borrow_mut().insert(key, digest);
+        digest.ok_or_else(unended)
     }
 
     /// Whether any shading drawn that the `Shading` dictionary `listed`, object `number` of `run`,
@@ -1330,6 +1340,7 @@ impl Gray {
             aliases: walked.aliases,
             alike: RefCell::default(),
             arrays: walked.arrays,
+            asked: RefCell::default(),
             categories: walked.categories,
             checks,
             colourful: RefCell::default(),
@@ -1702,7 +1713,9 @@ impl Gray {
         let mut changed = false;
         let mut chains: Option<BTreeMap<u32, u32>> = None;
         for &(number, index) in listed {
-            let Some(at) = self.copy_at((run.objects, run.progress), (number, index))? else {
+            let read = (run.objects, run.progress);
+            // One whose references do not end stays as drawn first (7.3.10).
+            let Some(at) = readable(self.copy_at(read, (number, index)))?.flatten() else {
                 continue;
             };
             // A list of its own (7.7.3.3).
@@ -1934,8 +1947,9 @@ impl Gray {
                     return Ok(false);
                 };
                 let read = (run.objects, run.progress);
+                // One whose references do not end stays as drawn first (7.3.10).
                 let copy = match targets.iter().find(|found| found.0 == end.number) {
-                    Some(&found) => self.copy_at(read, found)?,
+                    Some(&found) => readable(self.copy_at(read, found))?.flatten(),
                     None => self.relayed.get(&(end.number, Rc::clone(targets))).copied(),
                 };
                 let Some(at) = copy else {
@@ -2211,6 +2225,41 @@ impl Gray {
             progress,
             0,
             u64::from(self.overlay.next().saturating_sub(1)),
+        )
+    }
+
+    /// [`Self::digest`] of a use not yet known.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::digest`].
+    fn worked(
+        &self,
+        (objects, progress): (Objects<'_>, Option<&dyn Progress>),
+        (number, index): (u32, usize),
+    ) -> Result<[u8; 32], PdfError> {
+        self.paced(progress)?;
+        Ok(
+            if let Some(drawn) = self.drawn.get(&number)
+                && let Some(Object::Stream(entries, data)) =
+                    readable(self.overlay.resolve(objects, drawn.id))?
+                && let Some(context) = self.context((objects, progress), (number, index))?
+                && let Some(made) = readable(
+                    match content::digest(
+                        (objects, progress),
+                        &self.overlay,
+                        (&entries, &data),
+                        context,
+                    ) {
+                        Err(error) if error.is_unended() => Ok(UNENDED),
+                        other => other,
+                    },
+                )?
+            {
+                made
+            } else {
+                [0; 32]
+            },
         )
     }
 }

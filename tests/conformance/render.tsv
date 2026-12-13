@@ -2092,5 +2092,10 @@ render_bytes	tests/corpus/optimize/gray-jpeg-tables.pdf	saved	color_space=Gray	g
 render_bytes	tests/corpus/optimize/gray-content-deflate.pdf	saved	color_space=Gray	grey~2
 # 7.3.10: gray-cycle-page.pdf's pages 1 and 3 fill in an object that refers to itself, so their render fails
 render_bytes	tests/corpus/optimize/gray-cycle-page.pdf	saved	color_space=Gray	LimitExceeded
+# 9.6.4: gray-glyph-page-content.pdf's page shows a glyph whose procedure is the page's content, which draws
+#   nothing as the glyph it shows draws itself
+render_bytes	tests/corpus/optimize/gray-glyph-page-content.pdf	saved	color_space=Gray	grey~2
+# 8.10: gray-forms-chain.pdf's page draws 400 forms, each drawing the next, painting nothing
+render_bytes	tests/corpus/optimize/gray-forms-chain.pdf	saved	color_space=Gray	grey~2
 # 12.8: color_space=Gray would break gray-signed-limit.pdf's signed field
 render_bytes	tests/corpus/optimize/gray-signed-limit.pdf	saved	color_space=Gray	SignaturesWouldBreak

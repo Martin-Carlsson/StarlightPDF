@@ -23,6 +23,8 @@ use std::os::windows::fs::symlink_file as symlink;
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::{Mutex, PoisonError};
+#[cfg(feature = "rendering")]
+use std::thread;
 
 use starlightpdf::arrange::{SplitBy, SplitOptions};
 use starlightpdf::document::{Document, OpenOptions, SaveOptions};
@@ -702,6 +704,28 @@ impl Value {
             None
         }
     }
+}
+
+/// A Gray save of a page drawing 400 forms, each drawing the next, fits the 512 KiB stack of a
+/// Python thread (ISO 32000-2:2020, 8.10).
+///
+/// # Errors
+///
+/// If a call fails.
+#[cfg(feature = "rendering")]
+#[test]
+fn a_gray_save_of_chained_forms_fits_a_small_stack() -> Result<(), String> {
+    let document = open(&corpus("optimize/gray-forms-chain.pdf"))?;
+    let mut options = SaveOptions::default();
+    options.color_space = Some(ColorSpace::Gray);
+    let sink = Sink::in_memory(&MemorySinkOptions::default()).map_err(|error| failure(&error))?;
+    let saved = thread::Builder::new()
+        .stack_size(0x8_0000)
+        .spawn(move || document.save(&sink, None, &options).map(drop))
+        .map_err(|error| error.to_string())?
+        .join()
+        .map_err(|_panic| String::from("the save panicked"))?;
+    saved.map_err(|error| failure(&error))
 }
 
 /// A Gray save of a mesh whose `Function` is null, its colours on a line whose grey bends, writes
