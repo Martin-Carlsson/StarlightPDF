@@ -14,10 +14,11 @@
     "noUnusedLocals": true,
     "noUnusedParameters": true,
     "paths": { "starlightpdf": ["../target/website/package/without-rendering/index.d.ts"] },
-    // Off would fail on two dependencies' declarations: @mdsvex/render's break exactOptionalPropertyTypes, and
-    // @ui-sdk/svelte's use-primitive.d.svelte.ts imports a default export that does not exist. tests/tsconfig.json turns it off.
+    // Off would fail on @mdsvex/render's declarations, which break exactOptionalPropertyTypes. tests/tsconfig.json turns it off.
     "skipLibCheck": true,
     "strict": true
   },
+  // svelte-check type-checks Svelte files through it with TypeScript 7.
+  "contentMappers": [{ "package": "@sveltejs/ts-content-mapper", "include": ["src/**/*"] }],
   "include": ["src", "vite.config.ts"]
 }

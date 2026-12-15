@@ -1,6 +1,6 @@
 #!/bin/sh
 # Changed paths on stdin, one per line; prints the areas to run, sorted.
-set -eu
+set -eu -o pipefail
 cd "$(dirname "$0")/.."
 # shellcheck source=ci/lib.sh
 . ci/lib.sh

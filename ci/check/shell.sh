@@ -1,6 +1,6 @@
 #!/bin/sh
 # os: linux
-set -eu
+set -eu -o pipefail
 cd "$(dirname "$0")/../.."
 tmp=$(mktemp -d)
 trap 'rm -rf "${tmp}"' EXIT

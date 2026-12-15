@@ -3,7 +3,7 @@
   "formatter": { "indentStyle": "space", "indentWidth": 2, "lineWidth": 120 },
   "html": { "experimentalFullSupportEnabled": true, "formatter": { "enabled": true } },
   "linter": {
-    "domains": { "project": "all", "svelte": "all", "types": "all" },
+    "domains": { "project": "all", "svelte": "all", "tailwind": "all", "types": "all" },
     "rules": { "preset": "all" }
   },
   "overrides": [

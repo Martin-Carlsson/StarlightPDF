@@ -10,6 +10,7 @@ pub mod pdf;
 
 use alloc::sync::Arc;
 use core::error::Error;
+use core::iter;
 use std::fs;
 
 use decode::Image;
@@ -17,14 +18,171 @@ use starlightpdf::arrange::InsertBlankPageOptions;
 use starlightpdf::document::{CreateOptions, Document, OpenOptions, PageOptions};
 use starlightpdf::drawing::DrawImageOptions;
 use starlightpdf::input::{BytesSourceOptions, Source};
+use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
 use starlightpdf::output::{MemorySinkOptions, Sink};
 use starlightpdf::rendering::RenderOptions;
+use starlightpdf::{ErrorCode, PdfError};
+
+/// Table E.1 of ITU-T T.88: the state after an LPS.
+const NLPS: [u8; 47] = [
+    1, 6, 9, 12, 29, 33, 6, 14, 14, 14, 17, 18, 20, 21, 14, 14, 15, 16, 17, 18, 19, 19, 20, 21, 22,
+    23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 46,
+];
+
+/// Table E.1 of ITU-T T.88: the state after an MPS.
+const NMPS: [u8; 47] = [
+    1, 2, 3, 4, 5, 38, 7, 8, 9, 10, 11, 12, 13, 29, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
+    27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 45, 46,
+];
+
+/// Table E.1 of ITU-T T.88: Qe.
+const QE: [u32; 47] = [
+    0x5601, 0x3401, 0x1801, 0x0AC1, 0x0521, 0x0221, 0x5601, 0x5401, 0x4801, 0x3801, 0x3001, 0x2401,
+    0x1C01, 0x1601, 0x5601, 0x5401, 0x5101, 0x4801, 0x3801, 0x3401, 0x3001, 0x2801, 0x2401, 0x2201,
+    0x1C01, 0x1801, 0x1601, 0x1401, 0x1201, 0x1101, 0x0AC1, 0x09C1, 0x08A1, 0x0521, 0x0441, 0x02A1,
+    0x0221, 0x0141, 0x0111, 0x0085, 0x0049, 0x0025, 0x0015, 0x0009, 0x0005, 0x0001, 0x5601,
+];
 
 /// The grey levels of the quarters of [`quarters_codestream`].
 const QUARTERS: [u8; 4] = [0x28, 0x80, 0xC8, 0xFF];
 
+/// The MQ encoder (ITU-T T.88, E.2); a context is its state and, in bit 7, its MPS.
+struct Encoder {
+    /// The A register.
+    a_register: u32,
+    /// The C register.
+    c_register: u32,
+    /// CT: the shifts before the next byte.
+    count: u32,
+    /// The bytes so far, after one before the start.
+    out: Vec<u8>,
+}
+
+impl Encoder {
+    /// BYTEOUT (E.2.7).
+    fn byte_out(&mut self) {
+        let last = self.out.last().copied().unwrap_or_default();
+        if last == 0xFF {
+            self.emit(20);
+        } else if self.c_register < 0x800_0000 {
+            self.emit(19);
+        } else {
+            if let Some(carried) = self.out.last_mut() {
+                *carried = last.wrapping_add(1);
+            }
+            if last == 0xFE {
+                self.c_register &= 0x7FF_FFFF;
+                self.emit(20);
+            } else {
+                self.emit(19);
+            }
+        }
+    }
+
+    /// Puts out the C register's bits from `shift` up as the next byte.
+    fn emit(&mut self, shift: u32) {
+        let byte = u8::try_from(self.c_register.wrapping_shr(shift) & 0xFF).unwrap_or_default();
+        self.out.push(byte);
+        self.c_register &= 1_u32.wrapping_shl(shift).wrapping_sub(1);
+        self.count = 27_u32.wrapping_sub(shift);
+    }
+
+    /// ENCODE (E.2.2): `bit` in `context`.
+    fn encode(&mut self, context: &mut u8, bit: bool) {
+        let state = usize::from(*context & 0x7F);
+        let most = *context >= 0x80;
+        let estimate = QE.get(state).copied().unwrap_or(1);
+        self.a_register = self.a_register.wrapping_sub(estimate);
+        let next = if bit == most {
+            if self.a_register & 0x8000 != 0 {
+                self.c_register = self.c_register.wrapping_add(estimate);
+                return;
+            }
+            if self.a_register < estimate {
+                self.a_register = estimate;
+            } else {
+                self.c_register = self.c_register.wrapping_add(estimate);
+            }
+            NMPS.get(state).copied().unwrap_or_default() | u8::from(most).wrapping_shl(7)
+        } else {
+            if self.a_register < estimate {
+                self.c_register = self.c_register.wrapping_add(estimate);
+            } else {
+                self.a_register = estimate;
+            }
+            let switched = most != [0, 6, 14].contains(&state);
+            NLPS.get(state).copied().unwrap_or_default() | u8::from(switched).wrapping_shl(7)
+        };
+        *context = next;
+        // RENORME (E.2.6).
+        loop {
+            self.a_register = self.a_register.wrapping_shl(1);
+            self.c_register = self.c_register.wrapping_shl(1);
+            self.count = self.count.wrapping_sub(1);
+            if self.count == 0 {
+                self.byte_out();
+            }
+            if self.a_register & 0x8000 != 0 {
+                break;
+            }
+        }
+    }
+
+    /// FLUSH (E.2.9): the coded data and its end marker.
+    fn finish(mut self) -> Vec<u8> {
+        let sum = self.c_register.wrapping_add(self.a_register);
+        self.c_register |= 0xFFFF;
+        if self.c_register >= sum {
+            self.c_register = self.c_register.wrapping_sub(0x8000);
+        }
+        for _ in 0_u8..2 {
+            self.c_register = self.c_register.wrapping_shl(self.count);
+            self.byte_out();
+        }
+        if self.out.last() != Some(&0xFF) {
+            self.out.push(0xFF);
+        }
+        self.out.push(0xAC);
+        self.out.split_off(1)
+    }
+
+    /// `value`, under 4, or OOB for none, with `contexts` (A.2).
+    fn integer(&mut self, contexts: &mut [u8; 512], value: Option<u8>) {
+        let number = value.unwrap_or_default();
+        let mut previous = 1_usize;
+        for bit in [value.is_none(), false, number & 2 != 0, number & 1 != 0] {
+            if let Some(context) = contexts.get_mut(previous) {
+                self.encode(context, bit);
+            }
+            previous = previous.wrapping_shl(1) | usize::from(bit);
+        }
+    }
+
+    /// INITENC (E.2.8).
+    fn new() -> Self {
+        Self {
+            a_register: 0x8000,
+            c_register: 0,
+            count: 12,
+            out: vec![0],
+        }
+    }
+}
+
 /// What a test returns.
 type Outcome = Result<(), Box<dyn Error>>;
+
+/// The bytes of `code`, its `0`s and `1`s from the high bit on, the last byte padded with `0`s.
+fn bits(code: &str) -> Vec<u8> {
+    let ones: Vec<bool> = code.chars().map(|bit| bit == '1').collect();
+    ones.chunks(8)
+        .map(|byte| {
+            (0_u32..8).zip(byte).fold(0_u8, |found, (at, one)| {
+                found | u8::from(*one).wrapping_shl(7_u32.saturating_sub(at))
+            })
+        })
+        .collect()
+}
 
 /// A progressive scan that fails at an MCU row takes the later refinements of its band with it from that row on.
 ///
@@ -109,23 +267,125 @@ fn dct_lost_restart_keeps_later_intervals_in_place() -> Outcome {
     Ok(())
 }
 
+/// A 16 x 2 CCITT image of `code` under `parameters`, opened under `strict`.
+///
+/// # Errors
+///
+/// If the document cannot be opened.
+fn fax(parameters: &str, code: &str, strict: bool) -> Result<Document, Box<dyn Error>> {
+    let dictionary = format!(
+        "/Width 16 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /CCITTFaxDecode \
+         /DecodeParms << {parameters} /Columns 16 /Rows 2 >>"
+    );
+    let mut source = BytesSourceOptions::default();
+    source.bytes = Arc::new(image_page(&dictionary, &bits(code)));
+    let mut options = OpenOptions::default();
+    options.strict = strict;
+    Ok(Document::open(
+        &Source::from_bytes(&source)?,
+        None,
+        &options,
+    )?)
+}
+
+/// Group 4 data of 16 x 2 cut short in its last row (ITU-T T.6, 2.2.3), opened under `strict`.
+///
+/// Each row is 4 black then white (H, white run 0, black run 4, then V0), the second cut after its 4 black.
+///
+/// # Errors
+///
+/// If the document cannot be opened.
+fn fax_cut(strict: bool) -> Result<Document, Box<dyn Error>> {
+    fax("/K -1", "001001101010111001001101010110", strict)
+}
+
+/// Under strict, cut CCITT data is malformed (ISO 32000-2:2020, 7.4.6).
+///
+/// # Errors
+///
+/// If opening fails or rendering does not fail as malformed.
+#[test]
+fn fax_cut_is_malformed_under_strict() -> Outcome {
+    let found = fax_rendered(&fax_cut(true)?)
+        .err()
+        .map(|error| error.code());
+    if found != Some(ErrorCode::Malformed) {
+        return Err(format!("code {found:?}").into());
+    }
+    Ok(())
+}
+
+/// Group 3 data may start with an EOL and leave out the rest when `EndOfLine` is false (ISO 32000-2:2020, Table 11).
+///
+/// One-dimensional (ITU-T T.4, 4.1.1): EOL, white 16, then white 2, black 4, white 10.
+///
+/// # Errors
+///
+/// If a call fails, a pixel is not as coded or a warning is recorded.
+#[test]
+fn fax_group_3_with_a_leading_eol_decodes() -> Outcome {
+    let code = "000000000001101010011101100111";
+    let _strict: Vec<u8> = fax_rendered(&fax("/K 0", code, true)?)?;
+    let document = fax("/K 0", code, false)?;
+    let image = Image::read(&fax_rendered(&document)?)?;
+    // Columns 0, 4 and 9 of the second row.
+    let found = levels(&image, 75, [3, 28, 59]);
+    if found != [Some(0xFF), Some(0), Some(0xFF)] {
+        return Err(format!("row {found:?}").into());
+    }
+    if document.warnings()?.next()?.is_some() {
+        return Err("a warning".into());
+    }
+    Ok(())
+}
+
+/// The first page of `document` rendered to PNG at 72 dpi.
+///
+/// # Errors
+///
+/// When rendering fails.
+fn fax_rendered(document: &Document) -> Result<Vec<u8>, PdfError> {
+    let sink = Sink::in_memory(&MemorySinkOptions::default())?;
+    document
+        .page(&PageOptions::default())?
+        .render(&sink, None, &RenderOptions::default())?;
+    sink.take_bytes()
+}
+
+/// Group 4 data cut short in its last row keeps that row's pixels decoded, then white, and warns (ITU-T T.6, 2.2.3;
+/// ISO 32000-2:2020, 7.4.6).
+///
+/// # Errors
+///
+/// If a call fails, a pixel is not as decoded or the warning is missing.
+#[test]
+fn fax_short_last_row_keeps_its_decoded_pixels() -> Outcome {
+    let document = fax_cut(false)?;
+    let image = Image::read(&fax_rendered(&document)?)?;
+    let found = [levels(&image, 25, [12, 60]), levels(&image, 75, [12, 60])];
+    if found != [[Some(0), Some(0xFF)], [Some(0), Some(0xFF)]].map(Vec::from) {
+        return Err(format!("rows {found:?}").into());
+    }
+    let warnings = document.warnings()?;
+    let mut clauses = Vec::new();
+    while let Some(deviation) = warnings.next()? {
+        clauses.push(deviation.clause);
+    }
+    if !clauses
+        .iter()
+        .any(|clause| clause == "ISO 32000-2:2020, 7.4.6")
+    {
+        return Err(format!("warnings {clauses:?}").into());
+    }
+    Ok(())
+}
+
 /// A one-page PDF of 100 x 100 points that the JPX image of 32 x 32, `entries` and `data`, fills.
 fn filled_page(entries: &str, data: &[u8]) -> Vec<u8> {
-    let content = "100 0 0 100 0 0 cm /I Do";
-    let image = format!(
-        "<< /Type /XObject /Subtype /Image /Width 32 /Height 32 {entries} /Filter /JPXDecode /Length {} >>\nstream\n",
-        data.len()
-    );
-    let objects: [Vec<u8>; 5] = [
-        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
-        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
-        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /XObject << /I 5 0 R >> >> \
-          /Contents 4 0 R >>"
-            .to_vec(),
-        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
-        [image.as_bytes(), data, b"\nendstream"].concat(),
-    ];
-    pdf::file("2.0", " \n", &objects)
+    image_page(
+        &format!("/Width 32 /Height 32 {entries} /Filter /JPXDecode"),
+        data,
+    )
 }
 
 /// A grey JPEG of `width` x `height` from its frame marker, its first quantisers in zig-zag order (the rest 1) and
@@ -142,6 +402,258 @@ fn grey(frame: u8, [width, height]: [u8; 2], quant: &[u8], rest: &[Vec<u8>]) -> 
     }
     bytes.extend([0xFF, 0xD9]);
     bytes
+}
+
+/// A one-page PDF of 100 x 100 points that the image of `dictionary`'s entries and `data` fills.
+fn image_page(dictionary: &str, data: &[u8]) -> Vec<u8> {
+    let content = "100 0 0 100 0 0 cm /I Do";
+    let image = format!(
+        "<< /Type /XObject /Subtype /Image {dictionary} /Length {} >>\nstream\n",
+        data.len()
+    );
+    let objects: [Vec<u8>; 5] = [
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /XObject << /I 5 0 R >> >> \
+          /Contents 4 0 R >>"
+            .to_vec(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
+        [image.as_bytes(), data, b"\nendstream"].concat(),
+    ];
+    pdf::file("2.0", " \n", &objects)
+}
+
+/// The JBIG2 data of an 8 x 8 page, its pixels by default `default`, and `segments` (ITU-T T.88, 7.2, 7.4.8).
+///
+/// Each segment is a type, the numbers of those it refers to, at most 7, and data, of page 1; the page information is
+/// number 0.
+fn jbig2(default: u8, segments: &[(u8, &[u8], Vec<u8>)]) -> Vec<u8> {
+    // Width, height, two resolutions, flags (bit 2 the default) and striping.
+    let information = [
+        &[0, 0, 0, 8, 0, 0, 0, 8][..],
+        &[0; 8],
+        &[default.wrapping_shl(2), 0, 0],
+    ]
+    .concat();
+    let page: (u8, &[u8], Vec<u8>) = (48, &[], information);
+    let mut bytes = Vec::new();
+    for (number, &(kind, referred, ref data)) in (0_u8..).zip(iter::once(&page).chain(segments)) {
+        let length = u32::try_from(data.len()).unwrap_or(u32::MAX);
+        let count = u8::try_from(referred.len())
+            .unwrap_or_default()
+            .wrapping_shl(5);
+        bytes.extend([0, 0, 0, number, kind, count]);
+        bytes.extend(referred);
+        bytes.push(1);
+        for shift in [24_u32, 16, 8, 0] {
+            bytes.push(u8::try_from(length.wrapping_shr(shift) & 0xFF).unwrap_or_default());
+        }
+        bytes.extend(data);
+    }
+    bytes
+}
+
+/// A text region may place far more instances than bytes (ITU-T T.88, 6.4.5, 7.4.3): arithmetic coded, repeats take
+/// far less than a bit.
+///
+/// 4000 instances of one black symbol of 1 x 1, all at (3, 3), in under 125 bytes leave that pixel of the white 8 x 8
+/// page black and the rest white.
+///
+/// # Errors
+///
+/// If a call fails, the region is not that dense or a pixel is not as placed.
+#[test]
+fn jbig2_dense_text_regions_decode() -> Outcome {
+    // Height 1 ('0'), width 1 ('10'), OOB ('111111'), a stored bitmap ('00000'), then run 0 and 1 exported.
+    let mut dictionary = vec![0, 1, 0, 0, 0, 1, 0, 0, 0, 1];
+    dictionary.extend(bits("01011111100000"));
+    dictionary.push(0x80);
+    dictionary.extend(bits("0000000001"));
+    // Strip T 0 then 3 (6.4.6), first S 3, then S steps of 0 and OOB; one symbol's ID takes no bits.
+    let count = 4000_u32;
+    let mut coder = Encoder::new();
+    let [mut strips, mut firsts, mut steps] = [[0_u8; 512]; 3];
+    coder.integer(&mut strips, Some(0));
+    coder.integer(&mut strips, Some(3));
+    coder.integer(&mut firsts, Some(3));
+    for _ in 1..count {
+        coder.integer(&mut steps, Some(0));
+    }
+    coder.integer(&mut steps, None);
+    // 8 x 8 at 0, 0, OR; arithmetic, top left reference corner; the count.
+    let mut region = [[0, 0, 0, 8, 0, 0, 0, 8], [0; 8]].concat();
+    region.extend([0, 0, 0x10]);
+    for shift in [24_u32, 16, 8, 0] {
+        region.push(u8::try_from(count.wrapping_shr(shift) & 0xFF).unwrap_or_default());
+    }
+    region.extend(coder.finish());
+    if region.len() >= 125 {
+        return Err(format!("region of {} bytes", region.len()).into());
+    }
+    let file = image_page(
+        "/Width 8 /Height 8 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /JBIG2Decode",
+        &jbig2(0, &[(0, &[], dictionary), (6, &[1], region)]),
+    );
+    let image = rendered_file(file)?;
+    let found = [levels(&image, 43, [12, 43, 60]), levels(&image, 12, [43])];
+    if found != [vec![Some(0xFF), Some(0), Some(0xFF)], vec![Some(0xFF)]] {
+        return Err(format!("pixels {found:?}").into());
+    }
+    Ok(())
+}
+
+/// Symbol dictionaries the decoder refuses are malformed, whatever the limits (ITU-T T.88, 6.5).
+///
+/// Huffman coded with tables B.4, B.2 and B.1: more empty height classes than new symbols (6.5.5), more export runs
+/// than twice the symbols and two (6.5.10) and a height class over 2^22 pixels wide (6.5.9).
+///
+/// # Errors
+///
+/// If one renders or fails otherwise.
+#[test]
+fn jbig2_dictionaries_the_decoder_refuses_are_malformed() -> Outcome {
+    let cases = [
+        // 65 classes of height 1 more ('0'), no widths (OOB '111111') and a stored bitmap ('00000') for 1 symbol.
+        (1_u8, bits("011111100000").repeat(65)),
+        // A symbol of 1 x 1, its bitmap padded and stored, then 65 runs of 0 ('00000').
+        (
+            1,
+            bits(&format!("01011111100000{}", "0".repeat(10 + 5 * 65))),
+        ),
+        // 200 symbols of 65535 x 1: width 75 more ('111110') then 0 more ('0').
+        (
+            200,
+            bits(&format!(
+                "0111110{:032b}{}11111100000",
+                65_460_u32,
+                "0".repeat(199)
+            )),
+        ),
+    ];
+    for (fresh, code) in cases {
+        let mut dictionary = vec![0, 1, 0, 0, 0, 0, 0, 0, 0, fresh];
+        dictionary.extend(code);
+        let file = image_page(
+            "/Width 8 /Height 8 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /JBIG2Decode",
+            &jbig2(1, &[(0, &[], dictionary)]),
+        );
+        let found = refused(file)?;
+        if found != Some(ErrorCode::Malformed) {
+            return Err(format!("{fresh} symbols: {found:?}").into());
+        }
+    }
+    Ok(())
+}
+
+/// A symbol dictionary may have as many empty height classes as new symbols (ITU-T T.88, 6.5.5, 7.4.2).
+///
+/// Its export runs may be 0 up to twice the symbols and two of them (6.5.10): 66 symbols of 1 x 66 coded with tables
+/// B.4, B.2 and B.1 after 65 empty classes, then 66 runs of 0 and one of 66, none exported, leave the 8 x 8 page
+/// black, its pixels' default.
+///
+/// # Errors
+///
+/// If a call fails or the page is not black.
+#[test]
+fn jbig2_empty_height_classes_and_runs_decode() -> Outcome {
+    // A class: its height 1 more ('0'), its widths ending OOB ('111111'), a stored bitmap ('00000').
+    let mut dictionary = vec![0, 1, 0, 0, 0, 0, 0, 0, 0, 66];
+    dictionary.extend(bits("011111100000").repeat(65));
+    dictionary.extend(bits(&format!("010{}11111100000", "0".repeat(65))));
+    dictionary.extend([0; 9 * 66]);
+    dictionary.extend(bits(&format!("{}1000110010", "00000".repeat(66))));
+    let file = image_page(
+        "/Width 8 /Height 8 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /JBIG2Decode",
+        &jbig2(1, &[(0, &[], dictionary)]),
+    );
+    let found = levels(&rendered_file(file)?, 50, [50]);
+    if found != [Some(0)] {
+        return Err(format!("page {found:?}").into());
+    }
+    Ok(())
+}
+
+/// Symbols a dictionary exports hold only what they take (ITU-T T.88, 6.5.10, 7.4.2).
+///
+/// 8 of 2048 x 1024 to 1080, a height class each coded with tables B.4, B.2 and B.1 and MMR, all exported, fit a
+/// decoded limit of 4.5 MB, and the 8 x 8 page stays black, its pixels' default.
+///
+/// # Errors
+///
+/// If a call fails or the page is not black.
+#[test]
+fn jbig2_exported_symbols_fit_a_tight_limit() -> Outcome {
+    let mut dictionary = vec![0, 1, 0, 0, 0, 8, 0, 0, 0, 8];
+    for class in 0..8_u8 {
+        // Height 1024 ('11111', 76 + 948) or 8 more ('1110', 4 + 4); width 2048 ('111110', 75 + 1973) and OOB
+        // ('111111'); MMR of `size` bytes ('10', 16 + its rest).
+        let height = if class == 0 {
+            format!("11111{:032b}", 948_u32)
+        } else {
+            "1110100".to_owned()
+        };
+        let size = 128_u8.saturating_add(class);
+        let rest = size.saturating_sub(16);
+        dictionary.extend(bits(&format!(
+            "{height}111110{:032b}11111110{rest:08b}",
+            1973_u32
+        )));
+        // Each 1 is V0, a white row (ITU-T T.6, 2.2.4).
+        dictionary.extend(vec![0xFF; usize::from(size)]);
+    }
+    // Run 0, then 8 exported.
+    dictionary.extend(bits("0000001000"));
+    let file = image_page(
+        "/Width 8 /Height 8 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /JBIG2Decode",
+        &jbig2(1, &[(0, &[], dictionary)]),
+    );
+    let image = rendered_with(file, &RenderOptions::default(), Some(4_500_000))?;
+    let found = levels(&image, 50, [50]);
+    if found != [Some(0)] {
+        return Err(format!("page {found:?}").into());
+    }
+    Ok(())
+}
+
+/// Patterns of a pattern dictionary hold only what they take (ITU-T T.88, 6.7.5, 7.4.4).
+///
+/// 2047 of 32 x 32, MMR coded, fit a decoded limit of 4 MB, and the 8 x 8 page stays black, its pixels' default.
+///
+/// # Errors
+///
+/// If a call fails or the page is not black.
+#[test]
+fn jbig2_small_patterns_fit_a_tight_limit() -> Outcome {
+    let file = image_page(
+        "/Width 8 /Height 8 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /JBIG2Decode",
+        &jbig2(1, &[(16, &[], vec![1, 32, 32, 0, 0, 7, 0xFE])]),
+    );
+    let image = rendered_with(file, &RenderOptions::default(), Some(4_000_000))?;
+    let found = levels(&image, 50, [50]);
+    if found != [Some(0)] {
+        return Err(format!("page {found:?}").into());
+    }
+    Ok(())
+}
+
+/// Arithmetic coded patterns may be 128 pixels wide, their first adaptive pixel 128 to the left (ITU-T T.88, 6.7.5).
+///
+/// A pattern dictionary of one such pattern (7.4.4.1.4) leaves an 8 x 8 page whose pixels are by default black.
+///
+/// # Errors
+///
+/// If a call fails or the page is not black.
+#[test]
+fn jbig2_wide_arithmetic_patterns_decode() -> Outcome {
+    let file = image_page(
+        "/Width 8 /Height 8 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /JBIG2Decode",
+        &jbig2(1, &[(16, &[], vec![0, 128, 1, 0, 0, 0, 0])]),
+    );
+    let found = levels(&rendered_file(file)?, 50, [50]);
+    if found != [Some(0)] {
+        return Err(format!("page {found:?}").into());
+    }
+    Ok(())
 }
 
 /// A JP2 box of `kind` around `body` (ITU-T T.800, I.4).
@@ -168,7 +680,11 @@ fn jpx_colour_key_masks_whole_resolution_samples() -> Outcome {
     let entries = "/ColorSpace /DeviceGray /BitsPerComponent 8 /Mask [40 40]";
     let mut options = RenderOptions::default();
     options.fit = Some(16);
-    let image = rendered_with(filled_page(entries, &quarters_codestream()?), &options)?;
+    let image = rendered_with(
+        filled_page(entries, &quarters_codestream()?),
+        &options,
+        None,
+    )?;
     let [_, right, lower_left, lower_right] = QUARTERS;
     for y in 0..16 {
         let row = levels(&image, y, 0..16);
@@ -304,6 +820,24 @@ fn quarters_codestream() -> Result<Vec<u8>, Box<dyn Error>> {
     Ok(tail.get(..end).ok_or("no codestream")?.to_vec())
 }
 
+/// The code of the error that rendering the first page of `file` under strict fails with, if it does.
+///
+/// # Errors
+///
+/// When opening `file` fails.
+fn refused(file: Vec<u8>) -> Result<Option<ErrorCode>, Box<dyn Error>> {
+    let mut source = BytesSourceOptions::default();
+    source.bytes = Arc::new(file);
+    let mut options = OpenOptions::default();
+    options.strict = true;
+    let document = Document::open(&Source::from_bytes(&source)?, None, &options)?;
+    let sink = Sink::in_memory(&MemorySinkOptions::default())?;
+    let rendered = document
+        .page(&PageOptions::default())
+        .and_then(|page| page.render(&sink, None, &RenderOptions::default()));
+    Ok(rendered.err().map(|error| error.code()))
+}
+
 /// `jpeg` drawn over a page of its size, rendered to PNG at 72 dpi.
 ///
 /// # Errors
@@ -336,20 +870,27 @@ fn rendered(jpeg: Vec<u8>, [width, height]: [u8; 2]) -> Result<Image, Box<dyn Er
 ///
 /// When opening, rendering or decoding `file` fails.
 fn rendered_file(file: Vec<u8>) -> Result<Image, Box<dyn Error>> {
-    rendered_with(file, &RenderOptions::default())
+    rendered_with(file, &RenderOptions::default(), None)
 }
 
-/// The first page of `file`, rendered to PNG with `render`.
+/// The first page of `file`, opened under a decoded limit of `decoded` bytes, if given, rendered to PNG with `render`.
 ///
 /// # Errors
 ///
 /// When opening, rendering or decoding `file` fails.
-fn rendered_with(file: Vec<u8>, render: &RenderOptions) -> Result<Image, Box<dyn Error>> {
+fn rendered_with(
+    file: Vec<u8>,
+    render: &RenderOptions,
+    decoded: Option<u64>,
+) -> Result<Image, Box<dyn Error>> {
+    let mut limits = ResourcePolicyOptions::default();
+    limits.decoded_limit = decoded;
+    let policy = ResourcePolicy::new(&limits)?;
     let mut options = BytesSourceOptions::default();
     options.bytes = Arc::new(file);
     let document = Document::open(
         &Source::from_bytes(&options)?,
-        None,
+        Some(&policy),
         &OpenOptions::default(),
     )?;
     let page = document.page(&PageOptions::default())?;

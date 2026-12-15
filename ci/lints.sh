@@ -3,7 +3,7 @@
 # member does not inherit the workspace lints, the core or a binding root does not forbid unsafe code,
 # a file other than tests/memory/src/lib.rs names it except to forbid it or as the root deny, or clippy.toml
 # lacks a strict setting or holds another one without a reason.
-set -eu
+set -eu -o pipefail
 cd "$(dirname "$0")/.."
 t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT

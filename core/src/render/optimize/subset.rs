@@ -730,7 +730,7 @@ fn read(
         Ok(staged(job.objects, overlay, first, filters)?.0)
     };
     let most = job.objects.decoded_limit();
-    kept(open().and_then(|mut first| data::all(job, &mut *first, &open, (most, 0))))
+    kept(open().and_then(|mut first| data::all(job, &mut *first, &open, most)))
 }
 
 /// `name` tagged as a subset by the tag `number`: its six capitals and a plus, in place of a tag

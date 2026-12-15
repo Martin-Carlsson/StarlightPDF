@@ -3,7 +3,7 @@
 # each job without permissions of its own or the workflow's, and each secret but GITHUB_TOKEN read outside a job
 # with an environment, where the owner scopes it. Usage: workflows.sh FILE...
 # Reads the repository's fixed indentation: jobs at 2 spaces, their keys at 4, steps at 6.
-set -eu
+set -eu -o pipefail
 
 bad=0
 for f; do

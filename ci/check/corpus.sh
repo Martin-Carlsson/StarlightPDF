@@ -1,7 +1,7 @@
 #!/bin/sh
 # os: linux macos
 # The corpus files that tests/corpus-generators claims equal what it writes, and it type checks.
-set -eu
+set -eu -o pipefail
 cd "$(dirname "$0")/../.."
 # shellcheck source=ci/lib.sh
 . ci/lib.sh

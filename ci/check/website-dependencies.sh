@@ -1,6 +1,6 @@
 #!/bin/sh
 # os: linux
-set -eu
+set -eu -o pipefail
 cd "$(dirname "$0")/../.."
 # shellcheck source=ci/lib.sh
 . ci/lib.sh

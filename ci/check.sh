@@ -2,7 +2,7 @@
 # Runs every check of an area: ci/check/AREA.sh; else, for a fuzz area, ci/fuzz.sh; else, for ci-NAME,
 # tests/ci/test_NAME.py. With --list, prints each area and the systems CI runs it on, "AREA OS...", from the
 # "# os:" line of its script or of ci/fuzz-areas.txt; tests/ci runs on Linux.
-set -eu
+set -eu -o pipefail
 cd "$(dirname "$0")/.."
 # shellcheck source=ci/lib.sh
 . ci/lib.sh

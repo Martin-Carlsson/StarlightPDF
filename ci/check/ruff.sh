@@ -1,6 +1,6 @@
 #!/bin/sh
 # os: linux
-set -eu
+set -eu -o pipefail
 cd "$(dirname "$0")/../.."
 # ruff (MIT): the standard Python linter and formatter; large to write here.
 ruff=target/bin/ruff

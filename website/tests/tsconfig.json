@@ -1,5 +1,6 @@
 {
   "extends": "../tsconfig.json",
   "compilerOptions": { "skipLibCheck": false, "types": [] },
+  "contentMappers": [],
   "include": ["*.mts", "../../bindings/javascript/node.d.ts"]
 }

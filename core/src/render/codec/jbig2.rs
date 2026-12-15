@@ -1,12 +1,11 @@
 //! `JBIG2Decode` through hayro-jbig2, behind a guard (ISO 32000-2:2020, 7.4.7; ITU-T T.88).
 //!
-//! Nothing in the decoder's interface limits it, so its segments are walked first as it walks
-//! them: the headers bound all but symbol dictionaries, which are scanned.
+//! The decoder's memory limit misses some of what it holds and nothing limits its work, so its
+//! segments are walked first as it walks them: the headers bound all but symbol dictionaries,
+//! which are scanned.
 
 use alloc::collections::BTreeMap;
-use core::mem;
-
-use hayro_jbig2::{DecodeSettings, Decoder, Globals, Page};
+use hayro_jbig2::{DecodeError, DecodeSettings, Globals, Page};
 
 use crate::render::codec::symbols::{self, Meter, SIDE, Standard, Symbols, Table};
 use crate::render::codec::{self, Held, Info, Reader};
@@ -48,46 +47,6 @@ struct Largest {
     pattern: [u32; 2],
     /// Patterns of one dictionary.
     patterns: u64,
-}
-
-/// The page, written as the decoder gives it.
-struct Pixels<'row> {
-    /// The pixel in the row.
-    column: u32,
-    /// The rows from this one on.
-    rows: &'row mut [u8],
-    /// The bytes of a row.
-    stride: usize,
-}
-
-impl Decoder for Pixels<'_> {
-    fn next_line(&mut self) {
-        self.column = 0;
-        self.rows = mem::take(&mut self.rows)
-            .get_mut(self.stride..)
-            .unwrap_or_default();
-    }
-
-    fn push_pixel(&mut self, black: bool) {
-        let place = usize::try_from(self.column >> 3_u32).unwrap_or(usize::MAX);
-        if black
-            && place < self.stride
-            && let Some(byte) = self.rows.get_mut(place)
-        {
-            *byte &= !0x80_u8.wrapping_shr(self.column & 7);
-        }
-        self.column = self.column.saturating_add(1);
-    }
-
-    fn push_pixel_chunk(&mut self, black: bool, chunk_count: u32) {
-        let first = usize::try_from(self.column >> 3_u32).unwrap_or(usize::MAX);
-        let count = usize::try_from(chunk_count).unwrap_or(usize::MAX);
-        let end = first.saturating_add(count).min(self.stride);
-        if black && let Some(span) = self.rows.get_mut(first..end) {
-            span.fill(0);
-        }
-        self.column = self.column.saturating_add(chunk_count.saturating_mul(8));
-    }
 }
 
 /// A segment (7.2).
@@ -148,24 +107,45 @@ pub(crate) fn decode(job: &Job<'_>, data: &[u8], globals: Option<&[u8]>) -> Resu
     if guard(job, data, shared)? {
         job.warn("7.4.7", "JBIG2 data damaged or short")?;
     }
-    let settings = DecodeSettings::default();
-    let malformed = || job.objects.malformed();
+    let settings = DecodeSettings {
+        cancel: None,
+        memory_limit: Some(usize::try_from(codec::most(job)).unwrap_or(usize::MAX)),
+        strict: false,
+    };
+    let failed = |error: DecodeError| {
+        if matches!(error, DecodeError::MemoryLimitExceeded) {
+            job.limit()
+        } else {
+            job.objects.malformed()
+        }
+    };
     let decoded = shared
         .map(|part| Globals::new(part, &settings))
         .transpose()
-        .map_err(|_error| malformed())?;
-    let page =
-        Page::new_embedded(data, decoded.as_ref(), &settings).map_err(|_error| malformed())?;
+        .map_err(failed)?;
+    let page = Page::new_embedded(data, decoded.as_ref(), &settings).map_err(failed)?;
     let (width, height) = (page.width(), page.height());
     let stride = width.div_ceil(8);
     let size = u64::from(stride).saturating_mul(u64::from(height));
     let mut samples = codec::filled(job, size, 0xFF)?;
-    let mut pixels = Pixels {
-        column: 0,
-        rows: samples.as_mut_slice(),
-        stride: usize::try_from(stride).map_err(|_error| job.limit())?,
+    let bitmap = page.decode().map_err(failed)?;
+    let bytes = usize::try_from(stride).map_err(|_error| job.limit())?;
+    // Bits past the width are white.
+    let padding = match width & 7 {
+        0 => 0,
+        used => 0xFF_u8.wrapping_shr(used),
     };
-    page.decode(&mut pixels).map_err(|_error| malformed())?;
+    for (out, row) in samples.chunks_exact_mut(bytes.max(1)).zip(bitmap.rows()) {
+        let black = row.iter().flat_map(|word| {
+            [24_u32, 16, 8, 0].map(|shift| u8::try_from(word.wrapping_shr(shift) & 0xFF))
+        });
+        for (byte, found) in out.iter_mut().zip(black) {
+            *byte = !found.unwrap_or_default();
+        }
+        if let Some(last) = out.last_mut() {
+            *last |= padding;
+        }
+    }
     Ok(Held {
         alpha: None,
         data: samples,
@@ -281,10 +261,13 @@ fn halftone(meter: &mut Meter<'_, '_>, largest: &Largest, body: &[u8]) -> Result
         .saturating_add(blit.saturating_mul(2));
     let rows = u64::from(down).saturating_mul(16);
     meter.spend(cells.saturating_mul(each).saturating_add(rows))?;
-    Ok(cells
-        .saturating_mul(4)
-        .saturating_add(symbols::words(across, down).saturating_mul(3))
-        .saturating_add(u64::from(across).saturating_mul(24)))
+    // Every plane, a skip mask, a row of values and the lists of changes of MMR.
+    let plane = symbols::words(across, down);
+    Ok(plane
+        .saturating_add(48)
+        .saturating_mul(planes)
+        .saturating_add(plane)
+        .saturating_add(u64::from(across).saturating_mul(28)))
 }
 
 /// Meters a page information segment (7.4.8), its bitmap and the samples made of it.
@@ -319,11 +302,10 @@ fn paged(
     meter.spend(u64::from(width).saturating_mul(u64::from(height)))
 }
 
-/// Meters a pattern dictionary (7.4.4): its bitmap, patterns and shifted copies.
+/// Meters a pattern dictionary (7.4.4): its bitmap and patterns.
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for a width the decoder overflows,
 /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a bad header or size,
 /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the bytes or work,
 /// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) by the progress callback or
@@ -338,14 +320,10 @@ fn patterned(
     let header = reader.take(3).zip(reader.long());
     let (shape, last) = header.ok_or_else(|| meter.malformed())?;
     let mut fields = Reader::new(shape);
-    let (Some(flags), Some(across), Some(down)) = (fields.byte(), fields.byte(), fields.byte())
+    let (Some(_flags), Some(across), Some(down)) = (fields.byte(), fields.byte(), fields.byte())
     else {
         return Err(meter.malformed());
     };
-    if flags & 1 == 0 && across >= 128 {
-        // The decoder negates the width in 8 bits: it overflows at 128 and is wrong above.
-        return Err(meter.unsupported());
-    }
     let count = u64::from(last).saturating_add(1);
     let total = u32::try_from(count.saturating_mul(u64::from(across)))
         .ok()
@@ -355,10 +333,7 @@ fn patterned(
     let [widest, tallest] = largest.pattern;
     largest.pattern = [widest.max(width), tallest.max(height)];
     largest.patterns = largest.patterns.max(count);
-    let mut each = symbols::words(width, height).saturating_add(96);
-    if width <= 32 && height <= 32 {
-        each = each.saturating_add(u64::from(height).saturating_mul(256));
-    }
+    let each = symbols::words(width, height).saturating_add(96);
     let bytes = symbols::words(total, height)
         .saturating_add(u64::from(total).saturating_mul(24))
         .saturating_add(count.saturating_mul(each));

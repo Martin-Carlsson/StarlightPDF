@@ -1,6 +1,6 @@
 #!/bin/sh
 # Fails on a Cargo.lock package from git or outside the workspace, or a README.md crates.io row that misses or misdescribes a crate or CI tool.
-set -eu
+set -eu -o pipefail
 export LC_ALL=C
 cd "$(dirname "$0")/.."
 # shellcheck source=ci/lib.sh
@@ -9,7 +9,7 @@ t=$(printf '\t')
 
 # name manifest, one per line
 members=$(find . -name Cargo.toml -not -path './target/*' | sort | while IFS= read -r m; do
-  n=$(sed -n 's/^name = "\(.*\)"$/\1/p' "${m}" | head -n 1)
+  n=$(sed -n '/^name = ".*"$/{s/^name = "\(.*\)"$/\1/p;q;}' "${m}")
   [ -z "${n}" ] || echo "${n} ${m}"
 done)
 export members
@@ -56,7 +56,7 @@ keys=$(echo "${lic}" | awk -v OFS="${t}" '
   END { for (i = 1; i <= NR; i++) print (c[n[i]] > 1 ? n[i] " " v[i] : n[i]), lc[i] }
 ' | sort -u)
 # name<TAB>slug<TAB>license<TAB>reason per crates.io row
-rows=$(sed -n '/^### Dependencies$/,$p' README.md | grep '^|.*(https://crates\.io/crates/' | awk -F' [|] ' -v OFS="${t}" '{
+rows=$(sed -n '/^### Dependencies$/,$p' README.md | awk -F' [|] ' -v OFS="${t}" '/^\|.*\(https:\/\/crates\.io\/crates\// {
   name = substr($1, 3); lic = $2; why = $4; sub(/ \|$/, "", why)
   while (match(lic, /\[[^]]*\]\([^)]*\)/)) { s = substr(lic, RSTART + 1, RLENGTH - 1); sub(/\]\(.*/, "", s); lic = substr(lic, 1, RSTART - 1) s substr(lic, RSTART + RLENGTH) }
   slug = $3; sub(/.*\(https:\/\/crates\.io\/crates\//, "", slug); sub(/[)\/].*/, "", slug)
@@ -77,7 +77,8 @@ echo "${rows}" | while IFS="${t}" read -r name slug row _; do
 done
 
 echo "${tools}" | while IFS=' ' read -r name version; do
-  grep -F "| ${name} | " README.md | grep -qF "(https://crates.io/crates/${name}/${version})" || {
+  awk -v row="| ${name} | " -v link="(https://crates.io/crates/${name}/${version})" \
+    'index($0, row) && index($0, link) { found = 1 } END { exit !found }' README.md || {
     echo "README.md Dependencies: ${name}: link crates.io/crates/${name}/${version}, as ci/setup.sh installs" >&2
     exit 1
   }
@@ -90,11 +91,11 @@ echo "${lock}" | awk '
   $1 == "D" && ($2 in ws) && !($3 in ws) { d[++k] = ws[$2] " " $3 " " $4 }
   END { for (i = 1; i <= k; i++) { split(d[i], f, " "); print f[1], f[2], (f[3] != "" ? f[3] : ver[f[2]]) } }
 ' | sort -u | while IFS=' ' read -r manifest dep version; do
-  key=$(echo "${keys}" | cut -f1 | grep -xF -e "${dep} ${version}" -e "${dep}" | head -n 1)
+  key=$(echo "${keys}" | awk -F"${t}" -v a="${dep} ${version}" -v b="${dep}" 'key == "" && ($1 == a || $1 == b) { key = $1; print key }')
   why=$(echo "${rows}" | awk -F"${t}" -v k="${key}" '$1 == k { print $4 }')
   n=$(printf '%s' "${dep}" | sed 's/[-_]/[-_]/g')
   reasons=$(grep -E "^[[:space:]]*\"?${n}\"?[[:space:]]*[.=].*${c}|^\[.*dependencies\.\"?${n}\"?\].*${c}|package[[:space:]]*=[[:space:]]*\"${dep}\".*${c}" "${manifest}" |
-    sed 's/^[^#]*#[[:space:]]*//; s/[[:space:]]*$//')
+    sed 's/^[^#]*#[[:space:]]*//; s/[[:space:]]*$//') || [ $? -eq 1 ]
   [ -n "${reasons}" ] || { echo "${manifest}: ${dep}: no reason (add a \`#\` comment on the line)" >&2; exit 1; }
   echo "${reasons}" | while IFS= read -r reason; do
     [ "${reason%.}" = "${why%.}" ] || {
