@@ -34,32 +34,11 @@ const SERVED_BOUND: usize = 0x4000;
 /// Most bytes `Trickle` serves per read.
 const TRICKLE: usize = 7;
 
-/// An error's code and I/O cause.
-type Failure = (ErrorCode, Option<ErrorKind>);
-
 /// Each page's media and crop boxes.
 type Boxes = Vec<[Rect; 2]>;
 
 /// Fails every read.
 struct Failing;
-
-/// `HEADER`, zeros, then `tail` ending at `size`; counts the bytes it serves.
-struct Header {
-    /// Bytes served so far.
-    served: AtomicUsize,
-    /// The reported size.
-    size: usize,
-    /// The last bytes.
-    tail: Vec<u8>,
-}
-
-/// `bytes`, at most `TRICKLE` per read, reporting `extra` bytes past them.
-struct Trickle {
-    /// The data.
-    bytes: Vec<u8>,
-    /// Bytes reported past the data.
-    extra: u64,
-}
 
 impl ReadAt for Failing {
     fn read_at(&self, _offset: u64, _buffer: &mut [u8]) -> io::Result<usize> {
@@ -69,6 +48,19 @@ impl ReadAt for Failing {
     fn size(&self) -> io::Result<u64> {
         u64::try_from(GIB).map_err(io::Error::other)
     }
+}
+
+/// An error's code and I/O cause.
+type Failure = (ErrorCode, Option<ErrorKind>);
+
+/// `HEADER`, zeros, then `tail` ending at `size`; counts the bytes it serves.
+struct Header {
+    /// Bytes served so far.
+    served: AtomicUsize,
+    /// The reported size.
+    size: usize,
+    /// The last bytes.
+    tail: Vec<u8>,
 }
 
 impl ReadAt for Header {
@@ -90,6 +82,14 @@ impl ReadAt for Header {
     fn size(&self) -> io::Result<u64> {
         u64::try_from(self.size).map_err(io::Error::other)
     }
+}
+
+/// `bytes`, at most `TRICKLE` per read, reporting `extra` bytes past them.
+struct Trickle {
+    /// The data.
+    bytes: Vec<u8>,
+    /// Bytes reported past the data.
+    extra: u64,
 }
 
 impl ReadAt for Trickle {
@@ -115,6 +115,50 @@ impl ReadAt for Trickle {
     }
 }
 
+/// Each page's media and crop boxes in `source`; the code of a failure.
+///
+/// # Errors
+///
+/// The code of the first call that fails.
+fn boxes(source: &Source) -> Result<Boxes, ErrorCode> {
+    let boxed = || -> Result<Boxes, PdfError> {
+        let document = Document::open(source, None, &OpenOptions::default())?;
+        let mut all = Vec::new();
+        for index in 0..document.page_count()? {
+            let mut chosen = PageOptions::default();
+            chosen.index = index;
+            let page = document.page(&chosen)?;
+            let [mut media, crop] = [BoundaryOptions::default(); 2];
+            media.kind = Boundary::Media;
+            all.push([page.boundary(&media)?, page.boundary(&crop)?]);
+        }
+        Ok(all)
+    };
+    boxed().map_err(|error| error.code())
+}
+
+/// Drawing an image from a forward-only source fails `NotSeekable`.
+///
+/// # Panics
+///
+/// If the code differs.
+#[test]
+fn draw_image_from_a_forward_only_source_fails_not_seekable() {
+    let read_at: Arc<dyn ReadAt> = Arc::new(Failing);
+    let mut options = ReadAtSourceOptions::default();
+    options.forward_only = true;
+    let drawn = Source::from_read_at(&read_at, &options).and_then(|image| {
+        let document = Document::create(None, &CreateOptions::default())?;
+        let page = document.insert_blank_page(&InsertBlankPageOptions::default())?;
+        page.draw_image(&image, None, None, &DrawImageOptions::default())
+    });
+    assert_eq!(
+        drawn.map_err(|error| error.code()),
+        Err(ErrorCode::NotSeekable),
+        "draw_image"
+    );
+}
+
 /// A `Header` reporting `size`, without a tail.
 const fn header(size: usize) -> Header {
     Header {
@@ -122,6 +166,136 @@ const fn header(size: usize) -> Header {
         size,
         tail: Vec::new(),
     }
+}
+
+/// Opens a made source without a policy; per step, the failure.
+///
+/// # Errors
+///
+/// The code and I/O cause with which `made` failed.
+fn open(made: Result<Source, PdfError>) -> Result<Result<(), Failure>, Failure> {
+    made.map_err(|error| (error.code(), error.io_cause()))
+        .map(|source| {
+            Document::open(&source, None, &OpenOptions::default())
+                .map(drop)
+                .map_err(|error| (error.code(), error.io_cause()))
+        })
+}
+
+/// Opening a 1 GiB source does not read its body.
+///
+/// # Panics
+///
+/// If opening fails or over `SERVED_BOUND` bytes are served.
+#[test]
+fn open_does_not_read_the_body_of_a_1_gib_source() {
+    let counted = Arc::new(valid(GIB));
+    let read_at: Arc<dyn ReadAt> = Arc::<Header>::clone(&counted);
+    assert_eq!(
+        open(Source::from_read_at(
+            &read_at,
+            &ReadAtSourceOptions::default()
+        )),
+        Ok(Ok(())),
+        "open"
+    );
+    let served = counted.served.load(Ordering::Relaxed);
+    assert!(served <= SERVED_BOUND, "served {served} bytes");
+}
+
+/// Opening fails with the cause of a failed read.
+///
+/// # Panics
+///
+/// If opening does not fail `Io` with `TimedOut`.
+#[test]
+fn open_fails_with_the_cause_of_a_failed_read() {
+    let read_at: Arc<dyn ReadAt> = Arc::new(Failing);
+    assert_eq!(
+        open(Source::from_read_at(
+            &read_at,
+            &ReadAtSourceOptions::default()
+        )),
+        Ok(Err((ErrorCode::Io, Some(ErrorKind::TimedOut)))),
+        "open"
+    );
+}
+
+/// Opening a forward-only source without a policy fails `NotSeekable`.
+///
+/// # Panics
+///
+/// If opening does not fail `NotSeekable`.
+#[test]
+fn open_forward_only_without_policy_fails_not_seekable() {
+    let read_at: Arc<dyn ReadAt> = Arc::new(header(HEADER.len()));
+    let mut options = ReadAtSourceOptions::default();
+    options.forward_only = true;
+    assert_eq!(
+        open(Source::from_read_at(&read_at, &options))
+            .map(|opened| opened.map_err(|(code, _)| code)),
+        Ok(Err(ErrorCode::NotSeekable)),
+        "open"
+    );
+}
+
+/// A `ReadAt` may serve fewer bytes than asked (`ReadAt::read_at`): reads in pieces give the
+/// same pages as one.
+///
+/// Also where the size claims 1 KiB more, as of a file cut after it was measured: the data is
+/// intact, so repair (ISO 32000-2:2020, 7.5.4) finds every object.
+///
+/// # Panics
+///
+/// If a read fails, finds no page or the pages differ.
+#[test]
+fn short_reads_give_the_same_pages() {
+    for extra in [0, 1024] {
+        let found = trickled(extra).map_err(|error| error.to_string());
+        assert!(
+            matches!(&found, Ok([Ok(whole), Ok(pieces)]) if !whole.is_empty() && whole == pieces),
+            "{extra} bytes past the data: {found:?}"
+        );
+    }
+}
+
+/// A source over a missing file fails `Io` with `NotFound`.
+///
+/// # Panics
+///
+/// If the code or cause differs.
+#[test]
+fn source_over_missing_file_fails_with_io_not_found() {
+    let mut options = FileSourceOptions::default();
+    options.file = PathBuf::from(format!("{CORPUS}/missing.pdf"));
+    assert_eq!(
+        open(Source::from_file(&options)),
+        Err((ErrorCode::Io, Some(ErrorKind::NotFound))),
+        "source"
+    );
+}
+
+/// The boxes of `pages/nested-tree.pdf` from its bytes, and through `Trickle` reporting `extra`
+/// bytes past them.
+///
+/// # Errors
+///
+/// If the file cannot be read.
+fn trickled(extra: u64) -> Result<[Result<Boxes, ErrorCode>; 2], Box<dyn Error>> {
+    let bytes = fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../tests/corpus/pages/nested-tree.pdf"
+    ))?;
+    let mut whole = BytesSourceOptions::default();
+    whole.bytes = Arc::new(bytes.clone());
+    let read_at: Arc<dyn ReadAt> = Arc::new(Trickle { bytes, extra });
+    Ok([
+        boxes(&Source::from_bytes(&whole)?),
+        boxes(&Source::from_read_at(
+            &read_at,
+            &ReadAtSourceOptions::default(),
+        )?),
+    ])
 }
 
 /// A `Header` of `size` bytes ending in a one-page PDF's objects, cross-reference table and
@@ -155,135 +329,4 @@ fn valid(size: usize) -> Header {
         size,
         tail: lay(size.saturating_sub(lay(0).len())),
     }
-}
-
-/// Opens a made source without a policy; per step, the failure.
-fn open(made: Result<Source, PdfError>) -> Result<Result<(), Failure>, Failure> {
-    made.map_err(|error| (error.code(), error.io_cause()))
-        .map(|source| {
-            Document::open(&source, None, &OpenOptions::default())
-                .map(drop)
-                .map_err(|error| (error.code(), error.io_cause()))
-        })
-}
-
-/// Each page's media and crop boxes in `source`; the code of a failure.
-fn boxes(source: &Source) -> Result<Boxes, ErrorCode> {
-    let boxed = || -> Result<Boxes, PdfError> {
-        let document = Document::open(source, None, &OpenOptions::default())?;
-        let mut all = Vec::new();
-        for index in 0..document.page_count()? {
-            let mut chosen = PageOptions::default();
-            chosen.index = index;
-            let page = document.page(&chosen)?;
-            let [mut media, crop] = [BoundaryOptions::default(); 2];
-            media.kind = Boundary::Media;
-            all.push([page.boundary(&media)?, page.boundary(&crop)?]);
-        }
-        Ok(all)
-    };
-    boxed().map_err(|error| error.code())
-}
-
-/// The boxes of `pages/nested-tree.pdf` from its bytes, and through `Trickle` reporting `extra`
-/// bytes past them.
-fn trickled(extra: u64) -> Result<[Result<Boxes, ErrorCode>; 2], Box<dyn Error>> {
-    let bytes = fs::read(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../tests/corpus/pages/nested-tree.pdf"
-    ))?;
-    let mut whole = BytesSourceOptions::default();
-    whole.bytes = Arc::new(bytes.clone());
-    let read_at: Arc<dyn ReadAt> = Arc::new(Trickle { bytes, extra });
-    Ok([
-        boxes(&Source::from_bytes(&whole)?),
-        boxes(&Source::from_read_at(
-            &read_at,
-            &ReadAtSourceOptions::default(),
-        )?),
-    ])
-}
-
-/// A `ReadAt` may serve fewer bytes than asked (`ReadAt::read_at`): reads in pieces give the
-/// same pages as one, also where the size claims 1 KiB more, as of a file cut after it was
-/// measured: the data is intact, so repair (ISO 32000-2:2020, 7.5.4) finds every object.
-#[test]
-fn short_reads_give_the_same_pages() {
-    for extra in [0, 1024] {
-        let found = trickled(extra).map_err(|error| error.to_string());
-        assert!(
-            matches!(&found, Ok([Ok(whole), Ok(pieces)]) if !whole.is_empty() && whole == pieces),
-            "{extra} bytes past the data: {found:?}"
-        );
-    }
-}
-
-#[test]
-fn source_over_missing_file_fails_with_io_not_found() {
-    let mut options = FileSourceOptions::default();
-    options.file = PathBuf::from(format!("{CORPUS}/missing.pdf"));
-    assert_eq!(
-        open(Source::from_file(&options)),
-        Err((ErrorCode::Io, Some(ErrorKind::NotFound))),
-        "source"
-    );
-}
-
-#[test]
-fn open_does_not_read_the_body_of_a_1_gib_source() {
-    let counted = Arc::new(valid(GIB));
-    let read_at: Arc<dyn ReadAt> = Arc::<Header>::clone(&counted);
-    assert_eq!(
-        open(Source::from_read_at(
-            &read_at,
-            &ReadAtSourceOptions::default()
-        )),
-        Ok(Ok(())),
-        "open"
-    );
-    let served = counted.served.load(Ordering::Relaxed);
-    assert!(served <= SERVED_BOUND, "served {served} bytes");
-}
-
-#[test]
-fn open_fails_with_the_cause_of_a_failed_read() {
-    let read_at: Arc<dyn ReadAt> = Arc::new(Failing);
-    assert_eq!(
-        open(Source::from_read_at(
-            &read_at,
-            &ReadAtSourceOptions::default()
-        )),
-        Ok(Err((ErrorCode::Io, Some(ErrorKind::TimedOut)))),
-        "open"
-    );
-}
-
-#[test]
-fn open_forward_only_without_policy_fails_not_seekable() {
-    let read_at: Arc<dyn ReadAt> = Arc::new(header(HEADER.len()));
-    let mut options = ReadAtSourceOptions::default();
-    options.forward_only = true;
-    assert_eq!(
-        open(Source::from_read_at(&read_at, &options))
-            .map(|opened| opened.map_err(|(code, _)| code)),
-        Ok(Err(ErrorCode::NotSeekable)),
-        "open"
-    );
-}
-
-#[test]
-fn draw_image_from_a_forward_only_source_fails_not_seekable() {
-    let read_at: Arc<dyn ReadAt> = Arc::new(Failing);
-    let mut options = ReadAtSourceOptions::default();
-    options.forward_only = true;
-    let drawn = Source::from_read_at(&read_at, &options).and_then(|image| {
-        let document = Document::create(None, &CreateOptions::default())?;
-        let page = document.insert_blank_page(&InsertBlankPageOptions::default())?;
-        page.draw_image(&image, None, None, &DrawImageOptions::default())
-    });
-    assert_eq!(
-        drawn.map_err(|error| error.code()),
-        Err(ErrorCode::NotSeekable),
-        "draw_image"
-    );
 }

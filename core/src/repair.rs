@@ -12,17 +12,17 @@ use core::mem;
 use crate::syntax::{At, Reader, Value, is_regular, is_white_space, matching, word};
 use crate::{ErrorCode, PdfError};
 
+/// Bytes after a match a chunk must hold to judge it.
+const AHEAD: usize = 16;
+
 /// Bytes kept before each chunk, for reading `number generation` back from `obj`.
 const BEHIND: usize = 64;
-
-/// Bytes read at a time.
-const CHUNK: usize = 0x1_0000;
 
 /// Work of a byte that may start a word, where work is bounded.
 const CANDIDATE_WORK: u64 = 2;
 
-/// Bytes after a match a chunk must hold to judge it.
-const AHEAD: usize = 16;
+/// Bytes read at a time.
+const CHUNK: usize = 0x1_0000;
 
 /// Trailer candidates kept, the last found.
 const TRAILERS: usize = 16;
@@ -43,6 +43,10 @@ pub(crate) struct Found {
 impl Found {
     /// Keeps what starts at `at` of `bytes`, read from `base`: an object, at most `limit`, a
     /// trailer, a table or a stream of objects or entries.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] for an object past `limit`.
     fn judge(
         &mut self,
         (bytes, at, base, file_start): (&[u8], usize, u64, bool),
@@ -139,20 +143,20 @@ pub(crate) enum Trailer {
     Stream(u64, ObjectId),
 }
 
-/// Whether `bytes` holds `word` at `at` as a whole token: delimited before (unless `word` starts
-/// with `/`) and after.
-fn token_at(bytes: &[u8], at: usize, word: &[u8], file_start: bool) -> bool {
-    let after = at.saturating_add(word.len());
-    bytes.get(at..after) == Some(word)
-        && bytes.get(after).is_none_or(|byte| !is_regular(*byte))
-        && (word.first() == Some(&b'/')
-            || at.checked_sub(1).map_or(file_start, |before| {
-                bytes.get(before).is_some_and(|byte| !is_regular(*byte))
-            }))
+/// The id of `entry`.
+const fn id_of(entry: XrefEntry) -> ObjectId {
+    ObjectId {
+        generation: entry.generation,
+        number: entry.number,
+    }
 }
 
 /// The objects of object streams `streams`, each placed where its stream is, at most `limit`;
 /// a stream that cannot be read is left out.
+///
+/// # Errors
+///
+/// [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or out of work; other failures leave the stream out.
 pub(crate) fn members(
     objects: Objects<'_>,
     streams: &[(u64, ObjectId)],
@@ -194,6 +198,10 @@ pub(crate) fn newest(mut entries: Vec<(u64, XrefEntry)>) -> Vec<XrefEntry> {
 }
 
 /// The object numbers in the object stream `id` at `offset`, at most `limit`.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or data, one no object stream, a key the cipher does not take or, when strict, a crypt filter missing from `CF`, [`ErrorCode::Unsupported`] for an unknown filter, an object stream in an unknown filter or a crypt filter it cannot use, [`ErrorCode::LimitExceeded`] for more than `limit` objects, past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget.
 fn numbers(
     objects: Objects<'_>,
     offset: u64,
@@ -262,6 +270,10 @@ fn object_id(bytes: &[u8], end: usize, file_start: bool) -> Option<(usize, Objec
 
 /// Scans the file for `number generation obj`, `trailer`, `xref`, `/ObjStm` and `/XRef`, keeping
 /// at most `limit` objects (ISO 32000-2:2020, 7.3.10, 7.5.4, 7.5.5, 7.5.7 and 7.5.8).
+///
+/// # Errors
+///
+/// [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past `limit` objects or out of work.
 pub(crate) fn scan(objects: Objects<'_>, limit: u64) -> Result<Found, PdfError> {
     let source = objects.source();
     let size = source.size(objects.operation())?;
@@ -328,15 +340,23 @@ pub(crate) fn scan(objects: Objects<'_>, limit: u64) -> Result<Found, PdfError> 
     }
 }
 
-/// The id of `entry`.
-const fn id_of(entry: XrefEntry) -> ObjectId {
-    ObjectId {
-        generation: entry.generation,
-        number: entry.number,
-    }
+/// Whether `bytes` holds `word` at `at` as a whole token: delimited before (unless `word` starts
+/// with `/`) and after.
+fn token_at(bytes: &[u8], at: usize, word: &[u8], file_start: bool) -> bool {
+    let after = at.saturating_add(word.len());
+    bytes.get(at..after) == Some(word)
+        && bytes.get(after).is_none_or(|byte| !is_regular(*byte))
+        && (word.first() == Some(&b'/')
+            || at.checked_sub(1).map_or(file_start, |before| {
+                bytes.get(before).is_some_and(|byte| !is_regular(*byte))
+            }))
 }
 
 /// The last of `trailers` that is a dictionary with `Root`, else the last that is a dictionary.
+///
+/// # Errors
+///
+/// [`ErrorCode::Io`] if the source fails; other failures skip the candidate.
 pub(crate) fn trailer(
     objects: Objects<'_>,
     trailers: &VecDeque<Trailer>,

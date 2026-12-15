@@ -22,6 +22,10 @@ pub(super) struct Stage {
 
 impl Stage {
     /// Adds `object` under a new number, or gives that of the same stream added before.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when numbers run out or past the decoded limit, [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     pub(super) fn add(&mut self, job: &Job<'_>, object: Object) -> Result<ObjectId, PdfError> {
         let key = if let Object::Stream(ref entries, Data::Bytes(ref bytes)) = object {
             let mut text = String::new();
@@ -43,11 +47,19 @@ impl Stage {
     }
 
     /// Sets them all in `reading`'s overlay at once; [`crate::ErrorCode::StaleHandle`] once it changed.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the overlay changed.
     pub(super) fn commit(self, reading: &Reading, operation: &'static str) -> Result<(), PdfError> {
         reading.commit(self.objects, operation)
     }
 
     /// Object `id` as staged, else as `overlay` has it.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::Io`](crate::ErrorCode::Io) when the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     pub(super) fn get(&self, job: &Job<'_>, id: ObjectId) -> Result<Object, PdfError> {
         let overlay: &Overlay = &job.overlay;
         match self.objects.get(&id.number) {
@@ -63,6 +75,10 @@ impl Stage {
 
     /// Stages `object` as object `id`, all staged within the decoded limit; not where its number
     /// holds another generation, which `id` does not name (7.3.10).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the decoded limit, [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) reading its generation.
     pub(super) fn set(
         &mut self,
         job: &Job<'_>,

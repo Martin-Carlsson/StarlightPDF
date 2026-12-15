@@ -7,10 +7,6 @@ use core::str::{self, FromStr};
 /// name, width and, for `Symbol` and `ZapfDingbats`, code.
 const WIDTHS: &[u8] = include_bytes!("../../../data/widths.txt");
 
-/// A standard font's glyph: its name, width and, for `Symbol` and `ZapfDingbats`, code in the
-/// font's built-in encoding.
-pub(crate) type Glyph = (&'static [u8], u16, Option<u8>);
-
 /// A fallback face, a bare CFF font program.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) enum Face {
@@ -65,6 +61,10 @@ impl Face {
         }
     }
 }
+
+/// A standard font's glyph: its name, width and, for `Symbol` and `ZapfDingbats`, code in the
+/// font's built-in encoding.
+pub(crate) type Glyph = (&'static [u8], u16, Option<u8>);
 
 /// The zlib stream of the predefined `CMap` `name` (Table 116), but `Identity-H` and `Identity-V`.
 pub(crate) const fn cmap(name: &[u8]) -> Option<&'static [u8]> {

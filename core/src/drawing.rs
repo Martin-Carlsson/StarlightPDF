@@ -10,6 +10,7 @@
 //! shape's bounding box.
 
 use crate::images::ImageFormat;
+use crate::names::names;
 
 /// Horizontal text alignment.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

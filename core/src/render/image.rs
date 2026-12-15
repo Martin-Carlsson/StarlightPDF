@@ -4,13 +4,16 @@
 //! shape, and the colour with the opacity.
 
 mod cursor;
+pub(super) mod packing;
 mod sampler;
 mod samples;
+mod unpacked;
+
+pub(crate) use unpacked::{Unpacked, unpacked};
 
 use alloc::rc::Rc;
 use core::slice;
 
-use crate::objects::ObjectId;
 use crate::overlay::Object;
 use crate::pull::Pull;
 use crate::render::colour::{self, Intent, Space};
@@ -18,20 +21,20 @@ use crate::render::data::{self, Chunked, Chunks, Reopen, Resolved};
 use crate::render::fixed::Fixed;
 use crate::render::geometry::Area;
 use crate::render::interpret::{Run, paint, state};
-use crate::render::job::{BAND_ROWS, Job};
+use crate::render::job::Job;
 use crate::render::plane::Plane;
 use crate::render::surface::{Paint, Sample, Shape};
 use crate::render::{codec, function};
 use crate::{PdfError, stream};
-use cursor::{Cursor, Cursors, Decoded, Decodings, Key, swath_bytes};
+use cursor::{Cursor, Cursors, Decoded, Decodings, Key, Reach, Source};
 use sampler::{Placed, Texels, Walks, Written};
 use samples::{Cell, Colouring, Decode, Layout, Samples, WHOLE};
 
-/// What the predictors before a JPEG may hold, in windows: each of its scans has its own.
-const SCAN_ROWS: u64 = 1;
-
 /// Work of a pixel of an image.
 const PIXEL_WORK: u64 = 3;
+
+/// What the predictors before a JPEG may hold, in windows: each of its scans has its own.
+const SCAN_ROWS: u64 = 1;
 
 /// Work of a stage of decoding opened.
 const STAGE_WORK: u64 = 4096;
@@ -39,17 +42,17 @@ const STAGE_WORK: u64 = 4096;
 /// What the predictors of one image may hold, in windows: two of the widest rows, and half again.
 const STREAM_ROWS: u64 = 192;
 
-/// The bytes of a window.
-const WINDOW: u64 = 0x1_0000;
-
 /// The message for an image that cannot be drawn.
 const UNUSABLE: &str = "an image cannot be drawn";
+
+/// The message for a mask that cannot be used.
+const UNUSABLE_MASK: &str = "an image's mask cannot be used";
 
 /// Work of joining a texel and its mask's, to average.
 const VEIL_WORK: u64 = 2;
 
-/// The message for a mask that cannot be used.
-const UNUSABLE_MASK: &str = "an image's mask cannot be used";
+/// The bytes of a window.
+const WINDOW: u64 = 0x1_0000;
 
 /// How the data of an image is coded.
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -97,206 +100,12 @@ struct Header {
     whole: bool,
 }
 
-/// The decoders kept open and the images held.
-#[derive(Default)]
-pub(crate) struct Images<'doc> {
-    /// The decoders.
-    cursors: Cursors<'doc>,
-    /// The images.
-    decoded: Decodings,
-}
-
-/// The masks beside an image.
-struct Masks<'data> {
-    /// `SMaskInData`.
-    inside: i64,
-    /// The colour key.
-    key: Vec<[i64; 2]>,
-    /// The `Matte` of the soft one.
-    matte: Vec<Fixed>,
-    /// The mask image.
-    part: Option<Part<'data>>,
-    /// That image is `SMask`.
-    soft: bool,
-}
-
-/// One image to sample: an image or the mask of one.
-struct Part<'data> {
-    /// What the rows mean.
-    samples: Samples,
-    /// Where they come from.
-    source: Source<'data>,
-}
-
-/// An image's colour and opacity as paint.
-struct Picture {
-    /// The pixels.
-    pixels: Plane<[u8; 4]>,
-}
-
-/// What a band wants of the rows of an image's parts.
-struct Reach<'walks> {
-    /// The place in the band.
-    view: &'walks View,
-    /// The walks.
-    walks: &'walks Walks,
-}
-
-/// An image on the band's pixels.
-struct Raster {
-    /// The shape.
-    cover: Plane<u8>,
-    /// Its soft mask outranks the soft mask of the state (11.6.5.3).
-    masked: bool,
-    /// The colour and the opacity; none for a stencil.
-    pixels: Option<Plane<[u8; 4]>>,
-}
-
-/// What an image is.
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum Role {
-    /// Colour.
-    Colour,
-    /// An image mask, which paints where its value is 0 (8.9.6.2).
-    Cutout,
-    /// A soft-mask image.
-    Soft,
-}
-
-/// An image's parts opened to be read.
-struct Scanned<'data> {
-    /// The image.
-    main: (Cursor<'data>, Samples),
-    /// The mask of its size, read beside it.
-    veil: Option<(Cursor<'data>, Samples)>,
-}
-
-/// Where rows come from.
-struct Source<'data> {
-    /// What is held decoded.
-    decoded: Option<Rc<Decoded>>,
-    /// A decoder at the start, unless one is known to be open.
-    fresh: Option<Cursor<'data>>,
-    /// The layout.
-    layout: Layout,
-    /// The stream, which a decoder may open again, and the parameters.
-    stream: Option<(Resolved, Object)>,
-}
-
-/// An image's samples as unfiltered data holds them, read row by row (7.4, 8.9.5).
-pub(crate) struct Unpacked<'data> {
-    /// The channel of JPX data that is no colour (7.4.9).
-    pub alpha: Option<usize>,
-    /// Bits per sample.
-    pub bits: u32,
-    /// Columns.
-    pub columns: u32,
-    /// Samples per pixel.
-    pub components: usize,
-    /// Its colour space is the device space of its colours, not as its dictionary names it.
-    pub device: bool,
-    /// Rows.
-    pub height: u32,
-    /// JPX data, whose `Decode` counts only for a mask (7.4.9).
-    pub jpx: bool,
-    /// The `Matte` of the soft mask that channel is; empty: none (11.6.5.3).
-    pub matte: Vec<i64>,
-    /// That channel is opacity, by `SMaskInData`.
-    pub opacity: bool,
-    /// The ICC profile of JPX data, its colour space in place of the device one.
-    pub profile: Option<Vec<u8>>,
-    /// Its rows.
-    pub rows: Rows<'data>,
-    /// Bytes per row.
-    pub stride: usize,
-}
-
-/// An image's rows, as unfiltered data holds them.
-pub(crate) struct Rows<'data> {
-    /// Where they come from.
-    cursor: Cursor<'data>,
-    /// Bytes per row.
-    stride: usize,
-    /// Its colours are YCC, which become RGB: samples per pixel, and the channel that is no colour.
-    ycc: Option<(usize, Option<usize>)>,
-}
-
-/// An image's place in this band.
-struct View {
-    /// Alpha is shape.
-    alpha_is_shape: bool,
-    /// The pixels.
-    area: Area,
-    /// The map.
-    placed: Placed,
-}
-
-impl Paint for Picture {
-    fn row(
-        &mut self,
-        _job: &Job<'_>,
-        row: i32,
-        left: i32,
-        out: &mut [Sample],
-    ) -> Result<(), PdfError> {
-        let from = usize::try_from(left.saturating_sub(self.pixels.area.left));
-        let values = from
-            .ok()
-            .and_then(|start| self.pixels.row(row).get(start..))
-            .unwrap_or_default();
-        for (sample, value) in out.iter_mut().zip(values) {
-            let [red, green, blue, opacity] =
-                value.map(|part| u16::from(part).wrapping_mul(0x0101));
-            *sample = Sample {
-                color: [red, green, blue],
-                opacity,
-                shape: u16::MAX,
-            };
-        }
-        Ok(())
-    }
-}
-
-impl Texels for Scanned<'_> {
-    fn bits(
-        &mut self,
-        job: &Job<'_>,
-        span: (u32, u32),
-    ) -> Result<Option<[(Cell, u64); 2]>, PdfError> {
-        if self.veil.is_some() {
-            return Ok(None);
-        }
-        self.main.1.bits(job, self.main.0.row(), span)
-    }
-
-    fn cell(&mut self, job: &Job<'_>, column: u32) -> Result<Option<Cell>, PdfError> {
-        let Some(veil) = self.veil.as_mut() else {
-            return self.main.1.unveiled(job, (self.main.0.row(), column));
-        };
-        let found = veil.1.unveiled(job, (veil.0.row(), column))?;
-        let under = found.unwrap_or(Cell { shape: 0, ..WHOLE });
-        self.main.1.cell(job, (self.main.0.row(), column), under)
-    }
-
-    fn read(&mut self, job: &Job<'_>, row: u32) -> Result<(), PdfError> {
-        if let Some(veil) = self.veil.as_mut() {
-            veil.0.seek(job, row)?;
-        }
-        self.main.0.seek(job, row)
-    }
-
-    fn work(&self) -> u64 {
-        // A veiled texel is read twice, then joined.
-        let veiled = self
-            .veil
-            .as_ref()
-            .map_or(0, |veil| veil.1.work().saturating_add(VEIL_WORK));
-        self.main.1.work().saturating_add(veiled)
-    }
-}
-
 impl Header {
     /// Decodes `encoded`, which `again` opens anew, held whole, toward what `view` shows.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for damaged data or, under strict, data not of its `Width` and `Height`, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     fn decode(
         &self,
         job: &Job<'_>,
@@ -308,6 +117,10 @@ impl Header {
     }
 
     /// Decodes `encoded`, which `again` opens anew, whole, JPX data toward `toward`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for damaged data or data not JPX, fax or JBIG2, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     fn held(
         &self,
         job: &Job<'_>,
@@ -341,6 +154,10 @@ impl Header {
     }
 
     /// The image `held` decodes to.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for an unusable size or, under strict, data not of its `Width` and `Height` or an unusable profile, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     fn made(&self, job: &Job<'_>, held: codec::Held) -> Result<Decoded, PdfError> {
         let size = self.size();
         let colored = self.role == Role::Colour && self.space.is_none();
@@ -356,6 +173,10 @@ impl Header {
     }
 
     /// Reads the dictionary `owner` of an image of `role` whose last filter is `filter`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged dictionary or colour space, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     fn read(
         run: &mut Run<'_, '_>,
         owner: &Object,
@@ -431,6 +252,10 @@ impl Header {
 
     /// The source of the image `XObject` `stream` whose data opened as `samples`; `None` where
     /// nothing can be decoded, or not in the pass that measures.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged image, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     fn source<'doc>(
         &self,
         job: &Job<'doc>,
@@ -524,6 +349,37 @@ impl Header {
     }
 }
 
+/// The decoders kept open and the images held.
+#[derive(Default)]
+pub(crate) struct Images<'doc> {
+    /// The decoders.
+    cursors: Cursors<'doc>,
+    /// The images.
+    decoded: Decodings,
+}
+
+/// The masks beside an image.
+struct Masks<'data> {
+    /// `SMaskInData`.
+    inside: i64,
+    /// The colour key.
+    key: Vec<[i64; 2]>,
+    /// The `Matte` of the soft one.
+    matte: Vec<Fixed>,
+    /// The mask image.
+    part: Option<Part<'data>>,
+    /// That image is `SMask`.
+    soft: bool,
+}
+
+/// One image to sample: an image or the mask of one.
+struct Part<'data> {
+    /// What the rows mean.
+    samples: Samples,
+    /// Where they come from.
+    source: Source<'data>,
+}
+
 impl Part<'_> {
     /// Its columns and rows.
     const fn size(&self) -> [u32; 2] {
@@ -532,8 +388,54 @@ impl Part<'_> {
     }
 }
 
+/// An image's colour and opacity as paint.
+struct Picture {
+    /// The pixels.
+    pixels: Plane<[u8; 4]>,
+}
+
+impl Paint for Picture {
+    fn row(
+        &mut self,
+        _job: &Job<'_>,
+        row: i32,
+        left: i32,
+        out: &mut [Sample],
+    ) -> Result<(), PdfError> {
+        let from = usize::try_from(left.saturating_sub(self.pixels.area.left));
+        let values = from
+            .ok()
+            .and_then(|start| self.pixels.row(row).get(start..))
+            .unwrap_or_default();
+        for (sample, value) in out.iter_mut().zip(values) {
+            let [red, green, blue, opacity] =
+                value.map(|part| u16::from(part).wrapping_mul(0x0101));
+            *sample = Sample {
+                color: [red, green, blue],
+                opacity,
+                shape: u16::MAX,
+            };
+        }
+        Ok(())
+    }
+}
+
+/// An image on the band's pixels.
+struct Raster {
+    /// The shape.
+    cover: Plane<u8>,
+    /// Its soft mask outranks the soft mask of the state (11.6.5.3).
+    masked: bool,
+    /// The colour and the opacity; none for a stencil.
+    pixels: Option<Plane<[u8; 4]>>,
+}
+
 impl Raster {
     /// Paints it: a stencil with the fill colour, the rest as it is.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a pattern that cannot be used, under strict, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     fn paint(self, run: &mut Run<'_, '_>) -> Result<(), PdfError> {
         let shape = Shape {
             area: self.cover.area,
@@ -551,200 +453,71 @@ impl Raster {
     }
 }
 
-impl Reach<'_> {
-    /// The texels of the most bands from this one that fit `spare` bytes, and the page row after
-    /// them; none where no later band would gain.
-    fn ahead(&self, job: &Job<'_>, layout: &Layout, spare: u64) -> Option<(Area, i32)> {
-        let (view, walks) = (self.view, self.walks);
-        let last = view.placed.bounds().bottom;
-        let band = i32::try_from(job.area.height()).ok()?.max(1_i32);
-        let mut found = None;
-        let (mut few, mut many) = (1_i32, i32::try_from(BAND_ROWS).ok()?);
-        while few <= many {
-            let count = few.saturating_add(many) >> 1_u32;
-            let until = job
-                .area
-                .top
-                .saturating_add(band.saturating_mul(count))
-                .min(last);
-            let area = Area {
-                bottom: until.max(view.area.bottom),
-                ..view.area
-            };
-            let window = walks.window(&view.placed, area);
-            if swath_bytes(layout, window) <= spare {
-                if until > job.area.bottom {
-                    found = Some((window, until));
-                }
-                few = count.saturating_add(1);
-            } else {
-                many = count.saturating_sub(1);
-            }
-        }
-        found
-    }
-
-    /// The decoder to read the band's rows from. A turned image's decoding would start again at
-    /// each band, so it fills a swath for as many bands as may be held.
-    fn cursor<'doc, 'data>(
-        &self,
-        job: &Job<'doc>,
-        source: Source<'data>,
-        cache: Option<&mut Cursors<'data>>,
-    ) -> Result<Cursor<'data>, PdfError>
-    where
-        'doc: 'data,
-    {
-        let (view, walks) = (self.view, self.walks);
-        let first = walks.first();
-        let streamed = source.id().filter(|_id| !view.placed.rising());
-        let Some(id) = streamed else {
-            return source.opened(job, cache, first);
-        };
-        let Some(cursors) = cache else {
-            return source.opened(job, None, first);
-        };
-        let layout = source.layout;
-        let wanted = walks.window(&view.placed, view.area);
-        if let Some(swath) = cursors.swath(id, layout, wanted) {
-            return Ok(Cursor::swathed(&swath));
-        }
-        let spare = cursors.spare(job, &layout);
-        let Some((window, until)) = self.ahead(job, &layout, spare) else {
-            return source.opened(job, Some(cursors), first);
-        };
-        let from = u32::try_from(window.top).unwrap_or(0);
-        let mut decoder = source.opened(job, Some(&mut *cursors), from)?;
-        let swath = cursors.hold(job, (id, &mut decoder), (window, until))?;
-        Ok(Cursor::swathed(&swath))
-    }
+/// What an image is.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Role {
+    /// Colour.
+    Colour,
+    /// An image mask, which paints where its value is 0 (8.9.6.2).
+    Cutout,
+    /// A soft-mask image.
+    Soft,
 }
 
-impl<'data> Source<'data> {
-    /// The source of what is held decoded.
-    fn held(image: Rc<Decoded>) -> Self {
-        let fresh = Some(Cursor::decoded(&image));
-        let layout = image.layout;
-        Self {
-            decoded: Some(image),
-            fresh,
-            layout,
-            stream: None,
-        }
-    }
-
-    /// The stream's object.
-    fn id(&self) -> Option<ObjectId> {
-        self.stream.as_ref()?.0.id()
-    }
-
-    /// The decoder to read from row `first` on: one kept, else one at the start.
-    fn opened<'doc>(
-        self,
-        job: &Job<'doc>,
-        cache: Option<&mut Cursors<'data>>,
-        first: u32,
-    ) -> Result<Cursor<'data>, PdfError>
-    where
-        'doc: 'data,
-    {
-        if let Some((id, cursors)) = self.id().zip(cache)
-            && let Some(kept) = cursors.take(id, self.layout, first)
-        {
-            return Ok(kept);
-        }
-        if let Some(fresh) = self.fresh {
-            return Ok(fresh);
-        }
-        let Some((stored, parameters)) = self.stream else {
-            return Err(job.objects.malformed());
-        };
-        let open = || data::coded(job, &stored).map(|found| found.data);
-        let count = stages(job, stored.value(), SCAN_ROWS)?;
-        Cursor::jpeg(job, &open, &parameters, Some(count))
-    }
+/// An image's parts opened to be read.
+struct Scanned<'data> {
+    /// The image.
+    main: (Cursor<'data>, Samples),
+    /// The mask of its size, read beside it.
+    veil: Option<(Cursor<'data>, Samples)>,
 }
 
-impl Unpacked<'_> {
-    /// Takes how the colours of JPX data `made`, which `header` reads, are named, its channel
-    /// beside them, and whether YCC becomes RGB (7.4.9, 8.9.5), as `coloured` reads them.
-    fn coloured(
+impl Texels for Scanned<'_> {
+    fn bits(
         &mut self,
         job: &Job<'_>,
-        owner: &Object,
-        (header, made): (&Header, &Decoded),
-        profile: Option<Vec<u8>>,
-    ) -> Result<(), PdfError> {
-        let count = self.components;
-        let inside = if matches!(*data::entry(job, owner, b"SMask")?.value(), Object::Null) {
-            let kind = data::entry(job, owner, b"SMaskInData")?;
-            Fixed::from_object(kind.value()).map_or(0, Fixed::floor)
-        } else {
-            0
+        span: (u32, u32),
+    ) -> Result<Option<[(Cell, u64); 2]>, PdfError> {
+        if self.veil.is_some() {
+            return Ok(None);
+        }
+        self.main.1.bits(job, self.main.0.row(), span)
+    }
+
+    fn cell(&mut self, job: &Job<'_>, column: u32) -> Result<Option<Cell>, PdfError> {
+        let Some(veil) = self.veil.as_mut() else {
+            return self.main.1.unveiled(job, (self.main.0.row(), column));
         };
-        let given = header.space.as_ref();
-        let (alpha, colours) = channels(given, Some(made), (count, inside), true);
-        let fitting = fitted(given, colours);
-        let implied = made
-            .space
+        let found = veil.1.unveiled(job, (veil.0.row(), column))?;
+        let under = found.unwrap_or(Cell { shape: 0, ..WHOLE });
+        self.main.1.cell(job, (self.main.0.row(), column), under)
+    }
+
+    fn read(&mut self, job: &Job<'_>, row: u32) -> Result<(), PdfError> {
+        if let Some(veil) = self.veil.as_mut() {
+            veil.0.seek(job, row)?;
+        }
+        self.main.0.seek(job, row)
+    }
+
+    fn work(&self) -> u64 {
+        // A veiled texel is read twice, then joined.
+        let veiled = self
+            .veil
             .as_ref()
-            .is_some_and(|space| space.components() == colours);
-        self.profile = profile.filter(|_bytes| fitting.is_none() && implied);
-        self.device = fitting.is_none() && self.profile.is_none();
-        self.alpha = alpha;
-        self.opacity = alpha.is_some() && inside > 0;
-        if self.opacity && (inside == 2 || made.premultiplied) {
-            let most = u32::from(samples::largest(self.bits));
-            self.matte = (0..colours)
-                .map(|component| {
-                    fitting.map_or(0, |space| {
-                        let [low, _] = space.default_decode(component, most);
-                        low.floor()
-                    })
-                })
-                .collect();
-        }
-        if fitting.is_none() && colours == 3 && made.ycc && self.bits == 8 {
-            self.rows.ycc = Some((count, alpha));
-        }
-        Ok(())
+            .map_or(0, |veil| veil.1.work().saturating_add(VEIL_WORK));
+        self.main.1.work().saturating_add(veiled)
     }
 }
 
-impl Rows<'_> {
-    /// Reads row `index` into `out`, of its bytes per row, 0 past its data; rows come in order.
-    /// The pixels its data holds whole.
-    pub(crate) fn row(
-        &mut self,
-        job: &Job<'_>,
-        index: u32,
-        out: &mut Vec<u8>,
-    ) -> Result<u32, PdfError> {
-        self.cursor.seek(job, index)?;
-        let got = self.cursor.row();
-        let present = self.cursor.layout().present(got.len());
-        out.clear();
-        out.extend_from_slice(got.get(..self.stride).unwrap_or(got));
-        out.resize(self.stride, 0);
-        let Some((count, alpha)) = self.ycc else {
-            return Ok(present);
-        };
-        let skipped = alpha.unwrap_or(usize::MAX);
-        let at = |place: usize| place.saturating_add(usize::from(place >= skipped));
-        for pixel in out.chunks_exact_mut(count.max(1)) {
-            let mut raw = [0_u16; 3];
-            for (place, slot) in raw.iter_mut().enumerate() {
-                *slot = u16::from(pixel.get(at(place)).copied().unwrap_or(0));
-            }
-            samples::full_colour(&mut raw);
-            for (place, value) in raw.into_iter().enumerate() {
-                if let Some(slot) = pixel.get_mut(at(place)) {
-                    *slot = u8::try_from(value).unwrap_or(u8::MAX);
-                }
-            }
-        }
-        Ok(present)
-    }
+/// An image's place in this band.
+struct View {
+    /// Alpha is shape.
+    alpha_is_shape: bool,
+    /// The pixels.
+    area: Area,
+    /// The map.
+    placed: Placed,
 }
 
 impl View {
@@ -764,6 +537,10 @@ impl View {
 }
 
 /// The planes of an image, nothing in them.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if a plane's size overflows or work runs out, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
 fn blank(job: &Job<'_>, view: &View, role: Role) -> Result<Raster, PdfError> {
     if !job.planes.measuring() {
         // Clearing and sampling each pixel.
@@ -784,8 +561,10 @@ fn blank(job: &Job<'_>, view: &View, role: Role) -> Result<Raster, PdfError> {
 }
 
 /// Of an image's `count` components, which `made` decodes to, the channel that is no colour and
-/// the colours: of JPX data where its file names none, the last where the space `given`, else the
-/// data, names fewer colours, or where `count` and `inside` (`SMaskInData`) suggest (7.4.9).
+/// the colours.
+///
+/// That channel, of JPX data where its file names none: the last where the space `given`, else
+/// the data, names fewer colours, or where `count` and `inside` (`SMaskInData`) suggest (7.4.9).
 fn channels(
     given: Option<&Rc<Space>>,
     made: Option<&Decoded>,
@@ -808,6 +587,10 @@ fn channels(
 
 /// How a colour image's samples become paint, and whether its own opacity counts; `None` where
 /// its space marks nothing.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged colour space or entry, or under strict a colour space not of its data, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn coloured(
     run: &mut Run<'_, '_>,
     owner: &Object,
@@ -858,22 +641,12 @@ fn coloured(
     }))
 }
 
-/// The map `Decode` of `owner` gives, else `usual`; JPX data ignores it but as a mask (7.4.9).
-fn decoding(
-    job: &Job<'_>,
-    owner: &Object,
-    header: &Header,
-    bits: u32,
-    usual: Vec<[Fixed; 2]>,
-) -> Result<Decode, PdfError> {
-    if header.coding == Coding::Jpx && header.role != Role::Cutout {
-        return Decode::new(bits, usual);
-    }
-    Decode::new(bits, decode_pairs(job, owner, usual)?)
-}
-
 /// What `Decode` of `owner` maps each component to, else `usual`, one pair a component: of
 /// fewer pairs, none counts (8.9.5.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) under strict for an unusable `Decode`, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object stream in an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 pub(crate) fn decode_pairs(
     job: &Job<'_>,
     owner: &Object,
@@ -894,7 +667,29 @@ pub(crate) fn decode_pairs(
     Ok(pairs.get(..count).map_or(usual, <[[Fixed; 2]]>::to_vec))
 }
 
+/// The map `Decode` of `owner` gives, else `usual`; JPX data ignores it but as a mask (7.4.9).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) under strict for an unusable `Decode`, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object stream in an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
+fn decoding(
+    job: &Job<'_>,
+    owner: &Object,
+    header: &Header,
+    bits: u32,
+    usual: Vec<[Fixed; 2]>,
+) -> Result<Decode, PdfError> {
+    if header.coding == Coding::Jpx && header.role != Role::Cutout {
+        return Decode::new(bits, usual);
+    }
+    Decode::new(bits, decode_pairs(job, owner, usual)?)
+}
+
 /// The bits per sample of `owner`, which are its own.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or `BitsPerComponent`, under strict also a mask's other than 1, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object stream in an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn depth(job: &Job<'_>, owner: &Object, role: Role) -> Result<u32, PdfError> {
     let value = data::entry(job, owner, b"BitsPerComponent")?;
     let found = Fixed::from_object(value.value()).map(Fixed::floor);
@@ -910,6 +705,10 @@ fn depth(job: &Job<'_>, owner: &Object, role: Role) -> Result<u32, PdfError> {
 }
 
 /// Paints the image `image`.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for an image that cannot be drawn or a pattern that cannot be used, under strict, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 pub(crate) fn draw(run: &mut Run<'_, '_>, image: &Resolved) -> Result<(), PdfError> {
     let job = run.job;
     let Some(view) = View::new(run) else {
@@ -922,6 +721,10 @@ pub(crate) fn draw(run: &mut Run<'_, '_>, image: &Resolved) -> Result<(), PdfErr
 }
 
 /// Paints the inline image of `dictionary` whose data as stored `data` gives.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for an image that cannot be drawn or a pattern that cannot be used, under strict, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 pub(crate) fn draw_inline(
     run: &mut Run<'_, '_>,
     dictionary: &Object,
@@ -937,20 +740,31 @@ pub(crate) fn draw_inline(
         .map_or(Ok(()), |raster| raster.paint(run))
 }
 
-/// Inline data, read once in parts, counted while alive; each band reads it again, as it reads its
-/// content again.
-fn inline_data(job: &Job<'_>, data: &mut dyn Pull) -> Result<Rc<Chunks>, PdfError> {
-    let chunks = Rc::new(data::chunked(job, data, codec::readable(job))?);
-    job.lend(&chunks, chunks.bytes())?;
-    Ok(chunks)
+/// The space `given` an image's dictionary names where it has its data's `colours`, which they
+/// are drawn in; none: they are drawn in their own (7.4.9, 8.9.5).
+pub(crate) fn fitted(given: Option<&Rc<Space>>, colours: usize) -> Option<&Rc<Space>> {
+    given.filter(|space| space.components() == colours)
 }
 
 /// Whether the key `key` of `owner` is true.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object stream in an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn flagged(job: &Job<'_>, owner: &Object, key: &[u8]) -> Result<bool, PdfError> {
     data::entry(job, owner, key).map(|found| matches!(*found.value(), Object::Boolean(true)))
 }
 
+/// A side or count `value`, floored; none for one that is no number or below 0 (8.9.5).
+pub(crate) fn floored(value: &Object) -> Option<u32> {
+    u32::try_from(Fixed::from_object(value)?.floor()).ok()
+}
+
 /// An inline image on the band's pixels (8.9.7); it keeps no decoder.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged image or a JBIG2 or JPX one, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 // Its frame is gone before a stencil's pattern nests content.
 #[inline(never)]
 fn inline<'data, 'doc>(
@@ -1033,12 +847,28 @@ where
     rastered(job, view, drawn, None).map(Some)
 }
 
+/// Inline data, read once in parts, counted while alive; each band reads it again, as it reads its
+/// content again.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past [`codec::readable`] bytes ([`ErrorCode::Malformed`](crate::ErrorCode::Malformed) outside strict where that is below the decoded limit), past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, and the errors of reading `data`: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
+fn inline_data(job: &Job<'_>, data: &mut dyn Pull) -> Result<Rc<Chunks>, PdfError> {
+    let chunks = Rc::new(data::chunked(job, data, codec::readable(job))?);
+    job.lend(&chunks, chunks.bytes())?;
+    Ok(chunks)
+}
+
 /// The rendering intent `value` names, else `current` (8.6.5.8).
 pub(crate) fn intended(value: &Object, current: Intent) -> Intent {
     data::name(value).map_or(current, state::intent)
 }
 
 /// The ranges of a colour key in `Mask` (8.9.6.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or, under strict, an unusable `Mask`, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object stream in an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn keyed(job: &Job<'_>, owner: &Object) -> Result<Vec<[i64; 2]>, PdfError> {
     let value = data::entry(job, owner, b"Mask")?;
     if !matches!(*value.value(), Object::Array(_)) {
@@ -1058,6 +888,10 @@ fn keyed(job: &Job<'_>, owner: &Object) -> Result<Vec<[i64; 2]>, PdfError> {
 
 /// The masks beside the image `owner`: a soft one, else the opacity in its data, else an
 /// explicit one or a colour key (11.6.4.3).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged entry or, under strict, a mask or `Matte` that cannot be used, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn masking<'doc>(
     run: &mut Run<'_, 'doc>,
     view: &View,
@@ -1114,12 +948,6 @@ fn masking<'doc>(
     Ok(found)
 }
 
-/// The space `given` an image's dictionary names where it has its data's `colours`, which they
-/// are drawn in; none: they are drawn in their own (7.4.9, 8.9.5).
-pub(crate) fn fitted(given: Option<&Rc<Space>>, colours: usize) -> Option<&Rc<Space>> {
-    given.filter(|space| space.components() == colours)
-}
-
 /// Whether a soft mask's `Matte` of `values` counts for an image of `components`, the mask
 /// `beside` it, of its size (11.6.5.3).
 pub(crate) const fn matte_used(values: usize, components: usize, beside: bool) -> bool {
@@ -1133,6 +961,10 @@ pub(crate) fn next_band(images: &mut Images<'_>, top: i32) {
 
 /// What the rows of `source` mean and the masks that count with them; `None` where nothing is
 /// painted.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged colour space or entry, or under strict a colour key, `Matte` or `SMaskInData` that cannot be used, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn prepared<'data>(
     run: &mut Run<'_, '_>,
     (owner, header): (&Object, &Header),
@@ -1210,6 +1042,10 @@ fn prepared<'data>(
 }
 
 /// `drawn` on the band's pixels; decoders are taken from `cache` and kept there.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for damaged data or a failing tint transform, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn rastered<'doc, 'data>(
     job: &Job<'doc>,
     view: &View,
@@ -1254,6 +1090,10 @@ where
 }
 
 /// What the image `owner` is; `None` where colour may not be given (8.7.3.3, 9.6.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or, under strict, colour where colour may not be given, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object stream in an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn role(run: &Run<'_, '_>, owner: &Object) -> Result<Option<Role>, PdfError> {
     if flagged(run.job, owner, b"ImageMask")? {
         return Ok(Some(Role::Cutout));
@@ -1269,6 +1109,10 @@ fn role(run: &Run<'_, '_>, owner: &Object) -> Result<Option<Role>, PdfError> {
 }
 
 /// Takes `main` and the mask of its size beside it to `target`.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for damaged data or a failing tint transform, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn sampled<'doc, 'data>(
     job: &Job<'doc>,
     view: &View,
@@ -1314,6 +1158,10 @@ where
 }
 
 /// The samples of a mask.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or, under strict, a mask of several components or an unusable `Decode`, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object stream in an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn shared(
     job: &Job<'_>,
     owner: &Object,
@@ -1329,17 +1177,20 @@ fn shared(
 }
 
 /// The side `key` of `owner`.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or a side that is no number or below 0, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object stream in an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn side(job: &Job<'_>, owner: &Object, key: &[u8]) -> Result<u32, PdfError> {
     floored(data::entry(job, owner, key)?.value()).ok_or_else(|| job.objects.malformed())
 }
 
-/// A side or count `value`, floored; none for one that is no number or below 0 (8.9.5).
-pub(crate) fn floored(value: &Object) -> Option<u32> {
-    u32::try_from(Fixed::from_object(value)?.floor()).ok()
-}
-
 /// The windows the stages that decode `owner`'s data hold, at least one; their predictors' rows
 /// (7.4.4.4) may be `most` of them.
+///
+/// # Errors
+///
+/// As [`Job::capped`] past `most` windows, else [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an object stream in an unknown filter, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn stages(job: &Job<'_>, owner: &Object, most: u64) -> Result<u64, PdfError> {
     // The filters are at most the 16 that one stream may chain.
     let filters = data::entry(job, owner, b"Filter")?;
@@ -1375,6 +1226,10 @@ fn stages(job: &Job<'_>, owner: &Object, most: u64) -> Result<u64, PdfError> {
 }
 
 /// An image `XObject` on the band's pixels.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged image, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 // Its frame is gone before a stencil's pattern nests content.
 #[inline(never)]
 fn stored(
@@ -1404,6 +1259,10 @@ fn stored(
 }
 
 /// The mask image `mask` of `role`; `None` as [`Header::source`] gives it.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged mask, one not a stream, or a `Mask` not an image mask, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn subsidiary<'doc>(
     run: &mut Run<'_, 'doc>,
     view: &View,
@@ -1425,78 +1284,4 @@ fn subsidiary<'doc>(
     };
     let samples = shared(job, owner, &header, source.layout)?;
     Ok(Some(Part { samples, source }))
-}
-
-/// The samples of the image `image`, a soft mask when `soft`, as unfiltered data holds them, held
-/// whole only where its decoder gives them so; YCC that JPX data implies becomes RGB.
-pub(crate) fn unpacked<'doc>(
-    run: &mut Run<'_, 'doc>,
-    image: &Resolved,
-    soft: bool,
-) -> Result<Unpacked<'doc>, PdfError> {
-    let job = run.job;
-    let owner = image.value();
-    let role = if flagged(job, owner, b"ImageMask")? {
-        Role::Cutout
-    } else if soft {
-        Role::Soft
-    } else {
-        Role::Colour
-    };
-    let opened = data::coded(job, image)?;
-    let header = Header::read(run, owner, opened.image, role)?;
-    let open = || data::coded(job, image).map(|found| found.data);
-    let mut first = opened.data;
-    let (mut profile, mut decoded) = (None, None);
-    let cursor = match header.coding {
-        Coding::Plain => {
-            let layout = header.declared.ok_or_else(|| job.objects.malformed())?;
-            Cursor::plain(layout, first, None)
-        }
-        Coding::Dct => {
-            // Its own, as the rows outlive `open`'s borrow.
-            let again = || data::coded(job, image).map(|found| found.data);
-            Cursor::jpeg(job, &again, &header.parameters, None)?
-        }
-        Coding::Fax | Coding::Jbig2 | Coding::Jpx => {
-            let held = header.held(job, header.size(), (&mut *first, &open))?;
-            if let Some(codec::Implied::Profile(ref bytes)) = held.implied {
-                profile = Some(bytes.clone());
-            }
-            let made = Rc::new(header.made(job, held)?);
-            job.lend(&made, cursor::held_size(Some(&made)))?;
-            let rows = Cursor::decoded(&made);
-            decoded = Some(made);
-            rows
-        }
-    };
-    let layout = cursor.layout();
-    let size = [layout.columns, layout.height];
-    let read = Layout::new(job, size, layout.components, layout.bits)?;
-    let jpx = header.coding == Coding::Jpx;
-    let mut found = Unpacked {
-        alpha: None,
-        bits: read.bits,
-        columns: read.columns,
-        components: read.components,
-        device: role == Role::Colour && header.space.is_none(),
-        height: read.height,
-        jpx,
-        matte: Vec::new(),
-        opacity: false,
-        profile: None,
-        rows: Rows {
-            cursor,
-            stride: read.stride,
-            ycc: None,
-        },
-        stride: read.stride,
-    };
-    if let Some(made) = decoded
-        .as_deref()
-        .filter(|_made| jpx && role == Role::Colour)
-    {
-        found.coloured(job, owner, (&header, made), profile)?;
-    }
-    Ok(found)
 }

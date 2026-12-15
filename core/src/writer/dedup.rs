@@ -37,59 +37,14 @@ const SPREAD: u64 = 0x9E37_79B9_7F4A_7C15;
 const TYPES: [&[u8]; 4] = [b"Encoding", b"ExtGState", b"Font", b"FontDescriptor"];
 
 /// Values below 2^`low`, never 0, by the bits of a key from `low` on, each packed below those
-/// in the first free slot, from the one the key spreads to, of the table of [`PARTS`] it picks:
+/// in the first free slot, from the one the key spreads to, of the table of [`PARTS`] it picks.
+///
 /// 8 bytes a slot, a table grown by a quarter when seven eighths would be in use.
 struct Map {
     /// Bits of a slot below the key's: the value's.
     low: u32,
     /// The tables.
     parts: [Part; PARTS],
-}
-
-/// Per object merged its number and that of the one kept, in order of either: 12 bytes each.
-#[derive(Default)]
-pub(super) struct Merged {
-    /// Places in `by_old` in order of the one kept, then the merged.
-    by_kept: Vec<u32>,
-    /// Merged, then kept.
-    by_old: Vec<(u32, u32)>,
-}
-
-/// A table of a [`Map`].
-#[derive(Default)]
-struct Part {
-    /// Values held.
-    count: usize,
-    /// The slots, 0 when free.
-    slots: Vec<u64>,
-}
-
-/// Reads objects, members of object streams read on, and merges those written alike.
-struct Reader<'run, 'call> {
-    /// Per object merged, by number above 32 bits, the one kept.
-    merged: Map,
-    /// The objects walked whose references are not all added.
-    open: Set,
-    /// The objects reached without passing one [`candidate`] names.
-    reached: Set,
-    /// What is written.
-    run: &'call Rewrite<'run>,
-    /// The objects walked: of those reached, those [`candidate`] does not name, then those added.
-    seen: Set,
-    /// The numbers below which objects are written.
-    size: u32,
-    /// The objects kept, by the hash of their text and data.
-    table: Map,
-    /// The objects read.
-    written: Written<'run>,
-}
-
-/// Object numbers.
-enum Set {
-    /// One bit per number.
-    Dense(Vec<u64>),
-    /// The numbers.
-    Sparse(BTreeSet<u32>),
 }
 
 impl Map {
@@ -115,6 +70,10 @@ impl Map {
     }
 
     /// Adds `value` under `key`, its table grown first when seven eighths would be in use.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] when its table cannot grow.
     fn insert(&mut self, key: u64, value: u32) -> Result<(), PdfError> {
         let above = self.above();
         let high = key & above;
@@ -146,6 +105,15 @@ impl Map {
     }
 }
 
+/// Per object merged its number and that of the one kept, in order of either: 12 bytes each.
+#[derive(Default)]
+pub(super) struct Merged {
+    /// Places in `by_old` in order of the one kept, then the merged.
+    by_kept: Vec<u32>,
+    /// Merged, then kept.
+    by_old: Vec<(u32, u32)>,
+}
+
 impl Merged {
     /// The number of the object kept for merged object `old`.
     pub(super) fn kept(&self, old: u32) -> Option<u32> {
@@ -154,6 +122,10 @@ impl Merged {
     }
 
     /// The pairs of `map`, merged by number above 32 bits, kept, each table freed once taken.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] when the pairs cannot be held.
     fn new(map: Map) -> Result<Self, PdfError> {
         let mut by_old = Vec::new();
         by_old
@@ -200,9 +172,42 @@ impl Merged {
     }
 }
 
+/// A table of a [`Map`].
+#[derive(Default)]
+struct Part {
+    /// Values held.
+    count: usize,
+    /// The slots, 0 when free.
+    slots: Vec<u64>,
+}
+
+/// Reads objects, members of object streams read on, and merges those written alike.
+struct Reader<'run, 'call> {
+    /// Per object merged, by number above 32 bits, the one kept.
+    merged: Map,
+    /// The objects walked whose references are not all added.
+    open: Set,
+    /// The objects reached without passing one [`candidate`] names.
+    reached: Set,
+    /// What is written.
+    run: &'call Rewrite<'run>,
+    /// The objects walked: of those reached, those [`candidate`] does not name, then those added.
+    seen: Set,
+    /// The numbers below which objects are written.
+    size: u32,
+    /// The objects kept, by the hash of their text and data.
+    table: Map,
+    /// The objects read.
+    written: Written<'run>,
+}
+
 impl Reader<'_, '_> {
     /// Merges object `number`, `object`, whose references are added, into the first kept that is
     /// written alike, else keeps it.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or when bookkeeping cannot grow, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn add(&mut self, number: u32, object: &Object) -> Result<(), PdfError> {
         let mut text = Vec::new();
         self.text(number, object, &mut text)?;
@@ -226,6 +231,10 @@ impl Reader<'_, '_> {
 
     /// Appends the numbers of the objects `object` refers to that the writer follows and writes,
     /// none in `skip`, the last first, so that those taken from the end come in order.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or when bookkeeping cannot grow, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once the document changed.
     fn ahead(&self, object: &Object, skip: &Set, out: &mut Vec<u32>) -> Result<(), PdfError> {
         let start = out.len();
         self.refer(object, skip, out)?;
@@ -237,6 +246,10 @@ impl Reader<'_, '_> {
 
     /// Walks object `number`, which [`candidate`] names, `object`, and those not walked it refers
     /// to, in order, each added after those it refers to.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or when bookkeeping cannot grow, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn descend(&mut self, number: u32, object: Object) -> Result<(), PdfError> {
         // Per object walked whose references are not all added its number, then those of the
         // objects it refers to not walked; only the last one's object is held, the others read
@@ -264,6 +277,10 @@ impl Reader<'_, '_> {
     }
 
     /// The hash of `data`, read in chunks, each hashed after the hash before.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for a filter it cannot use.
     fn digest(&self, data: &Data) -> Result<[u8; HASH], PdfError> {
         let mut stored = as_stored(self.run.objects, data)?;
         let mut buffer = vec![0; HASH.saturating_add(CHUNK)];
@@ -285,6 +302,10 @@ impl Reader<'_, '_> {
 
     /// Adds object `number`, `object`, when it refers to none not walked, else gives it, its
     /// number and theirs on `stack`, which stays within the decoded limit.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or when bookkeeping cannot grow, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn enter(
         &mut self,
         (number, object): (u32, Object),
@@ -304,6 +325,10 @@ impl Reader<'_, '_> {
     }
 
     /// Whether object `first` is written alike, byte for byte, to `object`, whose text is `text`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or when bookkeeping cannot grow, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn equal(&mut self, first: u32, (text, object): (&[u8], &Object)) -> Result<bool, PdfError> {
         let one = self.read(first)?;
         let mut left = Vec::new();
@@ -343,6 +368,10 @@ impl Reader<'_, '_> {
 
     /// Fails with [`ErrorCode::LimitExceeded`] when bookkeeping of `bytes` passes the decoded
     /// limit.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past the decoded limit.
     fn hold(&self, bytes: usize) -> Result<(), PdfError> {
         if u64::try_from(bytes).unwrap_or(u64::MAX) > self.run.objects.decoded_limit() {
             return Err(limit());
@@ -352,6 +381,10 @@ impl Reader<'_, '_> {
 
     /// Reaches each object from `pending`, taken from its end, on without passing one
     /// [`candidate`] names not in `tops`, walking the others, the references of each in order.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or when bookkeeping cannot grow, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn reach(&mut self, mut pending: Vec<u32>, tops: &[u32]) -> Result<(), PdfError> {
         while let Some(number) = pending.pop() {
             if !self.reached.insert(number) {
@@ -368,12 +401,20 @@ impl Reader<'_, '_> {
     }
 
     /// Object `number`, as written.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn read(&mut self, number: u32) -> Result<Object, PdfError> {
         self.written.read(self.run, number)
     }
 
     /// Appends the numbers of the objects `object` refers to that the writer follows, all but a
     /// stream's `Length`, and writes, none in `skip`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or when bookkeeping cannot grow, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once the document changed.
     fn refer(&self, object: &Object, skip: &Set, out: &mut Vec<u32>) -> Result<(), PdfError> {
         match *object {
             Object::Array(ref items) => {
@@ -408,6 +449,10 @@ impl Reader<'_, '_> {
 
     /// Appends the text of object `number`, `object`, first what its change depends on beside
     /// it.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or when bookkeeping cannot grow, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once the document changed.
     fn text(&self, number: u32, object: &Object, out: &mut Vec<u8>) -> Result<(), PdfError> {
         if let Some(owner) = self.run.owner.and_then(|owned| owned(number)) {
             ended(out, b'o', &owner.to_string());
@@ -416,6 +461,10 @@ impl Reader<'_, '_> {
     }
 
     /// Whether `id` refers to an object the writer writes (7.3.10).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once the document changed.
     fn valid(&self, id: ObjectId) -> Result<bool, PdfError> {
         Ok(id.number != 0
             && id.number < self.size
@@ -425,6 +474,10 @@ impl Reader<'_, '_> {
     /// Appends `object`'s text, telling apart what the writer writes apart: a reference to a
     /// merged object as to the one kept, one to no object as null, a stream without its `Length`,
     /// dictionary entries by key.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or when bookkeeping cannot grow, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once the document changed.
     fn value(&self, object: &Object, out: &mut Vec<u8>) -> Result<(), PdfError> {
         let mut entries = |open: u8, list: &[(Vec<u8>, Object)]| -> Result<(), PdfError> {
             // Stable: a repeated key keeps its order (7.3.7).
@@ -471,6 +524,14 @@ impl Reader<'_, '_> {
         }
         Ok(())
     }
+}
+
+/// Object numbers.
+enum Set {
+    /// One bit per number.
+    Dense(Vec<u64>),
+    /// The numbers.
+    Sparse(BTreeSet<u32>),
 }
 
 impl Set {
@@ -523,6 +584,10 @@ impl Set {
     }
 
     /// None of the numbers below `size`, held as those in it when `sparse`, else as a bit each.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] when the bits cannot be held.
     fn new(size: u32, sparse: bool) -> Result<Self, PdfError> {
         if sparse {
             return Ok(Self::Sparse(BTreeSet::new()));
@@ -555,10 +620,11 @@ impl Set {
     }
 }
 
-/// Whether `object` may be merged: a stream, or a shared resource of a kind merged: a font,
-/// font descriptor, encoding, graphics state, function, shading, CID system info or colour space
-/// (7.10, 8.4.5, 8.6, 8.7.4.3, 9.6, 9.7.3, 9.8); never a dictionary whose `Type` names another
-/// kind, nor, without one, with a `Subtype`, as an annotation (12.5.2).
+/// Whether `object` may be merged: a stream, or a shared resource of a kind merged.
+///
+/// The kinds merged: a font, font descriptor, encoding, graphics state, function, shading, CID
+/// system info or colour space (7.10, 8.4.5, 8.6, 8.7.4.3, 9.6, 9.7.3, 9.8); never a dictionary
+/// whose `Type` names another kind, nor, without one, with a `Subtype`, as an annotation (12.5.2).
 fn candidate(object: &Object) -> bool {
     match *object {
         Object::Array(ref items) => items.first().is_some_and(|family| {
@@ -622,10 +688,15 @@ fn limit() -> PdfError {
 }
 
 /// Each object reached from `trailer`'s `Root` and `Info`, themselves never merged, below `size`,
-/// written alike to one kept, the first such added, with the number of that one: streams and the
-/// shared resources [`candidate`] names, and what is reached only through them, each added after
-/// those it refers to, so chains of any depth merge in one walk; a reference back to one still
-/// walked counts as to it.
+/// written alike to one kept, the first such added, with the number of that one.
+///
+/// Merged are streams and the shared resources [`candidate`] names, and what is reached only
+/// through them, each added after those it refers to, so chains of any depth merge in one walk; a
+/// reference back to one still walked counts as to it.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or when bookkeeping cannot grow, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 pub(super) fn merged(run: &Rewrite<'_>, trailer: &Object, size: u32) -> Result<Merged, PdfError> {
     // A member read again is not decoded again from its stream's start.
     let bounded = run.bounded();
@@ -694,6 +765,10 @@ fn probe(count: usize, bits: u64) -> impl Iterator<Item = usize> {
 }
 
 /// Appends `item` to `list`, failing when it cannot grow.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] when `list` cannot grow.
 fn push<T>(list: &mut Vec<T>, item: T) -> Result<(), PdfError> {
     list.try_reserve(1).map_err(|_error| limit())?;
     list.push(item);

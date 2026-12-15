@@ -118,69 +118,12 @@ pub(crate) struct Baseline<'sink> {
     writer: Writer,
 }
 
-/// The codes of one Huffman table, by symbol: code and width.
-type Codes = Vec<(u32, u32)>;
-
-/// What a kind of component is coded with, as printed in Annex K.
-struct Printed {
-    /// The BITS of the AC codes.
-    ac_counts: &'static [u8; 16],
-    /// Their HUFFVAL.
-    ac_values: &'static [u8; 162],
-    /// The BITS of the DC codes.
-    dc_counts: &'static [u8; 16],
-    /// The quantisation, zig-zag.
-    steps: &'static [u8; 64],
-}
-
-/// What a kind of component is coded with, ready for use.
-struct Table {
-    /// The AC codes.
-    ac: Codes,
-    /// The DC codes.
-    dc: Codes,
-    /// The quantisation, zig-zag.
-    steps: [u8; 64],
-}
-
-/// Bytes gathered, and the bits after them.
-struct Writer {
-    /// Bits not yet in `out`, the last lowest.
-    bits: u32,
-    /// How many `bits` holds.
-    count: u32,
-    /// The bytes.
-    out: Vec<u8>,
-}
-
-impl Format for Baseline<'_> {
-    fn finish(&mut self) -> Result<(), PdfError> {
-        if !self.rows.is_empty() {
-            self.blocks()?;
-        }
-        // The last byte is padded with ones (F.1.2.3).
-        let padding = self.writer.count.wrapping_neg() & 7;
-        self.writer.push(lowest(u32::MAX, padding), padding);
-        self.writer.out.extend_from_slice(&[0xFF, 0xD9]);
-        (self.sink)(&self.writer.out)
-    }
-
-    fn row(&mut self, samples: &mut [u8]) -> Result<(), PdfError> {
-        if self.channels == 3 {
-            for pixel in samples.as_chunks_mut::<3>().0 {
-                *pixel = luma_chroma(*pixel);
-            }
-        }
-        self.rows.extend_from_slice(samples);
-        if self.rows.len() >= self.stride.saturating_mul(8) {
-            self.blocks()?;
-        }
-        Ok(())
-    }
-}
-
 impl<'sink> Baseline<'sink> {
     /// Codes the rows held, padded to 8 by the last column and row (A.2.4).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Io`] when writing to the sink fails.
     fn blocks(&mut self) -> Result<(), PdfError> {
         let last = self.rows.len().saturating_sub(self.stride);
         let step = self.channels.saturating_mul(8);
@@ -222,6 +165,10 @@ impl<'sink> Baseline<'sink> {
 
     /// Writes to `sink` the segments before the scan of `width` by `height` pixels of 1, 3 or 4
     /// `samples`, grey, RGB or CMYK, at `quality` and `density` pixels per inch where given (B.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] over 65,535 pixels wide or high or if a row's length overflows, [`ErrorCode::BudgetExceeded`] when memory runs out.
     pub(crate) fn new(
         sink: Out<'sink>,
         (width, height): (u32, u32),
@@ -316,6 +263,67 @@ impl<'sink> Baseline<'sink> {
             },
         })
     }
+}
+
+impl Format for Baseline<'_> {
+    fn finish(&mut self) -> Result<(), PdfError> {
+        if !self.rows.is_empty() {
+            self.blocks()?;
+        }
+        // The last byte is padded with ones (F.1.2.3).
+        let padding = self.writer.count.wrapping_neg() & 7;
+        self.writer.push(lowest(u32::MAX, padding), padding);
+        self.writer.out.extend_from_slice(&[0xFF, 0xD9]);
+        (self.sink)(&self.writer.out)
+    }
+
+    fn row(&mut self, samples: &mut [u8]) -> Result<(), PdfError> {
+        if self.channels == 3 {
+            for pixel in samples.as_chunks_mut::<3>().0 {
+                *pixel = luma_chroma(*pixel);
+            }
+        }
+        self.rows.extend_from_slice(samples);
+        if self.rows.len() >= self.stride.saturating_mul(8) {
+            self.blocks()?;
+        }
+        Ok(())
+    }
+}
+
+/// The codes of one Huffman table, by symbol: code and width.
+type Codes = Vec<(u32, u32)>;
+
+/// What a kind of component is coded with, as printed in Annex K.
+struct Printed {
+    /// The BITS of the AC codes.
+    ac_counts: &'static [u8; 16],
+    /// Their HUFFVAL.
+    ac_values: &'static [u8; 162],
+    /// The BITS of the DC codes.
+    dc_counts: &'static [u8; 16],
+    /// The quantisation, zig-zag.
+    steps: &'static [u8; 64],
+}
+
+/// What a kind of component is coded with, ready for use.
+struct Table {
+    /// The AC codes.
+    ac: Codes,
+    /// The DC codes.
+    dc: Codes,
+    /// The quantisation, zig-zag.
+    steps: [u8; 64],
+}
+
+/// Bytes gathered, and the bits after them.
+struct Writer {
+    /// Bits not yet in `out`, the last lowest.
+    bits: u32,
+    /// How many `bits` holds.
+    count: u32,
+    /// The bytes.
+    out: Vec<u8>,
 }
 
 impl Writer {
@@ -415,6 +423,24 @@ fn pair(value: u16) -> [u8; 2] {
     [low(wide.wrapping_shr(8)), low(wide)]
 }
 
+/// The quality whose luminance quantisation by [`scaled`] is nearest the zig-zag `steps` of a
+/// JPEG, the higher of two as near (ITU-T T.81, B.2.4.1, K.1).
+pub(crate) fn quality(steps: &[u16; 64]) -> u8 {
+    let mut best = (u32::MAX, 100);
+    for level in (1..=100).rev() {
+        let off = scaled(&STEPS, level)
+            .iter()
+            .zip(steps)
+            .fold(0_u32, |sum, (&made, &given)| {
+                sum.saturating_add(u32::from(given.abs_diff(u16::from(made))))
+            });
+        if off < best.0 {
+            best = (off, level);
+        }
+    }
+    best.1
+}
+
 /// The terms in zig-zag order, quantised to the nearest (A.3.4), in baseline's range (F.1.2).
 fn quantised(transform: &[i32; 64], steps: &[u8; 64]) -> [i32; 64] {
     let mut terms = [0_i32; 64];
@@ -436,24 +462,6 @@ fn quantised(transform: &[i32; 64], steps: &[u8; 64]) -> [i32; 64] {
         *term = signed.clamp(least, 1023_i32);
     }
     terms
-}
-
-/// The quality whose luminance quantisation by [`scaled`] is nearest the zig-zag `steps` of a
-/// JPEG, the higher of two as near (ITU-T T.81, B.2.4.1, K.1).
-pub(crate) fn quality(steps: &[u16; 64]) -> u8 {
-    let mut best = (u32::MAX, 100);
-    for level in (1..=100).rev() {
-        let off = scaled(&STEPS, level)
-            .iter()
-            .zip(steps)
-            .fold(0_u32, |sum, (&made, &given)| {
-                sum.saturating_add(u32::from(given.abs_diff(u16::from(made))))
-            });
-        if off < best.0 {
-            best = (off, level);
-        }
-    }
-    best.1
 }
 
 /// The quantisation at `quality`, 50 being Annex K's, by the Independent JPEG Group's scale.

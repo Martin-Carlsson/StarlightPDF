@@ -1,6 +1,6 @@
-"""Corpus files of the info dictionary, page attributes and forms.
+"""Corpus files of the info dictionary, page tree, page attributes and forms.
 
-ISO 32000-2:2020, 7.7.3.3, 7.7.3.4, 12.7 and 14.3.3.
+ISO 32000-2:2020, 7.7.3.2, 7.7.3.3, 7.7.3.4, 12.7 and 14.3.3.
 """
 
 from collections.abc import Sequence
@@ -83,6 +83,58 @@ def user_unit_huge() -> bytes:
     return write([*pages(f"/MediaBox [0 0 200 100] {unit} /Annots [4 0 R]"), NOTE])
 
 
+def counted(root: int, inner: int) -> bytes:
+    """Return pages of 10, 20 and 30 points square, the first two under a node.
+
+    The root's Count is `root` and the node's `inner`; 3 and 2 are right (7.7.3.2).
+    """
+    return write(
+        [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            f"<< /Type /Pages /Kids [3 0 R 6 0 R] /Count {root} >>",
+            f"<< /Type /Pages /Parent 2 0 R /Kids [4 0 R 5 0 R] /Count {inner} >>",
+            *(
+                f"<< /Type /Page /Parent {parent} 0 R /Resources << >>"
+                f" /MediaBox [0 0 {side} {side}] >>"
+                for parent, side in ((3, 10), (3, 20), (2, 30))
+            ),
+        ]
+    )
+
+
+def swapped() -> bytes:
+    """Return a node of one page whose Count is 3, then one of three whose Count is 1.
+
+    The pages are 10, 20, 30 and 40 points square; the root's Count, 4, is right
+    (7.7.3.2).
+    """
+    return write(
+        [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 4 >>",
+            "<< /Type /Pages /Parent 2 0 R /Kids [5 0 R] /Count 3 >>",
+            "<< /Type /Pages /Parent 2 0 R /Kids [6 0 R 7 0 R 8 0 R] /Count 1 >>",
+            *(
+                f"<< /Type /Page /Parent {parent} 0 R /Resources << >>"
+                f" /MediaBox [0 0 {side} {side}] >>"
+                for parent, side in ((3, 10), (4, 20), (4, 30), (4, 40))
+            ),
+        ]
+    )
+
+
+def kids_cycle() -> bytes:
+    """Return a page, then a node whose Kids holds the root (7.7.3.2)."""
+    return write(
+        [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+            "<< /Type /Page /Parent 2 0 R /Resources << >> >>",
+            "<< /Type /Pages /Parent 2 0 R /Kids [2 0 R] /Count 1 >>",
+        ]
+    )
+
+
 def xfa_form() -> bytes:
     """Return a dynamic XFA form: no fields, its form in XFA (12.7.3, 12.7.9)."""
     bodies: list[str | bytes] = [*pages("")]
@@ -98,6 +150,14 @@ def files() -> dict[str, bytes]:
         "info/info-generation.pdf": info_generation(),
         "info/info-past-size.pdf": info_past_size(),
         "info/language-escape.pdf": language(),
+        "pages/count-inner-negative.pdf": counted(3, -2),
+        "pages/count-inner-over.pdf": counted(3, 4),
+        "pages/count-inner-under.pdf": counted(3, 1),
+        "pages/count-root-negative.pdf": counted(-3, 2),
+        "pages/count-root-over.pdf": counted(5, 2),
+        "pages/count-root-under.pdf": counted(1, 2),
+        "pages/count-siblings-swapped.pdf": swapped(),
+        "pages/kids-cycle.pdf": kids_cycle(),
         "pages/parent-direct.pdf": parent_direct(),
         "pages/rotate-real.pdf": rotate_real(),
         "pages/user-unit-huge.pdf": user_unit_huge(),

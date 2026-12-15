@@ -2,13 +2,24 @@
   "name": "starlightpdf",
   "license": "Apache-2.0",
   "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "types": "./index.d.ts",
   "exports": {
-    ".": "./index.js",
-    "./without-rendering": "./without-rendering/index.js"
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    },
+    "./without-rendering": {
+      "types": "./without-rendering/index.d.ts",
+      "default": "./without-rendering/index.js"
+    }
   },
   "files": [
     "*.js",
     "index.d.ts",
+    "LICENSE",
     "THIRD-PARTY-NOTICES.txt",
     "wasm/*.js",
     "wasm/*.wasm",

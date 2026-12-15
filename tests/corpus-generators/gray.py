@@ -6,6 +6,8 @@ from pdf import BINARY, document, flate
 COMMENT = b"%" + b"x" * 140_000
 CATALOG = "<< /Type /Catalog /Pages 2 0 R >>"
 FLAT = "<< /Filter /FlateDecode "
+# Forms chained: Gray recursed once per form, past 256 KiB of stack.
+CHAINED = 200
 
 
 def pdf(bodies: list[str | bytes]) -> bytes:
@@ -135,6 +137,55 @@ def opening() -> bytes:
     )
 
 
+def glyph_page() -> bytes:
+    """Return a page showing a Type 3 glyph whose procedure is its content (9.6.4)."""
+    font = (
+        "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] "
+        "/FontMatrix [0.001 0 0 0.001 0 0] /FirstChar 65 /LastChar 65 "
+        "/Widths [1000] /Encoding << /Differences [65 /g] >> "
+        "/CharProcs << /g 4 0 R >> /Resources << >> >>"
+    )
+    return pdf(
+        [
+            CATALOG,
+            tree(1),
+            page("4 0 R", "/Font << /F 5 0 R >> "),
+            flate(FLAT, b"1 0 0 rg BT /F 10 Tf 20 100 Td (A) Tj ET\n"),
+            font,
+        ],
+    )
+
+
+def chain(count: int, *, deepest: bool) -> bytes:
+    """Return a page drawing `count` forms, each drawing the next (8.10).
+
+    The page draws them deepest first where `deepest`, else first first. Each fills
+    a 10 by 10 square of its own in green, 20 a row.
+    """
+    first = 5
+    listed = " ".join(f"/X{n} {first + n} 0 R" for n in range(count))
+    order = reversed(range(count)) if deepest else range(count)
+    drawn = " ".join(f"/X{n} Do" for n in order)
+    form = f"{FLAT}/Type /XObject /Subtype /Form /BBox [0 0 200 200] "
+    forms: list[str | bytes] = []
+    for n in range(count):
+        fill = f"0 1 0 rg {n % 20 * 10} {n // 20 * 10} 10 10 re f"
+        if n + 1 < count:
+            nested = f"/Resources << /XObject << /N {first + n + 1} 0 R >> >> "
+            forms.append(flate(form + nested, f"{fill} /N Do\n".encode()))
+        else:
+            forms.append(flate(form, f"{fill}\n".encode()))
+    return pdf(
+        [
+            CATALOG,
+            tree(1),
+            page("4 0 R", f"/XObject << {listed} >> "),
+            flate(FLAT, f"1 0 0 rg {drawn}\n".encode()),
+            *forms,
+        ],
+    )
+
+
 def files() -> dict[str, bytes]:
     """Return each file by its path under tests/corpus."""
     return {
@@ -142,5 +193,8 @@ def files() -> dict[str, bytes]:
         "optimize/gray-across-opening.pdf": opening(),
         "optimize/gray-annotation-references.pdf": referred(),
         "optimize/gray-comment-stop.pdf": stop(),
+        "optimize/gray-forms-chain.pdf": chain(CHAINED, deepest=True),
+        "optimize/gray-forms-chain-first.pdf": chain(CHAINED, deepest=False),
+        "optimize/gray-glyph-page-content.pdf": glyph_page(),
         "optimize/gray-split-malformed.pdf": split(),
     }

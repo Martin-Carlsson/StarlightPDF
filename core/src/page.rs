@@ -8,6 +8,7 @@
 
 pub(crate) mod display;
 mod image;
+pub(crate) mod tree;
 
 use alloc::sync::Arc;
 
@@ -20,6 +21,7 @@ use crate::forms::{AddFieldOptions, Field};
 use crate::images::Images;
 use crate::input::Source;
 use crate::layers::Layer;
+use crate::names::names;
 use crate::objects::ObjectId;
 use crate::output::Sink;
 use crate::overlay::{Object, Overlay};
@@ -73,6 +75,151 @@ pub struct BoundaryOptions {
 #[non_exhaustive]
 pub struct DeletePageOptions;
 
+/// Whether the store was rebuilt when a page lookup began, the page tree root's id where
+/// indirect, and where the lookup stopped in each `Kids` array.
+type Kept = (bool, Option<ObjectId>, Descent);
+
+/// The kids of a page tree node, read in order from a place.
+enum Kids<'store> {
+    /// Those of the root node written in the catalog, and the index of the next.
+    Direct(Vec<Object>, usize),
+    /// Those of a node the overlay holds, and the index of the next.
+    Held(ObjectId, usize),
+    /// Those of a node read in place: the node, its `Kids` array, a reader at the next and its
+    /// index.
+    Stored(At, At, Box<Reader<Located<'store>>>, usize),
+}
+
+impl<'store> Kids<'store> {
+    /// The index of the next kid.
+    const fn index(&self) -> usize {
+        match *self {
+            Self::Direct(_, at) | Self::Held(_, at) | Self::Stored(.., at) => at,
+        }
+    }
+
+    /// The next kid, a reference; none after the last; anything else is malformed.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a kid not a reference or a damaged node, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::StaleHandle`] for a part of a document since changed.
+    fn next(
+        &mut self,
+        objects: Objects<'store>,
+        overlay: &Overlay,
+    ) -> Result<Option<ObjectId>, PdfError> {
+        let kid = match *self {
+            Self::Direct(ref items, ref mut at) => {
+                let found = items.get(*at).cloned();
+                *at = at.saturating_add(1);
+                found
+            }
+            Self::Held(id, ref mut at) => {
+                let found = overlay.kid(objects, id, *at)?;
+                *at = at.saturating_add(1);
+                found
+            }
+            Self::Stored(_, _, ref mut reader, ref mut at) => {
+                *at = at.saturating_add(1);
+                return match reader.item()? {
+                    Token::Reference(id) => Ok(Some(id)),
+                    Token::ArrayEnd => Ok(None),
+                    Token::ArrayStart
+                    | Token::DictionaryEnd
+                    | Token::DictionaryStart
+                    | Token::Integer(_)
+                    | Token::Keyword(_)
+                    | Token::Name(_)
+                    | Token::Real(_)
+                    | Token::String(_) => Err(objects.malformed()),
+                };
+            }
+        };
+        match kid {
+            Some(Object::Reference(id)) => Ok(Some(id)),
+            None => Ok(None),
+            Some(_) => Err(objects.malformed()),
+        }
+    }
+
+    /// The node.
+    const fn node(&self) -> Node {
+        match *self {
+            Self::Direct(..) => Node::Direct,
+            Self::Held(id, _) => Node::Held(id.number),
+            Self::Stored(node, kids, ..) => Node::Stored(node, kids),
+        }
+    }
+
+    /// The kids of node `id`, held by `overlay` or read in place from their start; `Kids` not
+    /// read again where `kept` is the node read in place.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a node not a dictionary, `Kids` not an array or a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory.
+    fn open(
+        objects: Objects<'store>,
+        overlay: &Overlay,
+        id: ObjectId,
+        kept: Option<Node>,
+    ) -> Result<Self, PdfError> {
+        if overlay.holds(id.number) {
+            return Ok(Self::Held(id, 0));
+        }
+        let node = objects.dictionary(Some(Value::Reference(id)))?;
+        let kids = match kept {
+            Some(Node::Stored(at, kids)) if at == node => kids,
+            Some(_) | None => match objects.get(node, b"Kids")? {
+                // An array the overlay holds is read through it.
+                Some(Value::Reference(array)) if overlay.holds(array.number) => {
+                    return Ok(Self::Held(id, 0));
+                }
+                Some(Value::Reference(array)) => objects.resolve(array)?.array(),
+                found => found.as_ref().and_then(Value::array),
+            }
+            .ok_or_else(|| objects.malformed())?,
+        };
+        Self::read(objects, node, kids)
+    }
+
+    /// Where the next kid is: its index, or its place in the source.
+    fn place(&self) -> u64 {
+        match *self {
+            Self::Direct(_, at) | Self::Held(_, at) => u64::try_from(at).unwrap_or(u64::MAX),
+            Self::Stored(_, _, ref reader, _) => reader.position(),
+        }
+    }
+
+    /// The kids in the array at `kids` of the node at `node`, read in place from their start.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] where no array starts at `kids` or for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory.
+    fn read(objects: Objects<'store>, node: At, kids: At) -> Result<Self, PdfError> {
+        let mut reader = objects.reader(kids)?;
+        if reader.token()? != Token::ArrayStart {
+            return Err(objects.malformed());
+        }
+        Ok(Self::Stored(node, kids, Box::new(reader), 0))
+    }
+
+    /// Goes on from the kid `stop` took.
+    ///
+    /// # Errors
+    ///
+    /// For kids read in place, as [`Objects::reader`]: [`ErrorCode::Malformed`] for a damaged object stream, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Unsupported`] for one in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory.
+    fn seek(&mut self, objects: Objects<'store>, stop: &Stop) -> Result<(), PdfError> {
+        match *self {
+            Self::Direct(_, ref mut at) | Self::Held(_, ref mut at) => *at = stop.index,
+            Self::Stored(_, kids, ref mut reader, ref mut at) => {
+                **reader = objects.reader(At::new(stop.place, kids.packed()))?;
+                *at = stop.index;
+            }
+        }
+        Ok(())
+    }
+}
+
 /// An affine transform: x' = m11·x + m21·y + dx, y' = m12·x + m22·y + dy.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
@@ -89,17 +236,6 @@ pub struct Matrix {
     pub m21: f64,
     /// Scale of y into y'.
     pub m22: f64,
-}
-
-/// The kids of a page tree node, read in order from a place.
-enum Kids<'store> {
-    /// Those of the root node written in the catalog, and the index of the next.
-    Direct(Vec<Object>, usize),
-    /// Those of a node the overlay holds, and the index of the next.
-    Held(ObjectId, usize),
-    /// Those of a node read in place: the node, its `Kids` array, a reader at the next and its
-    /// index.
-    Stored(At, At, Box<Reader<Located<'store>>>, usize),
 }
 
 /// A page tree node a lookup through the overlay read: the catalog's root written there, one the
@@ -132,7 +268,7 @@ impl Page {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`] for other kinds, [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::NotSeekable`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
+    /// [`ErrorCode::NotImplemented`] for other kinds, [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     pub fn add_annotation(
         &self,
         data: Option<&Source>,
@@ -158,7 +294,7 @@ impl Page {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     pub fn annotations(&self) -> Result<Annotations, PdfError> {
         self.overlay.ensure_open("Page::annotations")?;
         annotations::list(self.id, (&self.store, &self.overlay))
@@ -268,7 +404,7 @@ impl Page {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::NotSeekable`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
+    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::NotSeekable`] for a forward-only `image`, [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     pub fn draw_image(
         &self,
         image: &Source,
@@ -397,6 +533,10 @@ impl Page {
 
     /// The rectangle `key` of the page, `inherit`ed or its own, normalized (ISO 32000-2:2020,
     /// 7.7.3.4, 7.9.5).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a value not four numbers, a damaged object or page tree or, under strict, a page tree node its own ancestor, [`ErrorCode::LimitExceeded`] past a limit, under strict also for a tree deeper than the depth limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::StaleHandle`] for a part of a document since changed.
     fn rectangle(
         &self,
         objects: Objects<'_>,
@@ -630,133 +770,13 @@ impl Page {
     }
 }
 
-/// Where a lookup through the overlay stopped in a node (ISO 32000-2:2020, 7.7.3.2).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct Stop {
-    /// The pages of the kids before the kid taken.
-    before: u64,
-    /// The kid's index in `Kids`.
-    index: usize,
-    /// The node.
-    node: Node,
-    /// Where the kid is, as [`Kids::place`] gives it.
-    place: u64,
-}
-
-impl Stop {
-    /// The index in `Kids` of the kid taken.
-    pub(crate) const fn index(self) -> usize {
-        self.index
-    }
-}
-
-impl<'store> Kids<'store> {
-    /// The index of the next kid.
-    const fn index(&self) -> usize {
-        match *self {
-            Self::Direct(_, at) | Self::Held(_, at) | Self::Stored(.., at) => at,
-        }
-    }
-
-    /// The next kid, a reference; none after the last; anything else is malformed.
-    fn next(
-        &mut self,
-        objects: Objects<'store>,
-        overlay: &Overlay,
-    ) -> Result<Option<ObjectId>, PdfError> {
-        let kid = match *self {
-            Self::Direct(ref items, ref mut at) => {
-                let found = items.get(*at).cloned();
-                *at = at.saturating_add(1);
-                found
-            }
-            Self::Held(id, ref mut at) => {
-                let found = overlay.kid(objects, id, *at)?;
-                *at = at.saturating_add(1);
-                found
-            }
-            Self::Stored(_, _, ref mut reader, ref mut at) => {
-                *at = at.saturating_add(1);
-                return match reader.item()? {
-                    Token::Reference(id) => Ok(Some(id)),
-                    Token::ArrayEnd => Ok(None),
-                    Token::ArrayStart
-                    | Token::DictionaryEnd
-                    | Token::DictionaryStart
-                    | Token::Integer(_)
-                    | Token::Keyword(_)
-                    | Token::Name(_)
-                    | Token::Real(_)
-                    | Token::String(_) => Err(objects.malformed()),
-                };
-            }
-        };
-        match kid {
-            Some(Object::Reference(id)) => Ok(Some(id)),
-            None => Ok(None),
-            Some(_) => Err(objects.malformed()),
-        }
-    }
-
-    /// The node.
-    const fn node(&self) -> Node {
-        match *self {
-            Self::Direct(..) => Node::Direct,
-            Self::Held(id, _) => Node::Held(id.number),
-            Self::Stored(node, kids, ..) => Node::Stored(node, kids),
-        }
-    }
-
-    /// The kids of node `id`, held by `overlay` or read in place from their start; `Kids` not
-    /// read again where `kept` is the node read in place.
-    fn open(
-        objects: Objects<'store>,
-        overlay: &Overlay,
-        id: ObjectId,
-        kept: Option<Node>,
-    ) -> Result<Self, PdfError> {
-        if overlay.holds(id.number) {
-            return Ok(Self::Held(id, 0));
-        }
-        let node = objects.dictionary(Some(Value::Reference(id)))?;
-        let kids = match kept {
-            Some(Node::Stored(at, kids)) if at == node => kids,
-            Some(_) | None => match objects.get(node, b"Kids")? {
-                // An array the overlay holds is read through it.
-                Some(Value::Reference(array)) if overlay.holds(array.number) => {
-                    return Ok(Self::Held(id, 0));
-                }
-                Some(Value::Reference(array)) => objects.resolve(array)?.array(),
-                found => found.as_ref().and_then(Value::array),
-            }
-            .ok_or_else(|| objects.malformed())?,
-        };
-        let mut reader = objects.reader(kids)?;
-        if reader.token()? != Token::ArrayStart {
-            return Err(objects.malformed());
-        }
-        Ok(Self::Stored(node, kids, Box::new(reader), 0))
-    }
-
-    /// Where the next kid is: its index, or its place in the source.
-    fn place(&self) -> u64 {
-        match *self {
-            Self::Direct(_, at) | Self::Held(_, at) => u64::try_from(at).unwrap_or(u64::MAX),
-            Self::Stored(_, _, ref reader, _) => reader.position(),
-        }
-    }
-
-    /// Goes on from the kid `stop` took.
-    fn seek(&mut self, objects: Objects<'store>, stop: &Stop) -> Result<(), PdfError> {
-        match *self {
-            Self::Direct(_, ref mut at) | Self::Held(_, ref mut at) => *at = stop.index,
-            Self::Stored(_, kids, ref mut reader, ref mut at) => {
-                **reader = objects.reader(At::new(stop.place, kids.packed()))?;
-                *at = stop.index;
-            }
-        }
-        Ok(())
-    }
+/// Where a lookup's descent by `Count` ended: at what it found, or where a `Count` showed wrong:
+/// negative, missing or not an integer, or a node's `Kids` ran out first.
+enum Reached<T> {
+    /// A `Count` showed wrong.
+    Doubt,
+    /// What it found.
+    Found(T),
 }
 
 /// A rectangle in default user space, y up.
@@ -831,6 +851,19 @@ pub struct SetTransitionOptions {
     pub style: TransitionStyle,
 }
 
+/// Where a lookup through the overlay stopped in a node (ISO 32000-2:2020, 7.7.3.2).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Stop {
+    /// The pages of the kids before the kid taken.
+    before: u64,
+    /// The kid's index in `Kids`.
+    index: usize,
+    /// The node.
+    node: Node,
+    /// Where the kid is, as [`Kids::place`] gives it.
+    place: u64,
+}
+
 /// Options for [`Page::superimpose`].
 #[derive(Clone, Copy, Debug, Default)]
 #[non_exhaustive]
@@ -903,6 +936,38 @@ names!(TransitionStyle {
     Wipe
 });
 
+/// [`find`] by each kid's `Count`, keeping where it stopped unless `bounds` saw a deviation.
+///
+/// # Errors
+///
+/// [`ErrorCode::InvalidArgument`] past the last page, [`ErrorCode::Malformed`] for a damaged object or page tree or, under strict, a wrong `Count`, [`ErrorCode::LimitExceeded`] past a limit or for a tree deeper than the depth limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::StaleHandle`] for a part of a document since changed.
+fn by_count(
+    objects: Objects<'_>,
+    bounds: &Bounds,
+    (store, overlay): (&Arc<Store>, &Arc<Overlay>),
+    index: u32,
+) -> Result<Page, PdfError> {
+    if overlay.is_changed() {
+        let (changes, rebuilt) = (overlay.changes(), objects.rebuilt());
+        descend(objects, overlay, u64::from(index)).map(|(page, stops)| {
+            // Not where reading recorded a deviation, as reading again records it again.
+            if let Some(kept) = stops
+                && bounds.warned.borrow().is_empty()
+            {
+                overlay.keep_descent(changes, rebuilt, kept);
+            }
+            Page::new(page, store, overlay)
+        })
+    } else {
+        find_stored(objects, (store, overlay), index).map(|(page, kept)| {
+            if let Some((rebuilt, root, descent)) = kept {
+                objects.keep_descent(rebuilt, root, descent);
+            }
+            page
+        })
+    }
+}
+
 /// `rectangle`, normalized, reduced to its intersection with `media` (ISO 32000-2:2020, 14.11.2).
 const fn clip(rectangle: [f64; 4], media: [f64; 4]) -> [f64; 4] {
     let [left, bottom, right, top] = rectangle;
@@ -917,108 +982,39 @@ const fn clip(rectangle: [f64; 4], media: [f64; 4]) -> [f64; 4] {
     ]
 }
 
-/// `left` less `right`, both `width` digits, most significant first, modulo 10 to the `width`.
-fn difference(left: &[u8], right: &[u8]) -> Vec<u8> {
-    let mut borrow = 0_u8;
-    let mut digits: Vec<u8> = left
-        .iter()
-        .rev()
-        .zip(right.iter().rev())
-        .map(|(&minuend, &subtrahend)| {
-            let taken = subtrahend.saturating_add(borrow);
-            borrow = u8::from(minuend < taken);
-            minuend
-                .saturating_add(borrow.saturating_mul(10))
-                .saturating_sub(taken)
-        })
-        .collect();
-    digits.reverse();
-    digits
-}
-
-/// The page at `index` of the page tree, found by descending through each node's `Count`; past
-/// the last page is [`ErrorCode::InvalidArgument`] (ISO 32000-2:2020, 7.7.3).
-pub(crate) fn find(
-    store: &Arc<Store>,
-    overlay: &Arc<Overlay>,
-    index: u32,
-) -> Result<Page, PdfError> {
-    // Object streams kept decoded while kids are read, the last in the store for later lookups:
-    // each would be decoded again (7.5.7).
-    let bounds = Bounds::lookups();
-    let objects = store.objects("Document::page").unchecked().within(&bounds);
-    let found = if overlay.is_changed() {
-        let (changes, rebuilt) = (overlay.changes(), objects.rebuilt());
-        descend(objects, overlay, u64::from(index)).map(|(page, _, stops)| {
-            // Not where reading recorded a deviation, as reading again records it again.
-            if bounds.warned.borrow().is_empty() {
-                overlay.keep_descent(changes, rebuilt, stops);
-            }
-            Page::new(page, store, overlay)
-        })
-    } else {
-        find_stored(objects, (store, overlay), index).map(|(page, rebuilt, descent)| {
-            objects.keep_descent(rebuilt, descent);
-            page
-        })
-    };
-    objects.keep_unpacked();
-    found
-}
-
-/// The digits of `text`, a shortest decimal, with `scale` fraction digits, as `width` digits
-/// modulo 10 to the `width`, most significant first.
-fn fixed(text: &str, scale: usize, width: usize) -> Vec<u8> {
-    let magnitude = text.trim_start_matches('-');
-    let (whole, fraction) = magnitude.split_once('.').unwrap_or((magnitude, ""));
-    let mut digits = vec![0; width.saturating_sub(whole.len()).saturating_sub(scale)];
-    digits.extend(
-        whole
-            .bytes()
-            .chain(fraction.bytes())
-            .map(|byte| byte.saturating_sub(b'0')),
-    );
-    digits.resize(width, 0);
-    if text.starts_with('-') {
-        difference(&vec![0; width], &digits)
-    } else {
-        digits
-    }
-}
-
-/// The pages under the page tree node `node`: its `Count`, 1 for a page (ISO 32000-2:2020, 7.7.3).
-pub(crate) fn count(
-    objects: Objects<'_>,
-    overlay: &Overlay,
-    node: &Object,
-) -> Result<u64, PdfError> {
-    if node.get(b"Kids").is_none() {
-        return Ok(1);
-    }
-    match overlay.entry(objects, node, b"Count")? {
-        Object::Integer(found) => u64::try_from(found).map_err(|_error| objects.malformed()),
-        Object::Array(_)
-        | Object::Boolean(_)
-        | Object::Dictionary(_)
-        | Object::Name(_)
-        | Object::Null
-        | Object::Real(_)
-        | Object::Reference(_)
-        | Object::Stream(..)
-        | Object::String(_) => Err(objects.malformed()),
-    }
-}
-
-/// The page at `index` through `overlay`, the nodes descended through to it, and where it
-/// stopped in each; past the last page is [`ErrorCode::InvalidArgument`]. Kids before where the
-/// last lookup kept stopped are not read again while the overlay does not change, as they give
-/// what they gave then. A node the overlay does not hold is read in place, one it holds an item
-/// of `Kids` at a time, and of each kid only `Kids` and `Count` (ISO 32000-2:2020, 7.7.3).
-pub(crate) fn descend(
+/// The page at `index` through `overlay`, and where the descent stopped in each node, none where
+/// a `Count` showed wrong; past the last page is [`ErrorCode::InvalidArgument`].
+///
+/// # Errors
+///
+/// [`ErrorCode::InvalidArgument`] past the last page, [`ErrorCode::Malformed`] for a damaged object or page tree or, under strict, a wrong `Count`, [`ErrorCode::LimitExceeded`] past a limit or for a tree deeper than the depth limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::StaleHandle`] for a part of a document since changed.
+fn descend(
     objects: Objects<'_>,
     overlay: &Overlay,
     index: u64,
-) -> Result<(ObjectId, Vec<ObjectId>, Vec<Stop>), PdfError> {
+) -> Result<(ObjectId, Option<Vec<Stop>>), PdfError> {
+    match descend_once(objects, overlay, index)? {
+        Reached::Found((page, stops)) => Ok((page, Some(stops))),
+        Reached::Doubt => doubted(objects, overlay, index).map(|page| (page, None)),
+    }
+}
+
+/// The page at `index` through `overlay` and where it stopped in each node, by each kid's pages as
+/// [`tree::taken`] takes them.
+///
+/// Kids before where the last lookup kept stopped are not read again while the overlay does not
+/// change, as they give what they gave then. A node the overlay does not hold is read in place,
+/// one it holds an item of `Kids` at a time, and of each kid only `Kids` and `Count`
+/// (ISO 32000-2:2020, 7.7.3).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or page tree, [`ErrorCode::LimitExceeded`] past a limit or for a tree deeper than the depth limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::StaleHandle`] for a part of a document since changed.
+fn descend_once(
+    objects: Objects<'_>,
+    overlay: &Overlay,
+    index: u64,
+) -> Result<Reached<(ObjectId, Vec<Stop>)>, PdfError> {
     let kept = overlay.descent(objects.rebuilt());
     let mut link = overlay
         .catalog(objects)?
@@ -1073,23 +1069,20 @@ pub(crate) fn descend(
                 None => error,
             };
             let Some(kid) = kids.next(objects, overlay).map_err(numbered)? else {
-                return Err(if depth == 0 {
-                    PdfError::new(ErrorCode::InvalidArgument, objects.operation())
-                } else {
-                    numbered(objects.malformed())
-                });
+                return Ok(Reached::Doubt);
             };
-            let (tree, pages) =
-                kid_pages(objects, overlay, kid).map_err(|error| error.in_object(kid.number))?;
+            let Some((branch, pages)) = tree::taken(objects, overlay, kid)? else {
+                return Ok(Reached::Doubt);
+            };
             let stop = Stop {
                 before,
                 index: at,
                 node,
                 place,
             };
-            if !tree && left == 0 {
+            if !branch && left == 0 {
                 stops.push(stop);
-                return Ok((kid, path, stops));
+                return Ok(Reached::Found((kid, stops)));
             }
             if left < pages {
                 if path.iter().any(|id| id.number == kid.number) {
@@ -1106,73 +1099,105 @@ pub(crate) fn descend(
     Err(PdfError::new(ErrorCode::LimitExceeded, objects.operation()))
 }
 
-/// Whether the kid `id` of a page tree node is a node, read through `overlay`, and the pages under
-/// it: its `Count`, 1 for a page; one not a dictionary is malformed (ISO 32000-2:2020, 7.7.3.2).
-fn kid_pages(
-    objects: Objects<'_>,
-    overlay: &Overlay,
-    id: ObjectId,
-) -> Result<(bool, u64), PdfError> {
-    if overlay.holds(id.number) {
-        let Some((generation, kid)) =
-            overlay.get_entries(objects, id.number, &[b"Kids", b"Count"])?
-        else {
-            return Err(objects.malformed());
-        };
-        if generation != id.generation || !matches!(kid, Object::Dictionary(_)) {
-            return Err(objects.malformed());
-        }
-        return Ok((kid.get(b"Kids").is_some(), count(objects, overlay, &kid)?));
-    }
-    let child = objects.dictionary(Some(Value::Reference(id)))?;
-    if objects.get(child, b"Kids")?.is_none() {
-        return Ok((false, 1));
-    }
-    let pages = match objects.get(child, b"Count")? {
-        // A count the overlay holds is read through it.
-        Some(Value::Reference(held)) if overlay.holds(held.number) => {
-            match overlay.direct(objects, Object::Reference(held))? {
-                Object::Integer(found) => Some(found),
-                Object::Array(_)
-                | Object::Boolean(_)
-                | Object::Dictionary(_)
-                | Object::Name(_)
-                | Object::Null
-                | Object::Real(_)
-                | Object::Reference(_)
-                | Object::Stream(..)
-                | Object::String(_) => None,
-            }
-        }
-        Some(Value::Reference(stored)) => objects.resolve(stored)?.integer(),
-        found => found.as_ref().and_then(Value::integer),
-    };
-    pages
-        .and_then(|found| u64::try_from(found).ok())
-        .map(|found| (true, found))
-        .ok_or_else(|| objects.malformed())
+/// `left` less `right`, both `width` digits, most significant first, modulo 10 to the `width`.
+fn difference(left: &[u8], right: &[u8]) -> Vec<u8> {
+    let mut borrow = 0_u8;
+    let mut digits: Vec<u8> = left
+        .iter()
+        .rev()
+        .zip(right.iter().rev())
+        .map(|(&minuend, &subtrahend)| {
+            let taken = subtrahend.saturating_add(borrow);
+            borrow = u8::from(minuend < taken);
+            minuend
+                .saturating_add(borrow.saturating_mul(10))
+                .saturating_sub(taken)
+        })
+        .collect();
+    digits.reverse();
+    digits
 }
 
-/// [`find`] in the stored document's tree, whether the store was rebuilt when it began, and where
-/// it stopped in each `Kids` array; kids before where the last lookup kept stopped are not read
-/// again while the store is not rebuilt, as they give what they gave then (ISO 32000-2:2020, 7.7.3).
+/// The page at `index` through `overlay` as [`tree::find`] finds it; past the last page is
+/// [`ErrorCode::InvalidArgument`].
+///
+/// # Errors
+///
+/// [`ErrorCode::InvalidArgument`] past the last page, [`ErrorCode::Malformed`] for a damaged object or page tree or, under strict, a wrong `Count`, [`ErrorCode::LimitExceeded`] past a limit or for a tree deeper than the depth limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::StaleHandle`] for a part of a document since changed.
+fn doubted(objects: Objects<'_>, overlay: &Overlay, index: u64) -> Result<ObjectId, PdfError> {
+    tree::find(objects, overlay, index)?
+        .ok_or_else(|| PdfError::new(ErrorCode::InvalidArgument, objects.operation()))
+}
+
+/// The page at `index` of the page tree (ISO 32000-2:2020, 7.7.3).
+///
+/// Found by descending through each kid's `Count`, else as [`tree::find`] finds it where one shows
+/// wrong; where [`tree::wrong`] finds one wrong, as [`tree::walked`] finds it, recording a
+/// deviation.
+///
+/// # Errors
+///
+/// [`ErrorCode::InvalidArgument`] past the last page, [`ErrorCode::Malformed`] for a damaged object or page tree or, under strict, a wrong `Count`, [`ErrorCode::LimitExceeded`] past a limit or for a tree deeper than the depth limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::StaleHandle`] for a part of a document since changed.
+pub(crate) fn find(
+    store: &Arc<Store>,
+    overlay: &Arc<Overlay>,
+    index: u32,
+) -> Result<Page, PdfError> {
+    // Object streams kept decoded while kids are read, the last in the store for later lookups:
+    // each would be decoded again (7.5.7).
+    let bounds = Bounds::lookups();
+    let objects = store.objects("Document::page").unchecked().within(&bounds);
+    let found = tree::wrong(objects, overlay).and_then(|wrong| {
+        wrong.map_or_else(
+            || by_count(objects, &bounds, (store, overlay), index),
+            |number| walked(objects, (store, overlay), index, number),
+        )
+    });
+    objects.keep_unpacked();
+    found
+}
+
+/// [`find`] in the stored document's tree, and what it keeps, none where a `Count` showed wrong.
+///
+/// # Errors
+///
+/// [`ErrorCode::InvalidArgument`] past the last page, [`ErrorCode::Malformed`] for a damaged object or page tree or, under strict, a wrong `Count`, [`ErrorCode::LimitExceeded`] past a limit or for a tree deeper than the depth limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory.
 fn find_stored(
     objects: Objects<'_>,
     (store, overlay): (&Arc<Store>, &Arc<Overlay>),
     index: u32,
-) -> Result<(Page, bool, Descent), PdfError> {
-    let catalog = objects.dictionary(objects.get(objects.trailer()?, b"Root")?)?;
-    let root = objects.get(catalog, b"Pages")?;
+) -> Result<(Page, Option<Kept>), PdfError> {
+    match find_stored_once(objects, (store, overlay), index)? {
+        Reached::Found((page, kept)) => Ok((page, Some(kept))),
+        Reached::Doubt => doubted(objects, overlay, u64::from(index))
+            .map(|page| (Page::new(page, store, overlay), None)),
+    }
+}
+
+/// [`find_stored`] by each kid's pages as [`tree::taken`] takes them (ISO 32000-2:2020, 7.7.3).
+///
+/// Kids before where the last lookup kept stopped are not read again while the store is not
+/// rebuilt, as they give what they gave then.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or page tree, [`ErrorCode::LimitExceeded`] past a limit or for a tree deeper than the depth limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory.
+fn find_stored_once(
+    objects: Objects<'_>,
+    (store, overlay): (&Arc<Store>, &Arc<Overlay>),
+    index: u32,
+) -> Result<Reached<(Page, Kept)>, PdfError> {
+    let (rebuilt, kept_root, last) = objects.descent();
+    // The root as the last lookup kept it: each would read the trailer and catalog again.
+    let (root, mut dictionary) = if let Some(&(node, ..)) = last.first() {
+        (kept_root, node)
+    } else {
+        stored_root(objects)?
+    };
     // The nodes descended through, by id; the root, when direct, has none.
-    let mut path: Vec<ObjectId> = root
-        .as_ref()
-        .and_then(Value::reference)
-        .into_iter()
-        .collect();
-    let mut dictionary = objects.dictionary(root)?;
+    let mut path: Vec<ObjectId> = root.into_iter().collect();
     let mut depth: u32 = 0;
     let mut left = u64::from(index);
-    let (rebuilt, last) = objects.descent();
     let mut descent = Descent::new();
     loop {
         if depth >= objects.depth_limit() {
@@ -1207,14 +1232,8 @@ fn find_stored(
             let place = reader.position();
             let kid = match reader.item()? {
                 Token::Reference(kid) => kid,
-                Token::ArrayEnd if depth == 1 => {
-                    return Err(PdfError::new(
-                        ErrorCode::InvalidArgument,
-                        objects.operation(),
-                    ));
-                }
-                Token::ArrayEnd
-                | Token::ArrayStart
+                Token::ArrayEnd => return Ok(Reached::Doubt),
+                Token::ArrayStart
                 | Token::DictionaryEnd
                 | Token::DictionaryStart
                 | Token::Integer(_)
@@ -1222,11 +1241,10 @@ fn find_stored(
                 | Token::Name(_)
                 | Token::Real(_)
                 | Token::String(_) => {
-                    let error = objects.malformed();
-                    return Err(match path.last() {
-                        Some(node) => error.in_object(node.number),
-                        None => error,
-                    });
+                    return Err(path.last().map_or_else(
+                        || objects.malformed(),
+                        |node| objects.malformed().in_object(node.number),
+                    ));
                 }
             };
             let numbered = |error: PdfError| error.in_object(kid.number);
@@ -1234,14 +1252,16 @@ fn find_stored(
                 .dictionary(Some(Value::Reference(kid)))
                 .map_err(numbered)?;
             let pages = if objects.get(child, b"Kids").map_err(numbered)?.is_some() {
-                match own(objects, child, b"Count").map_err(numbered)? {
-                    Some(Value::Integer(count)) => u64::try_from(count).ok(),
-                    Some(_) | None => None,
-                }
-                .ok_or_else(|| numbered(objects.malformed()))?
+                let Some((_, pages)) = tree::taken(objects, overlay, kid)? else {
+                    return Ok(Reached::Doubt);
+                };
+                pages
             } else if left == 0 {
                 descent.push((dictionary, kids, place, before));
-                return Ok((Page::new(kid, store, overlay), rebuilt, descent));
+                return Ok(Reached::Found((
+                    Page::new(kid, store, overlay),
+                    (rebuilt, root, descent),
+                )));
             } else {
                 1
             };
@@ -1260,8 +1280,32 @@ fn find_stored(
     }
 }
 
+/// The digits of `text`, a shortest decimal, with `scale` fraction digits, as `width` digits
+/// modulo 10 to the `width`, most significant first.
+fn fixed(text: &str, scale: usize, width: usize) -> Vec<u8> {
+    let magnitude = text.trim_start_matches('-');
+    let (whole, fraction) = magnitude.split_once('.').unwrap_or((magnitude, ""));
+    let mut digits = vec![0; width.saturating_sub(whole.len()).saturating_sub(scale)];
+    digits.extend(
+        whole
+            .bytes()
+            .chain(fraction.bytes())
+            .map(|byte| byte.saturating_sub(b'0')),
+    );
+    digits.resize(width, 0);
+    if text.starts_with('-') {
+        difference(&vec![0; width], &digits)
+    } else {
+        digits
+    }
+}
+
 /// The rectangle array `value`, its elements direct or indirect, through `overlay`, corners
 /// normalized to `[left, bottom, right, top]` (ISO 32000-2:2020, 7.9.5).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for other than an array of four numbers or a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::StaleHandle`] for a part of a document since changed.
 fn held_rectangle(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -1291,15 +1335,6 @@ fn held_rectangle(
     }
     let [x0, y0, x1, y1] = numbers;
     Ok([x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)])
-}
-
-/// The value of `key` in `dictionary`, resolved; null is none (ISO 32000-2:2020, 7.3.7).
-fn own(objects: Objects<'_>, dictionary: At, key: &[u8]) -> Result<Option<Value>, PdfError> {
-    let found = match objects.get(dictionary, key)? {
-        Some(Value::Reference(id)) => Some(objects.resolve(id)?),
-        other => other,
-    };
-    Ok(found.filter(|value| *value != Value::Null))
 }
 
 /// `[left, bottom, right, top]` as a [`Rect`].
@@ -1339,4 +1374,46 @@ fn span(high: f64, low: f64) -> f64 {
         text.push(char::from(b'0'.saturating_add(digit)));
     }
     text.parse().unwrap_or_default()
+}
+
+/// The page tree root of the stored document, its id where indirect, read in place
+/// (ISO 32000-2:2020, 7.7.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for no trailer, a catalog or root not a dictionary or a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory.
+fn stored_root(objects: Objects<'_>) -> Result<(Option<ObjectId>, At), PdfError> {
+    let catalog = objects.dictionary(objects.get(objects.trailer()?, b"Root")?)?;
+    let root = objects.get(catalog, b"Pages")?;
+    Ok((
+        root.as_ref().and_then(Value::reference),
+        objects.dictionary(root)?,
+    ))
+}
+
+/// [`find`] once a walk found a wrong `Count`, at node `number`, 0 for a root written in the
+/// catalog, which records a deviation: as [`tree::walked`] finds it (ISO 32000-2:2020, 7.7.3.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] under strict, else for a damaged object or page tree, [`ErrorCode::InvalidArgument`] past the last page, [`ErrorCode::LimitExceeded`] past a limit or for a tree deeper than the depth limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::StaleHandle`] for a part of a document since changed.
+fn walked(
+    objects: Objects<'_>,
+    (store, overlay): (&Arc<Store>, &Arc<Overlay>),
+    index: u32,
+    number: u32,
+) -> Result<Page, PdfError> {
+    objects.deviation(
+        "7.7.3.2",
+        tree::WRONG,
+        (number != 0).then_some(number),
+        None,
+    )?;
+    match tree::walked(objects, overlay, u64::from(index))? {
+        tree::Walked::Found(cursor) => Ok(Page::new(cursor.page(), store, overlay)),
+        tree::Walked::Past(_) => Err(PdfError::new(
+            ErrorCode::InvalidArgument,
+            objects.operation(),
+        )),
+    }
 }

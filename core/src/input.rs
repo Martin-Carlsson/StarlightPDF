@@ -19,6 +19,25 @@ const READ_WORK: u64 = 32;
 /// Bytes in memory.
 struct Bytes(BytesSourceOptions);
 
+impl ReadAt for Bytes {
+    fn read_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<usize> {
+        let rest = usize::try_from(offset)
+            .ok()
+            .and_then(|start| self.0.bytes.get(start..))
+            .unwrap_or_default();
+        let count = rest.len().min(buffer.len());
+        buffer
+            .iter_mut()
+            .zip(rest)
+            .for_each(|(byte, source)| *byte = *source);
+        Ok(count)
+    }
+
+    fn size(&self) -> io::Result<u64> {
+        u64::try_from(self.0.bytes.len()).map_err(io::Error::other)
+    }
+}
+
 /// Options for [`Source::from_bytes`].
 #[derive(Clone, Debug, Default)]
 #[non_exhaustive]
@@ -29,6 +48,35 @@ pub struct BytesSourceOptions {
 
 /// A file.
 struct FileReadAt(File);
+
+impl ReadAt for FileReadAt {
+    fn read_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<usize> {
+        // No OS reads past `i64::MAX`; no file is that large.
+        let len = buffer.len();
+        let Some(capped) = i64::MAX
+            .cast_unsigned()
+            .checked_sub(offset)
+            .map(|room| usize::try_from(room).unwrap_or(usize::MAX).min(len))
+            .and_then(|end| buffer.get_mut(..end))
+        else {
+            return Ok(0);
+        };
+        #[cfg(unix)]
+        let count = self.0.read_at(capped, offset);
+        #[cfg(windows)]
+        let count = self.0.seek_read(capped, offset);
+        #[cfg(not(any(unix, windows)))]
+        let count = {
+            let _: &mut [u8] = capped;
+            Err(io::Error::from(ErrorKind::Unsupported))
+        };
+        count
+    }
+
+    fn size(&self) -> io::Result<u64> {
+        Ok(self.0.metadata()?.len())
+    }
+}
 
 /// Options for [`Source::from_file`].
 #[derive(Clone, Debug, Default)]
@@ -77,63 +125,6 @@ pub(crate) struct Reads<'data> {
     work: Option<Meter<'data>>,
 }
 
-/// Input with a size and reads at an offset.
-#[derive(Clone)]
-pub struct Source {
-    /// Reads only forward.
-    forward_only: bool,
-    /// The input.
-    read_at: Arc<dyn ReadAt>,
-}
-
-impl ReadAt for Bytes {
-    fn read_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<usize> {
-        let rest = usize::try_from(offset)
-            .ok()
-            .and_then(|start| self.0.bytes.get(start..))
-            .unwrap_or_default();
-        let count = rest.len().min(buffer.len());
-        buffer
-            .iter_mut()
-            .zip(rest)
-            .for_each(|(byte, source)| *byte = *source);
-        Ok(count)
-    }
-
-    fn size(&self) -> io::Result<u64> {
-        u64::try_from(self.0.bytes.len()).map_err(io::Error::other)
-    }
-}
-
-impl ReadAt for FileReadAt {
-    fn read_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<usize> {
-        // No OS reads past `i64::MAX`; no file is that large.
-        let len = buffer.len();
-        let Some(capped) = i64::MAX
-            .cast_unsigned()
-            .checked_sub(offset)
-            .map(|room| usize::try_from(room).unwrap_or(usize::MAX).min(len))
-            .and_then(|end| buffer.get_mut(..end))
-        else {
-            return Ok(0);
-        };
-        #[cfg(unix)]
-        let count = self.0.read_at(capped, offset);
-        #[cfg(windows)]
-        let count = self.0.seek_read(capped, offset);
-        #[cfg(not(any(unix, windows)))]
-        let count = {
-            let _: &mut [u8] = capped;
-            Err(io::Error::from(ErrorKind::Unsupported))
-        };
-        count
-    }
-
-    fn size(&self) -> io::Result<u64> {
-        Ok(self.0.metadata()?.len())
-    }
-}
-
 impl<'data> Reads<'data> {
     /// `source`, read within `work`.
     pub(crate) const fn new(source: &'data Source, work: Option<Meter<'data>>) -> Self {
@@ -141,6 +132,10 @@ impl<'data> Reads<'data> {
     }
 
     /// Reads as [`Source::read`] does; what reads objects checks the work.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] once the work runs out, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn read(
         self,
         offset: u64,
@@ -156,17 +151,22 @@ impl<'data> Reads<'data> {
     }
 
     /// The size in bytes.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Io`] if the source fails.
     pub(crate) fn size(self, operation: &'static str) -> Result<u64, PdfError> {
         self.source.size(operation)
     }
 }
 
-impl Debug for Source {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Source")
-            .field("forward_only", &self.forward_only)
-            .finish_non_exhaustive()
-    }
+/// Input with a size and reads at an offset.
+#[derive(Clone)]
+pub struct Source {
+    /// Reads only forward.
+    forward_only: bool,
+    /// The input.
+    read_at: Arc<dyn ReadAt>,
 }
 
 impl Source {
@@ -236,6 +236,10 @@ impl Source {
     }
 
     /// Fills `buffer` from `offset`, stopping early at the end; returns the count read.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Io`] if the source fails.
     pub(crate) fn read(
         &self,
         offset: u64,
@@ -259,9 +263,21 @@ impl Source {
     }
 
     /// The size in bytes.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Io`] if the source fails.
     pub(crate) fn size(&self, operation: &'static str) -> Result<u64, PdfError> {
         self.read_at
             .size()
             .map_err(|error| PdfError::io(&error, operation))
+    }
+}
+
+impl Debug for Source {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Source")
+            .field("forward_only", &self.forward_only)
+            .finish_non_exhaustive()
     }
 }

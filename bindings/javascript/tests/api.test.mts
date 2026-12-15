@@ -48,7 +48,7 @@ test("failures reject with PdfError carrying the same details as in Python", asy
   equal(String(error), `Document.open: ${error.message}`);
   // The operation in JavaScript's casing.
   const malformed = await api.Document.open(
-    await api.Source.fromBytes(await corpus("tests/corpus/page-count/count-negative.pdf")),
+    await api.Source.fromBytes(await corpus("tests/corpus/pages/kids-cycle.pdf")),
   );
   const counting: unknown = await malformed.pageCount().then(
     () => undefined,

@@ -5,6 +5,10 @@ const MOST: usize = 0x1000_0000;
 
 /// The `LZWDecode` data `data` of `EarlyChange` 1, decoded: codes of 9 to 12 bits, 256 clearing the
 /// table, 257 ending the data (ISO 32000-2:2020, 7.4.4.2).
+///
+/// # Errors
+///
+/// When the data ends without EOD, holds a code past the table or decodes past 256 MiB.
 pub(crate) fn unlzw(data: &[u8]) -> Result<Vec<u8>, &'static str> {
     // Entries from 258, each added one code after the encoder added it.
     let mut added: Vec<Vec<u8>> = Vec::new();

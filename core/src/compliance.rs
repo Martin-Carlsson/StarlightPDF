@@ -4,6 +4,7 @@ use alloc::collections::VecDeque;
 use alloc::sync::Arc;
 use std::sync::{Mutex, PoisonError};
 
+use crate::names::names;
 use crate::objects::ObjectId;
 use crate::overlay::Overlay;
 use crate::{ErrorCode, PdfError};
@@ -46,7 +47,7 @@ impl Deviations {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`].
+    /// [`ErrorCode::DocumentClosed`].
     pub fn next(&self) -> Result<Option<Deviation>, PdfError> {
         self.overlay.ensure_open("Deviations::next")?;
         Ok(self

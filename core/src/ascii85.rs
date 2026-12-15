@@ -24,6 +24,10 @@ pub(crate) struct Ascii85<P> {
 
 impl<P: Pull> Ascii85<P> {
     /// Reads the `>` that ends the EOD marker after `~`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] if a byte but white space comes before `>`, the input ends first or is damaged; from the input, [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn end(&mut self) -> Result<(), PdfError> {
         self.done = true;
         loop {
@@ -36,6 +40,10 @@ impl<P: Pull> Ascii85<P> {
     }
 
     /// Decodes the next group into `decoded`; `false` at the EOD marker.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a byte outside the alphabet, a lone last digit, a group over 32 bits, a bad EOD marker or damaged input; from the input, [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn group(&mut self) -> Result<bool, PdfError> {
         let mut value = 0_u64;
         let mut count = 0_usize;

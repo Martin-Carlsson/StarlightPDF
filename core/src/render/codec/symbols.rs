@@ -79,6 +79,9 @@ const INTEGER: usize = 512;
 /// The most lines of a code table.
 const LINES: usize = 4096;
 
+/// The largest side the decoder takes.
+pub(super) const SIDE: u32 = 0xFFFF;
+
 /// Table E.1: Qe, the state after an MPS, after an LPS, and whether the MPS switches.
 const STATES: [(u32, u8, u8, bool); 47] = [
     (0x5601, 1, 1, true),
@@ -144,9 +147,6 @@ const TEMPLATES: [&[Run]; 4] = [
     &[run(1, 5, 1), run(0, 4, -1)],
 ];
 
-/// The largest side the decoder takes.
-pub(super) const SIDE: u32 = 0xFFFF;
-
 /// An adaptive template pixel.
 #[derive(Clone, Copy, Default)]
 struct Adaptive {
@@ -168,188 +168,6 @@ struct Arithmetic<'data> {
     data: &'data [u8],
     /// The bits of C not shifted out.
     left: u32,
-}
-
-/// A reader of bits.
-struct Bits<'data> {
-    /// The bits read.
-    at: usize,
-    /// The data.
-    data: &'data [u8],
-}
-
-/// The header of a dictionary (7.4.2.1).
-struct Header<'data> {
-    /// The adaptive pixels.
-    adaptive: [Adaptive; 4],
-    /// The coded data.
-    body: &'data [u8],
-    /// SDNUMEXSYMS.
-    exported: u32,
-    /// The flags.
-    flags: u16,
-    /// SDNUMNEWSYMS.
-    fresh: u32,
-    /// SDTEMPLATE.
-    template: usize,
-}
-
-/// An integer decoder (A.2).
-struct Integer {
-    /// Its contexts.
-    contexts: [u8; INTEGER],
-}
-
-/// A line of a code table.
-#[derive(Clone, Copy)]
-struct Line {
-    /// How its offset counts.
-    kind: LineKind,
-    /// RANGELOW.
-    low: i64,
-    /// PREFLEN.
-    prefix: u8,
-    /// RANGELEN.
-    range: u8,
-}
-
-/// How a line's offset counts.
-#[derive(Clone, Copy)]
-enum LineKind {
-    /// Down from the low.
-    Lower,
-    /// Not at all: the line is out of band.
-    OutOfBand,
-    /// Up from the low.
-    Upper,
-}
-
-/// Bytes and work of one image's JBIG2, checked as they grow.
-pub(super) struct Meter<'job, 'doc> {
-    /// The render.
-    job: &'job Job<'doc>,
-    /// The bytes that stay.
-    kept: u64,
-    /// The most bytes.
-    most: u64,
-    /// The work so far.
-    work: u64,
-    /// The most work: the decoder cannot be interrupted.
-    work_most: u64,
-}
-
-/// A node of a code's tree.
-#[derive(Clone, Copy, Default)]
-struct Node {
-    /// The nodes after a 0 and after a 1; 0 is none, as none lead to the root.
-    children: [usize; 2],
-    /// The line of a code that ends here.
-    line: Option<Line>,
-}
-
-/// The contexts a dictionary retains.
-struct Retained {
-    /// The contexts.
-    contexts: Vec<u8>,
-    /// SDRTEMPLATE.
-    refining: bool,
-    /// SDTEMPLATE.
-    template: usize,
-}
-
-/// A run of template pixels in one row.
-#[derive(Clone, Copy)]
-struct Run {
-    /// Its pixels.
-    bits: u32,
-    /// The rightmost, from the pixel decoded.
-    to: isize,
-    /// Rows above it.
-    up: usize,
-}
-
-/// The decoding of one dictionary, as far as the guard must follow it.
-struct Scan<'scan, 'data, 'job, 'doc> {
-    /// The generic contexts.
-    contexts: Vec<u8>,
-    /// IAEX.
-    exports: Integer,
-    /// The header.
-    header: Header<'data>,
-    /// IADH.
-    heights: Integer,
-    /// The bytes the decoder holds for it.
-    held: u64,
-    /// The meter.
-    meter: &'scan mut Meter<'job, 'doc>,
-    /// The new symbols.
-    sizes: Vec<Size>,
-    /// The tables of heights, widths and bitmap sizes.
-    tables: [&'scan Table; 3],
-    /// The values' source.
-    values: Values<'data>,
-    /// IADW.
-    widths: Integer,
-    /// The rows of a bitmap that later pixels read.
-    window: Vec<u8>,
-}
-
-/// A bitmap's size.
-#[derive(Clone, Copy)]
-struct Size {
-    /// Rows.
-    height: u32,
-    /// Columns.
-    width: u32,
-}
-
-/// The standard tables a dictionary chooses from.
-pub(super) struct Standard {
-    /// B.1.
-    b1: Table,
-    /// B.2.
-    b2: Table,
-    /// B.3.
-    b3: Table,
-    /// B.4.
-    b4: Table,
-    /// B.5.
-    b5: Table,
-}
-
-/// What a dictionary exports.
-pub(super) struct Symbols {
-    /// The contexts it retains.
-    contexts: Option<Retained>,
-    /// The most words that drawing one of them touches.
-    draw: u64,
-    /// Their sizes.
-    sizes: Vec<Size>,
-}
-
-/// A code table (Annex B).
-pub(super) struct Table {
-    /// Its tree, the root first.
-    nodes: Vec<Node>,
-}
-
-/// A value decoded.
-#[derive(Clone, Copy)]
-enum Value {
-    /// A number.
-    Number(i32),
-    /// OOB.
-    OutOfBand,
-}
-
-/// Where a dictionary's values come from.
-struct Values<'data> {
-    /// Of the MQ decoder.
-    arithmetic: Arithmetic<'data>,
-    /// Of Huffman codes.
-    bits: Bits<'data>,
-    /// SDHUFF.
-    huffman: bool,
 }
 
 impl<'data> Arithmetic<'data> {
@@ -427,6 +245,14 @@ impl<'data> Arithmetic<'data> {
     }
 }
 
+/// A reader of bits.
+struct Bits<'data> {
+    /// The bits read.
+    at: usize,
+    /// The data.
+    data: &'data [u8],
+}
+
 impl<'data> Bits<'data> {
     /// Moves to the next byte.
     const fn align(&mut self) {
@@ -460,6 +286,22 @@ impl<'data> Bits<'data> {
         self.at = self.at.checked_add(length.checked_mul(8)?)?;
         Some(found)
     }
+}
+
+/// The header of a dictionary (7.4.2.1).
+struct Header<'data> {
+    /// The adaptive pixels.
+    adaptive: [Adaptive; 4],
+    /// The coded data.
+    body: &'data [u8],
+    /// SDNUMEXSYMS.
+    exported: u32,
+    /// The flags.
+    flags: u16,
+    /// SDNUMNEWSYMS.
+    fresh: u32,
+    /// SDTEMPLATE.
+    template: usize,
 }
 
 impl<'data> Header<'data> {
@@ -501,6 +343,12 @@ impl<'data> Header<'data> {
             template,
         })
     }
+}
+
+/// An integer decoder (A.2).
+struct Integer {
+    /// Its contexts.
+    contexts: [u8; INTEGER],
 }
 
 impl Integer {
@@ -550,8 +398,53 @@ impl Integer {
     }
 }
 
+/// A line of a code table.
+#[derive(Clone, Copy)]
+struct Line {
+    /// How its offset counts.
+    kind: LineKind,
+    /// RANGELOW.
+    low: i64,
+    /// PREFLEN.
+    prefix: u8,
+    /// RANGELEN.
+    range: u8,
+}
+
+/// How a line's offset counts.
+#[derive(Clone, Copy)]
+enum LineKind {
+    /// Down from the low.
+    Lower,
+    /// Not at all: the line is out of band.
+    OutOfBand,
+    /// Up from the low.
+    Upper,
+}
+
+/// Bytes and work of one image's JBIG2, checked as they grow.
+pub(super) struct Meter<'job, 'doc> {
+    /// The render.
+    job: &'job Job<'doc>,
+    /// The bytes that stay.
+    kept: u64,
+    /// The most bytes.
+    most: u64,
+    /// The work so far.
+    work: u64,
+    /// The most work: the decoder cannot be interrupted.
+    work_most: u64,
+}
+
 impl<'job, 'doc> Meter<'job, 'doc> {
     /// Fails unless `bytes` fit on top of those that stay, beside all that the render holds.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the meter's bytes, the
+    /// room beside all held or the work, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) by
+    /// the progress callback or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the
+    /// document changed, as [`Job::fits`].
     pub(super) fn hold(&self, bytes: u64) -> Result<(), PdfError> {
         let total = self.kept.saturating_add(bytes);
         if total > self.most {
@@ -561,6 +454,14 @@ impl<'job, 'doc> Meter<'job, 'doc> {
     }
 
     /// Takes `bytes` that stay.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) once those that stay pass the
+    /// meter's bytes or the room, or out of work,
+    /// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) by the progress callback or
+    /// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, as
+    /// [`Meter::hold`].
     pub(super) fn keep(&mut self, bytes: u64) -> Result<(), PdfError> {
         self.kept = self.kept.saturating_add(bytes);
         self.hold(0)
@@ -588,6 +489,13 @@ impl<'job, 'doc> Meter<'job, 'doc> {
     }
 
     /// Takes `units` of work.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the meter's work or the
+    /// render's, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) by the progress callback or
+    /// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, as
+    /// [`Job::spend`].
     pub(super) fn spend(&mut self, units: u64) -> Result<(), PdfError> {
         self.work = self.work.saturating_add(units);
         if self.work > self.work_most {
@@ -602,8 +510,74 @@ impl<'job, 'doc> Meter<'job, 'doc> {
     }
 }
 
+/// A node of a code's tree.
+#[derive(Clone, Copy, Default)]
+struct Node {
+    /// The nodes after a 0 and after a 1; 0 is none, as none lead to the root.
+    children: [usize; 2],
+    /// The line of a code that ends here.
+    line: Option<Line>,
+}
+
+/// The contexts a dictionary retains.
+struct Retained {
+    /// The contexts.
+    contexts: Vec<u8>,
+    /// SDRTEMPLATE.
+    refining: bool,
+    /// SDTEMPLATE.
+    template: usize,
+}
+
+/// A run of template pixels in one row.
+#[derive(Clone, Copy)]
+struct Run {
+    /// Its pixels.
+    bits: u32,
+    /// The rightmost, from the pixel decoded.
+    to: isize,
+    /// Rows above it.
+    up: usize,
+}
+
+/// The decoding of one dictionary, as far as the guard must follow it.
+struct Scan<'scan, 'data, 'job, 'doc> {
+    /// The generic contexts.
+    contexts: Vec<u8>,
+    /// IAEX.
+    exports: Integer,
+    /// The header.
+    header: Header<'data>,
+    /// IADH.
+    heights: Integer,
+    /// The bytes the decoder holds for it.
+    held: u64,
+    /// The meter.
+    meter: &'scan mut Meter<'job, 'doc>,
+    /// The new symbols.
+    sizes: Vec<Size>,
+    /// The tables of heights, widths and bitmap sizes.
+    tables: [&'scan Table; 3],
+    /// The values' source.
+    values: Values<'data>,
+    /// IADW.
+    widths: Integer,
+    /// The rows of a bitmap that later pixels read.
+    window: Vec<u8>,
+}
+
 impl Scan<'_, '_, '_, '_> {
     /// The height classes (6.5.5), until every new symbol has its size.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a bad height, width or symbol
+    /// count, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the bytes or work
+    /// or after [`IDLE`] empty classes,
+    /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+    /// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) by the progress callback or
+    /// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, as
+    /// [`Scan::symbol`] and [`Scan::collective`].
     fn classes(&mut self) -> Result<(), PdfError> {
         let [height_table, width_table, _] = self.tables;
         let fresh = usize::try_from(self.header.fresh).map_err(|_error| self.meter.refused())?;
@@ -649,6 +623,14 @@ impl Scan<'_, '_, '_, '_> {
     }
 
     /// A height class's collective bitmap (6.5.9), which the decoder allocates before it reads.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a bad size or data cut short,
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the bytes or work,
+    /// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) by the progress callback or
+    /// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, as
+    /// [`Meter::hold`] and [`Meter::spend`].
     fn collective(&mut self, first: usize, height: u32, total: u32) -> Result<(), PdfError> {
         let [_, _, size_table] = self.tables;
         let bits = &mut self.values.bits;
@@ -688,6 +670,15 @@ impl Scan<'_, '_, '_, '_> {
     }
 
     /// The symbols exported (6.5.10): clones of `inputs` and of the new ones.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a bad run or an export count
+    /// unlike the header's, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the
+    /// bytes or work or after [`IDLE`] empty runs,
+    /// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) by the progress callback or
+    /// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, as
+    /// [`Meter::hold`] and [`Meter::spend`].
     fn exported(mut self, table: &Table, inputs: &[&Symbols]) -> Result<Symbols, PdfError> {
         let before: usize = inputs.iter().map(|input| input.sizes.len()).sum();
         let count = before.saturating_add(self.sizes.len());
@@ -750,6 +741,15 @@ impl Scan<'_, '_, '_, '_> {
     }
 
     /// One arithmetically coded bitmap (6.2.5): what matters is where it leaves the decoder.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a side past [`SIDE`],
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the bytes or work,
+    /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+    /// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) by the progress callback or
+    /// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, as
+    /// [`Meter::hold`] and [`codec::filled`].
     fn symbol(&mut self, size: Size) -> Result<(), PdfError> {
         let Size { height, width } = size;
         if width > SIDE || height > SIDE {
@@ -780,6 +780,29 @@ impl Scan<'_, '_, '_, '_> {
     }
 }
 
+/// A bitmap's size.
+#[derive(Clone, Copy)]
+struct Size {
+    /// Rows.
+    height: u32,
+    /// Columns.
+    width: u32,
+}
+
+/// The standard tables a dictionary chooses from.
+pub(super) struct Standard {
+    /// B.1.
+    b1: Table,
+    /// B.2.
+    b2: Table,
+    /// B.3.
+    b3: Table,
+    /// B.4.
+    b4: Table,
+    /// B.5.
+    b5: Table,
+}
+
 impl Standard {
     /// The tables; none only if they were mistyped.
     pub(super) fn new() -> Option<Self> {
@@ -791,6 +814,22 @@ impl Standard {
             b5: Table::build(B5)?,
         })
     }
+}
+
+/// What a dictionary exports.
+pub(super) struct Symbols {
+    /// The contexts it retains.
+    contexts: Option<Retained>,
+    /// The most words that drawing one of them touches.
+    draw: u64,
+    /// Their sizes.
+    sizes: Vec<Size>,
+}
+
+/// A code table (Annex B).
+pub(super) struct Table {
+    /// Its tree, the root first.
+    nodes: Vec<Node>,
 }
 
 impl Table {
@@ -823,6 +862,14 @@ impl Table {
     }
 
     /// The table of a code table segment (B.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a bad table,
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past [`LINES`] lines, the
+    /// bytes or the work, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) by the progress
+    /// callback or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document
+    /// changed, as [`Meter::spend`] and [`Meter::keep`].
     pub(super) fn custom(meter: &mut Meter<'_, '_>, data: &[u8]) -> Result<Self, PdfError> {
         let mut bits = Bits { at: 0, data };
         let lines = lines(&mut bits).ok_or_else(|| meter.malformed())?;
@@ -866,6 +913,25 @@ impl Table {
     }
 }
 
+/// A value decoded.
+#[derive(Clone, Copy)]
+enum Value {
+    /// A number.
+    Number(i32),
+    /// OOB.
+    OutOfBand,
+}
+
+/// Where a dictionary's values come from.
+struct Values<'data> {
+    /// Of the MQ decoder.
+    arithmetic: Arithmetic<'data>,
+    /// Of Huffman codes.
+    bits: Bits<'data>,
+    /// SDHUFF.
+    huffman: bool,
+}
+
 impl<'data> Values<'data> {
     /// The values of `data`.
     fn new(data: &'data [u8], huffman: bool) -> Self {
@@ -888,6 +954,16 @@ impl<'data> Values<'data> {
 
 /// Scans the dictionary in `data`; `inputs` and `tables` are in the order of its references
 /// (7.4.2.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for aggregate coding,
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a bad header, tables or contexts,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the bytes or work,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) by the progress callback or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, as
+/// [`Scan::classes`] and [`Scan::exported`].
 pub(super) fn dictionary(
     meter: &mut Meter<'_, '_>,
     standard: &Standard,
@@ -1141,6 +1217,15 @@ fn stepped(value: u32, delta: Option<Value>) -> Option<u32> {
 }
 
 /// Meters a text region (7.4.3) that draws the symbols of `inputs`.
+///
+/// # Errors
+///
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for refinement,
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a bad header or too many instances or
+/// symbols, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the bytes or work,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) by the progress callback or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, as
+/// [`Meter::hold`] and [`Meter::spend`].
 pub(super) fn text(
     meter: &mut Meter<'_, '_>,
     data: &[u8],

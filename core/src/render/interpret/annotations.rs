@@ -26,6 +26,10 @@ const PRINT: i64 = 4;
 
 /// Draws the annotations of the page `dictionary` that the usage shows, each from the state as
 /// it is.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) under strict for a damaged annotation, else those of reading and drawing them: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 pub(crate) fn draw(run: &mut Run<'_, '_>, dictionary: &Resolved) -> Result<(), PdfError> {
     let job = run.job;
     let message = "Annots is not an array";
@@ -55,6 +59,10 @@ pub(crate) fn draw(run: &mut Run<'_, '_>, dictionary: &Resolved) -> Result<(), P
 }
 
 /// Draws `annotation`.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged annotation or appearance, else those of reading and drawing it: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn one(run: &mut Run<'_, '_>, annotation: &Object) -> Result<(), PdfError> {
     let job = run.job;
     if matches!(annotation, Object::Null) {
@@ -121,6 +129,10 @@ pub(crate) fn placement(from: [Fixed; 4], onto: [Fixed; 4]) -> Option<Matrix> {
 }
 
 /// The normal appearance, by `AS` where there are several; none to draw is none.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for an appearance that is no stream, else as [`data::entry`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn selected(run: &Run<'_, '_>, annotation: &Object) -> Result<Option<Resolved>, PdfError> {
     let job = run.job;
     let appearances = data::entry(job, annotation, b"AP")?;

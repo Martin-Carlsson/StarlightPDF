@@ -7,6 +7,7 @@
 
 use alloc::sync::Arc;
 
+use crate::names::names;
 use crate::{ErrorCode, PdfError};
 
 /// Options for [`Document::add_article`](crate::document::Document::add_article).

@@ -1,6 +1,7 @@
 #!/bin/sh
 # Fails naming each workflow, job or step without a name of its own, each action not pinned to a commit SHA,
-# and each job without permissions of its own or the workflow's. Usage: workflows.sh FILE...
+# each job without permissions of its own or the workflow's, and each secret but GITHUB_TOKEN read outside a job
+# with an environment, where the owner scopes it. Usage: workflows.sh FILE...
 # Reads the repository's fixed indentation: jobs at 2 spaces, their keys at 4, steps at 6.
 set -eu
 
@@ -27,6 +28,7 @@ for f; do
       end_steps()
       if (job != "" && !jobnamed) fail("job " job ": give it a name other than its id")
       if (job != "" && !jobperm) unperm = unperm " " job
+      if (secret && !jobenv) fail("job " job ": give it an environment, as it reads a secret at line " secret)
       job = ""
     }
     function end_jobs() {
@@ -49,7 +51,7 @@ for f; do
       job = $0
       sub(/^ */, "", job)
       sub(/:.*/, "", job)
-      jobnamed = jobperm = 0
+      jobnamed = jobperm = jobenv = secret = 0
       njobs++
     }
     n == 4 && job != "" {
@@ -58,6 +60,21 @@ for f; do
       if (/^    steps: /) fail("job " job ": put its steps on their own lines")
       if ($0 ~ /^    name:/) { v = value(); jobnamed = v != "" && v != job }
       if (/^    permissions:/) jobperm = 1
+      if (/^    environment:/) jobenv = 1
+    }
+    {
+      v = $0
+      gsub(/secrets\.GITHUB_TOKEN/, "", v)
+      # Any use in an expression, toJSON(secrets) too, or a reusable workflow inheriting them.
+      e = ""
+      while (match(v, /\$\{\{[^}]*\}\}/)) {
+        e = e " " substr(v, RSTART, RLENGTH)
+        v = substr(v, RSTART + RLENGTH)
+      }
+      if (e ~ /(^|[^A-Za-z0-9_.-])secrets([^A-Za-z0-9_-]|$)/ || $0 ~ /^    secrets:/) {
+        if (job == "") fail("line " NR ": read the secret in a job with an environment")
+        else if (!secret) secret = NR
+      }
     }
     /^ *(- )?uses:/ {
       v = value()

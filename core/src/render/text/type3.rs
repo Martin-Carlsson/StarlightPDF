@@ -45,6 +45,10 @@ impl Procedures {
     }
 
     /// The procedures of the font `owner`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged font or, under strict, a deviation, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter of an object stream, [`ErrorCode::Io`](crate::ErrorCode::Io) when the file cannot be read, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
     pub(super) fn read(job: &Job<'_>, owner: &Object) -> Result<Self, PdfError> {
         let terms =
             data::numbers(job, owner, b"FontMatrix")?.ok_or_else(|| job.objects.malformed())?;
@@ -110,6 +114,10 @@ impl Procedures {
 }
 
 /// `d0` when `colored`, else `d1`, which keeps the colour of the text (9.6.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for operands of the wrong count or type, or under strict outside a glyph procedure; [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
 pub(super) fn metrics(
     run: &mut Run<'_, '_>,
     colored: bool,
@@ -133,6 +141,10 @@ pub(super) fn metrics(
 }
 
 /// Runs the procedure `id` of `procedures`, which `matrix` maps to user space.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or, under strict, procedure, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for what this implementation cannot draw, [`ErrorCode::Io`](crate::ErrorCode::Io) when the file cannot be read, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
 pub(super) fn show(
     run: &mut Run<'_, '_>,
     procedures: &Procedures,

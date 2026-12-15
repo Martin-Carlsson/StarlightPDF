@@ -10,6 +10,8 @@ mod file;
 #[path = "../../core/tests/conformance/inflate.rs"]
 mod inflate;
 mod policy;
+#[path = "../../core/tests/support/syntax.rs"]
+mod syntax;
 
 use alloc::sync::Arc;
 
@@ -25,123 +27,19 @@ use starlightpdf::output::{MemorySinkOptions, Sink};
 use starlightpdf::page::BoundaryOptions;
 use starlightpdf::security::Cipher;
 
-/// What content mode draws, only under the mark.
-const TOKEN: &[u8] = b"SECRET";
-
 /// Most bytes one scan inflates in all, failed inflates included; past it, a stream stops after a symbol or stored block.
 const INFLATED: usize = 1_usize << 22_u32;
 
-/// Opens `bytes`, strictly if `strict`.
-fn open(bytes: Vec<u8>, strict: bool) -> Result<Document, PdfError> {
-    let mut options = OpenOptions::default();
-    options.strict = strict;
-    let mut source = BytesSourceOptions::default();
-    source.bytes = Arc::new(bytes);
-    let mut limits = policy::limits();
-    limits.object_limit = Some(1_u64 << 16_u32);
-    Document::open(
-        &Source::from_bytes(&source)?,
-        Some(&ResourcePolicy::new(&limits)?),
-        &options,
-    )
-}
+/// What content mode draws, only under the mark.
+const TOKEN: &[u8] = b"SECRET";
 
-/// `file` opened, and for one length in five also opened strictly, redacted and saved; the files saved.
-fn redacted(file: &[u8]) -> Vec<Vec<u8>> {
-    let modes = if file.len().is_multiple_of(5) { 2 } else { 1 };
-    [false, true]
-        .into_iter()
-        .take(modes)
-        .filter_map(|strict| {
-            open(file.to_vec(), strict)
-                .and_then(|document| redact(&document))
-                .ok()
-        })
-        .collect()
-}
-
-/// Marks the middle half of the first page, applies every mark and saves decrypted to memory.
-fn redact(document: &Document) -> Result<Vec<u8>, PdfError> {
-    let page = document.page(&PageOptions::default())?;
-    let shown = page.boundary(&BoundaryOptions::default())?;
-    let mut mark = AddAnnotationOptions::default();
-    mark.kind = AnnotationKind::Redact;
-    mark.x = shown.width.mul_add(0.25_f64, 0.0_f64);
-    mark.y = shown.height.mul_add(0.25_f64, 0.0_f64);
-    mark.width = shown.width.mul_add(0.5_f64, 0.0_f64);
-    mark.height = shown.height.mul_add(0.5_f64, 0.0_f64);
-    drop(page.add_annotation(None, &mark)?);
-    document.apply_redactions(None, &ApplyRedactionsOptions::default())?;
-    let mut options = SaveOptions::default();
-    options.break_signatures = true;
-    options.cipher = Some(Cipher::Unencrypted);
-    let sink = Sink::in_memory(&MemorySinkOptions::default())?;
-    drop(document.save(&sink, None, &options)?);
-    sink.take_bytes()
-}
-
-/// A one-page file whose content draws `TOKEN` in an embedded Type 3 font inside the mark, then `content`.
-fn page(content: &[u8]) -> Vec<u8> {
-    file(&[
-        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
-        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
-        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /Font << /F 5 0 R >> >> \
-          /Contents 4 0 R >>"
-            .to_vec(),
-        stream(
-            "",
-            &[
-                b"q BT /F 5 Tf 35 45 Td (".as_slice(),
-                TOKEN,
-                b") Tj ET Q\n",
-                content,
-            ]
-            .concat(),
-        ),
-        b"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] \
-          /FirstChar 65 /LastChar 90 /Widths [1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 \
-          1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000] /Encoding << /Differences [65 /g /g /g \
-          /g /g /g /g /g /g /g /g /g /g /g /g /g /g /g /g /g /g /g /g /g /g /g] >> /CharProcs << /g 6 0 R >> \
-          /Resources << >> >>"
-            .to_vec(),
-        stream("", b"1000 0 0 0 1000 1000 d1 100 100 800 800 re f"),
-    ])
-}
-
-/// The literal (escapes resolved) and hex strings in `bytes` (ISO 32000-2:2020, 7.3.4).
-fn strings(bytes: &[u8]) -> Vec<Vec<u8>> {
-    let mut found = Vec::new();
-    let mut rest = bytes;
-    while let Some((&first, tail)) = rest.split_first() {
-        rest = match first {
-            b'(' => literal(tail, &mut found),
-            b'<' if tail.first() == Some(&b'<') => tail.get(1..).unwrap_or_default(),
-            b'<' => hex(tail, &mut found),
-            _ => tail,
-        };
-    }
-    found
-}
-
-/// Pushes the literal string whose `(` precedes `rest` to `found` and returns what follows it.
-fn literal<'data>(mut rest: &'data [u8], found: &mut Vec<Vec<u8>>) -> &'data [u8] {
-    let mut string = Vec::new();
-    let mut depth = 0_usize;
-    while let Some((&byte, tail)) = rest.split_first() {
-        rest = tail;
-        match byte {
-            b')' if depth == 0 => break,
-            b'\\' => rest = escaped(rest, &mut string),
-            b'(' => depth = depth.saturating_add(1),
-            b')' => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-        if byte != b'\\' {
-            string.push(byte);
-        }
-    }
-    found.push(string);
-    rest
+/// Where `needle` first occurs in `bytes` at or after `from`.
+fn find(bytes: &[u8], needle: &[u8], from: usize) -> Option<usize> {
+    bytes
+        .get(from..)?
+        .windows(needle.len())
+        .position(|window| window == needle)
+        .map(|at| at.saturating_add(from))
 }
 
 /// Pushes the hex string whose `<` precedes `rest` to `found` and returns what follows it.
@@ -165,55 +63,6 @@ fn hex<'data>(mut rest: &'data [u8], found: &mut Vec<Vec<u8>>) -> &'data [u8] {
             .collect(),
     );
     rest
-}
-
-/// Pushes to `string` what the escape at the start of `rest` stands for and returns what follows it.
-fn escaped<'data>(rest: &'data [u8], string: &mut Vec<u8>) -> &'data [u8] {
-    let Some((&byte, after)) = rest.split_first() else {
-        return rest;
-    };
-    let octal = rest
-        .iter()
-        .take(3)
-        .take_while(|digit| matches!(digit, b'0'..=b'7'))
-        .count();
-    if octal > 0 {
-        let (digits, tail) = rest.split_at(octal);
-        string.push(
-            digits
-                .iter()
-                .fold(0_u8, |sum, &digit| sum.wrapping_shl(3) | (digit & 7)),
-        );
-        return tail;
-    }
-    match byte {
-        b'n' => string.push(b'\n'),
-        b'r' => string.push(b'\r'),
-        b't' => string.push(b'\t'),
-        b'b' => string.push(8),
-        b'f' => string.push(12),
-        b'\r' => return after.strip_prefix(b"\n").unwrap_or(after),
-        b'\n' => {}
-        other => string.push(other),
-    }
-    after
-}
-
-/// Where `needle` first occurs in `bytes` at or after `from`.
-fn find(bytes: &[u8], needle: &[u8], from: usize) -> Option<usize> {
-    bytes
-        .get(from..)?
-        .windows(needle.len())
-        .position(|window| window == needle)
-        .map(|at| at.saturating_add(from))
-}
-
-/// Whether `syntax` or a string in it holds `TOKEN`.
-fn shows(syntax: &[u8]) -> bool {
-    find(syntax, TOKEN, 0).is_some()
-        || strings(syntax)
-            .iter()
-            .any(|string| find(string, TOKEN, 0).is_some())
 }
 
 /// Whether `bytes` hold `TOKEN` raw, in a stream that inflates, in a string in such a stream or in a string outside
@@ -260,6 +109,118 @@ fn holds(bytes: &[u8]) -> bool {
 /// The value of the hex digit `byte`.
 fn nibble(byte: u8) -> Option<u8> {
     u8::try_from(char::from(byte).to_digit(16)?).ok()
+}
+
+/// Opens `bytes`, strictly if `strict`.
+///
+/// # Errors
+///
+/// [`ErrorCode::InvalidHeader`](starlightpdf::ErrorCode::InvalidHeader), [`ErrorCode::InvalidPassword`](starlightpdf::ErrorCode::InvalidPassword), [`ErrorCode::Io`](starlightpdf::ErrorCode::Io), [`ErrorCode::LimitExceeded`](starlightpdf::ErrorCode::LimitExceeded), [`ErrorCode::Malformed`](starlightpdf::ErrorCode::Malformed), [`ErrorCode::NotSeekable`](starlightpdf::ErrorCode::NotSeekable), [`ErrorCode::Unsupported`](starlightpdf::ErrorCode::Unsupported).
+fn open(bytes: Vec<u8>, strict: bool) -> Result<Document, PdfError> {
+    let mut options = OpenOptions::default();
+    options.strict = strict;
+    let mut source = BytesSourceOptions::default();
+    source.bytes = Arc::new(bytes);
+    let mut limits = policy::limits();
+    limits.object_limit = Some(1_u64 << 16_u32);
+    Document::open(
+        &Source::from_bytes(&source)?,
+        Some(&ResourcePolicy::new(&limits)?),
+        &options,
+    )
+}
+
+/// A one-page file whose content draws `TOKEN` in an embedded Type 3 font inside the mark, then `content`.
+fn page(content: &[u8]) -> Vec<u8> {
+    file(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /Font << /F 5 0 R >> >> \
+          /Contents 4 0 R >>"
+            .to_vec(),
+        stream(
+            "",
+            &[
+                b"q BT /F 5 Tf 35 45 Td (".as_slice(),
+                TOKEN,
+                b") Tj ET Q\n",
+                content,
+            ]
+            .concat(),
+        ),
+        b"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] \
+          /FirstChar 65 /LastChar 90 /Widths [1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 \
+          1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000] /Encoding << /Differences [65 /g /g /g \
+          /g /g /g /g /g /g /g /g /g /g /g /g /g /g /g /g /g /g /g /g /g /g /g] >> /CharProcs << /g 6 0 R >> \
+          /Resources << >> >>"
+            .to_vec(),
+        stream("", b"1000 0 0 0 1000 1000 d1 100 100 800 800 re f"),
+    ])
+}
+
+/// Marks the middle half of the first page, applies every mark and saves decrypted to memory.
+///
+/// # Errors
+///
+/// [`ErrorCode::BudgetExceeded`](starlightpdf::ErrorCode::BudgetExceeded), [`ErrorCode::CapabilityMissing`](starlightpdf::ErrorCode::CapabilityMissing), [`ErrorCode::DocumentClosed`](starlightpdf::ErrorCode::DocumentClosed), [`ErrorCode::IncrementalRefused`](starlightpdf::ErrorCode::IncrementalRefused), [`ErrorCode::InvalidArgument`](starlightpdf::ErrorCode::InvalidArgument), [`ErrorCode::Io`](starlightpdf::ErrorCode::Io), [`ErrorCode::LimitExceeded`](starlightpdf::ErrorCode::LimitExceeded), [`ErrorCode::LossRefused`](starlightpdf::ErrorCode::LossRefused), [`ErrorCode::Malformed`](starlightpdf::ErrorCode::Malformed), [`ErrorCode::NotImplemented`](starlightpdf::ErrorCode::NotImplemented), [`ErrorCode::NotSeekable`](starlightpdf::ErrorCode::NotSeekable), [`ErrorCode::StaleHandle`](starlightpdf::ErrorCode::StaleHandle), [`ErrorCode::Unsupported`](starlightpdf::ErrorCode::Unsupported).
+fn redact(document: &Document) -> Result<Vec<u8>, PdfError> {
+    let page = document.page(&PageOptions::default())?;
+    let shown = page.boundary(&BoundaryOptions::default())?;
+    let mut mark = AddAnnotationOptions::default();
+    mark.kind = AnnotationKind::Redact;
+    mark.x = shown.width.mul_add(0.25_f64, 0.0_f64);
+    mark.y = shown.height.mul_add(0.25_f64, 0.0_f64);
+    mark.width = shown.width.mul_add(0.5_f64, 0.0_f64);
+    mark.height = shown.height.mul_add(0.5_f64, 0.0_f64);
+    drop(page.add_annotation(None, &mark)?);
+    document.apply_redactions(None, &ApplyRedactionsOptions::default())?;
+    let mut options = SaveOptions::default();
+    options.break_signatures = true;
+    options.cipher = Some(Cipher::Unencrypted);
+    let sink = Sink::in_memory(&MemorySinkOptions::default())?;
+    drop(document.save(&sink, None, &options)?);
+    sink.take_bytes()
+}
+
+/// `file` opened, and for one length in five also opened strictly, redacted and saved; the files saved.
+fn redacted(file: &[u8]) -> Vec<Vec<u8>> {
+    let modes = if file.len().is_multiple_of(5) { 2 } else { 1 };
+    [false, true]
+        .into_iter()
+        .take(modes)
+        .filter_map(|strict| {
+            open(file.to_vec(), strict)
+                .and_then(|document| redact(&document))
+                .ok()
+        })
+        .collect()
+}
+
+/// Whether `syntax` or a string in it holds `TOKEN`.
+fn shows(syntax: &[u8]) -> bool {
+    find(syntax, TOKEN, 0).is_some()
+        || strings(syntax)
+            .iter()
+            .any(|string| find(string, TOKEN, 0).is_some())
+}
+
+/// The literal (escapes resolved) and hex strings in `bytes` (ISO 32000-2:2020, 7.3.4).
+fn strings(bytes: &[u8]) -> Vec<Vec<u8>> {
+    let mut found = Vec::new();
+    let mut rest = bytes;
+    while let Some((&first, tail)) = rest.split_first() {
+        rest = match first {
+            b'(' => {
+                let (string, after) = syntax::literal(tail);
+                found.push(string);
+                after
+            }
+            b'<' if tail.first() == Some(&b'<') => tail.get(1..).unwrap_or_default(),
+            b'<' => hex(tail, &mut found),
+            _ => tail,
+        };
+    }
+    found
 }
 
 /// `bytes` with each `#` and two hex digits, a name's escape, as the byte they stand for (ISO 32000-2:2020, 7.3.5).

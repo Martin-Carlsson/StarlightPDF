@@ -28,6 +28,7 @@ use crate::limits::ResourcePolicy;
 use crate::metadata::{
     InfoDictionary, SetInfoDictionaryOptions, SetXmpOptions, iso_date, pdf_date, text, text_string,
 };
+use crate::names::names;
 use crate::navigation::{
     AddArticleOptions, AddBookmarkOptions, Articles, Bookmark, Bookmarks, DeleteLabelRangeOptions,
     Destinations, LabelRanges, Scripts, SetDestinationOptions, SetLabelRangeOptions,
@@ -52,16 +53,11 @@ use crate::signatures::{
 };
 use crate::store::{Objects, Store};
 use crate::stream;
-use crate::syntax::Value;
 use crate::writer::{self, Rewrite};
 use crate::{ErrorCode, PdfError, Version};
 
 /// A4, 210 × 297 mm, in points to 4 decimals (ISO 216; ISO 32000-2:2020, 8.3.2.3).
 const A4: [f64; 2] = [595.2756, 841.8898];
-
-/// A part of fewer than one in this many of the source's pages is saved with a table of only the
-/// objects it reaches.
-const SPARSE: u64 = 8;
 
 /// The information dictionary's keys, as [`InfoDictionary`]'s fields are ordered, and whether
 /// each holds a date (ISO 32000-2:2020, 14.3.3).
@@ -75,6 +71,10 @@ const INFO_KEYS: [(&[u8], bool); 8] = [
     (b"Subject", false),
     (b"Title", false),
 ];
+
+/// A part of fewer than one in this many of the source's pages is saved with a table of only the
+/// objects it reaches.
+const SPARSE: u64 = 8;
 
 /// Options for [`Document::close`].
 #[derive(Clone, Copy, Debug, Default)]
@@ -126,206 +126,6 @@ pub struct Document {
     sparse: bool,
     /// The shared state.
     store: Arc<Store>,
-}
-
-/// Documents, one at a time.
-#[derive(Clone, Debug)]
-pub struct Documents {
-    /// The split giving them.
-    parts: Arc<Mutex<Parts>>,
-}
-
-/// The format [`Document::convert_from`] reads.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum InputFormat {
-    /// HTML and CSS.
-    #[default]
-    Html,
-    /// One page per image; formats as [`ImageFormat`](crate::images::ImageFormat).
-    Image,
-    /// Markdown.
-    Markdown,
-    /// Word, Excel and `PowerPoint` files.
-    Office,
-    /// HTML with placeholders filled from `data`.
-    Template,
-}
-
-names!(InputFormat {
-    Html,
-    Image,
-    Markdown,
-    Office,
-    Template
-});
-
-/// Options for [`Document::open`]; `Debug` leaves out the password and private key.
-#[derive(Clone, Default)]
-#[non_exhaustive]
-pub struct OpenOptions {
-    /// The user or owner password.
-    pub password: String,
-    /// For certificate-encrypted files, the recipient's private key (PKCS #8, DER).
-    pub private_key: Vec<u8>,
-    /// Fail at the first deviation instead of tolerating it.
-    pub strict: bool,
-}
-
-impl Debug for OpenOptions {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.debug_struct("OpenOptions")
-            .field("strict", &self.strict)
-            .finish_non_exhaustive()
-    }
-}
-
-/// A whole-file optimization applied when saving.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum Optimization {
-    /// Store each stream with no filters, or only ASCII, LZW or run-length ones, with
-    /// `FlateDecode` where smaller, but metadata, in PDF 1.2 and later (ISO 32000-2:2020, 7.4.4,
-    /// 14.3.2).
-    CompressStreams,
-    /// Store identical streams and identical fonts, font descriptors, encodings, graphics states,
-    /// functions, shadings and colour spaces once.
-    Deduplicate,
-    /// Fast web view.
-    Linearize,
-    /// Pack objects that are not streams into object streams behind a cross-reference stream
-    /// where smaller, in PDF 1.5 and later (ISO 32000-2:2020, 7.5.7, 7.5.8).
-    ObjectStreams,
-    /// Empty the glyphs no content shows from embedded TrueType and CFF programs, each glyph
-    /// keeping its number, and name their fonts as subsets; the fonts of form fields stay whole
-    /// (ISO 32000-2:2020, 9.9, 9.9.2, 12.7.4.3).
-    SubsetFonts,
-}
-
-names!(Optimization {
-    CompressStreams,
-    Deduplicate,
-    Linearize,
-    ObjectStreams,
-    SubsetFonts
-});
-
-/// Options for [`Document::page`].
-#[derive(Clone, Copy, Debug, Default)]
-#[non_exhaustive]
-pub struct PageOptions {
-    /// The page index.
-    pub index: u32,
-}
-
-/// A split's state: its document, pages, where parts start and the next part.
-#[derive(Debug)]
-struct Parts {
-    /// Leave out what a part cannot keep.
-    allow_loss: bool,
-    /// Pages per part; 0 for parts at `starts`.
-    count: u32,
-    /// The next part's index.
-    next: u32,
-    /// The document's pages.
-    pages: Arc<Pages>,
-    /// The document split, as when split.
-    reading: Reading,
-    /// The document split.
-    source: Document,
-    /// The first pages of the parts, when not `count` pages each.
-    starts: Vec<u32>,
-}
-
-/// Options for [`Document::revert`].
-#[derive(Clone, Copy, Debug, Default)]
-#[non_exhaustive]
-pub struct RevertOptions;
-
-/// How [`Document::save`] writes.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum SaveMode {
-    /// Append only the changes to the opened file, unchanged since open; no atomic guarantee.
-    InPlace,
-    /// The source's bytes, then the changes appended.
-    Incremental,
-    /// A streamed full rewrite of the reachable objects.
-    #[default]
-    Rewrite,
-}
-
-names!(SaveMode {
-    InPlace,
-    Incremental,
-    Rewrite
-});
-
-/// Options for [`Document::save`]; whole-file work happens here. `Debug` leaves out the passwords.
-#[derive(Clone, Default)]
-#[non_exhaustive]
-pub struct SaveOptions {
-    /// Let `standards` or `version` drop what they forbid.
-    pub allow_loss: bool,
-    /// Allow a rewrite to invalidate signatures.
-    pub break_signatures: bool,
-    /// The encryption; `None`: keep the current protection; [`Cipher::Unencrypted`] removes it.
-    pub cipher: Option<Cipher>,
-    /// Convert to this space every colour the pages draw and those of annotation, outline and form
-    /// dictionaries; resources no page draws stay as they are (ISO 32000-2:2020, 10.4.2.2).
-    pub color_space: Option<ColorSpace>,
-    /// Code 8-bit grey and colour images as JPEG at this quality, 1 to 100; an image that would
-    /// not shrink keeps its bytes (ISO 32000-2:2020, 7.4.8).
-    pub image_quality: Option<u8>,
-    /// Downsample each image drawn above this many pixels per inch at its largest use, its masks
-    /// with it; an image that would not shrink keeps its bytes (ISO 32000-2:2020, 8.9.5).
-    pub image_resolution: Option<u32>,
-    /// How to write.
-    pub mode: SaveMode,
-    /// Whole-file optimizations to apply.
-    pub optimizations: Vec<Optimization>,
-    /// The owner password.
-    pub owner_password: String,
-    /// [Certificates](crate::signatures#certificates) to encrypt for, instead of passwords.
-    pub recipients: Vec<u8>,
-    /// What the user password denies.
-    pub restrictions: Vec<Permission>,
-    /// Make the file conform: PDF/A, PDF/UA, PDF/X, PDF/E, PDF/VT, Factur-X; PDF/UA and PDF/A level a need
-    /// [`Document::tag`] first.
-    pub standards: Vec<Standard>,
-    /// The user password.
-    pub user_password: String,
-    /// Write this PDF version.
-    pub version: Option<Version>,
-}
-
-impl Debug for SaveOptions {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SaveOptions")
-            .field("allow_loss", &self.allow_loss)
-            .field("break_signatures", &self.break_signatures)
-            .field("cipher", &self.cipher)
-            .field("color_space", &self.color_space)
-            .field("image_quality", &self.image_quality)
-            .field("image_resolution", &self.image_resolution)
-            .field("mode", &self.mode)
-            .field("optimizations", &self.optimizations)
-            .field("recipients", &self.recipients)
-            .field("restrictions", &self.restrictions)
-            .field("standards", &self.standards)
-            .field("version", &self.version)
-            .finish_non_exhaustive()
-    }
-}
-
-/// What a save did.
-#[derive(Clone, Debug, Eq, PartialEq)]
-#[non_exhaustive]
-pub struct SaveReport {
-    /// Fields of signatures the save invalidated.
-    pub broken_signatures: Vec<String>,
-    /// Bytes written.
-    pub length: u64,
 }
 
 impl Document {
@@ -554,7 +354,7 @@ impl Document {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     pub fn catalog(&self) -> Result<ObjectId, PdfError> {
         /// The operation.
         const CATALOG: &str = "Document::catalog";
@@ -755,7 +555,7 @@ impl Document {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`].
+    /// [`ErrorCode::DocumentClosed`].
     pub fn encryption(&self) -> Result<Encryption, PdfError> {
         self.overlay.ensure_open("Document::encryption")?;
         Ok(self.store.encryption())
@@ -889,6 +689,10 @@ impl Document {
 
     /// The trailer, the information dictionary's id when indirect, and the dictionary, empty
     /// when there is none (ISO 32000-2:2020, 14.3.3).
+    ///
+    /// # Errors
+    ///
+    /// Reading, [`ErrorCode::Malformed`] for a damaged trailer or object, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::StaleHandle`] for a part of a document since changed.
     fn info(
         &self,
         objects: Objects<'_>,
@@ -936,7 +740,7 @@ impl Document {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     pub fn info_dictionary(&self) -> Result<InfoDictionary, PdfError> {
         /// The operation.
         const INFO: &str = "Document::info_dictionary";
@@ -978,7 +782,7 @@ impl Document {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     pub fn insert_blank_page(&self, options: &InsertBlankPageOptions) -> Result<Page, PdfError> {
         /// The operation.
         const INSERT: &str = "Document::insert_blank_page";
@@ -998,12 +802,32 @@ impl Document {
             return Err(objects.malformed());
         };
         let node = overlay.resolve(objects, top)?;
-        let pages = page::count(objects, overlay, &node)?;
-        let index = options.index.map_or(pages, u64::from);
-        if index > pages {
-            return Err(invalid());
-        }
-        let (mut path, position) = place(objects, overlay, (top, node), index)?;
+        let rebuilt = objects.rebuilt();
+        // The pages, where a walk found every Count right, which this insert keeps so (7.7.3.2).
+        let right = || {
+            overlay
+                .counted(rebuilt)
+                .filter(|_| overlay.wrong(rebuilt).is_none())
+        };
+        let counted = right();
+        let (mut path, position) = if let Some(at) = options.index {
+            place(objects, overlay, (top, node), (u64::from(at), counted))?.ok_or_else(invalid)?
+        } else {
+            last(objects, overlay, vec![(top, node)])?
+        };
+        // Counted before the changes, which would count them again. Appending reads no page: a
+        // Count is taken where a whole number, as where a walk found every Count right (7.7.3.2).
+        let totals = if options.index.is_some() && counted.is_none() {
+            let ids: Vec<ObjectId> = path.iter().map(|entry| entry.0).collect();
+            page::tree::path_pages(objects, overlay, &ids)?
+        } else {
+            let mut found = Vec::new();
+            for &(id, _) in &path {
+                found.push(page::tree::under(objects, overlay, id)?);
+            }
+            found
+        };
+        let pages = right();
         let parent = path.last().ok_or_else(|| objects.malformed())?.0;
         let media = Object::Array(vec![
             Object::Integer(0),
@@ -1039,13 +863,16 @@ impl Document {
             kids.insert(position.min(kids.len()), Object::Reference(page));
             last.1.set(b"Kids", Some(Object::Array(kids)));
         }
-        for (id, mut changed) in path {
-            let total = page::count(objects, overlay, &changed)?
+        for ((id, mut changed), pages_under) in path.into_iter().zip(totals) {
+            let total = pages_under
                 .checked_add(1)
                 .and_then(|total| i64::try_from(total).ok())
                 .ok_or_else(|| objects.malformed())?;
             changed.set(b"Count", Some(Object::Integer(total)));
             overlay.set(id, changed);
+        }
+        if let Some(found) = pages {
+            overlay.keep_count((overlay.changes(), rebuilt), found.saturating_add(1));
         }
         Ok(Page::new(page, &self.store, &self.overlay))
     }
@@ -1172,7 +999,7 @@ impl Document {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::InvalidHeader`], [`ErrorCode::InvalidPassword`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::NotSeekable`], [`ErrorCode::Unsupported`].
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::InvalidHeader`], [`ErrorCode::InvalidPassword`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::NotSeekable`], [`ErrorCode::Unsupported`].
     pub fn open(
         source: &Source,
         policy: Option<&ResourcePolicy>,
@@ -1216,43 +1043,19 @@ impl Document {
         page::find(&self.store, &self.overlay, options.index)
     }
 
-    /// The number of pages: the root page tree node's `Count` (ISO 32000-2:2020, 7.7.3.2).
+    /// The number of pages: those the page tree's `Kids` reach; a node's `Count` other than its
+    /// pages is a warning, unless strict (ISO 32000-2:2020, 7.7.3.2).
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     pub fn page_count(&self) -> Result<u32, PdfError> {
         /// The operation.
         const COUNT: &str = "Document::page_count";
         self.overlay.ensure_open(COUNT)?;
         let objects = self.store.objects(COUNT);
-        let overlay = &*self.overlay;
-        let count = if overlay.is_changed() {
-            let pages = overlay.entry(objects, &overlay.catalog(objects)?.1, b"Pages")?;
-            match overlay.entry(objects, &pages, b"Count")? {
-                Object::Integer(found) => Some(found),
-                Object::Array(_)
-                | Object::Boolean(_)
-                | Object::Dictionary(_)
-                | Object::Name(_)
-                | Object::Null
-                | Object::Real(_)
-                | Object::Reference(_)
-                | Object::Stream(..)
-                | Object::String(_) => None,
-            }
-        } else {
-            // Read in place: a catalog or root node can be too large to hold.
-            let catalog = objects.dictionary(objects.get(objects.trailer()?, b"Root")?)?;
-            let pages = objects.dictionary(objects.get(catalog, b"Pages")?)?;
-            match objects.get(pages, b"Count")? {
-                Some(Value::Reference(id)) => objects.resolve(id)?.integer(),
-                found => found.as_ref().and_then(Value::integer),
-            }
-        };
-        count
-            .and_then(|value| u32::try_from(value).ok())
-            .ok_or_else(|| objects.malformed())
+        u32::try_from(page::tree::pages(objects, &self.overlay)?)
+            .map_err(|_error| objects.malformed())
     }
 
     /// Saves incrementally with room for a signature, for the caller to sign.
@@ -1381,7 +1184,7 @@ impl Document {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`], [`ErrorCode::CapabilityMissing`], [`ErrorCode::DocumentClosed`], [`ErrorCode::IncrementalRefused`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::LossRefused`], [`ErrorCode::Malformed`], [`ErrorCode::NotSeekable`], [`ErrorCode::SignaturesWouldBreak`], [`ErrorCode::StaleHandle`].
+    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`], [`ErrorCode::CapabilityMissing`], [`ErrorCode::DocumentClosed`], [`ErrorCode::IncrementalRefused`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::SignaturesWouldBreak`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     pub fn save(
         &self,
         sink: &Sink,
@@ -1550,7 +1353,7 @@ impl Document {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     pub fn set_info_dictionary(&self, options: &SetInfoDictionaryOptions) -> Result<(), PdfError> {
         /// The operation.
         const SET: &str = "Document::set_info_dictionary";
@@ -1786,7 +1589,7 @@ impl Document {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::LossRefused`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::LossRefused`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     pub fn split(&self, options: &SplitOptions) -> Result<Documents, PdfError> {
         /// The operation.
         const SPLIT: &str = "Document::split";
@@ -1800,10 +1603,7 @@ impl Document {
                 return Err(PdfError::new(ErrorCode::NotImplemented, SPLIT));
             }
         };
-        let total = self.page_count()?;
-        if count == 0
-            && (!starts.is_sorted_by(|before, after| before < after)
-                || starts.last().is_none_or(|&last| last >= total))
+        if count == 0 && (starts.is_empty() || !starts.is_sorted_by(|before, after| before < after))
         {
             return Err(invalid());
         }
@@ -1816,10 +1616,11 @@ impl Document {
                 objects.security().is_some() && !self.part,
             )?;
         }
+        // Counted as read, as counting first would walk the page tree twice (7.7.3.2).
         let pages = Pages::read(objects, &self.overlay)?;
         reading.fresh(SPLIT)?;
-        if pages.count() != total {
-            return Err(objects.malformed());
+        if starts.last().is_some_and(|&last| last >= pages.count()) {
+            return Err(invalid());
         }
         Ok(Documents {
             parts: Arc::new(Mutex::new(Parts {
@@ -1939,7 +1740,7 @@ impl Document {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     pub fn version(&self) -> Result<Version, PdfError> {
         /// The operation.
         const VERSION: &str = "Document::version";
@@ -2041,13 +1842,20 @@ impl Document {
     }
 }
 
+/// Documents, one at a time.
+#[derive(Clone, Debug)]
+pub struct Documents {
+    /// The split giving them.
+    parts: Arc<Mutex<Parts>>,
+}
+
 impl Documents {
     /// The next document, or `None` after the last; a part is made only when asked for, and
     /// unsaved, never encrypted.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::LossRefused`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::LossRefused`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     pub fn next(&self) -> Result<Option<Document>, PdfError> {
         // Held until the part is made, so a failed part is not skipped.
         let mut parts = self.parts.lock().unwrap_or_else(PoisonError::into_inner);
@@ -2080,6 +1888,108 @@ impl Documents {
     }
 }
 
+/// The format [`Document::convert_from`] reads.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum InputFormat {
+    /// HTML and CSS.
+    #[default]
+    Html,
+    /// One page per image; formats as [`ImageFormat`](crate::images::ImageFormat).
+    Image,
+    /// Markdown.
+    Markdown,
+    /// Word, Excel and `PowerPoint` files.
+    Office,
+    /// HTML with placeholders filled from `data`.
+    Template,
+}
+
+names!(InputFormat {
+    Html,
+    Image,
+    Markdown,
+    Office,
+    Template
+});
+
+/// Options for [`Document::open`]; `Debug` leaves out the password and private key.
+#[derive(Clone, Default)]
+#[non_exhaustive]
+pub struct OpenOptions {
+    /// The user or owner password.
+    pub password: String,
+    /// For certificate-encrypted files, the recipient's private key (PKCS #8, DER).
+    pub private_key: Vec<u8>,
+    /// Fail at the first deviation instead of tolerating it.
+    pub strict: bool,
+}
+
+impl Debug for OpenOptions {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OpenOptions")
+            .field("strict", &self.strict)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A whole-file optimization applied when saving.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum Optimization {
+    /// Store each stream with no filters, or only ASCII, LZW or run-length ones, with
+    /// `FlateDecode` where smaller, but metadata, in PDF 1.2 and later (ISO 32000-2:2020, 7.4.4,
+    /// 14.3.2).
+    CompressStreams,
+    /// Store identical streams and identical fonts, font descriptors, encodings, graphics states,
+    /// functions, shadings and colour spaces once.
+    Deduplicate,
+    /// Fast web view.
+    Linearize,
+    /// Pack objects that are not streams into object streams behind a cross-reference stream
+    /// where smaller, in PDF 1.5 and later (ISO 32000-2:2020, 7.5.7, 7.5.8).
+    ObjectStreams,
+    /// Empty the glyphs no content shows from embedded TrueType and CFF programs, each glyph
+    /// keeping its number, and name their fonts as subsets; the fonts of form fields stay whole
+    /// (ISO 32000-2:2020, 9.9, 9.9.2, 12.7.4.3).
+    SubsetFonts,
+}
+
+names!(Optimization {
+    CompressStreams,
+    Deduplicate,
+    Linearize,
+    ObjectStreams,
+    SubsetFonts
+});
+
+/// Options for [`Document::page`].
+#[derive(Clone, Copy, Debug, Default)]
+#[non_exhaustive]
+pub struct PageOptions {
+    /// The page index.
+    pub index: u32,
+}
+
+/// A split's state: its document, pages, where parts start and the next part.
+#[derive(Debug)]
+struct Parts {
+    /// Leave out what a part cannot keep.
+    allow_loss: bool,
+    /// Pages per part; 0 for parts at `starts`.
+    count: u32,
+    /// The next part's index.
+    next: u32,
+    /// The document's pages.
+    pages: Arc<Pages>,
+    /// The document split, as when split.
+    reading: Reading,
+    /// The document split.
+    source: Document,
+    /// The first pages of the parts, when not `count` pages each.
+    starts: Vec<u32>,
+}
+
 impl Parts {
     /// The pages of the next part, first and one past the last; `None` after the last.
     fn range(&self) -> Option<(u32, u32)> {
@@ -2099,55 +2009,112 @@ impl Parts {
     }
 }
 
-/// The page tree nodes from `top` down to the one a page inserted before the page at `index`, or
-/// after the last, goes into, and its place among that node's kids, found as
-/// [`Document::page`] finds the page (ISO 32000-2:2020, 7.7.3.2).
-fn place(
-    objects: Objects<'_>,
-    overlay: &Overlay,
-    top: (ObjectId, Object),
-    index: u64,
-) -> Result<(Vec<(ObjectId, Object)>, usize), PdfError> {
-    if index == page::count(objects, overlay, &top.1)? {
-        return last(objects, overlay, vec![top]);
-    }
-    let (_, ids, stops) = page::descend(objects, overlay, index)?;
-    if ids.first() != Some(&top.0) {
-        return Err(objects.malformed());
-    }
-    let position = stops.last().ok_or_else(|| objects.malformed())?.index();
-    let mut path = vec![top];
-    for id in ids.into_iter().skip(1) {
-        path.push((id, overlay.resolve(objects, id)?));
-    }
-    Ok((path, position))
+/// Page tree nodes from the top down and a place among the last one's kids.
+type Placed = (Vec<(ObjectId, Object)>, usize);
+
+/// Options for [`Document::revert`].
+#[derive(Clone, Copy, Debug, Default)]
+#[non_exhaustive]
+pub struct RevertOptions;
+
+/// How [`Document::save`] writes.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum SaveMode {
+    /// Append only the changes to the opened file, unchanged since open; no atomic guarantee.
+    InPlace,
+    /// The source's bytes, then the changes appended.
+    Incremental,
+    /// A streamed full rewrite of the reachable objects.
+    #[default]
+    Rewrite,
 }
 
-/// Whether page `id` has a redaction mark among its annotations (ISO 32000-2:2020, 12.5.6.23).
-#[cfg(not(feature = "rendering"))]
-fn marks(objects: Objects<'_>, overlay: &Overlay, id: ObjectId) -> Result<bool, PdfError> {
-    let page = overlay.resolve(objects, id)?;
-    let Object::Array(listed) = overlay.entry(objects, &page, b"Annots")? else {
-        return Ok(false);
-    };
-    for item in listed {
-        let annotation = overlay.direct(objects, item)?;
-        if matches!(overlay.entry(objects, &annotation, b"Subtype")?, Object::Name(kind) if kind == b"Redact")
-        {
-            return Ok(true);
-        }
+names!(SaveMode {
+    InPlace,
+    Incremental,
+    Rewrite
+});
+
+/// Options for [`Document::save`]; whole-file work happens here. `Debug` leaves out the passwords.
+#[derive(Clone, Default)]
+#[non_exhaustive]
+pub struct SaveOptions {
+    /// Let `standards` or `version` drop what they forbid.
+    pub allow_loss: bool,
+    /// Allow a rewrite to invalidate signatures.
+    pub break_signatures: bool,
+    /// The encryption; `None`: keep the current protection; [`Cipher::Unencrypted`] removes it.
+    pub cipher: Option<Cipher>,
+    /// Convert to this space every colour the pages draw and those of annotation, outline and form
+    /// dictionaries; resources no page draws stay as they are (ISO 32000-2:2020, 10.4.2.2).
+    pub color_space: Option<ColorSpace>,
+    /// Code 8-bit grey and colour images as JPEG at this quality, 1 to 100; an image that would
+    /// not shrink keeps its bytes (ISO 32000-2:2020, 7.4.8).
+    pub image_quality: Option<u8>,
+    /// Downsample each image drawn above this many pixels per inch at its largest use, its masks
+    /// with it; an image that would not shrink keeps its bytes (ISO 32000-2:2020, 8.9.5).
+    pub image_resolution: Option<u32>,
+    /// How to write.
+    pub mode: SaveMode,
+    /// Whole-file optimizations to apply.
+    pub optimizations: Vec<Optimization>,
+    /// The owner password.
+    pub owner_password: String,
+    /// [Certificates](crate::signatures#certificates) to encrypt for, instead of passwords.
+    pub recipients: Vec<u8>,
+    /// What the user password denies.
+    pub restrictions: Vec<Permission>,
+    /// Make the file conform: PDF/A, PDF/UA, PDF/X, PDF/E, PDF/VT, Factur-X; PDF/UA and PDF/A level a need
+    /// [`Document::tag`] first.
+    pub standards: Vec<Standard>,
+    /// The user password.
+    pub user_password: String,
+    /// Write this PDF version.
+    pub version: Option<Version>,
+}
+
+impl Debug for SaveOptions {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SaveOptions")
+            .field("allow_loss", &self.allow_loss)
+            .field("break_signatures", &self.break_signatures)
+            .field("cipher", &self.cipher)
+            .field("color_space", &self.color_space)
+            .field("image_quality", &self.image_quality)
+            .field("image_resolution", &self.image_resolution)
+            .field("mode", &self.mode)
+            .field("optimizations", &self.optimizations)
+            .field("recipients", &self.recipients)
+            .field("restrictions", &self.restrictions)
+            .field("standards", &self.standards)
+            .field("version", &self.version)
+            .finish_non_exhaustive()
     }
-    Ok(false)
+}
+
+/// What a save did.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct SaveReport {
+    /// Fields of signatures the save invalidated.
+    pub broken_signatures: Vec<String>,
+    /// Bytes written.
+    pub length: u64,
 }
 
 /// The page tree nodes from the last of `path` down along last kids to the one a page appended
 /// goes into, and its place after that node's kids, reading only last kids (ISO 32000-2:2020,
 /// 7.7.3.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a node without a `Kids` array, a last kid no reference or a node within itself, [`ErrorCode::LimitExceeded`] deeper than the depth limit; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::StaleHandle`] for a part of a document since changed.
 fn last(
     objects: Objects<'_>,
     overlay: &Overlay,
     mut path: Vec<(ObjectId, Object)>,
-) -> Result<(Vec<(ObjectId, Object)>, usize), PdfError> {
+) -> Result<Placed, PdfError> {
     loop {
         if path.len() > usize::try_from(objects.depth_limit()).unwrap_or(usize::MAX) {
             return Err(PdfError::new(ErrorCode::LimitExceeded, objects.operation()));
@@ -2172,4 +2139,66 @@ fn last(
         }
         path.push((id, child));
     }
+}
+
+/// Whether page `id` has a redaction mark among its annotations (ISO 32000-2:2020, 12.5.6.23).
+///
+/// # Errors
+///
+/// Reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::StaleHandle`] for a part of a document since changed.
+#[cfg(not(feature = "rendering"))]
+fn marks(objects: Objects<'_>, overlay: &Overlay, id: ObjectId) -> Result<bool, PdfError> {
+    let page = overlay.resolve(objects, id)?;
+    let Object::Array(listed) = overlay.entry(objects, &page, b"Annots")? else {
+        return Ok(false);
+    };
+    for item in listed {
+        let annotation = overlay.direct(objects, item)?;
+        if matches!(overlay.entry(objects, &annotation, b"Subtype")?, Object::Name(kind) if kind == b"Redact")
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Where a page inserted before the page at `index`, or after the last, goes: the page tree nodes
+/// from `top` down to its parent and its place among that node's kids; none past the last.
+///
+/// Found by each kid's `Count` where a walk found the `counted` pages and every `Count` right,
+/// else by walking `Kids` (ISO 32000-2:2020, 7.7.3.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged page tree, or a `Count` wrong in strict mode, [`ErrorCode::LimitExceeded`] deeper than the depth limit; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::StaleHandle`] for a part of a document since changed.
+fn place(
+    objects: Objects<'_>,
+    overlay: &Overlay,
+    top: (ObjectId, Object),
+    (index, counted): (u64, Option<u64>),
+) -> Result<Option<Placed>, PdfError> {
+    let found = match counted {
+        Some(pages) if index == pages => None,
+        Some(pages) if index > pages => return Ok(None),
+        Some(_) => Some(
+            page::tree::placed(objects, overlay, top.0, index)?
+                .ok_or_else(|| objects.malformed())?,
+        ),
+        None => match page::tree::walked(objects, overlay, index)? {
+            page::tree::Walked::Found(cursor) => Some((cursor.path(), cursor.position())),
+            page::tree::Walked::Past(pages) if pages == index => None,
+            page::tree::Walked::Past(_) => return Ok(None),
+        },
+    };
+    let Some((ids, position)) = found else {
+        return last(objects, overlay, vec![top]).map(Some);
+    };
+    if ids.first() != Some(&top.0) {
+        return Err(objects.malformed());
+    }
+    let mut path = vec![top];
+    for id in ids.into_iter().skip(1) {
+        path.push((id, overlay.resolve(objects, id)?));
+    }
+    Ok(Some((path, position)))
 }

@@ -24,6 +24,10 @@ impl Drop for Scratch {
 
 /// A relative path to a file not there yet names it in the working directory the sink is made
 /// in, not the one it is saved in.
+///
+/// # Errors
+///
+/// If a call fails or the file is not written where the sink was made.
 #[test]
 fn a_relative_path_is_read_when_the_sink_is_made() -> Result<(), Box<dyn Error>> {
     let base =

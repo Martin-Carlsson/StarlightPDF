@@ -17,9 +17,6 @@ const END: [u8; 1] = [14];
 /// names one past them (TN 5176, 19).
 const FONTS: usize = 256;
 
-/// Private DICTs, and where each is by its length and position.
-type Privates<'font> = (Vec<Private<'font>>, BTreeMap<[usize; 2], usize>);
-
 /// A DICT's entry as written.
 struct Entry<'font> {
     /// Its operands.
@@ -31,12 +28,14 @@ struct Entry<'font> {
 /// Draws nothing.
 struct Ignored;
 
-/// A glyph's surroundings, noting the parts an accented character takes.
-struct Parts<'font> {
-    /// The codes of the parts taken.
-    codes: RefCell<Vec<u8>>,
-    /// The glyph's surroundings.
-    view: View<'font>,
+impl Outline for Ignored {
+    fn close(&mut self) {}
+
+    fn curve(&mut self, _points: [[i32; 2]; 3]) {}
+
+    fn line(&mut self, _to: [i32; 2]) {}
+
+    fn start(&mut self, _at: [i32; 2]) {}
 }
 
 /// The parts of a program a rebuild moves.
@@ -69,6 +68,33 @@ struct Outer<'font> {
     private: Option<usize>,
 }
 
+/// A glyph's surroundings, noting the parts an accented character takes.
+struct Parts<'font> {
+    /// The codes of the parts taken.
+    codes: RefCell<Vec<u8>>,
+    /// The glyph's surroundings.
+    view: View<'font>,
+}
+
+impl Source for Parts<'_> {
+    fn component(&self, code: u8) -> Option<&[u8]> {
+        self.codes.borrow_mut().push(code);
+        self.view.component(code)
+    }
+
+    fn routine(&self, global: bool, index: i64) -> Option<&[u8]> {
+        self.view.routine(global, index)
+    }
+}
+
+/// A piece of a program rebuilt.
+enum Piece<'piece> {
+    /// Bytes as they are written.
+    Bytes(&'piece [u8]),
+    /// The new `CharStrings` INDEX.
+    Chars,
+}
+
 /// Where the parts after the Global Subr INDEX go.
 #[derive(Default)]
 struct Places {
@@ -86,14 +112,6 @@ struct Places {
     select: usize,
 }
 
-/// A piece of a program rebuilt.
-enum Piece<'piece> {
-    /// Bytes as they are written.
-    Bytes(&'piece [u8]),
-    /// The new `CharStrings` INDEX.
-    Chars,
-}
-
 /// A Private DICT and its local subroutines.
 struct Private<'font> {
     /// Its entries.
@@ -101,6 +119,9 @@ struct Private<'font> {
     /// Its local subroutines' INDEX.
     routines: Option<&'font [u8]>,
 }
+
+/// Private DICTs, and where each is by its length and position.
+type Privates<'font> = (Vec<Private<'font>>, BTreeMap<[usize; 2], usize>);
 
 /// A program rebuilt, of a length known before it is written.
 pub(crate) struct Rebuilt<'font> {
@@ -116,27 +137,6 @@ pub(crate) struct Rebuilt<'font> {
     length: usize,
     /// The Top DICT INDEX, the `FDArray` INDEX and the Private DICTs, placed.
     parts: Vec<Vec<u8>>,
-}
-
-impl Outline for Ignored {
-    fn close(&mut self) {}
-
-    fn curve(&mut self, _points: [[i32; 2]; 3]) {}
-
-    fn line(&mut self, _to: [i32; 2]) {}
-
-    fn start(&mut self, _at: [i32; 2]) {}
-}
-
-impl Source for Parts<'_> {
-    fn component(&self, code: u8) -> Option<&[u8]> {
-        self.codes.borrow_mut().push(code);
-        self.view.component(code)
-    }
-
-    fn routine(&self, global: bool, index: i64) -> Option<&[u8]> {
-        self.view.routine(global, index)
-    }
 }
 
 impl Rebuilt<'_> {
@@ -196,21 +196,6 @@ impl Rebuilt<'_> {
     }
 }
 
-/// The charstring of `glyph` of the program `data` of `font` rebuilt keeping those `kept`: its own
-/// where kept, else one only ending.
-fn charstring<'font>(
-    font: &Font,
-    data: &'font [u8],
-    kept: &[bool],
-    glyph: usize,
-) -> Option<&'font [u8]> {
-    if *kept.get(glyph)? {
-        font.glyphs.object(data, glyph)
-    } else {
-        Some(END.as_slice())
-    }
-}
-
 /// The bytes the charset of `glyphs` at `at` takes (TN 5176, 13).
 fn charset_length(data: &[u8], at: usize, glyphs: usize) -> Option<usize> {
     let wide = match *data.get(at)? {
@@ -226,6 +211,21 @@ fn charset_length(data: &[u8], at: usize, glyphs: usize) -> Option<usize> {
         covered = covered.checked_add(left)?.checked_add(1)?;
     }
     cursor.checked_sub(at)
+}
+
+/// The charstring of `glyph` of the program `data` of `font` rebuilt keeping those `kept`: its own
+/// where kept, else one only ending.
+fn charstring<'font>(
+    font: &Font,
+    data: &'font [u8],
+    kept: &[bool],
+    glyph: usize,
+) -> Option<&'font [u8]> {
+    if *kept.get(glyph)? {
+        font.glyphs.object(data, glyph)
+    } else {
+        Some(END.as_slice())
+    }
 }
 
 /// The DICT of `entries`, with the operands `moved` gives in place of an entry's own, written
@@ -256,6 +256,30 @@ fn dict(
         }
     }
     Some(out)
+}
+
+/// The Top DICT INDEX, the `FDArray` INDEX and the Private DICTs of `layout` at `places`.
+fn drafted(layout: &Layout<'_>, places: &Places) -> Option<Vec<Vec<u8>>> {
+    let top = dict(&layout.top.entries, &|entry| {
+        moved(layout, places, (&layout.top, true), entry)
+    })?;
+    let mut parts = vec![index(&[top.as_slice()])?];
+    let own = layout
+        .fonts
+        .iter()
+        .map(|outer| {
+            dict(&outer.entries, &|entry| {
+                moved(layout, places, (outer, false), entry)
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    parts.push(index(&own.iter().map(Vec::as_slice).collect::<Vec<_>>())?);
+    for (at, private) in layout.privates.iter().enumerate() {
+        let length = places.privates.get(at).map_or(0, |found| found[0]);
+        let subroutines = |entry: &Entry<'_>| (entry.operator == 19).then(|| vec![length]);
+        parts.push(dict(&private.entries, &subroutines)?);
+    }
+    Some(parts)
 }
 
 /// The bytes the encoding at `at` takes (TN 5176, 12).
@@ -356,6 +380,10 @@ fn indexed<'item>(
 
 /// The glyphs to keep: those of `used`, `.notdef` and the parts of the accented ones (TN 5177,
 /// Appendix C), `spend` taking the steps drawing them takes; none when one is broken.
+///
+/// # Errors
+///
+/// What `spend` fails with: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) once the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 fn kept(
     font: &Font,
     data: &[u8],
@@ -398,33 +426,27 @@ fn kept(
     Ok(Some(kept))
 }
 
-/// The Private DICTs the parser read for `font`, each once, with their local subroutines, and
-/// where each is by its length and position, taken from what is `left` of the DICT limit; none
-/// when one is broken.
-fn privates<'font>(font: &Font, data: &'font [u8], left: &mut usize) -> Option<Privates<'font>> {
-    let (mut found, mut known) = (Vec::new(), BTreeMap::new());
-    for group in &font.groups {
-        let Some(key) = group.private else {
-            continue;
-        };
-        if known.contains_key(&key) {
-            continue;
-        }
-        let _new: Option<usize> = known.insert(key, found.len());
-        let [length, at] = key;
-        let mut own = entries(data.get(at..at.checked_add(length)?)?, left)?;
-        let routines = if let Some(first) = group.subrs {
-            Some(data.get(first..Index::read(data, first).ok()?.1)?)
-        } else {
-            own.retain(|entry| entry.operator != 19);
-            None
-        };
-        found.push(Private {
-            entries: own,
-            routines,
-        });
+/// The offsets of `entry` of `outer`, the Top DICT when `top`, else a font DICT, at
+/// `places`; none for an entry kept as written.
+fn moved(
+    layout: &Layout<'_>,
+    places: &Places,
+    (outer, top): (&Outer<'_>, bool),
+    entry: &Entry<'_>,
+) -> Option<Vec<usize>> {
+    match entry.operator {
+        18 => places
+            .privates
+            .get(outer.private?)
+            .map(|found| found.to_vec()),
+        _ if !top => None,
+        15 if layout.charset.is_some() => Some(vec![places.charset]),
+        16 if layout.coding.is_some() => Some(vec![places.coding]),
+        17 => Some(vec![places.chars]),
+        0x0C24 => Some(vec![places.fonts]),
+        0x0C25 => Some(vec![places.select]),
+        _ => None,
     }
-    Some((found, known))
 }
 
 /// Where the parts after the Global Subr INDEX go, each Private DICT's length and position
@@ -461,56 +483,39 @@ fn placed(layout: &Layout<'_>, drafted: &[Vec<u8>]) -> Option<Places> {
     Some(places)
 }
 
-/// The Top DICT INDEX, the `FDArray` INDEX and the Private DICTs of `layout` at `places`.
-fn drafted(layout: &Layout<'_>, places: &Places) -> Option<Vec<Vec<u8>>> {
-    let top = dict(&layout.top.entries, &|entry| {
-        moved(layout, places, (&layout.top, true), entry)
-    })?;
-    let mut parts = vec![index(&[top.as_slice()])?];
-    let own = layout
-        .fonts
-        .iter()
-        .map(|outer| {
-            dict(&outer.entries, &|entry| {
-                moved(layout, places, (outer, false), entry)
-            })
-        })
-        .collect::<Option<Vec<_>>>()?;
-    parts.push(index(&own.iter().map(Vec::as_slice).collect::<Vec<_>>())?);
-    for (at, private) in layout.privates.iter().enumerate() {
-        let length = places.privates.get(at).map_or(0, |found| found[0]);
-        let subroutines = |entry: &Entry<'_>| (entry.operator == 19).then(|| vec![length]);
-        parts.push(dict(&private.entries, &subroutines)?);
+/// The Private DICTs the parser read for `font`, each once, with their local subroutines, and
+/// where each is by its length and position, taken from what is `left` of the DICT limit; none
+/// when one is broken.
+fn privates<'font>(font: &Font, data: &'font [u8], left: &mut usize) -> Option<Privates<'font>> {
+    let (mut found, mut known) = (Vec::new(), BTreeMap::new());
+    for group in &font.groups {
+        let Some(key) = group.private else {
+            continue;
+        };
+        if known.contains_key(&key) {
+            continue;
+        }
+        let _new: Option<usize> = known.insert(key, found.len());
+        let [length, at] = key;
+        let mut own = entries(data.get(at..at.checked_add(length)?)?, left)?;
+        let routines = if let Some(first) = group.subrs {
+            Some(data.get(first..Index::read(data, first).ok()?.1)?)
+        } else {
+            own.retain(|entry| entry.operator != 19);
+            None
+        };
+        found.push(Private {
+            entries: own,
+            routines,
+        });
     }
-    Some(parts)
-}
-
-/// The offsets of `entry` of `outer`, the Top DICT when `top`, else a font DICT, at
-/// `places`; none for an entry kept as written.
-fn moved(
-    layout: &Layout<'_>,
-    places: &Places,
-    (outer, top): (&Outer<'_>, bool),
-    entry: &Entry<'_>,
-) -> Option<Vec<usize>> {
-    match entry.operator {
-        18 => places
-            .privates
-            .get(outer.private?)
-            .map(|found| found.to_vec()),
-        _ if !top => None,
-        15 if layout.charset.is_some() => Some(vec![places.charset]),
-        16 if layout.coding.is_some() => Some(vec![places.coding]),
-        17 => Some(vec![places.chars]),
-        0x0C24 => Some(vec![places.fonts]),
-        0x0C25 => Some(vec![places.select]),
-        _ => None,
-    }
+    Some((found, known))
 }
 
 /// The parts of the program `data` of `font` a rebuild moves, its charstrings those `kept`
-/// and the others only ending, font DICTs past [`FONTS`] dropped; none when those charstrings
-/// take more than `data` or it is broken.
+/// and the others only ending, font DICTs past [`FONTS`] dropped.
+///
+/// None when those charstrings take more than `data` or it is broken.
 fn read<'font>(font: &Font, data: &'font [u8], kept: &[bool]) -> Option<Layout<'font>> {
     let glyphs = usize::from(font.glyphs.count);
     let (names, after_names) = Index::read(data, usize::from(*data.get(2)?)).ok()?;
@@ -592,8 +597,13 @@ fn read<'font>(font: &Font, data: &'font [u8], kept: &[bool]) -> Option<Layout<'
 }
 
 /// The program of `font` in `bytes` keeping the charstrings of `used`, `.notdef` and the parts
-/// of accented ones, the others only ending, `spend` taking the steps finding the parts takes;
-/// none when that changes none, takes more than the source or it is broken.
+/// of accented ones, the others only ending, `spend` taking the steps finding the parts takes.
+///
+/// None when that changes none, takes more than the source or it is broken.
+///
+/// # Errors
+///
+/// What `spend` fails with: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) once the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 pub(crate) fn rebuilt<'font>(
     font: &'font Font,
     bytes: &'font [u8],

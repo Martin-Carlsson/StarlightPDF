@@ -53,13 +53,13 @@ const USUAL: Effort = Effort {
     work: usize::MAX,
 };
 
+/// The farthest a match reaches back (3.2).
+const WINDOW: usize = 0x8000;
+
 /// How many earlier places each byte lets [`THOROUGH`] seek matches at before it takes
 /// [`USUAL`]'s chain and lazy matching: about twice what [`USUAL`] spends on brief matches.
 #[cfg(feature = "rendering")]
 const WORK: usize = 32;
-
-/// The farthest a match reaches back (3.2).
-const WINDOW: usize = 0x8000;
 
 /// Bits not yet written, the first lowest.
 struct Bits {

@@ -9,11 +9,11 @@ use crate::render::geometry::{Area, Point};
 use crate::render::job::Job;
 use crate::render::plane::{Plane, Spans};
 
-/// The area of a whole pixel in a cell, once per winding.
-const FULL: u32 = 0x2_0000;
-
 /// Work of an edge, beside the rows and columns it touches.
 const EDGE_WORK: u64 = 8;
+
+/// The area of a whole pixel in a cell, once per winding.
+const FULL: u32 = 0x2_0000;
 
 /// The most cells between runs of a row that keep them apart.
 const GAP: usize = 32;
@@ -23,15 +23,6 @@ const RUNS: usize = 16;
 
 /// The fraction bits of a slope.
 const SLOPE: u32 = 48;
-
-/// What is inside a path.
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub(crate) enum Rule {
-    /// An odd winding number.
-    EvenOdd,
-    /// A winding number other than 0.
-    NonZero,
-}
 
 /// The coverage of an area, as it is gathered.
 pub(crate) struct Coverage {
@@ -44,43 +35,6 @@ pub(crate) struct Coverage {
     rows: Vec<Vec<Run>>,
 }
 
-/// Cells of a row that edges touched, from the column of the first: signed area per cell, as
-/// differences along the row, wide enough for any winding the work limit lets a path reach.
-type Run = (usize, Vec<i64>);
-
-/// A mask row as it is made from runs of cells.
-#[derive(Default)]
-struct Scan {
-    /// The columns between runs, filled alike.
-    gaps: usize,
-    /// The next column.
-    place: usize,
-    /// The cells read.
-    scanned: usize,
-    /// Where values stopped being 0, while they are not.
-    since: Option<usize>,
-    /// The signed area so far.
-    sum: i64,
-    /// The share of the column at hand.
-    value: u8,
-}
-
-/// An edge, pointing down, in 24.8.
-struct Edge {
-    /// Where it ends.
-    bottom: i32,
-    /// Its end across.
-    last: i64,
-    /// Its upper end, unrounded.
-    origin: Point,
-    /// Across per down, with [`SLOPE`] fraction bits; none: upright.
-    slope: Option<i128>,
-    /// Its start across.
-    start: i64,
-    /// Where it starts.
-    top: i32,
-}
-
 impl Coverage {
     /// The area.
     pub(crate) const fn area(&self) -> Area {
@@ -88,6 +42,10 @@ impl Coverage {
     }
 
     /// Adds the edge `from` to `to`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     pub(crate) fn edge(&mut self, job: &Job<'_>, from: Point, to: Point) -> Result<(), PdfError> {
         job.spend(EDGE_WORK)?;
         if self.idle(job) {
@@ -156,6 +114,10 @@ impl Coverage {
     }
 
     /// The covered share of each pixel by `rule`, 255 being all.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::mask`]: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if its size overflows or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     pub(crate) fn finish(self, job: &Job<'_>, rule: Rule) -> Result<Plane<u8>, PdfError> {
         self.mask(job, rule, self.area)
     }
@@ -166,6 +128,10 @@ impl Coverage {
     }
 
     /// The covered share by `rule` of each pixel of `area` that is in this one's.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if its size overflows or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     pub(crate) fn mask(
         &self,
         job: &Job<'_>,
@@ -254,6 +220,10 @@ impl Coverage {
     }
 
     /// Nothing covered in `area`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if a row's bytes overflow or memory runs out.
     pub(crate) fn new(job: &Job<'_>, area: Area) -> Result<Self, PdfError> {
         let counted = Plane::counted(&job.planes, area)?;
         let mut rows = Vec::new();
@@ -271,6 +241,10 @@ impl Coverage {
 
     /// The cells of `row` that a piece of an edge between `ends` touches, at least, and the
     /// column of the first: a run of them, which joins those near.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     fn touch(&mut self, row: i32, ends: [i64; 2]) -> Result<(usize, &mut [i64], u64), PdfError> {
         let width = self.area.width();
         let [from, until] = ends;
@@ -372,6 +346,76 @@ impl Coverage {
     }
 }
 
+/// An edge, pointing down, in 24.8.
+struct Edge {
+    /// Where it ends.
+    bottom: i32,
+    /// Its end across.
+    last: i64,
+    /// Its upper end, unrounded.
+    origin: Point,
+    /// Across per down, with [`SLOPE`] fraction bits; none: upright.
+    slope: Option<i128>,
+    /// Its start across.
+    start: i64,
+    /// Where it starts.
+    top: i32,
+}
+
+impl Edge {
+    /// Where it is across at `down`, from its unrounded ends whatever the area.
+    fn across(&self, down: i32) -> i64 {
+        if down <= self.top {
+            return self.start;
+        }
+        if down >= self.bottom {
+            return self.last;
+        }
+        let Some(slope) = self.slope else {
+            return self.start;
+        };
+        let past = (i128::from(down) << 24_u32).saturating_sub(i128::from(self.origin.down.bits()));
+        let moved = slope
+            .saturating_mul(past)
+            .saturating_add(1_i128 << SLOPE.saturating_sub(1))
+            >> SLOPE;
+        let found = i128::from(self.origin.across.bits()).saturating_add(moved);
+        Fixed::from_bits(saturated(found))
+            .subpixel()
+            .clamp(self.start.min(self.last), self.start.max(self.last))
+    }
+}
+
+/// What is inside a path.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum Rule {
+    /// An odd winding number.
+    EvenOdd,
+    /// A winding number other than 0.
+    NonZero,
+}
+
+/// Cells of a row that edges touched, from the column of the first: signed area per cell, as
+/// differences along the row, wide enough for any winding the work limit lets a path reach.
+type Run = (usize, Vec<i64>);
+
+/// A mask row as it is made from runs of cells.
+#[derive(Default)]
+struct Scan {
+    /// The columns between runs, filled alike.
+    gaps: usize,
+    /// The next column.
+    place: usize,
+    /// The cells read.
+    scanned: usize,
+    /// Where values stopped being 0, while they are not.
+    since: Option<usize>,
+    /// The signed area so far.
+    sum: i64,
+    /// The share of the column at hand.
+    value: u8,
+}
+
 impl Scan {
     /// The sum turned to `sum` at the column at hand, giving its share by `rule`.
     fn change(&mut self, sum: i64, rule: Rule, spans: &mut Spans) {
@@ -400,30 +444,6 @@ impl Scan {
             self.gaps = self.gaps.saturating_add(until.saturating_sub(self.place));
             self.place = until;
         }
-    }
-}
-
-impl Edge {
-    /// Where it is across at `down`, from its unrounded ends whatever the area.
-    fn across(&self, down: i32) -> i64 {
-        if down <= self.top {
-            return self.start;
-        }
-        if down >= self.bottom {
-            return self.last;
-        }
-        let Some(slope) = self.slope else {
-            return self.start;
-        };
-        let past = (i128::from(down) << 24_u32).saturating_sub(i128::from(self.origin.down.bits()));
-        let moved = slope
-            .saturating_mul(past)
-            .saturating_add(1_i128 << SLOPE.saturating_sub(1))
-            >> SLOPE;
-        let found = i128::from(self.origin.across.bits()).saturating_add(moved);
-        Fixed::from_bits(saturated(found))
-            .subpixel()
-            .clamp(self.start.min(self.last), self.start.max(self.last))
     }
 }
 

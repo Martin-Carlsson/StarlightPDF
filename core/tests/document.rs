@@ -1,14 +1,24 @@
 //! Whether a document has changes, and a page's object.
 
+extern crate alloc;
+
+use alloc::sync::Arc;
 use core::error::Error;
 use std::path::PathBuf;
 
 use starlightpdf::arrange::{InsertBlankPageOptions, SplitBy, SplitOptions};
-use starlightpdf::document::{CreateOptions, Document, OpenOptions, PageOptions};
-use starlightpdf::input::{FileSourceOptions, Source};
+use starlightpdf::document::{CreateOptions, Document, OpenOptions, PageOptions, SaveOptions};
+use starlightpdf::input::{BytesSourceOptions, FileSourceOptions, Source};
 use starlightpdf::metadata::SetInfoDictionaryOptions;
 use starlightpdf::objects::{ObjectId, ObjectOptions};
+use starlightpdf::output::{MemorySinkOptions, Sink};
 use starlightpdf::{ErrorCode, PdfError};
+
+/// Pages 4, 5 and 6, the first two under node 3, whose `Count` is 1.
+const COUNT_UNDER: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../tests/corpus/pages/count-inner-under.pdf"
+);
 
 /// Two pages: objects 3 and 4, generation 0.
 const FILE: &str = concat!(
@@ -22,23 +32,25 @@ const NESTED: &str = concat!(
     "/../tests/corpus/pages/nested-tree.pdf"
 );
 
-/// `FILE`, opened.
-fn open() -> Result<Document, Box<dyn Error>> {
-    open_at(FILE)
-}
-
-/// The file at `path`, opened.
-fn open_at(path: &str) -> Result<Document, Box<dyn Error>> {
-    let mut source = FileSourceOptions::default();
-    source.file = PathBuf::from(path);
-    Ok(Document::open(
-        &Source::from_file(&source)?,
-        None,
-        &OpenOptions::default(),
-    )?)
+/// The deviations `document` recorded.
+///
+/// # Errors
+///
+/// The error of the first call that fails.
+fn deviations(document: &Document) -> Result<usize, PdfError> {
+    let warnings = document.warnings()?;
+    let mut count = 0_usize;
+    while warnings.next()?.is_some() {
+        count = count.saturating_add(1);
+    }
+    Ok(count)
 }
 
 /// A document opened has no changes until edited; one created or split off has.
+///
+/// # Errors
+///
+/// If a call fails or a document's changes are not as expected.
 #[test]
 fn has_changes_once_edited_created_or_split() -> Result<(), Box<dyn Error>> {
     let document = open()?;
@@ -65,7 +77,74 @@ fn has_changes_once_edited_created_or_split() -> Result<(), Box<dyn Error>> {
     }
 }
 
+/// Once an insert before page 1 has given node 3 the pages under its `Kids`, lookups find every
+/// `Count` right: they record no deviation (ISO 32000-2:2020, 7.7.3.2).
+///
+/// # Errors
+///
+/// If a call fails or the pages or deviations are not as expected.
+#[test]
+fn lookups_after_a_repairing_insert() -> Result<(), Box<dyn Error>> {
+    let document = open_at(COUNT_UNDER)?;
+    let _: u32 = document.page_count()?;
+    let mut insert = InsertBlankPageOptions::default();
+    insert.index = Some(1);
+    let added = document.insert_blank_page(&insert)?.id()?.number;
+    let before = deviations(&document)?;
+    let order = numbers(&document, &[3, 0, 2, 1])?;
+    let after = deviations(&document)?;
+    if order == [6, 4, 5, added] && after == before {
+        Ok(())
+    } else {
+        Err(format!("{order:?} {before} {after}").into())
+    }
+}
+
+/// The object numbers of the pages at `indices` of `document`.
+///
+/// # Errors
+///
+/// The error of the first call that fails.
+fn numbers(document: &Document, indices: &[u32]) -> Result<Vec<u32>, PdfError> {
+    indices
+        .iter()
+        .map(|&index| {
+            let mut page = PageOptions::default();
+            page.index = index;
+            Ok(document.page(&page)?.id()?.number)
+        })
+        .collect()
+}
+
+/// `FILE`, opened.
+///
+/// # Errors
+///
+/// The error of the first call that fails.
+fn open() -> Result<Document, Box<dyn Error>> {
+    open_at(FILE)
+}
+
+/// The file at `path`, opened.
+///
+/// # Errors
+///
+/// The error of the first call that fails.
+fn open_at(path: &str) -> Result<Document, Box<dyn Error>> {
+    let mut source = FileSourceOptions::default();
+    source.file = PathBuf::from(path);
+    Ok(Document::open(
+        &Source::from_file(&source)?,
+        None,
+        &OpenOptions::default(),
+    )?)
+}
+
 /// A page's id is its object, which the object layer reads (ISO 32000-2:2020, 7.7.3.3).
+///
+/// # Errors
+///
+/// If a call fails or the page's id or object differs.
 #[test]
 fn page_id_is_its_object() -> Result<(), Box<dyn Error>> {
     let document = open()?;
@@ -84,20 +163,42 @@ fn page_id_is_its_object() -> Result<(), Box<dyn Error>> {
     }
 }
 
-/// The object numbers of the pages at `indices` of `document`.
-fn numbers(document: &Document, indices: &[u32]) -> Result<Vec<u32>, PdfError> {
-    indices
-        .iter()
-        .map(|&index| {
-            let mut page = PageOptions::default();
-            page.index = index;
-            Ok(document.page(&page)?.id()?.number)
-        })
-        .collect()
+/// A page inserted before page 1 under a node whose `Count` is too small goes where its `Kids`
+/// put page 1.
+///
+/// Each node above it gets the pages under its `Kids`, which strict reading takes once saved
+/// (ISO 32000-2:2020, 7.7.3.2).
+///
+/// # Errors
+///
+/// If a call fails, the page order differs or the saved file does not count 4 pages strictly.
+#[test]
+fn page_inserted_under_a_wrong_count() -> Result<(), Box<dyn Error>> {
+    let document = open_at(COUNT_UNDER)?;
+    let mut insert = InsertBlankPageOptions::default();
+    insert.index = Some(1);
+    let added = document.insert_blank_page(&insert)?.id()?.number;
+    let order = numbers(&document, &[0, 1, 2, 3])?;
+    let sink = Sink::in_memory(&MemorySinkOptions::default())?;
+    drop(document.save(&sink, None, &SaveOptions::default())?);
+    let mut bytes = BytesSourceOptions::default();
+    bytes.bytes = Arc::new(sink.take_bytes()?);
+    let mut strict = OpenOptions::default();
+    strict.strict = true;
+    let saved = Document::open(&Source::from_bytes(&bytes)?, None, &strict)?.page_count();
+    if order == [4, added, 5, 6] && saved.as_ref().ok() == Some(&4) {
+        Ok(())
+    } else {
+        Err(format!("{order:?} {saved:?}").into())
+    }
 }
 
 /// After an edit, pages looked up in any order are those of the page tree, and a page inserted
 /// moves those after it (ISO 32000-2:2020, 7.7.3.2).
+///
+/// # Errors
+///
+/// If a call fails or a page order or the code past the last page differs.
 #[test]
 fn pages_after_edits_in_any_order() -> Result<(), Box<dyn Error>> {
     let document = open_at(NESTED)?;
@@ -132,5 +233,29 @@ fn pages_after_edits_in_any_order() -> Result<(), Box<dyn Error>> {
         Ok(())
     } else {
         Err(format!("{found:?} {beyond:?} {after:?}").into())
+    }
+}
+
+/// Once a page count has found node 3's `Count` too small, each page looked up in turn between
+/// edits elsewhere is the next `Kids` reach (ISO 32000-2:2020, 7.7.3.2).
+///
+/// # Errors
+///
+/// If a call fails or the page order differs.
+#[test]
+fn pages_by_kids_between_edits() -> Result<(), Box<dyn Error>> {
+    let document = open_at(COUNT_UNDER)?;
+    let _: u32 = document.page_count()?;
+    let mut info = SetInfoDictionaryOptions::default();
+    let mut order = Vec::new();
+    for index in 0..3 {
+        order.extend(numbers(&document, &[index])?);
+        info.title = Some(index.to_string());
+        document.set_info_dictionary(&info)?;
+    }
+    if order == [4, 5, 6] {
+        Ok(())
+    } else {
+        Err(format!("{order:?}").into())
     }
 }

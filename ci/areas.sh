@@ -53,6 +53,12 @@ while IFS= read -r path || [ -n "${path}" ]; do
     bindings/python/requirements-dev.txt | tests/corpus-generators/* | tests/corpus/*) select_areas corpus ;;
     *) ;;
   esac
+  # Corpus files fuzz targets compile in.
+  case ${path} in
+    tests/corpus/render/font-cff.cff | tests/corpus/render/font-truetype.ttf) select_areas fuzz ;;
+    tests/corpus/render/image-grey-alpha.png) select_areas fuzz fuzz-save fuzz-save-2 fuzz-save-3 fuzz-save-4 ;;
+    *) ;;
+  esac
   case ${path} in
     README.md) select_areas ci-dependencies dependencies website-dependencies ;;
     website/package.json) select_areas website website-dependencies ;;
@@ -70,6 +76,7 @@ while IFS= read -r path || [ -n "${path}" ]; do
       ;;
     ci/javascript-package.sh) select_areas javascript javascript-main-thread javascript-node javascript-worker ;;
     ci/workflows.sh) select_areas ci-workflows workflows ;;
+    ci/release.py | .github/workflows/release.yml) select_areas ci-release ;;
     ci/mypy.sh) select_areas corpus python ;;
     ci/shellcheck.sh) select_areas shell workflows ;;
     ci/fuzz.sh)
@@ -104,7 +111,8 @@ while IFS= read -r path || [ -n "${path}" ]; do
         javascript javascript-main-thread javascript-node javascript-worker python website
       select_fuzz
       ;;
-    deny.toml) select_areas advisories dependencies dependency-licenses website-dependencies ;;
+    deny.toml) select_areas advisories dependencies dependency-licenses tool-dependencies website-dependencies ;;
+    ci/tools/*) select_areas tool-dependencies ;;
     supply-chain/*) select_areas audits ;;
     bindings/javascript/Cargo.toml | bindings/javascript/package.json | bindings/javascript/tsconfig.json | bindings/javascript/lib/* | bindings/javascript/node.d.ts | bindings/javascript/src/* | bindings/javascript/tests/chrome.mts)
       select_areas javascript javascript-main-thread javascript-node javascript-worker website
@@ -114,7 +122,8 @@ while IFS= read -r path || [ -n "${path}" ]; do
     bindings/python/*) select_areas python ;;
     LICENSE) select_areas javascript javascript-main-thread javascript-node javascript-worker python website ;;
     tests/ci/* | tests/corpus-generators/*) ;;
-    core/tests/conformance/inflate.rs) select_areas core fuzz fuzz-redact ;;
+    core/tests/conformance/inflate.rs | core/tests/support/syntax.rs) select_areas core fuzz fuzz-redact ;;
+    core/tests/support/pdf.rs) select_areas core memory memory-pages ;;
     core/tests/*) select_areas core ;;
     tests/memory/*) select_areas memory memory-pages ;;
     core/*)

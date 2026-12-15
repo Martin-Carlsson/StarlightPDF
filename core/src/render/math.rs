@@ -25,6 +25,12 @@ pub(crate) const fn opposite(vector: Point) -> Point {
     }
 }
 
+/// The square root of `value`; 0 of a negative.
+pub(crate) fn root(value: Fixed) -> Fixed {
+    let wide = u128::try_from(value.bits()).unwrap_or(0) << 32_u32;
+    Fixed::from_bits(saturated(i128::try_from(wide.isqrt()).unwrap_or(i128::MAX)))
+}
+
 /// `vector` times a power of two that leaves its direction with enough bits to map.
 pub(crate) fn scaled(vector: Point) -> Point {
     let largest = vector
@@ -49,12 +55,6 @@ pub(crate) fn scaled(vector: Point) -> Point {
         across: shift(vector.across),
         down: shift(vector.down),
     }
-}
-
-/// The square root of `value`; 0 of a negative.
-pub(crate) fn root(value: Fixed) -> Fixed {
-    let wide = u128::try_from(value.bits()).unwrap_or(0) << 32_u32;
-    Fixed::from_bits(saturated(i128::try_from(wide.isqrt()).unwrap_or(i128::MAX)))
 }
 
 /// `vector` turned a quarter, from across to down.

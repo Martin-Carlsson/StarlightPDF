@@ -61,6 +61,10 @@ impl Make for Entries<'_> {
 
 /// Writes the cross-reference stream, object `number` at `at`, the last of `slots`, with
 /// `entries`, the trailer's, written, then where it starts (7.5.8.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Io`](crate::ErrorCode::Io) if the output fails.
 pub(super) fn write(
     out: &mut Out<'_>,
     slots: &[[u8; 5]],

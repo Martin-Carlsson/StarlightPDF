@@ -5,6 +5,7 @@ use core::ops::Range;
 use core::str::from_utf8;
 
 use crate::input::Reads;
+use crate::limits::Ledger;
 use crate::objects::ObjectId;
 use crate::stream::Feeder;
 use crate::{ErrorCode, PdfError};
@@ -16,15 +17,15 @@ const CHUNK: usize = 512;
 #[cfg(feature = "rendering")]
 const LOOKAHEAD: usize = 256;
 
+/// Bytes [`Reader::named`] keeps.
+#[cfg(feature = "rendering")]
+pub(crate) const NAMED: usize = 16;
+
 /// Bytes kept of a name read in passing; longer names keep one more, so match no key.
 const NAME_LIMIT: usize = 127;
 
 /// Bytes of a number or keyword; longer ones are [`ErrorCode::Malformed`] outside content.
 const RUN_LIMIT: usize = 255;
-
-/// Bytes [`Reader::named`] keeps.
-#[cfg(feature = "rendering")]
-pub(crate) const NAMED: usize = 16;
 
 /// Bytes [`Reader::word`] keeps.
 #[cfg(feature = "rendering")]
@@ -39,6 +40,23 @@ pub(crate) struct At {
     packed: Option<u32>,
 }
 
+impl At {
+    /// A place in the source or, with `packed`, in that object stream's data.
+    pub(crate) const fn new(offset: u64, packed: Option<u32>) -> Self {
+        Self { offset, packed }
+    }
+
+    /// The offset of its first byte.
+    pub(crate) const fn offset(self) -> u64 {
+        self.offset
+    }
+
+    /// The object stream holding it.
+    pub(crate) const fn packed(self) -> Option<u32> {
+        self.packed
+    }
+}
+
 /// A container being skipped or written.
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Frame {
@@ -50,65 +68,22 @@ enum Frame {
     Value,
 }
 
-/// A dictionary being written: whether it is a signature dictionary, and its `Contents` strings,
-/// written as stored, to decrypt at its end unless it is one (ISO 32000-2:2020, 7.6.2, 12.8.1).
-#[derive(Default)]
-struct Signed {
-    /// Whether the value next is `Contents`'.
-    contents: bool,
-    /// Whether it is a signature dictionary.
-    signature: bool,
-    /// Its `Contents` strings: where their text is in the output, and their bytes.
-    stored: Vec<(Range<usize>, Vec<u8>)>,
-    /// Whether the value next is `Type`'s.
-    typed: bool,
-}
+/// Bytes at an offset.
+pub(crate) trait Input {
+    /// Fills `buffer` from `offset`, stopping early at the end; returns the count read.
+    ///
+    /// # Errors
+    ///
+    /// Whatever the bytes' source fails with; `operation` names the operation.
+    fn fill(
+        &mut self,
+        offset: u64,
+        buffer: &mut [u8],
+        operation: &'static str,
+    ) -> Result<usize, PdfError>;
 
-impl Signed {
-    /// Writes into `out` its `Contents` strings through `strings`, unless a signature dictionary's.
-    fn end(
-        self,
-        out: &mut String,
-        strings: &mut dyn FnMut(Vec<u8>) -> Result<Vec<u8>, PdfError>,
-    ) -> Result<(), PdfError> {
-        if !self.signature {
-            for (place, bytes) in self.stored.into_iter().rev() {
-                let mut text = String::new();
-                write_string(&mut text, &strings(bytes)?);
-                out.replace_range(place, &text);
-            }
-        }
-        Ok(())
-    }
-
-    /// Takes key `name`, whose value is next.
-    fn key(&mut self, name: &[u8]) {
-        self.contents = name == b"Contents";
-        self.typed = name == b"Type";
-        self.signature |= name == b"ByteRange";
-    }
-
-    /// `token`, a value of `owner`'s where given, unless taken: `Contents`' string, written into
-    /// `out` as stored.
-    fn value(owner: Option<&mut Self>, token: Token, out: &mut String) -> Option<Token> {
-        let Some(found) = owner else {
-            return Some(token);
-        };
-        if found.contents
-            && let Token::String(bytes) = token
-        {
-            let start = out.len();
-            write_string(out, &bytes);
-            found.stored.push((start..out.len(), bytes));
-            return None;
-        }
-        if found.typed
-            && let Token::Name(ref name) = token
-        {
-            found.signature |= matches!(name.as_slice(), b"Sig" | b"DocTimeStamp");
-        }
-        Some(token)
-    }
+    /// Whether its offsets are the source's: not those of decoded data.
+    fn in_source(&self) -> bool;
 }
 
 /// A keyword the library tells apart (ISO 32000-2:2020, 7.3).
@@ -144,22 +119,29 @@ pub(crate) struct Located<'data> {
     source: Reads<'data>,
 }
 
-/// Bytes at an offset.
-pub(crate) trait Input {
-    /// Fills `buffer` from `offset`, stopping early at the end; returns the count read.
-    ///
-    /// # Errors
-    ///
-    /// Whatever the bytes' source fails with; `operation` names the operation.
+impl<'data> Located<'data> {
+    /// The source, or, with `packed`, that object stream's decoded data.
+    pub(crate) const fn new(source: Reads<'data>, packed: Option<Feeder<'data>>) -> Self {
+        Self { packed, source }
+    }
+}
+
+impl Input for Located<'_> {
     fn fill(
         &mut self,
         offset: u64,
         buffer: &mut [u8],
         operation: &'static str,
-    ) -> Result<usize, PdfError>;
+    ) -> Result<usize, PdfError> {
+        match self.packed.as_mut() {
+            Some(feeder) => feeder.fill(offset, buffer, operation),
+            None => self.source.read(offset, buffer, operation),
+        }
+    }
 
-    /// Whether its offsets are the source's: not those of decoded data.
-    fn in_source(&self) -> bool;
+    fn in_source(&self) -> bool {
+        self.packed.is_none()
+    }
 }
 
 /// What a string or name past a reader's keep limit does.
@@ -178,6 +160,9 @@ enum Long {
 pub(crate) struct Reader<I> {
     /// The offset where the token read last starts.
     begun: u64,
+    /// Whether the keep limit is the room left in the memory budget, past which is
+    /// [`ErrorCode::BudgetExceeded`].
+    budget: bool,
     /// Whether content is read, whose damaged tokens are [`Keyword::Other`].
     content: bool,
     /// The bytes of `window` read.
@@ -216,154 +201,6 @@ pub(crate) struct Reader<I> {
     word: ([u8; WORD], usize),
 }
 
-/// A token, or a reference read as one (ISO 32000-2:2020, 7.2 and 7.3.10).
-#[derive(Debug, PartialEq)]
-pub(crate) enum Token {
-    /// `]`.
-    ArrayEnd,
-    /// `[`.
-    ArrayStart,
-    /// `>>`.
-    DictionaryEnd,
-    /// `<<`.
-    DictionaryStart,
-    /// An integer.
-    Integer(i64),
-    /// A keyword.
-    Keyword(Keyword),
-    /// A name, `#` escapes decoded.
-    Name(Vec<u8>),
-    /// A real.
-    Real(f64),
-    /// `number generation R`, from [`Reader::item`] only.
-    Reference(ObjectId),
-    /// A string's bytes, escapes decoded; empty unless kept.
-    String(Vec<u8>),
-}
-
-/// A direct object; arrays and dictionaries are read again where they start (ISO 32000-2:2020, 7.3).
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Value {
-    /// An array.
-    Array(At),
-    /// A boolean.
-    Boolean(bool),
-    /// A dictionary.
-    Dictionary(At),
-    /// An integer.
-    Integer(i64),
-    /// A name.
-    Name(Vec<u8>),
-    /// The null object.
-    Null,
-    /// A real.
-    Real(f64),
-    /// An indirect reference.
-    Reference(ObjectId),
-    /// A string's bytes.
-    String(Vec<u8>),
-}
-
-impl At {
-    /// A place in the source or, with `packed`, in that object stream's data.
-    pub(crate) const fn new(offset: u64, packed: Option<u32>) -> Self {
-        Self { offset, packed }
-    }
-
-    /// The offset of its first byte.
-    pub(crate) const fn offset(self) -> u64 {
-        self.offset
-    }
-
-    /// The object stream holding it.
-    pub(crate) const fn packed(self) -> Option<u32> {
-        self.packed
-    }
-}
-
-impl Value {
-    /// Where the array starts, when this is one.
-    pub(crate) const fn array(&self) -> Option<At> {
-        if let Self::Array(at) = *self {
-            Some(at)
-        } else {
-            None
-        }
-    }
-
-    /// Where the dictionary starts, when this is one.
-    pub(crate) const fn dictionary(&self) -> Option<At> {
-        if let Self::Dictionary(at) = *self {
-            Some(at)
-        } else {
-            None
-        }
-    }
-
-    /// The integer, when this is one.
-    pub(crate) const fn integer(&self) -> Option<i64> {
-        if let Self::Integer(value) = *self {
-            Some(value)
-        } else {
-            None
-        }
-    }
-
-    /// Whether this is the name `name`.
-    pub(crate) fn is_name(&self, name: &[u8]) -> bool {
-        matches!(self, Self::Name(found) if found.as_slice() == name)
-    }
-
-    /// The reference, when this is one.
-    pub(crate) const fn reference(&self) -> Option<ObjectId> {
-        if let Self::Reference(id) = *self {
-            Some(id)
-        } else {
-            None
-        }
-    }
-}
-
-impl Input for Reads<'_> {
-    fn fill(
-        &mut self,
-        offset: u64,
-        buffer: &mut [u8],
-        operation: &'static str,
-    ) -> Result<usize, PdfError> {
-        self.read(offset, buffer, operation)
-    }
-
-    fn in_source(&self) -> bool {
-        true
-    }
-}
-
-impl Input for Located<'_> {
-    fn fill(
-        &mut self,
-        offset: u64,
-        buffer: &mut [u8],
-        operation: &'static str,
-    ) -> Result<usize, PdfError> {
-        match self.packed.as_mut() {
-            Some(feeder) => feeder.fill(offset, buffer, operation),
-            None => self.source.read(offset, buffer, operation),
-        }
-    }
-
-    fn in_source(&self) -> bool {
-        self.packed.is_none()
-    }
-}
-
-impl<'data> Located<'data> {
-    /// The source, or, with `packed`, that object stream's decoded data.
-    pub(crate) const fn new(source: Reads<'data>, packed: Option<Feeder<'data>>) -> Self {
-        Self { packed, source }
-    }
-}
-
 impl<I> Reader<I>
 where
     I: Input,
@@ -377,6 +214,10 @@ where
 
     /// The bytes from the next to the window's end, reading the window first when it holds none;
     /// empty at the end.
+    ///
+    /// # Errors
+    ///
+    /// Reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn ahead(&mut self) -> Result<&[u8], PdfError> {
         let _next = self.peek()?;
         let index = usize::try_from(self.position.saturating_sub(self.start)).unwrap_or(usize::MAX);
@@ -388,6 +229,10 @@ where
     }
 
     /// Whether the next byte starts a token: neither white-space nor a comment.
+    ///
+    /// # Errors
+    ///
+    /// Reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn at_token(&mut self) -> Result<bool, PdfError> {
         Ok(self
             .peek()?
@@ -399,8 +244,34 @@ where
         self.position = self.position.saturating_add(1);
     }
 
+    /// Holds in `ledger`, where given, what `out` holds past the `text` bytes held, which become
+    /// what it holds, and keeps strings and names within the room then left.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`] past the memory budget.
+    fn charge_text(
+        &mut self,
+        ledger: Option<&mut Ledger<'_>>,
+        out: &String,
+        text: &mut usize,
+    ) -> Result<(), PdfError> {
+        let Some(found) = ledger else {
+            return Ok(());
+        };
+        let more = out.capacity().saturating_sub(*text);
+        *text = out.capacity();
+        found.hold(u64::try_from(more).unwrap_or(u64::MAX), self.operation)?;
+        self.set_budget(found.room());
+        Ok(())
+    }
+
     /// The value starting with `token`; a container is skipped when `skip`, nesting at most
     /// `depth_limit` deep.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a token that starts no value; skipping, also [`ErrorCode::Malformed`] for damaged syntax, [`ErrorCode::LimitExceeded`] nested past `depth_limit`, [`ErrorCode::LimitExceeded`] for a string or name past the keep limit, or [`ErrorCode::BudgetExceeded`] where that is the budget's room; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn complete(
         &mut self,
         token: Token,
@@ -456,6 +327,10 @@ where
     }
 
     /// The byte a `#` escape in a name stands for, after the `#`; `None` leaves the position.
+    ///
+    /// # Errors
+    ///
+    /// Reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn escape(&mut self) -> Result<Option<u8>, PdfError> {
         let mark = self.position;
         let high = self.next_byte()?.and_then(hex_value);
@@ -476,12 +351,16 @@ where
 
     /// Fails once more than the most kept of one string or name is, unless dropping, which stops
     /// keeping it.
+    ///
+    /// # Errors
+    ///
+    /// Unless dropping, [`ErrorCode::LimitExceeded`] past the keep limit, or [`ErrorCode::BudgetExceeded`] where that is the budget's room.
     #[cfg(feature = "rendering")]
     fn fits(&mut self, length: usize) -> Result<(), PdfError> {
         if length <= self.keep_limit {
             Ok(())
         } else if self.long == Long::Fails {
-            Err(PdfError::new(ErrorCode::LimitExceeded, self.operation))
+            Err(self.past_limit())
         } else {
             self.keep = false;
             self.long = Long::Dropped;
@@ -490,17 +369,25 @@ where
     }
 
     /// Fails once more than the most kept of one string or name is.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past the keep limit, or [`ErrorCode::BudgetExceeded`] where that is the budget's room.
     #[cfg(not(feature = "rendering"))]
     fn fits(&self, length: usize) -> Result<(), PdfError> {
         if length <= self.keep_limit {
             Ok(())
         } else {
-            Err(PdfError::new(ErrorCode::LimitExceeded, self.operation))
+            Err(self.past_limit())
         }
     }
 
     /// After an integer, the generation of the reference that `R` ends, looking ahead; otherwise the
     /// tokens looked at are kept to be read next.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for damaged syntax, [`ErrorCode::LimitExceeded`] for a string or name past the keep limit, or [`ErrorCode::BudgetExceeded`] where that is the budget's room; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn generation(&mut self) -> Result<Option<i64>, PdfError> {
         let Some(second) = self.small()? else {
             return Ok(None);
@@ -523,12 +410,20 @@ where
     }
 
     /// The first value of the bytes, a container not skipped; nesting at most `depth_limit` deep.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for damaged syntax or a token that starts no value, [`ErrorCode::LimitExceeded`] for a string or name past the keep limit, or [`ErrorCode::BudgetExceeded`] where that is the budget's room; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn head(&mut self, depth_limit: u32) -> Result<Value, PdfError> {
         let token = self.item()?;
         self.complete(token, depth_limit, false)
     }
 
     /// The rest of a hexadecimal string (ISO 32000-2:2020, 7.3.4.3).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a byte no hexadecimal digit or a missing `>`, [`ErrorCode::LimitExceeded`] for a string past the keep limit, or [`ErrorCode::BudgetExceeded`] where that is the budget's room; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn hex_string(&mut self) -> Result<Token, PdfError> {
         let mut bytes = Vec::new();
         let mut high: Option<u8> = None;
@@ -559,6 +454,10 @@ where
     }
 
     /// The next token, a reference `number generation R` as one (ISO 32000-2:2020, 7.3.10).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for damaged syntax or a reference out of range, [`ErrorCode::LimitExceeded`] for a string or name past the keep limit, or [`ErrorCode::BudgetExceeded`] where that is the budget's room; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn item(&mut self) -> Result<Token, PdfError> {
         let first = self.token()?;
         let Token::Integer(number) = first else {
@@ -583,6 +482,10 @@ where
     }
 
     /// The rest of a literal string (ISO 32000-2:2020, 7.3.4.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a missing `)`, [`ErrorCode::LimitExceeded`] for a string past the keep limit, or [`ErrorCode::BudgetExceeded`] where that is the budget's room; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn literal_string(&mut self) -> Result<Token, PdfError> {
         let mut bytes = Vec::new();
         let mut depth: u64 = 1;
@@ -649,6 +552,10 @@ where
 
     /// Up to `count` unread bytes, at most [`LOOKAHEAD`], without moving past them; fewer only
     /// at the end.
+    ///
+    /// # Errors
+    ///
+    /// Reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     #[cfg(feature = "rendering")]
     pub(crate) fn lookahead(&mut self, count: usize) -> Result<&[u8], PdfError> {
         let wanted = count.min(LOOKAHEAD);
@@ -682,6 +589,10 @@ where
     }
 
     /// The rest of a name (ISO 32000-2:2020, 7.3.5).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] for a name past the keep limit, or [`ErrorCode::BudgetExceeded`] where that is the budget's room; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn name(&mut self) -> Result<Token, PdfError> {
         #[cfg(feature = "rendering")]
         if self.named.is_some() {
@@ -722,6 +633,10 @@ where
     }
 
     /// The rest of a name, as [`Self::set_names_cut`] has it.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] for a name past the keep limit, or [`ErrorCode::BudgetExceeded`] where that is the budget's room; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     #[cfg(feature = "rendering")]
     fn name_cut(&mut self) -> Result<Token, PdfError> {
         let mut held = ([0_u8; NAMED], 0_usize);
@@ -773,6 +688,7 @@ where
     pub(crate) const fn new(input: I, position: u64, operation: &'static str) -> Self {
         Self {
             begun: position,
+            budget: false,
             content: false,
             filled: 0,
             input,
@@ -795,6 +711,10 @@ where
     }
 
     /// The next byte, `None` at the end.
+    ///
+    /// # Errors
+    ///
+    /// Reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn next_byte(&mut self) -> Result<Option<u8>, PdfError> {
         let byte = self.peek()?;
         self.bump();
@@ -802,6 +722,10 @@ where
     }
 
     /// The next token, `None` at the end.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for damaged syntax, [`ErrorCode::LimitExceeded`] for a string or name past the keep limit, or [`ErrorCode::BudgetExceeded`] where that is the budget's room; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn next_token(&mut self) -> Result<Option<Token>, PdfError> {
         if let Some(token) = self.pop_back() {
             return Ok(Some(token));
@@ -832,7 +756,21 @@ where
         .map(Some)
     }
 
+    /// The error of a string or name past the keep limit.
+    fn past_limit(&self) -> PdfError {
+        let code = if self.budget {
+            ErrorCode::BudgetExceeded
+        } else {
+            ErrorCode::LimitExceeded
+        };
+        PdfError::new(code, self.operation)
+    }
+
     /// The next byte, without moving past it.
+    ///
+    /// # Errors
+    ///
+    /// Reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn peek(&mut self) -> Result<Option<u8>, PdfError> {
         if let Some(byte) = self
             .position
@@ -864,6 +802,10 @@ where
     }
 
     /// Fills its window at its position now, as a reader that read up to here holds it.
+    ///
+    /// # Errors
+    ///
+    /// Reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn prime(&mut self) -> Result<(), PdfError> {
         self.peek().map(drop)
     }
@@ -876,6 +818,10 @@ where
     }
 
     /// The rest of a run of regular characters: a number or a keyword (ISO 32000-2:2020, 7.3.2 and 7.3.3).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged real, or outside content for a run too long or no PDF syntax; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn regular(&mut self, first: u8) -> Result<Token, PdfError> {
         let mut buffer = [0; RUN_LIMIT];
         buffer[0] = first;
@@ -969,10 +915,34 @@ where
         self.word.1 = count;
     }
 
+    /// Takes from `ledger`, where given, what writing `token` holds if a string: its bytes,
+    /// decrypted, and its text, at most twice as long; its bytes.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`] past the memory budget.
+    fn room_for(&self, ledger: Option<&mut Ledger<'_>>, token: &Token) -> Result<u64, PdfError> {
+        let Token::String(ref bytes) = *token else {
+            return Ok(0);
+        };
+        let length = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        if let Some(found) = ledger {
+            found.need(length.saturating_mul(4).saturating_add(2), self.operation)?;
+        }
+        Ok(length)
+    }
+
     /// Moves to `position`; only forward over decoded stream data.
     pub(crate) fn seek(&mut self, position: u64) {
         self.position = position;
         self.pushed = [None, None];
+    }
+
+    /// Keeps at most `room` bytes of a string or name, the room left in the memory budget; a
+    /// longer one is [`ErrorCode::BudgetExceeded`] unless dropped.
+    pub(crate) fn set_budget(&mut self, room: u64) {
+        self.keep_limit = usize::try_from(room).unwrap_or(usize::MAX);
+        self.budget = true;
     }
 
     /// Reads a content stream from now on: a stray `)`, `>`, `{` or `}`, a run too long and a
@@ -1023,6 +993,10 @@ where
 
     /// Skips the rest of a container opened as `frame`, nesting at most `depth_limit` deep;
     /// dictionary keys must be names.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for damaged syntax or a key no name, [`ErrorCode::LimitExceeded`] nested past `depth_limit`, [`ErrorCode::LimitExceeded`] for a string or name past the keep limit, or [`ErrorCode::BudgetExceeded`] where that is the budget's room; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn skip(&mut self, frame: Frame, depth_limit: u32) -> Result<(), PdfError> {
         let limit = usize::try_from(depth_limit).unwrap_or(usize::MAX);
         let mut frames = Vec::new();
@@ -1077,6 +1051,10 @@ where
     }
 
     /// Skips white-space and comments (ISO 32000-2:2020, 7.2.3 and 7.2.4).
+    ///
+    /// # Errors
+    ///
+    /// Reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn skip_space(&mut self) -> Result<(), PdfError> {
         let mut comment = false;
         loop {
@@ -1107,6 +1085,10 @@ where
     }
 
     /// Skips white-space only.
+    ///
+    /// # Errors
+    ///
+    /// Reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn skip_white_space(&mut self) -> Result<(), PdfError> {
         while self.peek()?.is_some_and(is_white_space) {
             self.bump();
@@ -1115,6 +1097,10 @@ where
     }
 
     /// The next token if it is a number, a keyword or `>>`; `None` before another or at the end.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for damaged syntax, [`ErrorCode::LimitExceeded`] for a string or name past the keep limit, or [`ErrorCode::BudgetExceeded`] where that is the budget's room; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn small(&mut self) -> Result<Option<Token>, PdfError> {
         if let Some(token) = self.pop_back() {
             return Ok(Some(token));
@@ -1129,6 +1115,10 @@ where
     }
 
     /// A token that is no PDF syntax: a keyword in content, else [`ErrorCode::Malformed`].
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] outside content.
     #[cfg(feature = "rendering")]
     fn stray(&mut self, run: &[u8]) -> Result<Token, PdfError> {
         if !self.content {
@@ -1139,6 +1129,10 @@ where
     }
 
     /// A token that is no PDF syntax: [`ErrorCode::Malformed`] without content to read.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`], always.
     #[cfg(not(feature = "rendering"))]
     fn stray(&self, run: &[u8]) -> Result<Token, PdfError> {
         let _: &[u8] = run;
@@ -1147,6 +1141,10 @@ where
 
     /// The start of a stream's data after its dictionary: `stream` and LF or CR LF
     /// (ISO 32000-2:2020, 7.3.8.1); the offset, and whether only a CR ended the line.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for damaged syntax, no `stream` or no end of line after it, [`ErrorCode::LimitExceeded`] for a string or name past the keep limit, or [`ErrorCode::BudgetExceeded`] where that is the budget's room; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn stream_start(&mut self) -> Result<(u64, bool), PdfError> {
         if self.token()? != Token::Keyword(Keyword::Stream) {
             return Err(self.malformed());
@@ -1165,6 +1163,10 @@ where
 
     /// The byte a `\` escape in a literal string stands for, after the `\`; `None` for a line
     /// continuation (ISO 32000-2:2020, 7.3.4.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] at the end of the bytes; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn string_escape(&mut self) -> Result<Option<u8>, PdfError> {
         let Some(byte) = self.next_byte()? else {
             return Err(self.malformed());
@@ -1200,6 +1202,10 @@ where
     }
 
     /// Copies unread bytes into `out` as they are; returns the count, 0 only at the end.
+    ///
+    /// # Errors
+    ///
+    /// Reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     #[cfg(feature = "rendering")]
     pub(crate) fn take(&mut self, out: &mut [u8]) -> Result<usize, PdfError> {
         let rest = self.ahead()?;
@@ -1212,6 +1218,10 @@ where
     }
 
     /// The next token; the end of the bytes is [`ErrorCode::Malformed`].
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for damaged syntax or at the end of the bytes, [`ErrorCode::LimitExceeded`] for a string or name past the keep limit, or [`ErrorCode::BudgetExceeded`] where that is the budget's room; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn token(&mut self) -> Result<Token, PdfError> {
         self.next_token()?.ok_or_else(|| self.malformed())
     }
@@ -1224,6 +1234,10 @@ where
     }
 
     /// The next value, a container skipped; nesting at most `depth_limit` deep.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for damaged syntax or a token that starts no value, [`ErrorCode::LimitExceeded`] nested past `depth_limit`, [`ErrorCode::LimitExceeded`] for a string or name past the keep limit, or [`ErrorCode::BudgetExceeded`] where that is the budget's room; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn value(&mut self, depth_limit: u32) -> Result<Value, PdfError> {
         let token = self.item()?;
         self.complete(token, depth_limit, true)
@@ -1241,11 +1255,18 @@ where
     }
 
     /// The next value in canonical syntax, its strings through `strings` but a signature
-    /// dictionary's `Contents` (ISO 32000-2:2020, 7.6.2); nesting at most `depth_limit` deep.
+    /// dictionary's `Contents` (ISO 32000-2:2020, 7.6.2).
+    ///
+    /// Nesting at most `depth_limit` deep; what it holds charged to `ledger`, where given.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for damaged syntax or a token that starts no value, [`ErrorCode::LimitExceeded`] nested past `depth_limit`, [`ErrorCode::LimitExceeded`] for a string or name past the keep limit, or [`ErrorCode::BudgetExceeded`] where that is the budget's room, [`ErrorCode::BudgetExceeded`] past the memory budget through `ledger`, those of `strings` (decrypting, [`ErrorCode::Malformed`] for a key the cipher does not take); reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn write(
         &mut self,
         depth_limit: u32,
         strings: &mut dyn FnMut(Vec<u8>) -> Result<Vec<u8>, PdfError>,
+        mut ledger: Option<&mut Ledger<'_>>,
     ) -> Result<String, PdfError> {
         let limit = usize::try_from(depth_limit).unwrap_or(usize::MAX);
         self.keep = true;
@@ -1253,8 +1274,12 @@ where
         let mut frames = Vec::new();
         let mut dictionaries: Vec<Signed> = Vec::new();
         let mut open = true;
+        // The bytes of `out` held.
+        let mut text = 0;
         loop {
+            self.charge_text(ledger.as_deref_mut(), &out, &mut text)?;
             let token = self.item()?;
+            let string = self.room_for(ledger.as_deref_mut(), &token)?;
             let top = frames.last().copied();
             if !open && token != Token::ArrayEnd {
                 out.push(' ');
@@ -1288,6 +1313,10 @@ where
                 let closed = (top == Some(Frame::Value)).then(|| frames.pop());
                 let owner = dictionaries.last_mut().filter(|_| closed.is_some());
                 let Some(item) = Signed::value(owner, token, &mut out) else {
+                    // Kept until its dictionary ends.
+                    if let Some(found) = ledger.as_deref_mut() {
+                        found.hold(string, self.operation)?;
+                    }
                     continue;
                 };
                 match item {
@@ -1335,30 +1364,188 @@ where
                 }
             }
             if frames.is_empty() {
+                self.charge_text(ledger.as_deref_mut(), &out, &mut text)?;
                 return Ok(out);
             }
         }
     }
 }
 
-/// The bytes of `word` that equal `byte`, each as its top bit, by arithmetic alone.
-pub(crate) fn matching(word: u64, byte: u8) -> u64 {
-    const LOW: u64 = 0x7F7F_7F7F_7F7F_7F7F;
-    let differ = word ^ 0x0101_0101_0101_0101_u64.wrapping_mul(u64::from(byte));
-    !((differ & LOW).wrapping_add(LOW) | differ | LOW)
+impl Input for Reads<'_> {
+    fn fill(
+        &mut self,
+        offset: u64,
+        buffer: &mut [u8],
+        operation: &'static str,
+    ) -> Result<usize, PdfError> {
+        self.read(offset, buffer, operation)
+    }
+
+    fn in_source(&self) -> bool {
+        true
+    }
+}
+
+/// A dictionary being written: whether it is a signature dictionary, and its `Contents` strings,
+/// written as stored, to decrypt at its end unless it is one (ISO 32000-2:2020, 7.6.2, 12.8.1).
+#[derive(Default)]
+struct Signed {
+    /// Whether the value next is `Contents`'.
+    contents: bool,
+    /// Whether it is a signature dictionary.
+    signature: bool,
+    /// Its `Contents` strings: where their text is in the output, and their bytes.
+    stored: Vec<(Range<usize>, Vec<u8>)>,
+    /// Whether the value next is `Type`'s.
+    typed: bool,
+}
+
+impl Signed {
+    /// Writes into `out` its `Contents` strings through `strings`, unless a signature dictionary's.
+    ///
+    /// # Errors
+    ///
+    /// The first error of `strings`: decrypting, [`ErrorCode::Malformed`] for a key the cipher does not take.
+    fn end(
+        self,
+        out: &mut String,
+        strings: &mut dyn FnMut(Vec<u8>) -> Result<Vec<u8>, PdfError>,
+    ) -> Result<(), PdfError> {
+        if !self.signature {
+            for (place, bytes) in self.stored.into_iter().rev() {
+                let mut text = String::new();
+                write_string(&mut text, &strings(bytes)?);
+                out.replace_range(place, &text);
+            }
+        }
+        Ok(())
+    }
+
+    /// Takes key `name`, whose value is next.
+    fn key(&mut self, name: &[u8]) {
+        self.contents = name == b"Contents";
+        self.typed = name == b"Type";
+        self.signature |= name == b"ByteRange";
+    }
+
+    /// `token`, a value of `owner`'s where given, unless taken: `Contents`' string, written into
+    /// `out` as stored.
+    fn value(owner: Option<&mut Self>, token: Token, out: &mut String) -> Option<Token> {
+        let Some(found) = owner else {
+            return Some(token);
+        };
+        if found.contents
+            && let Token::String(bytes) = token
+        {
+            let start = out.len();
+            write_string(out, &bytes);
+            found.stored.push((start..out.len(), bytes));
+            return None;
+        }
+        if found.typed
+            && let Token::Name(ref name) = token
+        {
+            found.signature |= matches!(name.as_slice(), b"Sig" | b"DocTimeStamp");
+        }
+        Some(token)
+    }
+}
+
+/// A token, or a reference read as one (ISO 32000-2:2020, 7.2 and 7.3.10).
+#[derive(Debug, PartialEq)]
+pub(crate) enum Token {
+    /// `]`.
+    ArrayEnd,
+    /// `[`.
+    ArrayStart,
+    /// `>>`.
+    DictionaryEnd,
+    /// `<<`.
+    DictionaryStart,
+    /// An integer.
+    Integer(i64),
+    /// A keyword.
+    Keyword(Keyword),
+    /// A name, `#` escapes decoded.
+    Name(Vec<u8>),
+    /// A real.
+    Real(f64),
+    /// `number generation R`, from [`Reader::item`] only.
+    Reference(ObjectId),
+    /// A string's bytes, escapes decoded; empty unless kept.
+    String(Vec<u8>),
+}
+
+/// A direct object; arrays and dictionaries are read again where they start (ISO 32000-2:2020, 7.3).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Value {
+    /// An array.
+    Array(At),
+    /// A boolean.
+    Boolean(bool),
+    /// A dictionary.
+    Dictionary(At),
+    /// An integer.
+    Integer(i64),
+    /// A name.
+    Name(Vec<u8>),
+    /// The null object.
+    Null,
+    /// A real.
+    Real(f64),
+    /// An indirect reference.
+    Reference(ObjectId),
+    /// A string's bytes.
+    String(Vec<u8>),
+}
+
+impl Value {
+    /// Where the array starts, when this is one.
+    pub(crate) const fn array(&self) -> Option<At> {
+        if let Self::Array(at) = *self {
+            Some(at)
+        } else {
+            None
+        }
+    }
+
+    /// Where the dictionary starts, when this is one.
+    pub(crate) const fn dictionary(&self) -> Option<At> {
+        if let Self::Dictionary(at) = *self {
+            Some(at)
+        } else {
+            None
+        }
+    }
+
+    /// The integer, when this is one.
+    pub(crate) const fn integer(&self) -> Option<i64> {
+        if let Self::Integer(value) = *self {
+            Some(value)
+        } else {
+            None
+        }
+    }
+
+    /// Whether this is the name `name`.
+    pub(crate) fn is_name(&self, name: &[u8]) -> bool {
+        matches!(self, Self::Name(found) if found.as_slice() == name)
+    }
+
+    /// The reference, when this is one.
+    pub(crate) const fn reference(&self) -> Option<ObjectId> {
+        if let Self::Reference(id) = *self {
+            Some(id)
+        } else {
+            None
+        }
+    }
 }
 
 /// The value of a hexadecimal digit.
 pub(crate) fn hex_value(byte: u8) -> Option<u8> {
     let value = char::from(byte).to_digit(16)?;
     u8::try_from(value).ok()
-}
-
-/// Eight bytes as a word, the first most significant: one load, not eight.
-pub(crate) fn word(group: [u8; 8]) -> u64 {
-    group
-        .into_iter()
-        .fold(0, |word, byte| (word << 8_u8) | u64::from(byte))
 }
 
 /// Whether `byte` is a regular character (ISO 32000-2:2020, 7.2.3).
@@ -1375,6 +1562,13 @@ pub(crate) const fn is_white_space(byte: u8) -> bool {
     matches!(byte, 0 | b'\t' | b'\n' | 0x0C | b'\r' | b' ')
 }
 
+/// The bytes of `word` that equal `byte`, each as its top bit, by arithmetic alone.
+pub(crate) fn matching(word: u64, byte: u8) -> u64 {
+    const LOW: u64 = 0x7F7F_7F7F_7F7F_7F7F;
+    let differ = word ^ 0x0101_0101_0101_0101_u64.wrapping_mul(u64::from(byte));
+    !((differ & LOW).wrapping_add(LOW) | differ | LOW)
+}
+
 /// Appends the hexadecimal digits of `byte`, uppercase when `upper`.
 fn push_hex(out: &mut String, byte: u8, upper: bool) {
     for nibble in [byte.wrapping_shr(4), byte & 0x0F] {
@@ -1385,6 +1579,13 @@ fn push_hex(out: &mut String, byte: u8, upper: bool) {
             digit
         });
     }
+}
+
+/// Eight bytes as a word, the first most significant: one load, not eight.
+pub(crate) fn word(group: [u8; 8]) -> u64 {
+    group
+        .into_iter()
+        .fold(0, |word, byte| (word << 8_u8) | u64::from(byte))
 }
 
 /// Appends `name` in canonical syntax: `#xx` for bytes outside `!` to `~` and delimiters

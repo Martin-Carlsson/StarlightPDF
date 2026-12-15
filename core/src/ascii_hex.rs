@@ -18,6 +18,10 @@ pub(crate) struct AsciiHex<P> {
 
 impl<P: Pull> AsciiHex<P> {
     /// The next digit's value, skipping white space; `None` at the EOD marker.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a byte not a hex digit or white space or damaged input; from the input, [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn digit(&mut self) -> Result<Option<u8>, PdfError> {
         loop {
             let Some(byte) = self.input.byte()?.filter(|&byte| byte != b'>') else {
@@ -44,6 +48,10 @@ impl<P: Pull> AsciiHex<P> {
     }
 
     /// The next decoded byte; a final odd digit is followed by 0.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a byte not a hex digit or white space or damaged input; from the input, [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn next_byte(&mut self) -> Result<Option<u8>, PdfError> {
         if self.done {
             return Ok(None);

@@ -25,42 +25,21 @@ pub(crate) struct Encoder<'sink> {
     samples: Vec<u8>,
 }
 
-/// Where bytes written go.
-pub(crate) type Out<'out> = Box<dyn FnMut(&[u8]) -> Result<(), PdfError> + 'out>;
-
-/// What to write.
-#[derive(Clone, Copy)]
-pub(crate) struct Settings {
-    /// Pixels per inch, where known.
-    pub density: Option<u32>,
-    /// Grey, not RGB.
-    pub gray: bool,
-    /// Rows.
-    pub height: u32,
-    /// JPEG, not PNG.
-    pub jpeg: bool,
-    /// The JPEG quality.
-    pub quality: u8,
-    /// Columns.
-    pub width: u32,
-}
-
-/// A file format being written.
-pub(crate) trait Format {
-    /// Ends the file.
-    fn finish(&mut self) -> Result<(), PdfError>;
-
-    /// Writes the next row; its samples may be changed.
-    fn row(&mut self, samples: &mut [u8]) -> Result<(), PdfError>;
-}
-
 impl<'sink> Encoder<'sink> {
     /// Ends the image.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Io`] when writing to the sink fails.
     pub(crate) fn finish(mut self) -> Result<(), PdfError> {
         self.format.finish()
     }
 
     /// Starts the image `settings` in `sink`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] for a JPEG over 65,535 pixels wide or high or a row too long to hold, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] when writing to the sink fails.
     pub(crate) fn new(sink: &'sink Sink, settings: Settings) -> Result<Self, PdfError> {
         let format: Box<dyn Format + 'sink> = if settings.jpeg {
             Box::new(Baseline::new(
@@ -81,6 +60,10 @@ impl<'sink> Encoder<'sink> {
     }
 
     /// Writes the next row, premultiplied.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Io`] when writing to the sink fails.
     pub(crate) fn row(&mut self, pixels: &[[u16; 4]]) -> Result<(), PdfError> {
         if self.gray {
             for (out, pixel) in self.samples.iter_mut().zip(pixels) {
@@ -95,7 +78,48 @@ impl<'sink> Encoder<'sink> {
     }
 }
 
+/// A file format being written.
+pub(crate) trait Format {
+    /// Ends the file.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Io`] when writing to the sink fails.
+    fn finish(&mut self) -> Result<(), PdfError>;
+
+    /// Writes the next row; its samples may be changed.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Io`] when writing to the sink fails.
+    fn row(&mut self, samples: &mut [u8]) -> Result<(), PdfError>;
+}
+
+/// Where bytes written go.
+pub(crate) type Out<'out> = Box<dyn FnMut(&[u8]) -> Result<(), PdfError> + 'out>;
+
+/// What to write.
+#[derive(Clone, Copy)]
+pub(crate) struct Settings {
+    /// Pixels per inch, where known.
+    pub density: Option<u32>,
+    /// Grey, not RGB.
+    pub gray: bool,
+    /// Rows.
+    pub height: u32,
+    /// JPEG, not PNG.
+    pub jpeg: bool,
+    /// The JPEG quality.
+    pub quality: u8,
+    /// Columns.
+    pub width: u32,
+}
+
 /// Zeros, `times` a column.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] if the length overflows, [`ErrorCode::BudgetExceeded`] when memory runs out.
 fn buffer(width: u32, times: usize) -> Result<Vec<u8>, PdfError> {
     let length = usize::try_from(width)
         .ok()

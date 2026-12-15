@@ -29,6 +29,15 @@ render_bytes	tests/corpus/render/output-crop-rotate.pdf	80x100 10,10=ff0000 70,9
 # ISO 32000-2:2020, 7.7.3.4 and 7.8.2: inherited MediaBox, Rotate and Resources; Contents streams read as one.
 render_bytes	tests/corpus/render/output-inherited.pdf	index=1	50x100 25,25=0000ff 25,75=ffffff
 render_bytes	tests/corpus/render/output-inherited.pdf	30x30 15,15=ffffff
+# ISO 32000-2:2020, 7.7.3.2: page N is the Nth page Kids reach where a node's Count on the way is negative or too
+#   large: 20 then 30 points square.
+render_bytes	tests/corpus/pages/count-inner-negative.pdf	index=1	20x20 10,10=ffffff
+render_bytes	tests/corpus/pages/count-inner-over.pdf	index=2	30x30 15,15=ffffff
+# ISO 32000-2:2020, 7.7.3.2: after a page count, or where Kids run out first, as split gives it: 20, 30 then 40
+#   points square
+render_bytes	tests/corpus/pages/count-inner-under.pdf	counted	index=1	20x20 10,10=ffffff
+render_bytes	tests/corpus/pages/count-inner-under.pdf	index=2	30x30 15,15=ffffff
+render_bytes	tests/corpus/pages/count-siblings-swapped.pdf	counted	index=3	40x40 20,20=ffffff
 # ISO 32000-2:2020, 7.7.3.3: UserUnit scales default user space.
 render_bytes	tests/corpus/render/output-user-unit.pdf	100x100 25,50=ff0000 75,50=ffffff
 render_bytes	tests/corpus/render/output-user-unit.pdf	resolution=144	200x200 50,100=ff0000 150,100=ffffff
@@ -2083,5 +2092,12 @@ render_bytes	tests/corpus/optimize/gray-jpeg-tables.pdf	saved	color_space=Gray	g
 render_bytes	tests/corpus/optimize/gray-content-deflate.pdf	saved	color_space=Gray	grey~2
 # 7.3.10: gray-cycle-page.pdf's pages 1 and 3 fill in an object that refers to itself, so their render fails
 render_bytes	tests/corpus/optimize/gray-cycle-page.pdf	saved	color_space=Gray	LimitExceeded
+# 9.6.4: gray-glyph-page-content.pdf's page shows a glyph whose procedure is the page's content, which draws
+#   nothing as the glyph it shows draws itself
+render_bytes	tests/corpus/optimize/gray-glyph-page-content.pdf	saved	color_space=Gray	grey~2
+# 8.10: color_space=Gray turns grey every form of gray-forms-chain.pdf, whose page draws 200 forms deepest first,
+#   each filling a square of its own in green and drawing the next, and of gray-forms-chain-first.pdf, first first
+render_bytes	tests/corpus/optimize/gray-forms-chain.pdf	saved	color_space=Gray	grey~2
+render_bytes	tests/corpus/optimize/gray-forms-chain-first.pdf	saved	color_space=Gray	grey~2
 # 12.8: color_space=Gray would break gray-signed-limit.pdf's signed field
 render_bytes	tests/corpus/optimize/gray-signed-limit.pdf	saved	color_space=Gray	SignaturesWouldBreak

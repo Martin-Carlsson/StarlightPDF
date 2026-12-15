@@ -19,20 +19,6 @@ const HELD: u64 = 0x1000_0000;
 /// The most bytes a decoder reads, so that their bits fit 32.
 const INPUT: usize = 0x1FFF_FFC0;
 
-/// A colour space the data implies.
-pub(crate) enum Implied {
-    /// CMYK.
-    Cmyk,
-    /// Grey.
-    Gray,
-    /// An ICC profile.
-    Profile(Vec<u8>),
-    /// RGB.
-    Rgb,
-    /// YCC, of sRGB.
-    Ycc,
-}
-
 /// Decoded samples, in packed rows as PDF stores them.
 pub(crate) struct Held {
     /// The component that is alpha.
@@ -45,6 +31,20 @@ pub(crate) struct Held {
     pub info: Info,
     /// Colour is premultiplied by alpha.
     pub premultiplied: bool,
+}
+
+/// A colour space the data implies.
+pub(crate) enum Implied {
+    /// CMYK.
+    Cmyk,
+    /// Grey.
+    Gray,
+    /// An ICC profile.
+    Profile(Vec<u8>),
+    /// RGB.
+    Rgb,
+    /// YCC, of sRGB.
+    Ycc,
 }
 
 /// What decoded samples are.
@@ -115,6 +115,10 @@ impl<'data> Reader<'data> {
 }
 
 /// Fails unless the decoders can count the bits of `data`.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past [`INPUT`] bytes.
 fn admitted(job: &Job<'_>, data: &[u8]) -> Result<(), PdfError> {
     if data.len() > INPUT {
         Err(job.limit())
@@ -124,6 +128,13 @@ fn admitted(job: &Job<'_>, data: &[u8]) -> Result<(), PdfError> {
 }
 
 /// Fails unless a codec may take `bytes`, beside all that is held.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past [`most`], the room beside all
+/// held or the work, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) by the progress callback
+/// or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, as
+/// [`Job::fits`].
 fn charged(job: &Job<'_>, bytes: u64) -> Result<(), PdfError> {
     if bytes > most(job) {
         Err(job.limit())
@@ -133,6 +144,14 @@ fn charged(job: &Job<'_>, bytes: u64) -> Result<(), PdfError> {
 }
 
 /// `bytes` bytes of `value`.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the room or work,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) by the progress callback or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, as
+/// [`charged`].
 fn filled(job: &Job<'_>, bytes: u64, value: u8) -> Result<Vec<u8>, PdfError> {
     charged(job, bytes)?;
     pull::filled(
@@ -153,6 +172,14 @@ pub(crate) fn readable(job: &Job<'_>) -> u64 {
 }
 
 /// Room for `bytes` bytes.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the room or work,
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) by the progress callback or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, as
+/// [`charged`].
 fn reserved(job: &Job<'_>, bytes: u64) -> Result<Vec<u8>, PdfError> {
     charged(job, bytes)?;
     pull::room(

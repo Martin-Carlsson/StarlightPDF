@@ -7,11 +7,12 @@ use std::sync::OnceLock;
 use crate::PdfError;
 use crate::render::colour::{Convert, Intent, SPACE_SIZE, Spaces};
 use crate::render::fixed::{Fixed, quotient, saturated};
-use crate::render::function::{elementary, room};
+use crate::render::function::elementary;
 use crate::render::job::Job;
+use crate::render::{OPERATION, allocate};
 
-/// Work of a colour from L*a*b*: cubes and a matrix.
-pub(super) const LAB_WORK: u64 = 8;
+/// What linear coefficients are kept below: 4,096 with 24 fraction bits.
+const COEFFICIENT: i64 = 1 << 36_u32;
 
 /// The cone responses of Bradford's matrix.
 const CONES: Square = [
@@ -20,8 +21,11 @@ const CONES: Square = [
     [bits(167_074_228), bits(-294_205_260), bits(4_422_098_328)],
 ];
 
-/// What linear coefficients are kept below: 4,096 with 24 fraction bits.
-const COEFFICIENT: i64 = 1 << 36_u32;
+/// The transfer function of sRGB in [`STEPS`] steps, for every render.
+static ENCODING: OnceLock<[u16; STEPS + 1]> = OnceLock::new();
+
+/// Work of a colour from L*a*b*: cubes and a matrix.
+pub(super) const LAB_WORK: u64 = 8;
 
 /// One, with 16 fraction bits.
 pub(super) const ONE: i64 = 0x1_0000;
@@ -47,38 +51,12 @@ const TO_SRGB: Square = [
 /// The work of a compiled entry.
 const WORK: u64 = 32;
 
-/// The transfer function of sRGB in [`STEPS`] steps, for every render.
-static ENCODING: OnceLock<[u16; STEPS + 1]> = OnceLock::new();
-
-/// A 3 x 3 matrix, as rows or as columns.
-pub(super) type Square = [[Fixed; 3]; 3];
-
 /// A `CalGray` or `CalRGB` space (8.6.5.2, 8.6.5.3).
 pub(super) struct Calibrated {
     /// The gamma curve of each component.
     pub curves: Vec<Rc<Curve>>,
     /// To RGB.
     pub linear: Linear,
-}
-
-/// A curve from 0 to 1, sampled evenly.
-pub(super) struct Curve {
-    /// The samples, 65,535 as one.
-    samples: Vec<u16>,
-}
-
-/// A Lab space (8.6.5.4).
-pub(super) struct Lab {
-    /// To RGB from what each component gives of the white's.
-    pub linear: Linear,
-}
-
-/// A linear map to linear sRGB, then its transfer function.
-pub(super) struct Linear {
-    /// The transfer function.
-    encoding: &'static [u16],
-    /// The map, with 24 fraction bits.
-    rows: [[i64; 3]; 3],
 }
 
 impl Convert for Calibrated {
@@ -107,19 +85,10 @@ impl Convert for Calibrated {
     }
 }
 
-impl Convert for Lab {
-    fn bytes(&self, _beside: &Spaces) -> u64 {
-        0
-    }
-
-    fn rgb(&self, job: &Job<'_>, values: &[Fixed], _intent: Intent) -> Result<[u16; 3], PdfError> {
-        job.spend(LAB_WORK)?;
-        let mut held = [0_i64; 3];
-        for (slot, &value) in held.iter_mut().zip(values) {
-            *slot = sixteenths(value);
-        }
-        Ok(self.linear.rgb(lab(held)))
-    }
+/// A curve from 0 to 1, sampled evenly.
+pub(super) struct Curve {
+    /// The samples, 65,535 as one.
+    samples: Vec<u16>,
 }
 
 impl Curve {
@@ -147,11 +116,15 @@ impl Curve {
     }
 
     /// The curve of `value` in [`STEPS`] steps.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     pub(super) fn compiled(
         job: &Job<'_>,
         value: &dyn Fn(Fixed) -> Fixed,
     ) -> Result<Self, PdfError> {
-        let mut samples = room(STEPS.saturating_add(1))?;
+        let mut samples = allocate::room(STEPS.saturating_add(1), OPERATION)?;
         job.spend(WORK.saturating_mul(u64::try_from(STEPS).unwrap_or(0)))?;
         samples
             .extend((0_i64..=4096_i64).map(|step| value(Fixed::from_bits(step << 20_u32)).unit()));
@@ -166,6 +139,10 @@ impl Curve {
     }
 
     /// The curve x^`gamma`, `gamma` above 0.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::compiled`]: [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
     pub(super) fn power(job: &Job<'_>, gamma: Fixed) -> Result<Self, PdfError> {
         if gamma == Fixed::from_i64(1) {
             return Ok(Self::identity());
@@ -179,6 +156,35 @@ impl Curve {
     pub(super) const fn sampled(samples: Vec<u16>) -> Self {
         Self { samples }
     }
+}
+
+/// A Lab space (8.6.5.4).
+pub(super) struct Lab {
+    /// To RGB from what each component gives of the white's.
+    pub linear: Linear,
+}
+
+impl Convert for Lab {
+    fn bytes(&self, _beside: &Spaces) -> u64 {
+        0
+    }
+
+    fn rgb(&self, job: &Job<'_>, values: &[Fixed], _intent: Intent) -> Result<[u16; 3], PdfError> {
+        job.spend(LAB_WORK)?;
+        let mut held = [0_i64; 3];
+        for (slot, &value) in held.iter_mut().zip(values) {
+            *slot = sixteenths(value);
+        }
+        Ok(self.linear.rgb(lab(held)))
+    }
+}
+
+/// A linear map to linear sRGB, then its transfer function.
+pub(super) struct Linear {
+    /// The transfer function.
+    encoding: &'static [u16],
+    /// The map, with 24 fraction bits.
+    rows: [[i64; 3]; 3],
 }
 
 impl Linear {
@@ -228,6 +234,9 @@ impl Linear {
     }
 }
 
+/// A 3 x 3 matrix, as rows or as columns.
+pub(super) type Square = [[Fixed; 3]; 3];
+
 /// The number of `held` with 32 fraction bits.
 const fn bits(held: i64) -> Fixed {
     Fixed::from_bits(held)
@@ -255,11 +264,6 @@ fn encoded(encoding: &[u16], linear: i64) -> u16 {
         .saturating_add(way.saturating_mul(clipped & 15))
         .saturating_add(8);
     u16::try_from(mixed >> 4_u32).unwrap_or(u16::MAX)
-}
-
-/// [`encoded`] of `value` as a render encodes linear sRGB.
-pub(super) fn srgb(value: Fixed) -> u16 {
-    encoded(encoding(), sixteenths(value))
 }
 
 /// The transfer function of sRGB, worked out once.
@@ -320,6 +324,11 @@ fn product(left: [Fixed; 3], right: [Fixed; 3]) -> Fixed {
 /// `value` with 16 fraction bits.
 pub(super) const fn sixteenths(value: Fixed) -> i64 {
     value.bits().saturating_add(0x8000) >> 16_u32
+}
+
+/// [`encoded`] of `value` as a render encodes linear sRGB.
+pub(super) fn srgb(value: Fixed) -> u16 {
+    encoded(encoding(), sixteenths(value))
 }
 
 /// A sample, 65,535 as one, times 65,536, as a value with one as 65,536.

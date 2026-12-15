@@ -1,5 +1,7 @@
 //! Editing existing content.
 
+use crate::names::names;
+
 /// Where on the page a stamp sits.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]

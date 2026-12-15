@@ -8,6 +8,10 @@ use crate::render::surface::{Clip, Composite, Group};
 use crate::render::{blend, image};
 
 /// Paints the `XObject` resource `key`.
+///
+/// # Errors
+///
+/// As [`image::draw`] and [`form`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 pub(crate) fn draw(run: &mut Run<'_, '_>, key: &[u8]) -> Result<(), PdfError> {
     let job = run.job;
     let Some(found) = data::named(job, &run.scope, Category::XObject, key)? else {
@@ -28,6 +32,10 @@ pub(crate) fn draw(run: &mut Run<'_, '_>, key: &[u8]) -> Result<(), PdfError> {
 
 /// Runs the form `stream` under the current matrix, as a group where it is one: composited once
 /// as the state says, from plain transparency inside (8.10.1, 11.6.6); `clause` names what it is.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) without a `BBox`, else as [`nested`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 pub(crate) fn form(
     run: &mut Run<'_, '_>,
     stream: Resolved,

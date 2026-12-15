@@ -3,6 +3,7 @@
 use alloc::sync::Arc;
 
 use crate::layers::Layer;
+use crate::names::names;
 use crate::{ErrorCode, PdfError};
 
 /// A word, line, paragraph or column.

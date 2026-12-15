@@ -6,11 +6,13 @@ use alloc::rc::Rc;
 use crate::PdfError;
 use crate::render::colour::{Converter, Intent, Space};
 use crate::render::fixed::{Fixed, quotient, saturated};
-use crate::render::function::room;
+pub(super) use crate::render::image::packing::largest;
+use crate::render::image::packing::sample;
 use crate::render::job::Job;
+use crate::render::{OPERATION, allocate};
 
 /// A share of one.
-const FULL: u16 = u16::MAX;
+pub(super) const FULL: u16 = u16::MAX;
 
 /// The most bytes of a row, which is held whole: 1.4 million pixels of RGB.
 const ROW: u64 = 0x40_0000;
@@ -69,49 +71,12 @@ struct Colours {
     values: Vec<Fixed>,
 }
 
-/// The map from samples to values (8.9.5.2).
-pub(super) struct Decode {
-    /// The largest sample.
-    most: u16,
-    /// What 0 and the largest go to, per component.
-    ranges: Vec<[Fixed; 2]>,
-    /// Every value, a component after the other; empty past 8 bits.
-    table: Vec<Fixed>,
-    /// The values of a component in the table.
-    width: usize,
-}
-
-/// How samples lie in rows (8.9.3).
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub(super) struct Layout {
-    /// Bits per sample.
-    pub bits: u32,
-    /// Columns.
-    pub columns: u32,
-    /// Samples per pixel.
-    pub components: usize,
-    /// Rows.
-    pub height: u32,
-    /// Bytes per row.
-    pub stride: usize,
-}
-
-/// What the rows of one image mean.
-pub(super) struct Samples {
-    /// The colours; none for a mask. Boxed, as the stack is small on WebAssembly.
-    colours: Option<Box<Colours>>,
-    /// The map to values.
-    decode: Decode,
-    /// The layout.
-    layout: Layout,
-    /// The texels of each sample value, unveiled, as they are met; empty: not yet kept.
-    memo: Vec<Option<Cell>>,
-    /// A mask's values are opacity, not the share painted less.
-    soft: bool,
-}
-
 impl Colours {
     /// The texel at `column` of `row` under `veil`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Converter::rgb`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for too few values or a failing tint transform, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when work runs out, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
     fn cell(
         &mut self,
         job: &Job<'_>,
@@ -149,6 +114,10 @@ impl Colours {
     }
 
     /// The colour of the samples read, of opacity `alpha`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Converter::rgb`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for too few values or a failing tint transform, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when work runs out, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
     fn color(&mut self, job: &Job<'_>, decode: &Decode, alpha: u16) -> Result<[u16; 3], PdfError> {
         if self.how.ycc {
             full_colour(&mut self.raw);
@@ -194,6 +163,18 @@ impl Colours {
     }
 }
 
+/// The map from samples to values (8.9.5.2).
+pub(super) struct Decode {
+    /// The largest sample.
+    most: u16,
+    /// What 0 and the largest go to, per component.
+    ranges: Vec<[Fixed; 2]>,
+    /// Every value, a component after the other; empty past 8 bits.
+    table: Vec<Fixed>,
+    /// The values of a component in the table.
+    width: usize,
+}
+
 impl Decode {
     /// The low end of each component.
     pub(super) fn lows(&self) -> Vec<Fixed> {
@@ -201,6 +182,10 @@ impl Decode {
     }
 
     /// The map of samples of `bits` to `ranges`, one per component.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out.
     pub(super) fn new(bits: u32, ranges: Vec<[Fixed; 2]>) -> Result<Self, PdfError> {
         let most = largest(bits);
         let width = if bits > 8 {
@@ -208,7 +193,7 @@ impl Decode {
         } else {
             usize::from(most).saturating_add(1)
         };
-        let mut table = room(width.saturating_mul(ranges.len()))?;
+        let mut table = allocate::room(width.saturating_mul(ranges.len()), OPERATION)?;
         if width > 0 {
             for &range in &ranges {
                 table.extend((0..=most).map(|sample| between(range, sample, most)));
@@ -235,8 +220,27 @@ impl Decode {
     }
 }
 
+/// How samples lie in rows (8.9.3).
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) struct Layout {
+    /// Bits per sample.
+    pub bits: u32,
+    /// Columns.
+    pub columns: u32,
+    /// Samples per pixel.
+    pub components: usize,
+    /// Rows.
+    pub height: u32,
+    /// Bytes per row.
+    pub stride: usize,
+}
+
 impl Layout {
     /// The layout of an image of `size`, checked against the decoded limit.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a size or components of 0 or bits other than 1, 2, 4, 8 or 16, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the decoded limit, and as [`Job::capped`] for a row over [`ROW`] bytes or a side past [`i32::MAX`].
     pub(super) fn new(
         job: &Job<'_>,
         size: [u32; 2],
@@ -286,22 +290,7 @@ impl Layout {
             .unwrap_or(usize::MAX)
             .saturating_mul(self.components)
             .saturating_add(component);
-        let byte = |at: usize| u16::from(row.get(at).copied().unwrap_or(0));
-        match self.bits {
-            8 => byte(index),
-            16 => {
-                let start = index.saturating_mul(2);
-                byte(start).wrapping_shl(8) | byte(start.saturating_add(1))
-            }
-            bits => {
-                let place = u64::try_from(index)
-                    .unwrap_or(0)
-                    .saturating_mul(u64::from(bits));
-                let within = u32::try_from(place & 7).unwrap_or(0);
-                let held = byte(usize::try_from(place >> 3_u32).unwrap_or(usize::MAX));
-                held.wrapping_shr(8_u32.saturating_sub(bits).saturating_sub(within)) & largest(bits)
-            }
-        }
+        u16::try_from(sample(row, index, self.bits)).unwrap_or(0)
     }
 
     /// The bytes of all its rows.
@@ -312,9 +301,27 @@ impl Layout {
     }
 }
 
+/// What the rows of one image mean.
+pub(super) struct Samples {
+    /// The colours; none for a mask. Boxed, as the stack is small on WebAssembly.
+    colours: Option<Box<Colours>>,
+    /// The map to values.
+    decode: Decode,
+    /// The layout.
+    layout: Layout,
+    /// The texels of each sample value, unveiled, as they are met; empty: not yet kept.
+    memo: Vec<Option<Cell>>,
+    /// A mask's values are opacity, not the share painted less.
+    soft: bool,
+}
+
 impl Samples {
     /// The texels `from` to `to` of `row`, unveiled, as how many there are of each cell, when
     /// they are single bits of one plain sample; `None` otherwise.
+    ///
+    /// # Errors
+    ///
+    /// As [`Samples::unveiled`]: [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, and as converting colours: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for too few values or a failing tint transform, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when work runs out, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     pub(super) fn bits(
         &mut self,
         job: &Job<'_>,
@@ -338,6 +345,10 @@ impl Samples {
     }
 
     /// The texel at `column` of `row`, its data as far as it came, under `veil`; `None` past it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Converter::rgb`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for too few values or a failing tint transform, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when work runs out, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
     pub(super) fn cell(
         &mut self,
         job: &Job<'_>,
@@ -363,6 +374,10 @@ impl Samples {
     }
 
     /// The samples of an image in colour.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when work runs out, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
     pub(super) fn colour(
         job: &Job<'_>,
         layout: Layout,
@@ -374,7 +389,7 @@ impl Samples {
         job.spend(u64::try_from(decode.table.len()).unwrap_or(u64::MAX))?;
         let mut table = Vec::new();
         if count == 1 {
-            table = room(decode.width)?;
+            table = allocate::room(decode.width, OPERATION)?;
             table.resize(decode.width, None);
         }
         let colours = Colours {
@@ -413,6 +428,10 @@ impl Samples {
 
     /// The texel at `column` of `row`, unveiled; those of one sample of up to 8 bits are kept by
     /// value.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, else as [`Samples::cell`].
     pub(super) fn unveiled(
         &mut self,
         job: &Job<'_>,
@@ -425,7 +444,7 @@ impl Samples {
         }
         if self.memo.is_empty() {
             let size = 1_usize.wrapping_shl(self.layout.bits);
-            self.memo = room(size)?;
+            self.memo = allocate::room(size, OPERATION)?;
             self.memo.resize(size, None);
         }
         let raw = usize::from(self.layout.raw(row, column, 0));
@@ -491,11 +510,6 @@ pub(super) fn full_colour(raw: &mut [u16]) {
         level.saturating_add(blue_off.saturating_mul(116_130)),
     ]
     .map(|value| u16::try_from((value >> 16_u32).clamp(0_i32, 255_i32)).unwrap_or(0));
-}
-
-/// The largest sample of `bits`.
-pub(super) const fn largest(bits: u32) -> u16 {
-    FULL.wrapping_shr(16_u32.saturating_sub(bits))
 }
 
 /// The bits set from bit `from` to bit `to` of `row`, high bit first.

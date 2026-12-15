@@ -42,13 +42,6 @@ use decode::Image;
 /// A page of 100 x 100 points in quarters: red, green, blue and none.
 const COLOURS: &str = "output-colours.pdf";
 
-/// A JPEG's markers, each with its segment.
-#[cfg(feature = "rendering")]
-type Segments<'file> = Vec<(u8, &'file [u8])>;
-
-/// What a test returns.
-type Outcome = Result<(), Box<dyn Error>>;
-
 /// A progress callback that lets `allowed` calls through, then returns false; it counts every call.
 #[cfg(feature = "rendering")]
 struct After {
@@ -66,126 +59,34 @@ impl Progress for After {
     }
 }
 
-/// The first page of the corpus file `name` of `tests/corpus/render`.
-fn page(name: &str) -> Result<(Document, Page), Box<dyn Error>> {
-    let mut options = BytesSourceOptions::default();
-    options.bytes = Arc::new(fs::read(format!(
-        "{}/../tests/corpus/render/{name}",
-        env!("CARGO_MANIFEST_DIR")
-    ))?);
-    let source = Source::from_bytes(&options)?;
-    let document = Document::open(&source, None, &OpenOptions::default())?;
-    let first = document.page(&PageOptions::default())?;
-    Ok((document, first))
-}
+/// What a test returns.
+type Outcome = Result<(), Box<dyn Error>>;
 
-/// What rendering `shown` with `options` writes.
+/// A JPEG's markers, each with its segment.
 #[cfg(feature = "rendering")]
-fn rendered(shown: &Page, options: &RenderOptions) -> Result<Vec<u8>, PdfError> {
-    let sink = Sink::in_memory(&MemorySinkOptions::default())?;
-    shown.render(&sink, None, options)?;
-    sink.take_bytes()
-}
+type Segments<'file> = Vec<(u8, &'file [u8])>;
 
 /// `capabilities` lists `Rendering` exactly where it is built in
 /// (.architecture-decisions/packaging-capabilities-and-versions.md).
+///
+/// # Panics
+///
+/// If the listing of `Rendering` differs from the build.
 #[test]
 fn capabilities_list_rendering() {
     assert_eq!(
-        capabilities()
-            .map(|listed| listed.contains(&Capability::Rendering))
-            .map_err(|error| error.code()),
-        Ok(cfg!(feature = "rendering")),
+        capabilities().contains(&Capability::Rendering),
+        cfg!(feature = "rendering"),
         "capabilities"
     );
 }
 
-/// Built without rendering, render fails with `CapabilityMissing`.
-#[cfg(not(feature = "rendering"))]
-#[test]
-fn render_without_rendering_fails_capability_missing() -> Outcome {
-    let (_document, shown) = page(COLOURS)?;
-    let sink = Sink::in_memory(&MemorySinkOptions::default())?;
-    let code = shown
-        .render(&sink, None, &RenderOptions::default())
-        .map_err(|error| error.code());
-    if code == Err(ErrorCode::CapabilityMissing) {
-        Ok(())
-    } else {
-        Err(format!("{code:?}").into())
-    }
-}
-
-/// The marker segments of a JPEG, those after a scan included, up to a closing EOI (ITU-T T.81, B.1.1).
-#[cfg(feature = "rendering")]
-fn segments(file: &[u8]) -> Result<Segments<'_>, Box<dyn Error>> {
-    let body = file
-        .strip_prefix(&[0xFF, 0xD8])
-        .and_then(|rest| rest.strip_suffix(&[0xFF, 0xD9]))
-        .ok_or("no SOI and EOI")?;
-    let mut found = Vec::new();
-    let mut rest = body;
-    while let Some((&first, after)) = rest.split_first() {
-        rest = after;
-        if first != 0xFF {
-            continue;
-        }
-        let (&marker, following) = after.split_first().ok_or("a lone FF")?;
-        rest = following;
-        // A stuffed byte and a restart marker have no length.
-        if marker == 0 || (0xD0..=0xD7).contains(&marker) {
-            continue;
-        }
-        let (&[high, low], tail) = following.split_first_chunk().ok_or("a short segment")?;
-        let length = usize::from(high)
-            .saturating_mul(256)
-            .saturating_add(usize::from(low));
-        let (segment, next) = length
-            .checked_sub(2)
-            .and_then(|size| tail.split_at_checked(size))
-            .ok_or("a short segment")?;
-        found.push((marker, segment));
-        rest = next;
-    }
-    Ok(found)
-}
-
-/// JPEG output is baseline: one SOF0 of 8-bit samples, one scan, Huffman coding (ITU-T T.81, B.2, F.1.1).
-#[cfg(feature = "rendering")]
-#[test]
-fn render_writes_baseline_jpeg() -> Outcome {
-    let (_document, shown) = page(COLOURS)?;
-    for (space, components) in [(ColorSpace::Rgb, 3), (ColorSpace::Gray, 1)] {
-        let mut options = RenderOptions::default();
-        options.format = RasterFormat::Jpeg;
-        options.color_space = space;
-        let file = rendered(&shown, &options)?;
-        let found = segments(&file)?;
-        let frames: Vec<(u8, Vec<u8>)> = found
-            .iter()
-            .filter(|segment| matches!(segment.0, 0xC0..=0xC3 | 0xC5..=0xCF))
-            .map(|&(marker, body)| (marker, body.iter().copied().take(6).collect()))
-            .collect();
-        if frames != [(0xC0, vec![8, 0, 100, 0, 100, components])] {
-            return Err(format!("frames {frames:?}").into());
-        }
-        if found.iter().filter(|segment| segment.0 == 0xDA).count() != 1 {
-            return Err("more or fewer scans than one".into());
-        }
-    }
-    Ok(())
-}
-
-/// The number `bytes` give, most significant first.
-#[cfg(feature = "rendering")]
-fn number(bytes: &[u8]) -> u64 {
-    bytes
-        .iter()
-        .fold(0_u64, |sum, &byte| sum.wrapping_shl(8) | u64::from(byte))
-}
-
 /// The pixels per inch across and down a PNG's `pHYs` and a JPEG's JFIF segment give: per metre over 0.0254 m,
 /// rounded, then dots per inch; none where they give none (W3C PNG, 11.3.5.3; ITU-T T.871, 10.1).
+///
+/// # Errors
+///
+/// When `file` is cut short, a JPEG lacks its JFIF segment or a PNG's `pHYs` is not in metres.
 #[cfg(feature = "rendering")]
 fn density(file: &[u8]) -> Result<Option<(u64, u64)>, Box<dyn Error>> {
     if file.starts_with(&[0xFF, 0xD8]) {
@@ -224,63 +125,119 @@ fn density(file: &[u8]) -> Result<Option<(u64, u64)>, Box<dyn Error>> {
     Ok(None)
 }
 
-/// PNG and JPEG output carry the pixels per inch the render chose: `resolution`, else what `fit` makes of the page, a
-/// 100-point side at 50 pixels being 36 (W3C PNG, 11.3.5.3; ITU-T T.871, 10.1).
+/// The number `bytes` give, most significant first.
 #[cfg(feature = "rendering")]
-#[test]
-fn render_records_its_density() -> Outcome {
-    let (_document, shown) = page(COLOURS)?;
-    for format in [RasterFormat::Png, RasterFormat::Jpeg] {
-        for (resolution, fit, inch) in [
-            (None, None, 72),
-            (Some(150), None, 150),
-            (None, Some(50), 36),
-        ] {
-            let mut options = RenderOptions::default();
-            options.format = format;
-            options.resolution = resolution;
-            options.fit = fit;
-            let found = density(&rendered(&shown, &options)?)?;
-            if found != Some((inch, inch)) {
-                return Err(format!("{format:?} {resolution:?} {fit:?}: {found:?}").into());
-            }
-        }
-    }
-    Ok(())
+fn number(bytes: &[u8]) -> u64 {
+    bytes
+        .iter()
+        .fold(0_u64, |sum, &byte| sum.wrapping_shl(8) | u64::from(byte))
 }
 
-/// `quality` sets the quantisation (ITU-T T.81, B.2.4.1): finer as it rises, 85 when unset.
+/// The first page of the corpus file `name` of `tests/corpus/render`.
+///
+/// # Errors
+///
+/// When the file cannot be read or opened or has no page.
+fn page(name: &str) -> Result<(Document, Page), Box<dyn Error>> {
+    let mut options = BytesSourceOptions::default();
+    options.bytes = Arc::new(fs::read(format!(
+        "{}/../tests/corpus/render/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    ))?);
+    let source = Source::from_bytes(&options)?;
+    let document = Document::open(&source, None, &OpenOptions::default())?;
+    let first = document.page(&PageOptions::default())?;
+    Ok((document, first))
+}
+
+/// Under strict, a render of a valid file of many cross-reference stream updates that its callback stops at any call
+/// fails `Cancelled`, never `Malformed` (ISO 32000-2:2020, 7.5.8).
+///
+/// # Errors
+///
+/// If a call fails or a stopped render does not fail `Cancelled`.
 #[cfg(feature = "rendering")]
 #[test]
-fn render_quality_sets_jpeg_quality() -> Outcome {
-    let (_document, shown) = page(COLOURS)?;
-    let written = |quality| {
-        let mut options = RenderOptions::default();
-        options.format = RasterFormat::Jpeg;
-        options.quality = quality;
-        rendered(&shown, &options)
+fn render_cancelled_within_updates_is_cancelled() -> Outcome {
+    let mut source = BytesSourceOptions::default();
+    source.bytes = Arc::new(updated_file());
+    let mut open = OpenOptions::default();
+    open.strict = true;
+    let render = |allowed: u64| -> Result<u64, Box<dyn Error>> {
+        let document = Document::open(&Source::from_bytes(&source)?, None, &open)?;
+        let shown = document.page(&PageOptions::default())?;
+        let sink = Sink::in_memory(&MemorySinkOptions::default())?;
+        let stop = After {
+            allowed,
+            calls: AtomicU64::new(0),
+        };
+        match shown.render(&sink, Some(&stop), &RenderOptions::default()) {
+            Ok(()) => Ok(stop.calls.load(Ordering::Relaxed)),
+            Err(error) if error.code() == ErrorCode::Cancelled => Ok(0),
+            Err(error) => Err(format!("stopped after {allowed} calls: {:?}", error.code()).into()),
+        }
     };
-    let mut coarser = u64::MAX;
-    for quality in [1, 50, 85, 100] {
-        let file = written(Some(quality))?;
-        let total = segments(&file)?
-            .iter()
-            .filter(|segment| segment.0 == 0xDB)
-            .flat_map(|segment| segment.1)
-            .fold(0_u64, |sum, &step| sum.saturating_add(u64::from(step)));
-        if total == 0 || total >= coarser {
-            return Err(format!("quality {quality}: steps total {total}, before {coarser}").into());
+    let calls = render(u64::MAX)?;
+    for allowed in 0..calls {
+        if render(allowed)? != 0 {
+            return Err(format!("not cancelled after {allowed} calls").into());
         }
-        coarser = total;
-    }
-    if written(None)? != written(Some(85))? {
-        return Err("unset is not 85".into());
     }
     Ok(())
 }
 
-/// What render writes reads back: a PNG drawn on a blank page renders, unsaved, to the same bytes; a JPEG at quality
-/// 100 to within 4 of every sample, edges inside its blocks included (ITU-T T.81, A.3, F.1.1, F.2.1).
+/// An interlaced PNG drawn and not saved is held whole while it renders, and that counts.
+///
+/// 1,414 x 1,414 grey and alpha samples fail `LimitExceeded` under a decoded limit of 4 MiB, where the same image not
+/// interlaced renders (W3C PNG, 8.2).
+///
+/// # Errors
+///
+/// If a call fails or the interlaced image does not alone fail `LimitExceeded`.
+#[cfg(feature = "rendering")]
+#[test]
+fn render_counts_a_drawn_interlaced_png() -> Outcome {
+    let mut limits = ResourcePolicyOptions::default();
+    limits.decoded_limit = Some(0x40_0000);
+    let policy = ResourcePolicy::new(&limits)?;
+    let mut outcomes = Vec::new();
+    for name in ["image-grey-alpha.png", "image-grey-alpha-interlaced.png"] {
+        let document = Document::create(Some(&policy), &CreateOptions::default())?;
+        let mut sheet = InsertBlankPageOptions::default();
+        sheet.width = Some(100.0_f64);
+        sheet.height = Some(100.0_f64);
+        let blank = document.insert_blank_page(&sheet)?;
+        let mut source = BytesSourceOptions::default();
+        source.bytes = Arc::new(fs::read(format!(
+            "{}/../tests/corpus/render/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        ))?);
+        blank.draw_image(
+            &Source::from_bytes(&source)?,
+            None,
+            None,
+            &DrawImageOptions::default(),
+        )?;
+        outcomes.push(
+            rendered(&blank, &RenderOptions::default())
+                .map(|_bytes| ())
+                .map_err(|error| error.code()),
+        );
+    }
+    if outcomes != [Ok(()), Err(ErrorCode::LimitExceeded)] {
+        return Err(format!("outcomes {outcomes:?}").into());
+    }
+    Ok(())
+}
+
+/// What render writes reads back.
+///
+/// A PNG drawn on a blank page renders, unsaved, to the same bytes; a JPEG at quality 100 to within 4 of every sample,
+/// edges inside its blocks included (ITU-T T.81, A.3, F.1.1, F.2.1).
+///
+/// # Errors
+///
+/// If a call fails or a render read back differs: the PNG at all, the JPEG by over 4.
 #[cfg(feature = "rendering")]
 #[test]
 fn render_output_reads_back() -> Outcome {
@@ -329,48 +286,14 @@ fn render_output_reads_back() -> Outcome {
     Ok(())
 }
 
-/// An interlaced PNG drawn and not saved is held whole while it renders, and that counts: 1,414 x 1,414 grey and alpha
-/// samples fail `LimitExceeded` under a decoded limit of 4 MiB, where the same image not interlaced renders
-/// (W3C PNG, 8.2).
-#[cfg(feature = "rendering")]
-#[test]
-fn render_counts_a_drawn_interlaced_png() -> Outcome {
-    let mut limits = ResourcePolicyOptions::default();
-    limits.decoded_limit = Some(0x40_0000);
-    let policy = ResourcePolicy::new(&limits)?;
-    let mut outcomes = Vec::new();
-    for name in ["image-grey-alpha.png", "image-grey-alpha-interlaced.png"] {
-        let document = Document::create(Some(&policy), &CreateOptions::default())?;
-        let mut sheet = InsertBlankPageOptions::default();
-        sheet.width = Some(100.0_f64);
-        sheet.height = Some(100.0_f64);
-        let blank = document.insert_blank_page(&sheet)?;
-        let mut source = BytesSourceOptions::default();
-        source.bytes = Arc::new(fs::read(format!(
-            "{}/../tests/corpus/render/{name}",
-            env!("CARGO_MANIFEST_DIR")
-        ))?);
-        blank.draw_image(
-            &Source::from_bytes(&source)?,
-            None,
-            None,
-            &DrawImageOptions::default(),
-        )?;
-        outcomes.push(
-            rendered(&blank, &RenderOptions::default())
-                .map(|_bytes| ())
-                .map_err(|error| error.code()),
-        );
-    }
-    if outcomes != [Ok(()), Err(ErrorCode::LimitExceeded)] {
-        return Err(format!("outcomes {outcomes:?}").into());
-    }
-    Ok(())
-}
-
-/// Repair on demand pays for each candidate it examines: a page whose resources' entry in the cross-reference table is
-/// wrong, found again by scanning 24 MB of `/` bytes, fails `LimitExceeded` under a decoded limit of 100,000
-/// (ISO 32000-2:2020, 7.5.4).
+/// Repair on demand pays for each candidate it examines.
+///
+/// A page whose resources' entry in the cross-reference table is wrong, found again by scanning 24 MB of `/` bytes,
+/// fails `LimitExceeded` under a decoded limit of 100,000 (ISO 32000-2:2020, 7.5.4).
+///
+/// # Errors
+///
+/// If a call fails or the render does not fail `LimitExceeded`.
 #[cfg(feature = "rendering")]
 #[test]
 fn render_pays_for_repair() -> Outcome {
@@ -422,6 +345,169 @@ fn render_pays_for_repair() -> Outcome {
         )
         .into()),
     }
+}
+
+/// `quality` sets the quantisation (ITU-T T.81, B.2.4.1): finer as it rises, 85 when unset.
+///
+/// # Errors
+///
+/// If a call fails, the quantisation is not finer as quality rises, or unset is not 85.
+#[cfg(feature = "rendering")]
+#[test]
+fn render_quality_sets_jpeg_quality() -> Outcome {
+    let (_document, shown) = page(COLOURS)?;
+    let written = |quality| {
+        let mut options = RenderOptions::default();
+        options.format = RasterFormat::Jpeg;
+        options.quality = quality;
+        rendered(&shown, &options)
+    };
+    let mut coarser = u64::MAX;
+    for quality in [1, 50, 85, 100] {
+        let file = written(Some(quality))?;
+        let total = segments(&file)?
+            .iter()
+            .filter(|segment| segment.0 == 0xDB)
+            .flat_map(|segment| segment.1)
+            .fold(0_u64, |sum, &step| sum.saturating_add(u64::from(step)));
+        if total == 0 || total >= coarser {
+            return Err(format!("quality {quality}: steps total {total}, before {coarser}").into());
+        }
+        coarser = total;
+    }
+    if written(None)? != written(Some(85))? {
+        return Err("unset is not 85".into());
+    }
+    Ok(())
+}
+
+/// PNG and JPEG output carry the pixels per inch the render chose: `resolution`, else what `fit` makes of the page, a
+/// 100-point side at 50 pixels being 36 (W3C PNG, 11.3.5.3; ITU-T T.871, 10.1).
+///
+/// # Errors
+///
+/// If a call fails or an output records another density.
+#[cfg(feature = "rendering")]
+#[test]
+fn render_records_its_density() -> Outcome {
+    let (_document, shown) = page(COLOURS)?;
+    for format in [RasterFormat::Png, RasterFormat::Jpeg] {
+        for (resolution, fit, inch) in [
+            (None, None, 72),
+            (Some(150), None, 150),
+            (None, Some(50), 36),
+        ] {
+            let mut options = RenderOptions::default();
+            options.format = format;
+            options.resolution = resolution;
+            options.fit = fit;
+            let found = density(&rendered(&shown, &options)?)?;
+            if found != Some((inch, inch)) {
+                return Err(format!("{format:?} {resolution:?} {fit:?}: {found:?}").into());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Built without rendering, render fails with `CapabilityMissing`.
+///
+/// # Errors
+///
+/// If a call fails or render does not fail `CapabilityMissing`.
+#[cfg(not(feature = "rendering"))]
+#[test]
+fn render_without_rendering_fails_capability_missing() -> Outcome {
+    let (_document, shown) = page(COLOURS)?;
+    let sink = Sink::in_memory(&MemorySinkOptions::default())?;
+    let code = shown
+        .render(&sink, None, &RenderOptions::default())
+        .map_err(|error| error.code());
+    if code == Err(ErrorCode::CapabilityMissing) {
+        Ok(())
+    } else {
+        Err(format!("{code:?}").into())
+    }
+}
+
+/// JPEG output is baseline: one SOF0 of 8-bit samples, one scan, Huffman coding (ITU-T T.81, B.2, F.1.1).
+///
+/// # Errors
+///
+/// If a call fails or a JPEG is not one 8-bit SOF0 frame with one scan.
+#[cfg(feature = "rendering")]
+#[test]
+fn render_writes_baseline_jpeg() -> Outcome {
+    let (_document, shown) = page(COLOURS)?;
+    for (space, components) in [(ColorSpace::Rgb, 3), (ColorSpace::Gray, 1)] {
+        let mut options = RenderOptions::default();
+        options.format = RasterFormat::Jpeg;
+        options.color_space = space;
+        let file = rendered(&shown, &options)?;
+        let found = segments(&file)?;
+        let frames: Vec<(u8, Vec<u8>)> = found
+            .iter()
+            .filter(|segment| matches!(segment.0, 0xC0..=0xC3 | 0xC5..=0xCF))
+            .map(|&(marker, body)| (marker, body.iter().copied().take(6).collect()))
+            .collect();
+        if frames != [(0xC0, vec![8, 0, 100, 0, 100, components])] {
+            return Err(format!("frames {frames:?}").into());
+        }
+        if found.iter().filter(|segment| segment.0 == 0xDA).count() != 1 {
+            return Err("more or fewer scans than one".into());
+        }
+    }
+    Ok(())
+}
+
+/// What rendering `shown` with `options` writes.
+///
+/// # Errors
+///
+/// As [`Page::render`]: [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Malformed`] for a damaged page, [`ErrorCode::NotImplemented`] for CMYK, TIFF, HEIF and hidden layers, [`ErrorCode::StaleHandle`] once the document changed, [`ErrorCode::Unsupported`] for a font or image coding not read.
+#[cfg(feature = "rendering")]
+fn rendered(shown: &Page, options: &RenderOptions) -> Result<Vec<u8>, PdfError> {
+    let sink = Sink::in_memory(&MemorySinkOptions::default())?;
+    shown.render(&sink, None, options)?;
+    sink.take_bytes()
+}
+
+/// The marker segments of a JPEG, those after a scan included, up to a closing EOI (ITU-T T.81, B.1.1).
+///
+/// # Errors
+///
+/// When `file` lacks SOI or EOI or a segment is cut short.
+#[cfg(feature = "rendering")]
+fn segments(file: &[u8]) -> Result<Segments<'_>, Box<dyn Error>> {
+    let body = file
+        .strip_prefix(&[0xFF, 0xD8])
+        .and_then(|rest| rest.strip_suffix(&[0xFF, 0xD9]))
+        .ok_or("no SOI and EOI")?;
+    let mut found = Vec::new();
+    let mut rest = body;
+    while let Some((&first, after)) = rest.split_first() {
+        rest = after;
+        if first != 0xFF {
+            continue;
+        }
+        let (&marker, following) = after.split_first().ok_or("a lone FF")?;
+        rest = following;
+        // A stuffed byte and a restart marker have no length.
+        if marker == 0 || (0xD0..=0xD7).contains(&marker) {
+            continue;
+        }
+        let (&[high, low], tail) = following.split_first_chunk().ok_or("a short segment")?;
+        let length = usize::from(high)
+            .saturating_mul(256)
+            .saturating_add(usize::from(low));
+        let (segment, next) = length
+            .checked_sub(2)
+            .and_then(|size| tail.split_at_checked(size))
+            .ok_or("a short segment")?;
+        found.push((marker, segment));
+        rest = next;
+    }
+    Ok(found)
 }
 
 /// A valid file of 200 cross-reference stream updates, each dictionary past 600 bytes, after a first revision whose 100
@@ -489,36 +575,4 @@ fn updated_file() -> Vec<u8> {
     }
     file.extend_from_slice(format!("startxref\n{previous}\n%%EOF\n").as_bytes());
     file
-}
-
-/// Under strict, a render of a valid file of many cross-reference stream updates that its callback stops at any call
-/// fails `Cancelled`, never `Malformed` (ISO 32000-2:2020, 7.5.8).
-#[cfg(feature = "rendering")]
-#[test]
-fn render_cancelled_within_updates_is_cancelled() -> Outcome {
-    let mut source = BytesSourceOptions::default();
-    source.bytes = Arc::new(updated_file());
-    let mut open = OpenOptions::default();
-    open.strict = true;
-    let render = |allowed: u64| -> Result<u64, Box<dyn Error>> {
-        let document = Document::open(&Source::from_bytes(&source)?, None, &open)?;
-        let shown = document.page(&PageOptions::default())?;
-        let sink = Sink::in_memory(&MemorySinkOptions::default())?;
-        let stop = After {
-            allowed,
-            calls: AtomicU64::new(0),
-        };
-        match shown.render(&sink, Some(&stop), &RenderOptions::default()) {
-            Ok(()) => Ok(stop.calls.load(Ordering::Relaxed)),
-            Err(error) if error.code() == ErrorCode::Cancelled => Ok(0),
-            Err(error) => Err(format!("stopped after {allowed} calls: {:?}", error.code()).into()),
-        }
-    };
-    let calls = render(u64::MAX)?;
-    for allowed in 0..calls {
-        if render(allowed)? != 0 {
-            return Err(format!("not cancelled after {allowed} calls").into());
-        }
-    }
-    Ok(())
 }

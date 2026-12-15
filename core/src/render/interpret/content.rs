@@ -1,26 +1,86 @@
 //! Content streams as operations (ISO 32000-2:2020, 7.7.3.3, 7.8.2).
 
+use alloc::rc::Rc;
 use core::cell::RefCell;
+use core::ops::ControlFlow;
 
 use crate::overlay::{Dictionary, Object};
 use crate::pull::Pull;
 use crate::render::OPERATION;
 use crate::render::data::{self, Resolved};
-use crate::render::interpret::inline;
+use crate::render::interpret::{Run, inline};
 use crate::render::job::{self, Job};
 use crate::stream::Feeder;
 use crate::syntax::{Keyword, Reader, Token, is_white_space};
 use crate::writer::size;
 use crate::{ErrorCode, PdfError};
 
-/// The room past a string or name it may keep beside twice its bytes.
-const SPARE: usize = 0x1000;
-
 /// How deep operands nest, the policy permitting.
 const DEPTH: u32 = 64;
 
+/// The bytes of an operator's operands held uncounted while it runs: nesting keeps a few levels'.
+const OPERANDS_LENT: usize = 0x4000;
+
 /// Work of an operand, an item or a key: its token and holding it.
 const OPERAND_WORK: u64 = 5;
+
+/// The room past a string or name it may keep beside twice its bytes.
+const SPARE: usize = 0x1000;
+
+/// The deviation of an operation whose operands cannot be read.
+pub(crate) const UNREAD: &str = "an operand is malformed";
+
+/// The deviation of an operation that cannot run.
+pub(crate) const UNRUN: &str = "an operator or its objects are malformed";
+
+/// A stream's data that ends at damage, warned, so that what comes before it runs (7.8.2).
+pub(crate) struct Ending<'run, 'doc, 'data> {
+    /// The data.
+    data: Box<dyn Pull + 'data>,
+    /// Whether damage ended it.
+    ended: bool,
+    /// The render.
+    job: &'run Job<'doc>,
+}
+
+impl<'run, 'doc, 'data> Ending<'run, 'doc, 'data> {
+    /// `data`, ending at damage.
+    pub(crate) const fn new(job: &'run Job<'doc>, data: Box<dyn Pull + 'data>) -> Self {
+        Self {
+            data,
+            ended: false,
+            job,
+        }
+    }
+}
+
+impl Pull for Ending<'_, '_, '_> {
+    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
+        Ok(0)
+    }
+
+    fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
+        if self.ended {
+            return Ok(0);
+        }
+        let read =
+            self.job
+                .tolerate(self.data.pull(buf), "7.8.2", "a content stream is damaged")?;
+        self.ended = read.is_none();
+        if self.ended {
+            self.job.damaged.set(true);
+        }
+        Ok(read.unwrap_or(0))
+    }
+}
+
+/// The streams a [`Joined`] reads: its own, or its caller's.
+enum Items<'run> {
+    /// Its own.
+    Held(Resolved),
+    /// Its caller's.
+    Lent(&'run [Object]),
+}
 
 /// A page's content streams as one, white space between them, from so many bytes into the first;
 /// where each one's data lies noted where tracked (7.8.2).
@@ -39,57 +99,6 @@ pub(crate) struct Joined<'run, 'doc> {
     skip: u64,
     /// Where each stream's data lies.
     track: Option<&'run RefCell<Track>>,
-}
-
-/// A stream's data that ends at damage, warned, so that what comes before it runs (7.8.2).
-pub(crate) struct Ending<'run, 'doc, 'data> {
-    /// The data.
-    data: Box<dyn Pull + 'data>,
-    /// Whether damage ended it.
-    ended: bool,
-    /// The render.
-    job: &'run Job<'doc>,
-}
-
-/// The streams a [`Joined`] reads: its own, or its caller's.
-enum Items<'run> {
-    /// Its own.
-    Held(Resolved),
-    /// Its caller's.
-    Lent(&'run [Object]),
-}
-
-/// An operator's name, as much as tells it apart.
-#[derive(Clone, Copy)]
-pub(crate) struct Name {
-    /// Its first bytes.
-    bytes: [u8; 8],
-    /// How many count.
-    length: usize,
-}
-
-/// One stream's operations.
-pub(crate) struct Operations<'data> {
-    /// Where the last operation starts.
-    begun: u64,
-    /// The bytes of the operands held.
-    held: usize,
-    /// The arrays and dictionaries open.
-    open: u32,
-    /// The tokens.
-    reader: Reader<Feeder<'data>>,
-    /// The bytes each operand counts.
-    weights: Vec<usize>,
-}
-
-/// Where the data of each content stream a [`Joined`] read lies among the bytes it gave.
-#[derive(Default)]
-pub(crate) struct Track {
-    /// Per stream, the offsets of its first byte and of the one after its last; the most until
-    /// known.
-    pub spans: Vec<[u64; 2]>,
-    /// Some stream could not be opened.
-    pub unopened: bool,
 }
 
 impl<'run, 'doc> Joined<'run, 'doc> {
@@ -124,37 +133,6 @@ impl<'run, 'doc> Joined<'run, 'doc> {
         track: &'run RefCell<Track>,
     ) -> Self {
         Self::of(job, Items::Lent(items), skip, Some(track))
-    }
-}
-
-impl<'run, 'doc, 'data> Ending<'run, 'doc, 'data> {
-    /// `data`, ending at damage.
-    pub(crate) const fn new(job: &'run Job<'doc>, data: Box<dyn Pull + 'data>) -> Self {
-        Self {
-            data,
-            ended: false,
-            job,
-        }
-    }
-}
-
-impl Pull for Ending<'_, '_, '_> {
-    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
-        Ok(0)
-    }
-
-    fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
-        if self.ended {
-            return Ok(0);
-        }
-        let read =
-            self.job
-                .tolerate(self.data.pull(buf), "7.8.2", "a content stream is damaged")?;
-        self.ended = read.is_none();
-        if self.ended {
-            self.job.damaged.set(true);
-        }
-        Ok(read.unwrap_or(0))
     }
 }
 
@@ -234,6 +212,18 @@ impl Pull for Joined<'_, '_> {
     }
 }
 
+/// An operation a scan looks at: its name and operands, or why it cannot be read.
+pub(crate) type Looked<'operation> = Result<(&'operation [u8], &'operation [Object]), PdfError>;
+
+/// An operator's name, as much as tells it apart.
+#[derive(Clone, Copy)]
+pub(crate) struct Name {
+    /// Its first bytes.
+    bytes: [u8; 8],
+    /// How many count.
+    length: usize,
+}
+
 impl Name {
     /// Its bytes.
     pub(crate) fn bytes(&self) -> &[u8] {
@@ -253,6 +243,20 @@ impl Name {
     }
 }
 
+/// One stream's operations.
+pub(crate) struct Operations<'data> {
+    /// Where the last operation starts.
+    begun: u64,
+    /// The bytes of the operands held.
+    held: usize,
+    /// The arrays and dictionaries open.
+    open: u32,
+    /// The tokens.
+    reader: Reader<Feeder<'data>>,
+    /// The bytes each operand counts.
+    weights: Vec<usize>,
+}
+
 impl<'data> Operations<'data> {
     /// Where the last operation starts: its first operand, or else its operator.
     pub(crate) const fn begun(&self) -> u64 {
@@ -261,6 +265,10 @@ impl<'data> Operations<'data> {
 
     /// Passes over what is left of an inline image's entries: whether its data follows, at `ID`
     /// and one white space; else `EI` or the end came first (8.9.7).
+    ///
+    /// # Errors
+    ///
+    /// Those of reading the data, a damaged token passed over: [`ErrorCode::Malformed`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     pub(crate) fn data(&mut self, job: &Job<'_>) -> Result<bool, PdfError> {
         loop {
             job.spend(OPERAND_WORK)?;
@@ -297,6 +305,10 @@ impl<'data> Operations<'data> {
     }
 
     /// Counts `payload` and an object to the operator's operands.
+    ///
+    /// # Errors
+    ///
+    /// Past [`job::OPERANDS_HELD`] bytes, [`ErrorCode::LimitExceeded`] under strict, else [`ErrorCode::Malformed`]; else as [`Job::spend`]: [`ErrorCode::LimitExceeded`] when the work runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn hold(&mut self, job: &Job<'_>, payload: usize) -> Result<(), PdfError> {
         self.held = self
             .held
@@ -309,6 +321,10 @@ impl<'data> Operations<'data> {
     }
 
     /// An inline image's entries, read up to `ID` (8.9.7).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a key that is no name, [`ErrorCode::LimitExceeded`] under strict, else [`ErrorCode::Malformed`] for operands past a cap, else those of reading the data: [`ErrorCode::Malformed`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     pub(crate) fn image_entries(&mut self, job: &Job<'_>) -> Result<Dictionary, PdfError> {
         (self.held, self.open) = (0, 0);
         let depth = job.objects.depth_limit().min(DEPTH);
@@ -353,6 +369,10 @@ impl<'data> Operations<'data> {
     }
 
     /// The next operator, its operands put in `operands`; `None` at the end.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for operands that cannot be read, else those of reading the data: [`ErrorCode::Malformed`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     pub(crate) fn next(
         &mut self,
         job: &Job<'_>,
@@ -441,6 +461,10 @@ impl<'data> Operations<'data> {
     /// `error`, of an operation's operands, after the rest of the operation, its operator
     /// included, where lenient and `error` is malformed: so that the next operation follows
     /// (7.8.2). Its start stays [`Self::begun`].
+    ///
+    /// # Errors
+    ///
+    /// Those of reading on, as [`Self::data`] and [`inline::over`]: [`ErrorCode::Malformed`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn skipped(
         &mut self,
         job: &Job<'_>,
@@ -494,6 +518,10 @@ impl<'data> Operations<'data> {
     }
 
     /// The value that starts with `token`, nesting at most `depth` deep.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a token that starts no value, [`ErrorCode::LimitExceeded`] under strict, else [`ErrorCode::Malformed`] past `depth` or [`job::OPERANDS_HELD`] bytes, else those of reading the data: [`ErrorCode::Malformed`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
     fn value(&mut self, job: &Job<'_>, token: Token, depth: u32) -> Result<Object, PdfError> {
         // What is open, for skipping it where malformed.
         match token {
@@ -583,6 +611,67 @@ impl<'data> Operations<'data> {
     }
 }
 
+/// An operation read: its name, none at the end, or why it cannot be read.
+pub(crate) type Read = Result<Option<Name>, PdfError>;
+
+/// A walk that only looks: each operation, or why one cannot be read, given to `0`.
+struct Scan<F>(F);
+
+impl<F> Walker for Scan<F>
+where
+    F: FnMut(
+        &mut Run<'_, '_>,
+        &mut Operations<'_>,
+        Looked<'_>,
+    ) -> Result<ControlFlow<()>, PdfError>,
+{
+    const CHARGED: bool = false;
+
+    type Stepped = Result<ControlFlow<()>, PdfError>;
+
+    fn operation(
+        &mut self,
+        run: &mut Run<'_, '_>,
+        operations: &mut Operations<'_>,
+        named: (&[u8], &[Object]),
+    ) -> Self::Stepped {
+        (self.0)(run, operations, Ok(named))
+    }
+
+    fn read(
+        &mut self,
+        run: &mut Run<'_, '_>,
+        operations: &mut Operations<'_>,
+        read: Read,
+    ) -> Result<ControlFlow<()>, PdfError> {
+        match read {
+            Ok(Some(_)) => Ok(ControlFlow::Continue(())),
+            Ok(None) => Ok(ControlFlow::Break(())),
+            Err(error) => (self.0)(run, operations, Err(error)),
+        }
+    }
+
+    fn stepped(
+        &mut self,
+        _run: &mut Run<'_, '_>,
+        _operations: &mut Operations<'_>,
+        _name: &[u8],
+        stepped: Self::Stepped,
+    ) -> Result<ControlFlow<()>, PdfError> {
+        stepped
+    }
+}
+
+/// Where the data of each content stream a [`Joined`] read lies among the bytes it gave.
+#[derive(Default)]
+pub(crate) struct Track {
+    /// Per stream, the offsets of its first byte and of the one after its last; the most until
+    /// known.
+    pub spans: Vec<[u64; 2]>,
+    /// Some stream could not be opened.
+    pub unopened: bool,
+}
+
 impl Track {
     /// Where the data of the stream at `place` lies; the most for an end not read, or for a stream
     /// not reached.
@@ -591,13 +680,166 @@ impl Track {
     }
 }
 
+/// What a walk of content does with the operations [`drive`] reads.
+pub(crate) trait Walker {
+    /// Each operator is charged its work and lends its operands while it runs; a scan that only
+    /// looks does neither.
+    const CHARGED: bool = true;
+
+    /// What an operation's step gives the work after it.
+    type Stepped;
+
+    /// The operation `named`, a name and operands, runs, read by `operations`, its operands lent.
+    fn operation(
+        &mut self,
+        run: &mut Run<'_, '_>,
+        operations: &mut Operations<'_>,
+        named: (&[u8], &[Object]),
+    ) -> Self::Stepped;
+
+    /// An operation is `read`, `operations` past it where malformed, before one is charged:
+    /// whether to go on, which at the end it does not.
+    ///
+    /// # Errors
+    ///
+    /// The error that ends the walk, which [`drive`] passes on.
+    fn read(
+        &mut self,
+        run: &mut Run<'_, '_>,
+        operations: &mut Operations<'_>,
+        read: Read,
+    ) -> Result<ControlFlow<()>, PdfError>;
+
+    /// The operation `name` ran, giving `stepped`, its operands no longer lent: whether to go on.
+    ///
+    /// # Errors
+    ///
+    /// The error that ends the walk, which [`drive`] passes on.
+    fn stepped(
+        &mut self,
+        run: &mut Run<'_, '_>,
+        operations: &mut Operations<'_>,
+        name: &[u8],
+        stepped: Self::Stepped,
+    ) -> Result<ControlFlow<()>, PdfError>;
+}
+
 /// The data of the content stream `item`; none when null.
+///
+/// # Errors
+///
+/// As [`data::resolved`] and [`data::content`]: [`ErrorCode::Malformed`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
 fn begun<'doc>(job: &Job<'doc>, item: Object) -> Result<Option<Box<dyn Pull + 'doc>>, PdfError> {
     let stream = data::resolved(job, item)?;
     if matches!(*stream.value(), Object::Null) {
         return Ok(None);
     }
     data::content(job, &stream).map(Some)
+}
+
+/// Reads `operations` to their end, or until `walker` stops, running each with `walker`: the one
+/// loop over content (7.8.2).
+///
+/// # Errors
+///
+/// Those `walker` gives, else as [`lend`]: [`ErrorCode::LimitExceeded`] if the operands do not fit or the work runs out, [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
+pub(crate) fn drive<W>(
+    run: &mut Run<'_, '_>,
+    operations: &mut Operations<'_>,
+    walker: &mut W,
+) -> Result<(), PdfError>
+where
+    W: Walker,
+{
+    let job = run.job;
+    let mut operands = Vec::new();
+    loop {
+        let read = operations.next(job, &mut operands);
+        let next = read.as_ref().ok().copied();
+        if walker.read(run, operations, read)?.is_break() {
+            return Ok(());
+        }
+        // One that cannot be read is passed over.
+        let Some(found) = next else {
+            continue;
+        };
+        let Some(name) = found else {
+            return Ok(());
+        };
+        let lent = if W::CHARGED {
+            job.spend(job::OPERATOR_WORK)?;
+            lend(job, operations)?
+        } else {
+            None
+        };
+        let stepped = walker.operation(run, operations, (name.bytes(), &operands));
+        drop(lent);
+        if walker
+            .stepped(run, operations, name.bytes(), stepped)?
+            .is_break()
+        {
+            return Ok(());
+        }
+    }
+}
+
+/// What counts the operands `operations` holds past [`OPERANDS_LENT`] while alive: they stay while
+/// their operator runs, and content it nests runs inside.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] if they do not fit or the work runs out, [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
+pub(crate) fn lend(job: &Job<'_>, operations: &Operations<'_>) -> Result<Option<Rc<()>>, PdfError> {
+    let held = operations.held();
+    if held <= OPERANDS_LENT {
+        return Ok(None);
+    }
+    let token = Rc::new(());
+    job.lend(&token, u64::try_from(held).unwrap_or(u64::MAX))?;
+    Ok(Some(token))
+}
+
+/// Whether to go on past `read`, passing over an operation malformed, as the renderer does.
+///
+/// # Errors
+///
+/// `read`'s error, [`ErrorCode::Malformed`] only under strict, else as [`Job::warn`]: [`ErrorCode::LimitExceeded`] when the work runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
+pub(crate) fn passed(job: &Job<'_>, read: Read) -> Result<ControlFlow<()>, PdfError> {
+    Ok(match job.tolerate(read, "7.8.2", UNREAD)? {
+        Some(None) => ControlFlow::Break(()),
+        Some(Some(_)) | None => ControlFlow::Continue(()),
+    })
+}
+
+/// The operations of `data`, which ends at damage; boxed, as content nests and the stack is small
+/// on WebAssembly.
+pub(crate) fn read<'data>(
+    job: &'data Job<'_>,
+    data: Box<dyn Pull + 'data>,
+) -> Box<Operations<'data>> {
+    Box::new(Operations::new(Box::new(Ending::new(job, data))))
+}
+
+/// Reads `data` to its end, or until `look` stops, giving each operation, or why one cannot be
+/// read, to `look`, which charges no work for it.
+///
+/// # Errors
+///
+/// Those `look` gives.
+pub(crate) fn scan<F>(
+    run: &mut Run<'_, '_>,
+    data: Box<dyn Pull + '_>,
+    look: F,
+) -> Result<(), PdfError>
+where
+    F: FnMut(
+        &mut Run<'_, '_>,
+        &mut Operations<'_>,
+        Looked<'_>,
+    ) -> Result<ControlFlow<()>, PdfError>,
+{
+    let mut operations = read(run.job, data);
+    drive(run, &mut operations, &mut Scan(look))
 }
 
 /// `bytes`, given up the room past them where it is more than they take: so one dropped holds

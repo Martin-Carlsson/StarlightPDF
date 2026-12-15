@@ -67,6 +67,10 @@ fn file() -> Vec<u8> {
 
 /// Reading every object of a table of one subsection per object takes a few reads each, not
 /// reads of every subsection before it.
+///
+/// # Errors
+///
+/// If a call fails, an object reads wrong or the reads reach 8 per object.
 #[test]
 fn table_lookups_read_little() -> Result<(), Box<dyn Error>> {
     let counting = Arc::new(Counting {

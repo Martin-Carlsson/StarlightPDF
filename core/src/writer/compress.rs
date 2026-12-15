@@ -41,6 +41,10 @@ struct Flated<'run> {
 
 impl Flated<'_> {
     /// Writes the data deflated in pieces to `out`, with the bytes decoded so far.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged object, data or filter parameter, [`ErrorCode::Unsupported`] for a filter it cannot undo, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed, and what `out` fails with.
     fn deflated<F>(&self, mut out: F) -> Result<(), PdfError>
     where
         F: FnMut(&[u8], u64) -> Result<(), PdfError>,
@@ -78,8 +82,13 @@ impl Make for Flated<'_> {
 }
 
 /// The stream `entries` and `data` with its filters, when none or only those in [`UNDONE`],
-/// replaced by `FlateDecode` where the stream is then smaller; else as given. A stream whose
-/// data cannot be decoded or decodes past a limit keeps its bytes.
+/// replaced by `FlateDecode` where the stream is then smaller; else as given.
+///
+/// A stream whose data cannot be decoded or decodes past a limit keeps its bytes.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`], [`ErrorCode::LimitExceeded`] or [`ErrorCode::Unsupported`] reading the stream's length, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 pub(super) fn compress<'run>(
     run: &Rewrite<'run>,
     mut entries: Dictionary,

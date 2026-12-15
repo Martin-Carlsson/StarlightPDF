@@ -12,7 +12,8 @@ cd "${top}"
 index=$(mktemp)
 trap 'rm -f "${index}"' EXIT
 git_index=$(git rev-parse --git-path index)
-cp "${git_index}" "${index}" 2>/dev/null || rm -f "${index}"
+# -p: with a newer index, git takes a file changed in the tick it was added as unchanged.
+cp -p "${git_index}" "${index}" 2>/dev/null || rm -f "${index}"
 GIT_INDEX_FILE=${index} git add -A
 tree=$(GIT_INDEX_FILE=${index} git write-tree)
 version='s/.*"version": *"\([^"]*\)".*/\1/p'

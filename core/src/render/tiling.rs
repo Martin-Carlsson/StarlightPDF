@@ -10,14 +10,13 @@ use crate::PdfError;
 use crate::overlay::Object;
 use crate::render::data::{self, Resolved};
 use crate::render::fixed::{Fixed, quotient, saturated};
-use crate::render::function::room;
 use crate::render::geometry::{Area, Matrix, Point};
 use crate::render::interpret::state::{Fill, Parent, State};
 use crate::render::interpret::{Caches, Content, Run, nested, paint};
 use crate::render::job;
 use crate::render::shading::Steps;
 use crate::render::surface::{Composite, Group, Paint, Sample, Shape, Surface};
-use crate::render::{blend, math};
+use crate::render::{OPERATION, allocate, blend, math};
 
 /// The bytes the cells take, and one cell at most.
 const CACHE: u64 = 0x10_0000;
@@ -28,15 +27,15 @@ const CELL_SIZE: u64 = 256;
 /// What a period may be longer than whole pixels and still take no more: a sixteenth.
 const EXCESS: i64 = 0x1000_0000;
 
-/// What a tile must reach into an area to paint there: 1/512 pixel.
-const SLIVER: Fixed = Fixed::from_bits(0x80_0000);
+/// The most numbers of tiles held.
+const NUMBERS: usize = 4096;
 
 /// The widest cell drawn once, which keeps its planes narrow; drawn some rows at a time, it may be
 /// of any height its bytes allow.
 const SIDE: i64 = 4096;
 
-/// The most numbers of tiles held.
-const NUMBERS: usize = 4096;
+/// What a tile must reach into an area to paint there: 1/512 pixel.
+const SLIVER: Fixed = Fixed::from_bits(0x80_0000);
 
 /// The most tiles one paint draws.
 const TILES: i128 = 0x1_0000;
@@ -54,25 +53,6 @@ struct Cell {
     width: i32,
 }
 
-/// What a cell's pixels depend on.
-#[derive(Clone, Eq, Ord, PartialEq, PartialOrd)]
-struct Key {
-    /// The colour of an uncoloured one.
-    color: Option<[u16; 3]>,
-    /// Rows.
-    height: i32,
-    /// How many tilings enclose it, which decides how those within it are drawn.
-    level: u32,
-    /// The map onto the cell.
-    matrix: [Fixed; 6],
-    /// The stream's object number.
-    number: u32,
-    /// The number of the stream whose state it begins with.
-    serial: u64,
-    /// Columns.
-    width: i32,
-}
-
 /// The grid of a period that is drawn once.
 struct Grid {
     /// Rows.
@@ -83,50 +63,6 @@ struct Grid {
     matrix: Matrix,
     /// Columns.
     width: i32,
-}
-
-/// A tiling pattern as read.
-struct Pattern {
-    /// Its box, the low corner first.
-    bounds: [Fixed; 4],
-    /// The colour of an uncoloured one.
-    color: Option<[u16; 3]>,
-    /// The map from its space to pixels.
-    matrix: Matrix,
-    /// How the stream that selected it began.
-    parent: Rc<Parent>,
-    /// Its resources; none: the painter's.
-    resources: Option<Resolved>,
-    /// The steps, above 0.
-    steps: [Fixed; 2],
-    /// The stream.
-    stream: Resolved,
-}
-
-/// What a tile begins with: its parent's number, its stream's and its colour.
-type Origin = (u64, u32, Option<[u16; 3]>);
-
-/// A cell repeated.
-struct Repeated {
-    /// The cell.
-    cell: Rc<Cell>,
-    /// The map from pixels onto it.
-    lookup: Matrix,
-}
-
-/// The tile cells held.
-#[derive(Default)]
-pub(crate) struct Tiles {
-    /// The cells.
-    cells: BTreeMap<Key, Rc<Cell>>,
-    /// Bytes they take.
-    held: u64,
-    /// How many tilings are being drawn, one within the other.
-    level: u32,
-    /// The numbers of the tiles, which begin alike wherever they are.
-    numbers: BTreeMap<Origin, u64>,
-    /// Bytes of the cells being drawn.
-    pending: u64,
 }
 
 impl Grid {
@@ -206,6 +142,54 @@ impl Grid {
     }
 }
 
+/// What a cell's pixels depend on.
+#[derive(Clone, Eq, Ord, PartialEq, PartialOrd)]
+struct Key {
+    /// The colour of an uncoloured one.
+    color: Option<[u16; 3]>,
+    /// Rows.
+    height: i32,
+    /// How many tilings enclose it, which decides how those within it are drawn.
+    level: u32,
+    /// The map onto the cell.
+    matrix: [Fixed; 6],
+    /// The stream's object number.
+    number: u32,
+    /// The number of the stream whose state it begins with.
+    serial: u64,
+    /// Columns.
+    width: i32,
+}
+
+/// What a tile begins with: its parent's number, its stream's and its colour.
+type Origin = (u64, u32, Option<[u16; 3]>);
+
+/// A tiling pattern as read.
+struct Pattern {
+    /// Its box, the low corner first.
+    bounds: [Fixed; 4],
+    /// The colour of an uncoloured one.
+    color: Option<[u16; 3]>,
+    /// The map from its space to pixels.
+    matrix: Matrix,
+    /// How the stream that selected it began.
+    parent: Rc<Parent>,
+    /// Its resources; none: the painter's.
+    resources: Option<Resolved>,
+    /// The steps, above 0.
+    steps: [Fixed; 2],
+    /// The stream.
+    stream: Resolved,
+}
+
+/// A cell repeated.
+struct Repeated {
+    /// The cell.
+    cell: Rc<Cell>,
+    /// The map from pixels onto it.
+    lookup: Matrix,
+}
+
 impl Paint for Repeated {
     fn row(
         &mut self,
@@ -246,6 +230,21 @@ impl Paint for Repeated {
     }
 }
 
+/// The tile cells held.
+#[derive(Default)]
+pub(crate) struct Tiles {
+    /// The cells.
+    cells: BTreeMap<Key, Rc<Cell>>,
+    /// Bytes they take.
+    held: u64,
+    /// How many tilings are being drawn, one within the other.
+    level: u32,
+    /// The numbers of the tiles, which begin alike wherever they are.
+    numbers: BTreeMap<Origin, u64>,
+    /// Bytes of the cells being drawn.
+    pending: u64,
+}
+
 impl Tiles {
     /// Keeps `cell` of `bytes`, room for which was made.
     fn keep(&mut self, key: Key, cell: &Rc<Cell>, bytes: u64) {
@@ -265,6 +264,10 @@ impl Tiles {
 
 /// The cell of `pattern` on `grid`: held, or drawn now in parts no taller than the band. In the
 /// pass without pixels it is drawn at every paint, as any band may have to.
+///
+/// # Errors
+///
+/// As [`parted`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn drawn(run: &mut Run<'_, '_>, pattern: &Pattern, grid: &Grid) -> Result<Rc<Cell>, PdfError> {
     let job = run.job;
     let measuring = job.planes.measuring();
@@ -299,7 +302,10 @@ fn drawn(run: &mut Run<'_, '_>, pattern: &Pattern, grid: &Grid) -> Result<Rc<Cel
     if !measuring {
         job.spend(bytes >> 3_u32)?;
         run.caches.tiles.make_room(bytes);
-        pixels = room(usize::try_from(count).map_err(|_error| job.limit())?)?;
+        pixels = allocate::room(
+            usize::try_from(count).map_err(|_error| job.limit())?,
+            OPERATION,
+        )?;
         rows = i32::try_from(job.area.height()).unwrap_or(rows).max(1_i32);
     }
     run.caches.tiles.pending = run.caches.tiles.pending.saturating_add(bytes);
@@ -327,6 +333,10 @@ fn extent(inverse: &Matrix, area: Area) -> [Fixed; 4] {
 }
 
 /// Paints tile by tile in a group, which the shape then cuts as one object.
+///
+/// # Errors
+///
+/// As [`replayed`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn grouped(
     run: &mut Run<'_, '_>,
     pattern: &Pattern,
@@ -387,7 +397,56 @@ fn numbered(caches: &mut Caches<'_>, pattern: &Pattern) -> Option<u64> {
     Some(made)
 }
 
+/// Draws the cell on `grid` in parts of `rows` rows, into `pixels`.
+///
+/// # Errors
+///
+/// As [`replayed`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
+fn parted(
+    run: &mut Run<'_, '_>,
+    pattern: &Pattern,
+    grid: &Grid,
+    rows: i32,
+    pixels: &mut Vec<[u16; 4]>,
+) -> Result<(), PdfError> {
+    let job = run.job;
+    let mut top = 0_i32;
+    while top < grid.height {
+        let bottom = top.saturating_add(rows).min(grid.height);
+        let area = Area {
+            bottom,
+            left: 0,
+            right: grid.width,
+            top,
+        };
+        let cell = Area {
+            bottom: grid.height,
+            left: 0,
+            right: grid.width,
+            top: 0,
+        };
+        let mut surface = Surface::new(job, area, None)?.spanning(cell);
+        replayed(
+            run,
+            Some(&mut surface),
+            (pattern, grid.matrix),
+            (area, cell),
+        )?;
+        if !job.planes.measuring() {
+            for row in top..bottom {
+                pixels.extend_from_slice(surface.pixels(row));
+            }
+        }
+        top = bottom;
+    }
+    Ok(())
+}
+
 /// Paints `shape` with the tiling pattern `pattern`, uncoloured in `color`.
+///
+/// # Errors
+///
+/// As [`read`] and [`tiled`], [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) only under strict: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 pub(crate) fn pattern(
     run: &mut Run<'_, '_>,
     pattern: &Resolved,
@@ -402,6 +461,10 @@ pub(crate) fn pattern(
 }
 
 /// The pattern `value`, in `color` when uncoloured.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a pattern that is not a stream, of an unknown `PaintType`, uncoloured without `color`, without a `BBox`, with a zero or missing step or outside a content stream; else as [`data::entry`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn read(run: &Run<'_, '_>, value: &Resolved, color: Option<[u16; 3]>) -> Result<Pattern, PdfError> {
     let job = run.job;
     let owner = value.value();
@@ -448,8 +511,13 @@ fn read(run: &Run<'_, '_>, value: &Resolved, color: Option<[u16; 3]>) -> Result<
 }
 
 /// Draws the tiles of `pattern` that meet `area` of `cell`, else of the surface of `run`, its space
-/// mapped by `matrix`, each from the state the pattern's parent stream began with (8.7.3.1); those
-/// meeting `whole`, which every pass shares, are counted against the cap.
+/// mapped by `matrix`, each from the state the pattern's parent stream began with (8.7.3.1).
+///
+/// Those meeting `whole`, which every pass shares, are counted against the cap.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past [`TILES`] tiles under strict, else [`ErrorCode::Malformed`](crate::ErrorCode::Malformed); as [`nested`] for each tile: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn replayed(
     run: &mut Run<'_, '_>,
     cell: Option<&mut Surface>,
@@ -534,47 +602,6 @@ fn replayed(
     Ok(())
 }
 
-/// Draws the cell on `grid` in parts of `rows` rows, into `pixels`.
-fn parted(
-    run: &mut Run<'_, '_>,
-    pattern: &Pattern,
-    grid: &Grid,
-    rows: i32,
-    pixels: &mut Vec<[u16; 4]>,
-) -> Result<(), PdfError> {
-    let job = run.job;
-    let mut top = 0_i32;
-    while top < grid.height {
-        let bottom = top.saturating_add(rows).min(grid.height);
-        let area = Area {
-            bottom,
-            left: 0,
-            right: grid.width,
-            top,
-        };
-        let cell = Area {
-            bottom: grid.height,
-            left: 0,
-            right: grid.width,
-            top: 0,
-        };
-        let mut surface = Surface::new(job, area, None)?.spanning(cell);
-        replayed(
-            run,
-            Some(&mut surface),
-            (pattern, grid.matrix),
-            (area, cell),
-        )?;
-        if !job.planes.measuring() {
-            for row in top..bottom {
-                pixels.extend_from_slice(surface.pixels(row));
-            }
-        }
-        top = bottom;
-    }
-    Ok(())
-}
-
 /// The state a cell begins with under `matrix`, clipped to `area`: the one the stream that
 /// selected its pattern began with, `color` filling and stroking where uncoloured (8.7.3.1).
 pub(crate) fn starting(
@@ -591,6 +618,10 @@ pub(crate) fn starting(
 }
 
 /// Paints `shape` with `pattern`, as one object.
+///
+/// # Errors
+///
+/// As [`drawn`] and [`grouped`]: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed), [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded), [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded), [`ErrorCode::Io`](crate::ErrorCode::Io), [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported), [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
 fn tiled(
     run: &mut Run<'_, '_>,
     pattern: &Pattern,

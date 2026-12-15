@@ -7,12 +7,12 @@ use alloc::collections::BTreeSet;
 
 use crate::PdfError;
 use crate::render::fixed::{self, Fixed};
-use crate::render::function::room;
 use crate::render::geometry::{Area, Matrix, Point};
 use crate::render::image::samples::Cell;
 use crate::render::job::Job;
 use crate::render::math;
 use crate::render::plane::Plane;
+use crate::render::{OPERATION, allocate};
 
 /// The fewest texels across counted a byte at a time.
 const BITS_AT_ONCE: u32 = 4;
@@ -38,136 +38,6 @@ struct Axis {
     down: i128,
     /// Its value at the centre of pixel 0, 0.
     start: i128,
-}
-
-/// One pixel's worth of a block of texels, in bytes.
-#[derive(Clone, Copy, Default)]
-struct Mark {
-    /// The colour and the opacity.
-    pixel: [u8; 4],
-    /// The shape.
-    shape: u8,
-}
-
-/// An image's unit square on the pixels.
-pub(super) struct Placed {
-    /// The axes, across and down the image.
-    axes: [Axis; 2],
-    /// The pixels it may touch.
-    bounds: Area,
-    /// The square's sides, in pixels.
-    sides: [Fixed; 2],
-    /// The determinant.
-    whole: i128,
-}
-
-/// A block's number and what is left over it, also a step between two.
-#[derive(Clone, Copy)]
-struct Place {
-    /// The number.
-    index: i64,
-    /// The rest, over the scale's divisor.
-    part: i128,
-}
-
-/// How an axis falls into the blocks of texels that are averaged.
-struct Scale {
-    /// The blocks.
-    blocks: i64,
-    /// The determinant times the span.
-    divisor: i128,
-    /// The texels.
-    size: i128,
-    /// The texels of a block.
-    span: u32,
-    /// The change per pixel of a walk.
-    step: Place,
-}
-
-/// The texels of a block, summed.
-#[derive(Clone, Copy, Default)]
-struct Sum {
-    /// The colour times the weight.
-    color: [u64; 3],
-    /// The texels there.
-    count: u64,
-    /// The shape.
-    shape: u64,
-    /// The shape times the opacity.
-    weight: u64,
-}
-
-/// What one pass writes.
-pub(super) struct Written<'plane> {
-    /// Opacity is shape (11.6.4.3).
-    pub alpha_is_shape: bool,
-    /// The shape.
-    pub cover: &'plane mut Plane<u8>,
-    /// Whether the pass is the first, which writes; a later one multiplies.
-    pub first: bool,
-    /// The colour and the opacity; none for a stencil.
-    pub pixels: Option<&'plane mut Plane<[u8; 4]>>,
-}
-
-/// The pixels left of one row, walked so that the image's rows rise.
-#[derive(Clone, Copy)]
-struct Walk {
-    /// The pixels left.
-    left: i32,
-    /// The block across.
-    over: Place,
-    /// The block down.
-    rank: Place,
-    /// The row.
-    row: i32,
-    /// The column.
-    x_at: i32,
-}
-
-/// The pixels of an image of one size, taken in the order of its rows.
-pub(super) struct Walks {
-    /// Columns per step.
-    direction: i32,
-    /// The blocks across.
-    horizontal: Scale,
-    /// The rows.
-    lines: Vec<Walk>,
-    /// The blocks down.
-    vertical: Scale,
-    /// The block each row waits for, and the row's walk.
-    waiting: BTreeSet<(i64, usize)>,
-}
-
-/// What gives texels, row after row.
-pub(super) trait Texels {
-    /// The texels `from` to `to` of the row read last, as how many there are of each cell, when
-    /// that is quicker than one by one; `None` otherwise.
-    ///
-    /// # Errors
-    ///
-    /// Whatever converting them fails with.
-    fn bits(
-        &mut self,
-        job: &Job<'_>,
-        span: (u32, u32),
-    ) -> Result<Option<[(Cell, u64); 2]>, PdfError>;
-
-    /// The texel at `column` of the row read last; `None` past the data.
-    ///
-    /// # Errors
-    ///
-    /// Whatever converting it fails with.
-    fn cell(&mut self, job: &Job<'_>, column: u32) -> Result<Option<Cell>, PdfError>;
-
-    /// Reads row `row`, not above the last.
-    ///
-    /// # Errors
-    ///
-    /// Whatever reading it fails with.
-    fn read(&mut self, job: &Job<'_>, row: u32) -> Result<(), PdfError>;
-
-    /// The work of reading a texel to average.
-    fn work(&self) -> u64;
 }
 
 impl Axis {
@@ -202,6 +72,15 @@ impl Axis {
     }
 }
 
+/// One pixel's worth of a block of texels, in bytes.
+#[derive(Clone, Copy, Default)]
+struct Mark {
+    /// The colour and the opacity.
+    pixel: [u8; 4],
+    /// The shape.
+    shape: u8,
+}
+
 impl Mark {
     /// `cell` in bytes, its opacity joined to its shape where that is what it is.
     fn of(cell: Cell, alpha_is_shape: bool) -> Self {
@@ -218,6 +97,15 @@ impl Mark {
     }
 }
 
+/// A block's number and what is left over it, also a step between two.
+#[derive(Clone, Copy)]
+struct Place {
+    /// The number.
+    index: i64,
+    /// The rest, over the scale's divisor.
+    part: i128,
+}
+
 impl Place {
     /// This and `step` after it, over `divisor`.
     const fn plus(self, step: Self, divisor: i128) -> Self {
@@ -232,6 +120,18 @@ impl Place {
             Self { index, part }
         }
     }
+}
+
+/// An image's unit square on the pixels.
+pub(super) struct Placed {
+    /// The axes, across and down the image.
+    axes: [Axis; 2],
+    /// The pixels it may touch.
+    bounds: Area,
+    /// The square's sides, in pixels.
+    sides: [Fixed; 2],
+    /// The determinant.
+    whole: i128,
 }
 
 impl Placed {
@@ -335,6 +235,20 @@ impl Placed {
     }
 }
 
+/// How an axis falls into the blocks of texels that are averaged.
+struct Scale {
+    /// The blocks.
+    blocks: i64,
+    /// The determinant times the span.
+    divisor: i128,
+    /// The texels.
+    size: i128,
+    /// The texels of a block.
+    span: u32,
+    /// The change per pixel of a walk.
+    step: Place,
+}
+
 impl Scale {
     /// The block of `place`, within the image.
     fn block(&self, place: Place) -> i64 {
@@ -380,6 +294,19 @@ impl Scale {
     }
 }
 
+/// The texels of a block, summed.
+#[derive(Clone, Copy, Default)]
+struct Sum {
+    /// The colour times the weight.
+    color: [u64; 3],
+    /// The texels there.
+    count: u64,
+    /// The shape.
+    shape: u64,
+    /// The shape times the opacity.
+    weight: u64,
+}
+
 impl Sum {
     /// Adds `cell`, `times` times.
     fn add(&mut self, cell: Cell, times: u64) {
@@ -406,6 +333,67 @@ impl Sum {
             shape: part(self.shape, self.count),
         }
     }
+}
+
+/// What gives texels, row after row.
+pub(super) trait Texels {
+    /// The texels `from` to `to` of the row read last, as how many there are of each cell, when
+    /// that is quicker than one by one; `None` otherwise.
+    ///
+    /// # Errors
+    ///
+    /// As converting colours: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for too few values or a failing tint transform, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when work runs out, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
+    fn bits(
+        &mut self,
+        job: &Job<'_>,
+        span: (u32, u32),
+    ) -> Result<Option<[(Cell, u64); 2]>, PdfError>;
+
+    /// The texel at `column` of the row read last; `None` past the data.
+    ///
+    /// # Errors
+    ///
+    /// As converting colours: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for too few values or a failing tint transform, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when work runs out, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
+    fn cell(&mut self, job: &Job<'_>, column: u32) -> Result<Option<Cell>, PdfError>;
+
+    /// Reads row `row`, not above the last.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for damaged JPEG data or, under strict, damaged or short data, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
+    fn read(&mut self, job: &Job<'_>, row: u32) -> Result<(), PdfError>;
+
+    /// The work of reading a texel to average.
+    fn work(&self) -> u64;
+}
+
+/// The pixels left of one row, walked so that the image's rows rise.
+#[derive(Clone, Copy)]
+struct Walk {
+    /// The pixels left.
+    left: i32,
+    /// The block across.
+    over: Place,
+    /// The block down.
+    rank: Place,
+    /// The row.
+    row: i32,
+    /// The column.
+    x_at: i32,
+}
+
+/// The pixels of an image of one size, taken in the order of its rows.
+pub(super) struct Walks {
+    /// Columns per step.
+    direction: i32,
+    /// The blocks across.
+    horizontal: Scale,
+    /// The rows.
+    lines: Vec<Walk>,
+    /// The blocks down.
+    vertical: Scale,
+    /// The block each row waits for, and the row's walk.
+    waiting: BTreeSet<(i64, usize)>,
 }
 
 impl Walks {
@@ -456,6 +444,10 @@ impl Walks {
     }
 
     /// Fills `marks` with the blocks `low` to `high` across of block `block` down.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for damaged data, a failing tint transform or, under strict, short data, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     fn gather(
         &self,
         job: &Job<'_>,
@@ -467,7 +459,7 @@ impl Walks {
         let count = usize::try_from(high.saturating_sub(low)).map_err(|_error| job.limit())?;
         marks.clear();
         if count > marks.capacity() {
-            *marks = room(count)?;
+            *marks = allocate::room(count, OPERATION)?;
         }
         let (top, bottom) = self.vertical.texels(block);
         let (left, _) = self.horizontal.texels(low);
@@ -486,7 +478,7 @@ impl Walks {
         }
         sums.clear();
         if count > sums.capacity() {
-            *sums = room(count)?;
+            *sums = allocate::room(count, OPERATION)?;
         }
         sums.resize(count, Sum::default());
         for row in top..bottom {
@@ -525,6 +517,10 @@ impl Walks {
     }
 
     /// The walks over `area` of an image `placed` of `size`; `None` where it has no pixel.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when work runs out, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as [`Job::spend`].
     pub(super) fn new(
         job: &Job<'_>,
         placed: &Placed,
@@ -536,7 +532,7 @@ impl Walks {
         let mut found = Self {
             direction,
             horizontal: Scale::new(first, placed.whole, width, direction),
-            lines: room(area.height())?,
+            lines: allocate::room(area.height(), OPERATION)?,
             vertical: Scale::new(second, placed.whole, height, direction),
             waiting: BTreeSet::new(),
         };
@@ -577,6 +573,10 @@ impl Walks {
     }
 
     /// Writes every pixel to `target` from `texels`, whose rows it reads once, in order.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for damaged data, a failing tint transform or, under strict, short data, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter or coding feature, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::Io`](crate::ErrorCode::Io) if the source fails, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     pub(super) fn sample(
         mut self,
         job: &Job<'_>,
@@ -656,10 +656,16 @@ impl Walks {
     }
 }
 
-/// The product of two shares in bytes.
-fn product(left: u8, right: u8) -> u8 {
-    let wide = |share: u8| u16::from(share).wrapping_mul(0x0101);
-    fixed::byte(fixed::unit(wide(left), wide(right)))
+/// What one pass writes.
+pub(super) struct Written<'plane> {
+    /// Opacity is shape (11.6.4.3).
+    pub alpha_is_shape: bool,
+    /// The shape.
+    pub cover: &'plane mut Plane<u8>,
+    /// Whether the pass is the first, which writes; a later one multiplies.
+    pub first: bool,
+    /// The colour and the opacity; none for a stencil.
+    pub pixels: Option<&'plane mut Plane<[u8; 4]>>,
 }
 
 /// A side less than a pixel, from `start`, as the whole pixel its middle is in.
@@ -681,6 +687,12 @@ fn pixel_wide(side: Fixed, start: Fixed) -> (Fixed, Fixed) {
     } else {
         (one, first)
     }
+}
+
+/// The product of two shares in bytes.
+fn product(left: u8, right: u8) -> u8 {
+    let wide = |share: u8| u16::from(share).wrapping_mul(0x0101);
+    fixed::byte(fixed::unit(wide(left), wide(right)))
 }
 
 /// `terms`, an upright side thinner than a pixel made one.

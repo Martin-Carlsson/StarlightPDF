@@ -18,6 +18,10 @@ impl Display for Shown<'_> {
 }
 
 /// Passwords and private keys never reach `Debug` output; 165 is the key's byte.
+///
+/// # Panics
+///
+/// If a password or private key shows.
 #[test]
 fn debug_hides_secrets() {
     let mut open = OpenOptions::default();

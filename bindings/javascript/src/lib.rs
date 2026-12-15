@@ -4,6 +4,36 @@
 
 extern crate alloc;
 
+/// Core record `$record` from a JavaScript options object, each field from the option named as it in camel case,
+/// which `$key` holds in the field's `$value`. See `record!`.
+///
+/// The name is a constant: an allocation per option would shift what the allocator places where, and WebAssembly
+/// memory never shrinks.
+macro_rules! options {
+    (|$key:ident| $record:ident { $($field:ident: $value:expr),* $(,)? }) => {{
+        let mut made = $record::default();
+        $({
+            /// The option's name, in bytes.
+            const NAME: ([u8; NAME_BYTES], usize) = camel_name(stringify!($field));
+            /// The option's name.
+            const KEY: &str = name_text(&NAME);
+            let $key: &str = KEY;
+            made.$field = $value;
+        })*
+        made
+    }};
+}
+
+/// Core record `$record` with the fields the table sets, the rest default. Every option record this binding fills is
+/// built here or by `options!`, where `tests/options.test.mts` holds it to the core's fields.
+macro_rules! record {
+    ($record:ident { $($field:ident: $value:expr),* $(,)? }) => {{
+        let mut made = $record::default();
+        $(made.$field = $value;)*
+        made
+    }};
+}
+
 use alloc::sync::Arc;
 use core::str::FromStr;
 use std::io::{self, ErrorKind};
@@ -47,129 +77,14 @@ extern "C" {
     fn update(id: u32, done: u64, total: u64) -> Result<bool, JsValue>;
 }
 
+/// Most bytes of an option's name.
+const NAME_BYTES: usize = 32;
+
 /// Bytes of an input read at once, so the core's many small reads seldom call into JavaScript.
 const WINDOW: usize = 0x4000;
 
 /// Windows of an input kept.
 const WINDOWS: usize = 32;
-
-/// A callback in the JavaScript table, by id: a sink's append or an operation's progress.
-struct Callback {
-    /// Its id.
-    id: u32,
-}
-
-impl Append for Callback {
-    fn append(&self, bytes: &[u8]) -> io::Result<()> {
-        append(self.id, bytes).map_err(|error| io_error(&error))
-    }
-}
-
-impl Drop for Callback {
-    fn drop(&mut self) {
-        release(self.id);
-    }
-}
-
-impl Progress for Callback {
-    fn update(&self, done: u64, total: u64) -> bool {
-        // One that throws cancels; the caller's thread rethrows its error.
-        update(self.id, done, total).unwrap_or(false)
-    }
-}
-
-/// A `Uint8Array` or `Blob` in the JavaScript table, by id; a `JsValue` is not thread-safe.
-struct Input {
-    /// Its id.
-    id: u32,
-    /// Its size in bytes.
-    size: u64,
-    /// Parts of it read, each with its offset, the latest first.
-    windows: Mutex<Vec<(u64, Vec<u8>)>>,
-}
-
-impl Drop for Input {
-    fn drop(&mut self) {
-        release(self.id);
-    }
-}
-
-impl ReadAt for Input {
-    fn read_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<usize> {
-        if offset >= self.size {
-            return Ok(0);
-        }
-        if buffer.len() >= WINDOW {
-            return read(self.id, offset, buffer).map_err(|error| io_error(&error));
-        }
-        let mut windows = self.windows.lock().unwrap_or_else(PoisonError::into_inner);
-        let held = windows.iter().position(|window| {
-            offset
-                .checked_sub(window.0)
-                .is_some_and(|into| into < u64::try_from(window.1.len()).unwrap_or(u64::MAX))
-        });
-        let window = if let Some(index) = held {
-            windows.remove(index)
-        } else {
-            let wide = u64::try_from(WINDOW).unwrap_or(u64::MAX);
-            let start = offset.saturating_sub(offset.checked_rem(wide).unwrap_or_default());
-            let mut bytes = if windows.len() < WINDOWS {
-                Vec::new()
-            } else {
-                windows.pop().map_or_default(|oldest| oldest.1)
-            };
-            bytes.resize(WINDOW, 0);
-            let count = read(self.id, start, &mut bytes).map_err(|error| io_error(&error))?;
-            bytes.truncate(count);
-            (start, bytes)
-        };
-        let from = usize::try_from(offset.saturating_sub(window.0)).unwrap_or(usize::MAX);
-        let available = window.1.get(from..).unwrap_or_default();
-        let count = available.len().min(buffer.len());
-        buffer
-            .get_mut(..count)
-            .unwrap_or_default()
-            .copy_from_slice(available.get(..count).unwrap_or_default());
-        windows.insert(0, window);
-        drop(windows);
-        Ok(count)
-    }
-
-    fn size(&self) -> io::Result<u64> {
-        Ok(self.size)
-    }
-}
-
-/// Input with a size and reads at an offset.
-#[wasm_bindgen]
-#[derive(Debug)]
-pub struct Source(input::Source);
-
-#[wasm_bindgen]
-impl Source {
-    /// A source over input `id` of the JavaScript table, `size` bytes long.
-    ///
-    /// # Errors
-    ///
-    /// The core's, as details.
-    #[wasm_bindgen(js_name = fromTable)]
-    pub fn from_table(id: u32, size: u64) -> Result<Self, JsValue> {
-        let read_at: Arc<dyn ReadAt> = Arc::new(Input {
-            id,
-            size,
-            windows: Mutex::new(Vec::new()),
-        });
-        input::Source::from_read_at(&read_at, &ReadAtSourceOptions::default())
-            .map(Self)
-            .map_err(|error| to_js(&error))
-    }
-
-    /// The same source, for `Page::draw_image` or `Page::add_annotation` to take.
-    #[must_use]
-    pub fn share(&self) -> Self {
-        Self(self.0.clone())
-    }
-}
 
 /// An annotation on a page.
 #[wasm_bindgen]
@@ -232,6 +147,31 @@ impl Annotations {
     }
 }
 
+/// A callback in the JavaScript table, by id: a sink's append or an operation's progress.
+struct Callback {
+    /// Its id.
+    id: u32,
+}
+
+impl Append for Callback {
+    fn append(&self, bytes: &[u8]) -> io::Result<()> {
+        append(self.id, bytes).map_err(|error| io_error(&error))
+    }
+}
+
+impl Drop for Callback {
+    fn drop(&mut self) {
+        release(self.id);
+    }
+}
+
+impl Progress for Callback {
+    fn update(&self, done: u64, total: u64) -> bool {
+        // One that throws cancels; the caller's thread rethrows its error.
+        update(self.id, done, total).unwrap_or(false)
+    }
+}
+
 /// A cursor over deviations.
 #[wasm_bindgen]
 #[derive(Debug)]
@@ -274,26 +214,6 @@ impl Deviations {
 #[derive(Debug)]
 pub struct Document(document::Document);
 
-/// A cursor over documents.
-#[wasm_bindgen]
-#[derive(Debug)]
-pub struct Documents(document::Documents);
-
-#[wasm_bindgen]
-impl Documents {
-    /// The next document; `undefined` after the last.
-    ///
-    /// # Errors
-    ///
-    /// The core's, as details.
-    pub fn next(&self) -> Result<Option<Document>, JsValue> {
-        self.0
-            .next()
-            .map(|found| found.map(Document))
-            .map_err(|error| to_js(&error))
-    }
-}
-
 #[wasm_bindgen]
 impl Document {
     /// Removes the content under redaction marks, then the marks, reporting to callback `progress` of the
@@ -310,18 +230,19 @@ impl Document {
     ) -> Result<(), JsValue> {
         // First, so the table forgets the callback whatever fails.
         let callback = progress.map(|id| Callback { id });
-        let mut made = ApplyRedactionsOptions::default();
-        made.pages = if field(options, "pages")?.is_some() {
-            let items = list(options, "pages")?;
-            Some(
-                items
-                    .iter()
-                    .map(|page| integer(page, "pages", "Document.applyRedactions"))
-                    .collect::<Result<_, _>>()?,
-            )
-        } else {
-            None
-        };
+        let made = options!(|key| ApplyRedactionsOptions {
+            pages: if field(options, key)?.is_some() {
+                let items = list(options, key)?;
+                Some(
+                    items
+                        .iter()
+                        .map(|page| integer(page, key, "Document.applyRedactions"))
+                        .collect::<Result<_, _>>()?,
+                )
+            } else {
+                None
+            },
+        });
         self.0
             .apply_redactions(
                 callback.as_ref().map::<&dyn Progress, _>(|held| held),
@@ -361,8 +282,9 @@ impl Document {
     ///
     /// The core's, as details; `InvalidArgument` for an integer out of range; a `TypeError` for a wrong option.
     pub fn create(policy: Option<ResourcePolicy>, options: &JsValue) -> Result<Self, JsValue> {
-        let mut made = CreateOptions::default();
-        made.version = version(options, "Document.create")?;
+        let made = options!(|key| CreateOptions {
+            version: version(options, key, "Document.create")?,
+        });
         let core_policy = policy.map(|held| held.0);
         document::Document::create(core_policy.as_ref(), &made)
             .map(Self)
@@ -441,10 +363,11 @@ impl Document {
     /// The core's, as details; `InvalidArgument` for an integer out of range; a `TypeError` for a wrong option.
     #[wasm_bindgen(js_name = insertBlankPage)]
     pub fn insert_blank_page(&self, options: &JsValue) -> Result<Page, JsValue> {
-        let mut made = InsertBlankPageOptions::default();
-        made.height = real(options, "height")?;
-        made.index = whole(options, "index", "Document.insertBlankPage")?;
-        made.width = real(options, "width")?;
+        let made = options!(|key| InsertBlankPageOptions {
+            height: real(options, key)?,
+            index: whole(options, key, "Document.insertBlankPage")?,
+            width: real(options, key)?,
+        });
         self.0
             .insert_blank_page(&made)
             .map(Page)
@@ -457,8 +380,9 @@ impl Document {
     ///
     /// The core's, as details; `InvalidArgument` for an integer out of range; a `TypeError` for a wrong `id`.
     pub fn object(&self, id: &JsValue) -> Result<String, JsValue> {
-        let mut options = ObjectOptions::default();
-        options.id = object_id(id, "Document.object")?;
+        let options = record!(ObjectOptions {
+            id: object_id(id, "Document.object")?,
+        });
         self.0.object(&options).map_err(|error| to_js(&error))
     }
 
@@ -473,9 +397,10 @@ impl Document {
         password: String,
         strict: bool,
     ) -> Result<Self, JsValue> {
-        let mut options = OpenOptions::default();
-        options.password = password;
-        options.strict = strict;
+        let options = record!(OpenOptions {
+            password: password,
+            strict: strict,
+        });
         let core_policy = policy.map(|held| held.0);
         document::Document::open(&source.0, core_policy.as_ref(), &options)
             .map(Self)
@@ -488,8 +413,9 @@ impl Document {
     ///
     /// The core's, as details; `InvalidArgument` for an integer out of range; a `TypeError` for no integer.
     pub fn page(&self, index: &JsValue) -> Result<Page, JsValue> {
-        let mut options = PageOptions::default();
-        options.index = integer(index, "index", "Document.page")?;
+        let options = record!(PageOptions {
+            index: integer(index, "index", "Document.page")?,
+        });
         self.0
             .page(&options)
             .map(Page)
@@ -548,15 +474,16 @@ impl Document {
     /// The core's, as details; a `TypeError` for a wrong option.
     #[wasm_bindgen(js_name = setInfoDictionary)]
     pub fn set_info_dictionary(&self, options: &JsValue) -> Result<(), JsValue> {
-        let mut made = SetInfoDictionaryOptions::default();
-        made.author = text(options, "author")?;
-        made.created = text(options, "created")?;
-        made.creator = text(options, "creator")?;
-        made.keywords = text(options, "keywords")?;
-        made.modified = text(options, "modified")?;
-        made.producer = text(options, "producer")?;
-        made.subject = text(options, "subject")?;
-        made.title = text(options, "title")?;
+        let made = options!(|key| SetInfoDictionaryOptions {
+            author: text(options, key)?,
+            created: text(options, key)?,
+            creator: text(options, key)?,
+            keywords: text(options, key)?,
+            modified: text(options, key)?,
+            producer: text(options, key)?,
+            subject: text(options, key)?,
+            title: text(options, key)?,
+        });
         self.0
             .set_info_dictionary(&made)
             .map_err(|error| to_js(&error))
@@ -568,14 +495,15 @@ impl Document {
     ///
     /// The core's, as details; `InvalidArgument` for an integer out of range; a `TypeError` for a wrong option.
     pub fn split(&self, options: &JsValue) -> Result<Documents, JsValue> {
-        let mut made = SplitOptions::default();
-        made.allow_loss = flag(options, "allowLoss", false)?;
-        made.by = choice(options, "by")?.unwrap_or_default();
-        made.count = whole(options, "count", "Document.split")?.unwrap_or_default();
-        made.starts = list(options, "starts")?
-            .iter()
-            .map(|start| integer(start, "starts", "Document.split"))
-            .collect::<Result<_, _>>()?;
+        let made = options!(|key| SplitOptions {
+            allow_loss: flag(options, key, false)?,
+            by: choice(options, key)?.unwrap_or_default(),
+            count: whole(options, key, "Document.split")?.unwrap_or_default(),
+            starts: list(options, key)?
+                .iter()
+                .map(|start| integer(start, key, "Document.split"))
+                .collect::<Result<_, _>>()?,
+        });
         self.0
             .split(&made)
             .map(Documents)
@@ -589,9 +517,10 @@ impl Document {
     /// The core's, as details; `InvalidArgument` for an integer out of range; a `TypeError` for a wrong `id`.
     #[wasm_bindgen(js_name = streamData)]
     pub fn stream_data(&self, sink: &Sink, id: &JsValue, decode: bool) -> Result<(), JsValue> {
-        let mut options = StreamDataOptions::default();
-        options.decode = decode;
-        options.id = object_id(id, "Document.streamData")?;
+        let options = record!(StreamDataOptions {
+            decode: decode,
+            id: object_id(id, "Document.streamData")?,
+        });
         self.0
             .stream_data(&sink.0, &options)
             .map_err(|error| to_js(&error))
@@ -622,6 +551,88 @@ impl Document {
     }
 }
 
+/// A cursor over documents.
+#[wasm_bindgen]
+#[derive(Debug)]
+pub struct Documents(document::Documents);
+
+#[wasm_bindgen]
+impl Documents {
+    /// The next document; `undefined` after the last.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details.
+    pub fn next(&self) -> Result<Option<Document>, JsValue> {
+        self.0
+            .next()
+            .map(|found| found.map(Document))
+            .map_err(|error| to_js(&error))
+    }
+}
+
+/// A `Uint8Array` or `Blob` in the JavaScript table, by id; a `JsValue` is not thread-safe.
+struct Input {
+    /// Its id.
+    id: u32,
+    /// Its size in bytes.
+    size: u64,
+    /// Parts of it read, each with its offset, the latest first.
+    windows: Mutex<Vec<(u64, Vec<u8>)>>,
+}
+
+impl Drop for Input {
+    fn drop(&mut self) {
+        release(self.id);
+    }
+}
+
+impl ReadAt for Input {
+    fn read_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<usize> {
+        if offset >= self.size {
+            return Ok(0);
+        }
+        if buffer.len() >= WINDOW {
+            return read(self.id, offset, buffer).map_err(|error| io_error(&error));
+        }
+        let mut windows = self.windows.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = windows.iter().position(|window| {
+            offset
+                .checked_sub(window.0)
+                .is_some_and(|into| into < u64::try_from(window.1.len()).unwrap_or(u64::MAX))
+        });
+        let window = if let Some(index) = held {
+            windows.remove(index)
+        } else {
+            let wide = u64::try_from(WINDOW).unwrap_or(u64::MAX);
+            let start = offset.saturating_sub(offset.checked_rem(wide).unwrap_or_default());
+            let mut bytes = if windows.len() < WINDOWS {
+                Vec::new()
+            } else {
+                windows.pop().map_or_default(|oldest| oldest.1)
+            };
+            bytes.resize(WINDOW, 0);
+            let count = read(self.id, start, &mut bytes).map_err(|error| io_error(&error))?;
+            bytes.truncate(count);
+            (start, bytes)
+        };
+        let from = usize::try_from(offset.saturating_sub(window.0)).unwrap_or(usize::MAX);
+        let available = window.1.get(from..).unwrap_or_default();
+        let count = available.len().min(buffer.len());
+        buffer
+            .get_mut(..count)
+            .unwrap_or_default()
+            .copy_from_slice(available.get(..count).unwrap_or_default());
+        windows.insert(0, window);
+        drop(windows);
+        Ok(count)
+    }
+
+    fn size(&self) -> io::Result<u64> {
+        Ok(self.size)
+    }
+}
+
 /// A page.
 #[wasm_bindgen]
 #[derive(Debug)]
@@ -641,21 +652,22 @@ impl Page {
         data: Option<Source>,
         options: &JsValue,
     ) -> Result<Annotation, JsValue> {
-        let mut made = AddAnnotationOptions::default();
-        made.color = text(options, "color")?.unwrap_or_default();
-        made.height = real(options, "height")?.unwrap_or_default();
-        made.kind = choice(options, "kind")?.unwrap_or_default();
-        made.quads = list(options, "quads")?
-            .iter()
-            .map(|value| {
-                value
-                    .as_f64()
-                    .ok_or_else(|| wrong("quads", "an array of numbers"))
-            })
-            .collect::<Result<_, _>>()?;
-        made.width = real(options, "width")?.unwrap_or_default();
-        made.x = real(options, "x")?.unwrap_or_default();
-        made.y = real(options, "y")?.unwrap_or_default();
+        let made = options!(|key| AddAnnotationOptions {
+            color: text(options, key)?.unwrap_or_default(),
+            height: real(options, key)?.unwrap_or_default(),
+            kind: choice(options, key)?.unwrap_or_default(),
+            quads: list(options, key)?
+                .iter()
+                .map(|value| {
+                    value
+                        .as_f64()
+                        .ok_or_else(|| wrong(key, "an array of numbers"))
+                })
+                .collect::<Result<_, _>>()?,
+            width: real(options, key)?.unwrap_or_default(),
+            x: real(options, key)?.unwrap_or_default(),
+            y: real(options, key)?.unwrap_or_default(),
+        });
         let core_data = data.map(|held| held.0);
         self.0
             .add_annotation(core_data.as_ref(), &made)
@@ -684,8 +696,9 @@ impl Page {
         unchecked_return_type = "{ height: number; width: number; x: number; y: number }"
     )]
     pub fn boundary(&self, kind: &str) -> Result<JsValue, JsValue> {
-        let mut options = BoundaryOptions::default();
-        options.kind = parsed("kind", kind)?;
+        let options = record!(BoundaryOptions {
+            kind: parsed("kind", kind)?,
+        });
         let rect = self.0.boundary(&options).map_err(|error| to_js(&error))?;
         record([
             ("height", rect.height.into()),
@@ -708,15 +721,16 @@ impl Page {
         mask: Option<Source>,
         options: &JsValue,
     ) -> Result<(), JsValue> {
-        let mut made = DrawImageOptions::default();
-        made.format = choice(options, "format")?;
-        made.frame = whole(options, "frame", "Page.drawImage")?.unwrap_or_default();
-        made.height = real(options, "height")?;
-        made.ignore_orientation = flag(options, "ignoreOrientation", false)?;
-        made.opacity = real(options, "opacity")?;
-        made.width = real(options, "width")?;
-        made.x = real(options, "x")?.unwrap_or_default();
-        made.y = real(options, "y")?.unwrap_or_default();
+        let made = options!(|key| DrawImageOptions {
+            format: choice(options, key)?,
+            frame: whole(options, key, "Page.drawImage")?.unwrap_or_default(),
+            height: real(options, key)?,
+            ignore_orientation: flag(options, key, false)?,
+            opacity: real(options, key)?,
+            width: real(options, key)?,
+            x: real(options, key)?.unwrap_or_default(),
+            y: real(options, key)?.unwrap_or_default(),
+        });
         let core_mask = mask.map(|held| held.0);
         self.0
             .draw_image(&image.0, core_mask.as_ref(), None, &made)
@@ -793,11 +807,12 @@ impl ResourcePolicy {
     pub fn create(options: &JsValue) -> Result<Self, JsValue> {
         /// The operation, as JavaScript names it.
         const CREATE: &str = "ResourcePolicy.create";
-        let mut made = ResourcePolicyOptions::default();
-        made.decoded_limit = whole(options, "decodedLimit", CREATE)?;
-        made.depth_limit = whole(options, "depthLimit", CREATE)?;
-        made.object_limit = whole(options, "objectLimit", CREATE)?;
-        made.warning_limit = whole(options, "warningLimit", CREATE)?;
+        let made = options!(|key| ResourcePolicyOptions {
+            decoded_limit: whole(options, key, CREATE)?,
+            depth_limit: whole(options, key, CREATE)?,
+            object_limit: whole(options, key, CREATE)?,
+            warning_limit: whole(options, key, CREATE)?,
+        });
         limits::ResourcePolicy::new(&made)
             .map(Self)
             .map_err(|error| details(&error, CREATE))
@@ -853,57 +868,35 @@ impl Sink {
     }
 }
 
-/// Calls `starlightpdf::capabilities`; each capability's name.
-///
-/// # Errors
-///
-/// The core's, as details.
-#[wasm_bindgen(unchecked_return_type = "import(\"../index.js\").Capability[]")]
-pub fn capabilities() -> Result<Vec<String>, JsValue> {
-    starlightpdf::capabilities()
-        .map(|found| {
-            found
-                .into_iter()
-                .map(|capability| capability.name().into())
-                .collect()
-        })
-        .map_err(|error| to_js(&error))
-}
-
-/// Calls `starlightpdf::header_version`; `[major, minor]`.
-///
-/// # Errors
-///
-/// The core's, as details.
-#[wasm_bindgen(js_name = headerVersion)]
-pub fn header_version(bytes: &[u8]) -> Result<Vec<u8>, JsValue> {
-    starlightpdf::header_version(bytes)
-        .map(|version| vec![version.major, version.minor])
-        .map_err(|error| to_js(&error))
-}
-
-/// Calls `starlightpdf::library_version`.
-#[wasm_bindgen(js_name = libraryVersion)]
-#[must_use]
-pub fn library_version() -> String {
-    starlightpdf::library_version().into()
-}
-
-/// The details of `operation` failing `Unsupported` with `message`, found before the core runs.
+/// Input with a size and reads at an offset.
 #[wasm_bindgen]
-#[must_use]
-pub fn unsupported(operation: &str, message: &str) -> JsValue {
-    refusal(ErrorCode::Unsupported, operation, message)
-}
+#[derive(Debug)]
+pub struct Source(input::Source);
 
-/// String `key` of `options` as the value it names; `None` when undefined.
-fn choice<T>(options: &JsValue, key: &str) -> Result<Option<T>, JsValue>
-where
-    T: FromStr<Err = starlightpdf::PdfError>,
-{
-    text(options, key)?
-        .map(|name| parsed(key, &name))
-        .transpose()
+#[wasm_bindgen]
+impl Source {
+    /// A source over input `id` of the JavaScript table, `size` bytes long.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details.
+    #[wasm_bindgen(js_name = fromTable)]
+    pub fn from_table(id: u32, size: u64) -> Result<Self, JsValue> {
+        let read_at: Arc<dyn ReadAt> = Arc::new(Input {
+            id,
+            size,
+            windows: Mutex::new(Vec::new()),
+        });
+        input::Source::from_read_at(&read_at, &ReadAtSourceOptions::default())
+            .map(Self)
+            .map_err(|error| to_js(&error))
+    }
+
+    /// The same source, for `Page::draw_image` or `Page::add_annotation` to take.
+    #[must_use]
+    pub fn share(&self) -> Self {
+        Self(self.0.clone())
+    }
 }
 
 /// `operation` in JavaScript's casing: `Document::page_count` as `Document.pageCount`.
@@ -928,9 +921,75 @@ fn camel_case(operation: &str) -> String {
         .collect()
 }
 
-/// A plain object of `error`'s details, its operation in JavaScript's casing; `offset` a `BigInt`.
-fn to_js(error: &starlightpdf::PdfError) -> JsValue {
-    details(error, &camel_case(error.operation()))
+/// Field `field` in camel case, as its option is named: the bytes and how many are used.
+///
+/// # Panics
+///
+/// For a name over [`NAME_BYTES`], which in a constant fails the build.
+const fn camel_name(field: &str) -> ([u8; NAME_BYTES], usize) {
+    let mut name = [0; NAME_BYTES];
+    let mut free: &mut [u8] = &mut name;
+    let mut rest = field.as_bytes();
+    let (mut upper, mut used) = (false, 0_usize);
+    while let Some((&letter, others)) = rest.split_first() {
+        rest = others;
+        if letter == b'_' {
+            upper = true;
+            continue;
+        }
+        // A compile error where the table expands.
+        assert!(!free.is_empty(), "an option name over NAME_BYTES");
+        let Some((first, after)) = free.split_first_mut() else {
+            break;
+        };
+        *first = if upper {
+            letter.to_ascii_uppercase()
+        } else {
+            letter
+        };
+        free = after;
+        upper = false;
+        used = used.saturating_add(1);
+    }
+    (name, used)
+}
+
+/// Calls `starlightpdf::capabilities`; each capability's name.
+#[wasm_bindgen(unchecked_return_type = "import(\"../index.js\").Capability[]")]
+#[must_use]
+pub fn capabilities() -> Vec<String> {
+    starlightpdf::capabilities()
+        .into_iter()
+        .map(|capability| capability.name().into())
+        .collect()
+}
+
+/// String `key` of `options` as the value it names; `None` when undefined.
+///
+/// # Errors
+///
+/// As [`text`]; a `TypeError` for a string naming no `T`.
+fn choice<T>(options: &JsValue, key: &str) -> Result<Option<T>, JsValue>
+where
+    T: FromStr<Err = starlightpdf::PdfError>,
+{
+    text(options, key)?
+        .map(|name| parsed(key, &name))
+        .transpose()
+}
+
+/// How many items the array `key` of `options` has, not copying them; 0 when unset.
+///
+/// # Errors
+///
+/// As [`field`]; a `TypeError` unless an array.
+fn count(options: &JsValue, key: &str) -> Result<u32, JsValue> {
+    field(options, key)?.map_or(Ok(0), |value| {
+        value
+            .dyn_ref::<Array>()
+            .map(Array::length)
+            .ok_or_else(|| wrong(key, "an array"))
+    })
 }
 
 /// A plain object of `error`'s details, failing in JavaScript's `operation`; `offset` a `BigInt`.
@@ -961,30 +1020,44 @@ fn details(error: &starlightpdf::PdfError, operation: &str) -> JsValue {
     record(fields).unwrap_or_else(|failure| failure)
 }
 
-/// How many items the array `key` of `options` has, not copying them; 0 when unset.
-fn count(options: &JsValue, key: &str) -> Result<u32, JsValue> {
-    field(options, key)?.map_or(Ok(0), |value| {
-        value
-            .dyn_ref::<Array>()
-            .map(Array::length)
-            .ok_or_else(|| wrong(key, "an array"))
-    })
-}
-
 /// Option `key` of `options`; `None` when undefined.
+///
+/// # Errors
+///
+/// What `Reflect.get` throws, such as a `TypeError` when `options` is not an object.
 fn field(options: &JsValue, key: &str) -> Result<Option<JsValue>, JsValue> {
     let value = Reflect::get(options, &key.into())?;
     Ok((!value.is_undefined()).then_some(value))
 }
 
 /// Flag `key` of `options`; `unset` when undefined.
+///
+/// # Errors
+///
+/// As [`field`]; a `TypeError` unless a boolean.
 fn flag(options: &JsValue, key: &str, unset: bool) -> Result<bool, JsValue> {
     field(options, key)?.map_or(Ok(unset), |value| {
         value.as_bool().ok_or_else(|| wrong(key, "a boolean"))
     })
 }
 
+/// Calls `starlightpdf::header_version`; `[major, minor]`.
+///
+/// # Errors
+///
+/// The core's, as details.
+#[wasm_bindgen(js_name = headerVersion)]
+pub fn header_version(bytes: &[u8]) -> Result<Vec<u8>, JsValue> {
+    starlightpdf::header_version(bytes)
+        .map(|version| vec![version.major, version.minor])
+        .map_err(|error| to_js(&error))
+}
+
 /// A plain object of `id`'s fields.
+///
+/// # Errors
+///
+/// As [`record()`].
 fn id_record(id: ObjectId) -> Result<JsValue, JsValue> {
     record([
         ("generation", id.generation.into()),
@@ -994,6 +1067,10 @@ fn id_record(id: ObjectId) -> Result<JsValue, JsValue> {
 
 /// `value`, `key` of JavaScript's `operation`, as an unsigned integer `T`: a `TypeError` for no integer,
 /// `InvalidArgument` for one `T` cannot hold.
+///
+/// # Errors
+///
+/// A `TypeError` for no integer, [`ErrorCode::InvalidArgument`] details for one a `T` cannot hold.
 fn integer<T>(value: &JsValue, key: &str, operation: &str) -> Result<T, JsValue>
 where
     T: TryFrom<u64>,
@@ -1029,7 +1106,18 @@ fn io_error(error: &JsValue) -> io::Error {
     io::Error::new(kind, message)
 }
 
+/// Calls `starlightpdf::library_version`.
+#[wasm_bindgen(js_name = libraryVersion)]
+#[must_use]
+pub fn library_version() -> String {
+    starlightpdf::library_version().into()
+}
+
 /// The items of array `key` of `options`; none when undefined.
+///
+/// # Errors
+///
+/// As [`field`]; a `TypeError` unless an array.
 fn list(options: &JsValue, key: &str) -> Result<Vec<JsValue>, JsValue> {
     field(options, key)?.map_or_else(
         || Ok(Vec::new()),
@@ -1042,7 +1130,22 @@ fn list(options: &JsValue, key: &str) -> Result<Vec<JsValue>, JsValue> {
     )
 }
 
+/// The text of `name`, from [`camel_name`].
+const fn name_text(name: &'static ([u8; NAME_BYTES], usize)) -> &'static str {
+    let Some((text, _)) = name.0.split_at_checked(name.1) else {
+        return "";
+    };
+    match str::from_utf8(text) {
+        Ok(found) => found,
+        Err(_) => "",
+    }
+}
+
 /// The values the strings of array `key` of `options` name.
+///
+/// # Errors
+///
+/// As [`list`]; a `TypeError` for an item that is not a string naming a `T`.
 fn names<T>(options: &JsValue, key: &str) -> Result<Vec<T>, JsValue>
 where
     T: FromStr<Err = starlightpdf::PdfError>,
@@ -1058,15 +1161,11 @@ where
         .collect()
 }
 
-/// Object id `{ generation, number }` of JavaScript's `operation`.
-fn object_id(id: &JsValue, operation: &str) -> Result<ObjectId, JsValue> {
-    let mut made = ObjectId::default();
-    made.generation = needed(id, "generation", operation)?;
-    made.number = needed(id, "number", operation)?;
-    Ok(made)
-}
-
 /// Unsigned integer `key` of `options` of JavaScript's `operation`; a `TypeError` when undefined.
+///
+/// # Errors
+///
+/// As [`whole`]; a `TypeError` when undefined.
 fn needed<T>(options: &JsValue, key: &str, operation: &str) -> Result<T, JsValue>
 where
     T: TryFrom<u64>,
@@ -1074,7 +1173,40 @@ where
     whole(options, key, operation)?.ok_or_else(|| wrong(key, "an integer"))
 }
 
+/// No layers from array `key` of `options`, counted, not copied; `NotImplemented` from JavaScript's `operation` for
+/// any, as none can be made yet.
+///
+/// # Errors
+///
+/// As [`count`]; [`ErrorCode::NotImplemented`] details for any layer.
+fn no_layers<T>(options: &JsValue, key: &str, operation: &str) -> Result<Vec<T>, JsValue> {
+    if count(options, key)? > 0 {
+        return Err(refusal(
+            ErrorCode::NotImplemented,
+            operation,
+            "no implementation yet",
+        ));
+    }
+    Ok(Vec::new())
+}
+
+/// Object id `{ generation, number }` of JavaScript's `operation`.
+///
+/// # Errors
+///
+/// As [`needed`]: a `TypeError` unless `id` is an object with integers `generation` and `number`, [`ErrorCode::InvalidArgument`] details for one out of range.
+fn object_id(id: &JsValue, operation: &str) -> Result<ObjectId, JsValue> {
+    let mut made = ObjectId::default();
+    made.generation = needed(id, "generation", operation)?;
+    made.number = needed(id, "number", operation)?;
+    Ok(made)
+}
+
 /// The value `name`, given as `key`, names; a `TypeError` for none.
+///
+/// # Errors
+///
+/// A `TypeError` when `name` names no `T`.
 fn parsed<T>(key: &str, name: &str) -> Result<T, JsValue>
 where
     T: FromStr<Err = starlightpdf::PdfError>,
@@ -1085,6 +1217,10 @@ where
 }
 
 /// Number `key` of `options`; `None` when undefined.
+///
+/// # Errors
+///
+/// As [`field`]; a `TypeError` unless a number.
 fn real(options: &JsValue, key: &str) -> Result<Option<f64>, JsValue> {
     field(options, key)?
         .map(|value| value.as_f64().ok_or_else(|| wrong(key, "a number")))
@@ -1092,6 +1228,10 @@ fn real(options: &JsValue, key: &str) -> Result<Option<f64>, JsValue> {
 }
 
 /// A plain object of `fields`.
+///
+/// # Errors
+///
+/// What `Reflect.set` throws, which only a setter on `Object.prototype` can.
 fn record<const N: usize>(fields: [(&str, JsValue); N]) -> Result<JsValue, JsValue> {
     let object = Object::new();
     fields
@@ -1115,80 +1255,106 @@ fn refusal(code: ErrorCode, operation: &str, message: &str) -> JsValue {
 }
 
 /// The `RenderOptions` fields of `options`; `NotImplemented` for hidden layers, as none can be made yet.
+///
+/// # Errors
+///
+/// As [`choice`], [`whole`] and [`no_layers`]: a `TypeError` for a wrong option, [`ErrorCode::InvalidArgument`] details for an integer out of range, [`ErrorCode::NotImplemented`] details for hidden layers.
 fn render_options(options: &JsValue) -> Result<RenderOptions, JsValue> {
     /// The operation, as JavaScript names it.
     const RENDER: &str = "Page.render";
-    let mut made = RenderOptions::default();
-    made.color_space = choice(options, "colorSpace")?.unwrap_or_default();
-    made.fit = whole(options, "fit", RENDER)?;
-    made.format = choice(options, "format")?.unwrap_or_default();
-    made.quality = whole(options, "quality", RENDER)?;
-    made.resolution = whole(options, "resolution", RENDER)?;
-    made.usage = choice(options, "usage")?.unwrap_or_default();
-    if count(options, "hiddenLayers")? > 0 {
-        return Err(refusal(
-            ErrorCode::NotImplemented,
-            RENDER,
-            "no implementation yet",
-        ));
-    }
-    Ok(made)
+    Ok(options!(|key| RenderOptions {
+        color_space: choice(options, key)?.unwrap_or_default(),
+        fit: whole(options, key, RENDER)?,
+        format: choice(options, key)?.unwrap_or_default(),
+        quality: whole(options, key, RENDER)?,
+        resolution: whole(options, key, RENDER)?,
+        usage: choice(options, key)?.unwrap_or_default(),
+        hidden_layers: no_layers(options, key, RENDER)?,
+    }))
 }
 
 /// The `SaveOptions` fields of `options`.
+///
+/// # Errors
+///
+/// As [`flag`], [`choice`], [`whole`], [`names`], [`text`] and [`version`]: a `TypeError` for a wrong option, [`ErrorCode::InvalidArgument`] details for an integer out of range.
 fn save_options(options: &JsValue) -> Result<SaveOptions, JsValue> {
     /// The operation, as JavaScript names it.
     const SAVE: &str = "Document.save";
-    let mut made = SaveOptions::default();
-    made.allow_loss = flag(options, "allowLoss", false)?;
-    made.break_signatures = flag(options, "breakSignatures", false)?;
-    made.cipher = choice(options, "cipher")?;
-    made.color_space = choice(options, "colorSpace")?;
-    made.image_quality = whole(options, "imageQuality", SAVE)?;
-    made.image_resolution = whole(options, "imageResolution", SAVE)?;
-    made.mode = choice(options, "mode")?.unwrap_or_default();
-    made.optimizations = names(options, "optimizations")?;
-    made.owner_password = text(options, "ownerPassword")?.unwrap_or_default();
-    made.recipients = field(options, "recipients")?
-        .map(|value| {
-            value
-                .dyn_ref::<Uint8Array>()
-                .map(Uint8Array::to_vec)
-                .ok_or_else(|| wrong("recipients", "a Uint8Array"))
-        })
-        .transpose()?
-        .unwrap_or_default();
-    made.restrictions = names(options, "restrictions")?;
-    made.standards = names(options, "standards")?;
-    made.user_password = text(options, "userPassword")?.unwrap_or_default();
-    made.version = version(options, SAVE)?;
-    Ok(made)
+    Ok(options!(|key| SaveOptions {
+        allow_loss: flag(options, key, false)?,
+        break_signatures: flag(options, key, false)?,
+        cipher: choice(options, key)?,
+        color_space: choice(options, key)?,
+        image_quality: whole(options, key, SAVE)?,
+        image_resolution: whole(options, key, SAVE)?,
+        mode: choice(options, key)?.unwrap_or_default(),
+        optimizations: names(options, key)?,
+        owner_password: text(options, key)?.unwrap_or_default(),
+        recipients: field(options, key)?
+            .map(|value| {
+                value
+                    .dyn_ref::<Uint8Array>()
+                    .map(Uint8Array::to_vec)
+                    .ok_or_else(|| wrong(key, "a Uint8Array"))
+            })
+            .transpose()?
+            .unwrap_or_default(),
+        restrictions: names(options, key)?,
+        standards: names(options, key)?,
+        user_password: text(options, key)?.unwrap_or_default(),
+        version: version(options, key, SAVE)?,
+    }))
 }
 
 /// String `key` of `options`; `None` when undefined.
+///
+/// # Errors
+///
+/// As [`field`]; a `TypeError` unless a string.
 fn text(options: &JsValue, key: &str) -> Result<Option<String>, JsValue> {
     field(options, key)?
         .map(|value| value.as_string().ok_or_else(|| wrong(key, "a string")))
         .transpose()
 }
 
-/// Version `[major, minor]` of `options` of JavaScript's `operation`; `None` when undefined.
-fn version(options: &JsValue, operation: &str) -> Result<Option<Version>, JsValue> {
-    field(options, "version")?
+/// A plain object of `error`'s details, its operation in JavaScript's casing; `offset` a `BigInt`.
+fn to_js(error: &starlightpdf::PdfError) -> JsValue {
+    details(error, &camel_case(error.operation()))
+}
+
+/// The details of `operation` failing `Unsupported` with `message`, found before the core runs.
+#[wasm_bindgen]
+#[must_use]
+pub fn unsupported(operation: &str, message: &str) -> JsValue {
+    refusal(ErrorCode::Unsupported, operation, message)
+}
+
+/// Version `[major, minor]` `key` of `options` of JavaScript's `operation`; `None` when undefined.
+///
+/// # Errors
+///
+/// As [`field`]; a `TypeError` unless `[major, minor]` of integers, [`ErrorCode::InvalidArgument`] details for a part outside 0 to 255.
+fn version(options: &JsValue, key: &str, operation: &str) -> Result<Option<Version>, JsValue> {
+    field(options, key)?
         .map(|value| {
             let parts = value
                 .dyn_ref::<Array>()
                 .filter(|parts| parts.length() == 2)
-                .ok_or_else(|| wrong("version", "[major, minor]"))?;
+                .ok_or_else(|| wrong(key, "[major, minor]"))?;
             let mut made = Version::default();
-            made.major = integer(&parts.get(0), "version", operation)?;
-            made.minor = integer(&parts.get(1), "version", operation)?;
+            made.major = integer(&parts.get(0), key, operation)?;
+            made.minor = integer(&parts.get(1), key, operation)?;
             Ok(made)
         })
         .transpose()
 }
 
 /// Unsigned integer `key` of `options` of JavaScript's `operation`; `None` when undefined.
+///
+/// # Errors
+///
+/// As [`field`] and [`integer`]: a `TypeError` for no integer, [`ErrorCode::InvalidArgument`] details for one a `T` cannot hold.
 fn whole<T>(options: &JsValue, key: &str, operation: &str) -> Result<Option<T>, JsValue>
 where
     T: TryFrom<u64>,

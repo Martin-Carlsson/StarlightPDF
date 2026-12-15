@@ -43,11 +43,6 @@ pub(crate) enum Mode {
     SoftLight,
 }
 
-/// What is left of one beside `value`.
-const fn complement(value: u16) -> u16 {
-    u16::MAX.saturating_sub(value)
-}
-
 /// `ColorBurn` of one component, as ISO 32000-2 defines it.
 fn burn(below: u16, above: u16) -> u16 {
     let rest = complement(below);
@@ -58,6 +53,11 @@ fn burn(below: u16, above: u16) -> u16 {
     } else {
         complement(ratio(rest, above))
     }
+}
+
+/// What is left of one beside `value`.
+const fn complement(value: u16) -> u16 {
+    u16::MAX.saturating_sub(value)
 }
 
 /// `ColorDodge` of one component, as ISO 32000-2 defines it.

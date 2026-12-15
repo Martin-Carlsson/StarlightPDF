@@ -35,80 +35,22 @@ struct Cursor<'source> {
     source: &'source Source,
 }
 
-/// The filter of an image's stored data.
-pub(crate) enum Filter {
-    /// `DCTDecode` (ISO 32000-2:2020, 7.4.8).
-    Dct,
-    /// `FlateDecode` with `DecodeParms` `Predictor` 15, these `Colors`, `BitsPerComponent` of
-    /// [`Image::bits`] and `Columns` of [`Image::width`] (7.4.4.4).
-    Png {
-        /// `Colors`.
-        colors: u8,
-    },
-}
-
-/// An image file read for drawing; its data stays in the source until written.
-#[derive(Debug)]
-pub(crate) struct Image {
-    /// Bits per component.
-    bits: u8,
-    /// Components of the base colour space.
-    components: u8,
-    /// A profile not of the colour space was left out.
-    dropped_profile: bool,
-    /// Rows.
-    height: u32,
-    /// Stored values are inverted.
-    inverted: bool,
-    /// Bytes of stored data.
-    length: u64,
-    /// Exif orientation, 1 to 8.
-    orientation: u8,
-    /// The `Indexed` lookup table of RGB entries.
-    palette: Option<Vec<u8>>,
-    /// The PNG's layout; `None`: the data is the whole file.
-    png: Option<png::Png>,
-    /// The ICC profile.
-    profile: Option<Profile>,
-    /// The file.
-    source: Source,
-    /// Columns.
-    width: u32,
-}
-
-/// An embedded ICC profile (ICC.1:2010), stored in ranges of the file.
-#[derive(Debug)]
-pub(crate) struct Profile {
-    /// Stored as zlib data.
-    compressed: bool,
-    /// Bytes stored.
-    length: u64,
-    /// Offsets and lengths of its stored bytes, in order.
-    parts: Vec<(u64, u64)>,
-}
-
-/// Ranges of a source, read in order.
-struct Ranges {
-    /// Bytes left in the current range.
-    left: u64,
-    /// The offset of the next byte.
-    offset: u64,
-    /// The operation errors name.
-    operation: &'static str,
-    /// The ranges after the current one.
-    parts: IntoIter<(u64, u64)>,
-    /// The source.
-    source: Source,
-}
-
 impl<'source> Cursor<'source> {
     /// The next byte, or `None` at the end.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Io`] if the source fails.
     fn byte(&mut self) -> Result<Option<u8>, PdfError> {
         let mut byte = [0];
         Ok((self.fill(&mut byte)? == 1).then_some(byte[0]))
     }
 
     /// Fills `out`, stopping early at the end; returns the count read.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Io`] if the source fails.
     fn fill(&mut self, out: &mut [u8]) -> Result<usize, PdfError> {
         let mut filled = 0_usize;
         while let Some(rest) = out.get_mut(filled..).filter(|rest| !rest.is_empty()) {
@@ -161,6 +103,47 @@ impl<'source> Cursor<'source> {
             }
         }
     }
+}
+
+/// The filter of an image's stored data.
+pub(crate) enum Filter {
+    /// `DCTDecode` (ISO 32000-2:2020, 7.4.8).
+    Dct,
+    /// `FlateDecode` with `DecodeParms` `Predictor` 15, these `Colors`, `BitsPerComponent` of
+    /// [`Image::bits`] and `Columns` of [`Image::width`] (7.4.4.4).
+    Png {
+        /// `Colors`.
+        colors: u8,
+    },
+}
+
+/// An image file read for drawing; its data stays in the source until written.
+#[derive(Debug)]
+pub(crate) struct Image {
+    /// Bits per component.
+    bits: u8,
+    /// Components of the base colour space.
+    components: u8,
+    /// A profile not of the colour space was left out.
+    dropped_profile: bool,
+    /// Rows.
+    height: u32,
+    /// Stored values are inverted.
+    inverted: bool,
+    /// Bytes of stored data.
+    length: u64,
+    /// Exif orientation, 1 to 8.
+    orientation: u8,
+    /// The `Indexed` lookup table of RGB entries.
+    palette: Option<Vec<u8>>,
+    /// The PNG's layout; `None`: the data is the whole file.
+    png: Option<png::Png>,
+    /// The ICC profile.
+    profile: Option<Profile>,
+    /// The file.
+    source: Source,
+    /// Columns.
+    width: u32,
 }
 
 impl Image {
@@ -264,9 +247,24 @@ impl Image {
     }
 }
 
+/// An embedded ICC profile (ICC.1:2010), stored in ranges of the file.
+#[derive(Debug)]
+pub(crate) struct Profile {
+    /// Stored as zlib data.
+    compressed: bool,
+    /// Bytes stored.
+    length: u64,
+    /// Offsets and lengths of its stored bytes, in order.
+    parts: Vec<(u64, u64)>,
+}
+
 impl Profile {
     /// Whether the profile is for `components` components; fails unless one that is decodes within
     /// `limit` bytes.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a short or damaged profile, [`ErrorCode::LimitExceeded`] past `limit`, [`ErrorCode::Io`] if the source fails.
     fn check(&self, source: &Source, components: u8, limit: u64) -> Result<bool, PdfError> {
         let raw = Ranges::new(source, &self.parts, READ);
         let mut data: Box<dyn Pull + '_> = if self.compressed {
@@ -309,6 +307,20 @@ impl Profile {
     pub(crate) const fn length(&self) -> u64 {
         self.length
     }
+}
+
+/// Ranges of a source, read in order.
+struct Ranges {
+    /// Bytes left in the current range.
+    left: u64,
+    /// The offset of the next byte.
+    offset: u64,
+    /// The operation errors name.
+    operation: &'static str,
+    /// The ranges after the current one.
+    parts: IntoIter<(u64, u64)>,
+    /// The source.
+    source: Source,
 }
 
 impl Ranges {
@@ -365,6 +377,10 @@ impl Pull for Ranges {
 }
 
 /// Pulls all of `data` into `out` in pieces.
+///
+/// # Errors
+///
+/// What `data` or `out` fails with; for an image file's data written to a save, [`ErrorCode::Malformed`] for a damaged image, [`ErrorCode::LimitExceeded`] for an interlaced image past `usize` bytes, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the file or the output fails.
 pub(crate) fn copy(
     data: &mut dyn Pull,
     out: &mut dyn FnMut(&[u8]) -> Result<(), PdfError>,
@@ -390,7 +406,8 @@ fn malformed() -> PdfError {
 ///
 /// [`ErrorCode::Unsupported`] for another format or a feature beyond these readers,
 /// [`ErrorCode::Malformed`] for a damaged file or one not of `format`, [`ErrorCode::LimitExceeded`]
-/// past `limit`, [`ErrorCode::NotSeekable`] for a forward-only source, [`ErrorCode::Io`].
+/// past `limit`, [`ErrorCode::NotSeekable`] for a forward-only source, [`ErrorCode::BudgetExceeded`]
+/// when memory runs out, [`ErrorCode::Io`].
 pub(crate) fn read(
     source: &Source,
     format: Option<ImageFormat>,

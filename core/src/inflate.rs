@@ -4,22 +4,18 @@ use crate::pull::Pull;
 use crate::store::Meter;
 use crate::{ErrorCode, PdfError};
 
+/// The Adler-32 modulus (RFC 1950, 8.2).
+const ADLER_MOD: u32 = 0xFFF1;
+
+/// Bytes summed before the Adler-32 sums are reduced: the most that cannot overflow 32 bits
+/// (RFC 1950, 9).
+const ADLER_RUN: usize = 5552;
+
 /// Work of a compressed block's header, which may bring no output.
 const BLOCK_WORK: u64 = 256;
 
-/// Work of a stored block's header, which may bring no output.
-const STORED_WORK: u64 = 4;
-
-/// Base lengths of length symbols 257 to 285 (RFC 1951, 3.2.5).
-const LENGTH_BASE: [u16; 29] = [
-    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131,
-    163, 195, 227, 258,
-];
-
-/// Extra bits of length symbols 257 to 285 (RFC 1951, 3.2.5).
-const LENGTH_EXTRA: [u8; 29] = [
-    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
-];
+/// The read buffer's size.
+const BUFFER: usize = 0x1000;
 
 /// Base distances of distance symbols 0 to 29 (RFC 1951, 3.2.5).
 const DISTANCE_BASE: [u16; 30] = [
@@ -33,6 +29,20 @@ const DISTANCE_EXTRA: [u8; 30] = [
     13,
 ];
 
+/// Bits the fast table of a [`Huffman`] code resolves at once.
+const FAST: u32 = 9;
+
+/// Base lengths of length symbols 257 to 285 (RFC 1951, 3.2.5).
+const LENGTH_BASE: [u16; 29] = [
+    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131,
+    163, 195, 227, 258,
+];
+
+/// Extra bits of length symbols 257 to 285 (RFC 1951, 3.2.5).
+const LENGTH_EXTRA: [u8; 29] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
+];
+
 /// The error operation name.
 const OPERATION: &str = "inflate";
 
@@ -41,21 +51,11 @@ const ORDER: [usize; 19] = [
     16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
 ];
 
+/// Work of a stored block's header, which may bring no output.
+const STORED_WORK: u64 = 4;
+
 /// The window size (RFC 1951, 2).
 const WINDOW: usize = 0x8000;
-
-/// The Adler-32 modulus (RFC 1950, 8.2).
-const ADLER_MOD: u32 = 0xFFF1;
-
-/// Bytes summed before the Adler-32 sums are reduced: the most that cannot overflow 32 bits
-/// (RFC 1950, 9).
-const ADLER_RUN: usize = 5552;
-
-/// Bits the fast table of a [`Huffman`] code resolves at once.
-const FAST: u32 = 9;
-
-/// The read buffer's size.
-const BUFFER: usize = 0x1000;
 
 /// Adler-32 (RFC 1950, 8.2).
 #[derive(Clone, Copy, Debug)]
@@ -114,6 +114,10 @@ impl<P: Pull> Bits<P> {
     }
 
     /// The next `count` bits, least significant first.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] if the input ends or is damaged; from the input, [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn bits(&mut self, count: u8) -> Result<u16, PdfError> {
         let width = u32::from(count);
         self.need(width)?;
@@ -124,6 +128,10 @@ impl<P: Pull> Bits<P> {
     }
 
     /// The next whole byte; the input ending is an error.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] if the input ends or is damaged; from the input, [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn byte(&mut self) -> Result<u8, PdfError> {
         self.align();
         u8::try_from(self.bits(8)?).ok().ok_or_else(malformed)
@@ -131,6 +139,10 @@ impl<P: Pull> Bits<P> {
 
     /// Fills `out` from the next whole bytes as far as they are at hand, reading the input only
     /// when none are; the count.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] if the input ends or is damaged; from the input, [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn bytes(&mut self, out: &mut [u8]) -> Result<usize, PdfError> {
         self.align();
         let mut count = 0_usize;
@@ -156,6 +168,10 @@ impl<P: Pull> Bits<P> {
     }
 
     /// The next symbol of `table` (RFC 1951, 3.2.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a code not in `table` or if the input ends or is damaged; from the input, [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn decode(&mut self, table: &Huffman) -> Result<u16, PdfError> {
         self.refill();
         let slot = usize::try_from(self.value & 0x1FF).unwrap_or_default();
@@ -190,6 +206,10 @@ impl<P: Pull> Bits<P> {
     }
 
     /// Reads the input into the spent buffer; the input ending is an error.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] if the input ends or is damaged; from the input, [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn load(&mut self) -> Result<(), PdfError> {
         self.end = self.inner.pull(&mut self.buffer)?.min(self.buffer.len());
         self.position = 0;
@@ -200,6 +220,10 @@ impl<P: Pull> Bits<P> {
     }
 
     /// Holds at least `count` bits, reading the input only once the buffer is spent.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] if the input ends or is damaged; from the input, [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn need(&mut self, count: u32) -> Result<(), PdfError> {
         self.refill();
         while self.count < count {
@@ -232,6 +256,10 @@ impl<P: Pull> Bits<P> {
     }
 
     /// A little-endian 16-bit value.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] if the input ends or is damaged; from the input, [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn word(&mut self) -> Result<u16, PdfError> {
         let low = self.byte()?;
         let high = self.byte()?;
@@ -260,6 +288,10 @@ impl Huffman {
     };
 
     /// The fixed distance code (RFC 1951, 3.2.6).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] only were the fixed code over-subscribed, which it is not.
     fn fixed_distance() -> Result<Self, PdfError> {
         Self::new(&[5_u8; 32])
             .map(|(table, _)| table)
@@ -267,6 +299,10 @@ impl Huffman {
     }
 
     /// The fixed literal/length code (RFC 1951, 3.2.6).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] only were the fixed code over-subscribed, which it is not.
     fn fixed_literal() -> Result<Self, PdfError> {
         let mut lengths = [8_u8; 288];
         for (symbol, length) in lengths.iter_mut().enumerate() {
@@ -337,30 +373,6 @@ impl Huffman {
     }
 }
 
-/// Where decoding is.
-#[derive(Clone, Copy, Debug)]
-enum State {
-    /// At a block header.
-    Block,
-    /// Inside a compressed block.
-    Codes,
-    /// Past the end.
-    Done,
-    /// At the zlib header.
-    Header,
-    /// Copying a match.
-    Match {
-        /// The distance back.
-        distance: u16,
-        /// The bytes left to copy.
-        length: u16,
-    },
-    /// Copying this many bytes of a stored block.
-    Stored(u16),
-    /// At the Adler-32.
-    Trailer,
-}
-
 /// A zlib stream decoded on demand (RFC 1950, RFC 1951).
 #[derive(Debug)]
 pub(crate) struct Inflate<'work, P> {
@@ -389,6 +401,10 @@ pub(crate) struct Inflate<'work, P> {
 
 impl<'work, P: Pull> Inflate<'work, P> {
     /// Starts the next block (RFC 1951, 3.2.3).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged block header or codes or input, [`ErrorCode::LimitExceeded`] once the work runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed; from the input, also [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] when memory runs out.
     fn block(&mut self) -> Result<(), PdfError> {
         self.last = self.bits.bits(1)? == 1;
         let kind = self.bits.bits(2)?;
@@ -422,6 +438,10 @@ impl<'work, P: Pull> Inflate<'work, P> {
 
     /// Decodes literals into `out` up to the first other symbol, which it then acts on; `made`
     /// counts the literals, also when it fails.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for an invalid code, length or distance or if the input ends or is damaged; from the input, [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn codes(&mut self, out: &mut [u8], made: &mut usize) -> Result<(), PdfError> {
         let mut other = None;
         for slot in &mut *out {
@@ -439,6 +459,10 @@ impl<'work, P: Pull> Inflate<'work, P> {
 
     /// Copies the match `distance` back of `length` bytes into `out` as far as it holds them; the
     /// count (RFC 1951, 3.2.3).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a match outside the window.
     fn copy(&mut self, out: &mut [u8], distance: u16, length: u16) -> Result<usize, PdfError> {
         let count = usize::from(length).min(out.len());
         let back = usize::from(distance);
@@ -488,6 +512,10 @@ impl<'work, P: Pull> Inflate<'work, P> {
         Ok(count)
     }
     /// Reads the codes of a dynamic block (RFC 1951, 3.2.7).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for invalid code lengths or if the input ends or is damaged; from the input, [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn dynamic(&mut self) -> Result<(), PdfError> {
         let literals = usize::from(self.bits.bits(5)?).wrapping_add(257);
         let distances = usize::from(self.bits.bits(5)?).wrapping_add(1);
@@ -556,6 +584,10 @@ impl<'work, P: Pull> Inflate<'work, P> {
 
     /// Decodes into `buf` until it is full or the stream ends; `filled` counts the bytes, also
     /// when it fails.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged zlib stream or input, [`ErrorCode::LimitExceeded`] once the work runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed; from the input, also [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] when memory runs out.
     fn fill(&mut self, buf: &mut [u8], filled: &mut usize) -> Result<(), PdfError> {
         while let Some(rest) = buf.get_mut(*filled..).filter(|rest| !rest.is_empty()) {
             match self.state {
@@ -580,6 +612,10 @@ impl<'work, P: Pull> Inflate<'work, P> {
     }
 
     /// Reads the zlib header (RFC 1950, 2.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for an invalid zlib header or if the input ends or is damaged; from the input, [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn header(&mut self) -> Result<(), PdfError> {
         let method = self.bits.byte()?;
         let flags = self.bits.byte()?;
@@ -641,6 +677,10 @@ impl<'work, P: Pull> Inflate<'work, P> {
     }
 
     /// Copies as much of a stored block's `left` bytes into `out` as are at hand; the count.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] if the input ends or is damaged; from the input, [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn stored(&mut self, out: &mut [u8], left: u16) -> Result<usize, PdfError> {
         let wanted = out.len().min(usize::from(left));
         let count = self.bits.bytes(out.get_mut(..wanted).unwrap_or_default())?;
@@ -650,6 +690,10 @@ impl<'work, P: Pull> Inflate<'work, P> {
     }
 
     /// Acts on a literal/length symbol other than a literal.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for an invalid symbol, a distance before the output's start or if the input ends or is damaged; from the input, [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn symbol(&mut self, symbol: u16) -> Result<(), PdfError> {
         match symbol {
             256 => self.end_block(),
@@ -673,6 +717,10 @@ impl<'work, P: Pull> Inflate<'work, P> {
     }
 
     /// Checks the Adler-32 (RFC 1950, 2.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a wrong checksum or if the input ends or is damaged; from the input, [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn trailer(&mut self) -> Result<(), PdfError> {
         let mut expected = 0_u32;
         for _ in 0..4_u8 {
@@ -717,6 +765,30 @@ impl<P: Pull> Pull for Inflate<'_, P> {
             }
         }
     }
+}
+
+/// Where decoding is.
+#[derive(Clone, Copy, Debug)]
+enum State {
+    /// At a block header.
+    Block,
+    /// Inside a compressed block.
+    Codes,
+    /// Past the end.
+    Done,
+    /// At the zlib header.
+    Header,
+    /// Copying a match.
+    Match {
+        /// The distance back.
+        distance: u16,
+        /// The bytes left to copy.
+        length: u16,
+    },
+    /// Copying this many bytes of a stored block.
+    Stored(u16),
+    /// At the Adler-32.
+    Trailer,
 }
 
 /// The error for any defect in the stream.

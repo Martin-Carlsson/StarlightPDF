@@ -1,0 +1,132 @@
+name: Promote a nightly to a release
+on:
+  workflow_dispatch:
+    inputs:
+      nightly:
+        description: The nightly tag, nightly-YYYY-MM-DD
+        required: true
+        type: string
+      version:
+        description: Its Cargo.toml version, X.Y.Z, tagged vX.Y.Z
+        required: true
+        type: string
+permissions: {}
+concurrency:
+  group: release
+  cancel-in-progress: false
+defaults:
+  run:
+    shell: bash
+env:
+  URL: ${{ github.server_url }}/${{ github.repository }}
+jobs:
+  check:
+    name: Check the nightly and the version
+    # This workflow and ci/release.py as on main.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      checks: read
+    outputs:
+      sha: ${{ steps.check.outputs.sha }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      NIGHTLY: ${{ inputs.nightly }}
+      VERSION: ${{ inputs.version }}
+    steps:
+      - name: Check out with main and every tag
+        run: |
+          git init -q .
+          git config core.autocrlf false
+          git fetch -q "${URL}" "${GITHUB_SHA}" '+refs/heads/main:refs/remotes/origin/main' '+refs/tags/*:refs/tags/*'
+          git checkout -q --detach "${GITHUB_SHA}"
+      - name: Check the inputs and that CI passed on the nightly
+        id: check
+        run: |
+          . ci/lib.sh
+          sha=$("$(python_311)" -I ci/release.py "${NIGHTLY}" "${VERSION}")
+          echo "sha=${sha}" >>"${GITHUB_OUTPUT}"
+  wheel:
+    name: Build the wheel on ${{ matrix.os }}
+    needs: check
+    strategy:
+      matrix:
+        # CI's runners for the python area.
+        os: [ubuntu-26.04, macos-26, windows-2025-vs2026]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    permissions: {}
+    env:
+      SHA: ${{ needs.check.outputs.sha }}
+    steps:
+      - name: Check out the nightly
+        run: |
+          git init -q .
+          git config core.autocrlf false
+          git fetch -q --depth=1 "${URL}" "${SHA}"
+          git checkout -q --detach FETCH_HEAD
+      - name: Install the tools
+        run: sh ci/setup.sh python
+      - name: Build the wheel
+        run: |
+          . ci/lib.sh
+          "$(python_311)" -m pip wheel --no-deps --no-index -w target/wheels ./bindings/python
+      # actions/upload-artifact (MIT): the standard way to hand files to a later job.
+      - name: Keep the wheel for the release
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wheel-${{ matrix.os }}
+          path: target/wheels/*.whl
+          if-no-files-found: error
+  npm:
+    name: Build the npm package
+    needs: check
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions: {}
+    env:
+      SHA: ${{ needs.check.outputs.sha }}
+    steps:
+      - name: Check out the nightly
+        run: |
+          git init -q .
+          git config core.autocrlf false
+          git fetch -q --depth=1 "${URL}" "${SHA}"
+          git checkout -q --detach FETCH_HEAD
+      - name: Install the tools
+        run: sh ci/setup.sh javascript
+      - name: Build the package
+        run: sh ci/javascript-package.sh
+      - name: Keep the package for the release
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm
+          path: target/javascript/*.tgz
+          if-no-files-found: error
+  release:
+    name: Tag the nightly and publish the GitHub release
+    needs: [check, wheel, npm]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SHA: ${{ needs.check.outputs.sha }}
+      VERSION: ${{ inputs.version }}
+    steps:
+      # actions/download-artifact (MIT): the standard way to take files from earlier jobs.
+      - name: Fetch the wheels and the package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      # Creating the ref fails if the tag exists; the release then uses it.
+      - name: Tag the commit and publish the release
+        run: |
+          gh api "repos/${GH_REPO}/git/refs" -f ref="refs/tags/v${VERSION}" -f sha="${SHA}" >/dev/null
+          gh release create "v${VERSION}" --verify-tag --title "v${VERSION}" --generate-notes dist/*

@@ -9,6 +9,27 @@ use core::ptr;
 use crate::PdfError;
 use crate::render::job::Job;
 
+/// What is lent, seen without holding it.
+trait Alive {
+    /// Whether it is still held.
+    fn alive(&self) -> bool;
+
+    /// Where it is.
+    fn at(&self) -> *const ();
+}
+
+impl<K, V> Clear for BTreeMap<K, V> {
+    fn clear(&mut self) {
+        Self::clear(self);
+    }
+}
+
+/// Entries that can all be dropped.
+pub(crate) trait Clear {
+    /// Drops them all.
+    fn clear(&mut self);
+}
+
 /// What was lent and the bytes of it alive.
 #[derive(Default)]
 pub(crate) struct Lent<'doc> {
@@ -22,87 +43,13 @@ pub(crate) struct Lent<'doc> {
     yielding: Vec<Weak<dyn Yield + 'doc>>,
 }
 
-/// What a cache keeps for reuse only: its entries give way to any later check of room that needs
-/// what they hold, once offered to the render.
-pub(crate) struct Yielding<T> {
-    /// The entries.
-    entries: Rc<RefCell<T>>,
-    /// They are offered.
-    offered: bool,
-}
-
-/// Entries that can all be dropped.
-pub(crate) trait Clear {
-    /// Drops them all.
-    fn clear(&mut self);
-}
-
-/// Entries that give way.
-pub(crate) trait Yield {
-    /// Drops them, unless they are in use this moment, in `job`.
-    fn give_way(&self, job: &Job<'_>);
-}
-
-/// What is lent, seen without holding it.
-trait Alive {
-    /// Whether it is still held.
-    fn alive(&self) -> bool;
-
-    /// Where it is.
-    fn at(&self) -> *const ();
-}
-
-impl<T> Alive for Weak<T>
-where
-    T: ?Sized,
-{
-    fn alive(&self) -> bool {
-        self.strong_count() > 0
-    }
-
-    fn at(&self) -> *const () {
-        self.as_ptr().cast()
-    }
-}
-
-impl<K, V> Clear for BTreeMap<K, V> {
-    fn clear(&mut self) {
-        Self::clear(self);
-    }
-}
-
-impl<T> Clear for Vec<T> {
-    fn clear(&mut self) {
-        Self::clear(self);
-    }
-}
-
-impl<T> Default for Yielding<T>
-where
-    T: Default,
-{
-    fn default() -> Self {
-        Self {
-            entries: Rc::default(),
-            offered: false,
-        }
-    }
-}
-
-impl<T> Yield for RefCell<T>
-where
-    T: Clear,
-{
-    fn give_way(&self, _job: &Job<'_>) {
-        if let Ok(mut entries) = self.try_borrow_mut() {
-            entries.clear();
-        }
-    }
-}
-
 impl Lent<'_> {
     /// Counts `item` of `size` bytes as alive; over `limit` at once is
     /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past `limit`, else as [`Job::spend`]: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) once work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     pub(crate) fn add<T>(
         &mut self,
         job: &Job<'_>,
@@ -121,6 +68,10 @@ impl Lent<'_> {
     }
 
     /// Has every cache kept for reuse give way, then recounts what is alive.
+    ///
+    /// # Errors
+    ///
+    /// As [`Job::spend`]: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) once work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     pub(crate) fn give_way(&mut self, job: &Job<'_>) -> Result<(), PdfError> {
         job.objects.drop_containers();
         self.yielding.retain(|entries| entries.strong_count() > 0);
@@ -147,12 +98,20 @@ impl Lent<'_> {
     }
 
     /// Recounts what is alive, now, as something held was given up.
+    ///
+    /// # Errors
+    ///
+    /// As [`Job::spend`]: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) once work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     pub(crate) fn recount(&mut self, job: &Job<'_>) -> Result<(), PdfError> {
         self.swept(job)
     }
 
     /// The bytes that fit in `limit` beside what is alive, at least `enough`, recounted when fewer
     /// seem to.
+    ///
+    /// # Errors
+    ///
+    /// As [`Job::spend`]: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) once work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     pub(crate) fn room(
         &mut self,
         job: &Job<'_>,
@@ -165,6 +124,10 @@ impl Lent<'_> {
     }
 
     /// Recounts what is alive.
+    ///
+    /// # Errors
+    ///
+    /// As [`Job::spend`]: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) once work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     fn swept(&mut self, job: &Job<'_>) -> Result<(), PdfError> {
         job.spend(u64::try_from(self.items.len()).unwrap_or(u64::MAX))?;
         self.items.retain(|known| known.0.alive());
@@ -177,6 +140,10 @@ impl Lent<'_> {
     }
 
     /// Fails unless `bytes` more fit in `limit` beside what is alive.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) if they do not fit, else as [`Job::spend`]: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) once work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     pub(crate) fn within(&mut self, job: &Job<'_>, bytes: u64, kept: u64) -> Result<(), PdfError> {
         let mut limit = kept;
         if self.alive.saturating_add(bytes) > limit {
@@ -204,6 +171,51 @@ impl Lent<'_> {
     }
 }
 
+impl<T> Yield for RefCell<T>
+where
+    T: Clear,
+{
+    fn give_way(&self, _job: &Job<'_>) {
+        if let Ok(mut entries) = self.try_borrow_mut() {
+            entries.clear();
+        }
+    }
+}
+
+impl<T> Clear for Vec<T> {
+    fn clear(&mut self) {
+        Self::clear(self);
+    }
+}
+
+impl<T> Alive for Weak<T>
+where
+    T: ?Sized,
+{
+    fn alive(&self) -> bool {
+        self.strong_count() > 0
+    }
+
+    fn at(&self) -> *const () {
+        self.as_ptr().cast()
+    }
+}
+
+/// Entries that give way.
+pub(crate) trait Yield {
+    /// Drops them, unless they are in use this moment, in `job`.
+    fn give_way(&self, job: &Job<'_>);
+}
+
+/// What a cache keeps for reuse only: its entries give way to any later check of room that needs
+/// what they hold, once offered to the render.
+pub(crate) struct Yielding<T> {
+    /// The entries.
+    entries: Rc<RefCell<T>>,
+    /// They are offered.
+    offered: bool,
+}
+
 impl<'doc, T> Yielding<T>
 where
     T: Clear + 'doc,
@@ -224,6 +236,18 @@ where
             let entries: Rc<dyn Yield + 'doc> = Rc::<RefCell<T>>::clone(&self.entries);
             offer(job, &entries);
             self.offered = true;
+        }
+    }
+}
+
+impl<T> Default for Yielding<T>
+where
+    T: Default,
+{
+    fn default() -> Self {
+        Self {
+            entries: Rc::default(),
+            offered: false,
         }
     }
 }

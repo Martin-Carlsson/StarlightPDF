@@ -27,11 +27,11 @@ use crate::render::surface::{Group, Shape};
 /// The most fonts given directly a scope keeps.
 const DIRECT_FONTS: usize = 64;
 
-/// The most text objects kept as knocking out.
-const KNOCKS: usize = 0x1_0000;
-
 /// Work of a glyph.
 const GLYPH_WORK: u64 = 256;
+
+/// The most text objects kept as knocking out.
+const KNOCKS: usize = 0x1_0000;
 
 /// The longest name a font is keyed by (Annex C).
 const NAME: usize = 127;
@@ -57,62 +57,6 @@ pub(crate) struct Block {
     seen: bool,
 }
 
-/// The text objects some glyph of which turns transparent, by where they begin, as the pass that
-/// measures finds them; past [`KNOCKS`] every text object knocks out.
-#[derive(Default)]
-pub(crate) struct Knocks {
-    /// Every text object knocks out.
-    all: bool,
-    /// Those found.
-    found: BTreeSet<Place>,
-}
-
-/// Where a text object begins: its stream, none for the page's content, and the offset after `BT`.
-type Place = (Option<(u32, u16)>, u64);
-
-/// The fonts a render read.
-#[derive(Default)]
-pub(crate) struct Fonts {
-    /// The glyph procedures being run: depth and stream.
-    pub glyphs: Vec<(u8, ObjectId)>,
-    /// The fonts, their programs and their outlines.
-    pub loaded: font::Cache,
-}
-
-/// What a rendering mode has a glyph do (9.3.6).
-#[derive(Clone, Copy)]
-struct Marking {
-    /// It adds to the clip.
-    clips: bool,
-    /// It is filled.
-    fills: bool,
-    /// It is stroked.
-    strokes: bool,
-}
-
-/// The text state (9.3).
-#[derive(Clone)]
-pub(crate) struct Settings {
-    /// `Tc`.
-    pub character: Fixed,
-    /// The font.
-    pub font: Option<Rc<Font>>,
-    /// `TK`.
-    pub knockout: bool,
-    /// `TL`.
-    pub leading: Fixed,
-    /// `Tr`.
-    pub mode: u8,
-    /// `Ts`.
-    pub rise: Fixed,
-    /// `Tz`, over 100.
-    pub scale: Fixed,
-    /// The font's size.
-    pub size: Fixed,
-    /// `Tw`.
-    pub word: Fixed,
-}
-
 impl Block {
     /// The text matrix.
     pub(crate) const fn matrix(&self) -> Matrix {
@@ -128,6 +72,36 @@ impl Block {
     const fn place(&mut self, matrix: Matrix) {
         (self.line, self.matrix, self.lost) = (matrix, matrix, false);
     }
+}
+
+/// The fonts a render read.
+#[derive(Default)]
+pub(crate) struct Fonts {
+    /// The glyph procedures being run: depth and stream.
+    pub glyphs: Vec<(u8, ObjectId)>,
+    /// The fonts, their programs and their outlines.
+    pub loaded: font::Cache,
+}
+
+/// The text objects some glyph of which turns transparent, by where they begin, as the pass that
+/// measures finds them; past [`KNOCKS`] every text object knocks out.
+#[derive(Default)]
+pub(crate) struct Knocks {
+    /// Every text object knocks out.
+    all: bool,
+    /// Those found.
+    found: BTreeSet<Place>,
+}
+
+/// What a rendering mode has a glyph do (9.3.6).
+#[derive(Clone, Copy)]
+struct Marking {
+    /// It adds to the clip.
+    clips: bool,
+    /// It is filled.
+    fills: bool,
+    /// It is stroked.
+    strokes: bool,
 }
 
 impl Marking {
@@ -171,6 +145,32 @@ impl Marking {
     }
 }
 
+/// Where a text object begins: its stream, none for the page's content, and the offset after `BT`.
+type Place = (Option<(u32, u16)>, u64);
+
+/// The text state (9.3).
+#[derive(Clone)]
+pub(crate) struct Settings {
+    /// `Tc`.
+    pub character: Fixed,
+    /// The font.
+    pub font: Option<Rc<Font>>,
+    /// `TK`.
+    pub knockout: bool,
+    /// `TL`.
+    pub leading: Fixed,
+    /// `Tr`.
+    pub mode: u8,
+    /// `Ts`.
+    pub rise: Fixed,
+    /// `Tz`, over 100.
+    pub scale: Fixed,
+    /// The font's size.
+    pub size: Fixed,
+    /// `Tw`.
+    pub word: Fixed,
+}
+
 /// Moves past `width` and up `rise`, in `divisor`s of the size, and `spacing` (9.4.4).
 pub(crate) fn advance(text: &mut Block, settings: &Settings, vertical: bool, moved: [Fixed; 4]) {
     let [width, rise, divisor, spacing] = moved;
@@ -185,6 +185,10 @@ pub(crate) fn advance(text: &mut Block, settings: &Settings, vertical: bool, mov
 }
 
 /// `BT` at `key`.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
 pub(crate) fn begin(run: &Run<'_, '_>, key: Place) -> Result<Block, PdfError> {
     run.job.spend(1)?;
     // Known from the pass that measures, so a band begins the group at the first glyph it paints;
@@ -204,6 +208,10 @@ pub(crate) fn begin(run: &Run<'_, '_>, key: Place) -> Result<Block, PdfError> {
 }
 
 /// `ET`: ends the knockout group, then clips (9.3.6, 9.3.8).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the work or decoded limit, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
 pub(crate) fn end(run: &mut Run<'_, '_>, text: Block) -> Result<(), PdfError> {
     if let Some(area) = text.group {
         paint::ended(run, Ok(()), &paint::plain(area))?;
@@ -218,15 +226,6 @@ pub(crate) fn end(run: &mut Run<'_, '_>, text: Block) -> Result<(), PdfError> {
     Ok(())
 }
 
-/// Ends the knockout group of `text`, before what is no glyph paints within it; a glyph after
-/// begins another.
-pub(crate) fn interrupt(run: &mut Run<'_, '_>, text: &mut Block) -> Result<(), PdfError> {
-    if let Some(area) = text.group.take() {
-        paint::ended(run, Ok(()), &paint::plain(area))?;
-    }
-    Ok(())
-}
-
 /// Whether `matrix` takes all to a line or a point.
 fn flat(matrix: &Matrix) -> bool {
     let [aa, bb, cc, dd, _, _] = matrix.terms.map(|term| i128::from(term.bits()));
@@ -234,6 +233,10 @@ fn flat(matrix: &Matrix) -> bool {
 }
 
 /// Paints and clips with an outline, which `matrix` takes to pixels.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) under strict for a pattern that cannot be used or an invalid dash, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for a pattern this implementation cannot draw, [`ErrorCode::Io`](crate::ErrorCode::Io) when the file cannot be read, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
 fn glyph(
     run: &mut Run<'_, '_>,
     text: &mut Block,
@@ -300,6 +303,10 @@ fn glyph(
 }
 
 /// `d0` when `colored`, else `d1` (9.6.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for operands of the wrong count or type, or under strict outside a glyph procedure; [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
 pub(crate) fn glyph_metrics(
     run: &mut Run<'_, '_>,
     colored: bool,
@@ -309,8 +316,25 @@ pub(crate) fn glyph_metrics(
     type3::metrics(run, colored, operands)
 }
 
+/// Ends the knockout group of `text`, before what is no glyph paints within it; a glyph after
+/// begins another.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the work or decoded limit, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
+pub(crate) fn interrupt(run: &mut Run<'_, '_>, text: &mut Block) -> Result<(), PdfError> {
+    if let Some(area) = text.group.take() {
+        paint::ended(run, Ok(()), &paint::plain(area))?;
+    }
+    Ok(())
+}
+
 /// Begins the group in which glyphs knock out, where one of them needs it: over what `touched`
 /// covers, growing to what is painted in it, so that its work follows the glyphs.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the work or decoded limit, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
 fn knockout(run: &mut Run<'_, '_>, text: &mut Block, touched: Area) -> Result<(), PdfError> {
     if !text.knocking {
         return Ok(());
@@ -347,6 +371,10 @@ fn knockout(run: &mut Run<'_, '_>, text: &mut Block, touched: Area) -> Result<()
 }
 
 /// Marks what `code` selects at the text matrix.
+///
+/// # Errors
+///
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for a glyph or pattern this implementation cannot draw, [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or, under strict, a deviation, [`ErrorCode::Io`](crate::ErrorCode::Io) when the file cannot be read, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
 fn mark(
     run: &mut Run<'_, '_>,
     text: &mut Block,
@@ -398,6 +426,10 @@ fn mark(
 }
 
 /// Runs a text positioning or showing operator.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for operands of the wrong count or type; else as showing: [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for a glyph or pattern this implementation cannot draw, [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or, under strict, a deviation, [`ErrorCode::Io`](crate::ErrorCode::Io) when the file cannot be read, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
 pub(crate) fn operator(
     run: &mut Run<'_, '_>,
     text: &mut Block,
@@ -439,6 +471,10 @@ pub(crate) fn operator(
 }
 
 /// Fills or strokes `cover`.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) under strict for a pattern that cannot be used, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for a pattern this implementation cannot draw, [`ErrorCode::Io`](crate::ErrorCode::Io) when the file cannot be read, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
 fn painted(run: &mut Run<'_, '_>, cover: Option<&Plane<u8>>, which: Which) -> Result<(), PdfError> {
     cover.map_or(Ok(()), |found| {
         let shape = Shape {
@@ -475,6 +511,10 @@ pub(crate) fn scaled(settings: &Settings, origin: [Fixed; 2]) -> Matrix {
 }
 
 /// Sets the font `font`, the resource `name` where it is one, at `size`.
+///
+/// # Errors
+///
+/// As loading the font: [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged font or, under strict, a deviation, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter, [`ErrorCode::Io`](crate::ErrorCode::Io) when the file cannot be read, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
 pub(crate) fn set_font(
     run: &mut Run<'_, '_>,
     (font, name): (&Resolved, Option<&[u8]>),
@@ -509,6 +549,10 @@ pub(crate) fn set_font(
 }
 
 /// Shows `bytes` (9.4.3).
+///
+/// # Errors
+///
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for a glyph or pattern this implementation cannot draw, [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or, under strict, a deviation, [`ErrorCode::Io`](crate::ErrorCode::Io) when the file cannot be read, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
 fn show(run: &mut Run<'_, '_>, text: &mut Block, bytes: &[u8]) -> Result<(), PdfError> {
     let job = run.job;
     let Some(shown) = run.state.text.font.clone() else {
@@ -560,6 +604,10 @@ fn show(run: &mut Run<'_, '_>, text: &mut Block, bytes: &[u8]) -> Result<(), Pdf
 }
 
 /// Runs `TJ`: strings, and numbers that move back in thousandths (9.4.3).
+///
+/// # Errors
+///
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for a glyph or pattern this implementation cannot draw, [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or, under strict, a deviation, [`ErrorCode::Io`](crate::ErrorCode::Io) when the file cannot be read, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
 fn show_array(run: &mut Run<'_, '_>, text: &mut Block, items: &[Object]) -> Result<(), PdfError> {
     let job = run.job;
     for item in items {
@@ -591,6 +639,10 @@ const fn translated(across: Fixed, down: Fixed) -> Matrix {
 }
 
 /// Adds `cover` to the clip by its maximum (9.3.6).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
 fn unite(run: &Run<'_, '_>, clip: &mut Plane<u8>, cover: &Plane<u8>) -> Result<(), PdfError> {
     let job = run.job;
     if job.planes.measuring() {

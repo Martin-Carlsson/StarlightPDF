@@ -3,8 +3,10 @@
 
 use alloc::collections::BTreeSet;
 use alloc::rc::Rc;
+use core::ops::ControlFlow;
 use core::{iter, mem};
 
+use crate::objects::ObjectId;
 use crate::overlay::Object;
 use crate::render::data::{self, Category, Resolved, Scope};
 use crate::render::fixed::{Fixed, quotient, saturated};
@@ -15,7 +17,8 @@ use crate::render::job::{self, Job};
 use crate::render::math;
 use crate::render::path::Curve;
 use crate::render::redact::marks::{self, Mark, Marks};
-use crate::render::redact::shared;
+use crate::render::redact::stage::Stage;
+use crate::render::redact::{mesh, shared};
 use crate::render::stroke::{self, Join, Style};
 use crate::render::text::Font;
 use crate::syntax::write_name;
@@ -74,60 +77,12 @@ pub(super) struct Outline {
     subpaths: Vec<Subpath>,
 }
 
-/// A stroke's subpath after a cut.
-struct Piece {
-    /// What it draws, and whether each continues a curve.
-    drawn: Vec<(Drawn, bool)>,
-    /// The length along the subpath it was cut from where it starts.
-    length: Fixed,
-    /// Where it starts.
-    start: Point,
-}
-
-/// A point of a path, in default user space and as given.
-#[derive(Clone, Copy)]
-struct Place {
-    /// In default user space.
-    page: Point,
-    /// In the user space it was given in.
-    user: Point,
-}
-
-/// A segment of a path, from the point before.
-#[derive(Clone, Copy)]
-enum Step {
-    /// A curve by two control points to the last.
-    Curve([Place; 3]),
-    /// A line.
-    Line(Place),
-}
-
-/// A subpath.
-struct Subpath {
-    /// It is closed.
-    closed: bool,
-    /// Where it starts.
-    start: Place,
-    /// Its segments.
-    steps: Vec<Step>,
-}
-
-/// Walks a subpath through the areas.
-struct Walker<'areas> {
-    /// The one it is in, while in one.
-    area: usize,
-    /// The areas: convex and counterclockwise.
-    areas: &'areas [Vec<Point>],
-    /// It is in one.
-    inside: bool,
-    /// What it met.
-    items: Vec<Item>,
-    /// The length so far.
-    length: Fixed,
-}
-
 impl Outline {
     /// Adds the path construction operator `name` with `operands`, given under `matrix` (8.5.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for operands that are not the operator's numbers.
     pub(super) fn add(
         &mut self,
         job: &Job<'_>,
@@ -228,6 +183,34 @@ impl Outline {
     }
 }
 
+/// A stroke's subpath after a cut.
+struct Piece {
+    /// What it draws, and whether each continues a curve.
+    drawn: Vec<(Drawn, bool)>,
+    /// The length along the subpath it was cut from where it starts.
+    length: Fixed,
+    /// Where it starts.
+    start: Point,
+}
+
+/// A point of a path, in default user space and as given.
+#[derive(Clone, Copy)]
+struct Place {
+    /// In default user space.
+    page: Point,
+    /// In the user space it was given in.
+    user: Point,
+}
+
+/// A segment of a path, from the point before.
+#[derive(Clone, Copy)]
+enum Step {
+    /// A curve by two control points to the last.
+    Curve([Place; 3]),
+    /// A line.
+    Line(Place),
+}
+
 impl Step {
     /// Where it ends.
     const fn end(self) -> Place {
@@ -245,11 +228,35 @@ impl Step {
     }
 }
 
+/// A subpath.
+struct Subpath {
+    /// It is closed.
+    closed: bool,
+    /// Where it starts.
+    start: Place,
+    /// Its segments.
+    steps: Vec<Step>,
+}
+
 impl Subpath {
     /// Where it ends.
     fn end(&self) -> Place {
         self.steps.last().map_or(self.start, |step| step.end())
     }
+}
+
+/// Walks a subpath through the areas.
+struct Walker<'areas> {
+    /// The one it is in, while in one.
+    area: usize,
+    /// The areas: convex and counterclockwise.
+    areas: &'areas [Vec<Point>],
+    /// It is in one.
+    inside: bool,
+    /// What it met.
+    items: Vec<Item>,
+    /// The length so far.
+    length: Fixed,
 }
 
 impl Walker<'_> {
@@ -430,6 +437,10 @@ fn along(from: Point, to: Point, part: Fixed) -> Point {
 
 /// The areas of `marks` that meet `near`, none being anywhere, in the user space `inverse` maps
 /// default user space to: convex and counterclockwise.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past the work limit, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn areas(
     job: &Job<'_>,
     marks: &Marks,
@@ -464,27 +475,36 @@ const fn between(from: Point, to: Point) -> Point {
     }
 }
 
-/// Fails [`crate::ErrorCode::Unsupported`] where `paint`, surely painting the box `area` of
-/// default user space, none where nothing is known, is a shading pattern of a mesh, or a tiling
-/// pattern whose cell shows text or images or may show only under `marks`: clipping would leave
-/// what they paint there in the file (8.7.3, 8.7.4.5.5, 12.5.6.23).
+/// Fails [`crate::ErrorCode::Unsupported`] where clipping would leave what `paint` paints in the
+/// file.
+///
+/// That is where `paint`, surely painting the box `area` of default user space, none where
+/// nothing is known, is a shading pattern of a mesh that cannot be read, or a tiling pattern whose
+/// cell shows text, images or meshes or may show only under `marks`. A mesh's copy without what
+/// `marks` meet, as [`mesh::decide`] makes it in `stage` and `decided`, stands for it (8.7.3,
+/// 8.7.4.5.5, 12.5.6.23).
+///
+/// # Errors
+///
+/// [`ErrorCode::Unsupported`] for such a `paint` or an unknown filter, [`ErrorCode::Malformed`] for a damaged object or, under strict, a mesh's damaged data, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 pub(super) fn cell(
     run: &mut Run<'_, '_>,
-    (marks, paint): (&[Mark], &Fill),
+    (marks, paint): (&Marks, &Fill),
     area: Option<[Fixed; 4]>,
+    (stage, decided): (&mut Stage, &mut mesh::Decided),
 ) -> Result<(), PdfError> {
     let Fill::Pattern(ref found) = *paint else {
         return Ok(());
     };
     let job = run.job;
+    if let Some((_, shading, matrix)) = mesh::selected(job, paint)? {
+        let _made: Option<ObjectId> =
+            mesh::decide(run, (marks, stage, decided), (&shading, &matrix))?;
+    }
     let pattern = data::followed(job, &found.pattern)?;
     let kind = data::entry(job, pattern.value(), b"PatternType")?;
-    let shading = data::entry(job, pattern.value(), b"Shading")?;
-    let kept = if matches!(*kind.value(), Object::Integer(2)) {
-        meshed(job, shading.value())?
-    } else {
-        hidden(job, (found, &pattern), (marks, area))?
-    };
+    let kept = !matches!(*kind.value(), Object::Integer(2))
+        && hidden(job, (found, &pattern), (marks.list(), area))?;
     let scope = Rc::clone(&run.scope);
     if kept || shows(run, &pattern, &scope, 0, &mut BTreeSet::new())? {
         return Err(job.unsupported());
@@ -492,9 +512,15 @@ pub(super) fn cell(
     Ok(())
 }
 
-/// Appends `subpaths` to fill or clip: where one passes through areas, that part becomes lines
-/// within them from where it enters, through a point each two it passes between share, to where
-/// it leaves, which changes what is inside only there (8.5.3.3).
+/// Appends `subpaths` to fill or clip.
+///
+/// Where one passes through areas, that part becomes lines within them from where it enters,
+/// through a point each two it passes between share, to where it leaves, which changes what is
+/// inside only there (8.5.3.3).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past the work limit, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn chorded(
     job: &Job<'_>,
     out: &mut String,
@@ -563,6 +589,37 @@ fn chorded(
     Ok(())
 }
 
+/// Whether a cell of `columns` by `rows` lies outside every range of `blocked`, by columns then
+/// rows: one does where one does in the first column or a column just past a range.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past the work limit, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
+fn clear(job: &Job<'_>, (columns, rows): Cells, blocked: &[Cells]) -> Result<bool, PdfError> {
+    let starts =
+        iter::once(columns.0).chain(blocked.iter().map(|found| found.0.1.saturating_add(1)));
+    for column in starts.filter(|column| *column <= columns.1) {
+        job.spend(u64::try_from(blocked.len()).unwrap_or(u64::MAX))?;
+        let mut spans: Vec<(i64, i64)> = blocked
+            .iter()
+            .filter(|found| found.0.0 <= column && column <= found.0.1)
+            .map(|found| found.1)
+            .collect();
+        spans.sort_unstable();
+        let mut row = rows.0;
+        for (from, to) in spans {
+            if from > row {
+                break;
+            }
+            row = row.max(to.saturating_add(1));
+        }
+        if row <= rows.1 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The fraction of the way from `start` to `end`, signed distances from a side, where it is
 /// crossed: 0 to 1.
 fn crossing(start: i128, end: i128) -> Fixed {
@@ -624,11 +681,94 @@ fn excluded(out: &mut String, areas: &[Vec<Point>], inverse: &Matrix) {
     }
 }
 
-/// Whether `matrix` maps upright rectangles to upright rectangles.
-pub(super) fn upright(matrix: &Matrix) -> bool {
-    let [aa, bb, cc, dd, _, _] = matrix.terms;
-    let none = Fixed::default();
-    (bb == none && cc == none) || (aa == none && dd == none)
+/// Whether what a cell of the tiling pattern `pattern`, as `found` selected it, paints may show
+/// only under `marks`.
+///
+/// That is, no whole cell lies within `area`, a box of default user space it surely paints, clear
+/// of the box of each mark's area; none where the pattern space is turned or nothing is known
+/// (8.7.3.1).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
+fn hidden(
+    job: &Job<'_>,
+    (found, pattern): (&Patterned, &Resolved),
+    (marks, area): (&[Mark], Option<[Fixed; 4]>),
+) -> Result<bool, PdfError> {
+    let Some(painted) = area else {
+        return Ok(true);
+    };
+    let owner = pattern.value();
+    let base = found
+        .parent
+        .as_ref()
+        .map_or_else(Matrix::identity, |parent| parent.matrix);
+    let matrix = data::matrix(job, owner, b"Matrix")?.then(&base);
+    // A pattern that cannot be drawn paints nothing.
+    let Some(inverse) = matrix.inverse() else {
+        return Ok(false);
+    };
+    // Turned, the box of `area` in pattern space holds cells it does not paint.
+    if !upright(&matrix) {
+        return Ok(true);
+    }
+    let step = |key: &[u8]| -> Result<Option<Fixed>, PdfError> {
+        let given = Fixed::from_object(data::entry(job, owner, key)?.value());
+        Ok(given
+            .map(|value| value.max(Fixed::default().minus(value)))
+            .filter(|value| *value != Fixed::default()))
+    };
+    let bounds = match data::numbers::<4>(job, owner, b"BBox") {
+        Err(error) if error.code() == ErrorCode::Malformed => None,
+        other => other?,
+    };
+    let (Some(across), Some(up), Some([one, two, three, four])) =
+        (step(b"XStep")?, step(b"YStep")?, bounds)
+    else {
+        return Ok(true);
+    };
+    let (cell_across, cell_up) = (
+        (one.min(three), one.max(three)),
+        (two.min(four), two.max(four)),
+    );
+    // Cell `n` spans `start + n * step` to `end + n * step`.
+    let ceiling = |value: Fixed| Fixed::default().minus(value).floor().saturating_neg();
+    let inside = |(low, high): (Fixed, Fixed), (start, end): (Fixed, Fixed), period: Fixed| {
+        let first = ceiling(low.minus(start).over(period)?);
+        let last = high.minus(end).over(period)?.floor();
+        (first <= last).then_some((first, last))
+    };
+    let [left, bottom, right, top] = inverse.extent(painted);
+    let (Some(columns), Some(rows)) = (
+        inside((left, right), cell_across, across),
+        inside((bottom, top), cell_up, up),
+    ) else {
+        return Ok(true);
+    };
+    let met = |(low, high): (Fixed, Fixed), (start, end): (Fixed, Fixed), period: Fixed| {
+        let first = ceiling(low.minus(end).over(period)?);
+        let last = high.minus(start).over(period)?.floor();
+        Some((first, last))
+    };
+    let mut blocked = Vec::new();
+    for polygon in marks.iter().flat_map(|mark| &mark.areas) {
+        job.spend(1)?;
+        let Some(boxed) = marks::extent(polygon) else {
+            continue;
+        };
+        let [low_across, low_up, high_across, high_up] = inverse.extent(boxed);
+        // Where it cannot be told, every cell.
+        let span = |given: Option<(i64, i64)>, (first, last): (i64, i64)| {
+            given.map_or((first, last), |(from, to)| (from.max(first), to.min(last)))
+        };
+        let (from, to) = span(met((low_across, high_across), cell_across, across), columns);
+        let (below, above) = span(met((low_up, high_up), cell_up, up), rows);
+        if from <= to && below <= above {
+            blocked.push(((from, to), (below, above)));
+        }
+    }
+    Ok(!clear(job, (columns, rows), &blocked)?)
 }
 
 /// Whether `point` is inside `area`, not on its edge.
@@ -652,6 +792,10 @@ pub(super) fn nowhere(out: &mut String, matrix: &Matrix) {
 
 /// What paints `outline` as `name` does, cut where the areas of `marks` that meet `shape`, where
 /// it paints, are and clipped out of them, then clips as it did (8.5.3, 8.5.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] for a path past [`HELD`] points or past the work limit, [`ErrorCode::Unsupported`] for a matrix with no inverse, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 pub(super) fn path(
     run: &Run<'_, '_>,
     (marks, shape): (&Marks, &[Point]),
@@ -784,20 +928,48 @@ fn polygon(out: &mut String, corners: &[Point]) {
     out.push_str(" h");
 }
 
+/// Fails [`crate::ErrorCode::Unsupported`] where `shown` is a Type 3 font whose glyph procedure
+/// `selector` shows text or images, which removing its glyph would leave in the font (9.6.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter or a glyph procedure that shows text or images, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
+pub(super) fn procedure(
+    run: &mut Run<'_, '_>,
+    shown: &Font,
+    selector: u32,
+) -> Result<(), PdfError> {
+    let Some(procedures) = shown.procedures() else {
+        return Ok(());
+    };
+    let Some(id) = procedures.stream(selector) else {
+        return Ok(());
+    };
+    let job = run.job;
+    let found = data::resolved(job, Object::Reference(id))?;
+    let scope = procedures.resources().map_or_else(
+        || Rc::clone(&run.scope),
+        |resources| Rc::new(Scope::new(resources.clone())),
+    );
+    if matches!(*found.value(), Object::Stream(..))
+        && streamed(run, &found, &scope, 0, &mut BTreeSet::new())?
+    {
+        return Err(job.unsupported());
+    }
+    Ok(())
+}
+
 /// `sh` of the shading `key`, clipped out of the areas of `marks` that meet `clip`, none being
-/// anywhere; fails [`crate::ErrorCode::Unsupported`] for a mesh, whose data clipping would keep
-/// (8.7.4.2, 8.7.4.5.5, 12.5.6.23).
+/// anywhere (8.7.4.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Unsupported`] for a matrix with no inverse, [`ErrorCode::LimitExceeded`] past the work limit, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 pub(super) fn shading(
     run: &Run<'_, '_>,
     (marks, clip): (&Marks, Option<&[Point]>),
     key: &[u8],
 ) -> Result<String, PdfError> {
-    let job = run.job;
-    if let Some(found) = data::named(job, &run.scope, Category::Shading, key)?
-        && meshed(job, found.value())?
-    {
-        return Err(job.unsupported());
-    }
     let inverse = run
         .state
         .matrix
@@ -837,36 +1009,15 @@ fn shared(areas: &[Vec<Point>], first: usize, second: usize) -> Option<Point> {
         .or_else(|| kept.first().copied())
 }
 
-/// Fails [`crate::ErrorCode::Unsupported`] where `shown` is a Type 3 font whose glyph procedure
-/// `selector` shows text or images, which removing its glyph would leave in the font (9.6.4).
-pub(super) fn procedure(
-    run: &mut Run<'_, '_>,
-    shown: &Font,
-    selector: u32,
-) -> Result<(), PdfError> {
-    let Some(procedures) = shown.procedures() else {
-        return Ok(());
-    };
-    let Some(id) = procedures.stream(selector) else {
-        return Ok(());
-    };
-    let job = run.job;
-    let found = data::resolved(job, Object::Reference(id))?;
-    let scope = procedures.resources().map_or_else(
-        || Rc::clone(&run.scope),
-        |resources| Rc::new(Scope::new(resources.clone())),
-    );
-    if matches!(*found.value(), Object::Stream(..))
-        && streamed(run, &found, &scope, 0, &mut BTreeSet::new())?
-    {
-        return Err(job.unsupported());
-    }
-    Ok(())
-}
-
-/// Whether content that `found`, a resource, runs shows text or images, it `depth` deep, through
-/// `scope` where it has no resources of its own; damaged content may. Each stream with its own is
-/// read once, its object in `seen` (8.7.3.1, 8.10.1, 11.6.5.2).
+/// Whether content that `found`, a resource, runs shows text, images or meshes, it `depth` deep,
+/// through `scope` where it has no resources of its own; damaged content may.
+///
+/// Each stream with its own is read once, its object in `seen` (8.7.3.1, 8.7.4.5.5, 8.10.1,
+/// 11.6.5.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn shows(
     run: &mut Run<'_, '_>,
     found: &Resolved,
@@ -897,167 +1048,6 @@ fn shows(
             if streamed(run, &stream, &inner, depth, seen)? {
                 return Ok(true);
             }
-        }
-    }
-    Ok(false)
-}
-
-/// Whether `stream`, run `depth` deep through `scope`, shows text or images, as [`shows`].
-fn streamed(
-    run: &mut Run<'_, '_>,
-    stream: &Resolved,
-    scope: &Rc<Scope>,
-    depth: u8,
-    seen: &mut BTreeSet<(u32, u16)>,
-) -> Result<bool, PdfError> {
-    let job = run.job;
-    let opened = data::open(job, &mut run.caches.streams, stream)?;
-    let ending = Box::new(content::Ending::new(job, opened));
-    let mut operations = content::Operations::new(ending);
-    let mut operands = Vec::new();
-    loop {
-        let next = match operations.next(job, &mut operands) {
-            Ok(next) => next,
-            Err(error) if error.code() == ErrorCode::Malformed => return Ok(true),
-            Err(error) => return Err(error),
-        };
-        let Some(name) = next else {
-            return Ok(false);
-        };
-        let category = match name.bytes() {
-            b"'" | b"\"" | b"BI" | b"TJ" | b"Tj" => return Ok(true),
-            b"Do" => Category::XObject,
-            b"gs" => Category::ExtGState,
-            b"SCN" | b"scn" => Category::Pattern,
-            _ => continue,
-        };
-        let Some(key) = operands.last().and_then(data::name) else {
-            continue;
-        };
-        let Some(named) = data::named(job, scope, category, key)? else {
-            continue;
-        };
-        let kind = data::entry(job, named.value(), b"Subtype")?;
-        if data::name(kind.value()) == Some(b"Image")
-            || shows(run, &named, scope, depth.saturating_add(1), seen)?
-        {
-            return Ok(true);
-        }
-    }
-}
-
-/// Whether `shading` is a mesh, whose data holds what it paints where (8.7.4.5.5 to 8.7.4.5.8).
-fn meshed(job: &Job<'_>, shading: &Object) -> Result<bool, PdfError> {
-    let kind = data::entry(job, shading, b"ShadingType")?;
-    Ok(matches!(*kind.value(), Object::Integer(4..=7)))
-}
-
-/// Whether what a cell of the tiling pattern `pattern`, as `found` selected it, paints may show
-/// only under `marks`: no whole cell lies within `area`, a box of default user space it surely
-/// paints, clear of the box of each mark's area; none where the pattern space is turned or
-/// nothing is known (8.7.3.1).
-fn hidden(
-    job: &Job<'_>,
-    (found, pattern): (&Patterned, &Resolved),
-    (marks, area): (&[Mark], Option<[Fixed; 4]>),
-) -> Result<bool, PdfError> {
-    let Some(painted) = area else {
-        return Ok(true);
-    };
-    let owner = pattern.value();
-    let base = found
-        .parent
-        .as_ref()
-        .map_or_else(Matrix::identity, |parent| parent.matrix);
-    let matrix = data::matrix(job, owner, b"Matrix")?.then(&base);
-    // A pattern that cannot be drawn paints nothing.
-    let Some(inverse) = matrix.inverse() else {
-        return Ok(false);
-    };
-    // Turned, the box of `area` in pattern space holds cells it does not paint.
-    if !upright(&matrix) {
-        return Ok(true);
-    }
-    let step = |key: &[u8]| -> Result<Option<Fixed>, PdfError> {
-        let given = Fixed::from_object(data::entry(job, owner, key)?.value());
-        Ok(given
-            .map(|value| value.max(Fixed::default().minus(value)))
-            .filter(|value| *value != Fixed::default()))
-    };
-    let bounds = match data::numbers::<4>(job, owner, b"BBox") {
-        Err(error) if error.code() == ErrorCode::Malformed => None,
-        other => other?,
-    };
-    let (Some(across), Some(up), Some([one, two, three, four])) =
-        (step(b"XStep")?, step(b"YStep")?, bounds)
-    else {
-        return Ok(true);
-    };
-    let (cell_across, cell_up) = (
-        (one.min(three), one.max(three)),
-        (two.min(four), two.max(four)),
-    );
-    // Cell `n` spans `start + n * step` to `end + n * step`.
-    let ceiling = |value: Fixed| Fixed::default().minus(value).floor().saturating_neg();
-    let inside = |(low, high): (Fixed, Fixed), (start, end): (Fixed, Fixed), period: Fixed| {
-        let first = ceiling(low.minus(start).over(period)?);
-        let last = high.minus(end).over(period)?.floor();
-        (first <= last).then_some((first, last))
-    };
-    let [left, bottom, right, top] = inverse.extent(painted);
-    let (Some(columns), Some(rows)) = (
-        inside((left, right), cell_across, across),
-        inside((bottom, top), cell_up, up),
-    ) else {
-        return Ok(true);
-    };
-    let met = |(low, high): (Fixed, Fixed), (start, end): (Fixed, Fixed), period: Fixed| {
-        let first = ceiling(low.minus(end).over(period)?);
-        let last = high.minus(start).over(period)?.floor();
-        Some((first, last))
-    };
-    let mut blocked = Vec::new();
-    for polygon in marks.iter().flat_map(|mark| &mark.areas) {
-        job.spend(1)?;
-        let Some(boxed) = marks::extent(polygon) else {
-            continue;
-        };
-        let [low_across, low_up, high_across, high_up] = inverse.extent(boxed);
-        // Where it cannot be told, every cell.
-        let span = |given: Option<(i64, i64)>, (first, last): (i64, i64)| {
-            given.map_or((first, last), |(from, to)| (from.max(first), to.min(last)))
-        };
-        let (from, to) = span(met((low_across, high_across), cell_across, across), columns);
-        let (below, above) = span(met((low_up, high_up), cell_up, up), rows);
-        if from <= to && below <= above {
-            blocked.push(((from, to), (below, above)));
-        }
-    }
-    Ok(!clear(job, (columns, rows), &blocked)?)
-}
-
-/// Whether a cell of `columns` by `rows` lies outside every range of `blocked`, by columns then
-/// rows: one does where one does in the first column or a column just past a range.
-fn clear(job: &Job<'_>, (columns, rows): Cells, blocked: &[Cells]) -> Result<bool, PdfError> {
-    let starts =
-        iter::once(columns.0).chain(blocked.iter().map(|found| found.0.1.saturating_add(1)));
-    for column in starts.filter(|column| *column <= columns.1) {
-        job.spend(u64::try_from(blocked.len()).unwrap_or(u64::MAX))?;
-        let mut spans: Vec<(i64, i64)> = blocked
-            .iter()
-            .filter(|found| found.0.0 <= column && column <= found.0.1)
-            .map(|found| found.1)
-            .collect();
-        spans.sort_unstable();
-        let mut row = rows.0;
-        for (from, to) in spans {
-            if from > row {
-                break;
-            }
-            row = row.max(to.saturating_add(1));
-        }
-        if row <= rows.1 {
-            return Ok(true);
         }
     }
     Ok(false)
@@ -1108,9 +1098,69 @@ fn split(corners: [Point; 4], curve: &Curve, (index, next): (i64, i64), count: i
     ]
 }
 
+/// Whether `stream`, run `depth` deep through `scope`, shows text, images or meshes, as [`shows`].
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
+fn streamed(
+    run: &mut Run<'_, '_>,
+    stream: &Resolved,
+    scope: &Rc<Scope>,
+    depth: u8,
+    seen: &mut BTreeSet<(u32, u16)>,
+) -> Result<bool, PdfError> {
+    let job = run.job;
+    let opened = data::open(job, &mut run.caches.streams, stream)?;
+    let mut shown = false;
+    content::scan(run, opened, |scanned, _operations, looked| {
+        let (name, operands) = match looked {
+            Ok(named) => named,
+            Err(error) if error.code() == ErrorCode::Malformed => {
+                shown = true;
+                return Ok(ControlFlow::Break(()));
+            }
+            Err(error) => return Err(error),
+        };
+        let category = match name {
+            b"'" | b"\"" | b"BI" | b"TJ" | b"Tj" => {
+                shown = true;
+                return Ok(ControlFlow::Break(()));
+            }
+            b"Do" => Category::XObject,
+            b"gs" => Category::ExtGState,
+            b"SCN" | b"scn" => Category::Pattern,
+            b"sh" => Category::Shading,
+            _ => return Ok(ControlFlow::Continue(())),
+        };
+        let Some(key) = operands.last().and_then(data::name) else {
+            return Ok(ControlFlow::Continue(()));
+        };
+        let Some(named) = data::named(job, scope, category, key)? else {
+            return Ok(ControlFlow::Continue(()));
+        };
+        let kind = data::entry(job, named.value(), b"Subtype")?;
+        let shading = data::entry(job, named.value(), b"Shading")?;
+        shown = data::name(kind.value()) == Some(b"Image")
+            || mesh::is(job, named.value())?
+            || mesh::is(job, shading.value())?
+            || shows(scanned, &named, scope, depth.saturating_add(1), seen)?;
+        Ok(if shown {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        })
+    })?;
+    Ok(shown)
+}
+
 /// Appends `subpaths` stroked in `style`, those cut as pieces (8.5.3.2): at once, but those
 /// with dashes, moved on to where each starts, and those only of a curve's pieces, joined round
 /// as within a curve.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past the work limit, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn stroked(
     job: &Job<'_>,
     out: &mut String,
@@ -1187,7 +1237,18 @@ fn unentered(out: &mut String, subpath: &Subpath, items: &[Item], closing: bool)
     }
 }
 
+/// Whether `matrix` maps upright rectangles to upright rectangles.
+pub(super) fn upright(matrix: &Matrix) -> bool {
+    let [aa, bb, cc, dd, _, _] = matrix.terms;
+    let none = Fixed::default();
+    (bb == none && cc == none) || (aa == none && dd == none)
+}
+
 /// What walking `subpath`, and back to its start when `closing`, meets of `areas`.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past the work limit, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
 fn walked(
     job: &Job<'_>,
     areas: &[Vec<Point>],

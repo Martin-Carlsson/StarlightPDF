@@ -7,10 +7,6 @@ use crate::font_program::cff::subset::Rebuilt;
 use crate::font_program::truetype::subset::Tables;
 use crate::font_program::{Kind, Program, cff, truetype};
 
-/// Gives an empty buffer that a program rebuilt of so many bytes fits in, charged beside its
-/// source.
-pub(crate) type Room<'room> = dyn Fn(usize) -> Result<Vec<u8>, PdfError> + 'room;
-
 /// The `CFF ` table of an OpenType program, made anew.
 struct Compact<'made, 'font>(&'made Rebuilt<'font>);
 
@@ -24,10 +20,19 @@ impl Tables for Compact<'_, '_> {
     }
 }
 
+/// Gives an empty buffer that a program rebuilt of so many bytes fits in, charged beside its
+/// source.
+pub(crate) type Room<'room> = dyn Fn(usize) -> Result<Vec<u8>, PdfError> + 'room;
+
 /// The TrueType or CFF `program` keeping the glyphs of `used`, `.notdef` and the parts of
 /// those, the others empty, in one buffer `room` gives, `spend` taking the steps finding the
-/// parts takes; none for Type 1, when that empties none or takes more than the source, or when it
-/// is broken.
+/// parts takes.
+///
+/// None for Type 1, when that empties none or takes more than the source, or when it is broken.
+///
+/// # Errors
+///
+/// What `spend` or `room` fails with: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) once the work runs out or past the room, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) when cancelled, [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
 pub(crate) fn smaller(
     program: &Program,
     used: &BTreeSet<u32>,

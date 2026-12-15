@@ -41,63 +41,6 @@ pub(crate) struct Font {
     units: Option<u16>,
 }
 
-/// The positions of `cmap` subtables.
-#[derive(Clone, Copy, Default)]
-struct Maps {
-    /// Macintosh Roman.
-    roman: Option<usize>,
-    /// Windows symbol.
-    symbol: Option<usize>,
-    /// Unicode.
-    unicode: Option<usize>,
-}
-
-/// A point of a glyph.
-#[derive(Clone, Copy)]
-struct Point {
-    /// Its place, with 16 fraction bits.
-    at: [i32; 2],
-    /// Whether it is on the curve.
-    on: bool,
-}
-
-/// The tables the library reads.
-#[derive(Default)]
-struct Tables {
-    /// `cmap`.
-    cmap: Option<Span>,
-    /// `CFF`.
-    compact: Option<Span>,
-    /// `glyf`.
-    glyf: Option<Span>,
-    /// `head`.
-    head: Option<Span>,
-    /// `loca`.
-    loca: Option<Span>,
-    /// `maxp`.
-    maxp: Option<Span>,
-    /// `post`.
-    post: Option<Span>,
-}
-
-/// Gathers one glyph.
-struct Walk<'font> {
-    /// The program.
-    bytes: &'font [u8],
-    /// The components taken.
-    components: u32,
-    /// The contours read.
-    contours: usize,
-    /// The position past each contour.
-    ends: Vec<usize>,
-    /// The font.
-    font: &'font Font,
-    /// The points each component's placing moved, counted once per level.
-    moved: usize,
-    /// The points, in font units.
-    points: Vec<Point>,
-}
-
 impl Font {
     /// Each glyph a viewer may choose for `code`, named `name`: by the code through each `cmap`,
     /// and by the name through each `cmap` and `post` (ISO 32000-2:2020, 9.6.5.4).
@@ -222,6 +165,10 @@ impl Font {
     }
 
     /// Passes the outline of `glyph` to `out`.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Broken`] for a damaged glyph or [`Fault::Limit`] past [`COMPONENTS`] components, [`DEPTH`] nested composites or [`POINTS`] points, with the steps taken.
     pub(crate) fn outline(
         &self,
         bytes: &[u8],
@@ -257,6 +204,10 @@ impl Font {
 
     /// The sfnt in `bytes`; adds the work reading it took past its bytes to `spent`: 16 a glyph
     /// of `glyf` and sorting names.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Broken`] for a damaged sfnt or one without glyphs.
     pub(crate) fn parse(bytes: &[u8], spent: &mut u64) -> Result<Self, Fault> {
         let tables = Tables::read(bytes).ok_or(Fault::Broken)?;
         let head = tables.head.and_then(|span| span.of(bytes));
@@ -301,6 +252,17 @@ impl Font {
         }
         Ok(font)
     }
+}
+
+/// The positions of `cmap` subtables.
+#[derive(Clone, Copy, Default)]
+struct Maps {
+    /// Macintosh Roman.
+    roman: Option<usize>,
+    /// Windows symbol.
+    symbol: Option<usize>,
+    /// Unicode.
+    unicode: Option<usize>,
 }
 
 impl Maps {
@@ -349,6 +311,34 @@ impl Maps {
     }
 }
 
+/// A point of a glyph.
+#[derive(Clone, Copy)]
+struct Point {
+    /// Its place, with 16 fraction bits.
+    at: [i32; 2],
+    /// Whether it is on the curve.
+    on: bool,
+}
+
+/// The tables the library reads.
+#[derive(Default)]
+struct Tables {
+    /// `cmap`.
+    cmap: Option<Span>,
+    /// `CFF`.
+    compact: Option<Span>,
+    /// `glyf`.
+    glyf: Option<Span>,
+    /// `head`.
+    head: Option<Span>,
+    /// `loca`.
+    loca: Option<Span>,
+    /// `maxp`.
+    maxp: Option<Span>,
+    /// `post`.
+    post: Option<Span>,
+}
+
 impl Tables {
     /// The table directory.
     fn read(bytes: &[u8]) -> Option<Self> {
@@ -376,8 +366,30 @@ impl Tables {
     }
 }
 
+/// Gathers one glyph.
+struct Walk<'font> {
+    /// The program.
+    bytes: &'font [u8],
+    /// The components taken.
+    components: u32,
+    /// The contours read.
+    contours: usize,
+    /// The position past each contour.
+    ends: Vec<usize>,
+    /// The font.
+    font: &'font Font,
+    /// The points each component's placing moved, counted once per level.
+    moved: usize,
+    /// The points, in font units.
+    points: Vec<Point>,
+}
+
 impl<'font> Walk<'font> {
     /// Reads the component records of a composite, whose points follow `start`.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Broken`] for a damaged record or component, [`Fault::Limit`] past [`COMPONENTS`] components, [`DEPTH`] nested composites or [`POINTS`] points.
     fn composite(&mut self, data: &'font [u8], start: usize, depth: u32) -> Result<(), Fault> {
         let mut at = 10_usize;
         loop {
@@ -424,6 +436,10 @@ impl<'font> Walk<'font> {
     }
 
     /// Adds the points of `glyph`.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Broken`] for a missing or damaged glyph, [`Fault::Limit`] past [`COMPONENTS`] components, [`DEPTH`] nested composites or [`POINTS`] points.
     fn load(&mut self, glyph: u32, depth: u32) -> Result<(), Fault> {
         if depth > DEPTH {
             return Err(Fault::Limit);
@@ -442,6 +458,10 @@ impl<'font> Walk<'font> {
     }
 
     /// The offset that lays a component's point on one before it.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Broken`] for a point `which` names that is not there.
     fn matched(&self, start: usize, first: usize, which: [i64; 2]) -> Result<[i64; 2], Fault> {
         let [parent, child] = which.map(|value| usize::try_from(value).unwrap_or(usize::MAX));
         let before = self
@@ -458,6 +478,10 @@ impl<'font> Walk<'font> {
     }
 
     /// Reads a simple glyph of `contours`, whose points follow `start`.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Broken`] for a damaged glyph, [`Fault::Limit`] past [`POINTS`] points or contours.
     fn simple(&mut self, data: &'font [u8], contours: usize, start: usize) -> Result<(), Fault> {
         self.contours = self.contours.saturating_add(contours);
         if self.contours > POINTS {
@@ -535,6 +559,20 @@ fn arguments(data: &[u8], at: usize, flags: u16) -> Option<([i64; 2], usize)> {
         };
     }
     Some((pair, second.checked_add(width)?))
+}
+
+/// The cubic of the quadratic from `from` by `pull` to `to`.
+fn cubic(from: [i64; 2], pull: [i64; 2], to: [i64; 2]) -> [[i32; 2]; 3] {
+    let ([x0, y0], [x1, y1], [x2, y2]) = (from, pull, to);
+    let toward = |end: i64, by: i64| {
+        let twice = i128::from(by.saturating_sub(end)).saturating_mul(2);
+        coordinate(end.saturating_add(quotient(twice, 3).map_or(0, saturated)))
+    };
+    [
+        [toward(x0, x1), toward(y0, y1)],
+        [toward(x2, x1), toward(y2, y1)],
+        to.map(coordinate),
+    ]
 }
 
 /// A point's step along one axis and the bytes after it.
@@ -764,19 +802,5 @@ fn transformed(linear: [i64; 4], vector: [i64; 2]) -> [i64; 2] {
     [
         times(xx, across).saturating_add(times(xy, up)),
         times(yx, across).saturating_add(times(yy, up)),
-    ]
-}
-
-/// The cubic of the quadratic from `from` by `pull` to `to`.
-fn cubic(from: [i64; 2], pull: [i64; 2], to: [i64; 2]) -> [[i32; 2]; 3] {
-    let ([x0, y0], [x1, y1], [x2, y2]) = (from, pull, to);
-    let toward = |end: i64, by: i64| {
-        let twice = i128::from(by.saturating_sub(end)).saturating_mul(2);
-        coordinate(end.saturating_add(quotient(twice, 3).map_or(0, saturated)))
-    };
-    [
-        [toward(x0, x1), toward(y0, y1)],
-        [toward(x2, x1), toward(y2, y1)],
-        to.map(coordinate),
     ]
 }

@@ -1,11 +1,14 @@
-//! All content walked as the renderer reads it, painting nothing: each page's content streams and
-//! its annotations' appearances, and the forms, tiling patterns, soft masks' groups and Type 3
-//! glyphs they draw (ISO 32000-2:2020, 7.8.2, 8.7.3.1, 8.10, 9.6.4, 11.6.5.2, 12.5.5).
+//! All content walked as the renderer reads it, painting nothing.
+//!
+//! Each page's content streams and its annotations' appearances, and the forms, tiling patterns,
+//! soft masks' groups and Type 3 glyphs they draw (ISO 32000-2:2020, 7.8.2, 8.7.3.1, 8.10, 9.6.4,
+//! 11.6.5.2, 12.5.5).
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::{Rc, Weak};
 use alloc::sync::Arc;
 use core::cell::{Cell, RefCell};
+use core::ops::ControlFlow;
 use core::{iter, mem, ptr};
 
 use crate::crypto::sha2::sha256;
@@ -18,9 +21,9 @@ use crate::pull::Pull;
 use crate::render::data::{self, Category, Resolved, Scope};
 use crate::render::geometry::{Area, Matrix};
 use crate::render::interpret::annotations::placement;
-use crate::render::interpret::content::{Ending, Joined, Operations, Track};
+use crate::render::interpret::content::{self, Joined, Operations, Track};
 use crate::render::interpret::state::{Fill, Patterned, Selected, State};
-use crate::render::interpret::{self, Caches, Run, inline, name_operand, state};
+use crate::render::interpret::{self, Caches, Run, inline, name_operand, state, takes};
 use crate::render::job::{self, Job, Pace, WORK_STEP, allowed, work_limit};
 use crate::render::lent;
 use crate::render::optimize::{counted, doubtful};
@@ -62,13 +65,6 @@ const PAGE: [&[u8]; 6] = [
     b"UserUnit",
 ];
 
-/// The font and the patterns content begins in, as [`Keys::inherited`] tells them.
-pub(super) type Inherited = (Given, Patterns);
-
-/// The fill's and the stroke's pattern, each with the stream that selected it by number, 0 for
-/// page content, and the font that stream began in (8.7.2, 9.6.4).
-pub(super) type Patterns = [(Given, u32, Given); 2];
-
 /// Where the renderer begins to read one of a page's content streams: at the start of the
 /// operation it is in, so many bytes into the stream that holds that, of those the page lists
 /// (7.8.2).
@@ -101,10 +97,29 @@ struct Frame {
     text: Option<Block>,
 }
 
+impl Frame {
+    /// The frame of the stream `number`, 0 for page content, that `run` begins, a glyph's where
+    /// `glyph`, whose state is made the one it began with, which the patterns it selects keep
+    /// (8.7.3.1).
+    fn new(run: &mut Run<'_, '_>, glyph: bool, number: u32) -> Box<Self> {
+        run.state.begin(run.active.len(), u64::from(number));
+        Box::new(Self {
+            glyph,
+            saved: Vec::new(),
+            text: None,
+        })
+    }
+}
+
 /// A pattern or a font as memo keys tell it apart: 0 for none, its number, or for one given
 /// directly, past `u32::MAX`, the place of its dictionary's digest among those met.
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) struct Given(u64);
+
+impl Given {
+    /// None.
+    const NONE: Self = Self(0);
+}
 
 /// The resources a page inherits, as the renderer reads them (7.7.3.4).
 pub(super) struct Inheritance {
@@ -117,6 +132,21 @@ pub(super) struct Inheritance {
     /// The resources.
     pub resources: Object,
 }
+
+impl Inheritance {
+    /// None.
+    const fn none() -> Self {
+        Self {
+            holder: 0,
+            own: false,
+            referred: None,
+            resources: Object::Null,
+        }
+    }
+}
+
+/// The font and the patterns content begins in, as [`Keys::inherited`] tells them.
+pub(super) type Inherited = (Given, Patterns);
 
 /// Patterns and fonts given directly that content set, each as memo keys tell it; those let go
 /// stay until there is no room.
@@ -133,185 +163,13 @@ pub(super) struct Keys {
     patterns: Vec<(Weak<Patterned>, Given)>,
 }
 
-/// A page's content streams as its walk reads them.
-struct Listed<'page> {
-    /// Where the page's first operation run begins (7.8.2).
-    first: Option<u64>,
-    /// Where the operation looked up last begins, and the place of the stream that holds it.
-    found: Option<(u64, usize)>,
-    /// The streams.
-    items: &'page Rc<[Object]>,
-    /// How many were told.
-    told: usize,
-    /// Where each lies.
-    track: &'page RefCell<Track>,
-}
-
-/// The ways content was drawn that a walk took, each by a digest of what alone what it draws
-/// depends on, charged against the decoded limit.
-#[derive(Default)]
-pub(super) struct Memo(BTreeSet<u128>);
-
-/// The page tree nodes a walk descended through to the page walked, the root's first: each with
-/// what its pages inherit, the levels from it up to the node that gives that or has no parent,
-/// and the bytes it is charged against the decoded limit (7.7.3.4).
-#[derive(Default)]
-struct Nodes(Vec<(u32, Rc<Inheritance>, u32, u64)>);
-
-/// A save's work, room and what enclosing jobs hold, as they were before a walk or job, given
-/// back once it ends: the room less what the save's changes came to hold meanwhile.
-struct Restored<'run> {
-    /// What holds them.
-    bounds: &'run Bounds,
-    /// What enclosing jobs held.
-    enclosing: u64,
-    /// What the save's changes held.
-    holding: u64,
-    /// The room.
-    room: Option<u64>,
-    /// The work.
-    work: u64,
-}
-
-/// The resources of the content walked, as keys: those given by reference by their number; those
-/// given directly, past them, by the number of the page or stream that holds them, or for a Type 3
-/// glyph's by its font as memo keys tell it (7.8.3, 9.6.4).
-#[derive(Default)]
-pub(super) struct Scopes(Vec<Option<Given>>);
-
-/// The page's content streams an operation of its content lies in, by place (7.8.2).
-#[derive(Clone, Copy)]
-pub(super) struct Spanned {
-    /// The one it begins in.
-    pub first: usize,
-    /// The one it ends in.
-    pub last: usize,
-    /// It is longer than [`LONGEST`], and no inline image.
-    pub long: bool,
-    /// It ran: it is not malformed (7.8.2).
-    pub ran: bool,
-    /// That one's data goes on after it.
-    pub rest: bool,
-}
-
-/// How a stream walked is reached.
-#[derive(Clone, Copy)]
-pub(super) enum Via {
-    /// As an annotation's appearance, no widget's, of the annotation by number, 0 where given
-    /// directly (12.5.5).
-    Appearance(u32),
-    /// As a widget's appearance, a form field's, of the widget by number, 0 where given directly
-    /// (12.7.4.3).
-    Field(u32),
-    /// As a Type 3 glyph (9.6.4).
-    Glyph,
-    /// As a soft mask's group (11.6.5.2).
-    Mask,
-    /// As a resource of this category (7.8.3).
-    Resource(Category),
-}
-
-/// What a walk does with what it meets.
-pub(super) trait Visit {
-    /// The visit sets the colours; else the walk tells only patterns apart.
-    const COLOURS: bool = false;
-
-    /// Fonts other than Type 3 are read, their glyphs told.
-    const GLYPHS: bool;
-
-    /// A limit passed fails the walk, not doubt.
-    const LIMITED: bool = false;
-
-    /// The stream entered begins, its resources in scope, before its state is made the one it
-    /// began with.
-    fn begin(&mut self, run: &mut Run<'_, '_>) -> Result<(), PdfError>;
-
-    /// The page's content stream `stream` is read on from where `begun` tells, under the saved
-    /// states `saved` (7.8.2).
-    fn contents(
-        &mut self,
-        run: &Run<'_, '_>,
-        stream: &Resolved,
-        left: (&[State], &Begun),
-    ) -> Result<(), PdfError>;
-
-    /// Content that cannot be read is met.
-    fn doubt(&mut self);
-
-    /// Whether `stream`, reached `via`, is walked under `matrix` with `resources`, null being
-    /// its caller's, beginning in the font and patterns `inherited`, none where they cannot be
-    /// told; one walked is left.
-    fn enter(
-        &mut self,
-        run: &Run<'_, '_>,
-        streams: (&Resolved, &Resolved),
-        placed: (Matrix, Option<Inherited>),
-        via: Via,
-    ) -> Result<bool, PdfError>;
-
-    /// The image `found`, a stencil mask where `stencil`, is drawn under the current matrix.
-    fn image(&mut self, run: &Run<'_, '_>, found: &Resolved, stencil: bool)
-    -> Result<(), PdfError>;
-
-    /// An inline image is in the colour space resource `name` (8.9.7).
-    fn inline(&mut self, run: &Run<'_, '_>, name: &[u8]) -> Result<(), PdfError>;
-
-    /// The patterns and fonts given directly it was told of.
-    fn keys(&mut self) -> &mut Keys;
-
-    /// The stream entered is walked.
-    fn leave(&mut self);
-
-    /// The operator `name` runs, of `operands` or none where too few, before the walk runs it.
-    fn operator(
-        &mut self,
-        run: &mut Run<'_, '_>,
-        name: &[u8],
-        operands: Option<&[Object]>,
-    ) -> Result<(), PdfError>;
-
-    /// The page `placed`, its id and dictionary as [`opened`] reads it, inheriting `inherited`,
-    /// is walked: its content streams, then its annotations' appearances.
-    fn page(
-        &mut self,
-        job: &Job<'_>,
-        placed: (ObjectId, &Object),
-        inherited: &Rc<Inheritance>,
-    ) -> Result<(), PdfError>;
-
-    /// Text is shown in `font`, no Type 3 font where `code` is given: then its glyph of `code`.
-    fn shown(&mut self, job: &Job<'_>, font: &Font, code: Option<&Code>) -> Result<(), PdfError>;
-
-    /// An operation of the page's content ran, lying in its content streams `spanned`; none: the
-    /// content was read to its end.
-    fn spanned(&mut self, spanned: Option<Spanned>);
-
-    /// Whether the walk ends.
-    fn stopped(&self) -> bool;
-}
-
-impl Frame {
-    /// The frame of the stream `number`, 0 for page content, that `run` begins, a glyph's where
-    /// `glyph`, whose state is made the one it began with, which the patterns it selects keep
-    /// (8.7.3.1).
-    fn new(run: &mut Run<'_, '_>, glyph: bool, number: u32) -> Box<Self> {
-        run.state.begin(run.active.len(), u64::from(number));
-        Box::new(Self {
-            glyph,
-            saved: Vec::new(),
-            text: None,
-        })
-    }
-}
-
-impl Given {
-    /// None.
-    const NONE: Self = Self(0);
-}
-
 impl Keys {
     /// `value`, given directly, as memo keys tell it: by a digest of it in PDF syntax, its work
     /// taken (7.3).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past the policy's objects or once the work runs out, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
     fn direct(&mut self, job: &Job<'_>, value: &Object) -> Result<Given, PdfError> {
         let mut text = String::new();
         value.syntax(&mut text);
@@ -341,6 +199,10 @@ impl Keys {
 
     /// The font and the patterns content beginning in `state` begins in; none where a font cannot
     /// be told (8.7.2, 9.6.4).
+    ///
+    /// # Errors
+    ///
+    /// As [`Keys::direct`]: [`ErrorCode::LimitExceeded`] past the policy's objects or once the work runs out, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
     fn inherited(&mut self, job: &Job<'_>, state: &State) -> Result<Option<Inherited>, PdfError> {
         let Some(font) = self.font(state.text.font.as_ref()) else {
             return Ok(None);
@@ -372,6 +234,10 @@ impl Keys {
 
     /// Notes `font`, which content set by `name` in `scope`, given directly as `read` reads it: as
     /// the one that name set there before, else by its dictionary (9.3.1).
+    ///
+    /// # Errors
+    ///
+    /// Those of `read`, and as [`Keys::direct`]: [`ErrorCode::LimitExceeded`] past the policy's objects or once the work runs out, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
     fn named<F>(
         &mut self,
         job: &Job<'_>,
@@ -407,6 +273,10 @@ impl Keys {
     }
 
     /// Notes `font`, which content set, given directly as `dictionary`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Keys::direct`]: [`ErrorCode::LimitExceeded`] past the policy's objects or once the work runs out, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
     fn note(
         &mut self,
         job: &Job<'_>,
@@ -421,6 +291,10 @@ impl Keys {
     }
 
     /// `chosen`'s pattern, given directly, as memo keys tell it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Keys::direct`]: [`ErrorCode::LimitExceeded`] past the policy's objects or once the work runs out, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
     fn pattern(&mut self, job: &Job<'_>, chosen: &Rc<Patterned>) -> Result<Given, PdfError> {
         if let Some(entry) = self
             .patterns
@@ -435,191 +309,18 @@ impl Keys {
     }
 }
 
-impl Inheritance {
-    /// None.
-    const fn none() -> Self {
-        Self {
-            holder: 0,
-            own: false,
-            referred: None,
-            resources: Object::Null,
-        }
-    }
-}
-
-impl Nodes {
-    /// Notes that the nodes `read`, the nearest first, the last a kid of the node at `at` where
-    /// given, else of none kept, give what their pages inherit, `inherited`:
-    /// [`ErrorCode::LimitExceeded`] past the policy's objects or, at [`MEMO_ENTRY`] bytes each and
-    /// what it holds once, the decoded limit.
-    fn descend(
-        &mut self,
-        objects: Objects<'_>,
-        (at, read): (Option<usize>, &[u32]),
-        inherited: &Rc<Inheritance>,
-    ) -> Result<(), PdfError> {
-        if at.is_none() && read.is_empty() {
-            return Ok(());
-        }
-        let mut levels = at
-            .and_then(|found| self.0.get(found))
-            .map_or(0, |entry| entry.2.saturating_add(1));
-        self.0
-            .truncate(at.map_or(0, |found| found.saturating_add(1)));
-        // The node read that holds them, or the root, is charged for them.
-        let mut held = if at.is_none() {
-            data::size(&inherited.resources)
-        } else {
-            0
-        };
-        for &number in read.iter().rev() {
-            counted(objects, self.0.len())?;
-            let charge = MEMO_ENTRY.saturating_add(mem::take(&mut held));
-            self.0.push((number, Rc::clone(inherited), levels, charge));
-            levels = levels.saturating_add(1);
-        }
-        let total = self
-            .0
-            .iter()
-            .fold(0_u64, |sum, entry| sum.saturating_add(entry.3));
-        if total > objects.decoded_limit() {
-            return Err(PdfError::new(ErrorCode::LimitExceeded, OPERATION));
-        }
-        Ok(())
-    }
-
-    /// The place of node `number` among those kept.
-    fn find(&self, number: u32) -> Option<usize> {
-        self.0.iter().rposition(|entry| entry.0 == number)
-    }
-}
-
-impl Via {
-    /// How much deeper what is reached so nests, as the renderer counts.
-    pub(super) const fn cost(self) -> u8 {
-        match self {
-            Self::Glyph | Self::Mask | Self::Resource(Category::Pattern) => 2,
-            Self::Appearance(_) | Self::Field(_) | Self::Resource(_) => 1,
-        }
-    }
-}
-
-impl Scopes {
-    /// Whether the stream `id`, reached `via` with `resources`, null being its caller's, and
-    /// beginning in `inherited`, is walked: where `walked` takes it as the key of its resources
-    /// and `rest` further tell it, which is entered.
-    pub(super) fn enter<I>(
-        &mut self,
-        objects: Objects<'_>,
-        (id, resources, via): (ObjectId, &Resolved, Via),
-        inherited: Option<Inherited>,
-        (walked, rest): (&mut Memo, I),
-    ) -> Result<bool, PdfError>
-    where
-        I: IntoIterator<Item = u64>,
-    {
-        let scope = if matches!(*resources.value(), Object::Null) {
-            self.0.last().copied().flatten()
-        } else {
-            let held = |Given(bits): Given| Given(bits | HELD);
-            match (resources.id(), via) {
-                (Some(found), _) => Some(Given(u64::from(found.number))),
-                (None, Via::Glyph) => inherited.map(|begun| held(begun.0)),
-                (None, Via::Appearance(_) | Via::Field(_) | Via::Mask | Via::Resource(_)) => {
-                    Some(held(Given(u64::from(id.number))))
-                }
-            }
-        };
-        // Content of resources without a key, or begun in a font given directly it was not told
-        // of, is walked each time.
-        let fresh = match (scope, inherited) {
-            (Some(key), Some(begun)) => {
-                walked.insert(objects, (id.number, begun), iter::once(key.0).chain(rest))?
-            }
-            (None, _) | (_, None) => true,
-        };
-        if fresh {
-            self.0.push(scope);
-        }
-        Ok(fresh)
-    }
-
-    /// The stream entered last is left.
-    pub(super) fn leave(&mut self) {
-        let _left: Option<Option<Given>> = self.0.pop();
-    }
-
-    /// The page `id` is walked.
-    pub(super) fn page(&mut self, id: ObjectId) {
-        self.0.clear();
-        self.0.push(Some(Given(u64::from(id.number) | HELD)));
-    }
-}
-
-impl Memo {
-    /// Whether content stream `stream` beginning in `inherited`, as `rest` further tells it, is
-    /// new, noting it: [`ErrorCode::LimitExceeded`] past the policy's objects or, at
-    /// [`MEMO_ENTRY`] bytes each, the decoded limit.
-    pub(super) fn insert<I>(
-        &mut self,
-        objects: Objects<'_>,
-        (stream, (font, patterns)): (u32, Inherited),
-        rest: I,
-    ) -> Result<bool, PdfError>
-    where
-        I: IntoIterator<Item = u64>,
-    {
-        let opening = patterns
-            .into_iter()
-            .flat_map(|(pattern, by, begun)| [pattern.0, u64::from(by), begun.0]);
-        let bytes: Vec<u8> = [u64::from(stream), font.0]
-            .into_iter()
-            .chain(opening)
-            .chain(rest)
-            .flat_map(|word| {
-                [56_u32, 48, 40, 32, 24, 16, 8, 0]
-                    .map(|shift| u8::try_from(word.wrapping_shr(shift) & 0xFF).unwrap_or_default())
-            })
-            .collect();
-        let found = digest(&bytes);
-        if self.0.contains(&found) {
-            return Ok(false);
-        }
-        counted(objects, self.0.len())?;
-        let held = u64::try_from(self.0.len())
-            .unwrap_or(u64::MAX)
-            .saturating_add(1)
-            .saturating_mul(MEMO_ENTRY);
-        if held > objects.decoded_limit() {
-            return Err(PdfError::new(ErrorCode::LimitExceeded, OPERATION));
-        }
-        Ok(self.0.insert(found))
-    }
-}
-
-impl Drop for Restored<'_> {
-    fn drop(&mut self) {
-        self.bounds.work.set(self.work);
-        self.bounds.enclosing.set(self.enclosing);
-        let holding = self.bounds.holding.get();
-        let room = self
-            .room
-            .map(|free| free.saturating_add(self.holding).saturating_sub(holding));
-        self.bounds.room.set(room);
-    }
-}
-
-impl<'run> Restored<'run> {
-    /// The work, room, holdings and enclosing bytes of `bounds` now.
-    const fn new(bounds: &'run Bounds) -> Self {
-        Self {
-            bounds,
-            enclosing: bounds.enclosing.get(),
-            holding: bounds.holding.get(),
-            room: bounds.room.get(),
-            work: bounds.work.get(),
-        }
-    }
+/// A page's content streams as its walk reads them.
+struct Listed<'page> {
+    /// Where the page's first operation run begins (7.8.2).
+    first: Option<u64>,
+    /// Where the operation looked up last begins, and the place of the stream that holds it.
+    found: Option<(u64, usize)>,
+    /// The streams.
+    items: &'page Rc<[Object]>,
+    /// How many were told.
+    told: usize,
+    /// Where each lies.
+    track: &'page RefCell<Track>,
 }
 
 impl Listed<'_> {
@@ -658,6 +359,10 @@ impl Listed<'_> {
     /// Tells `visit` of each stream not told that the content read reaches before `reached`,
     /// the operation from `begun` in progress there, run where `runs`, `ops` before it, under
     /// the saved states `saved` (7.8.2).
+    ///
+    /// # Errors
+    ///
+    /// Those of `visit`'s [`Visit::contents`], and of reading a stream but [`ErrorCode::Malformed`], which passes it over: [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
     fn tell<V>(
         &mut self,
         run: &Run<'_, '_>,
@@ -715,7 +420,479 @@ impl Listed<'_> {
     }
 }
 
+/// The ways content was drawn that a walk took, each by a digest of what alone what it draws
+/// depends on, charged against the decoded limit.
+#[derive(Default)]
+pub(super) struct Memo(BTreeSet<u128>);
+
+impl Memo {
+    /// Whether content stream `stream` beginning in `inherited`, as `rest` further tells it, is
+    /// new, noting it.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past the policy's objects or, at [`MEMO_ENTRY`] bytes each, the decoded limit.
+    pub(super) fn insert<I>(
+        &mut self,
+        objects: Objects<'_>,
+        (stream, (font, patterns)): (u32, Inherited),
+        rest: I,
+    ) -> Result<bool, PdfError>
+    where
+        I: IntoIterator<Item = u64>,
+    {
+        let opening = patterns
+            .into_iter()
+            .flat_map(|(pattern, by, begun)| [pattern.0, u64::from(by), begun.0]);
+        let bytes: Vec<u8> = [u64::from(stream), font.0]
+            .into_iter()
+            .chain(opening)
+            .chain(rest)
+            .flat_map(|word| {
+                [56_u32, 48, 40, 32, 24, 16, 8, 0]
+                    .map(|shift| u8::try_from(word.wrapping_shr(shift) & 0xFF).unwrap_or_default())
+            })
+            .collect();
+        let found = digest(&bytes);
+        if self.0.contains(&found) {
+            return Ok(false);
+        }
+        counted(objects, self.0.len())?;
+        let held = u64::try_from(self.0.len())
+            .unwrap_or(u64::MAX)
+            .saturating_add(1)
+            .saturating_mul(MEMO_ENTRY);
+        if held > objects.decoded_limit() {
+            return Err(PdfError::new(ErrorCode::LimitExceeded, OPERATION));
+        }
+        Ok(self.0.insert(found))
+    }
+}
+
+/// The page tree nodes a walk descended through to the page walked, the root's first.
+///
+/// Each with what its pages inherit, the levels from it up to the node that gives that or has no
+/// parent, and the bytes it is charged against the decoded limit (7.7.3.4).
+#[derive(Default)]
+struct Nodes(Vec<(u32, Rc<Inheritance>, u32, u64)>);
+
+impl Nodes {
+    /// Notes that the nodes `read`, the nearest first, the last a kid of the node at `at` where
+    /// given, else of none kept, give what their pages inherit, `inherited`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] past the policy's objects or, at [`MEMO_ENTRY`] bytes each and what it holds once, the decoded limit.
+    fn descend(
+        &mut self,
+        objects: Objects<'_>,
+        (at, read): (Option<usize>, &[u32]),
+        inherited: &Rc<Inheritance>,
+    ) -> Result<(), PdfError> {
+        if at.is_none() && read.is_empty() {
+            return Ok(());
+        }
+        let mut levels = at
+            .and_then(|found| self.0.get(found))
+            .map_or(0, |entry| entry.2.saturating_add(1));
+        self.0
+            .truncate(at.map_or(0, |found| found.saturating_add(1)));
+        // The node read that holds them, or the root, is charged for them.
+        let mut held = if at.is_none() {
+            data::size(&inherited.resources)
+        } else {
+            0
+        };
+        for &number in read.iter().rev() {
+            counted(objects, self.0.len())?;
+            let charge = MEMO_ENTRY.saturating_add(mem::take(&mut held));
+            self.0.push((number, Rc::clone(inherited), levels, charge));
+            levels = levels.saturating_add(1);
+        }
+        let total = self
+            .0
+            .iter()
+            .fold(0_u64, |sum, entry| sum.saturating_add(entry.3));
+        if total > objects.decoded_limit() {
+            return Err(PdfError::new(ErrorCode::LimitExceeded, OPERATION));
+        }
+        Ok(())
+    }
+
+    /// The place of node `number` among those kept.
+    fn find(&self, number: u32) -> Option<usize> {
+        self.0.iter().rposition(|entry| entry.0 == number)
+    }
+}
+
+/// The fill's and the stroke's pattern, each with the stream that selected it by number, 0 for
+/// page content, and the font that stream began in (8.7.2, 9.6.4).
+pub(super) type Patterns = [(Given, u32, Given); 2];
+
+/// A save's work, room and what enclosing jobs hold, as they were before a walk or job, given
+/// back once it ends: the room less what the save's changes came to hold meanwhile.
+struct Restored<'run> {
+    /// What holds them.
+    bounds: &'run Bounds,
+    /// What enclosing jobs held.
+    enclosing: u64,
+    /// What the save's changes held.
+    holding: u64,
+    /// The room.
+    room: Option<u64>,
+    /// The work.
+    work: u64,
+}
+
+impl<'run> Restored<'run> {
+    /// The work, room, holdings and enclosing bytes of `bounds` now.
+    const fn new(bounds: &'run Bounds) -> Self {
+        Self {
+            bounds,
+            enclosing: bounds.enclosing.get(),
+            holding: bounds.holding.get(),
+            room: bounds.room.get(),
+            work: bounds.work.get(),
+        }
+    }
+}
+
+impl Drop for Restored<'_> {
+    fn drop(&mut self) {
+        self.bounds.work.set(self.work);
+        self.bounds.enclosing.set(self.enclosing);
+        let holding = self.bounds.holding.get();
+        let room = self
+            .room
+            .map(|free| free.saturating_add(self.holding).saturating_sub(holding));
+        self.bounds.room.set(room);
+    }
+}
+
+/// The resources of the content walked, as keys.
+///
+/// Those given by reference by their number; those given directly, past them, by the number of the
+/// page or stream that holds them, or for a Type 3 glyph's by its font as memo keys tell it (7.8.3,
+/// 9.6.4).
+#[derive(Default)]
+pub(super) struct Scopes(Vec<Option<Given>>);
+
+impl Scopes {
+    /// Whether the stream `id`, reached `via` with `resources`, null being its caller's, and
+    /// beginning in `inherited`, is walked: where `walked` takes it as the key of its resources
+    /// and `rest` further tell it, which is entered.
+    ///
+    /// # Errors
+    ///
+    /// As [`Memo::insert`]: [`ErrorCode::LimitExceeded`] past the policy's objects or, at [`MEMO_ENTRY`] bytes each, the decoded limit.
+    pub(super) fn enter<I>(
+        &mut self,
+        objects: Objects<'_>,
+        (id, resources, via): (ObjectId, &Resolved, Via),
+        inherited: Option<Inherited>,
+        (walked, rest): (&mut Memo, I),
+    ) -> Result<bool, PdfError>
+    where
+        I: IntoIterator<Item = u64>,
+    {
+        let scope = if matches!(*resources.value(), Object::Null) {
+            self.0.last().copied().flatten()
+        } else {
+            let held = |Given(bits): Given| Given(bits | HELD);
+            match (resources.id(), via) {
+                (Some(found), _) => Some(Given(u64::from(found.number))),
+                (None, Via::Glyph) => inherited.map(|begun| held(begun.0)),
+                (None, Via::Appearance(_) | Via::Field(_) | Via::Mask | Via::Resource(_)) => {
+                    Some(held(Given(u64::from(id.number))))
+                }
+            }
+        };
+        // Content of resources without a key, or begun in a font given directly it was not told
+        // of, is walked each time.
+        let fresh = match (scope, inherited) {
+            (Some(key), Some(begun)) => {
+                walked.insert(objects, (id.number, begun), iter::once(key.0).chain(rest))?
+            }
+            (None, _) | (_, None) => true,
+        };
+        if fresh {
+            self.0.push(scope);
+        }
+        Ok(fresh)
+    }
+
+    /// The stream entered last is left.
+    pub(super) fn leave(&mut self) {
+        let _left: Option<Option<Given>> = self.0.pop();
+    }
+
+    /// The page `id` is walked.
+    pub(super) fn page(&mut self, id: ObjectId) {
+        self.0.clear();
+        self.0.push(Some(Given(u64::from(id.number) | HELD)));
+    }
+}
+
+/// The page's content streams an operation of its content lies in, by place (7.8.2).
+#[derive(Clone, Copy)]
+pub(super) struct Spanned {
+    /// The one it begins in.
+    pub first: usize,
+    /// The one it ends in.
+    pub last: usize,
+    /// It is longer than [`LONGEST`], and no inline image.
+    pub long: bool,
+    /// It ran: it is not malformed (7.8.2).
+    pub ran: bool,
+    /// That one's data goes on after it.
+    pub rest: bool,
+}
+
+/// How a stream walked is reached.
+#[derive(Clone, Copy)]
+pub(super) enum Via {
+    /// As an annotation's appearance, no widget's, of the annotation by number, 0 where given
+    /// directly (12.5.5).
+    Appearance(u32),
+    /// As a widget's appearance, a form field's, of the widget by number, 0 where given directly
+    /// (12.7.4.3).
+    Field(u32),
+    /// As a Type 3 glyph (9.6.4).
+    Glyph,
+    /// As a soft mask's group (11.6.5.2).
+    Mask,
+    /// As a resource of this category (7.8.3).
+    Resource(Category),
+}
+
+impl Via {
+    /// How much deeper what is reached so nests, as the renderer counts.
+    pub(super) const fn cost(self) -> u8 {
+        match self {
+            Self::Glyph | Self::Mask | Self::Resource(Category::Pattern) => 2,
+            Self::Appearance(_) | Self::Field(_) | Self::Resource(_) => 1,
+        }
+    }
+}
+
+/// What a walk does with what it meets.
+pub(super) trait Visit {
+    /// The visit sets the colours; else the walk tells only patterns apart.
+    const COLOURS: bool = false;
+
+    /// Fonts other than Type 3 are read, their glyphs told.
+    const GLYPHS: bool;
+
+    /// A limit passed fails the walk, not doubt.
+    const LIMITED: bool = false;
+
+    /// The stream entered begins, its resources in scope, before its state is made the one it
+    /// began with.
+    ///
+    /// # Errors
+    ///
+    /// The implementation's: [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
+    fn begin(&mut self, run: &mut Run<'_, '_>) -> Result<(), PdfError>;
+
+    /// The page's content stream `stream` is read on from where `begun` tells, under the saved
+    /// states `saved` (7.8.2).
+    ///
+    /// # Errors
+    ///
+    /// The implementation's: [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
+    fn contents(
+        &mut self,
+        run: &Run<'_, '_>,
+        stream: &Resolved,
+        left: (&[State], &Begun),
+    ) -> Result<(), PdfError>;
+
+    /// Content that cannot be read is met.
+    fn doubt(&mut self);
+
+    /// Whether `stream`, reached `via`, is walked under `matrix` with `resources`, null being
+    /// its caller's, beginning in the font and patterns `inherited`, none where they cannot be
+    /// told; one walked is left.
+    ///
+    /// # Errors
+    ///
+    /// The implementation's: [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
+    fn enter(
+        &mut self,
+        run: &Run<'_, '_>,
+        streams: (&Resolved, &Resolved),
+        placed: (Matrix, Option<Inherited>),
+        via: Via,
+    ) -> Result<bool, PdfError>;
+
+    /// The image `found`, a stencil mask where `stencil`, is drawn under the current matrix.
+    ///
+    /// # Errors
+    ///
+    /// The implementation's: [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
+    fn image(&mut self, run: &Run<'_, '_>, found: &Resolved, stencil: bool)
+    -> Result<(), PdfError>;
+
+    /// An inline image is in the colour space resource `name` (8.9.7).
+    ///
+    /// # Errors
+    ///
+    /// The implementation's: [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
+    fn inline(&mut self, run: &Run<'_, '_>, name: &[u8]) -> Result<(), PdfError>;
+
+    /// The patterns and fonts given directly it was told of.
+    fn keys(&mut self) -> &mut Keys;
+
+    /// The stream entered is walked.
+    fn leave(&mut self);
+
+    /// The operator `name` runs, of `operands` or none where too few, before the walk runs it.
+    ///
+    /// # Errors
+    ///
+    /// The implementation's: [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
+    fn operator(
+        &mut self,
+        run: &mut Run<'_, '_>,
+        name: &[u8],
+        operands: Option<&[Object]>,
+    ) -> Result<(), PdfError>;
+
+    /// The page `placed`, its id and dictionary as [`opened`] reads it, inheriting `inherited`,
+    /// is walked: its content streams, then its annotations' appearances.
+    ///
+    /// # Errors
+    ///
+    /// The implementation's: [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
+    fn page(
+        &mut self,
+        job: &Job<'_>,
+        placed: (ObjectId, &Object),
+        inherited: &Rc<Inheritance>,
+    ) -> Result<(), PdfError>;
+
+    /// Text is shown in `font`, no Type 3 font where `code` is given: then its glyph of `code`.
+    ///
+    /// # Errors
+    ///
+    /// The implementation's: [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
+    fn shown(&mut self, job: &Job<'_>, font: &Font, code: Option<&Code>) -> Result<(), PdfError>;
+
+    /// An operation of the page's content ran, lying in its content streams `spanned`; none: the
+    /// content was read to its end.
+    fn spanned(&mut self, spanned: Option<Spanned>);
+
+    /// Whether the walk ends.
+    fn stopped(&self) -> bool;
+}
+
+/// A stream walked.
+struct Walking<'walk, 'page, V> {
+    /// Where the operation read last begins.
+    begun: u64,
+    /// What lasts as long as the stream.
+    frame: &'walk mut Frame,
+    /// The page's content streams it is, where it is.
+    listed: Option<Listed<'page>>,
+    /// The operations run.
+    ops: usize,
+    /// What the walk does with what it meets.
+    visit: &'walk mut V,
+}
+
+impl<V> content::Walker for Walking<'_, '_, V>
+where
+    V: Visit,
+{
+    type Stepped = Result<(), PdfError>;
+
+    fn operation(
+        &mut self,
+        run: &mut Run<'_, '_>,
+        operations: &mut Operations<'_>,
+        named: (&[u8], &[Object]),
+    ) -> Self::Stepped {
+        step(run, self.visit, (self.frame, operations), named)
+    }
+
+    fn read(
+        &mut self,
+        run: &mut Run<'_, '_>,
+        operations: &mut Operations<'_>,
+        read: content::Read,
+    ) -> Result<ControlFlow<()>, PdfError> {
+        let job = run.job;
+        // The renderer passes over a malformed operation.
+        let malformed = read
+            .as_ref()
+            .is_err_and(|error| error.code() == ErrorCode::Malformed);
+        let next = tolerated(job, self.visit, read, "7.8.2", content::UNREAD)?;
+        self.begun = match next {
+            Some(Some(name)) => begins(operations, name.bytes()),
+            Some(None) | None => operations.begun(),
+        };
+        if let Some(page) = self.listed.as_mut() {
+            // At the end every stream was read.
+            let reached = match next {
+                Some(None) => u64::MAX,
+                Some(Some(_)) | None => operations.input().position(),
+            };
+            let runs = matches!(next, Some(Some(_)));
+            let saved = &self.frame.saved;
+            page.tell(
+                run,
+                self.visit,
+                saved,
+                (self.begun, reached, self.ops, runs),
+            )?;
+        }
+        match next {
+            Some(Some(_)) => Ok(ControlFlow::Continue(())),
+            None if malformed => {
+                // Its streams are rewritten together or not at all, as a long operation's are.
+                if let Some(page) = self.listed.as_mut() {
+                    let after = operations.input().position();
+                    let spanned = page.spanned((self.begun, after), (true, false));
+                    self.visit.spanned(Some(spanned));
+                }
+                Ok(ControlFlow::Continue(()))
+            }
+            Some(None) | None => Ok(ControlFlow::Break(())),
+        }
+    }
+
+    fn stepped(
+        &mut self,
+        run: &mut Run<'_, '_>,
+        operations: &mut Operations<'_>,
+        name: &[u8],
+        stepped: Self::Stepped,
+    ) -> Result<ControlFlow<()>, PdfError> {
+        let job = run.job;
+        let _done: Option<()> = tolerated(job, self.visit, stepped, "7.8.2", content::UNRUN)?;
+        if let Some(page) = self.listed.as_mut() {
+            // An inline image's data may reach streams after.
+            let (begun, after) = (self.begun, operations.input().position());
+            page.tell(
+                run,
+                self.visit,
+                &self.frame.saved,
+                (begun, after, self.ops, true),
+            )?;
+            let long = name != b"BI" && after.saturating_sub(begun) > LONGEST;
+            self.visit
+                .spanned(Some(page.spanned((begun, after), (long, true))));
+        }
+        self.ops = self.ops.saturating_add(1);
+        Ok(ControlFlow::Continue(()))
+    }
+}
+
 /// Walks the appearance streams of the annotation `annotated`, each placed on its `Rect` (12.5.5).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for damaged content or objects, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed, and the visit's.
 fn appearances<V>(
     run: &mut Run<'_, '_>,
     visit: &mut V,
@@ -775,6 +952,33 @@ where
     Ok(())
 }
 
+/// The parameters of the `ExtGState` dictionary `found` set in turn, its soft mask's group
+/// walked where it is set (8.4.5).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] where `found` is no dictionary, or under strict for a parameter that cannot be set, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed, and the visit's.
+fn applied<V>(run: &mut Run<'_, '_>, visit: &mut V, found: &Resolved) -> Result<(), PdfError>
+where
+    V: Visit,
+{
+    let job = run.job;
+    let entries = data::pairs(found.value()).ok_or_else(|| job.objects.malformed())?;
+    for pair in entries {
+        job.spend(1)?;
+        let done = match pair.0.as_slice() {
+            b"SMask" => soft(run, visit, &pair.1),
+            b"Font" if V::GLYPHS => state::parameter(run, found.id(), &pair.0, &pair.1)
+                .and_then(|()| told(run, visit, &pair.1)),
+            b"Font" => stated(run, found.id(), &pair.1).and_then(|()| told(run, visit, &pair.1)),
+            _ => state::parameter(run, found.id(), &pair.0, &pair.1),
+        };
+        let message = "a graphics state parameter is malformed";
+        let _set: Option<()> = tolerated(job, visit, done, "8.4.5", message)?;
+    }
+    Ok(())
+}
+
 /// Where the operation `name` `operations` read last begins, as an operation replaced is
 /// measured: an inline image at its `BI`, which takes no operands (8.9.7).
 pub(super) fn begins(operations: &mut Operations<'_>, name: &[u8]) -> u64 {
@@ -782,6 +986,44 @@ pub(super) fn begins(operations: &mut Operations<'_>, name: &[u8]) -> u64 {
         operations.input().position().saturating_sub(2)
     } else {
         operations.begun()
+    }
+}
+
+/// A colour operator `name` where the visit sets no colours.
+///
+/// The pattern `found` it selects told apart from a colour; where `Pattern` is selected, a colour
+/// setter not `named` with a pattern's name changes nothing, as the renderer rejects it (8.6.8,
+/// 8.7.2).
+fn chosen(run: &mut Run<'_, '_>, name: &[u8], (found, named): (Option<Resolved>, bool)) {
+    let stroking = name.first().is_some_and(u8::is_ascii_uppercase);
+    let selected = if stroking {
+        &run.state.stroke_space
+    } else {
+        &run.state.fill_space
+    };
+    let rejected = matches!(*selected, Selected::Pattern(_))
+        && matches!(name, b"sc" | b"SC" | b"scn" | b"SCN")
+        && !named;
+    if run.locked_color || rejected {
+        return;
+    }
+    let (paint, space) = match found {
+        Some(pattern) => {
+            let made = Patterned {
+                color: None,
+                parent: run.state.parent.clone(),
+                pattern: pattern.id().map_or(pattern, data::reference),
+            };
+            (Fill::Pattern(Rc::new(made)), Selected::Pattern(None))
+        }
+        // Kept as it is where the rendering intent changes (8.6.5.8).
+        None => (Fill::None, Selected::Lost),
+    };
+    let state = &mut run.state;
+    if stroking {
+        (state.stroke, state.stroke_space) = (paint, space);
+    } else {
+        (state.fill, state.fill_space) = (paint, space);
     }
 }
 
@@ -794,8 +1036,14 @@ fn digest(bytes: &[u8]) -> u128 {
 }
 
 /// Walks all content of the document of `store` and `overlay` with `visit`, each page with a
-/// render's work in `bounds`; what cannot be walked is doubt, as is a limit passed unless
-/// [`Visit::LIMITED`]. `progress` may cancel.
+/// render's work in `bounds`.
+///
+/// What cannot be walked is doubt, as is a limit passed unless [`Visit::LIMITED`]. `progress` may
+/// cancel.
+///
+/// # Errors
+///
+/// [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, under [`Visit::LIMITED`] [`ErrorCode::LimitExceeded`] past a limit, and the visit's other errors.
 pub(super) fn document<V>(
     (store, bounds): (&Arc<Store>, &Bounds),
     overlay: &Arc<Overlay>,
@@ -851,6 +1099,10 @@ where
 
 /// `Tf`: a font is set, unless only Type 3 fonts are read and it is none, and `visit` told of
 /// one given directly (9.6.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged operand or object, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
 fn font<V>(
     run: &mut Run<'_, '_>,
     visit: &mut V,
@@ -876,116 +1128,30 @@ where
     Ok(())
 }
 
-/// Keeps `value` as `made` tells it in `held`, those let go dropped where there is no room.
-fn keep<T>(
-    job: &Job<'_>,
-    held: &mut Vec<(Weak<T>, Given)>,
-    value: &Rc<T>,
-    made: Given,
-) -> Result<(), PdfError> {
-    if held.len() == held.capacity() {
-        held.retain(|entry| entry.0.strong_count() > 0);
+/// The resources `node` gives itself, as the renderer reads them, and what its `Resources` entry
+/// refers to, none where it gives them directly; none where it gives none (7.7.3.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or for references that do not end, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
+fn given(
+    objects: Objects<'_>,
+    overlay: &Overlay,
+    node: &Object,
+) -> Result<Option<(Object, Option<ObjectId>)>, PdfError> {
+    let (found, referred) =
+        overlay.ended(objects, node.get(b"Resources").unwrap_or(Object::Null))?;
+    if matches!(found, Object::Null) {
+        return Ok(None);
     }
-    counted(job.objects, held.len())?;
-    held.push((Rc::downgrade(value), made));
-    Ok(())
-}
-
-/// `Tf` of `operands` where only Type 3 fonts are read: a font is set unless it is none
-/// (9.6.4).
-pub(super) fn procedural(run: &mut Run<'_, '_>, operands: &[Object]) -> Result<(), PdfError> {
-    let job = run.job;
-    let key = name_operand(job, operands, 0)?;
-    if let Some(found) = data::named(job, &run.scope, Category::Font, key)?
-        && type3(job, &found)?
-    {
-        return state::operator(run, &mut Vec::new(), b"Tf", operands);
-    }
-    run.state.text.font = None;
-    Ok(())
-}
-
-/// The parameters of the `ExtGState` dictionary `found` set in turn, its soft mask's group
-/// walked where it is set (8.4.5).
-fn applied<V>(run: &mut Run<'_, '_>, visit: &mut V, found: &Resolved) -> Result<(), PdfError>
-where
-    V: Visit,
-{
-    let job = run.job;
-    let entries = data::pairs(found.value()).ok_or_else(|| job.objects.malformed())?;
-    for pair in entries {
-        job.spend(1)?;
-        let done = match pair.0.as_slice() {
-            b"SMask" => soft(run, visit, &pair.1),
-            b"Font" if V::GLYPHS => state::parameter(run, found.id(), &pair.0, &pair.1)
-                .and_then(|()| told(run, visit, &pair.1)),
-            b"Font" => stated(run, found.id(), &pair.1).and_then(|()| told(run, visit, &pair.1)),
-            _ => state::parameter(run, found.id(), &pair.0, &pair.1),
-        };
-        let message = "a graphics state parameter is malformed";
-        let _set: Option<()> = tolerated(job, visit, done, "8.4.5", message)?;
-    }
-    Ok(())
-}
-
-/// A colour operator `name` where the visit sets no colours: the pattern `found` it selects told
-/// apart from a colour; where `Pattern` is selected, a colour setter not `named` with a pattern's
-/// name changes nothing, as the renderer rejects it (8.6.8, 8.7.2).
-fn chosen(run: &mut Run<'_, '_>, name: &[u8], (found, named): (Option<Resolved>, bool)) {
-    let stroking = name.first().is_some_and(u8::is_ascii_uppercase);
-    let selected = if stroking {
-        &run.state.stroke_space
-    } else {
-        &run.state.fill_space
-    };
-    let rejected = matches!(*selected, Selected::Pattern(_))
-        && matches!(name, b"sc" | b"SC" | b"scn" | b"SCN")
-        && !named;
-    if run.locked_color || rejected {
-        return;
-    }
-    let (paint, space) = match found {
-        Some(pattern) => {
-            let made = Patterned {
-                color: None,
-                parent: run.state.parent.clone(),
-                pattern: pattern.id().map_or(pattern, data::reference),
-            };
-            (Fill::Pattern(Rc::new(made)), Selected::Pattern(None))
-        }
-        // Kept as it is where the rendering intent changes (8.6.5.8).
-        None => (Fill::None, Selected::Lost),
-    };
-    let state = &mut run.state;
-    if stroking {
-        (state.stroke, state.stroke_space) = (paint, space);
-    } else {
-        (state.fill, state.fill_space) = (paint, space);
-    }
-}
-
-/// Tells `visit` of the font the `ExtGState` entry `listed` set where given directly (8.4.5).
-fn told<V>(run: &Run<'_, '_>, visit: &mut V, listed: &Object) -> Result<(), PdfError>
-where
-    V: Visit,
-{
-    let job = run.job;
-    let Some(set) = run.state.text.font.as_ref() else {
-        return Ok(());
-    };
-    if visit.keys().font(Some(set)).is_some() {
-        return Ok(());
-    }
-    let found = data::resolve(job, listed)?;
-    if let Some(first) = data::items(found.value()).and_then(<[Object]>::first) {
-        visit
-            .keys()
-            .note(job, set, data::resolve(job, first)?.value())?;
-    }
-    Ok(())
+    Ok(Some((found, referred)))
 }
 
 /// `gs`: its parameters in turn, its soft mask's group walked where it is set (8.4.5).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for damaged content or objects, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed, and the visit's.
 fn graphics<V>(run: &mut Run<'_, '_>, visit: &mut V, key: &[u8]) -> Result<(), PdfError>
 where
     V: Visit,
@@ -999,6 +1165,10 @@ where
 
 /// Walks `stream`, of `id`, reached `via`, under `matrix` with `resources`, null being its
 /// caller's.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for damaged content or objects, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed, and the visit's.
 fn inside<V>(
     run: &mut Run<'_, '_>,
     visit: &mut V,
@@ -1011,23 +1181,17 @@ where
     let job = run.job;
     job.spend(job::NESTING_WORK)?;
     let opened = data::open(job, &mut run.caches.streams, stream)?;
-    let (saved, scope) = (Box::new(run.state.clone()), Rc::clone(&run.scope));
-    let locked = run.locked_color;
-    run.state.matrix = matrix;
-    if !matches!(*resources.value(), Object::Null) && !resources.same(&run.scope.resources) {
-        run.scope = Rc::new(Scope::new(resources));
-    }
-    let cost = via.cost();
-    run.depth = run.depth.saturating_add(cost);
-    run.active.push((id, "8.10.1"));
-    let result = visit.begin(run).and_then(|()| {
-        let mut frame = Frame::new(run, matches!(via, Via::Glyph), id.number);
-        walk(run, visit, opened, (&mut frame, None))
-    });
-    let _ended: Option<(ObjectId, &str)> = run.active.pop();
-    run.depth = run.depth.saturating_sub(cost);
-    (run.state, run.scope, run.locked_color) = (*saved, scope, locked);
-    result
+    let given = Some(&resources).filter(|found| !matches!(*found.value(), Object::Null));
+    interpret::enter(
+        run,
+        (matrix, given),
+        (Some((id, "8.10.1")), via.cost()),
+        |inside| {
+            visit.begin(inside)?;
+            let mut frame = Frame::new(inside, matches!(via, Via::Glyph), id.number);
+            walk(inside, visit, opened, (&mut frame, None))
+        },
+    )
 }
 
 /// A job of `objects` and `overlay` that paints nothing, paced by `pace`.
@@ -1054,8 +1218,31 @@ pub(super) fn job<'job>(
     }
 }
 
+/// Keeps `value` as `made` tells it in `held`, those let go dropped where there is no room.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past the policy's objects.
+fn keep<T>(
+    job: &Job<'_>,
+    held: &mut Vec<(Weak<T>, Given)>,
+    value: &Rc<T>,
+    made: Given,
+) -> Result<(), PdfError> {
+    if held.len() == held.capacity() {
+        held.retain(|entry| entry.0.strong_count() > 0);
+    }
+    counted(job.objects, held.len())?;
+    held.push((Rc::downgrade(value), made));
+    Ok(())
+}
+
 /// Walks `stream` reached `via` under `matrix` with `resources`, null being its caller's,
 /// where `visit` asks; content too deep or within itself is doubt.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for damaged content or objects, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed, and the visit's.
 fn nested<V>(
     run: &mut Run<'_, '_>,
     visit: &mut V,
@@ -1083,8 +1270,14 @@ where
 }
 
 /// The entries `keys` of the page or page tree node `id` of `objects` and `overlay`, as the
-/// renderer reads a page: where `overlay` holds no change, in place, the others passed over
-/// unread, so a large one takes no memory; else the whole node (7.3.7, 7.7.3.4).
+/// renderer reads a page.
+///
+/// Where `overlay` holds no change, in place, the others passed over unread, so a large one takes
+/// no memory; else the whole node (7.3.7, 7.7.3.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or for references that do not end, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
 fn opened(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -1098,8 +1291,27 @@ fn opened(
     Ok(Object::Dictionary(objects.owned_entries(id, at, keys)?))
 }
 
+/// The resources the page `id` of `objects` and `overlay` gives itself, read in place as the
+/// renderer reads them; null for none (7.7.3.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or for references that do not end, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
+pub(super) fn own(
+    objects: Objects<'_>,
+    overlay: &Overlay,
+    id: ObjectId,
+) -> Result<Object, PdfError> {
+    let page = opened(objects, overlay, id, &NODE)?;
+    Ok(given(objects, overlay, &page)?.map_or(Object::Null, |found| found.0))
+}
+
 /// Walks the page `id` with the resources it inherits, what page tree nodes give kept in `nodes`
 /// (7.7.3.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for damaged content or objects, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed, and the visit's.
 fn page<V>(job: &Job<'_>, visit: &mut V, id: ObjectId, nodes: &mut Nodes) -> Result<(), PdfError>
 where
     V: Visit,
@@ -1134,35 +1346,167 @@ where
     read(&mut run, visit, dictionary, &items)
 }
 
-/// The resources `node` gives itself, as the renderer reads them, and what its `Resources` entry
-/// refers to, none where it gives them directly; none where it gives none (7.7.3.4).
-fn given(
-    objects: Objects<'_>,
-    overlay: &Overlay,
-    node: &Object,
-) -> Result<Option<(Object, Option<ObjectId>)>, PdfError> {
-    let (found, referred) =
-        overlay.ended(objects, node.get(b"Resources").unwrap_or(Object::Null))?;
-    if matches!(found, Object::Null) {
-        return Ok(None);
+/// Paints with the fill and the stroke as `which` tells, a shading pattern's `ExtGState` set
+/// (8.7.4.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] only under strict, else doubt, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed, and the visit's.
+fn painted<V>(run: &mut Run<'_, '_>, visit: &mut V, which: [bool; 2]) -> Result<(), PdfError>
+where
+    V: Visit,
+{
+    let job = run.job;
+    for (paints, stroking) in which.into_iter().zip([false, true]) {
+        if paints {
+            let done = shaded(run, visit, stroking);
+            let _done: Option<()> = tolerated(job, visit, done, "8.7", "a pattern cannot be used")?;
+        }
     }
-    Ok(Some((found, referred)))
+    Ok(())
 }
 
-/// The resources the page `id` of `objects` and `overlay` gives itself, read in place as the
-/// renderer reads them; null for none (7.7.3.4).
-pub(super) fn own(
-    objects: Objects<'_>,
-    overlay: &Overlay,
-    id: ObjectId,
-) -> Result<Object, PdfError> {
-    let page = opened(objects, overlay, id, &NODE)?;
-    Ok(given(objects, overlay, &page)?.map_or(Object::Null, |found| found.0))
+/// Whether the operator `name` paints with the fill and with the stroke of `state`, an inline
+/// image taken for a mask; a Type 3 font's glyphs paint as they are walked (8.5.3, 9.3.6).
+pub(super) fn painting(name: &[u8], state: &State) -> [bool; 2] {
+    let procedural = state
+        .text
+        .font
+        .as_ref()
+        .is_some_and(|font| font.procedures().is_some());
+    match name {
+        b"BI" | b"f" | b"F" | b"f*" => [true, false],
+        b"s" | b"S" => [false, true],
+        b"b" | b"B" | b"b*" | b"B*" => [true; 2],
+        b"'" | b"\"" | b"Tj" | b"TJ" if !procedural => {
+            let mode = state.text.mode;
+            [matches!(mode, 0 | 2 | 4 | 6), matches!(mode, 1 | 2 | 5 | 6)]
+        }
+        _ => [false; 2],
+    }
+}
+
+/// `scn` or `SCN` of the pattern `found`, the stroke's where `stroking`: a tiling pattern's
+/// cell walked from the state the stream it is in began with, in the colour set where uncoloured
+/// (8.7.3.1).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for damaged content or objects, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed, and the visit's.
+fn pattern<V>(
+    run: &mut Run<'_, '_>,
+    visit: &mut V,
+    found: &Resolved,
+    stroking: bool,
+) -> Result<(), PdfError>
+where
+    V: Visit,
+{
+    let job = run.job;
+    let Some(begun) = run.state.parent.as_deref() else {
+        return Ok(());
+    };
+    if !matches!(*found.value(), Object::Stream(..)) {
+        return Ok(());
+    }
+    let matrix = data::matrix(job, found.value(), b"Matrix")?.then(&begun.matrix);
+    let resources = data::entry(job, found.value(), b"Resources")?;
+    if matches!(*resources.value(), Object::Null) {
+        // The renderer reads it with the resources where it fills (8.7.3.1).
+        visit.doubt();
+    }
+    let kind = data::entry(job, found.value(), b"PaintType")?;
+    let uncoloured = matches!(*kind.value(), Object::Integer(2));
+    // An uncoloured one's colour, where the walk sets colours.
+    let paint = if stroking {
+        &run.state.stroke
+    } else {
+        &run.state.fill
+    };
+    let color = match *paint {
+        Fill::Pattern(ref chosen) if uncoloured => chosen.color,
+        Fill::None | Fill::Pattern(_) | Fill::Solid(_) => None,
+    };
+    let cell = tiling::starting(begun, color, (matrix, Area::default()));
+    let caller = mem::replace(&mut run.state, cell);
+    // An uncoloured one's colours stay (8.7.3.3).
+    let locked = mem::replace(&mut run.locked_color, uncoloured);
+    let via = Via::Resource(Category::Pattern);
+    let result = nested(run, visit, (found, matrix, resources), via);
+    (run.state, run.locked_color) = (caller, locked);
+    result
+}
+
+/// `Tf` of `operands` where only Type 3 fonts are read: a font is set unless it is none
+/// (9.6.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged operand or object, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
+pub(super) fn procedural(run: &mut Run<'_, '_>, operands: &[Object]) -> Result<(), PdfError> {
+    let job = run.job;
+    let key = name_operand(job, operands, 0)?;
+    if let Some(found) = data::named(job, &run.scope, Category::Font, key)?
+        && type3(job, &found)?
+    {
+        return state::operator(run, &mut Vec::new(), b"Tf", operands);
+    }
+    run.state.text.font = None;
+    Ok(())
+}
+
+/// Walks the page `dictionary` of `run`: its content streams `items` as one, then its
+/// annotations' appearances (7.8.2, 12.5.5).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged `Annots`, or under strict for damaged content, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed, and the visit's.
+fn read<V>(
+    run: &mut Run<'_, '_>,
+    visit: &mut V,
+    dictionary: &Object,
+    items: &Rc<[Object]>,
+) -> Result<(), PdfError>
+where
+    V: Visit,
+{
+    let job = run.job;
+    // Each page's content begins in the same state.
+    let mut frame = Frame::new(run, false, 0);
+    let track = RefCell::new(Track::default());
+    let parts = Box::new(Joined::tracked(job, (items, 0), &track));
+    let listed = Listed {
+        first: None,
+        found: None,
+        items,
+        told: 0,
+        track: &track,
+    };
+    walk(run, visit, parts, (&mut frame, Some(listed)))?;
+    if track.into_inner().unopened {
+        visit.doubt();
+    }
+    let annotations = data::entry(job, dictionary, b"Annots")?;
+    for item in data::items(annotations.value()).unwrap_or_default() {
+        job.spend(job::NESTING_WORK)?;
+        run.state = State::new(Matrix::identity(), Area::default());
+        let done =
+            data::resolve(job, item).and_then(|annotation| appearances(run, visit, &annotation));
+        let message = "an annotation or its appearance is malformed";
+        let _done: Option<()> = tolerated(job, visit, done, "12.5.5", message)?;
+    }
+    Ok(())
 }
 
 /// What the page `id`, `page`, as [`opened`] reads it with [`NODE`], inherits, as the renderer
-/// reads it; none past the depth it reads, a deviation. What page tree nodes give is kept in
-/// `nodes`, each node read once (7.7.3.4).
+/// reads it.
+///
+/// None past the depth it reads, a deviation. What page tree nodes give is kept in `nodes`, each
+/// node read once (7.7.3.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged node, or under strict for a cycle, [`ErrorCode::LimitExceeded`] past a limit, as [`Nodes::descend`], or under strict past the depth limit, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
 fn resources(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -1220,130 +1564,54 @@ fn resources(
     Ok(Rc::new(Inheritance::none()))
 }
 
-/// `scn` or `SCN` of the pattern `found`, the stroke's where `stroking`: a tiling pattern's
-/// cell walked from the state the stream it is in began with, in the colour set where uncoloured
-/// (8.7.3.1).
-fn pattern<V>(
-    run: &mut Run<'_, '_>,
-    visit: &mut V,
-    found: &Resolved,
-    stroking: bool,
-) -> Result<(), PdfError>
+/// Paints with the fill, or the stroke where `stroking`: a shading pattern's `ExtGState` set
+/// from the state of the content that selected it, as the renderer sets it (8.7.4.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for damaged content or objects, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed, and the visit's.
+fn shaded<V>(run: &mut Run<'_, '_>, visit: &mut V, stroking: bool) -> Result<(), PdfError>
 where
     V: Visit,
 {
     let job = run.job;
-    let Some(begun) = run.state.parent.as_deref() else {
-        return Ok(());
-    };
-    if !matches!(*found.value(), Object::Stream(..)) {
-        return Ok(());
-    }
-    let matrix = data::matrix(job, found.value(), b"Matrix")?.then(&begun.matrix);
-    let resources = data::entry(job, found.value(), b"Resources")?;
-    if matches!(*resources.value(), Object::Null) {
-        // The renderer reads it with the resources where it fills (8.7.3.1).
-        visit.doubt();
-    }
-    let kind = data::entry(job, found.value(), b"PaintType")?;
-    let uncoloured = matches!(*kind.value(), Object::Integer(2));
-    // An uncoloured one's colour, where the walk sets colours.
     let paint = if stroking {
         &run.state.stroke
     } else {
         &run.state.fill
     };
-    let color = match *paint {
-        Fill::Pattern(ref chosen) if uncoloured => chosen.color,
-        Fill::None | Fill::Pattern(_) | Fill::Solid(_) => None,
+    let Fill::Pattern(ref chosen) = *paint else {
+        return Ok(());
     };
-    let cell = tiling::starting(begun, color, (matrix, Area::default()));
-    let caller = mem::replace(&mut run.state, cell);
-    // An uncoloured one's colours stay (8.7.3.3).
-    let locked = mem::replace(&mut run.locked_color, uncoloured);
-    let via = Via::Resource(Category::Pattern);
-    let result = nested(run, visit, (found, matrix, resources), via);
-    (run.state, run.locked_color) = (caller, locked);
+    let (Some(parent), pattern) = (chosen.parent.clone(), chosen.pattern.clone()) else {
+        return Ok(());
+    };
+    let found = data::followed(job, &pattern)?;
+    let kind = data::entry(job, found.value(), b"PatternType")?;
+    let parameters = data::entry(job, found.value(), b"ExtGState")?;
+    if !matches!(*kind.value(), Object::Integer(2)) || matches!(*parameters.value(), Object::Null) {
+        return Ok(());
+    }
+    let matrix = data::matrix(job, found.value(), b"Matrix")?.then(&parent.matrix);
+    let saved = Box::new(run.state.clone());
+    parent.hand_down(&mut run.state);
+    run.state.matrix = matrix;
+    let inner = run.active.split_off(parent.active.min(run.active.len()));
+    let depth = run.depth;
+    run.depth = depth.saturating_add(1);
+    let result = applied(run, visit, &parameters);
+    run.depth = depth;
+    run.active.extend(inner);
+    run.state = *saved;
     result
-}
-
-/// Paints with the fill and the stroke as `which` tells, a shading pattern's `ExtGState` set
-/// (8.7.4.2).
-fn painted<V>(run: &mut Run<'_, '_>, visit: &mut V, which: [bool; 2]) -> Result<(), PdfError>
-where
-    V: Visit,
-{
-    let job = run.job;
-    for (paints, stroking) in which.into_iter().zip([false, true]) {
-        if paints {
-            let done = shaded(run, visit, stroking);
-            let _done: Option<()> = tolerated(job, visit, done, "8.7", "a pattern cannot be used")?;
-        }
-    }
-    Ok(())
-}
-
-/// Whether the operator `name` paints with the fill and with the stroke of `state`, an inline
-/// image taken for a mask; a Type 3 font's glyphs paint as they are walked (8.5.3, 9.3.6).
-pub(super) fn painting(name: &[u8], state: &State) -> [bool; 2] {
-    let procedural = state
-        .text
-        .font
-        .as_ref()
-        .is_some_and(|font| font.procedures().is_some());
-    match name {
-        b"BI" | b"f" | b"F" | b"f*" => [true, false],
-        b"s" | b"S" => [false, true],
-        b"b" | b"B" | b"b*" | b"B*" => [true; 2],
-        b"'" | b"\"" | b"Tj" | b"TJ" if !procedural => {
-            let mode = state.text.mode;
-            [matches!(mode, 0 | 2 | 4 | 6), matches!(mode, 1 | 2 | 5 | 6)]
-        }
-        _ => [false; 2],
-    }
-}
-
-/// Walks the page `dictionary` of `run`: its content streams `items` as one, then its
-/// annotations' appearances (7.8.2, 12.5.5).
-fn read<V>(
-    run: &mut Run<'_, '_>,
-    visit: &mut V,
-    dictionary: &Object,
-    items: &Rc<[Object]>,
-) -> Result<(), PdfError>
-where
-    V: Visit,
-{
-    let job = run.job;
-    // Each page's content begins in the same state.
-    let mut frame = Frame::new(run, false, 0);
-    let track = RefCell::new(Track::default());
-    let parts = Box::new(Joined::tracked(job, (items, 0), &track));
-    let listed = Listed {
-        first: None,
-        found: None,
-        items,
-        told: 0,
-        track: &track,
-    };
-    walk(run, visit, parts, (&mut frame, Some(listed)))?;
-    if track.into_inner().unopened {
-        visit.doubt();
-    }
-    let annotations = data::entry(job, dictionary, b"Annots")?;
-    for item in data::items(annotations.value()).unwrap_or_default() {
-        job.spend(job::NESTING_WORK)?;
-        run.state = State::new(Matrix::identity(), Area::default());
-        let done =
-            data::resolve(job, item).and_then(|annotation| appearances(run, visit, &annotation));
-        let message = "an annotation or its appearance is malformed";
-        let _done: Option<()> = tolerated(job, visit, done, "12.5.5", message)?;
-    }
-    Ok(())
 }
 
 /// A text showing operator `name`: each glyph told, or of a Type 3 font walked where it is
 /// drawn (9.4.3, 9.6.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for damaged content or objects, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed, and the visit's.
 fn shown<V>(
     run: &mut Run<'_, '_>,
     visit: &mut V,
@@ -1407,46 +1675,12 @@ where
     Ok(())
 }
 
-/// Paints with the fill, or the stroke where `stroking`: a shading pattern's `ExtGState` set
-/// from the state of the content that selected it, as the renderer sets it (8.7.4.2).
-fn shaded<V>(run: &mut Run<'_, '_>, visit: &mut V, stroking: bool) -> Result<(), PdfError>
-where
-    V: Visit,
-{
-    let job = run.job;
-    let paint = if stroking {
-        &run.state.stroke
-    } else {
-        &run.state.fill
-    };
-    let Fill::Pattern(ref chosen) = *paint else {
-        return Ok(());
-    };
-    let (Some(parent), pattern) = (chosen.parent.clone(), chosen.pattern.clone()) else {
-        return Ok(());
-    };
-    let found = data::followed(job, &pattern)?;
-    let kind = data::entry(job, found.value(), b"PatternType")?;
-    let parameters = data::entry(job, found.value(), b"ExtGState")?;
-    if !matches!(*kind.value(), Object::Integer(2)) || matches!(*parameters.value(), Object::Null) {
-        return Ok(());
-    }
-    let matrix = data::matrix(job, found.value(), b"Matrix")?.then(&parent.matrix);
-    let saved = Box::new(run.state.clone());
-    parent.hand_down(&mut run.state);
-    run.state.matrix = matrix;
-    let inner = run.active.split_off(parent.active.min(run.active.len()));
-    let depth = run.depth;
-    run.depth = depth.saturating_add(1);
-    let result = applied(run, visit, &parameters);
-    run.depth = depth;
-    run.active.extend(inner);
-    run.state = *saved;
-    result
-}
-
 /// The soft mask `value`: its group walked under the current matrix, in colours of its own
 /// (11.6.5.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for damaged content or objects, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed, and the visit's.
 fn soft<V>(run: &mut Run<'_, '_>, visit: &mut V, value: &Object) -> Result<(), PdfError>
 where
     V: Visit,
@@ -1467,6 +1701,10 @@ where
 
 /// The `ExtGState` font `listed`, of the dictionary `source`, where only Type 3 fonts are read: set
 /// as `Tf` sets it there (8.4.5, 9.6.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged operand or object, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
 pub(super) fn stated(
     run: &mut Run<'_, '_>,
     source: Option<ObjectId>,
@@ -1485,19 +1723,11 @@ pub(super) fn stated(
     Ok(())
 }
 
-/// What counts the operands `operations` holds past [`interpret::OPERANDS_LENT`] while alive, as the
-/// renderer does: they stay while their operator runs, and content it nests runs inside.
-pub(super) fn lend(job: &Job<'_>, operations: &Operations<'_>) -> Result<Option<Rc<()>>, PdfError> {
-    let held = operations.held();
-    if held <= interpret::OPERANDS_LENT {
-        return Ok(None);
-    }
-    let token = Rc::new(());
-    job.lend(&token, u64::try_from(held).unwrap_or(u64::MAX))?;
-    Ok(Some(token))
-}
-
 /// Runs the operator `name` as far as the walk needs, `visit` told of it first.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for damaged content or objects, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed, and the visit's.
 fn step<V>(
     run: &mut Run<'_, '_>,
     visit: &mut V,
@@ -1560,25 +1790,37 @@ where
     painted(run, visit, painting(name, &run.state))
 }
 
-/// The operands of `name` the renderer takes of `operands`: all for `sc`, `SC`, `scn` and `SCN`,
-/// else as many as it has, the last; none where fewer or it is unknown (7.8.2, 8.6.8).
-pub(super) fn takes<'operands>(
-    name: &[u8],
-    operands: &'operands [Object],
-) -> Option<&'operands [Object]> {
-    let surplus = operands.len().checked_sub(interpret::arity(name)?)?;
-    let all = matches!(name, b"sc" | b"SC" | b"scn" | b"SCN");
-    operands.get(if all { 0 } else { surplus }..)
-}
-
-/// Whether `font` is a Type 3 font (9.6.4).
-fn type3(job: &Job<'_>, font: &Resolved) -> Result<bool, PdfError> {
-    let kind = data::entry(job, font.value(), b"Subtype")?;
-    Ok(data::name(kind.value()) == Some(b"Type3".as_slice()))
+/// Tells `visit` of the font the `ExtGState` entry `listed` set where given directly (8.4.5).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged operand or object, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
+fn told<V>(run: &Run<'_, '_>, visit: &mut V, listed: &Object) -> Result<(), PdfError>
+where
+    V: Visit,
+{
+    let job = run.job;
+    let Some(set) = run.state.text.font.as_ref() else {
+        return Ok(());
+    };
+    if visit.keys().font(Some(set)).is_some() {
+        return Ok(());
+    }
+    let found = data::resolve(job, listed)?;
+    if let Some(first) = data::items(found.value()).and_then(<[Object]>::first) {
+        visit
+            .keys()
+            .note(job, set, data::resolve(job, first)?.value())?;
+    }
+    Ok(())
 }
 
 /// The value of `result` as [`Job::tolerate`] gives it, references that do not end tolerated too;
 /// one tolerated is doubt.
+///
+/// # Errors
+///
+/// `result`'s error, but [`ErrorCode::Malformed`] only under strict and none for references that do not end; recording a warning fails as [`Job::spend`] does: [`ErrorCode::LimitExceeded`] once the work runs out, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
 fn tolerated<T, V>(
     job: &Job<'_>,
     visit: &mut V,
@@ -1599,83 +1841,52 @@ where
     Ok(kept)
 }
 
+/// Whether `font` is a Type 3 font (9.6.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
+fn type3(job: &Job<'_>, font: &Resolved) -> Result<bool, PdfError> {
+    let kind = data::entry(job, font.value(), b"Subtype")?;
+    Ok(data::name(kind.value()) == Some(b"Type3".as_slice()))
+}
+
 /// Walks the content `data` in `frame`, telling `visit` where the page's content streams
 /// `listed` it is lie (7.8.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for damaged content only under strict, else doubt, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed, and the visit's.
 fn walk<V>(
     run: &mut Run<'_, '_>,
     visit: &mut V,
     data: Box<dyn Pull + '_>,
-    (frame, mut listed): (&mut Frame, Option<Listed<'_>>),
+    (frame, listed): (&mut Frame, Option<Listed<'_>>),
 ) -> Result<(), PdfError>
 where
     V: Visit,
 {
-    let job = run.job;
-    // Boxed: content nests, and the stack is small on WebAssembly.
-    let ending: Box<dyn Pull + '_> = Box::new(Ending::new(job, data));
-    let mut operations = Box::new(Operations::new(ending));
-    let mut operands = Vec::new();
-    let mut ops = 0_usize;
-    loop {
-        let read = operations.next(job, &mut operands);
-        // The renderer passes over a malformed operation.
-        let malformed = read
-            .as_ref()
-            .is_err_and(|error| error.code() == ErrorCode::Malformed);
-        let next = tolerated(job, visit, read, "7.8.2", "an operand is malformed")?;
-        let begun = match next {
-            Some(Some(name)) => begins(&mut operations, name.bytes()),
-            Some(None) | None => operations.begun(),
-        };
-        if let Some(page) = listed.as_mut() {
-            // At the end every stream was read.
-            let reached = match next {
-                Some(None) => u64::MAX,
-                Some(Some(_)) | None => operations.input().position(),
-            };
-            let runs = matches!(next, Some(Some(_)));
-            page.tell(run, visit, &frame.saved, (begun, reached, ops, runs))?;
-        }
-        let name = match next {
-            Some(Some(name)) => name,
-            None if malformed => {
-                // Its streams are rewritten together or not at all, as a long operation's are.
-                if let Some(page) = listed.as_mut() {
-                    let after = operations.input().position();
-                    visit.spanned(Some(page.spanned((begun, after), (true, false))));
-                }
-                continue;
-            }
-            Some(None) | None => break,
-        };
-        job.spend(job::OPERATOR_WORK)?;
-        let lent = lend(job, &operations)?;
-        let stepped = step(
-            run,
-            visit,
-            (frame, &mut operations),
-            (name.bytes(), &operands),
-        );
-        drop(lent);
-        let message = "an operator or its objects are malformed";
-        let _done: Option<()> = tolerated(job, visit, stepped, "7.8.2", message)?;
-        if let Some(page) = listed.as_mut() {
-            // An inline image's data may reach streams after.
-            let after = operations.input().position();
-            page.tell(run, visit, &frame.saved, (begun, after, ops, true))?;
-            let long = name.bytes() != b"BI" && after.saturating_sub(begun) > LONGEST;
-            visit.spanned(Some(page.spanned((begun, after), (long, true))));
-        }
-        ops = ops.saturating_add(1);
-    }
-    if listed.is_some() {
-        visit.spanned(None);
+    let mut operations = content::read(run.job, data);
+    let mut walking = Walking {
+        begun: 0,
+        frame,
+        listed,
+        ops: 0,
+        visit,
+    };
+    content::drive(run, &mut operations, &mut walking)?;
+    if walking.listed.is_some() {
+        walking.visit.spanned(None);
     }
     Ok(())
 }
 
 /// Runs `task` in a job of `objects` and `overlay` that paints nothing, with a render's work, in
 /// the bounds `objects` reads under where it has them; `progress` may cancel.
+///
+/// # Errors
+///
+/// Only those of `task`.
 pub(super) fn within<T, F>(
     objects: Objects<'_>,
     overlay: &Arc<Overlay>,
@@ -1688,7 +1899,20 @@ where
     working((objects, work(objects)), overlay, progress, task)
 }
 
+/// A render's work for a stream of `objects`.
+pub(super) fn work(objects: Objects<'_>) -> u64 {
+    let decoded = objects.decoded_limit();
+    allowed(
+        objects,
+        work_limit(objects, 0).saturating_add(decoded.saturating_mul(2)),
+    )
+}
+
 /// [`within`], with `units` of work.
+///
+/// # Errors
+///
+/// Only those of `task`.
 pub(super) fn working<T, F>(
     (objects, units): (Objects<'_>, u64),
     overlay: &Arc<Overlay>,
@@ -1720,16 +1944,11 @@ where
     result
 }
 
-/// A render's work for a stream of `objects`.
-pub(super) fn work(objects: Objects<'_>) -> u64 {
-    let decoded = objects.decoded_limit();
-    allowed(
-        objects,
-        work_limit(objects, 0).saturating_add(decoded.saturating_mul(2)),
-    )
-}
-
 /// `Do` of the `XObject` resource `key` (8.8).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for damaged content or objects, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::Unsupported`] for a filter it lacks, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed, and the visit's.
 fn xobject<V>(run: &mut Run<'_, '_>, visit: &mut V, key: &[u8]) -> Result<(), PdfError>
 where
     V: Visit,

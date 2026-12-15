@@ -1,12 +1,24 @@
 //! The standard security handler: authenticating a password and decrypting strings and streams
 //! (ISO 32000-2:2020, 7.6.2 to 7.6.4).
 
+#[cfg(test)]
+mod tests;
+
 use core::fmt::{self, Debug, Formatter};
+
+use stringprep::tables::{
+    ascii_control_character, bidi_l, bidi_r_or_al, change_display_properties_or_deprecated,
+    commonly_mapped_to_nothing, inappropriate_for_canonical_representation,
+    inappropriate_for_plain_text, non_ascii_control_character, non_ascii_space_character,
+    non_character_code_point, private_use, surrogate_code, tagging_character,
+};
+use unicode_normalization::UnicodeNormalization as _;
 
 use crate::crypto::aes::Aes;
 use crate::crypto::md5::Md5;
 use crate::crypto::rc4::Rc4;
 use crate::crypto::sha2::{sha256, sha384, sha512};
+use crate::metadata::pdf_doc;
 use crate::objects::ObjectId;
 use crate::pull::Pull;
 use crate::security::{Cipher, Encryption, Permission};
@@ -28,51 +40,6 @@ const PAD: [u8; 32] = [
 
 /// Bytes of a revision 5 or 6 password used (ISO 32000-2:2020, 7.6.4.3.3).
 const PASSWORD_LIMIT: usize = 127;
-
-/// The characters of `PDFDocEncoding` codes 0x18 to 0x1F and 0x80 to 0xA0 other than Latin-1's
-/// (ISO 32000-2:2020, Annex D, Table D.2).
-pub(crate) const PDF_DOC: [(char, u8); 40] = [
-    ('\u{2D8}', 0x18),
-    ('\u{2C7}', 0x19),
-    ('\u{2C6}', 0x1A),
-    ('\u{2D9}', 0x1B),
-    ('\u{2DD}', 0x1C),
-    ('\u{2DB}', 0x1D),
-    ('\u{2DA}', 0x1E),
-    ('\u{2DC}', 0x1F),
-    ('\u{2022}', 0x80),
-    ('\u{2020}', 0x81),
-    ('\u{2021}', 0x82),
-    ('\u{2026}', 0x83),
-    ('\u{2014}', 0x84),
-    ('\u{2013}', 0x85),
-    ('\u{192}', 0x86),
-    ('\u{2044}', 0x87),
-    ('\u{2039}', 0x88),
-    ('\u{203A}', 0x89),
-    ('\u{2212}', 0x8A),
-    ('\u{2030}', 0x8B),
-    ('\u{201E}', 0x8C),
-    ('\u{201C}', 0x8D),
-    ('\u{201D}', 0x8E),
-    ('\u{2018}', 0x8F),
-    ('\u{2019}', 0x90),
-    ('\u{201A}', 0x91),
-    ('\u{2122}', 0x92),
-    ('\u{FB01}', 0x93),
-    ('\u{FB02}', 0x94),
-    ('\u{141}', 0x95),
-    ('\u{152}', 0x96),
-    ('\u{160}', 0x97),
-    ('\u{178}', 0x98),
-    ('\u{17D}', 0x99),
-    ('\u{131}', 0x9A),
-    ('\u{142}', 0x9B),
-    ('\u{153}', 0x9C),
-    ('\u{161}', 0x9D),
-    ('\u{17E}', 0x9E),
-    ('\u{20AC}', 0xA0),
-];
 
 /// The permissions, in declaration order.
 const PERMISSIONS: [Permission; 7] = [
@@ -104,69 +71,6 @@ struct AesData<'data> {
     start: usize,
 }
 
-/// The entries of an `Encrypt` dictionary that authenticate a password, and the file identifier.
-struct Entries {
-    /// The first element of the trailer's `ID`.
-    id: Vec<u8>,
-    /// Bytes of the file encryption key, revisions 2 to 4.
-    length: usize,
-    /// `EncryptMetadata`.
-    metadata: bool,
-    /// `O`.
-    owner: Vec<u8>,
-    /// `OE`.
-    owner_key: Vec<u8>,
-    /// `P` as 32 bits.
-    permissions: u32,
-    /// `R`.
-    revision: i64,
-    /// `U`.
-    user: Vec<u8>,
-    /// `UE`.
-    user_key: Vec<u8>,
-}
-
-/// A document's standard security handler, authenticated.
-pub(crate) struct Handler {
-    /// The `Encrypt` dictionary's id, when indirect; its strings are not encrypted.
-    dictionary: Option<ObjectId>,
-    /// The method of embedded file streams.
-    embedded: Method,
-    /// What is reported.
-    encryption: Encryption,
-    /// The `CF` dictionary.
-    filters: Option<At>,
-    /// The file encryption key.
-    key: Vec<u8>,
-    /// Whether metadata streams are encrypted.
-    metadata: bool,
-    /// The method of streams.
-    stream: Method,
-    /// The method of strings.
-    string: Method,
-}
-
-/// How a crypt filter decrypts (ISO 32000-2:2020, 7.6.6, Table 25).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Method {
-    /// AES-128 (`AESV2`).
-    Aes128,
-    /// AES-256 (`AESV3`).
-    Aes256,
-    /// None.
-    Identity,
-    /// RC4 (`V2`).
-    Rc4,
-}
-
-/// RC4 data decrypted.
-struct Rc4Data<'data> {
-    /// The ciphertext.
-    data: Box<dyn Pull + 'data>,
-    /// The keystream.
-    rc4: Rc4,
-}
-
 impl<'data> AesData<'data> {
     /// Decrypts `data` with `aes`.
     const fn new(aes: Aes, data: Box<dyn Pull + 'data>) -> Self {
@@ -182,6 +86,10 @@ impl<'data> AesData<'data> {
     }
 
     /// Readies the next plaintext; false at the end. Invalid padding is kept.
+    ///
+    /// # Errors
+    ///
+    /// As `data`'s [`Pull::pull`]: [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] out of work, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn refill(&mut self) -> Result<bool, PdfError> {
         while !self.ended {
             let before = self.cipher.len();
@@ -227,6 +135,51 @@ impl<'data> AesData<'data> {
         }
         Ok(false)
     }
+}
+
+impl Pull for AesData<'_> {
+    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
+        Ok(0)
+    }
+
+    fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
+        let mut written: usize = 0;
+        while let Some(rest) = buf.get_mut(written..).filter(|rest| !rest.is_empty()) {
+            if self.start >= self.plain.len() && !self.refill()? {
+                break;
+            }
+            let ready = self.plain.get(self.start..).unwrap_or_default();
+            let count = ready.len().min(rest.len());
+            for (slot, byte) in rest.iter_mut().zip(ready) {
+                *slot = *byte;
+            }
+            self.start = self.start.saturating_add(count);
+            written = written.saturating_add(count);
+        }
+        Ok(written)
+    }
+}
+
+/// The entries of an `Encrypt` dictionary that authenticate a password, and the file identifier.
+struct Entries {
+    /// The first element of the trailer's `ID`.
+    id: Vec<u8>,
+    /// Bytes of the file encryption key, revisions 2 to 4.
+    length: usize,
+    /// `EncryptMetadata`.
+    metadata: bool,
+    /// `O`.
+    owner: Vec<u8>,
+    /// `OE`.
+    owner_key: Vec<u8>,
+    /// `P` as 32 bits.
+    permissions: u32,
+    /// `R`.
+    revision: i64,
+    /// `U`.
+    user: Vec<u8>,
+    /// `UE`.
+    user_key: Vec<u8>,
 }
 
 impl Entries {
@@ -311,31 +264,21 @@ impl Entries {
         self.authenticates(&owner).then_some(owner)
     }
 
-    /// The file encryption key for `password`, owner or user, revisions 5 and 6, none for
-    /// another; a `U` shorter than 48 bytes, or an `OE` or `UE` shorter than 32 for the password
-    /// that matches, is [`ErrorCode::Malformed`] (ISO 32000-2:2020, 7.6.4.3.3, Algorithm 2.A).
+    /// The file encryption key for `password`, owner or user, revisions 5 and 6, trying each
+    /// of its [`candidates`]; none for another.
+    ///
+    /// # Errors
+    ///
+    /// `malformed`'s error ([`ErrorCode::Malformed`]) for a `U` shorter than 48 bytes, or an `OE` or `UE` shorter than 32 for the password that matches.
     fn modern_key(
         &self,
-        password: &[u8],
+        password: &str,
         malformed: impl Fn() -> PdfError,
     ) -> Result<Option<Vec<u8>>, PdfError> {
-        let truncated = password.get(..PASSWORD_LIMIT).unwrap_or(password);
-        let user = self.user.get(..48).ok_or_else(&malformed)?;
-        let unwrapped =
-            |key: &[u8], wrapped: &[u8]| unwrap_key(key, wrapped).map(Some).ok_or_else(&malformed);
-        if let Some((owner_hash, salts)) = self
-            .owner
-            .get(..48)
-            .and_then(|owner| owner.split_at_checked(32))
-            && let Some((validation, key_salt)) = salts.split_at_checked(8)
-            && self.hash(truncated, validation, user) == owner_hash
-        {
-            return unwrapped(&self.hash(truncated, key_salt, user), &self.owner_key);
-        }
-        let (user_hash, user_salts) = user.split_at(32);
-        let (validation, key_salt) = user_salts.split_at(8);
-        if self.hash(truncated, validation, &[]) == user_hash {
-            return unwrapped(&self.hash(truncated, key_salt, &[]), &self.user_key);
+        for candidate in candidates(password) {
+            if let Some(key) = self.prepared_key(&candidate, &malformed)? {
+                return Ok(Some(key));
+            }
         }
         Ok(None)
     }
@@ -363,17 +306,69 @@ impl Entries {
         }
         value
     }
+
+    /// The file encryption key for prepared password `truncated`, owner or user, revisions 5
+    /// and 6, none for another.
+    ///
+    /// A `U` shorter than 48 bytes, or an `OE` or `UE` shorter than 32 for the password that
+    /// matches, is [`ErrorCode::Malformed`] (ISO 32000-2:2020, 7.6.4.3.3, Algorithm 2.A).
+    ///
+    /// # Errors
+    ///
+    /// `malformed`'s error ([`ErrorCode::Malformed`]) for a `U` shorter than 48 bytes, or an `OE` or `UE` shorter than 32 for the password that matches.
+    fn prepared_key(
+        &self,
+        truncated: &[u8],
+        malformed: &impl Fn() -> PdfError,
+    ) -> Result<Option<Vec<u8>>, PdfError> {
+        let user = self.user.get(..48).ok_or_else(&malformed)?;
+        let unwrapped =
+            |key: &[u8], wrapped: &[u8]| unwrap_key(key, wrapped).map(Some).ok_or_else(&malformed);
+        if let Some((owner_hash, salts)) = self
+            .owner
+            .get(..48)
+            .and_then(|owner| owner.split_at_checked(32))
+            && let Some((validation, key_salt)) = salts.split_at_checked(8)
+            && self.hash(truncated, validation, user) == owner_hash
+        {
+            return unwrapped(&self.hash(truncated, key_salt, user), &self.owner_key);
+        }
+        let (user_hash, user_salts) = user.split_at(32);
+        let (validation, key_salt) = user_salts.split_at(8);
+        if self.hash(truncated, validation, &[]) == user_hash {
+            return unwrapped(&self.hash(truncated, key_salt, &[]), &self.user_key);
+        }
+        Ok(None)
+    }
 }
 
-impl Debug for Handler {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Handler").finish_non_exhaustive()
-    }
+/// A document's standard security handler, authenticated.
+pub(crate) struct Handler {
+    /// The `Encrypt` dictionary's id, when indirect; its strings are not encrypted.
+    dictionary: Option<ObjectId>,
+    /// The method of embedded file streams.
+    embedded: Method,
+    /// What is reported.
+    encryption: Encryption,
+    /// The `CF` dictionary.
+    filters: Option<At>,
+    /// The file encryption key.
+    key: Vec<u8>,
+    /// Whether metadata streams are encrypted.
+    metadata: bool,
+    /// The method of streams.
+    stream: Method,
+    /// The method of strings.
+    string: Method,
 }
 
 impl Handler {
     /// `data` of object `id` decrypted with `method` (ISO 32000-2:2020, 7.6.3.2 and 7.6.3.3,
     /// Algorithms 1 and 1.A).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a key the cipher does not take.
     fn decrypt<'data>(
         &self,
         id: ObjectId,
@@ -431,6 +426,10 @@ impl Handler {
     /// The bytes stream `id`'s `length` stored bytes from `start` decrypt to with `method`: as
     /// many but for AES, whose IV and padding they lose, read from its last block
     /// (ISO 32000-2:2020, 7.6.3.1).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a key AES does not take or a source that ends before the last two blocks, [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] out of work, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn plain_length(
         &self,
         objects: Objects<'_>,
@@ -471,8 +470,14 @@ impl Handler {
     }
 
     /// Stream `id`'s stored data, dictionary at `dictionary`, decrypted with crypt filter `crypt`,
-    /// else `EFF` for an embedded file, else `StmF`; cross-reference streams, and metadata ones
-    /// if `EncryptMetadata` is false, are not; and how (ISO 32000-2:2020, 7.5.8.2, 7.6.2, 7.6.6).
+    /// else `EFF` for an embedded file, else `StmF`, and how.
+    ///
+    /// Cross-reference streams, and metadata ones if `EncryptMetadata` is false, are not decrypted
+    /// (ISO 32000-2:2020, 7.5.8.2, 7.6.2, 7.6.6).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Unsupported`] for a crypt filter it cannot use or an object stream in an unknown filter, [`ErrorCode::Malformed`] for a damaged object, a key the cipher does not take or, when strict, a crypt filter missing from `CF`, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn stream<'data>(
         &self,
         objects: Objects<'_>,
@@ -495,6 +500,10 @@ impl Handler {
     }
 
     /// String `bytes` of object `id`, decrypted with `StrF` (ISO 32000-2:2020, 7.6.3.1).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a key the cipher does not take.
     pub(crate) fn string(
         &self,
         id: ObjectId,
@@ -514,27 +523,31 @@ impl Handler {
     }
 }
 
-impl Pull for AesData<'_> {
-    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
-        Ok(0)
+impl Debug for Handler {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Handler").finish_non_exhaustive()
     }
+}
 
-    fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
-        let mut written: usize = 0;
-        while let Some(rest) = buf.get_mut(written..).filter(|rest| !rest.is_empty()) {
-            if self.start >= self.plain.len() && !self.refill()? {
-                break;
-            }
-            let ready = self.plain.get(self.start..).unwrap_or_default();
-            let count = ready.len().min(rest.len());
-            for (slot, byte) in rest.iter_mut().zip(ready) {
-                *slot = *byte;
-            }
-            self.start = self.start.saturating_add(count);
-            written = written.saturating_add(count);
-        }
-        Ok(written)
-    }
+/// How a crypt filter decrypts (ISO 32000-2:2020, 7.6.6, Table 25).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Method {
+    /// AES-128 (`AESV2`).
+    Aes128,
+    /// AES-256 (`AESV3`).
+    Aes256,
+    /// None.
+    Identity,
+    /// RC4 (`V2`).
+    Rc4,
+}
+
+/// RC4 data decrypted.
+struct Rc4Data<'data> {
+    /// The ciphertext.
+    data: Box<dyn Pull + 'data>,
+    /// The keystream.
+    rc4: Rc4,
 }
 
 impl Pull for Rc4Data<'_> {
@@ -568,6 +581,61 @@ fn allows(bits: u32, revision: i64, permission: Permission) -> bool {
 fn apply(key: &[u8], data: &mut [u8]) {
     if let Some(mut rc4) = Rc4::new(key) {
         rc4.apply(data);
+    }
+}
+
+/// The file encryption key for `password` and the permissions granted, revisions 2 to 6, the
+/// `Perms` of the `Encrypt` dictionary in object `number` checked.
+///
+/// A wrong password is [`ErrorCode::InvalidPassword`], a `U` too short to authenticate any
+/// [`ErrorCode::Malformed`] (ISO 32000-2:2020, 7.6.4, Table 21).
+///
+/// # Errors
+///
+/// [`ErrorCode::InvalidPassword`] for a wrong password, [`ErrorCode::Malformed`] for a `U` too short, an `OE` or `UE` too short for the password that matches, or, when strict, a `Perms` that does not match `P`.
+fn authenticate(
+    objects: Objects<'_>,
+    entries: &Entries,
+    password: &str,
+    (perms, number): (&[u8], Option<u32>),
+) -> Result<(Vec<u8>, u32), PdfError> {
+    let malformed = || PdfError {
+        object_number: number,
+        ..objects.malformed()
+    };
+    let least = match entries.revision {
+        2 => 32,
+        3 | 4 => BLOCK,
+        _ => 48,
+    };
+    if entries.user.len() < least {
+        return Err(malformed());
+    }
+    let key = if entries.revision >= 5 {
+        entries.modern_key(password, malformed)?
+    } else {
+        pdf_doc(password).and_then(|bytes| entries.legacy_key(&bytes))
+    }
+    .ok_or_else(|| PdfError::new(ErrorCode::InvalidPassword, objects.operation()))?;
+    let permissions = if entries.revision == 6 {
+        permitted(objects, &key, perms, entries.permissions, number)?
+    } else {
+        entries.permissions
+    };
+    Ok((key, permissions))
+}
+
+/// The UTF-8 bytes to try for `password`, each cut to [`PASSWORD_LIMIT`].
+///
+/// Its `SASLprep` form as a query, then the password as typed where that differs or is
+/// prohibited, as writers that skip `SASLprep` hash it (ISO 32000-2:2020, 7.6.4.3.3, Algorithm 2.A
+/// steps a and b).
+fn candidates(password: &str) -> Vec<Vec<u8>> {
+    let cut = |bytes: &[u8]| bytes.get(..PASSWORD_LIMIT).unwrap_or(bytes).to_vec();
+    let typed = cut(password.as_bytes());
+    match query(password).map(|prepared| cut(prepared.as_bytes())) {
+        Some(prepared) if prepared != typed => vec![prepared, typed],
+        Some(_) | None => vec![typed],
     }
 }
 
@@ -605,6 +673,10 @@ fn encrypt_cbc(key_iv: &[u8], data: &mut [u8]) {
 
 /// The first element of the file identifier in the trailer at `trailer`; empty when missing
 /// (ISO 32000-2:2020, 14.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged trailer, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget.
 fn file_id(objects: Objects<'_>, trailer: At) -> Result<Vec<u8>, PdfError> {
     let Some(Value::Array(at)) = objects.get(trailer, b"ID")? else {
         return Ok(Vec::new());
@@ -636,9 +708,14 @@ fn low_first(value: u32) -> [u8; 4] {
     bytes
 }
 
-/// The method of the crypt filter named `name` in `filters`: `CFM` `None` or absent is
-/// Identity, one `filters` does not hold a deviation taken as Identity, one the library cannot use
-/// [`ErrorCode::Unsupported`] (ISO 32000-2:2020, 7.6.6, Table 25).
+/// The method of the crypt filter named `name` in `filters`.
+///
+/// `CFM` `None` or absent is Identity, one `filters` does not hold a deviation taken as Identity,
+/// one the library cannot use [`ErrorCode::Unsupported`] (ISO 32000-2:2020, 7.6.6, Table 25).
+///
+/// # Errors
+///
+/// [`ErrorCode::Unsupported`] for a `CFM` it cannot use or an object stream in an unknown filter, [`ErrorCode::Malformed`] for a damaged object, a crypt filter no dictionary or, when strict, one missing from `filters`, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 fn method(objects: Objects<'_>, filters: Option<At>, name: &[u8]) -> Result<Method, PdfError> {
     if name == b"Identity" {
         return Ok(Method::Identity);
@@ -666,9 +743,14 @@ fn method(objects: Objects<'_>, filters: Option<At>, name: &[u8]) -> Result<Meth
 }
 
 /// The standard security handler of the document whose trailer is at `trailer`, authenticated
-/// with `password`, user or owner; none when unencrypted. Another handler is
-/// [`ErrorCode::Unsupported`], a wrong password [`ErrorCode::InvalidPassword`]
+/// with `password`, user or owner; none when unencrypted.
+///
+/// Another handler is [`ErrorCode::Unsupported`], a wrong password [`ErrorCode::InvalidPassword`]
 /// (ISO 32000-2:2020, 7.6.2 to 7.6.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Unsupported`] for another handler, `V` or `R`, or an object stream in an unknown filter, [`ErrorCode::InvalidPassword`] for a wrong password, [`ErrorCode::Malformed`] for a damaged object or `Encrypt` dictionary, a `Length` out of range, a `U`, `OE` or `UE` too short, or, when strict, a crypt filter missing from `CF` or a `Perms` that does not match `P`, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget.
 pub(crate) fn open(
     objects: Objects<'_>,
     trailer: At,
@@ -775,45 +857,24 @@ pub(crate) fn open(
     }))
 }
 
-/// The file encryption key for `password` and the permissions granted, revisions 2 to 6, the
-/// `Perms` of the `Encrypt` dictionary in object `number` checked; a wrong password is
-/// [`ErrorCode::InvalidPassword`], a `U` too short to authenticate any
-/// [`ErrorCode::Malformed`] (ISO 32000-2:2020, 7.6.4, Table 21).
-fn authenticate(
-    objects: Objects<'_>,
-    entries: &Entries,
-    password: &str,
-    (perms, number): (&[u8], Option<u32>),
-) -> Result<(Vec<u8>, u32), PdfError> {
-    let malformed = || PdfError {
-        object_number: number,
-        ..objects.malformed()
-    };
-    let least = match entries.revision {
-        2 => 32,
-        3 | 4 => BLOCK,
-        _ => 48,
-    };
-    if entries.user.len() < least {
-        return Err(malformed());
+/// `password` padded or cut to 32 bytes (ISO 32000-2:2020, 7.6.4.3.2, Algorithm 2 step a).
+fn padded(password: &[u8]) -> [u8; 32] {
+    let mut out = [0; 32];
+    for (slot, byte) in out.iter_mut().zip(password.iter().chain(&PAD)) {
+        *slot = *byte;
     }
-    let key = if entries.revision >= 5 {
-        entries.modern_key(password.as_bytes(), malformed)?
-    } else {
-        pdf_doc(password).and_then(|bytes| entries.legacy_key(&bytes))
-    }
-    .ok_or_else(|| PdfError::new(ErrorCode::InvalidPassword, objects.operation()))?;
-    let permissions = if entries.revision == 6 {
-        permitted(objects, &key, perms, entries.permissions, number)?
-    } else {
-        entries.permissions
-    };
-    Ok((key, permissions))
+    out
 }
 
 /// The permissions `Perms` holds, decrypted with `key`, where its bytes 9 to 11 are `adb`, else
-/// `declared`; either differing from `declared`, `P`, is a deviation in object `number` (ISO 32000-2:2020, 7.6.4.3.3,
-/// Algorithm 2.A step f).
+/// `declared`.
+///
+/// Either differing from `declared`, `P`, is a deviation in object `number` (ISO 32000-2:2020,
+/// 7.6.4.3.3, Algorithm 2.A step f).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] when strict for a `Perms` that does not match `P`.
 fn permitted(
     objects: Objects<'_>,
     key: &[u8],
@@ -841,29 +902,38 @@ fn permitted(
     Ok(found.unwrap_or(declared))
 }
 
-/// `password` padded or cut to 32 bytes (ISO 32000-2:2020, 7.6.4.3.2, Algorithm 2 step a).
-fn padded(password: &[u8]) -> [u8; 32] {
-    let mut out = [0; 32];
-    for (slot, byte) in out.iter_mut().zip(password.iter().chain(&PAD)) {
-        *slot = *byte;
-    }
-    out
-}
-
-/// `password` in `PDFDocEncoding`; none if a character has no code (ISO 32000-2:2020, Annex D).
-pub(crate) fn pdf_doc(password: &str) -> Option<Vec<u8>> {
-    password
+/// `password` prepared by `SASLprep` as a query, its unassigned code points kept (RFC 4013, 2;
+/// RFC 3454, 6 and 7); none where the output is prohibited or its bidirectional text is.
+fn query(password: &str) -> Option<String> {
+    let prepared: String = password
         .chars()
-        .map(|character| match u32::from(character) {
-            code @ (0x09 | 0x0A | 0x0D | 0x20..=0x7E | 0xA1..=0xAC | 0xAE..=0xFF) => {
-                u8::try_from(code).ok()
+        .map(|character| {
+            if non_ascii_space_character(character) {
+                ' '
+            } else {
+                character
             }
-            _ => PDF_DOC
-                .iter()
-                .find(|&&(found, _)| found == character)
-                .map(|&(_, byte)| byte),
         })
-        .collect()
+        .filter(|&character| !commonly_mapped_to_nothing(character))
+        .nfkc()
+        .collect();
+    let prohibited = |character: char| {
+        non_ascii_space_character(character)
+            || ascii_control_character(character)
+            || non_ascii_control_character(character)
+            || private_use(character)
+            || non_character_code_point(character)
+            || surrogate_code(character)
+            || inappropriate_for_plain_text(character)
+            || inappropriate_for_canonical_representation(character)
+            || change_display_properties_or_deprecated(character)
+            || tagging_character(character)
+    };
+    let right_to_left = prepared.contains(bidi_r_or_al)
+        && (prepared.contains(bidi_l)
+            || !prepared.starts_with(bidi_r_or_al)
+            || !prepared.ends_with(bidi_r_or_al));
+    (!prepared.contains(prohibited) && !right_to_left).then_some(prepared)
 }
 
 /// The file encryption key `wrapped` (`OE` or `UE`) holds, decrypted with `key` by AES-256-CBC

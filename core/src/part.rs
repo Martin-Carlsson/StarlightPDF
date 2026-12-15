@@ -11,9 +11,13 @@ use crate::object_stream::Sequences;
 use crate::objects::ObjectId;
 use crate::overlay::{Dictionary, Object, Overlay, Reading, View, stored_generation};
 use crate::page::display::nearest;
+use crate::page::tree;
 use crate::store::{Objects, Store};
 use crate::syntax::{At, Token, Value};
 use crate::{ErrorCode, PdfError};
+
+/// Kids read from the source at a time.
+const BATCH: usize = 64;
 
 /// The catalog entries a part keeps as they are (ISO 32000-2:2020, 7.7.2, 8.11.4, 14.3.2,
 /// 14.11.5, 12.6.4.8).
@@ -31,20 +35,17 @@ const CARRIED: [&[u8]; 11] = [
     b"ViewerPreferences",
 ];
 
-/// Kids read from the source at a time.
-const BATCH: usize = 64;
-
 /// Kids of a new page tree node.
 const FANOUT: u32 = 64;
 
 /// The attributes a page inherits (ISO 32000-2:2020, 7.7.3.4).
 const INHERITED: [&[u8]; 4] = [b"CropBox", b"MediaBox", b"Resources", b"Rotate"];
 
-/// The operation errors name.
-const OPERATION: &str = "Document::split";
-
 /// The mark of a page tree node in [`Pages`].
 const NODE: u32 = 1 << 31;
+
+/// The operation errors name.
+const OPERATION: &str = "Document::split";
 
 /// A name tree kid's `Limits`, as read (ISO 32000-2:2020, 7.9.6).
 #[derive(Clone, Debug)]
@@ -66,17 +67,6 @@ struct Cursor {
     stack: Vec<Level>,
 }
 
-/// The kids of a page tree node left to read, a batch at a time.
-#[derive(Debug)]
-struct Level {
-    /// Where the next batch starts in the source, until the array ends.
-    at: Option<At>,
-    /// Kids read and not taken.
-    batch: VecDeque<ObjectId>,
-    /// The most kids a node can have: the document's objects.
-    room: usize,
-}
-
 /// A document's pages in page tree order, its kids read a batch at a time (ISO 32000-2:2020,
 /// 7.7.3.2).
 pub(crate) struct Leaves {
@@ -87,172 +77,12 @@ pub(crate) struct Leaves {
     stack: Vec<(ObjectId, Level)>,
 }
 
-/// Named destinations, sorted by key (ISO 32000-2:2020, 7.9.6, 12.3.2.4).
-#[derive(Debug)]
-struct Named {
-    /// Keys and values.
-    entries: Vec<(Vec<u8>, Object)>,
-}
-
-/// Where a document's pages are in its page tree: 4 bytes per object.
-pub(crate) struct Pages {
-    /// Whether a page has annotations or actions.
-    annotated: bool,
-    /// The document's catalog.
-    catalog: Object,
-    /// The number of pages.
-    count: u32,
-    /// The catalog's `Dests`, once read.
-    dests: Mutex<Option<Arc<Named>>>,
-    /// Per object number: a page's index plus 1, [`NODE`] with the index of the first page
-    /// under it for a page tree node, else 0.
-    index: Vec<u32>,
-    /// The page tree node looked up last and the attributes it and its ancestors give.
-    inherited: Mutex<Option<(u32, Dictionary)>>,
-    /// The root page tree node.
-    top: ObjectId,
-    /// Where the last walk stopped, which a walk from there or later goes on from, so parts
-    /// taken in order read each node once.
-    walked: Mutex<Option<Cursor>>,
-}
-
-/// Pages `first..end` of a document under new page tree nodes numbered from `base`.
-#[derive(Debug)]
-pub(crate) struct Part {
-    /// The first new node's number.
-    base: u32,
-    /// The new node built last and its number.
-    built: Mutex<Option<(u32, Object)>>,
-    /// The document's catalog.
-    catalog: Object,
-    /// One past the part's last page.
-    end: u32,
-    /// The part's first page.
-    first: u32,
-    /// New nodes per level, the pages' parents first, the root last.
-    levels: Vec<u32>,
-    /// The part's pages, when [`Part::prepare`] has listed them.
-    listed: Option<Vec<ObjectId>>,
-    /// The document's pages.
-    pages: Arc<Pages>,
-    /// The destinations the strings its open action and its pages' links and actions name name,
-    /// null when none, once [`Part::prepare`] has read them.
-    resolved: Option<Named>,
-    /// The document's changes, as when split.
-    source: Reading,
-    /// The document's shared state.
-    store: Arc<Store>,
-    /// One more than the highest object number the source holds.
-    stored: u32,
-}
-
-impl Debug for Pages {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Pages")
-            .field("annotated", &self.annotated)
-            .field("count", &self.count)
-            .finish_non_exhaustive()
-    }
-}
-
-impl Level {
-    /// Reads the next batch when none is left; all the kids in an object stream, whose data a
-    /// later batch would decode again from its start.
-    fn fill(&mut self, objects: Objects<'_>) -> Result<(), PdfError> {
-        let Some(at) = self.at.filter(|_| self.batch.is_empty()) else {
-            return Ok(());
-        };
-        let mut reader = objects.reader(at)?;
-        self.at = None;
-        let size = if at.packed().is_some() {
-            usize::MAX
-        } else {
-            BATCH
-        };
-        while self.batch.len() < size {
-            match reader.item()? {
-                Token::Reference(_) if self.batch.len() >= self.room => {
-                    return Err(objects.malformed());
-                }
-                Token::Reference(id) => {
-                    self.batch
-                        .try_reserve(1)
-                        .map_err(|_error| PdfError::new(ErrorCode::BudgetExceeded, OPERATION))?;
-                    self.batch.push_back(id);
-                }
-                Token::ArrayEnd => return Ok(()),
-                Token::ArrayStart
-                | Token::DictionaryEnd
-                | Token::DictionaryStart
-                | Token::Integer(_)
-                | Token::Keyword(_)
-                | Token::Name(_)
-                | Token::Real(_)
-                | Token::String(_) => return Err(objects.malformed()),
-            }
-        }
-        self.at = Some(At::new(reader.position(), at.packed()));
-        Ok(())
-    }
-
-    /// The kids of page tree node `id` of the document of `objects` and `overlay`; read from the
-    /// source a batch at a time unless the overlay holds the node (ISO 32000-2:2020, 7.7.3.2).
-    fn new(objects: Objects<'_>, overlay: &Overlay, id: ObjectId) -> Result<Self, PdfError> {
-        let malformed = || objects.malformed();
-        let room = usize::try_from(overlay.next().max(objects.size())).unwrap_or(usize::MAX);
-        if let Some((generation, node)) = overlay.get(objects, id.number)? {
-            let kids = if generation == id.generation {
-                overlay.entry(objects, &node, b"Kids")?
-            } else {
-                Object::Null
-            };
-            let Object::Array(items) = kids else {
-                return Err(malformed());
-            };
-            let batch = items
-                .iter()
-                .map(|item| target(item).ok_or_else(malformed))
-                .collect::<Result<_, _>>()?;
-            return Ok(Self {
-                at: None,
-                batch,
-                room,
-            });
-        }
-        let node = objects.dictionary(Some(Value::Reference(id)))?;
-        let array = match objects.get(node, b"Kids")? {
-            Some(Value::Reference(kids)) => objects.resolve(kids)?.array(),
-            found => found.as_ref().and_then(Value::array),
-        }
-        .ok_or_else(malformed)?;
-        let mut reader = objects.reader(array)?;
-        if reader.token()? != Token::ArrayStart {
-            return Err(malformed());
-        }
-        let mut level = Self {
-            at: Some(At::new(reader.position(), array.packed())),
-            batch: VecDeque::new(),
-            room,
-        };
-        level.fill(objects)?;
-        Ok(level)
-    }
-
-    /// The next kid, taken.
-    fn next(&mut self, objects: Objects<'_>) -> Result<Option<ObjectId>, PdfError> {
-        self.fill(objects)?;
-        Ok(self.batch.pop_front())
-    }
-
-    /// The next kid, not taken.
-    fn peek(&mut self, objects: Objects<'_>) -> Result<Option<ObjectId>, PdfError> {
-        self.fill(objects)?;
-        Ok(self.batch.front().copied())
-    }
-}
-
 impl Leaves {
     /// The pages of the document of `objects` and `overlay`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a catalog without a `Pages` reference or a root whose `Kids` are not an array of references, [`ErrorCode::BudgetExceeded`] when memory runs out; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn new(objects: Objects<'_>, overlay: &Overlay) -> Result<Self, PdfError> {
         let held = |root: ObjectId| -> Result<Option<Object>, PdfError> {
             Ok(overlay
@@ -300,6 +130,10 @@ impl Leaves {
 
     /// The next page; more nodes and pages than the document has objects, or a node within
     /// itself, is malformed.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for more nodes and pages than objects, a node within itself, a kid no dictionary or `Kids` not an array of references, [`ErrorCode::LimitExceeded`] deeper than the depth limit, [`ErrorCode::BudgetExceeded`] when memory runs out; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn next(
         &mut self,
         objects: Objects<'_>,
@@ -330,6 +164,136 @@ impl Leaves {
     }
 }
 
+/// The kids of a page tree node left to read, a batch at a time.
+#[derive(Debug)]
+struct Level {
+    /// Where the next batch starts in the source, until the array ends.
+    at: Option<At>,
+    /// Kids read and not taken.
+    batch: VecDeque<ObjectId>,
+    /// The most kids a node can have: the document's objects.
+    room: usize,
+}
+
+impl Level {
+    /// Reads the next batch when none is left; all the kids in an object stream, whose data a
+    /// later batch would decode again from its start.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a kid no reference or more kids than objects, [`ErrorCode::BudgetExceeded`] when memory runs out; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
+    fn fill(&mut self, objects: Objects<'_>) -> Result<(), PdfError> {
+        let Some(at) = self.at.filter(|_| self.batch.is_empty()) else {
+            return Ok(());
+        };
+        let mut reader = objects.reader(at)?;
+        self.at = None;
+        let size = if at.packed().is_some() {
+            usize::MAX
+        } else {
+            BATCH
+        };
+        while self.batch.len() < size {
+            match reader.item()? {
+                Token::Reference(_) if self.batch.len() >= self.room => {
+                    return Err(objects.malformed());
+                }
+                Token::Reference(id) => {
+                    self.batch
+                        .try_reserve(1)
+                        .map_err(|_error| PdfError::new(ErrorCode::BudgetExceeded, OPERATION))?;
+                    self.batch.push_back(id);
+                }
+                Token::ArrayEnd => return Ok(()),
+                Token::ArrayStart
+                | Token::DictionaryEnd
+                | Token::DictionaryStart
+                | Token::Integer(_)
+                | Token::Keyword(_)
+                | Token::Name(_)
+                | Token::Real(_)
+                | Token::String(_) => return Err(objects.malformed()),
+            }
+        }
+        self.at = Some(At::new(reader.position(), at.packed()));
+        Ok(())
+    }
+
+    /// The kids of page tree node `id` of the document of `objects` and `overlay`; read from the
+    /// source a batch at a time unless the overlay holds the node (ISO 32000-2:2020, 7.7.3.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for `Kids` not an array of references; otherwise as [`Level::fill`].
+    fn new(objects: Objects<'_>, overlay: &Overlay, id: ObjectId) -> Result<Self, PdfError> {
+        let malformed = || objects.malformed();
+        let room = usize::try_from(overlay.next().max(objects.size())).unwrap_or(usize::MAX);
+        if let Some((generation, node)) = overlay.get(objects, id.number)? {
+            let kids = if generation == id.generation {
+                overlay.entry(objects, &node, b"Kids")?
+            } else {
+                Object::Null
+            };
+            let Object::Array(items) = kids else {
+                return Err(malformed());
+            };
+            let batch = items
+                .iter()
+                .map(|item| target(item).ok_or_else(malformed))
+                .collect::<Result<_, _>>()?;
+            return Ok(Self {
+                at: None,
+                batch,
+                room,
+            });
+        }
+        let node = objects.dictionary(Some(Value::Reference(id)))?;
+        let array = match objects.get(node, b"Kids")? {
+            Some(Value::Reference(kids)) => objects.resolve(kids)?.array(),
+            found => found.as_ref().and_then(Value::array),
+        }
+        .ok_or_else(malformed)?;
+        let mut reader = objects.reader(array)?;
+        if reader.token()? != Token::ArrayStart {
+            return Err(malformed());
+        }
+        let mut level = Self {
+            at: Some(At::new(reader.position(), array.packed())),
+            batch: VecDeque::new(),
+            room,
+        };
+        level.fill(objects)?;
+        Ok(level)
+    }
+
+    /// The next kid, taken.
+    ///
+    /// # Errors
+    ///
+    /// As [`Level::fill`].
+    fn next(&mut self, objects: Objects<'_>) -> Result<Option<ObjectId>, PdfError> {
+        self.fill(objects)?;
+        Ok(self.batch.pop_front())
+    }
+
+    /// The next kid, not taken.
+    ///
+    /// # Errors
+    ///
+    /// As [`Level::fill`].
+    fn peek(&mut self, objects: Objects<'_>) -> Result<Option<ObjectId>, PdfError> {
+        self.fill(objects)?;
+        Ok(self.batch.front().copied())
+    }
+}
+
+/// Named destinations, sorted by key (ISO 32000-2:2020, 7.9.6, 12.3.2.4).
+#[derive(Debug)]
+struct Named {
+    /// Keys and values.
+    entries: Vec<(Vec<u8>, Object)>,
+}
+
 impl Named {
     /// The value of `key`, the first when held twice.
     fn find(&self, key: &[u8]) -> Option<Object> {
@@ -349,6 +313,28 @@ impl Named {
     }
 }
 
+/// Where a document's pages are in its page tree: 4 bytes per object.
+pub(crate) struct Pages {
+    /// Whether a page has annotations or actions.
+    annotated: bool,
+    /// The document's catalog.
+    catalog: Object,
+    /// The number of pages.
+    count: u32,
+    /// The catalog's `Dests`, once read.
+    dests: Mutex<Option<Arc<Named>>>,
+    /// Per object number: a page's index plus 1, [`NODE`] with the index of the first page
+    /// under it for a page tree node, else 0.
+    index: Vec<u32>,
+    /// The page tree node looked up last and the attributes it and its ancestors give.
+    inherited: Mutex<Option<(u32, Dictionary)>>,
+    /// The root page tree node.
+    top: ObjectId,
+    /// Where the last walk stopped, which a walk from there or later goes on from, so parts
+    /// taken in order read each node once.
+    walked: Mutex<Option<Cursor>>,
+}
+
 impl Pages {
     /// The number of pages.
     pub(crate) const fn count(&self) -> u32 {
@@ -362,7 +348,13 @@ impl Pages {
     }
 
     /// The pages of the document of `objects` and `overlay`, in page tree order; a node or page
-    /// reached twice is malformed (ISO 32000-2:2020, 7.7.3).
+    /// reached twice is malformed. A `Count` other than the pages under its node's `Kids` records a
+    /// deviation, and the overlay keeps the pages and whether one was wrong, as a page count does
+    /// (ISO 32000-2:2020, 7.7.3.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a catalog without a `Pages` reference, a node or page reached twice, a kid no dictionary, `Kids` not an array of references, or a `Count` wrong in strict mode, [`ErrorCode::LimitExceeded`] for more objects than the object limit, a tree deeper than the depth limit, too many pages or no memory for the index, [`ErrorCode::BudgetExceeded`] when memory for kids runs out; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::StaleHandle`] for a part of a document since changed.
     pub(crate) fn read(objects: Objects<'_>, overlay: &Overlay) -> Result<Self, PdfError> {
         let malformed = || objects.malformed();
         let limit = || PdfError::new(ErrorCode::LimitExceeded, OPERATION);
@@ -377,10 +369,22 @@ impl Pages {
         index.resize(size, 0);
         *slot(&mut index, top.number).ok_or_else(malformed)? = NODE;
         let (mut annotated, mut count) = (false, 0_u32);
-        let mut stack = vec![Level::new(objects, overlay, top)?];
+        let key = (overlay.changes(), objects.rebuilt());
+        let mut right = true;
+        // Each open node, its `Count` where a whole number and the pages before it.
+        let open = |id: ObjectId, before: u32| -> Result<_, PdfError> {
+            let declared = tree::taken(objects, overlay, id)?.map(|(_, pages)| pages);
+            Ok((Level::new(objects, overlay, id)?, id, declared, before))
+        };
+        let mut stack = vec![open(top, 0)?];
         let depth = usize::try_from(objects.depth_limit()).unwrap_or(usize::MAX);
-        while let Some(level) = stack.last_mut() {
+        while let Some(&mut (ref mut level, holder, declared, before)) = stack.last_mut() {
             let Some(id) = level.next(objects)? else {
+                if declared != Some(u64::from(count.saturating_sub(before))) {
+                    right = false;
+                    overlay.keep_wrong(key, holder.number);
+                    objects.deviation("7.7.3.2", tree::WRONG, Some(holder.number), None)?;
+                }
                 drop(stack.pop());
                 continue;
             };
@@ -393,7 +397,7 @@ impl Pages {
                 if stack.len() >= depth {
                     return Err(limit());
                 }
-                stack.push(Level::new(objects, overlay, id)?);
+                stack.push(open(id, count)?);
             } else {
                 count = count
                     .checked_add(1)
@@ -402,6 +406,10 @@ impl Pages {
                 *mark = count;
                 annotated |= annotations;
             }
+        }
+        overlay.keep_count(key, u64::from(count));
+        if right {
+            overlay.keep_right(key);
         }
         Ok(Self {
             annotated,
@@ -436,6 +444,10 @@ impl Pages {
     /// Gives `visit` the pages from `from` to before `until`, in order, reading only the page
     /// tree nodes that hold them, through `overlay`, from where `cursor` stopped when it stopped
     /// at or before `from`, and leaves `cursor` where it stops (ISO 32000-2:2020, 7.7.3.2).
+    ///
+    /// # Errors
+    ///
+    /// What `visit` fails with; [`ErrorCode::Malformed`] for a kid [`Pages::read`] did not find, [`ErrorCode::LimitExceeded`] deeper than the depth limit; otherwise as [`Level::new`].
     fn walk(
         &self,
         (objects, overlay): (Objects<'_>, &Overlay),
@@ -483,10 +495,53 @@ impl Pages {
     }
 }
 
+impl Debug for Pages {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Pages")
+            .field("annotated", &self.annotated)
+            .field("count", &self.count)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Pages `first..end` of a document under new page tree nodes numbered from `base`.
+#[derive(Debug)]
+pub(crate) struct Part {
+    /// The first new node's number.
+    base: u32,
+    /// The new node built last and its number.
+    built: Mutex<Option<(u32, Object)>>,
+    /// The document's catalog.
+    catalog: Object,
+    /// One past the part's last page.
+    end: u32,
+    /// The part's first page.
+    first: u32,
+    /// New nodes per level, the pages' parents first, the root last.
+    levels: Vec<u32>,
+    /// The part's pages, when [`Part::prepare`] has listed them.
+    listed: Option<Vec<ObjectId>>,
+    /// The document's pages.
+    pages: Arc<Pages>,
+    /// The destinations the strings its open action and its pages' links and actions name name,
+    /// null when none, once [`Part::prepare`] has read them.
+    resolved: Option<Named>,
+    /// The document's changes, as when split.
+    source: Reading,
+    /// The document's shared state.
+    store: Arc<Store>,
+    /// One more than the highest object number the source holds.
+    stored: u32,
+}
+
 impl Part {
     /// Adds to `keys` the strings by which the `GoTo` actions among `actions` and the actions
     /// after them name destinations, each action object once by `seen` (ISO 32000-2:2020,
     /// 12.3.2.4, 12.6.2, 12.6.4.2).
+    ///
+    /// # Errors
+    ///
+    /// Reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::StaleHandle`] for a part of a document since changed.
     fn actions(
         &self,
         objects: Objects<'_>,
@@ -505,6 +560,10 @@ impl Part {
 
     /// `destination`, explicit, and whether its page is outside the part; `None` when it names
     /// no page of the document (ISO 32000-2:2020, 12.3.2).
+    ///
+    /// # Errors
+    ///
+    /// Reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn aim(
         &self,
         objects: Objects<'_>,
@@ -531,6 +590,10 @@ impl Part {
 
     /// The attributes `parent`, a page's parent, and its ancestors give the page, as written, each
     /// from the nearest that has it (ISO 32000-2:2020, 7.7.3.4).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a `Parent` neither null nor a dictionary or, in strict mode, an ancestor met again, [`ErrorCode::LimitExceeded`] in strict mode for ancestors deeper than the depth limit; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn ancestors(&self, objects: Objects<'_>, parent: &Object) -> Result<Dictionary, PdfError> {
         let last = || {
             self.pages
@@ -561,6 +624,10 @@ impl Part {
     /// Whether a `GoTo` action of `holder`, an annotation or a page, in its `A` or `AA` or after
     /// them, leads to a page outside the part, each action object once by `seen`
     /// (ISO 32000-2:2020, 12.6.2, 12.6.3, 12.6.4.2).
+    ///
+    /// # Errors
+    ///
+    /// Reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::StaleHandle`] for a part of a document since changed.
     fn astray(
         &self,
         objects: Objects<'_>,
@@ -575,6 +642,10 @@ impl Part {
 
     /// Whether `object` is a `GoTo` action to a page outside the part (ISO 32000-2:2020,
     /// 12.6.4.2).
+    ///
+    /// # Errors
+    ///
+    /// Reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn astray_goto(&self, objects: Objects<'_>, object: &Object) -> Result<bool, PdfError> {
         if object.get(b"D").is_none() {
             return Ok(false);
@@ -588,6 +659,10 @@ impl Part {
     /// The new catalog: the page tree, the carried entries, the page labels from the part's
     /// first page and an open action into the part, one leading elsewhere left out; `MarkInfo`
     /// goes with the structure tree (ISO 32000-2:2020, 7.7.2, 12.3.2, 12.4.2, 14.7.1).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a page label tree with a kid direct or reached twice or a key no integer, [`ErrorCode::LimitExceeded`] for one deeper than the depth limit; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::StaleHandle`] for a part of a document since changed.
     pub(crate) fn catalog(&self) -> Result<Dictionary, PdfError> {
         let objects = self.store.objects(OPERATION);
         let mut entries = vec![
@@ -625,6 +700,10 @@ impl Part {
     /// `object` without references to pages and page tree nodes outside the part; a `GoTo` action
     /// to a page outside it is its next action, or null without one (ISO 32000-2:2020, 12.6.2,
     /// 12.6.4.2).
+    ///
+    /// # Errors
+    ///
+    /// Reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn clean(&self, objects: Objects<'_>, object: Object) -> Result<Object, PdfError> {
         Ok(match object {
             Object::Reference(id) if self.outside(id.number) => Object::Null,
@@ -656,6 +735,10 @@ impl Part {
     }
 
     /// The catalog's `Dests`, kept once read (ISO 32000-2:2020, 12.3.2.4).
+    ///
+    /// # Errors
+    ///
+    /// Reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn dests(&self, objects: Objects<'_>) -> Result<Arc<Named>, PdfError> {
         let kept = || {
             self.pages
@@ -685,6 +768,10 @@ impl Part {
     }
 
     /// `entries`, links rewritten, values cleaned.
+    ///
+    /// # Errors
+    ///
+    /// Reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn entries(&self, objects: Objects<'_>, entries: Dictionary) -> Result<Dictionary, PdfError> {
         let rewritten = if entries
             .iter()
@@ -703,6 +790,10 @@ impl Part {
     /// Gives `visit` the destination of each `GoTo` action among `actions` and the actions after
     /// them, in order, each action object once by `seen`, until it returns true; whether it did
     /// (ISO 32000-2:2020, 12.6.2, 12.6.4.2).
+    ///
+    /// # Errors
+    ///
+    /// What `visit` fails with; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::StaleHandle`] for a part of a document since changed.
     fn gotos(
         &self,
         objects: Objects<'_>,
@@ -743,6 +834,10 @@ impl Part {
 
     /// The kid of `kids` whose `Limits` hold `key`, searched by them, and its last key; the
     /// `Limits` read kept in `limits` (ISO 32000-2:2020, 7.9.6).
+    ///
+    /// # Errors
+    ///
+    /// Reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::StaleHandle`] for a part of a document since changed.
     fn kid(
         &self,
         objects: Objects<'_>,
@@ -805,6 +900,10 @@ impl Part {
     /// The part's page label ranges, keys and dictionaries of a number tree's `Nums`: the range
     /// of its first page from 0, its `St` moved on, then those starting in the part
     /// (ISO 32000-2:2020, 7.9.7, 12.4.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a kid direct or reached twice or a key no integer, [`ErrorCode::LimitExceeded`] for a tree deeper than the depth limit; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::StaleHandle`] for a part of a document since changed.
     fn labels(&self, objects: Objects<'_>) -> Result<Vec<Object>, PdfError> {
         let source = &*self.source;
         let malformed = || objects.malformed();
@@ -874,6 +973,10 @@ impl Part {
     /// `entries` with a destination named or to a page of the part made explicit, a link to one
     /// outside it without `Dest` and `A`, a widget without its field (ISO 32000-2:2020, 12.3.2,
     /// 12.5.6.5, 12.6.4.2, 12.7.4.1).
+    ///
+    /// # Errors
+    ///
+    /// Reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn link(&self, objects: Objects<'_>, entries: Dictionary) -> Result<Dictionary, PdfError> {
         let mut object = Object::Dictionary(entries);
         if let Some(destination) = goto(objects, &self.source, &object)?
@@ -915,6 +1018,10 @@ impl Part {
 
     /// Whether `object`, an annotation, links to a page outside the part by its `Dest` or a
     /// `GoTo` action (ISO 32000-2:2020, 12.5.6.5, 12.6.4.2).
+    ///
+    /// # Errors
+    ///
+    /// Reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn lost(&self, objects: Objects<'_>, object: &Object) -> Result<bool, PdfError> {
         if let Some(destination) = object.get(b"Dest")
             && let Some((_, true)) = self.aim(objects, destination)?
@@ -931,6 +1038,10 @@ impl Part {
     /// The destination `name` names, by the catalog's `Dests` for a name and, for a string
     /// [`Part::prepare`] gathered, its `Dests` name tree; null when none (ISO 32000-2:2020,
     /// 7.9.6, 12.3.2.4).
+    ///
+    /// # Errors
+    ///
+    /// Reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn named(&self, objects: Objects<'_>, name: Object) -> Result<Object, PdfError> {
         let found = match name {
             Object::Name(key) => self.dests(objects)?.find(&key),
@@ -950,6 +1061,10 @@ impl Part {
     /// Adds to `keys` the strings by which `holder`, an annotation or a page, names
     /// destinations: its `Dest` and the `GoTo` actions of its `A` and `AA`, as [`Part::actions`]
     /// does (ISO 32000-2:2020, 12.3.2.4, 12.6.2, 12.6.3).
+    ///
+    /// # Errors
+    ///
+    /// Reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::StaleHandle`] for a part of a document since changed.
     fn names(
         &self,
         objects: Objects<'_>,
@@ -969,6 +1084,10 @@ impl Part {
 
     /// A part of `pages`, those from `first` to before `end`, of the document of `source` and
     /// `store`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] when its new nodes and catalog would take object numbers past the last.
     pub(crate) fn new(
         (source, store): (&Reading, &Arc<Store>),
         pages: &Arc<Pages>,
@@ -1015,6 +1134,10 @@ impl Part {
 
     /// The new node `index` of `level`, 1 the pages' parents: a page tree node over its share of
     /// the part's pages (ISO 32000-2:2020, 7.7.3.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LimitExceeded`] for a level whose pages overflow a count; otherwise as [`Pages::walk`].
     fn node(&self, objects: Objects<'_>, level: usize, index: u32) -> Result<Object, PdfError> {
         let limit = || PdfError::new(ErrorCode::LimitExceeded, OPERATION);
         let pages = self.end.saturating_sub(self.first);
@@ -1092,6 +1215,10 @@ impl Part {
     /// The open action `action` when it leads to a page of the part: a destination made
     /// explicit or a `GoTo` action to one, without a next action (ISO 32000-2:2020, 12.3.2,
     /// 12.6.2, 12.6.4.2).
+    ///
+    /// # Errors
+    ///
+    /// Reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::StaleHandle`] for a part of a document since changed.
     fn open(&self, objects: Objects<'_>, action: Object) -> Result<Option<Object>, PdfError> {
         let Object::Dictionary(_) = action else {
             return Ok(match self.aim(objects, action)? {
@@ -1118,6 +1245,10 @@ impl Part {
 
     /// `object`, page `at` of the part: its new parent, the attributes it inherited its own, its
     /// article beads left out (ISO 32000-2:2020, 7.7.3.3, 7.7.3.4, 12.4.3).
+    ///
+    /// # Errors
+    ///
+    /// As [`Part::ancestors`].
     fn page(&self, objects: Objects<'_>, object: Object, at: u32) -> Result<Object, PdfError> {
         let all = match object {
             Object::Dictionary(entries) => entries,
@@ -1173,6 +1304,10 @@ impl Part {
     /// in one pass over the name tree; then, unless `allow_loss`, fails with
     /// [`ErrorCode::LossRefused`] when a link or a `GoTo` action of a page or an annotation leads
     /// to a page outside the part (ISO 32000-2:2020, 7.9.6, 12.3.2.4, 12.5.6.5, 12.6.3, 12.6.4.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::LossRefused`] as above, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Malformed`] for a damaged page tree or a `Dests` name tree node reached twice, [`ErrorCode::LimitExceeded`] for either deeper than the depth limit; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::StaleHandle`] for a part of a document since changed.
     pub(crate) fn prepare(&mut self, allow_loss: bool) -> Result<(), PdfError> {
         let objects = self.store.objects(OPERATION);
         let (mut keys, mut seen) = (Vec::new(), BTreeSet::new());
@@ -1237,6 +1372,10 @@ impl Part {
     }
 
     /// Whether `value` is other than null, followed through references (ISO 32000-2:2020, 7.3.9).
+    ///
+    /// # Errors
+    ///
+    /// Reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn present(&self, objects: Objects<'_>, value: &Object) -> Result<bool, PdfError> {
         Ok(match *value {
             Object::Null => false,
@@ -1256,6 +1395,10 @@ impl Part {
     }
 
     /// Object `number` of the document and its generation.
+    ///
+    /// # Errors
+    ///
+    /// Reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     fn raw<'view>(
         &self,
         objects: Objects<'view>,
@@ -1281,6 +1424,10 @@ impl Part {
     /// read in one pass: each node once, only those whose `Limits` hold a key, a kid's `Limits`
     /// read at most twice per key; a node reached twice is malformed (ISO 32000-2:2020, 7.9.6,
     /// 12.3.2.4).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a node reached twice, [`ErrorCode::LimitExceeded`] for a tree deeper than the depth limit; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::StaleHandle`] for a part of a document since changed.
     fn resolve(&self, objects: Objects<'_>, keys: Vec<Vec<u8>>) -> Result<Named, PdfError> {
         if keys.is_empty() {
             return Ok(Named::new(Vec::new()));
@@ -1428,8 +1575,49 @@ impl View for Part {
     }
 }
 
+/// The destination of `action` of the document of `objects` and `overlay` when it is a `GoTo`
+/// action without a next action (ISO 32000-2:2020, 7.3.10, 12.6.2, 12.6.4.2).
+///
+/// # Errors
+///
+/// Reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::StaleHandle`] for a part of a document since changed.
+fn alone(
+    objects: Objects<'_>,
+    overlay: &Overlay,
+    action: &Object,
+) -> Result<Option<Object>, PdfError> {
+    let next = overlay.entry(objects, action, b"Next")?;
+    Ok(goto(objects, overlay, action)?.filter(|_| matches!(next, Object::Null)))
+}
+
+/// Gives `visit` each annotation of `page` of the document of `objects` and `source`
+/// (ISO 32000-2:2020, 12.5.2).
+///
+/// # Errors
+///
+/// What `visit` fails with; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::StaleHandle`] for a part of a document since changed.
+fn annotations(
+    objects: Objects<'_>,
+    source: &Overlay,
+    page: &Object,
+    visit: &mut dyn FnMut(Object) -> Result<(), PdfError>,
+) -> Result<(), PdfError> {
+    if let Object::Array(items) = source.entry(objects, page, b"Annots")? {
+        // Packed annotations are read on, each from the one before.
+        let mut sequence = Sequences::default();
+        for item in items {
+            visit(source.direct_in(objects, item, &mut sequence)?)?;
+        }
+    }
+    Ok(())
+}
+
 /// The destination of `object` of the document of `objects` and `overlay` when it is a `GoTo`
 /// action (ISO 32000-2:2020, 7.3.10, 12.6.4.2).
+///
+/// # Errors
+///
+/// Reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
 fn goto(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -1450,33 +1638,27 @@ fn goto(
     })
 }
 
-/// The destination of `action` of the document of `objects` and `overlay` when it is a `GoTo`
-/// action without a next action (ISO 32000-2:2020, 7.3.10, 12.6.2, 12.6.4.2).
-fn alone(
-    objects: Objects<'_>,
-    overlay: &Overlay,
-    action: &Object,
-) -> Result<Option<Object>, PdfError> {
-    let next = overlay.entry(objects, action, b"Next")?;
-    Ok(goto(objects, overlay, action)?.filter(|_| matches!(next, Object::Null)))
-}
-
-/// Gives `visit` each annotation of `page` of the document of `objects` and `source`
-/// (ISO 32000-2:2020, 12.5.2).
-fn annotations(
-    objects: Objects<'_>,
-    source: &Overlay,
-    page: &Object,
-    visit: &mut dyn FnMut(Object) -> Result<(), PdfError>,
-) -> Result<(), PdfError> {
-    if let Object::Array(items) = source.entry(objects, page, b"Annots")? {
-        // Packed annotations are read on, each from the one before.
-        let mut sequence = Sequences::default();
-        for item in items {
-            visit(source.direct_in(objects, item, &mut sequence)?)?;
+/// Whether `id` of the document of `objects` and `overlay` is a page tree node, else a page, and
+/// whether a page has annotations or actions, read without its kids (ISO 32000-2:2020, 7.7.3).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for `id` no dictionary of its generation; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
+fn kind(objects: Objects<'_>, overlay: &Overlay, id: ObjectId) -> Result<(bool, bool), PdfError> {
+    if let Some((generation, object)) = overlay.get(objects, id.number)? {
+        if generation != id.generation || !matches!(object, Object::Dictionary(_)) {
+            return Err(objects.malformed());
         }
+        return Ok((
+            object.get(b"Kids").is_some(),
+            object.get(b"Annots").is_some() || object.get(b"AA").is_some(),
+        ));
     }
-    Ok(())
+    let dictionary = objects.dictionary(Some(Value::Reference(id)))?;
+    Ok((
+        objects.get(dictionary, b"Kids")?.is_some(),
+        objects.get(dictionary, b"Annots")?.is_some() || objects.get(dictionary, b"AA")?.is_some(),
+    ))
 }
 
 /// A reference to object `number`, generation 0.
@@ -1488,11 +1670,17 @@ const fn reference(number: u32) -> Object {
 }
 
 /// Fails with [`ErrorCode::LossRefused`] when a part of the document of `objects` and `overlay`
-/// would lose its encryption, when `encrypted`, or an entry of its catalog: form fields or an XFA
-/// form, a structure tree, bookmarks, name trees but destinations, threads, associated files,
-/// document actions, an open action other than a destination or a `GoTo` action without a next
-/// one, or any other entry a part neither keeps nor rewrites (ISO 32000-2:2020, 7.6, 7.7.2,
-/// 7.7.4, 12.3.3, 12.4.3, 12.6.2, 12.6.3, 12.7, 14.7, 14.13).
+/// would lose its encryption, when `encrypted`, or an entry of its catalog.
+///
+/// Those entries: form fields or an XFA form, a structure tree, bookmarks, name trees but
+/// destinations, threads, associated files, document actions, an open action other than a
+/// destination or a `GoTo` action without a next one, or any other entry a part neither keeps nor
+/// rewrites (ISO 32000-2:2020, 7.6, 7.7.2, 7.7.4, 12.3.3, 12.4.3, 12.6.2, 12.6.3, 12.7, 14.7,
+/// 14.13).
+///
+/// # Errors
+///
+/// [`ErrorCode::LossRefused`] as above, [`ErrorCode::Malformed`] for a catalog no dictionary; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::StaleHandle`] for a part of a document since changed.
 pub(crate) fn refuse(
     objects: Objects<'_>,
     overlay: &Overlay,
@@ -1559,6 +1747,11 @@ pub(crate) fn refuse(
     Ok(())
 }
 
+/// The entry of `index` for object `number`.
+fn slot(index: &mut [u32], number: u32) -> Option<&mut u32> {
+    index.get_mut(usize::try_from(number).ok()?)
+}
+
 /// The object `value` refers to, when a reference.
 const fn target(value: &Object) -> Option<ObjectId> {
     if let &Object::Reference(id) = value {
@@ -1568,32 +1761,12 @@ const fn target(value: &Object) -> Option<ObjectId> {
     }
 }
 
-/// The entry of `index` for object `number`.
-fn slot(index: &mut [u32], number: u32) -> Option<&mut u32> {
-    index.get_mut(usize::try_from(number).ok()?)
-}
-
-/// Whether `id` of the document of `objects` and `overlay` is a page tree node, else a page, and
-/// whether a page has annotations or actions, read without its kids (ISO 32000-2:2020, 7.7.3).
-fn kind(objects: Objects<'_>, overlay: &Overlay, id: ObjectId) -> Result<(bool, bool), PdfError> {
-    if let Some((generation, object)) = overlay.get(objects, id.number)? {
-        if generation != id.generation || !matches!(object, Object::Dictionary(_)) {
-            return Err(objects.malformed());
-        }
-        return Ok((
-            object.get(b"Kids").is_some(),
-            object.get(b"Annots").is_some() || object.get(b"AA").is_some(),
-        ));
-    }
-    let dictionary = objects.dictionary(Some(Value::Reference(id)))?;
-    Ok((
-        objects.get(dictionary, b"Kids")?.is_some(),
-        objects.get(dictionary, b"Annots")?.is_some() || objects.get(dictionary, b"AA")?.is_some(),
-    ))
-}
-
 /// The actions `holder`, an annotation or a page, of the document of `objects` and `overlay` runs:
 /// its `A` and the values of its `AA` (ISO 32000-2:2020, 12.6.2, 12.6.3).
+///
+/// # Errors
+///
+/// Reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::StaleHandle`] for a part of a document since changed.
 fn triggered(
     objects: Objects<'_>,
     overlay: &Overlay,

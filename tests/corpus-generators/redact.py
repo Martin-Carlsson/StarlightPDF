@@ -1,8 +1,10 @@
 """Corpus files of tests/corpus/redact."""
 
 import struct
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
+from fractions import Fraction
 
+import security
 from pdf import BINARY, document, flate, stream
 
 ID = "<000102030405060708090a0b0c0d0e0f>"
@@ -221,6 +223,278 @@ def pair(resources: str, first: bytes, second: bytes) -> list[str | bytes]:
         content(first),
         content(second),
     ]
+
+
+# Meshes of 32-bit coordinates over a Decode of [0 X] by [0 Y] and 16-bit DeviceRGB, on
+# a grid of 4 by 4 cells, 40 wide, from 20 to 180 (ISO 32000-2:2020, 8.7.4.5.5 to
+# 8.7.4.5.8). The vertex at about 100, 100 holds SECRET in its coordinates, HUESEC in
+# its colour.
+MESH_X, MESH_Y = "307.431588", "369.258508"
+MESH_TOP = 2**32 - 1
+MESH_SECRET = (0x53454352, 0x45540000)
+MESH_HUE = (0x4855, 0x4553, 0x4543)
+MESH_STEPS = (20, 60, 100, 140, 180)
+# The rows of cells mesh_free writes as strips; those above, as fans.
+MESH_STRIPS = 2
+Vertex = tuple[tuple[int, int], tuple[int, int, int]]
+
+
+def mesh_start(kind: int, rest: str = "/BitsPerFlag 8") -> str:
+    """Return a mesh's dictionary to /Length."""
+    return (
+        f"<< /ShadingType {kind} /ColorSpace /DeviceRGB /BitsPerCoordinate 32 "
+        f"/BitsPerComponent 16 {rest} /Decode [0 {MESH_X} 0 {MESH_Y} 0 1 0 1 0 1] "
+    )
+
+
+def mesh_place(x: Fraction, y: Fraction) -> tuple[int, int]:
+    """Return the coordinates of the point `x`, `y`."""
+    return (
+        round(x * MESH_TOP / Fraction(MESH_X)),
+        round(y * MESH_TOP / Fraction(MESH_Y)),
+    )
+
+
+def mesh_vertex(i: int, j: int) -> Vertex:
+    """Return the grid's vertex `i` across, `j` up."""
+    if (i, j) == (2, 2):
+        return MESH_SECRET, MESH_HUE
+    place = mesh_place(Fraction(MESH_STEPS[i]), Fraction(MESH_STEPS[j]))
+    return place, (4000 + 12000 * i, 4000 + 12000 * j, 30000)
+
+
+def mesh_free() -> bytes:
+    """Return the data of a type 4 mesh of the grid's triangles.
+
+    The lower two rows of cells are strips, each triangle after the first of flag 1; the
+    upper two fans of two triangles a cell, the second of flag 2.
+    """
+    triangles: list[tuple[Vertex, Vertex, Vertex]] = []
+    for j in range(4):
+        low = [mesh_vertex(i, j) for i in range(5)]
+        high = [mesh_vertex(i, j + 1) for i in range(5)]
+        if j < MESH_STRIPS:
+            strip = [vertex for pair in zip(low, high, strict=True) for vertex in pair]
+            triangles.extend(
+                (strip[k], strip[k + 1], strip[k + 2]) for k in range(len(strip) - 2)
+            )
+        else:
+            for i in range(4):
+                triangles.append((low[i], low[i + 1], high[i + 1]))
+                triangles.append((low[i], high[i + 1], high[i]))
+    out = bytearray()
+    last: tuple[Vertex, Vertex, Vertex] | None = None
+    for triangle in triangles:
+        one, two, three = triangle
+        items = [(0, vertex) for vertex in triangle]
+        if last is not None:
+            first, second, third = last
+            if (one, two) == (second, third):
+                items = [(1, three)]
+            elif (one, two) == (first, third):
+                items = [(2, three)]
+        for flag, (place, colour) in items:
+            out += struct.pack(">BII3H", flag, *place, *colour)
+        last = triangle
+    return bytes(out)
+
+
+def mesh_lattice() -> bytes:
+    """Return the data of a type 5 mesh of the grid, 5 vertices a row."""
+    return b"".join(
+        struct.pack(">II3H", *place, *colour)
+        for j in range(5)
+        for place, colour in (mesh_vertex(i, j) for i in range(5))
+    )
+
+
+def mesh_patches(*, tensor: bool) -> bytes:
+    """Return the data of a type 6, or where `tensor` 7, mesh of a patch a cell.
+
+    In each row of cells the second patch shares its first's edge 3, 1, 2 or 1 by the
+    row, the rest edge 2 of the one before (8.7.4.5.7).
+    """
+    # Grid places of points 0, 3, 6 and 9 of a row's first patch, edge `first` at right.
+    starts = {
+        1: [(0, 1), (1, 1), (1, 0), (0, 0)],
+        2: [(0, 0), (0, 1), (1, 1), (1, 0)],
+        3: [(1, 1), (0, 1), (0, 0), (1, 0)],
+    }
+    out = bytearray()
+    for j in range(4):
+        first = (3, 1, 2, 1)[j]
+        grid = starts[first]
+        for i in range(4):
+            flag = 0 if i == 0 else first if i == 1 else 2
+            if flag:
+                one, two = grid[flag], grid[(flag + 1) % 4]
+                grid = [one, two, (i + 1, two[1]), (i + 1, one[1])]
+            corners = [(a, j + b) for a, b in grid]
+            points = mesh_net(corners)
+            for at, (a, b) in zip((0, 3, 6, 9), corners, strict=True):
+                points[at] = mesh_vertex(a, b)[0]
+            explicit = points[4 if flag else 0 : 12] + (points[12:] if tensor else [])
+            out += struct.pack(">B", flag)
+            for place in explicit:
+                out += struct.pack(">II", *place)
+            for a, b in corners[2 if flag else 0 :]:
+                out += struct.pack(">3H", *mesh_vertex(a, b)[1])
+    return bytes(out)
+
+
+def mesh_pages(
+    kind: int, data: bytes, rest: str = "/BitsPerFlag 8"
+) -> list[str | bytes]:
+    """Return a file of two pages of a mesh each.
+
+    The first paints it by sh, the second as a shading pattern filling the page.
+    """
+    return [
+        CATALOG,
+        PAIR,
+        page("/Resources << /Shading << /Sh 7 0 R >> >> /Contents 5 0 R"),
+        page("/Resources << /Pattern << /P 9 0 R >> >> /Contents 6 0 R"),
+        content(b"/Sh sh"),
+        content(b"/Pattern cs /P scn 0 0 200 200 re f"),
+        stream(mesh_start(kind, rest), data),
+        stream(mesh_start(kind, rest), data),
+        "<< /Type /Pattern /PatternType 2 /Shading 8 0 R >>",
+    ]
+
+
+def mesh_net(corners: Sequence[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Return a straight-edged patch's 16 points in the stream's order.
+
+    `corners` are the grid places of points 0, 3, 6 and 9; the rest lie at thirds, the
+    inner ones as the corners mix (8.7.4.5.7, 8.7.4.5.8).
+    """
+    c0, c3, c6, c9 = (
+        (Fraction(MESH_STEPS[a]), Fraction(MESH_STEPS[b])) for a, b in corners
+    )
+    # The place along u and v of each point, in the stream's order.
+    net = [
+        (0, 0), (0, 1), (0, 2), (0, 3), (1, 3), (2, 3), (3, 3), (3, 2),
+        (3, 1), (3, 0), (2, 0), (1, 0), (1, 1), (1, 2), (2, 2), (2, 1),
+    ]  # fmt: skip
+    points = []
+    for u, v in net:
+        a, b = Fraction(u, 3), Fraction(v, 3)
+        x, y = (
+            (1 - a) * (1 - b) * p0 + (1 - a) * b * p3 + a * b * p6 + a * (1 - b) * p9
+            for p0, p3, p6, p9 in zip(c0, c3, c6, c9, strict=True)
+        )
+        points.append(mesh_place(x, y))
+    return points
+
+
+def mesh_hue(word: bytes) -> tuple[int, int, int]:
+    """Return the colour whose 16-bit components spell the 6 bytes `word`."""
+    first, second, third = (int.from_bytes(word[at : at + 2]) for at in (0, 2, 4))
+    return first, second, third
+
+
+def mesh_triangle(corners: Sequence[tuple[int, int]], word: bytes) -> bytes:
+    """Return a type 4 triangle of flag 0 at the places `corners`, coloured `word`."""
+    return b"".join(
+        struct.pack(">BII3H", 0, *mesh_place(Fraction(x), Fraction(y)), *mesh_hue(word))
+        for x, y in corners
+    )
+
+
+def mesh_predicted(data: bytes) -> bytes:
+    """Return `data`, rows of a type 4 item, PNG Up predicted but rows holding HUESEC.
+
+    Those stay of predictor None, so HUESEC and SECRET show once inflated (7.4.4.4).
+    """
+    width = 15
+    out = bytearray()
+    above = bytes(width)
+    for start in range(0, len(data), width):
+        row = data[start : start + width]
+        if struct.pack(">3H", *MESH_HUE) in row:
+            out += b"\0" + row
+        else:
+            out += b"\2" + bytes((a - b) % 256 for a, b in zip(row, above, strict=True))
+        above = row
+    return bytes(out)
+
+
+def mesh_curved() -> bytes:
+    """Return a type 6 mesh of a curved patch, BULGED, and a straight one, PLAINP.
+
+    BULGED's 12 points lie left of 80, yet its surface's middle is at 90, 100, under a
+    mark at 80, 80, 40, 40: its implied inner points reach there (8.7.4.5.7).
+    """
+    # Points 0 to 11 in the stream's order: corners 0, 3, 6, 9; the rest pull right.
+    # The mark's left edge.
+    mark_left = 80
+    edge = [
+        (20, 60), (70, 87), (70, 113), (20, 140), (70, 140), (70, 140),
+        (40, 140), (70, 113), (70, 87), (40, 60), (70, 60), (70, 60),
+    ]  # fmt: skip
+
+    def mid(a: int, b: int, c: int, d: int) -> Fraction:
+        """Return the middle of the cubic of `a` to `d`."""
+        return Fraction(a + 3 * b + 3 * c + d, 8)
+
+    # S(1/2, 1/2): the sides' middles less the corners' mix (8.7.4.5.7).
+    sides = [(0, 1, 2, 3), (3, 4, 5, 6), (9, 8, 7, 6), (0, 11, 10, 9)]
+    centre = [
+        sum(mid(*(edge[i][axis] for i in side)) for side in sides) / 2
+        - Fraction(sum(edge[i][axis] for i in (0, 3, 6, 9)), 4)
+        for axis in (0, 1)
+    ]
+    if max(x for x, _ in edge) >= mark_left or centre != [90, 100]:
+        raise ValueError(centre)
+    out = bytearray(b"\0")
+    for x, y in edge:
+        out += struct.pack(">II", *mesh_place(Fraction(x), Fraction(y)))
+    out += struct.pack(">3H", *mesh_hue(b"BULGED")) * 4
+    out += b"\0"
+    for place in mesh_net([(3, 0), (3, 1), (4, 1), (4, 0)])[:12]:
+        out += struct.pack(">II", *place)
+    out += struct.pack(">3H", *mesh_hue(b"PLAINP")) * 4
+    return bytes(out)
+
+
+def mesh_far() -> bytes:
+    """Return a type 4 mesh of one thin triangle, FARAWY, for a CTM of 10000.
+
+    It runs from 90, 0 up past 2 to the 31, crossing 91, 100, under a mark at 80, 80,
+    40, 40; with its far corners clamped to the fixed-point range it would run to 190,
+    100 instead, missing the mark.
+    """
+    top = 2**32 - 1
+    corners = [
+        (Fraction(9, 1000), Fraction(0)),
+        (Fraction(220_000), Fraction(22_000_000)),
+        (Fraction(220_000), Fraction(23_000_000)),
+    ]
+    return b"".join(
+        struct.pack(
+            ">BII3H",
+            0,
+            round(x * top / 300_000),
+            round(y * top / 30_000_000),
+            *mesh_hue(b"FARAWY"),
+        )
+        for x, y in corners
+    )
+
+
+def mesh_encrypted() -> bytes:
+    """Return mesh-free.pdf's first page RC4-encrypted, user password user (7.6.2)."""
+    bodies: list[str | bytes] = [
+        CATALOG,
+        TREE,
+        page("/Resources << /Shading << /Sh 5 0 R >> >> /Contents 4 0 R"),
+    ]
+    for number, (start, data) in enumerate(
+        [("<< ", b"/Sh sh"), (mesh_start(4), mesh_free())], 4
+    ):
+        key = security.md5(security.file_key() + number.to_bytes(3, "little") + b"\0\0")
+        bodies.append(stream(start, security.rc4(key, data)))
+    return security.encrypted(3, "", bodies)
 
 
 # 20 by 20 redaction marks, 14 wide, on a 320 by 320 page.
@@ -1031,6 +1305,201 @@ FILES: dict[str, list[str | bytes]] = {
         + f" 1000 [{refs([7] * 800)}]] >>",
         content(b"1000 0 d0 0 0 800 500 re f"),
     ],
+    # A tiling cell and a Type 3 glyph that paint a mesh.
+    "redact/mesh-cell.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /Pattern << /P 5 0 R >> >> /Contents 4 0 R"),
+        content(b"/Pattern cs /P scn 0 0 200 200 re f"),
+        stream(
+            (
+                "<< /Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 "
+                "/BBox [0 0 200 200] /XStep 200 /YStep 200 /Resources << /Shading << "
+                "/M 6 0 R >> >> "
+            ),
+            b"/M sh",
+        ),
+        stream(mesh_start(4), mesh_free()),
+    ],
+    "redact/mesh-coons.pdf": mesh_pages(6, mesh_patches(tensor=False)),
+    "redact/mesh-curved.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /Shading << /Sh 5 0 R >> >> /Contents 4 0 R"),
+        content(b"/Sh sh"),
+        stream(mesh_start(6), mesh_curved()),
+    ],
+    "redact/mesh-far.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /Shading << /Sh 5 0 R >> >> /Contents 4 0 R"),
+        content(b"q 10000 0 0 10000 0 0 cm /Sh sh Q"),
+        stream(
+            mesh_start(4).replace(
+                f"/Decode [0 {MESH_X} 0 {MESH_Y}", "/Decode [0 300000 0 30000000"
+            ),
+            mesh_far(),
+        ),
+    ],
+    # Page 1 selects a pattern, which a form of another space fills; on page 2 a
+    # form paints by sh; on page 3 a form selects a pattern. Each mesh holds a
+    # triangle a mark meets in one space only: OUTONE in the form's, UNDTWO and
+    # UNDTRI in its own.
+    "redact/mesh-forms.pdf": [
+        CATALOG,
+        f"<< /Type /Pages /Kids [{refs([3, 4, 12])}] /Count 3 >>",
+        page(
+            "/Resources << /Pattern << /P 9 0 R >> /XObject << /F 10 0 R >> >> "
+            "/Contents 5 0 R"
+        ),
+        page("/Resources << /XObject << /G 11 0 R >> >> /Contents 6 0 R"),
+        content(b"/Pattern cs /P scn /F Do"),
+        content(b"/G Do"),
+        stream(
+            mesh_start(4),
+            mesh_free()
+            + mesh_triangle([(130, 130), (170, 130), (150, 170)], b"UNDTWO"),
+        ),
+        stream(
+            mesh_start(4),
+            mesh_free() + mesh_triangle([(40, 40), (75, 40), (75, 75)], b"OUTONE"),
+        ),
+        "<< /Type /Pattern /PatternType 2 /Shading 8 0 R >>",
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] "
+                "/Matrix [0.5 0 0 0.5 50 50] /Resources << >> "
+            ),
+            b"0 0 200 200 re f",
+        ),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] "
+                "/Matrix [0.5 0 0 0.5 40 40] /Resources << /Shading << /Sh 7 0 R >> >> "
+            ),
+            b"/Sh sh",
+        ),
+        page("/Resources << /XObject << /H 14 0 R >> >> /Contents 13 0 R"),
+        content(b"/H Do"),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] "
+                "/Matrix [0.5 0 0 0.5 50 50] /Resources << /Pattern << /Q 15 0 R >> >> "
+            ),
+            b"/Pattern cs /Q scn 0 0 200 200 re f",
+        ),
+        "<< /Type /Pattern /PatternType 2 /Shading 16 0 R >>",
+        stream(
+            mesh_start(4),
+            mesh_free() + mesh_triangle([(62, 62), (75, 62), (62, 75)], b"UNDTRI"),
+        ),
+    ],
+    "redact/mesh-free.pdf": mesh_pages(4, mesh_free()),
+    "redact/mesh-glyph.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R"),
+        content(b"BT /F 10 Tf 90 95 Td (A) Tj ET"),
+        type3(65, 65, 6).replace(
+            "/Resources << >>", "/Resources << /Shading << /M 7 0 R >> >>"
+        ),
+        content(b"1000 0 d0 /M sh"),
+        stream(mesh_start(4), mesh_free()),
+    ],
+    # A lattice, MIDDLE in place of SECRET, and a short last row, SHORTR, at 20, 190 and
+    # 60, 190: the renderer draws its two triangles, then stops.
+    "redact/mesh-lattice-short.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /Shading << /Sh 5 0 R >> >> /Contents 4 0 R"),
+        content(b"/Sh sh"),
+        stream(
+            mesh_start(5, "/VerticesPerRow 5"),
+            mesh_lattice().replace(
+                struct.pack(">II3H", *MESH_SECRET, *MESH_HUE),
+                struct.pack(
+                    ">II3H",
+                    *mesh_place(Fraction(100), Fraction(100)),
+                    *mesh_hue(b"MIDDLE"),
+                ),
+            )
+            + b"".join(
+                struct.pack(
+                    ">II3H",
+                    *mesh_place(Fraction(x), Fraction(190)),
+                    *mesh_hue(b"SHORTR"),
+                )
+                for x in (20, 60)
+            ),
+        ),
+    ],
+    "redact/mesh-masked.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /Pattern << /P 5 0 R >> >> /Contents 4 0 R"),
+        content(b"/Pattern cs /P scn 0 0 200 200 re f"),
+        (
+            "<< /Type /Pattern /PatternType 2 /Shading << /ShadingType 2 "
+            "/ColorSpace /DeviceRGB /Coords [0 0 200 0] /Function << "
+            "/FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >> "
+            "/ExtGState << /SMask << /Type /Mask /S /Luminosity /G 6 0 R >> >> >>"
+        ),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] /Group << /S "
+                "/Transparency /CS /DeviceGray >> /Resources << /Shading << /M 7 0 R "
+                ">> >> "
+            ),
+            b"/M sh",
+        ),
+        stream(mesh_start(4), mesh_free()),
+    ],
+    "redact/mesh-shared.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /Shading << /Sh 5 0 R >> >> /Contents 4 0 R"),
+        content(b"q 0.2 0 0 0.2 0 0 cm /Sh sh Q /Sh sh"),
+        stream(mesh_start(4), mesh_free()),
+    ],
+    "redact/mesh-tensor.pdf": mesh_pages(7, mesh_patches(tensor=True)),
+    # The same mesh by sh twice, the first at a quarter of the scale about 100, 100;
+    # then by sh and by a pattern selecting it as sh does.
+    "redact/mesh-twice.pdf": [
+        CATALOG,
+        PAIR,
+        page("/Resources << /Shading << /Sh 7 0 R >> >> /Contents 5 0 R"),
+        page(
+            "/Resources << /Shading << /Sh 8 0 R >> /Pattern << /P 9 0 R >> >> "
+            "/Contents 6 0 R"
+        ),
+        content(b"q 0.25 0 0 0.25 75 75 cm /Sh sh Q /Sh sh"),
+        content(b"/Sh sh /Pattern cs /P scn 0 0 200 200 re f"),
+        stream(mesh_start(4), mesh_free()),
+        stream(mesh_start(4), mesh_free()),
+        "<< /Type /Pattern /PatternType 2 /Shading 8 0 R >>",
+    ],
+    # A mesh Flate-coded with PNG predictors (7.4.4.4).
+    "redact/mesh-predictor.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /Shading << /Sh 5 0 R >> >> /Contents 4 0 R"),
+        content(b"/Sh sh"),
+        flate(
+            mesh_start(4)
+            + "/Filter /FlateDecode /DecodeParms << /Predictor 12 /Columns 15 >> ",
+            mesh_predicted(mesh_free()),
+        ),
+    ],
+    "redact/mesh-unreadable.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /Shading << /Sh 5 0 R >> >> /Contents 4 0 R"),
+        content(b"/Sh sh"),
+        stream(
+            mesh_start(4).replace("/BitsPerCoordinate 32", "/BitsPerCoordinate 3"),
+            mesh_free(),
+        ),
+    ],
     "redact/no-marks.pdf": [
         CATALOG,
         TREE,
@@ -1176,6 +1645,27 @@ FILES: dict[str, list[str | bytes]] = {
             b"0 0 0 RG 4 w 20 20 m 180 20 l 180 60 l 20 60 l h S [6 4] 0 d 1 J 20 100 "
             b"m 60 140 140 60 180 100 c S [] 0 d 0 J 20 80 m 100 90 l 180 80 l S q 20 "
             b"150 m 180 150 l 180 190 l 20 190 l h W n 0 1 0 rg 0 140 200 60 re f Q"
+        ),
+    ],
+    # A tiling pattern a form of half the scale selects: its cells are 50 wide.
+    "redact/pattern-form.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /XObject << /F 5 0 R >> >> /Contents 4 0 R"),
+        content(b"/F Do"),
+        stream(
+            (
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 400 400] "
+                "/Matrix [0.5 0 0 0.5 0 0] /Resources << /Pattern << /P 6 0 R >> >> "
+            ),
+            b"/Pattern cs /P scn 0 0 400 400 re f",
+        ),
+        stream(
+            (
+                "<< /Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 "
+                "/BBox [0 0 100 100] /XStep 100 /YStep 100 /Resources << >> "
+            ),
+            b"0 0 0 rg 10 10 30 80 re f",
         ),
     ],
     "redact/pattern-once.pdf": [
@@ -2583,4 +3073,5 @@ def files() -> dict[str, bytes]:
     }
     for name in UNENDED:
         out[name] = out[name].removesuffix(b"\n")
+    out["redact/mesh-encrypted.pdf"] = mesh_encrypted()
     return out
