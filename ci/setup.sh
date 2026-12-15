@@ -1,6 +1,6 @@
 #!/bin/sh
 # Installs the tools and fetches the data of the given CI areas, or of every area, so their checks need no network; CI runs this too.
-set -eu
+set -eu -o pipefail
 cd "$(dirname "$0")/.."
 # shellcheck source=ci/lib.sh
 . ci/lib.sh
@@ -55,8 +55,8 @@ crate() {
     3) index=3/$(echo "${name}" | cut -c1)/${name} ;;
     *) index=$(echo "${name}" | sed 's|^\(..\)\(..\).*|\1/\2/&|') ;;
   esac
-  sum=$(curl -fsSL "https://index.crates.io/${index}" | grep -F "\"vers\":\"${version}\"," |
-    sed -n 's/.*"cksum":"\([0-9a-f]*\)".*/\1/p')
+  sum=$(curl -fsSL "https://index.crates.io/${index}" | awk -v vers="\"vers\":\"${version}\"," \
+    'index($0, vers) && match($0, /"cksum":"[0-9a-f]*"/) { print substr($0, RSTART + 9, RLENGTH - 10) }')
   dir=target/tools/${name}-${version}
   mkdir -p target/tools
   curl -fsSL -o "${dir}.crate" "https://static.crates.io/crates/${name}/${name}-${version}.crate"
@@ -141,10 +141,10 @@ for area; do
       esac
       ;;
     audits)
-      fetch cargo-vet@0.10.3 \
-        'mozilla/cargo-vet/releases/download/v0.10.3/cargo-vet-x86_64-unknown-linux-gnu.tar.xz e83878b80913fbe43629c28768e14ab51f4e86a4ba8f9dd08cc25b8dbc503c19' \
-        'mozilla/cargo-vet/releases/download/v0.10.3/cargo-vet-aarch64-apple-darwin.tar.xz a83f7d6f48a069890743ba61f7637660c8577f263efd64fee47e673632f0e423' \
-        'mozilla/cargo-vet/releases/download/v0.10.3/cargo-vet-x86_64-pc-windows-msvc.zip 855fda4724dada8ba235aec7c0da7d3b28d1697c946627733143fe37444dd510'
+      fetch cargo-vet@0.10.5 \
+        'mozilla/cargo-vet/releases/download/v0.10.5/cargo-vet-x86_64-unknown-linux-gnu.tar.xz b4f365ae6acf5f4600e3d4f39102e1ea01228e8b91690ca928324a0aadc267ae' \
+        'mozilla/cargo-vet/releases/download/v0.10.5/cargo-vet-aarch64-apple-darwin.tar.xz fdbd9cdff575bb3f326482d9e899c13236c90714291fce623c2afee0832d81da' \
+        'mozilla/cargo-vet/releases/download/v0.10.5/cargo-vet-x86_64-pc-windows-msvc.zip 971edf0626422562956d7a5903747a50fc540a309304092d4362343538ea3f3e'
       ;;
     dependencies)
       # This file's tool crates, which ci/dependencies.sh reads as it does the locked ones.
@@ -163,7 +163,7 @@ for area; do
         'wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz 9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f' \
         'wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-aarch64-apple-darwin.tar.gz b90ddb9357f584b1af897d58ad77e4cce2b48fc17e2a967bc249a87f72809444' \
         'wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-pc-windows-msvc.tar.gz 844d23f1b56097549b936dd2e0d561fadebc1e8c9e985d5068b6b919654104ad'
-      # GitHub's Linux and Windows runners default to an older Node.js; their tool cache holds 24.
+      # GitHub's Windows runner defaults to an older Node.js; its tool cache holds 24.
       if [ -n "${GITHUB_PATH-}" ] && ! node -e 'if (parseInt(process.versions.node, 10) < 24) process.exit(1)'; then
         cache=${RUNNER_TOOL_CACHE:?}
         if command -v cygpath >/dev/null 2>&1; then cache=$(cygpath -u "${cache}"); fi
@@ -185,26 +185,26 @@ for area; do
       fi
       npx_cache typescript@7.0.2
       case ${area} in
-        javascript) npx_cache prettier@3.10.1 ;;
+        javascript) npx_cache prettier@3.10.3 ;;
         website)
-          npx_cache pnpm@12.23.0
-          (cd website && npx --offline -y pnpm@12.23.0 install --frozen-lockfile)
+          npx_cache pnpm@12.29.0
+          (cd website && npx --offline -y pnpm@12.29.0 install --frozen-lockfile)
           ;;
         *) ;;
       esac
       ;;
-    mods) npx_cache prettier@3.10.1 ;;
+    mods) npx_cache prettier@3.10.3 ;;
     corpus | python) wheels ;;
     ruff)
       wheels
       tool ruff \
-        'astral-sh/ruff/releases/download/0.17.5/ruff-x86_64-unknown-linux-gnu.tar.gz 7d261fc981a784668e19e9fa6ad437bfd95b67f2dc263fc1eab87d54d72fcc90' \
-        'astral-sh/ruff/releases/download/0.17.5/ruff-aarch64-apple-darwin.tar.gz 4ffadabec5c5fee1ddb2eecac0787ffe6fa18c665b73da9258b84211f40c5829'
+        'astral-sh/ruff/releases/download/0.17.7/ruff-x86_64-unknown-linux-gnu.tar.gz 1dedddb9cf7cf14b1e15192a5b8fc916a0fcab9517ada3a1a861f9cbcdd3a3cf' \
+        'astral-sh/ruff/releases/download/0.17.7/ruff-aarch64-apple-darwin.tar.gz 85eeaf4bebec0a151e030f923096612a2a4eb6b55c676a8842f407ad2fac5ccf'
       ;;
     shell | workflows)
       tool shellcheck \
-        'koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.xz 8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198' \
-        'koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.darwin.aarch64.tar.xz 56affdd8de5527894dca6dc3d7e0a99a873b0f004d7aabc30ae407d3f48b0a79'
+        'koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.linux.x86_64.tar.xz 28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754' \
+        'koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.darwin.aarch64.tar.xz 4ea9ce683eb2a3350fb87940161b0c2c15e5d98dff3f410860401c9c9664c11a'
       if [ "${area}" = workflows ]; then
         tool actionlint \
           'rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8' \
@@ -213,10 +213,10 @@ for area; do
       ;;
     website-advisories)
       # pnpm audit has no offline mode: its report and status, refreshed, for the check.
-      npx_cache pnpm@12.23.0
+      npx_cache pnpm@12.29.0
       mkdir -p target
       status=0
-      (cd website && npx --offline -y pnpm@12.23.0 audit --audit-level low) >target/website-advisories.txt 2>&1 || status=$?
+      (cd website && npx --offline -y pnpm@12.29.0 audit --audit-level low) >target/website-advisories.txt 2>&1 || status=$?
       echo "${status}" >target/website-advisories.status
       ;;
     website-dependencies) py -I ci/website-dependencies.py fetch ;;

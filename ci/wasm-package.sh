@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds the npm package's files from bindings/javascript into the directory $1/package: both WebAssembly modules and the compiled library.
 # With $2 "without-rendering", only that module, as the website needs.
-set -eu
+set -eu -o pipefail
 cd "$(dirname "$0")/.."
 # shellcheck source=ci/lib.sh
 . ci/lib.sh

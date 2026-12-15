@@ -1,6 +1,6 @@
 #!/bin/sh
 # Fails for each plugin whose files differ from BASE while its version does not. Usage: version.sh BASE
-set -eu
+set -eu -o pipefail
 
 base=$1
 git rev-parse -q --verify "${base}^{commit}" >/dev/null || {

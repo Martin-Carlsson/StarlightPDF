@@ -3,7 +3,7 @@
 use core::cmp::Ordering;
 use core::slice::ChunksExactMut;
 
-use hayro_ccitt::{DecodeSettings, Decoder, DecoderContext, EncodingMode};
+use hayro_ccitt::{DecodeSettings, Decoder, EncodingMode};
 
 use crate::PdfError;
 use crate::overlay::Object;
@@ -65,7 +65,7 @@ pub(crate) fn decode(
     size: [u32; 2],
 ) -> Result<Held, PdfError> {
     codec::admitted(job, data)?;
-    let settings = settings(job, parameters, size)?;
+    let mut settings = settings(job, parameters, size)?;
     let black_is_one = flag(job, parameters, b"BlackIs1", false)?;
     let [width, height] = [settings.columns, settings.rows];
     let stride = u64::from(width.div_ceil(8));
@@ -76,16 +76,19 @@ pub(crate) fn decode(
     let state = changes.saturating_mul(CHANGE).saturating_add(BASE);
     codec::charged(job, output.saturating_add(state))?;
     // A bit can end a run, which costs about two units.
-    job.spend(output.saturating_add(bits.saturating_mul(2)))?;
-    let mut samples = codec::filled(job, output, if black_is_one { 0 } else { 0xFF })?;
-    let mut rows = Rows {
-        left: samples.chunks_exact_mut(usize::try_from(stride).map_err(|_error| job.limit())?),
-        width,
-        written: 0,
-    };
-    let result = hayro_ccitt::decode(data, &mut rows, &mut DecoderContext::new(settings));
-    if result.is_err() || rows.written < height {
+    let work = output.saturating_add(bits.saturating_mul(2));
+    let blank = if black_is_one { 0 } else { 0xFF };
+    let mut samples = codec::filled(job, output, blank)?;
+    let row = usize::try_from(stride).map_err(|_error| job.limit())?;
+    let (sound, written) = pass(job, data, &settings, samples.chunks_exact_mut(row), work)?;
+    if !sound || written < height {
         job.warn("7.4.6", "CCITT data damaged or short")?;
+    }
+    if !sound && settings.strict {
+        // Again leniently, in the same room, from blank.
+        samples.fill(blank);
+        settings.strict = false;
+        let (_sound, _written) = pass(job, data, &settings, samples.chunks_exact_mut(row), work)?;
     }
     Ok(Held {
         alpha: None,
@@ -178,6 +181,30 @@ fn integer(job: &Job<'_>, parameters: &Object, key: &[u8], default: i64) -> Resu
     }
 }
 
+/// Decodes `data` into `rows` for `work` units: whether it was sound, and the rows written.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) out of work,
+/// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) by the progress callback or
+/// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed.
+fn pass(
+    job: &Job<'_>,
+    data: &[u8],
+    settings: &DecodeSettings,
+    left: ChunksExactMut<'_, u8>,
+    work: u64,
+) -> Result<(bool, u32), PdfError> {
+    job.spend(work)?;
+    let mut rows = Rows {
+        left,
+        width: settings.columns,
+        written: 0,
+    };
+    let sound = hayro_ccitt::decode(data, &mut rows, settings).is_ok();
+    Ok((sound, rows.written))
+}
+
 /// The decoder's settings (Table 11). `Rows` gives way to the image's height, which is never 0:
 /// without rows the decoder has no end.
 ///
@@ -211,13 +238,16 @@ fn settings(
         Ordering::Equal => EncodingMode::Group3_1D,
         Ordering::Greater => EncodingMode::Group3_2D,
     };
+    // Strict checks EOLs in Group 3 data that starts with one, which Table 11 need not have.
+    let strict = matches!(encoding, EncodingMode::Group4);
     Ok(DecodeSettings {
+        cancel: None,
         columns,
         encoding,
         end_of_block: flag(job, parameters, b"EndOfBlock", true)?,
         end_of_line: flag(job, parameters, b"EndOfLine", false)?,
         rows,
         rows_are_byte_aligned: flag(job, parameters, b"EncodedByteAlign", false)?,
-        strict: false,
+        strict,
     })
 }

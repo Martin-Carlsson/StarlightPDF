@@ -1,7 +1,7 @@
 #!/bin/sh
 # Fails when a file lacks a declared copyright or license, a license is off the allow list or its allowed paths, or LICENSES/ differs from the licenses declared.
 # Reads only REUSE.toml (no in-file tags or .license files); replaces `reuse lint`, which is partly GPL.
-set -eu
+set -eu -o pipefail
 cd "$(dirname "$0")/.."
 exec "${PY:?run through ci/check.sh}" -I - <<'PY'
 """REUSE check; see the comments above."""

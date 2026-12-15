@@ -1,5 +1,5 @@
 #!/bin/sh
-set -eu
+set -eu -o pipefail
 
 script="$(cd "$(dirname "$0")" && pwd)/version.sh"
 tmp=$(mktemp -d)

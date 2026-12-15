@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds and packs the npm package into target/javascript, as the JavaScript tests install it.
-set -eu
+set -eu -o pipefail
 cd "$(dirname "$0")/.."
 # shellcheck source=ci/lib.sh
 . ci/lib.sh

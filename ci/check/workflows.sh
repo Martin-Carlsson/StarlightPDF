@@ -1,6 +1,6 @@
 #!/bin/sh
 # os: linux
-set -eu
+set -eu -o pipefail
 cd "$(dirname "$0")/../.."
 # actionlint (MIT): the standard workflow linter; large to write here. It runs shellcheck on run: scripts,
 # with 7 checks off: missing sourced files, and false positives from its ${{ }} placeholders and env:.

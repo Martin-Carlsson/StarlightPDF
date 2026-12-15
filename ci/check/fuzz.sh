@@ -1,7 +1,7 @@
 #!/bin/sh
 # os: linux
 # The fuzz area of ci/fuzz-areas.txt, then lints of the fuzz crate, once for every fuzz area.
-set -eu
+set -eu -o pipefail
 cd "$(dirname "$0")/../.."
 # shellcheck source=ci/lib.sh
 . ci/lib.sh

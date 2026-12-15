@@ -13,6 +13,12 @@ criteria = "safe-to-deploy"
 version = "1.11.2"
 notes = "Build-time crate; runs the C compiler, archiver and rustc it finds from env and PATH, writes only to OUT_DIR and temp files, as advertised; no net; read the unsafe in parallel/ (pipes, fcntl, pidfd, kqueue, poll, jobserver fds) and utilities.rs OnceLock: sound."
 
+[[audits.cc]]
+who = "Claude Opus 5.5 <noreply@anthropic.com>"
+criteria = "safe-to-deploy"
+delta = "1.11.2 -> 1.14.0"
+notes = "Read the whole src diff: CPPFLAGS, include_external, build_for_host, trim_paths_root, nvcc probe fixes, unwrap removal via unpoisoned-lock helpers, MSVC lib.exe command file (writes <lib>.rsp in OUT_DIR on Windows), emcc.exe lookup on PATH; target/generated.rs only adds table rows; no new unsafe, deps or net."
+
 [[audits.cfg-if]]
 who = "Claude Opus 5.5 <noreply@anthropic.com>"
 criteria = "safe-to-deploy"
@@ -25,29 +31,41 @@ criteria = "safe-to-deploy"
 version = "0.1.15"
 notes = "Windows-only build-time helper split from cc: reads the registry, queries COM setup config and runs vswhere and cl.exe to find MSVC, as advertised; read the unsafe FFI wrappers (COM, registry, LoadLibrary): sound; no net, no writes."
 
+[[audits.find-msvc-tools]]
+who = "Claude Opus 5.5 <noreply@anthropic.com>"
+criteria = "safe-to-deploy"
+delta = "0.1.15 -> 0.1.18"
+notes = "Read the whole diff: null BSTR and null COM out-pointer guards, registry and COM iterators stop after an error, unwraps removed, bindings regenerated with same-size types (SAFEARRAY packed(8) leaves layout unchanged) and GetProcAddress declared by hand with the FARPROC signature: sound; no new deps, fs, net or process use."
+
 [[audits.getrandom]]
 who = "Claude Opus 5.5 <noreply@anthropic.com>"
 criteria = "safe-to-deploy"
 version = "0.4.3"
 notes = "build.rs only sets a msan cfg; read the lib, util and the Windows (ProcessPrng), macOS (getentropy) and Linux (getrandom, /dev/urandom fallback) backends: sound FFI and MaybeUninit handling; other backends grepped; no net or process use."
 
+[[audits.getrandom]]
+who = "Claude Opus 5.5 <noreply@anthropic.com>"
+criteria = "safe-to-deploy"
+delta = "0.4.3 -> 0.4.4"
+notes = "Read the whole src and manifest delta: macOS moves from getentropy to CCRandomGenerateBytes (new apple.rs, one FFI call on a MaybeUninit buffer of its own length: sound); backend errors gathered in error.rs with renumbered internal codes; NuttX, QNX and Redox routed to existing backends; esp_fill_random signature and wasi_p1 error range fixed; r-efi 6 -> 7; build.rs unchanged; no new deps, fs, net or process use."
+
 [[audits.hayro-ccitt]]
 who = "Claude Opus 5.5 <noreply@anthropic.com>"
 criteria = "safe-to-deploy"
-version = "0.5.0"
-notes = "Read every source file: forbids unsafe, no features, deps, build.rs, fs, net, process or env use; loops consume input. Discretion: rows = 0 is unbounded and extreme columns or input overflow; holds where callers bound them, as both paths in core do (fax and JBIG2 guards: rows set, at most 2^24 columns, input under 512 MiB, memory charged first)."
+version = "0.6.0"
+notes = "0.5.0 read in full, then the whole src and manifest delta to 0.6.0: decode takes DecodeSettings (DecoderContext now internal), a CancelHandle checked once a row (Arc behind new feature std, Rc without), truncated Group 4 data keeps its partial last row, the rest comments; still forbids unsafe, no deps, build.rs, fs, net, process or env use; loops consume input. Discretion: rows = 0 runs to the data's end and extreme columns or input overflow; holds where callers bound them, as both paths in core do (fax and JBIG2 guards: rows set, at most 2^24 columns, input under 512 MiB, memory charged first)."
 
 [[audits.hayro-jbig2]]
 who = "Claude Opus 5.5 <noreply@anthropic.com>"
 criteria = "safe-to-deploy"
-version = "0.4.0"
-notes = "Read every source file, built with feature std only: forbids unsafe, only dep hayro-ccitt, no build.rs, fs, net, process or env use. Discretion: coded symbol sizes and counts loop for ever or allocate without bound; holds behind core's JBIG2 guard only: segments walked and charged as the decoder reads them, symbol dictionaries scanned first, refinement and aggregate coding and arithmetic-coded pattern widths over 127 refused, 256 MiB and work capped."
+version = "0.5.0"
+notes = "0.4.0 read in full, then the whole src and manifest delta to 0.5.0, built with feature std only: Page::decode returns a PageBitmap, Arc-shared symbols, a memory budget (bitmaps, halftone skip masks and grey rows; segment lists, table clones, symbol lists and contexts uncharged), cancel checks every 2^16 work units, bitmaps to 2^22 a side and 65535^2 in area, arithmetic data stops after 65536 end markers, empty height classes and export runs bounded, pattern AT pixel widened to i16; optional fearless_simd, image off; still forbids unsafe, only dep hayro-ccitt, no build.rs, fs, net, process or env use. Discretion: text-region instances and refinement work unbounded; holds behind core's JBIG2 guard only: segments walked and charged as the decoder reads them, symbol dictionaries scanned first, refinement and aggregate coding refused, memory limit set, 256 MiB and work capped."
 
 [[audits.hayro-jpeg2000]]
 who = "Claude Opus 5.5 <noreply@anthropic.com>"
 criteria = "safe-to-deploy"
-version = "0.5.0"
-notes = "Read every source file, built without features: forbids unsafe, no deps, build.rs, fs, net, process or env use. Discretion: header fields alone panic, abort allocations or cost exponential CPU; holds behind core's JPX guard only: main and tile-part headers walked and bounded, memory and work charged first, codestream given in empty JP2 boxes. Embeds two CC0-1.0 ICC profiles outside the declared license."
+version = "0.6.0"
+notes = "0.5.0 read in full, then the whole src and manifest delta to 0.6.0, built without features: Image::from_codestream (given a channel count it sets no colour boxes, so no palette or colour conversion runs), cancel checks threaded through build, packets, IDWT, MCT and output, store_u8_into returns Result, packet parsing split out unchanged, the rest comments; optional fearless_simd, image and moxcms off; still forbids unsafe, no deps, build.rs, fs, net, process or env use. Discretion: header fields alone panic, abort allocations or cost exponential CPU; holds behind core's JPX guard only: main and tile-part headers walked and bounded, memory and work charged first, bare codestream given with its channel count. Embeds two CC0-1.0 ICC profiles outside the declared license, unchanged."
 
 [[audits.jobserver]]
 who = "Claude Opus 5.5 <noreply@anthropic.com>"
@@ -126,6 +144,12 @@ who = "Claude Opus 5.5 <noreply@anthropic.com>"
 criteria = "safe-to-deploy"
 version = "6.0.0"
 notes = "No build.rs; no_std UEFI type and protocol definitions; only unsafe is Guid byte transmutes (all-u8 repr(C) struct) and test code; no fs, net or process use; reaches the build only for the UEFI target."
+
+[[audits.r-efi]]
+who = "Claude Opus 5.5 <noreply@anthropic.com>"
+criteria = "safe-to-deploy"
+delta = "6.0.0 -> 7.2.0"
+notes = "Read the whole diff: only new type, constant and GUID definitions (gpt, industry usb/smbios, component-name, usb-io, partition-info, debug-image-info, load options), Status::description and Display, MemoryAttributesTable reserved renamed flags; no new unsafe code, deps, fs, net or process use."
 
 [[audits.rustversion]]
 who = "Claude Opus 5.5 <noreply@anthropic.com>"

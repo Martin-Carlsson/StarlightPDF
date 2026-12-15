@@ -1,11 +1,11 @@
 #!/bin/sh
 # Runs fuzz area $1 of ci/fuzz-areas.txt: each target runs its seeds, then fuzzes inputs past them.
-set -eu
+set -eu -o pipefail
 cd "$(dirname "$0")/.."
 # shellcheck source=ci/lib.sh
 . ci/lib.sh
 # Nightly for cargo-fuzz only, pinned by date, as ci/setup.sh installs; fetch locks deps as cargo fuzz has no --locked.
-nightly='nightly-2026-11-12'
+nightly='nightly-2026-12-15'
 table=ci/fuzz-areas.txt
 area=${1:?usage: sh ci/fuzz.sh AREA}
 tmp=$(mktemp -d)
