@@ -118,7 +118,7 @@ impl Cache {
             return Ok(found);
         }
         let stream = data::followed(job, file)?;
-        let read = data::whole(job, &stream, (most(job), 0));
+        let read = data::whole(job, &stream, most(job));
         let bytes = job.tolerate(read, "9.9", UNUSABLE)?;
         let (made, size) = parsed(job, key.map(Ok), bytes)?;
         if key.is_some() {

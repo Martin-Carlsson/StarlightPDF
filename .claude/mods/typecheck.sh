@@ -1,7 +1,7 @@
 #!/bin/sh
 # Type-checks every mod against Claude Code's API declarations.
 # typescript 7.0.2 (Apache-2.0): the standard type-checker; too large to write here.
-set -eu
+set -eu -o pipefail
 
 mods=$(cd "$(dirname "$0")" && pwd)
 root=${CLAUDE_CODE_TMPDIR:-/tmp}/claude-$(id -u)/bundled-skills

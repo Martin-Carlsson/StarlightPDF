@@ -1,10 +1,10 @@
 #!/bin/sh
 # os: linux macos windows
-set -eu
+set -eu -o pipefail
 cd "$(dirname "$0")/../.."
 sh ci/lints.sh
 # Prettier: the standard formatter; large to write here.
-npx --offline -y prettier@3.10.1 --check bindings/javascript
+npx --offline -y prettier@3.10.3 --check bindings/javascript
 cargo fmt --check -p starlightpdf-javascript
 cargo clippy --all-targets --locked --target wasm32-unknown-unknown -p starlightpdf-javascript
 cargo clippy --all-targets --locked --no-default-features --target wasm32-unknown-unknown -p starlightpdf-javascript

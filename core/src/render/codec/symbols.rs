@@ -1,6 +1,6 @@
 //! The guard that scans symbol dictionaries (ITU-T T.88, 6.5).
 //!
-//! Their sizes and counts are entropy coded, so this decodes what hayro-jbig2 0.4.0 would, with
+//! Their sizes and counts are entropy coded, so this decodes what hayro-jbig2 0.5.0 would, with
 //! its quirks, metering each step before taking it. Where the two disagree the guard has a hole.
 
 use crate::PdfError;
@@ -70,16 +70,16 @@ const DICTIONARY: u64 = 0x1_6000;
 /// The groups of Figure A.1: their lowest value and bits.
 const GROUPS: [(u32, u32); 6] = [(0, 2), (4, 4), (20, 6), (84, 8), (340, 12), (4436, 32)];
 
-/// The most empty height classes or export runs in a row: the decoder repeats them for ever.
-const IDLE: u32 = 64;
-
 /// The contexts of an integer decoder (A.2).
 const INTEGER: usize = 512;
 
 /// The most lines of a code table.
 const LINES: usize = 4096;
 
-/// The largest side the decoder takes.
+/// The end markers the decoder reads, past which it stops at a bitmap's next row.
+const MARKERS: u32 = 0x1_0000;
+
+/// The largest side taken, below the decoder's.
 pub(super) const SIDE: u32 = 0xFFFF;
 
 /// Table E.1: Qe, the state after an MPS, after an LPS, and whether the MPS switches.
@@ -147,6 +147,9 @@ const TEMPLATES: [&[Run]; 4] = [
     &[run(1, 5, 1), run(0, 4, -1)],
 ];
 
+/// The widest bitmap the decoder makes.
+const WIDEST: u32 = 0x40_0000;
+
 /// An adaptive template pixel.
 #[derive(Clone, Copy, Default)]
 struct Adaptive {
@@ -168,6 +171,8 @@ struct Arithmetic<'data> {
     data: &'data [u8],
     /// The bits of C not shifted out.
     left: u32,
+    /// The end markers read.
+    markers: u32,
 }
 
 impl<'data> Arithmetic<'data> {
@@ -208,6 +213,11 @@ impl<'data> Arithmetic<'data> {
         most_probable != least
     }
 
+    /// Whether the decoder stops: it has read past [`MARKERS`] end markers.
+    const fn exhausted(&self) -> bool {
+        self.markers > MARKERS
+    }
+
     /// INITDEC (Annex G).
     fn new(data: &'data [u8]) -> Self {
         let mut found = Self {
@@ -216,6 +226,7 @@ impl<'data> Arithmetic<'data> {
             c_register: 0,
             data,
             left: 0,
+            markers: 0,
         };
         found.c_register = (found.byte(0) ^ 0xFF) << 16_u32;
         found.refill();
@@ -230,6 +241,7 @@ impl<'data> Arithmetic<'data> {
         self.left = 8;
         let (base, shift) = if self.byte(0) == 0xFF {
             if self.byte(1) > 0x8F {
+                self.markers = self.markers.saturating_add(1);
                 return;
             }
             self.left = 7;
@@ -572,8 +584,8 @@ impl Scan<'_, '_, '_, '_> {
     /// # Errors
     ///
     /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a bad height, width or symbol
-    /// count, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the bytes or work
-    /// or after [`IDLE`] empty classes,
+    /// count or more empty classes than new symbols,
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the bytes or work,
     /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
     /// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) by the progress callback or
     /// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, as
@@ -581,7 +593,7 @@ impl Scan<'_, '_, '_, '_> {
     fn classes(&mut self) -> Result<(), PdfError> {
         let [height_table, width_table, _] = self.tables;
         let fresh = usize::try_from(self.header.fresh).map_err(|_error| self.meter.refused())?;
-        let (mut height, mut idle) = (0_u32, 0_u32);
+        let (mut height, mut empty) = (0_u32, 0_usize);
         while self.sizes.len() < fresh {
             self.meter.spend(STEP)?;
             let grown = self.values.next(height_table, &mut self.heights);
@@ -607,13 +619,11 @@ impl Scan<'_, '_, '_, '_> {
                 }
                 self.sizes.push(size);
             }
-            idle = if self.sizes.len() == first {
-                idle.saturating_add(1)
-            } else {
-                0
-            };
-            if idle > IDLE {
-                return Err(self.meter.refused());
+            if self.sizes.len() == first {
+                empty = empty.saturating_add(1);
+                if empty > fresh {
+                    return Err(self.meter.malformed());
+                }
             }
             if self.values.huffman {
                 self.collective(first, height, total)?;
@@ -644,7 +654,7 @@ impl Scan<'_, '_, '_, '_> {
             return Err(self.meter.malformed());
         }
         let area = u64::from(total).saturating_mul(u64::from(height));
-        if area > u64::from(SIDE).saturating_mul(u64::from(SIDE)) {
+        if total > WIDEST || area > u64::from(SIDE).saturating_mul(u64::from(SIDE)) {
             return Err(self.meter.malformed());
         }
         let changes = u64::from(total).saturating_mul(24);
@@ -669,13 +679,13 @@ impl Scan<'_, '_, '_, '_> {
         self.meter.hold(self.held.saturating_add(collective))
     }
 
-    /// The symbols exported (6.5.10): clones of `inputs` and of the new ones.
+    /// The symbols exported (6.5.10): handles to `inputs` and to the new ones.
     ///
     /// # Errors
     ///
     /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a bad run or an export count
-    /// unlike the header's, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the
-    /// bytes or work or after [`IDLE`] empty runs,
+    /// unlike the header's or more runs than twice the symbols and two,
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the bytes or work,
     /// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) by the progress callback or
     /// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, as
     /// [`Meter::hold`] and [`Meter::spend`].
@@ -688,32 +698,32 @@ impl Scan<'_, '_, '_, '_> {
             .chain(self.sizes.iter())
             .copied();
         let mut found = Vec::new();
-        let (mut index, mut idle) = (0_usize, 0_u32);
-        let (mut export, mut copies, mut draw) = (false, 0_u64, 0_u64);
+        let most = count.saturating_mul(2).saturating_add(2);
+        let (mut index, mut runs) = (0_usize, 0_usize);
+        let (mut export, mut handles, mut kept, mut draw) = (false, 0_u64, 0_u64, 0_u64);
         while index < count {
             self.meter.spend(STEP)?;
+            runs = runs.saturating_add(1);
+            if runs > most {
+                return Err(self.meter.malformed());
+            }
             let length = match self.values.next(table, &mut self.exports) {
                 Some(Value::Number(number)) => usize::try_from(number).ok(),
                 Some(Value::OutOfBand) | None => None,
             }
             .filter(|found_run| *found_run <= count.saturating_sub(index))
             .ok_or_else(|| self.meter.malformed())?;
-            idle = if length == 0 {
-                idle.saturating_add(1)
-            } else {
-                0
-            };
-            if idle > IDLE {
-                return Err(self.meter.refused());
-            }
             self.meter.spend(codec::wide(length))?;
-            for size in every.by_ref().take(length) {
+            for (place, size) in (index..).zip(every.by_ref().take(length)) {
                 if export {
-                    let bytes = words(size.width, size.height);
-                    copies = copies.saturating_add(bytes).saturating_add(48);
-                    // The decoder clones before it compares with the count declared.
-                    let moving = copies.saturating_mul(2);
-                    self.meter.hold(self.held.saturating_add(moving))?;
+                    // A handle in a list that doubles, before the count declared is compared.
+                    handles = handles.saturating_add(16);
+                    self.meter.hold(self.held.saturating_add(handles))?;
+                    if place >= before {
+                        // A new symbol stays.
+                        let bytes = words(size.width, size.height);
+                        kept = kept.saturating_add(bytes).saturating_add(64);
+                    }
                     let across = u64::from(size.width >> 5_u32).saturating_add(2);
                     draw = draw.max(across.saturating_mul(u64::from(size.height)));
                     found.push(size);
@@ -725,10 +735,10 @@ impl Scan<'_, '_, '_, '_> {
         if codec::wide(found.len()) != u64::from(self.header.exported) {
             return Err(self.meter.malformed());
         }
-        self.meter.spend(copies >> 2_u32)?;
         let retains = self.header.has(0x200);
         let state = if retains { DICTIONARY } else { STEP };
-        self.meter.keep(copies.saturating_add(state))?;
+        self.meter
+            .keep(kept.saturating_add(handles).saturating_add(state))?;
         Ok(Symbols {
             contexts: retains.then(|| Retained {
                 contexts: self.contexts,
@@ -744,7 +754,8 @@ impl Scan<'_, '_, '_, '_> {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a side past [`SIDE`],
+    /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a side past [`SIDE`] or data the
+    /// decoder runs out of,
     /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the bytes or work,
     /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out,
     /// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) by the progress callback or
@@ -775,8 +786,11 @@ impl Scan<'_, '_, '_, '_> {
         if self.window.len() < length {
             self.window = codec::filled(self.meter.job, codec::wide(length), 0)?;
         }
-        generic(self, [columns, rows], kept.saturating_sub(1));
-        Ok(())
+        if generic(self, [columns, rows], kept.saturating_sub(1)) {
+            Ok(())
+        } else {
+            Err(self.meter.malformed())
+        }
     }
 }
 
@@ -987,9 +1001,10 @@ pub(super) fn dictionary(
         return Err(meter.malformed());
     }
     let (fresh, exported) = (u64::from(header.fresh), u64::from(header.exported));
-    // A bitmap is 48 bytes, a width 4, an input 8 in a list that doubles.
+    // A new bitmap is 64 bytes, shared, its handle 8 and a width 4, each in a list that doubles; an
+    // input 8 in one too.
     let held = DICTIONARY
-        .saturating_add(fresh.saturating_mul(52))
+        .saturating_add(fresh.saturating_mul(100))
         .saturating_add(exported.saturating_mul(48))
         .saturating_add(before.saturating_mul(24))
         .saturating_add(codec::wide(tables.len()).saturating_mul(24));
@@ -1025,8 +1040,9 @@ pub(super) fn dictionary(
     scan.exported(&standard.b1, inputs)
 }
 
-/// The generic procedure without typical prediction over `size`, keeping the rows `mask` selects.
-fn generic(scan: &mut Scan<'_, '_, '_, '_>, size: [usize; 2], mask: usize) {
+/// The generic procedure without typical prediction over `size`, keeping the rows `mask` selects;
+/// false where the decoder stops, out of data.
+fn generic(scan: &mut Scan<'_, '_, '_, '_>, size: [usize; 2], mask: usize) -> bool {
     let [width, height] = size;
     let template = scan.header.template;
     let runs = TEMPLATES.get(template).copied().unwrap_or_default();
@@ -1034,6 +1050,9 @@ fn generic(scan: &mut Scan<'_, '_, '_, '_>, size: [usize; 2], mask: usize) {
     let adaptive = scan.header.adaptive.get(..count).unwrap_or_default();
     let window = scan.window.as_mut_slice();
     for row in 0..height {
+        if scan.values.arithmetic.exhausted() {
+            return false;
+        }
         let start = |up: usize| {
             row.checked_sub(up)
                 .map(|above| (above & mask).wrapping_mul(width))
@@ -1078,6 +1097,7 @@ fn generic(scan: &mut Scan<'_, '_, '_, '_>, size: [usize; 2], mask: usize) {
             }
         }
     }
+    true
 }
 
 /// Puts `line` at the end of `code`; none where it meets another code.
@@ -1221,8 +1241,8 @@ fn stepped(value: u32, delta: Option<Value>) -> Option<u32> {
 /// # Errors
 ///
 /// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for refinement,
-/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a bad header or too many instances or
-/// symbols, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the bytes or work,
+/// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a bad header or too many symbols,
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the bytes or work,
 /// [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) by the progress callback or
 /// [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) once the document changed, as
 /// [`Meter::hold`] and [`Meter::spend`].
@@ -1249,8 +1269,7 @@ pub(super) fn text(
         .iter()
         .map(|input| codec::wide(input.sizes.len()))
         .sum();
-    let most = codec::wide(data.len()).saturating_mul(32);
-    if instances > most || count > u64::from(SYMBOLS) {
+    if count > u64::from(SYMBOLS) {
         return Err(meter.malformed());
     }
     let draw = inputs.iter().map(|input| input.draw).max().unwrap_or(0);

@@ -131,7 +131,7 @@ impl Header {
         Ok(match self.coding {
             Coding::Jpx => {
                 // The decoder counts it.
-                let mut read = data::all(job, encoded, again, (most, codec::jpx::ROOM))?;
+                let mut read = data::all(job, encoded, again, most)?;
                 codec::jpx::decode(job, &mut read, toward, self.indices)?
             }
             Coding::Fax => {

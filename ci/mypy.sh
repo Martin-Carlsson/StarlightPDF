@@ -1,6 +1,6 @@
 #!/bin/sh
 # Runs mypy with every check, for each platform, under Python $1; the rest are more arguments and the paths.
-set -eu
+set -eu -o pipefail
 py=$1
 shift
 for c in deprecated exhaustive-match explicit-override ignore-without-code mutable-override possibly-undefined \

@@ -23,7 +23,7 @@
 #       and not moved unchanged, that sh -c CMD passes without; exit 1 if any, or if CMD fails on the unchanged files (run first, unlimited).
 #       A line's run over $UNNEEDED_LIMIT seconds (default 300) is needed. Records its PID in unneeded.pid (TERM it to stop) and each
 #       verdict in unneeded; reruns skip lines recorded needed.
-set -eu
+set -eu -o pipefail
 
 root=${CLAUDE_PROJECT_DIR:-}
 if [ -z "${root}" ]; then root=$(git rev-parse --show-toplevel 2>/dev/null) || root=$(pwd); fi
@@ -62,7 +62,7 @@ failing() {
       grep -qxF "pass ${cmd}" "${results}" 2>/dev/null || printf '%s\n' "${cmd}"
     done
     sed -n 's/^fail //p' "${results}" 2>/dev/null || true
-  } | head -n 1
+  } | sed -n 1p
 }
 
 refuse() {
@@ -160,7 +160,7 @@ if [ "$1" = ready ] || [ "$1" = next ]; then
   fi
   list=$(gh issue list --label build-ready --author @me --limit 1000 --json number,labels \
     --jq '.[] | "\(.number) \(any(.labels[]; .name == "building"))"')
-  for n in $(printf '%s\n' "${list}" | grep ' false$' | cut -d' ' -f1 | sort -n); do
+  for n in $(printf '%s\n' "${list}" | sed -n 's/ false$//p' | sort -n); do
     open=$(blockers "${n}")
     if [ -z "${open}" ]; then
       if [ "$1" = next ]; then
@@ -179,7 +179,7 @@ if [ "$1" = ready ] || [ "$1" = next ]; then
 fi
 
 if [ "$1" = merge ]; then
-  pr=$(sed -n 's/^pr: //p' "${state}" 2>/dev/null | head -n 1)
+  pr=$(awk 'sub(/^pr: /, "") { print; exit }' "${state}" 2>/dev/null) || pr=
   if [ -z "${pr}" ]; then
     echo "build: no pr: line in ${state}" >&2
     exit 1
@@ -200,7 +200,7 @@ if [ "$1" = merge ]; then
   view=$(gh pr view "${pr}" --json headRefOid,labels,body \
     --jq '.headRefOid, (.labels[] | "label: \(.name)"), "body:", .body') || view=
   head=$(printf '%s\n' "${view}" | sed -n 1p)
-  labels=$(printf '%s\n' "${view}" | awk 'NR > 1 && /^body:$/ { exit } NR > 1 { sub(/^label: /, ""); print }')
+  labels=$(printf '%s\n' "${view}" | awk 'NR > 1 && /^body:$/ { b = 1 } NR > 1 && !b { sub(/^label: /, ""); print }')
   body=$(printf '%s\n' "${view}" | awk 'b; /^body:$/ { b = 1 }' | tr -d '\r')
   short=$(git rev-parse --short=7 HEAD)
   base=origin/main...HEAD
@@ -217,7 +217,10 @@ if [ "$1" = merge ]; then
   less=$(git -c core.quotePath=false diff --numstat --no-renames --diff-filter=a "${base}" -- "${t}" ':(glob)**/*.test.*' ':(glob)**/test_*' |
     awk -F '\t' '$2 != 0 { print $3 }')
   unnamed=$(printf '%s\n' "${less}" | while IFS= read -r f; do
-    if [ -n "${f}" ] && ! printf '%s\n' "${body}" | grep -qF -- "${f}"; then echo "${f}"; fi
+    case ${body} in
+      (*"${f}"*) ;;
+      (*) echo "${f}" ;;
+    esac
   done)
   if [ -n "${gone}" ]; then
     no tests "deleted or renamed: ${gone}"
@@ -241,10 +244,9 @@ if [ "$1" = merge ]; then
   deps='- **Dependencies:** none'
   if [ -z "${view}" ]; then
     no 'api and dependencies' 'gh pr view failed'
-  elif printf '%s\n' "${labels}" | grep -Eqx 'api-additive|api-breaking|adds-dependency'; then
+  elif printf '%s\n' "${labels}" | awk '/^(api-additive|api-breaking|adds-dependency)$/ { f = 1 } END { exit !f }'; then
     no 'api and dependencies' "labels: ${labels}"
-  elif ! printf '%s\n' "${body}" | grep -qxF -- "${api}" ||
-    ! printf '%s\n' "${body}" | grep -qxF -- "${deps}"; then
+  elif ! printf '%s\n' "${body}" | A=${api} D=${deps} awk '$0 == ENVIRON["A"] { a = 1 } $0 == ENVIRON["D"] { d = 1 } END { exit !(a && d) }'; then
     no 'api and dependencies' "body lacks '${api}' or '${deps}'"
   else
     ok 'api and dependencies' "labels: ${labels}; body: ${api}, ${deps}"
@@ -252,11 +254,12 @@ if [ "$1" = merge ]; then
 
   key='- **Decisions made by the build:**'
   none="${key} none"
-  d=$(printf '%s\n' "${body}" | grep -F -- "${key}" | sort -u)
+  d=$(printf '%s\n' "${body}" | K=${key} awk 'index($0, ENVIRON["K"])' | sort -u)
   if [ "${d}" = "${none}" ]; then ok decisions "body: ${none}"; else no decisions "body: ${d:-lacks ${none}}"; fi
 
-  ci=$(gh pr checks "${pr}" --json name,bucket,link --jq '.[] | "\(.name) \(.bucket) \(.link)"' | grep -E '^(All checks pass|CodeQL fail) ') || ci=
-  if [ -n "${ci}" ] && ! printf '%s\n' "${ci}" | grep -qv '^All checks pass pass '; then ok ci "${ci}"; else no ci "${ci:-no check named All checks pass}"; fi
+  ci=$(gh pr checks "${pr}" --json name,bucket,link --jq '.[] | "\(.name) \(.bucket) \(.link)"') || true
+  ci=$(printf '%s\n' "${ci}" | grep -E '^(All checks pass|CodeQL fail) ') || ci=
+  if [ -n "${ci}" ] && printf '%s\n' "${ci}" | awk '!/^All checks pass pass / { f = 1 } END { exit f }'; then ok ci "${ci}"; else no ci "${ci:-no check named All checks pass}"; fi
 
   main=$(git rev-parse --short=7 origin/main) || true
   if git merge-base --is-ancestor origin/main HEAD; then
@@ -281,7 +284,7 @@ if [ "$1" = merge ]; then
   fi
   if [ -n "${why}" ]; then no head "${why}"; else ok head "checks passed on the files of ${short}"; fi
 
-  v=$(grep '^verdict: ' "${state}" | tail -n 1)
+  v=$(sed -n '/^verdict: /p' "${state}" | tail -n 1)
   case ${v} in
     "verdict: safe ${head} "?*) ok verdict "${v#"verdict: safe ${head} "}" ;;
     *) no verdict "no safe verdict for ${head:-the head}${v:+; last: ${v}}" ;;
@@ -535,7 +538,7 @@ if [ "$1" = check ]; then
     same=0
     if [ -n "${suite}" ]; then same=$(grep -cxF -- "${suite}" "${tmp}/suites" || true); fi
     if [ "${same}" -gt 1 ]; then
-      n=$(grep -nxF -- "${suite}" "${tmp}/suites" | head -n 1 | cut -d: -f1)
+      n=$(grep -nxF -- "${suite}" "${tmp}/suites" | sed -n 1p | cut -d: -f1)
       [ -f "${tmp}/${n}" ] || sh -c "${suite}" </dev/null >"${tmp}/${n}" 2>/dev/null || true
       run="${cmd#"${suite}" | }"
       in=${tmp}/${n}
@@ -630,7 +633,7 @@ input=
 [ -t 0 ] || input=$(cat | LC_ALL=C tr '\n' ' ')
 
 if [ "$1" = tool ]; then
-  printf '%s\n' "${input}" | grep -Eq '"tool_name"[[:space:]]*:[[:space:]]*"Bash"' || exit 0
+  printf '%s\n' "${input}" | LC_ALL=C awk '/"tool_name"[[:space:]]*:[[:space:]]*"Bash"/ { f = 1 } END { exit !f }' || exit 0
   case ${input} in
     *'hook.sh prompt'* | *'hook.sh\" prompt'* | *"hook.sh' prompt"*)
       echo 'build: only a user prompt restarts the clock' >&2
@@ -671,14 +674,13 @@ case ${input} in
         b=${b#*@background_tasks@}
         e=$(printf '%s\n' "${b%%]*}" | tr '}' '\n')
         if printf '%s\n' "${e}" |
-          grep '@type@[[:space:]]*:[[:space:]]*@subagent@' |
-          grep -Eq '@status@[[:space:]]*:[[:space:]]*@(running|pending)@'; then
+          awk '/@type@[[:space:]]*:[[:space:]]*@subagent@/ && /@status@[[:space:]]*:[[:space:]]*@(running|pending)@/ { f = 1 } END { exit !f }'; then
           exit 0
         fi
         # A running shell whose id a subagent's transcript holds.
         t=$(printf '%s\n' "${p}" | LC_ALL=C sed -nE "s/.*${o}transcript_path${c}[[:space:]]*:[[:space:]]*${o}([^${c}\\\\]+)${c}.*/\\1/p")
-        ids=$(printf '%s\n' "${e}" | grep '@type@[[:space:]]*:[[:space:]]*@shell@' |
-          grep '@status@[[:space:]]*:[[:space:]]*@running@' | sed -n 's/.*@id@:%\([A-Za-z0-9_-]*\)%.*/\1/p')
+        ids=$(printf '%s\n' "${e}" | sed -n '/@type@[[:space:]]*:[[:space:]]*@shell@/p' |
+          sed -n '/@status@[[:space:]]*:[[:space:]]*@running@/s/.*@id@:%\([A-Za-z0-9_-]*\)%.*/\1/p')
         if [ -n "${t}" ] && [ -n "${ids}" ] &&
           grep -qsF -e "${ids}" -- "${t%.jsonl}/subagents"/agent-*.jsonl; then
           exit 0
@@ -714,7 +716,7 @@ if ! grep -q '^pr: .' "${state}"; then
   refuse "checks pass; open the pull request and add 'pr: <url>' to ${state}"
 fi
 
-pr=$(sed -n 's/^pr: //p' "${state}" | head -n 1)
+pr=$(awk 'sub(/^pr: /, "") { print; exit }' "${state}")
 # A code scanning alert alone is left to the merge command.
 ci_buckets
 if [ -n "${gherr}" ]; then refuse "gh failed: ${gherr}"; fi

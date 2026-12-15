@@ -1,6 +1,6 @@
 #!/bin/sh
 # os: linux macos windows
-set -eu
+set -eu -o pipefail
 cd "$(dirname "$0")/../.."
 sh ci/lints.sh
 cargo fmt --check -p starlightpdf-memory

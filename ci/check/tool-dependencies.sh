@@ -4,7 +4,7 @@
 # licenses and advisories. A release archive's is its crate's own lockfile. ci/tools/NAME/exceptions.toml may list, each
 # with its reason, advisories to ignore and license exceptions: they are added to deny.toml for that tree alone, and
 # with -D warnings one that no longer applies fails.
-set -eu
+set -eu -o pipefail
 cd "$(dirname "$0")/../.."
 # shellcheck source=ci/lib.sh
 . ci/lib.sh

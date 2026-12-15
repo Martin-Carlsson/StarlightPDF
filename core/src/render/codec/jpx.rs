@@ -2,8 +2,8 @@
 //! ISO/IEC 15444-1).
 //!
 //! The boxes are read in the core. The codestream's headers, every tile-part's included, are
-//! walked as the decoder walks them, then it gets the codestream in empty boxes, so that its
-//! palette and colour code never runs.
+//! walked as the decoder walks them, then it gets the bare codestream and the count of channels,
+//! so that its palette and colour code never runs.
 
 mod guard;
 
@@ -21,14 +21,6 @@ use guard::{guard, sample_work, without_lengths};
 
 /// Work of a byte of the data: the passes read it bit by bit.
 const INPUT_WORK: u64 = 8;
-
-/// The spare bytes the data needs before it, for the boxes the decoder reads.
-pub(crate) const ROOM: usize = WRAPPER.len();
-
-/// Signature, file type, an empty header, so that nothing is converted, and a box of a codestream
-/// to the end.
-const WRAPPER: &[u8] =
-    b"\0\0\0\x0cjP  \r\n\x87\n\0\0\0\x14ftypjp2 \0\0\0\0jp2 \0\0\0\x08jp2h\0\0\0\0jp2c";
 
 /// The pixels of `stored` as `channels` order them, indices looked up.
 ///
@@ -91,8 +83,8 @@ fn arranged(
     Ok(found)
 }
 
-/// The samples of `data` after its first [`ROOM`] bytes, which are spare, in 8 bits, or fewer
-/// where one component has 1, 2 or 4; one of `indices` as they are.
+/// The samples of `data` in 8 bits, or fewer where one component has 1, 2 or 4; one of `indices`
+/// as they are.
 ///
 /// # Errors
 ///
@@ -112,9 +104,8 @@ pub(crate) fn decode(
     // The data counts while it is decoded.
     let lent = Rc::new(());
     job.lend(&lent, codec::wide(data.len()))?;
-    let own = data.get(ROOM..).unwrap_or_default();
-    codec::admitted(job, own)?;
-    let mut file = boxes::read(job, own)?;
+    codec::admitted(job, data)?;
+    let mut file = boxes::read(job, data)?;
     if indices && file.palette.is_some() {
         // The dictionary's space outranks the file's, and the palette's channels go with it.
         (file.palette, file.mapping, file.definitions) = (None, None, None);
@@ -169,6 +160,7 @@ pub(crate) fn decode(
         job.warn("7.4.9", "JPX data damaged or short")?;
     }
     let settings = DecodeSettings {
+        cancel: None,
         resolve_palette_indices: false,
         strict: false,
         // Averaged indices would be other colours.
@@ -177,20 +169,16 @@ pub(crate) fn decode(
     let implied = mem::take(&mut file.implied);
     let (at, length) = (file.at, file.codestream.len());
     let malformed = || job.objects.malformed();
-    // The boxes the decoder reads go just before the codestream, in place: no copy is made.
-    let end = at.saturating_add(ROOM).saturating_add(length);
-    let mut wrapped = data.get_mut(at..end).ok_or_else(malformed)?;
+    let mut codestream = data
+        .get_mut(at..at.saturating_add(length))
+        .ok_or_else(malformed)?;
     if frame.lengths {
-        let kept = without_lengths(wrapped.get_mut(ROOM..).unwrap_or_default());
-        wrapped = wrapped
-            .get_mut(..ROOM.saturating_add(kept))
-            .ok_or_else(malformed)?;
+        let kept = without_lengths(codestream);
+        codestream = codestream.get_mut(..kept).ok_or_else(malformed)?;
     }
-    wrapped
-        .get_mut(..ROOM)
-        .ok_or_else(malformed)?
-        .copy_from_slice(WRAPPER);
-    let image = Image::new(wrapped, &settings).map_err(|_error| malformed())?;
+    let count = u8::try_from(components).map_err(|_error| job.unsupported())?;
+    let image =
+        Image::from_codestream(codestream, count, &settings).map_err(|_error| malformed())?;
     let mut context = DecoderContext::default();
     let decoded = image.decode(&mut context).map_err(|_error| malformed())?;
     let (width, height) = (image.width(), image.height());
@@ -300,6 +288,8 @@ fn stored(
     }
     let total = pixels.saturating_mul(codec::wide(components));
     let mut found = codec::filled(job, total, 0)?;
-    decoded.store_u8_into(&mut found);
+    decoded
+        .store_u8_into(&mut found)
+        .map_err(|_error| job.objects.malformed())?;
     Ok(found)
 }

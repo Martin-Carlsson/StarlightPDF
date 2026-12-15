@@ -1,6 +1,6 @@
 #!/bin/sh
 # Tests for hook.sh. Run: sh hook.test.sh
-set -eu
+set -eu -o pipefail
 
 hook="$(cd "$(dirname "$0")" && pwd)/hook.sh"
 tmp=$(mktemp -d)
@@ -409,7 +409,8 @@ shell='{"id":"b","type":"shell","status":"running"}'
 good=1
 stop_is() {
   code=0
-  printf %s "$2" | sh "${hook}" stop >/dev/null 2>&1 || code=$?
+  printf %s "$2" >"${tmp}/in"
+  sh "${hook}" stop <"${tmp}/in" >/dev/null 2>&1 || code=$?
   [ "${code}" -eq "$1" ] || good=0
 }
 # stop_with WANT SESSION TASK...: stop_is on Stop hook input with those background
@@ -713,8 +714,8 @@ wait "${b}"
 bcode=$(cat "${tmp}/b/b.code") || true
 [ "${bcode}" -ne 0 ] || good=0
 grep -qi 'progress' "${tmp}/b/b.out" || good=0
-lines=$(wc -l <"${tmp}/b/runs") || true
-[ "${lines}" -eq 1 ] || good=0
+runs=$(wc -l <"${tmp}/b/runs") || true
+[ "${runs}" -eq 1 ] || good=0
 expect -n "overlapping check refuses" test "${good}" -eq 1
 printf 'pass true\npass sh %s/block.sh\n' "${tmp}" >"${tmp}/want"
 good=1
@@ -839,16 +840,16 @@ reset 'status: working\ncheck: false\n'
 printf '1\n2\n' >"${clock}"
 run "tool: bad clock restarts" 0 ''
 expect grep -qx '[0-9][0-9]*' "${clock}"
-lines=$(wc -l <"${clock}") || true
-expect test "${lines}" -eq 1
+stamps=$(wc -l <"${clock}") || true
+expect test "${stamps}" -eq 1
 mode=stop
 
 # The user's prompt restarts the clock and ends a pause; a task notification, also a UserPromptSubmit, does neither.
 # prompt TEXT: the UserPromptSubmit hook with that prompt; good=0 unless it exits 0.
 prompt() {
   code=0
-  printf '{"session_id":"s","hook_event_name":"UserPromptSubmit","prompt":"%s"}' "$1" |
-    sh "${hook}" prompt >/dev/null 2>&1 || code=$?
+  printf '{"session_id":"s","hook_event_name":"UserPromptSubmit","prompt":"%s"}' "$1" >"${tmp}/in"
+  sh "${hook}" prompt <"${tmp}/in" >/dev/null 2>&1 || code=$?
   [ "${code}" -eq 0 ] || good=0
 }
 # tool_is WANT: good=0 unless a tool call exits WANT.
@@ -999,8 +1000,7 @@ start_is() {
   [ "${code}" -eq "${want}" ] || good=0
   snapshot >"${tmp}/after"
   cmp -s "${tmp}/before" "${tmp}/after" || good=0
-  if grep -Ev '^(api|issue view) ' "${tmp}/gh.log" 2>/dev/null |
-    grep -q . ||
+  if grep -Eqv '^((api|issue view) |$)' "${tmp}/gh.log" 2>/dev/null ||
     grep -Eq -- ' (-X|--method|-f|-F|--field|--raw-field|--input)( |=|$)' "${tmp}/gh.log" 2>/dev/null; then
     good=0
   fi
@@ -1497,8 +1497,8 @@ expect -n "a build ends unmerged when only a code scanning alert fails CI" test 
 tool_says() {
   code=0
   echo >"${tmp}/out"
-  printf '{"session_id":"s","hook_event_name":"PreToolUse","tool_name":"%s","tool_input":{%s}}' "$3" "$4" |
-    sh "${hook}" tool >>"${tmp}/out" 2>&1 || code=$?
+  printf '{"session_id":"s","hook_event_name":"PreToolUse","tool_name":"%s","tool_input":{%s}}' "$3" "$4" >"${tmp}/in"
+  sh "${hook}" tool <"${tmp}/in" >>"${tmp}/out" 2>&1 || code=$?
   if [ "${code}" -ne "$1" ] || ! grep -q "$2" "${tmp}/out"; then good=0; fi
 }
 good=1

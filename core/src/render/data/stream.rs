@@ -214,8 +214,8 @@ impl Streams {
     }
 }
 
-/// All of `data` after `spare` zeros, charged to the decoded limit; `again` opens it anew. More
-/// than `most` bytes fail as [`past`] tells.
+/// All of `data`, charged to the decoded limit; `again` opens it anew. More than `most` bytes fail
+/// as [`past`] tells.
 ///
 /// # Errors
 ///
@@ -224,9 +224,9 @@ pub(crate) fn all(
     job: &Job<'_>,
     data: &mut dyn Pull,
     again: &Reopen<'_>,
-    (most, spare): (u64, usize),
+    most: u64,
 ) -> Result<Vec<u8>, PdfError> {
-    match read(job, data, (most, spare))? {
+    match read(job, data, most)? {
         Read::Grown(mut bytes) => {
             // Doubling left up to as much again unused: a copy of at most `GROWN` bytes.
             bytes.shrink_to_fit();
@@ -235,7 +235,7 @@ pub(crate) fn all(
         Read::Measured(size) => {
             let mut found = allocate::room(size, OPERATION)?;
             found.resize(size, 0);
-            filled(job, again, found.get_mut(spare..).unwrap_or_default())?;
+            filled(job, again, &mut found)?;
             Ok(found)
         }
     }
@@ -248,7 +248,7 @@ pub(crate) fn all(
 ///
 /// [`ErrorCode::LimitExceeded`] or [`ErrorCode::Malformed`] past `most` bytes, as [`past`] tells, else those of reading and holding the data: [`ErrorCode::Malformed`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
 pub(crate) fn chunked(job: &Job<'_>, data: &mut dyn Pull, most: u64) -> Result<Chunks, PdfError> {
-    let (first, ended) = gathered(job, data, most.min(GROWN), 0)?;
+    let (first, ended) = gathered(job, data, most.min(GROWN))?;
     let (mut length, mut held) = (first.len(), wide(first.capacity()));
     let mut parts = vec![first];
     if ended {
@@ -357,24 +357,17 @@ fn filled(job: &Job<'_>, again: &Reopen<'_>, room: &mut [u8]) -> Result<(), PdfE
     Ok(())
 }
 
-/// `data` after `spare` zeros, up to its end or one byte past `most`; whether it ended. The
-/// room doubles, each counted, so that what grows is copied, at most `most` bytes.
+/// `data` up to its end or one byte past `most`; whether it ended. The room doubles, each counted,
+/// so that what grows is copied, at most `most` bytes.
 ///
 /// # Errors
 ///
 /// Those of reading and holding the data: [`ErrorCode::Malformed`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
-fn gathered(
-    job: &Job<'_>,
-    data: &mut dyn Pull,
-    most: u64,
-    spare: usize,
-) -> Result<(Vec<u8>, bool), PdfError> {
+fn gathered(job: &Job<'_>, data: &mut dyn Pull, most: u64) -> Result<(Vec<u8>, bool), PdfError> {
     let ceiling = usize::try_from(most)
         .unwrap_or(usize::MAX)
-        .saturating_add(spare)
         .saturating_add(1);
-    let mut bytes = allocate::room(spare, OPERATION)?;
-    bytes.resize(spare, 0);
+    let mut bytes = Vec::new();
     let mut scratch = vec![0; STEP];
     loop {
         let wanted = ceiling.saturating_sub(bytes.len()).min(STEP);
@@ -423,7 +416,7 @@ pub(crate) fn kept<'doc>(
         None => {}
     }
     let again = || content(job, stream);
-    let read = all(job, &mut again()?, &again, (job.objects.decoded_limit(), 0));
+    let read = all(job, &mut again()?, &again, job.objects.decoded_limit());
     // Kept for the bands, given up when what comes later needs the room. Without room, or damaged,
     // it is read anew in every pass, so that its user keeps what comes before the damage.
     let kept = read.and_then(|bytes| {
@@ -483,7 +476,7 @@ pub(crate) fn open<'doc>(
         streams.opened.clear();
     }
     let _new: bool = streams.opened.insert(key);
-    let (bytes, ended) = match gathered(job, &mut data, job::STREAM, 0) {
+    let (bytes, ended) = match gathered(job, &mut data, job::STREAM) {
         Ok(read) => read,
         // Damaged: read again, so its user keeps what comes before the damage, its stages counted.
         Err(error) if error.code() == ErrorCode::Malformed => {
@@ -536,8 +529,8 @@ fn past(job: &Job<'_>, most: u64) -> PdfError {
 /// # Errors
 ///
 /// [`ErrorCode::LimitExceeded`] or [`ErrorCode::Malformed`] past `most` bytes, as [`past`] tells, else those of reading and holding the data: [`ErrorCode::Malformed`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
-fn read(job: &Job<'_>, data: &mut dyn Pull, (most, spare): (u64, usize)) -> Result<Read, PdfError> {
-    let (head, ended) = gathered(job, data, most.min(GROWN), spare)?;
+fn read(job: &Job<'_>, data: &mut dyn Pull, most: u64) -> Result<Read, PdfError> {
+    let (head, ended) = gathered(job, data, most.min(GROWN))?;
     if ended {
         return Ok(Read::Grown(head));
     }
@@ -545,7 +538,7 @@ fn read(job: &Job<'_>, data: &mut dyn Pull, (most, spare): (u64, usize)) -> Resu
         return Err(past(job, most));
     }
     // Growing would copy it and hold both: it is measured, then read again into room of its size.
-    let mut total = wide(head.len().saturating_sub(spare));
+    let mut total = wide(head.len());
     drop(head);
     let mut scratch = vec![0; STEP];
     loop {
@@ -558,10 +551,7 @@ fn read(job: &Job<'_>, data: &mut dyn Pull, (most, spare): (u64, usize)) -> Resu
             return Err(past(job, most));
         }
     }
-    let size = usize::try_from(total)
-        .ok()
-        .and_then(|found| found.checked_add(spare))
-        .ok_or_else(|| job.limit())?;
+    let size = usize::try_from(total).map_err(|_error| job.limit())?;
     job.fits(wide(size))?;
     Ok(Read::Measured(size))
 }
@@ -578,7 +568,7 @@ pub(crate) fn shared(
     again: &Reopen<'_>,
     most: u64,
 ) -> Result<Rc<Bytes>, PdfError> {
-    let found = Rc::new(Bytes(all(job, data, again, (most, 0))?));
+    let found = Rc::new(Bytes(all(job, data, again, most)?));
     job.lend(&found, wide(found.0.capacity()))?;
     Ok(found)
 }
@@ -615,23 +605,19 @@ pub(crate) fn start(
     stream: &Resolved,
     most: u64,
 ) -> Result<(Vec<u8>, bool), PdfError> {
-    let (mut bytes, ended) = gathered(job, &mut coded(job, stream)?.data, most, 0)?;
+    let (mut bytes, ended) = gathered(job, &mut coded(job, stream)?.data, most)?;
     bytes.truncate(usize::try_from(most).unwrap_or(usize::MAX));
     bytes.shrink_to_fit();
     Ok((bytes, ended))
 }
 
-/// All of `stream`'s data up to an image filter after `spare` zeros, for what needs random
-/// access, charged to the decoded limit; more than `most` bytes fail as [`past`] tells.
+/// All of `stream`'s data up to an image filter, for what needs random access, charged to the
+/// decoded limit; more than `most` bytes fail as [`past`] tells.
 ///
 /// # Errors
 ///
 /// As [`coded`] and [`all`]: [`ErrorCode::Malformed`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::Cancelled`], [`ErrorCode::StaleHandle`].
-pub(crate) fn whole(
-    job: &Job<'_>,
-    stream: &Resolved,
-    (most, spare): (u64, usize),
-) -> Result<Vec<u8>, PdfError> {
+pub(crate) fn whole(job: &Job<'_>, stream: &Resolved, most: u64) -> Result<Vec<u8>, PdfError> {
     let again = || coded(job, stream).map(|found| found.data);
-    all(job, &mut again()?, &again, (most, spare))
+    all(job, &mut again()?, &again, most)
 }
