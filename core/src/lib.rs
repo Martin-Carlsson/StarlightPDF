@@ -156,6 +156,7 @@ pub mod forms;
 pub mod images;
 mod inflate;
 pub mod input;
+mod insert;
 pub mod layers;
 pub mod limits;
 mod lzw;

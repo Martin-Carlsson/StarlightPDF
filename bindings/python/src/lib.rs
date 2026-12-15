@@ -44,7 +44,7 @@ use pyo3::prelude::{
 use pyo3::pybacked::PyBackedBytes;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyList, PyNone, PyTuple};
 use starlightpdf::annotations::{AddAnnotationOptions, DeleteAnnotationOptions};
-use starlightpdf::arrange::{InsertBlankPageOptions, SplitOptions};
+use starlightpdf::arrange::{InsertBlankPageOptions, InsertPagesOptions, SplitOptions};
 use starlightpdf::document::{CreateOptions, OpenOptions, PageOptions, SaveOptions};
 use starlightpdf::drawing::DrawImageOptions;
 use starlightpdf::edit::ApplyRedactionsOptions;
@@ -522,6 +522,34 @@ impl Document {
         });
         py.detach(|| self.document.insert_blank_page(&options))
             .map(Page)
+            .map_err(|error| to_py(&error))
+    }
+
+    /// Inserts `source`'s `pages`, `None` all, in their order, at `index`, `None` the end; `source` may be this
+    /// document.
+    ///
+    /// # Errors
+    ///
+    /// A `TypeError` unless `index` is an integer and `pages` a sequence of integers; else a `PdfError` from [`document::Document::insert_pages`]: [`ErrorCode::InvalidArgument`] for a page or `index` past the end or out of range, [`ErrorCode::LossRefused`] unless `allow_loss`, [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
+    #[pyo3(signature = (source, /, *, pages = None, index = None, allow_loss = false))]
+    fn insert_pages(
+        &self,
+        py: Python<'_>,
+        source: &Self,
+        pages: Option<&Bound<'_, PyAny>>,
+        index: Option<&Bound<'_, PyAny>>,
+        allow_loss: bool,
+    ) -> PyResult<()> {
+        /// The operation.
+        const INSERT: &str = "Document.insert_pages";
+        let options = record!(InsertPagesOptions {
+            allow_loss: allow_loss,
+            index: maybe_whole(index, INSERT, "index")?,
+            pages: pages
+                .map(|given| wholes(given, INSERT, "pages"))
+                .transpose()?,
+        });
+        py.detach(|| self.document.insert_pages(&source.document, &options))
             .map_err(|error| to_py(&error))
     }
 

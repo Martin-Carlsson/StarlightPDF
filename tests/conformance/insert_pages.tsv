@@ -1,0 +1,88 @@
+# operation	arguments	expected
+# Per page of the saved result reopened: crop box WxH, rotation, its content with white-space runs as _ and, for each Do,
+# > and the form's content, and the page each link leads to, - for none (see the plan's suite format).
+# ISO 32000-2:2020, 7.7.3.2, 7.7.3.4: three pages inheriting MediaBox, CropBox, Rotate and Resources into two whose root gives
+# others; after the last page, or before page index
+insert_pages_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/insert/inherited.pdf	100x50 270 /X_Do>0.9_g;100x50 270 3_w_/X_Do>0.8_g;200x300 0 /X_Do>0.1_g;180x260 90 1_w_/X_Do>0.2_g;180x260 180 2_w_/X_Do>0.3_g
+insert_pages_file	tests/corpus/insert/target.pdf	from=tests/corpus/insert/inherited.pdf	100x50 270 /X_Do>0.9_g;100x50 270 3_w_/X_Do>0.8_g;200x300 0 /X_Do>0.1_g;180x260 90 1_w_/X_Do>0.2_g;180x260 180 2_w_/X_Do>0.3_g
+insert_pages_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/insert/inherited.pdf	index=0	200x300 0 /X_Do>0.1_g;180x260 90 1_w_/X_Do>0.2_g;180x260 180 2_w_/X_Do>0.3_g;100x50 270 /X_Do>0.9_g;100x50 270 3_w_/X_Do>0.8_g
+insert_pages_file	tests/corpus/insert/target.pdf	from=tests/corpus/insert/inherited.pdf	index=0	200x300 0 /X_Do>0.1_g;180x260 90 1_w_/X_Do>0.2_g;180x260 180 2_w_/X_Do>0.3_g;100x50 270 /X_Do>0.9_g;100x50 270 3_w_/X_Do>0.8_g
+insert_pages_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/insert/inherited.pdf	index=1	100x50 270 /X_Do>0.9_g;200x300 0 /X_Do>0.1_g;180x260 90 1_w_/X_Do>0.2_g;180x260 180 2_w_/X_Do>0.3_g;100x50 270 3_w_/X_Do>0.8_g
+insert_pages_file	tests/corpus/insert/target.pdf	from=tests/corpus/insert/inherited.pdf	index=1	100x50 270 /X_Do>0.9_g;200x300 0 /X_Do>0.1_g;180x260 90 1_w_/X_Do>0.2_g;180x260 180 2_w_/X_Do>0.3_g;100x50 270 3_w_/X_Do>0.8_g
+insert_pages_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/insert/inherited.pdf	index=2	100x50 270 /X_Do>0.9_g;100x50 270 3_w_/X_Do>0.8_g;200x300 0 /X_Do>0.1_g;180x260 90 1_w_/X_Do>0.2_g;180x260 180 2_w_/X_Do>0.3_g
+insert_pages_file	tests/corpus/insert/target.pdf	from=tests/corpus/insert/inherited.pdf	index=2	100x50 270 /X_Do>0.9_g;100x50 270 3_w_/X_Do>0.8_g;200x300 0 /X_Do>0.1_g;180x260 90 1_w_/X_Do>0.2_g;180x260 180 2_w_/X_Do>0.3_g
+# 7.7.3.2: a list in its order, a repeated page once per mention; an empty list nothing, losing nothing
+insert_pages_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/insert/inherited.pdf	pages=2,0,0	100x50 270 /X_Do>0.9_g;100x50 270 3_w_/X_Do>0.8_g;180x260 180 2_w_/X_Do>0.3_g;200x300 0 /X_Do>0.1_g;200x300 0 /X_Do>0.1_g
+insert_pages_file	tests/corpus/insert/target.pdf	from=tests/corpus/insert/inherited.pdf	pages=2,0,0	100x50 270 /X_Do>0.9_g;100x50 270 3_w_/X_Do>0.8_g;180x260 180 2_w_/X_Do>0.3_g;200x300 0 /X_Do>0.1_g;200x300 0 /X_Do>0.1_g
+insert_pages_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/insert/inherited.pdf	pages=1	index=0	180x260 90 1_w_/X_Do>0.2_g;100x50 270 /X_Do>0.9_g;100x50 270 3_w_/X_Do>0.8_g
+insert_pages_file	tests/corpus/insert/target.pdf	from=tests/corpus/insert/inherited.pdf	pages=1	index=0	180x260 90 1_w_/X_Do>0.2_g;100x50 270 /X_Do>0.9_g;100x50 270 3_w_/X_Do>0.8_g
+insert_pages_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/insert/inherited.pdf	pages=	100x50 270 /X_Do>0.9_g;100x50 270 3_w_/X_Do>0.8_g
+insert_pages_file	tests/corpus/insert/target.pdf	from=tests/corpus/insert/inherited.pdf	pages=	100x50 270 /X_Do>0.9_g;100x50 270 3_w_/X_Do>0.8_g
+insert_pages_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/insert/inherited.pdf	pages=	index=1	100x50 270 /X_Do>0.9_g;100x50 270 3_w_/X_Do>0.8_g
+insert_pages_file	tests/corpus/insert/target.pdf	from=tests/corpus/insert/inherited.pdf	pages=	index=1	100x50 270 /X_Do>0.9_g;100x50 270 3_w_/X_Do>0.8_g
+insert_pages_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/split/bookmarks.pdf	pages=	100x50 270 /X_Do>0.9_g;100x50 270 3_w_/X_Do>0.8_g
+insert_pages_file	tests/corpus/insert/target.pdf	from=tests/corpus/split/bookmarks.pdf	pages=	100x50 270 /X_Do>0.9_g;100x50 270 3_w_/X_Do>0.8_g
+# 7.7.3.4: the crop box a node gives its kids but the pages inserted, not one null
+insert_pages_bytes	tests/corpus/insert/nested.pdf	from=tests/corpus/insert/links.pdf	index=0	100x100 0 0.4_g 1;100x100 0 0.5_g 0,2;100x100 0 0.6_g 0;100x50 0 0.1_g;100x50 0 0.2_g
+insert_pages_file	tests/corpus/insert/nested.pdf	from=tests/corpus/insert/links.pdf	index=0	100x100 0 0.4_g 1;100x100 0 0.5_g 0,2;100x100 0 0.6_g 0;100x50 0 0.1_g;100x50 0 0.2_g
+# 7.7.3.2: a page or position past the end
+insert_pages_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/insert/inherited.pdf	pages=3	InvalidArgument
+insert_pages_file	tests/corpus/insert/target.pdf	from=tests/corpus/insert/inherited.pdf	pages=3	InvalidArgument
+insert_pages_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/insert/inherited.pdf	pages=0,3	InvalidArgument
+insert_pages_file	tests/corpus/insert/target.pdf	from=tests/corpus/insert/inherited.pdf	pages=0,3	InvalidArgument
+insert_pages_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/insert/inherited.pdf	index=3	InvalidArgument
+insert_pages_file	tests/corpus/insert/target.pdf	from=tests/corpus/insert/inherited.pdf	index=3	InvalidArgument
+insert_pages_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/insert/inherited.pdf	pages=	index=3	InvalidArgument
+insert_pages_file	tests/corpus/insert/target.pdf	from=tests/corpus/insert/inherited.pdf	pages=	index=3	InvalidArgument
+# 7.7.3.2, 7.7.3.4: a document into itself
+insert_pages_bytes	tests/corpus/insert/target.pdf	from=itself	100x50 270 /X_Do>0.9_g;100x50 270 3_w_/X_Do>0.8_g;100x50 270 /X_Do>0.9_g;100x50 270 3_w_/X_Do>0.8_g
+insert_pages_file	tests/corpus/insert/target.pdf	from=itself	100x50 270 /X_Do>0.9_g;100x50 270 3_w_/X_Do>0.8_g;100x50 270 /X_Do>0.9_g;100x50 270 3_w_/X_Do>0.8_g
+insert_pages_bytes	tests/corpus/insert/inherited.pdf	from=itself	200x300 0 /X_Do>0.1_g;180x260 90 1_w_/X_Do>0.2_g;180x260 180 2_w_/X_Do>0.3_g;200x300 0 /X_Do>0.1_g;180x260 90 1_w_/X_Do>0.2_g;180x260 180 2_w_/X_Do>0.3_g
+insert_pages_file	tests/corpus/insert/inherited.pdf	from=itself	200x300 0 /X_Do>0.1_g;180x260 90 1_w_/X_Do>0.2_g;180x260 180 2_w_/X_Do>0.3_g;200x300 0 /X_Do>0.1_g;180x260 90 1_w_/X_Do>0.2_g;180x260 180 2_w_/X_Do>0.3_g
+insert_pages_bytes	tests/corpus/insert/inherited.pdf	from=itself	pages=2	index=0	180x260 180 2_w_/X_Do>0.3_g;200x300 0 /X_Do>0.1_g;180x260 90 1_w_/X_Do>0.2_g;180x260 180 2_w_/X_Do>0.3_g
+insert_pages_file	tests/corpus/insert/inherited.pdf	from=itself	pages=2	index=0	180x260 180 2_w_/X_Do>0.3_g;200x300 0 /X_Do>0.1_g;180x260 90 1_w_/X_Do>0.2_g;180x260 180 2_w_/X_Do>0.3_g
+# 12.3.2.2, 12.3.2.4: links between inserted pages, explicit, by a string of the Dests name tree and by a name of the catalog's Dests
+insert_pages_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/insert/links.pdf	100x50 270 /X_Do>0.9_g;100x50 270 3_w_/X_Do>0.8_g;100x100 0 0.4_g 3;100x100 0 0.5_g 2,4;100x100 0 0.6_g 2
+insert_pages_file	tests/corpus/insert/target.pdf	from=tests/corpus/insert/links.pdf	100x50 270 /X_Do>0.9_g;100x50 270 3_w_/X_Do>0.8_g;100x100 0 0.4_g 3;100x100 0 0.5_g 2,4;100x100 0 0.6_g 2
+insert_pages_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/insert/links.pdf	index=0	100x100 0 0.4_g 1;100x100 0 0.5_g 0,2;100x100 0 0.6_g 0;100x50 270 /X_Do>0.9_g;100x50 270 3_w_/X_Do>0.8_g
+insert_pages_file	tests/corpus/insert/target.pdf	from=tests/corpus/insert/links.pdf	index=0	100x100 0 0.4_g 1;100x100 0 0.5_g 0,2;100x100 0 0.6_g 0;100x50 270 /X_Do>0.9_g;100x50 270 3_w_/X_Do>0.8_g
+insert_pages_bytes	tests/corpus/insert/links.pdf	from=itself	100x100 0 0.4_g 1;100x100 0 0.5_g 0,2;100x100 0 0.6_g 0;100x100 0 0.4_g 4;100x100 0 0.5_g 3,5;100x100 0 0.6_g 3
+insert_pages_file	tests/corpus/insert/links.pdf	from=itself	100x100 0 0.4_g 1;100x100 0 0.5_g 0,2;100x100 0 0.6_g 0;100x100 0 0.4_g 4;100x100 0 0.5_g 3,5;100x100 0 0.6_g 3
+# 12.3.2.4: names the source does not define lead nowhere, though the target defines them
+insert_pages_bytes	tests/corpus/insert/links.pdf	from=tests/corpus/insert/dangling.pdf	100x100 0 0.4_g 1;100x100 0 0.5_g 0,2;100x100 0 0.6_g 0;100x100 0 0.7_g -,-
+insert_pages_file	tests/corpus/insert/links.pdf	from=tests/corpus/insert/dangling.pdf	100x100 0 0.4_g 1;100x100 0 0.5_g 0,2;100x100 0 0.6_g 0;100x100 0 0.7_g -,-
+# 12.3.2.2: a link to a page not inserted would be lost; with loss allowed it keeps its place and loses its target
+insert_pages_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/insert/links.pdf	pages=0,1	LossRefused
+insert_pages_file	tests/corpus/insert/target.pdf	from=tests/corpus/insert/links.pdf	pages=0,1	LossRefused
+insert_pages_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/insert/links.pdf	pages=0,1	allow_loss	100x50 270 /X_Do>0.9_g;100x50 270 3_w_/X_Do>0.8_g;100x100 0 0.4_g 3;100x100 0 0.5_g 2,-
+insert_pages_file	tests/corpus/insert/target.pdf	from=tests/corpus/insert/links.pdf	pages=0,1	allow_loss	100x50 270 /X_Do>0.9_g;100x50 270 3_w_/X_Do>0.8_g;100x100 0 0.4_g 3;100x100 0 0.5_g 2,-
+# 7.7.3.2: as above, pages known by their place in the page tree, not a Type
+insert_pages_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/insert/untyped.pdf	pages=0	LossRefused
+insert_pages_file	tests/corpus/insert/target.pdf	from=tests/corpus/insert/untyped.pdf	pages=0	LossRefused
+insert_pages_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/insert/untyped.pdf	pages=0	allow_loss	100x50 270 /X_Do>0.9_g;100x50 270 3_w_/X_Do>0.8_g;100x100 0 0.4_g -
+insert_pages_file	tests/corpus/insert/target.pdf	from=tests/corpus/insert/untyped.pdf	pages=0	allow_loss	100x50 270 /X_Do>0.9_g;100x50 270 3_w_/X_Do>0.8_g;100x100 0 0.4_g -
+# 12.3.3: bookmarks
+insert_pages_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/split/bookmarks.pdf	LossRefused
+insert_pages_file	tests/corpus/insert/target.pdf	from=tests/corpus/split/bookmarks.pdf	LossRefused
+insert_pages_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/split/bookmarks.pdf	allow_loss	100x50 270 /X_Do>0.9_g;100x50 270 3_w_/X_Do>0.8_g;200x200 0 0_0_m_100_100_l_S;200x200 0 0_0_m_100_100_l_S
+insert_pages_file	tests/corpus/insert/target.pdf	from=tests/corpus/split/bookmarks.pdf	allow_loss	100x50 270 /X_Do>0.9_g;100x50 270 3_w_/X_Do>0.8_g;200x200 0 0_0_m_100_100_l_S;200x200 0 0_0_m_100_100_l_S
+# 12.7: form fields
+insert_pages_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/split/form-fields.pdf	LossRefused
+insert_pages_file	tests/corpus/insert/target.pdf	from=tests/corpus/split/form-fields.pdf	LossRefused
+insert_pages_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/split/form-fields.pdf	allow_loss	100x50 270 /X_Do>0.9_g;100x50 270 3_w_/X_Do>0.8_g;200x200 0 0_0_m_100_100_l_S;200x200 0 0_0_m_100_100_l_S
+insert_pages_file	tests/corpus/insert/target.pdf	from=tests/corpus/split/form-fields.pdf	allow_loss	100x50 270 /X_Do>0.9_g;100x50 270 3_w_/X_Do>0.8_g;200x200 0 0_0_m_100_100_l_S;200x200 0 0_0_m_100_100_l_S
+# 14.7: a structure tree
+insert_pages_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/split/structure-tree.pdf	LossRefused
+insert_pages_file	tests/corpus/insert/target.pdf	from=tests/corpus/split/structure-tree.pdf	LossRefused
+insert_pages_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/split/structure-tree.pdf	allow_loss	100x50 270 /X_Do>0.9_g;100x50 270 3_w_/X_Do>0.8_g;200x200 0 0_0_m_100_100_l_S;200x200 0 0_0_m_100_100_l_S
+insert_pages_file	tests/corpus/insert/target.pdf	from=tests/corpus/split/structure-tree.pdf	allow_loss	100x50 270 /X_Do>0.9_g;100x50 270 3_w_/X_Do>0.8_g;200x200 0 0_0_m_100_100_l_S;200x200 0 0_0_m_100_100_l_S
+# 7.11.4: attachments
+insert_pages_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/split/attachments.pdf	LossRefused
+insert_pages_file	tests/corpus/insert/target.pdf	from=tests/corpus/split/attachments.pdf	LossRefused
+insert_pages_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/split/attachments.pdf	allow_loss	100x50 270 /X_Do>0.9_g;100x50 270 3_w_/X_Do>0.8_g;200x200 0 0_0_m_100_100_l_S;200x200 0 0_0_m_100_100_l_S
+insert_pages_file	tests/corpus/insert/target.pdf	from=tests/corpus/split/attachments.pdf	allow_loss	100x50 270 /X_Do>0.9_g;100x50 270 3_w_/X_Do>0.8_g;200x200 0 0_0_m_100_100_l_S;200x200 0 0_0_m_100_100_l_S
+# 7.6: the encryption of a source opened with its password; the result opens without one
+insert_pages_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/encryption/r4-aes-128.pdf	password=user	LossRefused
+insert_pages_file	tests/corpus/insert/target.pdf	from=tests/corpus/encryption/r4-aes-128.pdf	password=user	LossRefused
+insert_pages_bytes	tests/corpus/insert/target.pdf	from=tests/corpus/encryption/r4-aes-128.pdf	password=user	allow_loss	100x50 270 /X_Do>0.9_g;100x50 270 3_w_/X_Do>0.8_g;612x792 0 BT_/F1_24_Tf_72_700_Td_(Secret_page)_Tj_ET
+insert_pages_file	tests/corpus/insert/target.pdf	from=tests/corpus/encryption/r4-aes-128.pdf	password=user	allow_loss	100x50 270 /X_Do>0.9_g;100x50 270 3_w_/X_Do>0.8_g;612x792 0 BT_/F1_24_Tf_72_700_Td_(Secret_page)_Tj_ET

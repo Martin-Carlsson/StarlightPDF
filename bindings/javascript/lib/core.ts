@@ -9,6 +9,7 @@ import type {
   Encryption,
   InfoDictionary,
   InsertBlankPageOptions,
+  InsertPagesOptions,
   ObjectId,
   OpenOptions,
   Rect,
@@ -59,6 +60,7 @@ export interface Signatures {
   headerVersion: [Uint8Array, [number, number]];
   infoDictionary: [number, InfoDictionary];
   insertBlankPage: [{ document: number; options: InsertBlankPageOptions }, number];
+  insertPages: [{ document: number; options: InsertPagesOptions; source: number }, undefined];
   libraryVersion: [undefined, string];
   nextAnnotation: [number, number | null];
   nextPart: [number, number | null];
@@ -202,6 +204,9 @@ const operations: { [K in Name]: (arg: Signatures[K][0]) => Signatures[K][1] } =
   },
   insertBlankPage({ document, options }) {
     return hold(pages, get(documents, document).insertBlankPage(options));
+  },
+  insertPages({ document, options, source }) {
+    get(documents, document).insertPages(get(documents, source), options);
   },
   libraryVersion() {
     return libraryVersion();

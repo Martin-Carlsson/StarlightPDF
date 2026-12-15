@@ -2,12 +2,13 @@
 //! (ISO 32000-2:2020, 7.3.8 and 7.4).
 
 use alloc::sync::Arc;
+use core::borrow::Borrow;
 
 use crate::ascii_hex::AsciiHex;
 use crate::ascii85::Ascii85;
 use crate::decryption::Method;
 use crate::inflate::Inflate;
-use crate::input::Reads;
+use crate::input::{Reads, Source};
 use crate::lzw::Lzw;
 use crate::objects::{ObjectId, XrefKind};
 use crate::output::Sink;
@@ -161,8 +162,8 @@ pub(crate) struct Opened<'store> {
 /// A filter's integer parameter by key, or the default given.
 type Parameter<'lookup> = dyn Fn(&[u8], i64) -> Result<i64, PdfError> + 'lookup;
 
-/// The raw bytes of a stream.
-struct Raw<'source> {
+/// The raw bytes of a stream, of `source`, held or borrowed.
+struct Raw<'work, S> {
     /// The operation errors name.
     operation: &'static str,
     /// The offset of the next byte.
@@ -170,10 +171,15 @@ struct Raw<'source> {
     /// Bytes left.
     remaining: u64,
     /// The source.
-    source: Reads<'source>,
+    source: S,
+    /// The work left, where it is bounded.
+    work: Option<Meter<'work>>,
 }
 
-impl Pull for Raw<'_> {
+impl<S> Pull for Raw<'_, S>
+where
+    S: Borrow<Source>,
+{
     fn pass(&mut self, count: u64) -> Result<u64, PdfError> {
         let passed = count.min(self.remaining);
         self.position = self.position.saturating_add(passed);
@@ -188,13 +194,20 @@ impl Pull for Raw<'_> {
         let Some(part) = buf.get_mut(..wanted).filter(|part| !part.is_empty()) else {
             return Ok(0);
         };
-        let count = self.source.read(self.position, part, self.operation)?;
+        let count = Reads::new(self.source.borrow(), self.work).read(
+            self.position,
+            part,
+            self.operation,
+        )?;
         let step = u64::try_from(count).unwrap_or_default();
         self.position = self.position.saturating_add(step);
         self.remaining = self.remaining.saturating_sub(step);
         Ok(count)
     }
 }
+
+/// A source, held or borrowed, and the work its reads take, where bounded.
+pub(crate) type Reading<'work, S> = (S, Option<Meter<'work>>);
 
 /// A stream's stored bytes and, when known, their count.
 pub(crate) type Stored<'data> = (Box<dyn Pull + 'data>, Option<u64>);
@@ -210,7 +223,7 @@ pub(crate) fn as_stored<'store>(
 ) -> Result<Box<dyn Pull + 'store>, PdfError> {
     Ok(match *data {
         Data::Bytes(ref bytes) => Box::new(Held::new(Arc::clone(bytes))),
-        Data::Produced(ref producer) => producer.reader(),
+        Data::Produced(ref producer) => producer.reader(store)?,
         Data::Stored(id) => stored_data(store, id)?.ok_or_else(|| store.malformed())?.0,
     })
 }
@@ -300,7 +313,14 @@ pub(crate) fn decoder<'store>(
     };
     chain(
         store,
-        stored(store, id, start, length, dictionary, indirect)?.0,
+        stored(
+            store,
+            id,
+            (start, length, (store.input(), store.work())),
+            dictionary,
+            indirect,
+        )?
+        .0,
         dictionary,
         indirect,
     )
@@ -422,9 +442,15 @@ pub(crate) fn held(
         Data::Produced(producer) => {
             let undone = undo()?;
             if undone.is_empty() {
-                return producer.write(&mut |bytes| sink.write(bytes, operation));
+                return producer.write(store, &mut |bytes| sink.write(bytes, operation));
             }
-            pour(store, overlay, (producer.reader(), true), undone, sink)
+            pour(
+                store,
+                overlay,
+                (producer.reader(store)?, true),
+                undone,
+                sink,
+            )
         }
     }
 }
@@ -656,19 +682,22 @@ pub(crate) fn staged<'data>(
 /// # Errors
 ///
 /// [`ErrorCode::Malformed`] for a damaged object, a reference `indirect` does not allow, a key the cipher does not take or, when strict, a crypt filter missing from `CF`, [`ErrorCode::Unsupported`] for an object stream in an unknown filter or a crypt filter it cannot use, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
-fn stored<'store>(
-    store: Objects<'store>,
+fn stored<'work, S>(
+    store: Objects<'_>,
     id: Option<ObjectId>,
-    start: u64,
-    length: u64,
+    (start, length, (source, work)): (u64, u64, Reading<'work, S>),
     dictionary: At,
     indirect: Indirect,
-) -> Result<(Box<dyn Pull + 'store>, Option<Method>), PdfError> {
+) -> Result<(Box<dyn Pull + 'work>, Option<Method>), PdfError>
+where
+    S: Borrow<Source> + 'work,
+{
     let raw = Box::new(Raw {
         operation: store.operation(),
         position: start,
         remaining: length,
-        source: store.source(),
+        source,
+        work,
     });
     let (Some(object), Some(handler)) = (id, store.security()) else {
         return Ok((raw, None));
@@ -706,7 +735,7 @@ pub(crate) fn stored_data(
     store: Objects<'_>,
     id: ObjectId,
 ) -> Result<Option<Stored<'_>>, PdfError> {
-    stored_unnumbered(store, id).map_err(|error| error.in_object(id.number))
+    stored_within(store, id, (store.input(), store.work()))
 }
 
 /// [`stored_data`], its errors without the object number.
@@ -714,7 +743,14 @@ pub(crate) fn stored_data(
 /// # Errors
 ///
 /// As [`stored_data`]: [`ErrorCode::Malformed`] for a damaged object, a key the cipher does not take, stored data shorter than declared or, when strict, a crypt filter missing from `CF`, [`ErrorCode::Unsupported`] for an object stream in an unknown filter or a crypt filter it cannot use, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
-fn stored_unnumbered(store: Objects<'_>, id: ObjectId) -> Result<Option<Stored<'_>>, PdfError> {
+fn stored_unnumbered<'work, S>(
+    store: Objects<'_>,
+    id: ObjectId,
+    reading: Reading<'work, S>,
+) -> Result<Option<Stored<'work>>, PdfError>
+where
+    S: Borrow<Source> + 'work,
+{
     let Some(mut reader) = store.located(id)? else {
         return Ok(None);
     };
@@ -727,12 +763,34 @@ fn stored_unnumbered(store: Objects<'_>, id: ObjectId) -> Result<Option<Stored<'
     }
     reader.seek(after);
     let (start, length) = store.extent(&mut reader, dictionary, Lengths::Any, Some(id.number))?;
-    let (data, method) = stored(store, Some(id), start, length, dictionary, Indirect::Any)?;
+    let (data, method) = stored(
+        store,
+        Some(id),
+        (start, length, reading),
+        dictionary,
+        Indirect::Any,
+    )?;
     let known = match (method, store.security()) {
         (Some(used), Some(handler)) => handler.plain_length(store, id, used, (start, length))?,
         (Some(_) | None, _) => length,
     };
     Ok(Some((data, Some(known))))
+}
+
+/// [`stored_data`], read as `reading` gives: from its source, taking its work.
+///
+/// # Errors
+///
+/// As [`stored_data`].
+pub(crate) fn stored_within<'work, S>(
+    store: Objects<'_>,
+    id: ObjectId,
+    reading: Reading<'work, S>,
+) -> Result<Option<Stored<'work>>, PdfError>
+where
+    S: Borrow<Source> + 'work,
+{
+    stored_unnumbered(store, id, reading).map_err(|error| error.in_object(id.number))
 }
 
 /// `stored`, the data as stored of a stream or inline image whose dictionary is `entries`, as
@@ -794,7 +852,14 @@ fn write_unnumbered(
     }
     reader.seek(after);
     let (start, length) = store.extent(&mut reader, dictionary, Lengths::Any, Some(id.number))?;
-    let mut data = stored(store, Some(id), start, length, dictionary, Indirect::Any)?.0;
+    let mut data = stored(
+        store,
+        Some(id),
+        (start, length, (store.input(), store.work())),
+        dictionary,
+        Indirect::Any,
+    )?
+    .0;
     if decode {
         data = chain(store, data, dictionary, Indirect::Any)?;
     }

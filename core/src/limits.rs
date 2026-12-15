@@ -87,11 +87,7 @@ impl Ledger<'_> {
 
 impl Drop for Ledger<'_> {
     fn drop(&mut self) {
-        let _was = self
-            .policy
-            .budget()
-            .1
-            .fetch_sub(self.taken, Ordering::Relaxed);
+        self.policy.give(self.taken);
     }
 }
 
@@ -154,6 +150,11 @@ impl Policy {
         budget.saturating_sub(used.load(Ordering::Relaxed))
     }
 
+    /// Gives back `bytes` taken from the memory budget.
+    pub(crate) fn give(&self, bytes: u64) {
+        let _was = self.budget().1.fetch_sub(bytes, Ordering::Relaxed);
+    }
+
     /// A ledger of a read, charging the memory budget.
     pub(crate) const fn ledger(&self) -> Ledger<'_> {
         Ledger {
@@ -176,6 +177,20 @@ impl Policy {
         self.given
             .as_ref()
             .map_or(DEFAULT_OBJECT_LIMIT, |found| found.limits.objects)
+    }
+
+    /// Takes `bytes` from the memory budget until given back.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`] where they do not fit.
+    pub(crate) fn take(&self, bytes: u64, operation: &'static str) -> Result<(), PdfError> {
+        let (budget, used) = self.budget();
+        used.try_update(Ordering::Relaxed, Ordering::Relaxed, |taken| {
+            taken.checked_add(bytes).filter(|&all| all <= budget)
+        })
+        .map(|_taken| ())
+        .map_err(|_taken| PdfError::new(ErrorCode::BudgetExceeded, operation))
     }
 
     /// Warnings kept per document.

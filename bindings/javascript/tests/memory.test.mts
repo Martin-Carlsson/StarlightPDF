@@ -9,6 +9,9 @@ const DATA = 1_151_451;
 /** Most bytes of WebAssembly memory the count may take: the first measurement, 1179648, with headroom, and the data. */
 const BOUND = 2 * 1024 * 1024 + DATA;
 
+/** Most bytes of WebAssembly memory opening both files, inserting the pages of one into the other and saving may take. */
+const JOIN_BOUND = 104_857_600;
+
 /** Most bytes of WebAssembly memory opening, splitting and saving may take: the first measurement, 100728832, with headroom. */
 const SPLIT_BOUND = 104 * 1024 * 1024;
 
@@ -40,4 +43,20 @@ test("splitting and saving two 1 GiB files keeps WebAssembly memory within its b
   );
   ok(memories > 0, "no WebAssembly memory");
   ok(bytes <= SPLIT_BOUND, `${bytes} bytes`);
+});
+
+test("joining and saving two 1 GiB files keeps WebAssembly memory within its bound", async (context) => {
+  const { result } = await browse(await installed(), scenario("worker", ["joining"]));
+  const { bytes, floor, memories, pages, saved } = result as {
+    bytes: number;
+    floor: number;
+    memories: number;
+    pages: number;
+    saved: number;
+  };
+  context.diagnostic(`peak WebAssembly memory: ${bytes} bytes; saved: ${saved} bytes`);
+  // The page of the file of large streams, then the 7,400,000 of the file of small objects.
+  deepEqual({ pages, saved: saved >= floor }, { pages: 7_400_001, saved: true });
+  ok(memories > 0, "no WebAssembly memory");
+  ok(bytes <= JOIN_BOUND, `${bytes} bytes`);
 });

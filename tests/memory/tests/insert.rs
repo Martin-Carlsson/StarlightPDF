@@ -1,0 +1,227 @@
+//! Peak allocation of inserting many small documents into one and saving it, and what inserting
+//! pages keeps.
+
+extern crate alloc;
+
+use alloc::sync::Arc;
+
+use starlightpdf::arrange::InsertPagesOptions;
+use starlightpdf::document::{CreateOptions, Document, OpenOptions, PageOptions, SaveOptions};
+use starlightpdf::input::{BytesSourceOptions, Source};
+use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
+use starlightpdf::output::{MemorySinkOptions, Sink};
+use starlightpdf::rendering::RenderOptions;
+use starlightpdf::{ErrorCode, PdfError};
+use starlightpdf_memory::pdf::{file, stream};
+use starlightpdf_memory::{dropped, peak, retained};
+
+/// Most bytes inserting [`DOCUMENTS`] documents and saving may hold allocated at once: 268,435,456.
+const BOUND: usize = 0x1000_0000;
+
+/// Memory budget of the document pages of one of [`PAGES`] pages are inserted into: 4 MiB.
+const BUDGET: u64 = 0x40_0000;
+
+/// The documents inserted.
+const DOCUMENTS: u32 = 2_500;
+
+/// Inserts of a page of a document of [`PAGES`] pages: at 4 bytes per page each, twice [`BUDGET`].
+const INSERTS: usize = 21;
+
+/// Objects of the document a page is inserted from.
+const OBJECTS: usize = 200_000;
+
+/// Pages of the document a page is inserted from [`INSERTS`] times.
+const PAGES: usize = 100_000;
+
+/// Spaces in each stream of the content of the page whose rendering is measured.
+const SPACES: usize = 4_096;
+
+/// Streams of that content, each a path and [`SPACES`] spaces.
+const STREAMS: usize = 256;
+
+/// Rendering a page inserted from another document charges the target's work with reading it,
+/// as rendering it in that document does.
+///
+/// Reads of another document's backing are charged to the document asking (ISO 32000-2:2020,
+/// 7.7.3.2).
+///
+/// # Panics
+///
+/// If a call fails or rendering the inserted page takes an eighth of a unit per space less.
+#[test]
+fn inserted_pages_charge_reading_their_source() {
+    let spent = |document: &Document| -> Result<u64, PdfError> {
+        let page = document.page(&PageOptions::default())?;
+        let sink = Sink::in_memory(&MemorySinkOptions::default())?;
+        let start = starlightpdf::work_spent();
+        page.render(&sink, None, &RenderOptions::default())?;
+        Ok(starlightpdf::work_spent().saturating_sub(start))
+    };
+    let work = || -> Result<[u64; 2], PdfError> {
+        let streams = 4..STREAMS.saturating_add(4);
+        let contents: Vec<String> = streams.clone().map(|at| format!("{at} 0 R")).collect();
+        let mut objects = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents [{}] >>",
+                contents.join(" ")
+            )
+            .into_bytes(),
+        ];
+        let spaces = " ".repeat(SPACES);
+        objects.extend(streams.map(|_| stream("", format!("0 0 m 9 9 l S{spaces}").as_bytes())));
+        let mut bytes = BytesSourceOptions::default();
+        bytes.bytes = Arc::new(file("2.0", "\n", &objects));
+        let source = Document::open(&Source::from_bytes(&bytes)?, None, &OpenOptions::default())?;
+        let target = Document::create(None, &CreateOptions::default())?;
+        target.insert_pages(&source, &InsertPagesOptions::default())?;
+        Ok([spent(&target)?, spent(&source)?])
+    };
+    let found = work().map_err(|error| error.code());
+    // Reading takes a quarter of a unit per byte: the inserted page may take less than half that
+    // per space less.
+    let less = u64::try_from(SPACES.saturating_mul(STREAMS) >> 3_u32).unwrap_or(u64::MAX);
+    assert!(
+        found.is_ok_and(|[inserted, own]| own.saturating_sub(inserted) < less),
+        "{found:?} work units"
+    );
+}
+
+/// Inserting the first page of a document of [`OBJECTS`] objects keeps less than a byte per
+/// object of it.
+///
+/// No index of its pages, which takes 4 bytes per object, outlives the insert (ISO 32000-2:2020,
+/// 7.7.3.2).
+///
+/// # Panics
+///
+/// If a call fails or the target keeps [`OBJECTS`] bytes or more.
+#[test]
+fn inserting_a_page_keeps_nothing_per_source_object() {
+    let kept = || -> Result<usize, PdfError> {
+        let mut objects = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>".to_vec(),
+        ];
+        objects.resize(OBJECTS, b"null".to_vec());
+        let mut bytes = BytesSourceOptions::default();
+        bytes.bytes = Arc::new(file("2.0", "\n", &objects));
+        let source = Document::open(&Source::from_bytes(&bytes)?, None, &OpenOptions::default())?;
+        let mut options = InsertPagesOptions::default();
+        options.pages = Some(vec![0]);
+        // The source's own reads, kept by it, before measuring.
+        Document::create(None, &CreateOptions::default())?.insert_pages(&source, &options)?;
+        let target = Document::create(None, &CreateOptions::default())?;
+        let (inserted, held) = retained(|| target.insert_pages(&source, &options));
+        inserted.map(|()| held)
+    };
+    let held = kept().map_err(|error| error.code());
+    assert!(
+        held.is_ok_and(|bytes| bytes < OBJECTS),
+        "{held:?} bytes kept"
+    );
+}
+
+/// [`DOCUMENTS`] one-page documents opened under one policy, each inserted after the pages before
+/// it into a document created under that policy, which then saves (ISO 32000-2:2020, 7.7.3.2).
+///
+/// # Panics
+///
+/// If a call fails, the pages differ in number or the peak is 0 or over [`BOUND`].
+#[test]
+fn inserting_many_documents_is_bounded() {
+    let (pages, top) = peak(|| -> Result<u32, PdfError> {
+        let policy = ResourcePolicy::new(&ResourcePolicyOptions::default())?;
+        let target = Document::create(Some(&policy), &CreateOptions::default())?;
+        for width in 0..DOCUMENTS {
+            let mut bytes = BytesSourceOptions::default();
+            bytes.bytes = Arc::new(one_page(width));
+            let source = Document::open(
+                &Source::from_bytes(&bytes)?,
+                Some(&policy),
+                &OpenOptions::default(),
+            )?;
+            target.insert_pages(&source, &InsertPagesOptions::default())?;
+        }
+        drop(target.save(&dropped()?, None, &SaveOptions::default())?);
+        target.page_count()
+    });
+    assert_eq!(pages.map_err(|error| error.code()), Ok(DOCUMENTS), "pages");
+    assert!((1..=BOUND).contains(&top), "peak {top} bytes");
+}
+
+/// Inserting a page of a document of [`PAGES`] pages keeps less than the target's budget.
+///
+/// Of [`INSERTS`] inserts into a document of a [`BUDGET`] bytes budget, those past it fail
+/// `BudgetExceeded`; dropping the document gives the budget back. What an insert keeps of its
+/// source's page tree counts against the budget of the document inserted into
+/// (ISO 32000-2:2020, 7.7.3.2).
+///
+/// # Panics
+///
+/// If a call fails otherwise or the document keeps [`BUDGET`] bytes or more.
+#[test]
+fn inserting_pages_keeps_within_the_budget() {
+    let kept = || -> Result<usize, PdfError> {
+        let last = PAGES.saturating_add(2);
+        let kids: Vec<String> = (3..=last).map(|number| format!("{number} 0 R")).collect();
+        let mut objects = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            format!(
+                "<< /Type /Pages /Kids [{}] /Count {PAGES} >>",
+                kids.join(" ")
+            )
+            .into_bytes(),
+        ];
+        objects.resize(
+            last,
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>".to_vec(),
+        );
+        let mut bytes = BytesSourceOptions::default();
+        bytes.bytes = Arc::new(file("2.0", "\n", &objects));
+        let source = Document::open(&Source::from_bytes(&bytes)?, None, &OpenOptions::default())?;
+        let mut options = InsertPagesOptions::default();
+        options.pages = Some(vec![0]);
+        // The source's own reads, kept by it, before measuring.
+        Document::create(None, &CreateOptions::default())?.insert_pages(&source, &options)?;
+        let mut limits = ResourcePolicyOptions::default();
+        limits.memory_budget = Some(BUDGET);
+        let policy = ResourcePolicy::new(&limits)?;
+        let target = Document::create(Some(&policy), &CreateOptions::default())?;
+        let (inserted, held) = retained(|| -> Result<(), PdfError> {
+            for _ in 0..INSERTS {
+                match target.insert_pages(&source, &options) {
+                    Err(error) if error.code() == ErrorCode::BudgetExceeded => {}
+                    other => other?,
+                }
+            }
+            Ok(())
+        });
+        inserted?;
+        drop(target);
+        Document::create(Some(&policy), &CreateOptions::default())?
+            .insert_pages(&source, &options)?;
+        Ok(held)
+    };
+    let held = kept().map_err(|error| error.code());
+    let most = usize::try_from(BUDGET).unwrap_or(usize::MAX);
+    assert!(held.is_ok_and(|bytes| bytes < most), "{held:?} bytes kept");
+}
+
+/// A one-page document whose content sets the line width `width` (ISO 32000-2:2020, 7.7.3.3,
+/// 8.4.3.2).
+fn one_page(width: u32) -> Vec<u8> {
+    file(
+        "2.0",
+        " \n",
+        &[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> /Contents 4 0 R >>"
+                .to_vec(),
+            stream("", format!("{width} w").as_bytes()),
+        ],
+    )
+}

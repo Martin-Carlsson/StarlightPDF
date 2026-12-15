@@ -1,0 +1,963 @@
+//! Pages of one document inserted into another, copying nothing (ISO 32000-2:2020, 7.7.3).
+//!
+//! The source's objects are read through a snapshot of it, numbered after the target's, their
+//! links rewritten as read.
+
+use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::sync::Arc;
+use std::sync::Mutex;
+
+use crate::arrange::InsertPagesOptions;
+use crate::document::{Placed, place};
+use crate::objects::ObjectId;
+use crate::overlay::{Data, Dictionary, Object, Overlay, Produce, Reading, stored_generation};
+use crate::page::display::nearest;
+use crate::page::tree;
+use crate::part::{
+    self, FANOUT, INHERITED, Leaves, Links, Named, Pages, clean, gather, present, refuse_links,
+    resolve,
+};
+use crate::pull::{Pull, room};
+use crate::store::{Held, Objects, Store};
+use crate::stream;
+use crate::writer::CHUNK;
+use crate::{ErrorCode, PdfError};
+
+/// US Letter, the media box of a page without one (ISO 32000-2:2020, 7.7.3.3).
+const LETTER: [i64; 4] = [0, 0, 612, 792];
+
+/// The operation.
+const OPERATION: &str = "Document::insert_pages";
+
+/// What an insert adds to the target: objects by number and the kids its node takes.
+type Added = (Vec<(ObjectId, Object)>, Vec<Object>);
+
+/// Another document's objects as a document its pages were inserted into numbers them: object
+/// `n` of it is `base + n` there, read through a snapshot of it, its links as `links` keeps them.
+#[derive(Debug)]
+pub(crate) struct Import {
+    /// The number of its object 0.
+    base: u32,
+    /// One past its highest number.
+    end: u32,
+    /// Its links, rewritten as read, where some are.
+    links: Option<Inserted>,
+    /// Its changes, as when inserted.
+    source: Arc<Overlay>,
+    /// Its shared state.
+    store: Arc<Store>,
+}
+
+impl Import {
+    /// The number of its object 0.
+    pub(crate) const fn base(&self) -> u32 {
+        self.base
+    }
+
+    /// One past its highest number.
+    pub(crate) const fn end(&self) -> u32 {
+        self.end
+    }
+
+    /// Its objects, read as `asking` reads.
+    fn from<'view>(&'view self, asking: Objects<'view>) -> Objects<'view> {
+        self.store.objects(OPERATION).charged(asking)
+    }
+
+    /// The generation of object `number`, read as `objects` reads; `None` when free or missing.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged object or table, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
+    pub(crate) fn generation(
+        &self,
+        objects: Objects<'_>,
+        number: u32,
+    ) -> Result<Option<u16>, PdfError> {
+        self.source
+            .generation(self.from(objects), number.saturating_sub(self.base))
+    }
+
+    /// Whether it numbers object `number`.
+    pub(crate) const fn holds(&self, number: u32) -> bool {
+        self.base <= number && number < self.end
+    }
+
+    /// `object` of it as numbered here: its links rewritten, then each reference moved by the
+    /// base, one past its numbers null, a stream's stored data read from it.
+    ///
+    /// # Errors
+    ///
+    /// As [`clean`] and [`stream::length`]: reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
+    fn moved(&self, from: Objects<'_>, object: Object) -> Result<Object, PdfError> {
+        let cleaned = match self.links.as_ref() {
+            Some(links) => clean(links, from, object)?,
+            None => object,
+        };
+        self.shift(from, cleaned)
+    }
+
+    /// Object `number`, as numbered here, read as `objects` reads, and its generation; `None`
+    /// when free or missing.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::generation`]: [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
+    pub(crate) fn object(
+        &self,
+        objects: Objects<'_>,
+        number: u32,
+    ) -> Result<Option<(u16, Object)>, PdfError> {
+        let from = self.from(objects);
+        let local = number.saturating_sub(self.base);
+        let Some((generation, object)) = read(from, &self.source, local)? else {
+            return Ok(None);
+        };
+        Ok(Some((generation, self.moved(from, object)?)))
+    }
+
+    /// `object` with each reference moved by the base, one past its numbers null, a stream's
+    /// stored data read from it (ISO 32000-2:2020, 7.3.10).
+    ///
+    /// # Errors
+    ///
+    /// As [`stream::length`]: [`ErrorCode::Malformed`] for a damaged object or one no stream, [`ErrorCode::Unsupported`] for a crypt filter it cannot use, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget.
+    fn shift(&self, from: Objects<'_>, object: Object) -> Result<Object, PdfError> {
+        let size = self.end.saturating_sub(self.base);
+        Ok(match object {
+            Object::Reference(id) if id.number == 0 || id.number >= size => Object::Null,
+            Object::Reference(id) => Object::Reference(ObjectId {
+                generation: id.generation,
+                number: self.base.saturating_add(id.number),
+            }),
+            Object::Array(items) => Object::Array(
+                items
+                    .into_iter()
+                    .map(|item| self.shift(from, item))
+                    .collect::<Result<_, _>>()?,
+            ),
+            Object::Dictionary(entries) => Object::Dictionary(self.shift_entries(from, entries)?),
+            Object::Stream(entries, data) => {
+                let kept = match data {
+                    Data::Stored(id) => Data::Produced(Arc::new(Stored {
+                        id,
+                        length: stream::length(from, Data::Stored(id))?,
+                        store: Arc::clone(&self.store),
+                    })),
+                    other @ (Data::Bytes(_) | Data::Produced(_)) => other,
+                };
+                Object::Stream(self.shift_entries(from, entries)?, kept)
+            }
+            other @ (Object::Boolean(_)
+            | Object::Integer(_)
+            | Object::Name(_)
+            | Object::Null
+            | Object::Real(_)
+            | Object::String(_)) => other,
+        })
+    }
+
+    /// [`Self::shift`] of each value of `entries`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::shift`].
+    fn shift_entries(
+        &self,
+        from: Objects<'_>,
+        entries: Dictionary,
+    ) -> Result<Dictionary, PdfError> {
+        entries
+            .into_iter()
+            .map(|(key, value)| Ok((key, self.shift(from, value)?)))
+            .collect()
+    }
+}
+
+/// The links of a document whose pages another inserts.
+#[derive(Debug)]
+pub(crate) struct Inserted {
+    /// The document's catalog.
+    catalog: Object,
+    /// Its `Dests`, once read.
+    dests: Mutex<Option<Arc<Named>>>,
+    /// Its page tree, when not all pages are inserted.
+    kept: Option<Kept>,
+    /// The destinations the strings its inserted pages name, once read.
+    resolved: Option<Named>,
+    /// Its changes, as when inserted.
+    source: Arc<Overlay>,
+}
+
+impl Inserted {
+    /// The links of the document of `source` and its catalog, `kept` its page tree when not all
+    /// pages are inserted; the destinations the strings of the pages `pages` gives and their annotations
+    /// name read (ISO 32000-2:2020, 12.3.2.4).
+    ///
+    /// # Errors
+    ///
+    /// What `pages` fails with; as [`resolve`], [`ErrorCode::Malformed`] for a name tree node reached twice, [`ErrorCode::LimitExceeded`] for a tree deeper than the depth limit; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::StaleHandle`] for a part of a document since changed.
+    fn new(
+        (from, source, catalog): (Objects<'_>, &Arc<Overlay>, Object),
+        kept: Option<Kept>,
+        pages: &mut dyn FnMut() -> Result<Option<ObjectId>, PdfError>,
+    ) -> Result<Self, PdfError> {
+        let mut links = Self {
+            catalog,
+            dests: Mutex::new(None),
+            kept,
+            resolved: None,
+            source: Arc::clone(source),
+        };
+        let (mut keys, mut seen) = (Vec::new(), BTreeSet::new());
+        while let Some(id) = pages()? {
+            let page = source.resolve(from, id)?;
+            gather(&links, from, &page, (&mut keys, &mut seen))?;
+        }
+        links.resolved = Some(resolve(&links, from, keys)?);
+        Ok(links)
+    }
+}
+
+impl Links for Inserted {
+    fn dests(&self, objects: Objects<'_>) -> Result<Arc<Named>, PdfError> {
+        part::dests(objects, (&self.source, &self.catalog), &self.dests)
+    }
+
+    fn document_catalog(&self) -> &Object {
+        &self.catalog
+    }
+
+    fn is_page(&self, number: u32) -> bool {
+        self.kept.as_ref().is_none_or(|kept| {
+            kept.inserted.contains(&number) || kept.left.binary_search(&number).is_ok()
+        })
+    }
+
+    fn outside(&self, number: u32) -> bool {
+        self.kept.as_ref().is_some_and(|kept| {
+            kept.left.binary_search(&number).is_ok() || kept.nodes.binary_search(&number).is_ok()
+        })
+    }
+
+    fn resolved(&self) -> Option<&Named> {
+        self.resolved.as_ref()
+    }
+
+    fn source(&self) -> &Overlay {
+        &self.source
+    }
+}
+
+/// The page tree of a document some of whose pages are inserted, by object number: 4 bytes per
+/// page and node, none per other object (ISO 32000-2:2020, 7.7.3.2).
+#[derive(Debug)]
+struct Kept {
+    /// What `left` and `nodes` take of the budget of the document the pages are inserted into.
+    _held: Held,
+    /// The pages inserted.
+    inserted: BTreeSet<u32>,
+    /// The pages not inserted, ascending.
+    left: Box<[u32]>,
+    /// The page tree nodes, ascending.
+    nodes: Box<[u32]>,
+}
+
+/// Where inserted pages go: the target's page tree nodes from the root down to their parent, the
+/// pages under each and their place among its kids.
+struct Place {
+    /// New nodes, each over the next, the first a kid of the last node.
+    chain: u32,
+    /// The nodes, the root first.
+    path: Vec<(ObjectId, Object)>,
+    /// The place among the last node's kids.
+    position: usize,
+    /// The pages under each node.
+    totals: Vec<u64>,
+}
+
+/// The stored bytes of a stream of another document, decrypted (ISO 32000-2:2020, 7.3.8, 7.6).
+#[derive(Debug)]
+struct Stored {
+    /// The stream.
+    id: ObjectId,
+    /// Bytes it writes.
+    length: u64,
+    /// The document's state.
+    store: Arc<Store>,
+}
+
+impl Produce for Stored {
+    #[cfg(feature = "rendering")]
+    fn held(&self) -> u64 {
+        0
+    }
+
+    fn length(&self) -> u64 {
+        self.length
+    }
+
+    fn reader<'asking>(
+        &self,
+        asking: Objects<'asking>,
+    ) -> Result<Box<dyn Pull + 'asking>, PdfError> {
+        let objects = self.store.objects(OPERATION).charged(asking);
+        Ok(
+            stream::stored_within(objects, self.id, (objects.input().clone(), asking.work()))?
+                .ok_or_else(|| objects.malformed())?
+                .0,
+        )
+    }
+
+    fn write(
+        &self,
+        asking: Objects<'_>,
+        out: &mut dyn FnMut(&[u8]) -> Result<(), PdfError>,
+    ) -> Result<(), PdfError> {
+        let mut data = self.reader(asking)?;
+        let mut buffer = vec![0; CHUNK];
+        loop {
+            let count = data.pull(&mut buffer)?;
+            let Some(bytes) = buffer.get(..count).filter(|bytes| !bytes.is_empty()) else {
+                return Ok(());
+            };
+            out(bytes)?;
+        }
+    }
+}
+
+/// The `Annots` of `page` of the source of `import` for `copy`, another copy of it, if an array.
+///
+/// An annotation is on one page only, so each is written anew, numbered from `next` into `added`,
+/// and refers to the copies of those beside it, as a pop-up to its parent (ISO 32000-2:2020,
+/// 12.5.2, 12.5.6.14).
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past the last object number; as [`Import::moved`].
+fn annotations(
+    (import, from): (&Import, Objects<'_>),
+    (page, copy): (&Object, ObjectId),
+    next: &mut u32,
+    added: &mut Added,
+) -> Result<Option<Object>, PdfError> {
+    let Object::Array(items) = import.source.entry(from, page, b"Annots")? else {
+        return Ok(None);
+    };
+    let mut renumbered = BTreeMap::new();
+    for item in &items {
+        if let Object::Reference(annotation) = *item {
+            let _first =
+                renumbered.insert(import.base.saturating_add(annotation.number), fresh(next)?);
+        }
+    }
+    let mut list = Vec::new();
+    for item in items {
+        let (renamed, written) = if let Object::Reference(annotation) = item {
+            (
+                Some(
+                    *renumbered
+                        .get(&import.base.saturating_add(annotation.number))
+                        .ok_or_else(|| from.malformed())?,
+                ),
+                import.source.resolve(from, annotation)?,
+            )
+        } else {
+            (None, item)
+        };
+        let mut copied = repointed(import.moved(from, written)?, &renumbered);
+        if copied.get(b"P").is_some() {
+            copied.set(b"P", Some(Object::Reference(copy)));
+        }
+        match renamed {
+            Some(made) => {
+                added.0.push((made, copied));
+                list.push(Object::Reference(made));
+            }
+            None => list.push(copied),
+        }
+    }
+    Ok(Some(Object::Array(list)))
+}
+
+/// Where pages appended go, so that appends cost the logarithm of the pages, and the new nodes
+/// to make there (ISO 32000-2:2020, 7.7.3.2).
+///
+/// The last nodes from the root down, but an imported one, to the deepest with room, and their
+/// place after its kids; under it as many new nodes as keep every page appended as deep as the
+/// last, one more once every node is full.
+///
+/// # Errors
+///
+/// As [`kids`].
+fn appended(
+    objects: Objects<'_>,
+    overlay: &Overlay,
+    top: (ObjectId, Object),
+) -> Result<(Placed, u32), PdfError> {
+    let mut path = vec![top];
+    let mut lengths = Vec::new();
+    while let Some(last) = path.last() {
+        let items = kids(objects, overlay, &last.1)?;
+        lengths.push(items.len());
+        let Some(&Object::Reference(id)) = items.last() else {
+            break;
+        };
+        if overlay.is_imported(id.number) || path.iter().any(|entry| entry.0 == id) {
+            break;
+        }
+        let child = overlay.resolve(objects, id)?;
+        if child.get(b"Kids").is_none() {
+            break;
+        }
+        path.push((id, child));
+    }
+    let full = usize::try_from(FANOUT).unwrap_or(usize::MAX);
+    let room = lengths.iter().rposition(|&length| length < full);
+    let keep = room.map_or(1, |at| at.saturating_add(1));
+    let made = path
+        .len()
+        .saturating_sub(keep)
+        .saturating_add(usize::from(room.is_none()));
+    path.truncate(keep);
+    let position = lengths
+        .get(keep.saturating_sub(1))
+        .copied()
+        .unwrap_or_default();
+    let chain = u32::try_from(made).map_err(|_error| objects.malformed())?;
+    Ok(((path, position), chain))
+}
+
+/// `kids` under `chain` new nodes numbered from `first`, each over the next, the first a kid of
+/// `above`, each counting `pages` pages, added to `changed`: what takes the place of `kids`
+/// (ISO 32000-2:2020, 7.7.3.2).
+fn chained(
+    mut kids: Vec<Object>,
+    (first, chain, above): (u32, u32, ObjectId),
+    pages: u64,
+    changed: &mut Vec<(ObjectId, Object)>,
+) -> Vec<Object> {
+    let count = Object::Integer(i64::try_from(pages).unwrap_or(i64::MAX));
+    let entry = |key: &[u8], value| (key.to_vec(), value);
+    for at in (0..chain).rev() {
+        let up = at
+            .checked_sub(1)
+            .map_or(above, |before| numbered(first, before));
+        let node = Object::Dictionary(vec![
+            entry(b"Type", Object::Name(b"Pages".to_vec())),
+            entry(b"Parent", Object::Reference(up)),
+            entry(b"Kids", Object::Array(kids)),
+            entry(b"Count", count.clone()),
+        ]);
+        changed.push((numbered(first, at), node));
+        kids = vec![Object::Reference(numbered(first, at))];
+    }
+    kids
+}
+
+/// The next new number from `next`, generation 0.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`] past the last object number.
+fn fresh(next: &mut u32) -> Result<ObjectId, PdfError> {
+    let number = *next;
+    *next = number
+        .checked_add(1)
+        .ok_or_else(|| PdfError::new(ErrorCode::LimitExceeded, OPERATION))?;
+    Ok(ObjectId {
+        generation: 0,
+        number,
+    })
+}
+
+/// The source's page tree grafted whole under `parent` in the target, its root as numbered there;
+/// whether its every `Count` was found right.
+///
+/// The root counts `total` pages and gives each inheritable attribute of `given`, which the
+/// target's nodes above give, neutral where it gives none; named destinations are made explicit
+/// (ISO 32000-2:2020, 7.7.3.4, 12.3.2.4).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a catalog without a `Pages` reference to a dictionary; as [`Inserted::new`] and [`Import::moved`].
+fn grafted(
+    (import, from): (&mut Import, Objects<'_>),
+    (total, given, parent): (u64, &[&[u8]], Object),
+    added: &mut Added,
+) -> Result<bool, PdfError> {
+    let source = Arc::clone(&import.source);
+    let catalog = source.catalog(from)?.1;
+    let Some(Object::Reference(root)) = catalog.get(b"Pages") else {
+        return Err(from.malformed());
+    };
+    // Names the source does not define are dropped, not read in the target (12.3.2.4).
+    let mut leaves = [b"Dests".as_slice(), b"Names"]
+        .into_iter()
+        .any(|key| {
+            catalog
+                .get(key)
+                .is_some_and(|found| !matches!(found, Object::Null))
+        })
+        .then(|| Leaves::new(from, &source))
+        .transpose()?;
+    import.links = Some(Inserted::new((from, &source, catalog), None, &mut || {
+        leaves
+            .as_mut()
+            .map_or(Ok(None), |found| found.next(from, &source))
+    })?);
+    // A dictionary, as counting its pages found.
+    let mut node = source.resolve(from, root)?;
+    for &key in given {
+        if key != b"CropBox" && !present(from, &source, &node.get(key).unwrap_or(Object::Null))? {
+            let value = neutral(key, &node);
+            node.set(key, Some(value));
+        }
+    }
+    let pages = i64::try_from(total).map_err(|_error| from.malformed())?;
+    node.set(b"Count", Some(Object::Integer(pages)));
+    let mut moved = import.moved(from, node)?;
+    moved.set(b"Parent", Some(parent));
+    let number = ObjectId {
+        generation: root.generation,
+        number: import.base.saturating_add(root.number),
+    };
+    added.0.push((number, moved));
+    added.1.push(Object::Reference(number));
+    let rebuilt = from.rebuilt();
+    Ok(source
+        .counted(rebuilt)
+        .is_some_and(|_| source.wrong(rebuilt).is_none()))
+}
+
+/// Inserts pages of the document of `from` and `source`, a part of a split when `part`, into that
+/// of `objects` and `overlay`, as [`Document::insert_pages`](crate::document::Document::insert_pages)
+/// describes.
+///
+/// # Errors
+///
+/// As [`Document::insert_pages`](crate::document::Document::insert_pages).
+pub(crate) fn insert(
+    (store, overlay): (&Arc<Store>, &Arc<Overlay>),
+    (from_store, from_overlay, part): (&Arc<Store>, &Arc<Overlay>, bool),
+    options: &InsertPagesOptions,
+) -> Result<(), PdfError> {
+    overlay.ensure_open(OPERATION)?;
+    from_overlay.ensure_open(OPERATION)?;
+    let objects = store.objects(OPERATION);
+    let reading = Reading::new(overlay);
+    // Taken before this document changes, so a document inserts into itself as it was.
+    let source = Arc::new(from_overlay.snapshot(OPERATION)?);
+    let from = from_store.objects(OPERATION).charged(objects);
+    let total = tree::pages(from, &source)?;
+    let listed = options.pages.as_deref();
+    if listed.is_some_and(|indices| indices.iter().any(|&index| u64::from(index) >= total)) {
+        return Err(PdfError::new(ErrorCode::InvalidArgument, OPERATION));
+    }
+    let had = tree::pages(objects, overlay)?;
+    let rebuilt = objects.rebuilt();
+    // The pages, where a walk found every Count right, which this insert keeps so (7.7.3.2).
+    let right = overlay
+        .counted(rebuilt)
+        .filter(|_| overlay.wrong(rebuilt).is_none());
+    let mut placed = placed((objects, overlay), options.index, (had, right))?;
+    let count = listed.map_or(total, |indices| {
+        u64::try_from(indices.len()).unwrap_or(u64::MAX)
+    });
+    if count == 0 {
+        return Ok(());
+    }
+    if !options.allow_loss {
+        part::refuse(from, &source, from.security().is_some() && !part)?;
+    }
+    // The new nodes first, then the source's objects.
+    let made = overlay.next();
+    let base = made
+        .checked_add(placed.chain)
+        .ok_or_else(|| PdfError::new(ErrorCode::LimitExceeded, OPERATION))?;
+    let mut import = Import {
+        base,
+        end: base
+            .checked_add(source.next().max(from.size()))
+            .ok_or_else(|| PdfError::new(ErrorCode::LimitExceeded, OPERATION))?,
+        links: None,
+        source,
+        store: Arc::clone(from_store),
+    };
+    // Each key a node above them gives a value other than null (7.7.3.4).
+    let given: Vec<&[u8]> = INHERITED
+        .into_iter()
+        .filter(|key| {
+            placed.path.iter().any(|ancestor| {
+                ancestor
+                    .1
+                    .get(key)
+                    .is_some_and(|found| !matches!(found, Object::Null))
+            })
+        })
+        .collect();
+    let above = placed.path.last().ok_or_else(|| objects.malformed())?.0;
+    let parent = Object::Reference(
+        placed
+            .chain
+            .checked_sub(1)
+            .map_or(above, |last| numbered(made, last)),
+    );
+    let mut added = (Vec::new(), Vec::new());
+    let counts_right = if let Some(indices) = listed {
+        inserted(
+            (&mut import, from, store),
+            (indices, &given, parent),
+            options.allow_loss,
+            &mut added,
+        )?;
+        true
+    } else {
+        if given.contains(&b"CropBox".as_slice()) {
+            added
+                .0
+                .extend(lowered((objects, overlay), &mut placed.path)?);
+        }
+        grafted((&mut import, from), (total, &given, parent), &mut added)?
+    };
+    let (mut changed, added_kids) = added;
+    let kids_added = chained(added_kids, (made, placed.chain, above), count, &mut changed);
+    if let Some(deepest) = placed.path.last_mut() {
+        let mut items = kids(objects, overlay, &deepest.1)?;
+        let at = placed.position.min(items.len());
+        drop(items.splice(at..at, kids_added));
+        deepest.1.set(b"Kids", Some(Object::Array(items)));
+    }
+    for ((id, mut node), under) in placed.path.into_iter().zip(placed.totals) {
+        let pages = under
+            .checked_add(count)
+            .and_then(|pages| i64::try_from(pages).ok())
+            .ok_or_else(|| objects.malformed())?;
+        node.set(b"Count", Some(Object::Integer(pages)));
+        changed.push((id, node));
+    }
+    let after = reading.import(Arc::new(import), changed, OPERATION)?;
+    if let Some(found) = right.filter(|_| counts_right) {
+        overlay.keep_count((after, rebuilt), found.saturating_add(count));
+    }
+    Ok(())
+}
+
+/// The pages of the source at `indices` under `parent` in the target, in order, one per mention.
+///
+/// The first of each is as numbered there, the others new, each with its annotations; their
+/// inheritable attributes are their own, those of `given`, which the target's nodes above give,
+/// neutral where they have none; links to pages not inserted are lost, refused unless
+/// `allow_loss`, and named destinations made explicit (ISO 32000-2:2020, 7.7.3.4, 12.3.2,
+/// 12.5.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::LossRefused`] as above, [`ErrorCode::LimitExceeded`] past the last object number, [`ErrorCode::BudgetExceeded`] where the pages not inserted do not fit the budget of `store`'s document; as [`Pages::read`], [`Inserted::new`], [`own`] and [`Import::moved`].
+fn inserted(
+    (import, from, store): (&mut Import, Objects<'_>, &Arc<Store>),
+    (indices, given, parent): (&[u32], &[&[u8]], Object),
+    allow_loss: bool,
+    added: &mut Added,
+) -> Result<(), PdfError> {
+    let source = Arc::clone(&import.source);
+    // Read for this insert only: it grows with the source (4 bytes per object).
+    let pages = Pages::read(from, &source)?;
+    let wanted = indices.iter().copied().collect();
+    let all = pages.others(&wanted).count();
+    let nodes = pages.others(&wanted).filter(|other| other.1).count();
+    let held = store.hold(
+        u64::try_from(all.saturating_mul(size_of::<u32>())).unwrap_or(u64::MAX),
+        OPERATION,
+    )?;
+    // Reserved whole, so no growth holds more than `held` charges.
+    let (mut left, mut tree) = (
+        room(all.saturating_sub(nodes), OPERATION)?,
+        room(nodes, OPERATION)?,
+    );
+    for (number, node) in pages.others(&wanted) {
+        if node {
+            tree.push(number);
+        } else {
+            left.push(number);
+        }
+    }
+    let mut ids = BTreeMap::new();
+    for (index, number) in pages.numbers(&wanted) {
+        let generation = source
+            .generation(from, number)?
+            .ok_or_else(|| from.malformed())?;
+        let _first: Option<ObjectId> = ids.insert(index, ObjectId { generation, number });
+    }
+    let annotated = pages.annotated();
+    let mut each = ids.values().filter(|_| annotated);
+    let links = Inserted::new(
+        (from, &source, source.catalog(from)?.1),
+        Some(Kept {
+            _held: held,
+            inserted: ids.values().map(|id| id.number).collect(),
+            left: left.into_boxed_slice(),
+            nodes: tree.into_boxed_slice(),
+        }),
+        &mut || Ok(each.next().copied()),
+    )?;
+    if annotated && !allow_loss {
+        let mut seen = BTreeSet::new();
+        for &id in ids.values() {
+            refuse_links(&links, from, &source.resolve(from, id)?, &mut seen)?;
+        }
+    }
+    import.links = Some(links);
+    let mut next = import.end;
+    let mut placed = BTreeSet::new();
+    for index in indices {
+        let id = *ids.get(index).ok_or_else(|| from.malformed())?;
+        let page = own(from, &source, source.resolve(from, id)?, given)?;
+        let mut moved = import.moved(from, page.clone())?;
+        let number = if placed.insert(*index) {
+            ObjectId {
+                generation: id.generation,
+                number: import.base.saturating_add(id.number),
+            }
+        } else {
+            let copy = fresh(&mut next)?;
+            if let Some(list) = annotations((import, from), (&page, copy), &mut next, added)? {
+                moved.set(b"Annots", Some(list));
+            }
+            copy
+        };
+        moved.set(b"Parent", Some(parent.clone()));
+        added.0.push((number, moved));
+        added.1.push(Object::Reference(number));
+    }
+    Ok(())
+}
+
+/// The `Kids` of page tree node `node` of the document of `objects` and `overlay`.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for `Kids` not an array; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::StaleHandle`] for a part of a document since changed.
+fn kids(objects: Objects<'_>, overlay: &Overlay, node: &Object) -> Result<Vec<Object>, PdfError> {
+    match overlay.entry(objects, node, b"Kids")? {
+        Object::Array(items) => Ok(items),
+        Object::Boolean(_)
+        | Object::Dictionary(_)
+        | Object::Integer(_)
+        | Object::Name(_)
+        | Object::Null
+        | Object::Real(_)
+        | Object::Reference(_)
+        | Object::Stream(..)
+        | Object::String(_) => Err(objects.malformed()),
+    }
+}
+
+/// The kids changed moving the `CropBox` the nodes of `path` give down to their kids that have
+/// none, so that the last node gives a kid added none (ISO 32000-2:2020, 7.7.3.4).
+///
+/// A node of `path` among them is changed there instead.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for `Kids` not an array of references; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::StaleHandle`] for a part of a document since changed.
+fn lowered(
+    (objects, overlay): (Objects<'_>, &Overlay),
+    path: &mut [(ObjectId, Object)],
+) -> Result<Vec<(ObjectId, Object)>, PdfError> {
+    let mut carried = None;
+    let mut changed = Vec::new();
+    for entry in path {
+        if let Some(own) = entry
+            .1
+            .get(b"CropBox")
+            .filter(|found| !matches!(found, Object::Null))
+        {
+            entry.1.set(b"CropBox", None);
+            carried = Some(own);
+        }
+        let Some(value) = carried.as_ref() else {
+            continue;
+        };
+        for kid in kids(objects, overlay, &entry.1)? {
+            let Object::Reference(id) = kid else {
+                return Err(objects.malformed());
+            };
+            let mut object = overlay.resolve(objects, id)?;
+            if !present(
+                objects,
+                overlay,
+                &object.get(b"CropBox").unwrap_or(Object::Null),
+            )? {
+                object.set(b"CropBox", Some(value.clone()));
+                changed.push((id, object));
+            }
+        }
+    }
+    Ok(changed)
+}
+
+/// The value of inheritable `key` that a page without one, of `holder`, has: a missing media box
+/// US Letter, a crop box its media box, no resources and no rotation (ISO 32000-2:2020, 7.7.3.3,
+/// 7.7.3.4).
+fn neutral(key: &[u8], holder: &Object) -> Object {
+    let letter = || Object::Array(LETTER.into_iter().map(Object::Integer).collect());
+    match key {
+        b"CropBox" => holder.get(b"MediaBox").unwrap_or_else(letter),
+        b"Resources" => Object::Dictionary(Dictionary::new()),
+        b"Rotate" => Object::Integer(0),
+        _ => letter(),
+    }
+}
+
+/// New object `at` of those numbered from `first`, generation 0.
+const fn numbered(first: u32, at: u32) -> ObjectId {
+    ObjectId {
+        generation: 0,
+        number: first.saturating_add(at),
+    }
+}
+
+/// Page `object` of the document of `from` and `source` without its parent and article beads,
+/// the attributes it inherits its own.
+///
+/// Those of `given` it has none of are neutral (ISO 32000-2:2020, 7.7.3.3, 7.7.3.4, 12.4.3).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a page no dictionary; as [`nearest`], [`ErrorCode::Malformed`] for a `Parent` neither null nor a dictionary; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
+fn own(
+    from: Objects<'_>,
+    source: &Overlay,
+    object: Object,
+    given: &[&[u8]],
+) -> Result<Object, PdfError> {
+    let Object::Dictionary(all) = object else {
+        return Err(from.malformed());
+    };
+    let parent = all
+        .iter()
+        .find(|entry| entry.0 == b"Parent")
+        .map_or(Object::Null, |entry| entry.1.clone());
+    let mut entries = Vec::with_capacity(all.len());
+    for (key, value) in all {
+        if !(matches!(key.as_slice(), b"B" | b"Parent")
+            || INHERITED.contains(&key.as_slice()) && !present(from, source, &value)?)
+        {
+            entries.push((key, value));
+        }
+    }
+    let mut page = Object::Dictionary(entries);
+    for key in INHERITED {
+        if page.get(key).is_none()
+            && let Some((written, _)) = nearest(from, source, &parent, key, true)?
+        {
+            page.set(key, Some(written));
+        }
+    }
+    for &key in given {
+        if page.get(key).is_none() {
+            let value = neutral(key, &page);
+            page.set(key, Some(value));
+        }
+    }
+    Ok(page)
+}
+
+/// Where pages inserted before the page at `index` of the document of `objects` and `overlay`
+/// go, or after the last, under the root.
+///
+/// It has `had` pages, `right` where a walk found every `Count` right (ISO 32000-2:2020,
+/// 7.7.3.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::InvalidArgument`] for `index` past the last page; as [`place`] and [`tree::path_pages`].
+fn placed(
+    (objects, overlay): (Objects<'_>, &Overlay),
+    index: Option<u32>,
+    (had, right): (u64, Option<u64>),
+) -> Result<Place, PdfError> {
+    let invalid = || PdfError::new(ErrorCode::InvalidArgument, OPERATION);
+    if index.is_some_and(|at| u64::from(at) > had) {
+        return Err(invalid());
+    }
+    let Some(Object::Reference(top)) = overlay.catalog(objects)?.1.take(b"Pages") else {
+        return Err(objects.malformed());
+    };
+    let node = overlay.resolve(objects, top)?;
+    let ((path, position), chain) = if let Some(at) = index.map(u64::from).filter(|&at| at < had) {
+        let found = place(objects, overlay, (top, node), (at, right))?.ok_or_else(invalid)?;
+        (found, 0)
+    } else {
+        appended(objects, overlay, (top, node))?
+    };
+    // Counted before the changes, which would count them again (7.7.3.2).
+    let totals = if right.is_none() {
+        let ids: Vec<ObjectId> = path.iter().map(|entry| entry.0).collect();
+        tree::path_pages(objects, overlay, &ids)?
+    } else {
+        let mut found = Vec::new();
+        for &(id, _) in &path {
+            found.push(tree::under(objects, overlay, id)?);
+        }
+        found
+    };
+    Ok(Place {
+        chain,
+        path,
+        position,
+        totals,
+    })
+}
+
+/// Object `number` of the document of `from` and `source` and its generation; `None` when free or
+/// missing.
+///
+/// # Errors
+///
+/// Reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
+fn read(
+    from: Objects<'_>,
+    source: &Overlay,
+    number: u32,
+) -> Result<Option<(u16, Object)>, PdfError> {
+    if let Some(found) = source.get(from, number)? {
+        return Ok(Some(found));
+    }
+    let Some(generation) = stored_generation(from, number)? else {
+        return Ok(None);
+    };
+    Ok(Some((
+        generation,
+        from.owned(ObjectId { generation, number })?,
+    )))
+}
+
+/// `object` with each reference to a key of `renumbered` to its value.
+fn repointed(object: Object, renumbered: &BTreeMap<u32, ObjectId>) -> Object {
+    match object {
+        Object::Reference(id) => {
+            Object::Reference(renumbered.get(&id.number).copied().unwrap_or(id))
+        }
+        Object::Array(items) => Object::Array(
+            items
+                .into_iter()
+                .map(|item| repointed(item, renumbered))
+                .collect(),
+        ),
+        Object::Dictionary(entries) => Object::Dictionary(
+            entries
+                .into_iter()
+                .map(|(key, value)| (key, repointed(value, renumbered)))
+                .collect(),
+        ),
+        other @ (Object::Boolean(_)
+        | Object::Integer(_)
+        | Object::Name(_)
+        | Object::Null
+        | Object::Real(_)
+        | Object::Stream(..)
+        | Object::String(_)) => other,
+    }
+}

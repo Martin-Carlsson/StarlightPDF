@@ -4,7 +4,7 @@ use core::error::Error;
 use std::path::PathBuf;
 
 use starlightpdf::annotations::{AddAnnotationOptions, DeleteAnnotationOptions};
-use starlightpdf::arrange::{InsertBlankPageOptions, SplitBy, SplitOptions};
+use starlightpdf::arrange::{InsertBlankPageOptions, InsertPagesOptions, SplitBy, SplitOptions};
 use starlightpdf::document::{CloseOptions, Document, OpenOptions, PageOptions, SaveOptions};
 use starlightpdf::edit::ApplyRedactionsOptions;
 use starlightpdf::input::{FileSourceOptions, Source};
@@ -22,7 +22,8 @@ const FILE: &str = concat!(
 );
 
 /// After close, each implemented method of the document, its page, annotation and
-/// iterators fails `DocumentClosed`; a split part closed leaves its source open.
+/// iterators fails `DocumentClosed`, as does inserting its pages into another; a split part
+/// closed leaves its source open.
 ///
 /// # Errors
 ///
@@ -32,6 +33,7 @@ fn closed_document_fails_every_call() -> Result<(), Box<dyn Error>> {
     let mut source = FileSourceOptions::default();
     source.file = PathBuf::from(FILE);
     let document = Document::open(&Source::from_file(&source)?, None, &OpenOptions::default())?;
+    let other = Document::open(&Source::from_file(&source)?, None, &OpenOptions::default())?;
     let mut split = SplitOptions::default();
     split.allow_loss = true;
     split.by = SplitBy::Pages;
@@ -59,6 +61,8 @@ fn closed_document_fails_every_call() -> Result<(), Box<dyn Error>> {
         code(document.has_changes()),
         code(document.info_dictionary()),
         code(document.insert_blank_page(&InsertBlankPageOptions::default())),
+        code(document.insert_pages(&other, &InsertPagesOptions::default())),
+        code(other.insert_pages(&document, &InsertPagesOptions::default())),
         code(document.object(&object)),
         code(document.page(&PageOptions::default())),
         code(document.page_count()),
@@ -80,7 +84,7 @@ fn closed_document_fails_every_call() -> Result<(), Box<dyn Error>> {
         code(warnings.next()),
         code(parts.next()),
     ];
-    if count == 2 && codes == [Some(ErrorCode::DocumentClosed); 27] {
+    if count == 2 && codes == [Some(ErrorCode::DocumentClosed); 29] {
         Ok(())
     } else {
         Err(format!("{count} pages, {codes:?}").into())

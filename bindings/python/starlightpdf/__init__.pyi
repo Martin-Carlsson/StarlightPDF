@@ -422,6 +422,15 @@ class Document:
         height: float | None = None,
         index: int | None = None,
     ) -> Page: ...
+    def insert_pages(
+        self,
+        source: Document,
+        /,
+        *,
+        pages: list[int] | None = None,
+        index: int | None = None,
+        allow_loss: bool = False,
+    ) -> None: ...
     def page(self, *, index: int) -> Page: ...
     def apply_redactions(
         self,

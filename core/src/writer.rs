@@ -1235,7 +1235,7 @@ fn write(
         Body::Kept(Data::Produced(producer)) => {
             let length = producer.length();
             head(out, length)?;
-            producer.write(&mut |bytes| give(out, bytes))?;
+            producer.write(run.objects, &mut |bytes| give(out, bytes))?;
             length
         }
         Body::Made(length, made) => {

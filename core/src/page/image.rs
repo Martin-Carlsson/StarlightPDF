@@ -60,16 +60,23 @@ impl Produce for Part {
         }
     }
 
-    fn reader(&self) -> Box<dyn Pull> {
-        match self.kind {
+    fn reader<'asking>(
+        &self,
+        _asking: Objects<'asking>,
+    ) -> Result<Box<dyn Pull + 'asking>, PdfError> {
+        Ok(match self.kind {
             Kind::Data => self.image.data(),
             Kind::Mask => self.image.mask_data(),
             Kind::Profile => self.image.profile_data(),
-        }
+        })
     }
 
-    fn write(&self, out: &mut dyn FnMut(&[u8]) -> Result<(), PdfError>) -> Result<(), PdfError> {
-        raster::copy(&mut self.reader(), out)
+    fn write(
+        &self,
+        asking: Objects<'_>,
+        out: &mut dyn FnMut(&[u8]) -> Result<(), PdfError>,
+    ) -> Result<(), PdfError> {
+        raster::copy(&mut self.reader(asking)?, out)
     }
 }
 

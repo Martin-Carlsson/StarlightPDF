@@ -4,6 +4,8 @@ extern crate alloc;
 
 #[path = "conformance/decode.rs"]
 mod decode;
+#[path = "conformance/insert.rs"]
+mod insert;
 #[path = "conformance/lzw.rs"]
 mod lzw;
 #[path = "conformance/optimize.rs"]
@@ -482,6 +484,12 @@ fn call(operation: &str, args: &[&str], expected: &str) -> Result<String, String
             .split_first()
             .ok_or_else(|| format!("{operation} takes a path"))?;
         return render::call(operation, file, relative, rest, expected);
+    }
+    if family == "insert_pages" && operation != family {
+        let (&relative, rest) = args
+            .split_first()
+            .ok_or_else(|| format!("{operation} takes a path"))?;
+        return insert::call(operation, file, relative, rest, expected);
     }
     if matches!(family, "annotate" | "redact") && operation != family {
         let (&relative, rest) = args

@@ -5,6 +5,7 @@ import { sfntChecksums } from "./conformance/sfnt.mjs";
 import { layout, needsRendering, size, withoutRendering } from "./conformance/optimize.mjs";
 import { rendered, withinRender } from "./conformance/render.mjs";
 import { annotate, redact } from "./conformance/redact.mjs";
+import { insertPages } from "./conformance/insert.mjs";
 
 /**
  * @import { Api, Boundary, Deviation, Document, DrawImageOptions, InfoDictionary, ObjectId, Page, PdfError, ResourcePolicy, SaveOptions, SaveReport, Sink, Source, SplitOptions } from "./api.mts"
@@ -1085,7 +1086,7 @@ export async function objectAt(document, id) {
 }
 
 /** The object `value` is, read when it is a reference. @type {(document: Document, value: Obj | undefined) => Promise<Obj>} */
-async function resolve(document, value) {
+export async function resolve(document, value) {
   if (value === undefined) {
     throw new Error("a needed entry is missing");
   }
@@ -1521,7 +1522,8 @@ function failed(error, expected) {
 async function check(api, environment, operation, args, expected) {
   const [, name, kind] = /^(.+)_(bytes|file)$/u.exec(operation) ?? [];
   const known =
-    name !== undefined && (FAMILIES.has(name) || ["annotate", "redact", "render", "save", "split"].includes(name));
+    name !== undefined &&
+    (FAMILIES.has(name) || ["annotate", "insert_pages", "redact", "render", "save", "split"].includes(name));
   if (!known && !["create", "draw_image", "header_version", "insert_blank_page"].includes(operation)) {
     return `unknown operation '${operation}'`;
   }
@@ -1531,6 +1533,8 @@ async function check(api, environment, operation, args, expected) {
       actual = await rendered(api, environment, kind === "file", args, expected);
     } else if (known && name === "redact") {
       actual = await redact(api, environment, kind === "file", args, expected);
+    } else if (known && name === "insert_pages") {
+      actual = await insertPages(api, environment, kind === "file", args);
     } else if (known && name === "annotate") {
       actual = await annotate(api, environment, kind === "file", args);
     } else if (known) {
