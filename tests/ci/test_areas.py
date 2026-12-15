@@ -40,6 +40,7 @@ PDF_FUZZ = {
 }
 JAVASCRIPT = {
     "javascript",
+    "javascript-join",
     "javascript-main-thread",
     "javascript-node",
     "javascript-worker",

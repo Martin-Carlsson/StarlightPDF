@@ -1,5 +1,5 @@
 // Memory is bounded by work, not file size (.architecture-decisions/memory-is-bounded-by-work-not-file-size.md).
-// Apart from memory.test.mts, so node --test runs it beside the split and the job keeps within its time.
+// Apart from memory.test.mts, in an area of its own (ci/check/javascript-join.sh), so each job keeps within its time.
 import { deepEqual, ok } from "node:assert/strict";
 import { test } from "node:test";
 import { browse, installed, scenario } from "./harness.mts";
