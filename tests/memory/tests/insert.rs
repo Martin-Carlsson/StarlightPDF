@@ -10,7 +10,7 @@ use starlightpdf::document::{CreateOptions, Document, OpenOptions, PageOptions, 
 use starlightpdf::input::{BytesSourceOptions, Source};
 use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
 use starlightpdf::output::{MemorySinkOptions, Sink};
-use starlightpdf::rendering::RenderOptions;
+use starlightpdf::rendering::{ColorSpace, RenderOptions};
 use starlightpdf::{ErrorCode, PdfError};
 use starlightpdf_memory::pdf::{file, stream};
 use starlightpdf_memory::{dropped, peak, retained};
@@ -20,6 +20,9 @@ const BOUND: usize = 0x1000_0000;
 
 /// Memory budget of the document pages of one of [`PAGES`] pages are inserted into: 4 MiB.
 const BUDGET: u64 = 0x40_0000;
+
+/// The fuzz targets' decoded limit: 256 KiB.
+const DECODED: u64 = 0x4_0000;
 
 /// The documents inserted.
 const DOCUMENTS: u32 = 2_500;
@@ -38,6 +41,53 @@ const SPACES: usize = 4_096;
 
 /// Streams of that content, each a path and [`SPACES`] spaces.
 const STREAMS: usize = 256;
+
+/// The fuzz targets' work limit, the most a render takes under it.
+const WORK: u64 = 0x40_0000;
+
+/// A Gray save of `gray-shared-tail.pdf` with its page inserted again is bounded in work.
+///
+/// Under the fuzz targets' limits it takes at most twice the work of one of the file alone and,
+/// per page, two renders': one for its walk and one beside it. Where the chains of references of both pages end is more than those limits keep, so the walk
+/// of the inserted page follows its chains again for each reference (ISO 32000-2:2020, 7.3.10).
+///
+/// # Panics
+///
+/// If a call fails or the save takes more work.
+#[test]
+fn gray_save_of_a_page_inserted_again_is_bounded() {
+    let spent = |again: bool| -> Result<u64, PdfError> {
+        let mut bytes = BytesSourceOptions::default();
+        bytes.bytes =
+            Arc::new(include_bytes!("../../corpus/optimize/gray-shared-tail.pdf").to_vec());
+        let mut limits = ResourcePolicyOptions::default();
+        limits.decoded_limit = Some(DECODED);
+        limits.work_limit = Some(WORK);
+        let policy = ResourcePolicy::new(&limits)?;
+        let source = Source::from_bytes(&bytes)?;
+        let document = Document::open(&source, Some(&policy), &OpenOptions::default())?;
+        if again {
+            document.insert_pages(&document, &InsertPagesOptions::default())?;
+        }
+        let mut options = SaveOptions::default();
+        options.color_space = Some(ColorSpace::Gray);
+        let sink = dropped()?;
+        let start = starlightpdf::work_spent();
+        // Either outcome: only the work counts.
+        drop(document.save(&sink, None, &options));
+        Ok(starlightpdf::work_spent().saturating_sub(start))
+    };
+    let found = spent(false)
+        .and_then(|alone| Ok([alone, spent(true)?]))
+        .map_err(|error| error.code());
+    assert!(
+        found.is_ok_and(|[alone, joined]| joined
+            <= alone
+                .saturating_mul(2)
+                .saturating_add(WORK.saturating_mul(4))),
+        "{found:?} work units"
+    );
+}
 
 /// Rendering a page inserted from another document charges the target's work with reading it,
 /// as rendering it in that document does.

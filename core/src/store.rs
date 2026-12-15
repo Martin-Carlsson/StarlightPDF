@@ -137,7 +137,8 @@ pub(crate) struct Bounds {
     /// counts its room, [`CACHES`] more in all, as a render's job keeps. A render's are
     /// [`CONTAINER`] and [`CONTAINERS`].
     pub kept: Option<usize>,
-    /// In a Gray save, the work its conversions may still take, beside the walk's; none elsewhere.
+    /// In a Gray save, the work its walk and conversions may still take beside their own; none
+    /// elsewhere.
     #[cfg(feature = "rendering")]
     pub pooled: Cell<Option<u64>>,
     /// In page lookups, the object stream read last and the place read in it: what the store

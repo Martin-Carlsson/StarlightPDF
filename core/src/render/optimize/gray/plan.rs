@@ -25,7 +25,7 @@ use crate::render::optimize::gray::{
     resourced, scoped, sized, spanned,
 };
 use crate::render::optimize::walk::{
-    Begun, Inheritance, Inherited, Keys, Memo, Spanned, Via, Visit, painting,
+    Begun, Inheritance, Inherited, Keys, Memo, Spanned, Via, Visit, painting, work,
 };
 use crate::render::optimize::{counted, kept, readable};
 use crate::render::text::Font;
@@ -2008,6 +2008,12 @@ impl Visit for Walk {
     ) -> Result<(), PdfError> {
         let (objects, overlay) = (job.objects, &*job.overlay);
         self.pages = self.pages.saturating_add(1);
+        // What its walk takes beside its own work, as following references, comes from a pool of
+        // a render's work per page walked.
+        if let Some(bounds) = objects.bounds() {
+            let left = bounds.pooled.get().unwrap_or_default();
+            bounds.pooled.set(Some(left.saturating_add(work(objects))));
+        }
         (self.inline, self.replaced, self.repeated) = (false, false, None);
         (self.open, self.opening, self.wide) = (0, None, false);
         // What the pages before set is let go.

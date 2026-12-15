@@ -29,8 +29,10 @@ def target() -> bytes:
     return write(
         [
             CATALOG,
-            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 100 100]"
-            f" /CropBox [0 0 100 50] /Rotate 270 /Resources {xobject(5)} >>",
+            (
+                "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 100 100]"
+                f" /CropBox [0 0 100 50] /Rotate 270 /Resources {xobject(5)} >>"
+            ),
             "<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>",
             f"<< /Type /Page /Parent 2 0 R /Contents 7 0 R /Resources {xobject(8)} >>",
             stream(FORM, b"0.9 g"),
@@ -53,14 +55,20 @@ def inherited() -> bytes:
     return write(
         [
             CATALOG,
-            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 3 /MediaBox [0 0 200 300]"
-            f" /Resources {xobject(10)} >>",
+            (
+                "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 3 /MediaBox [0 0 200 300]"
+                f" /Resources {xobject(10)} >>"
+            ),
             "<< /Type /Page /Parent 2 0 R /Contents 7 0 R >>",
-            "<< /Type /Pages /Parent 2 0 R /Kids [5 0 R 6 0 R] /Count 2 /Rotate 90"
-            " /CropBox [10 20 190 280] /Resources 13 0 R >>",
+            (
+                "<< /Type /Pages /Parent 2 0 R /Kids [5 0 R 6 0 R] /Count 2 /Rotate 90"
+                " /CropBox [10 20 190 280] /Resources 13 0 R >>"
+            ),
             "<< /Type /Page /Parent 4 0 R /Contents 8 0 R >>",
-            "<< /Type /Page /Parent 4 0 R /Contents 9 0 R /MediaBox [0 0 400 500]"
-            f" /Rotate 180 /Resources {xobject(12)} >>",
+            (
+                "<< /Type /Page /Parent 4 0 R /Contents 9 0 R /MediaBox [0 0 400 500]"
+                f" /Rotate 180 /Resources {xobject(12)} >>"
+            ),
             stream("<< ", b"/X Do"),
             stream("<< ", b"1 w /X Do"),
             stream("<< ", b"2 w /X Do"),
@@ -83,10 +91,14 @@ def links() -> bytes:
     link = "<< /Type /Annot /Subtype /Link /Rect [10 10 50 50] /Border [0 0 0]"
     return write(
         [
-            "<< /Type /Catalog /Pages 2 0 R /Dests 13 0 R"
-            " /Names << /Dests 14 0 R >> >>",
-            "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3"
-            " /MediaBox [0 0 100 100] /Resources << >> >>",
+            (
+                "<< /Type /Catalog /Pages 2 0 R /Dests 13 0 R"
+                " /Names << /Dests 14 0 R >> >>"
+            ),
+            (
+                "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3"
+                " /MediaBox [0 0 100 100] /Resources << >> >>"
+            ),
             "<< /Type /Page /Parent 2 0 R /Contents 6 0 R /Annots [9 0 R] >>",
             "<< /Type /Page /Parent 2 0 R /Contents 7 0 R /Annots [10 0 R 11 0 R] >>",
             "<< /Type /Page /Parent 2 0 R /Contents 8 0 R /Annots [12 0 R] >>",
@@ -105,7 +117,7 @@ def links() -> bytes:
 
 
 def dangling() -> bytes:
-    """Return a 100 by 100 page, 0.7 g, whose links name destinations it lacks (12.3.2.4).
+    """Return a 100 by 100 page, 0.7 g, linking destinations it lacks (12.3.2.4).
 
     The first by the name /last of a Dests it has not, the second by the
     string (zero) of a GoTo action, with no name tree: links.pdf defines both.
@@ -114,8 +126,10 @@ def dangling() -> bytes:
     return write(
         [
             CATALOG,
-            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100]"
-            " /Resources << >> >>",
+            (
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100]"
+                " /Resources << >> >>"
+            ),
             "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [5 0 R 6 0 R] >>",
             stream("<< ", b"0.7 g"),
             f"{link} /Dest /last >>",
@@ -133,8 +147,10 @@ def nested() -> bytes:
     return write(
         [
             CATALOG,
-            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 100 100]"
-            " /CropBox [0 0 100 50] /Resources << >> >>",
+            (
+                "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 100 100]"
+                " /CropBox [0 0 100 50] /Resources << >> >>"
+            ),
             "<< /Type /Pages /Parent 2 0 R /Kids [5 0 R] /Count 1 /CropBox null >>",
             "<< /Type /Page /Parent 2 0 R /Contents 7 0 R >>",
             "<< /Type /Page /Parent 3 0 R /Contents 6 0 R >>",
@@ -153,7 +169,10 @@ def untyped() -> bytes:
     return write(
         [
             CATALOG,
-            "<< /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 100 100] /Resources << >> >>",
+            (
+                "<< /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 100 100]"
+                " /Resources << >> >>"
+            ),
             "<< /Parent 2 0 R /Contents 5 0 R /Annots [7 0 R] >>",
             "<< /Parent 2 0 R /Contents 6 0 R >>",
             stream("<< ", b"0.4 g"),
