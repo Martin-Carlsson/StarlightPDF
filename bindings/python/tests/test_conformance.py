@@ -33,6 +33,7 @@ from conformance import (
     split,
     twice,
 )
+from conformance.insert import insert_pages
 from conformance.optimize import layout, size
 from conformance.redact import annotate, redact
 from conformance.render import render, within_render
@@ -118,6 +119,10 @@ OPERATIONS: dict[str, Callable[[list[str]], str]] = {
     "draw_image": drawn,
     **{
         f"annotate_{kind}": functools.partial(annotate, kind)
+        for kind in ("bytes", "file")
+    },
+    **{
+        f"insert_pages_{kind}": functools.partial(insert_pages, kind)
         for kind in ("bytes", "file")
     },
     **{

@@ -89,6 +89,7 @@ function unloaded<K extends Name>(name: K, arg: Signatures[K][0], why: string): 
     headerVersion: "headerVersion",
     infoDictionary: "Document.infoDictionary",
     insertBlankPage: "Document.insertBlankPage",
+    insertPages: "Document.insertPages",
     libraryVersion: "libraryVersion",
     nextAnnotation: "Annotations.next",
     nextPart: "Documents.next",
@@ -621,6 +622,16 @@ export interface InsertBlankPageOptions {
   readonly width?: number;
 }
 
+/** Options for `Document.insertPages`. */
+export interface InsertPagesOptions {
+  /** Leave out what this document cannot keep instead of failing with `LossRefused`. */
+  readonly allowLoss?: boolean;
+  /** Where they go; unset after the last page. */
+  readonly index?: number;
+  /** In this order; unset all. */
+  readonly pages?: readonly number[];
+}
+
 /** Options for `Page.drawImage`; points from the top-left of the displayed page. */
 export interface DrawImageOptions {
   /** Unset detects it. */
@@ -868,6 +879,11 @@ export class Document {
   /** Inserts a blank page. */
   async insertBlankPage(options: InsertBlankPageOptions = {}): Promise<Page> {
     return newPage(await call("insertBlankPage", { document: handles.get(this) ?? 0, options }));
+  }
+
+  /** Inserts pages of `source`, which may be this document. */
+  async insertPages(source: Document, options: InsertPagesOptions = {}): Promise<void> {
+    return call("insertPages", { document: handles.get(this) ?? 0, options, source: handles.get(source) ?? 0 });
   }
 
   /** An object as PDF syntax; the string `"null"` for a free or missing one. */

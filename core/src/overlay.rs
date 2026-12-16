@@ -8,6 +8,7 @@ use core::ops::Deref;
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use crate::insert::Import;
 use crate::object_stream::Sequences;
 use crate::objects::{ObjectId, XrefKind};
 use crate::page::Stop;
@@ -41,6 +42,9 @@ pub(crate) type Dictionary = Vec<(Vec<u8>, Object)>;
 struct Edits {
     /// Changes made, which make [`Reading`]s from before them stale.
     changes: u64,
+    /// Other documents' objects numbered here, by their first number; boxed, as most documents
+    /// have none and each holds its overlay.
+    imports: Option<Box<Imports>>,
     /// The number the next added object gets.
     next: u32,
     /// Changed and added objects, by number.
@@ -50,6 +54,29 @@ struct Edits {
     /// The trailer's `Root` and `Info` entries, when changed.
     trailer: Option<Dictionary>,
 }
+
+impl Edits {
+    /// The import that numbers object `number`, unless changed here.
+    fn imported(&self, number: u32) -> Option<Arc<Import>> {
+        if self.objects.contains_key(&number) {
+            return None;
+        }
+        self.numbering(number).cloned()
+    }
+
+    /// The import that numbers object `number`.
+    fn numbering(&self, number: u32) -> Option<&Arc<Import>> {
+        let imports = &self.imports.as_deref()?.0;
+        let after = imports.partition_point(|import| import.base() <= number);
+        imports
+            .get(after.checked_sub(1)?)
+            .filter(|import| import.holds(number))
+    }
+}
+
+/// Other documents' objects numbered in a document, by their first number.
+#[derive(Clone, Debug, Default)]
+struct Imports(Vec<Arc<Import>>);
 
 /// A page tree node read from the source: its id, a key and the values of that key and `Parent`.
 type Node = (ObjectId, Vec<u8>, Option<Object>, Option<Object>);
@@ -329,11 +356,6 @@ impl Overlay {
         Err(PdfError::unended(objects.operation()))
     }
 
-    /// The changed or added object `number` and its generation, not through the view.
-    fn edited(&self, number: u32) -> Option<(u16, Object)> {
-        self.edits().objects.get(&number).cloned()
-    }
-
     /// The trailer's `Root` and `Info` when changed here.
     pub(crate) fn edited_trailer(&self) -> Option<Dictionary> {
         self.edits().trailer.clone()
@@ -452,9 +474,17 @@ impl Overlay {
         number: u32,
     ) -> Result<Option<u16>, PdfError> {
         // Not cloned: a node held here can have many kids.
-        let edited = self.edits().objects.get(&number).map(|found| found.0);
+        let edits = self.edits();
+        let (edited, import) = (
+            edits.objects.get(&number).map(|found| found.0),
+            edits.imported(number),
+        );
+        drop(edits);
         if let Some(generation) = edited {
             return Ok(Some(generation));
+        }
+        if let Some(found) = import {
+            return found.generation(objects, number);
         }
         if let Some(view) = self.view.as_deref() {
             return view.generation(objects, number);
@@ -462,8 +492,8 @@ impl Overlay {
         stored_generation(objects, number)
     }
 
-    /// Object `number` and its generation when changed, added or given by the view, which reads
-    /// `objects`.
+    /// Object `number` and its generation when changed, added, imported or given by the view,
+    /// which reads `objects`.
     ///
     /// # Errors
     ///
@@ -511,12 +541,13 @@ impl Overlay {
                 | Object::String(_) => object.clone(),
             }
         };
-        if self.view.is_some() {
+        let edits = self.edits();
+        if self.view.is_some() || edits.imported(number).is_some() {
+            drop(edits);
             return Ok(self
                 .get(objects, number)?
                 .map(|(generation, object)| (generation, trim(&object))));
         }
-        let edits = self.edits();
         let found = edits
             .objects
             .get(&number)
@@ -536,22 +567,36 @@ impl Overlay {
         number: u32,
         sequence: &mut Sequences<'view>,
     ) -> Result<Option<(u16, Object)>, PdfError> {
-        let edited = self.edited(number);
+        let edits = self.edits();
+        let (edited, import) = (edits.objects.get(&number).cloned(), edits.imported(number));
+        drop(edits);
+        if let Some(found) = import {
+            return found.object(objects, number);
+        }
         match self.view.as_deref() {
             Some(view) => view.object(objects, number, edited, sequence),
             None => Ok(edited),
         }
     }
 
-    /// Whether object `number` is changed or added here, or given by the view.
+    /// Whether object `number` is changed, added or imported here, or given by the view.
     pub(crate) fn holds(&self, number: u32) -> bool {
-        self.view.is_some() || self.edits().objects.contains_key(&number)
+        if self.view.is_some() {
+            return true;
+        }
+        let edits = self.edits();
+        edits.objects.contains_key(&number) || edits.imported(number).is_some()
     }
 
     /// Whether it holds a change or a view.
     pub(crate) fn is_changed(&self) -> bool {
         let edits = self.edits();
         self.view.is_some() || !edits.objects.is_empty() || edits.trailer.is_some()
+    }
+
+    /// Whether an import numbers object `number`, changed here or not.
+    pub(crate) fn is_imported(&self, number: u32) -> bool {
+        self.edits().numbering(number).is_some()
     }
 
     /// Keeps the pages a page count found, begun after `changes` changes with the store's rebuilt
@@ -735,7 +780,20 @@ impl Overlay {
         objects: Objects<'_>,
         id: ObjectId,
     ) -> Result<Option<ObjectId>, PdfError> {
-        let edited = self.edited(id.number);
+        let edits = self.edits();
+        let (edited, import) = (
+            edits.objects.get(&id.number).cloned(),
+            edits.imported(id.number),
+        );
+        drop(edits);
+        if let Some(found) = import {
+            return Ok(match found.object(objects, id.number)? {
+                Some((generation, Object::Reference(next))) if generation == id.generation => {
+                    Some(next)
+                }
+                Some(_) | None => None,
+            });
+        }
         if let Some(view) = self.view.as_deref() {
             return view.referred(objects, id, edited);
         }
@@ -804,6 +862,37 @@ impl Overlay {
     /// Replaces the trailer's `Root` and `Info` with those of `trailer`.
     pub(crate) fn set_trailer(&self, trailer: Dictionary) {
         self.writable().trailer = Some(trailer);
+    }
+
+    /// The overlay as it is now, which later changes to it leave as it is, as is its view, of its
+    /// viewed document as that is now.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::StaleHandle`] for a view of a document since changed.
+    pub(crate) fn snapshot(&self, operation: &'static str) -> Result<Self, PdfError> {
+        let view = self
+            .view
+            .as_deref()
+            .map(|found| found.snapshot(operation))
+            .transpose()?;
+        let edits = self.edits();
+        let copied = Edits {
+            changes: edits.changes,
+            imports: edits.imports.clone(),
+            next: edits.next,
+            objects: edits.objects.clone(),
+            redacted: edits.redacted,
+            trailer: edits.trailer.clone(),
+        };
+        drop(edits);
+        Ok(Self {
+            closed: AtomicBool::new(false),
+            edits: Mutex::new(copied),
+            view,
+            walked: Mutex::new(None),
+            walking: AtomicBool::new(false),
+        })
     }
 
     /// The trailer's `Root` and `Info`, changed here or read from `objects`; none without a
@@ -879,15 +968,26 @@ pub(crate) trait Produce: Debug + Send + Sync {
     /// Bytes [`Produce::write`] writes.
     fn length(&self) -> u64;
 
-    /// The data read in order, by a reader that keeps it alive.
-    fn reader(&self) -> Box<dyn Pull>;
+    /// The data read in order, as `asking` reads.
+    ///
+    /// # Errors
+    ///
+    /// Whatever opening the data fails with.
+    fn reader<'asking>(
+        &self,
+        asking: Objects<'asking>,
+    ) -> Result<Box<dyn Pull + 'asking>, PdfError>;
 
-    /// Writes the data in pieces to `out`.
+    /// Writes the data in pieces to `out`, read as `asking` reads.
     ///
     /// # Errors
     ///
     /// Whatever `out` or reading the data fails with.
-    fn write(&self, out: &mut dyn FnMut(&[u8]) -> Result<(), PdfError>) -> Result<(), PdfError>;
+    fn write(
+        &self,
+        asking: Objects<'_>,
+        out: &mut dyn FnMut(&[u8]) -> Result<(), PdfError>,
+    ) -> Result<(), PdfError>;
 }
 
 /// An overlay read by a split's parts, stale once it changes.
@@ -944,6 +1044,35 @@ impl Reading {
         }
     }
 
+    /// Adds `import` and sets `objects` at once, as one change; nothing once the overlay changed.
+    /// The changes made since the overlay began.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::StaleHandle`] once the overlay changed.
+    pub(crate) fn import(
+        &self,
+        import: Arc<Import>,
+        objects: Vec<(ObjectId, Object)>,
+        operation: &'static str,
+    ) -> Result<u64, PdfError> {
+        let mut edits = self.overlay.edits();
+        if edits.changes != self.changes {
+            return Err(PdfError::new(ErrorCode::StaleHandle, operation));
+        }
+        edits.changes = edits.changes.wrapping_add(1);
+        edits.next = edits.next.max(import.end());
+        for (id, object) in objects {
+            edits.next = edits.next.max(id.number.saturating_add(1));
+            let _old = edits.objects.insert(id.number, (id.generation, object));
+        }
+        // After every number in use, so the imports stay in order.
+        edits.imports.get_or_insert_default().0.push(import);
+        let changes = edits.changes;
+        drop(edits);
+        Ok(changes)
+    }
+
     /// `overlay`, as it is now.
     pub(crate) fn new(overlay: &Arc<Overlay>) -> Self {
         Self {
@@ -998,6 +1127,14 @@ pub(crate) trait View: Debug + Send + Sync {
         id: ObjectId,
         edited: Option<(u16, Object)>,
     ) -> Result<Option<ObjectId>, PdfError>;
+
+    /// The view as it is now, of its viewed document as that is now, which later changes to that
+    /// leave as it is.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::StaleHandle`] once the viewed document changed.
+    fn snapshot(&self, operation: &'static str) -> Result<Box<dyn View>, PdfError>;
 }
 
 /// What page lookups and attribute reads through an overlay keep.

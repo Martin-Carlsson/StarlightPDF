@@ -137,7 +137,8 @@ pub(crate) struct Bounds {
     /// counts its room, [`CACHES`] more in all, as a render's job keeps. A render's are
     /// [`CONTAINER`] and [`CONTAINERS`].
     pub kept: Option<usize>,
-    /// In a Gray save, the work its conversions may still take, beside the walk's; none elsewhere.
+    /// In a Gray save, the work its walk and conversions may still take beside their own; none
+    /// elsewhere.
     #[cfg(feature = "rendering")]
     pub pooled: Cell<Option<u64>>,
     /// In page lookups, the object stream read last and the place read in it: what the store
@@ -425,6 +426,21 @@ struct Extent {
     start: u64,
 }
 
+/// Bytes a document holds while this lives, taken from its memory budget.
+#[derive(Debug)]
+pub(crate) struct Held {
+    /// The bytes.
+    bytes: u64,
+    /// The document's state.
+    store: Arc<Store>,
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.store.policy.give(self.bytes);
+    }
+}
+
 /// A dictionary's keys and their values.
 #[derive(Clone, Debug)]
 struct Indexed {
@@ -608,6 +624,8 @@ impl Pull for Numbered<'_> {
 /// A document's objects, read for one operation.
 #[derive(Clone, Copy)]
 pub(crate) struct Objects<'store> {
+    /// The work of the document asking, where it reads another's objects and bounds it.
+    asked: Option<Meter<'store>>,
     /// What bounds the operation, where something does.
     bounds: Option<&'store Bounds>,
     /// Whether each object read is held to what one may take, under bounds.
@@ -616,6 +634,8 @@ pub(crate) struct Objects<'store> {
     operation: &'static str,
     /// Its pace, where reads report progress.
     pace: Option<&'store dyn Pacing>,
+    /// The memory budget its reads are charged to: the store's, or that of the document asking.
+    policy: &'store Policy,
     /// Entries found by scanning the file, read in place of the store's, sorted by number.
     scanned: Option<&'store [XrefEntry]>,
     /// The state.
@@ -669,7 +689,7 @@ impl<'store> Objects<'store> {
                 let most = self.decoded_limit() >> 2_u32;
                 reader.set_keep_limit(usize::try_from(most).unwrap_or(usize::MAX));
             }
-            (None, None) => reader.set_budget(self.store.policy.free()),
+            (None, None) => reader.set_budget(self.policy.free()),
             (None, Some(_)) => {}
         }
     }
@@ -708,6 +728,24 @@ impl<'store> Objects<'store> {
         self.work().map_or(Ok(()), |work| {
             work.take(tokens.saturating_mul(TOKEN_WORK), self.operation)
         })
+    }
+
+    /// These objects read as `asking` reads: its operation, work and memory budget, as when
+    /// another document reads them (ISO 32000-2:2020, 7.3.10).
+    pub(crate) const fn charged<'view>(self, asking: Objects<'view>) -> Objects<'view>
+    where
+        'store: 'view,
+    {
+        Objects {
+            asked: asking.work(),
+            bounds: self.bounds,
+            checked: self.checked,
+            operation: asking.operation,
+            pace: self.pace,
+            policy: asking.policy,
+            scanned: self.scanned,
+            store: self.store,
+        }
     }
 
     /// The data of object stream `number` and where it is (ISO 32000-2:2020, 7.5.7).
@@ -1558,6 +1596,11 @@ impl<'store> Objects<'store> {
         self.depth_limit().saturating_sub(1).max(1)
     }
 
+    /// The input.
+    pub(crate) const fn input(self) -> &'store Source {
+        &self.store.source
+    }
+
     /// Keeps where a page lookup stopped, begun when [`Self::rebuilt`] was `rebuilt`, with the page
     /// tree root's id where indirect, unless these reads recorded a deviation, as reading the kids
     /// before again would record it again, or the store was rebuilt since, as it may then lead
@@ -2206,7 +2249,7 @@ impl<'store> Objects<'store> {
                 Some(found) => found.string(id, &bytes, self.operation),
                 None => Ok(bytes),
             };
-            let mut ledger = self.store.policy.ledger();
+            let mut ledger = self.policy.ledger();
             let text = reader.write(
                 depth,
                 &mut strings,
@@ -2227,7 +2270,7 @@ impl<'store> Objects<'store> {
         }
         match self.entry(id.number)? {
             Some(entry) if entry.kind == XrefKind::Compressed && id.generation == 0 => {
-                let mut ledger = self.store.policy.ledger();
+                let mut ledger = self.policy.ledger();
                 self.packed(entry, id.number, None)?.write(
                     depth,
                     &mut Ok,
@@ -2319,7 +2362,7 @@ impl<'store> Objects<'store> {
             token,
             self.depth_limit(),
             &mut strings,
-            &mut self.store.policy.ledger(),
+            &mut self.policy.ledger(),
         )
         .map(Some)
     }
@@ -2364,7 +2407,7 @@ impl<'store> Objects<'store> {
                 token,
                 depth,
                 &mut strings,
-                &mut self.store.policy.ledger(),
+                &mut self.policy.ledger(),
             )?;
             return Ok(match object {
                 Object::Dictionary(entries)
@@ -2412,7 +2455,7 @@ impl<'store> Objects<'store> {
                     token,
                     depth,
                     &mut Ok,
-                    &mut self.store.policy.ledger(),
+                    &mut self.policy.ledger(),
                 )
             }
             Some(_) | None => Ok(Object::Null),
@@ -2476,7 +2519,7 @@ impl<'store> Objects<'store> {
         let mut reader = self.reader(at)?;
         reader.set_keep(true);
         self.allow();
-        let mut ledger = self.store.policy.ledger();
+        let mut ledger = self.policy.ledger();
         self.room(&mut reader, &ledger);
         let token = reader.item()?;
         self.read(&mut reader, token, self.depth_limit(), &mut Ok, &mut ledger)
@@ -2489,10 +2532,12 @@ impl<'store> Objects<'store> {
         'store: 'view,
     {
         Objects {
+            asked: self.asked,
             bounds: self.bounds,
             checked: self.checked,
             operation: self.operation,
             pace: Some(pace),
+            policy: self.policy,
             scanned: self.scanned,
             store: self.store,
         }
@@ -3089,7 +3134,7 @@ impl<'store> Objects<'store> {
             token,
             self.depth_limit(),
             &mut Ok,
-            &mut self.store.policy.ledger(),
+            &mut self.policy.ledger(),
         )
         .map(Some)
     }
@@ -3198,10 +3243,12 @@ impl<'store> Objects<'store> {
         'store: 'view,
     {
         Objects {
+            asked: self.asked,
             bounds: self.bounds,
             checked: self.checked,
             operation: self.operation,
             pace: self.pace,
+            policy: self.policy,
             scanned: Some(entries),
             store: self.store,
         }
@@ -3414,10 +3461,12 @@ impl<'store> Objects<'store> {
         'store: 'view,
     {
         Objects {
+            asked: self.asked,
             bounds: Some(bounds),
             checked: self.checked,
             operation: self.operation,
             pace: self.pace,
+            policy: self.policy,
             scanned: self.scanned,
             store: self.store,
         }
@@ -3430,7 +3479,7 @@ impl<'store> Objects<'store> {
                 left: &bounds.work,
                 pace: self.pace,
             }),
-            None => None,
+            None => self.asked,
         }
     }
 
@@ -3848,6 +3897,23 @@ impl Store {
         Ok(version)
     }
 
+    /// `bytes` held while the result lives, taken from the memory budget.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`] where they do not fit.
+    pub(crate) fn hold(
+        self: &Arc<Self>,
+        bytes: u64,
+        operation: &'static str,
+    ) -> Result<Held, PdfError> {
+        self.policy.take(bytes, operation)?;
+        Ok(Held {
+            bytes,
+            store: Arc::clone(self),
+        })
+    }
+
     /// Whether the entries were rebuilt.
     fn is_rebuilt(&self) -> bool {
         self.rebuilt
@@ -3874,10 +3940,12 @@ impl Store {
     /// The objects, read for `operation`.
     pub(crate) const fn objects(&self, operation: &'static str) -> Objects<'_> {
         Objects {
+            asked: None,
             bounds: None,
             checked: true,
             operation,
             pace: None,
+            policy: &self.policy,
             scanned: None,
             store: self,
         }

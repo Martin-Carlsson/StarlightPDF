@@ -41,7 +41,7 @@ use std::sync::{Mutex, PoisonError};
 
 use js_sys::{Array, BigInt, Error, Number, Object, Reflect, TypeError, Uint8Array};
 use starlightpdf::annotations::{AddAnnotationOptions, DeleteAnnotationOptions};
-use starlightpdf::arrange::{InsertBlankPageOptions, SplitOptions};
+use starlightpdf::arrange::{InsertBlankPageOptions, InsertPagesOptions, SplitOptions};
 use starlightpdf::document::{CloseOptions, CreateOptions, OpenOptions, PageOptions, SaveOptions};
 use starlightpdf::drawing::DrawImageOptions;
 use starlightpdf::edit::ApplyRedactionsOptions;
@@ -371,6 +371,33 @@ impl Document {
         self.0
             .insert_blank_page(&made)
             .map(Page)
+            .map_err(|error| to_js(&error))
+    }
+
+    /// Inserts pages of `source`, which may be this document: `allowLoss`, `index`, `pages`.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details; `InvalidArgument` for an integer out of range; a `TypeError` for a wrong option.
+    #[wasm_bindgen(js_name = insertPages)]
+    pub fn insert_pages(&self, source: &Self, options: &JsValue) -> Result<(), JsValue> {
+        let made = options!(|key| InsertPagesOptions {
+            allow_loss: flag(options, key, false)?,
+            index: whole(options, key, "Document.insertPages")?,
+            pages: if field(options, key)?.is_some() {
+                let items = list(options, key)?;
+                Some(
+                    items
+                        .iter()
+                        .map(|page| integer(page, key, "Document.insertPages"))
+                        .collect::<Result<_, _>>()?,
+                )
+            } else {
+                None
+            },
+        });
+        self.0
+            .insert_pages(&source.0, &made)
             .map_err(|error| to_js(&error))
     }
 

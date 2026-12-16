@@ -580,6 +580,35 @@ async function conformance(entry, [names, only]) {
 }
 
 /**
+ * In this worker, opens both virtual 1 GiB files of the memory rule, inserts the pages of the file of small objects
+ * after the page of the file of large streams and saves it to a sink that discards its bytes; its pages, the bytes
+ * saved, the fewest it could and the WebAssembly memory.
+ * @param {string} entry
+ */
+async function joining(entry) {
+  const instances = record();
+  const api = await load(entry);
+  const large = fit(fewLargeStreams, LARGE);
+  const small = fit(manySmallObjects, 2 ** 26);
+  const floor =
+    3 * flate(LARGE).size + flate(large.decoded).size + LEAVES * PAGE_OBJECT.length + flate(small.decoded).size;
+  const document = await api.Document.open(await api.Source.fromBlob(large.file.blob()));
+  await document.insertPages(await api.Document.open(await api.Source.fromBlob(small.file.blob())), {});
+  let saved = 0;
+  await document.save(
+    await api.Sink.fromAppend((chunk) => {
+      saved += chunk.length;
+    }),
+  );
+  const pages = await document.pageCount();
+  const memories = instances.flatMap((instance) =>
+    Object.values(instance.exports).filter((value) => value instanceof WebAssembly.Memory),
+  );
+  const bytes = memories.reduce((sum, used) => sum + used.buffer.byteLength, 0);
+  return { bytes, floor, memories: memories.length, pages, saved };
+}
+
+/**
  * In this worker, counts the pages of a 1 GiB Blob; the count, its size and the WebAssembly memory.
  * @param {string} entry
  */
@@ -689,6 +718,7 @@ async function worker(entry, [scenario, args]) {
 const NAMED = [
   ["broken", broken],
   ["conformance", conformance],
+  ["joining", joining],
   ["lazy", lazy],
   ["memory", memory],
   ["missing", missing],

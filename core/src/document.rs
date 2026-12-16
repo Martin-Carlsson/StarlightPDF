@@ -23,6 +23,7 @@ use crate::extract::{ConvertToOptions, Hits, RecognizeOptions, SearchOptions};
 use crate::fonts::{AddFontOptions, Font, Fonts};
 use crate::forms::{ExportDataOptions, Fields, ImportDataOptions, SetXfaOptions, XfaOptions};
 use crate::input::Source;
+use crate::insert;
 use crate::layers::{AddLayerOptions, Layer, Layers};
 use crate::limits::ResourcePolicy;
 use crate::metadata::{
@@ -877,20 +878,25 @@ impl Document {
         Ok(Page::new(page, &self.store, &self.overlay))
     }
 
-    /// Inserts pages of `from`, which may be this document.
+    /// Inserts the pages of `from`, which may be this document, or those at `pages` in that order,
+    /// one per mention, before the page at `index` or after the last, each with its content, boxes,
+    /// rotation and resources; links between them lead to them. `from` is read as it is now, and
+    /// later changing or closing it changes nothing here (ISO 32000-2:2020, 7.7.3, 12.3.2).
     ///
-    /// Not implemented: fails with [`ErrorCode::NotImplemented`].
+    /// What [`Document::split`] refuses to lose, and a link to a page not inserted, fail with
+    /// [`ErrorCode::LossRefused`] unless `allow_loss`, which leaves them out as split does. A page
+    /// or `index` past the last fails with [`ErrorCode::InvalidArgument`]. A failure changes
+    /// nothing.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`].
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::LossRefused`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     pub fn insert_pages(&self, from: &Self, options: &InsertPagesOptions) -> Result<(), PdfError> {
-        let _: &Self = from;
-        let _: &InsertPagesOptions = options;
-        Err(PdfError::new(
-            ErrorCode::NotImplemented,
-            "Document::insert_pages",
-        ))
+        insert::insert(
+            (&self.store, &self.overlay),
+            (&from.store, &from.overlay, from.part),
+            options,
+        )
     }
 
     /// Inserts table-of-contents pages built from the bookmarks.
@@ -2010,7 +2016,7 @@ impl Parts {
 }
 
 /// Page tree nodes from the top down and a place among the last one's kids.
-type Placed = (Vec<(ObjectId, Object)>, usize);
+pub(crate) type Placed = (Vec<(ObjectId, Object)>, usize);
 
 /// Options for [`Document::revert`].
 #[derive(Clone, Copy, Debug, Default)]
@@ -2171,7 +2177,7 @@ fn marks(objects: Objects<'_>, overlay: &Overlay, id: ObjectId) -> Result<bool, 
 /// # Errors
 ///
 /// [`ErrorCode::Malformed`] for a damaged page tree, or a `Count` wrong in strict mode, [`ErrorCode::LimitExceeded`] deeper than the depth limit; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::StaleHandle`] for a part of a document since changed.
-fn place(
+pub(crate) fn place(
     objects: Objects<'_>,
     overlay: &Overlay,
     top: (ObjectId, Object),

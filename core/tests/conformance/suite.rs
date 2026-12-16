@@ -36,6 +36,7 @@ suites!(
     image_tsv,
     info_tsv,
     insert_blank_page_tsv,
+    insert_pages_tsv,
     object_tsv,
     open_tsv,
     page_count_tsv,

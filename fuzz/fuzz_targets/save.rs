@@ -1,6 +1,7 @@
 //! Opens arbitrary bytes, saves the document as it is and with the options its first bytes pick,
 //! reopening and saving what that wrote, then splits it into a part per page and saves the first
 //! parts the same way. Those bytes may also pick doing so again after edits, and opening strictly.
+//! Last it inserts the document into itself and saves it so.
 
 #![no_main]
 
@@ -12,7 +13,7 @@ use alloc::sync::Arc;
 
 use starlightpdf::PdfError;
 use starlightpdf::annotations::DeleteAnnotationOptions;
-use starlightpdf::arrange::{InsertBlankPageOptions, SplitBy, SplitOptions};
+use starlightpdf::arrange::{InsertBlankPageOptions, InsertPagesOptions, SplitBy, SplitOptions};
 use starlightpdf::document::{Document, OpenOptions, Optimization, PageOptions, SaveOptions};
 use starlightpdf::drawing::DrawImageOptions;
 use starlightpdf::input::{BytesSourceOptions, Source};
@@ -96,6 +97,15 @@ fn edit(document: &Document) {
     drop(document.info_dictionary());
 }
 
+/// Inserts every page of `document` after its own, allowing loss, and saves it as [`saves`] does.
+fn joined(document: &Document, options: &SaveOptions) {
+    let mut insert = InsertPagesOptions::default();
+    insert.allow_loss = true;
+    if document.insert_pages(document, &insert).is_ok() {
+        saves(document, options, false);
+    }
+}
+
 /// The document in `bytes`, its decoded data and objects limited, opened strictly if `strict`.
 ///
 /// # Errors
@@ -146,6 +156,7 @@ libfuzzer_sys::fuzz_target!(|data: &[u8]| {
             edit(&document);
             run(&document, &options, false);
         }
+        joined(&document, &options);
     }
     if strict && let Ok(document) = open(file.to_vec(), true) {
         run(&document, &options, true);

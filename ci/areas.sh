@@ -70,11 +70,16 @@ while IFS= read -r path || [ -n "${path}" ]; do
     ci/python-dependencies.py) select_areas ci-python-dependencies dependencies ;;
     ci/website-dependencies.py) select_areas ci-website-dependencies website-dependencies ;;
     ci/check/website-dependencies.sh) select_areas ci-areas ci-website-dependencies website-dependencies ;;
-    ci/wasm-package.sh) select_areas javascript javascript-main-thread javascript-node javascript-worker website ;;
-    ci/notices.py)
-      select_areas ci-notices javascript javascript-main-thread javascript-node javascript-worker python website
+    ci/wasm-package.sh)
+      select_areas javascript javascript-join javascript-main-thread javascript-node javascript-worker website
       ;;
-    ci/javascript-package.sh) select_areas javascript javascript-main-thread javascript-node javascript-worker ;;
+    ci/notices.py)
+      select_areas ci-notices javascript javascript-join javascript-main-thread javascript-node javascript-worker \
+        python website
+      ;;
+    ci/javascript-package.sh)
+      select_areas javascript javascript-join javascript-main-thread javascript-node javascript-worker
+      ;;
     ci/workflows.sh) select_areas ci-workflows workflows ;;
     ci/release.py | .github/workflows/release.yml) select_areas ci-release ;;
     ci/mypy.sh) select_areas corpus python ;;
@@ -108,40 +113,46 @@ while IFS= read -r path || [ -n "${path}" ]; do
       ;;
     Cargo.lock)
       select_areas advisories audits ci-dependencies core memory memory-pages dependencies dependency-licenses \
-        javascript javascript-main-thread javascript-node javascript-worker python website
+        javascript javascript-join javascript-main-thread javascript-node javascript-worker python website
       select_fuzz
       ;;
     deny.toml) select_areas advisories dependencies dependency-licenses tool-dependencies website-dependencies ;;
     ci/tools/*) select_areas tool-dependencies ;;
     supply-chain/*) select_areas audits ;;
     bindings/javascript/Cargo.toml | bindings/javascript/package.json | bindings/javascript/tsconfig.json | bindings/javascript/lib/* | bindings/javascript/node.d.ts | bindings/javascript/src/* | bindings/javascript/tests/chrome.mts)
-      select_areas javascript javascript-main-thread javascript-node javascript-worker website
+      select_areas javascript javascript-join javascript-main-thread javascript-node javascript-worker website
       ;;
-    bindings/javascript/*) select_areas javascript javascript-main-thread javascript-node javascript-worker ;;
+    bindings/javascript/*)
+      select_areas javascript javascript-join javascript-main-thread javascript-node javascript-worker
+      ;;
     bindings/python/requirements-dev.txt) select_areas dependencies python ;;
     bindings/python/*) select_areas python ;;
-    LICENSE) select_areas javascript javascript-main-thread javascript-node javascript-worker python website ;;
+    LICENSE)
+      select_areas javascript javascript-join javascript-main-thread javascript-node javascript-worker python website
+      ;;
     tests/ci/* | tests/corpus-generators/*) ;;
     core/tests/conformance/inflate.rs | core/tests/support/syntax.rs) select_areas core fuzz fuzz-redact ;;
     core/tests/support/pdf.rs) select_areas core memory memory-pages ;;
     core/tests/*) select_areas core ;;
     tests/memory/*) select_areas memory memory-pages ;;
     core/*)
-      select_areas core memory memory-pages javascript javascript-main-thread javascript-node javascript-worker python \
-        website
+      select_areas core memory memory-pages javascript javascript-join javascript-main-thread javascript-node \
+        javascript-worker python website
       select_fuzz
       ;;
     tests/corpus/*)
-      select_areas core memory memory-pages javascript javascript-main-thread javascript-node javascript-worker python
+      select_areas core memory memory-pages javascript javascript-join javascript-main-thread javascript-node \
+        javascript-worker python
       printf '0 %s\n' "${path#tests/corpus/}" >>"${tmp}/corpus"
       ;;
     .cargo/*)
-      select_areas audits core memory memory-pages dependency-licenses javascript javascript-main-thread \
-        javascript-node javascript-worker python website
+      select_areas audits core memory memory-pages dependency-licenses javascript javascript-join \
+        javascript-main-thread javascript-node javascript-worker python website
       select_fuzz
       ;;
     tests/* | ci/*)
-      select_areas core memory memory-pages javascript javascript-main-thread javascript-node javascript-worker python
+      select_areas core memory memory-pages javascript javascript-join javascript-main-thread javascript-node \
+        javascript-worker python
       ;;
     fuzz/*) select_fuzz ;;
     # Need no area but those above.
@@ -150,8 +161,8 @@ while IFS= read -r path || [ -n "${path}" ]; do
     # Unknown: every area.
     */*) select_every ;;
     *.toml)
-      select_areas core memory memory-pages javascript javascript-main-thread javascript-node javascript-worker python \
-        website
+      select_areas core memory memory-pages javascript javascript-join javascript-main-thread javascript-node \
+        javascript-worker python website
       select_fuzz
       ;;
     *) select_every ;;

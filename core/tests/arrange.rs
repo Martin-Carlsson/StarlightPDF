@@ -1,5 +1,5 @@
-//! Pages of created, changed and split documents, read before saving, and the source bytes
-//! inserting and splitting read.
+//! Pages of created, changed, split and joined documents, read before saving, and the source
+//! bytes inserting and splitting read.
 
 extern crate alloc;
 
@@ -13,8 +13,10 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use std::path::PathBuf;
 use std::{fs, io};
 
-use starlightpdf::arrange::{InsertBlankPageOptions, SplitBy, SplitOptions};
-use starlightpdf::document::{CreateOptions, Document, OpenOptions, PageOptions, SaveOptions};
+use starlightpdf::arrange::{InsertBlankPageOptions, InsertPagesOptions, SplitBy, SplitOptions};
+use starlightpdf::document::{
+    CloseOptions, CreateOptions, Document, OpenOptions, PageOptions, SaveOptions,
+};
 use starlightpdf::drawing::DrawImageOptions;
 use starlightpdf::input::{
     BytesSourceOptions, FileSourceOptions, ReadAt, ReadAtSourceOptions, Source,
@@ -22,6 +24,8 @@ use starlightpdf::input::{
 use starlightpdf::objects::{ObjectId, ObjectOptions, StreamDataOptions};
 use starlightpdf::output::{MemorySinkOptions, Sink};
 use starlightpdf::page::{Boundary, BoundaryOptions, Page};
+#[cfg(feature = "rendering")]
+use starlightpdf::rendering::RenderOptions;
 use starlightpdf::{ErrorCode, PdfError};
 
 /// The corpus directory.
@@ -166,6 +170,32 @@ type Naming = fn(&str) -> String;
 /// The name link `at` of [`Counted::named`] uses, by its index.
 type Order = fn(usize) -> usize;
 
+/// A document holding pages inserted from another inserts into itself, those pages included
+/// (ISO 32000-2:2020, 7.7.3.2, 7.7.3.4).
+///
+/// # Errors
+///
+/// If a call fails or a page's box or rotation differs.
+#[test]
+fn a_document_with_inserted_pages_inserts_into_itself() -> Result<(), Box<dyn Error>> {
+    let target = corpus("insert/target.pdf")?;
+    target.insert_pages(
+        &corpus("insert/inherited.pdf")?,
+        &InsertPagesOptions::default(),
+    )?;
+    target.insert_pages(&target, &InsertPagesOptions::default())?;
+    // The target's pages, 100 × 50 cropped and rotated 270 by its root, then the source's.
+    let once = [
+        "0 0 100 50 270",
+        "0 0 100 50 270",
+        "0 0 200 300 0",
+        "10 20 180 260 90",
+        "10 20 180 260 180",
+    ];
+    same(&every(&saved(&target)?)?, &[once, once].concat())?;
+    Ok(())
+}
+
 /// A page tree kid that is a free object, so null, is malformed after an edit as before it
 /// (ISO 32000-2:2020, 7.3.10, 7.7.3.2).
 ///
@@ -200,6 +230,35 @@ fn a_link_behind_references_is_refused() -> Result<(), Box<dyn Error>> {
         .map(|error| error.code());
     if code != Some(ErrorCode::LossRefused) {
         return Err(format!("{code:?}, not LossRefused").into());
+    }
+    Ok(())
+}
+
+/// An inserted page's annotation that refers to a page and a page tree node not inserted, not
+/// as a link, refers to null in their place (ISO 32000-2:2020, 7.3.10, 7.7.3.2).
+///
+/// # Errors
+///
+/// If a call fails or the annotation refers to either.
+#[test]
+fn a_page_not_inserted_stays_out() -> Result<(), Box<dyn Error>> {
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /MediaBox [0 0 612 792] /Count 2 /Kids [3 0 R 5 0 R] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
+        "<< /Type /Annot /Subtype /Text /Rect [0 0 9 9] /Other [5 0 R 2 0 R] >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+    ]
+    .map(String::from);
+    let source = open_counted(&Arc::new(Counted::new(&objects, 0..0)))?;
+    let target = Document::create(None, &CreateOptions::default())?;
+    let mut options = InsertPagesOptions::default();
+    options.pages = Some(vec![0]);
+    target.insert_pages(&source, &options)?;
+    let note = referred(&first_page(&target)?, "/Annots")?;
+    let written = text(&target, note)?;
+    if !written.contains("/Other [null null]") {
+        return Err(format!("the note refers elsewhere: {written}").into());
     }
     Ok(())
 }
@@ -263,6 +322,87 @@ fn a_refused_part_is_not_skipped() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Both copies of a page inserted twice keep its annotations written in place (ISO 32000-2:2020,
+/// 7.7.3.2, 12.5.2).
+///
+/// # Errors
+///
+/// If a call fails or a copy lacks one.
+#[test]
+fn a_repeated_page_keeps_annotations_in_place() -> Result<(), Box<dyn Error>> {
+    let source = corpus("redact/annotations-direct.pdf")?;
+    let target = Document::create(None, &CreateOptions::default())?;
+    let mut options = InsertPagesOptions::default();
+    options.pages = Some(vec![0, 0]);
+    target.insert_pages(&source, &options)?;
+    for index in 0..2 {
+        let mut at = PageOptions::default();
+        at.index = index;
+        let page = text(&target, target.page(&at)?.id()?)?;
+        if page.matches("/Subtype /Text").count() != 3 {
+            return Err(format!("page {index}: {page}").into());
+        }
+    }
+    Ok(())
+}
+
+/// The copies of a page inserted twice have annotations of their own that refer to each other.
+///
+/// The second page's note's pop-up is its own, whose parent is that note and which the note's
+/// action hides, and its reply written in place answers that note (ISO 32000-2:2020, 12.5.2,
+/// 12.5.6.4, 12.5.6.14, 12.6.4.10).
+///
+/// # Errors
+///
+/// If a call fails or an annotation refers to another page's.
+#[test]
+fn a_repeated_pages_annotations_refer_to_each_other() -> Result<(), Box<dyn Error>> {
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /MediaBox [0 0 612 792] /Count 1 /Kids [3 0 R] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R << /Type /Annot /Subtype /Square /Rect [0 0 9 9] /P 3 0 R /IRT 4 0 R >>] >>",
+        "<< /Type /Annot /Subtype /Text /Rect [0 0 9 9] /P 3 0 R /Popup 5 0 R /A << /S /Hide /T [5 0 R] >> >>",
+        "<< /Type /Annot /Subtype /Popup /Rect [9 9 99 99] /P 3 0 R /Parent 4 0 R >>",
+    ]
+    .map(String::from);
+    let source = open_counted(&Arc::new(Counted::new(&objects, 0..0)))?;
+    let target = Document::create(None, &CreateOptions::default())?;
+    let mut options = InsertPagesOptions::default();
+    options.pages = Some(vec![0, 0]);
+    target.insert_pages(&source, &options)?;
+    let mut seen = Vec::new();
+    for index in 0..2 {
+        let mut at = PageOptions::default();
+        at.index = index;
+        let page = target.page(&at)?.id()?;
+        let written_page = text(&target, page)?;
+        let (listing, reply) = written_page
+            .split_once(" << ")
+            .ok_or_else(|| format!("page {index} lacks its reply"))?;
+        let [note, popup] = listed(listing, "/Annots")?[..] else {
+            return Err(format!("page {index} lacks two annotations").into());
+        };
+        let (written, shown) = (text(&target, note)?, text(&target, popup)?);
+        if referred(&written, "/Popup")? != popup
+            || referred(reply, "/IRT")? != note
+            || referred(reply, "/P")? != page
+            || listed(&written, "/T")? != [popup]
+            || referred(&shown, "/Parent")? != note
+            || referred(&written, "/P")? != page
+            || referred(&shown, "/P")? != page
+        {
+            return Err(format!("page {index}'s annotations refer elsewhere").into());
+        }
+        seen.extend([note, popup]);
+    }
+    seen.sort_unstable_by_key(|found| found.number);
+    seen.dedup();
+    if seen.len() != 4 {
+        return Err("the pages share annotations".into());
+    }
+    Ok(())
+}
+
 /// An edit succeeds while a split's cursor and a part of it live, which then fail with
 /// `StaleHandle`; a split after the edit reads the document as edited (handles ADR).
 ///
@@ -318,6 +458,94 @@ fn an_edited_page_inherits_through_a_parent_behind_a_reference() -> Result<(), B
     Ok(())
 }
 
+/// A part split from a document before pages are inserted into it is stale after: inserting
+/// it fails `StaleHandle` and changes nothing (handles ADR).
+///
+/// # Errors
+///
+/// If a call fails or the part inserts.
+#[test]
+fn an_insert_makes_a_split_stale() -> Result<(), Box<dyn Error>> {
+    let document = corpus("split/pages.pdf")?;
+    let part = document.split(&by_pages(2))?.next()?.ok_or("no part")?;
+    document.insert_pages(
+        &corpus("insert/inherited.pdf")?,
+        &InsertPagesOptions::default(),
+    )?;
+    let target = corpus("insert/target.pdf")?;
+    let inserted = target.insert_pages(&part, &InsertPagesOptions::default());
+    if inserted.err().map(|error| error.code()) != Some(ErrorCode::StaleHandle)
+        || target.has_changes()?
+    {
+        return Err("a part made before an insert was inserted".into());
+    }
+    Ok(())
+}
+
+/// Appending a document 200 times keeps a page tree whose appended pages take nothing from the
+/// target's root.
+///
+/// Each node is of type `Pages`, each kid's `Parent` is the node holding it, no node holds over
+/// 128 kids, no page is more than 4 deep, as two levels of 64 kids below the root and each
+/// source's root hold 202 pages, and the pages appended, which give none, take neither the 270°
+/// rotation, the resources nor the crop box the target's root gives (ISO 32000-2:2020, 7.7.3.2,
+/// 7.7.3.3, 7.7.3.4).
+///
+/// # Errors
+///
+/// If a call fails or the tree, a page's box or a page's inherited attributes differ.
+#[test]
+fn appended_documents_keep_a_page_tree() -> Result<(), Box<dyn Error>> {
+    let target = corpus("insert/target.pdf")?;
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 20] >>",
+    ]
+    .map(String::from);
+    let source = open_counted(&Arc::new(Counted::new(&objects, 0..0)))?;
+    for _ in 0_u8..200 {
+        target.insert_pages(&source, &InsertPagesOptions::default())?;
+    }
+    let mut expected = vec!["0 0 100 50 270"; 2];
+    expected.resize(202, "0 0 10 20 0");
+    same(&every(&target)?, &expected)?;
+    let mut nodes = vec![(
+        referred(&text(&target, target.catalog()?)?, "/Pages")?,
+        0_u8,
+    )];
+    let mut pages = 0_usize;
+    while let Some((node, depth)) = nodes.pop() {
+        let held = text(&target, node)?;
+        if !held.contains("/Kids") {
+            if depth > 4 {
+                return Err(format!("page {pages} is {depth} deep").into());
+            }
+            let rotation = nearest(&target, &held, "/Rotate")?;
+            let resources = nearest(&target, &held, "/Resources")?;
+            let own = pages >= 2;
+            if own != (rotation == "0" && resources == "<<>>") {
+                return Err(
+                    format!("page {pages}: /Rotate {rotation} /Resources {resources}").into(),
+                );
+            }
+            pages = pages.saturating_add(1);
+            continue;
+        }
+        let kids = listed(&held, "/Kids")?;
+        if kids.len() > 128 || !held.contains("/Type /Pages") {
+            return Err(format!("node {}: {held}", node.number).into());
+        }
+        for &kid in kids.iter().rev() {
+            if referred(&text(&target, kid)?, "/Parent")? != node {
+                return Err(format!("kid {} has another parent", kid.number).into());
+            }
+            nodes.push((kid, depth.saturating_add(1)));
+        }
+    }
+    Ok(())
+}
+
 /// Appending pages to a flat page tree reads no page already there.
 ///
 /// # Errors
@@ -353,6 +581,17 @@ fn by_pages(count: u32) -> SplitOptions {
     options.by = SplitBy::Pages;
     options.count = count;
     options
+}
+
+/// `document` saved to memory with the default options.
+///
+/// # Errors
+///
+/// The error of the first call that fails.
+fn bytes(document: &Document) -> Result<Vec<u8>, PdfError> {
+    let sink = Sink::in_memory(&MemorySinkOptions::default())?;
+    let _report = document.save(&sink, None, &SaveOptions::default())?;
+    sink.take_bytes()
 }
 
 /// A structure tree and an attachments tree that refer to null are absent: the split is not
@@ -558,6 +797,50 @@ fn id(number: u32) -> ObjectId {
     found
 }
 
+/// Reading an inserted page's encrypted content reads the source as reading it there does,
+/// decrypting it once and not again from its start for each piece read (ISO 32000-2:2020, 7.6.3).
+///
+/// # Errors
+///
+/// If a call fails or rendering the inserted page reads over twice the bytes.
+#[cfg(feature = "rendering")]
+#[test]
+fn inserted_content_reads_the_source_once() -> Result<(), Box<dyn Error>> {
+    let counted = Arc::new(Counted {
+        bytes: fs::read(format!("{CORPUS}/encryption/r4-aes-128-long.pdf"))?,
+        served: AtomicUsize::new(0),
+        watched: 0..0,
+        watched_served: AtomicUsize::new(0),
+    });
+    let read_at: Arc<dyn ReadAt> = Arc::<Counted>::clone(&counted);
+    let mut open = OpenOptions::default();
+    open.password = String::from("user");
+    let source = Document::open(
+        &Source::from_read_at(&read_at, &ReadAtSourceOptions::default())?,
+        None,
+        &open,
+    )?;
+    let target = Document::create(None, &CreateOptions::default())?;
+    let mut options = InsertPagesOptions::default();
+    options.allow_loss = true;
+    target.insert_pages(&source, &options)?;
+    let mut read = [0; 2];
+    for (document, count) in [&source, &target].into_iter().zip(&mut read) {
+        let sink = Sink::in_memory(&MemorySinkOptions::default())?;
+        let before = counted.served.load(Ordering::Relaxed);
+        let page = document.page(&PageOptions::default())?;
+        page.render(&sink, None, &RenderOptions::default())?;
+        *count = counted
+            .served
+            .load(Ordering::Relaxed)
+            .saturating_sub(before);
+    }
+    if read[1] > read[0].saturating_mul(2) {
+        return Err(format!("{} bytes read, {} in the source", read[1], read[0]).into());
+    }
+    Ok(())
+}
+
 /// A blank page inserted into an opened file is at its index, the others after it, and has its
 /// own size and no rotation, whatever its new ancestors set (ISO 32000-2:2020, 7.7.3.4).
 ///
@@ -575,6 +858,75 @@ fn inserted_pages_keep_their_index_size_and_rotation() -> Result<(), Box<dyn Err
     same(&every(&document)?, &expected)?;
     same(&every(&saved(&document)?)?, &expected)?;
     Ok(())
+}
+
+/// Inserted pages stay as they were when the source is edited and closed.
+///
+/// The source is edited through another handle; the target saves the same bytes after as before
+/// (ISO 32000-2:2020, 7.7.3.2, 7.7.3.4).
+///
+/// # Errors
+///
+/// If a call fails, the saves differ or a page's box or rotation differs.
+#[test]
+fn inserted_pages_outlive_the_source() -> Result<(), Box<dyn Error>> {
+    let target = corpus("insert/target.pdf")?;
+    let source = corpus("insert/inherited.pdf")?;
+    target.insert_pages(&source, &InsertPagesOptions::default())?;
+    let before = bytes(&target)?;
+    let other = source.clone();
+    drop(other.insert_blank_page(&blank(300.0, 400.0, Some(0)))?);
+    let mut image = BytesSourceOptions::default();
+    image.bytes = Arc::new(fs::read(format!("{CORPUS}/images/baseline-rgb.jpg"))?);
+    let mut second = PageOptions::default();
+    second.index = 1;
+    other.page(&second)?.draw_image(
+        &Source::from_bytes(&image)?,
+        None,
+        None,
+        &DrawImageOptions::default(),
+    )?;
+    source.close(&CloseOptions::default())?;
+    if bytes(&target)? != before {
+        return Err("the target saved other bytes after the source changed".into());
+    }
+    // The target's pages, 100 × 50 cropped and rotated 270 by its root, then the source's.
+    same(
+        &every(&saved(&target)?)?,
+        &[
+            "0 0 100 50 270",
+            "0 0 100 50 270",
+            "0 0 200 300 0",
+            "10 20 180 260 90",
+            "10 20 180 260 180",
+        ],
+    )?;
+    Ok(())
+}
+
+/// The references of the array after `key` in the PDF syntax `syntax`.
+///
+/// # Errors
+///
+/// If `syntax` lacks `key` or an array of references after it.
+fn listed(syntax: &str, key: &str) -> Result<Vec<ObjectId>, Box<dyn Error>> {
+    let rest = syntax
+        .split(&format!("{key} ["))
+        .nth(1)
+        .and_then(|after| after.split(']').next())
+        .ok_or_else(|| format!("no {key} array in {syntax}"))?;
+    let words: Vec<&str> = rest.split_whitespace().collect();
+    words
+        .chunks(3)
+        .map(|reference| match *reference {
+            [number, generation, "R"] => {
+                let mut found = id(number.parse()?);
+                found.generation = generation.parse()?;
+                Ok(found)
+            }
+            _ => Err(format!("not a reference in {rest}").into()),
+        })
+        .collect()
 }
 
 /// Splitting off a page whose links name their destinations and saving it reads the name tree
@@ -613,6 +965,31 @@ fn named_links_read_the_name_tree_a_few_times() -> Result<(), Box<dyn Error>> {
         }
     }
     Ok(())
+}
+
+/// The value after `key` in the PDF syntax `syntax`, a page or page tree node, or else in its
+/// nearest ancestor's: a word, or `<<` and `>>` around a dictionary's text without white space.
+///
+/// # Errors
+///
+/// If a call fails or neither it nor an ancestor holds `key`.
+fn nearest(document: &Document, syntax: &str, key: &str) -> Result<String, Box<dyn Error>> {
+    let mut held = String::from(syntax);
+    for _ in 0_u8..32 {
+        if let Some(rest) = held.split(&format!("{key} ")).nth(1) {
+            let word = rest.split_whitespace().next().unwrap_or_default();
+            if word != "<<" {
+                return Ok(String::from(word));
+            }
+            let inside = rest.split(">>").next().unwrap_or_default();
+            return Ok(format!(
+                "{}>>",
+                inside.split_whitespace().collect::<String>()
+            ));
+        }
+        held = text(document, referred(&held, "/Parent")?)?;
+    }
+    Err(format!("no {key}").into())
 }
 
 /// `object` and `stream_data` read a part as split and a document as edited, before saving.
@@ -734,10 +1111,8 @@ fn same(found: &[String], expected: &[&str]) -> Result<(), Box<dyn Error>> {
 ///
 /// The error of the first call that fails.
 fn saved(document: &Document) -> Result<Document, PdfError> {
-    let sink = Sink::in_memory(&MemorySinkOptions::default())?;
-    let _report = document.save(&sink, None, &SaveOptions::default())?;
     let mut options = BytesSourceOptions::default();
-    options.bytes = Arc::new(sink.take_bytes()?);
+    options.bytes = Arc::new(bytes(document)?);
     Document::open(
         &Source::from_bytes(&options)?,
         None,

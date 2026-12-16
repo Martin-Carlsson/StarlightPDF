@@ -1,5 +1,5 @@
 //! Peak allocation of a page's boundary, of a stream decoded to a sink, of a split whose parts
-//! are saved and of a page redacted, on the two virtual 1 GiB files of
+//! are saved, of a join that is saved and of a page redacted, on the two virtual 1 GiB files of
 //! `.architecture-decisions/memory-is-bounded-by-work-not-file-size.md`.
 
 extern crate alloc;
@@ -11,7 +11,7 @@ use std::io::{self, Cursor, Write as _};
 use std::path::PathBuf;
 
 use starlightpdf::annotations::{AddAnnotationOptions, AnnotationKind};
-use starlightpdf::arrange::{SplitBy, SplitOptions};
+use starlightpdf::arrange::{InsertPagesOptions, SplitBy, SplitOptions};
 use starlightpdf::document::{Document, OpenOptions, Optimization, PageOptions, SaveOptions};
 use starlightpdf::drawing::DrawImageOptions;
 use starlightpdf::edit::ApplyRedactionsOptions;
@@ -58,6 +58,10 @@ const FULL_BLOCK: u64 = 0x0001_0004;
 
 /// Samples of each side of the image of the file of large streams: `LARGE` 8-bit samples.
 const IMAGE_SIDE: u64 = 1 << 14;
+
+/// Most bytes opening both files, inserting the pages of the file of small objects into the file
+/// of large streams and saving it to a sink may hold allocated at once.
+const JOIN_BOUND: usize = 104_857_600;
 
 /// Decoded bytes of each stream of the file of large streams but the last.
 const LARGE: u64 = 1 << 28;
@@ -770,6 +774,77 @@ fn fit(build: &dyn Fn(u64, u64) -> Option<Case>, decoded: u64) -> Option<Case> {
         (data.decoded, pad) = decoded_for(stored)?;
     }
     None
+}
+
+/// Opens `target` and `source`, inserts every page of `source` after those of `target` and saves
+/// `target` to a sink counting its appends.
+///
+/// Gives its pages and the bytes saved, and the most bytes held allocated at once.
+fn join_and_save(target: Virtual, source: Virtual) -> (Result<(u32, u64), ErrorCode>, usize) {
+    let into: Arc<dyn ReadAt> = Arc::new(target);
+    let from: Arc<dyn ReadAt> = Arc::new(source);
+    let counted = Arc::new(Counted {
+        bytes: AtomicU64::new(0),
+        only_zeros: AtomicBool::new(true),
+    });
+    let append: Arc<dyn Append> = Arc::<Counted>::clone(&counted);
+    let (result, top) = peak(|| -> Result<u32, PdfError> {
+        let document = open(&into)?;
+        document.insert_pages(&open(&from)?, &InsertPagesOptions::default())?;
+        let sink = Sink::from_append(&append, &AppendSinkOptions::default())?;
+        drop(document.save(&sink, None, &SaveOptions::default())?);
+        document.page_count()
+    });
+    (
+        result
+            .map(|pages| (pages, counted.bytes.load(Ordering::Relaxed)))
+            .map_err(|error| error.code()),
+        top,
+    )
+}
+
+/// The file of millions of small objects inserted after the page of the file of a few large
+/// streams and saved gives every page of both and keeps both files' streams (ISO 32000-2:2020,
+/// 7.3.8.1, 7.7.3.2).
+///
+/// # Panics
+///
+/// If a file cannot be made, the join or save fails, the pages differ in number, the save is
+/// under the streams' and page objects' bytes, or the peak is 0 or over [`JOIN_BOUND`].
+#[test]
+fn join_and_save_is_bounded() {
+    let large = fit(&few_large_streams, 1 << 28);
+    let small = fit(&many_small_objects, 1 << 26);
+    let floor = large
+        .as_ref()
+        .zip(small.as_ref())
+        .and_then(|(target, source)| {
+            let streams = [LARGE, LARGE, LARGE, target.decoded, source.decoded]
+                .into_iter()
+                .try_fold(0_u64, |sum, decoded| {
+                    sum.checked_add(Flate { decoded }.length()?)
+                })?;
+            let page = u64::try_from(PAGE_OBJECT.len()).ok()?;
+            LEAVES.checked_mul(page)?.checked_add(streams)
+        });
+    let measured = large
+        .zip(small)
+        .map(|(target, source)| join_and_save(target.file, source.file));
+    let (saved, top) = measured.unzip();
+    let pages = LEAVES
+        .checked_add(1)
+        .and_then(|all| u32::try_from(all).ok());
+    assert_eq!(
+        saved.as_ref().map(|result| result.map(|found| found.0)),
+        pages.map(Ok),
+        "pages"
+    );
+    let bytes = saved.and_then(Result::ok).map_or(0, |found| found.1);
+    assert!(
+        floor.is_some_and(|least| bytes >= least),
+        "{bytes} bytes saved, under {floor:?}"
+    );
+    bounded(top, JOIN_BOUND);
 }
 
 /// The file of [`few_large_streams`], its streams before the last `firsts`.

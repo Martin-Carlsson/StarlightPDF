@@ -60,6 +60,8 @@ pub struct InsertBlankPageOptions {
 #[derive(Clone, Debug, Default)]
 #[non_exhaustive]
 pub struct InsertPagesOptions {
+    /// Leaves out what the target cannot keep instead of failing with `LossRefused`.
+    pub allow_loss: bool,
     /// Where they go; `None`: after the last page.
     pub index: Option<u32>,
     /// `None`: all pages.

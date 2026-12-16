@@ -15,6 +15,7 @@ import fallback
 import fn
 import gray
 import images
+import insert
 import malformed
 import masks
 import mesh
@@ -42,6 +43,7 @@ def main() -> None:
         fn.files(),
         gray.files(),
         images.files(),
+        insert.files(),
         malformed.files(),
         masks.files(),
         mesh.files(),
