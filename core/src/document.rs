@@ -351,7 +351,8 @@ impl Document {
         ))
     }
 
-    /// The document catalog's object: the trailer's `Root` (ISO 32000-2:2020, 7.7.2).
+    /// The document catalog's object: the trailer's `Root`, or without a trailer the catalog last in
+    /// the file (ISO 32000-2:2020, 7.5.5, 7.7.2).
     ///
     /// # Errors
     ///

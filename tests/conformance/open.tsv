@@ -62,6 +62,11 @@ open_bytes	tests/corpus/repair/xref-damaged.pdf	strict	Malformed
 open_file	tests/corpus/repair/xref-damaged.pdf	strict	Malformed
 open_bytes	tests/corpus/repair/xref-missing.pdf	strict	Malformed
 open_file	tests/corpus/repair/xref-missing.pdf	strict	Malformed
+# 7.5.5, 7.7.2: no trailer and no catalog opens; strict rejects it
+open_bytes	tests/corpus/repair/no-trailer-no-catalog.pdf	ok
+open_file	tests/corpus/repair/no-trailer-no-catalog.pdf	ok
+open_bytes	tests/corpus/repair/no-trailer-no-catalog.pdf	strict	Malformed
+open_file	tests/corpus/repair/no-trailer-no-catalog.pdf	strict	Malformed
 # Repair, faults seen only on reading the object: 7.3.10 (endobj), 7.3.8.2 (Length)
 open_bytes	tests/corpus/repair/endobj-missing.pdf	ok
 open_file	tests/corpus/repair/endobj-missing.pdf	ok

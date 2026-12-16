@@ -511,8 +511,10 @@ page_count_file	tests/corpus/page-count/flate-truncated.pdf	1
 page_count_bytes	tests/corpus/page-count/flate-truncated.pdf	strict	Malformed
 page_count_file	tests/corpus/page-count/flate-truncated.pdf	strict	Malformed
 # 7.5.8 (cross-reference stream dictionary), 7.5.6 (Prev): malformed; open rebuilds the table, strict rejects it
-page_count_bytes	tests/corpus/page-count/xref-stream-not-xref.pdf	Malformed
-page_count_file	tests/corpus/page-count/xref-stream-not-xref.pdf	Malformed
+page_count_bytes	tests/corpus/page-count/xref-stream-not-xref.pdf	1
+page_count_file	tests/corpus/page-count/xref-stream-not-xref.pdf	1
+page_count_bytes	tests/corpus/page-count/xref-stream-not-xref.pdf	strict	Malformed
+page_count_file	tests/corpus/page-count/xref-stream-not-xref.pdf	strict	Malformed
 page_count_bytes	tests/corpus/page-count/xref-stream-index-not-array.pdf	1
 page_count_file	tests/corpus/page-count/xref-stream-index-not-array.pdf	1
 page_count_bytes	tests/corpus/page-count/xref-stream-index-not-array.pdf	strict	Malformed
@@ -605,6 +607,19 @@ page_count_file	tests/corpus/save/small-size.pdf	saved	1
 #   from the objects and the trailer after them, so the one page is found; strict rejects it
 page_count_bytes	tests/corpus/repair/xref-stream-deep.pdf	1
 page_count_bytes	tests/corpus/repair/xref-stream-deep.pdf	strict	Malformed
+# 7.5.2: 4,000 bytes before the header; offsets counted from the first byte
+page_count_bytes	tests/corpus/repair/late-header.pdf	1
+page_count_file	tests/corpus/repair/late-header.pdf	1
+# 7.5.5, 7.7.2: no trailer; of two catalogs, the last in the file, object 1 of 2 pages, not object 5 of 1;
+#   nor stream 8 or object 9, not a dictionary, though of type Catalog
+page_count_bytes	tests/corpus/repair/two-catalogs.pdf	2
+page_count_file	tests/corpus/repair/two-catalogs.pdf	2
+# 7.5.5, 7.6.1: no trailer, an encryption dictionary among the objects; no catalog stands in
+page_count_bytes	tests/corpus/repair/encrypted-no-trailer.pdf	Malformed
+page_count_file	tests/corpus/repair/encrypted-no-trailer.pdf	Malformed
+# 7.5.5, 7.7.2: no trailer and no catalog
+page_count_bytes	tests/corpus/repair/no-trailer-no-catalog.pdf	Malformed
+page_count_file	tests/corpus/repair/no-trailer-no-catalog.pdf	Malformed
 # ISO 32000-2:2020, 7.5.7: ObjectStreams on a source whose objects are in an object stream reads back, opened strict;
 #   so does a file of a catalog Version 1.5 over a header 1.4 (7.5.2, 7.7.2)
 page_count_bytes	tests/corpus/page-count/object-stream-one.pdf	strict	saved	optimizations=ObjectStreams	2

@@ -1,15 +1,21 @@
 //! Rebuilding a damaged or missing cross-reference table by scanning the file
 //! (ISO 32000-2:2020, 7.5.4 and 7.5.7).
 
+use crate::input::Reads;
 use crate::object_stream;
 use crate::objects::{ObjectId, XrefEntry, XrefKind};
+use crate::pull::Pull;
 use crate::store::{Lengths, Objects};
 use crate::stream::decoder;
+use crate::xref;
 use alloc::collections::VecDeque;
+use core::cell::Cell;
 use core::cmp::Reverse;
 use core::mem;
 
-use crate::syntax::{At, Reader, Value, is_regular, is_white_space, matching, word};
+use crate::syntax::{
+    At, Input, Keyword, Reader, Token, Value, is_regular, is_white_space, matching, word,
+};
 use crate::{ErrorCode, PdfError};
 
 /// Bytes after a match a chunk must hold to judge it.
@@ -26,6 +32,41 @@ const CHUNK: usize = 0x1_0000;
 
 /// Trailer candidates kept, the last found.
 const TRAILERS: usize = 16;
+
+/// An object stream's decoded data, each byte past the furthest any reader of it reached taken
+/// from `left`, so that reading it twice costs once.
+struct Capped<'data> {
+    /// The data.
+    data: Box<dyn Pull + 'data>,
+    /// Bytes pulled.
+    end: u64,
+    /// The most bytes a reader of the stream pulled.
+    furthest: &'data Cell<u64>,
+    /// Bytes still allowed.
+    left: &'data Cell<u64>,
+    /// The operation errors name.
+    operation: &'static str,
+}
+
+impl Pull for Capped<'_> {
+    // Never passes, so each byte is pulled and counted.
+    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
+        Ok(0)
+    }
+
+    fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
+        let count = self.data.pull(buf)?;
+        self.end = self
+            .end
+            .saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
+        let new = self.end.saturating_sub(self.furthest.get());
+        self.furthest.set(self.furthest.get().max(self.end));
+        let left = self.left.get().checked_sub(new);
+        self.left.set(left.unwrap_or(0));
+        left.map(|_| count)
+            .ok_or_else(|| PdfError::new(ErrorCode::LimitExceeded, self.operation))
+    }
+}
 
 /// What a scan of the file found.
 pub(crate) struct Found {
@@ -143,12 +184,153 @@ pub(crate) enum Trailer {
     Stream(u64, ObjectId),
 }
 
+/// The source up to `end`, so that a damaged object read in it ends where the next starts.
+struct Upto<'data> {
+    /// Where its bytes end.
+    end: u64,
+    /// The source.
+    reads: Reads<'data>,
+}
+
+impl Input for Upto<'_> {
+    fn fill(
+        &mut self,
+        offset: u64,
+        buffer: &mut [u8],
+        operation: &'static str,
+    ) -> Result<usize, PdfError> {
+        let room = usize::try_from(self.end.saturating_sub(offset)).unwrap_or(usize::MAX);
+        let cut = buffer.len().min(room);
+        self.reads
+            .read(offset, buffer.get_mut(..cut).unwrap_or_default(), operation)
+    }
+
+    fn in_source(&self) -> bool {
+        true
+    }
+}
+
+/// Of `entries`, the catalog last in the file, none if an object is an encryption dictionary
+/// (ISO 32000-2:2020, 7.5.7, 7.6.1 and 7.7.2).
+///
+/// A member counts at its stream's offset, then its index; an object is read up to where the next
+/// starts; object streams decode at most the decoded limit in all, none once an encryption
+/// dictionary is found.
+///
+/// # Errors
+///
+/// Reading, but for damaged or unsupported data, which skips the object or object stream.
+pub(crate) fn catalog(
+    objects: Objects<'_>,
+    entries: &[XrefEntry],
+) -> Result<Option<ObjectId>, PdfError> {
+    let (mut placed, mut members) = (Vec::new(), Vec::new());
+    for entry in entries {
+        match entry.kind {
+            XrefKind::InUse => placed.push((entry.offset, id_of(*entry))),
+            XrefKind::Compressed => members.push((entry.stream, entry.index, entry.number)),
+            XrefKind::Free => {}
+        }
+    }
+    placed.sort_unstable_by_key(|&(offset, _)| offset);
+    let mut last: Option<((u64, u32), ObjectId)> = None;
+    let mut encrypted = false;
+    let ends = placed
+        .iter()
+        .skip(1)
+        .map(|&(offset, _)| offset)
+        .chain([u64::MAX]);
+    for (&(offset, id), end) in placed.iter().zip(ends) {
+        let reads = objects.source();
+        let mut reader = Reader::new(Upto { end, reads }, offset, objects.operation());
+        let read = xref::object_header(&mut reader, objects).and_then(|header| {
+            if header == Some((i64::from(id.number), i64::from(id.generation))) {
+                kinds(objects, &mut reader)
+            } else {
+                Ok((false, false))
+            }
+        });
+        match read {
+            Ok((catalog, encryption)) => {
+                if catalog {
+                    last = Some(((offset, 0), id));
+                }
+                encrypted |= encryption;
+            }
+            Err(error) if skipped(&error) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    if encrypted {
+        return Ok(None);
+    }
+    members.sort_unstable();
+    let left = Cell::new(objects.decoded_limit());
+    for group in members.chunk_by(|one, two| one.0 == two.0) {
+        let Some(&stream) = group
+            .first()
+            .and_then(|&(number, _, _)| {
+                entries
+                    .binary_search_by_key(&number, |entry| entry.number)
+                    .ok()
+            })
+            .and_then(|at| entries.get(at))
+        else {
+            continue;
+        };
+        match stream_catalog(objects, stream, group, &left) {
+            Ok(Some((index, id))) if last.is_none_or(|(at, _)| at < (stream.offset, index)) => {
+                last = Some(((stream.offset, index), id));
+            }
+            Ok(_) => {}
+            Err(error) if skipped(&error) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(last.map(|(_, id)| id))
+}
+
 /// The id of `entry`.
 const fn id_of(entry: XrefEntry) -> ObjectId {
     ObjectId {
         generation: entry.generation,
         number: entry.number,
     }
+}
+
+/// Whether the dictionary `reader` reads next, no stream, has `Type` `Catalog`, and whether it is
+/// an encryption dictionary: a name `Filter`, and `U`, `Recipients` or `CF`
+/// (ISO 32000-2:2020, 7.6.1 and 7.7.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for damaged syntax; reading, as [`Reader::value`].
+fn kinds<I>(objects: Objects<'_>, reader: &mut Reader<I>) -> Result<(bool, bool), PdfError>
+where
+    I: Input,
+{
+    if reader.token()? != Token::DictionaryStart {
+        return Ok((false, false));
+    }
+    let (mut catalog, mut filter, mut keys) = (false, false, false);
+    loop {
+        let token = reader.token()?;
+        if token == Token::DictionaryEnd {
+            break;
+        }
+        let Token::Name(key) = token else {
+            return Err(objects.malformed());
+        };
+        let value = reader.value(objects.depth_limit())?;
+        match key.as_slice() {
+            b"Type" => catalog = value.is_name(b"Catalog"),
+            b"Filter" => filter = matches!(value, Value::Name(_)),
+            b"U" | b"Recipients" | b"CF" => keys = true,
+            _ => {}
+        }
+    }
+    let stream = reader.next_token()? == Some(Token::Keyword(Keyword::Stream));
+    Ok((catalog && !stream, filter && keys && !stream))
 }
 
 /// The objects of object streams `streams`, each placed where its stream is, at most `limit`;
@@ -338,6 +520,69 @@ pub(crate) fn scan(objects: Objects<'_>, limit: u64) -> Result<Found, PdfError> 
         next = base.saturating_add(u64::try_from(judged).unwrap_or_default());
         base = next.saturating_sub(u64::try_from(BEHIND).unwrap_or_default());
     }
+}
+
+/// Whether the catalog search skips what failed with `error`: damaged or unsupported data.
+const fn skipped(error: &PdfError) -> bool {
+    matches!(error.code(), ErrorCode::Malformed | ErrorCode::Unsupported)
+}
+
+/// The last of `members` of object stream `stream` whose dictionary has `Type` `Catalog`: its
+/// index and id (ISO 32000-2:2020, 7.5.7).
+///
+/// Each member is a stream number, index and object number, in index order; the bytes decoded are
+/// taken from `left`.
+///
+/// # Errors
+///
+/// Reading the object stream, as [`numbers`]; [`ErrorCode::LimitExceeded`] past `left`; a member
+/// of damaged data is skipped.
+fn stream_catalog(
+    objects: Objects<'_>,
+    stream: XrefEntry,
+    members: &[(u32, u32, u32)],
+    left: &Cell<u64>,
+) -> Result<Option<(u32, ObjectId)>, PdfError> {
+    let id = id_of(stream);
+    let mut reader = objects.direct(stream.offset, id)?;
+    let dictionary = reader
+        .value(objects.depth_limit())?
+        .dictionary()
+        .ok_or_else(|| objects.malformed())?;
+    let (start, length) =
+        objects.extent(&mut reader, dictionary, Lengths::Body, Some(id.number))?;
+    let furthest = Cell::new(0);
+    let data = || -> Result<Box<dyn Pull + '_>, PdfError> {
+        Ok(Box::new(Capped {
+            data: decoder(objects, Some(id), start, length, dictionary, false)?,
+            end: 0,
+            furthest: &furthest,
+            left,
+            operation: objects.operation(),
+        }))
+    };
+    let mut sequence = object_stream::sequence(objects, (data()?, data()?), dictionary, id.number)?;
+    let mut last = None;
+    for &(_, index, number) in members {
+        let read = sequence
+            .member(objects, number, index)
+            .and_then(|member| member.map_or(Ok((false, false)), |mut at| kinds(objects, &mut at)));
+        match read {
+            Ok((true, _)) => {
+                last = Some((
+                    index,
+                    ObjectId {
+                        generation: 0,
+                        number,
+                    },
+                ));
+            }
+            Ok(_) => {}
+            Err(error) if skipped(&error) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(last)
 }
 
 /// Whether `bytes` holds `word` at `at` as a whole token: delimited before (unless `word` starts
