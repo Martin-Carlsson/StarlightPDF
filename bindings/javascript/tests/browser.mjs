@@ -580,6 +580,30 @@ async function conformance(entry, [names, only]) {
 }
 
 /**
+ * `make`'s Blob, made again every 250 ms for up to 10 s while it cannot be read: Chrome sets its blob storage limits
+ * only shortly after it starts, and a Blob too large for the limits before then cannot be read.
+ * @param {() => Blob} make
+ */
+async function readable(make) {
+  for (let tries = 1; ; tries += 1) {
+    const blob = make();
+    const error = await blob
+      .slice(-1)
+      .arrayBuffer()
+      .then(
+        () => undefined,
+        (/** @type {unknown} */ reason) => reason,
+      );
+    if (!(error instanceof DOMException && error.name === "NotReadableError") || tries === 40) {
+      return blob;
+    }
+    await new Promise((done) => {
+      setTimeout(done, 250);
+    });
+  }
+}
+
+/**
  * In this worker, opens both virtual 1 GiB files of the memory rule, inserts the pages of the file of small objects
  * after the page of the file of large streams and saves it to a sink that discards its bytes; its pages, the bytes
  * saved, the fewest it could and the WebAssembly memory.
@@ -593,7 +617,10 @@ async function joining(entry) {
   const floor =
     3 * flate(LARGE).size + flate(large.decoded).size + LEAVES * PAGE_OBJECT.length + flate(small.decoded).size;
   const document = await api.Document.open(await api.Source.fromBlob(large.file.blob()));
-  await document.insertPages(await api.Document.open(await api.Source.fromBlob(small.file.blob())), {});
+  await document.insertPages(
+    await api.Document.open(await api.Source.fromBlob(await readable(() => small.file.blob()))),
+    {},
+  );
   let saved = 0;
   await document.save(
     await api.Sink.fromAppend((chunk) => {

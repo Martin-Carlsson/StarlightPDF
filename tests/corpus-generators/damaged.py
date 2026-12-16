@@ -73,7 +73,7 @@ def lost_stream() -> bytes:
 def two_catalogs() -> bytes:
     """Return a file of no trailer: catalog 5 of 1 page, then catalog 1 of 2 pages.
 
-    After them, a stream and an object not a dictionary, each read as of type Catalog (7.7.2).
+    After them, a stream and a non-dictionary, each of type Catalog (7.7.2).
     """
     out = bytearray(b"%PDF-1.7\n" + BINARY)
     numbered(
