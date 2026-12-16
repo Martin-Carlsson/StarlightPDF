@@ -379,3 +379,14 @@ object_file	tests/corpus/optimize/gray-outline-colours.pdf	saved	color_space=Gra
 # 7.3.6 (array elements are any objects), 7.3.10 (an integer run is a reference only before R), 7.2.3 (stray delimiter)
 object_bytes	tests/corpus/page-count/integer-run-not-reference.pdf	id=2 0	<< /Type /Pages /Kids [7 3 0 R] /Extra [1 2 3 4] /Count 1 >>
 object_file	tests/corpus/page-count/integer-run-not-reference.pdf	id=2 0	<< /Type /Pages /Kids [7 3 0 R] /Extra [1 2 3 4] /Count 1 >>
+# 12.5.2, 12.7.4: a page turned and saved keeps its annotations and form field as written
+object_bytes	tests/corpus/pages/rotate-inherited.pdf	rotate_by=0@90	saved	path=AcroForm/Fields/0	<< /Type /Annot /Subtype /Widget /FT /Tx /T (Name) /Rect [10 20 90 40] >>
+object_file	tests/corpus/pages/rotate-inherited.pdf	rotate_by=0@90	saved	path=AcroForm/Fields/0	<< /Type /Annot /Subtype /Widget /FT /Tx /T (Name) /Rect [10 20 90 40] >>
+object_bytes	tests/corpus/pages/rotate-inherited.pdf	rotate_by=0@90	saved	path=Pages/Kids/0/Annots/1	<< /Type /Annot /Subtype /Text /Rect [10 20 30 40] >>
+object_file	tests/corpus/pages/rotate-inherited.pdf	rotate_by=0@90	saved	path=Pages/Kids/0/Annots/1	<< /Type /Annot /Subtype /Text /Rect [10 20 30 40] >>
+# 7.7.3.3: a page is a dictionary; one that is a stream is not turned
+object_bytes	tests/corpus/pages/page-stream.pdf	rotate_by=0@90	id=3 0	Malformed object=3
+object_file	tests/corpus/pages/page-stream.pdf	rotate_by=0@90	id=3 0	Malformed object=3
+# 7.7.3.3: a turn writes its rotation modulo 360: 90 + 2147483610 is 180
+object_bytes	tests/corpus/pages/rotate-inherited.pdf	rotate_by=2@2147483610	saved	path=Pages/Kids/2	<< /Type /Page /Parent 2 0 R /Resources << >> /Rotate 180 >>
+object_file	tests/corpus/pages/rotate-inherited.pdf	rotate_by=2@2147483610	saved	path=Pages/Kids/2	<< /Type /Page /Parent 2 0 R /Resources << >> /Rotate 180 >>

@@ -61,3 +61,38 @@ rotation_bytes	tests/corpus/pages/parent-direct.pdf	index=1	Malformed object=4
 rotation_file	tests/corpus/pages/parent-direct.pdf	index=1	Malformed object=4
 rotation_bytes	tests/corpus/pages/parent-direct.pdf	by=Pages	count=1	part=0	index=0	90
 rotation_file	tests/corpus/pages/parent-direct.pdf	by=Pages	count=1	part=0	index=0	90
+# 7.7.3.3: a turn adds to the rotation, modulo 360: 90 + 90 is 180, 0 - 90 is 270, 0 + 450 is 90
+rotation_bytes	tests/corpus/pages/rotate-inherited.pdf	rotate_by=2@90	index=2	180
+rotation_file	tests/corpus/pages/rotate-inherited.pdf	rotate_by=2@90	index=2	180
+rotation_bytes	tests/corpus/pages/nested-tree.pdf	rotate_by=5@-90	index=5	270
+rotation_file	tests/corpus/pages/nested-tree.pdf	rotate_by=5@-90	index=5	270
+rotation_bytes	tests/corpus/pages/nested-tree.pdf	rotate_by=5@450	index=5	90
+rotation_file	tests/corpus/pages/nested-tree.pdf	rotate_by=5@450	index=5	90
+# 7.7.3.3: the least i32 is not a multiple of 90
+rotation_bytes	tests/corpus/pages/rotate-inherited.pdf	rotate_by=1@-2147483648	index=1	InvalidArgument
+rotation_file	tests/corpus/pages/rotate-inherited.pdf	rotate_by=1@-2147483648	index=1	InvalidArgument
+# 7.7.3.3: Rotate is a multiple of 90; a turn by another or a rotation not 0, 90, 180 or 270 is refused, the document
+#   unchanged
+rotation_bytes	tests/corpus/pages/rotate-inherited.pdf	rotate_by=1@45	index=1	InvalidArgument
+rotation_file	tests/corpus/pages/rotate-inherited.pdf	rotate_by=1@45	index=1	InvalidArgument
+rotation_bytes	tests/corpus/pages/rotate-inherited.pdf	set_rotation=1@45	index=1	InvalidArgument
+rotation_file	tests/corpus/pages/rotate-inherited.pdf	set_rotation=1@45	index=1	InvalidArgument
+rotation_bytes	tests/corpus/pages/rotate-inherited.pdf	set_rotation=1@360	index=1	InvalidArgument
+rotation_file	tests/corpus/pages/rotate-inherited.pdf	set_rotation=1@360	index=1	InvalidArgument
+rotation_bytes	tests/corpus/pages/rotate-inherited.pdf	set_rotation=1@270	index=1	270
+rotation_file	tests/corpus/pages/rotate-inherited.pdf	set_rotation=1@270	index=1	270
+# 7.7.3.4: a page inheriting 180 turned by 180 is at 0; its siblings still inherit 180
+rotation_bytes	tests/corpus/pages/rotate-inherited.pdf	rotate_by=0@180	index=0	0
+rotation_file	tests/corpus/pages/rotate-inherited.pdf	rotate_by=0@180	index=0	0
+rotation_bytes	tests/corpus/pages/rotate-inherited.pdf	rotate_by=0@180	index=1	180
+rotation_file	tests/corpus/pages/rotate-inherited.pdf	rotate_by=0@180	index=1	180
+# 7.7.3.3: an own 45 reads as 0, so a turn by 90 gives 90; strict rejects it
+rotation_bytes	tests/corpus/pages/nested-tree.pdf	rotate_by=4@90	index=4	90
+rotation_file	tests/corpus/pages/nested-tree.pdf	rotate_by=4@90	index=4	90
+rotation_bytes	tests/corpus/pages/nested-tree.pdf	strict	rotate_by=4@90	index=4	Malformed
+rotation_file	tests/corpus/pages/nested-tree.pdf	strict	rotate_by=4@90	index=4	Malformed
+# 7.7.3.3, 7.7.3.4: a turn survives a save, the siblings still inheriting
+rotation_bytes	tests/corpus/pages/rotate-inherited.pdf	rotate_by=0@180	saved	index=0	0
+rotation_file	tests/corpus/pages/rotate-inherited.pdf	rotate_by=0@180	saved	index=0	0
+rotation_bytes	tests/corpus/pages/rotate-inherited.pdf	rotate_by=0@180	saved	index=1	180
+rotation_file	tests/corpus/pages/rotate-inherited.pdf	rotate_by=0@180	saved	index=1	180

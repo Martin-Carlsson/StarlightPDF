@@ -86,6 +86,8 @@ export const SAVE = [
 ];
 /** The split options' keys. */
 export const SPLIT = ["allow_loss", "by", "count", "starts"];
+/** The page edit keys, `I@D`. */
+export const TURNS = ["rotate_by", "set_rotation"];
 /** The keys `draw_image` takes. */
 const DRAW = [
   "decoded_limit",
@@ -128,6 +130,8 @@ const [WHITE, DELIMITERS] = ["\0\t\n\f\r ", "()<>[]{}/%"];
 
 /** The largest values of the core's `u8`, `u16` and `u32`. */
 export const [U8, U16, U32] = [0xff, 0xffff, 0xffff_ffff];
+/** The largest of the core's i32. */
+const I32 = 0x7fff_ffff;
 
 /**
  * An integer case value, `[0-9]+`, at most `most`: the largest the core's type for it holds, and 2^53 - 1, so that no
@@ -144,6 +148,51 @@ export function integer(text, most = Number.MAX_SAFE_INTEGER) {
 /** `integer` at most `most`. @type {(most: number) => (text: string) => number} */
 function upTo(most) {
   return (text) => integer(text, most);
+}
+
+/**
+ * The page edit `key=text`, `I@D`: a page index and degrees, `-?[0-9]+` within the core's i32 for `rotate_by`, else
+ * up to U16.
+ * @type {(key: string, text: string) => [number, number]}
+ */
+function turn(key, text) {
+  const at = text.indexOf("@");
+  if (at < 0) {
+    throw new Error(`bad page edit '${text}'`);
+  }
+  const index = integer(text.slice(0, at), U32);
+  const degrees = text.slice(at + 1);
+  if (key !== "rotate_by") {
+    return [index, integer(degrees, U16)];
+  }
+  const magnitude = degrees.startsWith("-") ? degrees.slice(1) : degrees;
+  const negative = magnitude !== degrees;
+  const value = integer(magnitude, negative ? I32 + 1 : I32);
+  return [index, negative ? -value : value];
+}
+
+/**
+ * Applies the page edits `given` holds in order; a failed one must change nothing.
+ * @type {(api: Api, document: Document, given: Map<string, string>) => Promise<void>}
+ */
+export async function turned(api, document, given) {
+  const edits = TURNS.filter((key) => given.has(key));
+  if (edits.length > 1) {
+    throw new Error("holds more than one page edit");
+  }
+  for (const key of edits) {
+    const [index, degrees] = turn(key, /** @type {string} */ (given.get(key)));
+    const before = await document.hasChanges();
+    const shown = await document.page({ index });
+    try {
+      await (key === "rotate_by" ? shown.rotateBy({ degrees }) : shown.setRotation({ degrees }));
+    } catch (error) {
+      if (error instanceof api.PdfError && (await document.hasChanges()) !== before) {
+        throw new Error(`failing with ${error.code}, the edit changed the document`);
+      }
+      throw error;
+    }
+  }
 }
 
 /** A real case value, `-?([0-9]+(\.[0-9]*)?|\.[0-9]+)`. @type {(text: string | undefined) => number} */
@@ -463,7 +512,7 @@ export const FAMILIES = new Map(
         takes: ["closed"],
       },
     ],
-    ["object", { needs: [], read: readObject, takes: ["closed", "id", "path"] }],
+    ["object", { needs: [], read: readObject, takes: ["closed", "id", "path", ...TURNS] }],
     [
       "stream_data",
       {
@@ -518,7 +567,7 @@ export const FAMILIES = new Map(
           await close();
           return String(await shown.rotation());
         },
-        takes: ["closed", "counted", "index"],
+        takes: ["closed", "counted", "index", ...TURNS],
       },
     ],
     [
@@ -620,6 +669,7 @@ const VALUES = new Map(
     ["quads", listOf(real, ",", false)],
     ["recipients", (text) => hexBytes(text, true)],
     ["restrictions", listOf(oneOf(PERMISSIONS), ",", true)],
+    ...TURNS.map((key) => /** @type {[string, (text: string) => unknown]} */ ([key, (text) => turn(key, text)])),
     ["standards", listOf(oneOf(STANDARDS), ",", true)],
     ["starts", listOf(upTo(U32), ",", true)],
     ["usage", oneOf(USAGES)],
@@ -875,13 +925,14 @@ async function perform(api, environment, file, name, args, expected) {
     return made;
   }
   let document = await open(api, made, given);
-  if ([...given.keys()].some((key) => key.startsWith("set_"))) {
+  if (INFO.some((key) => given.has(`set_${key}`))) {
     await document.setInfoDictionary(
       Object.fromEntries(
         INFO.filter((key) => given.has(`set_${key}`)).map((key) => [key, given.get(`set_${key}`) ?? ""]),
       ),
     );
   }
+  await turned(api, document, given);
   if ((name === "save" || given.has("saved") || given.has("part")) && (await needsRendering(api, given))) {
     return withoutRendering(api, document, given, expected);
   }

@@ -75,12 +75,14 @@ export interface Signatures {
     { options: RenderOptions; page: number; progress: Callback<[number, number]> | null; sink: number },
     undefined,
   ];
+  rotateBy: [{ options: { readonly degrees: number }; page: number }, undefined];
   rotation: [number, number];
   save: [
     { document: number; options: SaveOptions; progress: Callback<[number, number]> | null; sink: number },
     SaveReport,
   ];
   setInfoDictionary: [{ document: number; options: { readonly [K in keyof InfoDictionary]?: string } }, undefined];
+  setRotation: [{ options: { readonly degrees: number }; page: number }, undefined];
   sink: [undefined, number];
   source: [Blob | Uint8Array, number];
   split: [{ document: number; options: SplitOptions }, number];
@@ -252,6 +254,9 @@ const operations: { [K in Name]: (arg: Signatures[K][0]) => Signatures[K][1] } =
     // Added last, as the core forgets it whatever then fails.
     shown.render(into, progress === null ? undefined : add(updates, progress), options);
   },
+  rotateBy({ options, page }) {
+    get(pages, page).rotateBy(options);
+  },
   rotation(page) {
     return get(pages, page).rotation();
   },
@@ -263,6 +268,9 @@ const operations: { [K in Name]: (arg: Signatures[K][0]) => Signatures[K][1] } =
   },
   setInfoDictionary({ document, options }) {
     get(documents, document).setInfoDictionary(options);
+  },
+  setRotation({ options, page }) {
+    get(pages, page).setRotation(options);
   },
   sink() {
     return hold(sinks, Sink.inMemory());

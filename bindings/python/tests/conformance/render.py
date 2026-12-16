@@ -11,6 +11,7 @@ from conformance import (
     OPEN,
     SAVE,
     SPLIT,
+    TURNS,
     after,
     chosen,
     decode,
@@ -22,6 +23,7 @@ from conformance import (
     reopen,
     save,
     source,
+    turned,
     twice,
     warnings,
 )
@@ -146,7 +148,7 @@ def render(kind: str, args: list[str], expected: str) -> str:
     allowed = [integer(count) for count in counts]
     named = ["cancel" if arg.startswith("cancel=") else arg for arg in options]
     values = {"format": one_of(RASTERS), "read": one_of({"warnings"})}
-    given = parse(named, OPEN | RENDER | {"part"} | SPLIT, set(), values)
+    given = parse(named, OPEN | RENDER | {"part"} | SPLIT | TURNS, set(), values)
     if given.keys() & SPLIT and "part" not in given:
         msg = "split options need part="
         raise ValueError(msg)
@@ -157,6 +159,7 @@ def render(kind: str, args: list[str], expected: str) -> str:
         raise ValueError(msg)
     chosen = render_options(given)
     document = open_document(source(kind, path), given)
+    turned(document, given)
     if "part" in given:
         document = picked(document, given)
     if "counted" in given:
@@ -200,7 +203,7 @@ def compared(made: starlightpdf.Source, options: list[str], expected: str) -> st
     ours = [arg for arg in options if arg.partition("=")[0] in own]
     chosen = render_options(parse(ours, own, set()))
     others = [arg for arg in options if arg.partition("=")[0] not in own]
-    given = parse(others, OPEN | SAVE | {"set_title"}, set())
+    given = parse(others, OPEN | SAVE | {"set_title"} | TURNS, set())
     mode, _, allowed = holds.partition("~")
     tolerance = int(allowed) if allowed else 0
     if tolerance > MOST_TOLERANCE:
@@ -210,6 +213,7 @@ def compared(made: starlightpdf.Source, options: list[str], expected: str) -> st
     document = open_document(made, given)
     if "set_title" in given:
         document.set_info_dictionary(title=given["set_title"])
+    turned(document, given)
     chosen["color_space"] = "Gray" if grey else "Rgb"
     before = every_page(document, chosen)
     saved = reopen(twice(document, given), given)

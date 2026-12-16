@@ -13,8 +13,8 @@ use starlightpdf::{ErrorCode, PdfError};
 use crate::decode::Image;
 use crate::optimize;
 use crate::{
-    COLOR_SPACES, Case, Failure, OPEN, SAVE, SPLIT, combine, failed, has, integer, lookup, open,
-    parse, picked, reopen, save_bytes, source, twice, warnings,
+    COLOR_SPACES, Case, Failure, OPEN, SAVE, SPLIT, TURNS, combine, failed, has, integer, lookup,
+    open, parse, picked, reopen, save_bytes, source, turned, twice, warnings,
 };
 
 /// The keys of a render besides those of open.
@@ -204,7 +204,7 @@ pub(crate) fn call(
             .ok_or_else(|| format!("{operation}: bad expected value '{expected}'"))?;
         let case = parse(
             operation,
-            &[OPEN.as_slice(), &SAVE, &["set_title"]].concat(),
+            &[OPEN.as_slice(), &SAVE, &["set_title"], &TURNS].concat(),
             &others,
         )?;
         let result = source(relative, file)?
@@ -214,6 +214,7 @@ pub(crate) fn call(
                 if has(&case, "set_title") {
                     document.set_info_dictionary(&case.info)?;
                 }
+                turned(&document, &case)?;
                 compared(&document, &case, &request, &comparison)
             });
         return match result {
@@ -224,7 +225,7 @@ pub(crate) fn call(
     }
     let case = parse(
         operation,
-        &[OPEN.as_slice(), &["part"], &SPLIT].concat(),
+        &[OPEN.as_slice(), &["part"], &SPLIT, &TURNS].concat(),
         &others,
     )?;
     combine(operation, "render", &case)?;
@@ -466,8 +467,8 @@ fn rendered(document: &Document, options: &RenderOptions) -> Result<Vec<Image>, 
     Ok(images)
 }
 
-/// `document`, or with `part=` that part of it, and its page `index=`, with `counted` after counting its pages; with
-/// `closed`, closed after getting the page.
+/// `document` after `case`'s page edits, or with `part=` that part of it, and its page `index=`, with `counted` after
+/// counting its pages; with `closed`, closed after getting the page.
 ///
 /// # Errors
 ///
@@ -477,6 +478,7 @@ fn shown(
     case: &Case,
     request: &Request<'_>,
 ) -> Result<(Document, Page), Failure> {
+    turned(&document, case)?;
     let chosen = match case.part {
         Some(part) => picked(&document, case, part)?,
         None => document,
