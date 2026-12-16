@@ -3,7 +3,6 @@
 import concurrent.futures
 import io
 import itertools
-import os
 import pathlib
 import tempfile
 import threading
@@ -21,12 +20,15 @@ THREADS = 4
 
 
 class FileObject:
-    """A binary file object over `data` whose reads give at most `most` bytes."""
+    """A binary file object over `data`; reads give at most `most` bytes."""
 
-    def __init__(self, data: bytes, most: int | None = None) -> None:
+    def __init__(
+        self, data: bytes, most: int | None = None, *, seeks: bool = True
+    ) -> None:
         """Start with no read made and none to fail."""
         self.file = io.BytesIO(data)
         self.most = most
+        self.seeks = seeks
         self.count = 0
         self.reads = 0
         self.at = 0
@@ -44,12 +46,14 @@ class FileObject:
         return data
 
     def seek(self, offset: int, whence: int = 0, /) -> int:
-        """Move to `offset` from `whence`."""
+        """Move to `offset` from `whence`; raise as `io.IOBase` does unless `seeks`."""
+        if not self.seeks:
+            raise io.UnsupportedOperation
         return self.file.seek(offset, whence)
 
     def seekable(self) -> bool:
-        """Return that it seeks."""
-        return True
+        """Return whether it seeks."""
+        return self.seeks
 
 
 def rendered(document: starlightpdf.Document, index: int) -> bytes:
@@ -152,13 +156,11 @@ class Reader(unittest.TestCase):
 
     def test_unseekable_reader_fails_not_seekable(self) -> None:
         """Opening from a file object that cannot seek fails `NotSeekable`."""
-        read, write = os.pipe()
-        with os.fdopen(write, "wb") as end:
-            end.write(PAGES.read_bytes())
-        with os.fdopen(read, "rb") as pipe:
-            source = starlightpdf.Source.from_reader(pipe)
-            with self.assertRaises(starlightpdf.PdfError) as caught:
-                starlightpdf.Document.open(source)
+        # Not a pipe: on Windows, a pipe's `seekable()` is true.
+        reader = FileObject(PAGES.read_bytes(), seeks=False)
+        source = starlightpdf.Source.from_reader(reader)
+        with self.assertRaises(starlightpdf.PdfError) as caught:
+            starlightpdf.Document.open(source)
         self.assertEqual(caught.exception.code, "NotSeekable")
 
     def test_text_mode_file_raises_type_error(self) -> None:
