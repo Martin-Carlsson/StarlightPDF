@@ -34,7 +34,6 @@ NOT_TAKEN = {
         "target",
     ],
     "OpenOptions": ["private_key"],
-    "ReadAtSourceOptions": ["forward_only"],
     "ResourcePolicyOptions": [
         "cache_limit",
         "concurrency",
