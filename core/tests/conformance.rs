@@ -49,7 +49,7 @@ use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
 use starlightpdf::metadata::SetInfoDictionaryOptions;
 use starlightpdf::objects::{ObjectId, ObjectOptions, StreamDataOptions};
 use starlightpdf::output::{MemorySinkOptions, Sink};
-use starlightpdf::page::{Boundary, BoundaryOptions, Rect};
+use starlightpdf::page::{Boundary, BoundaryOptions, Rect, RotateByOptions, SetRotationOptions};
 use starlightpdf::progress::Progress;
 use starlightpdf::rendering::ColorSpace;
 use starlightpdf::security::{Cipher, Permission};
@@ -307,6 +307,9 @@ const SPLITS: [(SplitBy, &str); 4] = [
 /// Each `standards=` value.
 const STANDARDS: [(Standard, &str); 1] = [(Standard::PdfA2B, "PdfA2B")];
 
+/// The page edit keys: `rotate_by=I@D`, `set_rotation=I@D`.
+pub(crate) const TURNS: [&str; 2] = ["rotate_by", "set_rotation"];
+
 /// A progress callback that returns false after `allowed` calls, on more done than a known total, or, when it
 /// keeps the most done, on less.
 struct After {
@@ -403,6 +406,8 @@ struct Case {
     split: SplitOptions,
     /// `strict`.
     strict: bool,
+    /// The page edit.
+    turn: Option<Turn>,
 }
 
 /// Why a case gives no value: a library error, whose code is the value, or a fault of the case.
@@ -433,6 +438,15 @@ enum Object {
     Other(String),
     /// An indirect reference.
     Reference(ObjectId),
+}
+
+/// A page edit of a case.
+#[derive(Clone, Copy, Debug)]
+enum Turn {
+    /// `rotate_by=I@D`: turns page I by D degrees.
+    By(u32, i32),
+    /// `set_rotation=I@D`: sets page I's rotation to D degrees.
+    To(u32, u16),
 }
 
 /// Runs the case `line` at `position`, printing its position first; fails naming it.
@@ -1258,7 +1272,7 @@ fn keys(family: &str) -> Option<(Vec<&'static str>, &'static [&'static str])> {
                 &[],
             ));
         }
-        "object" => (&["closed", "id", "path"], &[]),
+        "object" => (&["closed", "id", "path", "rotate_by", "set_rotation"], &[]),
         "stream_data" => (
             &[
                 "closed",
@@ -1276,7 +1290,11 @@ fn keys(family: &str) -> Option<(Vec<&'static str>, &'static [&'static str])> {
             &[],
         ),
         "image" => (&["index", "name", "path", "read"], &["read"]),
-        "page" | "rotation" | "page_id" => (&["index", "closed", "counted"], &["index"]),
+        "page" | "page_id" => (&["index", "closed", "counted"], &["index"]),
+        "rotation" => (
+            &["index", "closed", "counted", "rotate_by", "set_rotation"],
+            &["index"],
+        ),
         "boundary" => (&["index", "box", "closed", "counted"], &["index", "box"]),
         "warnings" => (&["id", "closed", "details"], &[]),
         "dropped_warnings" => (&["id", "closed"], &[]),
@@ -1673,8 +1691,8 @@ fn path(operation: &str, args: &[&str]) -> Result<String, String> {
     Ok(format!("{ROOT}/{relative}"))
 }
 
-/// Opens `source` with `case`'s options, performs `family`, after `saved` or `part=` on the document saved with its
-/// save options; with `closed`, a save or split closes it first.
+/// Opens `source` with `case`'s options, edits it, performs `family`, after `saved` or `part=` on the document saved
+/// with its save options; with `closed`, a save or split closes it first.
 ///
 /// Without rendering, a save that needs it must fail `CapabilityMissing` with the document unchanged, and gives
 /// `expected`.
@@ -1690,9 +1708,10 @@ fn perform(
 ) -> Result<String, Failure> {
     let found = source?;
     let document = open(&found, case)?;
-    if case.seen.iter().any(|key| key.starts_with("set_")) {
+    if case.seen.iter().any(|key| SET_INFO.contains(&key.as_str())) {
         document.set_info_dictionary(&case.info)?;
     }
+    turned(&document, case)?;
     let saving = family == "save" || has(case, "saved") || has(case, "part");
     if saving && !cfg!(feature = "rendering") && optimize::needs_rendering(&case.save) {
         return optimize::without_rendering(&document, &case.save, expected);
@@ -2070,6 +2089,7 @@ fn set(case: &mut Case, key: &str, value: &str) -> Option<()> {
         "set_producer" => case.info.producer = text(),
         "set_subject" => case.info.subject = text(),
         "set_title" => case.info.title = text(),
+        "rotate_by" | "set_rotation" => turn(case, key, value)?,
         "allow_loss" => {
             case.save.allow_loss = true;
             case.split.allow_loss = true;
@@ -2260,6 +2280,23 @@ fn shut(case: &Case, document: &Document) -> Result<(), PdfError> {
     } else {
         Ok(())
     }
+}
+
+/// A case's signed integer, `-?[0-9]+`, its magnitude up to 2^53 - 1; `None` for anything else or outside `T`.
+fn signed<T>(text: &str) -> Option<T>
+where
+    T: TryFrom<i64>,
+{
+    let (negative, digits) = text
+        .strip_prefix('-')
+        .map_or((false, text), |rest| (true, rest));
+    let magnitude: i64 = integer(digits)?;
+    T::try_from(if negative {
+        magnitude.checked_neg()?
+    } else {
+        magnitude
+    })
+    .ok()
 }
 
 /// Runs `work`, the case at `position`, once fewer than `limit` cases run across the suite files' tests, which libtest
@@ -2623,6 +2660,55 @@ fn tokens(syntax: &str) -> Vec<String> {
         found.push(current);
     }
     found
+}
+
+/// Sets `case`'s page edit `key=value`; `None` when the value is bad or `case` has one.
+fn turn(case: &mut Case, key: &str, value: &str) -> Option<()> {
+    let (page, degrees) = value.split_once('@')?;
+    let index = integer(page)?;
+    let edit = if key == "rotate_by" {
+        Turn::By(index, signed(degrees)?)
+    } else {
+        Turn::To(index, integer(degrees)?)
+    };
+    case.turn.replace(edit).is_none().then_some(())
+}
+
+/// Applies `case`'s page edit, if any, to `document`.
+///
+/// # Errors
+///
+/// The failure of the edit, or a case failure if a failed edit changed the document.
+pub(crate) fn turned(document: &Document, case: &Case) -> Result<(), Failure> {
+    let Some(turn) = case.turn else {
+        return Ok(());
+    };
+    let before = document.has_changes()?;
+    let mut at = PageOptions::default();
+    let outcome = match turn {
+        Turn::By(index, degrees) => {
+            at.index = index;
+            let mut options = RotateByOptions::default();
+            options.degrees = degrees;
+            document.page(&at)?.rotate_by(&options)
+        }
+        Turn::To(index, degrees) => {
+            at.index = index;
+            let mut options = SetRotationOptions::default();
+            options.degrees = degrees;
+            document.page(&at)?.set_rotation(&options)
+        }
+    };
+    if let Err(error) = outcome {
+        if document.has_changes()? != before {
+            return Err(Failure::Case(format!(
+                "failing with {}, the edit changed the document",
+                error.code().name()
+            )));
+        }
+        return Err(Failure::Pdf(error));
+    }
+    Ok(())
 }
 
 /// Saves `document` twice to memory; the bytes, or a failure unless both saves give the same.

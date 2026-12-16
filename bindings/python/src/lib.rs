@@ -53,7 +53,7 @@ use starlightpdf::limits::ResourcePolicyOptions;
 use starlightpdf::metadata::SetInfoDictionaryOptions;
 use starlightpdf::objects::{ObjectOptions, StreamDataOptions};
 use starlightpdf::output::{Append, AppendSinkOptions, FileSinkOptions, MemorySinkOptions};
-use starlightpdf::page::BoundaryOptions;
+use starlightpdf::page::{BoundaryOptions, RotateByOptions, SetRotationOptions};
 use starlightpdf::progress::Progress;
 use starlightpdf::rendering::RenderOptions;
 use starlightpdf::{
@@ -1128,6 +1128,20 @@ impl Page {
         checked(result, &[callback.as_ref(), raising.as_deref()])
     }
 
+    /// Rotates clockwise by `degrees`, a multiple of 90.
+    ///
+    /// # Errors
+    ///
+    /// A `TypeError` unless `degrees` is an integer; else a `PdfError` from [`page::Page::rotate_by`]: [`ErrorCode::InvalidArgument`], also for `degrees` out of range, [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
+    #[pyo3(signature = (*, degrees))]
+    fn rotate_by(&self, py: Python<'_>, degrees: &Bound<'_, PyAny>) -> PyResult<()> {
+        let options = record!(RotateByOptions {
+            degrees: whole(degrees, "Page.rotate_by", "degrees")?,
+        });
+        py.detach(|| self.0.rotate_by(&options))
+            .map_err(|error| to_py(&error))
+    }
+
     /// The rotation in degrees clockwise: 0, 90, 180 or 270.
     ///
     /// # Errors
@@ -1136,6 +1150,20 @@ impl Page {
     #[getter]
     fn rotation(&self, py: Python<'_>) -> PyResult<u16> {
         py.detach(|| self.0.rotation())
+            .map_err(|error| to_py(&error))
+    }
+
+    /// Sets the rotation clockwise to `degrees`: 0, 90, 180 or 270.
+    ///
+    /// # Errors
+    ///
+    /// A `TypeError` unless `degrees` is an integer; else a `PdfError` from [`page::Page::set_rotation`]: [`ErrorCode::InvalidArgument`], also for `degrees` out of range, [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
+    #[pyo3(signature = (*, degrees))]
+    fn set_rotation(&self, py: Python<'_>, degrees: &Bound<'_, PyAny>) -> PyResult<()> {
+        let options = record!(SetRotationOptions {
+            degrees: whole(degrees, "Page.set_rotation", "degrees")?,
+        });
+        py.detach(|| self.0.set_rotation(&options))
             .map_err(|error| to_py(&error))
     }
 }

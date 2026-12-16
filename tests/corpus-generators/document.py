@@ -77,6 +77,33 @@ def parent_direct() -> bytes:
     return write(bodies)
 
 
+def rotate_inherited() -> bytes:
+    """Return pages under a root of Rotate 180, the last its own 90 (7.7.3.4).
+
+    The first has a field's widget, not pointing back, and a note (12.5, 12.7).
+    """
+    widget = "<< /Type /Annot /Subtype /Widget /FT /Tx /T (Name) /Rect [10 20 90 40] >>"
+    root = "/Rotate 180 /MediaBox [0 0 200 100]"
+    return write(
+        [
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R] >> >>",
+            f"<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 {root} >>",
+            *(
+                f"<< /Type /Page /Parent 2 0 R /Resources << >>{kid} >>"
+                for kid in (" /Annots [6 0 R 7 0 R]", "", " /Rotate 90")
+            ),
+            widget,
+            NOTE,
+        ]
+    )
+
+
+def page_stream() -> bytes:
+    """Return a page that is a stream, not a dictionary (7.7.3.3)."""
+    page = "<< /Type /Page /Parent 2 0 R /Resources << >> "
+    return write([*pages("")[:2], stream(page, b"")])
+
+
 def user_unit_huge() -> bytes:
     """Return a page whose UserUnit is 10 to the 13 (14.11.2), with a note."""
     unit = "/UserUnit 10000000000000"
@@ -158,7 +185,9 @@ def files() -> dict[str, bytes]:
         "pages/count-root-under.pdf": counted(1, 2),
         "pages/count-siblings-swapped.pdf": swapped(),
         "pages/kids-cycle.pdf": kids_cycle(),
+        "pages/page-stream.pdf": page_stream(),
         "pages/parent-direct.pdf": parent_direct(),
+        "pages/rotate-inherited.pdf": rotate_inherited(),
         "pages/rotate-real.pdf": rotate_real(),
         "pages/user-unit-huge.pdf": user_unit_huge(),
         "split/xfa-form.pdf": xfa_form(),

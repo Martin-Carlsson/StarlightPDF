@@ -11,7 +11,7 @@ use starlightpdf::input::{FileSourceOptions, Source};
 use starlightpdf::metadata::SetInfoDictionaryOptions;
 use starlightpdf::objects::{ObjectOptions, StreamDataOptions};
 use starlightpdf::output::{MemorySinkOptions, Sink};
-use starlightpdf::page::BoundaryOptions;
+use starlightpdf::page::{BoundaryOptions, RotateByOptions, SetRotationOptions};
 use starlightpdf::rendering::RenderOptions;
 use starlightpdf::{ErrorCode, PdfError};
 
@@ -77,14 +77,16 @@ fn closed_document_fails_every_call() -> Result<(), Box<dyn Error>> {
         code(page.boundary(&BoundaryOptions::default())),
         code(page.id()),
         code(page.render(&sink, None, &RenderOptions::default())),
+        code(page.rotate_by(&RotateByOptions::default())),
         code(page.rotation()),
+        code(page.set_rotation(&SetRotationOptions::default())),
         code(annotation.info()),
         code(annotation.delete(&DeleteAnnotationOptions::default())),
         code(annotations.next()),
         code(warnings.next()),
         code(parts.next()),
     ];
-    if count == 2 && codes == [Some(ErrorCode::DocumentClosed); 29] {
+    if count == 2 && codes == [Some(ErrorCode::DocumentClosed); 31] {
         Ok(())
     } else {
         Err(format!("{count} pages, {codes:?}").into())

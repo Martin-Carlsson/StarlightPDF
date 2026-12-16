@@ -592,16 +592,25 @@ impl Page {
         sink.finish(result, RENDER)
     }
 
-    /// Rotates clockwise by `degrees`.
-    ///
-    /// Not implemented: fails with [`ErrorCode::NotImplemented`].
+    /// Rotates clockwise by `degrees`, from [`Page::rotation`], writing the page's own `Rotate`
+    /// (ISO 32000-2:2020, 7.7.3.3).
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`] for `degrees` not a multiple of 90, [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     pub fn rotate_by(&self, options: &RotateByOptions) -> Result<(), PdfError> {
-        let _: &RotateByOptions = options;
-        Err(PdfError::new(ErrorCode::NotImplemented, "Page::rotate_by"))
+        /// The operation.
+        const ROTATE_BY: &str = "Page::rotate_by";
+        self.overlay.ensure_open(ROTATE_BY)?;
+        if options.degrees.checked_rem(90_i32) != Some(0_i32) {
+            return Err(PdfError::new(ErrorCode::InvalidArgument, ROTATE_BY));
+        }
+        // 0 to 270 plus an i32 never wraps.
+        let turned = self
+            .turned(ROTATE_BY)?
+            .wrapping_add(i64::from(options.degrees))
+            .wrapping_rem_euclid(360);
+        self.write_rotation(turned, ROTATE_BY)
     }
 
     /// The rotation in degrees clockwise: `Rotate`, inherited, as 0, 90, 180 or 270
@@ -615,13 +624,7 @@ impl Page {
         /// The operation.
         const ROTATION: &str = "Page::rotation";
         self.overlay.ensure_open(ROTATION)?;
-        let objects = self.store.objects(ROTATION);
-        let (degrees, wrong) =
-            display::rotation(objects, &self.overlay, &Object::Reference(self.id))?;
-        if wrong {
-            objects.deviation("7.7.3.3", display::ROTATE, Some(self.id.number), None)?;
-        }
-        Ok(u16::try_from(degrees).unwrap_or_default())
+        Ok(u16::try_from(self.turned(ROTATION)?).unwrap_or_default())
     }
 
     /// Scales the page and its content.
@@ -663,19 +666,19 @@ impl Page {
         Err(PdfError::new(ErrorCode::NotImplemented, "Page::set_index"))
     }
 
-    /// Sets the rotation.
-    ///
-    /// Not implemented: fails with [`ErrorCode::NotImplemented`].
+    /// Sets the page's own `Rotate` (ISO 32000-2:2020, 7.7.3.3).
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`] for `degrees` not 0, 90, 180 or 270, [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     pub fn set_rotation(&self, options: &SetRotationOptions) -> Result<(), PdfError> {
-        let _: &SetRotationOptions = options;
-        Err(PdfError::new(
-            ErrorCode::NotImplemented,
-            "Page::set_rotation",
-        ))
+        /// The operation.
+        const SET_ROTATION: &str = "Page::set_rotation";
+        self.overlay.ensure_open(SET_ROTATION)?;
+        if !matches!(options.degrees, 0 | 90 | 180 | 270) {
+            return Err(PdfError::new(ErrorCode::InvalidArgument, SET_ROTATION));
+        }
+        self.write_rotation(i64::from(options.degrees), SET_ROTATION)
     }
 
     /// Sets the transition shown when the page opens.
@@ -755,6 +758,21 @@ impl Page {
         Err(PdfError::new(ErrorCode::NotImplemented, "Page::transition"))
     }
 
+    /// As [`Page::rotation`], for `operation`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Page::rotation`].
+    fn turned(&self, operation: &'static str) -> Result<i64, PdfError> {
+        let objects = self.store.objects(operation);
+        let (degrees, wrong) =
+            display::rotation(objects, &self.overlay, &Object::Reference(self.id))?;
+        if wrong {
+            objects.deviation("7.7.3.3", display::ROTATE, Some(self.id.number), None)?;
+        }
+        Ok(degrees)
+    }
+
     /// Maps displayed coordinates to user space, with rotation, crop offset and `UserUnit`.
     ///
     /// Not implemented: fails with [`ErrorCode::NotImplemented`].
@@ -767,6 +785,23 @@ impl Page {
             ErrorCode::NotImplemented,
             "Page::user_space_matrix",
         ))
+    }
+
+    /// Sets the page's own `Rotate` to `degrees`, even 0, so none is inherited.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a damaged page object or one not a dictionary, [`ErrorCode::LimitExceeded`], [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`], [`ErrorCode::StaleHandle`].
+    fn write_rotation(&self, degrees: i64, operation: &'static str) -> Result<(), PdfError> {
+        let objects = self.store.objects(operation);
+        let numbered = |error: PdfError| error.in_object(self.id.number);
+        let mut dictionary = self.overlay.resolve(objects, self.id).map_err(numbered)?;
+        if !matches!(dictionary, Object::Dictionary(_)) {
+            return Err(numbered(objects.malformed()));
+        }
+        dictionary.set(b"Rotate", Some(Object::Integer(degrees)));
+        self.overlay.set(self.id, dictionary);
+        Ok(())
     }
 }
 

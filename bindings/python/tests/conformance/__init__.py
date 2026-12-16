@@ -99,6 +99,7 @@ INTEGER = re.compile("[0-9]+")
 # The largest values of the core's u8, u16 and u32, and of an integer every
 # runner's language holds exactly.
 U8, U16, U32, SAFE = 0xFF, 0xFFFF, 0xFFFF_FFFF, 2**53 - 1
+I32 = 2**31 - 1  # The largest of the core's i32.
 REAL = re.compile(r"-?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)")
 SAVE = {
     "allow_loss",
@@ -118,6 +119,7 @@ SAVE = {
     "version",
 }
 SPLIT = {"allow_loss", "by", "count", "starts"}
+TURNS = {"rotate_by", "set_rotation"}  # Page edits, `I@D`.
 DRAW = {
     "decoded_limit",
     "draws",
@@ -521,7 +523,7 @@ READS: dict[
         closing(lambda document: "true" if document.has_changes else "false"),
     ),
     "close": ({"closed"}, set(), closing(close_twice)),
-    "object": ({"closed", "id", "path"}, set(), read_object),
+    "object": ({"closed", "id", "path", *TURNS}, set(), read_object),
     "stream_data": (
         {
             "closed",
@@ -542,7 +544,7 @@ READS: dict[
     "image": ({"index", "name", "path", "read"}, {"read"}, read_image),
     "page": ({"closed", "counted", "index"}, {"index"}, read_page),
     "boundary": ({"box", "closed", "counted", "index"}, {"index", "box"}, boundary),
-    "rotation": ({"closed", "counted", "index"}, {"index"}, rotation),
+    "rotation": ({"closed", "counted", "index", *TURNS}, {"index"}, rotation),
     "page_id": ({"closed", "counted", "index"}, {"index"}, page_id),
     "encryption": ({"closed"}, set(), encryption),
     "warnings": ({"closed", "details", "id"}, set(), warnings),
@@ -561,6 +563,23 @@ def integer(text: str, most: int = SAFE) -> int:
         msg = f"bad integer {text!r}"
         raise ValueError(msg)
     return int(text)
+
+
+def turn(key: str, text: str) -> tuple[int, int]:
+    """Read the page edit `key=text`, `I@D`: a page index and degrees.
+
+    Degrees are `-?[0-9]+` within the core's i32 for `rotate_by`, else up to U16.
+    """
+    index, at, degrees = text.partition("@")
+    if not at:
+        msg = f"bad page edit {text!r}"
+        raise ValueError(msg)
+    if key != "rotate_by":
+        return integer(index, U32), integer(degrees, U16)
+    magnitude = degrees.removeprefix("-")
+    negative = magnitude != degrees
+    value = integer(magnitude, I32 + 1 if negative else I32)
+    return integer(index, U32), -value if negative else value
 
 
 def real_number(text: str) -> float:
@@ -668,6 +687,8 @@ VALUES: dict[str, Callable[[str], object]] = {
     "optimizations": all_of(OPTIMIZATIONS),
     "page": sheet,
     "pages": functools.partial(integers, most=U32),
+    "rotate_by": functools.partial(turn, "rotate_by"),
+    "set_rotation": functools.partial(turn, "set_rotation"),
     "prefix": hex_bytes,
     "quads": reals,
     "recipients": functools.partial(hex_bytes, empty=True),
@@ -928,8 +949,8 @@ def picked(
 
 
 def set_info(document: starlightpdf.Document, given: dict[str, str]) -> None:
-    """Set the document information the `set_` options give, if any."""
-    if any(key.startswith("set_") for key in given):
+    """Set the document information the `set_<key>` options give, if any."""
+    if any(f"set_{key}" in given for key in INFO):
         document.set_info_dictionary(
             author=given.get("set_author"),
             created=given.get("set_created"),
@@ -940,6 +961,28 @@ def set_info(document: starlightpdf.Document, given: dict[str, str]) -> None:
             subject=given.get("set_subject"),
             title=given.get("set_title"),
         )
+
+
+def turned(document: starlightpdf.Document, given: dict[str, str]) -> None:
+    """Apply the page edits `given` holds in order; a failed one must change nothing."""
+    edits = [key for key in given if key in TURNS]
+    if len(edits) > 1:
+        msg = "holds more than one page edit"
+        raise ValueError(msg)
+    for key in edits:
+        index, degrees = turn(key, given[key])
+        before = document.has_changes
+        shown = document.page(index=index)
+        try:
+            if key == "rotate_by":
+                shown.rotate_by(degrees=degrees)
+            else:
+                shown.set_rotation(degrees=degrees)
+        except starlightpdf.PdfError as error:
+            if document.has_changes != before:
+                msg = f"failing with {error.code}, the edit changed the document"
+                raise ValueError(msg) from error
+            raise
 
 
 def sheets(args: list[str], takes: set[str]) -> tuple[list[Sheet], dict[str, str]]:

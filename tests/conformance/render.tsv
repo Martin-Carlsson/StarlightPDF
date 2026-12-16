@@ -22,6 +22,11 @@ render_bytes	tests/corpus/render/output-colours.pdf	format=Jpeg	color_space=Gray
 render_bytes	tests/corpus/render/output-rotate-90.pdf	60x100 10,10=ff0000 50,10=00ff00 50,90=0000ff 10,90=ffffff
 render_bytes	tests/corpus/render/output-rotate-180.pdf	100x60 90,10=ff0000 90,50=00ff00 10,50=0000ff 10,10=ffffff
 render_bytes	tests/corpus/render/output-rotate-270.pdf	60x100 50,90=ff0000 10,90=00ff00 10,10=0000ff 50,10=ffffff
+# 7.7.3.3: the 180 page turned by 90 is at 270 and set to 90 is at 90, so it renders as the same page at -90 and 90
+#   above; a save keeps the turn
+render_bytes	tests/corpus/render/output-rotate-180.pdf	rotate_by=0@90	60x100 50,90=ff0000 10,90=00ff00 10,10=0000ff 50,10=ffffff
+render_bytes	tests/corpus/render/output-rotate-180.pdf	set_rotation=0@90	60x100 10,10=ff0000 50,10=00ff00 50,90=0000ff 10,90=ffffff
+render_bytes	tests/corpus/render/output-rotate-180.pdf	rotate_by=0@90	saved	same
 # ISO 32000-2:2020, 14.11.2: the crop box clipped to the media box is the page shown.
 render_bytes	tests/corpus/render/output-crop.pdf	100x80 10,70=ff0000 90,10=00ff00 10,10=ffffff 90,70=ffffff
 render_bytes	tests/corpus/render/output-crop-clamped.pdf	100x70 10,60=ff0000 90,10=00ff00 10,10=ffffff

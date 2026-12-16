@@ -50,7 +50,7 @@ use starlightpdf::limits::ResourcePolicyOptions;
 use starlightpdf::metadata::SetInfoDictionaryOptions;
 use starlightpdf::objects::{ObjectId, ObjectOptions, StreamDataOptions};
 use starlightpdf::output::{Append, AppendSinkOptions, MemorySinkOptions};
-use starlightpdf::page::BoundaryOptions;
+use starlightpdf::page::{BoundaryOptions, RotateByOptions, SetRotationOptions};
 use starlightpdf::progress::Progress;
 use starlightpdf::rendering::RenderOptions;
 use starlightpdf::{
@@ -807,6 +807,19 @@ impl Page {
             .map_err(|error| to_js(&error))
     }
 
+    /// Rotates clockwise by `degrees`.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details; `InvalidArgument` for an integer out of range; a `TypeError` for a wrong option.
+    #[wasm_bindgen(js_name = rotateBy)]
+    pub fn rotate_by(&self, options: &JsValue) -> Result<(), JsValue> {
+        let made = options!(|key| RotateByOptions {
+            degrees: needed(options, key, "Page.rotateBy")?,
+        });
+        self.0.rotate_by(&made).map_err(|error| to_js(&error))
+    }
+
     /// The rotation in degrees.
     ///
     /// # Errors
@@ -814,6 +827,19 @@ impl Page {
     /// The core's, as details.
     pub fn rotation(&self) -> Result<u16, JsValue> {
         self.0.rotation().map_err(|error| to_js(&error))
+    }
+
+    /// Sets the rotation clockwise to `degrees`.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details; `InvalidArgument` for an integer out of range; a `TypeError` for a wrong option.
+    #[wasm_bindgen(js_name = setRotation)]
+    pub fn set_rotation(&self, options: &JsValue) -> Result<(), JsValue> {
+        let made = options!(|key| SetRotationOptions {
+            degrees: needed(options, key, "Page.setRotation")?,
+        });
+        self.0.set_rotation(&made).map_err(|error| to_js(&error))
     }
 }
 
@@ -1092,7 +1118,7 @@ fn id_record(id: ObjectId) -> Result<JsValue, JsValue> {
     ])
 }
 
-/// `value`, `key` of JavaScript's `operation`, as an unsigned integer `T`: a `TypeError` for no integer,
+/// `value`, `key` of JavaScript's `operation`, as an integer `T`: a `TypeError` for no integer,
 /// `InvalidArgument` for one `T` cannot hold.
 ///
 /// # Errors
@@ -1100,14 +1126,14 @@ fn id_record(id: ObjectId) -> Result<JsValue, JsValue> {
 /// A `TypeError` for no integer, [`ErrorCode::InvalidArgument`] details for one a `T` cannot hold.
 fn integer<T>(value: &JsValue, key: &str, operation: &str) -> Result<T, JsValue>
 where
-    T: TryFrom<u64>,
+    T: TryFrom<i128>,
 {
     if !Number::is_integer(value) {
         return Err(wrong(key, "an integer"));
     }
     BigInt::new(value)
         .ok()
-        .and_then(|big| u64::try_from(big).ok())
+        .and_then(|big| i128::try_from(big).ok())
         .and_then(|held| T::try_from(held).ok())
         .ok_or_else(|| {
             let shown = value.as_f64().unwrap_or_default();
@@ -1188,14 +1214,14 @@ where
         .collect()
 }
 
-/// Unsigned integer `key` of `options` of JavaScript's `operation`; a `TypeError` when undefined.
+/// Integer `key` of `options` of JavaScript's `operation`; a `TypeError` when undefined.
 ///
 /// # Errors
 ///
 /// As [`whole`]; a `TypeError` when undefined.
 fn needed<T>(options: &JsValue, key: &str, operation: &str) -> Result<T, JsValue>
 where
-    T: TryFrom<u64>,
+    T: TryFrom<i128>,
 {
     whole(options, key, operation)?.ok_or_else(|| wrong(key, "an integer"))
 }
@@ -1377,14 +1403,14 @@ fn version(options: &JsValue, key: &str, operation: &str) -> Result<Option<Versi
         .transpose()
 }
 
-/// Unsigned integer `key` of `options` of JavaScript's `operation`; `None` when undefined.
+/// Integer `key` of `options` of JavaScript's `operation`; `None` when undefined.
 ///
 /// # Errors
 ///
 /// As [`field`] and [`integer`]: a `TypeError` for no integer, [`ErrorCode::InvalidArgument`] details for one a `T` cannot hold.
 fn whole<T>(options: &JsValue, key: &str, operation: &str) -> Result<Option<T>, JsValue>
 where
-    T: TryFrom<u64>,
+    T: TryFrom<i128>,
 {
     field(options, key)?
         .map(|value| integer(&value, key, operation))

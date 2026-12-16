@@ -101,9 +101,11 @@ function unloaded<K extends Name>(name: K, arg: Signatures[K][0], why: string): 
     pageId: "Page.id",
     policy: "ResourcePolicy.create",
     render: "Page.render",
+    rotateBy: "Page.rotateBy",
     rotation: "Page.rotation",
     save: "Document.save",
     setInfoDictionary: "Document.setInfoDictionary",
+    setRotation: "Page.setRotation",
     sink: "Sink.inMemory",
     source: arg instanceof Blob ? "Source.fromBlob" : "Source.fromBytes",
     split: "Document.split",
@@ -795,9 +797,19 @@ export class Page {
     );
   }
 
+  /** Rotates clockwise by `degrees`, a multiple of 90. */
+  async rotateBy(options: { readonly degrees: number }): Promise<void> {
+    return call("rotateBy", { options, page: handles.get(this) ?? 0 });
+  }
+
   /** The rotation in degrees: 0, 90, 180 or 270. */
   async rotation(): Promise<number> {
     return call("rotation", handles.get(this) ?? 0);
+  }
+
+  /** Sets the rotation clockwise to `degrees`: 0, 90, 180 or 270. */
+  async setRotation(options: { readonly degrees: number }): Promise<void> {
+    return call("setRotation", { options, page: handles.get(this) ?? 0 });
   }
 }
 

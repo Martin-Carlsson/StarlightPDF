@@ -6,6 +6,7 @@ import {
   OPEN,
   SAVE,
   SPLIT,
+  TURNS,
   U8,
   hex,
   image,
@@ -18,6 +19,7 @@ import {
   save,
   sourceOf,
   stringBytes,
+  turned,
   twice,
 } from "../runner.mjs";
 
@@ -121,7 +123,12 @@ export async function rendered(api, environment, file, args, expected) {
   }
   const allowed = counts.map((count) => integer(count));
   const named = options.map((arg) => (arg.startsWith("cancel=") ? "cancel" : arg));
-  const given = parse(named, new Set([...OPEN, ...RENDER, "part", ...SPLIT]), [], [["format", oneOf(RASTERS)]]);
+  const given = parse(
+    named,
+    new Set([...OPEN, ...RENDER, "part", ...SPLIT, ...TURNS]),
+    [],
+    [["format", oneOf(RASTERS)]],
+  );
   if (!given.has("part") && SPLIT.some((key) => given.has(key))) {
     throw new Error("split options need part=");
   }
@@ -156,6 +163,7 @@ export async function rendered(api, environment, file, args, expected) {
       return made;
     }
     const opened = await open(api, made, given);
+    await turned(api, opened, given);
     document = given.has("part") ? await picked(opened, given) : opened;
     if (given.has("counted")) {
       await document.pageCount();
@@ -239,7 +247,7 @@ async function compared(api, environment, file, path, options, expected) {
   const chosen = parse(options.filter(ours), own, []);
   const given = parse(
     options.filter((arg) => !ours(arg)),
-    new Set([...OPEN, ...SAVE, "set_title"]),
+    new Set([...OPEN, ...SAVE, "set_title", ...TURNS]),
     [],
   );
   const tilde = holds.indexOf("~");
@@ -257,6 +265,7 @@ async function compared(api, environment, file, path, options, expected) {
   if (given.has("set_title")) {
     await document.setInfoDictionary({ title: given.get("set_title") ?? "" });
   }
+  await turned(api, document, given);
   if (!(await api.capabilities()).includes("Rendering")) {
     if (await needsRendering(api, given)) {
       return withoutRendering(api, document, given, expected);
