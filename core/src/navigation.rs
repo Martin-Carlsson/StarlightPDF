@@ -3,11 +3,16 @@
 //! # Targets
 //!
 //! A target is a URI, `javascript:` and a script, or `#` and a fragment as in RFC 8118, such as `#page=3&zoom=150`
-//! or `#nameddest=intro`, its page numbers 1-based.
+//! or `#nameddest=intro`, its page numbers 1-based. Bookmarks take no `javascript:`.
 
 use alloc::sync::Arc;
+use std::sync::{Mutex, PoisonError};
 
 use crate::names::names;
+use crate::objects::ObjectId;
+use crate::outline::{self, Outline};
+use crate::overlay::Overlay;
+use crate::store::Store;
 use crate::{ErrorCode, PdfError};
 
 /// Options for [`Document::add_article`](crate::document::Document::add_article).
@@ -77,23 +82,47 @@ impl Articles {
 /// A bookmark (outline item).
 #[derive(Clone, Debug)]
 pub struct Bookmark {
-    /// Reference to the shared state.
-    _shared: Arc<()>,
+    /// Its object.
+    id: ObjectId,
+    /// The outline it was listed in and its place there.
+    listing: Option<(Arc<Outline>, usize)>,
+    /// The document's changes.
+    overlay: Arc<Overlay>,
+    /// The document's shared state.
+    store: Arc<Store>,
 }
 
 impl Bookmark {
-    /// The nested bookmarks.
-    ///
-    /// Not implemented: fails with [`ErrorCode::NotImplemented`].
+    /// The nested bookmarks, as listed when the document has not changed since, else read again
+    /// (ISO 32000-2:2020, 12.3.3).
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     pub fn children(&self) -> Result<Bookmarks, PdfError> {
-        Err(PdfError::new(
-            ErrorCode::NotImplemented,
-            "Bookmark::children",
-        ))
+        /// The operation.
+        const CHILDREN: &str = "Bookmark::children";
+        self.overlay.ensure_open(CHILDREN)?;
+        self.store.looked_up(CHILDREN, |objects| {
+            let (outline, at) = match self.listing {
+                Some((ref outline, at)) if outline.fresh(objects, &self.overlay) => {
+                    (Arc::clone(outline), at)
+                }
+                _ => {
+                    let outline = outline::read(objects, &self.overlay)?;
+                    let at = outline
+                        .find(self.id)
+                        .ok_or_else(|| PdfError::new(ErrorCode::StaleHandle, CHILDREN))?;
+                    (Arc::new(outline), at)
+                }
+            };
+            Ok(Bookmarks {
+                next: Arc::new(Mutex::new(outline.first(Some(at)))),
+                outline,
+                overlay: Arc::clone(&self.overlay),
+                store: Arc::clone(&self.store),
+            })
+        })
     }
 
     /// Removes the bookmark and its children.
@@ -108,15 +137,20 @@ impl Bookmark {
         Err(PdfError::new(ErrorCode::NotImplemented, "Bookmark::delete"))
     }
 
-    /// The bookmark's properties.
-    ///
-    /// Not implemented: fails with [`ErrorCode::NotImplemented`].
+    /// The bookmark's properties; a destination's page outside the page tree goes nowhere, a
+    /// warning unless strict (ISO 32000-2:2020, 12.3.2.2, 12.3.3).
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     pub fn info(&self) -> Result<BookmarkInfo, PdfError> {
-        Err(PdfError::new(ErrorCode::NotImplemented, "Bookmark::info"))
+        /// The operation.
+        const INFO: &str = "Bookmark::info";
+        self.overlay.ensure_open(INFO)?;
+        self.store.looked_up(INFO, |objects| {
+            let outline = self.listing.as_ref().map(|listing| &*listing.0);
+            outline::info(objects, &self.overlay, self.id, outline)
+        })
     }
 
     /// Sets the bookmark's properties.
@@ -153,23 +187,40 @@ pub struct BookmarkInfo {
     pub title: String,
 }
 
-/// Bookmarks at one level.
+/// Bookmarks at one level, as listed.
 #[derive(Clone, Debug)]
 pub struct Bookmarks {
-    /// Reference to the shared state.
-    _shared: Arc<()>,
+    /// The place of the next, shared by clones.
+    next: Arc<Mutex<Option<usize>>>,
+    /// The outline listed.
+    outline: Arc<Outline>,
+    /// The document's changes.
+    overlay: Arc<Overlay>,
+    /// The document's shared state.
+    store: Arc<Store>,
 }
 
 impl Bookmarks {
     /// The next bookmark, or `None` after the last.
     ///
-    /// Not implemented: fails with [`ErrorCode::NotImplemented`].
-    ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    /// [`ErrorCode::DocumentClosed`].
     pub fn next(&self) -> Result<Option<Bookmark>, PdfError> {
-        Err(PdfError::new(ErrorCode::NotImplemented, "Bookmarks::next"))
+        self.overlay.ensure_open("Bookmarks::next")?;
+        let mut next = self.next.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some((at, (id, after))) = next.and_then(|at| Some((at, self.outline.item(at)?))) else {
+            return Ok(None);
+        };
+        *next = after;
+        // Required by clippy::significant_drop_tightening.
+        drop(next);
+        Ok(Some(Bookmark {
+            id,
+            listing: Some((Arc::clone(&self.outline), at)),
+            overlay: Arc::clone(&self.overlay),
+            store: Arc::clone(&self.store),
+        }))
     }
 }
 
@@ -479,4 +530,55 @@ pub struct ViewerSettings {
     pub open_target: String,
     /// Viewer preferences turned on.
     pub preferences: Vec<ViewerPreference>,
+}
+
+/// Adds the bookmark `options` describe under `parent`, or at the top level, to the document of
+/// `store` and `overlay`; `parent` of another document is [`ErrorCode::InvalidArgument`]
+/// (ISO 32000-2:2020, 12.3.3).
+///
+/// # Errors
+///
+/// As [`outline::add`].
+pub(crate) fn add_bookmark(
+    (store, overlay): (&Arc<Store>, &Arc<Overlay>),
+    parent: Option<&Bookmark>,
+    options: &AddBookmarkOptions,
+) -> Result<Bookmark, PdfError> {
+    /// The operation.
+    const ADD: &str = "Document::add_bookmark";
+    overlay.ensure_open(ADD)?;
+    if parent.is_some_and(|found| !Arc::ptr_eq(&found.overlay, overlay)) {
+        return Err(PdfError::new(ErrorCode::InvalidArgument, ADD));
+    }
+    let id = outline::add(
+        store.objects(ADD),
+        overlay,
+        parent.map(|found| found.id),
+        options,
+    )?;
+    Ok(Bookmark {
+        id,
+        listing: None,
+        overlay: Arc::clone(overlay),
+        store: Arc::clone(store),
+    })
+}
+
+/// The top-level bookmarks of the document of `store` and `overlay`, its outline read once
+/// (ISO 32000-2:2020, 12.3.3).
+///
+/// # Errors
+///
+/// As [`outline::read`].
+pub(crate) fn bookmarks(store: &Arc<Store>, overlay: &Arc<Overlay>) -> Result<Bookmarks, PdfError> {
+    /// The operation.
+    const BOOKMARKS: &str = "Document::bookmarks";
+    overlay.ensure_open(BOOKMARKS)?;
+    let outline = store.looked_up(BOOKMARKS, |objects| outline::read(objects, overlay))?;
+    Ok(Bookmarks {
+        next: Arc::new(Mutex::new(outline.first(None))),
+        outline: Arc::new(outline),
+        overlay: Arc::clone(overlay),
+        store: Arc::clone(store),
+    })
 }

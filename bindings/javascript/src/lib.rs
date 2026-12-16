@@ -48,13 +48,14 @@ use starlightpdf::edit::ApplyRedactionsOptions;
 use starlightpdf::input::{ReadAt, ReadAtSourceOptions};
 use starlightpdf::limits::ResourcePolicyOptions;
 use starlightpdf::metadata::SetInfoDictionaryOptions;
+use starlightpdf::navigation::AddBookmarkOptions;
 use starlightpdf::objects::{ObjectId, ObjectOptions, StreamDataOptions};
 use starlightpdf::output::{Append, AppendSinkOptions, MemorySinkOptions};
 use starlightpdf::page::{BoundaryOptions, RotateByOptions, SetRotationOptions};
 use starlightpdf::progress::Progress;
 use starlightpdf::rendering::RenderOptions;
 use starlightpdf::{
-    ErrorCode, Version, annotations, compliance, document, input, limits, output, page,
+    ErrorCode, Version, annotations, compliance, document, input, limits, navigation, output, page,
 };
 use wasm_bindgen::JsCast as _;
 use wasm_bindgen::prelude::{JsValue, wasm_bindgen};
@@ -147,6 +148,72 @@ impl Annotations {
     }
 }
 
+/// A bookmark (outline item).
+#[wasm_bindgen]
+#[derive(Debug)]
+pub struct Bookmark(navigation::Bookmark);
+
+#[wasm_bindgen]
+impl Bookmark {
+    /// The nested bookmarks.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details.
+    pub fn children(&self) -> Result<Bookmarks, JsValue> {
+        self.0
+            .children()
+            .map(Bookmarks)
+            .map_err(|error| to_js(&error))
+    }
+
+    /// Its title, target, open state, style and colour.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details.
+    #[wasm_bindgen(
+        unchecked_return_type = "{ bold: boolean; color: string; italic: boolean; open: boolean; target: string; title: string }"
+    )]
+    pub fn info(&self) -> Result<JsValue, JsValue> {
+        let found = self.0.info().map_err(|error| to_js(&error))?;
+        record([
+            ("bold", found.bold.into()),
+            ("color", found.color.into()),
+            ("italic", found.italic.into()),
+            ("open", found.open.into()),
+            ("target", found.target.into()),
+            ("title", found.title.into()),
+        ])
+    }
+
+    /// The same bookmark, for `Document::add_bookmark` to take.
+    #[must_use]
+    pub fn share(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+/// A cursor over bookmarks at one level.
+#[wasm_bindgen]
+#[derive(Debug)]
+pub struct Bookmarks(navigation::Bookmarks);
+
+#[wasm_bindgen]
+impl Bookmarks {
+    /// The next bookmark; `undefined` after the last.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details.
+    pub fn next(&self) -> Result<Option<Bookmark>, JsValue> {
+        self.0
+            .next()
+            .map(|found| found.map(Bookmark))
+            .map_err(|error| to_js(&error))
+    }
+}
+
 /// A callback in the JavaScript table, by id: a sink's append or an operation's progress.
 struct Callback {
     /// Its id.
@@ -216,6 +283,34 @@ pub struct Document(document::Document);
 
 #[wasm_bindgen]
 impl Document {
+    /// Adds a bookmark under `parent`, which it takes (see `Bookmark::share`), or at the top level: `bold`, `color`, `index`, `italic`, `open`, `target`,
+    /// `title`.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details; `InvalidArgument` for an integer out of range; a `TypeError` for a wrong option.
+    #[wasm_bindgen(js_name = addBookmark)]
+    pub fn add_bookmark(
+        &self,
+        parent: Option<Bookmark>,
+        options: &JsValue,
+    ) -> Result<Bookmark, JsValue> {
+        let made = options!(|key| AddBookmarkOptions {
+            bold: flag(options, key, false)?,
+            color: text(options, key)?.unwrap_or_default(),
+            index: whole(options, key, "Document.addBookmark")?,
+            italic: flag(options, key, false)?,
+            open: flag(options, key, false)?,
+            target: text(options, key)?.unwrap_or_default(),
+            title: text(options, key)?.unwrap_or_default(),
+        });
+        let core_parent = parent.map(|held| held.0);
+        self.0
+            .add_bookmark(core_parent.as_ref(), &made)
+            .map(Bookmark)
+            .map_err(|error| to_js(&error))
+    }
+
     /// Removes the content under redaction marks, then the marks, reporting to callback `progress` of the
     /// JavaScript table; `pages` of `options` unset is all, empty none.
     ///
@@ -248,6 +343,18 @@ impl Document {
                 callback.as_ref().map::<&dyn Progress, _>(|held| held),
                 &made,
             )
+            .map_err(|error| to_js(&error))
+    }
+
+    /// The top-level bookmarks.
+    ///
+    /// # Errors
+    ///
+    /// The core's, as details.
+    pub fn bookmarks(&self) -> Result<Bookmarks, JsValue> {
+        self.0
+            .bookmarks()
+            .map(Bookmarks)
             .map_err(|error| to_js(&error))
     }
 

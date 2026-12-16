@@ -6,6 +6,7 @@ import { layout, needsRendering, size, withoutRendering } from "./conformance/op
 import { rendered, withinRender } from "./conformance/render.mjs";
 import { annotate, redact } from "./conformance/redact.mjs";
 import { insertPages } from "./conformance/insert.mjs";
+import { bookmarks } from "./conformance/bookmarks.mjs";
 
 /**
  * @import { Api, Boundary, Deviation, Document, DrawImageOptions, InfoDictionary, ObjectId, Page, PdfError, ResourcePolicy, SaveOptions, SaveReport, Sink, Source, SplitOptions } from "./api.mts"
@@ -836,7 +837,7 @@ export async function twice(api, document, given) {
 }
 
 /** The resource policy of the limits `given`, or null. @type {(api: Api, given: Map<string, string>) => Promise<ResourcePolicy | null>} */
-async function policyOf(api, given) {
+export async function policyOf(api, given) {
   const limits = Object.fromEntries(
     LIMITS.filter(([key]) => given.has(key)).map(([key, name]) => [name, integer(given.get(key))]),
   );
@@ -1574,7 +1575,8 @@ async function check(api, environment, operation, args, expected) {
   const [, name, kind] = /^(.+)_(bytes|file)$/u.exec(operation) ?? [];
   const known =
     name !== undefined &&
-    (FAMILIES.has(name) || ["annotate", "insert_pages", "redact", "render", "save", "split"].includes(name));
+    (FAMILIES.has(name) ||
+      ["annotate", "bookmarks", "insert_pages", "redact", "render", "save", "split"].includes(name));
   if (!known && !["create", "draw_image", "header_version", "insert_blank_page"].includes(operation)) {
     return `unknown operation '${operation}'`;
   }
@@ -1584,6 +1586,8 @@ async function check(api, environment, operation, args, expected) {
       actual = await rendered(api, environment, kind === "file", args, expected);
     } else if (known && name === "redact") {
       actual = await redact(api, environment, kind === "file", args, expected);
+    } else if (known && name === "bookmarks") {
+      actual = await bookmarks(api, environment, kind === "file", args);
     } else if (known && name === "insert_pages") {
       actual = await insertPages(api, environment, kind === "file", args);
     } else if (known && name === "annotate") {

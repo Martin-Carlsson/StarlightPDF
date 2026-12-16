@@ -119,6 +119,40 @@ pub(crate) fn attribute(
     })
 }
 
+/// The crop box of the page `dictionary` clipped to its media box, else the media box, else US
+/// Letter (ISO 32000-2:2020, 7.7.3.3, 14.11.2).
+///
+/// # Errors
+///
+/// As [`display`].
+pub(crate) fn cropped(
+    objects: Objects<'_>,
+    overlay: &Overlay,
+    dictionary: &Object,
+) -> Result<[i128; 4], PdfError> {
+    let boxed = |key: &[u8]| {
+        rectangle(
+            objects,
+            overlay,
+            inherited(objects, overlay, dictionary, key)?,
+        )
+    };
+    let media = boxed(b"MediaBox")?.unwrap_or(LETTER);
+    let [media_left, media_bottom, media_right, media_top] = media;
+    Ok(
+        boxed(b"CropBox")?.map_or(media, |[crop_left, crop_bottom, crop_right, crop_top]| {
+            let low_x = crop_left.max(media_left);
+            let low_y = crop_bottom.max(media_bottom);
+            [
+                low_x,
+                low_y,
+                crop_right.min(media_right).max(low_x),
+                crop_top.min(media_top).max(low_y),
+            ]
+        }),
+    )
+}
+
 /// `units` as the shortest decimal in points.
 pub(crate) fn decimal(units: i128) -> String {
     let magnitude = units.unsigned_abs();
@@ -149,28 +183,7 @@ pub(crate) fn display(
     dictionary: &Object,
 ) -> Result<Display, PdfError> {
     let malformed = || objects.malformed();
-    let boxed = |key: &[u8]| {
-        rectangle(
-            objects,
-            overlay,
-            inherited(objects, overlay, dictionary, key)?,
-        )
-    };
-    let media = boxed(b"MediaBox")?;
-    let [media_left, media_bottom, media_right, media_top] = media.unwrap_or(LETTER);
-    let [left, bottom, right, top] = boxed(b"CropBox")?.map_or(
-        [media_left, media_bottom, media_right, media_top],
-        |[crop_left, crop_bottom, crop_right, crop_top]| {
-            let low_x = crop_left.max(media_left);
-            let low_y = crop_bottom.max(media_bottom);
-            [
-                low_x,
-                low_y,
-                crop_right.min(media_right).max(low_x),
-                crop_top.min(media_top).max(low_y),
-            ]
-        },
-    );
+    let [left, bottom, right, top] = cropped(objects, overlay, dictionary)?;
     let turned = rotation(objects, overlay, dictionary)?;
     let listed = overlay.entry(objects, dictionary, b"UserUnit")?;
     // One so large that a displayed point is no unit counts as wrong.
@@ -195,7 +208,10 @@ pub(crate) fn display(
             _ => [step, 0, 0, back, left, top],
         },
         #[cfg(feature = "rendering")]
-        missing_media: media.is_none(),
+        missing_media: matches!(
+            inherited(objects, overlay, dictionary, b"MediaBox")?,
+            Object::Null
+        ),
         #[cfg(feature = "rendering")]
         size: {
             // Saturating: a box too large to render still takes an image.

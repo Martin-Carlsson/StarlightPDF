@@ -1,5 +1,6 @@
 //! Opens arbitrary bytes, rebuilding a damaged file, and strictly too for one length in five, and reads its
-//! version, catalog, information dictionary, objects, first page and its first annotations, and warnings.
+//! version, catalog, information dictionary, objects, bookmarks, first page and its first annotations, and
+//! warnings.
 
 #![no_main]
 
@@ -20,6 +21,24 @@ use starlightpdf::page::{Boundary, BoundaryOptions};
 /// longer than a fuzz input may.
 const ANNOTATIONS: usize = 16;
 
+/// Reads each bookmark of `document` and its children, depth-first.
+fn bookmarks(document: &Document) {
+    let Ok(top) = document.bookmarks() else {
+        return;
+    };
+    let mut levels = vec![top];
+    while let Some(level) = levels.last() {
+        let Ok(Some(bookmark)) = level.next() else {
+            drop(levels.pop());
+            continue;
+        };
+        drop(bookmark.info());
+        if let Ok(children) = bookmark.children() {
+            levels.push(children);
+        }
+    }
+}
+
 /// Reads from `document` what the target's doc names.
 fn read(document: &Document) {
     drop(document.page_count());
@@ -27,6 +46,7 @@ fn read(document: &Document) {
     drop(document.encryption());
     drop(document.catalog());
     drop(document.info_dictionary());
+    bookmarks(document);
     for number in 1..=16 {
         let mut object = ObjectOptions::default();
         object.id.number = number;

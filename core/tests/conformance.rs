@@ -2,6 +2,8 @@
 
 extern crate alloc;
 
+#[path = "conformance/bookmarks.rs"]
+mod bookmarks;
 #[path = "conformance/decode.rs"]
 mod decode;
 #[path = "conformance/insert.rs"]
@@ -498,6 +500,12 @@ fn call(operation: &str, args: &[&str], expected: &str) -> Result<String, String
             .split_first()
             .ok_or_else(|| format!("{operation} takes a path"))?;
         return render::call(operation, file, relative, rest, expected);
+    }
+    if family == "bookmarks" && operation != family {
+        let (&relative, rest) = args
+            .split_first()
+            .ok_or_else(|| format!("{operation} takes a path"))?;
+        return bookmarks::call(operation, file, relative, rest, expected);
     }
     if family == "insert_pages" && operation != family {
         let (&relative, rest) = args

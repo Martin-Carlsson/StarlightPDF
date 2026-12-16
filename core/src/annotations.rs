@@ -695,7 +695,7 @@ fn bounds(points: &[i128]) -> [i128; 4] {
 
 /// The components, in fixed point, of the colour `text`: `#rgb`, `#rrggbb` or `device-cmyk()`
 /// (CSS Color Module Level 5, 5.2 and 15.2).
-fn colour(text: &str) -> Option<Vec<i128>> {
+pub(crate) fn colour(text: &str) -> Option<Vec<i128>> {
     if let Some(digits) = text.strip_prefix('#') {
         let bytes = digits.as_bytes();
         if !bytes.iter().all(u8::is_ascii_hexdigit) {
@@ -734,7 +734,7 @@ fn colour(text: &str) -> Option<Vec<i128>> {
 
 /// The colour of `components` in fixed point, gray, RGB or CMYK, as `#rrggbb` or
 /// `device-cmyk()`; empty for any other count (ISO 32000-2:2020, 12.5.2).
-fn css(components: &[i128]) -> String {
+pub(crate) fn css(components: &[i128]) -> String {
     let byte = |units: i128| {
         units
             .clamp(0, SCALE)
@@ -760,7 +760,7 @@ fn css(components: &[i128]) -> String {
 
 /// The document's changes and whether the store was rebuilt, under which a listing holds; none
 /// through a view, which its source's changes make stale.
-fn kept(objects: Objects<'_>, overlay: &Overlay) -> Option<(u64, bool)> {
+pub(crate) fn kept(objects: Objects<'_>, overlay: &Overlay) -> Option<(u64, bool)> {
     (!overlay.viewed()).then(|| (overlay.changes(), objects.rebuilt()))
 }
 
@@ -836,7 +836,7 @@ fn map(matrix: &Affine, point: [i128; 2]) -> Option<[i128; 2]> {
 }
 
 /// The fixed-point `units` as a PDF number: an integer when whole.
-fn number(units: i128) -> Object {
+pub(crate) fn number(units: i128) -> Object {
     let text = decimal(units);
     text.parse().map_or_else(
         |_error| Object::Real(text.parse().unwrap_or_default()),
@@ -849,7 +849,7 @@ fn number(units: i128) -> Object {
 /// # Errors
 ///
 /// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] when the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once a part's source changed.
-fn numbers(
+pub(crate) fn numbers(
     objects: Objects<'_>,
     overlay: &Overlay,
     value: Option<Object>,

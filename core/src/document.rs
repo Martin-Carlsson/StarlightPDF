@@ -31,9 +31,9 @@ use crate::metadata::{
 };
 use crate::names::names;
 use crate::navigation::{
-    AddArticleOptions, AddBookmarkOptions, Articles, Bookmark, Bookmarks, DeleteLabelRangeOptions,
-    Destinations, LabelRanges, Scripts, SetDestinationOptions, SetLabelRangeOptions,
-    SetScriptOptions, SetViewerSettingsOptions, ViewerSettings,
+    self, AddArticleOptions, AddBookmarkOptions, Articles, Bookmark, Bookmarks,
+    DeleteLabelRangeOptions, Destinations, LabelRanges, Scripts, SetDestinationOptions,
+    SetLabelRangeOptions, SetScriptOptions, SetViewerSettingsOptions, ViewerSettings,
 };
 use crate::objects::{
     AddObjectOptions, ObjectId, ObjectOptions, SetObjectOptions, SetStreamDataOptions,
@@ -165,24 +165,19 @@ impl Document {
         ))
     }
 
-    /// Adds a bookmark under `parent`, or at the top level.
-    ///
-    /// Not implemented: fails with [`ErrorCode::NotImplemented`].
+    /// Adds a bookmark under `parent`, or at the top level, at `index` among its siblings; past
+    /// their count, a colour other than RGB or a target not valid or past the last page is
+    /// [`ErrorCode::InvalidArgument`]; a failure changes nothing (ISO 32000-2:2020, 12.3.3).
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     pub fn add_bookmark(
         &self,
         parent: Option<&Bookmark>,
         options: &AddBookmarkOptions,
     ) -> Result<Bookmark, PdfError> {
-        let _: Option<&Bookmark> = parent;
-        let _: &AddBookmarkOptions = options;
-        Err(PdfError::new(
-            ErrorCode::NotImplemented,
-            "Document::add_bookmark",
-        ))
+        navigation::add_bookmark((&self.store, &self.overlay), parent, options)
     }
 
     /// Embeds a TrueType or OpenType font for drawing text.
@@ -337,18 +332,15 @@ impl Document {
         ))
     }
 
-    /// The top-level bookmarks.
-    ///
-    /// Not implemented: fails with [`ErrorCode::NotImplemented`].
+    /// The top-level bookmarks, the outline read once: an item reached twice or without a title,
+    /// or a wrong `Count`, is a warning unless strict; nesting past the depth limit is
+    /// [`ErrorCode::LimitExceeded`] (ISO 32000-2:2020, 12.3.3).
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotImplemented`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`].
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     pub fn bookmarks(&self) -> Result<Bookmarks, PdfError> {
-        Err(PdfError::new(
-            ErrorCode::NotImplemented,
-            "Document::bookmarks",
-        ))
+        navigation::bookmarks(&self.store, &self.overlay)
     }
 
     /// The document catalog's object: the trailer's `Root` (ISO 32000-2:2020, 7.7.2).

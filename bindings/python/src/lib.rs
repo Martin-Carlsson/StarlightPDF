@@ -51,14 +51,15 @@ use starlightpdf::edit::ApplyRedactionsOptions;
 use starlightpdf::input::{FileSourceOptions, ReadAt, ReadAtSourceOptions};
 use starlightpdf::limits::ResourcePolicyOptions;
 use starlightpdf::metadata::SetInfoDictionaryOptions;
+use starlightpdf::navigation::AddBookmarkOptions;
 use starlightpdf::objects::{ObjectOptions, StreamDataOptions};
 use starlightpdf::output::{Append, AppendSinkOptions, FileSinkOptions, MemorySinkOptions};
 use starlightpdf::page::{BoundaryOptions, RotateByOptions, SetRotationOptions};
 use starlightpdf::progress::Progress;
 use starlightpdf::rendering::RenderOptions;
 use starlightpdf::{
-    Capability, ErrorCode, Version, annotations, compliance, document, input, limits, objects,
-    output, page,
+    Capability, ErrorCode, Version, annotations, compliance, document, input, limits, navigation,
+    objects, output, page,
 };
 
 create_exception!(
@@ -67,6 +68,9 @@ create_exception!(
     PyException,
     "Every failure; carries `code`, `number`, `message`, `operation`, `offset`, `object_number` and `io_cause`, `None` when unknown."
 );
+
+/// A [`BookmarkInfo`]'s fields.
+const BOOKMARK_INFO: &[&str] = &["title", "target", "open", "bold", "italic", "color"];
 
 /// A [`Deviation`]'s fields.
 const DEVIATION: &[&str] = &["clause", "message", "object_number", "offset", "page"];
@@ -175,6 +179,111 @@ impl Annotations {
         self.0
             .next()
             .map(|found| found.map(Annotation))
+            .map_err(|error| to_py(&error))
+    }
+}
+
+/// A bookmark (outline item).
+#[pyclass(frozen, module = "starlightpdf")]
+struct Bookmark(navigation::Bookmark);
+
+#[pymethods]
+impl Bookmark {
+    /// The nested bookmarks.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`navigation::Bookmark::children`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    #[getter]
+    fn children(&self, py: Python<'_>) -> PyResult<Bookmarks> {
+        py.detach(|| self.0.children())
+            .map(Bookmarks)
+            .map_err(|error| to_py(&error))
+    }
+
+    /// Its title, target, open state, style and colour.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`navigation::Bookmark::info`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    #[getter]
+    fn info(&self, py: Python<'_>) -> PyResult<BookmarkInfo> {
+        let found = py.detach(|| self.0.info()).map_err(|error| to_py(&error))?;
+        Ok(BookmarkInfo {
+            bold: found.bold,
+            color: found.color,
+            italic: found.italic,
+            open: found.open,
+            target: found.target,
+            title: found.title,
+        })
+    }
+}
+
+/// A bookmark's title, target, open state, style and colour.
+#[pyclass(eq, frozen, module = "starlightpdf")]
+#[derive(Eq, PartialEq)]
+struct BookmarkInfo {
+    /// Bold title.
+    #[pyo3(get)]
+    bold: bool,
+    /// The title's colour; empty for none.
+    #[pyo3(get)]
+    color: String,
+    /// Italic title.
+    #[pyo3(get)]
+    italic: bool,
+    /// Children shown.
+    #[pyo3(get)]
+    open: bool,
+    /// Where it goes, a target; empty for nowhere.
+    #[pyo3(get)]
+    target: String,
+    /// The title.
+    #[pyo3(get)]
+    title: String,
+}
+
+#[pymethods]
+impl BookmarkInfo {
+    /// The hash of its fields.
+    ///
+    /// # Errors
+    ///
+    /// When getting or hashing a field raises.
+    fn __hash__(slf: &Bound<'_, Self>) -> PyResult<isize> {
+        hashed(slf, BOOKMARK_INFO)
+    }
+
+    /// `BookmarkInfo(title=..., ...)`.
+    ///
+    /// # Errors
+    ///
+    /// When getting or showing a field raises.
+    fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
+        shown(slf, "BookmarkInfo", BOOKMARK_INFO)
+    }
+}
+
+/// Bookmarks at one level, iterated.
+#[pyclass(frozen, module = "starlightpdf")]
+struct Bookmarks(navigation::Bookmarks);
+
+#[pymethods]
+impl Bookmarks {
+    /// Itself.
+    const fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    /// The next bookmark.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`navigation::Bookmarks::next`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    fn __next__(&self, py: Python<'_>) -> PyResult<Option<Bookmark>> {
+        py.detach(|| self.0.next())
+            .map(|found| found.map(Bookmark))
             .map_err(|error| to_py(&error))
     }
 }
@@ -366,6 +475,35 @@ impl Document {
         self.close(py)
     }
 
+    /// Adds a bookmark under `parent`, or at the top level.
+    ///
+    /// # Errors
+    ///
+    /// A `TypeError` for an unknown keyword or a value of the wrong type; else a `PdfError` from [`document::Document::add_bookmark`]: [`ErrorCode::InvalidArgument`] for a colour, `index` or target not valid, also for an integer out of range, [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
+    #[pyo3(signature = (parent = None, **keywords))]
+    fn add_bookmark(
+        &self,
+        py: Python<'_>,
+        parent: Option<&Bookmark>,
+        keywords: Option<Bound<'_, PyDict>>,
+    ) -> PyResult<Bookmark> {
+        let options = keywords!(keywords, |given, key| AddBookmarkOptions {
+            bold: given.get(key, false)?,
+            color: given.get(key, String::new())?,
+            index: given.integer(key, "Document.add_bookmark")?,
+            italic: given.get(key, false)?,
+            open: given.get(key, false)?,
+            target: given.get(key, String::new())?,
+            title: given.get(key, String::new())?,
+        });
+        py.detach(|| {
+            self.document
+                .add_bookmark(parent.map(|each| &each.0), &options)
+        })
+        .map(Bookmark)
+        .map_err(|error| to_py(&error))
+    }
+
     /// Removes the content under redaction marks, then the marks; `pages` `None` all, empty none;
     /// `progress(done, total)` returns `True` to go on; anything else cancels.
     ///
@@ -392,6 +530,18 @@ impl Document {
             )
         });
         checked(result, &[callback.as_ref()])
+    }
+
+    /// The top-level bookmarks.
+    ///
+    /// # Errors
+    ///
+    /// A `PdfError` from [`document::Document::bookmarks`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`].
+    #[getter]
+    fn bookmarks(&self, py: Python<'_>) -> PyResult<Bookmarks> {
+        py.detach(|| self.document.bookmarks())
+            .map(Bookmarks)
+            .map_err(|error| to_py(&error))
     }
 
     /// The catalog's id.
@@ -1424,6 +1574,9 @@ fn init(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Annotation>()?;
     module.add_class::<AnnotationInfo>()?;
     module.add_class::<Annotations>()?;
+    module.add_class::<Bookmark>()?;
+    module.add_class::<BookmarkInfo>()?;
+    module.add_class::<Bookmarks>()?;
     module.add_class::<Deviation>()?;
     module.add_class::<Deviations>()?;
     module.add_class::<Document>()?;
