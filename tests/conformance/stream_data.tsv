@@ -250,6 +250,9 @@ stream_data_file	tests/corpus/optimize/subset-truetype.pdf	saved	optimizations=S
 #   program's F is null, shows A
 stream_data_bytes	tests/corpus/optimize/subset-truetype.pdf	saved	optimizations=SubsetFonts	path=Pages/Kids/1/Resources/Font/F3/FontDescriptor/FontFile2	decode	find=534c5349472d4221	absent
 stream_data_file	tests/corpus/optimize/subset-truetype.pdf	saved	optimizations=SubsetFonts	path=Pages/Kids/1/Resources/Font/F3/FontDescriptor/FontFile2	decode	find=534c5349472d4221	absent
+# 9.9, 9.7.5.2: SubsetFonts keeps whole the program of a Type 0 font whose CMap is predefined, not Identity, as the
+#   glyphs its codes select are not known: glyph 1, a square no code shown selects, stays.
+stream_data_bytes	tests/corpus/optimize/subset-predefined-cmap.pdf	saved	optimizations=SubsetFonts	path=Pages/Kids/0/Resources/Font/F/DescendantFonts/0/FontDescriptor/FontFile2	decode	find=0001006400000384032000030000010101010064000003200000000003200000fce0	present
 # 7.3.10, 7.3.8.2, 9.9, 8.9.5, 8.7.4.5.3, 8.7.4.5.5: SubsetFonts, color_space=Gray and image_resolution=72 each save
 #   f-cycle.pdf, as a plain save does, keeping as they are its TrueType font program, its 16 x 16 RGB image drawn 4 pt
 #   square and its second content stream, whose F is 10 0 R, an object that is a reference to itself, so whose data may

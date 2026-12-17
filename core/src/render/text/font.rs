@@ -22,6 +22,7 @@ use crate::render::interpret::Run;
 use crate::render::job::Job;
 use crate::render::path::Path;
 use crate::render::text::bundled::Face;
+use crate::render::text::cmap::Cmap;
 use crate::render::text::type3::Procedures;
 use crate::{ErrorCode, PdfError};
 use cache::Embedded;
@@ -183,13 +184,19 @@ impl Font {
     pub(crate) fn is_vertical(&self) -> bool {
         let composite = self.tables.composite.as_ref();
         let cmap = composite.and_then(|found| found.cmap.as_ref());
-        cmap.is_some_and(|found| found.is_vertical())
+        cmap.is_some_and(Cmap::is_vertical)
     }
 
     /// Whether its fallback face lacks the glyph of `code`.
     pub(super) fn lacks(&self, code: &Code) -> bool {
         let index = usize::try_from(code.selector).unwrap_or(usize::MAX);
         self.tables.face.is_some() && self.tables.glyphs.get(index).copied().flatten().is_none()
+    }
+
+    /// Whether it is a standard font not embedded and without `Widths` whose face lacks the glyph
+    /// of `code`.
+    pub(super) fn lacks_width(&self, code: &Code) -> bool {
+        self.tables.stand_in == StandIn::Faced && self.lacks(code)
     }
 
     /// What the code that starts `bytes` is; `None` when it is cut short.
@@ -270,10 +277,7 @@ impl Font {
     fn read_extent(&self, job: &Job<'_>) -> Result<[Fixed; 2], PdfError> {
         let Some(given) = self.tables.descriptor.as_ref() else {
             let [_, bottom, _, top] = self.tables.bbox.unwrap_or_default();
-            return Ok([bottom, top].map(|value| {
-                let units = Fixed::from_i64(i64::from(value));
-                units.over(THOUSAND).unwrap_or_default()
-            }));
+            return Ok([bottom, top].map(|value| value.over(THOUSAND).unwrap_or_default()));
         };
         let descriptor = data::resolve(job, given)?;
         let number = |key: &[u8]| -> Result<Option<Fixed>, PdfError> {
@@ -291,7 +295,7 @@ impl Font {
     pub(super) fn unheld(&self) -> (&'static str, &'static str) {
         if self.tables.composite.is_some() {
             ("9.7.4", "a composite font is not embedded")
-        } else if self.tables.symbolic {
+        } else if self.tables.stand_in == StandIn::Symbolic {
             (
                 "9.6.5.4",
                 "a symbolic font not embedded has a code no bundled face draws",
@@ -305,11 +309,23 @@ impl Font {
     }
 }
 
+/// A simple font not embedded, by how its fallback face stands in.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum StandIn {
+    /// A standard font without `Widths`, advancing by its face.
+    Faced,
+    /// Any other, or a font that is embedded.
+    #[default]
+    Other,
+    /// A symbolic TrueType font, whose codes name no glyph without an encoding.
+    Symbolic,
+}
+
 /// What a font dictionary gives, held without the program.
 #[derive(Default)]
 struct Tables {
-    /// A standard font's `FontBBox`, its extent without a descriptor (9.8.1).
-    bbox: Option<[i16; 4]>,
+    /// A standard font's face's `FontBBox`, its extent without a descriptor (9.8.1).
+    bbox: Option<[Fixed; 4]>,
     /// Each code of a simple font whose glyph's name marks nothing.
     blanks: Vec<bool>,
     /// Its part as a Type 0 font.
@@ -330,14 +346,14 @@ struct Tables {
     /// Each code's glyph; none is blank by its name, or a name that cannot be resolved (9.6.5.4)
     /// or, in a fallback face, is absent.
     glyphs: Vec<Option<u32>>,
-    /// `Widths` or a standard font's metrics give its advances.
+    /// `Widths` or a standard font's fallback face give its advances.
     measured: bool,
     /// Its part as a Type 3 font.
     procedures: Option<Procedures>,
     /// Each code's advance up, where a Type 3 font's `FontMatrix` turns it.
     rises: Vec<Fixed>,
-    /// A symbolic TrueType font not embedded, whose codes name no glyph without an encoding.
-    symbolic: bool,
+    /// What kind of simple font not embedded it is.
+    stand_in: StandIn,
     /// The codes whose advance is not known, a bit each.
     unknown: [u64; 4],
     /// Each code's advance.
@@ -376,7 +392,7 @@ impl Tables {
             found
                 .cmap
                 .as_ref()
-                .map_or(0, |held| held.bytes())
+                .map_or(0, Cmap::bytes)
                 .saturating_add(found.heights.bytes())
                 .saturating_add(found.widths.bytes())
                 .saturating_add(u64::try_from(map).unwrap_or(u64::MAX))

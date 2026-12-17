@@ -504,17 +504,19 @@ redact_file	tests/corpus/redact/pages-count-low.pdf	read=text	bytes=434f554e5453
 redact_bytes	tests/corpus/redact/pages-count-low.pdf	cancel=100	read=text	bytes=434f554e54534543524554	absent
 redact_file	tests/corpus/redact/pages-count-low.pdf	cancel=100	read=text	bytes=434f554e54534543524554	absent
 # Text in a simple font not embedded is removed, its glyphs placed by Widths or, without them, by the standard font's
-#   widths: Times-Roman of Widths 1000; Helvetica under a subset tag (9.9.2), where * is Ccaron, which its face lacks: no
-#   deviation. Each glyph's box reaches the AFM FontBBox, so a mark just above the baseline takes them (12.5.6.23, 9.6.2.2).
+#   bundled face: Times-Roman of Widths 1000; Helvetica under a subset tag (9.9.2), 20 wide and 100 high from 20, 50. Each
+#   glyph's box reaches the face's FontBBox, whose top, 945, is 55.5 from the page's top: a mark 50 to 56 from it, over
+#   no outline, takes SECRET, its T to 101.12, but not KEEP (12.5.6.23, 9.6.2.2).
 redact_bytes	tests/corpus/redact/standard-not-embedded.pdf	marks=0@15,90,60,30	read=text	bytes=534543524554	absent
 redact_file	tests/corpus/redact/standard-not-embedded.pdf	marks=0@15,90,60,30	read=text	bytes=534543524554	absent
 redact_bytes	tests/corpus/redact/standard-not-embedded.pdf	marks=0@15,90,60,30	read=text	bytes=4b454550	present
-redact_bytes	tests/corpus/redact/standard-afm-widths.pdf	marks=0@15,101,81,29	strict	read=text	bytes=544b454550	absent
-redact_bytes	tests/corpus/redact/standard-afm-widths.pdf	marks=0@15,101,81,29	strict	read=text	bytes=2a4b454550	absent
-redact_bytes	tests/corpus/redact/standard-afm-widths.pdf	marks=0@15,101,81,29	strict	read=text	bytes=4b454550	present
-# Text of glyphs no bundled face holds redacts without failing: Ccaron; alpha, afii10017, Ccaron; a symbolic font's (9.8, 9.6.5.4).
-redact_bytes	tests/corpus/render/fallback-missing-glyph.pdf	marks=0@5,20,90,60	read=ok	ok
-redact_bytes	tests/corpus/render/fallback-missing-glyph-clip.pdf	marks=0@5,20,90,60	read=ok	ok
+redact_bytes	tests/corpus/redact/standard-face-bbox.pdf	marks=0@15,50,85,6	strict	read=text	bytes=534543524554	absent
+redact_bytes	tests/corpus/redact/standard-face-bbox.pdf	marks=0@15,50,85,6	strict	read=text	bytes=544b454550	absent
+redact_bytes	tests/corpus/redact/standard-face-bbox.pdf	marks=0@15,50,85,6	strict	read=text	bytes=4b454550	present
+# A glyph the face lacks, Ccaron, has no width there, so where the text after it lies is not known (9.6.2.2).
+redact_bytes	tests/corpus/redact/standard-missing-glyph.pdf	marks=0@15,101,81,29	read=ok	Unsupported
+# Text of glyphs no bundled face holds, placed by Widths, redacts without failing: alpha, afii10017, Ccaron; a symbolic
+#   font's (9.8, 9.6.5.4).
 redact_bytes	tests/corpus/render/fallback-missing-scripts.pdf	marks=0@5,20,90,60	read=ok	ok
 redact_bytes	tests/corpus/render/bundled-symbolic.pdf	marks=0@5,20,90,60	read=ok	ok
 # So is text in another font, by its Widths, in the face its Flags pick; without Widths where its glyphs are is not known,
@@ -541,9 +543,9 @@ redact_bytes	tests/corpus/redact/text-widths-null.pdf	marks=1@61,90,70,30	read=o
 redact_bytes	tests/corpus/redact/text-widths-first.pdf	marks=0@61,90,70,30	read=text	bytes=736563726574	absent
 redact_bytes	tests/corpus/redact/text-widths-first.pdf	marks=0@61,90,70,30	read=text	bytes=6b656570	present
 redact_bytes	tests/corpus/redact/text-widths-first.pdf	marks=1@61,90,70,30	read=ok	Unsupported
-# So is text in an embedded Type 0 font of a predefined CMap, by its code space ranges: 90ms-RKSJ-H (12.5.6.23, 9.7.5.2).
-redact_bytes	tests/corpus/redact/predefined-cmap.pdf	marks=0@15,90,50,30	read=text	bytes=8260534543	absent
-redact_bytes	tests/corpus/redact/predefined-cmap.pdf	marks=0@15,90,50,30	read=text	bytes=4b454550	present
+# Text in an embedded Type 0 font of a predefined CMap other than Identity-H and Identity-V, 90ms-RKSJ-H, whose code to
+#   CID table no standard prints, fails (12.5.6.23, 9.7.5.2).
+redact_bytes	tests/corpus/redact/predefined-cmap.pdf	marks=0@15,90,50,30	read=ok	Unsupported
 # What cannot be removed fails and leaves the document unchanged: a composite font not embedded (9.7.4, 9.9), an image of an unknown filter (7.4), text in a pattern cell (8.7.3); so does a cancel.
 redact_bytes	tests/corpus/redact/composite-not-embedded.pdf	marks=0@15,90,60,30	read=ok	Unsupported
 redact_file	tests/corpus/redact/composite-not-embedded.pdf	marks=0@15,90,60,30	read=ok	Unsupported

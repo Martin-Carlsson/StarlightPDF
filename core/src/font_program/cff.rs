@@ -20,6 +20,8 @@ const OPERANDS: usize = 48;
 /// [`OPERANDS`] operands.
 #[derive(Default)]
 struct Dict {
+    /// `FontBBox`.
+    bbox: Option<[i64; 4]>,
     /// `CharStrings`.
     chars: Option<usize>,
     /// `charset`.
@@ -40,6 +42,8 @@ struct Dict {
     routines: Option<usize>,
     /// `FDSelect`.
     select: Option<usize>,
+    /// `defaultWidthX` and `nominalWidthX`.
+    widths: [i64; 2],
 }
 
 impl Dict {
@@ -61,6 +65,7 @@ impl Dict {
     fn set(&mut self, operator: u16, operands: &[i64]) {
         let offset = operands.last().and_then(|value| natural(*value));
         match operator {
+            5 => self.bbox = operands.first_chunk().copied(),
             15 => self.charset = offset.unwrap_or(0),
             16 => self.encoding = offset.unwrap_or(0),
             17 => self.chars = offset,
@@ -70,6 +75,11 @@ impl Dict {
                 }
             }
             19 => self.routines = offset,
+            20 | 21 => {
+                if let Some(slot) = self.widths.get_mut(usize::from(operator == 21)) {
+                    *slot = operands.last().copied().unwrap_or(0);
+                }
+            }
             0x0C06 => self.kind = offset,
             0x0C07 => {
                 self.matrix = operands
@@ -110,6 +120,35 @@ pub(crate) struct Font {
 }
 
 impl Font {
+    /// The advance of `glyph`, with 16 fraction bits; returns the steps it took, after an error
+    /// beside it (TN 5177, 3.1).
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Broken`] for a missing or damaged glyph or [`Fault::Limit`] past a limit, with the steps taken.
+    pub(crate) fn advance(&self, bytes: &[u8], glyph: u32) -> Result<(i64, u64), (Fault, u64)> {
+        let data = self.span.of(bytes).ok_or((Fault::Broken, 0))?;
+        let code = self
+            .glyphs
+            .object(data, size(glyph))
+            .ok_or((Fault::Broken, 0))?;
+        let group = self.group(data, glyph).ok_or((Fault::Broken, 0))?;
+        let view = View {
+            data,
+            font: self,
+            routines: group.routines,
+        };
+        let (found, steps) = charstring::width(&view, code)?;
+        let [default, nominal] = group.widths;
+        let width = found.map_or(default, |given| nominal.saturating_add(given));
+        Ok((width, steps))
+    }
+
+    /// Its `FontBBox`, with 32 fraction bits.
+    pub(crate) const fn bbox(&self) -> Option<[i64; 4]> {
+        self.top.bbox
+    }
+
     /// The glyph of `code` in its encoding.
     pub(crate) fn built_in(&self, code: u8) -> Option<u32> {
         let glyph = *self.codes.get(usize::from(code))?;
@@ -167,6 +206,14 @@ impl Font {
     /// The glyph called `name`.
     pub(crate) fn named(&self, bytes: &[u8], name: &[u8]) -> Option<u32> {
         self.names.find(self.span.of(bytes)?, name)
+    }
+
+    /// Each glyph's name and the glyph.
+    pub(crate) fn names<'font>(
+        &'font self,
+        bytes: &'font [u8],
+    ) -> impl Iterator<Item = (&'font [u8], u32)> {
+        self.names.each(self.span.of(bytes).unwrap_or_default())
     }
 
     /// Passes the outline of `glyph` to `out`.
@@ -272,6 +319,8 @@ struct Group {
     routines: Index,
     /// Where they start, when the Private DICT gives them.
     subrs: Option<usize>,
+    /// `defaultWidthX` and `nominalWidthX`, with 16 fraction bits.
+    widths: [i64; 2],
 }
 
 /// An INDEX (TN 5176, 5).
@@ -339,8 +388,9 @@ impl Index {
     }
 }
 
-/// Local subroutines and where they start, when given.
-type Routines = (Index, Option<usize>);
+/// What a Private DICT gives: local subroutines, where they start when given, and
+/// `defaultWidthX` and `nominalWidthX` with 16 fraction bits.
+type Settings = (Index, Option<usize>, [i64; 2]);
 
 /// A glyph's surroundings while its charstring runs.
 struct View<'font> {
@@ -490,17 +540,18 @@ fn find(charset: &[[u16; 2]], id: u16) -> Option<u16> {
 /// [`Fault::Broken`] for a damaged DICT or INDEX, [`Fault::Limit`] past the DICT bytes `left`.
 fn groups(data: &[u8], top: &Dict, left: &mut usize) -> Result<Vec<Group>, Fault> {
     let Some(at) = top.fonts.filter(|_at| top.keyed) else {
-        let (routines, subrs) = routines(data, top, left)?;
+        let (routines, subrs, widths) = settings(data, top, left)?;
         return Ok(vec![Group {
             matrix: top.matrix,
             private: private(top),
             routines,
             subrs,
+            widths,
         }]);
     };
     let (fonts, _) = Index::read(data, at)?;
     // Font DICTs may share a Private DICT: each is read once.
-    let mut read: Vec<([usize; 2], Routines)> = Vec::new();
+    let mut read: Vec<([usize; 2], Settings)> = Vec::new();
     // FDSelect counts in a byte.
     (0..usize::from(fonts.count).min(256))
         .map(|index| {
@@ -514,10 +565,10 @@ fn groups(data: &[u8], top: &Dict, left: &mut usize) -> Result<Vec<Group>, Fault
                 .iter()
                 .find(|known| known.0 == key)
                 .map(|known| known.1);
-            let (routines, subrs) = if let Some(known) = found {
+            let (routines, subrs, widths) = if let Some(known) = found {
                 known
             } else {
-                let made = routines(data, &dict, left)?;
+                let made = settings(data, &dict, left)?;
                 read.push((key, made));
                 made
             };
@@ -526,6 +577,7 @@ fn groups(data: &[u8], top: &Dict, left: &mut usize) -> Result<Vec<Group>, Fault
                 private: private(&dict),
                 routines,
                 subrs,
+                widths,
             })
         })
         .collect()
@@ -623,26 +675,6 @@ fn product(first: [i64; 6], after: [i64; 6]) -> [i64; 6] {
     ]
 }
 
-/// The local subroutines of `dict` and where they start, when its Private DICT gives them.
-///
-/// # Errors
-///
-/// [`Fault::Broken`] for a damaged Private DICT or INDEX, [`Fault::Limit`] past the DICT bytes `left`.
-fn routines(data: &[u8], dict: &Dict, left: &mut usize) -> Result<Routines, Fault> {
-    let Some([length, at]) = private(dict) else {
-        return Ok((Index::default(), None));
-    };
-    let private = at
-        .checked_add(length)
-        .and_then(|end| data.get(at..end))
-        .ok_or(Fault::Broken)?;
-    let Some(offset) = Dict::read(private, left)?.routines else {
-        return Ok((Index::default(), None));
-    };
-    let first = at.saturating_add(offset);
-    Ok((Index::read(data, first)?.0, Some(first)))
-}
-
 /// The font DICT of `glyph` (TN 5176, 19).
 fn selected(data: &[u8], at: usize, glyph: u32) -> Option<usize> {
     let body = at.checked_add(1)?;
@@ -669,6 +701,28 @@ fn selected(data: &[u8], at: usize, glyph: u32) -> Option<usize> {
         }
         _ => None,
     }
+}
+
+/// What the Private DICT of `dict` gives.
+///
+/// # Errors
+///
+/// [`Fault::Broken`] for a damaged Private DICT or INDEX, [`Fault::Limit`] past the DICT bytes `left`.
+fn settings(data: &[u8], dict: &Dict, left: &mut usize) -> Result<Settings, Fault> {
+    let Some([length, at]) = private(dict) else {
+        return Ok((Index::default(), None, [0; 2]));
+    };
+    let private = at
+        .checked_add(length)
+        .and_then(|end| data.get(at..end))
+        .ok_or(Fault::Broken)?;
+    let read = Dict::read(private, left)?;
+    let widths = read.widths.map(|width| width >> 16_u32);
+    let Some(offset) = read.routines else {
+        return Ok((Index::default(), None, widths));
+    };
+    let first = at.saturating_add(offset);
+    Ok((Index::read(data, first)?.0, Some(first), widths))
 }
 
 /// Passes `each` every entry of the DICT `data`: its operator, an escaped one from `0x0C00`, its

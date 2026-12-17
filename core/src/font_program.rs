@@ -31,6 +31,19 @@ pub(crate) enum Fault {
     Limit,
 }
 
+/// Draws nothing.
+pub(crate) struct Ignored;
+
+impl Outline for Ignored {
+    fn close(&mut self) {}
+
+    fn curve(&mut self, _points: [[i32; 2]; 3]) {}
+
+    fn line(&mut self, _to: [i32; 2]) {}
+
+    fn start(&mut self, _at: [i32; 2]) {}
+}
+
 /// A program's format and what was read of it.
 enum Kind {
     /// A bare CFF font.
@@ -65,6 +78,25 @@ pub(crate) struct Program {
 }
 
 impl Program {
+    /// The advance of `glyph` in a CFF program, with 16 fraction bits; returns the steps it took,
+    /// after an error beside it.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Broken`] for another program or a missing or damaged glyph, [`Fault::Limit`] past a limit, with the steps taken.
+    pub(crate) fn advance(&self, glyph: u32) -> Result<(i64, u64), (Fault, u64)> {
+        let font = self.compact().ok_or((Fault::Broken, 0))?;
+        font.advance(&self.bytes, glyph)
+    }
+
+    /// The `FontBBox` a CFF program gives, with 32 fraction bits.
+    pub(crate) const fn bbox(&self) -> Option<[i64; 4]> {
+        match self.compact() {
+            Some(font) => font.bbox(),
+            None => None,
+        }
+    }
+
     /// The glyph of `code` in the built-in encoding; for TrueType, 9.6.5.4's way for symbolic fonts.
     pub(crate) fn built_in(&self, code: u8) -> Option<u32> {
         let found = match self.kind {
@@ -172,6 +204,13 @@ impl Program {
             Kind::Cff(_) | Kind::Type1(_) => None,
         });
         self.glyph(found?)
+    }
+
+    /// Each glyph a CFF program names and its name.
+    pub(crate) fn names(&self) -> impl Iterator<Item = (&[u8], u32)> {
+        self.compact()
+            .into_iter()
+            .flat_map(|font| font.names(&self.bytes))
     }
 
     /// Passes the outline of `glyph` to `out`; returns the steps it took, after an error beside it.

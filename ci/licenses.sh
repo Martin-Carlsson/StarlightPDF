@@ -1,25 +1,30 @@
 #!/bin/sh
-# Fails when a file lacks a declared copyright or license, a license is off the allow list or its allowed paths, or LICENSES/ differs from the licenses declared.
+# Fails when a file lacks a declared copyright or license, a license is off the allow list or its allowed paths, LICENSES/ differs from the licenses declared,
+# or a line of REUSE.toml, LICENSES/, deny.toml, the README's dependency table, a THIRD-PARTY-NOTICES.txt or a file under
+# core/data/, raw or inflated, names Adobe's copyright or AFM licence.
 # Reads only REUSE.toml (no in-file tags or .license files); replaces `reuse lint`, which is partly GPL.
 set -eu -o pipefail
 cd "$(dirname "$0")/.."
 exec "${PY:?run through ci/check.sh}" -I - <<'PY'
 """REUSE check; see the comments above."""
 
+import contextlib
 import pathlib
 import re
 import subprocess
 import sys
 import tomllib
+import zlib
 from typing import cast
 
 KEYS = {"path", "precedence", "SPDX-FileCopyrightText", "SPDX-License-Identifier"}
 ALLOWED = {"Apache-2.0", "BSD-3-Clause", "MIT", "LLVM-exception"}
 # Allowed on these paths only.
 SCOPED = {
-    "APAFML": {"core/data/widths.txt"},
     "MPL-2.0": {"supply-chain/imports.lock"},
 }
+# Adobe's AFM licence id, split so that no file names it.
+ADOBE_LICENSE = b"apa" + b"fml"
 errors: list[str] = []
 
 
@@ -138,6 +143,32 @@ for p in sorted(wanted & present):
         fail(f"{p}: lacks the text")
 for p in sorted(present - wanted):
     fail(f"{p}: not a declared license text")
+
+
+def from_adobe(path: str, data: bytes) -> None:
+    """Fail if a line of `data` names Adobe's copyright or AFM licence."""
+    for line in data.lower().splitlines():
+        if ADOBE_LICENSE in line or (b"copyright" in line and b"adobe" in line):
+            fail(f"{path}: names Adobe's copyright or AFM licence")
+            return
+
+
+readme = pathlib.Path("README.md").read_bytes()
+from_adobe("README.md", readme.split(b"### Dependencies", 1)[-1])
+for path in paths:
+    if not pathlib.Path(path).is_file():
+        continue
+    if path.startswith("core/data/"):
+        data = pathlib.Path(path).read_bytes()
+        from_adobe(path, data)
+        with contextlib.suppress(zlib.error):
+            from_adobe(path, zlib.decompress(data))
+    elif (
+        path in ("REUSE.toml", "deny.toml")
+        or path.startswith("LICENSES/")
+        or path.rsplit("/", 1)[-1] == "THIRD-PARTY-NOTICES.txt"
+    ):
+        from_adobe(path, pathlib.Path(path).read_bytes())
 
 if errors:
     sys.exit("\n".join(errors))
