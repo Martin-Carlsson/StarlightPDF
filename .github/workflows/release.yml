@@ -106,9 +106,37 @@ jobs:
           name: npm
           path: target/javascript/*.tgz
           if-no-files-found: error
+  pypi:
+    name: Upload the wheels to PyPI
+    needs: [wheel, npm]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    environment: pypi
+    permissions:
+      id-token: write
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      # ci/pypi.py as on main.
+      - name: Check out the workflow's commit
+        run: |
+          git init -q .
+          git config core.autocrlf false
+          git fetch -q --depth=1 "${URL}" "${GITHUB_SHA}"
+          git checkout -q --detach "${GITHUB_SHA}"
+      - name: Fetch the wheels
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: wheel-*
+          path: wheels
+          merge-multiple: true
+      - name: Upload the wheels
+        run: |
+          . ci/lib.sh
+          "$(set -e; python_311)" -I ci/pypi.py "${VERSION}" wheels/*.whl
   release:
     name: Tag the nightly and publish the GitHub release
-    needs: [check, wheel, npm]
+    needs: [check, wheel, npm, pypi]
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
