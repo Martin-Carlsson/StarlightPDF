@@ -52,6 +52,15 @@ def members(archive: pathlib.Path) -> dict[str, bytes]:
         }
 
 
+def glibc_above_ceiling(needs: str) -> set[str]:
+    """Return the glibc versions in `readelf`'s version needs `needs` above 2.34."""
+    return {
+        f"GLIBC_{version}"
+        for version in cast("list[str]", re.findall(r"Name: GLIBC_([\d.]+)", needs))
+        if tuple(map(int, version.split("."))) > (2, 34)
+    }
+
+
 class Metadata(unittest.TestCase):
     """The installed distribution's core metadata 2.4."""
 
@@ -80,6 +89,7 @@ class Metadata(unittest.TestCase):
         if spec is None or spec.origin is None:
             self.fail("starlightpdf not installed")
         needs = run("readelf", "--version-info", "--wide", spec.origin)
+        self.assertEqual(glibc_above_ceiling(needs), set[str]())
         glibc = max(
             int(m)
             for m in cast("list[str]", re.findall(r"Name: GLIBC_2\.(\d+)", needs))
@@ -88,6 +98,22 @@ class Metadata(unittest.TestCase):
         self.assertIn(
             f"\nTag: cp311-abi3-manylinux_2_{glibc}_{platform.machine()}\n", wheel or ""
         )
+
+    def test_glibc_above_ceiling_fails(self) -> None:
+        """A needed glibc version above 2.34 is named; versions compare as numbers."""
+        needs = "".join(
+            f"  0x0010:   Name: {name}  Flags: none  Version: 2\n"
+            for name in ("GLIBC_2.2.5", "GLIBC_2.4", "GLIBC_2.35", "GLIBC_2.100")
+        )
+        self.assertSetEqual(glibc_above_ceiling(needs), {"GLIBC_2.35", "GLIBC_2.100"})
+
+    def test_glibc_at_ceiling_passes(self) -> None:
+        """Glibc 2.34 and older pass; other libraries' versions are not glibc's."""
+        needs = "".join(
+            f"  0x0010:   Name: {name}  Flags: none  Version: 2\n"
+            for name in ("GCC_7.0.0", "GLIBC_2.2.5", "GLIBC_2.4", "GLIBC_2.34")
+        )
+        self.assertEqual(glibc_above_ceiling(needs), set[str]())
 
 
 class Sdist(unittest.TestCase):
