@@ -1195,7 +1195,7 @@ changes() {
     echo "# x" >>"${proj}/${p}"
   done
 }
-refused='CLAUDE.md Cargo.lock LICENSE core/Cargo.toml .github/é.yml ci/x supply-chain/x LICENSES/x
+refused='CLAUDE.md Cargo.lock core/Cargo.lock LICENSE core/Cargo.toml .github/é.yml ci/x supply-chain/x LICENSES/x
   .claude/skills/build/hook.sh .claude/settings.json .claude/mods/typecheck.sh .claude/skills/x/sub/SKILL.md'
 pr_base
 changes "${refused} a\"b"
@@ -1281,27 +1281,40 @@ pr_ready
 merges
 expect -n "merge: a changed or removed test line or conformance row fails unless the body names its file" test "${good}" -eq 1
 
-# API and dependencies: no such label, and the body's exact none lines.
+# API and dependencies: no dependency label, the body's exact Dependencies none line, and an API line its labels agree with.
+# api LABELS LINE: the pull request carries feature and the space-separated LABELS, and LINE as its API line.
+api() {
+  printf 'feature\n' >"${tmp}/gh.labels"
+  for l in $1; do echo "${l}" >>"${tmp}/gh.labels"; done
+  A=$2 awk '/^- \*\*API:\*\*/ { print ENVIRON["A"] "\r"; next } 1' "${tmp}/body" >"${tmp}/gh.body"
+}
 pr_docs
 good=1
-for l in api-additive api-breaking adds-dependency; do
-  printf 'feature\n%s\n' "${l}" >"${tmp}/gh.labels"
+cp "${tmp}/gh.body" "${tmp}/body"
+for c in 'api-additive|- **API:** none' '|- **API:** additive: adds f' 'api-breaking|- **API:** breaking: renames f' \
+  'api-additive api-breaking|- **API:** breaking, results only: f' 'api-additive|- **API:** breaking, results only: f' \
+  'adds-dependency|- **API:** none'; do
+  api "${c%%|*}" "${c#*|}"
   stops "api and dependencies"
 done
-echo feature >"${tmp}/gh.labels"
-cp "${tmp}/gh.body" "${tmp}/body"
-sed 's/^- \*\*API:\*\* none/- **API:** additive/' "${tmp}/body" >"${tmp}/gh.body"
+api '' '- **API:** none'
+printf '%s\r\n' '- **API:** additive: adds f' >>"${tmp}/gh.body"
 stops "api and dependencies"
 sed 's/^- \*\*Dependencies:\*\* none/- **Dependencies:** none yet/' "${tmp}/body" >"${tmp}/gh.body"
 stops "api and dependencies"
 expect -n "merge condition api and dependencies" test "${good}" -eq 1
 
-# Decisions: the body's exact none line.
+good=1
+api api-additive '- **API:** additive: adds f'
+merges
+api api-breaking '- **API:** breaking, results only: f returns 2'
+merges
+expect -n "merge: an additive or results-only breaking API change its label names passes" test "${good}" -eq 1
+
+# Decisions: exactly one Decisions line in the body.
 pr_docs
 good=1
 cp "${tmp}/gh.body" "${tmp}/body"
-sed 's/^\(- \*\*Decisions made by the build:\*\*\) none/\1 kept the old result in a strict twin/' "${tmp}/body" >"${tmp}/gh.body"
-stops decisions
 grep -v '^- \*\*Decisions made by the build:\*\*' "${tmp}/body" >"${tmp}/gh.body"
 stops decisions
 {
@@ -1309,7 +1322,9 @@ stops decisions
   echo '- **Decisions made by the build:** kept X'
 } >"${tmp}/gh.body"
 stops decisions
-expect -n "merge leaves a pull request that lists a decision made by the build" test "${good}" -eq 1
+sed 's/^\(- \*\*Decisions made by the build:\*\*\) none/\1 kept the old result in a strict twin/' "${tmp}/body" >"${tmp}/gh.body"
+merges
+expect -n "merge leaves a decision made by the build to the verdict" test "${good}" -eq 1
 
 # CI: the gate check passed on the head commit.
 pr_docs

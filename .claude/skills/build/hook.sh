@@ -17,7 +17,8 @@
 # start N: exit 1 naming N's open blockers; else 3 if N is building and the state does not name it.
 #          Start and next print main's latest CI result on stderr unless it is success.
 # merge: label and squash-merge the PR if every condition holds; else name each failed one and exit 1.
-#        tests fails on a test line main has, changed or removed, whose file the body does not name; threads on an unresolved review thread.
+#        tests fails on a test line main has, changed or removed, whose file the body does not name; threads on an unresolved review thread;
+#        api and dependencies on a dependency, or an API line its labels disagree with; decisions only on no single Decisions line.
 # copy: print the path of a new directory outside the working tree holding its files git does not ignore.
 # unneeded CMD: in a copy, print each code line the branch adds, outside tests, Markdown, JSON, Cargo.lock, supply-chain/ and LICENSES/
 #       and not moved unchanged, that sh -c CMD passes without; exit 1 if any, or if CMD fails on the unchanged files (run first, unlimited).
@@ -207,7 +208,7 @@ if [ "$1" = merge ]; then
 
   paths=$(git -c core.quotePath=false diff --name-only --no-renames "${base}")
   # Refused: the gate, .claude/ but skills/NAME/SKILL.md and mods/ but typecheck.sh, tool configs, and quoted paths.
-  bad=$(printf '%s\n' "${paths}" | awk '/^(CLAUDE\.md|Cargo\.lock|LICENSE|(\.github|ci|supply-chain|LICENSES)\/.*|.*\.toml|\.claude\/mods\/typecheck\.sh|".*)$/ ||
+  bad=$(printf '%s\n' "${paths}" | awk '/^(CLAUDE\.md|(.*\/)?Cargo\.lock|LICENSE|(\.github|ci|supply-chain|LICENSES)\/.*|.*\.toml|\.claude\/mods\/typecheck\.sh|".*)$/ ||
     /^(website\/(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|wrangler\.jsonc|biome\.jsonc|CLAUDE\.md)|bindings\/(javascript\/package\.json|python\/requirements-dev\.txt)|\.mcp\.json|\.gitignore|\.claude-plugin\/marketplace\.json)$/ ||
     /^\.claude\// && !/^\.claude\/(skills\/[^\/]+\/SKILL\.md|mods\/.*)$/')
   if [ -n "${bad}" ]; then no paths "not allowed: ${bad}"; else ok paths "${paths}"; fi
@@ -240,22 +241,41 @@ if [ "$1" = merge ]; then
     ok threads 'none unresolved'
   fi
 
-  api='- **API:** none'
+  # The API line its labels call for: none without an api label, additive with api-additive alone, breaking, results only with api-breaking alone.
+  api=$(printf '%s\n' "${labels}" | awk '$0 == "api-additive" { a = 1 } $0 == "api-breaking" { b = 1 }
+    END { if (!(a && b)) print b ? "- **API:** breaking, results only" : a ? "- **API:** additive" : "- **API:** none" }')
+  # One distinct line in the body starting $1.
+  one() { printf '%s\n' "${body}" | K=$1 awk 'index($0, ENVIRON["K"]) == 1' | sort -u | awk '{ l = $0 } END { if (NR == 1) print l }'; }
+  line=$(one '- **API:**')
+  agree=
+  case ${line} in
+    ("${api}") agree=1 ;;
+    ("${api}"?*) [ "${api}" = '- **API:** none' ] || agree=1 ;;
+    (*) ;;
+  esac
+  if [ -z "${api}" ]; then agree=; fi
   deps='- **Dependencies:** none'
   if [ -z "${view}" ]; then
     no 'api and dependencies' 'gh pr view failed'
-  elif printf '%s\n' "${labels}" | awk '/^(api-additive|api-breaking|adds-dependency)$/ { f = 1 } END { exit !f }'; then
+  elif printf '%s\n' "${labels}" | awk '$0 == "adds-dependency" { f = 1 } END { exit !f }'; then
     no 'api and dependencies' "labels: ${labels}"
-  elif ! printf '%s\n' "${body}" | A=${api} D=${deps} awk '$0 == ENVIRON["A"] { a = 1 } $0 == ENVIRON["D"] { d = 1 } END { exit !(a && d) }'; then
-    no 'api and dependencies' "body lacks '${api}' or '${deps}'"
+  elif ! printf '%s\n' "${body}" | D=${deps} awk '$0 == ENVIRON["D"] { f = 1 } END { exit !f }'; then
+    no 'api and dependencies' "body lacks '${deps}'"
+  elif [ -z "${agree}" ]; then
+    no 'api and dependencies' "labels: ${labels}; body: ${line:-no single API line}; wanted: ${api}"
   else
-    ok 'api and dependencies' "labels: ${labels}; body: ${api}, ${deps}"
+    ok 'api and dependencies' "labels: ${labels}; body: ${line}, ${deps}"
   fi
 
   key='- **Decisions made by the build:**'
-  none="${key} none"
-  d=$(printf '%s\n' "${body}" | K=${key} awk 'index($0, ENVIRON["K"])' | sort -u)
-  if [ "${d}" = "${none}" ]; then ok decisions "body: ${none}"; else no decisions "body: ${d:-lacks ${none}}"; fi
+  d=$(one "${key}")
+  if [ -z "${d}" ]; then
+    no decisions "body lacks a single '${key}' line"
+  elif [ "${d}" = "${key} none" ]; then
+    ok decisions "body: ${d}"
+  else
+    ok decisions "left to the verdict: ${d}"
+  fi
 
   ci=$(gh pr checks "${pr}" --json name,bucket,link --jq '.[] | "\(.name) \(.bucket) \(.link)"') || true
   ci=$(printf '%s\n' "${ci}" | grep -E '^(All checks pass|CodeQL fail) ') || ci=
