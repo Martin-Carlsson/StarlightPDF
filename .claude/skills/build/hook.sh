@@ -8,7 +8,8 @@
 # prompt: on a user prompt (UserPromptSubmit JSON on stdin; a task notification is not one), restart the clock and end a pause.
 # check [all]: refuse while another check runs; else fetch origin main, run every check (with all, also each area ci/areas.sh selects), the mods type-check if mods changed and the changed files' lints as their areas run them; fail each file main also changed since the merge base; record the results. Only this mode runs the state file's commands.
 #       Without all, a check whose files after "# inputs: " (all if none) are unchanged since its last run keeps its result, unless another in its group reruns.
-#       A command still running after $CHECK_LIMIT seconds (default 600) is ended with its processes and fails. With all, a failing area failing on the merge base's files too reads also fails on main.
+#       A command still running after $CHECK_LIMIT seconds (default 600) is ended with its processes and fails, never also fails on main; a signal ending check ends them too.
+#       With all, a failing area failing, not ended, on the merge base's files too reads also fails on main.
 # reviewed: record a clean review of the current files.
 # tree: print the current files' hash; git diff HASH shows what changed since.
 # ci: wait at most $CI_LIMIT seconds (default 510) for the PR's CI; print green (exit 0), failed or pending (exit 1); no checks at the limit count as green.
@@ -21,12 +22,12 @@
 #        tests fails on a test line main has, changed or removed, whose file the body does not name; threads on an unresolved review thread;
 #        api and dependencies on a dependency, or an API line its labels disagree with; decisions only on no single Decisions line;
 #        up to date on a file main also changed since the merge base.
-# copy: print the path of a new directory outside the working tree holding its files git does not ignore, a .git listing the files git ls-files lists, and target/python linked.
+# copy: print the path of a new directory outside the working tree holding its files git does not ignore, a .git listing the files git ls-files lists, and target/python and target/bin linked.
 # unneeded CMD [PATH...]: in a copy, print each code line the branch adds (in PATHs if given), outside tests, Markdown, JSON, .pyi, Cargo.lock, core/data/,
 #       supply-chain/ and LICENSES/ and not moved unchanged, that sh -c CMD passes without; exit 1 if any, or if CMD fails on the unchanged files
 #       (run first, unlimited; not at all with no line to try). A line's run over $UNNEEDED_LIMIT seconds (default 300) is needed. Records its PID
-#       in unneeded.pid (TERM it to stop) and each verdict in unneeded; reruns skip lines recorded needed and, while the code (merge base and changed
-#       lines but Markdown and comments) is the same, reprint lines recorded unneeded without trying them.
+#       in unneeded.pid (TERM it to stop) and each verdict in unneeded; reruns skip lines recorded needed and, while CMD and the code (merge base and
+#       changes but Markdown and comment lines) are the same, reprint lines recorded unneeded without trying them.
 set -eu -o pipefail
 
 root=${CLAUDE_PROJECT_DIR:-}
@@ -339,7 +340,7 @@ if [ "$1" = merge ]; then
   exit 0
 fi
 
-# Fill directory $1 with the current files, a repository whose index is the working tree's, and target/python linked.
+# Fill directory $1 with the current files, a repository whose index is the working tree's, and target/python and target/bin linked.
 copy() {
   w=$(tree)
   a=$(mktemp)
@@ -350,10 +351,12 @@ copy() {
   git rev-parse --path-format=absolute --git-path objects >"$1/.git/objects/info/alternates"
   i=$(git rev-parse --git-path index)
   cp "${i}" "$1/.git/index"
-  if [ -e target/python ]; then
-    mkdir -p "$1/target"
-    ln -s "${PWD}/target/python" "$1/target/python"
-  fi
+  for t in python bin; do
+    if [ -e "target/${t}" ]; then
+      mkdir -p "$1/target"
+      ln -s "${PWD}/target/${t}" "$1/target/${t}"
+    fi
+  done
 }
 
 if [ "$1" = copy ]; then
@@ -475,8 +478,11 @@ if [ "$1" = unneeded ]; then
       }
       n++
     }' "${tmp}/diff" "${tmp}/diff" >"${tmp}/lines"
+  # Headers of files with no text hunk outside Markdown (binary, mode, rename) count too.
+  LC_ALL=C awk '/^diff --git / { printf "%s", b; b = /\.md$/ ? "" : $0 "\n"; h = 1; next }
+    /^@@ / { b = ""; h = 0 } h && b != "" { b = b $0 "\n" } END { printf "%s", b }' "${tmp}/diff" >>"${tmp}/code"
   # With the record's fingerprint, lines recorded unneeded are printed, not tried; else unneeded records are dropped.
-  sum=$({ git merge-base HEAD origin/main && cat "${tmp}/code"; } | git hash-object --stdin)
+  sum=$({ git merge-base HEAD origin/main && printf '%s\n' "${cmd}" && cat "${tmp}/code"; } | git hash-object --stdin)
   tab=$(printf '\t')
   same=
   if grep -qxF "code${tab}${sum}" "${record}" 2>/dev/null; then
@@ -571,20 +577,21 @@ if [ "$1" = check ]; then
     esac
   }
   # limited ERR CMD...: CMD in its own process group, its stderr to file ERR (this one's if empty). Past $CHECK_LIMIT
-  # seconds (default 600) the group is ended, TERM then KILL, and the command named on stderr. r: 0 passed, 1 failed, 2 ended.
+  # seconds (default 600), or on TERM, INT or HUP, the group is ended, TERM then KILL; at the limit the command is named
+  # on stderr. r: 0 passed, 1 failed, 2 ended.
   limited() {
     r=0
     perl -e 'my ($s, $e) = splice @ARGV, 0, 2;
       my $p = fork // die "fork: $!";
       if (!$p) { setpgrp; if ($e ne "") { open STDERR, ">", $e or die } exec @ARGV or die }
+      sub end { kill TERM => -$p; eval { local $SIG{ALRM} = sub { die }; alarm 5; waitpid $p, 0; alarm 0 }; kill KILL => -$p }
+      $SIG{$_} = sub { end(); $SIG{$_[0]} = "DEFAULT"; kill $_[0] => $$ } for qw(TERM INT HUP);
       exit($? != 0) if eval { local $SIG{ALRM} = sub { die }; alarm $s; waitpid $p, 0; alarm 0; 1 };
-      kill TERM => -$p;
-      eval { local $SIG{ALRM} = sub { die }; alarm 5; waitpid $p, 0; alarm 0 };
-      kill KILL => -$p;
+      end();
       print STDERR "build: ended after $s s: $ARGV[-1]\n";
       exit 2' "${CHECK_LIMIT:-600}" "$@" || r=$?
   }
-  # on_main CMD: v is "also fails on main:" if area check CMD, listed by the merge base's ci/check.sh --list, fails on a copy
+  # on_main CMD: v is "also fails on main:" if area check CMD, listed by the merge base's ci/check.sh --list, fails, not ended, on a copy
   # of its files; one copy a run: the merge base's tracked files, a .git listing them, and links to the paths the working tree ignores.
   on_main() {
     if [ -z "${m}" ]; then return; fi
@@ -607,7 +614,7 @@ if [ "$1" = check ]; then
     a=${1#sh ci/check.sh }
     if [ "${r}" -eq 0 ] && A=${a%% *} awk '$1 == ENVIRON["A"] { f = 1 } END { exit !f }' "${tmp}/list"; then
       limited /dev/null env "BASE=${m}" sh -c "$1" >/dev/null
-      if [ "${r}" -ne 0 ]; then v='also fails on main:'; fi
+      if [ "${r}" -eq 1 ]; then v='also fails on main:'; fi
     fi
     cd "${d}"
   }
@@ -726,7 +733,7 @@ if [ "$1" = check ]; then
     v=pass
     if [ "${r}" -ne 0 ]; then
       v=fail
-      if [ -n "${against}" ]; then on_main "${cmd}" </dev/null; fi
+      if [ -n "${against}" ] && [ "${r}" -eq 1 ]; then on_main "${cmd}" </dev/null; fi
     fi
     if [ "${v}" = fail ]; then failures=1; fi
     printf '%s %s\n' "${v}" "${cmd}" >>"${results}.tmp"

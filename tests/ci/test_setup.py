@@ -11,11 +11,9 @@ import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-NODE = """#!/bin/sh
-if [ "${1-}" = --version ]; then echo v24.0.0; fi
-"""
-# Each fails, so nothing downloads; npm and npx sit apart from node.
+# Each says it ran and fails, so nothing downloads; npm and npx sit apart from node.
 OFFLINE = ("cargo", "curl", "npm", "npx", "rustup", "wget")
+RAN = "offline stub ran"
 
 
 def setup(area: str) -> tuple[int, str]:
@@ -24,11 +22,13 @@ def setup(area: str) -> tuple[int, str]:
         base = pathlib.Path(tmp)
         shutil.copytree(ROOT / "ci", base / "repo/ci")
         (base / "node").mkdir()
-        (base / "node/node").write_text(NODE)
+        (base / "node/node").write_text("#!/bin/sh\n")
         (base / "node/node").chmod(0o755)
         (base / "offline").mkdir()
         for name in OFFLINE:
-            (base / "offline" / name).write_text("#!/bin/sh\nexit 1\n")
+            (base / "offline" / name).write_text(
+                f"#!/bin/sh\necho '{RAN}' >&2\nexit 1\n"
+            )
             (base / "offline" / name).chmod(0o755)
         (base / "home").mkdir()
         env = {
@@ -61,13 +61,14 @@ class Setup(unittest.TestCase):
     """Setup fails early and says why."""
 
     def test_node_without_npm(self) -> None:
-        """A JavaScript or website area fails naming npm and the area."""
+        """A JavaScript or website area fails first, naming npm and the area."""
         for area in ("javascript", "website"):
             with self.subTest(area):
                 status, err = setup(area)
                 self.assertNotEqual(status, 0, err)
                 self.assertIn("npm", err)
                 self.assertIn(area, err)
+                self.assertNotIn(RAN, err)
 
 
 if __name__ == "__main__":

@@ -23,10 +23,8 @@ finish() {
   s=$?
   rm -rf "${tmp}"
   if [ "${s}" != 0 ] && [ -n "${arg-}" ]; then echo "setup failed: ${arg}" >&2; fi
-  exit "${s}"
 }
 trap finish EXIT
-trap 'exit 143' TERM
 
 # Fails unless file $1 has SHA-256 $2.
 verify() {

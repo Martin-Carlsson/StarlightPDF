@@ -1735,26 +1735,37 @@ lint_base() {
   git -C "${proj}" push -q origin HEAD:main
   git -C "${proj}" fetch -q origin main
 }
-# lints NAME TOOL FILE TEXT [commit]: in lint_base, FILE holds TEXT (printf), committed if asked; check fails naming TOOL and FILE.
+# lints NAME TOOL FILE TEXT commit|- DIAGNOSTIC...: in lint_base, FILE holds TEXT (printf), committed if asked; check fails
+# naming TOOL and FILE and printing each DIAGNOSTIC, the tool's own.
 lints() {
   lint_base
   mkdir -p "${proj}/$(dirname "$3")"
   printf %b "$4" >"${proj}/$3"
-  if [ "${5:-}" = commit ]; then commit lint; fi
+  if [ "$5" = commit ]; then commit lint; fi
   code=0
   sh "${hook}" check </dev/null >"${tmp}/out" 2>&1 || code=$?
   good=1
   [ "${code}" -ne 0 ] || good=0
   grep -qiF -- "$2" "${tmp}/out" || good=0
   grep -qF -- "$3" "${tmp}/out" || good=0
-  expect -n "$1" test "${good}" -eq 1
+  n=$1
+  shift 5
+  for d; do grep -qF -- "${d}" "${tmp}/out" || good=0; done
+  expect -n "${n}" test "${good}" -eq 1
 }
 # Each error only its tool reports: F401 unused import; [1,2] formats as [1, 2]; an int given a str; SC2086 unquoted $1; Prettier adds spaces and a semicolon.
-lints "check: names ruff and the changed file with a ruff error" ruff tools/unused.py '"""Doc."""\n\nimport os\n' commit
-lints "check: names ruff format and the changed file it would reformat" 'ruff format' tools/spacing.py '"""Doc."""\n\nX = [1,2]\n'
-lints "check: names mypy and the changed file with a type error" mypy ci/typed.py '"""Doc."""\n\nX: int = "a"\n' commit
-lints "check: names shellcheck and the changed file with a shellcheck error" shellcheck tools/unquoted.sh "#!/bin/sh\necho \$1\n"
-lints "check: names Prettier and the changed file it would reformat" prettier bindings/javascript/spacing.js 'const a = {b:1}\n'
+# Diagnostics as each tool prints them: ruff "CODE message" then "--> FILE:LINE:COL"; ruff format "unformatted:" then
+# "--> FILE:LINE:COL"; mypy "FILE:LINE: error:"; shellcheck "In FILE line LINE:" and the SC code; Prettier "[warn] FILE".
+lints "check: names ruff and the changed file with a ruff error" ruff tools/unused.py '"""Doc."""\n\nimport os\n' commit \
+  F401 '--> tools/unused.py:3:8'
+lints "check: names ruff format and the changed file it would reformat" 'ruff format' tools/spacing.py '"""Doc."""\n\nX = [1,2]\n' - \
+  unformatted: '--> tools/spacing.py:3:'
+lints "check: names mypy and the changed file with a type error" mypy ci/typed.py '"""Doc."""\n\nX: int = "a"\n' commit \
+  'ci/typed.py:3: error:'
+lints "check: names shellcheck and the changed file with a shellcheck error" shellcheck tools/unquoted.sh "#!/bin/sh\necho \$1\n" - \
+  'In tools/unquoted.sh line 2:' SC2086
+lints "check: names Prettier and the changed file it would reformat" prettier bindings/javascript/spacing.js 'const a = {b:1}\n' - \
+  '[warn] bindings/javascript/spacing.js'
 # A changed shell file sourcing an unchanged one passes, as in the shell area.
 lint_base
 mkdir -p "${proj}/tools"
@@ -1817,19 +1828,41 @@ grep -qF "${lim}/suite.sh" "${tmp}/err" || good=0
 ended cmd suite
 expect -n "check: ends a check or shared suite over its limit with its processes and fails naming it" test "${good}" -eq 1
 
-# check all: ci/setup.sh over its limit with slow-setup, area slow with slow-area; neither file is on the merge base.
+# TERM to check's process group, as an outer limit sends it, ends the running command's processes too.
+slow term >"${lim}/term.sh"
+reset "status: working\ncheck: sh ${lim}/term.sh\n"
+good=1
+perl -e 'setpgrp(0, 0); exec @ARGV or die' sh "${hook}" check </dev/null >/dev/null 2>&1 &
+k=$!
+await test -s "${lim}/term.pid"
+kill -s TERM -- "-${k}" || good=0
+wait "${k}" 2>/dev/null || true
+ended term
+expect -n "check: a signal ending it ends the running command's processes" test "${good}" -eq 1
+
+# check all: ci/setup.sh over its limit with slow-setup, area slow with slow-area, area late without; neither file is on
+# the merge base. slow and late fail otherwise: an area ended at the limit is not rerun, and a rerun ended there fails.
 pr_base
 mkdir -p "${proj}/ci"
-echo 'grep -q . && echo quick && echo slow' >"${proj}/ci/areas.sh"
+echo 'grep -q . && echo quick && echo slow && echo late' >"${proj}/ci/areas.sh"
 {
   echo 'if [ -f slow-setup ]; then'
   slow setup
   echo 'fi'
 } >"${proj}/ci/setup.sh"
 {
-  printf '%s\n' "if [ \"\$1\" = --list ]; then printf '%s linux\n' quick slow; exit 0; fi"
-  echo "if [ \"\$1\" = slow ] && [ -f slow-area ]; then"
+  printf '%s\n' "if [ \"\$1\" = --list ]; then printf '%s linux\n' quick slow late; exit 0; fi"
+  echo "if [ \"\$1\" = slow ]; then"
+  echo 'if [ -f slow-area ]; then'
   slow area
+  echo 'fi'
+  echo 'exit 1'
+  echo 'fi'
+  echo "if [ \"\$1\" = late ]; then"
+  echo 'if [ ! -f slow-area ]; then'
+  slow late
+  echo 'fi'
+  echo 'exit 1'
   echo 'fi'
 } >"${proj}/ci/check.sh"
 commit areas
@@ -1845,9 +1878,11 @@ CHECK_LIMIT=1 sh "${hook}" check all </dev/null >"${tmp}/out" 2>"${tmp}/err" || 
 grep -q '^fail .*ci/setup\.sh' "${results}" || good=0
 grep -qx 'fail sh ci/check.sh slow' "${results}" || good=0
 grep -qx 'pass sh ci/check.sh quick' "${results}" || good=0
+grep -qx 'fail sh ci/check.sh late' "${results}" || good=0
+! grep -q 'also fails on main' "${tmp}/out" || good=0
 grep -qF 'ci/setup.sh' "${tmp}/err" || good=0
 grep -qF 'ci/check.sh slow' "${tmp}/err" || good=0
-ended setup area
+ended setup area late
 expect -n "check all: ends ci/setup.sh or an area over its limit and fails naming it" test "${good}" -eq 1
 
 # check all: a failing area runs once more on the merge base's files. side.txt is main there and build in the working tree.
@@ -1957,6 +1992,10 @@ unneeded "echo >>\"${u}/runs\"; grep -qx keep1 lib.txt && grep -qx keep2 lib.txt
 printf '\n\n\n' | cmp -s - "${u}/runs" || good=0
 unneeded false
 [ "${code}" -eq 0 ] && { [ -s "${tmp}/out" ] || [ -s "${tmp}/err" ]; } || good=0
+# With a line to try, a command failing on the unchanged files fails.
+echo extra >>"${proj}/lib.txt"
+unneeded false
+[ "${code}" -eq 1 ] && [ ! -s "${tmp}/out" ] || good=0
 git -C "${proj}" update-ref -d refs/remotes/origin/main
 unneeded true
 [ "${code}" -ne 0 ] || good=0
@@ -2223,6 +2262,21 @@ for doc in '//! crate\n/// doc2\nfn a() {}\n' '//! crate2\n/// doc2\nfn a() {}\n
 done
 expect -n "unneeded: runs the command again after a Rust doc comment changes" test "${good}" -eq 1
 
+# A changed binary file: extra is tried again, keep, recorded needed, is not.
+pr_base
+printf 'keep\nextra\n' >"${proj}/lib.txt"
+printf 'a\000\n' >"${proj}/bin.dat"
+commit bin
+cmd="echo >>\"${u}/runs\"; grep -qx keep lib.txt"
+unneeded "${cmd}"
+printf 'b\000\n' >"${proj}/bin.dat"
+: >"${u}/runs"
+unneeded "${cmd}"
+good=1
+printed 'lib.txt:2: extra\n'
+runs_are "${u}/runs" 2
+expect -n "unneeded: runs the command again after a binary file changes" test "${good}" -eq 1
+
 # Copy: the working tree's current files, uncommitted and untracked included, outside it; changing them changes nothing here.
 # It prints that path alone, even with the 72-hour clock run out, and leaves no temporary file holding u.txt.
 pr_base
@@ -2274,7 +2328,7 @@ with zipfile.ZipFile(sys.argv[1], "w") as z:
 END
 python3 -m venv "${u}/venv"
 pip="${u}/venv/bin/python -m pip install -q --disable-pip-version-check --no-index -f target/python"
-# wheel_base: pr_base with target/ ignored on main and the wheel in the working tree's target/python;
+# wheel_base: pr_base with target/ ignored on main, the wheel in the working tree's target/python and a demo tool in target/bin;
 # a commit, a modified file, a staged file and an untracked one.
 wheel_base() {
   pr_base
@@ -2288,8 +2342,10 @@ wheel_base() {
   echo s >"${proj}/staged.txt"
   git -C "${proj}" add staged.txt
   echo u >"${proj}/u.txt"
-  mkdir -p "${proj}/target/python"
+  mkdir -p "${proj}/target/python" "${proj}/target/bin"
   cp "${u}/demo-1.0-py3-none-any.whl" "${proj}/target/python/"
+  printf '#!/bin/sh\necho demo\n' >"${proj}/target/bin/demo"
+  chmod +x "${proj}/target/bin/demo"
   git -C "${proj}" ls-files >"${tmp}/want"
 }
 # repo: the working tree's git status, index, refs and HEAD.
@@ -2311,6 +2367,8 @@ if [ "${good}" -eq 1 ]; then
   cmp -s "${tmp}/want" "${tmp}/got" || good=0
   (cd "${c}" && sh -c "${pip} --target \"\$1\" demo" _ "${u}/s1") >/dev/null 2>&1 || good=0
   [ -f "${u}/s1/demo/__init__.py" ] || good=0
+  d=$(cd "${c}" && target/bin/demo 2>/dev/null) || d=
+  [ "${d}" = demo ] || good=0
   echo fault >>"${c}/lib.txt"
   git -C "${c}" status >/dev/null 2>&1 || true
 fi
@@ -2318,13 +2376,15 @@ repo >"${tmp}/after"
 cmp -s "${tmp}/before" "${tmp}/after" || good=0
 expect -n "copy: lists the files git ls-files lists, installs the wheels and leaves the repository unchanged" test "${good}" -eq 1
 
-# The test command records git ls-files and each install's status (u/pip) from inside unneeded's copy.
+# The test command records git ls-files, each install's status (u/pip) and the tool's output (u/demo) from inside unneeded's copy.
 wheel_base
 : >"${u}/pip"
-unneeded "git ls-files >\"${tmp}/got\"; ${pip} --target \"${u}/s\$\$\" demo >/dev/null 2>&1; echo \$? >>\"${u}/pip\""
+: >"${u}/demo"
+unneeded "git ls-files >\"${tmp}/got\"; ${pip} --target \"${u}/s\$\$\" demo >/dev/null 2>&1; echo \$? >>\"${u}/pip\"; target/bin/demo >>\"${u}/demo\""
 good=1
 cmp -s "${tmp}/want" "${tmp}/got" || good=0
 [ -s "${u}/pip" ] && ! grep -qvx 0 "${u}/pip" || good=0
+[ -s "${u}/demo" ] && ! grep -qvx demo "${u}/demo" || good=0
 expect -n "unneeded: its copy lists the files git ls-files lists and installs the wheels" test "${good}" -eq 1
 
 [ "${failed}" -eq 0 ] && echo PASS
