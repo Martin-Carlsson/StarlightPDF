@@ -516,6 +516,36 @@ grep -qx 5 "${dir}/refusals" || good=0
 expect -n "stop refused once a subagent command ends" test "${good}" -eq 1
 transcript=
 
+# The main session's background check: its shell runs hook.sh check while a live process holds the check lock.
+# checker STATUS COMMAND: such a shell entry.
+checker() {
+  printf '{"id":"bq7","type":"shell","status":"%s","description":"Run every check","command":"%s"}' "$1" "$2"
+}
+checking=$(checker running 'sh .claude/skills/build/hook.sh check all')
+sh -c : &
+dead=$!
+wait "${dead}"
+
+reset "${failing}"
+good=1
+ln -s "$$" "${dir}/lock"
+stop_with 0 S "${checking}"
+[ ! -e "${dir}/refusals" ] || good=0
+# Another running command, or a check no longer running, does not count.
+e=$(checker running 'sleep 100')
+stop_with 2 S "${e}"
+e=$(checker completed 'sh .claude/skills/build/hook.sh check all')
+stop_with 2 S "${e}"
+expect -n "stop: passes uncounted while a background shell runs hook.sh check and the lock is held" test "${good}" -eq 1
+
+reset "${failing}"
+good=1
+stop_with 2 S "${checking}"
+ln -s "${dead}" "${dir}/lock"
+stop_with 2 S "${checking}"
+grep -qx 2 "${dir}/refusals" || good=0
+expect -n "stop: refuses a background shell that ran hook.sh check once the lock is free" test "${good}" -eq 1
+
 # Check mode.
 reset 'status: working\ncheck: true\ncheck: false\ncheck: test -f marker\n'
 : >"${proj}/marker"
@@ -1074,6 +1104,46 @@ good=1
 printf '5\n' | cmp -s - "${tmp}/out" || good=0
 grep -qF https://example.test/runs/5 "${tmp}/err" || good=0
 expect -n "next prints the failing CI of main" test "${good}" -eq 1
+
+# Start and next, where they exit 0, run ci/setup.sh with no argument; its output and failure change neither stdout
+# nor exit code. setup_is CODE: a ci/setup.sh in proj that logs its arguments to setup.log, prints on stdout, names
+# area area-x on stderr and exits CODE.
+setup_is() {
+  mkdir -p "${proj}/ci"
+  printf '%s\n' "printf '%s\\n' \"\$# \$*\" >>'${tmp}/setup.log'" 'echo set up' 'echo area area-x failed >&2' \
+    "exit $1" >"${proj}/ci/setup.sh"
+  rm -f "${tmp}/setup.log"
+}
+# start_next CODE: start 40 then next, each with setup_is CODE; good=0 unless each exits 0, start prints nothing and
+# next only 5 on stdout, and each ran setup once with no argument. Stderr of both in err.
+start_next() {
+  for m in start next; do
+    reset
+    gh_says '5 false\n' 0 ''
+    if [ "${m}" = start ]; then gh_says 'false\n' 0 ''; fi
+    setup_is "$1"
+    code=0
+    if [ "${m}" = start ]; then
+      sh "${hook}" start 40 </dev/null >"${tmp}/out" 2>"${tmp}/err.${m}" || code=$?
+      [ ! -s "${tmp}/out" ] || good=0
+    else
+      sh "${hook}" next </dev/null >"${tmp}/out" 2>"${tmp}/err.${m}" || code=$?
+      printf '5\n' | cmp -s - "${tmp}/out" || good=0
+    fi
+    [ "${code}" -eq 0 ] || good=0
+    printf '0 \n' | cmp -s - "${tmp}/setup.log" || good=0
+  done
+  cat "${tmp}/err.start" "${tmp}/err.next" >"${tmp}/err"
+}
+good=1
+start_next 0
+expect -n "start, next: run ci/setup.sh for every area and still exit 0" test "${good}" -eq 1
+
+good=1
+start_next 3
+n=$(grep -c 'area area-x failed' "${tmp}/err") || true
+[ "${n}" -eq 2 ] || good=0
+expect -n "start, next: relay the area ci/setup.sh names when it fails and exit as without it" test "${good}" -eq 1
 
 # Merge: the build's pull request, on an origin of its own.
 url=https://example.test/1
