@@ -13,6 +13,7 @@ const SITE = resolve(import.meta.dirname, "..", "build");
 const CARGO = resolve(import.meta.dirname, "..", "..", "Cargo.toml");
 const LIMIT = 60_000;
 const REPORT_LIMIT = 30_000;
+const STDERR_LIMIT = 4096;
 const OK = 200;
 const NO_CONTENT = 204;
 const NOT_FOUND = 404;
@@ -222,18 +223,23 @@ async function browse(run: string, before?: (origin: string) => Promise<void>) {
   const site = await serve(run);
   const profile = await mkdtemp(join(tmpdir(), "starlightpdf-site-"));
   const browser = spawn(chrome(), [...SWITCHES, `--user-data-dir=${profile}`, `${site.origin}/harness.html`], {
-    stdio: "ignore",
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  const decoder = new TextDecoder();
+  let stderr = "";
+  browser.stderr?.on("data", (chunk) => {
+    stderr = `${stderr}${decoder.decode(chunk, { stream: true })}`.slice(-STDERR_LIMIT);
   });
   const exited = new Promise<never>((_, fail) => {
-    browser.once("exit", () => {
-      fail(new Error("Chrome exited before the page reported"));
+    browser.once("close", () => {
+      fail(new Error(`Chrome exited before the page reported; the end of its stderr:\n${stderr}`));
     });
     browser.once("error", fail);
   });
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<never>((_, fail) => {
     timer = setTimeout(() => {
-      fail(new Error(`no report in ${REPORT_LIMIT} ms`));
+      fail(new Error(`no report in ${REPORT_LIMIT} ms; the end of Chrome's stderr:\n${stderr}`));
     }, REPORT_LIMIT);
   });
   try {
