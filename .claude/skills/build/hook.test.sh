@@ -1337,16 +1337,37 @@ All checks pass fail https://example.test/runs/7' \
 done
 expect -n "merge condition ci" test "${good}" -eq 1
 
-# behind: main moves on origin after the checks; the merge command fetches it and fails up to date.
+# main_moves PATH: main on origin changes PATH to the working tree's copy, or creates it.
+main_moves() {
+  rm -rf "${tmp}/other"
+  git clone -q -b main "${tmp}/pr.git" "${tmp}/other"
+  mkdir -p "$(dirname "${tmp}/other/$1")"
+  if [ -e "${proj}/$1" ]; then cp "${proj}/$1" "${tmp}/other/$1"; else echo main >"${tmp}/other/$1"; fi
+  git -C "${tmp}/other" add -A
+  git -C "${tmp}/other" -c user.name=t -c user.email=t@t commit -qm more
+  git -C "${tmp}/other" push -q origin main
+}
+# behind: main also changes README.md after the checks; the merge command fetches it and fails up to date.
 behind() {
-  more=$(git -C "${tmp}/pr.git" -c user.name=t -c user.email=t@t commit-tree -m more -p main 'main^{tree}')
-  git -C "${tmp}/pr.git" update-ref refs/heads/main "${more}"
+  main_moves README.md
   stops "up to date"
 }
+shared='dé x/a b.md'
+pr_base
+mkdir "${proj}/dé x"
+echo x >"${proj}/${shared}"
+pr_ready
+good=1
+main_moves "${shared}"
+stops "up to date"
+grep -qF "${shared}" "${tmp}/out" || good=0
+expect -n "merge: up to date fails naming each file main also changed" test "${good}" -eq 1
+
 pr_docs
 good=1
-behind
-expect -n "merge condition up to date" test "${good}" -eq 1
+main_moves "${shared}"
+merges
+expect -n "merge: up to date holds when main changed none of the pull request's files" test "${good}" -eq 1
 
 # Head: the last check run passed on exactly the head commit's files.
 good=1
@@ -1482,6 +1503,7 @@ expect -n "stop asks to merge main when the branch is behind" test "${good}" -eq
 good=1
 pr_base
 for want in 2 2 2 0; do
+  git -C "${proj}" -c user.name=t -c user.email=t@t merge -q -m main origin/main
   echo "${want}" >>"${proj}/README.md"
   pr_ready
   behind

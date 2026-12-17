@@ -18,7 +18,8 @@
 #          Start and next print main's latest CI result on stderr unless it is success.
 # merge: label and squash-merge the PR if every condition holds; else name each failed one and exit 1.
 #        tests fails on a test line main has, changed or removed, whose file the body does not name; threads on an unresolved review thread;
-#        api and dependencies on a dependency, or an API line its labels disagree with; decisions only on no single Decisions line.
+#        api and dependencies on a dependency, or an API line its labels disagree with; decisions only on no single Decisions line;
+#        up to date on a file main also changed since the merge base.
 # copy: print the path of a new directory outside the working tree holding its files git does not ignore.
 # unneeded CMD: in a copy, print each code line the branch adds, outside tests, Markdown, JSON, Cargo.lock, supply-chain/ and LICENSES/
 #       and not moved unchanged, that sh -c CMD passes without; exit 1 if any, or if CMD fails on the unchanged files (run first, unlimited).
@@ -284,8 +285,11 @@ if [ "$1" = merge ]; then
   main=$(git rev-parse --short=7 origin/main) || true
   if git merge-base --is-ancestor origin/main HEAD; then
     ok 'up to date' "head ${short} contains main ${main}"
+  elif both=$(git -c core.quotePath=false diff --name-only --no-renames HEAD...origin/main |
+    P=${paths} awk 'BEGIN { n = split(ENVIRON["P"], a, "\n"); for (i = 1; i <= n; i++) p[a[i]] = 1 } $0 in p') && [ -z "${both}" ]; then
+    ok 'up to date' "main ${main} changed no file head ${short} changes"
   else
-    no 'up to date' "head ${short} lacks main ${main}"
+    no 'up to date' "head ${short} lacks main ${main}, which also changed: ${both:-git diff failed}"
     grep -qxF "${h}" "${behind}" 2>/dev/null || echo "${h}" >>"${behind}"
   fi
 
