@@ -20,6 +20,37 @@ const SEQUENCES: usize = 4;
 /// `First` and each member's number and offset after it.
 pub(crate) type Listed = (u64, Vec<(u32, u64)>);
 
+/// Decoded data read up to `First` before any byte past it, so that pairs ending there decode no
+/// more.
+struct Pairs<'data> {
+    /// The data.
+    data: Feeder<'data>,
+    /// `First`.
+    first: u64,
+}
+
+impl Input for Pairs<'_> {
+    fn fill(
+        &mut self,
+        offset: u64,
+        buffer: &mut [u8],
+        operation: &'static str,
+    ) -> Result<usize, PdfError> {
+        let room = usize::try_from(self.first.saturating_sub(offset)).unwrap_or(usize::MAX);
+        let cut = if room == 0 {
+            buffer.len()
+        } else {
+            room.min(buffer.len())
+        };
+        self.data
+            .fill(offset, buffer.get_mut(..cut).unwrap_or_default(), operation)
+    }
+
+    fn in_source(&self) -> bool {
+        false
+    }
+}
+
 /// An object stream's decoded data read on once, its last bytes kept, so that a member's reads
 /// get what reading it again from the start gets, a failure where that meets one included.
 struct Replay<'data> {
@@ -383,11 +414,15 @@ pub(crate) fn numbers(
     dictionary: At,
     limit: u64,
 ) -> Result<Vec<u32>, PdfError> {
-    let (_, count) = counts(objects, dictionary)?;
+    let (first, count) = counts(objects, dictionary)?;
     if count > limit {
         return Err(PdfError::new(ErrorCode::LimitExceeded, objects.operation()));
     }
-    let mut reader = Reader::new(Feeder::new(data), 0, objects.operation());
+    let pairs = Pairs {
+        data: Feeder::new(data),
+        first,
+    };
+    let mut reader = Reader::new(pairs, 0, objects.operation());
     let mut numbers = Vec::new();
     for _ in 0..count {
         let (Token::Integer(number), Token::Integer(_)) = (reader.token()?, reader.token()?) else {

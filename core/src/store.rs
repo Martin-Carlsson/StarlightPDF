@@ -686,7 +686,7 @@ impl<'store> Objects<'store> {
 
     /// Keeps a reader's strings and names within what an object may take, under bounds, else
     /// within the room left in the memory budget, so that one fails while it grows.
-    fn bound<I>(self, reader: &mut Reader<I>)
+    pub(crate) fn bound<I>(self, reader: &mut Reader<I>)
     where
         I: Input,
     {
@@ -1073,21 +1073,6 @@ impl<'store> Objects<'store> {
         ends.get(&(id.number, id.generation)).copied()
     }
 
-    /// Whether `endstream` follows `offset`, after white-space.
-    ///
-    /// # Errors
-    ///
-    /// [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] out of work, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
-    fn ends(self, offset: u64) -> Result<bool, PdfError> {
-        let mut reader = Reader::new(self.source(), offset, self.operation);
-        match reader.next_token() {
-            Ok(found) => Ok(found == Some(Token::Keyword(Keyword::EndStream))),
-            // Only damage means no `endstream`; the operation's end is not damage.
-            Err(error) if error.code() == ErrorCode::Malformed => Ok(false),
-            Err(error) => Err(error),
-        }
-    }
-
     /// How many ends [`Self::keep_end`] keeps, at most.
     #[cfg(feature = "rendering")]
     pub(crate) fn ends_most(self) -> usize {
@@ -1198,11 +1183,8 @@ impl<'store> Objects<'store> {
             Some(_) | None => None,
         };
         let size = self.source().size(self.operation)?;
-        if let Some(bytes) = length
-            && let Some(end) = start.checked_add(bytes).filter(|end| *end <= size)
-            && self.ends(end)?
-        {
-            return Ok((start, bytes));
+        if let Some(end) = self.length_end(self.source(), start, length, size)? {
+            return Ok((start, end.saturating_sub(start)));
         }
         self.deviation(
             "7.3.8.2",
@@ -1220,7 +1202,7 @@ impl<'store> Objects<'store> {
     /// # Errors
     ///
     /// [`ErrorCode::Malformed`] for no `endstream`, [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] out of work, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
-    fn find_endstream(self, start: u64, size: u64) -> Result<u64, PdfError> {
+    pub(crate) fn find_endstream(self, start: u64, size: u64) -> Result<u64, PdfError> {
         let last = *self
             .store
             .endstream
@@ -1840,6 +1822,37 @@ impl<'store> Objects<'store> {
         });
         match value {
             Ok(found) => Ok(found.integer().and_then(|bytes| u64::try_from(bytes).ok())),
+            Err(error) if error.code() == ErrorCode::Malformed => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The end of `length` bytes of stream data from `start` when within `size` and `endstream`
+    /// follows in `input`, after white-space (ISO 32000-2:2020, 7.3.8.2).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] out of work, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
+    pub(crate) fn length_end<I>(
+        self,
+        input: I,
+        start: u64,
+        length: Option<u64>,
+        size: u64,
+    ) -> Result<Option<u64>, PdfError>
+    where
+        I: Input,
+    {
+        let Some(end) = length
+            .and_then(|bytes| start.checked_add(bytes))
+            .filter(|end| *end <= size)
+        else {
+            return Ok(None);
+        };
+        let mut reader = Reader::new(input, end, self.operation);
+        match reader.next_token() {
+            Ok(found) => Ok((found == Some(Token::Keyword(Keyword::EndStream))).then_some(end)),
+            // Only damage means no `endstream`; the operation's end is not damage.
             Err(error) if error.code() == ErrorCode::Malformed => Ok(None),
             Err(error) => Err(error),
         }
@@ -2964,8 +2977,12 @@ impl<'store> Objects<'store> {
         }
         let mut found = repair::scan(objects, self.store.policy.object_limit())?;
         let entries = repair::newest(found.take_entries());
-        self.store
-            .set_rebuilt(objects.with_members(&entries, found.streams())?);
+        let left = Cell::new(self.decoded_limit());
+        self.store.set_rebuilt(objects.with_members(
+            &entries,
+            found.streams(),
+            (&left, &mut BTreeMap::new()),
+        )?);
         drop(held);
         Ok(())
     }
@@ -3432,8 +3449,8 @@ impl<'store> Objects<'store> {
     }
 
     /// `entries`, sorted by number, with the objects of those object streams `streams` that
-    /// `entries` places where they are added up to the object limit, read through `entries`
-    /// (ISO 32000-2:2020, 7.5.7).
+    /// `entries` places where they are added up to the object limit, read through `entries`,
+    /// decoding at most `left` in all, how far kept in `marks` by offset (ISO 32000-2:2020, 7.5.7).
     ///
     /// # Errors
     ///
@@ -3442,6 +3459,7 @@ impl<'store> Objects<'store> {
         self,
         entries: &[XrefEntry],
         streams: &[(u64, ObjectId)],
+        decoded: (&Cell<u64>, &mut BTreeMap<u64, u64>),
     ) -> Result<Vec<XrefEntry>, PdfError> {
         let left = self
             .store
@@ -3459,7 +3477,7 @@ impl<'store> Objects<'store> {
                     .is_some_and(|entry| entry.offset == offset)
             })
             .collect();
-        let members = repair::members(self.through(entries), &newest, left)?;
+        let members = repair::members(self.through(entries), (entries, &newest), left, decoded)?;
         Ok(repair::newest(
             entries
                 .iter()
@@ -4052,9 +4070,16 @@ impl Store {
             })
             .transpose()?
             .flatten();
-        let rebuilt = self.objects(OPEN).with_members(&entries, found.streams())?;
+        let (left, mut marks) = (Cell::new(self.decoded_limit), BTreeMap::new());
+        let rebuilt =
+            self.objects(OPEN)
+                .with_members(&entries, found.streams(), (&left, &mut marks))?;
         if self.trailer.is_none() {
-            self.catalog = repair::catalog(self.objects(OPEN).through(&rebuilt), &rebuilt)?;
+            self.catalog = repair::catalog(
+                self.objects(OPEN).through(&rebuilt),
+                &rebuilt,
+                (&left, &marks),
+            )?;
         }
         self.set_rebuilt(rebuilt);
         let (clause, message) = if at_startxref && found.xref() {

@@ -620,6 +620,18 @@ page_count_file	tests/corpus/repair/encrypted-no-trailer.pdf	Malformed
 # 7.5.5, 7.7.2: no trailer and no catalog
 page_count_bytes	tests/corpus/repair/no-trailer-no-catalog.pdf	Malformed
 page_count_file	tests/corpus/repair/no-trailer-no-catalog.pdf	Malformed
+# 7.3.8.1, 7.3.10, 7.5.4: no xref; stream 5, its Length right, direct or indirect (7.3.8.2), holds a PDF of a stream,
+#   then an empty page tree 2: the file's own tree of one page
+page_count_bytes	tests/corpus/repair/stream-holds-pdf.pdf	1
+page_count_file	tests/corpus/repair/stream-holds-pdf.pdf	1
+page_count_bytes	tests/corpus/repair/stream-holds-pdf-length-indirect.pdf	1
+page_count_file	tests/corpus/repair/stream-holds-pdf-length-indirect.pdf	1
+# 7.5.5: no trailer; stream 5 holds a PDF of trailer, xref, /XRef and /ObjStm, of its own catalog 7: catalog 1 is found by scanning
+page_count_bytes	tests/corpus/repair/stream-holds-pdf-no-trailer.pdf	1
+page_count_file	tests/corpus/repair/stream-holds-pdf-no-trailer.pdf	1
+# 7.3.8.1, 7.5.4: stream 6 has no endstream; page 3 after it is found, not the empty tree 2 a PDF in stream 5 holds
+page_count_bytes	tests/corpus/repair/stream-unended.pdf	1
+page_count_file	tests/corpus/repair/stream-unended.pdf	1
 # ISO 32000-2:2020, 7.5.7: ObjectStreams on a source whose objects are in an object stream reads back, opened strict;
 #   so does a file of a catalog Version 1.5 over a header 1.4 (7.5.2, 7.7.2)
 page_count_bytes	tests/corpus/page-count/object-stream-one.pdf	strict	saved	optimizations=ObjectStreams	2

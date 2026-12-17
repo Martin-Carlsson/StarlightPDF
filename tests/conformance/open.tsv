@@ -146,6 +146,11 @@ open_bytes	tests/corpus/repair/object-stream-replaced.pdf	object_limit=5	LimitEx
 open_file	tests/corpus/repair/object-stream-replaced.pdf	object_limit=5	LimitExceeded
 open_bytes	tests/corpus/repair/object-stream-replaced.pdf	object_limit=6	ok
 open_file	tests/corpus/repair/object-stream-replaced.pdf	object_limit=6	ok
+# 7.5.4, 7.5.7: no xref; 3 object streams of 1,009 decoded bytes each pass decoded_limit=2000 together, not 4000
+open_bytes	tests/corpus/repair/object-streams-past-decoded-limit.pdf	decoded_limit=2000	LimitExceeded
+open_file	tests/corpus/repair/object-streams-past-decoded-limit.pdf	decoded_limit=2000	LimitExceeded
+open_bytes	tests/corpus/repair/object-streams-past-decoded-limit.pdf	decoded_limit=4000	ok
+open_file	tests/corpus/repair/object-streams-past-decoded-limit.pdf	decoded_limit=4000	ok
 # 7.4.4.4, 7.5.7: an empty object stream under TIFF predictor 2 decodes to no bytes, within decoded_limit 2
 open_bytes	tests/corpus/streams/predictor-empty.pdf	decoded_limit=2	ok
 open_file	tests/corpus/streams/predictor-empty.pdf	decoded_limit=2	ok

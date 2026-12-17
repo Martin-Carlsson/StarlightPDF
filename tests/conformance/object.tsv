@@ -212,6 +212,37 @@ object_bytes	tests/corpus/repair/scan-false-matches.pdf	id=4 0	(real)
 object_file	tests/corpus/repair/scan-false-matches.pdf	id=4 0	(real)
 object_bytes	tests/corpus/repair/scan-false-matches.pdf	id=9 0	null
 object_file	tests/corpus/repair/scan-false-matches.pdf	id=9 0	null
+# 7.3.8.1, 7.3.10, 7.5.4: no xref; stream 5 holds a PDF: object 4 is the file's own, object 9, only in that PDF, is null;
+#   its Length direct or indirect (7.3.8.2), 4 and 9 after that PDF's own stream, or wrong or missing; in a file of no
+#   trailer (7.5.5), 9 in an object stream there
+object_bytes	tests/corpus/repair/stream-holds-pdf.pdf	id=4 0	(real)
+object_file	tests/corpus/repair/stream-holds-pdf.pdf	id=4 0	(real)
+object_bytes	tests/corpus/repair/stream-holds-pdf.pdf	id=9 0	null
+object_file	tests/corpus/repair/stream-holds-pdf.pdf	id=9 0	null
+object_bytes	tests/corpus/repair/stream-holds-pdf-length-indirect.pdf	id=4 0	(real)
+object_file	tests/corpus/repair/stream-holds-pdf-length-indirect.pdf	id=4 0	(real)
+object_bytes	tests/corpus/repair/stream-holds-pdf-length-indirect.pdf	id=9 0	null
+object_file	tests/corpus/repair/stream-holds-pdf-length-indirect.pdf	id=9 0	null
+object_bytes	tests/corpus/repair/stream-holds-pdf-length-wrong.pdf	id=4 0	(real)
+object_file	tests/corpus/repair/stream-holds-pdf-length-wrong.pdf	id=4 0	(real)
+object_bytes	tests/corpus/repair/stream-holds-pdf-length-missing.pdf	id=4 0	(real)
+object_file	tests/corpus/repair/stream-holds-pdf-length-missing.pdf	id=4 0	(real)
+object_bytes	tests/corpus/repair/stream-holds-pdf-no-trailer.pdf	id=4 0	(real)
+object_file	tests/corpus/repair/stream-holds-pdf-no-trailer.pdf	id=4 0	(real)
+object_bytes	tests/corpus/repair/stream-holds-pdf-no-trailer.pdf	id=9 0	null
+object_file	tests/corpus/repair/stream-holds-pdf-no-trailer.pdf	id=9 0	null
+# 7.5.6: of two definitions of object 4 before stream 5, which holds a third, the later
+object_bytes	tests/corpus/repair/object-redefined-around-stream.pdf	id=4 0	(second)
+object_file	tests/corpus/repair/object-redefined-around-stream.pdf	id=4 0	(second)
+# 7.3.8.1: stream 6 has no endstream; object 4 is the file's own, not that of a PDF in stream 5 before it
+object_bytes	tests/corpus/repair/stream-unended.pdf	id=4 0	(real)
+object_file	tests/corpus/repair/stream-unended.pdf	id=4 0	(real)
+# 7.5.4, 7.5.7: a wrong table entry rebuilds the table on reading object 4; its 3 object streams of 1,009 decoded bytes
+#   each pass decoded_limit=2000 together, not 4000
+object_bytes	tests/corpus/repair/object-streams-past-decoded-limit-after-open.pdf	decoded_limit=2000	id=4 0	LimitExceeded
+object_file	tests/corpus/repair/object-streams-past-decoded-limit-after-open.pdf	decoded_limit=2000	id=4 0	LimitExceeded
+object_bytes	tests/corpus/repair/object-streams-past-decoded-limit-after-open.pdf	decoded_limit=4000	id=4 0	(real)
+object_file	tests/corpus/repair/object-streams-past-decoded-limit-after-open.pdf	decoded_limit=4000	id=4 0	(real)
 # 7.6.3: an integer object of an encrypted file, which has no strings to decrypt
 object_bytes	tests/corpus/encryption/r2-rc4-40.pdf	password=user	id=7 0	42
 object_file	tests/corpus/encryption/r2-rc4-40.pdf	password=user	id=7 0	42

@@ -14,3 +14,10 @@ catalog_file	tests/corpus/page-count/root-not-dictionary.pdf	Malformed
 # 7.5.4: a rebuild takes no dictionary that names /XRef without that Type for a trailer (7.5.8.2)
 catalog_bytes	tests/corpus/repair/scan-false-matches.pdf	1 0
 catalog_file	tests/corpus/repair/scan-false-matches.pdf	1 0
+# 7.5.4, 7.5.5: no xref; catalog 1, not catalog 7 of a trailer, xref, /XRef or /ObjStm in a PDF stream 5 holds (7.3.8.1)
+catalog_bytes	tests/corpus/repair/stream-holds-pdf.pdf	1 0
+catalog_file	tests/corpus/repair/stream-holds-pdf.pdf	1 0
+catalog_bytes	tests/corpus/repair/stream-holds-pdf-length-indirect.pdf	1 0
+catalog_file	tests/corpus/repair/stream-holds-pdf-length-indirect.pdf	1 0
+catalog_bytes	tests/corpus/repair/stream-holds-pdf-no-trailer.pdf	1 0
+catalog_file	tests/corpus/repair/stream-holds-pdf-no-trailer.pdf	1 0

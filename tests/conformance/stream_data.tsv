@@ -8,6 +8,11 @@ stream_data_bytes	tests/corpus/repair/length-wrong.pdf	strict	id=4 0	Malformed o
 stream_data_file	tests/corpus/repair/length-wrong.pdf	strict	id=4 0	Malformed object=4 offset=233
 stream_data_bytes	tests/corpus/repair/length-missing.pdf	strict	id=4 0	Malformed
 stream_data_file	tests/corpus/repair/length-missing.pdf	strict	id=4 0	Malformed
+# 7.3.8.1, 7.3.8.2: Length wrong or missing; stream 5's data, a PDF, runs to the EOL before the first endstream
+stream_data_bytes	tests/corpus/repair/stream-holds-pdf-length-wrong.pdf	id=5 0	255044462d312e370a342030206f626a0a28656d626564646564290a656e646f626a0a322030206f626a0a3c3c202f54797065202f5061676573202f4b696473205b5d202f436f756e742030203e3e0a656e646f626a0a392030206f626a0a28696e6e6572290a656e646f626a0a
+stream_data_file	tests/corpus/repair/stream-holds-pdf-length-wrong.pdf	id=5 0	255044462d312e370a342030206f626a0a28656d626564646564290a656e646f626a0a322030206f626a0a3c3c202f54797065202f5061676573202f4b696473205b5d202f436f756e742030203e3e0a656e646f626a0a392030206f626a0a28696e6e6572290a656e646f626a0a
+stream_data_bytes	tests/corpus/repair/stream-holds-pdf-length-missing.pdf	id=5 0	255044462d312e370a342030206f626a0a28656d626564646564290a656e646f626a0a322030206f626a0a3c3c202f54797065202f5061676573202f4b696473205b5d202f436f756e742030203e3e0a656e646f626a0a392030206f626a0a28696e6e6572290a656e646f626a0a
+stream_data_file	tests/corpus/repair/stream-holds-pdf-length-missing.pdf	id=5 0	255044462d312e370a342030206f626a0a28656d626564646564290a656e646f626a0a322030206f626a0a3c3c202f54797065202f5061676573202f4b696473205b5d202f436f756e742030203e3e0a656e646f626a0a392030206f626a0a28696e6e6572290a656e646f626a0a
 # ISO 32000-2:2020, 7.3.8.2: the stored bytes with an indirect Length, unchanged by decode without a Filter; an empty stream
 stream_data_bytes	tests/corpus/streams/filters.pdf	id=3 0	4254202f4631203132205466202873746f7265642920546a204554
 stream_data_file	tests/corpus/streams/filters.pdf	id=3 0	4254202f4631203132205466202873746f7265642920546a204554
