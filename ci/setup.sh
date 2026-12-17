@@ -215,6 +215,8 @@ for arg; do
         *) ;;
       esac
       ;;
+    # The tools of the lints hook.sh check runs.
+    hook) sh ci/setup.sh mods ruff shell ;;
     mods) npx_cache prettier@3.10.3 ;;
     corpus | python) wheels ;;
     ruff)
