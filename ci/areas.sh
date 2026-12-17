@@ -32,7 +32,9 @@ select_fuzz() {
 while IFS= read -r path || [ -n "${path}" ]; do
   select_areas licenses
   case ${path} in
-    .github/workflows/* | .github/actionlint.yaml) select_areas workflows ;;
+    # ci-release checks every workflow's permissions and secrets.
+    .github/workflows/*) select_areas workflows ci-release ;;
+    .github/actionlint.yaml) select_areas workflows ;;
     .claude/skills/build/hook.sh | .claude/skills/build/hook.test.sh) select_areas hook ;;
     .claude/mods/* | .claude-plugin/*) select_areas mods ;;
     Cargo.toml | core/Cargo.toml | bindings/javascript/Cargo.toml)
@@ -81,7 +83,8 @@ while IFS= read -r path || [ -n "${path}" ]; do
       select_areas javascript javascript-join javascript-main-thread javascript-node javascript-worker
       ;;
     ci/workflows.sh) select_areas ci-workflows workflows ;;
-    ci/release.py | .github/workflows/release.yml) select_areas ci-release ;;
+    ci/release.py) select_areas ci-release ;;
+    ci/pypi.py) select_areas ci-pypi ;;
     ci/mypy.sh) select_areas corpus python ;;
     ci/shellcheck.sh) select_areas shell workflows ;;
     ci/fuzz.sh)

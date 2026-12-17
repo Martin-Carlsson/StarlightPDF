@@ -579,6 +579,26 @@ async function conformance(entry, [names, only]) {
   return { failures: await run(api, environment(api), suites, only ?? undefined), instances: instances.length };
 }
 
+/** Most bytes of Blobs Chrome keeps until it has sized its Blob storage, in its first seconds. */
+const UNSIZED = 500 * MIB;
+
+/** Tries, at most 100 times, until Chrome reads a Blob of more than {@link UNSIZED} bytes, so a larger one is not refused. */
+async function sized() {
+  const chunk = new Uint8Array(MIB);
+  for (let tries = 0; tries < 100; tries += 1) {
+    const probe = new Blob([...Array.from({ length: UNSIZED / MIB }, () => chunk), new Uint8Array(1)]);
+    try {
+      await probe.slice(UNSIZED).arrayBuffer();
+      return;
+    } catch {
+      await new Promise((done) => {
+        setTimeout(done, 100);
+      });
+    }
+  }
+  throw new Error(`Chrome refused a Blob of ${UNSIZED + 1} bytes 100 times`);
+}
+
 /**
  * `make`'s Blob, made again every 250 ms for up to 10 s while it cannot be read: Chrome sets its blob storage limits
  * only shortly after it starts, and a Blob too large for the limits before then cannot be read.
@@ -612,6 +632,7 @@ async function readable(make) {
 async function joining(entry) {
   const instances = record();
   const api = await load(entry);
+  await sized();
   const large = fit(fewLargeStreams, LARGE);
   const small = fit(manySmallObjects, 2 ** 26);
   const floor =
