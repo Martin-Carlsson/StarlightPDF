@@ -1,7 +1,15 @@
 import os
 from collections.abc import Callable
 from types import TracebackType
-from typing import Literal, Never, Self, TypeAlias, final
+from typing import (
+    Literal,
+    Never,
+    Protocol,
+    Self,
+    TypeAlias,
+    final,
+    type_check_only,
+)
 
 from typing_extensions import override
 
@@ -124,6 +132,13 @@ _Permission: TypeAlias = Literal[
     "Annotate", "Assemble", "Copy", "Edit", "FillForms", "Print", "PrintHighQuality"
 ]
 _RasterFormat: TypeAlias = Literal["Heif", "Jpeg", "Png", "Tiff"]
+
+@type_check_only
+class _Reader(Protocol):
+    def read(self, size: int, /) -> bytes: ...
+    def seek(self, offset: int, whence: int = ..., /) -> int: ...
+    def seekable(self) -> bool: ...
+
 _RenderUsage: TypeAlias = Literal["Display", "Print"]
 _SaveMode: TypeAlias = Literal["InPlace", "Incremental", "Rewrite"]
 _SplitBy: TypeAlias = Literal["Bookmarks", "Pages", "Ranges", "Size"]
@@ -166,6 +181,8 @@ class Source:
     def from_bytes(bytes: bytes) -> Source: ...  # noqa: A002 runtime keyword name
     @staticmethod
     def from_file(file: str | os.PathLike[str]) -> Source: ...
+    @staticmethod
+    def from_reader(reader: _Reader) -> Source: ...
 
 @final
 class Sink:
