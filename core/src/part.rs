@@ -102,7 +102,7 @@ impl Leaves {
                 _ => (None, Some(overlay.entry(objects, &trailer, b"Root")?)),
             }
         } else {
-            let found = objects.get(objects.trailer()?, b"Root")?;
+            let found = objects.root()?;
             let catalog = match found {
                 Some(Value::Reference(id)) => held(id)?,
                 _ => None,

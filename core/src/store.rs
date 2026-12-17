@@ -59,8 +59,14 @@ const ENDSTREAM: &[u8] = b"endstream";
 #[cfg(feature = "rendering")]
 const FOLLOWED: u64 = 96;
 
-/// Bytes searched for the header (ISO 32000-2:2020, 7.5.2).
-const HEADER_SEARCH: usize = 1024;
+/// Bytes in which the header must start (ISO 32000-2:2020, 7.5.2).
+const HEADER_SEARCH: usize = 0x10_0000;
+
+/// Bytes from its start a header is judged on, read past each step.
+const HEADER_SPAN: usize = 1024;
+
+/// Header starts judged per read.
+const HEADER_STEP: usize = 0x1_0000;
 
 /// Keys of the dictionary [`Store`] keeps, at most.
 const KEYS: usize = 12;
@@ -700,13 +706,13 @@ impl<'store> Objects<'store> {
         self.bounds
     }
 
-    /// The catalog's id, the trailer's `Root` (ISO 32000-2:2020, 7.5.5 and 7.7.2).
+    /// The catalog's id (ISO 32000-2:2020, 7.5.5 and 7.7.2).
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::Malformed`] for no trailer, a `Root` no reference to a dictionary or a damaged object, [`ErrorCode::Unsupported`] for an object or cross-reference stream in a filter it cannot decode, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
+    /// [`ErrorCode::Malformed`] for no trailer nor catalog found, a `Root` no reference to a dictionary or a damaged object, [`ErrorCode::Unsupported`] for an object or cross-reference stream in a filter it cannot decode, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn catalog(self) -> Result<ObjectId, PdfError> {
-        let root = self.get(self.trailer()?, b"Root")?;
+        let root = self.root()?;
         let id = root
             .as_ref()
             .and_then(Value::reference)
@@ -2514,7 +2520,10 @@ impl<'store> Objects<'store> {
     /// [`ErrorCode::Malformed`] for a damaged trailer, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn owned_trailer(self) -> Result<Object, PdfError> {
         let Some(at) = self.store.trailer else {
-            return Ok(Object::Dictionary(Vec::new()));
+            let root = self.store.catalog.map(Object::Reference);
+            return Ok(Object::Dictionary(
+                root.map(|id| (b"Root".to_vec(), id)).into_iter().collect(),
+            ));
         };
         let mut reader = self.reader(at)?;
         reader.set_keep(true);
@@ -3042,6 +3051,20 @@ impl<'store> Objects<'store> {
         }
     }
 
+    /// The trailer's `Root`, or without a trailer the catalog found by scanning
+    /// (ISO 32000-2:2020, 7.5.5).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for neither, or as [`Self::get`].
+    pub(crate) fn root(self) -> Result<Option<Value>, PdfError> {
+        match (self.store.trailer, self.store.catalog) {
+            (Some(trailer), _) => self.get(trailer, b"Root"),
+            (None, Some(id)) => Ok(Some(Value::Reference(id))),
+            (None, None) => Err(self.malformed()),
+        }
+    }
+
     /// Where the first `endstream` from `start` lies, if any.
     ///
     /// # Errors
@@ -3252,15 +3275,6 @@ impl<'store> Objects<'store> {
             scanned: Some(entries),
             store: self.store,
         }
-    }
-
-    /// The newest trailer dictionary; none is [`ErrorCode::Malformed`].
-    ///
-    /// # Errors
-    ///
-    /// [`ErrorCode::Malformed`] where there is none.
-    pub(crate) fn trailer(self) -> Result<At, PdfError> {
-        self.store.trailer.ok_or_else(|| self.malformed())
     }
 
     /// These objects, each object read not held to what one may take, as a split part rebuilds its
@@ -3741,6 +3755,8 @@ struct Sections {
 /// A document's shared state: its source, limits, where its objects are and its warnings.
 #[derive(Debug)]
 pub(crate) struct Store {
+    /// The catalog found by scanning a file with no trailer.
+    catalog: Option<ObjectId>,
     /// One more than the highest object number the cross-reference sections declare.
     declared: u64,
     /// Bytes one stream may decode to, as `policy` sets.
@@ -3819,6 +3835,7 @@ impl Store {
     ) -> Result<Self, PdfError> {
         let limits = Policy::new(policy);
         Ok(Self {
+            catalog: None,
             declared: 0,
             decoded_limit: limits.decoded_limit(),
             descent: Mutex::default(),
@@ -3866,19 +3883,35 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::Io`] if the source fails, [`ErrorCode::InvalidHeader`] for no header in the first [`HEADER_SEARCH`] bytes, [`ErrorCode::Malformed`] when strict for bytes before it or no end-of-line marker after it.
+    /// [`ErrorCode::Io`] if the source fails, [`ErrorCode::InvalidHeader`] for no header starting in the first [`HEADER_SEARCH`] bytes, [`ErrorCode::Malformed`] when strict for bytes before it or no end-of-line marker after it.
     fn header(&self) -> Result<Version, PdfError> {
-        let mut bytes = [0; HEADER_SEARCH];
-        let count = self.source.read(0, &mut bytes, OPEN)?;
-        let read = bytes.get(..count).unwrap_or_default();
-        if let Ok(version) = parse_header(read, OPEN) {
+        let mut first = [0; HEADER_SPAN];
+        let first_count = self.source.read(0, &mut first, OPEN)?;
+        if let Ok(version) = parse_header(first.get(..first_count).unwrap_or_default(), OPEN) {
             return Ok(version);
         }
-        let found = (0..count).find_map(|start| {
-            read.get(start..)
-                .and_then(loose_header)
-                .map(|(version, unended)| (start, version, unended))
-        });
+        let mut found = None;
+        let mut buffer = vec![0; HEADER_STEP + HEADER_SPAN];
+        for base in (0..HEADER_SEARCH).step_by(HEADER_STEP) {
+            let count =
+                self.source
+                    .read(u64::try_from(base).unwrap_or(u64::MAX), &mut buffer, OPEN)?;
+            let read = buffer.get(..count).unwrap_or_default();
+            found = read
+                .iter()
+                .take(HEADER_STEP)
+                .enumerate()
+                .filter(|&(_, byte)| *byte == b'%')
+                .find_map(|(start, _)| {
+                    read.get(start..)
+                        .map(|rest| rest.get(..HEADER_SPAN).unwrap_or(rest))
+                        .and_then(loose_header)
+                        .map(|(version, unended)| (base.saturating_add(start), version, unended))
+                });
+            if found.is_some() || count <= HEADER_STEP {
+                break;
+            }
+        }
         let (start, version, unended) =
             found.ok_or_else(|| PdfError::new(ErrorCode::InvalidHeader, OPEN))?;
         let objects = self.objects(OPEN);
@@ -3965,6 +3998,7 @@ impl Store {
     ) -> Result<Self, PdfError> {
         let limits = Policy::new(policy);
         let mut store = Self {
+            catalog: None,
             declared: 0,
             decoded_limit: limits.decoded_limit(),
             descent: Mutex::default(),
@@ -3999,9 +4033,9 @@ impl Store {
     }
 
     /// Indexes the objects found by scanning the file, the newest of each number, and the last
-    /// trailer, authenticating `password` when encrypted; records the deviation, of `startxref`
-    /// when `at_startxref` and the file has cross-reference data, else of the table
-    /// (ISO 32000-2:2020, 7.5.4 and 7.5.5).
+    /// trailer, else the last catalog unless encrypted, authenticating `password` when encrypted; records the
+    /// deviation, of `startxref` when `at_startxref` and the file has cross-reference data, else of
+    /// the table, and the catalog taken (ISO 32000-2:2020, 7.5.4 and 7.5.5).
     ///
     /// # Errors
     ///
@@ -4018,13 +4052,25 @@ impl Store {
             })
             .transpose()?
             .flatten();
-        self.set_rebuilt(self.objects(OPEN).with_members(&entries, found.streams())?);
+        let rebuilt = self.objects(OPEN).with_members(&entries, found.streams())?;
+        if self.trailer.is_none() {
+            self.catalog = repair::catalog(self.objects(OPEN).through(&rebuilt), &rebuilt)?;
+        }
+        self.set_rebuilt(rebuilt);
         let (clause, message) = if at_startxref && found.xref() {
             ("7.5.5", "startxref wrong or missing")
         } else {
             ("7.5.4", "cross-reference table damaged or missing")
         };
         self.objects(OPEN).deviation(clause, message, None, None)?;
+        if let Some(catalog) = self.catalog {
+            self.objects(OPEN).deviation(
+                "7.5.5",
+                "no trailer; catalog found by scanning",
+                Some(catalog.number),
+                None,
+            )?;
+        }
         self.count(0)
     }
 
