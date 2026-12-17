@@ -5,10 +5,10 @@ use crate::input::Reads;
 use crate::object_stream;
 use crate::objects::{ObjectId, XrefEntry, XrefKind};
 use crate::pull::Pull;
-use crate::store::{Lengths, Objects};
+use crate::store::{Lengths, Meter, Objects};
 use crate::stream::decoder;
 use crate::xref;
-use alloc::collections::VecDeque;
+use alloc::collections::{BTreeMap, VecDeque};
 use core::cell::Cell;
 use core::cmp::Reverse;
 use core::mem;
@@ -29,6 +29,9 @@ const CANDIDATE_WORK: u64 = 2;
 
 /// Bytes read at a time.
 const CHUNK: usize = 0x1_0000;
+
+/// Bytes after a stream's data `Length` gives read for `endstream`, while scanning.
+const PAST: u64 = 256;
 
 /// Trailer candidates kept, the last found.
 const TRAILERS: usize = 16;
@@ -214,8 +217,8 @@ impl Input for Upto<'_> {
 /// (ISO 32000-2:2020, 7.5.7, 7.6.1 and 7.7.2).
 ///
 /// A member counts at its stream's offset, then its index; an object is read up to where the next
-/// starts; object streams decode at most the decoded limit in all, none once an encryption
-/// dictionary is found.
+/// starts; object streams decode at most `left` in all, each from where `marks`, by offset, has
+/// it decoded to, none once an encryption dictionary is found.
 ///
 /// # Errors
 ///
@@ -223,6 +226,7 @@ impl Input for Upto<'_> {
 pub(crate) fn catalog(
     objects: Objects<'_>,
     entries: &[XrefEntry],
+    (left, marks): (&Cell<u64>, &BTreeMap<u64, u64>),
 ) -> Result<Option<ObjectId>, PdfError> {
     let (mut placed, mut members) = (Vec::new(), Vec::new());
     for entry in entries {
@@ -265,7 +269,6 @@ pub(crate) fn catalog(
         return Ok(None);
     }
     members.sort_unstable();
-    let left = Cell::new(objects.decoded_limit());
     for group in members.chunk_by(|one, two| one.0 == two.0) {
         let Some(&stream) = group
             .first()
@@ -278,7 +281,8 @@ pub(crate) fn catalog(
         else {
             continue;
         };
-        match stream_catalog(objects, stream, group, &left) {
+        let furthest = Cell::new(marks.get(&stream.offset).copied().unwrap_or(0));
+        match stream_catalog(objects, stream, group, (left, &furthest)) {
             Ok(Some((index, id))) if last.is_none_or(|(at, _)| at < (stream.offset, index)) => {
                 last = Some(((stream.offset, index), id));
             }
@@ -298,21 +302,23 @@ const fn id_of(entry: XrefEntry) -> ObjectId {
     }
 }
 
-/// Whether the dictionary `reader` reads next, no stream, has `Type` `Catalog`, and whether it is
-/// an encryption dictionary: a name `Filter`, and `U`, `Recipients` or `CF`
-/// (ISO 32000-2:2020, 7.6.1 and 7.7.2).
+/// Of the dictionary `reader` reads next, if one: whether `Type` is `Catalog`, whether it has a
+/// name `Filter`, and `U`, `Recipients` or `CF`, and its `Length`.
 ///
 /// # Errors
 ///
 /// [`ErrorCode::Malformed`] for damaged syntax; reading, as [`Reader::value`].
-fn kinds<I>(objects: Objects<'_>, reader: &mut Reader<I>) -> Result<(bool, bool), PdfError>
+fn keys<I>(
+    objects: Objects<'_>,
+    reader: &mut Reader<I>,
+) -> Result<Option<(bool, bool, Option<Value>)>, PdfError>
 where
     I: Input,
 {
     if reader.token()? != Token::DictionaryStart {
-        return Ok((false, false));
+        return Ok(None);
     }
-    let (mut catalog, mut filter, mut keys) = (false, false, false);
+    let (mut catalog, mut filter, mut keys, mut length) = (false, false, false, None);
     loop {
         let token = reader.token()?;
         if token == Token::DictionaryEnd {
@@ -326,28 +332,103 @@ where
             b"Type" => catalog = value.is_name(b"Catalog"),
             b"Filter" => filter = matches!(value, Value::Name(_)),
             b"U" | b"Recipients" | b"CF" => keys = true,
+            b"Length" => length = Some(value),
             _ => {}
         }
     }
-    let stream = reader.next_token()? == Some(Token::Keyword(Keyword::Stream));
-    Ok((catalog && !stream, filter && keys && !stream))
+    Ok(Some((catalog, filter && keys, length)))
 }
 
-/// The objects of object streams `streams`, each placed where its stream is, at most `limit`;
-/// a stream that cannot be read is left out.
+/// Whether the dictionary `reader` reads next, no stream, has `Type` `Catalog`, and whether it is
+/// an encryption dictionary: a name `Filter`, and `U`, `Recipients` or `CF`
+/// (ISO 32000-2:2020, 7.6.1 and 7.7.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for damaged syntax; reading, as [`Reader::value`].
+fn kinds<I>(objects: Objects<'_>, reader: &mut Reader<I>) -> Result<(bool, bool), PdfError>
+where
+    I: Input,
+{
+    let Some((catalog, encryption, _)) = keys(objects, reader)? else {
+        return Ok((false, false));
+    };
+    let stream = reader.next_token()? == Some(Token::Keyword(Keyword::Stream));
+    Ok((catalog && !stream, encryption && !stream))
+}
+
+/// The integer a stream's `Length` `value` is or refers to (ISO 32000-2:2020, 7.3.8.2).
+///
+/// A referred object is the newest of its number in `newest`, read in `entries`, the objects found
+/// in file order, once into `lengths`.
+///
+/// # Errors
+///
+/// [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] out of work; damage is
+/// `None`.
+fn length(
+    objects: Objects<'_>,
+    value: Option<&Value>,
+    (entries, newest): (&[(u64, XrefEntry)], &[XrefEntry]),
+    lengths: &mut BTreeMap<u32, Option<u64>>,
+) -> Result<Option<u64>, PdfError> {
+    let id = match value {
+        Some(&Value::Integer(bytes)) => return Ok(u64::try_from(bytes).ok()),
+        Some(&Value::Reference(id)) => id,
+        Some(_) | None => return Ok(None),
+    };
+    let Some(defined) = newest
+        .binary_search_by_key(&id.number, |entry| entry.number)
+        .ok()
+        .and_then(|at| newest.get(at))
+        .filter(|entry| entry.generation == id.generation)
+    else {
+        return Ok(None);
+    };
+    if let Some(&known) = lengths.get(&id.number) {
+        return Ok(known);
+    }
+    let at = entries.partition_point(|&(offset, _)| offset < defined.offset);
+    let read = upto(objects, entries, at).and_then(|reader| {
+        reader.map_or(Ok(Value::Null), |mut found| {
+            found.value(objects.depth_limit())
+        })
+    });
+    let bytes = match read {
+        Ok(found) => found.integer().and_then(|bytes| u64::try_from(bytes).ok()),
+        Err(error) if unreadable(objects, &error) => None,
+        Err(error) => return Err(error),
+    };
+    let _old = lengths.insert(id.number, bytes);
+    Ok(bytes)
+}
+
+/// The objects of object streams `streams` of `placed`, each placed where its stream is, at most
+/// `limit`; a stream that cannot be read is left out.
+///
+/// Each stream is read up to where the next of `placed` starts and decodes at most `left` in all,
+/// how far kept in `marks` by offset.
 ///
 /// # Errors
 ///
 /// [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or out of work; other failures leave the stream out.
 pub(crate) fn members(
     objects: Objects<'_>,
-    streams: &[(u64, ObjectId)],
+    (placed, streams): (&[XrefEntry], &[(u64, ObjectId)]),
     limit: u64,
+    (left, marks): (&Cell<u64>, &mut BTreeMap<u64, u64>),
 ) -> Result<Vec<(u64, XrefEntry)>, PdfError> {
+    let mut sorted: Vec<(u64, XrefEntry)> =
+        placed.iter().map(|entry| (entry.offset, *entry)).collect();
+    sorted.sort_unstable_by_key(|&(offset, _)| offset);
     let mut entries = Vec::new();
     for &(offset, id) in streams {
-        let left = limit.saturating_sub(u64::try_from(entries.len()).unwrap_or(u64::MAX));
-        match numbers(objects, offset, id, left) {
+        let room = limit.saturating_sub(u64::try_from(entries.len()).unwrap_or(u64::MAX));
+        let at = sorted.partition_point(|&(begin, _)| begin < offset);
+        let furthest = Cell::new(marks.get(&offset).copied().unwrap_or(0));
+        let read = numbers(objects, (&sorted, at), room, (left, &furthest));
+        let _old = marks.insert(offset, furthest.get());
+        match read {
             Ok(numbers) => {
                 for (number, index) in numbers.into_iter().zip(0_u32..) {
                     entries.push((
@@ -379,18 +460,25 @@ pub(crate) fn newest(mut entries: Vec<(u64, XrefEntry)>) -> Vec<XrefEntry> {
     entries.into_iter().map(|(_, entry)| entry).collect()
 }
 
-/// The object numbers in the object stream `id` at `offset`, at most `limit`.
+/// The object numbers, at most `limit`, in the object stream `entries`, the objects found in file
+/// order, holds at `at`, read up to where the next starts; the bytes decoded past `furthest` are
+/// taken from `left`.
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Malformed`] for a damaged object or data, one no object stream, a key the cipher does not take or, when strict, a crypt filter missing from `CF`, [`ErrorCode::Unsupported`] for an unknown filter, an object stream in an unknown filter or a crypt filter it cannot use, [`ErrorCode::LimitExceeded`] for more than `limit` objects, past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget.
+/// [`ErrorCode::Malformed`] for a damaged object or data, one no object stream, a key the cipher does not take or, when strict, a crypt filter missing from `CF`, [`ErrorCode::Unsupported`] for an unknown filter, an object stream in an unknown filter or a crypt filter it cannot use, [`ErrorCode::LimitExceeded`] for more than `limit` objects, past `left`, a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget.
 fn numbers(
     objects: Objects<'_>,
-    offset: u64,
-    id: ObjectId,
+    (entries, at): (&[(u64, XrefEntry)], usize),
     limit: u64,
+    (left, furthest): (&Cell<u64>, &Cell<u64>),
 ) -> Result<Vec<u32>, PdfError> {
-    let mut reader = objects.direct(offset, id)?;
+    let mut reader = upto(objects, entries, at)?.ok_or_else(|| objects.malformed())?;
+    objects.bound(&mut reader);
+    let id = entries
+        .get(at)
+        .map(|&(_, entry)| id_of(entry))
+        .ok_or_else(|| objects.malformed())?;
     let dictionary = reader
         .value(objects.depth_limit())?
         .dictionary()
@@ -403,7 +491,13 @@ fn numbers(
     }
     let (start, length) =
         objects.extent(&mut reader, dictionary, Lengths::Body, Some(id.number))?;
-    let data = decoder(objects, Some(id), start, length, dictionary, false)?;
+    let data = Box::new(Capped {
+        data: decoder(objects, Some(id), start, length, dictionary, false)?,
+        end: 0,
+        furthest,
+        left,
+        operation: objects.operation(),
+    });
     object_stream::numbers(objects, data, dictionary, limit)
 }
 
@@ -450,13 +544,90 @@ fn object_id(bytes: &[u8], end: usize, file_start: bool) -> Option<(usize, Objec
     ))
 }
 
-/// Scans the file for `number generation obj`, `trailer`, `xref`, `/ObjStm` and `/XRef`, keeping
-/// at most `limit` objects (ISO 32000-2:2020, 7.3.10, 7.5.4, 7.5.5, 7.5.7 and 7.5.8).
+/// Where the data of the stream `entries`, the objects found in file order, holds at `at` lies,
+/// as reading it gives it; none for no stream (ISO 32000-2:2020, 7.3.8).
+///
+/// `Length` is resolved through `newest` into `lengths`, as [`length`]; `endstream` after it is
+/// looked for in [`PAST`] bytes.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for damaged syntax or no `endstream`, [`ErrorCode::Io`] if the source
+/// fails, [`ErrorCode::LimitExceeded`] out of work.
+fn range(
+    objects: Objects<'_>,
+    (entries, at): (&[(u64, XrefEntry)], usize),
+    newest: &[XrefEntry],
+    lengths: &mut BTreeMap<u32, Option<u64>>,
+    size: u64,
+) -> Result<Option<(u64, u64)>, PdfError> {
+    let Some(mut reader) = upto(objects, entries, at)? else {
+        return Ok(None);
+    };
+    let Some((_, _, value)) = keys(objects, &mut reader)? else {
+        return Ok(None);
+    };
+    let (start, _) = reader.stream_start()?;
+    let bytes = length(objects, value.as_ref(), (entries, newest), lengths)?;
+    let reads = objects.source();
+    let end = start
+        .saturating_add(bytes.unwrap_or(0))
+        .saturating_add(PAST);
+    let data_end = match objects.length_end(Upto { end, reads }, start, bytes, size)? {
+        Some(found) => found,
+        None => objects.find_endstream(start, size)?,
+    };
+    Ok(Some((start, data_end)))
+}
+
+/// Where the data of each stream of `entries`, the objects found in file order, lies, as reading
+/// it gives it, in file order; an object inside data found is not read (ISO 32000-2:2020, 7.3.8).
+///
+/// # Errors
+///
+/// [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] out of work.
+fn ranges(objects: Objects<'_>, entries: &[(u64, XrefEntry)]) -> Result<Vec<(u64, u64)>, PdfError> {
+    let size = objects.source().size(objects.operation())?;
+    let newest = newest(entries.to_vec());
+    let mut lengths = BTreeMap::new();
+    let mut ranges: Vec<(u64, u64)> = Vec::new();
+    for (at, &(offset, _)) in entries.iter().enumerate() {
+        if ranges.last().is_some_and(|&(_, end)| offset < end) {
+            continue;
+        }
+        match range(objects, (entries, at), &newest, &mut lengths, size) {
+            Ok(Some(found)) => ranges.push(found),
+            Ok(None) => {}
+            Err(error) if unreadable(objects, &error) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(ranges)
+}
+
+/// Scans the file outside stream data for `number generation obj`, `trailer`, `xref`, `/ObjStm`
+/// and `/XRef`, keeping at most `limit` objects (ISO 32000-2:2020, 7.3.8, 7.3.10, 7.5.4, 7.5.5,
+/// 7.5.7 and 7.5.8).
 ///
 /// # Errors
 ///
 /// [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past `limit` objects or out of work.
 pub(crate) fn scan(objects: Objects<'_>, limit: u64) -> Result<Found, PdfError> {
+    let found = scan_outside(objects, limit, &[])?;
+    let ranges = ranges(objects, &found.entries)?;
+    scan_outside(objects, limit, &ranges)
+}
+
+/// As [`scan`], outside `ranges`, sorted and disjoint.
+///
+/// # Errors
+///
+/// [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past `limit` objects or out of work.
+fn scan_outside(
+    objects: Objects<'_>,
+    limit: u64,
+    mut ranges: &[(u64, u64)],
+) -> Result<Found, PdfError> {
     let source = objects.source();
     let size = source.size(objects.operation())?;
     let mut found = Found {
@@ -482,6 +653,7 @@ pub(crate) fn scan(objects: Objects<'_>, limit: u64) -> Result<Found, PdfError> 
         let file_start = base == 0;
         let mut at = from;
         let mut candidates = 0_u64;
+        let mut jump = None;
         loop {
             // Eight bytes at a time while none starts a word.
             while let Some(group) = bytes.get(at..judged).and_then(<[u8]>::first_chunk) {
@@ -503,6 +675,24 @@ pub(crate) fn scan(objects: Objects<'_>, limit: u64) -> Result<Found, PdfError> 
                 break;
             };
             at = at.saturating_add(skip);
+            // Inside a range, on from its end.
+            let offset = base.saturating_add(u64::try_from(at).unwrap_or(u64::MAX));
+            let passed = ranges.partition_point(|&(_, end)| end <= offset);
+            ranges = ranges.get(passed..).unwrap_or_default();
+            if let Some(&(start, end)) = ranges.first()
+                && start <= offset
+            {
+                match usize::try_from(end.saturating_sub(base)) {
+                    Ok(to) if to < judged => {
+                        at = to;
+                        continue;
+                    }
+                    Ok(_) | Err(_) => {
+                        jump = Some(end);
+                        break;
+                    }
+                }
+            }
             candidates = candidates.saturating_add(1);
             found.judge((bytes, at, base, file_start), limit, objects.operation())?;
             at = at.saturating_add(1);
@@ -517,7 +707,8 @@ pub(crate) fn scan(objects: Objects<'_>, limit: u64) -> Result<Found, PdfError> 
         if at_end {
             return Ok(found);
         }
-        next = base.saturating_add(u64::try_from(judged).unwrap_or_default());
+        next =
+            jump.unwrap_or_else(|| base.saturating_add(u64::try_from(judged).unwrap_or_default()));
         base = next.saturating_sub(u64::try_from(BEHIND).unwrap_or_default());
     }
 }
@@ -530,8 +721,8 @@ const fn skipped(error: &PdfError) -> bool {
 /// The last of `members` of object stream `stream` whose dictionary has `Type` `Catalog`: its
 /// index and id (ISO 32000-2:2020, 7.5.7).
 ///
-/// Each member is a stream number, index and object number, in index order; the bytes decoded are
-/// taken from `left`.
+/// Each member is a stream number, index and object number, in index order; the bytes decoded past
+/// `furthest` are taken from `left`.
 ///
 /// # Errors
 ///
@@ -541,7 +732,7 @@ fn stream_catalog(
     objects: Objects<'_>,
     stream: XrefEntry,
     members: &[(u32, u32, u32)],
-    left: &Cell<u64>,
+    (left, furthest): (&Cell<u64>, &Cell<u64>),
 ) -> Result<Option<(u32, ObjectId)>, PdfError> {
     let id = id_of(stream);
     let mut reader = objects.direct(stream.offset, id)?;
@@ -551,12 +742,11 @@ fn stream_catalog(
         .ok_or_else(|| objects.malformed())?;
     let (start, length) =
         objects.extent(&mut reader, dictionary, Lengths::Body, Some(id.number))?;
-    let furthest = Cell::new(0);
     let data = || -> Result<Box<dyn Pull + '_>, PdfError> {
         Ok(Box::new(Capped {
             data: decoder(objects, Some(id), start, length, dictionary, false)?,
             end: 0,
-            furthest: &furthest,
+            furthest,
             left,
             operation: objects.operation(),
         }))
@@ -638,4 +828,37 @@ pub(crate) fn trailer(
         }
     }
     Ok(fallback)
+}
+
+/// Whether finding stream data skips what failed with `error`: damaged or unsupported data, or a
+/// limit but the work.
+fn unreadable(objects: Objects<'_>, error: &PdfError) -> bool {
+    skipped(error)
+        || (error.code() == ErrorCode::LimitExceeded
+            && !objects.work().is_some_and(Meter::exhausted))
+}
+
+/// A reader of the object `entries`, the objects found in file order, holds at `at`, past its
+/// header, up to where the next starts; none for another header.
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged header, [`ErrorCode::Io`] if the source fails,
+/// [`ErrorCode::LimitExceeded`] out of work.
+fn upto<'data>(
+    objects: Objects<'data>,
+    entries: &[(u64, XrefEntry)],
+    at: usize,
+) -> Result<Option<Reader<Upto<'data>>>, PdfError> {
+    let Some(&(offset, entry)) = entries.get(at) else {
+        return Ok(None);
+    };
+    let end = entries
+        .get(at.saturating_add(1))
+        .map_or(u64::MAX, |&(next, _)| next);
+    let reads = objects.source();
+    let mut reader = Reader::new(Upto { end, reads }, offset, objects.operation());
+    let header = xref::object_header(&mut reader, objects)?;
+    let id = (i64::from(entry.number), i64::from(entry.generation));
+    Ok((header == Some(id)).then_some(reader))
 }
