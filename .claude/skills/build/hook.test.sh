@@ -544,6 +544,12 @@ stop_with 2 S "${checking}"
 ln -s "${dead}" "${dir}/lock"
 stop_with 2 S "${checking}"
 grep -qx 2 "${dir}/refusals" || good=0
+# A target that is no PID: kill -0 passes on 0 (own group) and -1 (every process).
+for p in 0 -1 x; do
+  rm -f "${dir}/lock"
+  ln -s -- "${p}" "${dir}/lock"
+  stop_with 2 S "${checking}"
+done
 expect -n "stop: refuses a background shell that ran hook.sh check once the lock is free" test "${good}" -eq 1
 
 # Check mode.
@@ -1737,22 +1743,27 @@ lint_base() {
   git -C "${proj}" push -q origin HEAD:main
   git -C "${proj}" fetch -q origin main
 }
-# lints NAME TOOL FILE TEXT commit|- DIAGNOSTIC...: in lint_base, FILE holds TEXT (printf), committed if asked; check fails
-# naming TOOL and FILE and printing each DIAGNOSTIC, the tool's own.
-lints() {
+# linted TOOL FILE TEXT commit|- DIAGNOSTIC...: good=1 if, in lint_base, FILE holds TEXT (printf), committed if asked, and
+# check fails naming TOOL and FILE and printing each DIAGNOSTIC, the tool's own.
+linted() {
   lint_base
-  mkdir -p "${proj}/$(dirname "$3")"
-  printf %b "$4" >"${proj}/$3"
-  if [ "$5" = commit ]; then commit lint; fi
+  mkdir -p "${proj}/$(dirname "$2")"
+  printf %b "$3" >"${proj}/$2"
+  if [ "$4" = commit ]; then commit lint; fi
   code=0
   sh "${hook}" check </dev/null >"${tmp}/out" 2>&1 || code=$?
   good=1
   [ "${code}" -ne 0 ] || good=0
-  grep -qiF -- "$2" "${tmp}/out" || good=0
-  grep -qF -- "$3" "${tmp}/out" || good=0
-  n=$1
-  shift 5
+  grep -qiF -- "$1" "${tmp}/out" || good=0
+  grep -qF -- "$2" "${tmp}/out" || good=0
+  shift 4
   for d; do grep -qF -- "${d}" "${tmp}/out" || good=0; done
+}
+# lints NAME ARG...: the case NAME passes if linted ARGs does.
+lints() {
+  n=$1
+  shift
+  linted "$@"
   expect -n "${n}" test "${good}" -eq 1
 }
 # Each error only its tool reports: F401 unused import; [1,2] formats as [1, 2]; an int given a str; SC2086 unquoted $1; Prettier adds spaces and a semicolon.
@@ -1762,8 +1773,17 @@ lints "check: names ruff and the changed file with a ruff error" ruff tools/unus
   F401 '--> tools/unused.py:3:8'
 lints "check: names ruff format and the changed file it would reformat" 'ruff format' tools/spacing.py '"""Doc."""\n\nX = [1,2]\n' - \
   unformatted: '--> tools/spacing.py:3:'
-lints "check: names mypy and the changed file with a type error" mypy ci/typed.py '"""Doc."""\n\nX: int = "a"\n' commit \
-  'ci/typed.py:3: error:'
+linted mypy ci/typed.py '"""Doc."""\n\nX: int = "a"\n' commit 'ci/typed.py:3: error:'
+# The other two groups, in one run without mypy itself (gone, so each fails at once).
+lint_base
+rm "${proj}/ci/mypy.sh"
+mkdir -p "${proj}/tests/corpus-generators" "${proj}/bindings/python/tests"
+echo '"""Doc."""' >"${proj}/tests/corpus-generators/g.py"
+echo '"""Doc."""' >"${proj}/bindings/python/tests/test_g.py"
+sh "${hook}" check </dev/null >/dev/null 2>&1 || true
+grep -qx 'fail sh ci/mypy.sh - tests/corpus-generators' "${results}" || good=0
+grep -q '^fail sh ci/mypy.sh - .* bindings/python/tests ' "${results}" || good=0
+expect -n "check: names mypy and the changed file with a type error" test "${good}" -eq 1
 lints "check: names shellcheck and the changed file with a shellcheck error" shellcheck tools/unquoted.sh "#!/bin/sh\necho \$1\n" - \
   'In tools/unquoted.sh line 2:' SC2086
 lints "check: names Prettier and the changed file it would reformat" prettier bindings/javascript/spacing.js 'const a = {b:1}\n' - \
@@ -1812,9 +1832,10 @@ ended() {
   done
 }
 slow cmd >"${lim}/cmd.sh"
+# The suite prints a before the limit, yet its check fails too.
 {
-  slow suite
   echo 'echo a'
+  slow suite
   echo 'echo b'
 } >"${lim}/suite.sh"
 reset "status: working\ncheck: true\ncheck: sh ${lim}/cmd.sh\ncheck: sh ${lim}/suite.sh | grep -qx a\ncheck: sh ${lim}/suite.sh | grep -qx b\n"
@@ -1911,18 +1932,31 @@ area_base() {
   rm -f "${tmp}/area.log"
 }
 logs="printf '%s %s\n' \"\$1\" \"\$(cat side.txt)\" >>'${tmp}/area.log'"
-# main_fails: area broken fails on any files.
+# main_fails: area broken fails on any files; on main's side.txt it lists git ls-files in base.ls and prints
+# target/bin/tool and web/node_modules/x to base.ignored.
 main_fails() {
   area_base 'grep -q . && echo broken' "if [ \"\$1\" = --list ]; then echo 'broken linux'; exit 0; fi
 ${logs}
+if [ \"\$(cat side.txt)\" = main ]; then
+  git ls-files >'${tmp}/base.ls'
+  cat target/bin/tool web/node_modules/x >'${tmp}/base.ignored'
+fi
 exit 1"
 }
 main_fails
+# Ignored files, one in a directory main lacks, and a file new in the build.
+printf 'target/\nnode_modules/\n' >>"${proj}/.gitignore"
+mkdir -p "${proj}/target/bin" "${proj}/web/node_modules"
+echo tool >"${proj}/target/bin/tool"
+echo x >"${proj}/web/node_modules/x"
+echo a >"${proj}/web/a.js"
 good=1
 code=0
 sh "${hook}" check all </dev/null >"${tmp}/out" 2>&1 || code=$?
 [ "${code}" -eq 0 ] || good=0
 printf 'broken build\nbroken main\n' | cmp -s - "${tmp}/area.log" || good=0
+git -C "${proj}" ls-tree -r --name-only origin/main | cmp -s - "${tmp}/base.ls" || good=0
+printf 'tool\nx\n' | cmp -s - "${tmp}/base.ignored" || good=0
 grep 'also fails on main' "${tmp}/out" | grep -w broken >/dev/null || good=0
 ! grep -h '^fail ' "${tmp}/out" "${results}" | grep -w broken >/dev/null || good=0
 expect -n "check all: reruns a failing area once on the merge base and prints also fails on main" test "${good}" -eq 1
@@ -1940,6 +1974,12 @@ LC_ALL=C sort "${tmp}/area.log" | cmp -s "${tmp}/want" - || good=0
 grep -qx 'fail sh ci/check.sh old' "${results}" || good=0
 grep -qx 'fail sh ci/check.sh new' "${results}" || good=0
 ! grep -q 'also fails on main' "${tmp}/out" || good=0
+# With no merge base, nothing reruns.
+main_fails
+git -C "${proj}" checkout -q --orphan alone
+commit alone
+sh "${hook}" check all </dev/null >"${tmp}/out" 2>&1 || true
+grep -qx 'fail sh ci/check.sh broken' "${results}" || good=0
 expect -n "check all: an area that passes on the merge base or is new there still fails" test "${good}" -eq 1
 
 # An area that also fails on main is CI's to judge on the pull request: the gate and stop move on to the review.

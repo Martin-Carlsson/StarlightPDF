@@ -601,7 +601,6 @@ if [ "$1" = check ]; then
   limited() {
     r=0
     perl -MPOSIX=sigprocmask,SIG_BLOCK,SIG_UNBLOCK,SIGTERM,SIGINT,SIGHUP -e 'my ($s, $e) = splice @ARGV, 0, 2;
-      my $p;
       my @g = qw(TERM INT HUP);
       my $m = POSIX::SigSet->new(SIGTERM, SIGINT, SIGHUP);
       $SIG{$_} = sub { kill KILL => -$p, $p if $p; $SIG{$_[0]} = "DEFAULT"; kill $_[0] => $$ } for @g;
