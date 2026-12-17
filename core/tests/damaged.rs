@@ -1,0 +1,411 @@
+//! Damaged files other readers open: a late header, a lost trailer (ISO 32000-2:2020, 7.5.2,
+//! 7.5.5).
+
+extern crate alloc;
+
+use alloc::sync::Arc;
+use core::error::Error;
+use std::fs;
+
+use starlightpdf::document::{Document, OpenOptions, PageOptions, SaveOptions};
+use starlightpdf::input::{BytesSourceOptions, Source};
+use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
+use starlightpdf::output::{MemorySinkOptions, Sink};
+use starlightpdf::rendering::RenderOptions;
+use starlightpdf::{ErrorCode, PdfError};
+
+/// The issue's bound: a header starting this many bytes in or later is not searched for.
+const BOUND: usize = 1024 * 1024;
+
+/// The generator's catalog of `cut-before-xref.pdf`, `cut-in-xref.pdf` and `lost-xref-stream.pdf`.
+const CATALOG: u32 = 4;
+
+/// The decoded limit `streams` opens under.
+const DECODED: usize = 1000;
+
+/// Where a header starts 10 bytes before a 64 KiB read ends.
+const EDGE: usize = 0x1_0000 - 10;
+
+/// Where the last header within the bound starts.
+const INSIDE: usize = BOUND - 1;
+
+/// Bytes before the header of `late-header.pdf`.
+const LEAD: usize = 4000;
+
+/// Each repaired file.
+const REPAIRED: [&str; 5] = [
+    "late-header.pdf",
+    "cut-before-xref.pdf",
+    "cut-in-xref.pdf",
+    "lost-xref-stream.pdf",
+    "two-catalogs.pdf",
+];
+
+/// A warning's clause, object number and offset.
+type Warning = (String, Option<u32>, Option<u64>);
+
+/// A file whose catalog is in an object stream and whose cross-reference stream and `startxref`
+/// are lost reads, renders and warns that it took catalog 4 (ISO 32000-2:2020, 7.5.5, 7.5.7).
+///
+/// # Panics
+///
+/// If a call fails or the pages or warnings differ.
+#[test]
+fn a_catalog_in_an_object_stream_is_found_without_the_xref_stream() {
+    let found = read_and_render("lost-xref-stream.pdf", 1).map_err(|error| error.to_string());
+    assert_eq!(found, Ok(()), "lost-xref-stream.pdf");
+}
+
+/// A header followed by 1,100 spaces reads the same starting early in a read as near its end
+/// (ISO 32000-2:2020, 7.5.2).
+///
+/// # Panics
+///
+/// If the outcomes differ.
+#[test]
+fn a_header_reads_the_same_wherever_a_read_ends() {
+    let codes = [2000, EDGE].map(|lead| {
+        open(late(lead, 1100), false)
+            .err()
+            .map(|error| error.code())
+    });
+    assert_eq!(codes[0], codes[1], "early, then near the edge");
+}
+
+/// Without a trailer, an encryption dictionary stops the catalog search before any object stream
+/// is decoded: two streams over the decoded limit in all open (ISO 32000-2:2020, 7.6.1).
+///
+/// # Panics
+///
+/// If the open fails.
+#[test]
+fn an_encrypted_file_without_a_trailer_decodes_no_object_stream() {
+    let code = streams(2, true).err().as_ref().map(PdfError::code);
+    assert_eq!(code, None);
+}
+
+/// The bytes of `name` under `tests/corpus/repair`.
+///
+/// # Errors
+///
+/// If the file cannot be read.
+fn corpus(name: &str) -> Result<Vec<u8>, Box<dyn Error>> {
+    Ok(fs::read(format!(
+        "{}/../tests/corpus/repair/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    ))?)
+}
+
+/// A file cut before its `xref` keyword and one cut inside its cross-reference table read, render
+/// and warn that they took catalog 4 (ISO 32000-2:2020, 7.5.5).
+///
+/// # Panics
+///
+/// If a call fails or the pages or warnings differ.
+#[test]
+fn files_cut_before_or_inside_the_xref_table_read_and_render() {
+    for name in ["cut-before-xref.pdf", "cut-in-xref.pdf"] {
+        let found = read_and_render(name, 2).map_err(|error| error.to_string());
+        assert_eq!(found, Ok(()), "{name}");
+    }
+}
+
+/// A header starting within the first 1,048,576 bytes opens with a warning at its offset; one
+/// starting at byte 1,048,576 fails `InvalidHeader`, strict or not (ISO 32000-2:2020, 7.5.2).
+///
+/// # Panics
+///
+/// If the pages, warnings or codes differ.
+#[test]
+fn header_within_a_mebibyte_opens_and_a_later_one_fails() {
+    let found = opened(INSIDE).map_err(|error| error.to_string());
+    let warning = (
+        String::from("ISO 32000-2:2020, 7.5.2"),
+        None,
+        u64::try_from(INSIDE).ok(),
+    );
+    assert!(
+        matches!(&found, Ok((1, warnings)) if warnings.contains(&warning)),
+        "within: {found:?}"
+    );
+    let beyond = [false, true].map(|strict| {
+        open(late(BOUND, 0), strict)
+            .err()
+            .as_ref()
+            .map(PdfError::code)
+    });
+    assert_eq!(
+        beyond,
+        [Some(ErrorCode::InvalidHeader); 2],
+        "beyond, lenient then strict"
+    );
+}
+
+/// A file of one page after `lead` bytes of `x` and a header followed by `blanks` spaces, its
+/// offsets counted from the first byte (ISO 32000-2:2020, 7.5.4).
+fn late(lead: usize, blanks: usize) -> Vec<u8> {
+    let mut out = vec![b'x'; lead];
+    out.extend_from_slice(b"%PDF-1.7");
+    out.resize(out.len().saturating_add(blanks), b' ');
+    out.push(b'\n');
+    let bodies = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
+    ];
+    let mut offsets = Vec::new();
+    for (number, body) in (1_u32..).zip(bodies) {
+        offsets.push(out.len());
+        out.extend(format!("{number} 0 obj\n{body}\nendobj\n").bytes());
+    }
+    let start = out.len();
+    out.extend_from_slice(b"xref\n0 4\n0000000000 65535 f \n");
+    for offset in offsets {
+        out.extend(format!("{offset:010} 00000 n \n").bytes());
+    }
+    out.extend(format!("trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n").bytes());
+    out
+}
+
+/// Opens `bytes` leniently under `limits`.
+///
+/// # Errors
+///
+/// If the open fails.
+fn limited(bytes: Vec<u8>, limits: &ResourcePolicyOptions) -> Result<Document, PdfError> {
+    let mut source = BytesSourceOptions::default();
+    source.bytes = Arc::new(bytes);
+    Document::open(
+        &Source::from_bytes(&source)?,
+        Some(&ResourcePolicy::new(limits)?),
+        &OpenOptions::default(),
+    )
+}
+
+/// Opens `bytes`, strict or not.
+///
+/// # Errors
+///
+/// If the open fails.
+fn open(bytes: Vec<u8>, strict: bool) -> Result<Document, PdfError> {
+    let mut source = BytesSourceOptions::default();
+    source.bytes = Arc::new(bytes);
+    let mut options = OpenOptions::default();
+    options.strict = strict;
+    Document::open(&Source::from_bytes(&source)?, None, &options)
+}
+
+/// Opening `late(lead)` leniently: its page count and warnings.
+///
+/// # Errors
+///
+/// The error of the first call that fails.
+fn opened(lead: usize) -> Result<(u32, Vec<Warning>), Box<dyn Error>> {
+    let document = open(late(lead, 0), false)?;
+    let count = document.page_count()?;
+    Ok((count, warnings(&document)?))
+}
+
+/// Checks that `name`, opened leniently, has `pages` pages, each found and rendered (failing
+/// `CapabilityMissing` without rendering built in), and a warning citing ISO 32000-2:2020, 7.5.5
+/// for catalog 4.
+///
+/// # Errors
+///
+/// The error of the first call that fails, a count other than `pages`, a page rendered otherwise or
+/// no such warning.
+fn read_and_render(name: &str, pages: u32) -> Result<(), Box<dyn Error>> {
+    let document = open(corpus(name)?, false)?;
+    let count = document.page_count()?;
+    if count != pages {
+        return Err(format!("{count} pages").into());
+    }
+    let expected = if cfg!(feature = "rendering") {
+        Ok(())
+    } else {
+        Err(ErrorCode::CapabilityMissing)
+    };
+    for index in 0..pages {
+        let mut options = PageOptions::default();
+        options.index = index;
+        let sink = Sink::in_memory(&MemorySinkOptions::default())?;
+        let rendered = document
+            .page(&options)?
+            .render(&sink, None, &RenderOptions::default())
+            .map_err(|error| error.code());
+        if rendered != expected {
+            return Err(format!("page {index}: {rendered:?}").into());
+        }
+    }
+    let found = warnings(&document)?;
+    if found.iter().any(|&(ref clause, number, _)| {
+        clause == "ISO 32000-2:2020, 7.5.5" && number == Some(CATALOG)
+    }) {
+        Ok(())
+    } else {
+        Err(format!("warnings {found:?}").into())
+    }
+}
+
+/// Each repaired file, opened leniently, saved and reopened strict, keeps its pages and has no
+/// warnings (ISO 32000-2:2020, 7.5).
+///
+/// # Panics
+///
+/// If a call fails, a page count differs or the saved file warns.
+#[test]
+fn repaired_files_saved_open_strict_without_warnings() {
+    for name in REPAIRED {
+        let found = resaved(name).map_err(|error| error.to_string());
+        assert!(
+            matches!(&found, Ok((before, after, warnings)) if before == after && warnings.is_empty()),
+            "{name}: {found:?}"
+        );
+    }
+}
+
+/// `name` opened leniently, then saved and reopened strict: the page count of each, and the
+/// warnings of the second.
+///
+/// # Errors
+///
+/// The error of the first call that fails.
+fn resaved(name: &str) -> Result<(u32, u32, Vec<Warning>), Box<dyn Error>> {
+    let document = open(corpus(name)?, false)?;
+    let before = document.page_count()?;
+    let sink = Sink::in_memory(&MemorySinkOptions::default())?;
+    drop(document.save(&sink, None, &SaveOptions::default())?);
+    let saved = open(sink.take_bytes()?, true)?;
+    let after = saved.page_count()?;
+    Ok((before, after, warnings(&saved)?))
+}
+
+/// A file of no trailer, an encryption dictionary if `encrypted`, and `count` object streams, each
+/// of one dictionary over half of [`DECODED`] bytes, opened leniently under that decoded limit.
+///
+/// # Errors
+///
+/// If the open fails.
+fn streams(count: u32, encrypted: bool) -> Result<Document, PdfError> {
+    let mut out = b"%PDF-1.7\n".to_vec();
+    for number in 1..=count {
+        let pairs = format!("{number} 0 ");
+        let data = format!("{pairs}<<{}>>", " ".repeat(DECODED >> 1_u32));
+        let stream = number.saturating_add(count);
+        let keys = format!(
+            "/Type /ObjStm /N 1 /First {} /Length {}",
+            pairs.len(),
+            data.len()
+        );
+        out.extend(
+            format!("{stream} 0 obj\n<< {keys} >>\nstream\n{data}\nendstream\nendobj\n").bytes(),
+        );
+    }
+    if encrypted {
+        out.extend_from_slice(b"99 0 obj\n<< /Filter /Standard /U <00> >>\nendobj\n");
+    }
+    let mut limits = ResourcePolicyOptions::default();
+    limits.decoded_limit = u64::try_from(DECODED).ok();
+    limited(out, &limits)
+}
+
+/// Strict opening fails `Malformed` for bytes before the header, 4,000 of them or nearly
+/// 1,048,576 (ISO 32000-2:2020, 7.5.2).
+///
+/// # Panics
+///
+/// If a code differs.
+#[test]
+fn strict_refuses_bytes_before_the_header() {
+    let codes =
+        [LEAD, INSIDE].map(|lead| open(late(lead, 0), true).err().as_ref().map(PdfError::code));
+    assert_eq!(
+        codes,
+        [Some(ErrorCode::Malformed); 2],
+        "4,000, then nearly 1 MiB"
+    );
+}
+
+/// Without a trailer, the catalog search decodes object streams up to the decoded limit in all:
+/// one stream of over half of it opens, two fail `LimitExceeded` (ISO 32000-2:2020, 7.5.7).
+///
+/// # Panics
+///
+/// If a code differs.
+#[test]
+fn the_catalog_search_decodes_at_most_the_decoded_limit_in_all() {
+    let codes = [1, 2].map(|count| streams(count, false).err().as_ref().map(PdfError::code));
+    assert_eq!(
+        codes,
+        [None, Some(ErrorCode::LimitExceeded)],
+        "one stream, then two"
+    );
+}
+
+/// Without a trailer, an object nested past the depth limit fails the open `LimitExceeded`.
+///
+/// # Panics
+///
+/// If the code differs.
+#[test]
+fn the_catalog_search_passes_on_a_limit_exceeded() {
+    let mut out = b"%PDF-1.7\n1 0 obj\n<< /A ".to_vec();
+    out.extend([b'['; 8]);
+    out.extend([b']'; 8]);
+    out.extend_from_slice(b" >>\nendobj\n");
+    let mut limits = ResourcePolicyOptions::default();
+    limits.depth_limit = Some(4);
+    let code = limited(out, &limits).err().as_ref().map(PdfError::code);
+    assert_eq!(code, Some(ErrorCode::LimitExceeded));
+}
+
+/// Without a trailer, the catalog search skips a damaged object, a damaged member before the
+/// catalog in its object stream and an object stream a later member replaces (ISO 32000-2:2020,
+/// 7.5.7).
+///
+/// # Panics
+///
+/// If the page count differs.
+#[test]
+fn the_catalog_search_skips_damaged_data() {
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let objects = [
+        "1 0 obj\n<< /Type /Pages /Kids [2 0 R] /Count 1 >>\nendobj\n",
+        "2 0 obj\n<< /Type /Page /Parent 1 0 R /MediaBox [0 0 612 792] >>\nendobj\n",
+        "3 0 obj\n<< /A ) >>\nendobj\n",
+    ];
+    out.extend(objects.concat().bytes());
+    for (stream, count, data) in [
+        (7_u32, 1_u32, "8 0 << >>"),
+        (
+            4,
+            3,
+            "5 0 7 11 6 17 << /B ) >> << >> << /Type /Catalog /Pages 1 0 R >>",
+        ),
+    ] {
+        let first = data.find('<').unwrap_or_default();
+        let keys = format!(
+            "/Type /ObjStm /N {count} /First {first} /Length {}",
+            data.len()
+        );
+        out.extend(
+            format!("{stream} 0 obj\n<< {keys} >>\nstream\n{data}\nendstream\nendobj\n").bytes(),
+        );
+    }
+    let pages = open(out, false).and_then(|document| document.page_count());
+    assert_eq!(pages.map_err(|error| error.code()), Ok(1));
+}
+
+/// Each warning `document` recorded: its clause, object number and offset.
+///
+/// # Errors
+///
+/// The error of the first call that fails.
+fn warnings(document: &Document) -> Result<Vec<Warning>, PdfError> {
+    let warnings = document.warnings()?;
+    let mut found = Vec::new();
+    while let Some(deviation) = warnings.next()? {
+        found.push((deviation.clause, deviation.object_number, deviation.offset));
+    }
+    Ok(found)
+}

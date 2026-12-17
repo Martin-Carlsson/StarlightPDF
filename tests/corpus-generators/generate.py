@@ -10,6 +10,7 @@ import sys
 import zlib
 
 import content
+import damaged
 import document
 import fallback
 import fn
@@ -38,6 +39,7 @@ def main() -> None:
         sys.exit(f"generate.py: needs classic zlib, not {zlib.ZLIB_RUNTIME_VERSION}")
     for family in (
         content.files(),
+        damaged.files(),
         document.files(),
         fallback.files(),
         fn.files(),
