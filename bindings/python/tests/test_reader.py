@@ -1,0 +1,222 @@
+"""Sources over file objects."""
+
+import concurrent.futures
+import io
+import itertools
+import pathlib
+import tempfile
+import threading
+import unittest
+from typing import IO, cast
+
+import starlightpdf
+
+CORPUS = pathlib.Path(__file__).resolve().parents[3] / "tests" / "corpus"
+PAGES = CORPUS / "images" / "pages.pdf"
+# The page of `PAGES` whose content stream draws an image.
+DRAWN = 6
+LARGE = 64 << 20
+THREADS = 4
+
+
+class FileObject:
+    """A binary file object over `data`; reads give at most `most` bytes."""
+
+    def __init__(
+        self, data: bytes, most: int | None = None, *, seeks: bool = True
+    ) -> None:
+        """Start with no read made and none to fail."""
+        self.file = io.BytesIO(data)
+        self.most = most
+        self.seeks = seeks
+        self.count = 0
+        self.reads = 0
+        self.at = 0
+        self.error: Exception = OSError()
+
+    def read(self, size: int = -1, /) -> bytes:
+        """Read up to `size` bytes, raising `error` at the `at`-th read."""
+        self.reads += 1
+        if self.reads == self.at:
+            raise self.error
+        if self.most is not None:
+            size = min(size, self.most)
+        data = self.file.read(size)
+        self.count += len(data)
+        return data
+
+    def seek(self, offset: int, whence: int = 0, /) -> int:
+        """Move to `offset` from `whence`; raise as `io.IOBase` does unless `seeks`."""
+        if not self.seeks:
+            raise io.UnsupportedOperation
+        return self.file.seek(offset, whence)
+
+    def seekable(self) -> bool:
+        """Return whether it seeks."""
+        return self.seeks
+
+
+def rendered(document: starlightpdf.Document, index: int) -> bytes:
+    """Return page `index` rendered."""
+    sink = starlightpdf.Sink.in_memory()
+    document.page(index=index).render(sink)
+    return sink.take_bytes()
+
+
+def pages_of(source: starlightpdf.Source) -> tuple[int, list[bytes]]:
+    """Return the page count and each page rendered of what `source` holds."""
+    document = starlightpdf.Document.open(source)
+    count = document.page_count
+    return count, [rendered(document, index) for index in range(count)]
+
+
+class Reader(unittest.TestCase):
+    """Sources over file objects."""
+
+    def test_reader_matches_bytes(self) -> None:
+        """A binary file object gives what its bytes give."""
+        data = PAGES.read_bytes()
+        expected = pages_of(starlightpdf.Source.from_bytes(bytes=data))
+        with PAGES.open("rb") as file, tempfile.SpooledTemporaryFile() as spooled:
+            spooled.write(data)
+            spooled.seek(0)
+            readers: dict[str, IO[bytes]] = {
+                "BytesIO": io.BytesIO(data),
+                "file": file,
+                "SpooledTemporaryFile": spooled,
+            }
+            for name, reader in readers.items():
+                with self.subTest(name):
+                    source = starlightpdf.Source.from_reader(reader)
+                    self.assertEqual(pages_of(source), expected)
+
+    def test_spooled_file_stays_in_memory(self) -> None:
+        """Making a source leaves a spooled file in memory."""
+        with tempfile.SpooledTemporaryFile() as spooled:
+            spooled.write(PAGES.read_bytes())
+            # Rolled over to disk, it takes the disk file's mode.
+            mode = spooled.mode
+            starlightpdf.Document.open(starlightpdf.Source.from_reader(spooled))
+            self.assertEqual(spooled.mode, mode)
+
+    def test_page_count_reads_part_of_large_file(self) -> None:
+        """Counting the pages of a 64 MiB file reads only part of it."""
+        # ISO 32000-2:2020, 7.5: header, body, cross-reference table, trailer.
+        objects = [
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>",
+            *[b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] >>"] * 3,
+            b"<< /Length %d >>\nstream\n%b\nendstream" % (LARGE, bytes(LARGE)),
+        ]
+        data = bytearray(b"%PDF-2.0\n")
+        offsets = []
+        for number, body in enumerate(objects, 1):
+            offsets.append(len(data))
+            data += b"%d 0 obj\n%b\nendobj\n" % (number, body)
+        start = len(data)
+        size = len(objects) + 1
+        # 7.5.4: each entry is 20 bytes.
+        data += b"xref\n0 %d\n0000000000 65535 f\r\n" % size
+        data += b"".join(b"%010d 00000 n\r\n" % offset for offset in offsets)
+        # 7.5.5: the trailer and the cross-reference table's offset.
+        data += b"trailer\n<< /Size %d /Root 1 0 R >>\n" % size
+        data += b"startxref\n%d\n%%%%EOF\n" % start
+        reader = FileObject(bytes(data))
+        document = starlightpdf.Document.open(starlightpdf.Source.from_reader(reader))
+        self.assertEqual(document.page_count, 3)
+        self.assertLess(reader.count, len(data))
+
+    def test_threads_render_same_pixels(self) -> None:
+        """Threads rendering one document from one file get one thread's pixels."""
+        data = PAGES.read_bytes()
+        _, expected = pages_of(starlightpdf.Source.from_bytes(bytes=data))
+        count = len(expected)
+        barrier = threading.Barrier(THREADS)
+
+        def pages(document: starlightpdf.Document, first: int) -> list[bytes]:
+            barrier.wait()
+            order = [(first + step) % count for step in range(count)]
+            done = {index: rendered(document, index) for index in order}
+            return [done[index] for index in range(count)]
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "pages.pdf"
+            path.write_bytes(data)
+            # Unbuffered, so each read releases the GIL.
+            with path.open("rb", buffering=0) as file:
+                document = starlightpdf.Document.open(
+                    starlightpdf.Source.from_reader(file)
+                )
+                with concurrent.futures.ThreadPoolExecutor(THREADS) as pool:
+                    futures = [
+                        pool.submit(pages, document, first) for first in range(THREADS)
+                    ]
+        for future in futures:
+            self.assertEqual(future.result(), expected)
+
+    def test_unseekable_reader_fails_not_seekable(self) -> None:
+        """Opening from a file object that cannot seek fails `NotSeekable`."""
+        # Not a pipe: on Windows, a pipe's `seekable()` is true.
+        reader = FileObject(PAGES.read_bytes(), seeks=False)
+        source = starlightpdf.Source.from_reader(reader)
+        with self.assertRaises(starlightpdf.PdfError) as caught:
+            starlightpdf.Document.open(source)
+        self.assertEqual(caught.exception.code, "NotSeekable")
+
+    def test_text_mode_file_raises_type_error(self) -> None:
+        """A text-mode file raises `TypeError` when the source is made."""
+        with PAGES.open(encoding="latin-1") as file, self.assertRaises(TypeError):
+            # Typed as the stub allows, so that the text file reaches the binding.
+            starlightpdf.Source.from_reader(cast("IO[bytes]", file))
+
+    def test_failed_read_fails_io_with_cause(self) -> None:
+        """A read that raises, or a closed file, fails `Io` caused by that error."""
+        with self.subTest("raises"):
+            raised = OSError("read")
+            reader = FileObject(PAGES.read_bytes())
+            source = starlightpdf.Source.from_reader(reader)
+            reader.error = raised
+            reader.at = reader.reads + 1
+            with self.assertRaises(starlightpdf.PdfError) as caught:
+                starlightpdf.Document.open(source)
+            self.assertEqual(caught.exception.code, "Io")
+            self.assertIs(caught.exception.__cause__, raised)
+        with self.subTest("closed"):
+            with PAGES.open("rb") as file:
+                document = starlightpdf.Document.open(
+                    starlightpdf.Source.from_reader(file)
+                )
+            with self.assertRaises(starlightpdf.PdfError) as caught:
+                rendered(document, DRAWN)
+            self.assertEqual(caught.exception.code, "Io")
+            self.assertIsInstance(caught.exception.__cause__, ValueError)
+
+    def test_short_reads_give_same_result(self) -> None:
+        """Reads that give fewer bytes than asked give the same result."""
+        data = PAGES.read_bytes()
+        expected = pages_of(starlightpdf.Source.from_bytes(bytes=data))
+        source = starlightpdf.Source.from_reader(FileObject(data, most=3))
+        self.assertEqual(pages_of(source), expected)
+
+    def test_recovered_failure_is_no_later_cause(self) -> None:
+        """A read failure an operation recovers from causes no later `Io` error."""
+        data = (CORPUS / "objects" / "object-stream.pdf").read_bytes()
+        for at in itertools.count(1):
+            reader = FileObject(data)
+            source = starlightpdf.Source.from_reader(reader)
+            reader.at = at
+            reader.reads = 0
+            try:
+                document = starlightpdf.Document.open(source)
+                document.save(starlightpdf.Sink.in_memory())
+            except starlightpdf.PdfError:
+                continue
+            self.assertGreaterEqual(reader.reads, at, "no failure was recovered from")
+            break
+        with tempfile.TemporaryDirectory() as directory:
+            missing = pathlib.Path(directory) / "missing.pdf"
+            with self.assertRaises(starlightpdf.PdfError) as caught:
+                starlightpdf.Document.open(starlightpdf.Source.from_file(missing))
+        self.assertEqual(caught.exception.code, "Io")
+        self.assertIsNone(caught.exception.__cause__)
+        self.assertFalse(caught.exception.__suppress_context__)
