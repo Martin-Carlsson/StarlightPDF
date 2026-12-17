@@ -186,7 +186,7 @@ impl<'store> Frame<'store> {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::Malformed`] for no trailer, a catalog or root not a dictionary, a root without `Kids` or a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::StaleHandle`] for a part of a document since changed.
+    /// [`ErrorCode::Malformed`] for no trailer nor catalog found, a catalog or root not a dictionary, a root without `Kids` or a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::StaleHandle`] for a part of a document since changed.
     fn root(objects: Objects<'store>, overlay: &Overlay) -> Result<Self, PdfError> {
         let id = if overlay.is_changed() {
             match overlay.catalog(objects)?.1.take(b"Pages") {
@@ -198,7 +198,7 @@ impl<'store> Frame<'store> {
             }
         } else {
             // Read in place: a catalog or root node can be too large to hold.
-            let catalog = objects.dictionary(objects.get(objects.trailer()?, b"Root")?)?;
+            let catalog = objects.dictionary(objects.root()?)?;
             match objects.get(catalog, b"Pages")? {
                 Some(Value::Reference(id)) => id,
                 Some(Value::Dictionary(node)) => {
@@ -336,7 +336,7 @@ impl<'store> Walk<'store> {
     ///
     /// # Errors
     ///
-    /// As [`Frame::root`]: [`ErrorCode::Malformed`] for no trailer, a catalog or root not a dictionary, a root without `Kids` or a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::StaleHandle`] for a part of a document since changed.
+    /// As [`Frame::root`]: [`ErrorCode::Malformed`] for no trailer nor catalog found, a catalog or root not a dictionary, a root without `Kids` or a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::StaleHandle`] for a part of a document since changed.
     fn root(objects: Objects<'store>, overlay: &Overlay) -> Result<Self, PdfError> {
         let changes = overlay.changes();
         Ok(Self {

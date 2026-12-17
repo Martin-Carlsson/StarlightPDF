@@ -1416,9 +1416,9 @@ fn span(high: f64, low: f64) -> f64 {
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Malformed`] for no trailer, a catalog or root not a dictionary or a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory.
+/// [`ErrorCode::Malformed`] for no trailer nor catalog found, a catalog or root not a dictionary or a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory.
 fn stored_root(objects: Objects<'_>) -> Result<(Option<ObjectId>, At), PdfError> {
-    let catalog = objects.dictionary(objects.get(objects.trailer()?, b"Root")?)?;
+    let catalog = objects.dictionary(objects.root()?)?;
     let root = objects.get(catalog, b"Pages")?;
     Ok((
         root.as_ref().and_then(Value::reference),
