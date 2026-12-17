@@ -133,6 +133,11 @@ hold() {
   take
 }
 
+# Run ci/setup.sh, if any, for every area; its stderr only, its failure ignored.
+setup() {
+  if [ -f ci/setup.sh ]; then sh ci/setup.sh >/dev/null || true; fi
+}
+
 if [ "$1" = start ]; then
   main_ci
   open=$(blockers "$2")
@@ -147,6 +152,7 @@ if [ "$1" = start ]; then
     exit 3
   fi
   rm -f "${behind}" "${dir}/unneeded" "${reviewed}"
+  setup
   exit 0
 fi
 
@@ -171,6 +177,9 @@ if [ "$1" = ready ] || [ "$1" = next ]; then
         gh issue edit "${n}" --add-label building >/dev/null
         rm -f "${behind}" "${dir}/unneeded" "${reviewed}"
         main_ci
+        rm -f "${lock}"
+        trap - EXIT
+        setup
       fi
       echo "${n}"
       exit 0
@@ -685,12 +694,13 @@ fi
 case ${input} in
   *'"background_tasks"'*)
     # Strings are paired first (control characters never occur raw in JSON), then
-    # keywords and ids are kept and the rest blanked, so no text can split an entry.
+    # keywords, ids and whether a command runs hook.sh check are kept and the rest blanked, so no text can split an entry.
     o=$(printf '\001')
     c=$(printf '\002')
     p=$(printf '%s\n' "${input}" | LC_ALL=C sed -E "s/\"(([^\"\\\\]|\\\\.)*)\"/${o}\\1${c}/g") || p=
     b=$(printf '%s\n' "${p}" | LC_ALL=C sed -E "
       s/${o}id${c}[[:space:]]*:[[:space:]]*${o}([A-Za-z0-9_-]+)${c}/@id@:%\\1%/g
+      s/${o}command${c}[[:space:]]*:[[:space:]]*${o}[^${c}]*hook\\.sh(\\\\\"|')? check[^${c}]*${c}/@command@:@check@/g
       s/${o}(background_tasks|type|subagent|shell|status|running|pending)${c}/@\\1@/g
       s/${o}[^${c}]*${c}/\"\"/g") || b=
     case ${b} in
@@ -701,6 +711,17 @@ case ${input} in
           awk '/@type@[[:space:]]*:[[:space:]]*@subagent@/ && /@status@[[:space:]]*:[[:space:]]*@(running|pending)@/ { f = 1 } END { exit !f }'; then
           exit 0
         fi
+        # The main session's background check, while a live process holds the check lock.
+        l=$(readlink "${lock}" 2>/dev/null) || l=
+        case ${l} in
+          '' | 0* | *[!0-9]*) ;;
+          *)
+            if kill -0 "${l}" 2>/dev/null && printf '%s\n' "${e}" |
+              awk '/@type@[[:space:]]*:[[:space:]]*@shell@/ && /@status@[[:space:]]*:[[:space:]]*@running@/ && /@command@:@check@/ { f = 1 } END { exit !f }'; then
+              exit 0
+            fi
+            ;;
+        esac
         # A running shell whose id a subagent's transcript holds.
         t=$(printf '%s\n' "${p}" | LC_ALL=C sed -nE "s/.*${o}transcript_path${c}[[:space:]]*:[[:space:]]*${o}([^${c}\\\\]+)${c}.*/\\1/p")
         ids=$(printf '%s\n' "${e}" | sed -n '/@type@[[:space:]]*:[[:space:]]*@shell@/p' |
