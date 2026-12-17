@@ -1932,13 +1932,13 @@ commit lib
 : >"${u}/runs"
 unneeded "echo >>\"${u}/runs\"; grep -qx keep1 lib.txt && grep -qx keep2 lib.txt" x
 good=1
-[ "${code}" -ne 0 ] || good=0
+[ "${code}" -eq 0 ] || good=0
 unneeded "echo >>\"${u}/runs\"; grep -qx keep1 lib.txt && grep -qx keep2 lib.txt"
 [ "${code}" -eq 0 ] || good=0
 [ ! -s "${tmp}/out" ] || good=0
 printf '\n\n\n' | cmp -s - "${u}/runs" || good=0
 unneeded false
-[ "${code}" -ne 0 ] && [ -s "${tmp}/err" ] || good=0
+[ "${code}" -eq 0 ] && { [ -s "${tmp}/out" ] || [ -s "${tmp}/err" ]; } || good=0
 git -C "${proj}" update-ref -d refs/remotes/origin/main
 unneeded true
 [ "${code}" -ne 0 ] || good=0
@@ -2133,6 +2133,78 @@ printed 'lib.txt:2: b\nlib.txt:3: C\nlib.txt:4: a\n'
 printf 'a,b,C,a\na,C,a\na,b,a\na,b,C\n' | cmp -s - "${u}/seen" || good=0
 expect -n "unneeded: a rerun tries only lines changed since" test "${good}" -eq 1
 
+# A Markdown-only diff: no line to try, so the failing command never runs.
+pr_base
+echo more >>"${proj}/README.md"
+commit docs
+: >"${u}/runs"
+unneeded "echo >>\"${u}/runs\"; false"
+good=1
+[ "${code}" -eq 0 ] && { [ -s "${tmp}/out" ] || [ -s "${tmp}/err" ]; } || good=0
+runs_are "${u}/runs" 0
+expect -n "unneeded: with no line to try says so, exits 0 and never runs the command" test "${good}" -eq 1
+
+# Paths after the command: b.txt is outside a.txt and sub.
+pr_base
+mkdir "${proj}/sub"
+echo a >"${proj}/a.txt"
+echo b >"${proj}/b.txt"
+echo c >"${proj}/sub/c.txt"
+commit paths
+unneeded true a.txt sub
+good=1
+[ "${code}" -eq 1 ] || good=0
+printed 'a.txt:1: a\nsub/c.txt:1: c\n'
+expect -n "unneeded: tries no line outside the paths given" test "${good}" -eq 1
+
+pr_base
+mkdir -p "${proj}/pkg" "${proj}/core/data/sub"
+echo 'def f() -> int: ...' >"${proj}/pkg/x.pyi"
+echo 'v = 1' >"${proj}/pkg/x.py"
+echo 'w 1' >"${proj}/core/data/w.txt"
+echo 'w 2' >"${proj}/core/data/sub/w.txt"
+commit stubs
+unneeded true
+good=1
+printed 'pkg/x.py:1: v = 1\n'
+expect -n "unneeded: tries no line in a .pyi file or under core/data/" test "${good}" -eq 1
+
+# keep is needed, extra and fn a() are not; then only Markdown and comment lines change.
+pr_base
+printf 'keep\nextra\n# c1\n' >"${proj}/lib.txt"
+printf 'fn a() {}\n// note\n' >"${proj}/x.rs"
+commit lib
+cmd="echo >>\"${u}/runs\"; grep -qx keep lib.txt"
+unneeded "${cmd}"
+first=${code}
+good=1
+printed 'lib.txt:2: extra\nx.rs:1: fn a() {}\n'
+echo more >>"${proj}/README.md"
+printf 'keep\nextra\n# c2\n  # c3\n' >"${proj}/lib.txt"
+printf 'fn a() {}\n// other\n/* c */\n' >"${proj}/x.rs"
+: >"${u}/runs"
+unneeded "${cmd}"
+[ "${code}" -eq "${first}" ] || good=0
+printed 'lib.txt:2: extra\nx.rs:1: fn a() {}\n'
+runs_are "${u}/runs" 0
+expect -n "unneeded: after only Markdown and comment changes judges no line again and reprints the unneeded ones" test "${good}" -eq 1
+
+# An unchanged rerun runs nothing; a changed /// or //! line runs the command again.
+pr_base
+printf '//! crate\n/// doc\nfn a() {}\n' >"${proj}/x.rs"
+commit doc
+unneeded "echo >>\"${u}/runs\""
+good=1
+for doc in '//! crate\n/// doc2\nfn a() {}\n' '//! crate2\n/// doc2\nfn a() {}\n'; do
+  : >"${u}/runs"
+  unneeded "echo >>\"${u}/runs\""
+  runs_are "${u}/runs" 0
+  printf %b "${doc}" >"${proj}/x.rs"
+  unneeded "echo >>\"${u}/runs\""
+  [ -s "${u}/runs" ] || good=0
+done
+expect -n "unneeded: runs the command again after a Rust doc comment changes" test "${good}" -eq 1
+
 # Copy: the working tree's current files, uncommitted and untracked included, outside it; changing them changes nothing here.
 # It prints that path alone, even with the 72-hour clock run out, and leaves no temporary file holding u.txt.
 pr_base
@@ -2166,6 +2238,76 @@ printf 'b\n' >"${proj}/lib.txt"
 touch -t 202001010000 "${proj}/lib.txt" "${proj}/.git/index"
 c=$(sh "${hook}" copy </dev/null 2>/dev/null) || c=
 expect -n "copy: holds a rewrite only git's racy check sees" cmp -s "${proj}/lib.txt" "${c}/lib.txt"
+
+# A pure-Python wheel and a venv to install it with, offline.
+python3 - "${u}/demo-1.0-py3-none-any.whl" <<'END'
+import sys
+import zipfile
+
+files = {
+    "demo/__init__.py": "",
+    "demo-1.0.dist-info/METADATA": "Metadata-Version: 2.1\nName: demo\nVersion: 1.0\n",
+    "demo-1.0.dist-info/WHEEL": "Wheel-Version: 1.0\nGenerator: t\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+}
+with zipfile.ZipFile(sys.argv[1], "w") as z:
+    for name, text in files.items():
+        z.writestr(name, text)
+    z.writestr("demo-1.0.dist-info/RECORD", "".join(f"{n},,\n" for n in [*files, "demo-1.0.dist-info/RECORD"]))
+END
+python3 -m venv "${u}/venv"
+pip="${u}/venv/bin/python -m pip install -q --disable-pip-version-check --no-index -f target/python"
+# wheel_base: pr_base with target/ ignored on main and the wheel in the working tree's target/python;
+# a commit, a modified file, a staged file and an untracked one.
+wheel_base() {
+  pr_base
+  echo target/ >>"${proj}/.gitignore"
+  printf 'a\n' >"${proj}/lib.txt"
+  echo m >"${proj}/mod.txt"
+  commit lib
+  git -C "${proj}" push -q origin HEAD:main
+  git -C "${proj}" fetch -q origin main
+  echo b >>"${proj}/mod.txt"
+  echo s >"${proj}/staged.txt"
+  git -C "${proj}" add staged.txt
+  echo u >"${proj}/u.txt"
+  mkdir -p "${proj}/target/python"
+  cp "${u}/demo-1.0-py3-none-any.whl" "${proj}/target/python/"
+  git -C "${proj}" ls-files >"${tmp}/want"
+}
+# repo: the working tree's git status, index, refs and HEAD.
+repo() {
+  git -C "${proj}" status --porcelain
+  git -C "${proj}" ls-files -s
+  git -C "${proj}" for-each-ref
+  git -C "${proj}" symbolic-ref HEAD
+  git -C "${proj}" rev-parse HEAD
+}
+
+wheel_base
+repo >"${tmp}/before"
+c=$(sh "${hook}" copy </dev/null 2>/dev/null) || c=
+good=1
+case ${c} in '' | "${proj}" | "${proj}"/*) good=0 ;; *) ;; esac
+if [ "${good}" -eq 1 ]; then
+  git -C "${c}" ls-files >"${tmp}/got" 2>/dev/null || good=0
+  cmp -s "${tmp}/want" "${tmp}/got" || good=0
+  (cd "${c}" && sh -c "${pip} --target \"\$1\" demo" _ "${u}/s1") >/dev/null 2>&1 || good=0
+  [ -f "${u}/s1/demo/__init__.py" ] || good=0
+  echo fault >>"${c}/lib.txt"
+  git -C "${c}" status >/dev/null 2>&1 || true
+fi
+repo >"${tmp}/after"
+cmp -s "${tmp}/before" "${tmp}/after" || good=0
+expect -n "copy: lists the files git ls-files lists, installs the wheels and leaves the repository unchanged" test "${good}" -eq 1
+
+# The test command records git ls-files and each install's status (u/pip) from inside unneeded's copy.
+wheel_base
+: >"${u}/pip"
+unneeded "git ls-files >\"${tmp}/got\"; ${pip} --target \"${u}/s\$\$\" demo >/dev/null 2>&1; echo \$? >>\"${u}/pip\""
+good=1
+cmp -s "${tmp}/want" "${tmp}/got" || good=0
+[ -s "${u}/pip" ] && ! grep -qvx 0 "${u}/pip" || good=0
+expect -n "unneeded: its copy lists the files git ls-files lists and installs the wheels" test "${good}" -eq 1
 
 [ "${failed}" -eq 0 ] && echo PASS
 exit "${failed}"
