@@ -374,7 +374,7 @@ fn knockout(run: &mut Run<'_, '_>, text: &mut Block, touched: Area) -> Result<()
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for a glyph or pattern this implementation cannot draw, [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or, under strict, a deviation, [`ErrorCode::Io`](crate::ErrorCode::Io) when the file cannot be read, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
+/// [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for a pattern this implementation cannot draw, or a glyph it cannot place or, under strict, draw, [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or, under strict, a deviation, [`ErrorCode::Io`](crate::ErrorCode::Io) when the file cannot be read, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
 fn mark(
     run: &mut Run<'_, '_>,
     text: &mut Block,
@@ -387,9 +387,14 @@ fn mark(
     if flat(&space.then(&text.matrix).then(&run.state.matrix)) {
         return Ok(());
     }
-    if text.lost || !shown.has_glyphs() || !code.measured || shown.lacks(code) {
+    let held = shown.has_glyphs() && !shown.lacks(code);
+    if text.lost || !code.measured || !held {
         return if !shown.is_embedded() && shown.is_blank(code) {
             Ok(())
+        } else if code.measured && !held && !job.objects.strict() {
+            // Drawn as nothing; the advance still places what follows.
+            let (clause, message) = shown.unheld();
+            job.warn(clause, message)
         } else {
             Err(job.unsupported())
         };

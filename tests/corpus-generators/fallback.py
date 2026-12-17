@@ -105,6 +105,32 @@ def cid_font(gids: str) -> list[str | bytes]:
     ]
 
 
+def not_embedded(
+    encoding: str, cid: str, system: str, widths: str, codes: str
+) -> list[str | bytes]:
+    """Return objects 3 on: `codes` in a Type 0 font not embedded, then a73 (D.6)."""
+    return [
+        page("100 100", "/F 5 0 R /Z 8 0 R"),
+        stream(
+            "<< ",
+            f"0 0 1 rg BT /F 20 Tf 10 50 Td <{codes}> Tj /Z 20 Tf (n) Tj ET".encode(),
+        ),
+        (
+            f"<< /Type /Font /Subtype /Type0 /BaseFont /SLTest /Encoding /{encoding} "
+            "/DescendantFonts [6 0 R] >>"
+        ),
+        (
+            f"<< /Type /Font /Subtype /{cid} /BaseFont /SLTest /CIDSystemInfo {system} "
+            f"/FontDescriptor 7 0 R /DW 1000 /W [{widths}] >>"
+        ),
+        (
+            "<< /Type /FontDescriptor /FontName /SLTest /Flags 4 /FontBBox [0 0 1000 "
+            "1000] /ItalicAngle 0 /Ascent 800 /Descent 0 /CapHeight 800 /StemV 80 >>"
+        ),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /ZapfDingbats >>",
+    ]
+
+
 FILES: dict[str, list[str | bytes]] = {
     # A symbolic font whose only cmap is (3,1), mapping 0xF041, not 0x41, to the square.
     "render/text-truetype-symbol-unicode.pdf": [
@@ -224,6 +250,43 @@ FILES: dict[str, list[str | bytes]] = {
         ),
         stream("<< ", b"\0\0" * 792),
     ],
+    # Greek, Cyrillic and Central European names the Latin faces lack, then I.
+    "render/fallback-missing-scripts.pdf": [
+        page("100 100", "/F 5 0 R"),
+        stream("<< ", b"0 0 1 rg BT /F 40 Tf 10 30 Td (ABCI) Tj ET"),
+        (
+            "<< /Type /Font /Subtype /Type1 /BaseFont /SLScripts /FirstChar 65 "
+            "/LastChar 73 /Widths [250 400 800 0 0 0 0 0 278] /Encoding << "
+            "/Differences [65 /alpha /afii10017 /Ccaron] >> /FontDescriptor 6 0 R >>"
+        ),
+        (
+            "<< /Type /FontDescriptor /FontName /SLScripts /Flags 32 /FontBBox [-200 "
+            "-250 1100 1000] /ItalicAngle 0 /Ascent 750 /Descent -250 /CapHeight 700 "
+            "/StemV 80 >>"
+        ),
+    ],
+    # Invisible text of no Widths, then Helvetica's I.
+    "render/fallback-unknown-advance.pdf": [
+        page("100 100", "/F 5 0 R /H 7 0 R"),
+        stream("<< ", b"BT /F 40 Tf 3 Tr 10 30 Td (A) Tj /H 40 Tf 0 Tr (I) Tj ET"),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /SLText /FontDescriptor 6 0 R >>",
+        (
+            "<< /Type /FontDescriptor /FontName /SLText /Flags 32 /FontBBox [0 0 1000 "
+            "1000] /ItalicAngle 0 /Ascent 800 /Descent 0 /CapHeight 800 /StemV 80 >>"
+        ),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ],
+    "render/composite-not-embedded-widths.pdf": not_embedded(
+        "Identity-H",
+        "CIDFontType2",
+        "<< /Registry (Adobe) /Ordering (Identity) /Supplement 0 >>",
+        "65 [500]",
+        "00410042",
+    ),
+    # 90ms-RKSJ-H maps <41> to CID 264 and <8260> to 790.
+    "render/composite-not-embedded-cmap.pdf": not_embedded(
+        "90ms-RKSJ-H", "CIDFontType0", JAPAN1, "790 [500]", "418260"
+    ),
 }
 
 

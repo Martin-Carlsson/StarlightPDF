@@ -12,7 +12,7 @@ use crate::render::interpret::Run;
 use crate::render::job::Job;
 use crate::render::text::bundled::Face;
 use crate::render::text::font::cache::Embedded;
-use crate::render::text::font::{Tables, looked_up};
+use crate::render::text::font::{StandIn, Tables, looked_up};
 use crate::store::SLOT;
 
 /// Other names Acrobat takes for standard fonts, and theirs (PDF Reference 1.7, Appendix H).
@@ -395,10 +395,12 @@ pub(super) fn simple(
     }
     tables.measured |= standard.is_some();
     if !tables.embedded {
-        tables.faced = metrics.is_some();
+        if metrics.is_some() {
+            tables.stand_in = StandIn::Faced;
+        }
         let program = substituted(
             run,
-            (name, descriptor.value()),
+            (name, descriptor.value(), truetype),
             tables,
             &encoding,
             standard.as_ref(),
@@ -449,18 +451,18 @@ pub(super) fn simple(
     Ok(Some(held))
 }
 
-/// Takes the glyphs of a simple font not embedded, `name` of `descriptor`, or the standard font
-/// `standard`, from a fallback face where its advances are known; for a standard font, the face's
-/// `FontBBox` too.
+/// Takes the glyphs of a simple font not embedded, `name` of `descriptor`, TrueType or not, or the
+/// standard font `standard`, from a fallback face where its advances are known.
 ///
-/// Its codes are named by its encoding, else the built-in one (9.6.5.2, 9.8.2). Gives the face.
+/// Its codes are named by its encoding, else the built-in one (9.6.5.2, 9.8.2). Gives the face; a
+/// standard font takes its `FontBBox` too.
 ///
 /// # Errors
 ///
 /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a damaged object or, under strict, a deviation, [`ErrorCode::Unsupported`](crate::ErrorCode::Unsupported) for an unknown filter of an object stream, [`ErrorCode::Io`](crate::ErrorCode::Io) when the file cannot be read, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) when memory runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
 fn substituted(
     run: &mut Run<'_, '_>,
-    (name, descriptor): (&[u8], &Object),
+    (name, descriptor, truetype): (&[u8], &Object, bool),
     tables: &mut Tables,
     encoding: &Encoding,
     standard: Option<&Standard>,
@@ -474,10 +476,14 @@ fn substituted(
     } else {
         flags(job, descriptor)?
     };
+    // Symbolic, and not Nonsymbolic as well: no built-in encoding is known.
+    let symbolic = flags & 0x24 == 4;
+    if symbolic && truetype {
+        tables.stand_in = StandIn::Symbolic;
+    }
     let built_in = |code: u8| match standard {
         Some(found) => found.built_in.glyph_name(code),
-        // Symbolic, and not Nonsymbolic as well: none is known.
-        None if flags & 0x24 == 4 => None,
+        None if symbolic => None,
         None => Base::Standard.glyph_name(code),
     };
     let named = |code: u8| {

@@ -753,9 +753,18 @@ render_bytes	tests/corpus/render/standard-missing-glyph-mode-3.pdf	Unsupported
 # ISO 32000-2:2020, 9.3.6, 9.6.2.2: in a font not standard, a code Widths gives no number, of a glyph the face lacks,
 #   paints nothing in mode 3, so it does not fail.
 render_bytes	tests/corpus/render/fallback-missing-glyph-mode-3.pdf	100x100 90,10=ff0000 20,80=ffffff
-# ISO 32000-2:2020, 9.6.5.4, 9.8.2: a symbolic font not embedded, without Encoding, names no glyph, so it fails where it
-#   would paint.
-render_bytes	tests/corpus/render/bundled-symbolic.pdf	Unsupported
+# ISO 32000-2:2020, 9.8: a glyph no bundled face holds, placed by Widths, draws nothing, with a warning, and the next
+#   is placed by Widths; strict fails. alpha, afii10017 and Ccaron of Widths 250, 400 and 800, which no Latin face
+#   holds, then I: FoxitSans's stem, 91 to 188, starts at 10 + 1450 * .04 = 68 and holds 73,55, but not 76,55, where
+#   Widths of 500 each put it, nor 15,55, where no advance does.
+render_bytes	tests/corpus/render/fallback-missing-scripts.pdf	100x100 15,55=ffffff 28,55=ffffff 50,55=ffffff 73,55=0000ff 76,55=ffffff
+render_bytes	tests/corpus/render/fallback-missing-scripts.pdf	read=warnings	ISO 32000-2:2020, 9.8
+render_bytes	tests/corpus/render/fallback-missing-scripts.pdf	strict	Unsupported
+# ISO 32000-2:2020, 9.6.5.4, 9.8.2: a symbolic font not embedded, without Encoding, names no glyph, so it draws nothing,
+#   with a warning; strict fails. Its cell, Widths 500 by FontBBox 0 to 1000 at 40 pt from 10,30, holds 15,40 and 25,60.
+render_bytes	tests/corpus/render/bundled-symbolic.pdf	100x100 15,40=ffffff 25,60=ffffff
+render_bytes	tests/corpus/render/bundled-symbolic.pdf	read=warnings	ISO 32000-2:2020, 9.6.5.4
+render_bytes	tests/corpus/render/bundled-symbolic.pdf	strict	Unsupported
 # ISO 32000-2:2020, 9.7.5.2, 9.7.5.3: an embedded Type 0 font whose CMap is predefined, but not Identity-H or Identity-V,
 #   maps codes by a table no standard prints: named, or under an embedded CMap's UseCMap or usecmap, it fails where it
 #   would paint or clip.
@@ -763,11 +772,26 @@ render_bytes	tests/corpus/render/predefined-cmap.pdf	Unsupported
 render_bytes	tests/corpus/render/predefined-usecmap.pdf	Unsupported
 render_bytes	tests/corpus/render/bundled-notdef.pdf	Unsupported
 render_bytes	tests/corpus/render/predefined-cmap-clip.pdf	Unsupported
-# ISO 32000-2:2020, 9.7.4, 9.9: a composite font not embedded fails where it would paint or clip.
-render_bytes	tests/corpus/render/text-not-embedded-composite.pdf	Unsupported
-render_bytes	tests/corpus/render/composite-not-embedded-clip.pdf	Unsupported
-# ISO 32000-2:2020, 9.6.2.1: so does an embedded simple font without Widths, whose glyphs' places are not known.
+# ISO 32000-2:2020, 9.7.4: a composite font not embedded draws nothing, with a warning, and later text is placed by W
+#   and DW; strict fails. A cell of DW 1000 by FontBBox 0 to 1000 at 12 pt from 10,50 holds 16,44; as a clip (9.3.6) it
+#   adds nothing, so the fill after it paints nothing. Codes of W 500 and DW 1000 at 20 pt from 10,50, by Identity-H,
+#   move a73 (Annex D.6) 30 to x 40, where it holds 47,43; DW alone puts it at 57,43, W alone at 37,43, no advance at
+#   15,43.
+render_bytes	tests/corpus/render/text-not-embedded-composite.pdf	100x100 16,44=ffffff
+render_bytes	tests/corpus/render/text-not-embedded-composite.pdf	read=warnings	ISO 32000-2:2020, 9.7.4
+render_bytes	tests/corpus/render/text-not-embedded-composite.pdf	strict	Unsupported
+render_bytes	tests/corpus/render/composite-not-embedded-clip.pdf	100x100 16,44=ffffff 90,10=ffffff
+render_bytes	tests/corpus/render/composite-not-embedded-clip.pdf	read=warnings	ISO 32000-2:2020, 9.7.4
+render_bytes	tests/corpus/render/composite-not-embedded-clip.pdf	strict	Unsupported
+render_bytes	tests/corpus/render/composite-not-embedded-widths.pdf	100x100 15,43=ffffff 37,43=ffffff 47,43=0000ff 57,43=ffffff
+render_bytes	tests/corpus/render/composite-not-embedded-widths.pdf	read=warnings	ISO 32000-2:2020, 9.7.4
+render_bytes	tests/corpus/render/composite-not-embedded-widths.pdf	strict	Unsupported
+# ISO 32000-2:2020, 9.7.5.2: one of 90ms-RKSJ-H fails, as no table says where its codes go.
+render_bytes	tests/corpus/render/composite-not-embedded-cmap.pdf	Unsupported
+# ISO 32000-2:2020, 9.6.2.1: an embedded simple font without Widths, whose glyphs' places are not known, fails.
 render_bytes	tests/corpus/redact/text-widths-absent.pdf	Unsupported
+# ISO 32000-2:2020, 9.6.2.1: so does Helvetica's I after invisible text in a font not embedded without Widths.
+render_bytes	tests/corpus/render/fallback-unknown-advance.pdf	Unsupported
 # ISO 32000-2:2020, 9.3.6 and 8.11.3: invisible or hidden text paints nothing, so its font is not needed.
 render_bytes	tests/corpus/render/text-mode-3-not-embedded.pdf	100x100 90,10=ff0000 20,20=ffffff 20,80=ffffff
 # ISO 32000-2:2020, 9.3.6 and Annex D: space and nonbreakingspace paint nothing, so their font need not be embedded.

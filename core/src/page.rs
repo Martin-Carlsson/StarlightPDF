@@ -560,7 +560,7 @@ impl Page {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`], [`ErrorCode::CapabilityMissing`] without rendering built in, [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`] also past the work limit, a size, or under strict a cap, [`ErrorCode::Malformed`] also for a warning under strict, [`ErrorCode::NotImplemented`] for CMYK, TIFF, HEIF and hidden layers, [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`] for text in a composite font that is not embedded or has a predefined `CMap` other than Identity, in a simple one that is not embedded without `Widths` or a standard font's name, or of a glyph its fallback font lacks, and for image codings that are not read.
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::Cancelled`], [`ErrorCode::CapabilityMissing`] without rendering built in, [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`] also past the work limit, a size, or under strict a cap, [`ErrorCode::Malformed`] also for a warning under strict, [`ErrorCode::NotImplemented`] for CMYK, TIFF, HEIF and hidden layers, [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`] for text in a simple font that is not embedded without `Widths` or a standard font's name, or of a glyph a standard font's fallback lacks without `Widths`, in a composite one of a predefined `CMap` other than Identity, under strict also in a composite one that is not embedded or of a glyph its fallback font lacks, and for image codings that are not read.
     pub fn render(
         &self,
         sink: &Sink,

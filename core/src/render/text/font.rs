@@ -196,7 +196,7 @@ impl Font {
     /// Whether it is a standard font not embedded and without `Widths` whose face lacks the glyph
     /// of `code`.
     pub(super) fn lacks_width(&self, code: &Code) -> bool {
-        self.tables.faced && self.lacks(code)
+        self.tables.stand_in == StandIn::Faced && self.lacks(code)
     }
 
     /// What the code that starts `bytes` is; `None` when it is cut short.
@@ -290,6 +290,35 @@ impl Font {
         let [_, bottom, _, top] = bounds(job, descriptor.value())?.unwrap_or_default();
         Ok([bottom, top].map(|value| value.over(THOUSAND).unwrap_or_default()))
     }
+
+    /// The clause and message of a glyph it has no outline for.
+    pub(super) fn unheld(&self) -> (&'static str, &'static str) {
+        if self.tables.composite.is_some() {
+            ("9.7.4", "a composite font is not embedded")
+        } else if self.tables.stand_in == StandIn::Symbolic {
+            (
+                "9.6.5.4",
+                "a symbolic font not embedded has a code no bundled face draws",
+            )
+        } else {
+            (
+                "9.8",
+                "a font not embedded has a glyph no bundled face holds",
+            )
+        }
+    }
+}
+
+/// A simple font not embedded, by how its fallback face stands in.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum StandIn {
+    /// A standard font without `Widths`, advancing by its face.
+    Faced,
+    /// Any other, or a font that is embedded.
+    #[default]
+    Other,
+    /// A symbolic TrueType font, whose codes name no glyph without an encoding.
+    Symbolic,
 }
 
 /// What a font dictionary gives, held without the program.
@@ -312,8 +341,6 @@ struct Tables {
     extent: Cell<Option<[Fixed; 2]>>,
     /// The face that stands in for a simple font not embedded whose advances are known.
     face: Option<Face>,
-    /// It is a standard font not embedded and without `Widths`, advancing by its face.
-    faced: bool,
     /// That program's stream.
     file: Option<ObjectId>,
     /// Each code's glyph; none is blank by its name, or a name that cannot be resolved (9.6.5.4)
@@ -325,6 +352,8 @@ struct Tables {
     procedures: Option<Procedures>,
     /// Each code's advance up, where a Type 3 font's `FontMatrix` turns it.
     rises: Vec<Fixed>,
+    /// What kind of simple font not embedded it is.
+    stand_in: StandIn,
     /// The codes whose advance is not known, a bit each.
     unknown: [u64; 4],
     /// Each code's advance.
