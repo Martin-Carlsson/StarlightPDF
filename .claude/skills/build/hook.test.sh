@@ -1729,6 +1729,7 @@ lint_base() {
     cp -R "${repo}/${p}" "${proj}/${p}"
   done
   printf '/target\n__pycache__/\n' >>"${proj}/.gitignore"
+  printf '#!/bin/sh\n:\n' >"${proj}/.claude/mods/typecheck.sh"
   ln -s "${repo}/target" "${proj}/target"
   commit lint-base
   git -C "${proj}" push -q origin HEAD:main
@@ -1754,6 +1755,23 @@ lints "check: names ruff format and the changed file it would reformat" 'ruff fo
 lints "check: names mypy and the changed file with a type error" mypy ci/typed.py '"""Doc."""\n\nX: int = "a"\n' commit
 lints "check: names shellcheck and the changed file with a shellcheck error" shellcheck tools/unquoted.sh "#!/bin/sh\necho \$1\n"
 lints "check: names Prettier and the changed file it would reformat" prettier bindings/javascript/spacing.js 'const a = {b:1}\n'
+# A changed shell file sourcing an unchanged one passes, as in the shell area.
+lint_base
+mkdir -p "${proj}/tools"
+printf '#!/bin/sh\n# shellcheck source=ci/lib.sh\n. ci/lib.sh\n' >"${proj}/tools/sources.sh"
+code=0
+sh "${hook}" check </dev/null >"${tmp}/out" 2>&1 || code=$?
+expect -n "check: passes a changed shell file sourcing an unchanged one" test "${code}" -eq 0
+# The Python ci/licenses.sh holds, as the ruff area checks it: an import not at the top (E402).
+lint_base
+awk '/^PY$/ { print "import os" } 1' "${proj}/ci/licenses.sh" >"${tmp}/licenses.sh"
+cat "${tmp}/licenses.sh" >"${proj}/ci/licenses.sh"
+code=0
+sh "${hook}" check </dev/null >"${tmp}/out" 2>&1 || code=$?
+good=1
+[ "${code}" -ne 0 ] || good=0
+grep -qF ci/licenses.py "${tmp}/out" || good=0
+expect -n "check: names ruff and the Python of a changed ci/licenses.sh" test "${good}" -eq 1
 
 # Check: a command still running after CHECK_LIMIT seconds is ended with every process it started, fails and is named on stderr.
 lim=${tmp}/lim

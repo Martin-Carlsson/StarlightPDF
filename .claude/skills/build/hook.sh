@@ -1,13 +1,14 @@
 #!/bin/sh
-# Hooks for the build skill. Usage: hook.sh stop|tool|prompt|check|reviewed|tree|ci|ready|next|start N|merge|copy|unneeded CMD
-# stop: refuse until every check passes on the current files, a clean review of them is recorded, a PR is recorded, its CI is green but for a code scanning alert, a comment is recorded and merge has run on the current head and, for the first three heads behind main, found it up to date.
+# Hooks for the build skill. Usage: hook.sh stop|tool|prompt|check|reviewed|tree|ci|ready|next|start N|merge|copy|unneeded CMD [PATH...]
+# stop: refuse until every check passes (an area may instead read also fails on main) on the current files, a clean review of them is recorded, a PR is recorded, its CI is green but for a code scanning alert, a comment is recorded and merge has run on the current head and, for the first three heads behind main, found it up to date.
 #       Gives way once after 30 refusals with no check run in between.
-#       Passes, uncounted, while its input lists a running or pending subagent or a subagent's running shell, and while paused.
+#       Passes, uncounted, while its input lists a running or pending subagent, a subagent's running shell, or a running shell of hook.sh check while a live process holds the check lock, and while paused.
 # 72 hours without the user pause the build: the state reads status: paused.
 # tool: refuse tool calls while paused, Bash calls running gh pr merge or hook.sh prompt, and gh pr create or new until check all passed on the current files.
 # prompt: on a user prompt (UserPromptSubmit JSON on stdin; a task notification is not one), restart the clock and end a pause.
-# check [all]: refuse while another check runs; else fetch origin main, run every check (with all, also each area ci/areas.sh selects), and the mods type-check if mods changed; fail each file main also changed since the merge base; record the results. Only this mode runs the state file's commands.
+# check [all]: refuse while another check runs; else fetch origin main, run every check (with all, also each area ci/areas.sh selects), the mods type-check if mods changed and the changed files' lints as their areas run them; fail each file main also changed since the merge base; record the results. Only this mode runs the state file's commands.
 #       Without all, a check whose files after "# inputs: " (all if none) are unchanged since its last run keeps its result, unless another in its group reruns.
+#       A command still running after $CHECK_LIMIT seconds (default 600) is ended with its processes and fails. With all, a failing area failing on the merge base's files too reads also fails on main.
 # reviewed: record a clean review of the current files.
 # tree: print the current files' hash; git diff HASH shows what changed since.
 # ci: wait at most $CI_LIMIT seconds (default 510) for the PR's CI; print green (exit 0), failed or pending (exit 1); no checks at the limit count as green.
@@ -15,16 +16,17 @@
 # ready: print the lowest open build-ready issue of mine not building and blocked by no open issue; exit 1 if none.
 # next: as ready, one at a time across worktrees; label it building.
 # start N: exit 1 naming N's open blockers; else 3 if N is building and the state does not name it.
-#          Start and next print main's latest CI result on stderr unless it is success.
+#          Start and next print main's latest CI result on stderr unless it is success; exiting 0, they first run ci/setup.sh, its failure ignored.
 # merge: label and squash-merge the PR if every condition holds; else name each failed one and exit 1.
 #        tests fails on a test line main has, changed or removed, whose file the body does not name; threads on an unresolved review thread;
 #        api and dependencies on a dependency, or an API line its labels disagree with; decisions only on no single Decisions line;
 #        up to date on a file main also changed since the merge base.
-# copy: print the path of a new directory outside the working tree holding its files git does not ignore.
-# unneeded CMD: in a copy, print each code line the branch adds, outside tests, Markdown, JSON, Cargo.lock, supply-chain/ and LICENSES/
-#       and not moved unchanged, that sh -c CMD passes without; exit 1 if any, or if CMD fails on the unchanged files (run first, unlimited).
-#       A line's run over $UNNEEDED_LIMIT seconds (default 300) is needed. Records its PID in unneeded.pid (TERM it to stop) and each
-#       verdict in unneeded; reruns skip lines recorded needed.
+# copy: print the path of a new directory outside the working tree holding its files git does not ignore, a .git listing the files git ls-files lists, and target/python linked.
+# unneeded CMD [PATH...]: in a copy, print each code line the branch adds (in PATHs if given), outside tests, Markdown, JSON, .pyi, Cargo.lock, core/data/,
+#       supply-chain/ and LICENSES/ and not moved unchanged, that sh -c CMD passes without; exit 1 if any, or if CMD fails on the unchanged files
+#       (run first, unlimited; not at all with no line to try). A line's run over $UNNEEDED_LIMIT seconds (default 300) is needed. Records its PID
+#       in unneeded.pid (TERM it to stop) and each verdict in unneeded; reruns skip lines recorded needed and, while the code (merge base and changed
+#       lines but Markdown and comments) is the same, reprint lines recorded unneeded without trying them.
 set -eu -o pipefail
 
 root=${CLAUDE_PROJECT_DIR:-}
@@ -639,7 +641,9 @@ if [ "$1" = check ]; then
     {
       lint '\.pyi?$' 'target/bin/ruff check --no-cache --config ruff.toml'
       lint '\.pyi?$' 'target/bin/ruff format --no-cache --config ruff.toml --check'
-      lint '\.sh$' "sh ci/shellcheck.sh ${dir} && ${dir}/shellcheck"
+      # Shell files and ci/licenses.sh's Python as their areas check them; shellcheck follows only sources it is given.
+      if grep -q '\.sh$' "${tmp}/changed"; then echo 'sh ci/check/shell.sh'; fi
+      if grep -qx ci/licenses.sh "${tmp}/changed"; then echo 'sh ci/check/ruff.sh'; fi
       lint '^(bindings/javascript|\.claude/mods)/' 'npx --offline -y prettier@3.10.3 --check --ignore-unknown'
       mypy '^(ci/[^/]*\.py|tests/ci/.*\.pyi?)$' 'ci/*.py tests/ci'
       mypy '^tests/corpus-generators/.*\.pyi?$' tests/corpus-generators
