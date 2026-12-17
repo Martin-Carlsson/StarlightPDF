@@ -746,7 +746,8 @@ if [ "$1" = check ]; then
     if [ -f "${in}.ended" ]; then
       r=2
     elif grep -qxF -- "${cmd}" "${tmp}/lints"; then
-      limited '' sh -c "${run}" </dev/null >"${tmp}/lint" 2>&1
+      # Uncolored: Prettier colors its output where CI is set.
+      limited '' env NO_COLOR=1 sh -c "${run}" </dev/null >"${tmp}/lint" 2>&1
       if [ "${r}" -ne 0 ]; then printf 'build: %s\n' "${cmd}" | cat - "${tmp}/lint" >&2; fi
     else
       limited /dev/null env ${against:+"BASE=${against}"} sh -c "${run}" <"${in}" >/dev/null
