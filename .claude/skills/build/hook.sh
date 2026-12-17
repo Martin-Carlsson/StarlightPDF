@@ -337,12 +337,21 @@ if [ "$1" = merge ]; then
   exit 0
 fi
 
+# Fill directory $1 with the current files, a repository whose index is the working tree's, and target/python linked.
 copy() {
   w=$(tree)
   a=$(mktemp)
   git archive -o "${a}" "${w}"
   tar -xf "${a}" -C "$1"
   rm -f "${a}"
+  git init -q "$1"
+  git rev-parse --path-format=absolute --git-path objects >"$1/.git/objects/info/alternates"
+  i=$(git rev-parse --git-path index)
+  cp "${i}" "$1/.git/index"
+  if [ -e target/python ]; then
+    mkdir -p "$1/target"
+    ln -s "${PWD}/target/python" "$1/target/python"
+  fi
 }
 
 if [ "$1" = copy ]; then
@@ -402,10 +411,12 @@ if [ "$1" = ci ]; then
 fi
 
 if [ "$1" = unneeded ]; then
-  if [ $# -ne 2 ]; then
-    echo "build: usage: hook.sh unneeded 'CMD'" >&2
+  if [ $# -lt 2 ]; then
+    echo "build: usage: hook.sh unneeded 'CMD' [PATH...]" >&2
     exit 2
   fi
+  cmd=$2
+  shift 2
   tmp=$(mktemp -d)
   pid=
   record=${dir}/unneeded
@@ -419,33 +430,32 @@ if [ "$1" = unneeded ]; then
   trap 'exit 141' PIPE
   mkdir -p "${dir}"
   echo "$$" >"${dir}/unneeded.pid"
-  git -c core.quotePath=false diff -U0 --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ --merge-base origin/main >"${tmp}/diff"
-  mkdir "${tmp}/c"
-  copy "${tmp}/c"
-  export CARGO_TARGET_DIR="${tmp}/c/target"
-  cmd=$2
-  # trial LIMIT: run CMD in the copy, in its own process group, ended by SIGALRM after LIMIT seconds (0: never); r is its status.
-  trial() {
-    (cd "${tmp}/c" && exec perl -e 'setpgrp; alarm shift; exec @ARGV or die' "$1" sh -c "${cmd}") </dev/null >/dev/null 2>&1 &
-    pid=$!
-    r=0
-    wait "${pid}" || r=$?
-    kill -s KILL -- "-${pid}" 2>/dev/null || true
-    pid=
-  }
-  trial 0
-  if [ "${r}" -ne 0 ]; then
-    echo 'build: CMD fails on the unchanged files; nothing to compare' >&2
-    exit 1
-  fi
-  # Added code lines as FILE, LINE; each matching a removed one (moved) or a needed record is left out, one per match.
-  LC_ALL=C awk -v rec="${record}" '
-    BEGIN { while ((getline r <rec) > 0) { i = index(r, "\t"); if (substr(r, 1, i - 1) == "needed") need[substr(r, i + 1)]++ } }
+  git -c core.quotePath=false diff -U0 --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ --merge-base origin/main \
+    -- "$@" >"${tmp}/diff"
+  # Added code lines as VERDICT, FILE, LINE (VERDICT: unneeded if so recorded, else -); each matching a removed one (moved)
+  # or a needed record is left out, one per match. code gets the fingerprint's lines: FILE and each added or removed
+  # line outside Markdown that is no comment but /// or //!.
+  : >"${tmp}/code"
+  LC_ALL=C awk -v rec="${record}" -v code="${tmp}/code" '
+    function comment(t) { sub(/^[[:space:]]+/, "", t); return t ~ /^\/[\/*]/ || (t ~ /^#/ && t !~ /^#!?\[/) }
+    BEGIN {
+      while ((getline r <rec) > 0) {
+        i = index(r, "\t")
+        v = substr(r, 1, i - 1)
+        if (v == "needed") need[substr(r, i + 1)]++
+        if (v == "unneeded") un[substr(r, i + 1)]++
+      }
+    }
     /^diff --git / { h = 1; f = ""; next }
-    h && /^\+\+\+ b\// { f = substr($0, 7); sub(/\t$/, "", f); next }
+    h && /^(--- a|\+\+\+ b)\// { f = substr($0, 7); sub(/\t$/, "", f); next }
     /^@@ / { h = 0; split($3, a, ","); n = substr(a[1], 2); next }
     h { next }
-    NR == FNR { if (/^-/) gone[substr($0, 2)]++; next }
+    NR == FNR {
+      t = substr($0, 2)
+      if (/^-/) gone[t]++
+      if (/^[-+]/ && f !~ /\.md$/ && (!comment(t) || t ~ /^[[:space:]]*\/\/[\/!]/)) print f "\t" $0 >code
+      next
+    }
     /^\+/ {
       t = substr($0, 2)
       s = t
@@ -455,15 +465,58 @@ if [ "$1" = unneeded ]; then
       k = f "\t" t
       d = !m && need[k] > 0
       if (d) need[k]--
-      if (s != "" && s !~ /^\/[\/*]/ && (s !~ /^#/ || s ~ /^#!?\[/) && !m && !d &&
-        f !~ /(^|\/)(tests\/|supply-chain\/|LICENSES\/|test_[^\/]*$|Cargo\.lock$)|\.test\.[^\/]*$|\.(md|json)$/) print f "\t" n
+      if (s != "" && !comment(t) && !m && !d &&
+        f !~ /(^|\/)(tests\/|supply-chain\/|LICENSES\/|test_[^\/]*$|Cargo\.lock$)|^core\/data\/|\.test\.[^\/]*$|\.(md|json|pyi)$/) {
+        v = "-"
+        if (un[k] > 0) { un[k]--; v = "unneeded" }
+        print v "\t" f "\t" n
+      }
       n++
     }' "${tmp}/diff" "${tmp}/diff" >"${tmp}/lines"
+  # With the record's fingerprint, lines recorded unneeded are printed, not tried; else unneeded records are dropped.
+  sum=$({ git merge-base HEAD origin/main && cat "${tmp}/code"; } | git hash-object --stdin)
+  tab=$(printf '\t')
+  same=
+  if grep -qxF "code${tab}${sum}" "${record}" 2>/dev/null; then
+    same=1
+  else
+    { grep "^needed${tab}" "${record}" 2>/dev/null || true; } >"${tmp}/record"
+    echo "code${tab}${sum}" >>"${tmp}/record"
+    cat "${tmp}/record" >"${record}"
+  fi
+  if [ -s "${tmp}/lines" ]; then
+    mkdir "${tmp}/c"
+    copy "${tmp}/c"
+  fi
+  export CARGO_TARGET_DIR="${tmp}/c/target"
+  # trial LIMIT: run CMD in the copy, in its own process group, ended by SIGALRM after LIMIT seconds (0: never); r is its status.
+  trial() {
+    (cd "${tmp}/c" && exec perl -e 'setpgrp; alarm shift; exec @ARGV or die' "$1" sh -c "${cmd}") </dev/null >/dev/null 2>&1 &
+    pid=$!
+    r=0
+    wait "${pid}" || r=$?
+    kill -s KILL -- "-${pid}" 2>/dev/null || true
+    pid=
+  }
   found=
-  while IFS="$(printf '\t')" read -r f n; do
+  ready=
+  while IFS=${tab} read -r v f n; do
     c=${tmp}/c/${f}
     if [ ! -f "${c}" ] || [ -L "${c}" ]; then continue; fi
     line=$(LC_ALL=C sed -n "${n}p" "${c}")
+    if [ -n "${same}" ] && [ "${v}" = unneeded ]; then
+      printf '%s:%s: %s\n' "${f}" "${n}" "${line}"
+      found=1
+      continue
+    fi
+    if [ -z "${ready}" ]; then
+      trial 0
+      if [ "${r}" -ne 0 ]; then
+        echo 'build: CMD fails on the unchanged files; nothing to compare' >&2
+        exit 1
+      fi
+      ready=1
+    fi
     cp "${c}" "${tmp}/b"
     LC_ALL=C sed "${n}d" "${tmp}/b" >"${c}"
     trial "${UNNEEDED_LIMIT:-300}"
@@ -476,6 +529,7 @@ if [ "$1" = unneeded ]; then
       found=1
     fi
   done <"${tmp}/lines"
+  if [ -z "${ready}${found}" ]; then echo 'build: no line to try' >&2; fi
   exit "${found:-0}"
 fi
 
