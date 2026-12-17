@@ -775,8 +775,8 @@ render_bytes	tests/corpus/render/predefined-cmap-clip.pdf	Unsupported
 # ISO 32000-2:2020, 9.7.4: a composite font not embedded draws nothing, with a warning, and later text is placed by W
 #   and DW; strict fails. A cell of DW 1000 by FontBBox 0 to 1000 at 12 pt from 10,50 holds 16,44; as a clip (9.3.6) it
 #   adds nothing, so the fill after it paints nothing. Codes of W 500 and DW 1000 at 20 pt from 10,50, by Identity-H,
-#   move a73 (Annex D.6) 30 to x 40, where it holds 47,43; DW alone puts it at 57,43, W alone at 37,43, no advance at
-#   15,43.
+#   move a73 (Annex D.6), the bundled face's square 35 to 726 by 0 to 692, 30 to x 40: 40.7 to 54.5 by 50 to 63.8 holds
+#   47,43; DW alone puts it at 57,43, W alone at 37,43, no advance at 15,43.
 render_bytes	tests/corpus/render/text-not-embedded-composite.pdf	100x100 16,44=ffffff
 render_bytes	tests/corpus/render/text-not-embedded-composite.pdf	read=warnings	ISO 32000-2:2020, 9.7.4
 render_bytes	tests/corpus/render/text-not-embedded-composite.pdf	strict	Unsupported

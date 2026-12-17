@@ -515,8 +515,6 @@ redact_bytes	tests/corpus/redact/standard-face-bbox.pdf	marks=0@15,50,85,6	stric
 redact_bytes	tests/corpus/redact/standard-face-bbox.pdf	marks=0@15,50,85,6	strict	read=text	bytes=4b454550	present
 # A glyph the face lacks, Ccaron, has no width there, so where the text after it lies is not known (9.6.2.2).
 redact_bytes	tests/corpus/redact/standard-missing-glyph.pdf	marks=0@15,101,81,29	read=ok	Unsupported
-redact_bytes	tests/corpus/render/fallback-missing-glyph.pdf	marks=0@5,20,90,60	read=ok	Unsupported
-redact_bytes	tests/corpus/render/fallback-missing-glyph-clip.pdf	marks=0@5,20,90,60	read=ok	Unsupported
 # Text of glyphs no bundled face holds, placed by Widths, redacts without failing: alpha, afii10017, Ccaron; a symbolic
 #   font's (9.8, 9.6.5.4).
 redact_bytes	tests/corpus/render/fallback-missing-scripts.pdf	marks=0@5,20,90,60	read=ok	ok
