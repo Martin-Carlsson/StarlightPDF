@@ -2,15 +2,23 @@
 //! written stored, with fixed codes or with dynamic codes, whichever is smallest.
 
 use crate::inflate::Adler32;
+#[cfg(feature = "work-count")]
+use crate::work;
 
 /// How far the window slides.
-const CHUNK: usize = 0x1000;
+const CHUNK: usize = 0x7000;
 
 /// The bytes held: the window and those not yet compressed.
-const FULL: usize = 0x9000;
+const FULL: usize = 0xF000;
 
-/// The bits that index the hash table.
+/// The bits that index the hash tables.
 const HASH: u32 = 12;
+
+/// The bytes hashed to chain places.
+const KEY: usize = 4;
+
+/// How far back chains reach.
+const LINKS: usize = 0x4000;
 
 /// The longest match (3.2.5).
 const LONGEST: usize = 258;
@@ -43,14 +51,14 @@ const THOROUGH: Effort = Effort {
 /// The farthest a shortest match is taken from.
 const TOO_FAR: usize = 0x1000;
 
-/// zlib's level 6, its default, its header saying so (RFC 1950, 2.2).
+/// zlib's level 6, its default, at a quarter of its chain, its header saying so (RFC 1950, 2.2).
 const USUAL: Effort = Effort {
-    chain: 128,
+    chain: 32,
     good: 8,
     header: [0x78, 0x9C],
     lazy: 16,
     nice: 128,
-    work: usize::MAX,
+    work: i64::MAX,
 };
 
 /// The farthest a match reaches back (3.2).
@@ -59,7 +67,7 @@ const WINDOW: usize = 0x8000;
 /// How many earlier places each byte lets [`THOROUGH`] seek matches at before it takes
 /// [`USUAL`]'s chain and lazy matching: about twice what [`USUAL`] spends on brief matches.
 #[cfg(feature = "rendering")]
-const WORK: usize = 32;
+const WORK: i64 = 32;
 
 /// Bits not yet written, the first lowest.
 struct Bits {
@@ -172,14 +180,18 @@ impl Code {
 pub(crate) struct Deflate {
     /// The checksum of the input.
     adler: Adler32,
+    /// A longer match at `done` than the one before it, found looking ahead.
+    ahead: Option<(usize, usize)>,
+    /// The last two matches' distances, the latest first; 0 for none.
+    back: [usize; 2],
     /// The first byte of `held` in the block, unless it is no longer held.
     begun: Option<usize>,
     /// Bits not yet written.
     bits: Bits,
     /// How many symbols the block has.
     count: usize,
-    /// How many more earlier places matches may be sought at.
-    credit: usize,
+    /// How many more earlier places matches may be sought at; below 0 once overspent.
+    credit: i64,
     /// How often the block uses each distance code.
     distances: [u32; 30],
     /// The first byte of `held` not compressed.
@@ -190,7 +202,7 @@ pub(crate) struct Deflate {
     extra: u64,
     /// The first byte of `held` not hashed.
     hashed: usize,
-    /// The last place of each hash, plus 1; 0 for none.
+    /// The last place of each hash of [`KEY`] bytes, plus 1; 0 for none.
     head: Vec<u16>,
     /// The window, then bytes not compressed.
     held: Vec<u8>,
@@ -202,6 +214,8 @@ pub(crate) struct Deflate {
     links: Vec<u16>,
     /// How often the block uses each literal/length code.
     literals: [u32; 286],
+    /// The last place of each hash of [`SHORTEST`] bytes, as in `head`.
+    recent: Vec<u16>,
     /// The block's symbols: each literal's byte; each match's length less 3 and distance less 1,
     /// highest byte first; or for a match repeated, how often, low byte first around 0x80.
     symbols: Vec<u8>,
@@ -215,6 +229,8 @@ impl Deflate {
         out.extend_from_slice(&effort.header);
         Self {
             adler: Adler32::new(),
+            ahead: None,
+            back: [0; 2],
             begun: Some(0),
             bits: Bits { count: 0, value: 0 },
             count: 0,
@@ -228,8 +244,9 @@ impl Deflate {
             held: Vec::with_capacity(FULL),
             kinds: Vec::with_capacity(SPACE.wrapping_shr(3)),
             last: None,
-            links: vec![0; WINDOW],
+            links: vec![0; LINKS],
             literals: ended(),
+            recent: vec![0; 1_usize << HASH],
             symbols: Vec::with_capacity(SPACE),
             turn: 0,
         }
@@ -297,36 +314,45 @@ impl Deflate {
         } else {
             self.held.len().saturating_sub(LOOKAHEAD)
         };
-        let taken = limit.saturating_sub(self.done);
-        self.credit = self
-            .credit
-            .saturating_add(taken.saturating_mul(self.effort.work));
         let mut at = self.done;
-        let mut ahead = None;
         while at < limit {
+            // Each byte earns credit when reached, or when a match takes it.
+            self.credit = self.credit.saturating_add(self.effort.work);
             let effort = if self.credit > 0 { self.effort } else { USUAL };
             let (chain, good, lazy) = (effort.chain, effort.good, effort.lazy);
-            let found = ahead.take().or_else(|| self.search(at, chain));
+            let found = self.ahead.take().or_else(|| self.search(at, chain));
             let next = at.saturating_add(1);
             if let Some((length, distance)) = found {
-                if length < lazy && next < limit {
+                if length < lazy {
                     let budget = if length >= good {
                         chain.wrapping_shr(2)
                     } else {
                         chain
                     };
-                    ahead = self
+                    self.ahead = self
                         .search(next, budget)
                         .filter(|&(longer, _)| longer > length);
                 }
-                if ahead.is_none() {
+                if self.ahead.is_none() {
                     self.record(length, distance);
+                    let rest = i64::try_from(length.saturating_sub(1)).unwrap_or(i64::MAX);
+                    self.credit = self
+                        .credit
+                        .saturating_add(rest.saturating_mul(self.effort.work));
+                    // Enters only the last places of a long match.
+                    if length >= lazy {
+                        self.hashed = self
+                            .hashed
+                            .max(at.saturating_add(length).saturating_sub(KEY));
+                    }
                     at = at.saturating_add(length);
                     self.spill(at, out);
                     continue;
                 }
             }
             let byte = self.held.get(at).copied().unwrap_or_default();
+            #[cfg(feature = "work-count")]
+            work::step(1);
             self.mark(false);
             self.last = None;
             self.symbols.push(byte);
@@ -347,24 +373,30 @@ impl Deflate {
         out.extend_from_slice(&word(self.adler.value()));
     }
 
-    /// Hashes each place of `held` up to `at`.
-    fn insert(&mut self, at: usize) {
-        while self.hashed <= at {
+    /// Hashes each place of `held` before `end`.
+    fn insert(&mut self, end: usize) {
+        while self.hashed < end {
             let place = self.hashed;
             self.hashed = place.saturating_add(1);
-            let Some(&key) = self
-                .held
-                .get(place..)
-                .and_then(<[u8]>::first_chunk::<SHORTEST>)
+            let entry = u16::try_from(place.saturating_add(1)).unwrap_or_default();
+            let rest = self.held.get(place..).unwrap_or_default();
+            let Some(slot) = rest
+                .get(..SHORTEST)
+                .and_then(|key| self.recent.get_mut(hash(key)))
             else {
                 break;
             };
-            let Some(slot) = self.head.get_mut(hash(key)) else {
+            #[cfg(feature = "work-count")]
+            work::step(1);
+            *slot = entry;
+            let Some(head) = rest.get(..KEY).and_then(|key| self.head.get_mut(hash(key))) else {
                 break;
             };
-            let before = *slot;
-            *slot = u16::try_from(place.saturating_add(1)).unwrap_or_default();
-            let link = place.wrapping_add(self.turn) & WINDOW.wrapping_sub(1);
+            #[cfg(feature = "work-count")]
+            work::step(1);
+            let before = *head;
+            *head = entry;
+            let link = place.wrapping_add(self.turn) & LINKS.wrapping_sub(1);
             if let Some(previous) = self.links.get_mut(link) {
                 *previous = before;
             }
@@ -390,6 +422,11 @@ impl Deflate {
 
     /// Adds a match of `length` bytes, `distance` back, to the block (3.2.5).
     fn record(&mut self, length: usize, distance: usize) {
+        #[cfg(feature = "work-count")]
+        work::step(1);
+        if self.back[0] != distance {
+            self.back = [distance, self.back[0]];
+        }
         let (symbol, width, _) = length_code(length);
         let (code, more, _) = distance_code(distance);
         if let Some(count) = self.literals.get_mut(symbol) {
@@ -429,38 +466,58 @@ impl Deflate {
         );
     }
 
-    /// The longest match at `at` among `budget` earlier places: its length and distance.
+    /// The longest match at `at` among a few likely places and `budget` chained ones: its length and distance.
     fn search(&mut self, at: usize, budget: usize) -> Option<(usize, usize)> {
         self.insert(at);
+        let key = self.held.get(at..)?.get(..SHORTEST)?;
+        let recent = usize::from(*self.recent.get(hash(key))?);
+        self.insert(at.saturating_add(1));
         let rest = self.held.get(at..)?;
         let most = rest.len().min(LONGEST);
         let ahead = rest.get(..most)?;
-        if most < SHORTEST {
-            return None;
-        }
-        let link = at.wrapping_add(self.turn) & WINDOW.wrapping_sub(1);
-        let mut after = usize::from(*self.links.get(link)?);
         let mut best = (0_usize, 0_usize);
+        let enough = most.min(self.effort.nice);
+        // The last place of the first bytes' hash, and the last two matches' distances, nearest first.
+        let mut first = [
+            at.wrapping_sub(recent).wrapping_add(1),
+            self.back[0],
+            self.back[1],
+        ];
+        first.sort_unstable();
+        for distance in first {
+            let Some(near) = at
+                .checked_sub(distance)
+                .filter(|_| (1..WINDOW).contains(&distance) && distance != best.1 && best.0 < most)
+            else {
+                continue;
+            };
+            #[cfg(feature = "work-count")]
+            work::step(1);
+            if let Some(length) = longer(ahead, self.held.get(near..).unwrap_or_default(), best.0) {
+                best = (length, distance);
+            }
+        }
+        let link = at.wrapping_add(self.turn) & LINKS.wrapping_sub(1);
+        let mut after = usize::from(*self.links.get(link)?);
         for _ in 0..budget {
+            if best.0 >= enough {
+                break;
+            }
             self.credit = self.credit.saturating_sub(1);
             let Some((near, distance)) = after
                 .checked_sub(1)
                 .and_then(|near| Some((near, at.checked_sub(near)?)))
-                .filter(|&(_, distance)| (1..WINDOW).contains(&distance))
+                .filter(|&(_, distance)| (1..LINKS).contains(&distance))
             else {
                 break;
             };
+            #[cfg(feature = "work-count")]
+            work::step(1);
             let behind = self.held.get(near..).unwrap_or_default();
-            if behind.get(best.0) == ahead.get(best.0) {
-                let length = common(ahead, behind);
-                if length > best.0 {
-                    best = (length, distance);
-                    if length >= most.min(self.effort.nice) {
-                        break;
-                    }
-                }
+            if let Some(length) = longer(ahead, behind, best.0) {
+                best = (length, distance);
             }
-            let link_back = near.wrapping_add(self.turn) & WINDOW.wrapping_sub(1);
+            let link_back = near.wrapping_add(self.turn) & LINKS.wrapping_sub(1);
             after = usize::from(self.links.get(link_back).copied().unwrap_or_default());
             if after > near {
                 break;
@@ -478,10 +535,23 @@ impl Deflate {
         self.done = self.done.saturating_sub(CHUNK);
         self.hashed = self.hashed.saturating_sub(CHUNK);
         let lowered = u16::try_from(CHUNK).unwrap_or_default();
-        for place in self.head.iter_mut().chain(self.links.iter_mut()) {
+        for place in self
+            .head
+            .iter_mut()
+            .chain(self.links.iter_mut())
+            .chain(self.recent.iter_mut())
+        {
             *place = place.saturating_sub(lowered);
         }
-        self.turn = self.turn.wrapping_add(CHUNK) & WINDOW.wrapping_sub(1);
+        #[cfg(feature = "work-count")]
+        work::step(
+            self.head
+                .len()
+                .saturating_add(self.links.len())
+                .saturating_add(self.recent.len())
+                .div_ceil(16),
+        );
+        self.turn = self.turn.wrapping_add(CHUNK) & LINKS.wrapping_sub(1);
     }
 
     /// Writes the block, which ends at `end`, when its symbols have no room for a match.
@@ -497,7 +567,7 @@ impl Deflate {
         Self::begin(THOROUGH, out)
     }
 
-    /// Takes `data`, compressing each time the buffer fills.
+    /// Takes `data`, compressing all but the bytes a match may still need.
     pub(crate) fn write(&mut self, data: &[u8], out: &mut Vec<u8>) {
         self.adler.update(data);
         let mut rest = data;
@@ -506,8 +576,8 @@ impl Deflate {
             let (taken, later) = rest.split_at_checked(room).unwrap_or_default();
             self.held.extend_from_slice(taken);
             rest = later;
+            self.compress(false, out);
             if self.held.len() >= FULL {
-                self.compress(false, out);
                 self.slide();
             }
         }
@@ -528,7 +598,7 @@ struct Effort {
     /// A match long enough to end its search.
     nice: usize,
     /// How many earlier places each byte taken lets matches be sought at.
-    work: usize,
+    work: i64,
 }
 
 /// A dynamic block's codes, as its header writes them (3.2.7).
@@ -690,7 +760,15 @@ fn common(left: &[u8], right: &[u8]) -> usize {
         .count()
         .saturating_mul(16);
     let rest = left.iter().zip(right).skip(same);
-    same.saturating_add(rest.take_while(|&(one, other)| one == other).count())
+    let length = same.saturating_add(rest.take_while(|&(one, other)| one == other).count());
+    #[cfg(feature = "work-count")]
+    work::step(
+        length
+            .saturating_add(1)
+            .min(left.len().min(right.len()))
+            .div_ceil(16),
+    );
+    length
 }
 
 /// How many of `sorted` leaves, least used first, a Huffman code at most `limit` bits long
@@ -804,8 +882,8 @@ const fn extra(symbol: u8) -> u8 {
     }
 }
 
-/// The hash of `key`.
-fn hash(key: [u8; SHORTEST]) -> usize {
+/// The hash of `key`, at most 4 bytes.
+fn hash(key: &[u8]) -> usize {
     let value = key
         .iter()
         .fold(0_u32, |sum, byte| sum.wrapping_shl(8) | u32::from(*byte));
@@ -836,6 +914,15 @@ fn length_code(length: usize) -> (usize, u32, u32) {
         width,
         lowest(over, width),
     )
+}
+
+/// How many leading bytes `ahead` and `behind` share, where more than `best`.
+fn longer(ahead: &[u8], behind: &[u8], best: usize) -> Option<usize> {
+    if behind.get(best) != ahead.get(best) {
+        return None;
+    }
+    let length = common(ahead, behind);
+    (length > best).then_some(length)
 }
 
 /// The `width` lowest bits of `value`.

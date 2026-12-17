@@ -487,6 +487,16 @@ pub fn capabilities() -> Vec<Capability> {
     }
 }
 
+/// Compressor steps the calling thread has taken. For tests only; outside semver.
+///
+/// A step is a match candidate visited, a place entered in the match tables, a symbol recorded, or 16 bytes compared
+/// or table entries rebased.
+#[cfg(feature = "work-count")]
+#[must_use]
+pub fn compress_steps() -> u64 {
+    work::steps()
+}
+
 /// Reads the version from the header (ISO 32000-2:2020, 7.5.2).
 ///
 /// # Errors
