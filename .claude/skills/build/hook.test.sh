@@ -1649,6 +1649,176 @@ good=1
 check "check: passes when main shares no file or is merged" 0 'pass true'
 expect -n "check: passes when main shares no file or is merged" test "${good}" -eq 1
 
+# Check: a changed file's lint or type error fails plain check, naming the tool and the file, with the real tools.
+repo=$(cd "$(dirname "${hook}")/../../.." && pwd)
+# lint_base: pr_base, main also holding this repository's ci/, tests/ci and lint configs; target links to its target.
+lint_base() {
+  pr_base
+  for p in ci tests/ci ruff.toml bindings/python/requirements-dev.txt bindings/javascript/.prettierrc.json .claude/mods/.prettierrc.json; do
+    mkdir -p "${proj}/$(dirname "${p}")"
+    cp -R "${repo}/${p}" "${proj}/${p}"
+  done
+  printf '/target\n__pycache__/\n' >>"${proj}/.gitignore"
+  ln -s "${repo}/target" "${proj}/target"
+  commit lint-base
+  git -C "${proj}" push -q origin HEAD:main
+  git -C "${proj}" fetch -q origin main
+}
+# lints NAME TOOL FILE TEXT [commit]: in lint_base, FILE holds TEXT (printf), committed if asked; check fails naming TOOL and FILE.
+lints() {
+  lint_base
+  mkdir -p "${proj}/$(dirname "$3")"
+  printf %b "$4" >"${proj}/$3"
+  if [ "${5:-}" = commit ]; then commit lint; fi
+  code=0
+  sh "${hook}" check </dev/null >"${tmp}/out" 2>&1 || code=$?
+  good=1
+  [ "${code}" -ne 0 ] || good=0
+  grep -qiF -- "$2" "${tmp}/out" || good=0
+  grep -qF -- "$3" "${tmp}/out" || good=0
+  expect -n "$1" test "${good}" -eq 1
+}
+# Each error only its tool reports: F401 unused import; [1,2] formats as [1, 2]; an int given a str; SC2086 unquoted $1; Prettier adds spaces and a semicolon.
+lints "check: names ruff and the changed file with a ruff error" ruff tools/unused.py '"""Doc."""\n\nimport os\n' commit
+lints "check: names ruff format and the changed file it would reformat" 'ruff format' tools/spacing.py '"""Doc."""\n\nX = [1,2]\n'
+lints "check: names mypy and the changed file with a type error" mypy ci/typed.py '"""Doc."""\n\nX: int = "a"\n' commit
+lints "check: names shellcheck and the changed file with a shellcheck error" shellcheck tools/unquoted.sh "#!/bin/sh\necho \$1\n"
+lints "check: names Prettier and the changed file it would reformat" prettier bindings/javascript/spacing.js 'const a = {b:1}\n'
+
+# Check: a command still running after CHECK_LIMIT seconds is ended with every process it started, fails and is named on stderr.
+lim=${tmp}/lim
+mkdir "${lim}"
+# slow NAME: shell code that starts a 30-second child, records it in lim/NAME.child and itself in lim/NAME.pid, then runs 4 seconds.
+slow() {
+  printf 'sleep 30 &\necho $! >"%s/%s.child"\necho $$ >"%s/%s.pid"\nsleep 4\n' "${lim}" "$1" "${lim}" "$1"
+}
+# ended NAME...: good=0 unless, within 2 seconds, no process recorded in lim/NAME.pid or lim/NAME.child is alive; then none is.
+ended() {
+  for n in "$@"; do
+    for f in "${lim}/${n}.pid" "${lim}/${n}.child"; do
+      [ -s "${f}" ] || good=0
+      w=0
+      while xargs kill -0 <"${f}" 2>/dev/null; do
+        if [ "${w}" -ge 20 ]; then
+          good=0
+          break
+        fi
+        sleep 0.1
+        w=$((w + 1))
+      done
+      xargs kill -s KILL <"${f}" 2>/dev/null || true
+    done
+  done
+}
+slow cmd >"${lim}/cmd.sh"
+{
+  slow suite
+  echo 'echo a'
+  echo 'echo b'
+} >"${lim}/suite.sh"
+reset "status: working\ncheck: true\ncheck: sh ${lim}/cmd.sh\ncheck: sh ${lim}/suite.sh | grep -qx a\ncheck: sh ${lim}/suite.sh | grep -qx b\n"
+good=1
+code=0
+CHECK_LIMIT=1 sh "${hook}" check </dev/null >"${tmp}/out" 2>"${tmp}/err" || code=$?
+[ "${code}" -ne 0 ] || good=0
+for r in 'pass true' "fail sh ${lim}/cmd.sh" "fail sh ${lim}/suite.sh | grep -qx a" "fail sh ${lim}/suite.sh | grep -qx b"; do
+  grep -qxF -- "${r}" "${results}" || good=0
+done
+grep -qF "${lim}/cmd.sh" "${tmp}/err" || good=0
+grep -qF "${lim}/suite.sh" "${tmp}/err" || good=0
+ended cmd suite
+expect -n "check: ends a check or shared suite over its limit with its processes and fails naming it" test "${good}" -eq 1
+
+# check all: ci/setup.sh over its limit with slow-setup, area slow with slow-area; neither file is on the merge base.
+pr_base
+mkdir -p "${proj}/ci"
+echo 'grep -q . && echo quick && echo slow' >"${proj}/ci/areas.sh"
+{
+  echo 'if [ -f slow-setup ]; then'
+  slow setup
+  echo 'fi'
+} >"${proj}/ci/setup.sh"
+{
+  printf '%s\n' "if [ \"\$1\" = --list ]; then printf '%s linux\n' quick slow; exit 0; fi"
+  echo "if [ \"\$1\" = slow ] && [ -f slow-area ]; then"
+  slow area
+  echo 'fi'
+} >"${proj}/ci/check.sh"
+commit areas
+git -C "${proj}" push -q origin HEAD:main
+git -C "${proj}" fetch -q origin main
+: >"${proj}/slow-setup"
+: >"${proj}/slow-area"
+commit slow
+good=1
+code=0
+CHECK_LIMIT=1 sh "${hook}" check all </dev/null >"${tmp}/out" 2>"${tmp}/err" || code=$?
+[ "${code}" -ne 0 ] || good=0
+grep -q '^fail .*ci/setup\.sh' "${results}" || good=0
+grep -qx 'fail sh ci/check.sh slow' "${results}" || good=0
+grep -qx 'pass sh ci/check.sh quick' "${results}" || good=0
+grep -qF 'ci/setup.sh' "${tmp}/err" || good=0
+grep -qF 'ci/check.sh slow' "${tmp}/err" || good=0
+ended setup area
+expect -n "check all: ends ci/setup.sh or an area over its limit and fails naming it" test "${good}" -eq 1
+
+# check all: a failing area runs once more on the merge base's files. side.txt is main there and build in the working tree.
+# area_base AREAS CHECK: pr_base, main also holding stubs ci/areas.sh AREAS, ci/check.sh CHECK, a passing ci/setup.sh and side.txt;
+# the build changes side.txt. A stub area logs "AREA SIDE" to area.log.
+area_base() {
+  pr_base
+  mkdir -p "${proj}/ci"
+  printf '%s\n' "$1" >"${proj}/ci/areas.sh"
+  echo : >"${proj}/ci/setup.sh"
+  printf '%s\n' "$2" >"${proj}/ci/check.sh"
+  echo main >"${proj}/side.txt"
+  commit areas
+  git -C "${proj}" push -q origin HEAD:main
+  git -C "${proj}" fetch -q origin main
+  echo build >"${proj}/side.txt"
+  rm -f "${tmp}/area.log"
+}
+logs="printf '%s %s\n' \"\$1\" \"\$(cat side.txt)\" >>'${tmp}/area.log'"
+# main_fails: area broken fails on any files.
+main_fails() {
+  area_base 'grep -q . && echo broken' "if [ \"\$1\" = --list ]; then echo 'broken linux'; exit 0; fi
+${logs}
+exit 1"
+}
+main_fails
+good=1
+code=0
+sh "${hook}" check all </dev/null >"${tmp}/out" 2>&1 || code=$?
+[ "${code}" -eq 0 ] || good=0
+printf 'broken build\nbroken main\n' | cmp -s - "${tmp}/area.log" || good=0
+grep 'also fails on main' "${tmp}/out" | grep -w broken >/dev/null || good=0
+! grep -h '^fail ' "${tmp}/out" "${results}" | grep -w broken >/dev/null || good=0
+expect -n "check all: reruns a failing area once on the merge base and prints also fails on main" test "${good}" -eq 1
+
+# old passes on main's side.txt; new, though selected, is not in main's list.
+area_base 'grep -q . && echo old && echo new' "if [ \"\$1\" = --list ]; then echo 'old linux'; exit 0; fi
+${logs}
+[ \"\$(cat side.txt)\" = main ]"
+good=1
+code=0
+sh "${hook}" check all </dev/null >"${tmp}/out" 2>&1 || code=$?
+[ "${code}" -ne 0 ] || good=0
+printf 'new build\nold build\nold main\n' >"${tmp}/want"
+LC_ALL=C sort "${tmp}/area.log" | cmp -s "${tmp}/want" - || good=0
+grep -qx 'fail sh ci/check.sh old' "${results}" || good=0
+grep -qx 'fail sh ci/check.sh new' "${results}" || good=0
+! grep -q 'also fails on main' "${tmp}/out" || good=0
+expect -n "check all: an area that passes on the merge base or is new there still fails" test "${good}" -eq 1
+
+# An area that also fails on main is CI's to judge on the pull request: the gate and stop move on to the review.
+main_fails
+good=1
+sh "${hook}" check all </dev/null >/dev/null 2>&1 || true
+tool_says 0 '' Bash "${create}"
+stop_says 2 'review the current files'
+! grep -q 'not passing' "${tmp}/out" || good=0
+expect -n "tool, stop: an area that also fails on main blocks neither a pull request nor a stop" test "${good}" -eq 1
+
 # Unneeded: lines the branch adds that the tests pass without.
 u=${tmp}/u
 mkdir "${u}"
