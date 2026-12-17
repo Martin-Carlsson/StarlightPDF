@@ -9,6 +9,7 @@ import re
 import sys
 import zlib
 
+import bookmarks
 import content
 import damaged
 import document
@@ -38,6 +39,7 @@ def main() -> None:
     if not re.fullmatch(r"[0-9.]+", zlib.ZLIB_RUNTIME_VERSION):
         sys.exit(f"generate.py: needs classic zlib, not {zlib.ZLIB_RUNTIME_VERSION}")
     for family in (
+        bookmarks.files(),
         content.files(),
         damaged.files(),
         document.files(),

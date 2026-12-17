@@ -1,0 +1,231 @@
+# operation	path	step…	expected
+# Steps in order: add title= target= parent=N index=I open bold italic color= (parent: the bookmark the N-th add
+# gave, also before a save, 0 the file's first), insert=<corpus>@<index>, saved; open options strict and depth_limit=; closed=<call>
+# (add, bookmarks, next, info or children) closes right before the first such call and gives its code or ok;
+# object=<path>, last, gives the array or number path reaches from the catalog, a page as page=N, null past a missing
+# key, else each bookmark depth-first <depth>:<title>:<target>, then open, bold, italic, color=<css> when set, joined
+# by ' | ', then ' warnings=<clause>;…' if any; - for none.
+# ISO 32000-2:2020, 12.3.3, 12.3.2.2; RFC 8118, 3: a page and view, read back before and after saving, as the explicit destination [page /Fit]; strict reads what is written
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=Chapter target=#page=3&view=Fit	0:Chapter:#page=3&view=Fit
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=Chapter target=#page=3&view=Fit	0:Chapter:#page=3&view=Fit
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=Chapter target=#page=3&view=Fit	saved	object=Outlines/First/Dest	[page=3 /Fit]
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=Chapter target=#page=3&view=Fit	saved	object=Outlines/First/Dest	[page=3 /Fit]
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=Chapter target=#page=3&view=Fit	saved	strict	0:Chapter:#page=3&view=Fit
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=Chapter target=#page=3&view=Fit	saved	strict	0:Chapter:#page=3&view=Fit
+# 12.3.2.2 Table 151; RFC 8118, 3: each view, and a page alone, /XYZ null null null; zoom is a percentage
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=2	saved	0:A:#page=2
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=2	saved	0:A:#page=2
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=2	saved	object=Outlines/First/Dest	[page=2 /XYZ null null null]
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=2	saved	object=Outlines/First/Dest	[page=2 /XYZ null null null]
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=2&view=FitH,100	saved	0:A:#page=2&view=FitH,100
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=2&view=FitH,100	saved	0:A:#page=2&view=FitH,100
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=2&view=FitV,50	saved	0:A:#page=2&view=FitV,50
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=2&view=FitV,50	saved	0:A:#page=2&view=FitV,50
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=2&view=FitB	saved	0:A:#page=2&view=FitB
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=2&view=FitB	saved	0:A:#page=2&view=FitB
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=2&view=FitBH,100	saved	0:A:#page=2&view=FitBH,100
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=2&view=FitBH,100	saved	0:A:#page=2&view=FitBH,100
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=2&view=FitBV,50	saved	0:A:#page=2&view=FitBV,50
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=2&view=FitBV,50	saved	0:A:#page=2&view=FitBV,50
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=4&zoom=150,10,30	saved	0:A:#page=4&zoom=150,10,30
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=4&zoom=150,10,30	saved	0:A:#page=4&zoom=150,10,30
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=4&zoom=150,10,30	saved	object=Outlines/First/Dest	[page=4 /XYZ 20 140 1.5]
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=4&zoom=150,10,30	saved	object=Outlines/First/Dest	[page=4 /XYZ 20 140 1.5]
+# RFC 8118, 3: positions from the top-left of the crop box, 10 20 110 170 on page 4
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=4&view=FitR,10,120,90,20	saved	0:A:#page=4&view=FitR,10,120,90,20
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=4&view=FitR,10,120,90,20	saved	0:A:#page=4&view=FitR,10,120,90,20
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=4&view=FitR,10,120,90,20	saved	object=Outlines/First/Dest	[page=4 /FitR 20 50 100 150]
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=4&view=FitR,10,120,90,20	saved	object=Outlines/First/Dest	[page=4 /FitR 20 50 100 150]
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=4&view=FitH,30	saved	object=Outlines/First/Dest	[page=4 /FitH 140]
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=4&view=FitH,30	saved	object=Outlines/First/Dest	[page=4 /FitH 140]
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=4&view=FitV,30	saved	object=Outlines/First/Dest	[page=4 /FitV 40]
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=4&view=FitV,30	saved	object=Outlines/First/Dest	[page=4 /FitV 40]
+# 12.3.2.2 Table 151; RFC 8118, 3: FitH without its top is null; zoom alone; too many positions or a number not decimal fails
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=2&view=FitH	saved	object=Outlines/First/Dest	[page=2 /FitH null]
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=2&view=FitH	saved	object=Outlines/First/Dest	[page=2 /FitH null]
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=2&zoom=50	saved	0:A:#page=2&zoom=50
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=2&zoom=50	saved	0:A:#page=2&zoom=50
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=2&view=FitH,1,2	InvalidArgument
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=2&view=FitH,1,2	InvalidArgument
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=2&view=FitH,1.5e3	InvalidArgument
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=2&view=FitH,1.5e3	InvalidArgument
+# 12.3.2.4, 12.6.4.8: a named destination and a URI
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A target=#nameddest=intro	saved	0:A:#nameddest=intro
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A target=#nameddest=intro	saved	0:A:#nameddest=intro
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A target=https://example.com/b	saved	0:A:https://example.com/b
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A target=https://example.com/b	saved	0:A:https://example.com/b
+# RFC 8118, 3; RFC 3986, 2.1: a named destination percent-decoded on add, %, &, =, # and bytes not printable encoded on read; a % without two hex digits fails
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A target=#nameddest=%41%25%26%3D%23%20%C3%BC	saved	0:A:#nameddest=A%25%26%3D%23%20%C3%BC
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A target=#nameddest=%41%25%26%3D%23%20%C3%BC	saved	0:A:#nameddest=A%25%26%3D%23%20%C3%BC
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A target=#nameddest=a%2	InvalidArgument
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A target=#nameddest=a%2	InvalidArgument
+# RFC 3986, 3.1: a scheme of a letter then letters, digits, +, - and .; javascript: is refused
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A target=a_b:c	InvalidArgument
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A target=a_b:c	InvalidArgument
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A target=javascript:x	InvalidArgument
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A target=javascript:x	InvalidArgument
+# RFC 8118, 3: a parameter twice fails
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=1&page=2	InvalidArgument
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=1&page=2	InvalidArgument
+# 12.3.3: children under their parent, its open state kept; Count right for strict, open or closed
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=Parent target=#page=1&view=Fit open	add title=Child target=#page=2&view=Fit parent=1	0:Parent:#page=1&view=Fit open | 1:Child:#page=2&view=Fit
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=Parent target=#page=1&view=Fit open	add title=Child target=#page=2&view=Fit parent=1	0:Parent:#page=1&view=Fit open | 1:Child:#page=2&view=Fit
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=Parent target=#page=1&view=Fit open	add title=Child target=#page=2&view=Fit parent=1	saved	0:Parent:#page=1&view=Fit open | 1:Child:#page=2&view=Fit
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=Parent target=#page=1&view=Fit open	add title=Child target=#page=2&view=Fit parent=1	saved	0:Parent:#page=1&view=Fit open | 1:Child:#page=2&view=Fit
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A open	add title=B parent=1 open	add title=C parent=2	add title=D parent=1	saved	strict	0:A: open | 1:B: open | 2:C: | 1:D:
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A open	add title=B parent=1 open	add title=C parent=2	add title=D parent=1	saved	strict	0:A: open | 1:B: open | 2:C: | 1:D:
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A	add title=B parent=1 open	add title=C parent=2	saved	strict	0:A: | 1:B: open | 2:C:
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A	add title=B parent=1 open	add title=C parent=2	saved	strict	0:A: | 1:B: open | 2:C:
+# 12.3.3 Table 151: the root's Count, the items visible, written once an item is open or an open one gains a child, kept without; First, Last and Prev link the items
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A open	saved	object=Outlines/Count	1
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A open	saved	object=Outlines/Count	1
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A	saved	object=Outlines/Count	null
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A	saved	object=Outlines/Count	null
+bookmarks_bytes	tests/corpus/bookmarks/cycle.pdf	add title=X open	add title=Y parent=1	saved	object=Outlines/Count	4
+bookmarks_file	tests/corpus/bookmarks/cycle.pdf	add title=X open	add title=Y parent=1	saved	object=Outlines/Count	4
+bookmarks_bytes	tests/corpus/bookmarks/cycle.pdf	add title=X	add title=Y parent=1	add title=Z parent=1 open	saved	strict	0:A: | 0:B: | 0:X: | 1:Y: | 1:Z: open
+bookmarks_file	tests/corpus/bookmarks/cycle.pdf	add title=X	add title=Y parent=1	add title=Z parent=1 open	saved	strict	0:A: | 0:B: | 0:X: | 1:Y: | 1:Z: open
+bookmarks_bytes	tests/corpus/bookmarks/leaf.pdf	add title=Y parent=0	saved	object=Outlines/Count	2
+bookmarks_file	tests/corpus/bookmarks/leaf.pdf	add title=Y parent=0	saved	object=Outlines/Count	2
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=2&view=Fit	saved	object=Outlines/Last/Dest	[page=2 /Fit]
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=2&view=Fit	saved	object=Outlines/Last/Dest	[page=2 /Fit]
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=1&view=Fit	add title=B	saved	object=Outlines/Last/Prev/Dest	[page=1 /Fit]
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=1&view=Fit	add title=B	saved	object=Outlines/Last/Prev/Dest	[page=1 /Fit]
+# Handles decision: a parent of another document fails
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A	saved	add title=B parent=1	InvalidArgument
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A	saved	add title=B parent=1	InvalidArgument
+# 12.3.3: a bookmark stays a parent after others are added
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=P	add title=Q	add title=X parent=1	saved	0:P: | 1:X: | 0:Q:
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=P	add title=Q	add title=X parent=1	saved	0:P: | 1:X: | 0:Q:
+# 12.3.3: a position among siblings, at the top level or under a parent; one past the count fails
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A	add title=B	add title=C index=0	saved	0:C: | 0:A: | 0:B:
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A	add title=B	add title=C index=0	saved	0:C: | 0:A: | 0:B:
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A	add title=B	add title=C index=1	0:A: | 0:C: | 0:B:
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A	add title=B	add title=C index=1	0:A: | 0:C: | 0:B:
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A	add title=B	add title=C index=2	0:A: | 0:B: | 0:C:
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A	add title=B	add title=C index=2	0:A: | 0:B: | 0:C:
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A	add title=B	add title=C index=3	InvalidArgument
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A	add title=B	add title=C index=3	InvalidArgument
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A index=0	0:A:
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A index=0	0:A:
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A index=1	InvalidArgument
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A index=1	InvalidArgument
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=P	add title=X parent=1	add title=Y parent=1 index=0	saved	0:P: | 1:Y: | 1:X:
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=P	add title=X parent=1	add title=Y parent=1 index=0	saved	0:P: | 1:Y: | 1:X:
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=P	add title=X parent=1 index=1	InvalidArgument
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=P	add title=X parent=1 index=1	InvalidArgument
+bookmarks_bytes	tests/corpus/bookmarks/read.pdf	add title=New index=0	0:New: | 0:Part — Løn:#page=2&view=Fit open | 1:Ωmega 𝄞:#nameddest=intro color=#3366ff | 1:Café ✓:#nameddest=chapter | 1:Named GoTo:#nameddest=intro | 0:GoTo:#page=4&zoom=200,20,20 | 1:Inner:#page=1 | 0:Web:https://example.com/a bold italic
+bookmarks_file	tests/corpus/bookmarks/read.pdf	add title=New index=0	0:New: | 0:Part — Løn:#page=2&view=Fit open | 1:Ωmega 𝄞:#nameddest=intro color=#3366ff | 1:Café ✓:#nameddest=chapter | 1:Named GoTo:#nameddest=intro | 0:GoTo:#page=4&zoom=200,20,20 | 1:Inner:#page=1 | 0:Web:https://example.com/a bold italic
+bookmarks_bytes	tests/corpus/bookmarks/read.pdf	add title=New index=4	InvalidArgument
+bookmarks_file	tests/corpus/bookmarks/read.pdf	add title=New index=4	InvalidArgument
+bookmarks_bytes	tests/corpus/bookmarks/cycle.pdf	add title=X index=3	Malformed
+bookmarks_file	tests/corpus/bookmarks/cycle.pdf	add title=X index=3	Malformed
+# 7.9.2.2: titles in and outside PDFDocEncoding, past the Basic Multilingual Plane, and empty
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=Løn	add title=𝄞	add title=	saved	0:Løn: | 0:𝄞: | 0::
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=Løn	add title=𝄞	add title=	saved	0:Løn: | 0:𝄞: | 0::
+# 12.3.3 Table 153: F bold and italic, C a DeviceRGB colour; a CMYK or malformed colour fails
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A open bold italic color=#1e90ff	saved	strict	0:A: open bold italic color=#1e90ff
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A open bold italic color=#1e90ff	saved	strict	0:A: open bold italic color=#1e90ff
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A bold	saved	0:A: bold
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A bold	saved	0:A: bold
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A italic	saved	0:A: italic
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A italic	saved	0:A: italic
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A color=#f00	saved	0:A: color=#ff0000
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A color=#f00	saved	0:A: color=#ff0000
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A color=	saved	0:A:
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A color=	saved	0:A:
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A color=device-cmyk(0,0,0,1)	InvalidArgument
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A color=device-cmyk(0,0,0,1)	InvalidArgument
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A color=#1e90f	InvalidArgument
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A color=#1e90f	InvalidArgument
+# RFC 8118, 3: page 0, past the last page, malformed or with an unknown parameter fails; an empty target goes nowhere
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=0	InvalidArgument
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=0	InvalidArgument
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=5	InvalidArgument
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=5	InvalidArgument
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=x	InvalidArgument
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=x	InvalidArgument
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=1&frobnicate=1	InvalidArgument
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=1&frobnicate=1	InvalidArgument
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=4	saved	0:A:#page=4
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=4	saved	0:A:#page=4
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A target=	saved	0:A:
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A target=	saved	0:A:
+bookmarks_bytes	-	add title=A target=#page=1	InvalidArgument
+bookmarks_file	-	add title=A target=#page=1	InvalidArgument
+# 12.3.3: added to a file's bookmarks, the new one last
+bookmarks_bytes	tests/corpus/bookmarks/read.pdf	add title=New	0:Part — Løn:#page=2&view=Fit open | 1:Ωmega 𝄞:#nameddest=intro color=#3366ff | 1:Café ✓:#nameddest=chapter | 1:Named GoTo:#nameddest=intro | 0:GoTo:#page=4&zoom=200,20,20 | 1:Inner:#page=1 | 0:Web:https://example.com/a bold italic | 0:New:
+bookmarks_file	tests/corpus/bookmarks/read.pdf	add title=New	0:Part — Løn:#page=2&view=Fit open | 1:Ωmega 𝄞:#nameddest=intro color=#3366ff | 1:Café ✓:#nameddest=chapter | 1:Named GoTo:#nameddest=intro | 0:GoTo:#page=4&zoom=200,20,20 | 1:Inner:#page=1 | 0:Web:https://example.com/a bold italic | 0:New:
+bookmarks_bytes	tests/corpus/bookmarks/read.pdf	add title=New	saved	strict	0:Part — Løn:#page=2&view=Fit open | 1:Ωmega 𝄞:#nameddest=intro color=#3366ff | 1:Café ✓:#nameddest=chapter | 1:Named GoTo:#nameddest=intro | 0:GoTo:#page=4&zoom=200,20,20 | 1:Inner:#page=1 | 0:Web:https://example.com/a bold italic | 0:New:
+bookmarks_file	tests/corpus/bookmarks/read.pdf	add title=New	saved	strict	0:Part — Løn:#page=2&view=Fit open | 1:Ωmega 𝄞:#nameddest=intro color=#3366ff | 1:Café ✓:#nameddest=chapter | 1:Named GoTo:#nameddest=intro | 0:GoTo:#page=4&zoom=200,20,20 | 1:Inner:#page=1 | 0:Web:https://example.com/a bold italic | 0:New:
+# 7.9.2.2, 12.3.2.2, 12.3.2.4, 12.3.3, 12.6.4.2, 12.6.4.8: nesting; titles in PDFDocEncoding, UTF-16BE and UTF-8; explicit destinations, names of Dests and the Dests name tree, GoTo and URI actions; F and C
+bookmarks_bytes	tests/corpus/bookmarks/read.pdf	strict	0:Part — Løn:#page=2&view=Fit open | 1:Ωmega 𝄞:#nameddest=intro color=#3366ff | 1:Café ✓:#nameddest=chapter | 1:Named GoTo:#nameddest=intro | 0:GoTo:#page=4&zoom=200,20,20 | 1:Inner:#page=1 | 0:Web:https://example.com/a bold italic
+bookmarks_file	tests/corpus/bookmarks/read.pdf	strict	0:Part — Løn:#page=2&view=Fit open | 1:Ωmega 𝄞:#nameddest=intro color=#3366ff | 1:Café ✓:#nameddest=chapter | 1:Named GoTo:#nameddest=intro | 0:GoTo:#page=4&zoom=200,20,20 | 1:Inner:#page=1 | 0:Web:https://example.com/a bold italic
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	-
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	-
+# 7.9.5, 12.3.2.2: a destination without a position reads and is added on a page whose MediaBox is no rectangle
+bookmarks_bytes	tests/corpus/bookmarks/unboxed.pdf	add title=B target=#page=1&view=Fit	0:A:#page=1&view=Fit | 0:B:#page=1&view=Fit
+bookmarks_file	tests/corpus/bookmarks/unboxed.pdf	add title=B target=#page=1&view=Fit	0:A:#page=1&view=Fit | 0:B:#page=1&view=Fit
+# 12.3.2.2: a destination's page outside the page tree goes nowhere
+bookmarks_bytes	tests/corpus/bookmarks/orphan.pdf	0:A: warnings=ISO 32000-2:2020, 12.3.2.2
+bookmarks_file	tests/corpus/bookmarks/orphan.pdf	0:A: warnings=ISO 32000-2:2020, 12.3.2.2
+bookmarks_bytes	tests/corpus/bookmarks/orphan.pdf	strict	Malformed
+bookmarks_file	tests/corpus/bookmarks/orphan.pdf	strict	Malformed
+# 12.3.3: a cycle, a wrong Count and a missing Title read to an end, warning; strict fails
+bookmarks_bytes	tests/corpus/bookmarks/cycle.pdf	0:A: | 0:B: warnings=ISO 32000-2:2020, 12.3.3
+bookmarks_file	tests/corpus/bookmarks/cycle.pdf	0:A: | 0:B: warnings=ISO 32000-2:2020, 12.3.3
+bookmarks_bytes	tests/corpus/bookmarks/cycle.pdf	strict	Malformed
+bookmarks_file	tests/corpus/bookmarks/cycle.pdf	strict	Malformed
+bookmarks_bytes	tests/corpus/bookmarks/count.pdf	0:A: open | 1:A1: | 0:B: warnings=ISO 32000-2:2020, 12.3.3
+bookmarks_file	tests/corpus/bookmarks/count.pdf	0:A: open | 1:A1: | 0:B: warnings=ISO 32000-2:2020, 12.3.3
+bookmarks_bytes	tests/corpus/bookmarks/count.pdf	strict	Malformed
+bookmarks_file	tests/corpus/bookmarks/count.pdf	strict	Malformed
+bookmarks_bytes	tests/corpus/bookmarks/untitled.pdf	0::#page=1&view=Fit warnings=ISO 32000-2:2020, 12.3.3
+bookmarks_file	tests/corpus/bookmarks/untitled.pdf	0::#page=1&view=Fit warnings=ISO 32000-2:2020, 12.3.3
+bookmarks_bytes	tests/corpus/bookmarks/untitled.pdf	strict	Malformed
+bookmarks_file	tests/corpus/bookmarks/untitled.pdf	strict	Malformed
+# 12.3.3: an item direct or not a dictionary reads as none, warning; adding after a Last not a dictionary fails, as under a root direct (7.7.2)
+bookmarks_bytes	tests/corpus/bookmarks/broken.pdf	0:A: warnings=ISO 32000-2:2020, 12.3.3;ISO 32000-2:2020, 12.3.3
+bookmarks_file	tests/corpus/bookmarks/broken.pdf	0:A: warnings=ISO 32000-2:2020, 12.3.3;ISO 32000-2:2020, 12.3.3
+bookmarks_bytes	tests/corpus/bookmarks/broken.pdf	add title=New	Malformed
+bookmarks_file	tests/corpus/bookmarks/broken.pdf	add title=New	Malformed
+bookmarks_bytes	tests/corpus/bookmarks/direct.pdf	add title=New	Malformed
+bookmarks_file	tests/corpus/bookmarks/direct.pdf	add title=New	Malformed
+# 12.3.3: nesting past the depth limit fails, strict or not
+bookmarks_bytes	tests/corpus/bookmarks/deep.pdf	0:L0: open | 1:L1: open | 2:L2: open | 3:L3: open | 4:L4: open | 5:L5: open | 6:L6: open | 7:L7:
+bookmarks_file	tests/corpus/bookmarks/deep.pdf	0:L0: open | 1:L1: open | 2:L2: open | 3:L3: open | 4:L4: open | 5:L5: open | 6:L6: open | 7:L7:
+bookmarks_bytes	tests/corpus/bookmarks/deep.pdf	depth_limit=8	0:L0: open | 1:L1: open | 2:L2: open | 3:L3: open | 4:L4: open | 5:L5: open | 6:L6: open | 7:L7:
+bookmarks_file	tests/corpus/bookmarks/deep.pdf	depth_limit=8	0:L0: open | 1:L1: open | 2:L2: open | 3:L3: open | 4:L4: open | 5:L5: open | 6:L6: open | 7:L7:
+bookmarks_bytes	tests/corpus/bookmarks/deep.pdf	depth_limit=7	LimitExceeded
+bookmarks_file	tests/corpus/bookmarks/deep.pdf	depth_limit=7	LimitExceeded
+bookmarks_bytes	tests/corpus/bookmarks/deep.pdf	strict	depth_limit=7	LimitExceeded
+bookmarks_file	tests/corpus/bookmarks/deep.pdf	strict	depth_limit=7	LimitExceeded
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	depth_limit=2	add title=A	add title=B parent=1	0:A: | 1:B:
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	depth_limit=2	add title=A	add title=B parent=1	0:A: | 1:B:
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	depth_limit=2	add title=A	add title=B parent=1	add title=C parent=2	LimitExceeded
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	depth_limit=2	add title=A	add title=B parent=1	add title=C parent=2	LimitExceeded
+# 12.3.2.2: pages inserted before a destination's page renumber it; after it, not
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=2&view=Fit	insert=tests/corpus/insert/target.pdf@0	saved	0:A:#page=4&view=Fit
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=2&view=Fit	insert=tests/corpus/insert/target.pdf@0	saved	0:A:#page=4&view=Fit
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=2&view=Fit	insert=tests/corpus/insert/target.pdf@1	0:A:#page=4&view=Fit
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=2&view=Fit	insert=tests/corpus/insert/target.pdf@1	0:A:#page=4&view=Fit
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=2&view=Fit	insert=tests/corpus/insert/target.pdf@2	saved	0:A:#page=2&view=Fit
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A target=#page=2&view=Fit	insert=tests/corpus/insert/target.pdf@2	saved	0:A:#page=2&view=Fit
+bookmarks_bytes	tests/corpus/bookmarks/read.pdf	insert=tests/corpus/insert/target.pdf@0	0:Part — Løn:#page=4&view=Fit open | 1:Ωmega 𝄞:#nameddest=intro color=#3366ff | 1:Café ✓:#nameddest=chapter | 1:Named GoTo:#nameddest=intro | 0:GoTo:#page=6&zoom=200,20,20 | 1:Inner:#page=3 | 0:Web:https://example.com/a bold italic
+bookmarks_file	tests/corpus/bookmarks/read.pdf	insert=tests/corpus/insert/target.pdf@0	0:Part — Løn:#page=4&view=Fit open | 1:Ωmega 𝄞:#nameddest=intro color=#3366ff | 1:Café ✓:#nameddest=chapter | 1:Named GoTo:#nameddest=intro | 0:GoTo:#page=6&zoom=200,20,20 | 1:Inner:#page=3 | 0:Web:https://example.com/a bold italic
+bookmarks_bytes	tests/corpus/bookmarks/read.pdf	insert=tests/corpus/insert/target.pdf@2	saved	0:Part — Løn:#page=2&view=Fit open | 1:Ωmega 𝄞:#nameddest=intro color=#3366ff | 1:Café ✓:#nameddest=chapter | 1:Named GoTo:#nameddest=intro | 0:GoTo:#page=6&zoom=200,20,20 | 1:Inner:#page=1 | 0:Web:https://example.com/a bold italic
+bookmarks_file	tests/corpus/bookmarks/read.pdf	insert=tests/corpus/insert/target.pdf@2	saved	0:Part — Løn:#page=2&view=Fit open | 1:Ωmega 𝄞:#nameddest=intro color=#3366ff | 1:Café ✓:#nameddest=chapter | 1:Named GoTo:#nameddest=intro | 0:GoTo:#page=6&zoom=200,20,20 | 1:Inner:#page=1 | 0:Web:https://example.com/a bold italic
+# 7.5.4: object numbers that run out fail the add, changing nothing
+bookmarks_bytes	tests/corpus/bookmarks/last.pdf	add title=A	LimitExceeded
+bookmarks_file	tests/corpus/bookmarks/last.pdf	add title=A	LimitExceeded
+# Handles decision: each call after closing fails
+bookmarks_bytes	tests/corpus/bookmarks/read.pdf	closed=bookmarks	DocumentClosed
+bookmarks_file	tests/corpus/bookmarks/read.pdf	closed=bookmarks	DocumentClosed
+bookmarks_bytes	tests/corpus/bookmarks/read.pdf	closed=next	DocumentClosed
+bookmarks_file	tests/corpus/bookmarks/read.pdf	closed=next	DocumentClosed
+bookmarks_bytes	tests/corpus/bookmarks/read.pdf	closed=info	DocumentClosed
+bookmarks_file	tests/corpus/bookmarks/read.pdf	closed=info	DocumentClosed
+bookmarks_bytes	tests/corpus/bookmarks/read.pdf	closed=children	DocumentClosed
+bookmarks_file	tests/corpus/bookmarks/read.pdf	closed=children	DocumentClosed
+bookmarks_bytes	tests/corpus/bookmarks/pages.pdf	add title=A	closed=add	DocumentClosed
+bookmarks_file	tests/corpus/bookmarks/pages.pdf	add title=A	closed=add	DocumentClosed

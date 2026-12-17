@@ -71,13 +71,17 @@ const pending = new Set<(why: string) => void>();
 function unloaded<K extends Name>(name: K, arg: Signatures[K][0], why: string): PdfError {
   const operations: Record<Name, string> = {
     addAnnotation: "Page.addAnnotation",
+    addBookmark: "Document.addBookmark",
     annotationInfo: "Annotation.info",
     annotations: "Page.annotations",
     appendSink: "Sink.fromAppend",
     applyRedactions: "Document.applyRedactions",
+    bookmarkInfo: "Bookmark.info",
+    bookmarks: "Document.bookmarks",
     boundary: "Page.boundary",
     capabilities: "capabilities",
     catalog: "Document.catalog",
+    children: "Bookmark.children",
     close: "Document.close",
     create: "Document.create",
     deleteAnnotation: "Annotation.delete",
@@ -92,6 +96,7 @@ function unloaded<K extends Name>(name: K, arg: Signatures[K][0], why: string): 
     insertPages: "Document.insertPages",
     libraryVersion: "libraryVersion",
     nextAnnotation: "Annotations.next",
+    nextBookmark: "Bookmarks.next",
     nextPart: "Documents.next",
     nextWarning: "Deviations.next",
     object: "Document.object",
@@ -730,6 +735,61 @@ export class Annotation {
   }
 }
 
+/** A bookmark's title, target, open state, style and colour (ISO 32000-2:2020, 12.3.3). */
+export interface BookmarkInfo {
+  readonly bold: boolean;
+  /** Empty for none. */
+  readonly color: string;
+  readonly italic: boolean;
+  /** Children shown. */
+  readonly open: boolean;
+  /** A URI other than `javascript:`, or `#` and an RFC 8118 fragment such as `#page=3`; empty for nowhere. */
+  readonly target: string;
+  readonly title: string;
+}
+
+/** Options for `Document.addBookmark`. */
+export interface AddBookmarkOptions {
+  readonly bold?: boolean;
+  /** `#rgb`, `#rrggbb`; unset or empty none. */
+  readonly color?: string;
+  /** Position among siblings; unset last. */
+  readonly index?: number;
+  readonly italic?: boolean;
+  /** Children shown. */
+  readonly open?: boolean;
+  /** As `BookmarkInfo.target`; unset or empty nowhere. */
+  readonly target?: string;
+  readonly title?: string;
+}
+
+/** A bookmark holding `handle`; set by `Bookmark`, whose constructor is private. */
+let newBookmark: (handle: number) => Bookmark;
+
+/** A bookmark (outline item). */
+export class Bookmark {
+  static {
+    newBookmark = (handle) => hold(new Bookmark(), handle);
+  }
+
+  private constructor() {}
+
+  /** The nested bookmarks, as listed now. */
+  children(): AsyncIterable<Bookmark> {
+    return cursor(
+      this,
+      async () => call("children", handles.get(this) ?? 0),
+      async (handle) => call("nextBookmark", handle),
+      newBookmark,
+    );
+  }
+
+  /** Its title, target, open state, style and colour. */
+  async info(): Promise<BookmarkInfo> {
+    return call("bookmarkInfo", handles.get(this) ?? 0);
+  }
+}
+
 /** A page holding `handle`; set by `Page`, whose constructor is private. */
 let newPage: (handle: number) => Page;
 
@@ -822,6 +882,16 @@ export class Document {
     return this.close();
   }
 
+  /** Adds a bookmark under `parent`, or at the top level. */
+  async addBookmark(parent: Bookmark | null, options: AddBookmarkOptions = {}): Promise<Bookmark> {
+    const arg = {
+      document: handles.get(this) ?? 0,
+      options,
+      parent: parent === null ? null : (handles.get(parent) ?? 0),
+    };
+    return newBookmark(await call("addBookmark", arg));
+  }
+
   /**
    * Removes the content under redaction marks, then the marks, on `pages`, unset all, empty none; calls `progress` on
    * this thread and rethrows what it throws. On a page's main thread, `progress` needs cross-origin isolation.
@@ -836,6 +906,16 @@ export class Document {
     return rethrown(
       thrown,
       call("applyRedactions", { document: handles.get(this) ?? 0, options, progress: made }, transfer),
+    );
+  }
+
+  /** The top-level bookmarks, as listed now. */
+  bookmarks(): AsyncIterable<Bookmark> {
+    return cursor(
+      this,
+      async () => call("bookmarks", handles.get(this) ?? 0),
+      async (handle) => call("nextBookmark", handle),
+      newBookmark,
     );
   }
 

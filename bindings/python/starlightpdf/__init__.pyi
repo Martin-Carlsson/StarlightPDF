@@ -17,6 +17,9 @@ __all__ = [
     "Annotation",
     "AnnotationInfo",
     "Annotations",
+    "Bookmark",
+    "BookmarkInfo",
+    "Bookmarks",
     "Deviation",
     "Deviations",
     "Document",
@@ -261,6 +264,37 @@ class Annotations:
     def __next__(self) -> Annotation: ...
 
 @final
+class BookmarkInfo:
+    @override
+    def __eq__(self, other: object, /) -> bool: ...
+    @override
+    def __hash__(self) -> int: ...
+    @property
+    def bold(self) -> bool: ...
+    @property
+    def color(self) -> str: ...
+    @property
+    def italic(self) -> bool: ...
+    @property
+    def open(self) -> bool: ...
+    @property
+    def target(self) -> str: ...
+    @property
+    def title(self) -> str: ...
+
+@final
+class Bookmark:
+    @property
+    def children(self) -> Bookmarks: ...
+    @property
+    def info(self) -> BookmarkInfo: ...
+
+@final
+class Bookmarks:
+    def __iter__(self) -> Self: ...
+    def __next__(self) -> Bookmark: ...
+
+@final
 class Page:
     def add_annotation(
         self,
@@ -405,6 +439,20 @@ class Document:
         traceback: TracebackType | None,
         /,
     ) -> None: ...
+    def add_bookmark(
+        self,
+        parent: Bookmark | None = None,
+        *,
+        title: str = "",
+        target: str = "",
+        index: int | None = None,
+        open: bool = False,  # noqa: A002 runtime keyword name
+        bold: bool = False,
+        italic: bool = False,
+        color: str = "",
+    ) -> Bookmark: ...
+    @property
+    def bookmarks(self) -> Bookmarks: ...
     @property
     def version(self) -> tuple[int, int]: ...
     @property

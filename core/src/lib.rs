@@ -165,6 +165,7 @@ mod names;
 pub mod navigation;
 mod object_stream;
 pub mod objects;
+mod outline;
 pub mod output;
 mod overlay;
 pub mod page;

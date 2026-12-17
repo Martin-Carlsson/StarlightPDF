@@ -403,7 +403,7 @@ impl Pages {
     }
 
     /// The index of page `number`, when it is a page.
-    fn page(&self, number: u32) -> Option<u32> {
+    pub(crate) fn page(&self, number: u32) -> Option<u32> {
         let tag = self.tag(number);
         (tag < NODE).then(|| tag.checked_sub(1)).flatten()
     }

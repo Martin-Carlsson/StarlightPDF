@@ -34,6 +34,7 @@ from conformance import (
     turned,
     twice,
 )
+from conformance.bookmarks import bookmarks
 from conformance.insert import insert_pages
 from conformance.optimize import layout, size
 from conformance.redact import annotate, redact
@@ -121,6 +122,10 @@ OPERATIONS: dict[str, Callable[[list[str]], str]] = {
     "draw_image": drawn,
     **{
         f"annotate_{kind}": functools.partial(annotate, kind)
+        for kind in ("bytes", "file")
+    },
+    **{
+        f"bookmarks_{kind}": functools.partial(bookmarks, kind)
         for kind in ("bytes", "file")
     },
     **{

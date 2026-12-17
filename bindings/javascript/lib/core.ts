@@ -1,7 +1,9 @@
 // The core in this thread, its objects held by handle.
 import type {
   AddAnnotationOptions,
+  AddBookmarkOptions,
   AnnotationInfo,
+  BookmarkInfo,
   Boundary,
   Capability,
   Deviation,
@@ -22,6 +24,8 @@ import type {
 import init, {
   Annotation,
   Annotations,
+  Bookmark,
+  Bookmarks,
   Deviations,
   Document,
   Documents,
@@ -39,6 +43,7 @@ import { add, appends, type Callback, inputs, updates } from "./table.js";
 /** Each operation's argument and result. */
 export interface Signatures {
   addAnnotation: [{ data: number | null; options: AddAnnotationOptions; page: number }, number];
+  addBookmark: [{ document: number; options: AddBookmarkOptions; parent: number | null }, number];
   annotationInfo: [number, AnnotationInfo];
   annotations: [number, number];
   appendSink: [Callback<[Uint8Array]>, number];
@@ -46,9 +51,12 @@ export interface Signatures {
     { document: number; options: { readonly pages?: readonly number[] }; progress: Callback<[number, number]> | null },
     undefined,
   ];
+  bookmarkInfo: [number, BookmarkInfo];
+  bookmarks: [number, number];
   boundary: [{ kind: Boundary; page: number }, Rect];
   capabilities: [undefined, Capability[]];
   catalog: [number, ObjectId];
+  children: [number, number];
   close: [number, undefined];
   create: [{ options: { readonly version?: readonly [number, number] }; policy: number | null }, number];
   deleteAnnotation: [number, undefined];
@@ -63,6 +71,7 @@ export interface Signatures {
   insertPages: [{ document: number; options: InsertPagesOptions; source: number }, undefined];
   libraryVersion: [undefined, string];
   nextAnnotation: [number, number | null];
+  nextBookmark: [number, number | null];
   nextPart: [number, number | null];
   nextWarning: [number, Deviation | null];
   object: [{ document: number; id: ObjectId }, string];
@@ -111,6 +120,8 @@ const cursors = new Map<number, Deviations>();
 const parts = new Map<number, Documents>();
 const annotations = new Map<number, Annotation>();
 const listings = new Map<number, Annotations>();
+const bookmarks = new Map<number, Bookmark>();
+const levels = new Map<number, Bookmarks>();
 const held: Map<number, { free(): void }>[] = [
   sources,
   documents,
@@ -121,6 +132,8 @@ const held: Map<number, { free(): void }>[] = [
   parts,
   annotations,
   listings,
+  bookmarks,
+  levels,
 ];
 let last = 0;
 
@@ -145,6 +158,10 @@ const operations: { [K in Name]: (arg: Signatures[K][0]) => Signatures[K][1] } =
     const shared = data === null ? undefined : get(sources, data).share();
     return hold(annotations, get(pages, page).addAnnotation(shared, options));
   },
+  addBookmark({ document, options, parent }) {
+    const shared = parent === null ? undefined : get(bookmarks, parent).share();
+    return hold(bookmarks, get(documents, document).addBookmark(shared, options));
+  },
   annotationInfo(annotation) {
     return get(annotations, annotation).info();
   },
@@ -159,6 +176,12 @@ const operations: { [K in Name]: (arg: Signatures[K][0]) => Signatures[K][1] } =
     // Added last, as the core forgets it whatever then fails.
     redacted.applyRedactions(progress === null ? undefined : add(updates, progress), options);
   },
+  bookmarkInfo(bookmark) {
+    return get(bookmarks, bookmark).info();
+  },
+  bookmarks(document) {
+    return hold(levels, get(documents, document).bookmarks());
+  },
   boundary({ kind, page }) {
     return get(pages, page).boundary(kind);
   },
@@ -167,6 +190,9 @@ const operations: { [K in Name]: (arg: Signatures[K][0]) => Signatures[K][1] } =
   },
   catalog(document) {
     return get(documents, document).catalog();
+  },
+  children(bookmark) {
+    return hold(levels, get(bookmarks, bookmark).children());
   },
   close(document) {
     get(documents, document).close();
@@ -216,6 +242,10 @@ const operations: { [K in Name]: (arg: Signatures[K][0]) => Signatures[K][1] } =
   nextAnnotation(cursor) {
     const annotation = get(listings, cursor).next();
     return annotation === undefined ? null : hold(annotations, annotation);
+  },
+  nextBookmark(cursor) {
+    const bookmark = get(levels, cursor).next();
+    return bookmark === undefined ? null : hold(bookmarks, bookmark);
   },
   nextPart(cursor) {
     const part = get(parts, cursor).next();
