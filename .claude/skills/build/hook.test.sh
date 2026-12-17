@@ -2288,7 +2288,7 @@ printf 'c\na\nb\n' >"${proj}/core/tests/a.rs"
 : >"${u}/runs"
 unneeded "echo >>\"${u}/runs\""
 [ -s "${u}/runs" ] || good=0
-expect -n "unneeded: runs the command again after a Rust doc comment changes or a code line moves" test "${good}" -eq 1
+expect -n "unneeded: runs the command again after a Rust doc comment changes" test "${good}" -eq 1
 
 # A changed binary file: extra is tried again, keep, recorded needed, is not. So too after a mode change made with a
 # comment edit, and with another command on unchanged files.
