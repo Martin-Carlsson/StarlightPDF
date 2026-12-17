@@ -1744,14 +1744,15 @@ lint_base() {
   git -C "${proj}" fetch -q origin main
 }
 # linted TOOL FILE TEXT commit|- DIAGNOSTIC...: good=1 if, in lint_base, FILE holds TEXT (printf), committed if asked, and
-# check fails naming TOOL and FILE and printing each DIAGNOSTIC, the tool's own.
+# check, with CI=true if ci is set, fails naming TOOL and FILE and printing each DIAGNOSTIC, the tool's own.
+ci=
 linted() {
   lint_base
   mkdir -p "${proj}/$(dirname "$2")"
   printf %b "$3" >"${proj}/$2"
   if [ "$4" = commit ]; then commit lint; fi
   code=0
-  sh "${hook}" check </dev/null >"${tmp}/out" 2>&1 || code=$?
+  env ${ci:+"CI=true"} sh "${hook}" check </dev/null >"${tmp}/out" 2>&1 || code=$?
   good=1
   [ "${code}" -ne 0 ] || good=0
   grep -qiF -- "$1" "${tmp}/out" || good=0
@@ -1786,6 +1787,8 @@ grep -q '^fail sh ci/mypy.sh - .* bindings/python/tests ' "${results}" || good=0
 expect -n "check: names mypy and the changed file with a type error" test "${good}" -eq 1
 lints "check: names shellcheck and the changed file with a shellcheck error" shellcheck tools/unquoted.sh "#!/bin/sh\necho \$1\n" - \
   'In tools/unquoted.sh line 2:' SC2086
+# Where CI is set, Prettier colors its output unless told not to.
+ci=1
 lints "check: names Prettier and the changed file it would reformat" prettier bindings/javascript/spacing.js 'const a = {b:1}\n' - \
   '[warn] bindings/javascript/spacing.js'
 # A changed shell file sourcing an unchanged one passes, as in the shell area.
