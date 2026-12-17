@@ -286,6 +286,23 @@ impl Font {
         let [_, bottom, _, top] = bounds(job, descriptor.value())?.unwrap_or_default();
         Ok([bottom, top].map(|value| value.over(THOUSAND).unwrap_or_default()))
     }
+
+    /// The clause and message of a glyph it has no outline for.
+    pub(super) fn unheld(&self) -> (&'static str, &'static str) {
+        if self.tables.composite.is_some() {
+            ("9.7.4", "a composite font is not embedded")
+        } else if self.tables.symbolic {
+            (
+                "9.6.5.4",
+                "a symbolic font not embedded has a code no bundled face draws",
+            )
+        } else {
+            (
+                "9.8",
+                "a font not embedded has a glyph no bundled face holds",
+            )
+        }
+    }
 }
 
 /// What a font dictionary gives, held without the program.
@@ -319,6 +336,8 @@ struct Tables {
     procedures: Option<Procedures>,
     /// Each code's advance up, where a Type 3 font's `FontMatrix` turns it.
     rises: Vec<Fixed>,
+    /// A symbolic TrueType font not embedded, whose codes name no glyph without an encoding.
+    symbolic: bool,
     /// The codes whose advance is not known, a bit each.
     unknown: [u64; 4],
     /// Each code's advance.
