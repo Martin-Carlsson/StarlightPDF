@@ -225,8 +225,8 @@ FILES: dict[str, list[str | bytes]] = {
             b"BT /F 40 Tf 3 Tr 10 30 Td (A) Tj ET 1 0 0 rg 80 80 20 20 re f",
         ),
         (
-            "<< /Type /Font /Subtype /Type1 /BaseFont /SLTest /FirstChar 65 /Widths [null] "
-            "/Encoding << /Differences [65 /Ccaron] >> >>"
+            "<< /Type /Font /Subtype /Type1 /BaseFont /SLTest /FirstChar 65 "
+            "/Widths [null] /Encoding << /Differences [65 /Ccaron] >> >>"
         ),
     ],
     # A clip of text in an embedded Type 0 font of 90ms-RKSJ-H, then a fill.
