@@ -13,6 +13,7 @@ import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+WORKFLOWS = ROOT / ".github" / "workflows"
 ENV = {
     **os.environ,
     "GIT_CONFIG_GLOBAL": os.devnull,
@@ -130,6 +131,32 @@ def run(
 
 
 GREEN = [gate(10, 1, "success")]
+
+
+def lines(workflow: pathlib.Path) -> list[tuple[str, str]]:
+    """Return each line of `workflow` with its job's id, or "" outside jobs."""
+    owned: list[tuple[str, str]] = []
+    job, in_jobs = "", False
+    for line in workflow.read_text().splitlines():
+        if line[:1] not in {"", " ", "#"}:
+            job, in_jobs = "", line == "jobs:"
+        elif in_jobs and (header := re.fullmatch(r"  ([\w-]+):", line)):
+            job = header[1]
+        owned.append((job, line))
+    return owned
+
+
+def job(name: str) -> str:
+    """Return the lines of job `name` in release.yml."""
+    owned = lines(WORKFLOWS / "release.yml")
+    return "".join(f"{line}\n" for owner, line in owned if owner == name)
+
+
+def needs(text: str) -> list[str]:
+    """Return the jobs a job's `text` needs."""
+    found = re.search(r"^    needs: \[?([^\]\n]*)\]?$", text, re.MULTILINE)
+    listed: str = found[1] if found else ""
+    return [need.strip() for need in listed.split(",") if need.strip()]
 
 
 class Release(unittest.TestCase):
@@ -251,6 +278,56 @@ class Release(unittest.TestCase):
         labels: list[str] = re.findall(r"runs-on: (\S+)$", release, re.MULTILINE)
         used, linux = set(labels), {runners["linux"]}
         self.assertEqual(used, linux)
+
+    def test_publishes(self) -> None:
+        """Job `pypi` runs ci/pypi.py on the version in environment `pypi`, no secret.
+
+        docs.pypi.org/trusted-publishers: the publisher names workflow and
+        environment; trusted publishing needs no stored token.
+        """
+        pypi = job("pypi")
+        self.assertRegex(pypi, r"(?m)^    environment: (?:pypi|\n      name: pypi)$")
+        self.assertRegex(pypi, r"(?m)^ +VERSION: \$\{\{ inputs\.version \}\}$")
+        self.assertRegex(pypi, r'ci/pypi\.py "\$\{VERSION\}" ')
+        self.assertNotIn("secrets", (WORKFLOWS / "release.yml").read_text())
+        for workflow in WORKFLOWS.iterdir():
+            with self.subTest(workflow.name):
+                text = workflow.read_text()
+                self.assertNotRegex(text, r"(?i)secrets\.\w*(?:pypi|twine)")
+
+    def test_every_wheel(self) -> None:
+        """Job `pypi` gets every system's wheel; the GitHub release waits for it."""
+        pypi = job("pypi")
+        self.assertIn("wheel", needs(pypi))
+        self.assertIn("pypi", needs(job("release")))
+        download = re.search(
+            r"uses: actions/download-artifact@[0-9a-f]{40} # v\S+\n"
+            r" +with:\n((?: {10}\S.*\n)+)",
+            pypi,
+        )
+        if not download:
+            self.fail("job pypi downloads no artifact")
+        pairs: list[tuple[str, str]] = re.findall(
+            r"^ +([\w-]+): (.*)$", download[1], re.MULTILINE
+        )
+        given = {key: value.strip("'\"") for key, value in pairs}
+        self.assertEqual(given.get("pattern"), "wheel-*")
+        self.assertEqual(given.get("merge-multiple"), "true")
+        wheels = re.escape(given.get("path", ".").rstrip("/"))
+        self.assertRegex(
+            pypi, rf'(?m)ci/pypi\.py "\$\{{VERSION\}}" "?{wheels}"?/\*\.whl$'
+        )
+
+    def test_identity_token(self) -> None:
+        """Only job `pypi` of release.yml may request an OIDC identity token."""
+        grants: list[tuple[str, str, str]] = []
+        for workflow in sorted(WORKFLOWS.iterdir()):
+            for owner, line in lines(workflow):
+                self.assertNotIn("write-all", line, workflow.name)
+                if "id-token" in line:
+                    grants.append((workflow.name, owner, line.strip()))
+        only = [("release.yml", "pypi", "id-token: write")]
+        self.assertEqual(grants, only)
 
 
 if __name__ == "__main__":

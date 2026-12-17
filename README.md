@@ -212,7 +212,7 @@ Before pushing, run `sh ci/setup.sh` once, then `sh ci/check.sh <area>` for each
 
 ## Releasing
 
-To promote a nightly, first merge a pull request that sets `version` in `Cargo.toml`'s `[workspace.package]` to the new `X.Y.Z` and wait for that night's `nightly-YYYY-MM-DD` tag. Then, under Actions, run *Promote a nightly to a release* on `main` with that tag and version. It checks that the tag is on `main`, that CI passed on its commit and that the version is that commit's and above every release; builds the wheels and the npm package; then tags the commit `vX.Y.Z` and publishes a GitHub release with them. It publishes nothing to PyPI or npm.
+To promote a nightly, first merge a pull request that sets `version` in `Cargo.toml`'s `[workspace.package]` to the new `X.Y.Z` and wait for that night's `nightly-YYYY-MM-DD` tag. Then, under Actions, run *Promote a nightly to a release* on `main` with that tag and version. It checks that the tag is on `main`, that CI passed on its commit and that the version is that commit's and above every release; builds the wheels and the npm package; uploads the wheels to PyPI; then tags the commit `vX.Y.Z` and publishes a GitHub release with them. It publishes nothing to npm. If the upload fails, re-run the failed jobs: a new run builds different wheels, which PyPI refuses under the same names.
 
 ## Legal
 
