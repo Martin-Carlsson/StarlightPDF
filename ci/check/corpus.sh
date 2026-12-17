@@ -25,8 +25,5 @@ for f in tests/corpus/optimize/gray-mesh-* tests/corpus/optimize/gray-fn-*; do
     bad=1
   fi
 done
-"${PY}" -m venv "${tmp}/venv"
-"${tmp}/venv/bin/python" -m pip install -q --no-index -f target/python --require-hashes --only-binary :all: \
-  -r bindings/python/requirements-dev.txt
-sh ci/mypy.sh "${tmp}/venv/bin/python" --cache-dir "${tmp}/mypy" tests/corpus-generators
+sh ci/mypy.sh - tests/corpus-generators
 exit "${bad}"
