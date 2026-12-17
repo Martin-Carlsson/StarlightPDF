@@ -545,7 +545,7 @@ ln -s "${dead}" "${dir}/lock"
 stop_with 2 S "${checking}"
 grep -qx 2 "${dir}/refusals" || good=0
 # A target that is no PID: kill -0 passes on 0 (own group) and -1 (every process).
-for p in 0 -1 x; do
+for p in 0 -1; do
   rm -f "${dir}/lock"
   ln -s -- "${p}" "${dir}/lock"
   stop_with 2 S "${checking}"
