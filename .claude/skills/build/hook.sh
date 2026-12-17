@@ -439,7 +439,6 @@ if [ "$1" = unneeded ]; then
   # Added code lines as VERDICT, FILE, LINE (VERDICT: unneeded if so recorded, else -); each matching a removed one (moved)
   # or a needed record is left out, one per match. code gets the fingerprint's lines: FILE and each added or removed
   # line outside Markdown that is no comment but /// or //!.
-  : >"${tmp}/code"
   LC_ALL=C awk -v rec="${record}" -v code="${tmp}/code" '
     function comment(t) { sub(/^[[:space:]]+/, "", t); return t ~ /^\/[\/*]/ || (t ~ /^#/ && t !~ /^#!?\[/) }
     BEGIN {
@@ -477,11 +476,13 @@ if [ "$1" = unneeded ]; then
       }
       n++
     }' "${tmp}/diff" "${tmp}/diff" >"${tmp}/lines"
-  # Headers outside Markdown count too: whole for a file with no text hunk (binary, mode, rename), else their mode and rename lines.
-  LC_ALL=C awk '/^diff --git / { printf "%s", b; d = /\.md$/ ? "" : $0 "\n"; b = d; k = ""; h = 1; next }
-    /^@@ / { b = k; h = 0 }
-    h && d != "" { b = b $0 "\n"; if (/^((old|new|(new|deleted) file) mode|rename (from|to)) /) k = (k == "" ? d : k) $0 "\n" }
-    END { printf "%s", b }' "${tmp}/diff" >>"${tmp}/code"
+  # Headers outside Markdown count too: mode, new or deleted file and rename lines, and a binary file's blob hashes.
+  LC_ALL=C awk '/^diff --git / { m = /\.md$/; d = $0 "\n"; i = ""; h = 1; next }
+    /^@@ / { h = 0 }
+    !h || m { next }
+    /^index / { i = $0 "\n" }
+    /^((old|new|(new|deleted) file) mode|rename (from|to)) / { printf "%s%s\n", d, $0; d = "" }
+    /^Binary files / { printf "%s%s%s\n", d, i, $0; d = "" }' "${tmp}/diff" >>"${tmp}/code"
   # With the record's fingerprint, lines recorded unneeded are printed, not tried; else unneeded records are dropped.
   sum=$({ git merge-base HEAD origin/main && printf '%s\n' "${cmd}" && cat "${tmp}/code"; } | git hash-object --stdin)
   tab=$(printf '\t')

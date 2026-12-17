@@ -1107,16 +1107,16 @@ expect -n "next prints the failing CI of main" test "${good}" -eq 1
 
 # Start and next, where they exit 0, run ci/setup.sh with no argument; its output and failure change neither stdout
 # nor exit code. setup_is CODE: a ci/setup.sh in proj that logs its arguments, and "locked" while next's lock is held,
-# to setup.log, prints on stdout, names area area-x on stderr and exits CODE.
+# to setup.log, takes that lock as another worktree would, prints on stdout, names area area-x on stderr and exits CODE.
 setup_is() {
   mkdir -p "${proj}/ci"
   printf '%s\n' "printf '%s\\n' \"\$# \$*\" >>'${tmp}/setup.log'" \
-    "if [ -L .git/build-next ]; then echo locked >>'${tmp}/setup.log'; fi" 'echo set up' 'echo area area-x failed >&2' \
-    "exit $1" >"${proj}/ci/setup.sh"
+    "if [ -L .git/build-next ]; then echo locked >>'${tmp}/setup.log'; fi" 'ln -s 1 .git/build-next' 'echo set up' \
+    'echo area area-x failed >&2' "exit $1" >"${proj}/ci/setup.sh"
   rm -f "${tmp}/setup.log"
 }
 # start_next CODE: start 40 then next, each with setup_is CODE; good=0 unless each exits 0, start prints nothing and
-# next only 5 on stdout, and each ran setup once with no argument. Stderr of both in err.
+# next only 5 on stdout, each ran setup once with no argument, and next left setup's lock. Stderr of both in err.
 start_next() {
   for m in start next; do
     reset
@@ -1130,6 +1130,7 @@ start_next() {
     else
       sh "${hook}" next </dev/null >"${tmp}/out" 2>"${tmp}/err.${m}" || code=$?
       printf '5\n' | cmp -s - "${tmp}/out" || good=0
+      [ -L "${proj}/.git/build-next" ] || good=0
     fi
     [ "${code}" -eq 0 ] || good=0
     printf '0 \n' | cmp -s - "${tmp}/setup.log" || good=0
@@ -2234,7 +2235,8 @@ good=1
 printed 'pkg/x.py:1: v = 1\n'
 expect -n "unneeded: tries no line in a .pyi file or under core/data/" test "${good}" -eq 1
 
-# keep is needed, extra and fn a() are not; then only Markdown and comment lines change.
+# keep is needed, extra and fn a() are not; then only Markdown and comment lines change; then a rename, which
+# counts, and a comment in the renamed file, which does not.
 pr_base
 printf 'keep\nextra\n# c1\n' >"${proj}/lib.txt"
 printf 'fn a() {}\n// note\n' >"${proj}/x.rs"
@@ -2250,6 +2252,15 @@ printf 'fn a() {}\n// other\n/* c */\n' >"${proj}/x.rs"
 : >"${u}/runs"
 unneeded "${cmd}"
 [ "${code}" -eq "${first}" ] || good=0
+printed 'lib.txt:2: extra\nx.rs:1: fn a() {}\n'
+runs_are "${u}/runs" 0
+git -C "${proj}" mv tests/b.txt tests/c.txt
+: >"${u}/runs"
+unneeded "${cmd}"
+[ -s "${u}/runs" ] || good=0
+echo '# c' >>"${proj}/tests/c.txt"
+: >"${u}/runs"
+unneeded "${cmd}"
 printed 'lib.txt:2: extra\nx.rs:1: fn a() {}\n'
 runs_are "${u}/runs" 0
 expect -n "unneeded: after only Markdown and comment changes judges no line again and reprints the unneeded ones" test "${good}" -eq 1
