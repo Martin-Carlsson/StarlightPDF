@@ -65,21 +65,6 @@ pub(crate) const STREAMS: usize = 0x8_0000;
 /// Work of a warning: looking it up among those recorded.
 const WARN_WORK: u64 = 8;
 
-/// Work a render gets whatever its size.
-const WORK_BASE: u64 = 0x100_0000;
-
-/// Work per byte of the decoded limit.
-const WORK_FACTOR: u64 = 16;
-
-/// The most work the decoded limit gives: about 3.4 s at 5 ns a unit.
-const WORK_MOST: u64 = 0x2800_0000;
-
-/// Work per pixel of the image: a turned scan of 25 megapixels in RGB takes up to 2.6 G.
-const WORK_PIXEL: u64 = 80;
-
-/// The most pixels that add work, so that a page's size does not lift the ceiling.
-const WORK_PIXELS: u64 = 25_000_000;
-
 /// Work between two checks of progress and staleness.
 pub(crate) const WORK_STEP: u64 = 0x100_0000;
 
@@ -361,29 +346,4 @@ impl Pacing for Pace<'_> {
     fn pace(&self) -> Result<(), PdfError> {
         self.check()
     }
-}
-
-/// `work`, at most what the policy `objects` were opened with allows an operation.
-#[cfg(feature = "work-count")]
-pub(crate) fn allowed(objects: Objects<'_>, work: u64) -> u64 {
-    work.min(objects.work_limit())
-}
-
-/// `work`, at most what the policy `objects` were opened with allows an operation.
-#[cfg(not(feature = "work-count"))]
-pub(crate) const fn allowed(objects: Objects<'_>, work: u64) -> u64 {
-    let _: Objects<'_> = objects;
-    work
-}
-
-/// The work of a render of `pixels` reading `objects`, under their decoded limit.
-pub(crate) fn work_limit(objects: Objects<'_>, pixels: u64) -> u64 {
-    let decoded = objects.decoded_limit();
-    allowed(
-        objects,
-        WORK_BASE
-            .saturating_add(decoded.saturating_mul(WORK_FACTOR))
-            .min(WORK_MOST)
-            .saturating_add(pixels.min(WORK_PIXELS).saturating_mul(WORK_PIXEL)),
-    )
 }

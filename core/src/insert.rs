@@ -608,7 +608,7 @@ pub(crate) fn insert(
         inserted(
             (&mut import, from, store),
             (indices, &given, parent),
-            options.allow_loss,
+            (options.allow_loss, part),
             &mut added,
         )?;
         true
@@ -647,17 +647,17 @@ pub(crate) fn insert(
 ///
 /// The first of each is as numbered there, the others new, each with its annotations; their
 /// inheritable attributes are their own, those of `given`, which the target's nodes above give,
-/// neutral where they have none; links to pages not inserted are lost, refused unless
-/// `allow_loss`, and named destinations made explicit (ISO 32000-2:2020, 7.7.3.4, 12.3.2,
-/// 12.5.2).
+/// neutral where they have none, their resources cut to those they use unless the source is a
+/// `part`, which did; links to pages not inserted are lost, refused unless `allow_loss`, and
+/// named destinations made explicit (ISO 32000-2:2020, 7.7.3.4, 7.8.3, 12.3.2, 12.5.2).
 ///
 /// # Errors
 ///
-/// [`ErrorCode::LossRefused`] as above, [`ErrorCode::LimitExceeded`] past the last object number, [`ErrorCode::BudgetExceeded`] where the pages not inserted do not fit the budget of `store`'s document; as [`Pages::read`], [`Inserted::new`], [`own`] and [`Import::moved`].
+/// [`ErrorCode::LossRefused`] as above, [`ErrorCode::LimitExceeded`] past the last object number, [`ErrorCode::BudgetExceeded`] where the pages not inserted do not fit the budget of `store`'s document; as [`Pages::read`], [`Inserted::new`], [`own`], [`Pages::cut`] and [`Import::moved`].
 fn inserted(
     (import, from, store): (&mut Import, Objects<'_>, &Arc<Store>),
     (indices, given, parent): (&[u32], &[&[u8]], Object),
-    allow_loss: bool,
+    (allow_loss, part): (bool, bool),
     added: &mut Added,
 ) -> Result<(), PdfError> {
     let source = Arc::clone(&import.source);
@@ -712,7 +712,10 @@ fn inserted(
     let mut placed = BTreeSet::new();
     for index in indices {
         let id = *ids.get(index).ok_or_else(|| from.malformed())?;
-        let page = own(from, &source, source.resolve(from, id)?, given)?;
+        let mut page = own(from, &source, source.resolve(from, id)?, given)?;
+        if !part {
+            pages.cut(from, &source, &mut page, indices.len())?;
+        }
         let mut moved = import.moved(from, page.clone())?;
         let number = if placed.insert(*index) {
             ObjectId {

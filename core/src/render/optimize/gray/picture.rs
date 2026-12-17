@@ -9,6 +9,7 @@ use alloc::sync::Arc;
 use core::cell::Cell;
 
 use crate::PdfError;
+use crate::inline::scanned_end;
 use crate::overlay::{Data, Dictionary, Object, Overlay};
 use crate::progress::Progress;
 use crate::render::colour::{self, Converter, Intent, Space, Spaces};
@@ -732,7 +733,7 @@ fn closing(last: &mut [u8; 3], bytes: &[u8]) -> bool {
     let mut found = false;
     for &byte in bytes {
         let [before, first, second] = *last;
-        found |= inline::scanned_end(before, &[first, second, byte]);
+        found |= scanned_end(before, &[first, second, byte]);
         *last = [first, second, byte];
     }
     found

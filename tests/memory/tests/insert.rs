@@ -30,11 +30,18 @@ const DOCUMENTS: u32 = 2_500;
 /// Inserts of a page of a document of [`PAGES`] pages: at 4 bytes per page each, twice [`BUDGET`].
 const INSERTS: usize = 21;
 
+/// Pages of [`shared_file`].
+const LISTED: usize = 32;
+
 /// Objects of the document a page is inserted from.
 const OBJECTS: usize = 200_000;
 
 /// Pages of the document a page is inserted from [`INSERTS`] times.
 const PAGES: usize = 100_000;
+
+/// `q Q` lines of the stream all pages of [`shared_file`] draw: about a quarter of [`WORK`] to
+/// read.
+const SHARED: usize = 0x8000;
 
 /// Spaces in each stream of the content of the page whose rendering is measured.
 const SPACES: usize = 4_096;
@@ -260,6 +267,47 @@ fn inserting_pages_keeps_within_the_budget() {
     assert!(held.is_ok_and(|bytes| bytes < most), "{held:?} bytes kept");
 }
 
+/// Inserting the [`LISTED`] pages of [`shared_file`], listed, reads their content within one work
+/// limit.
+///
+/// Over half of it, as each page's walk runs out of its share, at most all of it; beside inserting
+/// them where their resources name nothing content may name, so that their content is not read
+/// (ISO 32000-2:2020, 7.8.3).
+///
+/// # Panics
+///
+/// If a call fails or inserting takes more work, or half the limit or less.
+#[test]
+fn inserting_pages_reads_shared_content_within_one_limit() {
+    let spent = |named: bool| -> Result<u64, PdfError> {
+        let mut bytes = BytesSourceOptions::default();
+        bytes.bytes = Arc::new(shared_file(named));
+        let mut limits = ResourcePolicyOptions::default();
+        limits.work_limit = Some(WORK);
+        let policy = ResourcePolicy::new(&limits)?;
+        let source = Document::open(
+            &Source::from_bytes(&bytes)?,
+            Some(&policy),
+            &OpenOptions::default(),
+        )?;
+        let target = Document::create(None, &CreateOptions::default())?;
+        let mut options = InsertPagesOptions::default();
+        options.pages = Some((0..u32::try_from(LISTED).unwrap_or_default()).collect());
+        let start = starlightpdf::work_spent();
+        target.insert_pages(&source, &options)?;
+        Ok(starlightpdf::work_spent().saturating_sub(start))
+    };
+    let found = spent(false)
+        .and_then(|plain| Ok([plain, spent(true)?]))
+        .map_err(|error| error.code());
+    let half = WORK.checked_div(2).unwrap_or_default();
+    assert!(
+        found.is_ok_and(|[plain, walked]| plain.saturating_add(half) < walked
+            && walked <= plain.saturating_add(WORK)),
+        "{found:?} work units"
+    );
+}
+
 /// A one-page document whose content sets the line width `width` (ISO 32000-2:2020, 7.7.3.3,
 /// 8.4.3.2).
 fn one_page(width: u32) -> Vec<u8> {
@@ -274,4 +322,39 @@ fn one_page(width: u32) -> Vec<u8> {
             stream("", format!("{width} w").as_bytes()),
         ],
     )
+}
+
+/// A file of [`LISTED`] pages, each drawing a stream of its own and one of [`SHARED`] lines of
+/// `q Q`.
+///
+/// Each inherits from the root resources that hold an image, named as one where `named`, else
+/// under a key no content names (ISO 32000-2:2020, 7.7.3.4, 7.8.3).
+fn shared_file(named: bool) -> Vec<u8> {
+    let kids: Vec<String> = (0..LISTED)
+        .map(|at| format!("{} 0 R", at.saturating_mul(2).saturating_add(5)))
+        .collect();
+    let category = if named { "XObject" } else { "Unnamed" };
+    let mut objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        format!(
+            "<< /Type /Pages /MediaBox [0 0 10 10] /Resources << /{category} << /Im 4 0 R >> >> \
+             /Count {LISTED} /Kids [{}] >>",
+            kids.join(" ")
+        )
+        .into_bytes(),
+        stream("", "q Q\n".repeat(SHARED).as_bytes()),
+        stream(
+            "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray \
+             /BitsPerComponent 8",
+            b"\0",
+        ),
+    ];
+    for at in 0..LISTED {
+        let own = at.saturating_mul(2).saturating_add(6);
+        objects.push(
+            format!("<< /Type /Page /Parent 2 0 R /Contents [{own} 0 R 3 0 R] >>").into_bytes(),
+        );
+        objects.push(stream("", b"q Q"));
+    }
+    file("2.0", "\n", &objects)
 }

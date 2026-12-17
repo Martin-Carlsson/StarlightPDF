@@ -4,6 +4,7 @@ use alloc::rc::Rc;
 use core::cell::RefCell;
 use core::ops::ControlFlow;
 
+use crate::joined::{self, Streams};
 use crate::overlay::{Dictionary, Object};
 use crate::pull::Pull;
 use crate::render::OPERATION;
@@ -12,7 +13,6 @@ use crate::render::interpret::{Run, inline};
 use crate::render::job::{self, Job};
 use crate::stream::Feeder;
 use crate::syntax::{Keyword, Reader, Token, is_white_space};
-use crate::writer::size;
 use crate::{ErrorCode, PdfError};
 
 /// How deep operands nest, the policy permitting.
@@ -82,24 +82,8 @@ enum Items<'run> {
     Lent(&'run [Object]),
 }
 
-/// A page's content streams as one, white space between them, from so many bytes into the first;
-/// where each one's data lies noted where tracked (7.8.2).
-pub(crate) struct Joined<'run, 'doc> {
-    /// The stream being read.
-    current: Option<Box<dyn Pull + 'doc>>,
-    /// The streams.
-    items: Items<'run>,
-    /// The render.
-    job: &'run Job<'doc>,
-    /// The stream after it.
-    next: usize,
-    /// The bytes given.
-    read: u64,
-    /// The bytes of the first stream not given.
-    skip: u64,
-    /// Where each stream's data lies.
-    track: Option<&'run RefCell<Track>>,
-}
+/// A page's content streams as one; where each one's data lies noted where tracked (7.8.2).
+pub(crate) type Joined<'run, 'doc> = joined::Joined<'doc, Listed<'run, 'doc>>;
 
 impl<'run, 'doc> Joined<'run, 'doc> {
     /// The streams `items`, in order.
@@ -115,15 +99,7 @@ impl<'run, 'doc> Joined<'run, 'doc> {
         skip: u64,
         track: Option<&'run RefCell<Track>>,
     ) -> Self {
-        Self {
-            current: None,
-            items,
-            job,
-            next: 0,
-            read: 0,
-            skip,
-            track,
-        }
+        Self::starting(Listed { items, job, track }, skip)
     }
 
     /// The streams `items` from `skip` bytes into the first, noted in `track`.
@@ -136,79 +112,61 @@ impl<'run, 'doc> Joined<'run, 'doc> {
     }
 }
 
-impl Pull for Joined<'_, '_> {
-    fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
-        Ok(0)
+/// The streams a render's [`Joined`] reads, damage warned, noted in its track.
+pub(crate) struct Listed<'run, 'doc> {
+    /// The streams.
+    items: Items<'run>,
+    /// The render.
+    job: &'run Job<'doc>,
+    /// Where each stream's data lies.
+    track: Option<&'run RefCell<Track>>,
+}
+
+impl<'doc> Streams<'doc> for Listed<'_, 'doc> {
+    fn begun(&self, at: u64, opened: bool) {
+        if let Some(track) = self.track {
+            let end = if opened { u64::MAX } else { at };
+            track.borrow_mut().spans.push([at, end]);
+        }
     }
 
-    fn pull(&mut self, buf: &mut [u8]) -> Result<usize, PdfError> {
-        if buf.is_empty() {
-            return Ok(0);
+    fn ended(&self, at: u64) {
+        if let Some(track) = self.track {
+            let spans = &mut track.borrow_mut().spans;
+            if let Some(end) = spans.last_mut().and_then(|span| span.get_mut(1)) {
+                *end = at;
+            }
         }
+    }
+
+    fn listed(&self) -> &[Object] {
+        match self.items {
+            Items::Held(ref found) => data::items(found.value()).unwrap_or_default(),
+            Items::Lent(found) => found,
+        }
+    }
+
+    fn open(&self, item: Object) -> Result<Option<Box<dyn Pull + 'doc>>, PdfError> {
         let job = self.job;
-        let damaged = "a content stream is damaged";
-        loop {
-            if let Some(data) = self.current.as_mut() {
-                // Damage ends that stream, not those after it.
-                let read = job.tolerate(data.pull(buf), "7.8.2", damaged)?;
-                if let Some(count @ 1..) = read {
-                    let dropped = usize::try_from(self.skip).unwrap_or(usize::MAX).min(count);
-                    self.skip = self.skip.saturating_sub(size(dropped));
-                    if dropped == count {
-                        continue;
-                    }
-                    if dropped > 0 {
-                        buf.copy_within(dropped..count, 0);
-                    }
-                    let given = count.saturating_sub(dropped);
-                    self.read = self.read.saturating_add(size(given));
-                    return Ok(given);
-                }
-                if read.is_none() {
-                    job.damaged.set(true);
-                }
-                (self.current, self.skip) = (None, 0);
-                if let Some(track) = self.track {
-                    let spans = &mut track.borrow_mut().spans;
-                    if let Some(end) = spans.last_mut().and_then(|span| span.get_mut(1)) {
-                        *end = self.read;
-                    }
-                }
-                if let Some(slot) = buf.first_mut() {
-                    *slot = b'\n';
-                    self.read = self.read.saturating_add(1);
-                    return Ok(1);
-                }
-            }
-            let listed = match self.items {
-                Items::Held(ref found) => data::items(found.value()).unwrap_or_default(),
-                Items::Lent(found) => found,
-            };
-            let Some(item) = listed.get(self.next).cloned() else {
-                return Ok(0);
-            };
-            self.next = self.next.saturating_add(1);
-            job.spend(1)?;
-            let opened = job.tolerate(begun(job, item), "7.8.2", damaged)?;
-            let unopened = opened.is_none();
-            if unopened {
-                job.damaged.set(true);
-            }
-            self.current = opened.flatten();
-            if self.current.is_none() {
-                self.skip = 0;
-            }
+        job.spend(1)?;
+        let opened = job.tolerate(begun(job, item), "7.8.2", "a content stream is damaged")?;
+        if opened.is_none() {
+            job.damaged.set(true);
             if let Some(track) = self.track {
-                let mut noted = track.borrow_mut();
-                noted.unopened |= unopened;
-                let end = if self.current.is_some() {
-                    u64::MAX
-                } else {
-                    self.read
-                };
-                noted.spans.push([self.read, end]);
+                track.borrow_mut().unopened = true;
             }
         }
+        Ok(opened.flatten())
+    }
+
+    fn read(&self, read: Result<usize, PdfError>) -> Result<Option<usize>, PdfError> {
+        let found = self
+            .job
+            .tolerate(read, "7.8.2", "a content stream is damaged")?;
+        if found.is_none() {
+            self.job.damaged.set(true);
+        }
+        Ok(found)
     }
 }
 

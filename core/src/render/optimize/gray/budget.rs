@@ -12,14 +12,14 @@ use crate::objects::ObjectId;
 use crate::overlay::Object;
 use crate::render::data::{self, Resolved};
 use crate::render::function::Function;
-use crate::render::job::{Job, work_limit};
+use crate::render::job::Job;
 use crate::render::lent::Yield;
 use crate::render::optimize::counted;
 use crate::render::optimize::gray::shade::{
     Greying, Program, plain, programmed, read, same, streamed,
 };
 use crate::render::optimize::gray::{chain_end, content_bytes, drawn_on};
-use crate::store::{Bounds, Objects};
+use crate::store::{Bounds, Objects, work_limit};
 use crate::writer::{digest, size};
 use crate::{ErrorCode, PdfError};
 

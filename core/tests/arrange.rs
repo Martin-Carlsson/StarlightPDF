@@ -31,6 +31,15 @@ use starlightpdf::{ErrorCode, PdfError};
 /// The corpus directory.
 const CORPUS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/corpus");
 
+/// Content drawing image `ImA` (ISO 32000-2:2020, 8.8).
+const DRAWS_A: &[u8] = b"q 10 0 0 10 0 0 cm /ImA Do Q";
+
+/// Content drawing image `ImB`.
+const DRAWS_B: &[u8] = b"q 10 0 0 10 0 0 cm /ImB Do Q";
+
+/// Resources naming [`source`]'s images.
+const IMAGES: &str = "<< /XObject << /ImA 4 0 R /ImB 5 0 R >> >>";
+
 /// Links of [`Counted::named`], one per destination name.
 const LINKS: usize = 1_024;
 
@@ -48,6 +57,12 @@ const SOURCE_PAGES: [&str; 5] = [
     "0 0 420 595 0",
     "50 50 450 650 90",
 ];
+
+/// Image `ImB` of [`source`].
+const UNUSED: &[u8] = b"SECRETBBB";
+
+/// Image `ImA` of [`source`], 3 × 3 grey samples.
+const USED: &[u8] = b"PUBLICAAA";
 
 /// A PDF that counts the bytes it serves, in all and from objects it watches.
 struct Counted {
@@ -263,6 +278,285 @@ fn a_page_not_inserted_stays_out() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Of a part's pages inheriting `ImA` and `ImB`, one drawing `ImA` keeps it alone, one whose
+/// content cannot be read keeps both.
+///
+/// That content has an unknown filter, or an inline image whose data a render may end elsewhere
+/// than this library can tell: a width real or past 2^31, a string, 1,100 numbers, a colour
+/// space resource, a device colour space with a default in scope, operands before `BI` or `BI`
+/// in an array, after which a render passes over the operation (ISO 32000-2:2020, 7.4,
+/// 7.7.3.4, 7.8.2, 7.8.3, 8.6.5.6, 8.9.7).
+///
+/// Content streams are read as one: `ImB` is left out where they end between operations or an
+/// image runs on into the next (7.8.2).
+///
+/// # Errors
+///
+/// If a call fails or a page names other images.
+#[test]
+fn a_page_with_unreadable_content_keeps_its_resources_whole() -> Result<(), Box<dyn Error>> {
+    let unreadable = pdf::stream("/Filter /NoSuchFilter", b"q Q");
+    let inline = |entries: &str| {
+        let data = b"zzzzzzzzzzzzzzzzzzzz\nEI\n";
+        pdf::stream(
+            "",
+            &[format!("BI {entries} ID\n").as_bytes(), data, DRAWS_A].concat(),
+        )
+    };
+    // Counted, the data ends after `Do`; scanned, at the first `EI`.
+    let after = |before: &str, image: &str| {
+        pdf::stream(
+            "",
+            &[before.as_bytes(), image.as_bytes(), DRAWS_A, b"\nEI\n"].concat(),
+        )
+    };
+    let counted = "BI /W 33 /H 1 /CS /G /BPC 8 ID\nx ] EI\n";
+    let many = format!("/W 160 /H 1 /IM true /D [{}]", "0 ".repeat(1_100));
+    let defaulted = "<< /XObject << /ImA 4 0 R /ImB 5 0 R >> /ColorSpace << /DefaultGray \
+                     [/CalGray << /WhitePoint [0.9505 1 1.089] >>] >> >>";
+    let cases = [
+        (IMAGES, unreadable),
+        (IMAGES, inline("/W 160.0 /H 1 /IM true")),
+        (IMAGES, inline("/W 2147483808 /H 1 /IM true")),
+        (IMAGES, inline("/W 160 /H 1 /IM true /Note (x)")),
+        (IMAGES, inline(&many)),
+        (IMAGES, inline("/W 20 /H 1 /CS /CS0 /BPC 8")),
+        (defaulted, inline("/W 20 /H 1 /CS /G /BPC 8")),
+        (IMAGES, after("<< 1 2 >> ", counted)),
+        (IMAGES, after("<< 1 2 >> true ", counted)),
+        (
+            IMAGES,
+            after(&format!("({0}) ({0}) ", "z".repeat(600 * 1024)), counted),
+        ),
+        (IMAGES, after("[ q ", counted)),
+        (
+            IMAGES,
+            after("[ ", "BI /W 1 /H 1 /CS /G /BPC 8 /F /AHx ID\n] "),
+        ),
+    ];
+    // Of the case labelled `at`, the images of the part's second page.
+    let second = |at: &str, content: Vec<u8>, extra: &[Vec<u8>], resources: &str| {
+        let pages = [
+            ("", pdf::stream("", DRAWS_A)),
+            ("", content),
+            ("", pdf::stream("", DRAWS_B)),
+        ];
+        let part = source(true, resources, &pages, extra)?
+            .split(&by_pages(2))?
+            .next()?
+            .ok_or("no part")?;
+        let mut found = Vec::new();
+        for index in 0..2 {
+            let mut options = PageOptions::default();
+            options.index = index;
+            let page = text(&part, part.page(&options)?.id()?)?;
+            found.push(images(&part, &page).map_err(|error| format!("{at}: {error}"))?);
+        }
+        if found.first() != Some(&vec!["/ImA"]) {
+            return Err(format!("{at}: {found:?}").into());
+        }
+        Ok::<_, Box<dyn Error>>(found.pop().unwrap_or_default())
+    };
+    for (at, (resources, content)) in cases.into_iter().enumerate() {
+        let found = second(&format!("case {at}"), content, &[], resources)?;
+        if found != ["/ImA", "/ImB"] {
+            return Err(format!("case {at}: {found:?}").into());
+        }
+    }
+    let drawn = [
+        &b"BI /W 33 /H 1 /CS /G /BPC 8 ID\nx EI\n"[..],
+        DRAWS_A,
+        b"\nEI\n",
+    ]
+    .concat();
+    let twice = [drawn.as_slice(), b"<< 1 2 >>"].concat();
+    // Whether cut: no `BI` follows operands.
+    let joined = [
+        ("[6 0 R 7 0 R 8 0 R]", vec![&b"q"[..], DRAWS_A, b"Q"], true),
+        ("[6 0 R 7 0 R]", vec![b"<< 1 2 >>", &drawn], false),
+        (
+            "[6 0 R 7 0 R]",
+            vec![b"BI /W 2 /H 1 /CS /G /BPC 8 ID\nx", &drawn],
+            true,
+        ),
+        (
+            "[6 0 R 7 0 R]",
+            vec![b"BI /W 1 /H 1 /CS /G /BPC 8 /F /AHx ID\n00", &drawn],
+            true,
+        ),
+        ("[6 0 R 6 0 R]", vec![&twice], false),
+    ];
+    for (at, (listed, streams, cut)) in joined.into_iter().enumerate() {
+        let extra: Vec<Vec<u8>> = streams.iter().map(|data| pdf::stream("", data)).collect();
+        let label = format!("joined case {at}");
+        let found = second(&label, listed.as_bytes().to_vec(), &extra, IMAGES)?;
+        if !found.contains(&"/ImA") || cut && found != ["/ImA"] {
+            return Err(format!("{label}: {found:?}").into());
+        }
+    }
+    Ok(())
+}
+
+/// A part keeps an image its page draws only through nested content, not one only a page left
+/// behind draws.
+///
+/// The nesting is a form, a tiling pattern, a Type 3 glyph, an annotation's appearance or the
+/// soft mask of a shading pattern's graphics state, none with resources of its own; a form or
+/// Type 3 font with resources of its own names those, the font kept whole beside `ProcSet`
+/// (ISO 32000-2:2020, 7.8.3, 8.7.3, 8.7.4.3, 8.10, 9.6.4, 11.6.5.2, 12.5.5, 14.2).
+///
+/// # Errors
+///
+/// If a call fails, a saved part holds the wrong image or its page lacks `ProcSet`.
+#[test]
+fn a_part_keeps_resources_used_through_nested_content() -> Result<(), Box<dyn Error>> {
+    let form = "/Type /XObject /Subtype /Form /BBox [0 0 10 10]";
+    let glyph = pdf::stream("", b"10 0 d0 /ImA Do");
+    let type3 = "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 10 10] /FontMatrix [1 0 0 1 0 0] \
+                 /CharProcs << /g 7 0 R >> /Encoding << /Differences [65 /g] >> /FirstChar 65 \
+                 /LastChar 65 /Widths [10]";
+    let cases = [
+        (
+            "<< /XObject << /ImA 4 0 R /ImB 5 0 R /Fm 6 0 R >> >>",
+            "",
+            &b"/Fm Do"[..],
+            pdf::stream(form, DRAWS_A),
+            glyph.clone(),
+        ),
+        (
+            "<< /XObject << /ImA 4 0 R /ImB 5 0 R >> /Pattern << /P 6 0 R >> >>",
+            "",
+            b"/Pattern cs /P scn 0 0 10 10 re f",
+            pdf::stream(
+                "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] \
+                 /XStep 10 /YStep 10",
+                DRAWS_A,
+            ),
+            glyph.clone(),
+        ),
+        (
+            "<< /XObject << /ImA 4 0 R /ImB 5 0 R >> /Font << /F 6 0 R >> >>",
+            "",
+            b"BT /F 1 Tf (A) Tj ET",
+            format!("{type3} >>").into_bytes(),
+            glyph.clone(),
+        ),
+        (
+            "<< /ProcSet [/PDF /ImageB] /Font << /F 6 0 R >> /XObject << /ImB 5 0 R >> >>",
+            "",
+            b"BT /F 1 Tf (A) Tj ET",
+            format!("{type3} /Resources << /XObject << /ImB 4 0 R >> >> >>").into_bytes(),
+            pdf::stream("", b"10 0 d0 /ImB Do"),
+        ),
+        (
+            IMAGES,
+            "/Annots [<< /Type /Annot /Subtype /Square /Rect [0 0 10 10] /AP << /N 6 0 R >> >>]",
+            b"q Q",
+            pdf::stream(form, DRAWS_A),
+            glyph.clone(),
+        ),
+        (
+            "<< /XObject << /ImA 4 0 R /ImB 5 0 R /Fm 6 0 R >> >>",
+            "",
+            b"/Fm Do",
+            pdf::stream(
+                &format!("{form} /Resources << /XObject << /ImB 4 0 R >> >>"),
+                DRAWS_B,
+            ),
+            glyph,
+        ),
+        (
+            "<< /XObject << /ImA 4 0 R /ImB 5 0 R >> /Pattern << /P 6 0 R >> >>",
+            "",
+            b"/Pattern cs /P scn 0 0 10 10 re f",
+            b"<< /Type /Pattern /PatternType 2 /Shading << /ShadingType 2 /ColorSpace /DeviceGray \
+              /Coords [0 0 10 0] /Function << /FunctionType 2 /Domain [0 1] /N 1 >> >> \
+              /ExtGState << /SMask << /Type /Mask /S /Luminosity /G 7 0 R >> >> >>"
+                .to_vec(),
+            pdf::stream(
+                &format!("{form} /Group << /S /Transparency /CS /DeviceGray >>"),
+                DRAWS_A,
+            ),
+        ),
+    ];
+    for (at, (resources, entries, content, sixth, seventh)) in cases.into_iter().enumerate() {
+        let pages = [
+            (entries, pdf::stream("", content)),
+            ("", pdf::stream("", DRAWS_B)),
+        ];
+        let extra = [sixth, seventh];
+        let part = source(true, resources, &pages, &extra)?
+            .split(&by_pages(1))?
+            .next()?
+            .ok_or("no part")?;
+        kept(&part).map_err(|error| format!("case {at}: {error}"))?;
+        let page = text(&part, part.page(&PageOptions::default())?.id()?)?;
+        if resources.contains("/ProcSet") && !page.contains("/ProcSet [/PDF /ImageB]") {
+            return Err(format!("case {at}: {page}").into());
+        }
+    }
+    Ok(())
+}
+
+/// A part keeps an image its page draws after a dash pattern and an inline image whose data holds
+/// ` EI (`, not one only a page left behind draws.
+///
+/// Unfiltered, without `L`, the data is 20 grey, 7 RGB or 5 CMYK samples of 8 bits, or 160 bits
+/// of a stencil mask: 20 or 21 bytes, then `EI`; the `%` after it starts a comment
+/// (ISO 32000-2:2020, 7.2.4, 8.4.3.6, 8.6.4, 8.9.6.2, 8.9.7).
+///
+/// # Errors
+///
+/// If a call fails or a saved part holds the wrong image.
+#[test]
+fn a_part_keeps_what_content_names_after_an_inline_image() -> Result<(), Box<dyn Error>> {
+    for entries in [
+        "/W 20 /H 1 /CS /G /BPC 8",
+        "/W 7 /H 1 /CS /RGB /BPC 8",
+        "/W 5 /H 1 /CS /CMYK /BPC 8",
+        "/W 160 /H 1 /IM true /I false /DP null",
+    ] {
+        let content = [
+            format!("[ ] 0 d BI {entries} ID\na EI (zzzzzzzzzzzzzz\nEI\n").as_bytes(),
+            DRAWS_A,
+            b"\n% )\n",
+        ]
+        .concat();
+        let pages = [
+            ("", pdf::stream("", &content)),
+            ("", pdf::stream("", DRAWS_B)),
+        ];
+        let part = source(true, IMAGES, &pages, &[])?
+            .split(&by_pages(1))?
+            .next()?
+            .ok_or("no part")?;
+        kept(&part).map_err(|error| format!("{entries}: {error}"))?;
+    }
+    Ok(())
+}
+
+/// A part's page inheriting the root's resources keeps only those its content uses
+/// (ISO 32000-2:2020, 7.7.3.4, 7.8.3).
+///
+/// # Errors
+///
+/// If a call fails or the saved part holds the wrong image.
+#[test]
+fn a_part_leaves_out_inherited_resources_only_other_pages_use() -> Result<(), Box<dyn Error>> {
+    kept(&two(true)?.split(&by_pages(1))?.next()?.ok_or("no part")?)
+}
+
+/// A part's page sharing one indirect resource dictionary with a page left behind keeps only
+/// what its content uses (ISO 32000-2:2020, 7.8.3).
+///
+/// # Errors
+///
+/// If a call fails or the saved part holds the wrong image.
+#[test]
+fn a_part_leaves_out_shared_resources_only_other_pages_use() -> Result<(), Box<dyn Error>> {
+    kept(&two(false)?.split(&by_pages(1))?.next()?.ok_or("no part")?)
+}
+
 /// A part's page an image is drawn on keeps its boundaries and rotation, before saving and after
 /// (ISO 32000-2:2020, 7.7.3.4, 8.9.5).
 ///
@@ -287,6 +581,27 @@ fn a_parts_drawn_page_keeps_its_attributes() -> Result<(), Box<dyn Error>> {
     let expected = SOURCE_PAGES.get(..2).unwrap_or_default();
     same(&every(&part)?, expected)?;
     same(&every(&saved(&part)?)?, expected)?;
+    Ok(())
+}
+
+/// `object` gives a part's page the resources its saved part holds: the image it draws, not the
+/// one a page left behind draws (ISO 32000-2:2020, 7.7.3.4, 7.8.3).
+///
+/// # Errors
+///
+/// If a call fails or the page names other images.
+#[test]
+fn a_parts_object_gives_the_resources_it_saves() -> Result<(), Box<dyn Error>> {
+    let part = two(true)?.split(&by_pages(1))?.next()?.ok_or("no part")?;
+    let before = images(
+        &part,
+        &text(&part, part.page(&PageOptions::default())?.id()?)?,
+    )?;
+    let reopened = saved(&part)?;
+    let after = images(&reopened, &first_page(&reopened)?)?;
+    if before != ["/ImA"] || after != before {
+        return Err(format!("{before:?} before saving, {after:?} after").into());
+    }
     Ok(())
 }
 
@@ -797,6 +1112,39 @@ fn id(number: u32) -> ObjectId {
     found
 }
 
+/// The images the resources of `page`, PDF syntax of a page of `document`, or else of its nearest
+/// ancestor name: `/ImA`, `/ImB` or both (ISO 32000-2:2020, 7.7.3.4, 7.8.3).
+///
+/// # Errors
+///
+/// If a call fails or neither it nor an ancestor holds resources naming images.
+fn images(document: &Document, page: &str) -> Result<Vec<&'static str>, Box<dyn Error>> {
+    let mut held = String::from(page);
+    for _ in 0_u8..32 {
+        if let Some((_, rest)) = held.split_once("/Resources ") {
+            let resources = if rest.starts_with("<<") {
+                String::from(rest)
+            } else {
+                text(document, referred(&held, "/Resources")?)?
+            };
+            let (_, after) = resources
+                .split_once("/XObject ")
+                .ok_or_else(|| format!("no /XObject in {resources}"))?;
+            let listing = if after.starts_with("<<") {
+                String::from(after.split(">>").next().unwrap_or_default())
+            } else {
+                text(document, referred(&resources, "/XObject")?)?
+            };
+            return Ok(["/ImA", "/ImB"]
+                .into_iter()
+                .filter(|name| listing.contains(&format!("{name} ")))
+                .collect());
+        }
+        held = text(document, referred(&held, "/Parent")?)?;
+    }
+    Err("no /Resources".into())
+}
+
 /// Reading an inserted page's encrypted content reads the source as reading it there does,
 /// decrypting it once and not again from its start for each piece read (ISO 32000-2:2020, 7.6.3).
 ///
@@ -860,6 +1208,24 @@ fn inserted_pages_keep_their_index_size_and_rotation() -> Result<(), Box<dyn Err
     Ok(())
 }
 
+/// A page inserted from a source whose pages inherit or share resources brings only those it
+/// uses (ISO 32000-2:2020, 7.7.3.4, 7.8.3).
+///
+/// # Errors
+///
+/// If a call fails or the saved document holds the wrong image.
+#[test]
+fn inserted_pages_leave_out_resources_only_other_pages_use() -> Result<(), Box<dyn Error>> {
+    for inherited in [true, false] {
+        let target = Document::create(None, &CreateOptions::default())?;
+        let mut options = InsertPagesOptions::default();
+        options.pages = Some(vec![0]);
+        target.insert_pages(&two(inherited)?, &options)?;
+        kept(&target).map_err(|error| format!("inherited {inherited}: {error}"))?;
+    }
+    Ok(())
+}
+
 /// Inserted pages stay as they were when the source is edited and closed.
 ///
 /// The source is edited through another handle; the target saves the same bytes after as before
@@ -902,6 +1268,20 @@ fn inserted_pages_outlive_the_source() -> Result<(), Box<dyn Error>> {
         ],
     )?;
     Ok(())
+}
+
+/// Fails unless `document` saved holds [`USED`] and not [`UNUSED`].
+///
+/// # Errors
+///
+/// If a call fails or the saved bytes hold the wrong image.
+fn kept(document: &Document) -> Result<(), Box<dyn Error>> {
+    let written = bytes(document)?;
+    let holds = |data: &[u8]| written.windows(data.len()).any(|window| window == data);
+    match (holds(USED), holds(UNUSED)) {
+        (true, false) => Ok(()),
+        found => Err(format!("ImA, ImB written: {found:?}").into()),
+    }
 }
 
 /// The references of the array after `key` in the PDF syntax `syntax`.
@@ -1045,6 +1425,21 @@ fn open_counted(counted: &Arc<Counted>) -> Result<Document, PdfError> {
     Document::open(&source, None, &OpenOptions::default())
 }
 
+/// Opens the file `bytes`.
+///
+/// # Errors
+///
+/// The error of the first call that fails.
+fn opened(bytes: Vec<u8>) -> Result<Document, PdfError> {
+    let mut options = BytesSourceOptions::default();
+    options.bytes = Arc::new(bytes);
+    Document::open(
+        &Source::from_bytes(&options)?,
+        None,
+        &OpenOptions::default(),
+    )
+}
+
 /// The object the reference after `key` in the PDF syntax `syntax` refers to, the first of an
 /// array.
 ///
@@ -1111,13 +1506,57 @@ fn same(found: &[String], expected: &[&str]) -> Result<(), Box<dyn Error>> {
 ///
 /// The error of the first call that fails.
 fn saved(document: &Document) -> Result<Document, PdfError> {
-    let mut options = BytesSourceOptions::default();
-    options.bytes = Arc::new(bytes(document)?);
-    Document::open(
-        &Source::from_bytes(&options)?,
-        None,
-        &OpenOptions::default(),
-    )
+    opened(bytes(document)?)
+}
+
+/// A file of `pages`, each its entries and content stream, with resources `resources`.
+///
+/// Catalog 1, root page tree node 2, `resources` 3, image `ImA` 4 of [`USED`], image `ImB` 5 of
+/// [`UNUSED`], `extra` from 6, then each page and its content; the pages inherit `resources`
+/// from the root when `inherited`, else each refers to object 3 (ISO 32000-2:2020, 7.7.3.4,
+/// 7.8.3, 8.9.5).
+///
+/// # Errors
+///
+/// The error of the first call that fails.
+fn source(
+    inherited: bool,
+    resources: &str,
+    pages: &[(&str, Vec<u8>)],
+    extra: &[Vec<u8>],
+) -> Result<Document, PdfError> {
+    let first = extra.len().saturating_add(6);
+    let kids: Vec<String> = (0..pages.len())
+        .map(|at| format!("{} 0 R", at.saturating_mul(2).saturating_add(first)))
+        .collect();
+    let (inheriting, own) = if inherited {
+        (format!("/Resources {resources}"), "")
+    } else {
+        (String::new(), "/Resources 3 0 R")
+    };
+    let image = "/Type /XObject /Subtype /Image /Width 3 /Height 3 /ColorSpace /DeviceGray \
+                 /BitsPerComponent 8";
+    let mut objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        format!(
+            "<< /Type /Pages /MediaBox [0 0 612 792] {inheriting} /Count {} /Kids [{}] >>",
+            pages.len(),
+            kids.join(" ")
+        )
+        .into_bytes(),
+        resources.as_bytes().to_vec(),
+        pdf::stream(image, USED),
+        pdf::stream(image, UNUSED),
+    ];
+    objects.extend_from_slice(extra);
+    for (content, &(entries, ref stream)) in (first.saturating_add(1)..).step_by(2).zip(pages) {
+        objects.push(
+            format!("<< /Type /Page /Parent 2 0 R {own} {entries} /Contents {content} 0 R >>")
+                .into_bytes(),
+        );
+        objects.push(stream.clone());
+    }
+    opened(pdf::file("2.0", "\r\n", &objects))
 }
 
 /// Splitting a flat page tree into one part or a part per page and saving every part reads the
@@ -1154,4 +1593,17 @@ fn text(document: &Document, id: ObjectId) -> Result<String, PdfError> {
     let mut options = ObjectOptions::default();
     options.id = id;
     document.object(&options)
+}
+
+/// The issue's file: [`source`] of two pages, the first drawing `ImA`, the second `ImB`.
+///
+/// # Errors
+///
+/// The error of the first call that fails.
+fn two(inherited: bool) -> Result<Document, PdfError> {
+    let pages = [
+        ("", pdf::stream("", DRAWS_A)),
+        ("", pdf::stream("", DRAWS_B)),
+    ];
+    source(inherited, IMAGES, &pages, &[])
 }

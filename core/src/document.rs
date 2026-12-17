@@ -873,8 +873,9 @@ impl Document {
 
     /// Inserts the pages of `from`, which may be this document, or those at `pages` in that order,
     /// one per mention, before the page at `index` or after the last, each with its content, boxes,
-    /// rotation and resources; links between them lead to them. `from` is read as it is now, and
-    /// later changing or closing it changes nothing here (ISO 32000-2:2020, 7.7.3, 12.3.2).
+    /// rotation and resources, of those at `pages` only those it uses; links between them lead to
+    /// them. `from` is read as it is now, and later changing or closing it changes nothing here
+    /// (ISO 32000-2:2020, 7.7.3, 7.8.3, 12.3.2).
     ///
     /// What [`Document::split`] refuses to lose, and a link to a page not inserted, fail with
     /// [`ErrorCode::LossRefused`] unless `allow_loss`, which leaves them out as split does. A page
@@ -949,7 +950,8 @@ impl Document {
     /// An object as PDF syntax, as changed, from the body, an object stream or a later update; a
     /// stream gives its dictionary, with the `Length` a save writes when changed; a free or
     /// missing object is `null`, and in a part so are the source's page tree nodes and other
-    /// parts' pages (ISO 32000-2:2020, 7.3, 7.5.6, 7.5.7).
+    /// parts' pages; a part's page gives its resources as the part saves them
+    /// (ISO 32000-2:2020, 7.3, 7.5.6, 7.5.7).
     ///
     /// # Errors
     ///
@@ -1570,9 +1572,9 @@ impl Document {
 
     /// Splits the pages into parts of `count` pages, or from each of `starts` to the next, the
     /// last to the end; pages before the first start are in no part. A part holds only its pages,
-    /// their inherited attributes made their own, under a page tree of its own, with the info
-    /// dictionary, output intents and layers; links between its pages lead to them
-    /// (ISO 32000-2:2020, 7.7.3, 8.11.4, 12.3.2, 14.3.3, 14.11.5).
+    /// their inherited attributes made their own and their resources cut to those they use, under
+    /// a page tree of its own, with the info dictionary, output intents and layers; links between
+    /// its pages lead to them (ISO 32000-2:2020, 7.7.3, 7.8.3, 8.11.4, 12.3.2, 14.3.3, 14.11.5).
     ///
     /// Encryption, form fields, an XFA form, a structure tree, bookmarks, attachments, document
     /// scripts, threads, associated files, any other catalog entry a part neither keeps nor

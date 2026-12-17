@@ -39,12 +39,12 @@ use crate::render::data::Resolved;
 use crate::render::fixed::{Fixed, quotient, saturated};
 use crate::render::geometry::{Area, Matrix};
 use crate::render::interpret::Caches;
-use crate::render::job::{BAND, BAND_ROWS, Job, OUTPUT_WORK, Pace, WORK_STEP, work_limit};
+use crate::render::job::{BAND, BAND_ROWS, Job, OUTPUT_WORK, Pace, WORK_STEP};
 use crate::render::output::{Encoder, Settings};
 use crate::render::plane::Planes;
 use crate::render::surface::Surface;
 use crate::rendering::{ColorSpace, RenderOptions};
-use crate::store::{Bounds, Objects, Store};
+use crate::store::{Bounds, Objects, Store, work_limit};
 use crate::syntax::Value;
 use crate::{ErrorCode, PdfError};
 

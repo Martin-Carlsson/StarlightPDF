@@ -107,7 +107,7 @@ struct Limits {
     /// Warnings kept per document.
     warnings: u32,
     /// Work units an operation may take at most.
-    #[cfg(all(feature = "work-count", feature = "rendering"))]
+    #[cfg(feature = "work-count")]
     work: Option<u64>,
 }
 
@@ -201,7 +201,7 @@ impl Policy {
     }
 
     /// Work units an operation may take at most, beside its own limit.
-    #[cfg(all(feature = "work-count", feature = "rendering"))]
+    #[cfg(feature = "work-count")]
     pub(crate) fn work_limit(&self) -> u64 {
         self.given
             .as_ref()
@@ -257,7 +257,7 @@ impl ResourcePolicy {
                 objects: options.object_limit.unwrap_or(DEFAULT_OBJECT_LIMIT),
                 taken: AtomicU64::new(0),
                 warnings: options.warning_limit.unwrap_or(DEFAULT_WARNING_LIMIT),
-                #[cfg(all(feature = "work-count", feature = "rendering"))]
+                #[cfg(feature = "work-count")]
                 work: options.work_limit,
             }),
         })

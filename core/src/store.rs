@@ -108,6 +108,21 @@ const UNPACKED_STREAMS: usize = 16;
 /// included: each is decoded from the stream's start.
 const WINDOW: usize = 0x4_0000;
 
+/// Work a render gets whatever its size.
+const WORK_BASE: u64 = 0x100_0000;
+
+/// Work per byte of the decoded limit.
+const WORK_FACTOR: u64 = 16;
+
+/// The most work the decoded limit gives: about 3.4 s at 5 ns a unit.
+const WORK_MOST: u64 = 0x2800_0000;
+
+/// Work per pixel of the image: a turned scan of 25 megapixels in RGB takes up to 2.6 G.
+const WORK_PIXEL: u64 = 80;
+
+/// The most pixels that add work, so that a page's size does not lift the ceiling.
+const WORK_PIXELS: u64 = 25_000_000;
+
 /// What follows what the store keeps of an object stream.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum After {
@@ -3516,7 +3531,7 @@ impl<'store> Objects<'store> {
     }
 
     /// Work units an operation may take at most, beside its own limit.
-    #[cfg(all(feature = "work-count", feature = "rendering"))]
+    #[cfg(feature = "work-count")]
     pub(crate) fn work_limit(self) -> u64 {
         self.store.policy.work_limit()
     }
@@ -4331,6 +4346,19 @@ impl Pull for Windowed<'_> {
     }
 }
 
+/// `work`, at most what the policy `objects` were opened with allows an operation.
+#[cfg(feature = "work-count")]
+pub(crate) fn allowed(objects: Objects<'_>, work: u64) -> u64 {
+    work.min(objects.work_limit())
+}
+
+/// `work`, at most what the policy `objects` were opened with allows an operation.
+#[cfg(not(feature = "work-count"))]
+pub(crate) const fn allowed(objects: Objects<'_>, work: u64) -> u64 {
+    let _: Objects<'_> = objects;
+    work
+}
+
 /// `entries` with each key once, at its last value's place and with that value
 /// (ISO 32000-2:2020, 7.3.7).
 fn last_values(entries: Vec<(Vec<u8>, Object)>) -> Vec<(Vec<u8>, Object)> {
@@ -4456,4 +4484,16 @@ fn without_crypt(entries: Vec<(Vec<u8>, Object)>) -> Vec<(Vec<u8>, Object)> {
             }
         })
         .collect()
+}
+
+/// The work of a render of `pixels` reading `objects`, under their decoded limit.
+pub(crate) fn work_limit(objects: Objects<'_>, pixels: u64) -> u64 {
+    let decoded = objects.decoded_limit();
+    allowed(
+        objects,
+        WORK_BASE
+            .saturating_add(decoded.saturating_mul(WORK_FACTOR))
+            .min(WORK_MOST)
+            .saturating_add(pixels.min(WORK_PIXELS).saturating_mul(WORK_PIXEL)),
+    )
 }
