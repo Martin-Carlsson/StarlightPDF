@@ -478,17 +478,28 @@ if [ "$1" = unneeded ]; then
       n++
     }' "${tmp}/find" "${tmp}/find" >"${tmp}/lines"
   # The fingerprint's lines outside Markdown, each file's after its diff --git line: mode and new or deleted file headers,
-  # a binary file's blob hashes, and added or removed lines that are no comment but /// or //!.
-  LC_ALL=C awk "${comment}"'
-    /^diff --git / { m = /\.md$/; d = $0 "\n"; i = ""; h = 1; next }
+  # a binary file's blob hashes, and added or removed code lines (no comment but /// or //!); then each such file's code
+  # lines in order, which a move changes.
+  iscode="${comment}"' function code(t) { return !comment(t) || t ~ /^[[:space:]]*\/\/[\/!]/ }'
+  : >"${tmp}/files"
+  LC_ALL=C awk -v files="${tmp}/files" "${iscode}"'
+    /^diff --git / { m = /\.md$/; d = $0 "\n"; i = ""; f = ""; h = 1; next }
     /^@@ / { h = 0; next }
     m { next }
+    h && /^\+\+\+ b\// { f = substr($0, 7); sub(/\t$/, "", f) }
     h && /^index / { i = $0 "\n" }
-    h && /^(old|new|(new|deleted) file) mode / || !h && /^[-+]/ && (!comment(substr($0, 2)) || /^.[[:space:]]*\/\/[\/!]/) {
+    h && /^(old|new|(new|deleted) file) mode / || !h && /^[-+]/ && code(substr($0, 2)) {
       printf "%s%s\n", d, $0
       d = ""
+      if (!h && f != "") print f >files
     }
     h && /^Binary files / { printf "%s%s%s\n", d, i, $0; d = "" }' "${tmp}/no" >"${tmp}/code"
+  LC_ALL=C uniq "${tmp}/files" | while IFS= read -r f; do
+    if [ -f "${f}" ] && [ ! -L "${f}" ]; then
+      printf '%s\n' "${f}"
+      LC_ALL=C awk "${iscode}"'code($0) { print "\t" $0 }' "./${f}"
+    fi
+  done >>"${tmp}/code"
   # With the record's fingerprint, lines recorded unneeded are printed, not tried; else unneeded records are dropped.
   sum=$({ git merge-base HEAD origin/main && printf '%s\n' "${cmd}" && cat "${tmp}/code"; } | git hash-object --stdin)
   tab=$(printf '\t')

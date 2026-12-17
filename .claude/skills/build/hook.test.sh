@@ -2269,9 +2269,10 @@ unneeded "${cmd}"
 [ -s "${u}/runs" ] || good=0
 expect -n "unneeded: after only Markdown and comment changes judges no line again and reprints the unneeded ones" test "${good}" -eq 1
 
-# An unchanged rerun runs nothing; a changed /// or //! line runs the command again.
+# An unchanged rerun runs nothing; a changed /// or //! line or a moved code line runs the command again.
 pr_base
 printf '//! crate\n/// doc\nfn a() {}\n' >"${proj}/x.rs"
+printf 'a\nc\nb\n' >"${proj}/core/tests/a.rs"
 commit doc
 unneeded "echo >>\"${u}/runs\""
 good=1
@@ -2283,7 +2284,11 @@ for doc in '//! crate\n/// doc2\nfn a() {}\n' '//! crate2\n/// doc2\nfn a() {}\n
   unneeded "echo >>\"${u}/runs\""
   [ -s "${u}/runs" ] || good=0
 done
-expect -n "unneeded: runs the command again after a Rust doc comment changes" test "${good}" -eq 1
+printf 'c\na\nb\n' >"${proj}/core/tests/a.rs"
+: >"${u}/runs"
+unneeded "echo >>\"${u}/runs\""
+[ -s "${u}/runs" ] || good=0
+expect -n "unneeded: runs the command again after a Rust doc comment changes or a code line moves" test "${good}" -eq 1
 
 # A changed binary file: extra is tried again, keep, recorded needed, is not. So too after a mode change made with a
 # comment edit, and with another command on unchanged files.
