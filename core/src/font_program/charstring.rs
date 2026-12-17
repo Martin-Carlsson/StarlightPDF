@@ -2,7 +2,7 @@
 
 use core::mem;
 
-use crate::font_program::{Fault, ONE, Outline, coordinate, encoded, times};
+use crate::font_program::{Fault, Ignored, ONE, Outline, coordinate, encoded, times};
 use crate::pull::number;
 use crate::render::fixed::{quotient, saturated};
 
@@ -61,6 +61,8 @@ struct Machine<'code, 'out> {
     dialect: Dialect,
     /// The points a flex collected.
     flex: Option<Vec<[i64; 2]>>,
+    /// It stops at the first operator that clears the operands, to read the width.
+    measuring: bool,
     /// Whether a subpath is open.
     open: bool,
     /// The character's origin.
@@ -83,6 +85,37 @@ struct Machine<'code, 'out> {
     steps: u32,
     /// The transient array.
     transient: [i64; 32],
+    /// The width before the first operator that clears the operands, when given.
+    width: Option<i64>,
+}
+
+impl<'code, 'out> Machine<'code, 'out> {
+    /// A machine for a glyph of `dialect` in `source` that passes its outline to `out`.
+    fn new(dialect: Dialect, source: &'code dyn Source, out: &'out mut dyn Outline) -> Self {
+        Self {
+            bearing: [0; 2],
+            dialect,
+            flex: None,
+            measuring: false,
+            open: false,
+            origin: [0; 2],
+            out,
+            point: [0; 2],
+            points: 0,
+            results: Vec::new(),
+            source,
+            stack: Vec::with_capacity(STACK),
+            stems: 0,
+            steps: 0,
+            transient: [0; 32],
+            width: None,
+        }
+    }
+
+    /// The steps and points taken.
+    fn taken(&self) -> u64 {
+        u64::from(self.steps).saturating_add(u64::from(self.points))
+    }
 }
 
 impl<'code> Machine<'code, '_> {
@@ -645,6 +678,12 @@ impl<'code> Machine<'code, '_> {
                 rest = self.number(operator, tail)?;
                 continue;
             }
+            if self.measuring
+                && let Some(leads) = leading(operator, self.stack.len())?
+            {
+                self.width = self.stack.first().copied().filter(|_width| leads);
+                return Ok(None);
+            }
             let (flow, after) = if operator == 12 {
                 let (second, after) = tail.split_first().ok_or(Fault::Broken)?;
                 let flow = match self.dialect {
@@ -760,30 +799,29 @@ pub(crate) fn draw(
     code: &[u8],
     out: &mut dyn Outline,
 ) -> Result<u64, (Fault, u64)> {
-    let mut machine = Machine {
-        bearing: [0; 2],
-        dialect,
-        flex: None,
-        open: false,
-        origin: [0; 2],
-        out,
-        point: [0; 2],
-        points: 0,
-        results: Vec::new(),
-        source,
-        stack: Vec::with_capacity(STACK),
-        stems: 0,
-        steps: 0,
-        transient: [0; 32],
-    };
+    let mut machine = Machine::new(dialect, source, out);
     let done = machine.glyph(code);
-    let taken = u64::from(machine.steps).saturating_add(u64::from(machine.points));
+    let taken = machine.taken();
     done.map(|()| taken).map_err(|fault| (fault, taken))
 }
 
 /// One for true.
 const fn flag(value: bool) -> i64 {
     if value { ONE } else { 0 }
+}
+
+/// Whether a width leads the `count` operands of the Type 2 `operator`, which clears them; none
+/// for one that does not (TN 5177, 3.1).
+///
+/// # Errors
+///
+/// [`Fault::Broken`] for another operator, whose width is not read.
+const fn leading(operator: u8, count: usize) -> Result<Option<bool>, Fault> {
+    match operator {
+        10 | 11 | 29 => Ok(None),
+        1 | 3 | 14 | 18..=21 | 23 => Ok(Some(count & 1 == 1)),
+        _ => Err(Fault::Broken),
+    }
 }
 
 /// `point` moved by `delta`.
@@ -819,4 +857,22 @@ fn top(operands: &[i64]) -> Result<i64, Fault> {
 /// The integer part.
 const fn whole(value: i64) -> i64 {
     value >> 16_u32
+}
+
+/// The width the Type 2 charstring `code` gives, with 16 fraction bits, none where it gives none;
+/// returns the steps it took, after an error beside it (TN 5177, 3.1).
+///
+/// # Errors
+///
+/// [`Fault::Broken`] for a damaged charstring or [`Fault::Limit`] past a limit, with the steps taken.
+pub(crate) fn width(source: &dyn Source, code: &[u8]) -> Result<(Option<i64>, u64), (Fault, u64)> {
+    let mut ignored = Ignored;
+    let mut machine = Machine::new(Dialect::Two, source, &mut ignored);
+    machine.measuring = true;
+    let done = machine.run(code, [0; 2]);
+    let taken = machine.taken();
+    match done {
+        Ok(_accent) => Ok((machine.width, taken)),
+        Err(fault) => Err((fault, taken)),
+    }
 }

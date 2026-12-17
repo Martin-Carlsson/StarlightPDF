@@ -164,7 +164,7 @@ def truetype(character: int = 0x41) -> bytes:
 def type0(encoding: str, *, embedded: bool) -> list[str | bytes]:
     """Return objects 5 on: a Type 0 font of `encoding` whose glyphs are squares."""
     ttf = truetype()
-    # CIDs 0 to 791, which 90ms-RKSJ-H gives <8261>, are glyph 1.
+    # CIDs 0 to 791 are glyph 1.
     gids = content(b"\0\1" * 792)
     cid = (
         "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /SLTest /FontDescriptor 7 0 "
@@ -2579,7 +2579,15 @@ FILES: dict[str, list[str | bytes]] = {
             b" n Q 0 0 1 rg 150 150 20 20 re f"
         ),
     ],
-    "redact/standard-afm-widths.pdf": [
+    # Helvetica 20 wide and 100 high, whose outlines reach no higher than 123.7.
+    "redact/standard-face-bbox.pdf": [
+        CATALOG,
+        TREE,
+        page("/Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R"),
+        content(b"0 0 0 rg BT /F 1 Tf 20 0 0 100 20 50 Tm (SECRETKEEP) Tj ET"),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /SLTEST+Helvetica >>",
+    ],
+    "redact/standard-missing-glyph.pdf": [
         CATALOG,
         TREE,
         page("/Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R"),

@@ -1,72 +1,8 @@
-"""Corpus files of tests/corpus/render of how text finds its glyphs."""
+"""Corpus files of how text finds its glyphs."""
 
 from pdf import BINARY, document, stream
-from redact import ID, truetype
+from redact import ID, truetype, type0
 
-# ISO 32000-2:2020, Table 116, but Identity-H and Identity-V.
-CMAPS = [
-    "83pv-RKSJ-H",
-    "90ms-RKSJ-H",
-    "90ms-RKSJ-V",
-    "90msp-RKSJ-H",
-    "90msp-RKSJ-V",
-    "90pv-RKSJ-H",
-    "Add-RKSJ-H",
-    "Add-RKSJ-V",
-    "B5pc-H",
-    "B5pc-V",
-    "CNS-EUC-H",
-    "CNS-EUC-V",
-    "ETen-B5-H",
-    "ETen-B5-V",
-    "ETenms-B5-H",
-    "ETenms-B5-V",
-    "EUC-H",
-    "EUC-V",
-    "Ext-RKSJ-H",
-    "Ext-RKSJ-V",
-    "GB-EUC-H",
-    "GB-EUC-V",
-    "GBK-EUC-H",
-    "GBK-EUC-V",
-    "GBK2K-H",
-    "GBK2K-V",
-    "GBKp-EUC-H",
-    "GBKp-EUC-V",
-    "GBpc-EUC-H",
-    "GBpc-EUC-V",
-    "H",
-    "HKscs-B5-H",
-    "HKscs-B5-V",
-    "KSC-EUC-H",
-    "KSC-EUC-V",
-    "KSCms-UHC-H",
-    "KSCms-UHC-HW-H",
-    "KSCms-UHC-HW-V",
-    "KSCms-UHC-V",
-    "KSCpc-EUC-H",
-    "UniCNS-UCS2-H",
-    "UniCNS-UCS2-V",
-    "UniCNS-UTF16-H",
-    "UniCNS-UTF16-V",
-    "UniGB-UCS2-H",
-    "UniGB-UCS2-V",
-    "UniGB-UTF16-H",
-    "UniGB-UTF16-V",
-    "UniJIS-UCS2-H",
-    "UniJIS-UCS2-HW-H",
-    "UniJIS-UCS2-HW-V",
-    "UniJIS-UCS2-V",
-    "UniJIS-UTF16-H",
-    "UniJIS-UTF16-V",
-    "UniKS-UCS2-H",
-    "UniKS-UCS2-V",
-    "UniKS-UTF16-H",
-    "UniKS-UTF16-V",
-    "V",
-]
-# The four CMaps of the most ranges with no UseCMap.
-REREAD = ["UniCNS-UTF16-H", "UniCNS-UCS2-H", "UniGB-UTF16-H", "UniJIS-UTF16-H"]
 # The 12 standard fonts not Symbol or ZapfDingbats (9.6.2.2).
 LATIN = [
     "Courier",
@@ -185,38 +121,6 @@ FILES: dict[str, list[str | bytes]] = {
         ),
         stream(f"<< /Length1 {len(truetype(0xF041))} ", truetype(0xF041)),
     ],
-    "render/bundled-cmaps.pdf": [
-        page(
-            "100 100",
-            " ".join(f"/F{i} {8 + i} 0 R" for i in range(len(CMAPS))),
-        ),
-        stream(
-            "<< ",
-            b"BT "
-            + b" ".join(f"/F{i} 1 Tf <0000> Tj".encode() for i in range(len(CMAPS)))
-            + b" ET",
-        ),
-        *cid_font("/Identity"),
-        *(
-            "<< /Type /Font /Subtype /Type0 /BaseFont /SLTest /Encoding "
-            f"/{name} /DescendantFonts [5 0 R] >>"
-            for name in CMAPS
-        ),
-    ],
-    # Four CMaps past the room of decoded_limit=1300000: each of 28 Tf reads one again.
-    "render/bundled-cmaps-reread.pdf": [
-        page("10 10", " ".join(f"/F{i} {8 + i} 0 R" for i in range(len(REREAD)))),
-        stream(
-            "<< ",
-            b"BT " + b" ".join(f"/F{i % 4} 1 Tf".encode() for i in range(28)) + b" ET",
-        ),
-        *cid_font("/Identity"),
-        *(
-            "<< /Type /Font /Subtype /Type0 /BaseFont /SLTest /Encoding "
-            f"/{name} /DescendantFonts [5 0 R] >>"
-            for name in REREAD
-        ),
-    ],
     "render/bundled-faces.pdf": [
         page(
             "980 530",
@@ -256,6 +160,69 @@ FILES: dict[str, list[str | bytes]] = {
             "1000 1000] /ItalicAngle 0 /Ascent 800 /Descent 0 /CapHeight 800 "
             "/StemV 80 >>"
         ),
+    ],
+    # Helvetica-Bold's at and I, then Courier's I twice, without Widths.
+    "render/standard-face-widths.pdf": [
+        page("100 100", "/F1 5 0 R /F2 6 0 R"),
+        stream(
+            "<< ",
+            b"0 0 1 rg BT /F1 40 Tf 5 60 Td (@I) Tj /F2 50 Tf 0 -50 Td (II) Tj ET",
+        ),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>",
+    ],
+    # Helvetica's I, its font a direct dictionary.
+    "render/standard-direct.pdf": [
+        page("100 100", "/F << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+        stream("<< ", b"0 0 1 rg BT /F 100 Tf 10 10 Td (I) Tj ET"),
+    ],
+    # Symbol's code 0xA8.
+    "render/standard-symbol.pdf": [
+        page("100 100", "/F 5 0 R"),
+        stream("<< ", b"0 0 1 rg BT /F 60 Tf 10 20 Td <A8> Tj ET"),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Symbol >>",
+    ],
+    # Ccaron alone, invisible, in Helvetica without Widths.
+    "render/standard-missing-glyph-mode-3.pdf": [
+        page("100 100", "/F 5 0 R"),
+        stream("<< ", b"BT /F 40 Tf 3 Tr 10 30 Td (A) Tj ET"),
+        (
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding "
+            "<< /Differences [65 /Ccaron] >> >>"
+        ),
+    ],
+    # The same in a font not standard, whose Widths give Ccaron none, then a fill.
+    "render/fallback-missing-glyph-mode-3.pdf": [
+        page("100 100", "/F 5 0 R"),
+        stream(
+            "<< ",
+            b"BT /F 40 Tf 3 Tr 10 30 Td (A) Tj ET 1 0 0 rg 80 80 20 20 re f",
+        ),
+        (
+            "<< /Type /Font /Subtype /Type1 /BaseFont /SLTest /FirstChar 65 /Widths [null] "
+            "/Encoding << /Differences [65 /Ccaron] >> >>"
+        ),
+    ],
+    # A clip of text in an embedded Type 0 font of 90ms-RKSJ-H, then a fill.
+    "render/predefined-cmap-clip.pdf": [
+        page("100 100", "/F 5 0 R"),
+        stream(
+            "<< ",
+            b"BT /F 40 Tf 7 Tr 30 30 Td <41> Tj ET 0 0 1 rg 0 0 100 100 re f",
+        ),
+        *type0("90ms-RKSJ-H", embedded=True),
+    ],
+    # The same font by a CIDToGIDMap of glyph 0 alone: glyph 1, the square, is
+    # shown by no code.
+    "optimize/subset-predefined-cmap.pdf": [
+        page("100 100", "/F 8 0 R"),
+        stream("<< ", b"BT /F 20 Tf 20 50 Td <41> Tj ET"),
+        *cid_font("9 0 R"),
+        (
+            "<< /Type /Font /Subtype /Type0 /BaseFont /SLTest /Encoding /90ms-RKSJ-H "
+            "/DescendantFonts [5 0 R] >>"
+        ),
+        stream("<< ", b"\0\0" * 792),
     ],
 }
 

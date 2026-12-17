@@ -11,7 +11,6 @@ use crate::render::interpret::Run;
 use crate::render::job::Job;
 use crate::render::lent::{Clear, Yielding};
 use crate::render::text::bundled::Face;
-use crate::render::text::cmap::Cmap;
 use crate::render::text::font::{Font, TABLE_SIZE, Tables, Traced, UNUSABLE, made};
 
 /// The most entries of a cache, so that finding one stays cheap.
@@ -26,8 +25,6 @@ const OUTLINES: u64 = 0x8_0000;
 /// What a render keeps of fonts.
 #[derive(Default)]
 pub(crate) struct Cache {
-    /// Predefined `CMaps` by name.
-    cmaps: Yielding<Vec<(Vec<u8>, Rc<Cmap>)>>,
     /// Fallback faces.
     faces: Yielding<Vec<(Face, Rc<Embedded>)>>,
     /// Outlines by program and glyph, each with when it was last used and its bytes.
@@ -43,37 +40,6 @@ pub(crate) struct Cache {
 }
 
 impl Cache {
-    /// The predefined `CMap` `name`, read once a render; none when it is not known (9.7.5.2).
-    ///
-    /// # Errors
-    ///
-    /// As [`Cmap::named`]: [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when it does not fit or the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
-    pub(in crate::render::text) fn cmap(
-        &mut self,
-        job: &Job<'_>,
-        name: &[u8],
-    ) -> Result<Option<Rc<Cmap>>, PdfError> {
-        let kept = self
-            .cmaps
-            .entries()
-            .iter()
-            .find(|entry| entry.0 == name)
-            .map(|entry| Rc::clone(&entry.1));
-        if kept.is_some() {
-            return Ok(kept);
-        }
-        let Some(read) = Cmap::named(job, self, name)? else {
-            return Ok(None);
-        };
-        let made = Rc::new(read);
-        job.lend(&made, made.bytes())?;
-        self.cmaps.offer(job);
-        self.cmaps
-            .entries_mut()
-            .push((name.to_vec(), Rc::clone(&made)));
-        Ok(Some(made))
-    }
-
     /// The fallback face `face`, read once a render; none when it cannot be used.
     ///
     /// # Errors

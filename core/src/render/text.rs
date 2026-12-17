@@ -587,6 +587,10 @@ fn show(run: &mut Run<'_, '_>, text: &mut Block, bytes: &[u8]) -> Result<(), Pdf
             job.warn("9.7.6.3", "a string ends within a code")?;
             break;
         };
+        // Where such a glyph leaves what follows is not known (9.6.2.2).
+        if shown.lacks_width(&code) {
+            return Err(job.unsupported());
+        }
         if marking.draws() {
             mark(run, text, &shown, &code, marking)?;
         }

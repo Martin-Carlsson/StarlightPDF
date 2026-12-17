@@ -1,7 +1,5 @@
 //! Type 0 fonts: CIDs, widths and glyphs (ISO 32000-2:2020, 9.7).
 
-use alloc::rc::Rc;
-
 use crate::PdfError;
 use crate::font_program::Program;
 use crate::overlay::Object;
@@ -22,7 +20,7 @@ const LAST_CID: i64 = 0xFFFF;
 /// What a Type 0 font gives (9.7).
 pub(super) struct Composite {
     /// The `CMap`; none: one not known.
-    pub cmap: Option<Rc<Cmap>>,
+    pub cmap: Option<Cmap>,
     /// `DW`.
     pub default: Fixed,
     /// `DW2`.
@@ -94,9 +92,9 @@ impl Composite {
         let job = run.job;
         let encoding = data::entry(job, owner, b"Encoding")?;
         let cmap = if let Some(name) = data::name(encoding.value()) {
-            run.caches.fonts.loaded.cmap(job, name)?
+            Cmap::named(name)
         } else if matches!(*encoding.value(), Object::Stream(..)) {
-            Cmap::read(run, &encoding)?.map(Rc::new)
+            Cmap::read(run, &encoding)?
         } else {
             return Err(job.objects.malformed());
         };
@@ -145,7 +143,7 @@ impl Composite {
         // Each part counts beside those read before it.
         let held = cmap
             .as_ref()
-            .map_or(0, |found| found.bytes())
+            .map_or(0, Cmap::bytes)
             .saturating_add(u64::try_from(map.as_ref().map_or(0, Vec::len)).unwrap_or(u64::MAX));
         let heights = spans(job, (member, b"W2"), held)?;
         let widths = spans(job, (member, b"W"), held.saturating_add(heights.bytes()))?;

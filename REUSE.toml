@@ -40,13 +40,3 @@ SPDX-License-Identifier = "Apache-2.0"
 path = "core/data/fonts/**"
 SPDX-FileCopyrightText = ["Copyright 2014 The PDFium Authors", "Copyright 2014 Foxit Software Inc."]
 SPDX-License-Identifier = "BSD-3-Clause"
-
-[[annotations]]
-path = "core/data/cmaps/**"
-SPDX-FileCopyrightText = "Copyright 1990-2023 Adobe"
-SPDX-License-Identifier = "BSD-3-Clause"
-
-[[annotations]]
-path = "core/data/widths.txt"
-SPDX-FileCopyrightText = "Copyright (c) 1985, 1987, 1988, 1989, 1990, 1991, 1992, 1993, 1997 Adobe Systems Incorporated"
-SPDX-License-Identifier = "APAFML"

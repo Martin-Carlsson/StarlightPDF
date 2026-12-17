@@ -1,4 +1,4 @@
-//! Simple fonts: encodings, widths, standard metrics and substitutes (ISO 32000-2:2020, 9.6).
+//! Simple fonts: encodings, widths, standard fonts and substitutes (ISO 32000-2:2020, 9.6).
 
 use alloc::rc::Rc;
 
@@ -10,7 +10,7 @@ use crate::render::data::{self, Resolved};
 use crate::render::fixed::Fixed;
 use crate::render::interpret::Run;
 use crate::render::job::Job;
-use crate::render::text::bundled::{self, Face};
+use crate::render::text::bundled::Face;
 use crate::render::text::font::cache::Embedded;
 use crate::render::text::font::{Tables, looked_up};
 use crate::store::SLOT;
@@ -142,84 +142,61 @@ impl Encoding {
     }
 }
 
-/// A standard font's metrics, as one not embedded takes them (9.6.2.2).
+/// A standard font's built-in encoding and fallback face (9.6.2.2).
 struct Standard {
-    /// Its `FontBBox`.
-    bbox: [i16; 4],
-    /// Each code's glyph name in its built-in encoding.
-    built_in: Vec<Option<&'static [u8]>>,
+    /// Its built-in encoding.
+    built_in: Base,
     /// Its fallback face.
     face: Face,
-    /// Each glyph's name and width, by name.
-    widths: Vec<(&'static [u8], u16)>,
 }
 
 impl Standard {
-    /// The name of `code` by `encoding`, else by its built-in encoding (9.6.5.2).
-    fn name<'names>(&'names self, encoding: &'names Encoding, code: u8) -> Option<&'names [u8]> {
-        let own = encoding
-            .base
-            .is_none()
-            .then(|| self.built_in.get(usize::from(code)).copied().flatten());
-        encoding.name(code).or_else(|| own.flatten())
-    }
-
-    /// The metrics of the standard font `given`, a `BaseFont` without its subset tag, or its
-    /// alias; none for another (9.6.2.2).
+    /// The standard font `given`, a `BaseFont` without its subset tag, or its alias; none for
+    /// another (9.6.2.2).
     fn of(given: &[u8]) -> Option<Self> {
         let name = ALIASES
             .iter()
             .find(|alias| alias.0 == given)
             .map_or(given, |alias| alias.1);
-        let (bbox, glyphs) = bundled::metrics(name)?;
-        let mut coded = vec![None; 256];
-        let mut widths = Vec::new();
-        for (glyph, width, code) in glyphs {
-            if let Some(slot) = code.and_then(|found| coded.get_mut(usize::from(found))) {
-                *slot = Some(glyph);
-            }
-            widths.push((glyph, width));
-        }
-        widths.sort_unstable_by_key(|entry| entry.0);
-        // Only Symbol's and ZapfDingbats' are not StandardEncoding (9.6.5.2).
-        let built_in = if coded.iter().all(Option::is_none) {
-            (0..=u8::MAX)
-                .map(|code| Base::Standard.glyph_name(code))
-                .collect()
-        } else {
-            coded
+        // Only Symbol's and ZapfDingbats' built-in encodings are not StandardEncoding (9.6.5.2).
+        let (face, built_in) = match name {
+            b"Courier" => (Face::Fixed, Base::Standard),
+            b"Courier-Bold" => (Face::FixedBold, Base::Standard),
+            b"Courier-BoldOblique" => (Face::FixedBoldItalic, Base::Standard),
+            b"Courier-Oblique" => (Face::FixedItalic, Base::Standard),
+            b"Helvetica" => (Face::Sans, Base::Standard),
+            b"Helvetica-Bold" => (Face::SansBold, Base::Standard),
+            b"Helvetica-BoldOblique" => (Face::SansBoldItalic, Base::Standard),
+            b"Helvetica-Oblique" => (Face::SansItalic, Base::Standard),
+            b"Symbol" => (Face::Symbol, Base::Symbol),
+            b"Times-Bold" => (Face::SerifBold, Base::Standard),
+            b"Times-BoldItalic" => (Face::SerifBoldItalic, Base::Standard),
+            b"Times-Italic" => (Face::SerifItalic, Base::Standard),
+            b"Times-Roman" => (Face::Serif, Base::Standard),
+            b"ZapfDingbats" => (Face::Dingbats, Base::ZapfDingbats),
+            _ => return None,
         };
-        let style = name
-            .iter()
-            .position(|byte| *byte == b'-')
-            .and_then(|at| name.get(at.saturating_add(1)..))
-            .unwrap_or_default();
-        let face = match name {
-            b"Symbol" => Face::Symbol,
-            b"ZapfDingbats" => Face::Dingbats,
-            _ => picked([
-                name.starts_with(b"Courier"),
-                name.starts_with(b"Times"),
-                style.ends_with(b"Italic") || style.ends_with(b"Oblique"),
-                style.starts_with(b"Bold"),
-            ]),
-        };
-        Some(Self {
-            bbox,
-            built_in,
-            face,
-            widths,
-        })
+        Some(Self { built_in, face })
     }
+}
 
-    /// The width of the glyph `name`.
-    fn width(&self, name: &[u8]) -> Option<u16> {
-        let at = self
-            .widths
-            .binary_search_by(|entry| entry.0.cmp(name))
-            .ok()?;
-        self.widths.get(at).map(|entry| entry.1)
+/// The advance of `glyph` in `face`, its steps taken from the work; none where it gives none, and
+/// for `.notdef`, which stands for no character.
+///
+/// # Errors
+///
+/// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) when the work runs out, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled) or [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle) as `Job::spend`.
+fn advance(job: &Job<'_>, face: &Program, glyph: u32) -> Result<Option<Fixed>, PdfError> {
+    if glyph == 0 {
+        return Ok(None);
     }
+    let (width, steps) = match face.advance(glyph) {
+        Ok((width, steps)) => (Some(width), steps),
+        Err((_fault, steps)) => (None, steps),
+    };
+    job.spend(steps)?;
+    // From 16 fraction bits to 32.
+    Ok(width.map(|units| Fixed::from_bits(units.saturating_mul(0x1_0000))))
 }
 
 /// The `Flags` of `descriptor`, 0 where absent (9.8.2).
@@ -294,8 +271,8 @@ fn glyphs(program: &Program, encoding: &Encoding, symbolic: Option<bool>) -> Vec
         .collect()
 }
 
-/// Each code's advance: the width in `standard` of the names `program` gives the glyph `glyphs`
-/// gives it; none where they have no width, or more than one (9.6.2.2).
+/// Each code's advance: the width in the standard font's `face` of the names `program` gives the
+/// glyph `glyphs` gives it; none where they have no width, or more than one (9.6.2.2).
 ///
 /// # Errors
 ///
@@ -303,17 +280,20 @@ fn glyphs(program: &Program, encoding: &Encoding, symbolic: Option<bool>) -> Vec
 fn metered(
     job: &Job<'_>,
     program: &Program,
-    standard: &Standard,
+    face: &Program,
     glyphs: &[Option<u32>],
 ) -> Result<Vec<Option<Fixed>>, PdfError> {
     // About as many look-ups as names.
     looked_up(job)?;
     looked_up(job)?;
-    let mut named: Vec<(u32, u16)> = standard
-        .widths
-        .iter()
-        .filter_map(|&(name, width)| Some((program.named(name)?, width)))
-        .collect();
+    let mut named: Vec<(u32, Fixed)> = Vec::new();
+    for (name, own) in face.names() {
+        if let Some(glyph) = program.named(name)
+            && let Some(width) = advance(job, face, own)?
+        {
+            named.push((glyph, width));
+        }
+    }
     named.sort_unstable();
     named.dedup();
     Ok(glyphs
@@ -325,7 +305,7 @@ fn metered(
                 [(found, width), ref rest @ ..]
                     if found == wanted && rest.first().is_none_or(|next| next.0 != wanted) =>
                 {
-                    Some(Fixed::from_i64(i64::from(width)))
+                    Some(width)
                 }
                 _ => None,
             }
@@ -408,37 +388,32 @@ pub(super) fn simple(
         .collect();
     let listed = data::entry(job, owner, b"BaseFont")?;
     let name = untagged(data::name(listed.value()).unwrap_or_default());
-    // Its scan of the metrics costs less than the `looked_up` before it; an embedded font needs
-    // it only without `Widths`.
-    let standard = if tables.embedded && tables.measured {
-        None
-    } else {
-        Standard::of(name)
-    };
+    let standard = Standard::of(name);
     let metrics = standard.as_ref().filter(|_found| !tables.measured);
     if metrics.is_none() && !tables.measured && tables.embedded {
         job.warn("9.6.2.1", "a font has no Widths")?;
     }
     tables.measured |= standard.is_some();
     if !tables.embedded {
-        if let Some(found) = metrics {
-            let made: Vec<Option<Fixed>> = (0..=u8::MAX)
-                .map(|code| {
-                    let width = found
-                        .name(&encoding, code)
-                        .and_then(|named| found.width(named));
-                    width.map(|units| Fixed::from_i64(i64::from(units)))
-                })
-                .collect();
-            tables.advances(&made);
-        }
-        return substituted(
+        tables.faced = metrics.is_some();
+        let program = substituted(
             run,
             (name, descriptor.value()),
             tables,
             &encoding,
             standard.as_ref(),
-        );
+        )?;
+        if let Some(held) = program.as_ref().filter(|_held| metrics.is_some()) {
+            let mut made = Vec::with_capacity(tables.glyphs.len());
+            for glyph in &tables.glyphs {
+                made.push(match *glyph {
+                    Some(found) => advance(job, &held.program, found)?,
+                    None => None,
+                });
+            }
+            tables.advances(&made);
+        }
+        return Ok(program);
     }
     let Some(held) = embedded else {
         return Ok(None);
@@ -465,15 +440,18 @@ pub(super) fn simple(
         }
         tables.encoding = Some(encoding);
     }
-    if let Some(found) = metrics {
-        let made = metered(job, &held.program, found, &tables.glyphs)?;
+    if let Some(found) = metrics
+        && let Some(face) = run.caches.fonts.loaded.face(job, found.face)?
+    {
+        let made = metered(job, &held.program, &face.program, &tables.glyphs)?;
         tables.advances(&made);
     }
     Ok(Some(held))
 }
 
-/// Takes the glyphs of a simple font not embedded, `name` of `descriptor`, and the metrics
-/// `standard`, from a fallback face where its advances are known.
+/// Takes the glyphs of a simple font not embedded, `name` of `descriptor`, or the standard font
+/// `standard`, from a fallback face where its advances are known; for a standard font, the face's
+/// `FontBBox` too.
 ///
 /// Its codes are named by its encoding, else the built-in one (9.6.5.2, 9.8.2). Gives the face.
 ///
@@ -497,7 +475,7 @@ fn substituted(
         flags(job, descriptor)?
     };
     let built_in = |code: u8| match standard {
-        Some(found) => found.built_in.get(usize::from(code)).copied().flatten(),
+        Some(found) => found.built_in.glyph_name(code),
         // Symbolic, and not Nonsymbolic as well: none is known.
         None if flags & 0x24 == 4 => None,
         None => Base::Standard.glyph_name(code),
@@ -527,8 +505,11 @@ fn substituted(
         ])
     };
     tables.face = Some(face);
-    tables.bbox = standard.map(|found| found.bbox);
     let program = run.caches.fonts.loaded.face(job, face)?;
+    tables.bbox = standard
+        .and(program.as_ref())
+        .and_then(|held| held.program.bbox())
+        .map(|bbox| bbox.map(Fixed::from_bits));
     if let Some(held) = program.as_ref() {
         looked_up(job)?;
         tables.glyphs = (0..=u8::MAX)

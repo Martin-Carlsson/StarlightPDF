@@ -22,6 +22,7 @@ use crate::render::interpret::Run;
 use crate::render::job::Job;
 use crate::render::path::Path;
 use crate::render::text::bundled::Face;
+use crate::render::text::cmap::Cmap;
 use crate::render::text::type3::Procedures;
 use crate::{ErrorCode, PdfError};
 use cache::Embedded;
@@ -183,13 +184,19 @@ impl Font {
     pub(crate) fn is_vertical(&self) -> bool {
         let composite = self.tables.composite.as_ref();
         let cmap = composite.and_then(|found| found.cmap.as_ref());
-        cmap.is_some_and(|found| found.is_vertical())
+        cmap.is_some_and(Cmap::is_vertical)
     }
 
     /// Whether its fallback face lacks the glyph of `code`.
     pub(super) fn lacks(&self, code: &Code) -> bool {
         let index = usize::try_from(code.selector).unwrap_or(usize::MAX);
         self.tables.face.is_some() && self.tables.glyphs.get(index).copied().flatten().is_none()
+    }
+
+    /// Whether it is a standard font not embedded and without `Widths` whose face lacks the glyph
+    /// of `code`.
+    pub(super) fn lacks_width(&self, code: &Code) -> bool {
+        self.tables.faced && self.lacks(code)
     }
 
     /// What the code that starts `bytes` is; `None` when it is cut short.
@@ -270,10 +277,7 @@ impl Font {
     fn read_extent(&self, job: &Job<'_>) -> Result<[Fixed; 2], PdfError> {
         let Some(given) = self.tables.descriptor.as_ref() else {
             let [_, bottom, _, top] = self.tables.bbox.unwrap_or_default();
-            return Ok([bottom, top].map(|value| {
-                let units = Fixed::from_i64(i64::from(value));
-                units.over(THOUSAND).unwrap_or_default()
-            }));
+            return Ok([bottom, top].map(|value| value.over(THOUSAND).unwrap_or_default()));
         };
         let descriptor = data::resolve(job, given)?;
         let number = |key: &[u8]| -> Result<Option<Fixed>, PdfError> {
@@ -291,8 +295,8 @@ impl Font {
 /// What a font dictionary gives, held without the program.
 #[derive(Default)]
 struct Tables {
-    /// A standard font's `FontBBox`, its extent without a descriptor (9.8.1).
-    bbox: Option<[i16; 4]>,
+    /// A standard font's face's `FontBBox`, its extent without a descriptor (9.8.1).
+    bbox: Option<[Fixed; 4]>,
     /// Each code of a simple font whose glyph's name marks nothing.
     blanks: Vec<bool>,
     /// Its part as a Type 0 font.
@@ -308,12 +312,14 @@ struct Tables {
     extent: Cell<Option<[Fixed; 2]>>,
     /// The face that stands in for a simple font not embedded whose advances are known.
     face: Option<Face>,
+    /// It is a standard font not embedded and without `Widths`, advancing by its face.
+    faced: bool,
     /// That program's stream.
     file: Option<ObjectId>,
     /// Each code's glyph; none is blank by its name, or a name that cannot be resolved (9.6.5.4)
     /// or, in a fallback face, is absent.
     glyphs: Vec<Option<u32>>,
-    /// `Widths` or a standard font's metrics give its advances.
+    /// `Widths` or a standard font's fallback face give its advances.
     measured: bool,
     /// Its part as a Type 3 font.
     procedures: Option<Procedures>,
@@ -357,7 +363,7 @@ impl Tables {
             found
                 .cmap
                 .as_ref()
-                .map_or(0, |held| held.bytes())
+                .map_or(0, Cmap::bytes)
                 .saturating_add(found.heights.bytes())
                 .saturating_add(found.widths.bytes())
                 .saturating_add(u64::try_from(map).unwrap_or(u64::MAX))

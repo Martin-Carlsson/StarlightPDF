@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 from collections.abc import Callable
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -49,8 +50,10 @@ def disallowed(root: pathlib.Path) -> None:
 
 CASES: dict[str, Callable[[pathlib.Path], object]] = {
     "license id outside the allow list": disallowed,
-    "scoped license id elsewhere": lambda r: append(
-        r / "REUSE.toml", ANNOTATION.replace('"Apache-2.0"', '"APAFML"')
+    "scoped license id elsewhere": lambda r: edit(
+        r / "REUSE.toml",
+        'path = "supply-chain/imports.lock"',
+        'path = "supply-chain/**"',
     ),
     "MPL-2.0 outside supply-chain/imports.lock": lambda r: append(
         r / "REUSE.toml", ANNOTATION.replace('"Apache-2.0"', '"MPL-2.0"')
@@ -88,6 +91,64 @@ CASES: dict[str, Callable[[pathlib.Path], object]] = {
         r / "REUSE.toml", "BSD-3-Clause AND MPL-2.0 AND", "BSD-3-Clause AND"
     ),
     "empty text": lambda r: (r / "LICENSES/MPL-2.0.txt").write_text(""),
+}
+
+
+# The SPDX id of Adobe's AFM licence, split so that no file names it.
+LICENSE = "APA" + "FML"
+OWNER = "Adobe"
+NOTICE = f"Copyright 1990-2019 {OWNER}. All rights reserved."
+TABLE = "| Name | License | Links | What and why |\n| --- | --- | --- | --- |\n"
+CMAPS = ANNOTATION.replace("README.md", "core/data/cmaps/**").replace(
+    "2026 Martin Carlsson", f"1990-2023 {OWNER}"
+)
+WIDTHS = ANNOTATION.replace("README.md", "core/data/widths.txt").replace(
+    '"Apache-2.0"', f'"{LICENSE}"'
+)
+
+
+def put(root: pathlib.Path, name: str, data: bytes) -> None:
+    """Write `data` to `name` under `root`, making its folders."""
+    path = root / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+
+
+FROM_ADOBE: dict[str, Callable[[pathlib.Path], object]] = {
+    "copyright in REUSE.toml": lambda r: append(r / "REUSE.toml", CMAPS),
+    "license id in REUSE.toml": lambda r: append(r / "REUSE.toml", WIDTHS),
+    "copyright in LICENSES/": lambda r: append(
+        r / "LICENSES/BSD-3-Clause.txt", f"{NOTICE}\n"
+    ),
+    "license id in LICENSES/": lambda r: append(r / "LICENSES/MIT.txt", f"{LICENSE}\n"),
+    "copyright in deny.toml": lambda r: append(r / "deny.toml", f"# {NOTICE}\n"),
+    "license id in deny.toml": lambda r: edit(
+        r / "deny.toml", '"MIT",', f'"MIT", "{LICENSE}",'
+    ),
+    "copyright in the README's dependency table": lambda r: edit(
+        r / "README.md", TABLE, f"{TABLE}| CMaps | BSD-3-Clause | | {NOTICE} |\n"
+    ),
+    "license id in the README's dependency table": lambda r: edit(
+        r / "README.md", TABLE, f"{TABLE}| AFM files | {LICENSE} | | Widths. |\n"
+    ),
+    "copyright in a THIRD-PARTY-NOTICES.txt": lambda r: append(
+        r / "core/THIRD-PARTY-NOTICES.txt", f"{NOTICE}\n"
+    ),
+    "license id in another package's THIRD-PARTY-NOTICES.txt": lambda r: put(
+        r, "bindings/python/THIRD-PARTY-NOTICES.txt", f"{LICENSE}\n".encode()
+    ),
+    "copyright in core/data/": lambda r: put(
+        r, "core/data/widths.txt", f"{NOTICE}\n".encode()
+    ),
+    "license id in core/data/": lambda r: put(
+        r, "core/data/widths.txt", f"{LICENSE}\n".encode()
+    ),
+    "copyright in core/data/, zlib": lambda r: put(
+        r, "core/data/cmaps/H", zlib.compress(f"%%Copyright: {NOTICE}\n".encode(), 9)
+    ),
+    "license id in core/data/, zlib": lambda r: put(
+        r, "core/data/cmaps/H", zlib.compress(f"{LICENSE}\n".encode(), 9)
+    ),
 }
 
 
@@ -131,6 +192,12 @@ class Licenses(unittest.TestCase):
     def test_each_mistake_fails(self) -> None:
         """Each mistake fails."""
         for name, mutate in CASES.items():
+            with self.subTest(name):
+                self.assertNotEqual(check(mutate), 0)
+
+    def test_nothing_from_adobe(self) -> None:
+        """Adobe's AFM licence id or an Adobe copyright line fails (#233)."""
+        for name, mutate in FROM_ADOBE.items():
             with self.subTest(name):
                 self.assertNotEqual(check(mutate), 0)
 

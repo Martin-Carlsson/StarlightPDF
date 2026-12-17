@@ -724,9 +724,16 @@ render_bytes	tests/corpus/render/text-mode-6.pdf	100x100 30,50=ff0000 92,50=0000
 render_bytes	tests/corpus/render/text-mode-7.pdf	100x100 30,50=ffffff 92,50=ffffff 7,50=ffffff 70,50=00ff00 98,50=ffffff
 render_bytes	tests/corpus/render/text-mode-7-union.pdf	100x100 20,50=00ff00 60,50=00ff00 40,50=ffffff
 # ISO 32000-2:2020, 9.6.2.2: a standard font not embedded draws in its bundled face, advancing by Widths or, without
-#   them, the font's own widths; ZapfDingbats by its built-in encoding (Annex D.6): code 0x6E is a73, a square.
-render_bytes	tests/corpus/render/standard-afm-widths.pdf	100x100 18,54=0000ff 46,54=0000ff 32,54=ffffff 70,54=ffffff
+#   them, the face's own widths: at size 40 Helvetica-Bold's at, 1072 there, puts the I after it at 47.88, not 44;
+#   at size 50 Courier's I, fixed pitch, puts the next at 30. ZapfDingbats by its built-in encoding (Annex D.6): code
+#   0x6E is a73, a square.
+render_bytes	tests/corpus/render/standard-face-widths.pdf	100x100 54,25=0000ff 47,25=ffffff 20,75=0000ff 33,75=ffffff 50,75=0000ff
 render_bytes	tests/corpus/render/standard-widths.pdf	100x100 20,56=0000ff 51,56=ffffff 79,56=0000ff 92,56=ffffff
+# ISO 32000-2:2020, Annex D.5: Symbol's built-in encoding names code 0xA8 diamond, a filled rhombus.
+render_bytes	tests/corpus/render/standard-symbol.pdf	100x100 32,50=0000ff 32,64=0000ff 32,78=0000ff 20,48=ffffff 44,79=ffffff
+# ISO 32000-2:2020, 7.8.3, 9.6.2.2: so does one given as a direct dictionary in Resources: at size 100 from 10,10,
+#   Helvetica's I is a stem from x 91 to 188 and y 0 to 718 thousandths, so x 19.1 to 28.8 and rows 18.2 to 90.
+render_bytes	tests/corpus/render/standard-direct.pdf	100x100 24,50=0000ff 14,50=ffffff 34,50=ffffff
 # ISO 32000-2:2020, 9.8.2: another simple font not embedded draws in the face its Flags pick: FixedPitch, else Serif, else
 #   sans; Italic; ForceBold. An I each: sans (TrueType), serif, fixed pitch, sans italic, sans bold.
 render_bytes	tests/corpus/render/fallback-flags.pdf	600x340 27,182=0000ff 60,260=ffffff 153,260=0000ff 153,182=ffffff 279,260=0000ff 247,260=ffffff 413,200=0000ff 387,200=ffffff 490,200=0000ff 540,200=0000ff
@@ -738,25 +745,24 @@ render_bytes	tests/corpus/render/bundled-faces.pdf	980x530 44,59=ffffff 137,149=
 #   or one whose Flags say no style and whose name, FontWeight (600 or more) or ItalicAngle (not 0) says bold or italic:
 #   in bundled-faces.pdf's places, the same pixels.
 render_bytes	tests/corpus/render/bundled-styles.pdf	980x530 44,59=ffffff 137,149=0000ff 383,137=0000ff 500,167=ffffff 632,77=0000ff 872,95=0000ff 38,199=ffffff 50,199=0000ff 278,199=0000ff 518,337=ffffff 587,202=0000ff 818,199=0000ff 20,504=ffffff 26,507=0000ff 41,381=0000ff 260,378=0000ff 260,504=0000ff 500,507=0000ff 563,402=ffffff 725,504=0000ff
-# ISO 32000-2:2020, 9.3.6: a glyph the bundled face lacks, Ccaron, fails where it would paint or clip.
+# ISO 32000-2:2020, 9.3.6: a glyph the bundled face lacks, Ccaron, fails where it would paint or clip; without Widths it
+#   has no width either, so it fails in mode 3 too, where it would move what follows (9.6.2.2).
 render_bytes	tests/corpus/render/fallback-missing-glyph.pdf	Unsupported
 render_bytes	tests/corpus/render/fallback-missing-glyph-clip.pdf	Unsupported
+render_bytes	tests/corpus/render/standard-missing-glyph-mode-3.pdf	Unsupported
+# ISO 32000-2:2020, 9.3.6, 9.6.2.2: in a font not standard, a code Widths gives no number, of a glyph the face lacks,
+#   paints nothing in mode 3, so it does not fail.
+render_bytes	tests/corpus/render/fallback-missing-glyph-mode-3.pdf	100x100 90,10=ff0000 20,80=ffffff
 # ISO 32000-2:2020, 9.6.5.4, 9.8.2: a symbolic font not embedded, without Encoding, names no glyph, so it fails where it
 #   would paint.
 render_bytes	tests/corpus/render/bundled-symbolic.pdf	Unsupported
-# ISO 32000-2:2020, 9.7.5.2, 9.7.5.3: a predefined CMap, named or under an embedded one's UseCMap, maps codes to its CIDs:
-#   in 90ms-RKSJ-H, <41> to 264 and <8260> to 790; the embedded one maps <A0> to 264 instead of 326.
-render_bytes	tests/corpus/render/predefined-cmap.pdf	100x100 25,53=ff0000 75,53=ff0000 50,53=ffffff 25,25=ffffff
-render_bytes	tests/corpus/render/predefined-usecmap.pdf	100x100 25,53=ff0000 75,53=ff0000 50,53=ffffff 25,25=ffffff
-# ISO 32000-2:2020, 9.7.5.3, 9.7.6.3, 9.7.4.3: usecmap takes a predefined CMap's notdef ranges, <01> to CID 231 in
-#   90ms-RKSJ-H, but not its WMode: the WMode 1 before it stands, so by the default DW2 the second square is below the first.
-render_bytes	tests/corpus/render/bundled-notdef.pdf	100x100 50,40=ff0000 50,60=ff0000 60,22=ffffff 80,22=ffffff
-# ISO 32000-2:2020, 9.7.5.2, Table 116: each predefined CMap is bundled and reads with no deviation.
-render_bytes	tests/corpus/render/bundled-cmaps.pdf	strict	read=warnings	none
-# ISO 32000-2:2020, 9.7.5.2: a bundled CMap costs work per byte as it inflates, as an embedded one's decoding does. Four
-#   CMaps of 4,030,336 bytes of ranges, past the room of a 1,300,000 byte decoded limit, read 28 times: 34.5 M of tokens
-#   and ranges fit its 37.6 M of work, but not with 6.8 M of inflated bytes: LimitExceeded.
-render_bytes	tests/corpus/render/bundled-cmaps-reread.pdf	decoded_limit=1300000	LimitExceeded
+# ISO 32000-2:2020, 9.7.5.2, 9.7.5.3: an embedded Type 0 font whose CMap is predefined, but not Identity-H or Identity-V,
+#   maps codes by a table no standard prints: named, or under an embedded CMap's UseCMap or usecmap, it fails where it
+#   would paint or clip.
+render_bytes	tests/corpus/render/predefined-cmap.pdf	Unsupported
+render_bytes	tests/corpus/render/predefined-usecmap.pdf	Unsupported
+render_bytes	tests/corpus/render/bundled-notdef.pdf	Unsupported
+render_bytes	tests/corpus/render/predefined-cmap-clip.pdf	Unsupported
 # ISO 32000-2:2020, 9.7.4, 9.9: a composite font not embedded fails where it would paint or clip.
 render_bytes	tests/corpus/render/text-not-embedded-composite.pdf	Unsupported
 render_bytes	tests/corpus/render/composite-not-embedded-clip.pdf	Unsupported

@@ -8,7 +8,7 @@ use crate::PdfError;
 use crate::font_program::cff::{DICTS, Font, Index, View, walk};
 use crate::font_program::charstring::{self, Dialect, Source};
 use crate::font_program::encoding::{self, STANDARD_ENCODING};
-use crate::font_program::{Fault, Outline, field, put, short, size};
+use crate::font_program::{Fault, Ignored, field, put, short, size};
 
 /// A charstring of `endchar` alone (TN 5177, 4.1).
 const END: [u8; 1] = [14];
@@ -23,19 +23,6 @@ struct Entry<'font> {
     operands: &'font [u8],
     /// Its operator, an escaped one from `0x0C00`.
     operator: u16,
-}
-
-/// Draws nothing.
-struct Ignored;
-
-impl Outline for Ignored {
-    fn close(&mut self) {}
-
-    fn curve(&mut self, _points: [[i32; 2]; 3]) {}
-
-    fn line(&mut self, _to: [i32; 2]) {}
-
-    fn start(&mut self, _at: [i32; 2]) {}
 }
 
 /// The parts of a program a rebuild moves.
