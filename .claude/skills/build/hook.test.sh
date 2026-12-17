@@ -2236,7 +2236,7 @@ printed 'pkg/x.py:1: v = 1\n'
 expect -n "unneeded: tries no line in a .pyi file or under core/data/" test "${good}" -eq 1
 
 # keep is needed, extra and fn a() are not; then only Markdown and comment lines change; then a rename, which
-# counts, and a comment in the renamed file, which does not.
+# counts, and a comment in the renamed one-line file, which does not; then a code file renamed to Markdown, which counts.
 pr_base
 printf 'keep\nextra\n# c1\n' >"${proj}/lib.txt"
 printf 'fn a() {}\n// note\n' >"${proj}/x.rs"
@@ -2254,7 +2254,7 @@ unneeded "${cmd}"
 [ "${code}" -eq "${first}" ] || good=0
 printed 'lib.txt:2: extra\nx.rs:1: fn a() {}\n'
 runs_are "${u}/runs" 0
-git -C "${proj}" mv tests/b.txt tests/c.txt
+git -C "${proj}" mv .claude/mods/typecheck.sh tests/c.txt
 : >"${u}/runs"
 unneeded "${cmd}"
 [ -s "${u}/runs" ] || good=0
@@ -2263,6 +2263,10 @@ echo '# c' >>"${proj}/tests/c.txt"
 unneeded "${cmd}"
 printed 'lib.txt:2: extra\nx.rs:1: fn a() {}\n'
 runs_are "${u}/runs" 0
+git -C "${proj}" mv core/tests/a.rs core/tests/a.md
+: >"${u}/runs"
+unneeded "${cmd}"
+[ -s "${u}/runs" ] || good=0
 expect -n "unneeded: after only Markdown and comment changes judges no line again and reprints the unneeded ones" test "${good}" -eq 1
 
 # An unchanged rerun runs nothing; a changed /// or //! line runs the command again.

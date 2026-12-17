@@ -434,13 +434,15 @@ if [ "$1" = unneeded ]; then
   trap 'exit 141' PIPE
   mkdir -p "${dir}"
   echo "$$" >"${dir}/unneeded.pid"
-  git -c core.quotePath=false diff -U0 --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ --merge-base origin/main \
-    -- "$@" >"${tmp}/diff"
+  # Diffs against the merge base, to tmp/find for the selection and to tmp/no, a rename as a delete and an add, for the fingerprint.
+  for r in find no; do
+    git -c core.quotePath=false diff -U0 --no-color --no-ext-diff --no-textconv --"${r}"-renames --src-prefix=a/ --dst-prefix=b/ \
+      --merge-base origin/main -- "$@" >"${tmp}/${r}"
+  done
   # Added code lines as VERDICT, FILE, LINE (VERDICT: unneeded if so recorded, else -); each matching a removed one (moved)
-  # or a needed record is left out, one per match. code gets the fingerprint's lines: FILE and each added or removed
-  # line outside Markdown that is no comment but /// or //!.
-  LC_ALL=C awk -v rec="${record}" -v code="${tmp}/code" '
-    function comment(t) { sub(/^[[:space:]]+/, "", t); return t ~ /^\/[\/*]/ || (t ~ /^#/ && t !~ /^#!?\[/) }
+  # or a needed record is left out, one per match.
+  comment='function comment(t) { sub(/^[[:space:]]+/, "", t); return t ~ /^\/[\/*]/ || (t ~ /^#/ && t !~ /^#!?\[/) }'
+  LC_ALL=C awk -v rec="${record}" "${comment}"'
     BEGIN {
       while ((getline r <rec) > 0) {
         i = index(r, "\t")
@@ -456,7 +458,6 @@ if [ "$1" = unneeded ]; then
     NR == FNR {
       t = substr($0, 2)
       if (/^-/) gone[t]++
-      if (/^[-+]/ && f !~ /\.md$/ && (!comment(t) || t ~ /^[[:space:]]*\/\/[\/!]/)) print f "\t" $0 >code
       next
     }
     /^\+/ {
@@ -475,14 +476,19 @@ if [ "$1" = unneeded ]; then
         print v "\t" f "\t" n
       }
       n++
-    }' "${tmp}/diff" "${tmp}/diff" >"${tmp}/lines"
-  # Headers outside Markdown count too: mode, new or deleted file and rename lines, and a binary file's blob hashes.
-  LC_ALL=C awk '/^diff --git / { m = /\.md$/; d = $0 "\n"; i = ""; h = 1; next }
-    /^@@ / { h = 0 }
-    !h || m { next }
-    /^index / { i = $0 "\n" }
-    /^((old|new|(new|deleted) file) mode|rename (from|to)) / { printf "%s%s\n", d, $0; d = "" }
-    /^Binary files / { printf "%s%s%s\n", d, i, $0; d = "" }' "${tmp}/diff" >>"${tmp}/code"
+    }' "${tmp}/find" "${tmp}/find" >"${tmp}/lines"
+  # The fingerprint's lines outside Markdown, each file's after its diff --git line: mode and new or deleted file headers,
+  # a binary file's blob hashes, and added or removed lines that are no comment but /// or //!.
+  LC_ALL=C awk "${comment}"'
+    /^diff --git / { m = /\.md$/; d = $0 "\n"; i = ""; h = 1; next }
+    /^@@ / { h = 0; next }
+    m { next }
+    h && /^index / { i = $0 "\n" }
+    h && /^(old|new|(new|deleted) file) mode / || !h && /^[-+]/ && (!comment(substr($0, 2)) || /^.[[:space:]]*\/\/[\/!]/) {
+      printf "%s%s\n", d, $0
+      d = ""
+    }
+    h && /^Binary files / { printf "%s%s%s\n", d, i, $0; d = "" }' "${tmp}/no" >"${tmp}/code"
   # With the record's fingerprint, lines recorded unneeded are printed, not tried; else unneeded records are dropped.
   sum=$({ git merge-base HEAD origin/main && printf '%s\n' "${cmd}" && cat "${tmp}/code"; } | git hash-object --stdin)
   tab=$(printf '\t')
