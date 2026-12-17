@@ -1106,11 +1106,12 @@ grep -qF https://example.test/runs/5 "${tmp}/err" || good=0
 expect -n "next prints the failing CI of main" test "${good}" -eq 1
 
 # Start and next, where they exit 0, run ci/setup.sh with no argument; its output and failure change neither stdout
-# nor exit code. setup_is CODE: a ci/setup.sh in proj that logs its arguments to setup.log, prints on stdout, names
-# area area-x on stderr and exits CODE.
+# nor exit code. setup_is CODE: a ci/setup.sh in proj that logs its arguments, and "locked" while next's lock is held,
+# to setup.log, prints on stdout, names area area-x on stderr and exits CODE.
 setup_is() {
   mkdir -p "${proj}/ci"
-  printf '%s\n' "printf '%s\\n' \"\$# \$*\" >>'${tmp}/setup.log'" 'echo set up' 'echo area area-x failed >&2' \
+  printf '%s\n' "printf '%s\\n' \"\$# \$*\" >>'${tmp}/setup.log'" \
+    "if [ -L .git/build-next ]; then echo locked >>'${tmp}/setup.log'; fi" 'echo set up' 'echo area area-x failed >&2' \
     "exit $1" >"${proj}/ci/setup.sh"
   rm -f "${tmp}/setup.log"
 }
@@ -1828,16 +1829,23 @@ grep -qF "${lim}/suite.sh" "${tmp}/err" || good=0
 ended cmd suite
 expect -n "check: ends a check or shared suite over its limit with its processes and fails naming it" test "${good}" -eq 1
 
-# TERM to check's process group, as an outer limit sends it, ends the running command's processes too.
+# TERM to check's process group, as an outer limit sends it, ends the running command's processes too, at once even
+# when they ignore TERM (deaf).
 slow term >"${lim}/term.sh"
-reset "status: working\ncheck: sh ${lim}/term.sh\n"
+{
+  echo "trap '' TERM"
+  slow deaf
+} >"${lim}/deaf.sh"
 good=1
-perl -e 'setpgrp(0, 0); exec @ARGV or die' sh "${hook}" check </dev/null >/dev/null 2>&1 &
-k=$!
-await test -s "${lim}/term.pid"
-kill -s TERM -- "-${k}" || good=0
-wait "${k}" 2>/dev/null || true
-ended term
+for n in term deaf; do
+  reset "status: working\ncheck: sh ${lim}/${n}.sh\n"
+  perl -e 'setpgrp(0, 0); exec @ARGV or die' sh "${hook}" check </dev/null >/dev/null 2>&1 &
+  k=$!
+  await test -s "${lim}/${n}.pid"
+  kill -s TERM -- "-${k}" || good=0
+  wait "${k}" 2>/dev/null || true
+  ended "${n}"
+done
 expect -n "check: a signal ending it ends the running command's processes" test "${good}" -eq 1
 
 # check all: ci/setup.sh over its limit with slow-setup, area slow with slow-area, area late without; neither file is on
@@ -2262,7 +2270,8 @@ for doc in '//! crate\n/// doc2\nfn a() {}\n' '//! crate2\n/// doc2\nfn a() {}\n
 done
 expect -n "unneeded: runs the command again after a Rust doc comment changes" test "${good}" -eq 1
 
-# A changed binary file: extra is tried again, keep, recorded needed, is not.
+# A changed binary file: extra is tried again, keep, recorded needed, is not. So too after a mode change made with a
+# comment edit, and with another command on unchanged files.
 pr_base
 printf 'keep\nextra\n' >"${proj}/lib.txt"
 printf 'a\000\n' >"${proj}/bin.dat"
@@ -2275,6 +2284,14 @@ unneeded "${cmd}"
 good=1
 printed 'lib.txt:2: extra\n'
 runs_are "${u}/runs" 2
+chmod +x "${proj}/lib.txt"
+echo '# c' >>"${proj}/lib.txt"
+for c in "${cmd}" "${cmd}; :"; do
+  : >"${u}/runs"
+  unneeded "${c}"
+  printed 'lib.txt:2: extra\n'
+  runs_are "${u}/runs" 2
+done
 expect -n "unneeded: runs the command again after a binary file changes" test "${good}" -eq 1
 
 # Copy: the working tree's current files, uncommitted and untracked included, outside it; changing them changes nothing here.

@@ -348,7 +348,6 @@ copy() {
   tar -xf "${a}" -C "$1"
   rm -f "${a}"
   git init -q "$1"
-  git rev-parse --path-format=absolute --git-path objects >"$1/.git/objects/info/alternates"
   i=$(git rev-parse --git-path index)
   cp "${i}" "$1/.git/index"
   for t in python bin; do
@@ -478,9 +477,11 @@ if [ "$1" = unneeded ]; then
       }
       n++
     }' "${tmp}/diff" "${tmp}/diff" >"${tmp}/lines"
-  # Headers of files with no text hunk outside Markdown (binary, mode, rename) count too.
-  LC_ALL=C awk '/^diff --git / { printf "%s", b; b = /\.md$/ ? "" : $0 "\n"; h = 1; next }
-    /^@@ / { b = ""; h = 0 } h && b != "" { b = b $0 "\n" } END { printf "%s", b }' "${tmp}/diff" >>"${tmp}/code"
+  # Headers outside Markdown count too: whole for a file with no text hunk (binary, mode, rename), else their mode and rename lines.
+  LC_ALL=C awk '/^diff --git / { printf "%s", b; d = /\.md$/ ? "" : $0 "\n"; b = d; k = ""; h = 1; next }
+    /^@@ / { b = k; h = 0 }
+    h && d != "" { b = b $0 "\n"; if (/^((old|new|(new|deleted) file) mode|rename (from|to)) /) k = (k == "" ? d : k) $0 "\n" }
+    END { printf "%s", b }' "${tmp}/diff" >>"${tmp}/code"
   # With the record's fingerprint, lines recorded unneeded are printed, not tried; else unneeded records are dropped.
   sum=$({ git merge-base HEAD origin/main && printf '%s\n' "${cmd}" && cat "${tmp}/code"; } | git hash-object --stdin)
   tab=$(printf '\t')
@@ -577,15 +578,20 @@ if [ "$1" = check ]; then
     esac
   }
   # limited ERR CMD...: CMD in its own process group, its stderr to file ERR (this one's if empty). Past $CHECK_LIMIT
-  # seconds (default 600), or on TERM, INT or HUP, the group is ended, TERM then KILL; at the limit the command is named
-  # on stderr. r: 0 passed, 1 failed, 2 ended.
+  # seconds (default 600) the group is ended, TERM then KILL, and the command named on stderr; on TERM, INT or HUP, with
+  # KILL at once. r: 0 passed, 1 failed, 2 ended.
   limited() {
     r=0
-    perl -e 'my ($s, $e) = splice @ARGV, 0, 2;
-      my $p = fork // die "fork: $!";
-      if (!$p) { setpgrp; if ($e ne "") { open STDERR, ">", $e or die } exec @ARGV or die }
+    perl -MPOSIX=sigprocmask,SIG_BLOCK,SIG_UNBLOCK,SIGTERM,SIGINT,SIGHUP -e 'my ($s, $e) = splice @ARGV, 0, 2;
+      my $p;
+      my @g = qw(TERM INT HUP);
+      my $m = POSIX::SigSet->new(SIGTERM, SIGINT, SIGHUP);
+      $SIG{$_} = sub { kill KILL => -$p, $p if $p; $SIG{$_[0]} = "DEFAULT"; kill $_[0] => $$ } for @g;
+      sigprocmask(SIG_BLOCK, $m);
+      $p = fork // die "fork: $!";
+      if (!$p) { $SIG{$_} = "DEFAULT" for @g; sigprocmask(SIG_UNBLOCK, $m); setpgrp; if ($e ne "") { open STDERR, ">", $e or die } exec @ARGV or die }
+      sigprocmask(SIG_UNBLOCK, $m);
       sub end { kill TERM => -$p; eval { local $SIG{ALRM} = sub { die }; alarm 5; waitpid $p, 0; alarm 0 }; kill KILL => -$p }
-      $SIG{$_} = sub { end(); $SIG{$_[0]} = "DEFAULT"; kill $_[0] => $$ } for qw(TERM INT HUP);
       exit($? != 0) if eval { local $SIG{ALRM} = sub { die }; alarm $s; waitpid $p, 0; alarm 0; 1 };
       end();
       print STDERR "build: ended after $s s: $ARGV[-1]\n";

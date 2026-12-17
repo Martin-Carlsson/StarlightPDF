@@ -16,8 +16,11 @@ OFFLINE = ("cargo", "curl", "npm", "npx", "rustup", "wget")
 RAN = "offline stub ran"
 
 
-def setup(area: str) -> tuple[int, str]:
-    """Return the exit status and stderr of setup for `area` in a copy of `ci/`."""
+def setup(area: str) -> tuple[int, str, list[str]]:
+    """Return the status, stderr and leftover temporary files of setup for `area`.
+
+    It runs in a copy of `ci/`.
+    """
     with tempfile.TemporaryDirectory() as tmp:
         base = pathlib.Path(tmp)
         shutil.copytree(ROOT / "ci", base / "repo/ci")
@@ -31,6 +34,13 @@ def setup(area: str) -> tuple[int, str]:
             )
             (base / "offline" / name).chmod(0o755)
         (base / "home").mkdir()
+        # mktemp makes its files in tmp; macOS's ignores TMPDIR.
+        (base / "tmp").mkdir()
+        (base / "bin").mkdir()
+        (base / "bin/mktemp").write_text(
+            '#!/bin/sh\nexec /usr/bin/mktemp "$@" "${TMPDIR}/tmp.XXXXXX"\n'
+        )
+        (base / "bin/mktemp").chmod(0o755)
         env = {
             k: v
             for k, v in os.environ.items()
@@ -38,12 +48,18 @@ def setup(area: str) -> tuple[int, str]:
         }
         env |= {
             "PATH": os.pathsep.join(
-                (str(base / "node"), str(base / "offline"), "/usr/bin", "/bin")
+                (
+                    str(base / "bin"),
+                    str(base / "node"),
+                    str(base / "offline"),
+                    "/usr/bin",
+                    "/bin",
+                )
             ),
             "HOME": str(base / "home"),
             "CARGO_HOME": str(base / "home/.cargo"),
             "RUSTUP_HOME": str(base / "home/.rustup"),
-            "TMPDIR": tmp,
+            "TMPDIR": str(base / "tmp"),
             "AREA": area,
         }
         done = subprocess.run(
@@ -54,7 +70,7 @@ def setup(area: str) -> tuple[int, str]:
             text=True,
             check=False,
         )
-        return done.returncode, done.stderr
+        return done.returncode, done.stderr, [p.name for p in (base / "tmp").iterdir()]
 
 
 class Setup(unittest.TestCase):
@@ -64,11 +80,12 @@ class Setup(unittest.TestCase):
         """A JavaScript or website area fails first, naming npm and the area."""
         for area in ("javascript", "website"):
             with self.subTest(area):
-                status, err = setup(area)
+                status, err, left = setup(area)
                 self.assertNotEqual(status, 0, err)
                 self.assertIn("npm", err)
                 self.assertIn(area, err)
                 self.assertNotIn(RAN, err)
+                self.assertFalse(left, left)
 
 
 if __name__ == "__main__":
