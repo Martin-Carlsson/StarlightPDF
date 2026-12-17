@@ -29,6 +29,7 @@ macro_rules! record {
 }
 
 use alloc::sync::Arc;
+use core::cell::Cell;
 use core::str::FromStr;
 use std::io;
 use std::path::PathBuf;
@@ -37,9 +38,9 @@ use std::sync::{Mutex, PoisonError};
 use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::{
-    Bound, FromPyObjectOwned, Py, PyAny, PyAnyMethods as _, PyDictMethods, PyErr,
-    PyListMethods as _, PyModule, PyModuleMethods as _, PyRef, PyResult, PyTupleMethods as _,
-    Python, pyclass, pyfunction, pymethods, pymodule, wrap_pyfunction,
+    Bound, FromPyObjectOwned, Py, PyAny, PyAnyMethods as _, PyBytesMethods as _, PyDictMethods,
+    PyErr, PyListMethods as _, PyModule, PyModuleMethods as _, PyRef, PyResult,
+    PyTupleMethods as _, Python, pyclass, pyfunction, pymethods, pymodule, wrap_pyfunction,
 };
 use pyo3::pybacked::PyBackedBytes;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyList, PyNone, PyTuple};
@@ -79,6 +80,11 @@ const DEVIATION: &[&str] = &["clause", "message", "object_number", "offset", "pa
 const INFO: &[&str] = &[
     "title", "author", "subject", "keywords", "creator", "producer", "created", "modified",
 ];
+
+thread_local! {
+    /// What a [`Reader`] raised on this thread, for the `PdfError` it causes.
+    static RAISED: Cell<Option<PyErr>> = const { Cell::new(None) };
+}
 
 /// An annotation on a page.
 #[pyclass(frozen, module = "starlightpdf")]
@@ -1318,6 +1324,45 @@ impl Page {
     }
 }
 
+/// A caller's binary file object.
+struct Reader {
+    /// The file object, held across each seek and read.
+    file: Mutex<Py<PyAny>>,
+    /// The size; `None` if it cannot seek.
+    size: Option<u64>,
+}
+
+impl ReadAt for Reader {
+    fn read_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<usize> {
+        // Locks without the GIL, so the lock's holder can always take it.
+        Python::attach(|py| {
+            py.detach(|| {
+                let file = self.file.lock().unwrap_or_else(PoisonError::into_inner);
+                Python::attach(|held| {
+                    drop(file.call_method1(held, "seek", (offset,))?);
+                    let read = file.call_method1(held, "read", (buffer.len(),))?;
+                    let data = read.cast_bound::<PyBytes>(held)?.as_bytes();
+                    buffer
+                        .get_mut(..data.len())
+                        .ok_or_else(|| PyValueError::new_err("read gave more bytes than asked"))?
+                        .copy_from_slice(data);
+                    Ok(data.len())
+                })
+            })
+        })
+        .map_err(|error: PyErr| {
+            RAISED.set(Some(error));
+            // `Other`, which no other failure reaching `to_py` has.
+            io::Error::other("the file object raised")
+        })
+    }
+
+    fn size(&self) -> io::Result<u64> {
+        self.size
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotSeekable))
+    }
+}
+
 /// A rectangle in default user space, y up.
 #[pyclass(eq, frozen, module = "starlightpdf")]
 #[derive(PartialEq)]
@@ -1492,6 +1537,41 @@ impl Source {
     fn from_file(py: Python<'_>, file: PathBuf) -> PyResult<Self> {
         let options = record!(FileSourceOptions { file: file });
         py.detach(|| input::Source::from_file(&options))
+            .map(Self)
+            .map_err(|error| to_py(&error))
+    }
+
+    /// A source over a binary file object, read by `seek` and `read` one call at a time; one that cannot seek fails
+    /// `Document.open` with `NotSeekable`.
+    ///
+    /// # Errors
+    ///
+    /// A `TypeError` unless `read(0)` gives `bytes` and `seek` an integer; an `OverflowError` if that is negative or
+    /// too large; what `read`, `seekable` or `seek` raises.
+    #[staticmethod]
+    fn from_reader(reader: &Bound<'_, PyAny>) -> PyResult<Self> {
+        drop(
+            reader
+                .call_method1("read", (0_u8,))?
+                .cast_into::<PyBytes>()?,
+        );
+        let size = if reader.call_method0("seekable")?.is_truthy()? {
+            Some(
+                reader
+                    .call_method1("seek", (0_u8, 2_u8))?
+                    .extract::<u64>()?,
+            )
+        } else {
+            None
+        };
+        let read_at: Arc<dyn ReadAt> = Arc::new(Reader {
+            file: Mutex::new(reader.clone().unbind()),
+            size,
+        });
+        let options = record!(ReadAtSourceOptions {
+            forward_only: size.is_none()
+        });
+        input::Source::from_read_at(&read_at, &options)
             .map(Self)
             .map_err(|error| to_py(&error))
     }
@@ -1717,16 +1797,22 @@ fn target(py: Python<'_>, sink: &Sink) -> PyResult<(output::Sink, Option<Arc<Cal
     }
 }
 
-/// A `PdfError` carrying `error`'s details, its operation spelled as in Python.
+/// A `PdfError` carrying `error`'s details, its operation spelled as in Python; an `Io` one caused by what a
+/// [`Reader`] raised.
 fn to_py(error: &starlightpdf::PdfError) -> PyErr {
-    pdf_error(
+    let raised = RAISED.take();
+    let made = pdf_error(
         error.code(),
         &error.operation().replace("::", "."),
         error.message(),
         error.offset(),
         error.object_number(),
         error.io_cause(),
-    )
+    );
+    if let Some(cause) = raised.filter(|_| error.io_cause() == Some(io::ErrorKind::Other)) {
+        Python::attach(|py| made.set_cause(py, Some(cause)));
+    }
+    made
 }
 
 /// `(major, minor)` as a version; see [`whole`].
