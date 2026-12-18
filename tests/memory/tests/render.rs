@@ -2110,9 +2110,9 @@ fn segment(marker: u8, body: &[u8]) -> Made<Vec<u8>> {
 }
 
 /// A page that draws the first of 31 nested forms, each drawing the next before a comment of `pad` bytes
-/// (ISO 32000-2:2020, 7.2.4, 7.4.4, 8.10; RFC 1950, 2.2).
+/// (ISO 32000-2:2020, 7.2.4, 7.4.4, 8.10; RFC 1950, 2.2; RFC 1951, 3.2.3).
 ///
-/// Each content stream is behind 16 Flate stages, the innermost with its Adler-32 checksum inverted when `damaged`.
+/// Each content stream is behind 16 Flate stages, the innermost ending in a block of reserved type when `damaged`.
 ///
 /// # Errors
 ///
@@ -2127,9 +2127,33 @@ fn staged_forms_page(pad: usize, damaged: bool) -> Made<Vec<u8>> {
                 .collect::<Made<Vec<_>>>()?;
             data = zlib_runs(&runs)?;
             if damaged && stage == 0 {
-                let start = data.len().checked_sub(4).ok_or("a checksum")?;
-                for byte in data.get_mut(start..).ok_or("a checksum")? {
-                    *byte = !*byte;
+                // The bit after the end of block: zlib header, block header and end of block, then each run as
+                // `zlib_runs` writes it, a literal, matches of 258 and literals.
+                let mut end = 26_u64;
+                for &(byte, count) in &runs {
+                    let literal = if byte < 144 { 8_u64 } else { 9 };
+                    let rest = count.checked_sub(1).ok_or("a run")?;
+                    let matches = rest.checked_div(258).ok_or("a run")?;
+                    let left = rest
+                        .checked_sub(matches.saturating_mul(258))
+                        .ok_or("a run")?;
+                    end = [
+                        literal,
+                        matches.saturating_mul(13),
+                        left.saturating_mul(literal),
+                    ]
+                    .into_iter()
+                    .try_fold(end, u64::checked_add)
+                    .ok_or("a length")?;
+                }
+                // The block not last, and in place of the Adler-32 one of reserved type 3 (RFC 1951, 3.2.3).
+                data.truncate(data.len().saturating_sub(4));
+                *data.get_mut(2).ok_or("a block")? &= !1;
+                for place in end..end.saturating_add(3) {
+                    let index = usize::try_from(place.checked_div(8).ok_or("a bit")?)?;
+                    data.resize(data.len().max(index.saturating_add(1)), 0);
+                    let shift = u32::try_from(place.checked_rem(8).ok_or("a bit")?)?;
+                    *data.get_mut(index).ok_or("a bit")? |= 1_u8.wrapping_shl(shift);
                 }
             }
         }
