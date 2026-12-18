@@ -1,26 +1,32 @@
 //! Per-object bookkeeping within the memory budget: counting the pages of a file without a
-//! cross-reference table, saving a million objects and splitting a page off a million pages.
+//! cross-reference table, saving a million objects, splitting a page off a million pages and
+//! changing a document.
 
 extern crate alloc;
 
 use alloc::sync::Arc;
-use core::fmt::Debug;
 use std::io::{self, Cursor, Write as _};
 use std::thread;
 
-use starlightpdf::arrange::{SplitBy, SplitOptions};
-use starlightpdf::document::{CloseOptions, Document, OpenOptions, SaveOptions};
+use starlightpdf::arrange::{InsertBlankPageOptions, SplitBy, SplitOptions};
+use starlightpdf::document::{CloseOptions, CreateOptions, Document, OpenOptions, SaveOptions};
 use starlightpdf::input::{ReadAt, ReadAtSourceOptions, Source};
 use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
 use starlightpdf::{ErrorCode, PdfError};
 use starlightpdf_memory::dropped;
 use starlightpdf_memory::generated::{NODE, Records, Render, Tree, Virtual, overflow};
 
+/// The budget changing a document fails within, 64 KiB.
+const CHANGE_BUDGET: u64 = 1 << 16;
+
 /// The budget counting fails within, 16 MiB.
 const COUNT_BUDGET: u64 = 1 << 24;
 
 /// Bytes of a cross-reference entry (ISO 32000-2:2020, 7.5.4).
 const ENTRY: u64 = 20;
+
+/// Changes [`CHANGE_BUDGET`] can hold at most: each adds an object, at least a byte.
+const MOST_CHANGES: u32 = 1 << 16;
 
 /// Objects of the files counted and saved.
 const OBJECTS: u64 = 1_000_000;
@@ -75,6 +81,9 @@ impl Laid {
     }
 }
 
+/// A result: `None` if the file is not generated, else the value or the error code.
+type Outcome<T> = Option<Result<T, ErrorCode>>;
+
 /// Objects in fixed-width records, numbered on from `first`.
 #[derive(Clone, Copy)]
 struct Run {
@@ -88,53 +97,92 @@ struct Run {
     width: u64,
 }
 
+/// Changing a document keeps within the budget.
+///
+/// # Panics
+///
+/// Unless a change adding objects, repeated under one policy of [`CHANGE_BUDGET`], fails
+/// `BudgetExceeded` and leaves the document unchanged; a new document, the first dropped, takes
+/// as many changes; and under the default one change more succeeds.
+#[test]
+fn changing_a_document_keeps_within_the_budget() {
+    let small = policy(Some(CHANGE_BUDGET)).and_then(|made| {
+        let first = inserting(&made, MOST_CHANGES.saturating_add(1))?;
+        Ok((first, inserting(&made, first.0)?))
+    });
+    let inserted = small.map_or(0, |found| found.0.0);
+    assert!((1..=MOST_CHANGES).contains(&inserted), "64 KiB: {small:?}");
+    assert_eq!(
+        small,
+        Ok((
+            (inserted, Some(ErrorCode::BudgetExceeded), inserted),
+            (inserted, None, inserted)
+        )),
+        "64 KiB, then again"
+    );
+    let more = inserted.saturating_add(1);
+    assert_eq!(
+        policy(None).and_then(|made| inserting(&made, more)),
+        Ok((more, None, more)),
+        "default budget"
+    );
+}
+
 /// Counts the pages of `file` under `policy`, keeping it open.
 ///
 /// # Errors
 ///
-/// As [`Document::open`] and [`Document::page_count`].
+/// As [`opened`] and [`Document::page_count`].
 fn counted(file: &Arc<dyn ReadAt>, policy: &ResourcePolicy) -> Result<(Document, u32), PdfError> {
-    let source = Source::from_read_at(file, &ReadAtSourceOptions::default())?;
-    let document = Document::open(&source, Some(policy), &OpenOptions::default())?;
+    let document = opened(file, policy)?;
     let pages = document.page_count()?;
     Ok((document, pages))
 }
 
-/// Counts the pages of the file without a table under the default budget and [`COUNT_BUDGET`],
-/// each `runs` times under one policy.
-///
-/// # Panics
-///
-/// Unless every count gives [`UNLISTED_PAGES`] and `BudgetExceeded` respectively.
-fn counting(runs: u8) {
-    let file = generated(UNLISTED_PAGES.into(), false, false, OBJECTS);
-    let count = |budget| {
-        repeated(budget, runs, &|policy| {
-            file.as_ref().map(|found| pages(found, policy))
-        })
-    };
-    assert_eq!(count(None), Some(Ok(UNLISTED_PAGES)), "default budget");
-    assert_eq!(
-        count(Some(COUNT_BUDGET)),
-        Some(Err(ErrorCode::BudgetExceeded)),
-        "16 MiB"
-    );
+/// Counts the pages of the file without a table under `policy`.
+fn counting(policy: &ResourcePolicy) -> Outcome<u32> {
+    generated(UNLISTED_PAGES.into(), false, false, OBJECTS).map(|file| pages(&file, policy))
 }
 
 /// Counting the pages of a file of [`OBJECTS`] objects without a cross-reference table fails
 /// `BudgetExceeded` under [`COUNT_BUDGET`] and succeeds under the default.
 ///
 /// A reader rebuilds the table from the objects (ISO 32000-2:2020, 7.5.4).
+///
+/// # Panics
+///
+/// Unless the counts give [`UNLISTED_PAGES`] and `BudgetExceeded` respectively.
 #[test]
 fn counting_pages_without_a_table_keeps_within_the_budget() {
-    counting(1);
+    assert_eq!(
+        once(None, &counting),
+        Some(Ok(UNLISTED_PAGES)),
+        "default budget"
+    );
+    assert_eq!(
+        once(Some(COUNT_BUDGET), &counting),
+        Some(Err(ErrorCode::BudgetExceeded)),
+        "16 MiB"
+    );
 }
 
 /// Documents of one policy share its budget: with one counted file open, counting another fails
 /// `BudgetExceeded`, and succeeds once the first is closed and dropped.
+///
+/// # Panics
+///
+/// Unless the counts give [`UNLISTED_PAGES`], `BudgetExceeded` and [`UNLISTED_PAGES`].
 #[test]
 fn documents_of_one_policy_share_the_budget() {
-    sharing(1);
+    assert_eq!(
+        once(Some(SHARED_BUDGET), &sharing),
+        Some(Ok([
+            Ok(UNLISTED_PAGES),
+            Err(ErrorCode::BudgetExceeded),
+            Ok(UNLISTED_PAGES)
+        ])),
+        "counts"
+    );
 }
 
 /// Renders the cross-reference entry of object `number` of `runs` (ISO 32000-2:2020, 7.5.4).
@@ -154,6 +202,23 @@ fn entry(runs: &[Run], number: u64, line: &mut Cursor<&mut [u8]>) -> io::Result<
         })
         .ok_or_else(overflow)?;
     write!(line, "{offset:010} 00000 n\r\n")
+}
+
+/// Splits the first page off `document` and saves it; the bytes written, 0 without a part.
+///
+/// # Errors
+///
+/// As [`Document::split`], [`starlightpdf::document::Documents::next`] and [`Document::save`].
+fn first_part(document: &Document) -> Result<u64, PdfError> {
+    let mut options = SplitOptions::default();
+    options.by = SplitBy::Pages;
+    options.count = 1;
+    let Some(part) = document.split(&options)?.next()? else {
+        return Ok(0);
+    };
+    Ok(part
+        .save(&dropped()?, None, &SaveOptions::default())?
+        .length)
 }
 
 /// The file of `pages` pages in a page tree and the catalog, the last of `objects` objects.
@@ -234,6 +299,50 @@ fn generated(pages: u64, own: bool, table: bool, objects: u64) -> Option<Arc<dyn
     Some(Arc::new(file))
 }
 
+/// Creates a document under `policy` and inserts blank pages until `most` are in or one fails;
+/// the pages inserted, the failure and the pages it counts then. The document is dropped.
+///
+/// # Errors
+///
+/// As [`Document::create`] and [`Document::page_count`].
+fn inserting(
+    policy: &ResourcePolicy,
+    most: u32,
+) -> Result<(u32, Option<ErrorCode>, u32), ErrorCode> {
+    let document =
+        Document::create(Some(policy), &CreateOptions::default()).map_err(|error| error.code())?;
+    let mut inserted = 0_u32;
+    let mut failure = None;
+    while inserted < most {
+        if let Some(error) = document
+            .insert_blank_page(&InsertBlankPageOptions::default())
+            .err()
+        {
+            failure = Some(error.code());
+            break;
+        }
+        inserted = inserted.saturating_add(1);
+    }
+    let pages = document.page_count().map_err(|error| error.code())?;
+    Ok((inserted, failure, pages))
+}
+
+/// Runs `operation` once under a policy of `budget`, `None` the default; its result, or the
+/// policy's error.
+fn once<T>(budget: Option<u64>, operation: &dyn Fn(&ResourcePolicy) -> Outcome<T>) -> Outcome<T> {
+    policy(budget).map_or_else(|code| Some(Err(code)), |made| operation(&made))
+}
+
+/// Opens `file` under `policy`.
+///
+/// # Errors
+///
+/// As [`Source::from_read_at`] and [`Document::open`].
+fn opened(file: &Arc<dyn ReadAt>, policy: &ResourcePolicy) -> Result<Document, PdfError> {
+    let source = Source::from_read_at(file, &ReadAtSourceOptions::default())?;
+    Document::open(&source, Some(policy), &OpenOptions::default())
+}
+
 /// Renders page `index` of `tree`, naming its own contents and resources if `own`.
 ///
 /// # Errors
@@ -265,31 +374,15 @@ fn pages(file: &Arc<dyn ReadAt>, policy: &ResourcePolicy) -> Result<u32, ErrorCo
         .map_err(|error| error.code())
 }
 
-/// Runs `operation` `runs` times under one policy of `budget`, `None` the default; its result,
-/// or the policy's error.
+/// The policy of `budget`, `None` the default.
 ///
-/// # Panics
+/// # Errors
 ///
-/// If a run gives another result than the first.
-fn repeated<T>(
-    budget: Option<u64>,
-    runs: u8,
-    operation: &dyn Fn(&ResourcePolicy) -> Option<Result<T, ErrorCode>>,
-) -> Option<Result<T, ErrorCode>>
-where
-    T: Debug + PartialEq,
-{
+/// As [`ResourcePolicy::new`].
+fn policy(budget: Option<u64>) -> Result<ResourcePolicy, ErrorCode> {
     let mut limits = ResourcePolicyOptions::default();
     limits.memory_budget = budget;
-    let policy = match ResourcePolicy::new(&limits) {
-        Ok(made) => made,
-        Err(error) => return Some(Err(error.code())),
-    };
-    let first = operation(&policy);
-    for _ in 1..runs {
-        assert_eq!(operation(&policy), first, "a run again");
-    }
-    first
+    ResourcePolicy::new(&limits).map_err(|error| error.code())
 }
 
 /// Each operation of the tests above, run again under the same policy after it succeeded or
@@ -297,152 +390,135 @@ where
 ///
 /// # Panics
 ///
-/// If a scenario's thread panics, as each of those tests does.
+/// If one gives another result the second time.
 #[test]
 fn repeating_gives_the_same_result() {
-    let passed = thread::scope(|scope| {
-        [counting, saving, splitting, sharing]
-            .map(|scenario| scope.spawn(move || scenario(2)))
-            .map(|handle| handle.join().is_ok())
+    let same = thread::scope(|scope| {
+        [
+            scope.spawn(|| repeats(None, &counting)),
+            scope.spawn(|| repeats(Some(COUNT_BUDGET), &counting)),
+            scope.spawn(|| repeats(None, &saving)),
+            scope.spawn(|| repeats(Some(SMALL_BUDGET), &saving)),
+            scope.spawn(|| repeats(None, &splitting)),
+            scope.spawn(|| repeats(Some(SMALL_BUDGET), &splitting)),
+            scope.spawn(|| repeats(Some(SHARED_BUDGET), &sharing)),
+        ]
+        .map(|handle| handle.join().unwrap_or(false))
     });
-    assert_eq!(passed, [true; 4], "counting, saving, splitting, sharing");
+    assert_eq!(
+        same, [true; 7],
+        "counting, saving and splitting under each budget, sharing"
+    );
 }
 
-/// Saves `file` under `policy`; the bytes written.
+/// Whether `operation`, run twice under one policy of `budget`, gives the same result.
+fn repeats<T>(budget: Option<u64>, operation: &dyn Fn(&ResourcePolicy) -> Outcome<T>) -> bool
+where
+    T: PartialEq,
+{
+    policy(budget).is_ok_and(|made| operation(&made) == operation(&made))
+}
+
+/// Opens `file` under `policy`, then saves it; the bytes written, or the save's error.
 ///
 /// # Errors
 ///
-/// As [`Document::open`] and [`Document::save`].
-fn saved(file: &Arc<dyn ReadAt>, policy: &ResourcePolicy) -> Result<u64, PdfError> {
-    let source = Source::from_read_at(file, &ReadAtSourceOptions::default())?;
-    let document = Document::open(&source, Some(policy), &OpenOptions::default())?;
-    Ok(document
-        .save(&dropped()?, None, &SaveOptions::default())?
-        .length)
+/// As [`opened`].
+fn saved(
+    file: &Arc<dyn ReadAt>,
+    policy: &ResourcePolicy,
+) -> Result<Result<u64, ErrorCode>, PdfError> {
+    let document = opened(file, policy)?;
+    Ok(dropped()
+        .and_then(|sink| document.save(&sink, None, &SaveOptions::default()))
+        .map(|written| written.length)
+        .map_err(|error| error.code()))
 }
 
-/// Saves the file of [`OBJECTS`] objects under the default budget and [`SMALL_BUDGET`], each
-/// `runs` times under one policy.
+/// Saves the file of [`OBJECTS`] objects under `policy`.
+fn saving(policy: &ResourcePolicy) -> Outcome<Result<u64, ErrorCode>> {
+    generated(SAVED_PAGES, true, true, OBJECTS)
+        .map(|file| saved(&file, policy).map_err(|error| error.code()))
+}
+
+/// Saving keeps within the budget.
 ///
 /// # Panics
 ///
-/// Unless every save succeeds and fails `BudgetExceeded` respectively.
-fn saving(runs: u8) {
-    let file = generated(SAVED_PAGES, true, true, OBJECTS);
-    let save = |budget| {
-        repeated(budget, runs, &|policy| {
-            file.as_ref()
-                .map(|found| saved(found, policy).map_err(|error| error.code()))
-        })
-    };
-    let unbounded = save(None);
-    assert!(
-        unbounded.is_some_and(|result| result.is_ok_and(|length| length > 0)),
-        "default budget: {unbounded:?}"
-    );
-    let small = save(Some(SMALL_BUDGET));
-    assert_eq!(
-        small.and_then(Result::err),
-        Some(ErrorCode::BudgetExceeded),
-        "2 MiB: {small:?}"
-    );
-}
-
-/// Saving a document of [`OBJECTS`] objects, each page with its own contents and resources
-/// (ISO 32000-2:2020, 7.7.3.3), fails `BudgetExceeded` under [`SMALL_BUDGET`] and succeeds under
-/// the default.
-#[test]
-fn saving_keeps_within_the_budget() {
-    saving(1);
-}
-
-/// Counts the pages of the file without a table twice under one policy of [`SHARED_BUDGET`]:
-/// again while the first is open, then once it is closed and dropped; each `runs` times under
-/// that policy.
-///
-/// # Panics
-///
-/// Unless the counts give [`UNLISTED_PAGES`], `BudgetExceeded` and [`UNLISTED_PAGES`].
-fn sharing(runs: u8) {
-    let file = generated(UNLISTED_PAGES.into(), false, false, OBJECTS);
-    let shared = repeated(Some(SHARED_BUDGET), runs, &|policy| {
-        file.as_ref().map(|found| {
-            let first = counted(found, policy);
-            let second = pages(found, policy);
-            let closed = first.and_then(|(document, count)| {
-                document.close(&CloseOptions::default())?;
-                drop(document);
-                Ok(count)
-            });
-            Ok([
-                closed.map_err(|error| error.code()),
-                second,
-                pages(found, policy),
-            ])
-        })
-    });
-    assert_eq!(
-        shared,
-        Some(Ok([
-            Ok(UNLISTED_PAGES),
-            Err(ErrorCode::BudgetExceeded),
-            Ok(UNLISTED_PAGES)
-        ])),
-        "counts"
-    );
-}
-
-/// Splits the first page off `file` under `policy` and saves it; the bytes written, 0 without
-/// a part.
-///
-/// # Errors
-///
-/// As [`Document::open`], [`Document::split`], [`starlightpdf::document::Documents::next`] and
-/// [`Document::save`].
-fn split(file: &Arc<dyn ReadAt>, policy: &ResourcePolicy) -> Result<u64, PdfError> {
-    let source = Source::from_read_at(file, &ReadAtSourceOptions::default())?;
-    let document = Document::open(&source, Some(policy), &OpenOptions::default())?;
-    let mut options = SplitOptions::default();
-    options.by = SplitBy::Pages;
-    options.count = 1;
-    let Some(part) = document.split(&options)?.next()? else {
-        return Ok(0);
-    };
-    Ok(part
-        .save(&dropped()?, None, &SaveOptions::default())?
-        .length)
-}
-
-/// Splits a page off the file of [`SPLIT_PAGES`] pages under the default budget and
-/// [`SMALL_BUDGET`], each `runs` times under one policy.
-///
-/// # Panics
-///
-/// Unless every split succeeds and fails `BudgetExceeded` respectively.
-fn splitting(runs: u8) {
-    let file = generated(SPLIT_PAGES, false, true, SPLIT_OBJECTS);
-    let part = |budget| {
-        repeated(budget, runs, &|policy| {
-            file.as_ref()
-                .map(|found| split(found, policy).map_err(|error| error.code()))
-        })
-    };
-    let unbounded = part(None);
-    assert!(
-        unbounded.is_some_and(|result| result.is_ok_and(|length| length > 0)),
-        "default budget: {unbounded:?}"
-    );
-    let small = part(Some(SMALL_BUDGET));
-    assert_eq!(
-        small.and_then(Result::err),
-        Some(ErrorCode::BudgetExceeded),
-        "2 MiB: {small:?}"
-    );
-}
-
-/// Splitting a page off a document of [`SPLIT_PAGES`] pages fails `BudgetExceeded` under
+/// Unless saving a document of [`OBJECTS`] objects, each page with its own contents and
+/// resources (ISO 32000-2:2020, 7.7.3.3), opens under both budgets, fails `BudgetExceeded` under
 /// [`SMALL_BUDGET`] and succeeds under the default.
 #[test]
+fn saving_keeps_within_the_budget() {
+    let unbounded = once(None, &saving);
+    assert!(
+        unbounded
+            .is_some_and(|opened| opened.is_ok_and(|result| result.is_ok_and(|length| length > 0))),
+        "default budget: {unbounded:?}"
+    );
+    assert_eq!(
+        once(Some(SMALL_BUDGET), &saving),
+        Some(Ok(Err(ErrorCode::BudgetExceeded))),
+        "2 MiB"
+    );
+}
+
+/// Counts the pages of the file without a table twice under `policy`: again while the first is
+/// open, then once it is closed and dropped.
+fn sharing(policy: &ResourcePolicy) -> Outcome<[Result<u32, ErrorCode>; 3]> {
+    generated(UNLISTED_PAGES.into(), false, false, OBJECTS).map(|file| {
+        let first = counted(&file, policy);
+        let second = pages(&file, policy);
+        let closed = first.and_then(|(document, count)| {
+            document.close(&CloseOptions::default())?;
+            drop(document);
+            Ok(count)
+        });
+        Ok([
+            closed.map_err(|error| error.code()),
+            second,
+            pages(&file, policy),
+        ])
+    })
+}
+
+/// Opens `file` under `policy`, then splits its first page off and saves it; as [`first_part`],
+/// or its error.
+///
+/// # Errors
+///
+/// As [`opened`].
+fn split(
+    file: &Arc<dyn ReadAt>,
+    policy: &ResourcePolicy,
+) -> Result<Result<u64, ErrorCode>, PdfError> {
+    let document = opened(file, policy)?;
+    Ok(first_part(&document).map_err(|error| error.code()))
+}
+
+/// Splits a page off the file of [`SPLIT_PAGES`] pages under `policy`.
+fn splitting(policy: &ResourcePolicy) -> Outcome<Result<u64, ErrorCode>> {
+    generated(SPLIT_PAGES, false, true, SPLIT_OBJECTS)
+        .map(|file| split(&file, policy).map_err(|error| error.code()))
+}
+
+/// Splitting a page off keeps within the budget.
+///
+/// # Panics
+///
+/// Unless splitting a page off a document of [`SPLIT_PAGES`] pages opens under both budgets,
+/// fails `BudgetExceeded` under [`SMALL_BUDGET`] and succeeds under the default.
+#[test]
 fn splitting_a_page_off_keeps_within_the_budget() {
-    splitting(1);
+    let unbounded = once(None, &splitting);
+    assert!(
+        unbounded
+            .is_some_and(|opened| opened.is_ok_and(|result| result.is_ok_and(|length| length > 0))),
+        "default budget: {unbounded:?}"
+    );
+    assert_eq!(
+        once(Some(SMALL_BUDGET), &splitting),
+        Some(Ok(Err(ErrorCode::BudgetExceeded))),
+        "2 MiB"
+    );
 }
