@@ -2,6 +2,7 @@
 //! destinations and actions (12.3.2, 12.6.4.2, 12.6.4.8; RFC 8118, 3).
 
 use alloc::collections::BTreeSet;
+use alloc::sync::Arc;
 use std::sync::{Mutex, PoisonError};
 
 use crate::annotations::{colour, css, kept, number, numbers};
@@ -12,7 +13,7 @@ use crate::overlay::{Dictionary, Object, Overlay};
 use crate::page::display::{cropped, decimal, fixed, units};
 use crate::page::tree;
 use crate::part::Pages;
-use crate::store::Objects;
+use crate::store::{Objects, Store};
 use crate::{ErrorCode, PdfError};
 
 /// A destination's page outside the page tree.
@@ -438,7 +439,7 @@ fn described(
 ///
 /// [`ErrorCode::Malformed`] under strict for a page outside the page tree; as [`Pages::read`]; reading, as [`Overlay::direct`].
 fn explicit(
-    objects: Objects<'_>,
+    (objects, store): (Objects<'_>, &Arc<Store>),
     overlay: &Overlay,
     destination: Vec<Object>,
     outline: Option<&Outline>,
@@ -450,11 +451,11 @@ fn explicit(
     let index = if let Some(found) = outline.filter(|held| held.fresh(objects, overlay)) {
         let mut pages = found.pages.lock().unwrap_or_else(PoisonError::into_inner);
         if pages.is_none() {
-            *pages = Some(Pages::read(objects, overlay)?);
+            *pages = Some(Pages::read(objects, overlay, store)?);
         }
         pages.as_ref().and_then(|held| held.page(page.number))
     } else {
-        Pages::read(objects, overlay)?.page(page.number)
+        Pages::read(objects, overlay, store)?.page(page.number)
     };
     let Some(shown) = index.and_then(|found| found.checked_add(1)) else {
         objects.deviation("12.3.2.2", ASTRAY, Some(page.number), None)?;
@@ -514,7 +515,7 @@ fn explicit(
 ///
 /// [`ErrorCode::Malformed`] for a page's box not four numbers under a position, under strict for a destination's page outside the page tree, as [`Pages::read`] or for a damaged object; [`ErrorCode::LimitExceeded`] past a limit; reading, [`ErrorCode::Io`], [`ErrorCode::BudgetExceeded`], [`ErrorCode::Unsupported`].
 pub(crate) fn info(
-    objects: Objects<'_>,
+    (objects, store): (Objects<'_>, &Arc<Store>),
     overlay: &Overlay,
     id: ObjectId,
     outline: Option<&Outline>,
@@ -534,7 +535,7 @@ pub(crate) fn info(
     let color = numbers(objects, overlay, item.get(b"C"))?
         .filter(|found| found.len() == 3)
         .map_or_else(String::new, |found| css(&found));
-    let target = target(objects, overlay, &item, outline)?;
+    let target = target((objects, store), overlay, &item, outline)?;
     Ok(BookmarkInfo {
         bold: flags & 2 != 0,
         color,
@@ -743,7 +744,7 @@ pub(crate) fn read(objects: Objects<'_>, overlay: &Overlay) -> Result<Outline, P
 ///
 /// As [`explicit`].
 fn target(
-    objects: Objects<'_>,
+    (objects, store): (Objects<'_>, &Arc<Store>),
     overlay: &Overlay,
     item: &Object,
     outline: Option<&Outline>,
@@ -768,7 +769,7 @@ fn target(
         }
     }
     if let Object::Array(items) = destination {
-        return explicit(objects, overlay, items, outline);
+        return explicit((objects, store), overlay, items, outline);
     }
     let (Object::Name(name) | Object::String(name)) = destination else {
         return Ok(String::new());

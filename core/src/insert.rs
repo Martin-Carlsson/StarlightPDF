@@ -5,10 +5,12 @@
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::sync::Arc;
+use core::mem;
 use std::sync::Mutex;
 
 use crate::arrange::InsertPagesOptions;
 use crate::document::{Placed, place};
+use crate::limits::Charge;
 use crate::objects::ObjectId;
 use crate::overlay::{Data, Dictionary, Object, Overlay, Produce, Reading, stored_generation};
 use crate::page::display::nearest;
@@ -230,7 +232,7 @@ impl Links for Inserted {
 
     fn is_page(&self, number: u32) -> bool {
         self.kept.as_ref().is_none_or(|kept| {
-            kept.inserted.contains(&number) || kept.left.binary_search(&number).is_ok()
+            kept.inserted.binary_search(&number).is_ok() || kept.left.binary_search(&number).is_ok()
         })
     }
 
@@ -253,10 +255,10 @@ impl Links for Inserted {
 /// page and node, none per other object (ISO 32000-2:2020, 7.7.3.2).
 #[derive(Debug)]
 struct Kept {
-    /// What `left` and `nodes` take of the budget of the document the pages are inserted into.
+    /// What it takes of the budget of the document the pages are inserted into.
     _held: Held,
-    /// The pages inserted.
-    inserted: BTreeSet<u32>,
+    /// The pages inserted, ascending.
+    inserted: Box<[u32]>,
     /// The pages not inserted, ascending.
     left: Box<[u32]>,
     /// The page tree nodes, ascending.
@@ -329,17 +331,17 @@ impl Produce for Stored {
 /// The `Annots` of `page` of the source of `import` for `copy`, another copy of it, if an array.
 ///
 /// An annotation is on one page only, so each is written anew, numbered from `next` into `added`,
-/// and refers to the copies of those beside it, as a pop-up to its parent (ISO 32000-2:2020,
-/// 12.5.2, 12.5.6.14).
+/// its growth taken from `charge`, and refers to the copies of those beside it, as a pop-up to
+/// its parent (ISO 32000-2:2020, 12.5.2, 12.5.6.14).
 ///
 /// # Errors
 ///
-/// [`ErrorCode::LimitExceeded`] past the last object number; as [`Import::moved`].
+/// [`ErrorCode::LimitExceeded`] past the last object number, [`ErrorCode::BudgetExceeded`] past the memory budget; as [`Import::moved`].
 fn annotations(
     (import, from): (&Import, Objects<'_>),
     (page, copy): (&Object, ObjectId),
     next: &mut u32,
-    added: &mut Added,
+    (added, charge): (&mut Added, &mut Charge<'_>),
 ) -> Result<Option<Object>, PdfError> {
     let Object::Array(items) = import.source.entry(from, page, b"Annots")? else {
         return Ok(None);
@@ -371,6 +373,7 @@ fn annotations(
         }
         match renamed {
             Some(made) => {
+                charge.reserve(&mut added.0, 1, OPERATION)?;
                 added.0.push((made, copied));
                 list.push(Object::Reference(made));
             }
@@ -604,12 +607,14 @@ pub(crate) fn insert(
             .map_or(above, |last| numbered(made, last)),
     );
     let mut added = (Vec::new(), Vec::new());
+    // What grows with the pages inserted, held until the overlay takes it.
+    let mut charge = objects.memory();
     let counts_right = if let Some(indices) = listed {
         inserted(
             (&mut import, from, store),
             (indices, &given, parent),
             (options.allow_loss, part),
-            &mut added,
+            (&mut added, &mut charge),
         )?;
         true
     } else {
@@ -653,27 +658,32 @@ pub(crate) fn insert(
 ///
 /// # Errors
 ///
-/// [`ErrorCode::LossRefused`] as above, [`ErrorCode::LimitExceeded`] past the last object number, [`ErrorCode::BudgetExceeded`] where the pages not inserted do not fit the budget of `store`'s document; as [`Pages::read`], [`Inserted::new`], [`own`], [`Pages::cut`] and [`Import::moved`].
+/// [`ErrorCode::LossRefused`] as above, [`ErrorCode::LimitExceeded`] past the last object number, [`ErrorCode::BudgetExceeded`] where the pages not inserted do not fit the budget of `store`'s document or what grows with the pages inserted does not fit `charge`; as [`Pages::read`], [`Inserted::new`], [`own`], [`Pages::cut`] and [`Import::moved`].
 fn inserted(
     (import, from, store): (&mut Import, Objects<'_>, &Arc<Store>),
     (indices, given, parent): (&[u32], &[&[u8]], Object),
     (allow_loss, part): (bool, bool),
-    added: &mut Added,
+    (added, charge): (&mut Added, &mut Charge<'_>),
 ) -> Result<(), PdfError> {
     let source = Arc::clone(&import.source);
     // Read for this insert only: it grows with the source (4 bytes per object).
-    let pages = Pages::read(from, &source)?;
-    let wanted = indices.iter().copied().collect();
+    let pages = Pages::read(from, &source, store)?;
+    let (wanted, ids) = wanted((from, &source), &pages, indices, charge)?;
     let all = pages.others(&wanted).count();
     let nodes = pages.others(&wanted).filter(|other| other.1).count();
     let held = store.hold(
-        u64::try_from(all.saturating_mul(size_of::<u32>())).unwrap_or(u64::MAX),
+        u64::try_from(
+            all.saturating_add(ids.len())
+                .saturating_mul(size_of::<u32>()),
+        )
+        .unwrap_or(u64::MAX),
         OPERATION,
     )?;
     // Reserved whole, so no growth holds more than `held` charges.
-    let (mut left, mut tree) = (
+    let (mut left, mut tree, mut inserted) = (
         room(all.saturating_sub(nodes), OPERATION)?,
         room(nodes, OPERATION)?,
+        room(ids.len(), OPERATION)?,
     );
     for (number, node) in pages.others(&wanted) {
         if node {
@@ -682,20 +692,15 @@ fn inserted(
             left.push(number);
         }
     }
-    let mut ids = BTreeMap::new();
-    for (index, number) in pages.numbers(&wanted) {
-        let generation = source
-            .generation(from, number)?
-            .ok_or_else(|| from.malformed())?;
-        let _first: Option<ObjectId> = ids.insert(index, ObjectId { generation, number });
-    }
+    inserted.extend(ids.iter().flatten().map(|id| id.number));
+    inserted.sort_unstable();
     let annotated = pages.annotated();
-    let mut each = ids.values().filter(|_| annotated);
+    let mut each = ids.iter().flatten().filter(|_| annotated);
     let links = Inserted::new(
         (from, &source, source.catalog(from)?.1),
         Some(Kept {
             _held: held,
-            inserted: ids.values().map(|id| id.number).collect(),
+            inserted: inserted.into_boxed_slice(),
             left: left.into_boxed_slice(),
             nodes: tree.into_boxed_slice(),
         }),
@@ -703,33 +708,50 @@ fn inserted(
     )?;
     if annotated && !allow_loss {
         let mut seen = BTreeSet::new();
-        for &id in ids.values() {
+        for &id in ids.iter().flatten() {
             refuse_links(&links, from, &source.resolve(from, id)?, &mut seen)?;
         }
     }
     import.links = Some(links);
     let mut next = import.end;
-    let mut placed = BTreeSet::new();
+    let mut placed = Vec::new();
+    charge.reserve(&mut placed, wanted.len(), OPERATION)?;
+    placed.resize(wanted.len(), false);
+    charge.reserve(&mut added.0, indices.len(), OPERATION)?;
+    charge.reserve(&mut added.1, indices.len(), OPERATION)?;
     for index in indices {
-        let id = *ids.get(index).ok_or_else(|| from.malformed())?;
+        let at = wanted.binary_search(index).ok();
+        let id = at
+            .and_then(|found| ids.get(found).copied().flatten())
+            .ok_or_else(|| from.malformed())?;
         let mut page = own(from, &source, source.resolve(from, id)?, given)?;
         if !part {
             pages.cut(from, &source, &mut page, indices.len())?;
         }
         let mut moved = import.moved(from, page.clone())?;
-        let number = if placed.insert(*index) {
+        let first = at
+            .and_then(|found| placed.get_mut(found))
+            .is_some_and(|done| !mem::replace(done, true));
+        let number = if first {
             ObjectId {
                 generation: id.generation,
                 number: import.base.saturating_add(id.number),
             }
         } else {
             let copy = fresh(&mut next)?;
-            if let Some(list) = annotations((import, from), (&page, copy), &mut next, added)? {
+            if let Some(list) = annotations(
+                (import, from),
+                (&page, copy),
+                &mut next,
+                (&mut *added, &mut *charge),
+            )? {
                 moved.set(b"Annots", Some(list));
             }
             copy
         };
         moved.set(b"Parent", Some(parent.clone()));
+        // Annotations may have taken the room.
+        charge.reserve(&mut added.0, 1, OPERATION)?;
         added.0.push((number, moved));
         added.1.push(Object::Reference(number));
     }
@@ -963,4 +985,35 @@ fn repointed(object: Object, renumbered: &BTreeMap<u32, ObjectId>) -> Object {
         | Object::Stream(..)
         | Object::String(_)) => other,
     }
+}
+
+/// `indices` ascending, each once, and the page at each, of the document of `from` and `source`
+/// whose pages are `pages`; `None` where it has none. Both taken from `charge`.
+///
+/// # Errors
+///
+/// [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Malformed`] for a page free; as [`Overlay::generation`].
+fn wanted(
+    (from, source): (Objects<'_>, &Overlay),
+    pages: &Pages,
+    indices: &[u32],
+    charge: &mut Charge<'_>,
+) -> Result<(Vec<u32>, Vec<Option<ObjectId>>), PdfError> {
+    let mut wanted = Vec::new();
+    charge.reserve(&mut wanted, indices.len(), OPERATION)?;
+    wanted.extend_from_slice(indices);
+    wanted.sort_unstable();
+    wanted.dedup();
+    let mut ids = Vec::new();
+    charge.reserve(&mut ids, wanted.len(), OPERATION)?;
+    ids.resize(wanted.len(), None);
+    for (at, number) in pages.numbers(&wanted) {
+        let generation = source
+            .generation(from, number)?
+            .ok_or_else(|| from.malformed())?;
+        if let Some(slot) = ids.get_mut(at) {
+            *slot = Some(ObjectId { generation, number });
+        }
+    }
+    Ok((wanted, ids))
 }
