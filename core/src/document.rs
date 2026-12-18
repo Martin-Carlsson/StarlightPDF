@@ -1173,11 +1173,11 @@ impl Document {
     /// Writes the document; the session stays open. [`SaveMode::Rewrite`] writes only the objects
     /// reachable from the trailer, renumbered, unchanged streams byte for byte, with a file
     /// identifier from the content (ISO 32000-2:2020, 7.5, 14.4); an encrypted source is written
-    /// decrypted with [`Cipher::Unencrypted`]. An `image_quality` outside 1 to 100, an
-    /// `image_resolution` of 0 or no pages fail with [`ErrorCode::InvalidArgument`]; other modes,
-    /// [`Optimization::Linearize`], a `color_space` but [`ColorSpace::Gray`], `allow_loss`,
-    /// `standards`, `version`, passwords, `recipients`, `restrictions`, a `cipher` but
-    /// [`Cipher::Unencrypted`] and an encrypted source kept encrypted with
+    /// decrypted with [`Cipher::Unencrypted`], else with its encryption, key and passwords kept
+    /// (7.6). An `image_quality` outside 1 to 100, an `image_resolution` of 0 or no pages fail
+    /// with [`ErrorCode::InvalidArgument`]; other modes, [`Optimization::Linearize`], a
+    /// `color_space` but [`ColorSpace::Gray`], `allow_loss`, `standards`, `version`, passwords,
+    /// `recipients`, `restrictions` and a `cipher` but [`Cipher::Unencrypted`] with
     /// [`ErrorCode::NotImplemented`]; colour, image and font work without the rendering feature
     /// with [`ErrorCode::CapabilityMissing`].
     ///
@@ -1219,7 +1219,7 @@ impl Document {
             && options.version.is_none()
             && options
                 .cipher
-                .map_or(!encrypted, |cipher| cipher == Cipher::Unencrypted);
+                .is_none_or(|cipher| cipher == Cipher::Unencrypted);
         // Image and colour work and subsetting need the renderer's decoders.
         let rendered = options.color_space.is_some()
             || options.image_quality.is_some()
@@ -1274,6 +1274,7 @@ impl Document {
                     &Rewrite {
                         bounds: &bounds,
                         changes,
+                        encrypt: encrypted && options.cipher.is_none(),
                         objects,
                         optimizations: &options.optimizations,
                         overlay: &self.overlay,
@@ -1950,7 +1951,7 @@ pub enum Optimization {
     /// Fast web view.
     Linearize,
     /// Pack objects that are not streams into object streams behind a cross-reference stream
-    /// where smaller, in PDF 1.5 and later (ISO 32000-2:2020, 7.5.7, 7.5.8).
+    /// where smaller or encrypted, in PDF 1.5 and later (ISO 32000-2:2020, 7.5.7, 7.5.8).
     ObjectStreams,
     /// Empty the glyphs no content shows from embedded TrueType and CFF programs, each glyph
     /// keeping its number, and name their fonts as subsets; the fonts of form fields stay whole
@@ -2047,7 +2048,8 @@ pub struct SaveOptions {
     pub allow_loss: bool,
     /// Allow a rewrite to invalidate signatures.
     pub break_signatures: bool,
-    /// The encryption; `None`: keep the current protection; [`Cipher::Unencrypted`] removes it.
+    /// The encryption; `None`: keep the current protection, a source's encryption with its key
+    /// and passwords; [`Cipher::Unencrypted`] removes it.
     pub cipher: Option<Cipher>,
     /// Convert to this space every colour the pages draw and those of annotation, outline and form
     /// dictionaries; resources no page draws stay as they are (ISO 32000-2:2020, 10.4.2.2).

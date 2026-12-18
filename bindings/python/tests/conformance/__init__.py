@@ -875,17 +875,40 @@ def save(
     return document.save(sink, progress, **save_options(given))
 
 
-def twice(document: starlightpdf.Document, given: dict[str, str]) -> bytes:
-    """Save `document` twice to memory; the bytes, failing unless both are the same."""
+def twice(
+    document: starlightpdf.Document,
+    given: dict[str, str],
+    opening: dict[str, str] | None = None,
+) -> bytes:
+    """Save `document` twice to memory; the bytes, failing unless both are the same.
+
+    AES output differs by its random initialization vectors (ISO 32000-2:2020,
+    7.6.3), so it need only be the same once reopened with the open options
+    `opening`, else `given`, and saved unencrypted.
+    """
     saved = []
     for _ in range(2):
         sink = starlightpdf.Sink.in_memory()
         save(document, sink, given)
         saved.append(sink.take_bytes())
     if saved[0] != saved[1]:
-        msg = "two saves give different bytes"
-        raise ValueError(msg)
+        plain = [
+            decrypted(data, given if opening is None else opening) for data in saved
+        ]
+        if plain[0] is None or plain[0] != plain[1]:
+            msg = "two saves give different bytes"
+            raise ValueError(msg)
     return saved[0]
+
+
+def decrypted(data: bytes, given: dict[str, str]) -> bytes | None:
+    """Return `data` reopened with `given` and saved unencrypted; None unless AES."""
+    document = reopen(data, given)
+    if document.encryption.cipher not in {"Aes128", "Aes256"}:
+        return None
+    sink = starlightpdf.Sink.in_memory()
+    document.save(sink, None, cipher="Unencrypted")
+    return sink.take_bytes()
 
 
 class OpenOptions(TypedDict, total=False):

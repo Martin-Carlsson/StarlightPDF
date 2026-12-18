@@ -4415,7 +4415,7 @@ fn share(limit: u64, room: Option<u64>) -> u64 {
 
 /// Whether `entries` are a signature dictionary's: its `Type` `Sig` or `DocTimeStamp`, or with a
 /// `ByteRange` (ISO 32000-2:2020, 12.8.1).
-fn signature(entries: &[(Vec<u8>, Object)]) -> bool {
+pub(crate) fn signature(entries: &[(Vec<u8>, Object)]) -> bool {
     entries.iter().any(|entry| match entry.0.as_slice() {
         b"ByteRange" => true,
         b"Type" => matches!(

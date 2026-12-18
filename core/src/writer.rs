@@ -11,12 +11,13 @@ pub(crate) use compress::RATIO;
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::sync::Arc;
-use core::cell::Cell;
+use core::cell::{Cell, RefCell};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::annotations;
 use crate::crypto::md5::Md5;
 use crate::crypto::sha2::sha256;
+use crate::decryption::{Encryptor, Handler, typed};
 use crate::document::Optimization;
 use crate::metadata::text;
 use crate::object_stream::Sequences;
@@ -26,7 +27,7 @@ use crate::overlay::{Data, Dictionary, Object, Overlay, stored_generation};
 use crate::page;
 use crate::progress::Progress;
 use crate::pull::Pull as _;
-use crate::store::{Bounds, Objects};
+use crate::store::{Bounds, Objects, signature};
 use crate::stream;
 use crate::syntax::{is_regular, write_real};
 use crate::writer::dedup::Merged;
@@ -286,8 +287,12 @@ impl Progress for Onward<'_> {
 struct Out<'sink> {
     /// Bytes not yet given to the sink.
     buffer: Vec<u8>,
+    /// The source's handler, encrypting what is written; none when it is not.
+    handler: Option<&'sink Handler>,
     /// The hash of the bytes given so far, until taken.
     hash: Option<Md5>,
+    /// Random bytes for the handler's IVs.
+    ivs: &'sink RefCell<Vec<u8>>,
     /// The sink.
     sink: &'sink Sink,
     /// Bytes given to the sink.
@@ -346,6 +351,8 @@ pub(crate) struct Rewrite<'run> {
     pub bounds: &'run Bounds,
     /// Changes to streams beside the optimizations.
     pub changes: Option<&'run dyn Change>,
+    /// Whether to keep the source's encryption (ISO 32000-2:2020, 7.6).
+    pub encrypt: bool,
     /// The source's objects.
     pub objects: Objects<'run>,
     /// The optimizations.
@@ -579,6 +586,37 @@ pub(crate) fn digits(value: u64) -> u64 {
     u64::from(value.checked_ilog10().unwrap_or_default()).saturating_add(1)
 }
 
+/// `object`, the `Encrypt` dictionary at `level` 2, its `CF` at 1 or a crypt filter at 0, made
+/// direct as [`crate::decryption::open`] reads it.
+///
+/// It follows references only to these and leaves out other entries given by one, which that
+/// reads as absent. So the dictionary is as a reader needs it before it decrypts anything, never
+/// in an object stream (ISO 32000-2:2020, 7.5.7, 7.6.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
+fn direct(objects: Objects<'_>, object: Object, level: u8) -> Result<Object, PdfError> {
+    let found = if let Object::Reference(id) = object {
+        objects.owned(id)?
+    } else {
+        object
+    };
+    let Object::Dictionary(entries) = found else {
+        return Ok(found);
+    };
+    let mut kept = Vec::new();
+    for (key, mut item) in entries {
+        if level == 1 || (level == 2 && key == b"CF") {
+            item = direct(objects, item, level.saturating_sub(1))?;
+        }
+        if !matches!(item, Object::Reference(_)) {
+            kept.push((key, item));
+        }
+    }
+    Ok(Object::Dictionary(kept))
+}
+
 /// Whether `error` is what a part that stays as it is gives: it cannot be read or is past a
 /// limit.
 pub(crate) const fn doubtful(error: &PdfError) -> bool {
@@ -586,6 +624,30 @@ pub(crate) const fn doubtful(error: &PdfError) -> bool {
         error.code(),
         ErrorCode::LimitExceeded | ErrorCode::Malformed | ErrorCode::Unsupported
     )
+}
+
+/// Appends to the trailer's `entries` the source's `Encrypt` dictionary, made [`direct`], where
+/// `run` keeps it; the handler that then encrypts (ISO 32000-2:2020, 7.6.2).
+///
+/// # Errors
+///
+/// As [`direct`]: [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Malformed`] for a damaged trailer or object, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
+fn encryption<'run>(
+    run: &Rewrite<'run>,
+    entries: &mut Vec<u8>,
+    numbers: &mut Numbers<'_>,
+) -> Result<Option<&'run Handler>, PdfError> {
+    let objects = run.objects;
+    let Some(handler) = objects.security().filter(|_| run.encrypt) else {
+        return Ok(None);
+    };
+    let encrypt = objects
+        .owned_trailer()?
+        .take(b"Encrypt")
+        .unwrap_or(Object::Null);
+    entries.extend_from_slice(b" /Encrypt ");
+    value(entries, direct(objects, encrypt, 2)?, numbers)?;
+    Ok(Some(handler))
 }
 
 /// Whether the stream `entries` of `objects` and `overlay` has its data elsewhere: an `F` not null,
@@ -697,6 +759,9 @@ pub(crate) fn highest_first(out: &mut Vec<u8>, value: u64, width: usize) {
 /// Appends `/ID` to `text`: the source's first element unless `new`, then the hash of the
 /// bytes written (ISO 32000-2:2020, 14.4).
 ///
+/// For want of a first element, the hash, or an empty string where the key encrypting the file
+/// depends on it (7.6.4.3.2).
+///
 /// # Errors
 ///
 /// Unless `new`, reading the source's trailer: [`ErrorCode::Malformed`] for a damaged one, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out.
@@ -714,11 +779,18 @@ fn identify(
     };
     let first = match kept {
         Some(Object::Array(elements)) => match elements.into_iter().next() {
-            Some(Object::String(element)) => element,
-            Some(_) | None => digest.to_vec(),
+            Some(Object::String(element)) => Some(element),
+            Some(_) | None => None,
         },
-        Some(_) | None => digest.to_vec(),
-    };
+        Some(_) | None => None,
+    }
+    .unwrap_or_else(|| {
+        if out.handler.is_some_and(Handler::identified) {
+            Vec::new()
+        } else {
+            digest.to_vec()
+        }
+    });
     text.extend_from_slice(b" /ID [");
     hex(text, &first);
     text.push(b' ');
@@ -838,7 +910,9 @@ pub(crate) fn rewrite(run: &Rewrite<'_>, sink: &Sink) -> Result<u64, PdfError> {
     }
     let mut out = Out {
         buffer: Vec::with_capacity(CHUNK),
+        handler: encryption(run, &mut entries, &mut numbers)?,
         hash: Some(Md5::default()),
+        ivs: &RefCell::new(Vec::new()),
         sink,
         written: 0,
     };
@@ -906,6 +980,47 @@ fn same(one: &Object, other: &Object) -> bool {
             .iter()
             .zip(second)
             .all(|(left, right)| left.0 == right.0 && annotations::same(&left.1, &right.1))
+}
+
+/// Encrypts with `strings` each string in `object` but a signature's `Contents`, none in a stream
+/// it holds, written as an object of its own (ISO 32000-2:2020, 7.6.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Io`] when the system's random number generator fails.
+fn seal(strings: &Encryptor<'_>, object: &mut Object) -> Result<(), PdfError> {
+    match *object {
+        Object::Array(ref mut items) => {
+            for item in items {
+                seal(strings, item)?;
+            }
+        }
+        Object::Dictionary(ref mut entries) => seal_entries(strings, entries)?,
+        Object::String(ref mut bytes) => *bytes = strings.seal(bytes)?,
+        Object::Boolean(_)
+        | Object::Integer(_)
+        | Object::Name(_)
+        | Object::Null
+        | Object::Real(_)
+        | Object::Reference(_)
+        | Object::Stream(..) => {}
+    }
+    Ok(())
+}
+
+/// [`seal`] of each of `entries`' values but a signature's `Contents` (ISO 32000-2:2020, 7.6.2).
+///
+/// # Errors
+///
+/// [`ErrorCode::Io`] when the system's random number generator fails.
+fn seal_entries(strings: &Encryptor<'_>, entries: &mut Dictionary) -> Result<(), PdfError> {
+    let signed = signature(entries);
+    for entry in entries {
+        if !signed || entry.0 != b"Contents" {
+            seal(strings, &mut entry.1)?;
+        }
+    }
+    Ok(())
 }
 
 /// The fully qualified names of the signed signature fields under `catalog`'s form, in order: a
@@ -1187,8 +1302,64 @@ fn visit(
     Ok(())
 }
 
+/// Puts back first in a stream's `entries` the crypt filter `name` its read took out
+/// (ISO 32000-2:2020, 7.4.10, 7.6.6).
+fn with_crypt(entries: &mut Dictionary, name: Vec<u8>) {
+    let mut taken = |key: &[u8]| {
+        entries
+            .iter()
+            .position(|entry| entry.0 == key)
+            .map(|at| entries.remove(at).1)
+    };
+    let mut filters = vec![Object::Name(b"Crypt".to_vec())];
+    let mut parameters = vec![Object::Dictionary(vec![(
+        b"Name".to_vec(),
+        Object::Name(name),
+    )])];
+    let (found, given) = (taken(b"Filter"), taken(b"DecodeParms"));
+    let count = match found {
+        Some(Object::Array(items)) => {
+            let count = items.len();
+            filters.extend(items);
+            count
+        }
+        Some(Object::Null) | None => 0,
+        Some(
+            other @ (Object::Boolean(_)
+            | Object::Dictionary(_)
+            | Object::Integer(_)
+            | Object::Name(_)
+            | Object::Real(_)
+            | Object::Reference(_)
+            | Object::Stream(..)
+            | Object::String(_)),
+        ) => {
+            filters.push(other);
+            1
+        }
+    };
+    match given {
+        Some(Object::Array(items)) => parameters.extend(items),
+        Some(Object::Null) | None => parameters.resize(count.saturating_add(1), Object::Null),
+        Some(
+            other @ (Object::Boolean(_)
+            | Object::Dictionary(_)
+            | Object::Integer(_)
+            | Object::Name(_)
+            | Object::Real(_)
+            | Object::Reference(_)
+            | Object::Stream(..)
+            | Object::String(_)),
+        ) => parameters.push(other),
+    }
+    entries.push((b"Filter".to_vec(), Object::Array(filters)));
+    entries.push((b"DecodeParms".to_vec(), Object::Array(parameters)));
+}
+
 /// Writes object `number`, `old` before, 0 for one a change adds: `object`, and a stream's data,
 /// as `run` transforms it, with its `Length` (ISO 32000-2:2020, 7.3.8, 7.3.10).
+///
+/// Its strings and data are encrypted where `out` keeps the source's encryption (7.6.3).
 ///
 /// # Errors
 ///
@@ -1198,10 +1369,24 @@ fn write(
     run: &Rewrite<'_>,
     numbers: &mut Numbers<'_>,
     (number, old): (usize, u32),
-    object: Object,
+    mut object: Object,
 ) -> Result<(), PdfError> {
     let mut text = format!("{number} 0 obj\n").into_bytes();
+    let new = u32::try_from(number).unwrap_or_default();
+    // Not a cross-reference stream's (7.5.8.2).
+    let strings = match out.handler {
+        Some(handler)
+            if !matches!(object, Object::Dictionary(ref entries) | Object::Stream(ref entries, _)
+                if typed(entries, b"XRef")) =>
+        {
+            handler.string_encryptor((new, out.ivs), OPERATION)?
+        }
+        Some(_) | None => None,
+    };
     let Object::Stream(mut dictionary, data) = object else {
+        if let Some(found) = strings.as_ref() {
+            seal(found, &mut object)?;
+        }
         value(&mut text, object, numbers)?;
         text.extend_from_slice(b"\nendobj\n");
         return out.put(&text);
@@ -1212,55 +1397,79 @@ fn write(
         olds.push(old);
         olds.extend(numbers.merged.olds(old));
     }
+    let source = match data {
+        Data::Stored(id) => Some(id),
+        Data::Bytes(_) | Data::Produced(_) => None,
+    };
     let (mut entries, body) = transform(run, &olds, dictionary, data)?;
     let malformed = || PdfError::new(ErrorCode::Malformed, OPERATION);
-    let mut head = |target: &mut Out<'_>, length: u64| {
-        entries.push((
-            b"Length".to_vec(),
-            Object::Integer(i64::try_from(length).map_err(|_error| malformed())?),
-        ));
-        value(&mut text, Object::Dictionary(entries.clone()), numbers)?;
-        text.extend_from_slice(b"\nstream\n");
-        target.put(&text)
+    let opened = |id| stream::stored_data(run.objects, id)?.ok_or_else(malformed);
+    // The source's data, read once, and the crypt filter it names.
+    let (mut stored, mut crypt) = (None, None);
+    let length = match body {
+        Body::Kept(Data::Bytes(ref bytes)) => {
+            u64::try_from(bytes.len()).map_err(|_error| malformed())?
+        }
+        Body::Kept(Data::Produced(ref producer)) => producer.length(),
+        Body::Made(length, _) => length,
+        Body::Kept(Data::Stored(id)) => {
+            let (pull, known, named) = opened(id)?;
+            (stored, crypt) = (Some(pull), named);
+            known.ok_or_else(malformed)?
+        }
     };
+    // Re-encoded, it keeps that filter too (7.6.6).
+    if let (Some(id), Some(_), None) = (source, out.handler, stored.as_ref()) {
+        crypt = stream::crypt_filter(run.objects, id)?;
+    }
+    let mut cipher = None;
+    if let Some(handler) = out.handler {
+        cipher =
+            handler.stream_encryptor(run.objects, (new, out.ivs), &entries, crypt.as_deref())?;
+        if let Some(name) = crypt {
+            with_crypt(&mut entries, name);
+        }
+        if let Some(found) = strings.as_ref() {
+            seal_entries(found, &mut entries)?;
+        }
+    }
+    let written = cipher.as_ref().map_or(length, |found| found.length(length));
+    entries.push((
+        b"Length".to_vec(),
+        Object::Integer(i64::try_from(written).map_err(|_error| malformed())?),
+    ));
+    value(&mut text, Object::Dictionary(entries), numbers)?;
+    text.extend_from_slice(b"\nstream\n");
+    out.put(&text)?;
     let mut given = 0_u64;
     let mut give = |target: &mut Out<'_>, bytes: &[u8]| {
         given = given.saturating_add(size(bytes.len()));
-        target.put(bytes)
+        match cipher.as_mut() {
+            Some(found) => found.update(bytes, &mut |piece| target.put(piece)),
+            None => target.put(bytes),
+        }
     };
-    let length = match body {
-        Body::Kept(Data::Bytes(bytes)) => {
-            let length = u64::try_from(bytes.len()).map_err(|_error| malformed())?;
-            head(out, length)?;
-            give(out, &bytes)?;
-            length
-        }
+    match body {
+        Body::Kept(Data::Bytes(bytes)) => give(out, &bytes)?,
         Body::Kept(Data::Produced(producer)) => {
-            let length = producer.length();
-            head(out, length)?;
             producer.write(run.objects, &mut |bytes| give(out, bytes))?;
-            length
         }
-        Body::Made(length, made) => {
-            head(out, length)?;
-            made.write(&mut |bytes| give(out, bytes))?;
-            length
-        }
-        Body::Kept(kept @ Data::Stored(_)) => {
-            let length = stream::length(run.objects, kept.clone())?;
-            let mut stored = stream::as_stored(run.objects, &kept)?;
-            head(out, length)?;
+        Body::Made(_, made) => made.write(&mut |bytes| give(out, bytes))?,
+        Body::Kept(Data::Stored(_)) => {
+            let mut pull = stored.take().ok_or_else(malformed)?;
             let mut buffer = vec![0; CHUNK];
             loop {
-                let pulled = stored.pull(&mut buffer)?;
+                let pulled = pull.pull(&mut buffer)?;
                 let Some(bytes) = buffer.get(..pulled).filter(|bytes| !bytes.is_empty()) else {
                     break;
                 };
                 give(out, bytes)?;
             }
-            length
         }
-    };
+    }
+    if let Some(found) = cipher.as_mut() {
+        found.finish(&mut |piece| out.put(piece))?;
+    }
     if given != length {
         return Err(malformed());
     }

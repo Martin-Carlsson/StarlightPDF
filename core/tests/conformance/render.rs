@@ -311,7 +311,7 @@ fn compared(
         if optimize::needs_rendering(&case.save) {
             return optimize::without_rendering(document, &case.save, expected);
         }
-        let saved = reopen(twice(document, &case.save, case.cancel)?, case)?;
+        let saved = reopen(twice(document, &case.save, case.cancel, case)?, case)?;
         return match rendered(&saved, &request.options) {
             Err(Failure::Pdf(error)) if error.code() == ErrorCode::CapabilityMissing => {
                 Ok(String::from(expected))
@@ -327,7 +327,7 @@ fn compared(
         ColorSpace::Rgb
     };
     let before = rendered(document, &options)?;
-    let saved = reopen(twice(document, &case.save, case.cancel)?, case)?;
+    let saved = reopen(twice(document, &case.save, case.cancel, case)?, case)?;
     options.color_space = ColorSpace::Rgb;
     let after = rendered(&saved, &options)?;
     if before.len() != after.len() {

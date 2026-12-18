@@ -672,7 +672,7 @@ fn created(case: &Case) -> Result<String, Failure> {
         drop(document.insert_blank_page(page)?);
     }
     if has(case, "saved") {
-        document = reopen(twice(&document, &SaveOptions::default(), None)?, case)?;
+        document = reopen(twice(&document, &SaveOptions::default(), None, case)?, case)?;
     }
     let version = document.version()?;
     Ok(format!("{}.{}", version.major, version.minor))
@@ -706,6 +706,24 @@ pub(crate) fn decimal(text: &str) -> Option<f64> {
         return None;
     }
     text.parse().ok()
+}
+
+/// `bytes` reopened with `case`'s options and saved unencrypted, if AES encrypts them.
+///
+/// # Errors
+///
+/// The failure of the first call that fails.
+fn decrypted(bytes: &[u8], case: &Case) -> Result<Option<Vec<u8>>, PdfError> {
+    let document = reopen(bytes.to_vec(), case)?;
+    if !matches!(
+        document.encryption()?.cipher,
+        Cipher::Aes128 | Cipher::Aes256
+    ) {
+        return Ok(None);
+    }
+    let mut options = SaveOptions::default();
+    options.cipher = Some(Cipher::Unencrypted);
+    save_bytes(&document, &options, None).map(Some)
 }
 
 /// Each of `cases` whose expected value differs from an earlier one's of the same family and arguments, by
@@ -766,7 +784,7 @@ fn drawn(path: &str, case: &Case) -> Result<String, Failure> {
     for _ in 0..case.draws.max(1) {
         page.draw_image(&image, mask.as_ref(), None, &case.draw)?;
     }
-    let saved = reopen(twice(&document, &SaveOptions::default(), None)?, case)?;
+    let saved = reopen(twice(&document, &SaveOptions::default(), None, case)?, case)?;
     image_read(&saved, case.index, &case.read)
 }
 
@@ -1134,7 +1152,7 @@ fn inserted(case: &Case) -> Result<String, Failure> {
     for options in &case.pages {
         drop(document.insert_blank_page(options)?);
     }
-    let saved = reopen(twice(&document, &SaveOptions::default(), None)?, case)?;
+    let saved = reopen(twice(&document, &SaveOptions::default(), None, case)?, case)?;
     let mut boundary = BoundaryOptions::default();
     boundary.kind = Boundary::Media;
     let mut boxes = Vec::new();
@@ -1731,7 +1749,7 @@ fn perform(
         "save" if has(case, "read") => {
             return match case.read.as_str() {
                 "size" => optimize::size(&document, &case.save, case.cancel, expected),
-                "layout" => optimize::layout(&twice(&document, &case.save, case.cancel)?),
+                "layout" => optimize::layout(&twice(&document, &case.save, case.cancel, case)?),
                 "warnings" => {
                     render::within_render(&document, &open(&found, case)?, case, expected)
                 }
@@ -1764,7 +1782,7 @@ fn perform(
         _ => {}
     }
     if has(case, "saved") {
-        let bytes = twice(&document, &case.save, case.cancel)?;
+        let bytes = twice(&document, &case.save, case.cancel, case)?;
         return inspect(family, case, &reopen(bytes, case)?);
     }
     if let Some(index) = case.part {
@@ -1772,7 +1790,7 @@ fn perform(
         let mut options = case.save.clone();
         // There it is the split's.
         options.allow_loss = false;
-        let bytes = twice(&part, &options, case.cancel)?;
+        let bytes = twice(&part, &options, case.cancel, case)?;
         return inspect(family, case, &reopen(bytes, case)?);
     }
     inspect(family, case, &document)
@@ -2721,22 +2739,29 @@ pub(crate) fn turned(document: &Document, case: &Case) -> Result<(), Failure> {
 
 /// Saves `document` twice to memory; the bytes, or a failure unless both saves give the same.
 ///
+/// AES output differs by its random initialization vectors (ISO 32000-2:2020, 7.6.3), so it need only give the same
+/// once reopened with `case`'s options and saved unencrypted.
+///
 /// # Errors
 ///
-/// The failure of the first save that fails, or a case failure if the two differ.
+/// The failure of the first call that fails, or a case failure if the two differ.
 fn twice(
     document: &Document,
     options: &SaveOptions,
     cancel: Option<u64>,
+    case: &Case,
 ) -> Result<Vec<u8>, Failure> {
     let first = save_bytes(document, options, cancel)?;
-    if save_bytes(document, options, cancel)? == first {
-        Ok(first)
-    } else {
-        Err(Failure::Case(String::from(
-            "two saves give different bytes",
-        )))
+    let second = save_bytes(document, options, cancel)?;
+    if first != second {
+        let plain = decrypted(&first, case)?;
+        if plain.is_none() || plain != decrypted(&second, case)? {
+            return Err(Failure::Case(String::from(
+                "two saves give different bytes",
+            )));
+        }
     }
+    Ok(first)
 }
 
 /// The bytes of hexadecimal `text`.

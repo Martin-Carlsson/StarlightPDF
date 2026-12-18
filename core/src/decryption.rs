@@ -1,9 +1,10 @@
-//! The standard security handler: authenticating a password and decrypting strings and streams
-//! (ISO 32000-2:2020, 7.6.2 to 7.6.4).
+//! The standard security handler: authenticating a password, decrypting strings and streams and
+//! encrypting them again as saved (ISO 32000-2:2020, 7.6.2 to 7.6.4).
 
 #[cfg(test)]
 mod tests;
 
+use core::cell::RefCell;
 use core::fmt::{self, Debug, Formatter};
 
 use stringprep::tables::{
@@ -20,6 +21,7 @@ use crate::crypto::rc4::Rc4;
 use crate::crypto::sha2::{sha256, sha384, sha512};
 use crate::metadata::pdf_doc;
 use crate::objects::ObjectId;
+use crate::overlay::Object;
 use crate::pull::Pull;
 use crate::security::{Cipher, Encryption, Permission};
 use crate::store::Objects;
@@ -157,6 +159,132 @@ impl Pull for AesData<'_> {
             written = written.saturating_add(count);
         }
         Ok(written)
+    }
+}
+
+/// One object's strings or stream data encrypted as written: by AES-CBC from a random IV written
+/// first, its last block padded, or by RC4 (ISO 32000-2:2020, 7.6.3.1; RFC 8018, 6.1.1 step 4).
+#[derive(Clone)]
+pub(crate) struct Encryptor<'pool> {
+    /// AES; none for RC4.
+    aes: Option<Aes>,
+    /// Plaintext not encrypted: for AES, short of a block.
+    held: Vec<u8>,
+    /// Random bytes the save draws IVs from.
+    ivs: &'pool RefCell<Vec<u8>>,
+    /// The operation errors name.
+    operation: &'static str,
+    /// The previous AES ciphertext block; none until the IV is drawn.
+    previous: Option<[u8; BLOCK]>,
+    /// RC4's keystream; none for AES.
+    rc4: Option<Rc4>,
+}
+
+impl Encryptor<'_> {
+    /// Encrypts what is held and `piece` to `out`; AES keeps a partial block.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Io`] when the system's random number generator fails, and what `out` fails with.
+    fn encrypt(
+        &mut self,
+        piece: &[u8],
+        out: &mut dyn FnMut(&[u8]) -> Result<(), PdfError>,
+    ) -> Result<(), PdfError> {
+        self.held.extend_from_slice(piece);
+        if let Some(rc4) = self.rc4.as_mut() {
+            rc4.apply(&mut self.held);
+            out(&self.held)?;
+            self.held.clear();
+        }
+        let Some(aes) = self.aes.as_ref() else {
+            return Ok(());
+        };
+        if self.previous.is_none() {
+            let iv = random(self.ivs, self.operation)?;
+            out(&iv)?;
+            self.previous = Some(iv);
+        }
+        let Some(previous) = self.previous.as_mut() else {
+            return Ok(());
+        };
+        let held = self.held.len();
+        let whole = held.saturating_sub(held.checked_rem(BLOCK).unwrap_or_default());
+        let blocks = self.held.get_mut(..whole).unwrap_or_default();
+        aes.encrypt_cbc(previous, blocks);
+        if let Some(&last) = blocks.last_chunk::<BLOCK>() {
+            *previous = last;
+        }
+        out(blocks)?;
+        drop(self.held.drain(..whole));
+        Ok(())
+    }
+
+    /// Encrypts what is held to `out`, AES's last block padded with as many bytes of that count.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Io`] when the system's random number generator fails, and what `out` fails with.
+    pub(crate) fn finish(
+        &mut self,
+        out: &mut dyn FnMut(&[u8]) -> Result<(), PdfError>,
+    ) -> Result<(), PdfError> {
+        if self.aes.is_some() {
+            let held = self.held.len();
+            let pad = BLOCK.saturating_sub(held.checked_rem(BLOCK).unwrap_or_default());
+            self.held.resize(
+                held.saturating_add(pad),
+                u8::try_from(pad).unwrap_or_default(),
+            );
+            self.encrypt(&[], out)?;
+        }
+        Ok(())
+    }
+
+    /// The bytes `plain` bytes take encrypted: as many by RC4; by AES, the IV and whole blocks.
+    pub(crate) fn length(&self, plain: u64) -> u64 {
+        if self.aes.is_none() {
+            return plain;
+        }
+        let size = u64::try_from(BLOCK).unwrap_or(u64::MAX);
+        plain
+            .checked_div(size)
+            .unwrap_or_default()
+            .saturating_add(2)
+            .saturating_mul(size)
+    }
+
+    /// `bytes` encrypted alone, as a string: by a copy of this, unused, with an IV of its own.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Io`] when the system's random number generator fails.
+    pub(crate) fn seal(&self, bytes: &[u8]) -> Result<Vec<u8>, PdfError> {
+        let mut copy = self.clone();
+        let mut sealed = Vec::new();
+        let mut out = |piece: &[u8]| {
+            sealed.extend_from_slice(piece);
+            Ok(())
+        };
+        copy.update(bytes, &mut out)?;
+        copy.finish(&mut out)?;
+        Ok(sealed)
+    }
+
+    /// Encrypts `bytes` to `out`, [`CHUNK`] at a time; AES keeps a partial block.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Io`] when the system's random number generator fails, and what `out` fails with.
+    pub(crate) fn update(
+        &mut self,
+        bytes: &[u8],
+        out: &mut dyn FnMut(&[u8]) -> Result<(), PdfError>,
+    ) -> Result<(), PdfError> {
+        for piece in bytes.chunks(CHUNK) {
+            self.encrypt(piece, out)?;
+        }
+        Ok(())
     }
 }
 
@@ -399,9 +527,54 @@ impl Handler {
         self.encryption.clone()
     }
 
+    /// What encrypts object `number`'s data with `method` as a save writes it, of generation 0;
+    /// none for Identity (ISO 32000-2:2020, 7.6.3.2 and 7.6.3.3, Algorithms 1 and 1.A).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a key the cipher does not take.
+    fn encryptor<'pool>(
+        &self,
+        (number, ivs): (u32, &'pool RefCell<Vec<u8>>),
+        method: Method,
+        operation: &'static str,
+    ) -> Result<Option<Encryptor<'pool>>, PdfError> {
+        let id = ObjectId {
+            generation: 0,
+            number,
+        };
+        let malformed = || PdfError::new(ErrorCode::Malformed, operation);
+        let (aes, rc4) = match method {
+            Method::Identity => return Ok(None),
+            Method::Rc4 => (
+                None,
+                Some(Rc4::new(&self.object_key(id, false)).ok_or_else(malformed)?),
+            ),
+            Method::Aes128 => (
+                Some(Aes::new(&self.object_key(id, true)).ok_or_else(malformed)?),
+                None,
+            ),
+            Method::Aes256 => (Some(Aes::new(&self.key).ok_or_else(malformed)?), None),
+        };
+        Ok(Some(Encryptor {
+            aes,
+            held: Vec::new(),
+            ivs,
+            operation,
+            previous: None,
+            rc4,
+        }))
+    }
+
     /// Whether the strings of object `id` are encrypted: all but the `Encrypt` dictionary's.
     pub(crate) fn encrypts(&self, id: ObjectId) -> bool {
         self.dictionary != Some(id)
+    }
+
+    /// Whether the key depends on the file identifier's first element (ISO 32000-2:2020,
+    /// 7.6.4.3.2, Algorithm 2): of revisions 2 to 4, 5 to 16 bytes; 5 and 6's are 32.
+    pub(crate) const fn identified(&self) -> bool {
+        self.key.len() < 32
     }
 
     /// The key of object `id`, salted for AES (ISO 32000-2:2020, 7.6.3.2, Algorithm 1).
@@ -499,6 +672,33 @@ impl Handler {
         Ok((self.decrypt(id, used, data, objects.operation())?, used))
     }
 
+    /// What encrypts the data of stream `number`, dictionary `entries`, as a save writes it, as
+    /// [`Handler::stream`] decrypts it: with crypt filter `crypt`, else `EFF` for an embedded file,
+    /// else `StmF`; none where it is not encrypted.
+    ///
+    /// # Errors
+    ///
+    /// As [`Handler::stream`] finding the crypt filter: [`ErrorCode::Unsupported`] for one it cannot use, [`ErrorCode::Malformed`] for a damaged object, a key the cipher does not take or, when strict, a crypt filter missing from `CF`, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
+    pub(crate) fn stream_encryptor<'pool>(
+        &self,
+        objects: Objects<'_>,
+        (number, ivs): (u32, &'pool RefCell<Vec<u8>>),
+        entries: &[(Vec<u8>, Object)],
+        crypt: Option<&[u8]>,
+    ) -> Result<Option<Encryptor<'pool>>, PdfError> {
+        let is = |name: &[u8]| typed(entries, name);
+        let used = if is(b"XRef") || (!self.metadata && is(b"Metadata")) {
+            Method::Identity
+        } else {
+            match crypt {
+                Some(name) => method(objects, self.filters, name)?,
+                None if is(b"EmbeddedFile") => self.embedded,
+                None => self.stream,
+            }
+        };
+        self.encryptor((number, ivs), used, objects.operation())
+    }
+
     /// String `bytes` of object `id`, decrypted with `StrF` (ISO 32000-2:2020, 7.6.3.1).
     ///
     /// # Errors
@@ -520,6 +720,20 @@ impl Handler {
             };
             plain.extend_from_slice(part);
         }
+    }
+
+    /// What encrypts the strings of object `number` with `StrF` as a save writes them; none for
+    /// Identity (ISO 32000-2:2020, 7.6.3.1).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a key the cipher does not take.
+    pub(crate) fn string_encryptor<'pool>(
+        &self,
+        (number, ivs): (u32, &'pool RefCell<Vec<u8>>),
+        operation: &'static str,
+    ) -> Result<Option<Encryptor<'pool>>, PdfError> {
+        self.encryptor((number, ivs), self.string, operation)
     }
 }
 
@@ -934,6 +1148,33 @@ fn query(password: &str) -> Option<String> {
             || !prepared.starts_with(bidi_r_or_al)
             || !prepared.ends_with(bidi_r_or_al));
     (!prepared.contains(prohibited) && !right_to_left).then_some(prepared)
+}
+
+/// An AES initialization vector, the last 16 bytes of `ivs`, refilled with [`CHUNK`] random bytes
+/// when short (ISO 32000-2:2020, 7.6.3.1).
+///
+/// # Errors
+///
+/// [`ErrorCode::Io`] when the system's random number generator fails.
+fn random(ivs: &RefCell<Vec<u8>>, operation: &'static str) -> Result<[u8; BLOCK], PdfError> {
+    let mut held = ivs.borrow_mut();
+    if held.len() < BLOCK {
+        let mut fresh = vec![0; CHUNK];
+        getrandom::fill(&mut fresh).map_err(|_error| PdfError::new(ErrorCode::Io, operation))?;
+        *held = fresh;
+    }
+    let at = held.len().saturating_sub(BLOCK);
+    held.split_off(at)
+        .try_into()
+        .map_err(|_error| PdfError::new(ErrorCode::Io, operation))
+}
+
+/// Whether `entries`' `Type` is `name`, as [`Handler::stream`] reads it: direct.
+pub(crate) fn typed(entries: &[(Vec<u8>, Object)], name: &[u8]) -> bool {
+    entries
+        .iter()
+        .find(|entry| entry.0 == b"Type")
+        .is_some_and(|entry| matches!(entry.1, Object::Name(ref found) if found == name))
 }
 
 /// The file encryption key `wrapped` (`OE` or `UE`) holds, decrypted with `key` by AES-256-CBC

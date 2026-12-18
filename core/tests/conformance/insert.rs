@@ -248,7 +248,7 @@ fn inserted(file: bool, relative: &str, request: &Request) -> Result<String, Fai
         return Err(Failure::Pdf(error));
     }
     let saved = reopen(
-        twice(&target, &SaveOptions::default(), None)?,
+        twice(&target, &SaveOptions::default(), None, &Case::default())?,
         &Case::default(),
     )?;
     described(&saved)

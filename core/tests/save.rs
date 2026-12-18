@@ -3,6 +3,9 @@
 
 extern crate alloc;
 
+#[cfg(feature = "rendering")]
+#[path = "conformance/inflate.rs"]
+mod inflate;
 #[path = "support/pdf.rs"]
 pub mod pdf;
 #[path = "support/syntax.rs"]
@@ -26,18 +29,62 @@ use std::sync::{Mutex, PoisonError};
 #[cfg(feature = "rendering")]
 use std::thread;
 
-use starlightpdf::arrange::{SplitBy, SplitOptions};
-use starlightpdf::document::{Document, OpenOptions, SaveOptions};
+#[cfg(feature = "rendering")]
+use starlightpdf::annotations::{AddAnnotationOptions, AnnotationKind};
+use starlightpdf::arrange::{InsertPagesOptions, SplitBy, SplitOptions};
+use starlightpdf::document::{Document, OpenOptions, Optimization, PageOptions, SaveOptions};
+#[cfg(feature = "rendering")]
+use starlightpdf::edit::ApplyRedactionsOptions;
 use starlightpdf::input::{BytesSourceOptions, FileSourceOptions, Source};
 use starlightpdf::metadata::SetInfoDictionaryOptions;
+use starlightpdf::navigation::AddBookmarkOptions;
+use starlightpdf::objects::{ObjectId, ObjectOptions, StreamDataOptions};
 use starlightpdf::output::{Append, AppendSinkOptions, FileSinkOptions, MemorySinkOptions, Sink};
+use starlightpdf::page::RotateByOptions;
 use starlightpdf::progress::Progress;
 #[cfg(feature = "rendering")]
 use starlightpdf::rendering::ColorSpace;
+use starlightpdf::security::Cipher;
 use starlightpdf::{ErrorCode, PdfError};
+
+/// An AESV2 file whose content, shown "Not encrypted" eight times, the `Identity` crypt filter
+/// leaves plain before `ASCIIHexDecode` (ISO 32000-2:2020, 7.6.6).
+const CHAINED: &str = "encryption/r4-aes-128-crypt-filter-chained.pdf";
 
 /// The corpus directory.
 const CORPUS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/corpus");
+
+/// An AESV2 file to edit (ISO 32000-2:2020, 7.6.3).
+///
+/// It draws an RGB image of 64 by 64 over 72 by 72 points, one of the two glyphs of an embedded
+/// TrueType font, two equal forms, and SECRET and Public in Helvetica.
+const EDITED: &str = "encryption/r4-aes-128-image-font.pdf";
+
+/// Standard security handler files: path, user and owner passwords, and cipher; each's Info title
+/// is "Secret title" (ISO 32000-2:2020, 7.6.4).
+const ENCRYPTED: [(&str, &str, &str, Cipher); 8] = [
+    ("encryption/r2-rc4-40.pdf", "user", "owner", Cipher::Rc4),
+    ("encryption/r3-rc4-128.pdf", "user", "owner", Cipher::Rc4),
+    ("encryption/r4-rc4-128.pdf", "user", "owner", Cipher::Rc4),
+    ("encryption/r4-aes-128.pdf", "user", "owner", Cipher::Aes128),
+    ("encryption/r5-aes-256.pdf", "user", "owner", Cipher::Aes256),
+    ("encryption/r6-aes-256.pdf", "user", "owner", Cipher::Aes256),
+    (
+        "encryption/r3-empty-user-password.pdf",
+        "",
+        "owner",
+        Cipher::Rc4,
+    ),
+    (
+        "encryption/r6-empty-user-password.pdf",
+        "",
+        "owner",
+        Cipher::Aes256,
+    ),
+];
+
+/// The content of the plain page inserted into an encrypted document.
+const INSERTED: &[u8] = b"BT /F1 12 Tf 72 72 Td (Inserted) Tj ET";
 
 /// MD5 rotations per step (RFC 1321, 3.4).
 const MD5_SHIFTS: [u32; 64] = [
@@ -148,6 +195,9 @@ impl Progress for Cancel {
     }
 }
 
+/// Checks what an edit changed.
+type Check = fn(&Saved) -> Result<(), String>;
+
 /// Collects what a save appends.
 struct Collected(Mutex<Vec<u8>>);
 
@@ -163,6 +213,9 @@ impl Append for Collected {
 
 /// A dictionary's entries.
 type Dictionary = BTreeMap<Vec<u8>, Value>;
+
+/// An edit; gives the options to save it with.
+type Edit = fn(&Document) -> Result<SaveOptions, PdfError>;
 
 /// A file read here: its objects, a later definition replacing an earlier (7.5.6), and trailer.
 struct File {
@@ -628,6 +681,19 @@ struct Page {
     resources: BTreeSet<Vec<u8>>,
 }
 
+/// An edited document saved encrypted, reopened with its user password and saved decrypted.
+struct Saved {
+    /// The decrypted save.
+    #[cfg(feature = "rendering")]
+    decrypted: Vec<u8>,
+    /// The encrypted save.
+    encrypted: Vec<u8>,
+    /// The decrypted save, read here.
+    file: File,
+    /// The strings the first page's content holds, decoded by the library.
+    shown: Vec<Vec<u8>>,
+}
+
 /// A directory removed when dropped.
 struct Scratch(PathBuf);
 
@@ -706,6 +772,19 @@ impl Value {
     }
 }
 
+/// A document opened with the user password alone saves to a file that opens with the source's
+/// passwords (ISO 32000-2:2020, 7.6.4.3).
+///
+/// Unless the user password is empty, it opens with no other.
+///
+/// # Errors
+///
+/// If a call fails, the saved file does not open so or its title does not read back.
+#[test]
+fn a_document_opened_with_the_user_password_saves_with_both() -> Result<(), String> {
+    keeps_both_passwords(false)
+}
+
 /// A Gray save of a page drawing 200 forms deepest first, each drawing the next, fits 240 KiB of
 /// stack: about twice what it takes, and half what it took recursing once per form (ISO
 /// 32000-2:2020, 8.10).
@@ -727,6 +806,19 @@ fn a_gray_save_of_chained_forms_fits_a_small_stack() -> Result<(), String> {
         .join()
         .map_err(|_panic| String::from("the save panicked"))?;
     saved.map_err(|error| failure(&error))
+}
+
+/// A document opened with the owner password saves by default to a file that opens with the
+/// source's passwords (ISO 32000-2:2020, 7.6.4.3).
+///
+/// Unless the user password is empty, it opens with no other.
+///
+/// # Errors
+///
+/// If a call fails, the saved file does not open so or its title does not read back.
+#[test]
+fn a_kept_encryption_opens_with_the_sources_passwords() -> Result<(), String> {
+    keeps_both_passwords(true)
 }
 
 /// A Gray save of a mesh whose `Function` is null, its colours on a line whose grey bends, writes
@@ -828,6 +920,40 @@ fn a_small_size_loses_no_object() -> Result<(), String> {
     )
 }
 
+/// A source without a file identifier, of revision 4, whose key then takes an empty first
+/// element, or of 6, saves to a file that has one and opens with both passwords (ISO
+/// 32000-2:2020, 7.6.4.3, 14.4).
+///
+/// # Errors
+///
+/// If a call fails, the saved file has no identifier, does not open so or its title does not
+/// read back.
+#[test]
+fn a_source_without_an_identifier_saves_openable() -> Result<(), String> {
+    for (path, cipher) in [
+        ("encryption/r4-aes-128-no-id.pdf", Cipher::Aes128),
+        ("encryption/r6-aes-256-no-id.pdf", Cipher::Aes256),
+    ] {
+        let checked = || -> Result<(), String> {
+            let bytes = user_save(path)?;
+            let file = parse(&bytes)?;
+            ensure(
+                file.get(&file.trailer, "ID")
+                    .array()
+                    .is_some_and(|pair| pair.len() == 2),
+                "no file identifier",
+            )?;
+            let document = kept(&bytes, ("user", "owner"), cipher)?;
+            ensure(
+                title(&document)? == "Secret title",
+                "the title does not read back",
+            )
+        };
+        checked().map_err(|error| format!("{path}: {error}"))?;
+    }
+    Ok(())
+}
+
 /// With `allow_loss`, a link to a page in another part keeps its rectangle and appearance and
 /// loses its destination (ISO 32000-2:2020, 12.5.5, 12.5.6.5).
 ///
@@ -909,6 +1035,122 @@ fn allow_loss_leaves_no_goto_action_without_destination() -> Result<(), String> 
     Ok(())
 }
 
+/// After each edit or save option, the saved file stays encrypted and, reopened with the user
+/// password, reads back the change; redacted text is gone once decrypted (ISO 32000-2:2020,
+/// 7.6.3, 12.5.6.23).
+///
+/// # Errors
+///
+/// If a call fails, a saved file is not encrypted as the source or does not read back its change.
+#[test]
+fn an_edited_encrypted_document_saves_encrypted_and_reads_back() -> Result<(), String> {
+    let edits: [(&str, Edit, Check); 6] = [
+        ("rotate_by", rotated, |saved| {
+            ensure(
+                saved.file.get(&first_page(&saved.file)?, "Rotate") == number("90"),
+                "the page is not turned",
+            )
+        }),
+        ("add_bookmark", bookmarked, |saved| {
+            let file = &saved.file;
+            let outlines = file.dictionary(file.get(&file.root()?, "Outlines"))?;
+            let first = file.dictionary(file.get(&outlines, "First"))?;
+            ensure(
+                file.get(&first, "Title") == Value::String(b"Kept".to_vec()),
+                "no bookmark Kept",
+            )
+        }),
+        ("insert_pages", inserted, |saved| {
+            let pages = saved.file.pages()?;
+            ensure(
+                pages.len() == 2
+                    && pages
+                        .get(1)
+                        .is_some_and(|page| page.contents == [INSERTED.to_vec()]),
+                "the inserted page is not second with its content",
+            )
+        }),
+        (
+            "CompressStreams",
+            |_document| Ok(optimized(Optimization::CompressStreams)),
+            |saved| {
+                let image = image(&saved.file)?;
+                let filter = saved.file.get(&image, "Filter");
+                ensure(
+                    filter == name("FlateDecode")
+                        || filter == Value::Array(vec![name("FlateDecode")]),
+                    "the image is not compressed",
+                )
+            },
+        ),
+        (
+            "Deduplicate",
+            |_document| Ok(optimized(Optimization::Deduplicate)),
+            |saved| {
+                let file = &saved.file;
+                let resources = file.dictionary(file.get(&first_page(file)?, "Resources"))?;
+                let forms = file.dictionary(file.get(&resources, "XObject"))?;
+                ensure(
+                    forms.get(b"Fm0".as_slice()) == forms.get(b"Fm1".as_slice()),
+                    "the equal forms are not one object",
+                )
+            },
+        ),
+        (
+            "ObjectStreams",
+            |_document| Ok(optimized(Optimization::ObjectStreams)),
+            |saved| {
+                ensure(
+                    parse(&saved.encrypted)?.objects.values().any(|object| {
+                        object.value.dictionary().is_some_and(|entries| {
+                            entries.get(b"Type".as_slice()) == Some(&name("ObjStm"))
+                        })
+                    }),
+                    "no object stream",
+                )
+            },
+        ),
+    ];
+    for (edit, change, check) in edits.into_iter().chain(rendered()) {
+        let checked = || -> Result<(), String> {
+            let document =
+                opened(read(&corpus(EDITED))?, "user").map_err(|error| failure(&error))?;
+            let options = change(&document).map_err(|error| failure(&error))?;
+            let encrypted = saved(&document, &options)?;
+            let reopened = kept(&encrypted, ("user", "owner"), Cipher::Aes128)?;
+            let decrypted = plain(&reopened)?;
+            let file = parse(&decrypted)?;
+            let saved = Saved {
+                #[cfg(feature = "rendering")]
+                decrypted,
+                encrypted,
+                file,
+                shown: shown(&reopened)?,
+            };
+            ensure(
+                saved.shown.iter().any(|string| string == b"Public"),
+                "the content does not read back",
+            )?;
+            check(&saved)
+        };
+        checked().map_err(|error| format!("{edit}: {error}"))?;
+    }
+    Ok(())
+}
+
+/// Adds the bookmark Kept to page 1 (ISO 32000-2:2020, 12.3.3).
+///
+/// # Errors
+///
+/// When the bookmark cannot be added.
+fn bookmarked(document: &Document) -> Result<SaveOptions, PdfError> {
+    let mut options = AddBookmarkOptions::default();
+    options.title = String::from("Kept");
+    options.target = String::from("#page=1");
+    drop(document.add_bookmark(None, &options)?);
+    Ok(SaveOptions::default())
+}
+
 /// A split by `count` pages.
 fn by_pages(count: u32) -> SplitOptions {
     let mut options = SplitOptions::default();
@@ -947,6 +1189,32 @@ fn emptied_info_is_left_out() -> Result<(), String> {
     ensure(
         !file.trailer.contains_key(b"Info".as_slice()),
         "trailer keeps Info",
+    )
+}
+
+/// `Encrypt` entries given by reference save meaning what they meant (ISO 32000-2:2020, 7.6.2,
+/// 7.6.6).
+///
+/// `CF` refers to crypt filters sharing one object; `StmF`, a reference, is taken as absent, so
+/// the content is stored plain. The content and title read back.
+///
+/// # Errors
+///
+/// If a call fails or the content or title does not read back.
+#[test]
+fn encrypt_entries_by_reference_save_as_read() -> Result<(), String> {
+    let document = opened(
+        user_save("encryption/r4-aes-128-referenced-entries.pdf")?,
+        "user",
+    )
+    .map_err(|error| failure(&error))?;
+    ensure(
+        shown(&document)? == [b"Plain".to_vec()],
+        "the content does not read back",
+    )?;
+    ensure(
+        title(&document)? == "Secret title",
+        "the title does not read back",
     )
 }
 
@@ -1135,6 +1403,124 @@ fn identifier(bytes: &[u8]) -> Result<([Value; 2], Vec<u8>), String> {
     Ok((pair, digest))
 }
 
+/// A string and a stream whose crypt filter is `Identity` are stored unencrypted (ISO
+/// 32000-2:2020, 7.6.6).
+///
+/// The Identity stream stays so when compressed and keeps the filters after it (7.4.10). A stream
+/// naming another crypt filter and an embedded file encrypted by `EFF`, each here RC4 under AESV2
+/// streams, read back.
+///
+/// # Errors
+///
+/// If a call fails, the Identity data is not stored plain, the content does not read back, or the
+/// embedded file does not read back.
+#[test]
+fn identity_and_embedded_file_crypt_filters_survive_a_save() -> Result<(), String> {
+    for (options, filter) in [
+        (SaveOptions::default(), "ASCIIHexDecode"),
+        (optimized(Optimization::CompressStreams), "FlateDecode"),
+    ] {
+        let source = opened(read(&corpus(CHAINED))?, "user").map_err(|error| failure(&error))?;
+        let bytes = saved(&source, &options)?;
+        let file = parse(&bytes)?;
+        let contents = file.get(&first_page(&file)?, "Contents").array();
+        let content = file.dictionary(
+            contents
+                .and_then(|parts| parts.first().cloned())
+                .ok_or("no contents")?,
+        )?;
+        ensure(
+            file.get(&content, "Filter") == Value::Array(vec![name("Crypt"), name(filter)]),
+            &format!("the Identity stream is not Crypt then {filter}"),
+        )?;
+        let mut expected = vec![b"Not encrypted".to_vec(); 8];
+        expected.push(b"Named filter".to_vec());
+        ensure(
+            shown(&opened(bytes, "user").map_err(|error| failure(&error))?)? == expected,
+            &format!("the content, then {filter}, does not read back"),
+        )?;
+    }
+    let identity = user_save("encryption/r4-aes-128-crypt-filter.pdf")?;
+    let decrypted = plain(&kept(&identity, ("user", "owner"), Cipher::Aes128)?)?;
+    for (file, how) in [
+        (parse(&identity)?, "stored plain"),
+        (parse(&decrypted)?, "read back"),
+    ] {
+        let info = file.dictionary(file.get(&file.trailer, "Info"))?;
+        ensure(
+            file.get(&info, "Title") == Value::String(b"Secret title".to_vec()),
+            &format!("the Identity string is not {how}"),
+        )?;
+        ensure(
+            file.pages()?.first().is_some_and(|page| {
+                page.contents
+                    .contains(&b"BT /F1 24 Tf 72 700 Td (Not encrypted) Tj ET".to_vec())
+            }),
+            &format!("the Identity stream is not {how}"),
+        )?;
+    }
+    let bytes = user_save("encryption/r4-aes-128-embedded-file-named.pdf")?;
+    let file = parse(&plain(&kept(&bytes, ("user", "owner"), Cipher::Aes128)?)?)?;
+    let names = file.dictionary(file.get(&file.root()?, "Names"))?;
+    let tree = file.dictionary(file.get(&names, "EmbeddedFiles"))?;
+    let spec = file
+        .get(&tree, "Names")
+        .array()
+        .and_then(|pairs| pairs.get(1).cloned())
+        .ok_or("no file specification")?;
+    let embedded = file.dictionary(file.get(&file.dictionary(spec)?, "EF"))?;
+    ensure(
+        embedded
+            .get(b"F".as_slice())
+            .and_then(|stream| file.data(stream))
+            == Some(b"Attached file".to_vec()),
+        "the embedded file does not read back",
+    )
+}
+
+/// The dictionary of the image in `file`.
+///
+/// # Errors
+///
+/// When `file` holds no image.
+fn image(file: &File) -> Result<Dictionary, String> {
+    file.objects
+        .values()
+        .filter_map(|object| object.value.dictionary())
+        .find(|entries| file.get(entries, "Subtype") == name("Image"))
+        .ok_or_else(|| String::from("no image"))
+}
+
+/// The data of each stream in `file`, inflated when its filter is `FlateDecode` (RFC 1950).
+///
+/// # Errors
+///
+/// When a `FlateDecode` stream does not inflate.
+#[cfg(feature = "rendering")]
+fn inflated(file: &File) -> Result<Vec<Vec<u8>>, String> {
+    let flate = [name("FlateDecode"), Value::Array(vec![name("FlateDecode")])];
+    let mut out = Vec::new();
+    // Far above any stream here.
+    let mut left = 1_usize << 30_u32;
+    for object in file.objects.values() {
+        let Some(data) = object.data.clone() else {
+            continue;
+        };
+        let filter = object
+            .value
+            .dictionary()
+            .map_or(Value::Null, |entries| file.get(&entries, "Filter"));
+        out.push(if flate.contains(&filter) {
+            inflate::inflate(&data, &mut left)
+                .map(|(inflated, _rest)| inflated)
+                .map_err(String::from)?
+        } else {
+            data
+        });
+    }
+    Ok(out)
+}
+
 /// An info dictionary set where `Info` names another generation of an object in use, here the
 /// page, takes a number of its own: the page stays in its tree (ISO 32000-2:2020, 7.3.10, 14.3.3).
 ///
@@ -1157,6 +1543,25 @@ fn info_set_over_another_generation_keeps_that_object() -> Result<(), String> {
     )
 }
 
+/// Inserts a plain page of content `INSERTED` after the last (ISO 32000-2:2020, 7.7.3).
+///
+/// # Errors
+///
+/// When the plain file cannot be opened or its page inserted.
+fn inserted(document: &Document) -> Result<SaveOptions, PdfError> {
+    let objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> >>".to_vec(),
+        pdf::stream("", INSERTED),
+    ];
+    let mut source = BytesSourceOptions::default();
+    source.bytes = Arc::new(pdf::file("1.7", "\r\n", &objects));
+    let plain = Document::open(&Source::from_bytes(&source)?, None, &OpenOptions::default())?;
+    document.insert_pages(&plain, &InsertPagesOptions::default())?;
+    Ok(SaveOptions::default())
+}
+
 /// The output intent's condition and profile bytes (14.11.5).
 ///
 /// # Errors
@@ -1175,6 +1580,70 @@ fn intent(file: &File) -> Result<(Value, Option<Vec<u8>>), String> {
             .get(b"DestOutputProfile".as_slice())
             .and_then(|profile| file.data(profile)),
     ))
+}
+
+/// Saves each of `ENCRYPTED`, opened with its owner password when `owner`, else its user password,
+/// and checks the saved file as [`kept`] does and that its title reads back.
+///
+/// # Errors
+///
+/// When a call or check fails.
+fn keeps_both_passwords(owner: bool) -> Result<(), String> {
+    for (path, user, owners, cipher) in ENCRYPTED {
+        let checked = || -> Result<(), String> {
+            let password = if owner { owners } else { user };
+            let source = opened(read(&corpus(path))?, password).map_err(|error| failure(&error))?;
+            let document = kept(&save(&source)?, (user, owners), cipher)?;
+            ensure(
+                title(&document)? == "Secret title",
+                "the title does not read back",
+            )
+        };
+        checked().map_err(|error| format!("{path}: {error}"))?;
+    }
+    Ok(())
+}
+
+/// The saved `bytes` of a source of `cipher` and the `passwords` user and owner, opened with the
+/// user password (ISO 32000-2:2020, 7.6.4.3).
+///
+/// Both passwords must open them, `encryption` report `cipher`, and no password fail with
+/// `InvalidPassword` unless the user password is empty.
+///
+/// # Errors
+///
+/// When a check fails.
+fn kept(bytes: &[u8], passwords: (&str, &str), cipher: Cipher) -> Result<Document, String> {
+    let (user, owner) = passwords;
+    if !user.is_empty() {
+        let code = opened(bytes.to_vec(), "").err().map(|error| error.code());
+        ensure(
+            code == Some(ErrorCode::InvalidPassword),
+            &format!(
+                "without a password: {:?}, not InvalidPassword",
+                code.map(ErrorCode::name)
+            ),
+        )?;
+    }
+    let mut document = None;
+    for (role, password) in [("owner", owner), ("user", user)] {
+        let opening = opened(bytes.to_vec(), password)
+            .map_err(|error| format!("with the {role} password: {}", failure(&error)))?;
+        let found = opening
+            .encryption()
+            .map_err(|error| failure(&error))?
+            .cipher;
+        ensure(
+            found == cipher,
+            &format!(
+                "with the {role} password: {} reported, not {}",
+                found.name(),
+                cipher.name()
+            ),
+        )?;
+        document = Some(opening);
+    }
+    document.ok_or_else(|| String::from("not opened"))
 }
 
 /// The names of the entries of `dir`, sorted.
@@ -1326,6 +1795,26 @@ fn open(path: &Path) -> Result<Document, String> {
         .map_err(|error| failure(&error))
 }
 
+/// Opens `bytes` with `password`.
+///
+/// # Errors
+///
+/// When the file cannot be opened.
+fn opened(bytes: Vec<u8>, password: &str) -> Result<Document, PdfError> {
+    let mut source = BytesSourceOptions::default();
+    source.bytes = Arc::new(bytes);
+    let mut options = OpenOptions::default();
+    options.password = String::from(password);
+    Document::open(&Source::from_bytes(&source)?, None, &options)
+}
+
+/// Save options of `optimization` alone.
+fn optimized(optimization: Optimization) -> SaveOptions {
+    let mut options = SaveOptions::default();
+    options.optimizations = vec![optimization];
+    options
+}
+
 /// Reads `bytes`: every indirect object, stream bytes cut to `Length` (7.3.8.2), and the last
 /// trailer, or a cross-reference stream's dictionary (7.5.8).
 ///
@@ -1450,6 +1939,17 @@ fn parts(relative: &str, options: &SplitOptions) -> Result<Vec<Vec<u8>>, String>
     Ok(saved)
 }
 
+/// `document` saved decrypted.
+///
+/// # Errors
+///
+/// When the save fails.
+fn plain(document: &Document) -> Result<Vec<u8>, String> {
+    let mut options = SaveOptions::default();
+    options.cipher = Some(Cipher::Unencrypted);
+    saved(document, &options)
+}
+
 /// The bytes of the file at `path`.
 ///
 /// # Errors
@@ -1457,6 +1957,27 @@ fn parts(relative: &str, options: &SplitOptions) -> Result<Vec<Vec<u8>>, String>
 /// When the file cannot be read.
 fn read(path: &Path) -> Result<Vec<u8>, String> {
     fs::read(path).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// Marks SECRET for redaction and applies it (ISO 32000-2:2020, 12.5.6.23).
+///
+/// # Errors
+///
+/// When the mark cannot be added or applied.
+#[cfg(feature = "rendering")]
+fn redacted(document: &Document) -> Result<SaveOptions, PdfError> {
+    let mut options = AddAnnotationOptions::default();
+    options.kind = AnnotationKind::Redact;
+    // SECRET's baseline is at 700 of 792, its capitals 17 high.
+    [options.x, options.y, options.width, options.height] =
+        [60.0_f64, 62.0_f64, 200.0_f64, 40.0_f64];
+    drop(
+        document
+            .page(&PageOptions::default())?
+            .add_annotation(None, &options)?,
+    );
+    document.apply_redactions(None, &ApplyRedactionsOptions::default())?;
+    Ok(SaveOptions::default())
 }
 
 /// A reference whose generation is not its object's is null (ISO 32000-2:2020, 7.3.10).
@@ -1483,6 +2004,95 @@ fn regular(byte: u8) -> bool {
     !b"\0\t\n\x0c\r ()<>[]{}/%".contains(&byte)
 }
 
+/// The edits and save options that need rendering, with their checks: redacting SECRET, Gray, JPEG,
+/// downsampling and font subsetting (ISO 32000-2:2020, 8.9.5, 9.9, 12.5.6.23).
+#[cfg(feature = "rendering")]
+fn rendered() -> [(&'static str, Edit, Check); 5] {
+    [
+        ("apply_redactions", redacted, |saved| {
+            ensure(
+                !saved.shown.iter().any(|string| holds(string, "SECRET")),
+                "the redacted text is shown",
+            )?;
+            ensure(
+                !holds(&saved.decrypted, "SECRET")
+                    && !inflated(&saved.file)?
+                        .iter()
+                        .any(|data| holds(data, "SECRET")),
+                "the redacted text is in the decrypted file",
+            )
+        }),
+        (
+            "color_space",
+            |_document| {
+                let mut options = SaveOptions::default();
+                options.color_space = Some(ColorSpace::Gray);
+                Ok(options)
+            },
+            |saved| {
+                ensure(
+                    saved.file.get(&image(&saved.file)?, "ColorSpace") == name("DeviceGray"),
+                    "the image is not grey",
+                )
+            },
+        ),
+        (
+            "image_quality",
+            |_document| {
+                let mut options = SaveOptions::default();
+                options.image_quality = Some(50_u8);
+                Ok(options)
+            },
+            |saved| {
+                let filter = saved.file.get(&image(&saved.file)?, "Filter");
+                ensure(
+                    filter == name("DCTDecode") || filter == Value::Array(vec![name("DCTDecode")]),
+                    "the image is not JPEG",
+                )
+            },
+        ),
+        (
+            "image_resolution",
+            |_document| {
+                let mut options = SaveOptions::default();
+                options.image_resolution = Some(16_u32);
+                Ok(options)
+            },
+            |saved| {
+                let image = image(&saved.file)?;
+                ensure(
+                    [
+                        saved.file.get(&image, "Width"),
+                        saved.file.get(&image, "Height"),
+                    ] == [number("16"), number("16")],
+                    "the image is not 16 by 16",
+                )
+            },
+        ),
+        (
+            "SubsetFonts",
+            |_document| Ok(optimized(Optimization::SubsetFonts)),
+            |saved| {
+                let file = &saved.file;
+                let resources = file.dictionary(file.get(&first_page(file)?, "Resources"))?;
+                let fonts = file.dictionary(file.get(&resources, "Font"))?;
+                let font = file.dictionary(file.get(&fonts, "F2"))?;
+                ensure(
+                    matches!(file.get(&font, "BaseFont"), Value::Name(ref named) if named.get(6) == Some(&b'+')
+                    && named.get(..6).is_some_and(|tag| tag.iter().all(u8::is_ascii_uppercase))),
+                    "the font is not named as a subset",
+                )
+            },
+        ),
+    ]
+}
+
+/// No edit needs rendering without it.
+#[cfg(not(feature = "rendering"))]
+const fn rendered() -> [(&'static str, Edit, Check); 0] {
+    []
+}
+
 /// Gives `path` the mode `MODE` and returns `mode`; Windows has no mode bits, so there it only
 /// returns `mode`.
 ///
@@ -1495,15 +2105,38 @@ fn restrict(path: &Path) -> io::Result<u32> {
     mode(path)
 }
 
+/// Turns page 1 by 90 degrees (ISO 32000-2:2020, 7.7.3.3).
+///
+/// # Errors
+///
+/// When the page cannot be turned.
+fn rotated(document: &Document) -> Result<SaveOptions, PdfError> {
+    let mut options = RotateByOptions::default();
+    options.degrees = 90_i32;
+    document
+        .page(&PageOptions::default())?
+        .rotate_by(&options)?;
+    Ok(SaveOptions::default())
+}
+
 /// `document` saved with the default options to memory.
 ///
 /// # Errors
 ///
 /// When the save fails.
 fn save(document: &Document) -> Result<Vec<u8>, String> {
+    saved(document, &SaveOptions::default())
+}
+
+/// `document` saved with `options` to memory.
+///
+/// # Errors
+///
+/// When the save fails.
+fn saved(document: &Document, options: &SaveOptions) -> Result<Vec<u8>, String> {
     let sink = Sink::in_memory(&MemorySinkOptions::default()).map_err(|error| failure(&error))?;
     let _report = document
-        .save(&sink, None, &SaveOptions::default())
+        .save(&sink, None, options)
         .map_err(|error| failure(&error))?;
     sink.take_bytes().map_err(|error| failure(&error))
 }
@@ -1631,6 +2264,60 @@ fn scratch(name: &str) -> Result<Scratch, String> {
     }
     fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
     Ok(Scratch(dir))
+}
+
+/// The strings in the content of `document`'s first page, decoded by the library (ISO
+/// 32000-2:2020, 7.8.2).
+///
+/// # Errors
+///
+/// When a call fails or the page's `Contents` are not references.
+fn shown(document: &Document) -> Result<Vec<Vec<u8>>, String> {
+    let mut options = ObjectOptions::default();
+    options.id = document
+        .page(&PageOptions::default())
+        .and_then(|page| page.id())
+        .map_err(|error| failure(&error))?;
+    let syntax = document.object(&options).map_err(|error| failure(&error))?;
+    let mut lexer = Lexer {
+        at: 0,
+        bytes: syntax.as_bytes(),
+    };
+    let first = lexer.token().ok_or("empty page")?;
+    let page = lexer
+        .value(first)?
+        .dictionary()
+        .ok_or("page not a dictionary")?;
+    let contents = page
+        .get(b"Contents".as_slice())
+        .cloned()
+        .unwrap_or(Value::Null);
+    let mut strings = Vec::new();
+    for part in contents.array().unwrap_or_else(|| vec![contents]) {
+        let Value::Reference(number) = part else {
+            return Err(String::from("content not a reference"));
+        };
+        let sink =
+            Sink::in_memory(&MemorySinkOptions::default()).map_err(|error| failure(&error))?;
+        let mut stream = StreamDataOptions::default();
+        stream.id = ObjectId::default();
+        stream.id.number = number;
+        stream.decode = true;
+        document
+            .stream_data(&sink, &stream)
+            .map_err(|error| failure(&error))?;
+        let data = sink.take_bytes().map_err(|error| failure(&error))?;
+        let mut content = Lexer {
+            at: 0,
+            bytes: &data,
+        };
+        while let Some(token) = content.token() {
+            if let Token::String(bytes) = token {
+                strings.push(bytes);
+            }
+        }
+    }
+    Ok(strings)
 }
 
 /// The memory, append and file sinks receive the same bytes.
@@ -1897,6 +2584,18 @@ fn split_parts_keep_streams_byte_for_byte() -> Result<(), String> {
     Ok(())
 }
 
+/// The title of `document`'s Info.
+///
+/// # Errors
+///
+/// When it cannot be read.
+fn title(document: &Document) -> Result<String, String> {
+    document
+        .info_dictionary()
+        .map(|info| info.title)
+        .map_err(|error| failure(&error))
+}
+
 /// Every stream keeps its stored bytes, whatever its filters or Length (ISO 32000-2:2020, 7.3.8,
 /// 7.4).
 ///
@@ -1909,4 +2608,59 @@ fn unchanged_streams_keep_their_bytes() -> Result<(), String> {
     let source = parse(&read(&path)?)?;
     let saved = parse(&save(&open(&path)?)?)?;
     ensure(saved.streams() == source.streams(), "stream bytes differ")
+}
+
+/// With `EncryptMetadata` false, the saved metadata stream is stored unencrypted and reads back,
+/// while the content and strings stay encrypted (ISO 32000-2:2020, 7.6.4.2).
+///
+/// # Errors
+///
+/// If a call fails, the metadata is not stored plain or does not read back, or other data is
+/// stored plain.
+#[test]
+fn unencrypted_metadata_stays_plain_when_saved() -> Result<(), String> {
+    /// The XMP packet's identifier (ISO 16684-1:2019, 7.3.2).
+    const PACKET: &str = "W5M0MpCehiHzreSzNTczkc9d";
+    for (path, cipher) in [
+        (
+            "encryption/r4-aes-128-encrypt-metadata-false.pdf",
+            Cipher::Aes128,
+        ),
+        (
+            "encryption/r6-aes-256-encrypt-metadata-false.pdf",
+            Cipher::Aes256,
+        ),
+    ] {
+        let checked = || -> Result<(), String> {
+            let bytes = user_save(path)?;
+            ensure(holds(&bytes, PACKET), "the metadata is stored encrypted")?;
+            ensure(!holds(&bytes, "Secret"), "the content is stored plain")?;
+            let file = parse(&bytes)?;
+            let info = file.dictionary(file.get(&file.trailer, "Info"))?;
+            ensure(
+                file.get(&info, "Title") != Value::String(b"Secret title".to_vec()),
+                "the title is stored plain",
+            )?;
+            let decrypted = parse(&plain(&kept(&bytes, ("user", "owner"), cipher)?)?)?;
+            ensure(
+                decrypted
+                    .root()?
+                    .get(b"Metadata".as_slice())
+                    .and_then(|metadata| decrypted.data(metadata))
+                    .is_some_and(|data| holds(&data, PACKET)),
+                "the metadata does not read back",
+            )
+        };
+        checked().map_err(|error| format!("{path}: {error}"))?;
+    }
+    Ok(())
+}
+
+/// The corpus file `relative` opened with the password user and saved with the default options.
+///
+/// # Errors
+///
+/// When the file cannot be read, opened or saved.
+fn user_save(relative: &str) -> Result<Vec<u8>, String> {
+    save(&opened(read(&corpus(relative))?, "user").map_err(|error| failure(&error))?)
 }

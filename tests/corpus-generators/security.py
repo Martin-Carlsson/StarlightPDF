@@ -3,10 +3,12 @@
 import hashlib
 import pathlib
 import stringprep
+import struct
 import unicodedata
 from collections.abc import Callable, Sequence
+from itertools import pairwise
 
-from pdf import BINARY, document
+from pdf import BINARY, document, stream
 from xref import TREE
 
 # The padding string (7.6.4.3.2, Algorithm 2 step a).
@@ -15,6 +17,8 @@ ID = bytes(range(16))
 # Table 22: bits 3 (print) and 4 (modify) granted, 7, 8 and 13 to 32 set, others not.
 P = -3892
 KEY = 16
+IV = bytes(range(32, 48))
+AESV2 = "/CF << /StdCF << /CFM /AESV2 /Length 16 >> >> /StmF /StdCF /StrF /StdCF"
 HERE = pathlib.Path(__file__).parent
 R6 = HERE.parent / "corpus/encryption/r6-aes-256.pdf"
 
@@ -145,32 +149,46 @@ def owner_entry() -> bytes:
     return rounds(digest[:KEY], (b"user" + PAD)[:32])
 
 
-def file_key() -> bytes:
+def file_key(identifier: bytes = ID) -> bytes:
     """Return the file encryption key of user password user (Algorithm 2)."""
     permissions = (P & 0xFFFF_FFFF).to_bytes(4, "little")
-    digest = md5((b"user" + PAD)[:32] + owner_entry() + permissions + ID)
+    digest = md5((b"user" + PAD)[:32] + owner_entry() + permissions + identifier)
     for _ in range(50):
         digest = md5(digest[:KEY])
     return digest[:KEY]
 
 
-def encrypted(revision: int, extra: str, bodies: Sequence[str | bytes]) -> bytes:
+def encrypted(
+    revision: int,
+    extra: str,
+    bodies: Sequence[str | bytes],
+    identifier: bytes | None = ID,
+) -> bytes:
     """Return a file of `bodies`, its Encrypt dictionary last, with `extra` (7.6.4).
 
-    Revision 3 is version 2; 4 is 4.
+    Revision 3 is version 2; 4 is 4. Without `identifier` the key takes an empty one.
     """
-    user = rounds(file_key(), md5(PAD + ID)) + bytes(16)
+    first = identifier or b""
+    user = rounds(file_key(first), md5(PAD + first)) + bytes(16)
     encrypt = (
         f"<< /Filter /Standard /V {revision // 2 * 2} /R {revision} "
         f"/Length 128 {extra} /P {P} /O <{owner_entry().hex()}> /U <{user.hex()}> >>"
     )
-    identifier = f"<{ID.hex()}>"
-    trailer = (
-        f"<< /Size {{size}} /Root 1 0 R /Encrypt {len(bodies) + 1} 0 R "
-        f"/ID [{identifier} {identifier}] >>"
-    )
+    pair = "" if identifier is None else f" /ID [<{first.hex()}> <{first.hex()}>]"
+    trailer = f"<< /Size {{size}} /Root 1 0 R /Encrypt {len(bodies) + 1} 0 R{pair} >>"
     header = b"%PDF-1.7\n" + BINARY
     return document([*bodies, encrypt], header=header, eol=b" \n", trailer=trailer)
+
+
+def object_key(number: int, identifier: bytes = ID, *, aes: bool = True) -> bytes:
+    """Return the key of object `number`, AESV2's or RC4's (7.6.3.3, Algorithm 1)."""
+    salt = b"sAlT" if aes else b""
+    return md5(file_key(identifier) + number.to_bytes(3, "little") + b"\0\0" + salt)
+
+
+def sealed(number: int, text: bytes, identifier: bytes = ID) -> str:
+    """Return `text` of object `number` AESV2-encrypted, a hexadecimal string."""
+    return f"<{cbc(object_key(number, identifier), IV, text).hex()}>"
 
 
 def hexed(number: int, text: bytes) -> str:
@@ -215,6 +233,70 @@ def aes_long() -> bytes:
     ]
     filters = "/CF << /StdCF << /CFM /AESV2 /Length 16 >> >> /StmF /StdCF /StrF /StdCF"
     return encrypted(4, filters, [*bodies, stream])
+
+
+def rc4_long() -> bytes:
+    """Return a revision 3 RC4 file of content 8,192 bytes long (7.6.3.1)."""
+    content = b"".join(f"{i % 1000:03d} 0 m S\n".encode() for i in range(1024))
+    bodies: list[str | bytes] = [
+        TREE[0],
+        TREE[1],
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>",
+        stream("<< ", rc4(object_key(4, aes=False), content[:8192])),
+    ]
+    return encrypted(3, "", bodies)
+
+
+def chained() -> bytes:
+    """Return an AESV2 file whose content Identity leaves plain before ASCIIHex (7.6.6).
+
+    It shows "Not encrypted" eight times, then "Named filter", which a crypt filter
+    the content names, RC4, encrypts.
+    """
+    content = b"BT /F1 24 Tf 72 700 Td (Not encrypted) Tj ET\n" * 8
+    filters = (
+        "<< /Filter [/Crypt /ASCIIHexDecode] /DecodeParms "
+        "[<< /Type /CryptFilterDecodeParms /Name /Identity >> null] "
+    )
+    named = b"BT /F1 24 Tf 72 670 Td (Named filter) Tj ET"
+    bodies: list[str | bytes] = [
+        TREE[0],
+        TREE[1],
+        (
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+            "/Contents [4 0 R 5 0 R] >>"
+        ),
+        stream(filters, content.hex().encode() + b">"),
+        stream(
+            "<< /Filter /Crypt /DecodeParms << /Name /RC4CF >> ",
+            rc4(object_key(5, aes=False), named),
+        ),
+    ]
+    encrypt = (
+        "/CF << /StdCF << /CFM /AESV2 /Length 16 >> "
+        "/RC4CF << /CFM /V2 /Length 16 >> >> /StmF /StdCF /StrF /StdCF"
+    )
+    return encrypted(4, encrypt, bodies)
+
+
+def referenced() -> bytes:
+    """Return an AESV2 file whose Encrypt dictionary gives CF and StmF by reference.
+
+    CF's two crypt filters are one object. StmF, taken as absent, leaves the
+    content, "Plain", unencrypted; StrF encrypts the Title "Secret title" (7.6.6).
+    """
+    bodies: list[str | bytes] = [
+        TREE[0],
+        TREE[1],
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>",
+        stream("<< ", b"BT /F1 24 Tf 72 700 Td (Plain) Tj ET"),
+        f"<< /Title {sealed(5, b'Secret title')} >>",
+        "<< /StdCF 7 0 R /Other 7 0 R >>",
+        "<< /CFM /AESV2 /Length 16 >>",
+        "/StdCF",
+    ]
+    out = encrypted(4, "/CF 6 0 R /StmF 8 0 R /StrF /StdCF", bodies)
+    return out.replace(b"/Root 1 0 R", b"/Root 1 0 R /Info 5 0 R", 1)
 
 
 def crypt_filter(filters: str) -> bytes:
@@ -300,11 +382,13 @@ def aes_256(
     owner: str = "owner",
     prepare: Callable[[str], bytes] = saslprep,
     revision: int = 6,
+    *,
+    identified: bool = True,
 ) -> bytes:
     """Return a revision 5 or 6 file of passwords `user` and `owner` (Algorithm 8-10).
 
-    Its Info dictionary's Title is "Secret title". Its cipher is checked against
-    FIPS 197, C.3 first.
+    Its Info dictionary's Title is "Secret title"; its trailer has an ID when
+    `identified`. Its cipher is checked against FIPS 197, C.3 first.
     """
     plain = bytes.fromhex("00112233445566778899aabbccddeeff")
     expected = bytes.fromhex("8ea2b7ca516745bfeafc49904b496089")
@@ -329,13 +413,144 @@ def aes_256(
         f"/O <{o.hex()}> /U <{u.hex()}> /OE <{oe.hex()}> /UE <{ue.hex()}> /P {P} "
         f"/Perms <{perms.hex()}> >>"
     )
-    identifier = f"<{ID.hex()}>"
-    trailer = (
-        f"<< /Size {{size}} /Root 1 0 R /Info 4 0 R /Encrypt 5 0 R "
-        f"/ID [{identifier} {identifier}] >>"
-    )
+    pair = f" /ID [<{ID.hex()}> <{ID.hex()}>]" if identified else ""
+    trailer = f"<< /Size {{size}} /Root 1 0 R /Info 4 0 R /Encrypt 5 0 R{pair} >>"
     bodies = [*TREE, f"<< /Title <{title.hex()}> >>", encrypt]
     return document(bodies, header=b"%PDF-2.0\n" + BINARY, eol=b" \n", trailer=trailer)
+
+
+def unidentified() -> bytes:
+    """Return an AESV2 file without ID, its Title "Secret title" (7.6.4.3.2, 14.4)."""
+    bodies = [*TREE, f"<< /Title {sealed(4, b'Secret title', b'')} >>"]
+    out = encrypted(4, AESV2, bodies, None)
+    return out.replace(b"/Root 1 0 R", b"/Root 1 0 R /Info 4 0 R", 1)
+
+
+def attached() -> bytes:
+    """Return an AESV2 file whose named embedded file an RC4 EFF encrypts (7.6.6).
+
+    The file, under the catalog's Names (7.11.4), holds "Attached file".
+    """
+    name = b"attached.txt"
+    bodies: list[str | bytes] = [
+        "<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles 4 0 R >> >>",
+        *TREE[1:],
+        f"<< /Names [{sealed(4, name)} 5 0 R] >>",
+        (
+            f"<< /Type /Filespec /F {sealed(5, name)} /UF {sealed(5, name)} "
+            "/EF << /F 6 0 R >> >>"
+        ),
+        stream(
+            "<< /Type /EmbeddedFile ",
+            rc4(object_key(6, aes=False), b"Attached file"),
+        ),
+    ]
+    filters = (
+        "/CF << /StdCF << /CFM /AESV2 /Length 16 >> "
+        "/EmbCF << /CFM /V2 /Length 16 >> >> /StmF /StdCF /StrF /StdCF /EFF /EmbCF"
+    )
+    return encrypted(4, filters, bodies)
+
+
+def glyph(points: Sequence[tuple[int, int]]) -> bytes:
+    """Return a glyph of one contour through on-curve `points`, padded to 4 bytes."""
+    xs, ys = [x for x, _ in points], [y for _, y in points]
+    deltas = [b - a for a, b in (*pairwise([0, *xs]), *pairwise([0, *ys]))]
+    count = len(points)
+    out = struct.pack(">5h2H", 1, min(xs), min(ys), max(xs), max(ys), count - 1, 0)
+    out += bytes([1] * count) + struct.pack(f">{2 * count}h", *deltas)
+    return out + bytes(-len(out) % 4)
+
+
+def truetype() -> bytes:
+    """Return a TrueType program whose A is a square and B a triangle (glyphs 1, 2)."""
+    shapes = [
+        b"",
+        glyph([(100, 0), (100, 800), (900, 800), (900, 0)]),
+        glyph([(100, 0), (500, 800), (900, 0)]),
+    ]
+    starts = [sum(len(shape) for shape in shapes[:i]) for i in range(len(shapes) + 1)]
+    tables = {
+        b"cmap": struct.pack(
+            ">4HI7H2HH2H2h2H",
+            *(0, 1, 3, 1, 12, 4, 32, 0, 4, 4, 1, 0),
+            *(0x42, 0xFFFF, 0, 0x41, 0xFFFF, 1 - 0x41, 1, 0, 0),
+        ),
+        b"glyf": b"".join(shapes),
+        b"head": struct.pack(
+            ">4I2H16x4h2H3h",
+            *(0x10000, 0x10000, 0, 0x5F0F3CF5, 3, 1000),
+            *(100, 0, 900, 800, 0, 8, 2, 1, 0),
+        ),
+        b"hhea": struct.pack(
+            ">I3hH3h3h8xhH", 0x10000, 800, 0, 0, 1000, 0, 100, 900, 1, 0, 0, 0, 3
+        ),
+        b"hmtx": struct.pack(">6H", 1000, 0, 1000, 100, 1000, 100),
+        b"loca": struct.pack(">4I", *starts),
+        b"maxp": struct.pack(">I14H", 0x10000, 3, 4, 1, 0, 0, 2, *[0] * 8),
+        b"post": struct.pack(">2I2h5I", 0x30000, 0, 0, 0, 0, 0, 0, 0, 0),
+    }
+    out = struct.pack(">I4H", 0x10000, len(tables), 128, 3, 0)
+    body = b""
+    for tag, data in sorted(tables.items()):
+        padded = data + bytes(-len(data) % 4)
+        total = sum(int.from_bytes(padded[i : i + 4]) for i in range(0, len(padded), 4))
+        at = 12 + 16 * len(tables) + len(body)
+        out += tag + struct.pack(">3I", total & 0xFFFF_FFFF, at, len(data))
+        body += padded
+    return out + body
+
+
+def edited() -> bytes:
+    """Return an AESV2 page to edit (8.9.5, 9.9, 12.5.6.23).
+
+    It draws a 64 by 64 RGB image over 72 by 72 points, SECRET and Public in
+    Helvetica, A of an embedded TrueType font that also has a B, and two equal forms.
+    """
+    pixels = bytes(v for y in range(64) for x in range(64) for v in (4 * x, 4 * y, 128))
+    page = (
+        b"q 72 0 0 72 72 500 cm /Im0 Do Q "
+        b"BT /F1 24 Tf 72 700 Td (SECRET) Tj ET BT /F1 24 Tf 72 300 Td (Public) Tj ET "
+        b"BT /F2 24 Tf 72 200 Td (A) Tj ET /Fm0 Do /Fm1 Do"
+    )
+    form = b"0 0 10 10 re f"
+    font = truetype()
+    resources = (
+        "/Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> "
+        "/F2 5 0 R >> /XObject << /Im0 8 0 R /Fm0 9 0 R /Fm1 10 0 R >>"
+    )
+    bodies: list[str | bytes] = [
+        TREE[0],
+        TREE[1],
+        (
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R "
+            f"/Resources << {resources} >> >>"
+        ),
+        stream("<< ", cbc(object_key(4), IV, page)),
+        (
+            "<< /Type /Font /Subtype /TrueType /BaseFont /SLSquare /FirstChar 65 "
+            "/LastChar 66 /Widths [1000 1000] /FontDescriptor 6 0 R >>"
+        ),
+        (
+            "<< /Type /FontDescriptor /FontName /SLSquare /Flags 32 /FontBBox [0 0 "
+            "1000 800] /ItalicAngle 0 /Ascent 800 /Descent 0 /CapHeight 800 /StemV 80 "
+            "/FontFile2 7 0 R >>"
+        ),
+        stream(f"<< /Length1 {len(font)} ", cbc(object_key(7), IV, font)),
+        stream(
+            "<< /Type /XObject /Subtype /Image /Width 64 /Height 64 "
+            "/ColorSpace /DeviceRGB /BitsPerComponent 8 ",
+            cbc(object_key(8), IV, pixels),
+        ),
+        *(
+            stream(
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] ",
+                cbc(object_key(number), IV, form),
+            )
+            for number in (9, 10)
+        ),
+    ]
+    return encrypted(4, AESV2, bodies)
 
 
 def files() -> dict[str, bytes]:
@@ -344,6 +559,13 @@ def files() -> dict[str, bytes]:
     return {
         "encryption/r3-rc4-128-signature.pdf": signature(),
         "encryption/r4-aes-128-long.pdf": aes_long(),
+        "encryption/r3-rc4-128-long.pdf": rc4_long(),
+        "encryption/r4-aes-128-crypt-filter-chained.pdf": chained(),
+        "encryption/r4-aes-128-referenced-entries.pdf": referenced(),
+        "encryption/r4-aes-128-no-id.pdf": unidentified(),
+        "encryption/r4-aes-128-embedded-file-named.pdf": attached(),
+        "encryption/r4-aes-128-image-font.pdf": edited(),
+        "encryption/r6-aes-256-no-id.pdf": aes_256("user", identified=False),
         "encryption/r4-crypt-filter-none.pdf": crypt_filter(none),
         "encryption/r4-crypt-filter-no-cfm.pdf": crypt_filter("/StdCF << >>"),
         "encryption/r4-crypt-filter-missing.pdf": crypt_filter("/Other << >>"),

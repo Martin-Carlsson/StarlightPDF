@@ -12,11 +12,11 @@ save_bytes	tests/corpus/encryption/r2-rc4-40.pdf	password=user	cipher=Unencrypte
 save_file	tests/corpus/encryption/r2-rc4-40.pdf	password=user	cipher=Unencrypted	ok
 save_bytes	tests/corpus/encryption/r6-aes-256.pdf	password=user	cipher=Unencrypted	ok
 save_file	tests/corpus/encryption/r6-aes-256.pdf	password=user	cipher=Unencrypted	ok
-# 7.6: keeping the protection means encrypting, which is not implemented
-save_bytes	tests/corpus/encryption/r4-aes-128.pdf	password=user	NotImplemented
-save_file	tests/corpus/encryption/r4-aes-128.pdf	password=user	NotImplemented
-save_bytes	tests/corpus/encryption/r6-aes-256.pdf	password=user	NotImplemented
-save_file	tests/corpus/encryption/r6-aes-256.pdf	password=user	NotImplemented
+# 7.6: a default save keeps the source's encryption
+save_bytes	tests/corpus/encryption/r4-aes-128.pdf	password=user	ok
+save_file	tests/corpus/encryption/r4-aes-128.pdf	password=user	ok
+save_bytes	tests/corpus/encryption/r6-aes-256.pdf	password=user	ok
+save_file	tests/corpus/encryption/r6-aes-256.pdf	password=user	ok
 # 7.6: cipher=Unencrypted on a plain source has nothing to remove
 save_bytes	tests/corpus/page-count/one-page.pdf	cipher=Unencrypted	ok
 save_file	tests/corpus/page-count/one-page.pdf	cipher=Unencrypted	ok
