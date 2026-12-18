@@ -343,8 +343,6 @@ impl Named {
 
 /// Where a document's pages are in its page tree: 4 bytes per object.
 pub(crate) struct Pages {
-    /// What `index` takes of the memory budget.
-    _held: Held,
     /// Whether a page has annotations or actions.
     annotated: bool,
     /// The document's catalog.
@@ -357,8 +355,8 @@ pub(crate) struct Pages {
     /// The catalog's `Dests`, once read.
     dests: Mutex<Option<Arc<Named>>>,
     /// Per object number: a page's index plus 1, [`NODE`] with the index of the first page
-    /// under it for a page tree node, else 0.
-    index: Vec<u32>,
+    /// under it for a page tree node, else 0; and what it takes of the memory budget.
+    index: (Vec<u32>, Held),
     /// The page tree node looked up last and the attributes it and its ancestors give.
     inherited: Mutex<Option<(u32, Dictionary)>>,
     /// The root page tree node.
@@ -426,6 +424,7 @@ impl Pages {
         indices: &'pages [u32],
     ) -> impl Iterator<Item = (usize, u32)> + 'pages {
         self.index
+            .0
             .iter()
             .zip(0..=u32::MAX)
             .filter_map(|(&tag, number)| {
@@ -441,6 +440,7 @@ impl Pages {
         indices: &'pages [u32],
     ) -> impl Iterator<Item = (u32, bool)> + 'pages {
         self.index
+            .0
             .iter()
             .zip(0..=u32::MAX)
             .filter_map(|(&tag, number)| match tag {
@@ -530,13 +530,12 @@ impl Pages {
             overlay.keep_right(key);
         }
         Ok(Self {
-            _held: held,
             annotated,
             catalog,
             count,
             cut: Mutex::new(None),
             dests: Mutex::new(None),
-            index,
+            index: (index, held),
             inherited: Mutex::new(None),
             top,
             walked: Mutex::new(None),
@@ -556,7 +555,7 @@ impl Pages {
     fn tag(&self, number: u32) -> u32 {
         usize::try_from(number)
             .ok()
-            .and_then(|at| self.index.get(at))
+            .and_then(|at| self.index.0.get(at))
             .copied()
             .unwrap_or_default()
     }
@@ -1053,8 +1052,8 @@ impl Part {
         }
         // Listed only where read again: a list held costs 8 bytes a page, and nodes built in order
         // walk the tree once, each from where the last walk stopped (7.7.3.2).
-        let mut listed = Vec::new();
         let mut held = None;
+        let mut listed = Vec::new();
         if self.pages.annotated {
             let count = usize::try_from(self.end.saturating_sub(self.first)).unwrap_or(usize::MAX);
             held = Some(self.store.hold(reserved::<ObjectId>(count), OPERATION)?);
@@ -1071,9 +1070,6 @@ impl Part {
                 (self.first, self.end),
                 &mut walked,
                 &mut |id| {
-                    listed
-                        .try_reserve(1)
-                        .map_err(|_error| PdfError::new(ErrorCode::BudgetExceeded, OPERATION))?;
                     listed.push(id);
                     let page = self.source.resolve(objects, id)?;
                     gather(self, objects, &page, (&mut keys, &mut seen))
@@ -1257,9 +1253,13 @@ impl View for Part {
         })
     }
 
-    fn snapshot(&self, operation: &'static str) -> Result<Box<dyn View>, PdfError> {
+    fn snapshot(
+        &self,
+        store: &Arc<Store>,
+        operation: &'static str,
+    ) -> Result<Box<dyn View>, PdfError> {
         self.source.fresh(operation)?;
-        let source = Arc::new(self.source.snapshot(operation)?);
+        let source = Arc::new(self.source.snapshot(store, operation)?);
         Ok(Box::new(Self {
             base: self.base,
             built: Mutex::new(None),

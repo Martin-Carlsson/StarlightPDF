@@ -19,7 +19,7 @@ use crate::crypto::md5::Md5;
 use crate::crypto::sha2::sha256;
 use crate::decryption::{Encryptor, Handler, typed};
 use crate::document::Optimization;
-use crate::limits::{Charge, reserved};
+use crate::limits::{Charge, mapped, reserved};
 use crate::metadata::text;
 use crate::object_stream::Sequences;
 use crate::objects::ObjectId;
@@ -49,9 +49,6 @@ pub(crate) const FLATE: u64 = 20;
 
 /// The mark in [`Numbers::new`] of an object whose generation is not 0.
 const LATER: u32 = 1 << 31;
-
-/// Bytes an entry of a tree map or set of `u32`s may take, with its share of the nodes.
-const MAPPED: u64 = 32;
 
 /// At most, beside its dictionary and data, what an object adds written: its reference, `obj`,
 /// `stream`, `endstream`, `endobj` and its cross-reference entry (7.3.8, 7.3.10, 7.5.4).
@@ -175,7 +172,7 @@ impl Numbers<'_> {
                     .is_some()
             {
                 let number = self.reserve(u64::from(id.number))?;
-                self.charge.take(MAPPED, OPERATION)?;
+                self.charge.take(mapped::<u32, u32>(1), OPERATION)?;
                 let _new: Option<u32> = self.made.insert(id.number, number);
                 return Ok(Some(number));
             }
@@ -214,7 +211,7 @@ impl Numbers<'_> {
             None => self.reserve(u64::from(id.number))?,
         };
         if self.new.sparse.is_some() {
-            self.charge.take(MAPPED, OPERATION)?;
+            self.charge.take(mapped::<u32, u32>(1), OPERATION)?;
         }
         self.new.set(
             id.number,
@@ -231,14 +228,15 @@ impl Numbers<'_> {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::LimitExceeded`] past the object numbers or the policy's objects, [`ErrorCode::BudgetExceeded`] past the memory budget or when the slots cannot grow.
+    /// [`ErrorCode::LimitExceeded`] past the object numbers or the policy's objects, or when the slots cannot grow, [`ErrorCode::BudgetExceeded`] past the memory budget.
     fn reserve(&mut self, slot: u64) -> Result<u32, PdfError> {
         let number = u32::try_from(self.slots.len().saturating_add(1))
             .ok()
             .filter(|number| number & LATER == 0)
             .ok_or_else(|| PdfError::new(ErrorCode::LimitExceeded, OPERATION))?;
         let _size: usize = self.run.objects.slots(number.saturating_add(1))?;
-        self.charge.reserve(&mut self.slots, 1, OPERATION)?;
+        self.charge
+            .reserve_or(&mut self.slots, 1, (OPERATION, ErrorCode::LimitExceeded))?;
         self.slots.push(pack(slot));
         Ok(number)
     }
@@ -834,6 +832,22 @@ fn name(text: &mut Vec<u8>, bytes: &[u8]) {
     }
 }
 
+/// Stream `old`, none for 0, then those `merged` into it, charged to `charge`.
+///
+/// # Errors
+///
+/// [`ErrorCode::BudgetExceeded`] past the memory budget.
+fn olds(merged: &Merged, old: u32, charge: &mut Charge<'_>) -> Result<Vec<u32>, PdfError> {
+    let mut found = Vec::new();
+    if old != 0 {
+        let more = merged.olds(old).count().saturating_add(1);
+        charge.reserve(&mut found, more, OPERATION)?;
+        found.push(old);
+        found.extend(merged.olds(old));
+    }
+    Ok(found)
+}
+
 /// `value`'s low 40 bits.
 fn pack(value: u64) -> [u8; 5] {
     [32_u32, 24, 16, 8, 0]
@@ -1269,10 +1283,8 @@ fn value(text: &mut Vec<u8>, object: Object, numbers: &mut Numbers<'_>) -> Resul
 }
 
 /// Visits the field `node`, under its parent's fully qualified name and inherited type, and its
-/// kids, nesting at most `depth` deep, adding the signed ones to `found`; an object in `seen` is
-/// not visited again.
-///
-/// `seen` is charged to `charge`.
+/// kids, at most `depth` deep, adding the signed ones to `found`; one in `seen`, charged to
+/// `charge`, is skipped.
 ///
 /// # Errors
 ///
@@ -1292,7 +1304,7 @@ fn visit(
         if seen.contains(&id.number) {
             return Ok(());
         }
-        charge.take(MAPPED, OPERATION)?;
+        charge.take(mapped::<u32, ()>(1), OPERATION)?;
         let _new = seen.insert(id.number);
     }
     let field = overlay.direct(objects, item)?;
@@ -1428,11 +1440,8 @@ fn write(
         return out.put(&text);
     };
     dictionary.retain(|entry| entry.0 != b"Length");
-    let mut olds = Vec::new();
-    if old != 0 {
-        olds.push(old);
-        olds.extend(numbers.merged.olds(old));
-    }
+    let mut charge = run.objects.memory();
+    let olds = olds(&numbers.merged, old, &mut charge)?;
     let source = match data {
         Data::Stored(id) => Some(id),
         Data::Bytes(_) | Data::Produced(_) => None,

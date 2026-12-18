@@ -201,9 +201,9 @@ pub(super) fn draw(
     operators.extend_from_slice(PAINT);
     // Two content streams, the image's three and the page at most, paid first, so that a failure
     // changes nothing.
-    overlay.room(6)?;
+    overlay.room(6, DRAW)?;
     let content =
-        |bytes: Vec<u8>| overlay.add(Object::Stream(Vec::new(), Data::Bytes(bytes.into())));
+        |bytes: Vec<u8>| overlay.add(Object::Stream(Vec::new(), Data::Bytes(bytes.into())), DRAW);
     let contents = if existing.is_empty() {
         Object::Reference(content(operators)?)
     } else {
@@ -220,7 +220,7 @@ pub(super) fn draw(
     resources.push((b"XObject".to_vec(), Object::Dictionary(xobjects)));
     dictionary.set(b"Resources", Some(Object::Dictionary(resources)));
     dictionary.set(b"Contents", Some(contents));
-    overlay.set(page.id, dictionary)
+    overlay.set(page.id, dictionary, DRAW)
 }
 
 /// The `cm` operands that paint the unit square as `image` shown in Exif `orientation`
@@ -307,7 +307,7 @@ fn xobject(overlay: &Overlay, image: Image) -> Result<ObjectId, PdfError> {
             if profile.compressed() {
                 entries.push(entry(b"Filter", name(b"FlateDecode")));
             }
-            let stream = overlay.add(Object::Stream(entries, part(Kind::Profile)))?;
+            let stream = overlay.add(Object::Stream(entries, part(Kind::Profile)), DRAW)?;
             Object::Array(vec![name(b"ICCBased"), Object::Reference(stream)])
         }
         None => name(match components {
@@ -357,7 +357,7 @@ fn xobject(overlay: &Overlay, image: Image) -> Result<ObjectId, PdfError> {
     }
     if let Some((mask_bits, _)) = shared.mask() {
         let mask = head(name(b"DeviceGray"), Object::Integer(i64::from(mask_bits)));
-        let stream = overlay.add(Object::Stream(mask, part(Kind::Mask)))?;
+        let stream = overlay.add(Object::Stream(mask, part(Kind::Mask)), DRAW)?;
         entries.push(entry(b"SMask", Object::Reference(stream)));
     }
     match shared.filter() {
@@ -376,5 +376,5 @@ fn xobject(overlay: &Overlay, image: Image) -> Result<ObjectId, PdfError> {
         }
         None => {}
     }
-    overlay.add(Object::Stream(entries, part(Kind::Data)))
+    overlay.add(Object::Stream(entries, part(Kind::Data)), DRAW)
 }

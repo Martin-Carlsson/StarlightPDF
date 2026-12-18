@@ -12,6 +12,7 @@ use core::ops::ControlFlow;
 use core::{iter, mem, ptr};
 
 use crate::crypto::sha2::sha256;
+use crate::limits::mapped;
 use crate::objects::ObjectId;
 use crate::overlay::{Object, Overlay, Reading};
 use crate::page::display;
@@ -156,8 +157,7 @@ pub(super) struct Keys {
     digests: BTreeMap<u128, u32>,
     /// The fonts.
     fonts: Vec<(Weak<Font>, Given)>,
-    /// What `digests` holds, at [`MEMO_ENTRY`] bytes each, taken from the memory budget, where
-    /// given.
+    /// What `digests` holds, taken from the memory budget, where given.
     held: Option<Held>,
     /// Of the fonts content set by a name, the resources and a digest of the name, which stand for
     /// one font (7.8.3).
@@ -182,7 +182,7 @@ impl Keys {
         if !self.digests.contains_key(&found) {
             counted(job.objects, self.digests.len())?;
             if let Some(held) = self.held.as_mut() {
-                held.take(MEMO_ENTRY, OPERATION)?;
+                held.take(mapped::<u128, u32>(1), OPERATION)?;
             }
         }
         let place = *self.digests.entry(found).or_insert(next);
@@ -480,7 +480,7 @@ impl Memo {
             return Err(PdfError::new(ErrorCode::LimitExceeded, OPERATION));
         }
         if let Some(charged) = self.1.as_mut() {
-            charged.take(MEMO_ENTRY, OPERATION)?;
+            charged.take(mapped::<u128, ()>(1), OPERATION)?;
         }
         Ok(self.0.insert(found))
     }

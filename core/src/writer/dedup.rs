@@ -5,13 +5,13 @@ use alloc::collections::BTreeSet;
 use core::{array, mem};
 
 use crate::crypto::sha2::sha256;
-use crate::limits::{Charge, reserved};
+use crate::limits::{Charge, mapped, reserved};
 use crate::objects::ObjectId;
 use crate::overlay::{Data, Object};
 use crate::pull::fill;
 use crate::store::Objects;
 use crate::stream::as_stored;
-use crate::writer::{CHUNK, MAPPED, OPERATION, Rewrite, Written};
+use crate::writer::{CHUNK, OPERATION, Rewrite, Written};
 use crate::{ErrorCode, PdfError};
 
 /// The colour space families arrays name (8.6).
@@ -393,34 +393,32 @@ impl Reader<'_, '_> {
             .unwrap_or(number)
     }
 
-    /// Appends `item` to `list`, its growth charged to `charge`; [`ErrorCode::LimitExceeded`] first
-    /// where grown it would pass the decoded limit.
+    /// Appends `item` to `list`, its growth, to twice and at least 4 items, charged to `charge`.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::LimitExceeded`] past the decoded limit, [`ErrorCode::BudgetExceeded`] past
-    /// the memory budget or when `list` cannot grow.
+    /// [`ErrorCode::LimitExceeded`] where grown it would pass the decoded limit or cannot grow,
+    /// [`ErrorCode::BudgetExceeded`] past the memory budget.
     fn push(
         &self,
         list: &mut Vec<u32>,
         item: u32,
         charge: &mut Charge<'_>,
     ) -> Result<(), PdfError> {
-        // As `Charge::reserve` grows it.
-        let grown = list.capacity().saturating_mul(2).max(1);
-        if list.len() == list.capacity()
-            && reserved::<u32>(grown) > self.run.objects.decoded_limit()
-        {
-            return Err(limit());
+        if list.len() == list.capacity() {
+            let grown = list.capacity().saturating_mul(2).max(4);
+            if reserved::<u32>(grown) > self.run.objects.decoded_limit() {
+                return Err(limit());
+            }
+            let more = grown.saturating_sub(list.len());
+            charge.reserve_or(list, more, (OPERATION, ErrorCode::LimitExceeded))?;
         }
-        charge.reserve(list, 1, OPERATION)?;
         list.push(item);
         Ok(())
     }
 
-    /// Reaches each object from `pending`, taken from its end, charged to `charge`, on without
-    /// passing one [`candidate`] names not in `tops`, walking the others, the references of each
-    /// in order.
+    /// Reaches each object from `pending`, taken from its end, on without passing one
+    /// [`candidate`] names not in `tops`, walking the others, the references of each in order.
     ///
     /// # Errors
     ///
@@ -635,7 +633,7 @@ impl Set {
                 if numbers.contains(&number) {
                     return Ok(false);
                 }
-                charge.take(MAPPED, OPERATION)?;
+                charge.take(mapped::<u32, ()>(1), OPERATION)?;
                 numbers.insert(number)
             }
         })

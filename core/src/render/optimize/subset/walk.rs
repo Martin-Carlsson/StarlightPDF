@@ -8,7 +8,7 @@ use alloc::sync::Arc;
 use core::iter;
 
 use crate::PdfError;
-use crate::limits::reserved;
+use crate::limits::mapped;
 use crate::objects::ObjectId;
 use crate::overlay::{Object, Overlay};
 use crate::progress::Progress;
@@ -123,12 +123,12 @@ impl Found {
         if let Some(key) = holder {
             counted(objects, self.listed.len())?;
             let mut charge = objects.memory();
-            charge.take(reserved::<(u32, Option<u16>)>(1), OPERATION)?;
+            charge.take(mapped::<(u32, Option<u16>), ()>(1), OPERATION)?;
             if !self.listed.insert(key) {
                 return Ok(());
             }
             self.listing
-                .keep(&mut charge, reserved::<(u32, Option<u16>)>(1));
+                .keep(&mut charge, mapped::<(u32, Option<u16>), ()>(1));
         }
         let Some(Object::Dictionary(fonts)) = kept(overlay.entry(objects, resources, b"Font"))?
         else {
@@ -294,9 +294,9 @@ fn add(
     number: u32,
 ) -> Result<(), PdfError> {
     let mut charge = objects.memory();
-    charge.take(reserved::<u32>(1), OPERATION)?;
+    charge.take(mapped::<u32, ()>(1), OPERATION)?;
     if set.insert(number) {
-        held.keep(&mut charge, reserved::<u32>(1));
+        held.keep(&mut charge, mapped::<u32, ()>(1));
     }
     Ok(())
 }
@@ -351,7 +351,7 @@ fn glyphs_of<'used>(
     Ok(match used.entry(number) {
         Entry::Occupied(found) => found.into_mut(),
         Entry::Vacant(slot) => {
-            held.take(reserved::<(u32, BTreeSet<u32>)>(1), OPERATION)?;
+            held.take(mapped::<u32, BTreeSet<u32>>(1), OPERATION)?;
             slot.insert(BTreeSet::new())
         }
     })

@@ -238,7 +238,7 @@ impl Links for Inserted {
 
     fn outside(&self, number: u32) -> bool {
         self.kept.as_ref().is_some_and(|kept| {
-            kept.left.binary_search(&number).is_ok() || kept.nodes.binary_search(&number).is_ok()
+            kept.left.binary_search(&number).is_ok() || kept.nodes.0.binary_search(&number).is_ok()
         })
     }
 
@@ -255,14 +255,13 @@ impl Links for Inserted {
 /// page and node, none per other object (ISO 32000-2:2020, 7.7.3.2).
 #[derive(Debug)]
 struct Kept {
-    /// What it takes of the budget of the document the pages are inserted into.
-    _held: Held,
     /// The pages inserted, ascending.
     inserted: Box<[u32]>,
     /// The pages not inserted, ascending.
     left: Box<[u32]>,
-    /// The page tree nodes, ascending.
-    nodes: Box<[u32]>,
+    /// The page tree nodes, ascending, and what the three take of the budget of the document the
+    /// pages are inserted into.
+    nodes: (Box<[u32]>, Held),
 }
 
 /// Where inserted pages go: the target's page tree nodes from the root down to their parent, the
@@ -276,6 +275,15 @@ struct Place {
     position: usize,
     /// The pages under each node.
     totals: Vec<u64>,
+}
+
+impl Place {
+    /// The nodes an insert adds or changes: the new ones and those of the path.
+    fn nodes(&self) -> usize {
+        usize::try_from(self.chain)
+            .unwrap_or(usize::MAX)
+            .saturating_add(self.path.len())
+    }
 }
 
 /// The stored bytes of a stream of another document, decrypted (ISO 32000-2:2020, 7.3.8, 7.6).
@@ -550,7 +558,7 @@ pub(crate) fn insert(
     let objects = store.objects(OPERATION);
     let reading = Reading::new(overlay);
     // Taken before this document changes, so a document inserts into itself as it was.
-    let source = Arc::new(from_overlay.snapshot(OPERATION)?);
+    let source = Arc::new(from_overlay.snapshot(store, OPERATION)?);
     let from = from_store.objects(OPERATION).charged(objects);
     let total = tree::pages(from, &source)?;
     let listed = options.pages.as_deref();
@@ -626,6 +634,7 @@ pub(crate) fn insert(
         grafted((&mut import, from), (total, &given, parent), &mut added)?
     };
     let (mut changed, added_kids) = added;
+    charge.reserve(&mut changed, placed.nodes(), OPERATION)?;
     let kids_added = chained(added_kids, (made, placed.chain, above), count, &mut changed);
     if let Some(deepest) = placed.path.last_mut() {
         let mut items = kids(objects, overlay, &deepest.1)?;
@@ -699,10 +708,9 @@ fn inserted(
     let links = Inserted::new(
         (from, &source, source.catalog(from)?.1),
         Some(Kept {
-            _held: held,
             inserted: inserted.into_boxed_slice(),
             left: left.into_boxed_slice(),
-            nodes: tree.into_boxed_slice(),
+            nodes: (tree.into_boxed_slice(), held),
         }),
         &mut || Ok(each.next().copied()),
     )?;

@@ -108,7 +108,7 @@ impl Annotation {
             annots.retain(|item| !matches!(*item, Object::Reference(id) if id == popup));
         }
         page.set(b"Annots", Some(Object::Array(annots)));
-        self.overlay.set(self.page, page)
+        self.overlay.set(self.page, page, DELETE)
     }
 
     /// The annotation's kind, place, colour (a redaction mark's interior colour), quadrilaterals
@@ -639,12 +639,12 @@ pub(crate) fn add(
     entries.push((b"P".to_vec(), Object::Reference(page)));
     let mut annots = annots(objects, overlay, &dictionary)?;
     // Paid first, so that a failure changes nothing.
-    overlay.room(2)?;
-    let id = overlay.add(Object::Dictionary(entries))?;
+    overlay.room(2, ADD)?;
+    let id = overlay.add(Object::Dictionary(entries), ADD)?;
     annots.push(Object::Reference(id));
     let at = annots.len().saturating_sub(1);
     dictionary.set(b"Annots", Some(Object::Array(annots.clone())));
-    overlay.set(page, dictionary)?;
+    overlay.set(page, dictionary, ADD)?;
     let listing = Listing {
         annots,
         kept: kept(objects, overlay),

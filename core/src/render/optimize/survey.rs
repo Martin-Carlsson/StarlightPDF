@@ -8,7 +8,7 @@ use alloc::sync::Arc;
 use core::iter;
 
 use crate::PdfError;
-use crate::limits::reserved;
+use crate::limits::mapped;
 use crate::objects::ObjectId;
 use crate::overlay::{Object, Overlay};
 use crate::progress::Progress;
@@ -73,7 +73,7 @@ impl Survey {
         let entry = match self.uses.entry(found.number) {
             Entry::Occupied(known) => known.into_mut(),
             Entry::Vacant(slot) => {
-                self.held.take(reserved::<(u32, Use)>(1), OPERATION)?;
+                self.held.take(mapped::<u32, Use>(1), OPERATION)?;
                 slot.insert(Use::default())
             }
         };

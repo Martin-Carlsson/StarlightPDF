@@ -476,15 +476,21 @@ impl Document {
         }
         let store = Arc::new(Store::create(policy, version)?);
         let overlay = Overlay::new(1, store.hold(0, CREATE)?);
-        let pages = overlay.add(Object::Dictionary(vec![
-            (b"Type".to_vec(), Object::Name(b"Pages".to_vec())),
-            (b"Kids".to_vec(), Object::Array(Vec::new())),
-            (b"Count".to_vec(), Object::Integer(0)),
-        ]))?;
-        let catalog = overlay.add(Object::Dictionary(vec![
-            (b"Type".to_vec(), Object::Name(b"Catalog".to_vec())),
-            (b"Pages".to_vec(), Object::Reference(pages)),
-        ]))?;
+        let pages = overlay.add(
+            Object::Dictionary(vec![
+                (b"Type".to_vec(), Object::Name(b"Pages".to_vec())),
+                (b"Kids".to_vec(), Object::Array(Vec::new())),
+                (b"Count".to_vec(), Object::Integer(0)),
+            ]),
+            CREATE,
+        )?;
+        let catalog = overlay.add(
+            Object::Dictionary(vec![
+                (b"Type".to_vec(), Object::Name(b"Catalog".to_vec())),
+                (b"Pages".to_vec(), Object::Reference(pages)),
+            ]),
+            CREATE,
+        )?;
         overlay.set_trailer(vec![(b"Root".to_vec(), Object::Reference(catalog))]);
         Ok(Self {
             overlay: Arc::new(overlay),
@@ -853,8 +859,8 @@ impl Document {
             }
         }
         // Paid first, so that a failure changes nothing.
-        overlay.room(path.len().saturating_add(1))?;
-        let page = overlay.add(Object::Dictionary(entries))?;
+        overlay.room(path.len().saturating_add(1), INSERT)?;
+        let page = overlay.add(Object::Dictionary(entries), INSERT)?;
         if let Some(last) = path.last_mut() {
             let Object::Array(mut kids) = overlay.entry(objects, &last.1, b"Kids")? else {
                 return Err(objects.malformed());
@@ -868,7 +874,7 @@ impl Document {
                 .and_then(|total| i64::try_from(total).ok())
                 .ok_or_else(|| objects.malformed())?;
             changed.set(b"Count", Some(Object::Integer(total)));
-            overlay.set(id, changed)?;
+            overlay.set(id, changed, INSERT)?;
         }
         if let Some(found) = pages {
             overlay.keep_count((overlay.changes(), rebuilt), found.saturating_add(1));
@@ -1260,7 +1266,7 @@ impl Document {
                 // One for the walks, the changes and finding duplicates.
                 let bounds = writer::bounds(objects);
                 #[cfg(feature = "rendering")]
-                let _leads = Leads(objects.within(&bounds));
+                let _leads = Leads::new(objects.within(&bounds));
                 #[cfg(feature = "rendering")]
                 let made = render::optimize::changes::Changes::new(
                     &self.store,
@@ -1406,12 +1412,12 @@ impl Document {
         }
         let empty = matches!(&info, Object::Dictionary(entries) if entries.is_empty());
         match id {
-            Some(found) if !empty => self.overlay.set(found, info)?,
+            Some(found) if !empty => self.overlay.set(found, info, SET)?,
             _ if empty && trailer.iter().all(|entry| entry.0 != b"Info") => {}
             _ => {
                 trailer.retain(|entry| entry.0 != b"Info");
                 if !empty {
-                    let added = self.overlay.add(info)?;
+                    let added = self.overlay.add(info, SET)?;
                     trailer.push((b"Info".to_vec(), Object::Reference(added)));
                 }
                 self.overlay.set_trailer(trailer);
@@ -1892,7 +1898,7 @@ impl Documents {
         let info = Object::Dictionary(source.overlay.trailer(objects)?).take(b"Info");
         let held = source.store.hold(0, "Documents::next")?;
         let overlay = Overlay::with_view(Box::new(part), next, held);
-        let root = overlay.add(Object::Dictionary(catalog))?;
+        let root = overlay.add(Object::Dictionary(catalog), "Documents::next")?;
         let mut trailer = vec![(b"Root".to_vec(), Object::Reference(root))];
         trailer.extend(info.map(|found| (b"Info".to_vec(), found)));
         overlay.set_trailer(trailer);

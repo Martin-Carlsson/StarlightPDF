@@ -801,7 +801,7 @@ impl Page {
             return Err(numbered(objects.malformed()));
         }
         dictionary.set(b"Rotate", Some(Object::Integer(degrees)));
-        self.overlay.set(self.id, dictionary)
+        self.overlay.set(self.id, dictionary, operation)
     }
 }
 

@@ -9,13 +9,13 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::insert::Import;
-use crate::limits::reserved;
+use crate::limits::{mapped, reserved};
 use crate::object_stream::Sequences;
 use crate::objects::{ObjectId, XrefKind};
 use crate::page::Stop;
 use crate::page::tree::Cursor;
 use crate::pull::Pull;
-use crate::store::{Held, Objects};
+use crate::store::{Held, Objects, Store};
 #[cfg(feature = "rendering")]
 use crate::syntax::Value;
 use crate::syntax::{write_name, write_real, write_string};
@@ -43,8 +43,6 @@ pub(crate) type Dictionary = Vec<(Vec<u8>, Object)>;
 struct Edits {
     /// Changes made, which make [`Reading`]s from before them stale.
     changes: u64,
-    /// The bytes of its entries and imports, taken from the memory budget.
-    held: Held,
     /// Other documents' objects numbered here, by their first number; boxed, as most documents
     /// have none and each holds its overlay.
     imports: Option<Box<Imports>>,
@@ -52,8 +50,9 @@ struct Edits {
     next: u32,
     /// Changed and added objects, by number.
     objects: BTreeMap<u32, (u16, Object)>,
-    /// The entries `held` pays for, those of `objects` and more to come.
-    paid: usize,
+    /// The entries paid for, those of `objects` and more to come, and the bytes of them and of
+    /// the imports, taken from the memory budget; after both, so given back once they are freed.
+    paid: (usize, Held),
     /// Content was redacted, which the source's bytes still hold.
     redacted: bool,
     /// The trailer's `Root` and `Info` entries, when changed; boxed, as most documents keep theirs.
@@ -103,16 +102,15 @@ impl Edits {
     /// [`ErrorCode::BudgetExceeded`] where they do not fit.
     fn room(&mut self, more: usize, operation: &'static str) -> Result<(), PdfError> {
         let wanted = self.objects.len().saturating_add(more);
-        if let Some(short) = wanted.checked_sub(self.paid).filter(|&short| short > 0) {
-            self.held.take(reserved::<Entry>(short), operation)?;
-            self.paid = wanted;
+        if let Some(short) = wanted.checked_sub(self.paid.0).filter(|&short| short > 0) {
+            self.paid
+                .1
+                .take(mapped::<u32, (u16, Object)>(short), operation)?;
+            self.paid.0 = wanted;
         }
         Ok(())
     }
 }
-
-/// An entry of [`Edits::objects`], as charged to the memory budget.
-type Entry = (u32, (u16, Object));
 
 /// Other documents' objects numbered in a document, by their first number.
 #[derive(Clone, Debug, Default)]
@@ -262,22 +260,25 @@ pub(crate) struct Overlay {
 }
 
 impl Overlay {
-    /// Adds `object` under a new number, generation 0.
+    /// Adds `object` under a new number, generation 0, for `operation`.
     ///
     /// # Errors
     ///
     /// [`ErrorCode::LimitExceeded`] past the last object number, [`ErrorCode::BudgetExceeded`]
     /// where its entry does not fit.
-    pub(crate) fn add(&self, object: Object) -> Result<ObjectId, PdfError> {
-        /// The operation.
-        const ADD: &str = "Overlay::add";
-        let mut edits = self.writable();
+    pub(crate) fn add(
+        &self,
+        object: Object,
+        operation: &'static str,
+    ) -> Result<ObjectId, PdfError> {
+        let mut edits = self.edits();
         let number = edits.next;
         let next = number
             .checked_add(1)
-            .ok_or_else(|| PdfError::new(ErrorCode::LimitExceeded, ADD))?;
-        edits.put(number, (0, object), ADD)?;
+            .ok_or_else(|| PdfError::new(ErrorCode::LimitExceeded, "Overlay::add"))?;
+        edits.put(number, (0, object), operation)?;
         edits.next = next;
+        edits.changes = edits.changes.wrapping_add(1);
         drop(edits);
         Ok(ObjectId {
             generation: 0,
@@ -798,11 +799,10 @@ impl Overlay {
             closed: AtomicBool::new(false),
             edits: Mutex::new(Edits {
                 changes: 0,
-                held,
                 imports: None,
                 next: next.max(1),
                 objects: BTreeMap::new(),
-                paid: 0,
+                paid: (0, held),
                 redacted: false,
                 trailer: None,
             }),
@@ -910,8 +910,8 @@ impl Overlay {
     /// # Errors
     ///
     /// [`ErrorCode::BudgetExceeded`] where they do not fit.
-    pub(crate) fn room(&self, more: usize) -> Result<(), PdfError> {
-        self.edits().room(more, "Overlay::room")
+    pub(crate) fn room(&self, more: usize, operation: &'static str) -> Result<(), PdfError> {
+        self.edits().room(more, operation)
     }
 
     /// Replaces object `id`; a later added object takes a number after it.
@@ -919,10 +919,16 @@ impl Overlay {
     /// # Errors
     ///
     /// [`ErrorCode::BudgetExceeded`] where its entry does not fit.
-    pub(crate) fn set(&self, id: ObjectId, object: Object) -> Result<(), PdfError> {
-        let mut edits = self.writable();
-        edits.put(id.number, (id.generation, object), "Overlay::set")?;
+    pub(crate) fn set(
+        &self,
+        id: ObjectId,
+        object: Object,
+        operation: &'static str,
+    ) -> Result<(), PdfError> {
+        let mut edits = self.edits();
+        edits.put(id.number, (id.generation, object), operation)?;
         edits.next = edits.next.max(id.number.saturating_add(1));
+        edits.changes = edits.changes.wrapping_add(1);
         drop(edits);
         Ok(())
     }
@@ -938,25 +944,29 @@ impl Overlay {
     /// # Errors
     ///
     /// [`ErrorCode::StaleHandle`] for a view of a document since changed,
-    /// [`ErrorCode::BudgetExceeded`] where its entries do not fit the memory budget of this
-    /// overlay's document.
-    pub(crate) fn snapshot(&self, operation: &'static str) -> Result<Self, PdfError> {
+    /// [`ErrorCode::BudgetExceeded`] where its entries do not fit the memory budget of `store`'s
+    /// document, which asks, until the result drops.
+    pub(crate) fn snapshot(
+        &self,
+        store: &Arc<Store>,
+        operation: &'static str,
+    ) -> Result<Self, PdfError> {
         let view = self
             .view
             .as_deref()
-            .map(|found| found.snapshot(operation))
+            .map(|found| found.snapshot(store, operation))
             .transpose()?;
         let edits = self.edits();
         let imports = edits.imports.as_deref().map_or(0, |found| found.0.len());
         let bytes =
-            reserved::<Entry>(edits.objects.len()).saturating_add(reserved::<Arc<Import>>(imports));
+            mapped::<u32, (u16, Object)>(edits.objects.len())
+                .saturating_add(reserved::<Arc<Import>>(imports));
         let copied = Edits {
             changes: edits.changes,
-            held: edits.held.hold(bytes, operation)?,
             imports: edits.imports.clone(),
             next: edits.next,
             objects: edits.objects.clone(),
-            paid: edits.objects.len(),
+            paid: (edits.objects.len(), store.hold(bytes, operation)?),
             redacted: edits.redacted,
             trailer: edits.trailer.clone(),
         };
@@ -1148,7 +1158,7 @@ impl Reading {
             .filter(|found| !edits.objects.contains_key(&found.0.number))
             .count();
         edits.room(new, operation)?;
-        edits.held.take(
+        edits.paid.1.take(
             reserved::<Arc<Import>>(1).saturating_add(reserved::<Import>(1)),
             operation,
         )?;
@@ -1222,12 +1232,17 @@ pub(crate) trait View: Debug + Send + Sync {
     ) -> Result<Option<ObjectId>, PdfError>;
 
     /// The view as it is now, of its viewed document as that is now, which later changes to that
-    /// leave as it is.
+    /// leave as it is, charged to the memory budget of `store`'s document, which asks.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::StaleHandle`] once the viewed document changed.
-    fn snapshot(&self, operation: &'static str) -> Result<Box<dyn View>, PdfError>;
+    /// [`ErrorCode::StaleHandle`] once the viewed document changed, [`ErrorCode::BudgetExceeded`]
+    /// past the memory budget.
+    fn snapshot(
+        &self,
+        store: &Arc<Store>,
+        operation: &'static str,
+    ) -> Result<Box<dyn View>, PdfError>;
 }
 
 /// What page lookups and attribute reads through an overlay keep.

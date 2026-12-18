@@ -11,7 +11,7 @@ use core::cell::{Cell, RefCell};
 use crate::PdfError;
 use crate::font_program::Program;
 use crate::font_program::subset::smaller;
-use crate::limits::reserved;
+use crate::limits::mapped;
 use crate::objects::ObjectId;
 use crate::overlay::{Data, Dictionary, Object, Overlay};
 use crate::progress::Progress;
@@ -105,7 +105,7 @@ impl Subset {
                     let length = size(bytes.len());
                     let fits = run.objects.fits_room(length).is_ok();
                     if fits {
-                        self.charge(reserved::<(u32, Made)>(1))?;
+                        self.charge(mapped::<u32, Made>(1))?;
                         let holding = run.bounds.holding.get();
                         run.bounds.set_holding(holding.saturating_add(length));
                         let _before: Option<Made> = self
@@ -120,7 +120,7 @@ impl Subset {
         } else {
             false
         };
-        self.charge(reserved::<(u32, bool)>(1))?;
+        self.charge(mapped::<u32, bool>(1))?;
         let _before: Option<bool> = self.losing.borrow_mut().insert(first, decided);
         Ok(decided)
     }
@@ -271,7 +271,7 @@ impl Subset {
             let mut temporary = self
                 .held
                 .borrow()
-                .hold(reserved::<u32>(self.used.len()), OPERATION)?;
+                .hold(mapped::<u32, ()>(self.used.len()), OPERATION)?;
             let shown: BTreeSet<u32> = self.used.keys().map(|number| self.first(*number)).collect();
             let (mut names, mut taken) = (BTreeMap::new(), BTreeSet::new());
             let mut written = Written::default();
@@ -287,14 +287,14 @@ impl Subset {
                 });
                 let _read: Option<()> = kept(counted)?;
             }
-            self.charge(reserved::<(u32, (u64, u32))>(shown.len()))?;
+            self.charge(mapped::<u32, (u64, u32)>(shown.len()))?;
             let (mut found, mut next) = (BTreeMap::new(), 0);
             for program in shown {
                 // Each from the program before it up to its tag is taken.
                 let mut tag = program.checked_rem(TAGS).unwrap_or_default().max(next);
                 counted(run.objects, taken.len())?;
                 // One tag more is taken.
-                temporary.take(reserved::<u32>(1), OPERATION)?;
+                temporary.take(mapped::<u32, ()>(1), OPERATION)?;
                 while !taken.insert(tag) {
                     tag = tag.saturating_add(1).checked_rem(TAGS).unwrap_or_default();
                 }
@@ -343,9 +343,9 @@ impl Subset {
                 if let Some(tag) = held(run.objects, run.overlay, entries)? {
                     counted(run.objects, taken.len())?;
                     let mut charge = run.objects.memory();
-                    charge.take(reserved::<u32>(1), OPERATION)?;
+                    charge.take(mapped::<u32, ()>(1), OPERATION)?;
                     if taken.insert(tag) {
-                        temporary.keep(&mut charge, reserved::<u32>(1));
+                        temporary.keep(&mut charge, mapped::<u32, ()>(1));
                     }
                 }
                 let found = naming(run.objects, run.overlay, entries)?
@@ -366,7 +366,7 @@ impl Subset {
                     let count = match names.entry(self.first(id.number)) {
                         Entry::Occupied(known) => known.into_mut(),
                         Entry::Vacant(slot) => {
-                            temporary.take(reserved::<(u32, u64)>(1), OPERATION)?;
+                            temporary.take(mapped::<u32, u64>(1), OPERATION)?;
                             slot.insert(0)
                         }
                     };
@@ -520,7 +520,7 @@ impl Change for Subset {
                     .written(run, (entries, data), first)?
                     .map(|(changed, bytes)| (changed, Arc::from(bytes)));
                 if known.is_none() {
-                    self.charge(reserved::<(u32, bool)>(1))?;
+                    self.charge(mapped::<u32, bool>(1))?;
                     let _before: Option<bool> =
                         self.losing.borrow_mut().insert(first, found.is_some());
                 }
@@ -539,7 +539,7 @@ impl Change for Subset {
                         let _before: u32 = known.insert(first);
                     }
                     Entry::Vacant(slot) => {
-                        self.charge(reserved::<(u32, u32)>(1))?;
+                        self.charge(mapped::<u32, u32>(1))?;
                         let _first: &mut u32 = slot.insert(first);
                     }
                 }

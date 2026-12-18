@@ -29,7 +29,6 @@ const MAX_DEPTH_LIMIT: u32 = 1024;
 const STEP: u64 = 0x1_0000;
 
 /// Bytes taken from a policy's memory budget, given back when dropped.
-#[derive(Debug)]
 pub(crate) struct Charge<'policy> {
     /// Bytes taken.
     bytes: u64,
@@ -58,6 +57,21 @@ impl Charge<'_> {
         more: usize,
         operation: &'static str,
     ) -> Result<(), PdfError> {
+        self.reserve_or(items, more, (operation, ErrorCode::BudgetExceeded))
+    }
+
+    /// As [`Self::reserve`], failing with `failed` where they cannot be allocated.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`] where they do not fit, `failed` where they cannot be
+    /// allocated.
+    pub(crate) fn reserve_or<T>(
+        &mut self,
+        items: &mut Vec<T>,
+        more: usize,
+        (operation, failed): (&'static str, ErrorCode),
+    ) -> Result<(), PdfError> {
         let (length, old) = (items.len(), items.capacity());
         if old.saturating_sub(length) >= more {
             return Ok(());
@@ -66,7 +80,7 @@ impl Charge<'_> {
         self.take(reserved::<T>(capacity), operation)?;
         items
             .try_reserve_exact(capacity.saturating_sub(length))
-            .map_err(|_error| PdfError::new(ErrorCode::BudgetExceeded, operation))?;
+            .map_err(|_error| PdfError::new(failed, operation))?;
         let freed = self.keep(reserved::<T>(old));
         self.policy.give(freed);
         Ok(())
@@ -351,8 +365,8 @@ pub struct ResourcePolicyOptions {
     /// Nesting depth of objects, at most 1,024; `None`: 256.
     pub depth_limit: Option<u32>,
     /// Bytes of held work (overlay, bookkeeping, buffers) before spilling or failing; `None`:
-    /// 1 GiB. So far object reads outside saves, renders and page lookups, and per-object
-    /// bookkeeping count.
+    /// 1 GiB. So far, per-object bookkeeping and object reads outside saves, renders and page
+    /// lookups count.
     pub memory_budget: Option<u64>,
     /// Objects in use per document; `None`: 16,777,216.
     pub object_limit: Option<u64>,
@@ -370,6 +384,19 @@ pub struct ResourcePolicyOptions {
     /// no more bound. For tests only; outside semver.
     #[cfg(feature = "work-count")]
     pub work_limit: Option<u64>,
+}
+
+/// Bytes `count` entries of a `BTreeMap<K, V>`, or of a `BTreeSet<K>` for `V` `()`, take at most.
+///
+/// Every node but the root, of a 12-byte header and 11 keys and values, holds at least 5, and at
+/// most one in 6 adds 12 edges of 8 bytes, 16 a node; the root's spare room is left out.
+pub(crate) fn mapped<K, V>(count: usize) -> u64 {
+    let node = size_of::<[K; 11]>()
+        .saturating_add(size_of::<[V; 11]>())
+        .saturating_add(12)
+        .next_multiple_of(align_of::<(K, V)>().max(8))
+        .saturating_add(16);
+    u64::try_from(node.div_ceil(5).saturating_mul(count)).unwrap_or(u64::MAX)
 }
 
 /// Bytes `capacity` items of `T` reserve.

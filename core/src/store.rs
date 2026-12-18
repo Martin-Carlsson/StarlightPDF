@@ -158,6 +158,10 @@ pub(crate) struct Bounds {
     /// counts its room, [`CACHES`] more in all, as a render's job keeps. A render's are
     /// [`CONTAINER`] and [`CONTAINERS`].
     pub kept: Option<usize>,
+    /// Whether a [`Leads`] gives back what [`Self::ends`] holds, which is then charged to the
+    /// memory budget.
+    #[cfg(feature = "rendering")]
+    pub leads: Cell<bool>,
     /// In a Gray save, the work its walk and conversions may still take beside their own; none
     /// elsewhere.
     #[cfg(feature = "rendering")]
@@ -462,6 +466,7 @@ impl Held {
     /// # Errors
     ///
     /// [`ErrorCode::BudgetExceeded`] where they do not fit.
+    #[cfg(feature = "rendering")]
     pub(crate) fn hold(&self, bytes: u64, operation: &'static str) -> Result<Self, PdfError> {
         self.store.hold(bytes, operation)
     }
@@ -589,7 +594,18 @@ pub(crate) type Lead = (ObjectId, u32, bool);
 
 /// Gives back, dropped, what the save of its objects keeps in [`Bounds::ends`].
 #[cfg(feature = "rendering")]
-pub(crate) struct Leads<'store>(pub Objects<'store>);
+pub(crate) struct Leads<'store>(Objects<'store>);
+
+#[cfg(feature = "rendering")]
+impl<'store> Leads<'store> {
+    /// Charges what `objects` keep in [`Bounds::ends`] to the memory budget until dropped.
+    pub(crate) fn new(objects: Objects<'store>) -> Self {
+        if let Some(bounds) = objects.bounds {
+            bounds.leads.set(true);
+        }
+        Self(objects)
+    }
+}
 
 #[cfg(feature = "rendering")]
 impl Drop for Leads<'_> {
@@ -1102,7 +1118,9 @@ impl<'store> Objects<'store> {
             if let Ok(mut ends) = bounds.ends.try_borrow_mut() {
                 ends.clear();
                 drop(ends);
-                self.policy.give(freed);
+                if bounds.leads.get() {
+                    self.policy.give(freed);
+                }
                 bounds.set_holding(bounds.holding.get().saturating_sub(freed));
             }
         }
@@ -1678,7 +1696,8 @@ impl<'store> Objects<'store> {
     }
 
     /// Keeps `found`, where the references of `id` lead, in a save, as what its changes hold,
-    /// within the room, a quarter of the decoded limit and the memory budget (7.3.10).
+    /// within the room, a quarter of the decoded limit and, under a [`Leads`], the memory budget
+    /// (7.3.10).
     #[cfg(feature = "rendering")]
     pub(crate) fn keep_end(self, id: ObjectId, found: Lead) {
         let Some(bounds) = self.bounds else {
@@ -1695,7 +1714,7 @@ impl<'store> Objects<'store> {
         let key = (id.number, id.generation);
         if !ends.contains_key(&key)
             && (held.saturating_add(FOLLOWED) > most
-                || self.policy.take(FOLLOWED, self.operation).is_err())
+                || (bounds.leads.get() && self.policy.take(FOLLOWED, self.operation).is_err()))
         {
             return;
         }
@@ -3017,10 +3036,10 @@ impl<'store> Objects<'store> {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::Malformed`] when strict, [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or out of work.
+    /// [`ErrorCode::Malformed`] when strict, [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget.
     fn repair(self, cause: &PdfError) -> Result<(), PdfError> {
-        // Charged to the operation, which repairs again if it ends first, and not paced, as the
-        // lock is held.
+        // Reads charged to the operation, which repairs again if it ends first, the entries to
+        // the store, whose they are; not paced, as the lock is held.
         let objects = Self { pace: None, ..self };
         let mut held = self
             .store
@@ -3040,7 +3059,6 @@ impl<'store> Objects<'store> {
             )?;
             *held = true;
         }
-        // The entries are the store's, so charged to its budget.
         let mut found = repair::scan(
             objects,
             self.store.policy.charge(),
@@ -3848,7 +3866,7 @@ pub(crate) struct Store {
     /// Its limits, and the memory budget reads outside bounds are charged to.
     policy: Policy,
     /// Entries rebuilt by scanning the file, sorted by object number; their capacity is taken from
-    /// `policy`'s memory budget until replaced or dropped.
+    /// `policy`'s memory budget until dropped.
     rebuilt: RwLock<Option<Vec<XrefEntry>>>,
     /// The entry looked up last, so reading it again needs no new lookup.
     recent: Mutex<Option<XrefEntry>>,
@@ -4205,8 +4223,7 @@ impl Store {
         let (entries, mut charge) = found.into_entries();
         let _kept = charge.keep(reserved::<XrefEntry>(entries.capacity()));
         let mut rebuilt = self.rebuilt.write().unwrap_or_else(PoisonError::into_inner);
-        let old = rebuilt.replace(entries).as_ref().map_or(0, Vec::capacity);
-        self.policy.give(reserved::<XrefEntry>(old));
+        *rebuilt = Some(entries);
         *self
             .dictionary
             .lock()

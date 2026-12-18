@@ -2,7 +2,7 @@
 //! (ISO 32000-2:2020, 7.5.4 and 7.5.7).
 
 use crate::input::Reads;
-use crate::limits::Charge;
+use crate::limits::{Charge, mapped};
 use crate::object_stream;
 use crate::objects::{ObjectId, XrefEntry, XrefKind};
 use crate::pull::Pull;
@@ -30,9 +30,6 @@ const CANDIDATE_WORK: u64 = 2;
 
 /// Bytes read at a time.
 const CHUNK: usize = 0x1_0000;
-
-/// Bytes a map entry may take, with its share of the map's nodes.
-const MAPPED: u64 = 64;
 
 /// Bytes after a stream's data `Length` gives read for `endstream`, while scanning.
 const PAST: u64 = 256;
@@ -109,12 +106,15 @@ impl<'policy> Found<'policy> {
         if streams.is_empty() {
             return Ok(());
         }
+        let (left, marks) = decoded;
+        // Held only until added.
+        let mut charge = objects.memory();
         let mut members = members(
             objects.through(&self.entries),
             (&self.entries, streams),
             limit,
-            decoded,
-            &mut self.charge,
+            (left, marks, &mut self.charge),
+            &mut charge,
         )?;
         // The newest of each number; of one stream, the first.
         members
@@ -478,7 +478,7 @@ fn length(
         Err(error) if unreadable(objects, &error) => None,
         Err(error) => return Err(error),
     };
-    charge.take(MAPPED, objects.operation())?;
+    charge.take(mapped::<u32, Option<u64>>(1), objects.operation())?;
     let _old = lengths.insert(id.number, bytes);
     Ok(bytes)
 }
@@ -487,7 +487,7 @@ fn length(
 /// `limit`; a stream that cannot be read is left out.
 ///
 /// Each stream is read up to where the next of `placed` starts and decodes at most `left` in all,
-/// how far kept in `marks` by offset; the objects and `marks` are charged to `charge`.
+/// how far kept in `marks` by offset, charged to `kept`; the objects are charged to `charge`.
 ///
 /// # Errors
 ///
@@ -496,7 +496,7 @@ fn members(
     objects: Objects<'_>,
     (placed, streams): (&[XrefEntry], &[(u64, ObjectId)]),
     limit: u64,
-    (left, marks): (&Cell<u64>, &mut BTreeMap<u64, u64>),
+    (left, marks, kept): (&Cell<u64>, &mut BTreeMap<u64, u64>, &mut Charge<'_>),
     charge: &mut Charge<'_>,
 ) -> Result<Vec<(u64, XrefEntry)>, PdfError> {
     let (mut sorted, mut held) = (Vec::new(), objects.memory());
@@ -508,32 +508,29 @@ fn members(
         let room = limit.saturating_sub(u64::try_from(entries.len()).unwrap_or(u64::MAX));
         let at = sorted.partition_point(|entry| entry.offset < offset);
         let furthest = Cell::new(marks.get(&offset).copied().unwrap_or(0));
-        let read = numbers(objects, (&sorted, at), room, (left, &furthest));
-        if !marks.contains_key(&offset) {
-            charge.take(MAPPED, objects.operation())?;
-        }
-        let _old = marks.insert(offset, furthest.get());
-        match read {
-            Ok(numbers) => {
-                charge.reserve(&mut entries, numbers.len(), objects.operation())?;
-                for (number, index) in numbers.into_iter().zip(0_u32..) {
-                    entries.push((
-                        offset,
-                        XrefEntry {
-                            generation: 0,
-                            index,
-                            kind: XrefKind::Compressed,
-                            number,
-                            offset: 0,
-                            stream: id.number,
-                        },
-                    ));
-                }
-            }
+        let read = match numbers(objects, (&sorted, at), room, (left, &furthest)) {
             Err(error) if matches!(error.code(), ErrorCode::Io | ErrorCode::LimitExceeded) => {
                 return Err(error);
             }
-            Err(_) => {}
+            read => read.unwrap_or_default(),
+        };
+        if !marks.contains_key(&offset) {
+            kept.take(mapped::<u64, u64>(1), objects.operation())?;
+        }
+        let _old = marks.insert(offset, furthest.get());
+        charge.reserve(&mut entries, read.len(), objects.operation())?;
+        for (number, index) in read.into_iter().zip(0_u32..) {
+            entries.push((
+                offset,
+                XrefEntry {
+                    generation: 0,
+                    index,
+                    kind: XrefKind::Compressed,
+                    number,
+                    offset: 0,
+                    stream: id.number,
+                },
+            ));
         }
     }
     Ok(entries)
