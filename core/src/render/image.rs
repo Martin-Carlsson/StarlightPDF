@@ -9,7 +9,7 @@ mod sampler;
 mod samples;
 mod unpacked;
 
-pub(crate) use unpacked::{Unpacked, unpacked};
+pub(crate) use unpacked::{Unpacked, unpacked, unpacked_by_rows};
 
 use alloc::rc::Rc;
 use core::slice;
@@ -29,6 +29,9 @@ use crate::{PdfError, stream};
 use cursor::{Cursor, Cursors, Decoded, Decodings, Key, Reach, Source};
 use sampler::{Placed, Texels, Walks, Written};
 use samples::{Cell, Colouring, Decode, Layout, Samples, WHOLE};
+
+/// The message for an image's data not of its size.
+const MISSIZED: &str = "an image's data is not of its Width and Height";
 
 /// Work of a pixel of an image.
 const PIXEL_WORK: u64 = 3;
@@ -159,15 +162,10 @@ impl Header {
     ///
     /// [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for an unusable size or, under strict, data not of its `Width` and `Height` or an unusable profile, [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past a limit or out of work, [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) out of memory, [`ErrorCode::Cancelled`](crate::ErrorCode::Cancelled), [`ErrorCode::StaleHandle`](crate::ErrorCode::StaleHandle).
     fn made(&self, job: &Job<'_>, held: codec::Held) -> Result<Decoded, PdfError> {
-        let size = self.size();
         let colored = self.role == Role::Colour && self.space.is_none();
         let mut image = Decoded::new(job, held, colored)?;
-        let layout = &mut image.layout;
-        if self.coding != Coding::Jpx && [layout.columns, layout.height] != size {
-            job.warn("8.9.5", "an image's data is not of its Width and Height")?;
-            let [width, height] = size;
-            layout.columns = layout.columns.min(width);
-            layout.height = layout.height.min(height);
+        if self.coding != Coding::Jpx && self.sized(&mut image.layout) {
+            job.warn("8.9.5", MISSIZED)?;
         }
         Ok(image)
     }
@@ -248,6 +246,16 @@ impl Header {
     fn size(&self) -> [u32; 2] {
         self.declared
             .map_or([1; 2], |layout| [layout.columns, layout.height])
+    }
+
+    /// Cuts `layout`, of its data, to the size it declares: whether they differed.
+    fn sized(&self, layout: &mut Layout) -> bool {
+        let size = self.size();
+        let differed = [layout.columns, layout.height] != size;
+        let [width, height] = size;
+        layout.columns = layout.columns.min(width);
+        layout.height = layout.height.min(height);
+        differed
     }
 
     /// The source of the image `XObject` `stream` whose data opened as `samples`; `None` where
