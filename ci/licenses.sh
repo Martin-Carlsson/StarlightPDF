@@ -1,5 +1,6 @@
 #!/bin/sh
 # Fails when a file lacks a declared copyright or license, a license is off the allow list or its allowed paths, LICENSES/ differs from the licenses declared,
+# core/Cargo.toml's license lacks one core/THIRD-PARTY-NOTICES.txt uses,
 # or a line of REUSE.toml, LICENSES/, deny.toml, the README's dependency table, a THIRD-PARTY-NOTICES.txt or a file under
 # core/data/, raw or inflated, names Adobe's copyright or AFM licence.
 # Reads only REUSE.toml (no in-file tags or .license files); replaces `reuse lint`, which is partly GPL.
@@ -9,6 +10,7 @@ exec "${PY:?run through ci/check.sh}" -I - <<'PY'
 """REUSE check; see the comments above."""
 
 import contextlib
+import itertools
 import pathlib
 import re
 import subprocess
@@ -169,6 +171,19 @@ for path in paths:
         or path.rsplit("/", 1)[-1] == "THIRD-PARTY-NOTICES.txt"
     ):
         from_adobe(path, pathlib.Path(path).read_bytes())
+
+with pathlib.Path("core/Cargo.toml").open("rb") as f:
+    manifest: dict[str, object] = tomllib.load(f)
+crate = cast("dict[str, object]", manifest["package"])["license"]
+# Each entry's header line, after a rule, ends in its license.
+lines = pathlib.Path("core/THIRD-PARTY-NOTICES.txt").read_text().splitlines()
+notices = {
+    header.rsplit(": ", 1)[-1]
+    for rule, header in itertools.pairwise(lines)
+    if rule.startswith("=")
+}
+for license_id in sorted(notices - set(str(crate).split(" AND "))):
+    fail(f"core/Cargo.toml: license lacks {license_id}, which its notices use")
 
 if errors:
     sys.exit("\n".join(errors))

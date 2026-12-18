@@ -126,6 +126,30 @@ def text_file(package: Package, files: list[pathlib.Path], term: str) -> pathlib
     sys.exit(f"{package['name']} {package['version']}: no text of {term}")
 
 
+def bundled(
+    metadata: Metadata, members: set[str], built: set[str], terms: set[Term]
+) -> list[str]:
+    """Return each `built` member's notices file; add its license to `terms`."""
+    data = []
+    for p in metadata["packages"]:
+        path = pathlib.Path(p["manifest_path"]).parent / "THIRD-PARTY-NOTICES.txt"
+        if p["id"] in members and p["name"] in built and path.is_file():
+            terms.update(resolve(p["license"] or ""))
+            data.append(f"{'=' * 72}\n{path.read_text(encoding='utf-8')}")
+    return data
+
+
+def lacks(metadata: Metadata, members: set[str], name: str, terms: set[Term]) -> None:
+    """Fail when the license of member `name` lacks one of `terms`."""
+    [declared] = [
+        p["license"] or ""
+        for p in metadata["packages"]
+        if p["id"] in members and p["name"] == name
+    ]
+    if lacking := sorted(terms - set(resolve(declared)), key=str):
+        sys.exit(f"{name}: license lacks {lacking}, which its notices use")
+
+
 def main() -> None:
     """Write the notices."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -184,6 +208,8 @@ def main() -> None:
         return f"{term} [{number}]"
 
     entries = []
+    # Each license the notices use.
+    terms = set(resolve(STD))
     for key in sorted(built):
         package = packages[key]
         if package["license"] is None:
@@ -193,6 +219,8 @@ def main() -> None:
         licenses = [
             f for f in files if re.match(r"(LICEN[CS]E|COPYING)", f.name, re.IGNORECASE)
         ]
+        resolved = resolve(package["license"])
+        terms.update(resolved)
         used = " AND ".join(
             label(text_file(package, licenses, term), term)
             + (
@@ -200,7 +228,7 @@ def main() -> None:
                 if exception
                 else ""
             )
-            for term, exception in resolve(package["license"])
+            for term, exception in resolved
         )
         notices = "".join(
             f"\n{f.name}:\n{read(f)}\n"
@@ -234,16 +262,8 @@ def main() -> None:
         f"{'=' * 72}\n[{number}] {term}\n\n{text}\n"
         for text, (number, term) in texts.items()
     )
-    bundled = (
-        pathlib.Path(p["manifest_path"]).parent / "THIRD-PARTY-NOTICES.txt"
-        for p in metadata["packages"]
-        if p["id"] in members and p["name"] in members_built
-    )
-    data = (
-        f"{'=' * 72}\n{path.read_text(encoding='utf-8')}"
-        for path in bundled
-        if path.is_file()
-    )
+    data = bundled(metadata, members, members_built, terms)
+    lacks(metadata, members, name, terms)
     pathlib.Path(output).write_text(
         "\n".join([head, *entries, *license_texts, *data]),
         encoding="utf-8",

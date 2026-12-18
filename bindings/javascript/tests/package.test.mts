@@ -81,7 +81,12 @@ test("the manifest states the workspace's metadata, Node.js 24 and each entry po
   ok(core !== undefined, "no core crate");
   deepEqual(
     [manifest.version, manifest.description, manifest.keywords, manifest.license],
-    [core.version, core.description, core.keywords, "Apache-2.0"],
+    [
+      core.version,
+      core.description,
+      core.keywords,
+      "Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND Unicode-3.0 AND BSD-3-Clause",
+    ],
   );
   // npm's normalized form (docs.npmjs.com, "package.json", repository); the website, website/wrangler.jsonc.
   deepEqual(manifest.repository, { type: "git", url: `git+${core.repository}.git` });
