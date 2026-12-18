@@ -2,6 +2,7 @@
 
 extern crate alloc;
 
+pub mod generated;
 #[path = "../../../core/tests/support/pdf.rs"]
 pub mod pdf;
 

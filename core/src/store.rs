@@ -16,7 +16,7 @@ use std::sync::{Mutex, PoisonError, RwLock};
 use crate::compliance::Deviation;
 use crate::decryption::{self, Handler};
 use crate::input::{BytesSourceOptions, Reads, Source};
-use crate::limits::{Ledger, Policy, ResourcePolicy};
+use crate::limits::{Charge, Ledger, Policy, ResourcePolicy, reserved};
 use crate::object_stream::{self, Sequences};
 use crate::objects::{ObjectId, XrefEntry, XrefKind};
 use crate::overlay::{Data, Object};
@@ -158,6 +158,10 @@ pub(crate) struct Bounds {
     /// counts its room, [`CACHES`] more in all, as a render's job keeps. A render's are
     /// [`CONTAINER`] and [`CONTAINERS`].
     pub kept: Option<usize>,
+    /// Whether a [`Leads`] gives back what [`Self::ends`] holds, which is then charged to the
+    /// memory budget.
+    #[cfg(feature = "rendering")]
+    pub leads: Cell<bool>,
     /// In a Gray save, the work its walk and conversions may still take beside their own; none
     /// elsewhere.
     #[cfg(feature = "rendering")]
@@ -456,6 +460,35 @@ pub(crate) struct Held {
     store: Arc<Store>,
 }
 
+impl Held {
+    /// `bytes` held of the same document while the result lives.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`] where they do not fit.
+    #[cfg(feature = "rendering")]
+    pub(crate) fn hold(&self, bytes: u64, operation: &'static str) -> Result<Self, PdfError> {
+        self.store.hold(bytes, operation)
+    }
+
+    /// Holds `bytes` of `charge`, taken from this document's memory budget, while this lives.
+    #[cfg(feature = "rendering")]
+    pub(crate) const fn keep(&mut self, charge: &mut Charge<'_>, bytes: u64) {
+        self.bytes = self.bytes.saturating_add(charge.keep(bytes));
+    }
+
+    /// Holds `bytes` more.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`] where they do not fit.
+    pub(crate) fn take(&mut self, bytes: u64, operation: &'static str) -> Result<(), PdfError> {
+        self.store.policy.take(bytes, operation)?;
+        self.bytes = self.bytes.saturating_add(bytes);
+        Ok(())
+    }
+}
+
 impl Drop for Held {
     fn drop(&mut self) {
         self.store.policy.give(self.bytes);
@@ -558,6 +591,30 @@ struct Key {
 /// there (ISO 32000-2:2020, 7.3.10).
 #[cfg(feature = "rendering")]
 pub(crate) type Lead = (ObjectId, u32, bool);
+
+/// Gives back, dropped, what the save of its objects keeps in [`Bounds::ends`].
+#[cfg(feature = "rendering")]
+pub(crate) struct Leads<'store>(Objects<'store>);
+
+#[cfg(feature = "rendering")]
+impl<'store> Leads<'store> {
+    /// Charges what `objects` keep in [`Bounds::ends`] to the memory budget until dropped.
+    pub(crate) fn new(objects: Objects<'store>) -> Self {
+        if let Some(bounds) = objects.bounds {
+            bounds.leads.set(true);
+        }
+        Self(objects)
+    }
+}
+
+#[cfg(feature = "rendering")]
+impl Drop for Leads<'_> {
+    fn drop(&mut self) {
+        self.0
+            .policy
+            .give(self.0.bounds.map_or(0, Bounds::ends_bytes));
+    }
+}
 
 /// Where a stream's `Length` may be (ISO 32000-2:2020, 7.3.8.2, 7.5.7).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -931,8 +988,8 @@ impl<'store> Objects<'store> {
     }
 
     /// Bytes one stream may decode to.
-    pub(crate) const fn decoded_limit(self) -> u64 {
-        self.store.decoded_limit
+    pub(crate) fn decoded_limit(self) -> u64 {
+        self.store.policy.decoded_limit()
     }
 
     /// Nesting depth of arrays and dictionaries.
@@ -1061,6 +1118,9 @@ impl<'store> Objects<'store> {
             if let Ok(mut ends) = bounds.ends.try_borrow_mut() {
                 ends.clear();
                 drop(ends);
+                if bounds.leads.get() {
+                    self.policy.give(freed);
+                }
                 bounds.set_holding(bounds.holding.get().saturating_sub(freed));
             }
         }
@@ -1636,7 +1696,8 @@ impl<'store> Objects<'store> {
     }
 
     /// Keeps `found`, where the references of `id` lead, in a save, as what its changes hold,
-    /// within the room and a quarter of the decoded limit (7.3.10).
+    /// within the room, a quarter of the decoded limit and, under a [`Leads`], the memory budget
+    /// (7.3.10).
     #[cfg(feature = "rendering")]
     pub(crate) fn keep_end(self, id: ObjectId, found: Lead) {
         let Some(bounds) = self.bounds else {
@@ -1651,7 +1712,10 @@ impl<'store> Objects<'store> {
             return;
         };
         let key = (id.number, id.generation);
-        if !ends.contains_key(&key) && held.saturating_add(FOLLOWED) > most {
+        if !ends.contains_key(&key)
+            && (held.saturating_add(FOLLOWED) > most
+                || (bounds.leads.get() && self.policy.take(FOLLOWED, self.operation).is_err()))
+        {
             return;
         }
         if ends.insert(key, found).is_none() {
@@ -2246,6 +2310,11 @@ impl<'store> Objects<'store> {
         }
         self.charge(&mut reader)?;
         Ok((usize::try_from(from).unwrap_or(usize::MAX), members))
+    }
+
+    /// A charge to the memory budget of the document asking.
+    pub(crate) const fn memory(self) -> Charge<'store> {
+        self.policy.charge()
     }
 
     /// The most bytes of object streams `bounds` keep decoded in all: in a save, less the sections
@@ -2967,10 +3036,10 @@ impl<'store> Objects<'store> {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::Malformed`] when strict, [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or out of work.
+    /// [`ErrorCode::Malformed`] when strict, [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget.
     fn repair(self, cause: &PdfError) -> Result<(), PdfError> {
-        // Charged to the operation, which repairs again if it ends first, and not paced, as the
-        // lock is held.
+        // Reads charged to the operation, which repairs again if it ends first, the entries to
+        // the store, whose they are; not paced, as the lock is held.
         let objects = Self { pace: None, ..self };
         let mut held = self
             .store
@@ -2990,14 +3059,14 @@ impl<'store> Objects<'store> {
             )?;
             *held = true;
         }
-        let mut found = repair::scan(objects, self.store.policy.object_limit())?;
-        let entries = repair::newest(found.take_entries());
+        let mut found = repair::scan(
+            objects,
+            self.store.policy.charge(),
+            self.store.policy.object_limit(),
+        )?;
         let left = Cell::new(self.decoded_limit());
-        self.store.set_rebuilt(objects.with_members(
-            &entries,
-            found.streams(),
-            (&left, &mut BTreeMap::new()),
-        )?);
+        objects.with_members(&mut found, (&left, &mut BTreeMap::new()))?;
+        self.store.set_rebuilt(found);
         drop(held);
         Ok(())
     }
@@ -3293,7 +3362,7 @@ impl<'store> Objects<'store> {
     }
 
     /// These objects, read through `entries`, sorted by number, in place of the store's.
-    const fn through<'view>(self, entries: &'view [XrefEntry]) -> Objects<'view>
+    pub(crate) const fn through<'view>(self, entries: &'view [XrefEntry]) -> Objects<'view>
     where
         'store: 'view,
     {
@@ -3463,43 +3532,35 @@ impl<'store> Objects<'store> {
         })
     }
 
-    /// `entries`, sorted by number, with the objects of those object streams `streams` that
-    /// `entries` places where they are added up to the object limit, read through `entries`,
-    /// decoding at most `left` in all, how far kept in `marks` by offset (ISO 32000-2:2020, 7.5.7).
+    /// Adds to the entries `found` the objects of those object streams it found that its entries
+    /// place where they are, up to the object limit, read through its entries, decoding at most
+    /// `left` in all, how far kept in `marks` by offset (ISO 32000-2:2020, 7.5.7).
     ///
     /// # Errors
     ///
-    /// As [`repair::members`]: [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or out of work.
+    /// As [`repair::Found::add_members`]: [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget.
     fn with_members(
         self,
-        entries: &[XrefEntry],
-        streams: &[(u64, ObjectId)],
+        found: &mut repair::Found<'_>,
         decoded: (&Cell<u64>, &mut BTreeMap<u64, u64>),
-    ) -> Result<Vec<XrefEntry>, PdfError> {
+    ) -> Result<(), PdfError> {
+        let entries = found.entries();
         let left = self
             .store
             .policy
             .object_limit()
             .saturating_sub(u64::try_from(entries.len()).unwrap_or(u64::MAX));
-        let newest: Vec<(u64, ObjectId)> = streams
-            .iter()
-            .copied()
-            .filter(|&(offset, id)| {
-                entries
-                    .binary_search_by_key(&id.number, |entry| entry.number)
-                    .ok()
-                    .and_then(|at| entries.get(at))
-                    .is_some_and(|entry| entry.offset == offset)
-            })
-            .collect();
-        let members = repair::members(self.through(entries), (entries, &newest), left, decoded)?;
-        Ok(repair::newest(
+        let mut charge = self.memory();
+        let mut newest = Vec::new();
+        charge.reserve(&mut newest, found.streams().len(), self.operation)?;
+        newest.extend(found.streams().iter().copied().filter(|&(offset, id)| {
             entries
-                .iter()
-                .map(|entry| (entry.offset, *entry))
-                .chain(members)
-                .collect(),
-        ))
+                .binary_search_by_key(&id.number, |entry| entry.number)
+                .ok()
+                .and_then(|at| entries.get(at))
+                .is_some_and(|entry| entry.offset == offset)
+        }));
+        found.add_members(self, &newest, left, decoded)
     }
 
     /// These objects, read and decoded within `bounds`.
@@ -3792,8 +3853,6 @@ pub(crate) struct Store {
     catalog: Option<ObjectId>,
     /// One more than the highest object number the cross-reference sections declare.
     declared: u64,
-    /// Bytes one stream may decode to, as `policy` sets.
-    decoded_limit: u64,
     /// Where the last page lookup kept stopped, whether the store was rebuilt then and the page
     /// tree root's generation and number, 0 where direct: each lookup would read every kid before
     /// again.
@@ -3806,7 +3865,8 @@ pub(crate) struct Store {
     newest: u64,
     /// Its limits, and the memory budget reads outside bounds are charged to.
     policy: Policy,
-    /// Entries rebuilt by scanning the file, sorted by object number.
+    /// Entries rebuilt by scanning the file, sorted by object number; their capacity is taken from
+    /// `policy`'s memory budget until dropped.
     rebuilt: RwLock<Option<Vec<XrefEntry>>>,
     /// The entry looked up last, so reading it again needs no new lookup.
     recent: Mutex<Option<XrefEntry>>,
@@ -3870,7 +3930,6 @@ impl Store {
         Ok(Self {
             catalog: None,
             declared: 0,
-            decoded_limit: limits.decoded_limit(),
             descent: Mutex::default(),
             dictionary: Mutex::default(),
             endstream: Mutex::default(),
@@ -4033,7 +4092,6 @@ impl Store {
         let mut store = Self {
             catalog: None,
             declared: 0,
-            decoded_limit: limits.decoded_limit(),
             descent: Mutex::default(),
             dictionary: Mutex::default(),
             endstream: Mutex::default(),
@@ -4075,29 +4133,39 @@ impl Store {
     /// [`ErrorCode::Malformed`] when strict; as [`decryption::open`], [`ErrorCode::InvalidPassword`] for a wrong password, [`ErrorCode::Unsupported`] for another handler, `V` or `R`, or an object stream in an unknown filter, [`ErrorCode::Malformed`] for a damaged object or `Encrypt` dictionary; [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget.
     fn rebuild(&mut self, at_startxref: bool, password: &str) -> Result<(), PdfError> {
         self.declared = 0;
-        let mut found = repair::scan(self.objects(OPEN), self.policy.object_limit())?;
-        let entries = repair::newest(found.take_entries());
-        self.trailer = repair::trailer(self.objects(OPEN).through(&entries), found.trailers())?;
+        let mut found = repair::scan(
+            self.objects(OPEN),
+            self.policy.charge(),
+            self.policy.object_limit(),
+        )?;
+        self.trailer = repair::trailer(
+            self.objects(OPEN).through(found.entries()),
+            found.trailers(),
+        )?;
         self.security = self
             .trailer
             .map(|trailer| {
-                decryption::open(self.objects(OPEN).through(&entries), trailer, password)
+                decryption::open(
+                    self.objects(OPEN).through(found.entries()),
+                    trailer,
+                    password,
+                )
             })
             .transpose()?
             .flatten();
-        let (left, mut marks) = (Cell::new(self.decoded_limit), BTreeMap::new());
-        let rebuilt =
-            self.objects(OPEN)
-                .with_members(&entries, found.streams(), (&left, &mut marks))?;
+        let (left, mut marks) = (Cell::new(self.policy.decoded_limit()), BTreeMap::new());
+        self.objects(OPEN)
+            .with_members(&mut found, (&left, &mut marks))?;
         if self.trailer.is_none() {
             self.catalog = repair::catalog(
-                self.objects(OPEN).through(&rebuilt),
-                &rebuilt,
+                self.objects(OPEN).through(found.entries()),
+                found.entries(),
                 (&left, &marks),
             )?;
         }
-        self.set_rebuilt(rebuilt);
-        let (clause, message) = if at_startxref && found.xref() {
+        let xref = found.xref();
+        self.set_rebuilt(found);
+        let (clause, message) = if at_startxref && xref {
             ("7.5.5", "startxref wrong or missing")
         } else {
             ("7.5.4", "cross-reference table damaged or missing")
@@ -4149,8 +4217,11 @@ impl Store {
         }
     }
 
-    /// Sets the rebuilt entries, forgetting the dictionary read before and the sections held.
-    fn set_rebuilt(&self, entries: Vec<XrefEntry>) {
+    /// Sets the rebuilt entries, those `found` with their charge, forgetting the dictionary read
+    /// before and the sections held.
+    fn set_rebuilt(&self, found: repair::Found<'_>) {
+        let (entries, mut charge) = found.into_entries();
+        let _kept = charge.keep(reserved::<XrefEntry>(entries.capacity()));
         let mut rebuilt = self.rebuilt.write().unwrap_or_else(PoisonError::into_inner);
         *rebuilt = Some(entries);
         *self
@@ -4168,6 +4239,17 @@ impl Store {
             .unwrap_or_else(PoisonError::into_inner)
             .kept
             .clone()
+    }
+}
+
+impl Drop for Store {
+    fn drop(&mut self) {
+        let rebuilt = self
+            .rebuilt
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner);
+        let capacity = rebuilt.as_ref().map_or(0, Vec::capacity);
+        self.policy.give(reserved::<XrefEntry>(capacity));
     }
 }
 

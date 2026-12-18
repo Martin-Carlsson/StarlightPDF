@@ -1,12 +1,14 @@
 //! The glyphs each embedded program shows: all content walked as the renderer reads its text
 //! (ISO 32000-2:2020, 9.4.3, 9.6.5.4, 12.5.5, 12.7.4.3).
 
+use alloc::collections::btree_map::Entry;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::Rc;
 use alloc::sync::Arc;
 use core::iter;
 
 use crate::PdfError;
+use crate::limits::mapped;
 use crate::objects::ObjectId;
 use crate::overlay::{Object, Overlay};
 use crate::progress::Progress;
@@ -22,21 +24,24 @@ use crate::render::optimize::walk::{
 use crate::render::optimize::{counted, kept};
 use crate::render::text::Font;
 use crate::render::text::font::Code;
-use crate::store::{Bounds, Objects, Store};
+use crate::store::{Bounds, Held, Objects, Store};
 use crate::writer::OPERATION;
 
 /// What the walk finds.
-#[derive(Default)]
 struct Found {
     /// Content that could not be read may show any glyph.
     doubt: bool,
     /// What is walked is a form field's appearance (12.7.4.3).
     field: bool,
+    /// What `used` and `whole` hold, taken from the memory budget.
+    held: Held,
     /// The patterns and fonts given directly.
     keys: Keys,
     /// The resources whose fonts were listed, by the number of the object holding them and the
     /// generation they are referred to by, none where given directly (7.7.3.4).
     listed: BTreeSet<(u32, Option<u16>)>,
+    /// What `listed` holds, taken from the memory budget.
+    listing: Held,
     /// The resources of the content walked.
     scopes: Scopes,
     /// The glyphs shown of each program the content walked shows or its resources list.
@@ -93,7 +98,7 @@ impl Found {
             let font = overlay.direct(objects, listed)?;
             if let Some(id) = program(objects, overlay, &font)? {
                 counted(objects, self.whole.len())?;
-                let _new: bool = self.whole.insert(id.number);
+                add(objects, &mut self.held, &mut self.whole, id.number)?;
             }
         }
         Ok(())
@@ -117,9 +122,13 @@ impl Found {
     ) -> Result<(), PdfError> {
         if let Some(key) = holder {
             counted(objects, self.listed.len())?;
+            let mut charge = objects.memory();
+            charge.take(mapped::<(u32, Option<u16>), ()>(1), OPERATION)?;
             if !self.listed.insert(key) {
                 return Ok(());
             }
+            self.listing
+                .keep(&mut charge, mapped::<(u32, Option<u16>), ()>(1));
         }
         let Some(Object::Dictionary(fonts)) = kept(overlay.entry(objects, resources, b"Font"))?
         else {
@@ -131,7 +140,8 @@ impl Found {
                 .and_then(|font| program(objects, overlay, &font));
             if let Some(id) = kept(read)?.flatten() {
                 counted(objects, self.used.len())?;
-                let _glyphs: &mut BTreeSet<u32> = self.used.entry(id.number).or_default();
+                let _glyphs: &mut BTreeSet<u32> =
+                    glyphs_of(&mut self.held, &mut self.used, id.number)?;
             }
         }
         Ok(())
@@ -242,22 +252,22 @@ impl Visit for Found {
                 .file()
                 .filter(|_number| self.field || !font.is_readable())
             {
-                let _new: bool = self.whole.insert(number);
+                add(job.objects, &mut self.held, &mut self.whole, number)?;
             }
             return Ok(());
         };
         let Some((number, glyph)) = font.glyph(shown) else {
             if let Some(number) = font.file() {
-                let _new: bool = self.whole.insert(number);
+                add(job.objects, &mut self.held, &mut self.whole, number)?;
             }
             return Ok(());
         };
         counted(job.objects, self.used.len())?;
-        let glyphs = self.used.entry(number).or_default();
+        let glyphs = glyphs_of(&mut self.held, &mut self.used, number)?;
         // Each glyph 9.6.5.4 lets a viewer choose for the code.
         for found in iter::once(glyph.unwrap_or(0)).chain(font.alternates(shown)) {
             counted(job.objects, glyphs.len())?;
-            let _new: bool = glyphs.insert(found);
+            add(job.objects, &mut self.held, glyphs, found)?;
         }
         Ok(())
     }
@@ -271,6 +281,25 @@ impl Visit for Found {
 
 /// The glyphs shown of each program met, by the number of its stream; empty for one only listed.
 pub(super) type Used = BTreeMap<u32, BTreeSet<u32>>;
+
+/// Adds `number` to `set`, its entry charged to `held` first where new.
+///
+/// # Errors
+///
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) where it does not fit.
+fn add(
+    objects: Objects<'_>,
+    held: &mut Held,
+    set: &mut BTreeSet<u32>,
+    number: u32,
+) -> Result<(), PdfError> {
+    let mut charge = objects.memory();
+    charge.take(mapped::<u32, ()>(1), OPERATION)?;
+    if set.insert(number) {
+        held.keep(&mut charge, mapped::<u32, ()>(1));
+    }
+    Ok(())
+}
 
 /// The glyphs shown of each program of the document of `store` and `overlay`, walked in
 /// `bounds`, and the programs that stay whole; none when some content cannot be read. `progress`
@@ -287,12 +316,47 @@ pub(super) fn glyphs(
     (store, bounds): (&Arc<Store>, &Bounds),
     overlay: &Arc<Overlay>,
     progress: Option<&dyn Progress>,
-) -> Result<Option<(Used, BTreeSet<u32>)>, PdfError> {
-    let mut found = Found::default();
+) -> Result<Option<(Used, BTreeSet<u32>, Held)>, PdfError> {
+    let hold = || store.hold(0, OPERATION);
+    let mut found = Found {
+        doubt: false,
+        field: false,
+        held: hold()?,
+        keys: Keys::new(hold()?),
+        listed: BTreeSet::new(),
+        listing: hold()?,
+        scopes: Scopes::default(),
+        used: Used::new(),
+        walked: Memo::new(hold()?),
+        whole: BTreeSet::new(),
+    };
     // The form's resources, which its fields' `DA` name, stay whole (12.7.4.3).
     if kept(found.form(store.objects(OPERATION), overlay))?.is_none() {
         return Ok(None);
     }
     walk::document((store, bounds), overlay, progress, &mut found)?;
-    Ok((!found.doubt).then_some((found.used, found.whole)))
+    Ok((!found.doubt).then_some((found.used, found.whole, found.held)))
+}
+
+/// The glyphs of program `number` in `used`, its entry and its set's first node charged to `held`
+/// first where new.
+///
+/// # Errors
+///
+/// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) where it does not fit.
+fn glyphs_of<'used>(
+    held: &mut Held,
+    used: &'used mut Used,
+    number: u32,
+) -> Result<&'used mut BTreeSet<u32>, PdfError> {
+    Ok(match used.entry(number) {
+        Entry::Occupied(found) => found.into_mut(),
+        Entry::Vacant(slot) => {
+            held.take(
+                mapped::<u32, BTreeSet<u32>>(1).saturating_add(mapped::<u32, ()>(5)),
+                OPERATION,
+            )?;
+            slot.insert(BTreeSet::new())
+        }
+    })
 }
