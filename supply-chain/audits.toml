@@ -41,7 +41,7 @@ notes = "Read the whole diff: null BSTR and null COM out-pointer guards, registr
 who = "Claude Opus 5.5 <noreply@anthropic.com>"
 criteria = "safe-to-deploy"
 version = "0.4.3"
-notes = "build.rs only sets a msan cfg; read the lib, util and the Windows (ProcessPrng), macOS (getentropy) and Linux (getrandom, /dev/urandom fallback) backends: sound FFI and MaybeUninit handling; other backends grepped; no net or process use."
+notes = "build.rs only sets a msan cfg; read the lib, util and the Windows (ProcessPrng), macOS (getentropy), Linux (getrandom, /dev/urandom fallback) and wasm_js (crypto.getRandomValues through wasm-bindgen into the MaybeUninit buffer, or with atomics a js-sys Uint8Array copied out, 64 KiB at a time) backends: sound FFI and MaybeUninit handling; other backends grepped; no net or process use."
 
 [[audits.getrandom]]
 who = "Claude Opus 5.5 <noreply@anthropic.com>"

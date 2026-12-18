@@ -641,7 +641,6 @@ export async function redact(api, environment, file, args, expected) {
   const pages = given.has("pages") ? listOf(integer, ",", true)(given.get("pages") ?? "") : undefined;
   const marked = (pages ?? areas.map((_areas, at) => at)).some((at) => (areas[at] ?? []).length > 0);
   const rendering = (await api.capabilities()).includes("Rendering");
-  // An encrypted source saves only decrypted.
   const plain = new Map(given.has("cipher") ? [["cipher", given.get("cipher") ?? ""]] : []);
   const before = await snapshot(api, document, plain);
   const shown = given.get("read") === "pixels" && rendering ? await renderedImage(api, document, index) : undefined;

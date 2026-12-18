@@ -319,7 +319,7 @@ fn performed(file: bool, relative: &str, request: &Request) -> Result<String, Fa
             }
             Step::Saved => {
                 document = reopen(
-                    twice(&document, &SaveOptions::default(), None)?,
+                    twice(&document, &SaveOptions::default(), None, &request.case)?,
                     &request.case,
                 )?;
             }

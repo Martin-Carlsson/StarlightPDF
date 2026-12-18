@@ -1,5 +1,5 @@
-//! Objects that are not streams packed into object streams where the file is then smaller
-//! (ISO 32000-2:2020, 7.5.7).
+//! Objects that are not streams packed into object streams where the file is then smaller, or
+//! encrypted (ISO 32000-2:2020, 7.5.7).
 
 use crate::PdfError;
 use crate::deflate::Deflate;
@@ -71,11 +71,11 @@ impl Chunk {
         Ok(self.packed)
     }
 
-    /// Writes the members as a deflated object stream where smaller, else as they are.
+    /// Writes the members as a deflated object stream where smaller or encrypted, else as they are.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the object numbers, the policy's object limit or the offsets a file takes, [`ErrorCode::Io`](crate::ErrorCode::Io) if the output fails.
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the object numbers, the policy's object limit or the offsets a file takes, [`ErrorCode::Io`](crate::ErrorCode::Io) if the output or the system's random number generator fails, [`ErrorCode::Malformed`](crate::ErrorCode::Malformed) for a key the cipher does not take.
     fn write(&mut self, out: &mut Out<'_>, numbers: &mut Numbers<'_>) -> Result<(), PdfError> {
         let ends = self
             .members
@@ -106,14 +106,15 @@ impl Chunk {
         deflate.finish(&mut flated);
         let data = size(flated.len());
         let count = spans.len();
-        let head = |number: usize| {
+        let head = |number: u32, length: u64| {
             format!(
-                "{number} 0 obj\n<< /Type /ObjStm /N {count} /First {} /Filter /FlateDecode /Length {data} >>\nstream\n",
+                "{number} 0 obj\n<< /Type /ObjStm /N {count} /First {} /Filter /FlateDecode /Length {length} >>\nstream\n",
                 header.len()
             )
         };
         let tail = b"\nendstream\nendobj\n";
-        let total = size(head(numbers.slots.len().saturating_add(1)).len())
+        let next = u32::try_from(numbers.slots.len().saturating_add(1)).unwrap_or(u32::MAX);
+        let total = size(head(next, data).len())
             .saturating_add(data)
             .saturating_add(size(tail.len()))
             .saturating_add(ENTRY);
@@ -127,11 +128,24 @@ impl Chunk {
                 plain.saturating_add(GAIN.saturating_mul(entries)),
             )
         };
-        if cost < gain {
+        // Written as they are, the members' strings would not be encrypted (7.6.2).
+        if cost < gain || out.handler.is_some() {
             let offset = out.at()?;
             let stream = numbers.reserve(offset | DONE)?;
-            out.put(head(usize::try_from(stream).unwrap_or_default()).as_bytes())?;
-            out.put(&flated)?;
+            let cipher = match out.handler {
+                Some(handler) => {
+                    handler.stream_encryptor(numbers.run.objects, (stream, out.ivs), &[], None)?
+                }
+                None => None,
+            };
+            if let Some(mut found) = cipher {
+                out.put(head(stream, found.length(data)).as_bytes())?;
+                found.update(&flated, &mut |piece| out.put(piece))?;
+                found.finish(&mut |piece| out.put(piece))?;
+            } else {
+                out.put(head(stream, data).as_bytes())?;
+                out.put(&flated)?;
+            }
             out.put(tail)?;
             for (index, &(number, _, _)) in (0_u64..).zip(&spans) {
                 numbers.set(number, PACKED | u64::from(stream).wrapping_shl(8) | index);

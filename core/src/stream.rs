@@ -36,6 +36,9 @@ impl Pull for Box<dyn Pull + '_> {
     }
 }
 
+/// A stream's stored bytes, decrypted, and how, with the crypt filter it names, where encrypted.
+type Decrypted<'work> = (Box<dyn Pull + 'work>, Option<(Method, Option<Vec<u8>>)>);
+
 /// Decoded stream data as bytes at an offset that only moves forward.
 pub(crate) struct Feeder<'data> {
     /// The data.
@@ -209,8 +212,8 @@ where
 /// A source, held or borrowed, and the work its reads take, where bounded.
 pub(crate) type Reading<'work, S> = (S, Option<Meter<'work>>);
 
-/// A stream's stored bytes and, when known, their count.
-pub(crate) type Stored<'data> = (Box<dyn Pull + 'data>, Option<u64>);
+/// A stream's stored bytes, when known their count, and the crypt filter it names.
+pub(crate) type Stored<'data> = (Box<dyn Pull + 'data>, Option<u64>, Option<Vec<u8>>);
 
 /// Stream data `data` as stored, read from the start (ISO 32000-2:2020, 7.3.8).
 ///
@@ -488,7 +491,8 @@ pub(crate) fn length(store: Objects<'_>, data: Data) -> Result<u64, PdfError> {
         Data::Bytes(bytes) => u64::try_from(bytes.len()).map_err(|_error| store.malformed()),
         Data::Produced(producer) => Ok(producer.length()),
         Data::Stored(id) => {
-            let (mut stored, known) = stored_data(store, id)?.ok_or_else(|| store.malformed())?;
+            let (mut stored, known, _) =
+                stored_data(store, id)?.ok_or_else(|| store.malformed())?;
             if let Some(found) = known {
                 return Ok(found);
             }
@@ -674,7 +678,8 @@ pub(crate) fn staged<'data>(
     Ok((data, held))
 }
 
-/// The stored bytes of stream `id`, decrypted unless `id` is none, and how, where decrypted.
+/// The stored bytes of stream `id`, decrypted unless `id` is none, and how, where decrypted, and
+/// the crypt filter it names, `Identity` when its parameters name none.
 ///
 /// Its data is `length` bytes at `start` and its dictionary at `dictionary`; the crypt filter is
 /// the one its first `Crypt` filter names, else the default (ISO 32000-2:2020, 7.4.10 and 7.6).
@@ -688,7 +693,7 @@ fn stored<'work, S>(
     (start, length, (source, work)): (u64, u64, Reading<'work, S>),
     dictionary: At,
     indirect: Indirect,
-) -> Result<(Box<dyn Pull + 'work>, Option<Method>), PdfError>
+) -> Result<Decrypted<'work>, PdfError>
 where
     S: Borrow<Source> + 'work,
 {
@@ -722,11 +727,11 @@ where
         None
     };
     let (data, method) = handler.stream(store, object, dictionary, crypt.as_deref(), raw)?;
-    Ok((data, Some(method)))
+    Ok((data, Some((method, crypt))))
 }
 
-/// The stored bytes of stream `id`, decrypted, and their count, known without decrypting them;
-/// `None` when `id` is not a stream (ISO 32000-2:2020, 7.3.8, 7.6).
+/// The stored bytes of stream `id`, decrypted, their count, known without decrypting them, and
+/// the crypt filter it names; `None` when `id` is not a stream (ISO 32000-2:2020, 7.3.8, 7.6).
 ///
 /// # Errors
 ///
@@ -763,18 +768,21 @@ where
     }
     reader.seek(after);
     let (start, length) = store.extent(&mut reader, dictionary, Lengths::Any, Some(id.number))?;
-    let (data, method) = stored(
+    let (data, how) = stored(
         store,
         Some(id),
         (start, length, reading),
         dictionary,
         Indirect::Any,
     )?;
-    let known = match (method, store.security()) {
-        (Some(used), Some(handler)) => handler.plain_length(store, id, used, (start, length))?,
-        (Some(_) | None, _) => length,
+    let (known, crypt) = match (how, store.security()) {
+        (Some((used, crypt)), Some(handler)) => (
+            handler.plain_length(store, id, used, (start, length))?,
+            crypt,
+        ),
+        (Some(_) | None, _) => (length, None),
     };
-    Ok(Some((data, Some(known))))
+    Ok(Some((data, Some(known), crypt)))
 }
 
 /// [`stored_data`], read as `reading` gives: from its source, taking its work.

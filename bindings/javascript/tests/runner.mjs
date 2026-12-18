@@ -821,8 +821,8 @@ export async function save(document, sink, given) {
   return document.save(sink, progress, /** @type {SaveOptions} */ (Object.fromEntries(entries)));
 }
 
-/** Saves `document` twice to memory; the bytes, failing unless both are the same. @type {(api: Api, document: Document, given: Map<string, string>) => Promise<Uint8Array>} */
-export async function twice(api, document, given) {
+/** Saves `document` twice to memory; the bytes, failing unless both are the same, or, as AES output differs by its random initialization vectors (ISO 32000-2:2020, 7.6.3), the same once reopened with the open options `opening` and saved unencrypted. @type {(api: Api, document: Document, given: Map<string, string>, opening?: Map<string, string>) => Promise<Uint8Array>} */
+export async function twice(api, document, given, opening = given) {
   const saved = [];
   for (let round = 0; round < 2; round += 1) {
     const sink = await api.Sink.inMemory();
@@ -830,10 +830,29 @@ export async function twice(api, document, given) {
     saved.push(await sink.takeBytes());
   }
   const [first = new Uint8Array(), second = new Uint8Array()] = saved;
-  if (first.length !== second.length || first.some((byte, at) => byte !== second[at])) {
-    throw new Error("two saves give different bytes");
+  if (!same(first, second)) {
+    const [plain, again] = [await decrypted(api, first, opening), await decrypted(api, second, opening)];
+    if (plain === null || again === null || !same(plain, again)) {
+      throw new Error("two saves give different bytes");
+    }
   }
   return first;
+}
+
+/** Whether `first` and `second` hold the same bytes. @type {(first: Uint8Array, second: Uint8Array) => boolean} */
+function same(first, second) {
+  return first.length === second.length && first.every((byte, at) => byte === second[at]);
+}
+
+/** `bytes` reopened with the open options `given` and saved unencrypted, or null unless AES encrypts them. @type {(api: Api, bytes: Uint8Array, given: Map<string, string>) => Promise<Uint8Array | null>} */
+async function decrypted(api, bytes, given) {
+  const document = await reopen(api, bytes, given);
+  if (!["Aes128", "Aes256"].includes((await document.encryption()).cipher)) {
+    return null;
+  }
+  const sink = await api.Sink.inMemory();
+  await document.save(sink, null, { cipher: "Unencrypted" });
+  return sink.takeBytes();
 }
 
 /** The resource policy of the limits `given`, or null. @type {(api: Api, given: Map<string, string>) => Promise<ResourcePolicy | null>} */

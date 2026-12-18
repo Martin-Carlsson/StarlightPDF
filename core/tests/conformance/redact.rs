@@ -421,7 +421,7 @@ fn annotated(document: &Document, request: &Request, case: &Case) -> Result<Stri
             .delete(&DeleteAnnotationOptions::default())?;
     }
     if request.seen.iter().any(|key| key == "saved") {
-        let saved = reopen(twice(document, &SaveOptions::default(), None)?, case)?;
+        let saved = reopen(twice(document, &SaveOptions::default(), None, case)?, case)?;
         return Ok(listing(&saved, request.index)?.0);
     }
     Ok(listing(document, request.index)?.0)
@@ -1021,7 +1021,6 @@ fn redacted(
             .get(usize::try_from(page).unwrap_or(usize::MAX))
             .is_some_and(|found| !found.is_empty())
     });
-    // An encrypted source saves only decrypted.
     let mut plain = SaveOptions::default();
     plain.cipher = request.save.cipher;
     let before = save_bytes(document, &plain, None)?;
@@ -1064,7 +1063,7 @@ fn redacted(
             "marks applied without rendering",
         )));
     }
-    let saved = twice(document, &request.save, None)?;
+    let saved = twice(document, &request.save, None, case)?;
     kept_secret(&saved)?;
     let reopened = reopen(saved.clone(), case)?;
     read(&reopened, request, &saved, &marks, shown_before, expected)

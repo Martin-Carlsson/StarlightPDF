@@ -181,6 +181,16 @@ stream_data_file	tests/corpus/streams/filter-edges.pdf	id=9 0	decode	Malformed
 #   stored decrypted
 stream_data_bytes	tests/corpus/encryption/r3-rc4-128-content.pdf	password=user	saved	cipher=Unencrypted	id=4 0	302030203120726720373220373220343638203634382072652066
 stream_data_file	tests/corpus/encryption/r3-rc4-128-content.pdf	password=user	saved	cipher=Unencrypted	id=4 0	302030203120726720373220373220343638203634382072652066
+# 7.6.3: saved with its encryption kept, stream data reads back decrypted
+stream_data_bytes	tests/corpus/encryption/r2-rc4-40.pdf	password=user	saved	path=Pages/Kids/0/Contents	4254202f463120323420546620373220373030205464202853656372657420706167652920546a204554
+stream_data_file	tests/corpus/encryption/r2-rc4-40.pdf	password=user	saved	path=Pages/Kids/0/Contents	4254202f463120323420546620373220373030205464202853656372657420706167652920546a204554
+stream_data_bytes	tests/corpus/encryption/r4-aes-128.pdf	password=user	saved	path=Pages/Kids/0/Contents	4254202f463120323420546620373220373030205464202853656372657420706167652920546a204554
+stream_data_file	tests/corpus/encryption/r4-aes-128.pdf	password=user	saved	path=Pages/Kids/0/Contents	4254202f463120323420546620373220373030205464202853656372657420706167652920546a204554
+stream_data_bytes	tests/corpus/encryption/r6-aes-256.pdf	password=user	saved	path=Pages/Kids/0/Contents	4254202f463120323420546620373220373030205464202853656372657420706167652920546a204554
+stream_data_file	tests/corpus/encryption/r6-aes-256.pdf	password=user	saved	path=Pages/Kids/0/Contents	4254202f463120323420546620373220373030205464202853656372657420706167652920546a204554
+# 7.6.2, Algorithm 1: so does an RC4 stream of 8,192 bytes
+stream_data_bytes	tests/corpus/encryption/r3-rc4-128-long.pdf	password=user	saved	path=Pages/Kids/0/Contents	sha256	fe69d1e8e323515f8da4003ddc30bd04458488b0ffca283c12338e7e3448b1c8
+stream_data_file	tests/corpus/encryption/r3-rc4-128-long.pdf	password=user	saved	path=Pages/Kids/0/Contents	sha256	fe69d1e8e323515f8da4003ddc30bd04458488b0ffca283c12338e7e3448b1c8
 # filter: the Filter names, or none; inflate: the stored data inflated by the runner (RFC 1950, RFC 1951), as hex;
 #   unlzw: the stored data LZW-decoded by the runner, EarlyChange 1; find=HEX: present or absent as the data, stored,
 #   decoded, inflated or unlzw, holds those bytes; prefix=HEX: likewise as it begins with them; sha256: the data's

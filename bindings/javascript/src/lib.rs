@@ -39,6 +39,8 @@ use core::str::FromStr;
 use std::io::{self, ErrorKind};
 use std::sync::{Mutex, PoisonError};
 
+// Only enables its `wasm_js` backend for the core.
+use getrandom as _;
 use js_sys::{Array, BigInt, Error, Number, Object, Reflect, TypeError, Uint8Array};
 use starlightpdf::annotations::{AddAnnotationOptions, DeleteAnnotationOptions};
 use starlightpdf::arrange::{InsertBlankPageOptions, InsertPagesOptions, SplitOptions};
