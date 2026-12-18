@@ -11,6 +11,7 @@ import { chrome, SWITCHES } from "../../bindings/javascript/tests/chrome.mts";
 
 const SITE = resolve(import.meta.dirname, "..", "build");
 const CARGO = resolve(import.meta.dirname, "..", "..", "Cargo.toml");
+const LICENSE = resolve(import.meta.dirname, "..", "..", "LICENSE");
 const LIMIT = 60_000;
 const REPORT_LIMIT = 30_000;
 const STDERR_LIMIT = 4096;
@@ -323,4 +324,17 @@ return pages;`);
     served.some(({ path, status }) => path === "/missing" && status === NOT_FOUND),
     `/missing did not answer ${NOT_FOUND}`,
   );
+});
+
+it("the site serves StarlightPDF's licence and the third-party notices", { timeout: LIMIT }, async () => {
+  const site = await serve("");
+  try {
+    const notices = await fetch(`${site.origin}/THIRD-PARTY-NOTICES.txt`);
+    assert.equal(notices.status, OK, "/THIRD-PARTY-NOTICES.txt");
+    const license = await fetch(`${site.origin}/LICENSE`);
+    assert.equal(license.status, OK, "/LICENSE");
+    assert.equal(await license.text(), await readFile(LICENSE, "utf8"));
+  } finally {
+    await site.close();
+  }
 });
