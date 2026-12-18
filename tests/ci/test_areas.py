@@ -292,6 +292,7 @@ class AreasTest(unittest.TestCase):
                 "licenses",
                 "shell",
             }
+        cases["ci/check/corpus.sh"].add("ci-corpus")
         cases["ci/check/website-dependencies.sh"].add("ci-website-dependencies")
         for path, expected in cases.items():
             with self.subTest(path=path):

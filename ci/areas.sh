@@ -71,6 +71,7 @@ while IFS= read -r path || [ -n "${path}" ]; do
     ci/dependencies.sh) select_areas ci-dependencies dependencies ;;
     ci/python-dependencies.py) select_areas ci-python-dependencies dependencies ;;
     ci/website-dependencies.py) select_areas ci-website-dependencies website-dependencies ;;
+    ci/check/corpus.sh) select_areas ci-areas ci-corpus corpus ;;
     ci/check/website-dependencies.sh) select_areas ci-areas ci-website-dependencies website-dependencies ;;
     ci/wasm-package.sh)
       select_areas javascript javascript-join javascript-main-thread javascript-node javascript-worker website
