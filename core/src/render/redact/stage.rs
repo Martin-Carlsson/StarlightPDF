@@ -69,7 +69,7 @@ impl Stage {
     }
 
     /// The bytes more that fit within the decoded limit.
-    pub(super) const fn room(&self, job: &Job<'_>) -> u64 {
+    pub(super) fn room(&self, job: &Job<'_>) -> u64 {
         job.objects.decoded_limit().saturating_sub(self.bytes)
     }
 

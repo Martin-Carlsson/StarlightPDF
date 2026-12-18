@@ -973,8 +973,8 @@ impl<'store> Objects<'store> {
     }
 
     /// Bytes one stream may decode to.
-    pub(crate) const fn decoded_limit(self) -> u64 {
-        self.store.decoded_limit
+    pub(crate) fn decoded_limit(self) -> u64 {
+        self.store.policy.decoded_limit()
     }
 
     /// Nesting depth of arrays and dictionaries.
@@ -3836,8 +3836,6 @@ pub(crate) struct Store {
     catalog: Option<ObjectId>,
     /// One more than the highest object number the cross-reference sections declare.
     declared: u64,
-    /// Bytes one stream may decode to, as `policy` sets.
-    decoded_limit: u64,
     /// Where the last page lookup kept stopped, whether the store was rebuilt then and the page
     /// tree root's generation and number, 0 where direct: each lookup would read every kid before
     /// again.
@@ -3916,7 +3914,6 @@ impl Store {
         Ok(Self {
             catalog: None,
             declared: 0,
-            decoded_limit: limits.decoded_limit(),
             descent: Mutex::default(),
             dictionary: Mutex::default(),
             endstream: Mutex::default(),
@@ -4087,7 +4084,6 @@ impl Store {
         let mut store = Self {
             catalog: None,
             declared: 0,
-            decoded_limit: limits.decoded_limit(),
             descent: Mutex::default(),
             dictionary: Mutex::default(),
             endstream: Mutex::default(),
@@ -4150,7 +4146,7 @@ impl Store {
             })
             .transpose()?
             .flatten();
-        let (left, mut marks) = (Cell::new(self.decoded_limit), BTreeMap::new());
+        let (left, mut marks) = (Cell::new(self.policy.decoded_limit()), BTreeMap::new());
         self.objects(OPEN)
             .with_members(&mut found, (&left, &mut marks))?;
         if self.trailer.is_none() {
