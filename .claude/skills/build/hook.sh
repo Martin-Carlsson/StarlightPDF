@@ -6,11 +6,15 @@
 # 72 hours without the user pause the build: the state reads status: paused.
 # tool: refuse tool calls while paused, Bash calls running gh pr merge or hook.sh prompt, and gh pr create or new until check all passed on the current files.
 # prompt: on a user prompt (UserPromptSubmit JSON on stdin; a task notification is not one), restart the clock and end a pause.
-# check [all]: refuse while another check runs; else fetch origin main, run every check (with all, also each area ci/areas.sh selects), the mods type-check if mods changed and the changed files' lints as their areas run them; fail each file main also changed since the merge base; record the results. Only this mode runs the state file's commands.
-#       Without all, a check whose files after "# inputs: " (all if none) are unchanged since its last run keeps its result, unless another in its group reruns.
+# check [all]: refuse while another check runs; else fetch origin main, mark new files git does not ignore intent-to-add, run every check (with all, also each area ci/areas.sh selects), the mods type-check if mods changed and the changed files' lints as their areas run them (a .rs file's: its crate's cargo fmt and clippy lines); fail each file main also changed since the merge base; record the results. Only this mode runs the state file's commands.
+#       Without all, a check whose files after "# inputs: " (all if none) are unchanged since its last pass keeps it, unless another in its group reruns.
+#       With all, an area keeps its pass in an earlier check all, unrun and not set up, while ci/areas.sh selects it for no file changed since;
+#       so do lints that are its ci/check/AREA.sh or a line of it.
 #       A command still running after $CHECK_LIMIT seconds (default 600) is ended with its processes and fails, never also fails on main; a signal ending check ends them too.
-#       With all, a failing area failing, not ended, on the merge base's files too reads also fails on main.
-# reviewed: record a clean review of the current files.
+#       With all, an area runs its ci/check/AREA.sh, if any, traced. One failing, not ended, runs on the merge base's files too and reads
+#       also fails on main if it fails there, not ended, every test it fails (named in cargo, TAP, unittest or hook.test.sh lines)
+#       failing there too or, none failing on either side, at the same script line; the line names them, a fail line its tests failing only here.
+# reviewed: record a clean review of the current files; after start or next, refuse until a check all fails nothing but areas also failing on main.
 # tree: print the current files' hash; git diff HASH shows what changed since.
 # ci: wait at most $CI_LIMIT seconds (default 510) for the PR's CI; print green (exit 0), failed or pending (exit 1); no checks at the limit count as green.
 #     Retries gh errors; pending names the last one.
@@ -43,6 +47,8 @@ lock=${dir}/lock
 merged=${dir}/merged
 reviewed=${dir}/reviewed
 ran=${dir}/ran
+areas=${dir}/areas
+unchecked=${dir}/unchecked
 behind=${dir}/behind
 cap=30
 limit=259200
@@ -64,7 +70,8 @@ tree() {
 failing() {
   {
     sed -n 's/^check: //p' "${state}" | while IFS= read -r cmd; do
-      grep -qxF -e "pass ${cmd}" -e "also fails on main: ${cmd}" "${results}" 2>/dev/null || printf '%s\n' "${cmd}"
+      C=${cmd} awk 'BEGIN { c = ENVIRON["C"]; a = "also fails on main: " c }
+        $0 == "pass " c || $0 == a || index($0, a ": ") == 1 { f = 1 } END { exit !f }' "${results}" 2>/dev/null || printf '%s\n' "${cmd}"
     done
     sed -n 's/^fail //p' "${results}" 2>/dev/null || true
   } | sed -n 1p
@@ -155,6 +162,8 @@ if [ "$1" = start ]; then
     exit 3
   fi
   rm -f "${behind}" "${dir}/unneeded" "${reviewed}"
+  mkdir -p "${dir}"
+  : >"${unchecked}"
   setup
   exit 0
 fi
@@ -179,6 +188,8 @@ if [ "$1" = ready ] || [ "$1" = next ]; then
         if [ "${b}" = true ]; then continue; fi
         gh issue edit "${n}" --add-label building >/dev/null
         rm -f "${behind}" "${dir}/unneeded" "${reviewed}"
+        mkdir -p "${dir}"
+        : >"${unchecked}"
         main_ci
         rm -f "${lock}"
         trap - EXIT
@@ -366,6 +377,10 @@ if [ "$1" = copy ]; then
 fi
 
 if [ "$1" = reviewed ]; then
+  if [ -f "${unchecked}" ]; then
+    echo 'build: after start or next, a check all must pass first: sh .claude/skills/build/hook.sh check all' >&2
+    exit 1
+  fi
   w=$(tree)
   echo "${w}" >"${reviewed}"
   exit 0
@@ -574,6 +589,8 @@ if [ "$1" = check ]; then
     echo 'build: git fetch origin main failed; no checks run' >&2
     exit 1
   fi
+  # Removals stay unstaged.
+  git add -N --ignore-removal .
   rm -f "${count}"
   failures=
   all=
@@ -612,32 +629,83 @@ if [ "$1" = check ]; then
       print STDERR "build: ended after $s s: $ARGV[-1]\n";
       exit 2' "${CHECK_LIMIT:-600}" "$@" || r=$?
   }
-  # on_main CMD: v is "also fails on main:" if area check CMD, listed by the merge base's ci/check.sh --list, fails, not ended, on a copy
-  # of its files; one copy a run: the merge base's tracked files, a .git listing them, and links to the paths the working tree ignores.
-  on_main() {
-    if [ -z "${m}" ]; then return; fi
-    c=${tmp}/base
-    if [ ! -d "${c}" ]; then
-      mkdir "${c}"
-      git archive "${m}" | tar -xf - -C "${c}"
-      git -C "${c}" init -q
-      git rev-parse --path-format=absolute --git-path objects >"${c}/.git/objects/info/alternates"
-      git -C "${c}" reset -q "${m}"
-      git ls-files -o -i --exclude-standard --directory | while IFS= read -r p; do
-        p=${p%/}
-        mkdir -p "$(dirname "${c}/${p}")"
-        if [ ! -e "${c}/${p}" ] && [ ! -L "${c}/${p}" ]; then ln -s "${PWD}/${p}" "${c}/${p}"; fi
-      done
-    fi
-    d=${PWD}
-    cd "${c}"
-    limited /dev/null sh -c 'sh ci/check.sh --list' >"${tmp}/list"
+  # area CMD OUT: area check CMD, or its ci/check/AREA.sh traced ("+STATUS LINE: "), BASE set; output and errors to OUT.
+  area() {
     a=${1#sh ci/check.sh }
-    if [ "${r}" -eq 0 ] && A=${a%% *} awk '$1 == ENVIRON["A"] { f = 1 } END { exit !f }' "${tmp}/list"; then
-      limited /dev/null env "BASE=${m}" sh -c "$1" >/dev/null
-      if [ "${r}" -eq 1 ]; then v='also fails on main:'; fi
+    x=$1
+    if [ -f "ci/check/${a}.sh" ]; then x="PS4='+\$? \${LINENO}: ' sh -x 'ci/check/${a}.sh'"; fi
+    # $0 there, the last argument, names a run ended at the limit.
+    limited /dev/null env "BASE=${against}" sh -c "exec 2>&1; ${x}" "$1" >"$2"
+  }
+  # tests OUT: each test OUT fails, once: cargo's "test NAME ... FAILED", TAP's "not ok N - NAME", unittest's "FAIL: NAME"
+  # or "ERROR: NAME", hook.test.sh's "FAIL NAME".
+  tests() {
+    awk '{ n = "" }
+      /^test .* \.\.\. FAILED$/ { n = substr($0, 6, length($0) - 16) }
+      match($0, /^ *not ok [0-9]+ - /) { n = substr($0, RLENGTH + 1) }
+      /^(FAIL|ERROR): / { n = substr($0, index($0, ": ") + 2) }
+      /^FAIL [^:]/ { n = substr($0, 6); sub(/: exit [0-9]+, stderr: .*/, "", n) }
+      n != "" && !s[n]++ { print n }' "$1"
+  }
+  # step AREA OUT: "line N: TEXT", N the line of ci/check/AREA.sh, if any, with the lines it continues in TEXT, traced last
+  # in OUT after a command that did not fail ("+0 LINE: "); an EXIT trap's first command follows one that did.
+  step() {
+    if [ -f "ci/check/$1.sh" ]; then
+      F=ci/check/$1.sh awk 'BEGIN { while ((getline t <ENVIRON["F"]) > 0) l[++i] = t }
+        /^\++0 [0-9]+: / { s = $2 + 0 }
+        END { t = "line " s ": " l[s]; while (sub(/\\$/, "", t)) t = t l[++s]; gsub(/[[:space:]]+/, " ", t); print t }' "$2"
     fi
-    cd "${d}"
+  }
+  # minus A B: the lines of file A not in file B, joined by ", ".
+  minus() {
+    B=$2 awk 'BEGIN { while ((getline t <ENVIRON["B"]) > 0) b[t] = 1 } !($0 in b) { s = s (n++ ? ", " : "") $0 } END { print s }' "$1"
+  }
+  # on_main CMD: v and names, as the header says, for failing area check CMD with output tmp/run. CMD runs if the merge base's
+  # ci/check.sh --list lists it, in a copy made once a run: its tracked files, a .git listing them, links to ignored paths.
+  on_main() {
+    a=${1#sh ci/check.sh }
+    tests "${tmp}/run" >"${tmp}/tests"
+    : >"${tmp}/tests.base"
+    at=$(step "${a}" "${tmp}/run")
+    if [ -n "${m}" ]; then
+      c=${tmp}/base
+      if [ ! -d "${c}" ]; then
+        mkdir "${c}"
+        git archive "${m}" | tar -xf - -C "${c}"
+        git -C "${c}" init -q
+        git rev-parse --path-format=absolute --git-path objects >"${c}/.git/objects/info/alternates"
+        git -C "${c}" reset -q "${m}"
+        git ls-files -o -i --exclude-standard --directory | while IFS= read -r p; do
+          p=${p%/}
+          mkdir -p "$(dirname "${c}/${p}")"
+          if [ ! -e "${c}/${p}" ] && [ ! -L "${c}/${p}" ]; then ln -s "${PWD}/${p}" "${c}/${p}"; fi
+        done
+      fi
+      d=${PWD}
+      cd "${c}"
+      limited /dev/null sh -c 'sh ci/check.sh --list' >"${tmp}/list"
+      if [ "${r}" -eq 0 ] && A=${a%% *} awk '$1 == ENVIRON["A"] { f = 1 } END { exit !f }' "${tmp}/list"; then
+        area "$1" "${tmp}/run.base"
+        if [ "${r}" -eq 1 ]; then
+          tests "${tmp}/run.base" >"${tmp}/tests.base"
+          new=$(minus "${tmp}/tests" "${tmp}/tests.base")
+          there=$(step "${a}" "${tmp}/run.base")
+          if [ -s "${tmp}/tests" ]; then
+            if [ -z "${new}" ]; then v='also fails on main:'; fi
+          elif [ ! -s "${tmp}/tests.base" ] && [ "${there}" = "${at}" ]; then
+            v='also fails on main:'
+          fi
+        fi
+      fi
+      cd "${d}"
+    fi
+    if [ "${v}" = fail ]; then
+      names=$(minus "${tmp}/tests" "${tmp}/tests.base")
+    elif [ -s "${tmp}/tests" ]; then
+      names=$(minus "${tmp}/tests" /dev/null)
+    else
+      names=${at}
+    fi
   }
   sed -n 's/^check: //p' "${state}" >"${tmp}/checks"
   m=$(git merge-base HEAD origin/main 2>/dev/null) || m=
@@ -677,24 +745,52 @@ if [ "$1" = check ]; then
       mypy '^tests/corpus-generators/.*\.pyi?$' tests/corpus-generators
       mypy '^bindings/python/(tests/.*\.pyi?|starlightpdf/__init__\.pyi|build_backend\.py)$' \
         '--warn-incomplete-stub bindings/python/tests bindings/python/starlightpdf/__init__.pyi bindings/python/build_backend.py'
+      # A .rs file's crate is the [package] of the nearest Cargo.toml upward.
+      sed -n '/\.rs$/p' "${tmp}/changed" | while IFS= read -r f; do
+        d=$(dirname "${f}")
+        while [ "${d}" != . ] && [ ! -f "${d}/Cargo.toml" ]; do d=$(dirname "${d}"); done
+        n=$(awk '/^\[/ { p = $0 == "[package]" } p && sub(/^name *= *"/, "") { sub(/".*/, ""); print; exit }' "${d}/Cargo.toml" 2>/dev/null) || n=
+        if [ -n "${n}" ]; then grep -hE "^cargo (fmt --check|clippy)( .*)? -p ${n}( .*)?\$" ci/check/*.sh || true; fi
+      done | awk '!s[$0]++'
     } >"${tmp}/lints"
     cat "${tmp}/lints" >>"${tmp}/checks"
   fi
   # check all also runs each area ci/areas.sh selects for the build's diff, as CI does.
+  : >"${tmp}/kept"
+  : >"${tmp}/keep"
   if [ -n "${all}" ] && [ -f ci/areas.sh ]; then
     printf '%s\n' "${changed}" | sh ci/areas.sh >"${tmp}/areas"
-    if [ -s "${tmp}/areas" ]; then
-      paste -s -d ' ' "${tmp}/areas" | sed 's|^|sh ci/setup.sh |' >>"${tmp}/checks"
-      sed 's|^|sh ci/check.sh |' "${tmp}/areas" >>"${tmp}/checks"
-    fi
+    # An area recorded passing on tree T is kept while ci/areas.sh selects it for no path changed since T (none: no line, which selects all).
+    : >"${tmp}/run.areas"
+    while IFS= read -r a; do
+      t=$(A=${a} awk '$1 ~ /^[0-9a-f]+$/ && substr($0, length($1) + 2) == ENVIRON["A"] { print $1; exit }' "${areas}" 2>/dev/null) || t=
+      s=${tmp}/selects.${t}
+      if [ -n "${t}" ] && [ ! -f "${s}" ] && d=$(git -c core.quotePath=false diff --name-only --no-renames "${t}" "${w}" 2>/dev/null); then
+        if [ -z "${d}" ]; then
+          : >"${s}"
+        elif printf '%s\n' "${d}" | sh ci/areas.sh >"${s}.new"; then
+          mv "${s}.new" "${s}"
+        fi
+      fi
+      if [ -n "${t}" ] && [ -f "${s}" ] && ! grep -qxF -- "${a}" "${s}"; then
+        printf '%s %s\n' "${t}" "${a}" >>"${tmp}/kept"
+        echo "sh ci/check.sh ${a}" >>"${tmp}/keep"
+        { echo "sh ci/check/${a}.sh"; cat "ci/check/${a}.sh" 2>/dev/null; } | grep -xFf "${tmp}/lints" >>"${tmp}/keep" || true
+      else
+        printf '%s\n' "${a}" >>"${tmp}/run.areas"
+      fi
+    done <"${tmp}/areas"
+    if [ -s "${tmp}/run.areas" ]; then paste -s -d ' ' "${tmp}/run.areas" | sed 's|^|sh ci/setup.sh |' >>"${tmp}/checks"; fi
+    sed 's|^|sh ci/check.sh |' "${tmp}/areas" >>"${tmp}/checks"
   fi
   while IFS= read -r cmd; do
     shared "${cmd}"
   done <"${tmp}/checks" >"${tmp}/suites"
   # stale CMD: print CMD and its shared command unless its recorded result still holds.
   stale() {
-    t=$(C=$1 awk '$1 != "uncached" && substr($0, length($1) + 2) == ENVIRON["C"] { print $1; exit }' "${ran}" 2>/dev/null) || t=
-    if [ -z "${all}" ] && [ -n "${t}" ] && grep -qxF -e "pass $1" -e "fail $1" "${results}" 2>/dev/null; then
+    if grep -qxF -- "$1" "${tmp}/keep"; then return; fi
+    t=$(C=$1 awk '$1 != "all" && substr($0, length($1) + 2) == ENVIRON["C"] { print $1; exit }' "${ran}" 2>/dev/null) || t=
+    if [ -z "${all}" ] && [ -n "${t}" ] && grep -qxF "pass $1" "${results}" 2>/dev/null; then
       case $1 in
         *'# inputs: '*)
           p=${1##*# inputs: }
@@ -714,12 +810,7 @@ if [ "$1" = check ]; then
     suite=$(shared "${cmd}")
     printf '%s %s\n' "${w}" "${cmd}" >>"${tmp}/ran"
     if ! grep -qxF -- "${cmd}" "${tmp}/stale" && { [ -z "${suite}" ] || ! grep -qxF -- "${suite}" "${tmp}/stale"; }; then
-      r=pass
-      if ! grep -qxF "pass ${cmd}" "${results}"; then
-        r=fail
-        failures=1
-      fi
-      printf '%s %s\n' "${r}" "${cmd}" >>"${results}.tmp"
+      printf 'pass %s\n' "${cmd}" >>"${results}.tmp"
       continue
     fi
     same=0
@@ -749,16 +840,19 @@ if [ "$1" = check ]; then
       # Uncolored: Prettier colors its output where CI is set.
       limited '' env NO_COLOR=1 sh -c "${run}" </dev/null >"${tmp}/lint" 2>&1
       if [ "${r}" -ne 0 ]; then printf 'build: %s\n' "${cmd}" | cat - "${tmp}/lint" >&2; fi
+    elif [ -n "${against}" ]; then
+      area "${run}" "${tmp}/run" <"${in}"
     else
-      limited /dev/null env ${against:+"BASE=${against}"} sh -c "${run}" <"${in}" >/dev/null
+      limited /dev/null sh -c "${run}" <"${in}" >/dev/null
     fi
     v=pass
+    names=
     if [ "${r}" -ne 0 ]; then
       v=fail
       if [ -n "${against}" ] && [ "${r}" -eq 1 ]; then on_main "${cmd}" </dev/null; fi
     fi
     if [ "${v}" = fail ]; then failures=1; fi
-    printf '%s %s\n' "${v}" "${cmd}" >>"${results}.tmp"
+    printf '%s %s%s\n' "${v}" "${cmd}" "${names:+: ${names}}" >>"${results}.tmp"
   done <"${tmp}/checks"
   b=${m:-${e}}
   pre=${w}
@@ -767,8 +861,17 @@ if [ "$1" = check ]; then
   git diff --name-only --no-renames "${b}" "${w}" | LC_ALL=C sort >"${tmp}/build"
   LC_ALL=C comm -12 "${tmp}/main" "${tmp}/build" | sed 's/^/fail merge origin\/main, which also changed /' >"${tmp}/both"
   if grep . "${tmp}/both" >>"${results}.tmp"; then failures=1; fi
-  # uncached: check all passed on these files.
-  if [ -z "${failures}" ] && { [ -n "${all}" ] || grep -qxF "uncached ${pre}" "${ran}" 2>/dev/null; }; then echo "uncached ${pre}" >>"${tmp}/ran"; fi
+  # all: check all passed on these files.
+  if [ -z "${failures}" ] && { [ -n "${all}" ] || grep -qxF "all ${pre}" "${ran}" 2>/dev/null; }; then echo "all ${pre}" >>"${tmp}/ran"; fi
+  if [ -z "${failures}" ] && [ -n "${all}" ]; then rm -f "${unchecked}"; fi
+  # The tree each selected area passed on: a kept one's, else these files'.
+  if [ -f "${tmp}/areas" ]; then
+    W=${pre} awk 'FILENAME == ARGV[1] { k[substr($0, length($1) + 2)] = $1; next }
+      FILENAME == ARGV[2] { if (sub(/^pass sh ci\/check\.sh /, "")) p[$0] = 1; next }
+      $0 in k { print k[$0] " " $0; next }
+      $0 in p { print ENVIRON["W"] " " $0 }' "${tmp}/kept" "${results}.tmp" "${tmp}/areas" >"${tmp}/passed"
+    mv "${tmp}/passed" "${areas}"
+  fi
   cat "${results}.tmp"
   echo "tree ${w}" >>"${results}.tmp"
   mv "${tmp}/ran" "${ran}"
@@ -851,8 +954,8 @@ if [ "$1" = tool ]; then
   case ${input} in
     *'gh pr create'* | *'gh pr new'*)
       w=$(tree)
-      if ! grep -qxF "uncached ${w}" "${ran}" 2>/dev/null; then
-        echo 'build: every check and selected area must pass, or also fail on main, uncached on the current files first: sh .claude/skills/build/hook.sh check all' >&2
+      if ! grep -qxF "all ${w}" "${ran}" 2>/dev/null; then
+        echo 'build: every check and selected area must pass, or also fail on main, on the current files first: sh .claude/skills/build/hook.sh check all' >&2
         exit 2
       fi
       ;;
