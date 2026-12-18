@@ -31,6 +31,7 @@ macro_rules! record {
 use alloc::sync::Arc;
 use core::cell::Cell;
 use core::str::FromStr;
+use core::sync::atomic::{AtomicBool, Ordering};
 use std::io;
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
@@ -775,7 +776,7 @@ impl Document {
     ///
     /// # Errors
     ///
-    /// The exception `progress` or `sink`'s callable raised; a `TypeError` for an unknown keyword or a value of the wrong type; a `ValueError` for an unknown name; else a `PdfError` from [`document::Document::save`]: [`ErrorCode::InvalidArgument`] for a document without pages, an image quality or resolution out of range or an integer out of range, [`ErrorCode::Cancelled`] when `progress` returns other than `True`, [`ErrorCode::NotImplemented`] for options it does not implement, [`ErrorCode::CapabilityMissing`] for image or font work without rendering built in, [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::IncrementalRefused`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::SignaturesWouldBreak`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
+    /// The exception `progress` or `sink`'s callable raised; a `TypeError` for an unknown keyword or a value of the wrong type; a `ValueError` for an unknown name; else a `PdfError` from [`document::Document::save`]: [`ErrorCode::InvalidArgument`] for a document without pages, an image quality or resolution out of range or an integer out of range, [`ErrorCode::Cancelled`] when `progress` returns other than `True`, [`ErrorCode::NotImplemented`] for options it does not implement, [`ErrorCode::CapabilityMissing`] for image or font work without rendering built in, [`ErrorCode::BudgetExceeded`], [`ErrorCode::Busy`] while the sink is in use, [`ErrorCode::DocumentClosed`], [`ErrorCode::IncrementalRefused`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::SignaturesWouldBreak`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     #[pyo3(signature = (sink, progress = None, **keywords))]
     fn save(
         &self,
@@ -812,6 +813,7 @@ impl Document {
                 .transpose()?,
         });
         let callback = progress.map(Callback::new);
+        let _in_use = taken(sink, SAVE)?;
         let (target, raising) = target(py, sink)?;
         let result = py.detach(|| {
             self.document.save(
@@ -880,7 +882,7 @@ impl Document {
     ///
     /// # Errors
     ///
-    /// The exception `sink`'s callable raised; else a `PdfError` from [`document::Document::stream_data`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
+    /// The exception `sink`'s callable raised; else a `PdfError` from [`document::Document::stream_data`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::Busy`] while the sink is in use, [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     #[pyo3(signature = (sink, object_id, /, *, decode = false))]
     fn stream_data(
         &self,
@@ -893,6 +895,7 @@ impl Document {
             decode: decode,
             id: object_id.0,
         });
+        let _in_use = taken(sink, "Document.stream_data")?;
         let (target, raising) = target(py, sink)?;
         checked(
             py.detach(|| self.document.stream_data(&target, &options)),
@@ -976,6 +979,15 @@ impl Encryption {
             "Encryption",
             &["cipher", "certificate", "restrictions"],
         )
+    }
+}
+
+/// An append sink taken by one call, released when dropped.
+struct InUse<'sink>(&'sink AtomicBool);
+
+impl Drop for InUse<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
     }
 }
 
@@ -1252,7 +1264,7 @@ impl Page {
     ///
     /// # Errors
     ///
-    /// The exception `progress` or `sink`'s callable raised; a `TypeError` for an unknown keyword or a value of the wrong type, or `hidden_layers` not a list or tuple; a `ValueError` for an unknown name; else a `PdfError` from [`page::Page::render`]: [`ErrorCode::InvalidArgument`], also for an integer out of range, [`ErrorCode::NotImplemented`], also for any hidden layer, [`ErrorCode::Cancelled`] when `progress` returns other than `True`, [`ErrorCode::BudgetExceeded`], [`ErrorCode::CapabilityMissing`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
+    /// The exception `progress` or `sink`'s callable raised; a `TypeError` for an unknown keyword or a value of the wrong type, or `hidden_layers` not a list or tuple; a `ValueError` for an unknown name; else a `PdfError` from [`page::Page::render`]: [`ErrorCode::InvalidArgument`], also for an integer out of range, [`ErrorCode::NotImplemented`], also for any hidden layer, [`ErrorCode::Cancelled`] when `progress` returns other than `True`, [`ErrorCode::BudgetExceeded`], [`ErrorCode::Busy`] while the sink is in use, [`ErrorCode::CapabilityMissing`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     #[pyo3(signature = (sink, progress = None, **keywords))]
     fn render(
         &self,
@@ -1273,6 +1285,7 @@ impl Page {
             hidden_layers: no_layers(given.get(key, None)?, RENDER)?,
         });
         let callback = progress.map(Callback::new);
+        let _in_use = taken(sink, RENDER)?;
         let (target, raising) = target(py, sink)?;
         let result = py.detach(|| {
             self.0.render(
@@ -1459,7 +1472,7 @@ impl Sink {
     /// A sink that calls `append` with each write's bytes.
     #[staticmethod]
     const fn from_append(append: Py<PyAny>) -> Self {
-        Self(Sinking::Append(append))
+        Self(Sinking::Append(append, AtomicBool::new(false)))
     }
 
     /// A sink over a file, replaced only when a save succeeds.
@@ -1503,8 +1516,8 @@ impl Sink {
 
 /// What a [`Sink`] writes to.
 enum Sinking {
-    /// The caller's callable; each call gets its own core sink over it.
-    Append(Py<PyAny>),
+    /// The caller's callable, and whether a call has it; each call gets its own core sink over it.
+    Append(Py<PyAny>, AtomicBool),
     /// A core sink.
     Core(output::Sink),
 }
@@ -1782,6 +1795,31 @@ fn shown<T>(slf: &Bound<'_, T>, name: &str, fields: &[&str]) -> PyResult<String>
     Ok(format!("{name}({})", parts.join(", ")))
 }
 
+/// Takes an append `sink` for one call of `operation`, until the guard drops; the core takes
+/// the others.
+///
+/// # Errors
+///
+/// A `PdfError` [`ErrorCode::Busy`] while another call has it.
+fn taken<'sink>(sink: &'sink Sink, operation: &str) -> PyResult<Option<InUse<'sink>>> {
+    match sink.0 {
+        Sinking::Append(_, ref busy) => busy
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .map(|_free| Some(InUse(busy)))
+            .map_err(|_held| {
+                pdf_error(
+                    ErrorCode::Busy,
+                    operation,
+                    "document busy",
+                    None,
+                    None,
+                    None,
+                )
+            }),
+        Sinking::Core(_) => Ok(None),
+    }
+}
+
 /// The core sink for one call over `sink`, and for an append sink the callback keeping what
 /// that call's callable raised, so calls sharing `sink` never take each other's exception.
 ///
@@ -1790,7 +1828,7 @@ fn shown<T>(slf: &Bound<'_, T>, name: &str, fields: &[&str]) -> PyResult<String>
 /// None, as [`appending`].
 fn target(py: Python<'_>, sink: &Sink) -> PyResult<(output::Sink, Option<Arc<Callback>>)> {
     match sink.0 {
-        Sinking::Append(ref append) => {
+        Sinking::Append(ref append, _) => {
             appending(append.clone_ref(py)).map(|(each, callback)| (each, Some(callback)))
         }
         Sinking::Core(ref core) => Ok((core.clone(), None)),

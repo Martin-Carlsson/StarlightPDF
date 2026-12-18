@@ -230,7 +230,7 @@ names!(Capability {
 pub enum ErrorCode {
     /// Work held in memory outgrew the resource policy's memory budget, and temporary storage was off or full.
     BudgetExceeded,
-    /// The document is in use by a conflicting call, such as one made from its own progress callback.
+    /// The document or sink is in use by a conflicting call, such as one made from its own progress callback.
     Busy,
     /// A progress callback cancelled the operation.
     Cancelled,
