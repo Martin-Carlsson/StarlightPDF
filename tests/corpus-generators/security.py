@@ -250,20 +250,33 @@ def rc4_long() -> bytes:
 def chained() -> bytes:
     """Return an AESV2 file whose content Identity leaves plain before ASCIIHex (7.6.6).
 
-    It shows "Not encrypted" eight times.
+    It shows "Not encrypted" eight times, then "Named filter", which a crypt filter
+    the content names, RC4, encrypts.
     """
     content = b"BT /F1 24 Tf 72 700 Td (Not encrypted) Tj ET\n" * 8
     filters = (
         "<< /Filter [/Crypt /ASCIIHexDecode] /DecodeParms "
         "[<< /Type /CryptFilterDecodeParms /Name /Identity >> null] "
     )
+    named = b"BT /F1 24 Tf 72 670 Td (Named filter) Tj ET"
     bodies: list[str | bytes] = [
         TREE[0],
         TREE[1],
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>",
+        (
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+            "/Contents [4 0 R 5 0 R] >>"
+        ),
         stream(filters, content.hex().encode() + b">"),
+        stream(
+            "<< /Filter /Crypt /DecodeParms << /Name /RC4CF >> ",
+            rc4(object_key(5, aes=False), named),
+        ),
     ]
-    return encrypted(4, AESV2, bodies)
+    encrypt = (
+        "/CF << /StdCF << /CFM /AESV2 /Length 16 >> "
+        "/RC4CF << /CFM /V2 /Length 16 >> >> /StmF /StdCF /StrF /StdCF"
+    )
+    return encrypted(4, encrypt, bodies)
 
 
 def referenced() -> bytes:

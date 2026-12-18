@@ -1403,15 +1403,17 @@ fn identifier(bytes: &[u8]) -> Result<([Value; 2], Vec<u8>), String> {
     Ok((pair, digest))
 }
 
-/// A string and a stream whose crypt filter is `Identity` are stored unencrypted, and an embedded
-/// file encrypted by `EFF`, here RC4 under AESV2 streams, reads back (ISO 32000-2:2020, 7.6.6).
+/// A string and a stream whose crypt filter is `Identity` are stored unencrypted (ISO
+/// 32000-2:2020, 7.6.6).
 ///
-/// The stream stays so when compressed and keeps the filters after it (7.4.10).
+/// The Identity stream stays so when compressed and keeps the filters after it (7.4.10). A stream
+/// naming another crypt filter and an embedded file encrypted by `EFF`, each here RC4 under AESV2
+/// streams, read back.
 ///
 /// # Errors
 ///
-/// If a call fails, the Identity data is not stored plain or does not read back, or the embedded
-/// file does not read back.
+/// If a call fails, the Identity data is not stored plain, the content does not read back, or the
+/// embedded file does not read back.
 #[test]
 fn identity_and_embedded_file_crypt_filters_survive_a_save() -> Result<(), String> {
     for (options, filter) in [
@@ -1421,15 +1423,21 @@ fn identity_and_embedded_file_crypt_filters_survive_a_save() -> Result<(), Strin
         let source = opened(read(&corpus(CHAINED))?, "user").map_err(|error| failure(&error))?;
         let bytes = saved(&source, &options)?;
         let file = parse(&bytes)?;
-        let content = file.dictionary(file.get(&first_page(&file)?, "Contents"))?;
+        let contents = file.get(&first_page(&file)?, "Contents").array();
+        let content = file.dictionary(
+            contents
+                .and_then(|parts| parts.first().cloned())
+                .ok_or("no contents")?,
+        )?;
         ensure(
             file.get(&content, "Filter") == Value::Array(vec![name("Crypt"), name(filter)]),
             &format!("the Identity stream is not Crypt then {filter}"),
         )?;
+        let mut expected = vec![b"Not encrypted".to_vec(); 8];
+        expected.push(b"Named filter".to_vec());
         ensure(
-            shown(&opened(bytes, "user").map_err(|error| failure(&error))?)?
-                == vec![b"Not encrypted".to_vec(); 8],
-            &format!("the Identity stream then {filter} does not read back"),
+            shown(&opened(bytes, "user").map_err(|error| failure(&error))?)? == expected,
+            &format!("the content, then {filter}, does not read back"),
         )?;
     }
     let identity = user_save("encryption/r4-aes-128-crypt-filter.pdf")?;

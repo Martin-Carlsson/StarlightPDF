@@ -480,8 +480,6 @@ pub(crate) struct Handler {
     encryption: Encryption,
     /// The `CF` dictionary.
     filters: Option<At>,
-    /// Whether the key depends on the file identifier: revisions 2 to 4.
-    identified: bool,
     /// The file encryption key.
     key: Vec<u8>,
     /// Whether metadata streams are encrypted.
@@ -529,9 +527,8 @@ impl Handler {
         self.encryption.clone()
     }
 
-    /// What encrypts object `number`'s data with `method` as a save writes it, of generation 0,
-    /// drawing IVs from `ivs`; none for Identity (ISO 32000-2:2020, 7.6.3.2 and 7.6.3.3,
-    /// Algorithms 1 and 1.A).
+    /// What encrypts object `number`'s data with `method` as a save writes it, of generation 0;
+    /// none for Identity (ISO 32000-2:2020, 7.6.3.2 and 7.6.3.3, Algorithms 1 and 1.A).
     ///
     /// # Errors
     ///
@@ -575,9 +572,9 @@ impl Handler {
     }
 
     /// Whether the key depends on the file identifier's first element (ISO 32000-2:2020,
-    /// 7.6.4.3.2, Algorithm 2).
+    /// 7.6.4.3.2, Algorithm 2): of revisions 2 to 4, 5 to 16 bytes; 5 and 6's are 32.
     pub(crate) const fn identified(&self) -> bool {
-        self.identified
+        self.key.len() < 32
     }
 
     /// The key of object `id`, salted for AES (ISO 32000-2:2020, 7.6.3.2, Algorithm 1).
@@ -675,9 +672,9 @@ impl Handler {
         Ok((self.decrypt(id, used, data, objects.operation())?, used))
     }
 
-    /// What encrypts the data of stream `number`, dictionary `entries`, as a save writes it,
-    /// drawing IVs from `ivs`, as [`Handler::stream`] decrypts it: with crypt filter `crypt`, else
-    /// `EFF` for an embedded file, else `StmF`; none where it is not encrypted.
+    /// What encrypts the data of stream `number`, dictionary `entries`, as a save writes it, as
+    /// [`Handler::stream`] decrypts it: with crypt filter `crypt`, else `EFF` for an embedded file,
+    /// else `StmF`; none where it is not encrypted.
     ///
     /// # Errors
     ///
@@ -725,8 +722,8 @@ impl Handler {
         }
     }
 
-    /// What encrypts the strings of object `number` with `StrF` as a save writes them, drawing
-    /// IVs from `ivs`; none for Identity (ISO 32000-2:2020, 7.6.3.1).
+    /// What encrypts the strings of object `number` with `StrF` as a save writes them; none for
+    /// Identity (ISO 32000-2:2020, 7.6.3.1).
     ///
     /// # Errors
     ///
@@ -1067,7 +1064,6 @@ pub(crate) fn open(
             restrictions,
         },
         filters,
-        identified: revision < 5,
         key,
         metadata: entries.metadata,
         stream,

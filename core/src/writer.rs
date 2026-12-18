@@ -1412,15 +1412,15 @@ fn write(
         }
         Body::Kept(Data::Produced(ref producer)) => producer.length(),
         Body::Made(length, _) => length,
-        Body::Kept(ref kept @ Data::Stored(id)) => {
+        Body::Kept(Data::Stored(id)) => {
             let (pull, known, named) = opened(id)?;
             (stored, crypt) = (Some(pull), named);
-            known.map_or_else(|| stream::length(run.objects, kept.clone()), Ok)?
+            known.ok_or_else(malformed)?
         }
     };
     // Re-encoded, it keeps that filter too (7.6.6).
     if let (Some(id), Some(_), None) = (source, out.handler, stored.as_ref()) {
-        crypt = opened(id)?.2;
+        crypt = stream::crypt_filter(run.objects, id)?;
     }
     let mut cipher = None;
     if let Some(handler) = out.handler {

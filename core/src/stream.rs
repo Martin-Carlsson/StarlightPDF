@@ -292,6 +292,57 @@ fn chain<'store>(
     Ok(data)
 }
 
+/// The crypt filter stream `id` names, as [`stored_data`] gives it, its data left unread.
+///
+/// # Errors
+///
+/// As [`stored_data`]: [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
+pub(crate) fn crypt_filter(store: Objects<'_>, id: ObjectId) -> Result<Option<Vec<u8>>, PdfError> {
+    let named = || -> Result<Option<Vec<u8>>, PdfError> {
+        let Some(mut reader) = store.located(id)? else {
+            return Ok(None);
+        };
+        reader
+            .value(store.depth_limit())?
+            .dictionary()
+            .map_or(Ok(None), |dictionary| {
+                crypt_name(store, dictionary, Indirect::Any)
+            })
+    };
+    named().map_err(|error| error.in_object(id.number))
+}
+
+/// The crypt filter the stream whose dictionary is at `dictionary` names in its first filter,
+/// `Crypt`, `Identity` when its parameters name none; none without one (ISO 32000-2:2020, 7.4.10).
+///
+/// # Errors
+///
+/// [`ErrorCode::Malformed`] for a damaged object or a reference `indirect` does not allow, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget.
+fn crypt_name(
+    store: Objects<'_>,
+    dictionary: At,
+    indirect: Indirect,
+) -> Result<Option<Vec<u8>>, PdfError> {
+    let first = |key: &[u8]| -> Result<Option<Value>, PdfError> {
+        Ok(entries(store, store.get(dictionary, key)?, indirect, 1)?
+            .into_iter()
+            .next())
+    };
+    if !first(b"Filter")?.is_some_and(|found| found.is_name(b"Crypt")) {
+        return Ok(None);
+    }
+    let parameters = first(b"DecodeParms")?.as_ref().and_then(Value::dictionary);
+    let name = parameters
+        .map(|at| store.get(at, b"Name"))
+        .transpose()?
+        .flatten();
+    Ok(Some(if let Some(Value::Name(found)) = name {
+        found
+    } else {
+        b"Identity".to_vec()
+    }))
+}
+
 /// The data of stream `id`, decrypted unless `id` is none, at `start`, decoded as [`chain`] does.
 ///
 /// An indirect `Filter` or `DecodeParms` is [`ErrorCode::Malformed`] when `direct_only`
@@ -707,25 +758,7 @@ where
     let (Some(object), Some(handler)) = (id, store.security()) else {
         return Ok((raw, None));
     };
-    let first = |key: &[u8]| -> Result<Option<Value>, PdfError> {
-        Ok(entries(store, store.get(dictionary, key)?, indirect, 1)?
-            .into_iter()
-            .next())
-    };
-    let crypt = if first(b"Filter")?.is_some_and(|found| found.is_name(b"Crypt")) {
-        let parameters = first(b"DecodeParms")?.as_ref().and_then(Value::dictionary);
-        let name = parameters
-            .map(|at| store.get(at, b"Name"))
-            .transpose()?
-            .flatten();
-        Some(if let Some(Value::Name(found)) = name {
-            found
-        } else {
-            b"Identity".to_vec()
-        })
-    } else {
-        None
-    };
+    let crypt = crypt_name(store, dictionary, indirect)?;
     let (data, method) = handler.stream(store, object, dictionary, crypt.as_deref(), raw)?;
     Ok((data, Some((method, crypt))))
 }
