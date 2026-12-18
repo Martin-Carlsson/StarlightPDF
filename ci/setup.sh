@@ -18,7 +18,13 @@ esac
 bin=${CARGO_HOME:-${HOME}/.cargo}/bin
 if command -v cygpath >/dev/null 2>&1; then bin=$(cygpath -u "${bin}"); fi
 tmp=$(mktemp -d)
-trap 'rm -rf "${tmp}"' EXIT
+# On failure, names the area being set up.
+finish() {
+  s=$?
+  rm -rf "${tmp}"
+  if [ "${s}" != 0 ] && [ -n "${arg-}" ]; then echo "setup failed: ${arg}" >&2; fi
+}
+trap finish EXIT
 
 # Fails unless file $1 has SHA-256 $2.
 verify() {
@@ -112,9 +118,43 @@ npx_cache() {
   for p; do npx -y -p "${p}" -c "exit 0" </dev/null; done
 }
 
-for area; do
+# Fails, naming npm, unless node's directory holds npm.
+node_npm() {
+  # GitHub's Windows runner defaults to an older Node.js; its tool cache holds 24.
+  if [ -n "${GITHUB_PATH-}" ] && ! node -e 'if (parseInt(process.versions.node, 10) < 24) process.exit(1)'; then
+    cache=${RUNNER_TOOL_CACHE:?}
+    if command -v cygpath >/dev/null 2>&1; then cache=$(cygpath -u "${cache}"); fi
+    # The highest 24.x of any architecture, as "24.minor.patch dir" sorted by number.
+    found=$(for dir in "${cache}"/node/24.*/*/bin "${cache}"/node/24.*/*; do
+      if [ -f "${dir}/node" ] || [ -f "${dir}/node.exe" ]; then
+        version=${dir#"${cache}/node/"}
+        echo "${version%%/*} ${dir}"
+      fi
+    done | sort -t. -k2,2n -k3,3n | tail -n 1 | cut -d' ' -f2-)
+    if [ -z "${found}" ]; then
+      echo "no Node.js 24 in ${cache}/node" >&2
+      exit 1
+    fi
+    # For this step too.
+    PATH=${found}:${PATH}
+    if command -v cygpath >/dev/null 2>&1; then found=$(cygpath -w "${found}"); fi
+    echo "${found}" >>"${GITHUB_PATH}"
+  fi
+  n=$(command -v node) || n=
+  if [ ! -f "${n%/*}/npm" ]; then
+    echo "no npm beside node ${n}" >&2
+    exit 1
+  fi
+}
+
+for arg; do
+  area=${arg}
   # A fuzz area of ci/fuzz-areas.txt sets up as fuzz.
   if awk -v a="${area}" '$1 == a { found = 1 } END { exit !found }' ci/fuzz-areas.txt; then area=fuzz; fi
+  case ${area} in
+    javascript | javascript-* | mods | website | website-advisories) node_npm ;;
+    *) ;;
+  esac
   case ${area} in
     advisories | audits | ci-notices | core | dependencies | dependency-licenses | fuzz | javascript | javascript-* | \
       memory | memory-pages | python | tool-dependencies | website)
@@ -163,26 +203,6 @@ for area; do
         'wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz 9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f' \
         'wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-aarch64-apple-darwin.tar.gz b90ddb9357f584b1af897d58ad77e4cce2b48fc17e2a967bc249a87f72809444' \
         'wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-pc-windows-msvc.tar.gz 844d23f1b56097549b936dd2e0d561fadebc1e8c9e985d5068b6b919654104ad'
-      # GitHub's Windows runner defaults to an older Node.js; its tool cache holds 24.
-      if [ -n "${GITHUB_PATH-}" ] && ! node -e 'if (parseInt(process.versions.node, 10) < 24) process.exit(1)'; then
-        cache=${RUNNER_TOOL_CACHE:?}
-        if command -v cygpath >/dev/null 2>&1; then cache=$(cygpath -u "${cache}"); fi
-        # The highest 24.x of any architecture, as "24.minor.patch dir" sorted by number.
-        found=$(for dir in "${cache}"/node/24.*/*/bin "${cache}"/node/24.*/*; do
-          if [ -f "${dir}/node" ] || [ -f "${dir}/node.exe" ]; then
-            version=${dir#"${cache}/node/"}
-            echo "${version%%/*} ${dir}"
-          fi
-        done | sort -t. -k2,2n -k3,3n | tail -n 1 | cut -d' ' -f2-)
-        if [ -z "${found}" ]; then
-          echo "no Node.js 24 in ${cache}/node" >&2
-          exit 1
-        fi
-        # For this step too.
-        PATH=${found}:${PATH}
-        if command -v cygpath >/dev/null 2>&1; then found=$(cygpath -w "${found}"); fi
-        echo "${found}" >>"${GITHUB_PATH}"
-      fi
       npx_cache typescript@7.0.2
       case ${area} in
         javascript) npx_cache prettier@3.10.3 ;;
@@ -193,6 +213,8 @@ for area; do
         *) ;;
       esac
       ;;
+    # The tools of the lints hook.sh check runs.
+    hook) sh ci/setup.sh mods ruff shell ;;
     mods) npx_cache prettier@3.10.3 ;;
     corpus | python) wheels ;;
     ruff)
