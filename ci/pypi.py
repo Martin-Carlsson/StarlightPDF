@@ -20,15 +20,22 @@ UPLOAD = "https://upload.pypi.org/legacy/"
 WHEEL = re.compile(r"([\w.]+)-([\w.]+)(?:-[\w.]+)?-([\w.]+)-[\w.]+-([\w.]+)\.whl")
 
 
-def curl(url: str, *options: str) -> tuple[int, bytes]:
-    """Return the status and body of `url` requested with `options`, or fail."""
+def curl(url: str, *options: str, **secrets: str) -> tuple[int, bytes]:
+    """Return `url`'s status and body, sent `options` and stdin `secrets`, or fail."""
+    quoted = {
+        k: v.replace("\\", "\\\\").replace('"', '\\"') for k, v in secrets.items()
+    }
+    config = "".join(f'{name} = "{text}"\n' for name, text in quoted.items())
     with tempfile.TemporaryDirectory() as tmp:
         body = pathlib.Path(tmp, "body")
         done = subprocess.run(  # noqa: S603 arguments are this script's
             [
                 *("curl", "--silent", "--show-error", "--output", str(body)),
-                *("--write-out", "%{http_code}", *options, url),
+                *("--write-out", "%{http_code}", *options),
+                *(["--config", "-"] if config else []),
+                url,
             ],
+            input=config or None,
             capture_output=True,
             text=True,
             check=False,
@@ -38,9 +45,9 @@ def curl(url: str, *options: str) -> tuple[int, bytes]:
         return int(done.stdout), body.read_bytes() if body.exists() else b""
 
 
-def ok(url: str, *options: str) -> bytes:
+def ok(url: str, *options: str, **secrets: str) -> bytes:
     """Return the body of `url`'s 200 answer, or fail."""
-    code, body = curl(url, *options)
+    code, body = curl(url, *options, **secrets)
     if code != HTTPStatus.OK:
         sys.exit(f"{url}: HTTP {code}: {body.decode(errors='replace')}")
     return body
@@ -118,23 +125,16 @@ def upload(left: list[tuple[str, dict[str, str]]]) -> None:
     if not (request and bearer):
         sys.exit("no identity token: the job needs permission id-token: write")
     auth = f"Authorization: bearer {bearer}"
-    identity = value(ok(f"{request}&audience=pypi", "--header", auth), "value")
+    identity = value(ok(f"{request}&audience=pypi", header=auth), "value")
     body: dict[str, str] = {"token": identity}
-    token = value(ok(MINT, "--data", json.dumps(body)), "token")
+    token = value(ok(MINT, data=json.dumps(body)), "token")
     for path, form in left:
         strings = [
             arg
             for field, text in form.items()
             for arg in ("--form-string", f"{field}={text}")
         ]
-        ok(
-            UPLOAD,
-            "--user",
-            f"__token__:{token}",
-            *strings,
-            "--form",
-            f"content=@{path}",
-        )
+        ok(UPLOAD, *strings, "--form", f"content=@{path}", user=f"__token__:{token}")
         sys.stdout.write(f"{path}: uploaded\n")
 
 

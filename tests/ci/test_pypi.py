@@ -22,18 +22,21 @@ VERSION = "1.2.0"
 REQUEST_URL = "https://actions.invalid/token?api-version=2.0"
 BEARER = "request-token"
 IDENTITY = "identity-token"
-MINTED = "pypi-api-token"
+MINTED = 'pypi-api\\"token'  # curl config escapes both
+# Its escape-free part also catches an escaped leak (JSON, repr).
+SECRETS = (BEARER, IDENTITY, MINTED, MINTED.partition("\\")[0])
 MINT = "https://pypi.org/_/oidc/mint-token"
 UPLOAD = "https://upload.pypi.org/legacy/"
 PLATFORMS = ("manylinux_2_28_x86_64", "macosx_11_0_arm64", "win_amd64")
 MUSL = "musllinux_1_2_x86_64"
 # Answers by URL from `<answer>.code` and `<answer>.body`; each call's
-# arguments, NUL-terminated, go to `calls/<n>`.
+# arguments, NUL-terminated, go to `calls/<n>`, its stdin to `stdin/<n>`.
 STUB = """#!/bin/sh
 set -eu
 dir=$(dirname "$0")
 n=$(ls "${dir}/calls" | wc -l)
 printf '%s\\0' "$@" >"${dir}/calls/$((n + 1))"
+cat >"${dir}/stdin/$((n + 1))"
 out= prev= url=
 for arg; do
   case ${prev} in --output | -o) out=${arg} ;; esac
@@ -50,8 +53,47 @@ cat "${dir}/${answer}.body" >"${out}"
 cat "${dir}/${answer}.code"
 """
 VALUED = {"--output", "-o", "--write-out", "--header", "--data", "--user"}
-VALUED |= {"--form-string", "--form"}
+VALUED |= {"--form-string", "--form", "--config", "-K"}
+# curl(1), `-K, --config`: escapes inside double quotes; short names it takes.
+ESCAPES = {"\\": "\\", '"': '"', "t": "\t", "n": "\n", "r": "\r", "v": "\v"}
+SHORT = {"-H": "header", "-d": "data", "-u": "user"}
 Wheel = tuple[str, bytes]
+
+
+def unquote(text: str) -> str:
+    """Return the config value `text` starts with, unquoted and unescaped."""
+    if not text.startswith('"'):
+        return next(iter(text.split()), "")
+    out: list[str] = []
+    rest = iter(text[1:])
+    for char in rest:
+        if char == '"':
+            break
+        if char == "\\":
+            escaped = next(rest, "")
+            out.append(ESCAPES.get(escaped, escaped))
+        else:
+            out.append(char)
+    return "".join(out)
+
+
+def config(text: str) -> list[tuple[str, str]]:
+    """Return the long names and values of curl config `text`, in order.
+
+    curl(1), `-K, --config`: one option per line, `#` starts a comment; a name
+    without dashes may be separated from its value by `=` or `:`, else whitespace.
+    """
+    options: list[tuple[str, str]] = []
+    for line in text.split("\n"):
+        stripped = line.strip(" \t\r")
+        if not stripped or stripped.startswith("#"):
+            continue
+        stops = " \t" if stripped.startswith("-") else " \t=:"
+        end = next((i for i, c in enumerate(stripped) if c in stops), len(stripped))
+        name = stripped[:end]
+        value = unquote(stripped[end:].lstrip(stops))
+        options.append((SHORT.get(name, name.lstrip("-")), value))
+    return options
 
 
 def wheel(
@@ -82,19 +124,25 @@ GOOD = [wheel(platform) for platform in PLATFORMS]
 
 @dataclasses.dataclass
 class Call:
-    """One `curl` call: its URL, options and the files it sends as form fields."""
+    """One `curl` call: its arguments, URL, options, form files and stdin config."""
 
+    args: list[str]
     url: str
     options: list[tuple[str, str]]
     files: dict[str, Wheel]
+    config: list[tuple[str, str]]
 
     def values(self, option: str) -> list[str]:
         """Return the values given to `option`, in order."""
         return [value for name, value in self.options if name == option]
 
+    def settings(self, option: str) -> list[str]:
+        """Return the values the stdin config gives long option `option`, in order."""
+        return [value for name, value in self.config if name == option]
 
-def parse(args: list[str], cwd: pathlib.Path) -> Call:
-    """Return the call `curl` got with `args`, reading the files it sends."""
+
+def parse(args: list[str], stdin: str, cwd: pathlib.Path) -> Call:
+    """Return the call `curl` got with `args` and `stdin`, reading files it sends."""
     rest = iter(args[:-1])
     options = [(arg, next(rest, "") if arg in VALUED else "") for arg in rest]
     files: dict[str, Wheel] = {}
@@ -102,7 +150,8 @@ def parse(args: list[str], cwd: pathlib.Path) -> Call:
         field, _, value = form.partition("=@")
         path = cwd / value.split(";")[0]
         files[field] = (path.name, path.read_bytes())
-    return Call(args[-1], options, files)
+    read = ("--config", "-") in options or ("-K", "-") in options
+    return Call(args, args[-1], options, files, config(stdin) if read else [])
 
 
 @dataclasses.dataclass
@@ -136,6 +185,7 @@ def run(
         base = pathlib.Path(tmp)
         stub = base / "bin"
         (stub / "calls").mkdir(parents=True)
+        (stub / "stdin").mkdir()
         (stub / "curl").write_text(STUB)
         (stub / "curl").chmod(0o755)
         answer(stub, "token", 200, {"count": 1, "value": IDENTITY})
@@ -175,15 +225,19 @@ def run(
                 "ACTIONS_ID_TOKEN_REQUEST_TOKEN": BEARER,
                 "PATH": f"{stub}{os.pathsep}{os.environ['PATH']}",
             },
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             check=False,
         )
         count = len(list((stub / "calls").iterdir()))
-        records = [stub / "calls" / str(n) for n in range(1, count + 1)]
         calls = [
-            parse(record.read_bytes().decode().split("\0")[:-1], base)
-            for record in records
+            parse(
+                (stub / "calls" / str(n)).read_bytes().decode().split("\0")[:-1],
+                (stub / "stdin" / str(n)).read_bytes().decode(),
+                base,
+            )
+            for n in range(1, count + 1)
         ]
         return Result(done.returncode, done.stdout + done.stderr, calls)
 
@@ -194,7 +248,7 @@ class PyPI(unittest.TestCase):
     def assert_uploaded(self, result: Result, wheels: list[Wheel]) -> None:
         """Assert the run passed and uploaded each of `wheels` once, and no other.
 
-        Upload API: one file per request, basic auth `__token__`, these fields.
+        Upload API: one file per request, these fields.
         """
         self.assertEqual(result.status, 0, result.output)
         uploads = result.uploads()
@@ -218,29 +272,52 @@ class PyPI(unittest.TestCase):
                     "version": VERSION,
                 }
                 self.assertLessEqual(want.items(), fields.items())
-                user: list[str] = [f"__token__:{MINTED}"]
-                self.assertEqual(call.values("--user"), user)
 
     def test_uploads(self) -> None:
-        """Trusted publishing, token exchange: each wheel uploads with a minted token.
+        """Trusted publishing, token exchange: one identity token, one mint, uploads.
 
-        The identity token for audience `pypi` is minted into an API token;
-        no token is printed.
+        Audience `pypi`; no token is printed.
         """
         result = run(GOOD)
         self.assert_uploaded(result, GOOD)
         tokens = [c for c in result.calls if c.url == f"{REQUEST_URL}&audience=pypi"]
         self.assertEqual(len(tokens), 1)
-        headers = [h.lower() for h in tokens[0].values("--header")]
-        self.assertIn(f"authorization: bearer {BEARER}", headers)
         mints = [call for call in result.calls if call.url == MINT]
         self.assertEqual(len(mints), 1)
-        (sent,) = mints[0].values("--data")
-        body: object = json.loads(sent)
+        for token in SECRETS:
+            self.assertNotIn(token, result.output)
+
+    def test_no_credential_in_arguments(self) -> None:
+        """No token is in a `curl` argument, which other processes can read."""
+        result = run(GOOD)
+        self.assertEqual(result.status, 0, result.output)
+        for call in result.calls:
+            for arg in call.args:
+                for token in SECRETS:
+                    self.assertNotIn(token, arg, call.url)
+
+    def test_credentials_reach_their_urls(self) -> None:
+        """Trusted publishing, token exchange: each token reaches its URL.
+
+        Read from the config `curl` takes on stdin (curl(1), `-K, --config`):
+        the request token as bearer header, the identity token in the mint's JSON
+        body, the minted token as each upload's basic auth `__token__`.
+        """
+        result = run(GOOD)
+        self.assertEqual(result.status, 0, result.output)
+        tokens = [c for c in result.calls if c.url == f"{REQUEST_URL}&audience=pypi"]
+        headers = [h.lower() for call in tokens for h in call.settings("header")]
+        self.assertIn(f"authorization: bearer {BEARER}", headers)
+        mints = [call for call in result.calls if call.url == MINT]
+        sent = [data for call in mints for data in call.settings("data")]
+        self.assertEqual(len(sent), 1, "one mint body")
+        body: object = json.loads(sent[0])
         expected: dict[str, str] = {"token": IDENTITY}
         self.assertEqual(body, expected)
-        for token in (BEARER, IDENTITY, MINTED):
-            self.assertNotIn(token, result.output)
+        self.assertTrue(result.uploads())
+        for call in result.uploads():
+            user: list[str] = [f"__token__:{MINTED}"]
+            self.assertEqual(call.settings("user"), user)
 
     def test_rejects(self) -> None:
         """A wheel PyPI or pip would refuse fails the run, naming it, before upload.
