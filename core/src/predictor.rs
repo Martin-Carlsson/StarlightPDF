@@ -3,6 +3,7 @@
 use core::mem::swap;
 
 use crate::pull::Pull;
+use crate::store::Objects;
 use crate::{ErrorCode, PdfError};
 
 /// Bytes a row grows by as its data arrives.
@@ -18,8 +19,7 @@ pub(crate) const MAX_COLUMNS: u64 = 0x1_0000;
 const OPERATION: &str = "predictor";
 
 /// Undoes a predictor.
-#[derive(Debug)]
-pub(crate) struct Predictor<P> {
+pub(crate) struct Predictor<'work, P> {
     /// Bits per component.
     bits: u32,
     /// Components per pixel.
@@ -30,6 +30,8 @@ pub(crate) struct Predictor<P> {
     current: Vec<u8>,
     /// The input.
     inner: P,
+    /// What takes its warnings, where something does.
+    objects: Option<Objects<'work>>,
     /// Bytes per pixel, at least 1, for PNG.
     pixel: usize,
     /// PNG, else TIFF.
@@ -42,16 +44,18 @@ pub(crate) struct Predictor<P> {
     width: usize,
 }
 
-impl<P: Pull> Predictor<P> {
-    /// Reads the next row into `current`; `false` at the end of the data.
+impl<'work, P: Pull> Predictor<'work, P> {
+    /// Reads the next row into `current`, a short last row with a warning where `objects` takes
+    /// it (ISO 32000-2:2020, 7.4.4.4); `false` at the end of the data.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::Malformed`] for a short row, an unknown PNG filter type or damaged input, [`ErrorCode::BudgetExceeded`] when a row cannot grow; from the input, also [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
+    /// [`ErrorCode::Malformed`] for a short row without `objects` or when strict, an unknown PNG filter type or damaged input, [`ErrorCode::BudgetExceeded`] when a row cannot grow; from the input, also [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or the work, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
     fn fetch(&mut self) -> Result<bool, PdfError> {
         swap(&mut self.previous, &mut self.current);
         let mut kind = [0_u8; 1];
         if self.png && self.inner.pull(&mut kind)? == 0 {
+            self.current.clear();
             return Ok(false);
         }
         let mut filled = 0_usize;
@@ -73,12 +77,16 @@ impl<P: Pull> Predictor<P> {
             let rest = self.current.get_mut(filled..).ok_or_else(malformed)?;
             let read = self.inner.pull(rest)?;
             if read == 0 {
-                return if filled == 0 && !self.png {
+                if filled == 0 && !self.png {
                     self.current.clear();
-                    Ok(false)
-                } else {
-                    Err(malformed())
+                    return Ok(false);
+                }
+                let Some(objects) = self.objects else {
+                    return Err(malformed());
                 };
+                objects.deviation("7.4.4.4", "Predictor data ends inside a row", None, None)?;
+                self.current.truncate(filled);
+                break;
             }
             filled = filled.wrapping_add(read);
         }
@@ -136,7 +144,8 @@ impl<P: Pull> Predictor<P> {
         Ok(())
     }
 
-    /// Undoes TIFF predictor 2 on `current`: each component adds the one a pixel before it.
+    /// Undoes TIFF predictor 2 on the whole components of `current`: each adds the one a pixel
+    /// before it.
     ///
     /// # Errors
     ///
@@ -144,7 +153,13 @@ impl<P: Pull> Predictor<P> {
     fn tiff_row(&mut self) -> Result<(), PdfError> {
         let width = self.bits;
         let mask = u16::MAX.wrapping_shr(16_u32.wrapping_sub(width));
-        for index in self.colors..self.components {
+        let present = self
+            .current
+            .len()
+            .saturating_mul(8)
+            .checked_div(usize::try_from(width).ok().ok_or_else(malformed)?)
+            .ok_or_else(malformed)?;
+        for index in self.colors..self.components.min(present) {
             let left = component(&self.current, index.wrapping_sub(self.colors), width)?;
             let own = component(&self.current, index, width)?;
             set_component(
@@ -202,6 +217,7 @@ impl<P: Pull> Predictor<P> {
                 .ok_or_else(limit)?,
             current: Vec::new(),
             inner,
+            objects: None,
             pixel: usize::try_from(pixel_bits.wrapping_add(7) >> 3_u32)
                 .ok()
                 .ok_or_else(limit)?,
@@ -211,9 +227,15 @@ impl<P: Pull> Predictor<P> {
             width,
         })
     }
+
+    /// The predictor, its warnings taken by `objects`.
+    pub(crate) const fn within(mut self, objects: Objects<'work>) -> Self {
+        self.objects = Some(objects);
+        self
+    }
 }
 
-impl<P: Pull> Pull for Predictor<P> {
+impl<P: Pull> Pull for Predictor<'_, P> {
     fn pass(&mut self, _count: u64) -> Result<u64, PdfError> {
         Ok(0)
     }
