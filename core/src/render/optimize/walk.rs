@@ -33,7 +33,7 @@ use crate::render::text::font::Code;
 use crate::render::text::{self, Block, Font};
 use crate::render::{DEEP, tiling};
 use crate::rendering::RenderUsage;
-use crate::store::{Bounds, Objects, Store, allowed, work_limit};
+use crate::store::{Bounds, Held, Objects, Store, allowed, work_limit};
 use crate::syntax::Value;
 use crate::writer::OPERATION;
 use crate::{ErrorCode, PdfError};
@@ -156,6 +156,9 @@ pub(super) struct Keys {
     digests: BTreeMap<u128, u32>,
     /// The fonts.
     fonts: Vec<(Weak<Font>, Given)>,
+    /// What `digests` holds, at [`MEMO_ENTRY`] bytes each, taken from the memory budget, where
+    /// given.
+    held: Option<Held>,
     /// Of the fonts content set by a name, the resources and a digest of the name, which stand for
     /// one font (7.8.3).
     names: Vec<(Weak<Scope>, u128, Given)>,
@@ -169,7 +172,7 @@ impl Keys {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::LimitExceeded`] past the policy's objects or once the work runs out, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
+    /// [`ErrorCode::LimitExceeded`] past the policy's objects or once the work runs out, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed, [`ErrorCode::BudgetExceeded`] past the memory budget.
     fn direct(&mut self, job: &Job<'_>, value: &Object) -> Result<Given, PdfError> {
         let mut text = String::new();
         value.syntax(&mut text);
@@ -178,6 +181,9 @@ impl Keys {
         let next = u32::try_from(self.digests.len()).unwrap_or(u32::MAX);
         if !self.digests.contains_key(&found) {
             counted(job.objects, self.digests.len())?;
+            if let Some(held) = self.held.as_mut() {
+                held.take(MEMO_ENTRY, OPERATION)?;
+            }
         }
         let place = *self.digests.entry(found).or_insert(next);
         Ok(Given(u64::from(place) | 1_u64.wrapping_shl(32)))
@@ -202,7 +208,7 @@ impl Keys {
     ///
     /// # Errors
     ///
-    /// As [`Keys::direct`]: [`ErrorCode::LimitExceeded`] past the policy's objects or once the work runs out, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
+    /// As [`Keys::direct`]: [`ErrorCode::LimitExceeded`] past the policy's objects or once the work runs out, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed, [`ErrorCode::BudgetExceeded`] past the memory budget.
     fn inherited(&mut self, job: &Job<'_>, state: &State) -> Result<Option<Inherited>, PdfError> {
         let Some(font) = self.font(state.text.font.as_ref()) else {
             return Ok(None);
@@ -237,7 +243,7 @@ impl Keys {
     ///
     /// # Errors
     ///
-    /// Those of `read`, and as [`Keys::direct`]: [`ErrorCode::LimitExceeded`] past the policy's objects or once the work runs out, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
+    /// Those of `read`, and as [`Keys::direct`]: [`ErrorCode::LimitExceeded`] past the policy's objects or once the work runs out, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed, [`ErrorCode::BudgetExceeded`] past the memory budget.
     fn named<F>(
         &mut self,
         job: &Job<'_>,
@@ -272,11 +278,19 @@ impl Keys {
         keep(job, &mut self.fonts, font, made)
     }
 
+    /// None, their digests charged to `held`.
+    pub(super) fn new(held: Held) -> Self {
+        Self {
+            held: Some(held),
+            ..Self::default()
+        }
+    }
+
     /// Notes `font`, which content set, given directly as `dictionary`.
     ///
     /// # Errors
     ///
-    /// As [`Keys::direct`]: [`ErrorCode::LimitExceeded`] past the policy's objects or once the work runs out, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
+    /// As [`Keys::direct`]: [`ErrorCode::LimitExceeded`] past the policy's objects or once the work runs out, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed, [`ErrorCode::BudgetExceeded`] past the memory budget.
     fn note(
         &mut self,
         job: &Job<'_>,
@@ -294,7 +308,7 @@ impl Keys {
     ///
     /// # Errors
     ///
-    /// As [`Keys::direct`]: [`ErrorCode::LimitExceeded`] past the policy's objects or once the work runs out, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed.
+    /// As [`Keys::direct`]: [`ErrorCode::LimitExceeded`] past the policy's objects or once the work runs out, [`ErrorCode::Cancelled`] if progress cancels, [`ErrorCode::StaleHandle`] if the document changed, [`ErrorCode::BudgetExceeded`] past the memory budget.
     fn pattern(&mut self, job: &Job<'_>, chosen: &Rc<Patterned>) -> Result<Given, PdfError> {
         if let Some(entry) = self
             .patterns
@@ -421,9 +435,9 @@ impl Listed<'_> {
 }
 
 /// The ways content was drawn that a walk took, each by a digest of what alone what it draws
-/// depends on, charged against the decoded limit.
+/// depends on, charged against the decoded limit and, where given a hold, to the memory budget.
 #[derive(Default)]
-pub(super) struct Memo(BTreeSet<u128>);
+pub(super) struct Memo(BTreeSet<u128>, Option<Held>);
 
 impl Memo {
     /// Whether content stream `stream` beginning in `inherited`, as `rest` further tells it, is
@@ -431,7 +445,7 @@ impl Memo {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::LimitExceeded`] past the policy's objects or, at [`MEMO_ENTRY`] bytes each, the decoded limit.
+    /// [`ErrorCode::LimitExceeded`] past the policy's objects or, at [`MEMO_ENTRY`] bytes each, the decoded limit, then [`ErrorCode::BudgetExceeded`] past the memory budget.
     pub(super) fn insert<I>(
         &mut self,
         objects: Objects<'_>,
@@ -465,7 +479,15 @@ impl Memo {
         if held > objects.decoded_limit() {
             return Err(PdfError::new(ErrorCode::LimitExceeded, OPERATION));
         }
+        if let Some(charged) = self.1.as_mut() {
+            charged.take(MEMO_ENTRY, OPERATION)?;
+        }
         Ok(self.0.insert(found))
+    }
+
+    /// None, its entries charged to `held`.
+    pub(super) const fn new(held: Held) -> Self {
+        Self(BTreeSet::new(), Some(held))
     }
 }
 
@@ -584,7 +606,7 @@ impl Scopes {
     ///
     /// # Errors
     ///
-    /// As [`Memo::insert`]: [`ErrorCode::LimitExceeded`] past the policy's objects or, at [`MEMO_ENTRY`] bytes each, the decoded limit.
+    /// As [`Memo::insert`]: [`ErrorCode::LimitExceeded`] past the policy's objects or, at [`MEMO_ENTRY`] bytes each, the decoded limit, then [`ErrorCode::BudgetExceeded`] past the memory budget.
     pub(super) fn enter<I>(
         &mut self,
         objects: Objects<'_>,

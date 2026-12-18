@@ -199,6 +199,9 @@ pub(super) fn draw(
     operators.extend_from_slice(b" cm /");
     operators.extend_from_slice(&label);
     operators.extend_from_slice(PAINT);
+    // Two content streams, the image's three and the page at most, paid first, so that a failure
+    // changes nothing.
+    overlay.room(6)?;
     let content =
         |bytes: Vec<u8>| overlay.add(Object::Stream(Vec::new(), Data::Bytes(bytes.into())));
     let contents = if existing.is_empty() {
@@ -217,8 +220,7 @@ pub(super) fn draw(
     resources.push((b"XObject".to_vec(), Object::Dictionary(xobjects)));
     dictionary.set(b"Resources", Some(Object::Dictionary(resources)));
     dictionary.set(b"Contents", Some(contents));
-    overlay.set(page.id, dictionary);
-    Ok(())
+    overlay.set(page.id, dictionary)
 }
 
 /// The `cm` operands that paint the unit square as `image` shown in Exif `orientation`

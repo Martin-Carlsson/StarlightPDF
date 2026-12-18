@@ -178,8 +178,9 @@ pub(crate) fn add(
                 objects.operation(),
             ));
         }
-        // Both numbers checked first, so that a failure adds nothing.
+        // Both numbers checked and the entries paid first, so that a failure adds nothing.
         let _: u32 = overlay.next().checked_add(2).ok_or_else(limit)?;
+        overlay.room(4)?;
         let made = overlay.add(Object::Null)?;
         item.push((b"Parent".to_vec(), Object::Reference(made)));
         let added = overlay.add(Object::Dictionary(item))?;
@@ -190,9 +191,9 @@ pub(crate) fn add(
         if options.open {
             made_root.push((b"Count".to_vec(), Object::Integer(1)));
         }
-        overlay.set(made, Object::Dictionary(made_root));
+        overlay.set(made, Object::Dictionary(made_root))?;
         catalog.set(b"Outlines", Some(Object::Reference(made)));
-        overlay.set(catalog_id, catalog);
+        overlay.set(catalog_id, catalog)?;
         return Ok(added);
     };
     let holder = parent.unwrap_or(root_id);
@@ -218,6 +219,7 @@ pub(crate) fn add(
     item.push((b"Parent".to_vec(), Object::Reference(holder)));
     item.extend(before.map(|id| (b"Prev".to_vec(), Object::Reference(id))));
     item.extend(after.map(|id| (b"Next".to_vec(), Object::Reference(id))));
+    overlay.room(edits.0.len().saturating_add(1))?;
     let added = overlay.add(Object::Dictionary(item))?;
     let sides: [(_, &[u8], &[u8]); 2] = [(before, b"Next", b"First"), (after, b"Prev", b"Last")];
     for (sibling, link, end) in sides {
@@ -227,7 +229,7 @@ pub(crate) fn add(
         }
     }
     for (id, object) in edits.0 {
-        overlay.set(id, object);
+        overlay.set(id, object)?;
     }
     Ok(added)
 }

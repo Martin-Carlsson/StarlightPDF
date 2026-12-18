@@ -457,6 +457,34 @@ pub(crate) struct Held {
     store: Arc<Store>,
 }
 
+impl Held {
+    /// `bytes` held of the same document while the result lives.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`] where they do not fit.
+    pub(crate) fn hold(&self, bytes: u64, operation: &'static str) -> Result<Self, PdfError> {
+        self.store.hold(bytes, operation)
+    }
+
+    /// Holds `bytes` of `charge`, taken from this document's memory budget, while this lives.
+    #[cfg(feature = "rendering")]
+    pub(crate) const fn keep(&mut self, charge: &mut Charge<'_>, bytes: u64) {
+        self.bytes = self.bytes.saturating_add(charge.keep(bytes));
+    }
+
+    /// Holds `bytes` more.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`] where they do not fit.
+    pub(crate) fn take(&mut self, bytes: u64, operation: &'static str) -> Result<(), PdfError> {
+        self.store.policy.take(bytes, operation)?;
+        self.bytes = self.bytes.saturating_add(bytes);
+        Ok(())
+    }
+}
+
 impl Drop for Held {
     fn drop(&mut self) {
         self.store.policy.give(self.bytes);

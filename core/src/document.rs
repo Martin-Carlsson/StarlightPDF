@@ -463,7 +463,7 @@ impl Document {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::InvalidArgument`].
+    /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::InvalidArgument`].
     pub fn create(
         policy: Option<&ResourcePolicy>,
         options: &CreateOptions,
@@ -474,7 +474,8 @@ impl Document {
         if !matches!((version.major, version.minor), (1, 0..=7) | (2, 0)) {
             return Err(PdfError::new(ErrorCode::InvalidArgument, CREATE));
         }
-        let overlay = Overlay::new(1);
+        let store = Arc::new(Store::create(policy, version)?);
+        let overlay = Overlay::new(1, store.hold(0, CREATE)?);
         let pages = overlay.add(Object::Dictionary(vec![
             (b"Type".to_vec(), Object::Name(b"Pages".to_vec())),
             (b"Kids".to_vec(), Object::Array(Vec::new())),
@@ -489,7 +490,7 @@ impl Document {
             overlay: Arc::new(overlay),
             part: false,
             sparse: false,
-            store: Arc::new(Store::create(policy, version)?),
+            store,
         })
     }
 
@@ -851,6 +852,8 @@ impl Document {
                 entries.push((key.to_vec(), own));
             }
         }
+        // Paid first, so that a failure changes nothing.
+        overlay.room(path.len().saturating_add(1))?;
         let page = overlay.add(Object::Dictionary(entries))?;
         if let Some(last) = path.last_mut() {
             let Object::Array(mut kids) = overlay.entry(objects, &last.1, b"Kids")? else {
@@ -865,7 +868,7 @@ impl Document {
                 .and_then(|total| i64::try_from(total).ok())
                 .ok_or_else(|| objects.malformed())?;
             changed.set(b"Count", Some(Object::Integer(total)));
-            overlay.set(id, changed);
+            overlay.set(id, changed)?;
         }
         if let Some(found) = pages {
             overlay.keep_count((overlay.changes(), rebuilt), found.saturating_add(1));
@@ -1011,13 +1014,18 @@ impl Document {
         if source.forward_only() {
             return Err(PdfError::new(ErrorCode::NotSeekable, "Document::open"));
         }
-        let store = Store::open(source, policy, options.strict, &options.password)?;
+        let store = Arc::new(Store::open(
+            source,
+            policy,
+            options.strict,
+            &options.password,
+        )?);
         let next = store.objects("Document::open").size();
         Ok(Self {
-            overlay: Arc::new(Overlay::new(next)),
+            overlay: Arc::new(Overlay::new(next, store.hold(0, "Document::open")?)),
             part: false,
             sparse: false,
-            store: Arc::new(store),
+            store,
         })
     }
 
@@ -1398,7 +1406,7 @@ impl Document {
         }
         let empty = matches!(&info, Object::Dictionary(entries) if entries.is_empty());
         match id {
-            Some(found) if !empty => self.overlay.set(found, info),
+            Some(found) if !empty => self.overlay.set(found, info)?,
             _ if empty && trailer.iter().all(|entry| entry.0 != b"Info") => {}
             _ => {
                 trailer.retain(|entry| entry.0 != b"Info");
@@ -1882,7 +1890,8 @@ impl Documents {
         drop(parts);
         let objects = source.store.objects("Documents::next");
         let info = Object::Dictionary(source.overlay.trailer(objects)?).take(b"Info");
-        let overlay = Overlay::with_view(Box::new(part), next);
+        let held = source.store.hold(0, "Documents::next")?;
+        let overlay = Overlay::with_view(Box::new(part), next, held);
         let root = overlay.add(Object::Dictionary(catalog))?;
         let mut trailer = vec![(b"Root".to_vec(), Object::Reference(root))];
         trailer.extend(info.map(|found| (b"Info".to_vec(), found)));

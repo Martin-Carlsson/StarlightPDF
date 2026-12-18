@@ -9,12 +9,13 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::insert::Import;
+use crate::limits::reserved;
 use crate::object_stream::Sequences;
 use crate::objects::{ObjectId, XrefKind};
 use crate::page::Stop;
 use crate::page::tree::Cursor;
 use crate::pull::Pull;
-use crate::store::Objects;
+use crate::store::{Held, Objects};
 #[cfg(feature = "rendering")]
 use crate::syntax::Value;
 use crate::syntax::{write_name, write_real, write_string};
@@ -38,10 +39,12 @@ pub(crate) enum Data {
 pub(crate) type Dictionary = Vec<(Vec<u8>, Object)>;
 
 /// The overlay's state.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Edits {
     /// Changes made, which make [`Reading`]s from before them stale.
     changes: u64,
+    /// The bytes of its entries and imports, taken from the memory budget.
+    held: Held,
     /// Other documents' objects numbered here, by their first number; boxed, as most documents
     /// have none and each holds its overlay.
     imports: Option<Box<Imports>>,
@@ -49,6 +52,8 @@ struct Edits {
     next: u32,
     /// Changed and added objects, by number.
     objects: BTreeMap<u32, (u16, Object)>,
+    /// The entries `held` pays for, those of `objects` and more to come.
+    paid: usize,
     /// Content was redacted, which the source's bytes still hold.
     redacted: bool,
     /// The trailer's `Root` and `Info` entries, when changed.
@@ -72,7 +77,42 @@ impl Edits {
             .get(after.checked_sub(1)?)
             .filter(|import| import.holds(number))
     }
+
+    /// Sets object `number` to `value`, its entry charged first where new.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`] where it does not fit.
+    fn put(
+        &mut self,
+        number: u32,
+        value: (u16, Object),
+        operation: &'static str,
+    ) -> Result<(), PdfError> {
+        if !self.objects.contains_key(&number) {
+            self.room(1, operation)?;
+        }
+        let _old = self.objects.insert(number, value);
+        Ok(())
+    }
+
+    /// Pays for `more` entries beside those of `objects`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`] where they do not fit.
+    fn room(&mut self, more: usize, operation: &'static str) -> Result<(), PdfError> {
+        let wanted = self.objects.len().saturating_add(more);
+        if let Some(short) = wanted.checked_sub(self.paid).filter(|&short| short > 0) {
+            self.held.take(reserved::<Entry>(short), operation)?;
+            self.paid = wanted;
+        }
+        Ok(())
+    }
 }
+
+/// An entry of [`Edits::objects`], as charged to the memory budget.
+type Entry = (u32, (u16, Object));
 
 /// Other documents' objects numbered in a document, by their first number.
 #[derive(Clone, Debug, Default)]
@@ -204,8 +244,9 @@ impl Object {
     }
 }
 
-/// Changed and added objects over a source.
-#[derive(Debug, Default)]
+/// Changed and added objects over a source, their entries charged to a document's memory budget
+/// until it drops.
+#[derive(Debug)]
 pub(crate) struct Overlay {
     /// Whether the document was closed.
     closed: AtomicBool,
@@ -225,14 +266,18 @@ impl Overlay {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::LimitExceeded`] past the last object number.
+    /// [`ErrorCode::LimitExceeded`] past the last object number, [`ErrorCode::BudgetExceeded`]
+    /// where its entry does not fit.
     pub(crate) fn add(&self, object: Object) -> Result<ObjectId, PdfError> {
+        /// The operation.
+        const ADD: &str = "Overlay::add";
         let mut edits = self.writable();
         let number = edits.next;
-        edits.next = number
+        let next = number
             .checked_add(1)
-            .ok_or_else(|| PdfError::new(ErrorCode::LimitExceeded, "Overlay::add"))?;
-        let _old = edits.objects.insert(number, (0, object));
+            .ok_or_else(|| PdfError::new(ErrorCode::LimitExceeded, ADD))?;
+        edits.put(number, (0, object), ADD)?;
+        edits.next = next;
         drop(edits);
         Ok(ObjectId {
             generation: 0,
@@ -747,13 +792,19 @@ impl Overlay {
         }
     }
 
-    /// An overlay whose first added object gets `next`.
-    pub(crate) fn new(next: u32) -> Self {
+    /// An overlay whose first added object gets `next`, its entries charged to `held`.
+    pub(crate) fn new(next: u32, held: Held) -> Self {
         Self {
             closed: AtomicBool::new(false),
             edits: Mutex::new(Edits {
+                changes: 0,
+                held,
+                imports: None,
                 next: next.max(1),
-                ..Edits::default()
+                objects: BTreeMap::new(),
+                paid: 0,
+                redacted: false,
+                trailer: None,
             }),
             view: None,
             walked: Mutex::new(None),
@@ -854,11 +905,26 @@ impl Overlay {
         }
     }
 
+    /// Pays for `more` new entries, so that as many added or set objects fit.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`] where they do not fit.
+    pub(crate) fn room(&self, more: usize) -> Result<(), PdfError> {
+        self.edits().room(more, "Overlay::room")
+    }
+
     /// Replaces object `id`; a later added object takes a number after it.
-    pub(crate) fn set(&self, id: ObjectId, object: Object) {
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`] where its entry does not fit.
+    pub(crate) fn set(&self, id: ObjectId, object: Object) -> Result<(), PdfError> {
         let mut edits = self.writable();
+        edits.put(id.number, (id.generation, object), "Overlay::set")?;
         edits.next = edits.next.max(id.number.saturating_add(1));
-        let _old = edits.objects.insert(id.number, (id.generation, object));
+        drop(edits);
+        Ok(())
     }
 
     /// Replaces the trailer's `Root` and `Info` with those of `trailer`.
@@ -871,7 +937,9 @@ impl Overlay {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::StaleHandle`] for a view of a document since changed.
+    /// [`ErrorCode::StaleHandle`] for a view of a document since changed,
+    /// [`ErrorCode::BudgetExceeded`] where its entries do not fit the memory budget of this
+    /// overlay's document.
     pub(crate) fn snapshot(&self, operation: &'static str) -> Result<Self, PdfError> {
         let view = self
             .view
@@ -879,11 +947,16 @@ impl Overlay {
             .map(|found| found.snapshot(operation))
             .transpose()?;
         let edits = self.edits();
+        let imports = edits.imports.as_deref().map_or(0, |found| found.0.len());
+        let bytes =
+            reserved::<Entry>(edits.objects.len()).saturating_add(reserved::<Arc<Import>>(imports));
         let copied = Edits {
             changes: edits.changes,
+            held: edits.held.hold(bytes, operation)?,
             imports: edits.imports.clone(),
             next: edits.next,
             objects: edits.objects.clone(),
+            paid: edits.objects.len(),
             redacted: edits.redacted,
             trailer: edits.trailer.clone(),
         };
@@ -929,11 +1002,12 @@ impl Overlay {
         self.walking.store(true, Ordering::Release);
     }
 
-    /// An empty overlay seen through `view`, whose first added object gets `next`.
-    pub(crate) fn with_view(view: Box<dyn View>, next: u32) -> Self {
+    /// An empty overlay seen through `view`, whose first added object gets `next`, its entries
+    /// charged to `held`.
+    pub(crate) fn with_view(view: Box<dyn View>, next: u32, held: Held) -> Self {
         Self {
             view: Some(view),
-            ..Self::new(next)
+            ..Self::new(next, held)
         }
     }
 
@@ -1015,7 +1089,8 @@ impl Reading {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::StaleHandle`] once the overlay changed.
+    /// [`ErrorCode::StaleHandle`] once the overlay changed, [`ErrorCode::BudgetExceeded`] where
+    /// their entries do not fit.
     #[cfg(feature = "rendering")]
     pub(crate) fn commit(
         &self,
@@ -1026,6 +1101,11 @@ impl Reading {
         if edits.changes != self.changes {
             return Err(PdfError::new(ErrorCode::StaleHandle, operation));
         }
+        let new = objects
+            .keys()
+            .filter(|number| !edits.objects.contains_key(number))
+            .count();
+        edits.room(new, operation)?;
         edits.changes = edits.changes.wrapping_add(1);
         edits.objects.extend(objects);
         edits.redacted = true;
@@ -1051,7 +1131,8 @@ impl Reading {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::StaleHandle`] once the overlay changed.
+    /// [`ErrorCode::StaleHandle`] once the overlay changed, [`ErrorCode::BudgetExceeded`] where
+    /// their entries and the import do not fit.
     pub(crate) fn import(
         &self,
         import: Arc<Import>,
@@ -1062,11 +1143,20 @@ impl Reading {
         if edits.changes != self.changes {
             return Err(PdfError::new(ErrorCode::StaleHandle, operation));
         }
+        let new = objects
+            .iter()
+            .filter(|found| !edits.objects.contains_key(&found.0.number))
+            .count();
+        edits.room(new, operation)?;
+        edits.held.take(
+            reserved::<Arc<Import>>(1).saturating_add(reserved::<Import>(1)),
+            operation,
+        )?;
         edits.changes = edits.changes.wrapping_add(1);
         edits.next = edits.next.max(import.end());
         for (id, object) in objects {
             edits.next = edits.next.max(id.number.saturating_add(1));
-            let _old = edits.objects.insert(id.number, (id.generation, object));
+            edits.put(id.number, (id.generation, object), operation)?;
         }
         // After every number in use, so the imports stay in order.
         edits.imports.get_or_insert_default().0.push(import);
