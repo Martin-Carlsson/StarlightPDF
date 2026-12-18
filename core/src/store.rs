@@ -560,6 +560,19 @@ struct Key {
 #[cfg(feature = "rendering")]
 pub(crate) type Lead = (ObjectId, u32, bool);
 
+/// Gives back, dropped, what the save of its objects keeps in [`Bounds::ends`].
+#[cfg(feature = "rendering")]
+pub(crate) struct Leads<'store>(pub Objects<'store>);
+
+#[cfg(feature = "rendering")]
+impl Drop for Leads<'_> {
+    fn drop(&mut self) {
+        self.0
+            .policy
+            .give(self.0.bounds.map_or(0, Bounds::ends_bytes));
+    }
+}
+
 /// Where a stream's `Length` may be (ISO 32000-2:2020, 7.3.8.2, 7.5.7).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Lengths {
@@ -1062,6 +1075,7 @@ impl<'store> Objects<'store> {
             if let Ok(mut ends) = bounds.ends.try_borrow_mut() {
                 ends.clear();
                 drop(ends);
+                self.policy.give(freed);
                 bounds.set_holding(bounds.holding.get().saturating_sub(freed));
             }
         }
@@ -1637,7 +1651,7 @@ impl<'store> Objects<'store> {
     }
 
     /// Keeps `found`, where the references of `id` lead, in a save, as what its changes hold,
-    /// within the room and a quarter of the decoded limit (7.3.10).
+    /// within the room, a quarter of the decoded limit and the memory budget (7.3.10).
     #[cfg(feature = "rendering")]
     pub(crate) fn keep_end(self, id: ObjectId, found: Lead) {
         let Some(bounds) = self.bounds else {
@@ -1652,7 +1666,10 @@ impl<'store> Objects<'store> {
             return;
         };
         let key = (id.number, id.generation);
-        if !ends.contains_key(&key) && held.saturating_add(FOLLOWED) > most {
+        if !ends.contains_key(&key)
+            && (held.saturating_add(FOLLOWED) > most
+                || self.policy.take(FOLLOWED, self.operation).is_err())
+        {
             return;
         }
         if ends.insert(key, found).is_none() {

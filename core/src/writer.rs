@@ -19,6 +19,7 @@ use crate::crypto::md5::Md5;
 use crate::crypto::sha2::sha256;
 use crate::decryption::{Encryptor, Handler, typed};
 use crate::document::Optimization;
+use crate::limits::{Charge, reserved};
 use crate::metadata::text;
 use crate::object_stream::Sequences;
 use crate::objects::ObjectId;
@@ -48,6 +49,9 @@ pub(crate) const FLATE: u64 = 20;
 
 /// The mark in [`Numbers::new`] of an object whose generation is not 0.
 const LATER: u32 = 1 << 31;
+
+/// Bytes an entry of a tree map or set of `u32`s may take, with its share of the nodes.
+const MAPPED: u64 = 32;
 
 /// At most, beside its dictionary and data, what an object adds written: its reference, `obj`,
 /// `stream`, `endstream`, `endobj` and its cross-reference entry (7.3.8, 7.3.10, 7.5.4).
@@ -130,6 +134,8 @@ pub(crate) trait Make {
 struct Numbers<'run> {
     /// Streams a change adds, by new number, until written after the object that holds them.
     added: Vec<(u32, Object)>,
+    /// What the tables are charged.
+    charge: Charge<'run>,
     /// Of those in [`Self::added`], the place by the digest of their dictionary and data.
     digests: BTreeMap<[u8; 32], usize>,
     /// New numbers of the objects changes make, by old number.
@@ -169,6 +175,7 @@ impl Numbers<'_> {
                     .is_some()
             {
                 let number = self.reserve(u64::from(id.number))?;
+                self.charge.take(MAPPED, OPERATION)?;
                 let _new: Option<u32> = self.made.insert(id.number, number);
                 return Ok(Some(number));
             }
@@ -206,6 +213,9 @@ impl Numbers<'_> {
             Some(found) => found,
             None => self.reserve(u64::from(id.number))?,
         };
+        if self.new.sparse.is_some() {
+            self.charge.take(MAPPED, OPERATION)?;
+        }
         self.new.set(
             id.number,
             if id.generation == 0 {
@@ -221,16 +231,14 @@ impl Numbers<'_> {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::LimitExceeded`] past the object numbers or the policy's objects, or when the slots cannot grow.
+    /// [`ErrorCode::LimitExceeded`] past the object numbers or the policy's objects, [`ErrorCode::BudgetExceeded`] past the memory budget or when the slots cannot grow.
     fn reserve(&mut self, slot: u64) -> Result<u32, PdfError> {
         let number = u32::try_from(self.slots.len().saturating_add(1))
             .ok()
             .filter(|number| number & LATER == 0)
             .ok_or_else(|| PdfError::new(ErrorCode::LimitExceeded, OPERATION))?;
         let _size: usize = self.run.objects.slots(number.saturating_add(1))?;
-        self.slots
-            .try_reserve(1)
-            .map_err(|_error| PdfError::new(ErrorCode::LimitExceeded, OPERATION))?;
+        self.charge.reserve(&mut self.slots, 1, OPERATION)?;
         self.slots.push(pack(slot));
         Ok(number)
     }
@@ -865,9 +873,10 @@ pub(crate) fn rewrite(run: &Rewrite<'_>, sink: &Sink) -> Result<u64, PdfError> {
     let total = u64::from(overlay.next().saturating_sub(1));
     report(run.progress, 0, total)?;
     let count = objects.slots(next)?;
+    let mut charge = objects.memory();
     // Before the tables, so its bookkeeping is gone when they are made.
     let merged = if run.optimizations.contains(&Optimization::Deduplicate) {
-        dedup::merged(run, &trailer, next)?
+        dedup::merged(run, &trailer, next, &mut charge)?
     } else {
         Merged::default()
     };
@@ -876,18 +885,10 @@ pub(crate) fn rewrite(run: &Rewrite<'_>, sink: &Sink) -> Result<u64, PdfError> {
     }
     // Object and cross-reference streams are PDF 1.5 (7.5.7, 7.5.8).
     let packing = run.optimizations.contains(&Optimization::ObjectStreams) && since(run.version, 5);
-    let limit = || PdfError::new(ErrorCode::LimitExceeded, OPERATION);
-    let (mut dense, mut slots) = (Vec::new(), Vec::new());
-    if !run.sparse {
-        // Reserved whole, so no growth holds two copies.
-        dense.try_reserve_exact(count).map_err(|_error| limit())?;
-        slots
-            .try_reserve_exact(if packing { objstm::slots(count) } else { count })
-            .map_err(|_error| limit())?;
-        dense.resize(count, 0);
-    }
+    let (dense, slots) = tables(run, (count, packing), &mut charge)?;
     let mut numbers = Numbers {
         added: Vec::new(),
+        charge,
         digests: BTreeMap::new(),
         made: BTreeMap::new(),
         merged,
@@ -1038,14 +1039,14 @@ fn signed(
     let form = overlay.entry(objects, catalog, b"AcroForm")?;
     let mut found = Vec::new();
     if let Object::Array(fields) = overlay.entry(objects, &form, b"Fields")? {
-        let mut seen = BTreeSet::new();
+        let (mut seen, mut charge) = (BTreeSet::new(), objects.memory());
         for field in fields {
             visit(
                 objects,
                 overlay,
                 (field, "", None),
                 objects.depth_limit(),
-                (&mut seen, &mut found),
+                (&mut seen, &mut charge, &mut found),
             )?;
         }
     }
@@ -1079,6 +1080,37 @@ fn source<'store>(
     };
     run.objects
         .owned_in(ObjectId { generation, number }, sequence, Some(run.bounds))
+}
+
+/// The table of new numbers and the slots of `count` objects, `packing` or not, charged to
+/// `charge`: none where `run` is sparse.
+///
+/// # Errors
+///
+/// [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::LimitExceeded`] when they
+/// cannot be held.
+fn tables(
+    run: &Rewrite<'_>,
+    (count, packing): (usize, bool),
+    charge: &mut Charge<'_>,
+) -> Result<(Vec<u32>, Vec<[u8; 5]>), PdfError> {
+    let (mut dense, mut slots) = (Vec::new(), Vec::new());
+    if run.sparse {
+        return Ok((dense, slots));
+    }
+    let reserving = if packing { objstm::slots(count) } else { count };
+    charge.take(
+        reserved::<u32>(count).saturating_add(reserved::<[u8; 5]>(reserving)),
+        OPERATION,
+    )?;
+    let limit = || PdfError::new(ErrorCode::LimitExceeded, OPERATION);
+    // Reserved whole, so no growth holds two copies.
+    dense.try_reserve_exact(count).map_err(|_error| limit())?;
+    slots
+        .try_reserve_exact(reserving)
+        .map_err(|_error| limit())?;
+    dense.resize(count, 0);
+    Ok((dense, slots))
 }
 
 /// The stream `entries` and `data` as `run` writes it; one a change adds, of no `olds`, made
@@ -1240,6 +1272,8 @@ fn value(text: &mut Vec<u8>, object: Object, numbers: &mut Numbers<'_>) -> Resul
 /// kids, nesting at most `depth` deep, adding the signed ones to `found`; an object in `seen` is
 /// not visited again.
 ///
+/// `seen` is charged to `charge`.
+///
 /// # Errors
 ///
 /// [`ErrorCode::LimitExceeded`] past `depth` or a limit, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once a part's source changed.
@@ -1248,16 +1282,18 @@ fn visit(
     overlay: &Overlay,
     node: (Object, &str, Option<Vec<u8>>),
     depth: u32,
-    (seen, found): (&mut BTreeSet<u32>, &mut Vec<String>),
+    (seen, charge, found): (&mut BTreeSet<u32>, &mut Charge<'_>, &mut Vec<String>),
 ) -> Result<(), PdfError> {
     let (item, parent, inherited) = node;
     let below = depth
         .checked_sub(1)
         .ok_or_else(|| PdfError::new(ErrorCode::LimitExceeded, OPERATION))?;
-    if let Object::Reference(id) = item
-        && !seen.insert(id.number)
-    {
-        return Ok(());
+    if let Object::Reference(id) = item {
+        if seen.contains(&id.number) {
+            return Ok(());
+        }
+        charge.take(MAPPED, OPERATION)?;
+        let _new = seen.insert(id.number);
     }
     let field = overlay.direct(objects, item)?;
     let partial = match overlay.entry(objects, &field, b"T")? {
@@ -1295,7 +1331,7 @@ fn visit(
                 overlay,
                 (kid, &full, kind.clone()),
                 below,
-                (&mut *seen, &mut *found),
+                (&mut *seen, &mut *charge, &mut *found),
             )?;
         }
     }

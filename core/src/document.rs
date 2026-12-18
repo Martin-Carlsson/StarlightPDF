@@ -52,6 +52,8 @@ use crate::signatures::{
     AddVerificationDataOptions, PendingSignature, PrepareSignatureOptions, Signatures,
     VerificationItems,
 };
+#[cfg(feature = "rendering")]
+use crate::store::Leads;
 use crate::store::{Objects, Store};
 use crate::stream;
 use crate::writer::{self, Rewrite};
@@ -1249,6 +1251,8 @@ impl Document {
                 let broken = writer::check(objects, &self.overlay, options.break_signatures)?;
                 // One for the walks, the changes and finding duplicates.
                 let bounds = writer::bounds(objects);
+                #[cfg(feature = "rendering")]
+                let _leads = Leads(objects.within(&bounds));
                 #[cfg(feature = "rendering")]
                 let made = render::optimize::changes::Changes::new(
                     &self.store,
