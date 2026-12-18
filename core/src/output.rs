@@ -3,6 +3,7 @@
 use alloc::sync::Arc;
 use core::fmt::{self, Debug, Formatter};
 use core::mem::take;
+use core::sync::atomic::{AtomicBool, Ordering};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Write as _};
 use std::path::{Path, PathBuf, absolute};
@@ -125,6 +126,15 @@ impl Append for FileTarget {
     }
 }
 
+/// A sink taken by one operation, released when dropped.
+pub(crate) struct InUse<'sink>(&'sink AtomicBool);
+
+impl Drop for InUse<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 /// Bytes held in memory.
 struct Memory(Mutex<Vec<u8>>);
 
@@ -149,6 +159,8 @@ pub struct MemorySinkOptions;
 pub struct Sink {
     /// The output.
     append: Arc<dyn Append>,
+    /// Whether an operation has it, shared by clones.
+    busy: Arc<AtomicBool>,
     /// The output, when it is a file.
     file: Option<Arc<FileTarget>>,
     /// The output, when it is in memory.
@@ -188,6 +200,7 @@ impl Sink {
         let _: &AppendSinkOptions = options;
         Ok(Self {
             append: Arc::clone(append),
+            busy: Arc::default(),
             file: None,
             memory: None,
         })
@@ -212,6 +225,7 @@ impl Sink {
         });
         Ok(Self {
             append: Arc::<FileTarget>::clone(&file),
+            busy: Arc::default(),
             file: Some(file),
             memory: None,
         })
@@ -227,9 +241,24 @@ impl Sink {
         let memory = Arc::new(Memory(Mutex::new(Vec::new())));
         Ok(Self {
             append: Arc::<Memory>::clone(&memory),
+            busy: Arc::default(),
             file: None,
             memory: Some(memory),
         })
+    }
+
+    /// Takes the sink for one operation, until the guard drops.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Busy`] while another operation has it.
+    pub(crate) fn take(&self, operation: &'static str) -> Result<InUse<'_>, PdfError> {
+        self.busy
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .map_or_else(
+                |_held| Err(PdfError::new(ErrorCode::Busy, operation)),
+                |_free| Ok(InUse(&self.busy)),
+            )
     }
 
     /// Takes the bytes appended so far, leaving the sink empty.
