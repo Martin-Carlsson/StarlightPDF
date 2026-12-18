@@ -338,7 +338,8 @@ pub(super) fn glyphs(
     Ok((!found.doubt).then_some((found.used, found.whole, found.held)))
 }
 
-/// The glyphs of program `number` in `used`, its entry charged to `held` first where new.
+/// The glyphs of program `number` in `used`, its entry and its set's first node charged to `held`
+/// first where new.
 ///
 /// # Errors
 ///
@@ -351,7 +352,10 @@ fn glyphs_of<'used>(
     Ok(match used.entry(number) {
         Entry::Occupied(found) => found.into_mut(),
         Entry::Vacant(slot) => {
-            held.take(mapped::<u32, BTreeSet<u32>>(1), OPERATION)?;
+            held.take(
+                mapped::<u32, BTreeSet<u32>>(1).saturating_add(mapped::<u32, ()>(5)),
+                OPERATION,
+            )?;
             slot.insert(BTreeSet::new())
         }
     })
