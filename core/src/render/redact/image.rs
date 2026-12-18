@@ -268,7 +268,7 @@ fn masked(
     soft: bool,
 ) -> Result<ObjectId, PdfError> {
     let job = run.job;
-    let mut found = images::unpacked(run, mask, soft)?;
+    let mut found = images::unpacked_by_rows(run, mask, soft)?;
     let spans = spanned(marks, matrix, size);
     let ([columns, rows], [wide, tall]) = (size, [found.columns, found.height]);
     // The places of `of` along a side whose areas meet place `at` of `from`; past the last excluded.
@@ -399,7 +399,11 @@ pub(super) fn painted(
     if !declared.contains(&0) && whole(job, (marks, &matrix), declared)? {
         return Ok(None);
     }
-    let Some(mut base) = job.tolerate(images::unpacked(run, found, false), "8.9.5", UNUSABLE)?
+    let Some(mut base) = job.tolerate(
+        images::unpacked_by_rows(run, found, false),
+        "8.9.5",
+        UNUSABLE,
+    )?
     else {
         return Ok(None);
     };
@@ -645,23 +649,28 @@ fn streamed(
     room: u64,
 ) -> Result<Streamed, PdfError> {
     let (bits, count, channel) = (base.bits, base.components, base.alpha);
+    let (columns, opacity, from) = (base.columns, base.opacity, base.stride);
     let colours = count.saturating_sub(usize::from(channel.is_some()));
-    let packing = (bits, colours, stride(base.columns, colours, bits));
-    let (mut main, mut beside) = (Coder::new(), plane.map(|_given| Coder::new()));
-    let (mut raw, mut kept, mut extra) = (Vec::new(), Vec::new(), Vec::new());
-    let (mut total, mut ended) = (0_u64, false);
-    for row in 0..base.height {
-        let present = base.rows.row(job, row, &mut raw)?;
+    let packing = (bits, colours, stride(columns, colours, bits));
+    let wide = stride(columns, 1, bits);
+    let fresh = || (Coder::new(), plane.map(|_given| Coder::new()), 0_u64, false);
+    let (mut copied, mut kept, mut extra) = (None, Vec::new(), Vec::new());
+    base.rows.each(job, base.height, &mut |row, raw, present| {
+        // Rows decoded again from the first are copied again.
+        let &mut (ref mut main, ref mut beside, ref mut total, ref mut ended) = if row == 0 {
+            copied.insert(fresh())
+        } else {
+            copied.get_or_insert_with(fresh)
+        };
         job.spend(u64::try_from(raw.len()).unwrap_or(u64::MAX))?;
         let samples = if let Some(skipped) = channel {
             kept.clear();
             kept.resize(packing.2, 0);
-            let wide = stride(base.columns, 1, bits);
             extra.clear();
             extra.resize(wide, 0);
-            for column in 0..base.columns {
+            for column in 0..columns {
                 for component in 0..count {
-                    let value = sample(&raw, (bits, count, base.stride), (column, 0, component));
+                    let value = sample(raw, (bits, count, from), (column, 0, component));
                     if component == skipped {
                         put(&mut extra, (bits, 1, wide), (column, 0, 0), value);
                     } else {
@@ -672,18 +681,14 @@ fn streamed(
             }
             &mut kept
         } else {
-            &mut raw
+            raw
         };
         let mut veil = plane.map(|(veiled, value)| {
-            let mut found = if base.opacity {
-                extra.clone()
-            } else {
-                Vec::new()
-            };
+            let mut found = if opacity { extra.clone() } else { Vec::new() };
             found.resize(veiled.2, 0);
             (found, veiled, value)
         });
-        total = total.saturating_add(cover(row, present, &mut |column| {
+        *total = total.saturating_add(cover(row, present, &mut |column| {
             for (component, value) in blank.iter().enumerate() {
                 put(samples, packing, (column, 0, component), *value);
             }
@@ -692,16 +697,16 @@ fn streamed(
             }
         })?);
         // What the data lacks stays unpainted: the copy's data lacks it too.
-        let lacking = base.columns.saturating_sub(present);
-        total = total.saturating_add(u64::from(lacking));
-        if !ended {
+        let lacking = columns.saturating_sub(present);
+        *total = total.saturating_add(u64::from(lacking));
+        if !*ended {
             let length = if lacking > 0 {
                 stride(present, colours, bits)
             } else {
                 packing.2
             };
             main.write(samples.get(..length).unwrap_or_default());
-            ended = lacking > 0;
+            *ended = lacking > 0;
         }
         let mut held = main.out.len();
         if let (Some(coder), Some(found)) = (beside.as_mut(), veil) {
@@ -711,7 +716,9 @@ fn streamed(
         if u64::try_from(held).unwrap_or(u64::MAX) > room {
             return Err(job.limit());
         }
-    }
+        Ok(())
+    })?;
+    let (main, beside, total, _ended) = copied.unwrap_or_else(fresh);
     Ok((main.finish(), beside.map(Coder::finish), total))
 }
 

@@ -9,8 +9,8 @@ pub(crate) use object::{
 };
 pub(crate) use resources::{Category, Scope, listed, named, space};
 pub(crate) use stream::{
-    Chunked, Chunks, Reopen, Streams, all, chunked, coded, content, kept, open, shared, start,
-    whole,
+    Bytes, Chunked, Chunks, Reopen, Streams, all, chunked, coded, content, kept, open, shared,
+    start, whole,
 };
 
 use alloc::rc::Rc;
