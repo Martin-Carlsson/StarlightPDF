@@ -6,7 +6,7 @@ use std::io::{self, Cursor, Write as _};
 use starlightpdf::input::ReadAt;
 
 /// Kids of a page tree node.
-const FANOUT: u64 = 64;
+pub const FANOUT: u64 = 64;
 
 /// Bytes a record renders into.
 const LINE: usize = 1_024;
