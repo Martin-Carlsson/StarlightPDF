@@ -1,7 +1,7 @@
 //! Streaming zlib decoder (RFC 1950, RFC 1951).
 
 use crate::pull::Pull;
-use crate::store::Meter;
+use crate::store::Objects;
 use crate::{ErrorCode, PdfError};
 
 /// The Adler-32 modulus (RFC 1950, 8.2).
@@ -99,6 +99,8 @@ struct Bits<P> {
     count: u32,
     /// The valid bytes in `buffer`.
     end: usize,
+    /// Whether the input ended.
+    ended: bool,
     /// The input.
     inner: P,
     /// The next unread byte in `buffer`.
@@ -185,14 +187,19 @@ impl<P: Pull> Bits<P> {
         let mut first = 0_u16;
         let mut index = 0_u16;
         for length in 1..16_u32 {
+            let longer = table
+                .counts
+                .get(usize::try_from(length).unwrap_or_default()..)
+                .unwrap_or_default();
             if self.count < length {
+                // Bits no code can begin are damage, not data cut short.
+                if longer.iter().all(|&count| count == 0) {
+                    return Err(malformed());
+                }
                 self.need(length)?;
             }
             code |= u16::from(self.value.wrapping_shr(length.wrapping_sub(1)) & 1 == 1);
-            let count = *table
-                .counts
-                .get(usize::try_from(length).unwrap_or_default())
-                .ok_or_else(malformed)?;
+            let count = *longer.first().ok_or_else(malformed)?;
             if code < first.wrapping_add(count) {
                 self.skip(length);
                 let symbol = usize::from(index.wrapping_add(code.wrapping_sub(first)));
@@ -214,6 +221,7 @@ impl<P: Pull> Bits<P> {
         self.end = self.inner.pull(&mut self.buffer)?.min(self.buffer.len());
         self.position = 0;
         if self.end == 0 {
+            self.ended = true;
             return Err(malformed());
         }
         Ok(())
@@ -374,7 +382,6 @@ impl Huffman {
 }
 
 /// A zlib stream decoded on demand (RFC 1950, RFC 1951).
-#[derive(Debug)]
 pub(crate) struct Inflate<'work, P> {
     /// The checksum of the output.
     adler: Adler32,
@@ -389,12 +396,12 @@ pub(crate) struct Inflate<'work, P> {
     last: bool,
     /// The literal/length code.
     literal: Huffman,
+    /// What takes the work and warnings, where something does.
+    objects: Option<Objects<'work>>,
     /// Where decoding is.
     state: State,
     /// The last 32 KiB of output.
     window: Vec<u8>,
-    /// The work left, where it is bounded.
-    work: Option<Meter<'work>>,
     /// The bytes output so far.
     written: u64,
 }
@@ -408,7 +415,7 @@ impl<'work, P: Pull> Inflate<'work, P> {
     fn block(&mut self) -> Result<(), PdfError> {
         self.last = self.bits.bits(1)? == 1;
         let kind = self.bits.bits(2)?;
-        if let Some(work) = self.work {
+        if let Some(work) = self.objects.and_then(Objects::work) {
             let units = if kind == 0 { STORED_WORK } else { BLOCK_WORK };
             work.take(units, OPERATION)?;
         }
@@ -661,6 +668,7 @@ impl<'work, P: Pull> Inflate<'work, P> {
                 buffer: vec![0; BUFFER],
                 count: 0,
                 end: 0,
+                ended: false,
                 inner,
                 position: 0,
                 value: 0,
@@ -669,9 +677,9 @@ impl<'work, P: Pull> Inflate<'work, P> {
             failed: None,
             last: false,
             literal: Huffman::EMPTY,
+            objects: None,
             state: State::Header,
             window: vec![0; WINDOW],
-            work: None,
             written: 0,
         }
     }
@@ -716,6 +724,26 @@ impl<'work, P: Pull> Inflate<'work, P> {
         Ok(())
     }
 
+    /// Ends at data cut short or a wrong Adler-32 with a warning, where `objects` takes them;
+    /// else fails with `error` (ISO 32000-2:2020, 7.4.4.1).
+    ///
+    /// # Errors
+    ///
+    /// `error` without `objects`; [`ErrorCode::Malformed`] when strict.
+    fn tolerate(&mut self, error: PdfError) -> Result<(), PdfError> {
+        let Some(objects) = self.objects else {
+            return Err(error);
+        };
+        objects.deviation(
+            "7.4.4.1",
+            "Flate data cut short or its checksum wrong",
+            None,
+            None,
+        )?;
+        self.state = State::Done;
+        Ok(())
+    }
+
     /// Checks the Adler-32 (RFC 1950, 2.2).
     ///
     /// # Errors
@@ -727,15 +755,15 @@ impl<'work, P: Pull> Inflate<'work, P> {
             expected = expected.wrapping_shl(8) | u32::from(self.bits.byte()?);
         }
         if expected != self.adler.value() {
-            return Err(malformed());
+            return self.tolerate(malformed());
         }
         self.state = State::Done;
         Ok(())
     }
 
-    /// The decoder, the blocks' codes taken from `work`.
-    pub(crate) const fn within(mut self, work: Option<Meter<'work>>) -> Self {
-        self.work = work;
+    /// The decoder, its blocks' work and its warnings taken by `objects`.
+    pub(crate) const fn within(mut self, objects: Objects<'work>) -> Self {
+        self.objects = Some(objects);
         self
     }
 }
@@ -752,7 +780,15 @@ impl<P: Pull> Pull for Inflate<'_, P> {
                 .unwrap_or_else(|| PdfError::new(code, OPERATION)));
         }
         let mut filled = 0_usize;
-        match self.fill(buf, &mut filled) {
+        // The end met past the zlib header is that of data cut short, never another defect.
+        let result = self.fill(buf, &mut filled).or_else(|error| {
+            if self.bits.ended && !matches!(self.state, State::Header) {
+                self.tolerate(error)
+            } else {
+                Err(error)
+            }
+        });
+        match result {
             Ok(()) => Ok(filled),
             // What came before the damage is given first.
             Err(error) if filled > 0 => {

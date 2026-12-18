@@ -507,7 +507,7 @@ render_bytes	tests/corpus/render/shading-5-wide-row.pdf	decoded_limit=4800000	fi
 # ISO 32000-2:2020, 8.7.4.5, 7.4.4: a type 4 mesh whose Flate data is damaged two thirds through draws its triangles before
 #   the damage, black on the left half, and warns.
 render_bytes	tests/corpus/render/shading-4-damaged-tail.pdf	100x100 10,50=000000 40,10=000000
-render_bytes	tests/corpus/render/shading-4-damaged-tail.pdf	read=warnings	ISO 32000-2:2020, 8.7.4.5
+render_bytes	tests/corpus/render/shading-4-damaged-tail.pdf	read=warnings	ISO 32000-2:2020, 7.4.4.1;ISO 32000-2:2020, 8.7.4.5
 # ITU-T T.81, G.1.2.3: a 1 x 65,535 grey progressive JPEG of 63 AC refinement scans walks blocks 8 samples wide in each;
 #   drawn 20 times under a decoded limit of 3,000,000, where its scans fit, it costs the blocks it walks: LimitExceeded.
 render_bytes	tests/corpus/render/image-dct-progressive-narrow-charged.pdf	decoded_limit=3000000	LimitExceeded
@@ -559,9 +559,9 @@ render_bytes	tests/corpus/render/render-retry-after-damage.pdf	decoded_limit=104
 # The same under a decoded limit of 16 MiB: a larger limit draws it too.
 render_bytes	tests/corpus/render/render-retry-after-damage.pdf	decoded_limit=16777216	100x100 5,95=000000
 # A form whose Flate checksum fails right after its content draws that content, with the damage warned
-#   (7.8.2; RFC 1950, 2.2).
+#   (7.4.4.1; RFC 1950, 2.2).
 render_bytes	tests/corpus/render/render-form-checksum-wrong.pdf	100x100 5,95=000000
-render_bytes	tests/corpus/render/render-form-checksum-wrong.pdf	read=warnings	ISO 32000-2:2020, 7.8.2
+render_bytes	tests/corpus/render/render-form-checksum-wrong.pdf	read=warnings	ISO 32000-2:2020, 7.4.4.1
 # 1,500 link annotations packed 100 an object stream in a document of 100,000 objects, then updated once by a small
 #   cross-reference stream, render within the work an honest page has, the long stream reached through Prev (7.5.6, 7.5.8).
 render_bytes	tests/corpus/render/render-links-updated-xref.pdf	100x100 15,85=000000 50,50=ffffff

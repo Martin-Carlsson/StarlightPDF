@@ -665,7 +665,7 @@ fn stage<'store>(
         b"ASCII85Decode" => return Ok(Box::new(Ascii85::new(data))),
         b"RunLengthDecode" => return Ok(Box::new(RunLength::new(data))),
         b"Crypt" => return Ok(data),
-        b"FlateDecode" => Box::new(Inflate::new(data).within(store.work())),
+        b"FlateDecode" => Box::new(Inflate::new(data).within(store)),
         b"LZWDecode" => {
             let early_change = match integer(b"EarlyChange", 1)? {
                 0 => false,
@@ -686,7 +686,8 @@ fn stage<'store>(
         integer(b"Colors", 1)?,
         integer(b"BitsPerComponent", 8)?,
         integer(b"Columns", 1)?,
-    )?;
+    )?
+    .within(store);
     // Its rows, held once it reads beside those of the stages before, must fit the room a render
     // leaves.
     let rows = predicted.held();

@@ -1322,7 +1322,7 @@ fn keys(family: &str) -> Option<(Vec<&'static str>, &'static [&'static str])> {
             &["index"],
         ),
         "boundary" => (&["index", "box", "closed", "counted"], &["index", "box"]),
-        "warnings" => (&["id", "closed", "details"], &[]),
+        "warnings" => (&["id", "closed", "decode", "details"], &[]),
         "dropped_warnings" => (&["id", "closed"], &[]),
         "info" => {
             return Some((
@@ -2836,8 +2836,8 @@ fn values_off_the_grammar_fail() -> Result<(), String> {
 
 /// The warnings, with `details` each one's known object, offset and page, or their dropped count.
 ///
-/// They are taken after counting the pages and, with `id=`, reading that object and any stored stream data; with
-/// `closed`, closing then.
+/// They are taken after counting the pages and, with `id=`, reading that object and any stream data, decoded with
+/// `decode`; with `closed`, closing then.
 ///
 /// # Errors
 ///
@@ -2846,7 +2846,7 @@ fn warnings(family: &str, case: &Case, document: &Document) -> Result<String, Fa
     let _: u32 = document.page_count()?;
     if has(case, "id") {
         drop(document.object(&object(case))?);
-        match stream_data(document, case, false) {
+        match stream_data(document, case, case.decode) {
             Err(error) if error.code() == ErrorCode::InvalidArgument => {}
             read => drop(read?),
         }

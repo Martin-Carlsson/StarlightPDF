@@ -14,6 +14,7 @@ import content
 import damaged
 import document
 import fallback
+import flate
 import fn
 import gray
 import images
@@ -44,6 +45,7 @@ def main() -> None:
         damaged.files(),
         document.files(),
         fallback.files(),
+        flate.files(),
         fn.files(),
         gray.files(),
         images.files(),

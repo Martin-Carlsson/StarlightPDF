@@ -437,13 +437,13 @@ export async function image(api, document, given) {
   return imageValue(api, document, id, read, undefined);
 }
 
-/** Counts the pages and, with `id=`, reads that object and any stored stream data. @type {(api: Api, document: Document, given: Map<string, string>) => Promise<void>} */
+/** Counts the pages and, with `id=`, reads that object and any stream data, decoded with `decode`. @type {(api: Api, document: Document, given: Map<string, string>) => Promise<void>} */
 async function touch(api, document, given) {
   await document.pageCount();
   if (given.has("id")) {
     await document.object({ id: objectId(given) });
     try {
-      await streamData(api, document, given, false);
+      await streamData(api, document, given, given.has("decode"));
     } catch (error) {
       if (!(error instanceof api.PdfError && error.code === "InvalidArgument")) {
         throw error;
@@ -609,7 +609,7 @@ export const FAMILIES = new Map(
           }
           return found.join(";") || "none";
         },
-        takes: ["closed", "details", "id"],
+        takes: ["closed", "decode", "details", "id"],
       },
     ],
     [
