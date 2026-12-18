@@ -2189,29 +2189,6 @@ for a in other-step base-tests same-text; do
   grep -Eq "^fail sh ci/check\\.sh ${a}(: |\$)" "${results}" || good=0
   ! grep -q "also fails on main: sh ci/check.sh ${a}" "${tmp}/out" "${results}" || good=0
 done
-# Temporary: evidence for the Linux-only failure of this test; remove with the fix.
-if [ "${good}" -eq 0 ]; then
-  {
-    echo 'DIAG 260'
-    readlink -f /bin/sh || true
-    dpkg-query -W dash 2>/dev/null || true
-    echo '== results'
-    cat "${results}" || true
-    echo '== out'
-    cat "${tmp}/out" || true
-    echo '== err'
-    cat "${tmp}/err" || true
-    diag_m=$(git -C "${proj}" merge-base HEAD origin/main 2>/dev/null) || diag_m=
-    for diag_a in same-tests same-step other-step base-tests same-text; do
-      for diag_s in build main; do
-        echo "== trace ${diag_a}, side.txt ${diag_s}"
-        (cd "${proj}" && echo "${diag_s}" >side.txt && env "BASE=${diag_m}" sh -c \
-          "exec 2>&1; PS4='+\$? \${LINENO}: ' sh -x 'ci/check/${diag_a}.sh'" "sh ci/check.sh ${diag_a}" </dev/null) 2>&1 || true
-      done
-    done
-    echo build >"${proj}/side.txt" || true
-  } >&2
-fi
 expect -n "check all: also fails on main only for the same tests or step, and names them" test "${good}" -eq 1
 
 # A test the branch fails and the merge base does not fails the area, named, though the base fails other tests.

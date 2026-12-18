@@ -633,7 +633,12 @@ if [ "$1" = check ]; then
   area() {
     a=${1#sh ci/check.sh }
     x=$1
-    if [ -f "ci/check/${a}.sh" ]; then x="PS4='+\$? \${LINENO}: ' sh -x 'ci/check/${a}.sh'"; fi
+    if [ -f "ci/check/${a}.sh" ]; then
+      tracer='sh'
+      # Debian's dash has no LINENO.
+      if sh -c "[ -z \"\${LINENO-}\" ]" && command -v bash >/dev/null; then tracer='bash --posix'; fi
+      x="PS4='+\$? \${LINENO-}: ' ${tracer} -x 'ci/check/${a}.sh'"
+    fi
     # $0 there, the last argument, names a run ended at the limit.
     limited /dev/null env "BASE=${against}" sh -c "exec 2>&1; ${x}" "$1" >"$2"
   }
