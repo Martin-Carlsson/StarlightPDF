@@ -1,8 +1,6 @@
 """Corpus files of a late header (7.5.2) or a lost trailer (7.5.5) under repair/."""
 
-from collections.abc import Sequence
-
-from pdf import BINARY, document, flate, objects
+from pdf import BINARY, document, flate, numbered, objects
 from security import encrypted
 from xref import TREE
 
@@ -42,12 +40,6 @@ CUT = [
     "<< /Type /Catalog /Pages 1 0 R >>",
 ]
 LEAD = 4000
-
-
-def numbered(out: bytearray, bodies: Sequence[tuple[int, str]]) -> None:
-    """Append each object, a number and its body, to `out` in order."""
-    for number, body in bodies:
-        out += f"{number} 0 obj\n{body}\nendobj\n".encode()
 
 
 def late() -> bytes:

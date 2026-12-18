@@ -19,13 +19,18 @@ import fn
 import gray
 import images
 import insert
+import jpeg
 import malformed
 import masks
 import mesh
 import parse
+import png
 import redact
+import repair
+import save
 import security
 import seeds
+import split
 import xref
 
 
@@ -50,13 +55,18 @@ def main() -> None:
         gray.files(),
         images.files(),
         insert.files(),
+        jpeg.files(),
         malformed.files(),
         masks.files(),
         mesh.files(),
         parse.files(),
+        png.files(),
         redact.files(),
+        repair.files(),
+        save.files(),
         security.files(),
         seeds.files(),
+        split.files(),
         xref.files(),
     ):
         for name, data in family.items():
