@@ -303,10 +303,10 @@ object_bytes	tests/corpus/optimize/objects-offsets.pdf	strict	saved	optimization
 object_file	tests/corpus/optimize/objects-offsets.pdf	strict	saved	optimizations=ObjectStreams	path=Pages/Kids/0/Contents	<< /Length 29 >>
 object_bytes	tests/corpus/optimize/objects-offsets.pdf	strict	saved	optimizations=ObjectStreams	path=Pages/Kids/0/Annots/39	<< /Type /Annot /Subtype /Link /Rect [0 0 1 1] /Border [0 0 0] /NM (W39) >>
 object_file	tests/corpus/optimize/objects-offsets.pdf	strict	saved	optimizations=ObjectStreams	path=Pages/Kids/0/Annots/39	<< /Type /Annot /Subtype /Link /Rect [0 0 1 1] /Border [0 0 0] /NM (W39) >>
-# 7.3.10: Deduplicate on a part of one of duplicates-sparse-parts.pdf's nine pages, each holding two identical images,
+# 7.3.10: Deduplicate on a part of one of duplicates-sparse-parts.pdf's nine pages, each drawing two identical images,
 #   stores them once, both names referring to it
-object_bytes	tests/corpus/optimize/duplicates-sparse-parts.pdf	by=Pages	count=1	part=0	optimizations=Deduplicate	path=Pages/Kids/0/Resources	<< /XObject << /Im1 5 0 R /Im2 5 0 R >> >>
-object_file	tests/corpus/optimize/duplicates-sparse-parts.pdf	by=Pages	count=1	part=0	optimizations=Deduplicate	path=Pages/Kids/0/Resources	<< /XObject << /Im1 5 0 R /Im2 5 0 R >> >>
+object_bytes	tests/corpus/optimize/duplicates-sparse-parts.pdf	by=Pages	count=1	part=0	optimizations=Deduplicate	path=Pages/Kids/0/Resources	<< /XObject << /Im1 6 0 R /Im2 6 0 R >> >>
+object_file	tests/corpus/optimize/duplicates-sparse-parts.pdf	by=Pages	count=1	part=0	optimizations=Deduplicate	path=Pages/Kids/0/Resources	<< /XObject << /Im1 6 0 R /Im2 6 0 R >> >>
 # 7.10.2, 8.7.4.5.3, 10.4.2.2: color_space=Gray gives gray-shared-function.pdf's four axial shadings, which share one
 #   sampled RGB function, object 9, one grey function between them, numbered 9 where the writer reaches it first
 object_bytes	tests/corpus/optimize/gray-shared-function.pdf	saved	color_space=Gray	path=Pages/Kids/0/Resources/Shading/S0	<< /ShadingType 2 /Coords [0 0 100 0] /ColorSpace /DeviceGray /Function 9 0 R >>

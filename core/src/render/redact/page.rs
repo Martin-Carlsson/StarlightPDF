@@ -20,7 +20,7 @@ use crate::render::interpret::annotations::{NO_ROTATE, upright};
 use crate::render::interpret::content::Joined;
 use crate::render::interpret::state::State;
 use crate::render::interpret::{Caches, Run};
-use crate::render::job::{Job, Pace, WORK_STEP, allowed, work_limit};
+use crate::render::job::{Job, Pace, WORK_STEP};
 use crate::render::plane::Planes;
 use crate::render::redact::marks::{self, Mark, Marks};
 use crate::render::redact::shared::{self, Ids, Released, held};
@@ -29,7 +29,7 @@ use crate::render::redact::structure;
 use crate::render::redact::walk::{self, Context, Found, Mode};
 use crate::render::surface::Surface;
 use crate::rendering::RenderUsage;
-use crate::store::{Bounds, Objects, Store};
+use crate::store::{Bounds, Objects, Store, allowed, work_limit};
 use crate::syntax::write_name;
 use crate::{ErrorCode, PdfError};
 

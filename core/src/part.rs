@@ -12,8 +12,9 @@ use crate::objects::ObjectId;
 use crate::overlay::{Dictionary, Object, Overlay, Reading, View, stored_generation};
 use crate::page::display::nearest;
 use crate::page::tree;
-use crate::store::{Objects, Store};
+use crate::store::{Objects, Store, work_limit};
 use crate::syntax::{At, Token, Value};
+use crate::used;
 use crate::{ErrorCode, PdfError};
 
 /// Kids read from the source at a time.
@@ -347,6 +348,9 @@ pub(crate) struct Pages {
     catalog: Object,
     /// The number of pages.
     count: u32,
+    /// The work of the page cut last and its `Annots`, `Contents` and `Resources`, in syntax, and
+    /// its resources as cut, none where kept.
+    cut: Mutex<Option<(String, Option<Object>)>>,
     /// The catalog's `Dests`, once read.
     dests: Mutex<Option<Arc<Named>>>,
     /// Per object number: a page's index plus 1, [`NODE`] with the index of the first page
@@ -370,6 +374,47 @@ impl Pages {
     /// The number of pages.
     pub(crate) const fn count(&self) -> u32 {
         self.count
+    }
+
+    /// As [`used::pruned`], sets on `page` of the document of `objects` and `overlay` its cut
+    /// `Resources`, within the work of a render shared by `pages` pages (ISO 32000-2:2020, 7.8.3).
+    ///
+    /// # Errors
+    ///
+    /// As [`used::pruned`]: [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
+    pub(crate) fn cut(
+        &self,
+        objects: Objects<'_>,
+        overlay: &Overlay,
+        page: &mut Object,
+        pages: usize,
+    ) -> Result<(), PdfError> {
+        let last = || self.cut.lock().unwrap_or_else(PoisonError::into_inner);
+        let work = work_limit(objects, 0)
+            .checked_div(u64::try_from(pages).unwrap_or(u64::MAX))
+            .unwrap_or(0);
+        // Pages that share these share what they use; no stream is direct (7.3.8.1).
+        let mut key = String::new();
+        let mut entries = vec![Object::Integer(i64::try_from(work).unwrap_or(i64::MAX))];
+        for name in [&b"Annots"[..], b"Contents", b"Resources"] {
+            entries.push(page.get(name).unwrap_or(Object::Null));
+        }
+        Object::Array(entries).syntax(&mut key);
+        let cached = last()
+            .as_ref()
+            .filter(|entry| entry.0 == key)
+            .map(|entry| entry.1.clone());
+        let found = if let Some(found) = cached {
+            found
+        } else {
+            let made = used::pruned(objects, overlay, page, work)?;
+            *last() = Some((key, made.clone()));
+            made
+        };
+        if let Some(resources) = found {
+            page.set(b"Resources", Some(resources));
+        }
+        Ok(())
     }
 
     /// The numbers of the pages at `indices`, by index.
@@ -476,6 +521,7 @@ impl Pages {
             annotated,
             catalog,
             count,
+            cut: Mutex::new(None),
             dests: Mutex::new(None),
             index,
             inherited: Mutex::new(None),
@@ -1097,11 +1143,15 @@ impl View for Part {
         objects: Objects<'view>,
         number: u32,
         edited: Option<(u16, Object)>,
+        keys: Option<&[&[u8]]>,
         sequence: &mut Sequences<'view>,
     ) -> Result<Option<(u16, Object)>, PdfError> {
         self.source.fresh(objects.operation())?;
         // Rebuilding its pages is not held to the per-object limit.
         let rebuilding = objects.unchecked();
+        // What a page edited here draws the source does not hold.
+        let cut =
+            edited.is_none() && keys.is_none_or(|wanted| wanted.contains(&b"Resources".as_slice()));
         let found = match edited {
             Some(own) => Some(own),
             None => match self.locate(number) {
@@ -1131,7 +1181,19 @@ impl View for Part {
             return Ok(None);
         };
         let object = match self.position(number) {
-            Some(at) => self.page(rebuilding, read, at)?,
+            Some(at) => {
+                let mut page = self.page(rebuilding, read, at)?;
+                if cut {
+                    let pages = usize::try_from(self.end.saturating_sub(self.first));
+                    self.pages.cut(
+                        objects,
+                        &self.source,
+                        &mut page,
+                        pages.unwrap_or(usize::MAX),
+                    )?;
+                }
+                page
+            }
             None => read,
         };
         Ok(Some((generation, clean(self, rebuilding, object)?)))
@@ -1155,7 +1217,13 @@ impl View for Part {
             let next = self.source.referred(objects, id)?;
             return Ok(next.filter(|found| !self.outside(found.number)));
         }
-        let found = self.object(objects, number, edited, &mut Sequences::default())?;
+        let found = self.object(
+            objects,
+            number,
+            edited,
+            Some(&[]),
+            &mut Sequences::default(),
+        )?;
         Ok(match found {
             Some((generation, Object::Reference(next))) if generation == id.generation => {
                 Some(next)

@@ -503,7 +503,7 @@ impl Overlay {
         objects: Objects<'_>,
         number: u32,
     ) -> Result<Option<(u16, Object)>, PdfError> {
-        self.get_in(objects, number, &mut Sequences::default())
+        self.get_in(objects, number, None, &mut Sequences::default())
     }
 
     /// [`Self::get`], of a dictionary or stream only the entries `keys`, so that a large one held
@@ -545,7 +545,7 @@ impl Overlay {
         if self.view.is_some() || edits.imported(number).is_some() {
             drop(edits);
             return Ok(self
-                .get(objects, number)?
+                .get_in(objects, number, Some(keys), &mut Sequences::default())?
                 .map(|(generation, object)| (generation, trim(&object))));
         }
         let found = edits
@@ -556,7 +556,8 @@ impl Overlay {
         Ok(found)
     }
 
-    /// [`Self::get`], members of an object stream the view reads read on in `sequence`.
+    /// [`Self::get`], members of an object stream the view reads read on in `sequence`; where the
+    /// view gives a dictionary or stream, of it at least the entries `keys`, where given.
     ///
     /// # Errors
     ///
@@ -565,6 +566,7 @@ impl Overlay {
         &'view self,
         objects: Objects<'view>,
         number: u32,
+        keys: Option<&[&[u8]]>,
         sequence: &mut Sequences<'view>,
     ) -> Result<Option<(u16, Object)>, PdfError> {
         let edits = self.edits();
@@ -574,7 +576,7 @@ impl Overlay {
             return found.object(objects, number);
         }
         match self.view.as_deref() {
-            Some(view) => view.object(objects, number, edited, sequence),
+            Some(view) => view.object(objects, number, edited, keys, sequence),
             None => Ok(edited),
         }
     }
@@ -1100,8 +1102,8 @@ pub(crate) trait View: Debug + Send + Sync {
     fn generation(&self, objects: Objects<'_>, number: u32) -> Result<Option<u16>, PdfError>;
 
     /// Object `number` read from `objects` and its generation, given `edited`, the overlay's own
-    /// change of it, members of an object stream read on in `sequence`; `None` when free or
-    /// missing.
+    /// change of it, and of a dictionary or stream the entries `keys` wanted at least, where given,
+    /// members of an object stream read on in `sequence`; `None` when free or missing.
     ///
     /// # Errors
     ///
@@ -1111,6 +1113,7 @@ pub(crate) trait View: Debug + Send + Sync {
         objects: Objects<'view>,
         number: u32,
         edited: Option<(u16, Object)>,
+        keys: Option<&[&[u8]]>,
         sequence: &mut Sequences<'view>,
     ) -> Result<Option<(u16, Object)>, PdfError>;
 

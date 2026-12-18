@@ -14,7 +14,6 @@ use crate::{ErrorCode, PdfError};
 const CHUNK: usize = 512;
 
 /// The most bytes [`Reader::lookahead`] gives.
-#[cfg(feature = "rendering")]
 const LOOKAHEAD: usize = 256;
 
 /// Bytes [`Reader::named`] keeps.
@@ -22,13 +21,12 @@ const LOOKAHEAD: usize = 256;
 pub(crate) const NAMED: usize = 16;
 
 /// Bytes kept of a name read in passing; longer names keep one more, so match no key.
-const NAME_LIMIT: usize = 127;
+pub(crate) const NAME_LIMIT: usize = 127;
 
 /// Bytes of a number or keyword; longer ones are [`ErrorCode::Malformed`] outside content.
 const RUN_LIMIT: usize = 255;
 
 /// Bytes [`Reader::word`] keeps.
-#[cfg(feature = "rendering")]
 const WORD: usize = 8;
 
 /// Where a direct object starts, in the source or in an object stream's decoded data.
@@ -197,7 +195,6 @@ pub(crate) struct Reader<I> {
     /// Bytes read at `start`.
     window: [u8; CHUNK],
     /// The first bytes of the last keyword run in content and their count.
-    #[cfg(feature = "rendering")]
     word: ([u8; WORD], usize),
 }
 
@@ -556,7 +553,6 @@ where
     /// # Errors
     ///
     /// Reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
-    #[cfg(feature = "rendering")]
     pub(crate) fn lookahead(&mut self, count: usize) -> Result<&[u8], PdfError> {
         let wanted = count.min(LOOKAHEAD);
         let _next: Option<u8> = self.peek()?;
@@ -705,7 +701,6 @@ where
             read: 0,
             start: 0,
             window: [0; CHUNK],
-            #[cfg(feature = "rendering")]
             word: ([0; WORD], 0),
         }
     }
@@ -868,7 +863,6 @@ where
         if long {
             return self.stray(run);
         }
-        #[cfg(feature = "rendering")]
         if content {
             self.remember(run);
         }
@@ -906,7 +900,6 @@ where
     }
 
     /// Keeps the start of the keyword run `run` for [`Reader::word`].
-    #[cfg(feature = "rendering")]
     fn remember(&mut self, run: &[u8]) {
         let count = run.len().min(WORD);
         for (slot, byte) in self.word.0.iter_mut().zip(run) {
@@ -948,7 +941,6 @@ where
     /// Reads a content stream from now on: a stray `)`, `>`, `{` or `}`, a run too long and a
     /// damaged number are [`Keyword::Other`], whose bytes [`Reader::word`] gives
     /// (ISO 32000-2:2020, 7.8.2).
-    #[cfg(feature = "rendering")]
     pub(crate) const fn set_content(&mut self) {
         self.content = true;
     }
@@ -1119,24 +1111,12 @@ where
     /// # Errors
     ///
     /// [`ErrorCode::Malformed`] outside content.
-    #[cfg(feature = "rendering")]
     fn stray(&mut self, run: &[u8]) -> Result<Token, PdfError> {
         if !self.content {
             return Err(self.malformed());
         }
         self.remember(run);
         Ok(Token::Keyword(Keyword::Other))
-    }
-
-    /// A token that is no PDF syntax: [`ErrorCode::Malformed`] without content to read.
-    ///
-    /// # Errors
-    ///
-    /// [`ErrorCode::Malformed`], always.
-    #[cfg(not(feature = "rendering"))]
-    fn stray(&self, run: &[u8]) -> Result<Token, PdfError> {
-        let _: &[u8] = run;
-        Err(self.malformed())
     }
 
     /// The start of a stream's data after its dictionary: `stream` and LF or CR LF
@@ -1206,7 +1186,6 @@ where
     /// # Errors
     ///
     /// Reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for damaged decoded data, [`ErrorCode::LimitExceeded`] past the decoded limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
-    #[cfg(feature = "rendering")]
     pub(crate) fn take(&mut self, out: &mut [u8]) -> Result<usize, PdfError> {
         let rest = self.ahead()?;
         let count = rest.len().min(out.len());
@@ -1249,7 +1228,6 @@ where
     }
 
     /// The first 8 bytes of the last keyword run read in content.
-    #[cfg(feature = "rendering")]
     pub(crate) fn word(&self) -> &[u8] {
         self.word.0.get(..self.word.1).unwrap_or_default()
     }

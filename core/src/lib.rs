@@ -155,8 +155,10 @@ pub mod fonts;
 pub mod forms;
 pub mod images;
 mod inflate;
+mod inline;
 pub mod input;
 mod insert;
+mod joined;
 pub mod layers;
 pub mod limits;
 mod lzw;
@@ -185,6 +187,7 @@ pub mod signatures;
 mod store;
 mod stream;
 mod syntax;
+mod used;
 #[cfg(feature = "work-count")]
 mod work;
 mod writer;

@@ -453,7 +453,10 @@ impl<'run> Written<'run> {
     ///
     /// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once a part's source changed.
     fn get(&mut self, run: &Rewrite<'run>, number: u32) -> Result<Object, PdfError> {
-        match run.overlay.get_in(run.objects, number, &mut self.viewed)? {
+        match run
+            .overlay
+            .get_in(run.objects, number, None, &mut self.viewed)?
+        {
             Some((_, found)) => Ok(found),
             None => source(run, number, &mut self.sequence),
         }
