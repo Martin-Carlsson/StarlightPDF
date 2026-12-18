@@ -56,8 +56,8 @@ struct Edits {
     paid: usize,
     /// Content was redacted, which the source's bytes still hold.
     redacted: bool,
-    /// The trailer's `Root` and `Info` entries, when changed.
-    trailer: Option<Dictionary>,
+    /// The trailer's `Root` and `Info` entries, when changed; boxed, as most documents keep theirs.
+    trailer: Option<Box<Dictionary>>,
 }
 
 impl Edits {
@@ -403,7 +403,7 @@ impl Overlay {
 
     /// The trailer's `Root` and `Info` when changed here.
     pub(crate) fn edited_trailer(&self) -> Option<Dictionary> {
-        self.edits().trailer.clone()
+        self.edits().trailer.as_deref().cloned()
     }
 
     /// The state, locked.
@@ -929,7 +929,7 @@ impl Overlay {
 
     /// Replaces the trailer's `Root` and `Info` with those of `trailer`.
     pub(crate) fn set_trailer(&self, trailer: Dictionary) {
-        self.writable().trailer = Some(trailer);
+        self.writable().trailer = Some(Box::new(trailer));
     }
 
     /// The overlay as it is now, which later changes to it leave as it is, as is its view, of its

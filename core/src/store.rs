@@ -10,7 +10,6 @@ use core::cmp::Ordering;
 use core::fmt::{self, Debug, Formatter};
 use core::mem::take;
 use core::ptr;
-use core::sync::atomic::{self, AtomicU64};
 use std::collections::HashSet;
 use std::sync::{Mutex, PoisonError, RwLock};
 
@@ -3844,13 +3843,12 @@ pub(crate) struct Store {
     dictionary: Mutex<Option<Indexed>>,
     /// The last search for `endstream`: where it started and where it found the keyword.
     endstream: Mutex<Option<(u64, Option<u64>)>>,
-    /// Bytes taken from `policy`'s memory budget until it drops.
-    kept: AtomicU64,
     /// The offset of the newest cross-reference section, read on demand unless `rebuilt`.
     newest: u64,
     /// Its limits, and the memory budget reads outside bounds are charged to.
     policy: Policy,
-    /// Entries rebuilt by scanning the file, sorted by object number.
+    /// Entries rebuilt by scanning the file, sorted by object number; their capacity is taken from
+    /// `policy`'s memory budget until replaced or dropped.
     rebuilt: RwLock<Option<Vec<XrefEntry>>>,
     /// The entry looked up last, so reading it again needs no new lookup.
     recent: Mutex<Option<XrefEntry>>,
@@ -3917,7 +3915,6 @@ impl Store {
             descent: Mutex::default(),
             dictionary: Mutex::default(),
             endstream: Mutex::default(),
-            kept: AtomicU64::new(0),
             newest: 0,
             policy: limits,
             rebuilt: RwLock::new(Some(Vec::new())),
@@ -4032,13 +4029,6 @@ impl Store {
             .is_some()
     }
 
-    /// Keeps `bytes` of `charge`, taken from this store's memory budget, until the store drops.
-    pub(crate) fn keep(&self, charge: &mut Charge<'_>, bytes: u64) {
-        let _was = self
-            .kept
-            .fetch_add(charge.keep(bytes), atomic::Ordering::Relaxed);
-    }
-
     /// `read` of the objects, read for `operation` as page lookups read them: object streams kept
     /// decoded while read, the last in the store for later lookups, as each call would decode them
     /// again from their start (ISO 32000-2:2020, 7.5.7).
@@ -4087,7 +4077,6 @@ impl Store {
             descent: Mutex::default(),
             dictionary: Mutex::default(),
             endstream: Mutex::default(),
-            kept: AtomicU64::new(0),
             newest: 0,
             policy: limits,
             rebuilt: RwLock::default(),
@@ -4214,9 +4203,10 @@ impl Store {
     /// before and the sections held.
     fn set_rebuilt(&self, found: repair::Found<'_>) {
         let (entries, mut charge) = found.into_entries();
-        self.keep(&mut charge, reserved::<XrefEntry>(entries.capacity()));
+        let _kept = charge.keep(reserved::<XrefEntry>(entries.capacity()));
         let mut rebuilt = self.rebuilt.write().unwrap_or_else(PoisonError::into_inner);
-        *rebuilt = Some(entries);
+        let old = rebuilt.replace(entries).as_ref().map_or(0, Vec::capacity);
+        self.policy.give(reserved::<XrefEntry>(old));
         *self
             .dictionary
             .lock()
@@ -4237,7 +4227,12 @@ impl Store {
 
 impl Drop for Store {
     fn drop(&mut self) {
-        self.policy.give(*self.kept.get_mut());
+        let rebuilt = self
+            .rebuilt
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner);
+        let capacity = rebuilt.as_ref().map_or(0, Vec::capacity);
+        self.policy.give(reserved::<XrefEntry>(capacity));
     }
 }
 
