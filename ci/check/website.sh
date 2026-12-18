@@ -19,4 +19,5 @@ node_modules/.bin/tsc -p tests/tsconfig.json || failed=1
 [ -z "${failed}" ] || exit 1
 node_modules/.bin/vite build
 cd ..
+cp target/website/package/LICENSE target/website/package/THIRD-PARTY-NOTICES.txt website/build
 node --test --test-reporter=tap website/tests/site.test.mts

@@ -15,6 +15,10 @@ NOTICES = "THIRD-PARTY-NOTICES.txt"
 DATA = ROOT / "core" / NOTICES
 # Apache License 2.0, the heading of its terms.
 APACHE = "TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION"
+# Apache-2.0 and each license the notices use (#239).
+EXPRESSION = (
+    "Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND Unicode-3.0 AND BSD-3-Clause"
+)
 
 
 def crates() -> set[tuple[str, str]]:
@@ -61,7 +65,7 @@ class License(unittest.TestCase):
         metadata = importlib.metadata.metadata("starlightpdf")
         self.assertEqual(metadata["Metadata-Version"], "2.4")
         for name, expected in (
-            ("License-Expression", ["Apache-2.0"]),
+            ("License-Expression", [EXPRESSION]),
             ("License-File", ["LICENSE", NOTICES]),
         ):
             self.assertEqual(cast("list[str] | None", metadata.get_all(name)), expected)
