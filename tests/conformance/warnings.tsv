@@ -87,3 +87,30 @@ warnings_bytes	tests/corpus/pages/count-root-negative.pdf	details	ISO 32000-2:20
 warnings_file	tests/corpus/pages/count-root-negative.pdf	details	ISO 32000-2:2020, 7.7.3.2 object=2
 warnings_bytes	tests/corpus/pages/count-inner-under.pdf	details	ISO 32000-2:2020, 7.7.3.2 object=3
 warnings_file	tests/corpus/pages/count-inner-under.pdf	details	ISO 32000-2:2020, 7.7.3.2 object=3
+# 7.4.4.1 (RFC 1950, 2.2; RFC 1951, 3.2.3): decoding Flate data cut short or of a wrong Adler-32; 7.4.4.4: a
+#   predictor's data ending inside a row
+warnings_bytes	tests/corpus/streams/flate-cut.pdf	id=3 0	decode	ISO 32000-2:2020, 7.4.4.1
+warnings_file	tests/corpus/streams/flate-cut.pdf	id=3 0	decode	ISO 32000-2:2020, 7.4.4.1
+warnings_bytes	tests/corpus/streams/flate-cut.pdf	id=4 0	decode	ISO 32000-2:2020, 7.4.4.1
+warnings_file	tests/corpus/streams/flate-cut.pdf	id=4 0	decode	ISO 32000-2:2020, 7.4.4.1
+warnings_bytes	tests/corpus/streams/flate-cut.pdf	id=5 0	decode	ISO 32000-2:2020, 7.4.4.1
+warnings_file	tests/corpus/streams/flate-cut.pdf	id=5 0	decode	ISO 32000-2:2020, 7.4.4.1
+warnings_bytes	tests/corpus/streams/flate-cut.pdf	id=6 0	decode	ISO 32000-2:2020, 7.4.4.1
+warnings_file	tests/corpus/streams/flate-cut.pdf	id=6 0	decode	ISO 32000-2:2020, 7.4.4.1
+warnings_bytes	tests/corpus/streams/flate-cut.pdf	id=7 0	decode	ISO 32000-2:2020, 7.4.4.1
+warnings_file	tests/corpus/streams/flate-cut.pdf	id=7 0	decode	ISO 32000-2:2020, 7.4.4.1
+warnings_bytes	tests/corpus/streams/flate-cut.pdf	id=8 0	decode	ISO 32000-2:2020, 7.4.4.4
+warnings_file	tests/corpus/streams/flate-cut.pdf	id=8 0	decode	ISO 32000-2:2020, 7.4.4.4
+warnings_bytes	tests/corpus/streams/flate-cut.pdf	id=9 0	decode	ISO 32000-2:2020, 7.4.4.4
+warnings_file	tests/corpus/streams/flate-cut.pdf	id=9 0	decode	ISO 32000-2:2020, 7.4.4.4
+# 7.4.4.4, 7.5.8: a cross-reference stream whose last PNG row is only its type byte is read without a rebuild
+warnings_bytes	tests/corpus/page-count/png-partial-row.pdf	ISO 32000-2:2020, 7.4.4.4
+warnings_file	tests/corpus/page-count/png-partial-row.pdf	ISO 32000-2:2020, 7.4.4.4
+# 7.4.4.1, 7.5.8: a cross-reference stream lacking its Adler-32, or of a wrong one, is read without a rebuild
+warnings_bytes	tests/corpus/page-count/flate-ends-at-adler-32.pdf	ISO 32000-2:2020, 7.4.4.1
+warnings_file	tests/corpus/page-count/flate-ends-at-adler-32.pdf	ISO 32000-2:2020, 7.4.4.1
+warnings_bytes	tests/corpus/page-count/flate-adler-32.pdf	ISO 32000-2:2020, 7.4.4.1
+warnings_file	tests/corpus/page-count/flate-adler-32.pdf	ISO 32000-2:2020, 7.4.4.1
+# 7.4.4.1 then 7.5.4: one cut before its last entry is rebuilt
+warnings_bytes	tests/corpus/page-count/flate-truncated-before-last-entry.pdf	ISO 32000-2:2020, 7.4.4.1;ISO 32000-2:2020, 7.5.4
+warnings_file	tests/corpus/page-count/flate-truncated-before-last-entry.pdf	ISO 32000-2:2020, 7.4.4.1;ISO 32000-2:2020, 7.5.4

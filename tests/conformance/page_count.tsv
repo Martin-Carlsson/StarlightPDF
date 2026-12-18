@@ -556,6 +556,16 @@ page_count_bytes	tests/corpus/page-count/flate-truncated-at-adler-32.pdf	1
 page_count_file	tests/corpus/page-count/flate-truncated-at-adler-32.pdf	1
 page_count_bytes	tests/corpus/page-count/flate-truncated-at-adler-32.pdf	strict	Malformed
 page_count_file	tests/corpus/page-count/flate-truncated-at-adler-32.pdf	strict	Malformed
+# 7.5.8, RFC 1950, 2.2: a cross-reference stream's data ending where its Adler-32 starts is read; one cut before its
+#   last entry (RFC 1951, 3.2.3) open rebuilds the table; strict rejects both
+page_count_bytes	tests/corpus/page-count/flate-ends-at-adler-32.pdf	1
+page_count_file	tests/corpus/page-count/flate-ends-at-adler-32.pdf	1
+page_count_bytes	tests/corpus/page-count/flate-ends-at-adler-32.pdf	strict	Malformed
+page_count_file	tests/corpus/page-count/flate-ends-at-adler-32.pdf	strict	Malformed
+page_count_bytes	tests/corpus/page-count/flate-truncated-before-last-entry.pdf	1
+page_count_file	tests/corpus/page-count/flate-truncated-before-last-entry.pdf	1
+page_count_bytes	tests/corpus/page-count/flate-truncated-before-last-entry.pdf	strict	Malformed
+page_count_file	tests/corpus/page-count/flate-truncated-before-last-entry.pdf	strict	Malformed
 # 7.3.8.2 (DecodeParms: only the top-level Predictor applies; filter and parameter arrays)
 page_count_bytes	tests/corpus/page-count/predictor-nested-parms.pdf	1
 page_count_file	tests/corpus/page-count/predictor-nested-parms.pdf	1

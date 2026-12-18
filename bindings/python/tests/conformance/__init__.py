@@ -308,12 +308,12 @@ def encryption(
 
 
 def touch(document: starlightpdf.Document, given: dict[str, str]) -> None:
-    """Count the pages and, with `id=`, read that object and any stored stream data."""
+    """Count the pages, read object `id=` and any stream data, decoded with `decode`."""
     _ = document.page_count
     if "id" in given:
         document.object(object_id(given))
         try:
-            stream_data(document, given, decode=False)
+            stream_data(document, given, decode="decode" in given)
         except starlightpdf.PdfError as error:
             if error.code != "InvalidArgument":
                 raise
@@ -547,7 +547,7 @@ READS: dict[
     "rotation": ({"closed", "counted", "index", *TURNS}, {"index"}, rotation),
     "page_id": ({"closed", "counted", "index"}, {"index"}, page_id),
     "encryption": ({"closed"}, set(), encryption),
-    "warnings": ({"closed", "details", "id"}, set(), warnings),
+    "warnings": ({"closed", "decode", "details", "id"}, set(), warnings),
     "dropped_warnings": ({"closed", "id"}, set(), dropped_warnings),
     "info": ({"closed", "key", *(f"set_{key}" for key in INFO)}, {"key"}, info),
 }
