@@ -10,13 +10,14 @@ use core::cmp::Ordering;
 use core::fmt::{self, Debug, Formatter};
 use core::mem::take;
 use core::ptr;
+use core::sync::atomic::{self, AtomicU64};
 use std::collections::HashSet;
 use std::sync::{Mutex, PoisonError, RwLock};
 
 use crate::compliance::Deviation;
 use crate::decryption::{self, Handler};
 use crate::input::{BytesSourceOptions, Reads, Source};
-use crate::limits::{Ledger, Policy, ResourcePolicy};
+use crate::limits::{Charge, Ledger, Policy, ResourcePolicy, reserved};
 use crate::object_stream::{self, Sequences};
 use crate::objects::{ObjectId, XrefEntry, XrefKind};
 use crate::overlay::{Data, Object};
@@ -2248,6 +2249,11 @@ impl<'store> Objects<'store> {
         Ok((usize::try_from(from).unwrap_or(usize::MAX), members))
     }
 
+    /// A charge to the memory budget of the document asking.
+    pub(crate) const fn memory(self) -> Charge<'store> {
+        self.policy.charge()
+    }
+
     /// The most bytes of object streams `bounds` keep decoded in all: in a save, less the sections
     /// held.
     fn most_kept(self, bounds: &Bounds) -> usize {
@@ -2990,14 +2996,15 @@ impl<'store> Objects<'store> {
             )?;
             *held = true;
         }
-        let mut found = repair::scan(objects, self.store.policy.object_limit())?;
-        let entries = repair::newest(found.take_entries());
+        // The entries are the store's, so charged to its budget.
+        let mut found = repair::scan(
+            objects,
+            self.store.policy.charge(),
+            self.store.policy.object_limit(),
+        )?;
         let left = Cell::new(self.decoded_limit());
-        self.store.set_rebuilt(objects.with_members(
-            &entries,
-            found.streams(),
-            (&left, &mut BTreeMap::new()),
-        )?);
+        objects.with_members(&mut found, (&left, &mut BTreeMap::new()))?;
+        self.store.set_rebuilt(found);
         drop(held);
         Ok(())
     }
@@ -3293,7 +3300,7 @@ impl<'store> Objects<'store> {
     }
 
     /// These objects, read through `entries`, sorted by number, in place of the store's.
-    const fn through<'view>(self, entries: &'view [XrefEntry]) -> Objects<'view>
+    pub(crate) const fn through<'view>(self, entries: &'view [XrefEntry]) -> Objects<'view>
     where
         'store: 'view,
     {
@@ -3463,43 +3470,35 @@ impl<'store> Objects<'store> {
         })
     }
 
-    /// `entries`, sorted by number, with the objects of those object streams `streams` that
-    /// `entries` places where they are added up to the object limit, read through `entries`,
-    /// decoding at most `left` in all, how far kept in `marks` by offset (ISO 32000-2:2020, 7.5.7).
+    /// Adds to the entries `found` the objects of those object streams it found that its entries
+    /// place where they are, up to the object limit, read through its entries, decoding at most
+    /// `left` in all, how far kept in `marks` by offset (ISO 32000-2:2020, 7.5.7).
     ///
     /// # Errors
     ///
-    /// As [`repair::members`]: [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or out of work.
+    /// As [`repair::Found::add_members`]: [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget.
     fn with_members(
         self,
-        entries: &[XrefEntry],
-        streams: &[(u64, ObjectId)],
+        found: &mut repair::Found<'_>,
         decoded: (&Cell<u64>, &mut BTreeMap<u64, u64>),
-    ) -> Result<Vec<XrefEntry>, PdfError> {
+    ) -> Result<(), PdfError> {
+        let entries = found.entries();
         let left = self
             .store
             .policy
             .object_limit()
             .saturating_sub(u64::try_from(entries.len()).unwrap_or(u64::MAX));
-        let newest: Vec<(u64, ObjectId)> = streams
-            .iter()
-            .copied()
-            .filter(|&(offset, id)| {
-                entries
-                    .binary_search_by_key(&id.number, |entry| entry.number)
-                    .ok()
-                    .and_then(|at| entries.get(at))
-                    .is_some_and(|entry| entry.offset == offset)
-            })
-            .collect();
-        let members = repair::members(self.through(entries), (entries, &newest), left, decoded)?;
-        Ok(repair::newest(
+        let mut charge = self.memory();
+        let mut newest = Vec::new();
+        charge.reserve(&mut newest, found.streams().len(), self.operation)?;
+        newest.extend(found.streams().iter().copied().filter(|&(offset, id)| {
             entries
-                .iter()
-                .map(|entry| (entry.offset, *entry))
-                .chain(members)
-                .collect(),
-        ))
+                .binary_search_by_key(&id.number, |entry| entry.number)
+                .ok()
+                .and_then(|at| entries.get(at))
+                .is_some_and(|entry| entry.offset == offset)
+        }));
+        found.add_members(self, &newest, left, decoded)
     }
 
     /// These objects, read and decoded within `bounds`.
@@ -3802,6 +3801,8 @@ pub(crate) struct Store {
     dictionary: Mutex<Option<Indexed>>,
     /// The last search for `endstream`: where it started and where it found the keyword.
     endstream: Mutex<Option<(u64, Option<u64>)>>,
+    /// Bytes taken from `policy`'s memory budget until it drops.
+    kept: AtomicU64,
     /// The offset of the newest cross-reference section, read on demand unless `rebuilt`.
     newest: u64,
     /// Its limits, and the memory budget reads outside bounds are charged to.
@@ -3874,6 +3875,7 @@ impl Store {
             descent: Mutex::default(),
             dictionary: Mutex::default(),
             endstream: Mutex::default(),
+            kept: AtomicU64::new(0),
             newest: 0,
             policy: limits,
             rebuilt: RwLock::new(Some(Vec::new())),
@@ -3988,6 +3990,13 @@ impl Store {
             .is_some()
     }
 
+    /// Keeps `bytes` of `charge`, taken from this store's memory budget, until the store drops.
+    pub(crate) fn keep(&self, charge: &mut Charge<'_>, bytes: u64) {
+        let _was = self
+            .kept
+            .fetch_add(charge.keep(bytes), atomic::Ordering::Relaxed);
+    }
+
     /// `read` of the objects, read for `operation` as page lookups read them: object streams kept
     /// decoded while read, the last in the store for later lookups, as each call would decode them
     /// again from their start (ISO 32000-2:2020, 7.5.7).
@@ -4037,6 +4046,7 @@ impl Store {
             descent: Mutex::default(),
             dictionary: Mutex::default(),
             endstream: Mutex::default(),
+            kept: AtomicU64::new(0),
             newest: 0,
             policy: limits,
             rebuilt: RwLock::default(),
@@ -4075,29 +4085,39 @@ impl Store {
     /// [`ErrorCode::Malformed`] when strict; as [`decryption::open`], [`ErrorCode::InvalidPassword`] for a wrong password, [`ErrorCode::Unsupported`] for another handler, `V` or `R`, or an object stream in an unknown filter, [`ErrorCode::Malformed`] for a damaged object or `Encrypt` dictionary; [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget.
     fn rebuild(&mut self, at_startxref: bool, password: &str) -> Result<(), PdfError> {
         self.declared = 0;
-        let mut found = repair::scan(self.objects(OPEN), self.policy.object_limit())?;
-        let entries = repair::newest(found.take_entries());
-        self.trailer = repair::trailer(self.objects(OPEN).through(&entries), found.trailers())?;
+        let mut found = repair::scan(
+            self.objects(OPEN),
+            self.policy.charge(),
+            self.policy.object_limit(),
+        )?;
+        self.trailer = repair::trailer(
+            self.objects(OPEN).through(found.entries()),
+            found.trailers(),
+        )?;
         self.security = self
             .trailer
             .map(|trailer| {
-                decryption::open(self.objects(OPEN).through(&entries), trailer, password)
+                decryption::open(
+                    self.objects(OPEN).through(found.entries()),
+                    trailer,
+                    password,
+                )
             })
             .transpose()?
             .flatten();
         let (left, mut marks) = (Cell::new(self.decoded_limit), BTreeMap::new());
-        let rebuilt =
-            self.objects(OPEN)
-                .with_members(&entries, found.streams(), (&left, &mut marks))?;
+        self.objects(OPEN)
+            .with_members(&mut found, (&left, &mut marks))?;
         if self.trailer.is_none() {
             self.catalog = repair::catalog(
-                self.objects(OPEN).through(&rebuilt),
-                &rebuilt,
+                self.objects(OPEN).through(found.entries()),
+                found.entries(),
                 (&left, &marks),
             )?;
         }
-        self.set_rebuilt(rebuilt);
-        let (clause, message) = if at_startxref && found.xref() {
+        let xref = found.xref();
+        self.set_rebuilt(found);
+        let (clause, message) = if at_startxref && xref {
             ("7.5.5", "startxref wrong or missing")
         } else {
             ("7.5.4", "cross-reference table damaged or missing")
@@ -4149,8 +4169,11 @@ impl Store {
         }
     }
 
-    /// Sets the rebuilt entries, forgetting the dictionary read before and the sections held.
-    fn set_rebuilt(&self, entries: Vec<XrefEntry>) {
+    /// Sets the rebuilt entries, those `found` with their charge, forgetting the dictionary read
+    /// before and the sections held.
+    fn set_rebuilt(&self, found: repair::Found<'_>) {
+        let (entries, mut charge) = found.into_entries();
+        self.keep(&mut charge, reserved::<XrefEntry>(entries.capacity()));
         let mut rebuilt = self.rebuilt.write().unwrap_or_else(PoisonError::into_inner);
         *rebuilt = Some(entries);
         *self
@@ -4168,6 +4191,12 @@ impl Store {
             .unwrap_or_else(PoisonError::into_inner)
             .kept
             .clone()
+    }
+}
+
+impl Drop for Store {
+    fn drop(&mut self) {
+        self.policy.give(*self.kept.get_mut());
     }
 }
 

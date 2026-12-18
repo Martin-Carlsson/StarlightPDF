@@ -28,6 +28,68 @@ const MAX_DEPTH_LIMIT: u32 = 1024;
 /// Bytes a [`Ledger`] takes from the budget at least, where they fit, so that few reads take twice.
 const STEP: u64 = 0x1_0000;
 
+/// Bytes taken from a policy's memory budget, given back when dropped.
+#[derive(Debug)]
+pub(crate) struct Charge<'policy> {
+    /// Bytes taken.
+    bytes: u64,
+    /// The limits taken from.
+    policy: &'policy Policy,
+}
+
+impl Charge<'_> {
+    /// Stops giving back `bytes` of those taken, for their holder to give back; returns them.
+    pub(crate) const fn keep(&mut self, bytes: u64) -> u64 {
+        let left = self.bytes.saturating_sub(bytes);
+        let kept = self.bytes.saturating_sub(left);
+        self.bytes = left;
+        kept
+    }
+
+    /// Makes room for `more` items in `items`, taking first the bytes of the new capacity, at least
+    /// twice the old, whose bytes are given back once it is freed.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`] where they do not fit or cannot be allocated.
+    pub(crate) fn reserve<T>(
+        &mut self,
+        items: &mut Vec<T>,
+        more: usize,
+        operation: &'static str,
+    ) -> Result<(), PdfError> {
+        let (length, old) = (items.len(), items.capacity());
+        if old.saturating_sub(length) >= more {
+            return Ok(());
+        }
+        let capacity = old.saturating_mul(2).max(length.saturating_add(more));
+        self.take(reserved::<T>(capacity), operation)?;
+        items
+            .try_reserve_exact(capacity.saturating_sub(length))
+            .map_err(|_error| PdfError::new(ErrorCode::BudgetExceeded, operation))?;
+        let freed = self.keep(reserved::<T>(old));
+        self.policy.give(freed);
+        Ok(())
+    }
+
+    /// Takes `bytes` more.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`] where they do not fit.
+    pub(crate) fn take(&mut self, bytes: u64, operation: &'static str) -> Result<(), PdfError> {
+        self.policy.take(bytes, operation)?;
+        self.bytes = self.bytes.saturating_add(bytes);
+        Ok(())
+    }
+}
+
+impl Drop for Charge<'_> {
+    fn drop(&mut self) {
+        self.policy.give(self.bytes);
+    }
+}
+
 /// What a read holds, taken from its policy's memory budget and given back when dropped.
 #[derive(Debug)]
 pub(crate) struct Ledger<'policy> {
@@ -128,6 +190,14 @@ impl Policy {
             .map_or((DEFAULT_MEMORY_BUDGET, &self.taken), |found| {
                 (found.limits.budget, &found.limits.taken)
             })
+    }
+
+    /// A charge to the memory budget, of nothing yet.
+    pub(crate) const fn charge(&self) -> Charge<'_> {
+        Charge {
+            bytes: 0,
+            policy: self,
+        }
     }
 
     /// Bytes one stream may decode to.
@@ -281,7 +351,8 @@ pub struct ResourcePolicyOptions {
     /// Nesting depth of objects, at most 1,024; `None`: 256.
     pub depth_limit: Option<u32>,
     /// Bytes of held work (overlay, bookkeeping, buffers) before spilling or failing; `None`:
-    /// 1 GiB. So far only object reads outside saves, renders and page lookups count.
+    /// 1 GiB. So far object reads outside saves, renders and page lookups, and per-object
+    /// bookkeeping count.
     pub memory_budget: Option<u64>,
     /// Objects in use per document; `None`: 16,777,216.
     pub object_limit: Option<u64>,
@@ -299,4 +370,9 @@ pub struct ResourcePolicyOptions {
     /// no more bound. For tests only; outside semver.
     #[cfg(feature = "work-count")]
     pub work_limit: Option<u64>,
+}
+
+/// Bytes `capacity` items of `T` reserve.
+pub(crate) fn reserved<T>(capacity: usize) -> u64 {
+    u64::try_from(capacity.saturating_mul(size_of::<T>())).unwrap_or(u64::MAX)
 }

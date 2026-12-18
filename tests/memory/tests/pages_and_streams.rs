@@ -16,10 +16,12 @@ use starlightpdf::document::{Document, OpenOptions, Optimization, PageOptions, S
 use starlightpdf::drawing::DrawImageOptions;
 use starlightpdf::edit::ApplyRedactionsOptions;
 use starlightpdf::input::{FileSourceOptions, ReadAt, ReadAtSourceOptions, Source};
+use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
 use starlightpdf::objects::{ObjectId, StreamDataOptions};
 use starlightpdf::output::{Append, AppendSinkOptions, Sink};
 use starlightpdf::page::BoundaryOptions;
 use starlightpdf::{ErrorCode, PdfError};
+use starlightpdf_memory::generated::{NODE, Part, Records, Tree, Virtual, overflow};
 use starlightpdf_memory::{adler_run, adler_value, peak, stored_lengths};
 
 /// Most data bytes of a stored block (RFC 1951, 3.2.4).
@@ -50,9 +52,6 @@ const ENTRY: u64 = 20;
 /// The end of run-length data (ISO 32000-2:2020, 7.4.5).
 const EOD: u8 = 128;
 
-/// Kids of a page tree node.
-const FANOUT: u64 = 64;
-
 /// Bytes of a full stored block: its header byte, `LEN`, `NLEN` and data (RFC 1951, 3.2.4).
 const FULL_BLOCK: u64 = 0x0001_0004;
 
@@ -76,14 +75,8 @@ const LEAF: u64 = 96;
 /// Pages of the file of small objects: about 136 bytes each, leaving at least 64 MiB.
 const LEAVES: u64 = 7_400_000;
 
-/// Bytes a record renders into.
-const LINE: usize = 1_024;
-
 /// The page tree root's media box, `[0 0 612 792]`, as x, y, width and height.
 const MEDIA_BOX: [f64; 4] = [0.0, 0.0, 612.0, 792.0];
-
-/// Bytes of a page tree node object, padded with spaces.
-const NODE: u64 = 1_024;
 
 /// Most bytes opening split/packed-kids.pdf and splitting it may hold allocated at once; measured
 /// 79,400.
@@ -112,28 +105,19 @@ const SIZE: u64 = 1 << 30;
 /// hold allocated at once; measured 98,462,875.
 const SMALL_SPLIT_BOUND: usize = 104_857_600;
 
+/// The memory budget of the split of the file of small objects, 16 MiB.
+const SPLIT_BUDGET: u64 = 1 << 24;
+
+/// Most bytes the split of the file of small objects under [`SPLIT_BUDGET`] may hold allocated at
+/// once, 17 MiB.
+const SPLIT_BUDGET_BOUND: usize = 17 << 20;
+
 /// Most bytes opening and decoding a stream to a sink may hold allocated at once.
 const STREAM_BOUND: usize = 49_152;
 
 /// Bytes of a zlib stream besides its full blocks and final data: the zlib header, the final
 /// block's header and the Adler-32 (RFC 1950, 2.2).
 const ZLIB: u64 = 11;
-
-/// Literal bytes.
-struct Bytes(Vec<u8>);
-
-impl Part for Bytes {
-    fn fill(&self, at: u64, out: &mut [u8]) -> Option<usize> {
-        let rest = self.0.get(usize::try_from(at).ok()?..)?;
-        let count = rest.len().min(out.len());
-        out.get_mut(..count)?.copy_from_slice(rest.get(..count)?);
-        Some(count)
-    }
-
-    fn length(&self) -> Option<u64> {
-        u64::try_from(self.0.len()).ok()
-    }
-}
 
 /// A file, case (a) or (b), and what to read from it.
 struct Case {
@@ -239,49 +223,6 @@ impl Part for Flate {
     }
 }
 
-/// A range of a virtual file.
-trait Part: Send + Sync {
-    /// Writes bytes from `at` into the start of `out`, returning how many: at least one.
-    fn fill(&self, at: u64, out: &mut [u8]) -> Option<usize>;
-
-    /// Bytes of the range.
-    fn length(&self) -> Option<u64>;
-}
-
-/// Fixed-width records.
-struct Records {
-    /// Records.
-    count: u64,
-    /// The text of each.
-    render: Render,
-    /// Bytes of each.
-    width: u64,
-}
-
-impl Part for Records {
-    fn fill(&self, at: u64, out: &mut [u8]) -> Option<usize> {
-        let mut bytes = [b' '; LINE];
-        let mut line = Cursor::new(bytes.as_mut_slice());
-        (self.render)(at.checked_div(self.width)?, &mut line).ok()?;
-        let width = usize::try_from(self.width).ok()?;
-        if usize::try_from(line.position()).ok()? > width {
-            return None;
-        }
-        let within = usize::try_from(at.checked_rem(self.width)?).ok()?;
-        let rest = bytes.get(within..width)?;
-        let count = rest.len().min(out.len());
-        out.get_mut(..count)?.copy_from_slice(rest.get(..count)?);
-        Some(count)
-    }
-
-    fn length(&self) -> Option<u64> {
-        self.count.checked_mul(self.width)
-    }
-}
-
-/// A record's text from its index.
-type Render = Box<dyn Fn(u64, &mut Cursor<&mut [u8]>) -> io::Result<()> + Send + Sync>;
-
 /// `RunLengthDecode` data of runs of [`RUN`] zeros, then its EOD (ISO 32000-2:2020, 7.4.5).
 struct RunLength {
     /// Runs.
@@ -325,207 +266,22 @@ struct Starts {
 impl Starts {
     /// The offset of object `number` of `tree`'s file.
     fn offset(self, tree: &Tree, number: u64) -> Option<u64> {
-        let nodes_end = tree.leaves.checked_add(tree.nodes()?)?;
-        if number <= tree.leaves {
+        let nodes_end = tree.leaves().checked_add(tree.nodes()?)?;
+        if number <= tree.leaves() {
             self.leaves
                 .checked_add(number.checked_sub(1)?.checked_mul(LEAF)?)
         } else if number <= nodes_end {
             self.nodes.checked_add(
                 number
-                    .checked_sub(tree.leaves)?
+                    .checked_sub(tree.leaves())?
                     .checked_sub(1)?
                     .checked_mul(NODE)?,
             )
-        } else if number == tree.stream()? {
+        } else if number == stream(tree)? {
             Some(self.stream)
         } else {
             Some(self.catalog)
         }
-    }
-}
-
-/// A page tree of `leaves` pages, nodes of [`FANOUT`] kids (ISO 32000-2:2020, 7.7.3.2); pages
-/// are objects 1 to `leaves`, then nodes bottom level first, the stream and the catalog.
-struct Tree {
-    /// Pages.
-    leaves: u64,
-    /// Nodes per level, bottom up; the last level is the root.
-    levels: Vec<u64>,
-}
-
-impl Tree {
-    /// The catalog's object number.
-    fn catalog(&self) -> Option<u64> {
-        self.stream()?.checked_add(1)
-    }
-
-    /// Pages under node `index` of `level`.
-    fn count(&self, level: usize, index: u64) -> Option<u64> {
-        let span = FANOUT.checked_pow(u32::try_from(level).ok()?)?;
-        let first = index.checked_mul(span)?;
-        first.checked_add(span)?.min(self.leaves).checked_sub(first)
-    }
-
-    /// The object number of item `index` of `level`; level 0 holds the pages.
-    fn id(&self, level: usize, index: u64) -> Option<u64> {
-        let Some(above) = level.checked_sub(1) else {
-            return index.checked_add(1);
-        };
-        let mut below = self.leaves.checked_add(1)?;
-        for &nodes in self.levels.get(..above)? {
-            below = below.checked_add(nodes)?;
-        }
-        below.checked_add(index)
-    }
-
-    /// Renders page `index`.
-    ///
-    /// # Errors
-    ///
-    /// If a number overflows or the object does not fit in `line`.
-    fn leaf(&self, index: u64, line: &mut Cursor<&mut [u8]>) -> io::Result<()> {
-        let number = index.checked_add(1).ok_or_else(overflow)?;
-        let parent = self
-            .id(1, index.checked_div(FANOUT).ok_or_else(overflow)?)
-            .ok_or_else(overflow)?;
-        let stream = self.stream().ok_or_else(overflow)?;
-        write!(
-            line,
-            "{number} 0 obj\n<< /Type /Page /Parent {parent} 0 R /Contents {stream} 0 R >>\nendobj\n"
-        )
-    }
-
-    /// The tree of `leaves` pages.
-    fn new(leaves: u64) -> Option<Self> {
-        let mut levels = Vec::new();
-        let mut below = leaves;
-        loop {
-            let nodes = below
-                .checked_add(FANOUT.checked_sub(1)?)?
-                .checked_div(FANOUT)?;
-            levels.push(nodes);
-            if nodes <= 1 {
-                return Some(Self { leaves, levels });
-            }
-            below = nodes;
-        }
-    }
-
-    /// Renders node `record`, counted over all levels bottom up.
-    ///
-    /// # Errors
-    ///
-    /// If a number overflows or the object does not fit in `line`.
-    fn node(&self, record: u64, line: &mut Cursor<&mut [u8]>) -> io::Result<()> {
-        let mut level = 1_usize;
-        let mut index = record;
-        for &nodes in &self.levels {
-            if index < nodes {
-                break;
-            }
-            index = index.checked_sub(nodes).ok_or_else(overflow)?;
-            level = level.checked_add(1).ok_or_else(overflow)?;
-        }
-        let number = self.id(level, index).ok_or_else(overflow)?;
-        write!(line, "{number} 0 obj\n<< /Type /Pages ")?;
-        if level == self.levels.len() {
-            line.write_all(b"/MediaBox [0 0 612 792] ")?;
-        } else {
-            let parent = self
-                .id(
-                    level.checked_add(1).ok_or_else(overflow)?,
-                    index.checked_div(FANOUT).ok_or_else(overflow)?,
-                )
-                .ok_or_else(overflow)?;
-            write!(line, "/Parent {parent} 0 R ")?;
-        }
-        let count = self.count(level, index).ok_or_else(overflow)?;
-        write!(line, "/Count {count} /Kids [")?;
-        let child = level.checked_sub(1).ok_or_else(overflow)?;
-        let children = match child.checked_sub(1) {
-            Some(lower) => *self.levels.get(lower).ok_or_else(overflow)?,
-            None => self.leaves,
-        };
-        let first = index.checked_mul(FANOUT).ok_or_else(overflow)?;
-        let end = first
-            .checked_add(FANOUT)
-            .ok_or_else(overflow)?
-            .min(children);
-        for kid in first..end {
-            let kid_number = self.id(child, kid).ok_or_else(overflow)?;
-            write!(line, "{kid_number} 0 R ")?;
-        }
-        line.write_all(b"] >>\nendobj\n")
-    }
-
-    /// Nodes in all.
-    fn nodes(&self) -> Option<u64> {
-        self.levels
-            .iter()
-            .try_fold(0_u64, |sum, &nodes| sum.checked_add(nodes))
-    }
-
-    /// The root node's object number.
-    fn root(&self) -> Option<u64> {
-        self.leaves.checked_add(self.nodes()?)
-    }
-
-    /// The stream's object number.
-    fn stream(&self) -> Option<u64> {
-        self.root()?.checked_add(1)
-    }
-}
-
-/// A file generated on the fly from its parts.
-#[derive(Default)]
-struct Virtual {
-    /// Each part and where it starts.
-    parts: Vec<(u64, Box<dyn Part>)>,
-    /// Bytes in all.
-    size: u64,
-}
-
-impl Virtual {
-    /// Writes bytes from `at` into the start of `out`, returning how many: at least one.
-    fn fill(&self, at: u64, out: &mut [u8]) -> Option<usize> {
-        let found = self.parts.iter().rev().find(|part| part.0 <= at)?;
-        let count = found.1.fill(at.checked_sub(found.0)?, out)?;
-        (count > 0).then_some(count)
-    }
-
-    /// Appends `part`, returning where it starts.
-    fn push(&mut self, part: Box<dyn Part>) -> Option<u64> {
-        let start = self.size;
-        self.size = start.checked_add(part.length()?)?;
-        self.parts.push((start, part));
-        Some(start)
-    }
-
-    /// Appends `text`, returning where it starts.
-    fn text(&mut self, text: String) -> Option<u64> {
-        self.push(Box::new(Bytes(text.into_bytes())))
-    }
-}
-
-impl ReadAt for Virtual {
-    fn read_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<usize> {
-        let mut done = 0_usize;
-        while let Some(rest) = buffer.get_mut(done..) {
-            let at = u64::try_from(done)
-                .ok()
-                .and_then(|read| offset.checked_add(read))
-                .ok_or_else(overflow)?;
-            if rest.is_empty() || at >= self.size {
-                break;
-            }
-            let count = self.fill(at, rest).ok_or_else(overflow)?;
-            done = done.checked_add(count).ok_or_else(overflow)?;
-        }
-        Ok(done)
-    }
-
-    fn size(&self) -> io::Result<u64> {
-        Ok(self.size)
     }
 }
 
@@ -624,6 +380,11 @@ fn cases() -> [Option<Case>; 2] {
         fit(&few_large_streams, 1 << 28),
         fit(&many_small_objects, 1 << 26),
     ]
+}
+
+/// The catalog's object number in `tree`'s file of small objects.
+fn catalog(tree: &Tree) -> Option<u64> {
+    stream(tree)?.checked_add(1)
 }
 
 /// The file of large streams saved with streams compressed and identical objects stored once
@@ -763,17 +524,26 @@ fn fit(build: &dyn Fn(u64, u64) -> Option<Case>, decoded: u64) -> Option<Case> {
     let mut pad = 0;
     for _ in 0_u8..4 {
         let case = build(pad, data.decoded)?;
-        if case.file.size == SIZE {
+        if case.file.length() == SIZE {
             return Some(case);
         }
         let stored = data
             .length()?
             .checked_add(pad)?
             .checked_add(SIZE)?
-            .checked_sub(case.file.size)?;
+            .checked_sub(case.file.length())?;
         (data.decoded, pad) = decoded_for(stored)?;
     }
     None
+}
+
+/// Options splitting the file of [`LEAVES`] small objects in two halves.
+fn halves() -> SplitOptions {
+    let mut options = SplitOptions::default();
+    options.by = SplitBy::Ranges;
+    options.starts =
+        u32::try_from(LEAVES.saturating_div(2)).map_or_else(|_| Vec::new(), |start| vec![0, start]);
+    options
 }
 
 /// Opens `target` and `source`, inserts every page of `source` after those of `target` and saves
@@ -922,6 +692,21 @@ fn large_streams(pad: u64, last: u64, firsts: Firsts) -> Option<Case> {
     })
 }
 
+/// Renders page `index` of `tree`'s file of small objects.
+///
+/// # Errors
+///
+/// If a number overflows or the object does not fit in `line`.
+fn leaf(tree: &Tree, index: u64, line: &mut Cursor<&mut [u8]>) -> io::Result<()> {
+    let number = index.checked_add(1).ok_or_else(overflow)?;
+    let parent = tree.parent(index).ok_or_else(overflow)?;
+    let contents = stream(tree).ok_or_else(overflow)?;
+    write!(
+        line,
+        "{number} 0 obj\n<< /Type /Page /Parent {parent} 0 R /Contents {contents} 0 R >>\nendobj\n"
+    )
+}
+
 /// [`LEAVES`] pages in a page tree, then one `FlateDecode` stream of `decoded` bytes that is
 /// every page's contents, after `pad` spaces.
 fn many_small_objects(pad: u64, decoded: u64) -> Option<Case> {
@@ -940,13 +725,17 @@ fn one(out: &mut [u8], byte: u8) -> Option<usize> {
 ///
 /// As [`Document::open`]: [`Source::from_read_at`] does not fail.
 fn open(file: &Arc<dyn ReadAt>) -> Result<Document, PdfError> {
-    let source = Source::from_read_at(file, &ReadAtSourceOptions::default())?;
-    Document::open(&source, None, &OpenOptions::default())
+    opened(file, None)
 }
 
-/// The failure of an offset computation.
-fn overflow() -> io::Error {
-    io::Error::other("offset overflow")
+/// Opens `file` under `policy`.
+///
+/// # Errors
+///
+/// As [`Document::open`]: [`Source::from_read_at`] does not fail.
+fn opened(file: &Arc<dyn ReadAt>, policy: Option<&ResourcePolicy>) -> Result<Document, PdfError> {
+    let source = Source::from_read_at(file, &ReadAtSourceOptions::default())?;
+    Document::open(&source, policy, &OpenOptions::default())
 }
 
 /// A page deep in each file, an image drawn and marked across its middle, redacts
@@ -1024,26 +813,26 @@ fn small_objects(pages: u64, pad: u64, decoded: u64) -> Option<Case> {
         " ".repeat(usize::try_from(pad).ok()?)
     ))?;
     let leaf_tree = Arc::clone(&tree);
-    let leaves = file.push(Box::new(Records {
-        count: pages,
-        render: Box::new(move |index, line| leaf_tree.leaf(index, line)),
-        width: LEAF,
-    }))?;
+    let leaves = file.push(Box::new(Records::new(
+        pages,
+        LEAF,
+        Box::new(move |index, line| leaf(&leaf_tree, index, line)),
+    )))?;
     let node_tree = Arc::clone(&tree);
-    let nodes = file.push(Box::new(Records {
-        count: tree.nodes()?,
-        render: Box::new(move |record, line| node_tree.node(record, line)),
-        width: NODE,
-    }))?;
+    let nodes = file.push(Box::new(Records::new(
+        tree.nodes()?,
+        NODE,
+        Box::new(move |record, line| node_tree.node(record, line)),
+    )))?;
     let data = Flate { decoded };
-    let stream_number = tree.stream()?;
+    let stream_number = stream(&tree)?;
     let stream = file.text(format!(
         "{stream_number} 0 obj\n<< /Filter /FlateDecode /Length {} >>\nstream\n",
         data.length()?
     ))?;
     let _: u64 = file.push(Box::new(data))?;
     let _: u64 = file.text("\nendstream\nendobj\n".to_owned())?;
-    let catalog_number = tree.catalog()?;
+    let catalog_number = catalog(&tree)?;
     let catalog = file.text(format!(
         "{catalog_number} 0 obj\n<< /Type /Catalog /Pages {} 0 R >>\nendobj\n",
         tree.root()?
@@ -1057,11 +846,11 @@ fn small_objects(pages: u64, pad: u64, decoded: u64) -> Option<Case> {
         stream,
     };
     let entry_tree = Arc::clone(&tree);
-    let _: u64 = file.push(Box::new(Records {
-        count: objects,
-        render: Box::new(move |number, line| entry(&entry_tree, starts, number, line)),
-        width: ENTRY,
-    }))?;
+    let _: u64 = file.push(Box::new(Records::new(
+        objects,
+        ENTRY,
+        Box::new(move |number, line| entry(&entry_tree, starts, number, line)),
+    )))?;
     let _: u64 = file.text(format!(
         "trailer\n<< /Root {catalog_number} 0 R /Size {objects} >>\nstartxref\n{xref}\n%%EOF\n"
     ))?;
@@ -1073,12 +862,16 @@ fn small_objects(pages: u64, pad: u64, decoded: u64) -> Option<Case> {
     })
 }
 
-/// Opens `file`, splits it by `options` and saves each part to a sink of its own; the bytes each
-/// part saved and the most bytes held allocated at once.
-fn split_and_save(file: Virtual, options: &SplitOptions) -> (Result<Vec<u64>, ErrorCode>, usize) {
+/// Opens `file` under `policy`, splits it by `options` and saves each part to a sink of its own;
+/// the bytes each part saved and the most bytes held allocated at once.
+fn split_and_save(
+    file: Virtual,
+    policy: Option<&ResourcePolicy>,
+    options: &SplitOptions,
+) -> (Result<Vec<u64>, ErrorCode>, usize) {
     let read_at: Arc<dyn ReadAt> = Arc::new(file);
     let (result, top) = peak(|| -> Result<Vec<u64>, PdfError> {
-        let parts = open(&read_at)?.split(options)?;
+        let parts = opened(&read_at, policy)?.split(options)?;
         let mut saved = Vec::new();
         while let Some(part) = parts.next()? {
             let counted = Arc::new(Counted {
@@ -1112,7 +905,7 @@ fn split_and_save_few_large_streams_is_bounded() {
     options.by = SplitBy::Pages;
     options.count = 1;
     bounded_parts(
-        case.map(|found| split_and_save(found.file, &options)),
+        case.map(|found| split_and_save(found.file, None, &options)),
         floors,
         LARGE_SPLIT_BOUND,
     );
@@ -1135,13 +928,8 @@ fn split_and_save_many_small_objects_is_bounded() {
             .map(|pages| pages.checked_mul(page)?.checked_add(stream))
             .collect()
     });
-    let mut options = SplitOptions::default();
-    options.by = SplitBy::Ranges;
-    options.starts = half
-        .and_then(|start| u32::try_from(start).ok())
-        .map_or_else(Vec::new, |start| vec![0, start]);
     bounded_parts(
-        case.map(|found| split_and_save(found.file, &options)),
+        case.map(|found| split_and_save(found.file, None, &halves())),
         floors,
         SMALL_SPLIT_BOUND,
     );
@@ -1174,6 +962,33 @@ fn split_of_more_packed_kids_than_objects_is_bounded() {
         Err(ErrorCode::Malformed)
     );
     bounded(Some(top), PACKED_KIDS_BOUND);
+}
+
+/// Splitting the file of millions of small objects in two halves and saving them under a
+/// [`SPLIT_BUDGET`] budget fails `BudgetExceeded` or holds at most [`SPLIT_BUDGET_BOUND`] bytes
+/// allocated at once.
+///
+/// # Panics
+///
+/// If the policy or file cannot be made, the split fails otherwise or its peak is over the bound.
+#[test]
+fn splitting_many_small_objects_keeps_within_the_budget() {
+    let mut limits = ResourcePolicyOptions::default();
+    limits.memory_budget = Some(SPLIT_BUDGET);
+    let policy = ResourcePolicy::new(&limits);
+    assert!(policy.is_ok(), "policy");
+    let (saved, top) = fit(&many_small_objects, 1 << 26)
+        .map(|found| split_and_save(found.file, policy.as_ref().ok(), &halves()))
+        .unzip();
+    let refused = saved == Some(Err(ErrorCode::BudgetExceeded));
+    let within = saved.as_ref().is_some_and(Result::is_ok)
+        && top.is_some_and(|bytes| bytes <= SPLIT_BUDGET_BOUND);
+    assert!(refused || within, "split {saved:?}, peak {top:?} bytes");
+}
+
+/// The page tree's stream's object number in `tree`'s file of small objects.
+fn stream(tree: &Tree) -> Option<u64> {
+    tree.root()?.checked_add(1)
 }
 
 /// A large `FlateDecode` stream deep in each file decodes to a sink (ISO 32000-2:2020, 7.4.4;
