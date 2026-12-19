@@ -23,7 +23,7 @@ use starlightpdf::input::{
 };
 use starlightpdf::objects::{ObjectId, ObjectOptions, StreamDataOptions};
 use starlightpdf::output::{MemorySinkOptions, Sink};
-use starlightpdf::page::{Boundary, BoundaryOptions, Page};
+use starlightpdf::page::{Boundary, BoundaryOptions, Page, SetRotationOptions};
 #[cfg(feature = "rendering")]
 use starlightpdf::rendering::RenderOptions;
 use starlightpdf::{ErrorCode, PdfError};
@@ -77,14 +77,15 @@ struct Counted {
 }
 
 impl Counted {
-    /// The file of [`PAGES`] pages, all kids of the root page tree node: catalog 1, root 2,
-    /// pages from 3; the root watched (ISO 32000-2:2020, 7.5, 7.7.3).
+    /// The file of [`PAGES`] pages, all kids of the root page tree node, which gives them a direct
+    /// `Resources`: catalog 1, root 2, pages from 3; the root watched
+    /// (ISO 32000-2:2020, 7.5, 7.7.3).
     fn flat() -> Self {
         let kids: Vec<String> = (3..PAGES + 3).map(|kid| format!("{kid} 0 R")).collect();
         let mut objects = vec![
             String::from("<< /Type /Catalog /Pages 2 0 R >>"),
             format!(
-                "<< /Type /Pages /MediaBox [0 0 612 792] /Count {PAGES} /Kids [{}] >>",
+                "<< /Type /Pages /MediaBox [0 0 612 792] /Resources << /ProcSet [/PDF] >> /Count {PAGES} /Kids [{}] >>",
                 kids.join(" ")
             ),
         ];
@@ -397,6 +398,48 @@ fn a_page_with_unreadable_content_keeps_its_resources_whole() -> Result<(), Box<
     Ok(())
 }
 
+/// A part allowed to lose holds no annotation of a page left behind, before or after its own.
+///
+/// Nor does it hold what only that annotation refers to; its own annotations that named it by
+/// `IRT` or `Popup` keep neither those keys nor `RT` (ISO 32000-2:2020, 12.5.6.2, 12.5.6.14).
+///
+/// # Errors
+///
+/// If a call fails or a saved part holds the wrong text.
+#[test]
+fn a_part_holds_no_annotation_of_a_page_left_behind() -> Result<(), Box<dyn Error>> {
+    let mut options = by_pages(1);
+    options.allow_loss = true;
+    let part = notes(true, true, 0)?
+        .split(&options)?
+        .next()?
+        .ok_or("no part")?;
+    lost(&part)?;
+    // Page 2 first, so that the part of page 1 comes after the annotations it names.
+    let back = Document::create(None, &CreateOptions::default())?;
+    let mut both = InsertPagesOptions::default();
+    both.pages = Some(vec![1, 0]);
+    back.insert_pages(&notes(true, true, 0)?, &both)?;
+    let parts = back.split(&options)?;
+    let _first = parts.next()?;
+    lost(&parts.next()?.ok_or("no second part")?)
+}
+
+/// A part's annotations whose `IRT` and `Popup` name annotations of another of its pages are not
+/// refused and name their copies (ISO 32000-2:2020, 12.5.6.2, 12.5.6.14).
+///
+/// # Errors
+///
+/// If a call fails or a reference names another object.
+#[test]
+fn a_part_keeps_replies_and_popups_among_its_pages() -> Result<(), Box<dyn Error>> {
+    let part = notes(true, true, 1)?
+        .split(&by_pages(2))?
+        .next()?
+        .ok_or("no part")?;
+    replied(&part, 0)
+}
+
 /// A part keeps an image its page draws only through nested content, not one only a page left
 /// behind draws.
 ///
@@ -587,11 +630,32 @@ fn a_parts_drawn_page_keeps_its_attributes() -> Result<(), Box<dyn Error>> {
 /// `object` gives a part's page the resources its saved part holds: the image it draws, not the
 /// one a page left behind draws (ISO 32000-2:2020, 7.7.3.4, 7.8.3).
 ///
+/// A page tree node's damaged indirect `Resources` does not fail its object; one without
+/// `Resources` gives null, not its parent's.
+///
 /// # Errors
 ///
-/// If a call fails or the page names other images.
+/// If a call fails, a node gives other than null or the page names other images.
 #[test]
 fn a_parts_object_gives_the_resources_it_saves() -> Result<(), Box<dyn Error>> {
+    let page = [("", pdf::stream("", b""))];
+    let damaged = source(true, "6 0 R", &page, &[b"<< /A".to_vec()])?;
+    let node = text(
+        &damaged.split(&by_pages(1))?.next()?.ok_or("no part")?,
+        id(2),
+    )?;
+    // Node 4 has no `Resources`; its parent 2 does.
+    let nested = corpus("split/pages.pdf")?
+        .split(&by_pages(3))?
+        .next()?
+        .ok_or("no part")?;
+    let mut third = PageOptions::default();
+    third.index = 2;
+    drop(nested.page(&third)?);
+    let child = text(&nested, id(4))?;
+    if node != "null" || child != "null" {
+        return Err(format!("nodes 2 and 4 of parts: {node}, {child}").into());
+    }
     let part = two(true)?.split(&by_pages(1))?.next()?.ok_or("no part")?;
     let before = images(
         &part,
@@ -1094,6 +1158,52 @@ fn every(document: &Document) -> Result<Vec<String>, PdfError> {
         .collect()
 }
 
+/// 50 pages inheriting one direct resources dictionary, each using all of it, share it once in a
+/// saved part and after `insert_pages` lists them (ISO 32000-2:2020, 7.7.3.4, 7.8.3).
+///
+/// A part's page edited before saving keeps it.
+///
+/// # Errors
+///
+/// If a call fails, the edited page lacks it or a saved file holds it other than once.
+#[test]
+fn fifty_pages_share_one_inherited_resources_dictionary() -> Result<(), Box<dyn Error>> {
+    const FONT: &[u8] = b"/UNIQUEF";
+    let pages: Vec<(&str, Vec<u8>)> = (0_u32..50)
+        .map(|page| {
+            let content = format!("BT /UNIQUEF 12 Tf (page {page}) Tj ET");
+            ("", pdf::stream("", content.as_bytes()))
+        })
+        .collect();
+    let font = [b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec()];
+    let fifty = || source(true, "<< /Font << /UNIQUEF 6 0 R >> >>", &pages, &font);
+    let part = fifty()?.split(&by_pages(50))?.next()?.ok_or("no part")?;
+    let mut turn = SetRotationOptions::default();
+    turn.degrees = 90;
+    part.page(&PageOptions::default())?.set_rotation(&turn)?;
+    let reopened = saved(&part)?;
+    let page = text(&reopened, reopened.page(&PageOptions::default())?.id()?)?;
+    if !text(&reopened, referred(&page, "/Resources")?)?.contains("/UNIQUEF") {
+        return Err(format!("a page edited before saving lost its resources: {page}").into());
+    }
+    let target = one_page()?;
+    let mut options = InsertPagesOptions::default();
+    options.pages = Some((0..50).collect());
+    target.insert_pages(&fifty()?, &options)?;
+    for (name, document) in [("part", &part), ("insert", &target)] {
+        let written = bytes(document)?;
+        let count = written
+            .windows(FONT.len())
+            .filter(|&window| window == FONT)
+            .count();
+        // An uncompressed save names it once in each of 50 content streams and once in the dictionary.
+        if count != 51 {
+            return Err(format!("{name}: /UNIQUEF written {count} times").into());
+        }
+    }
+    Ok(())
+}
+
 /// The first page of `document`, found from its catalog by `object`.
 ///
 /// # Errors
@@ -1187,6 +1297,50 @@ fn inserted_content_reads_the_source_once() -> Result<(), Box<dyn Error>> {
         return Err(format!("{} bytes read, {} in the source", read[1], read[0]).into());
     }
     Ok(())
+}
+
+/// Inserted pages hold no annotation of a page not listed.
+///
+/// Inserting a page whose annotations name, by `IRT` or `Popup`, annotations of a page not listed
+/// is refused; allowed to lose, the target holds none of those nor what only they refer to, and
+/// the inserted annotations keep neither those keys nor `RT` (ISO 32000-2:2020, 12.5.6.2,
+/// 12.5.6.14).
+///
+/// # Errors
+///
+/// If a call fails, the insert is not refused or the saved target holds the wrong text.
+#[test]
+fn inserted_pages_hold_no_annotation_of_a_page_not_listed() -> Result<(), Box<dyn Error>> {
+    let source = notes(true, true, 0)?;
+    let mut options = InsertPagesOptions::default();
+    options.pages = Some(vec![0]);
+    let code = one_page()?
+        .insert_pages(&source, &options)
+        .err()
+        .map(|error| error.code());
+    if code != Some(ErrorCode::LossRefused) {
+        return Err(format!("{code:?}, not LossRefused").into());
+    }
+    options.allow_loss = true;
+    let target = one_page()?;
+    target.insert_pages(&source, &options)?;
+    lost(&target)
+}
+
+/// Inserted annotations whose `IRT` and `Popup` name annotations of another listed page are not
+/// refused and name their copies, while a further page is not listed (ISO 32000-2:2020,
+/// 12.5.6.2, 12.5.6.14).
+///
+/// # Errors
+///
+/// If a call fails or a reference names another object.
+#[test]
+fn inserted_pages_keep_replies_and_popups_among_them() -> Result<(), Box<dyn Error>> {
+    let target = one_page()?;
+    let mut options = InsertPagesOptions::default();
+    options.pages = Some(vec![0, 1]);
+    target.insert_pages(&notes(true, true, 1)?, &options)?;
+    replied(&target, 1)
 }
 
 /// A blank page inserted into an opened file is at its index, the others after it, and has its
@@ -1309,6 +1463,40 @@ fn listed(syntax: &str, key: &str) -> Result<Vec<ObjectId>, Box<dyn Error>> {
         .collect()
 }
 
+/// Fails unless `document` saved holds [`notes`]' notes of page 1 and nothing of page 2's, nor
+/// `IRT`, `RT` or `Popup`.
+///
+/// # Errors
+///
+/// If a call fails or the saved bytes hold the wrong text.
+fn lost(document: &Document) -> Result<(), Box<dyn Error>> {
+    let written = bytes(document)?;
+    let holds = |text: &str| {
+        let data = text.as_bytes();
+        written.windows(data.len()).any(|window| window == data)
+    };
+    let missing = ["KEPTREPLY", "KEPTNOTE"]
+        .into_iter()
+        .filter(|kept| !holds(kept));
+    let left = [
+        "SECRETIRT",
+        "SECRETAP",
+        "SECRETPOP",
+        "/IRT",
+        "/RT",
+        "/Popup",
+    ];
+    let wrong: Vec<&str> = left
+        .into_iter()
+        .filter(|held| holds(held))
+        .chain(missing)
+        .collect();
+    if !wrong.is_empty() {
+        return Err(format!("held or missing: {wrong:?}").into());
+    }
+    Ok(())
+}
+
 /// Splitting off a page whose links name their destinations and saving it reads the name tree
 /// a bounded number of times, not once per link.
 ///
@@ -1374,6 +1562,50 @@ fn nearest(document: &Document, syntax: &str, key: &str) -> Result<String, Box<d
 
 /// `object` and `stream_data` read a part as split and a document as edited, before saving.
 ///
+/// A file of two pages and `blank` more, all kids of the root: page 1 lists text annotations
+/// holding `KEPTREPLY`, replying to annotation 7 when `reply`, and `KEPTNOTE`, with pop-up 8 when
+/// `pop`; page 2 lists text annotation 7 holding `SECRETIRT`, with an appearance holding
+/// `SECRETAP`, and pop-up 8 holding `SECRETPOP` (ISO 32000-2:2020, 7.7.3.3, 12.5.2, 12.5.5,
+/// 12.5.6.2, 12.5.6.14).
+///
+/// # Errors
+///
+/// The error of the first call that fails.
+fn notes(reply: bool, pop: bool, blank: usize) -> Result<Document, PdfError> {
+    let kids: Vec<String> = (3..5)
+        .chain(10..blank.saturating_add(10))
+        .map(|kid| format!("{kid} 0 R"))
+        .collect();
+    let note = |marker: &str, entries: &str| {
+        format!("<< /Type /Annot /Subtype /Text /Rect [0 0 9 9] /Contents ({marker}) {entries} >>")
+            .into_bytes()
+    };
+    let mut objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        format!(
+            "<< /Type /Pages /MediaBox [0 0 612 792] /Count {} /Kids [{}] >>",
+            kids.len(),
+            kids.join(" ")
+        )
+        .into_bytes(),
+        b"<< /Type /Page /Parent 2 0 R /Annots [5 0 R 6 0 R] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Annots [7 0 R 8 0 R] >>".to_vec(),
+        note("KEPTREPLY", if reply { "/IRT 7 0 R /RT /R" } else { "" }),
+        note("KEPTNOTE", if pop { "/Popup 8 0 R" } else { "" }),
+        note("SECRETIRT", "/AP << /N 9 0 R >>"),
+        b"<< /Type /Annot /Subtype /Popup /Rect [9 9 99 99] /NM (SECRETPOP) >>".to_vec(),
+        pdf::stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 9 9]",
+            b"% SECRETAP\nq Q",
+        ),
+    ];
+    objects.resize(
+        blank.saturating_add(9),
+        b"<< /Type /Page /Parent 2 0 R >>".to_vec(),
+    );
+    opened(pdf::file("2.0", "\r\n", &objects))
+}
+
 /// The part's page with its inherited attributes its own, another part's page null; after an
 /// edit the edit, and the part fails `StaleHandle` (ISO 32000-2:2020, 7.3.10, 7.7.3.4; handles
 /// ADR).
@@ -1412,6 +1644,17 @@ fn objects_read_parts_and_edits() -> Result<(), Box<dyn Error>> {
         return Err(format!("{codes:?}, not StaleHandle").into());
     }
     Ok(())
+}
+
+/// A created document of one blank page.
+///
+/// # Errors
+///
+/// The error of the first call that fails.
+fn one_page() -> Result<Document, PdfError> {
+    let document = Document::create(None, &CreateOptions::default())?;
+    drop(document.insert_blank_page(&InsertBlankPageOptions::default())?);
+    Ok(document)
 }
 
 /// Opens `counted`.
@@ -1487,6 +1730,36 @@ fn refusing_loss_reads_no_page_tree_node() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Fails unless page `index` of `document` saved lists [`notes`]' notes of page 1, replying to
+/// and popping up page 2's.
+///
+/// Their `IRT` and `Popup` name the annotations holding `SECRETIRT` and `SECRETPOP`
+/// (ISO 32000-2:2020, 12.5.6.2, 12.5.6.14).
+///
+/// # Errors
+///
+/// If a call fails or a reference names another object.
+fn replied(document: &Document, index: u32) -> Result<(), Box<dyn Error>> {
+    let reopened = saved(document)?;
+    let mut at = PageOptions::default();
+    at.index = index;
+    let page = text(&reopened, reopened.page(&at)?.id()?)?;
+    let [replying, noting] = listed(&page, "/Annots")?[..] else {
+        return Err(format!("page {index} lacks two annotations: {page}").into());
+    };
+    let (reply, note) = (text(&reopened, replying)?, text(&reopened, noting)?);
+    let target = text(&reopened, referred(&reply, "/IRT")?)?;
+    let popup = text(&reopened, referred(&note, "/Popup")?)?;
+    if !reply.contains("KEPTREPLY")
+        || !target.contains("SECRETIRT")
+        || !note.contains("KEPTNOTE")
+        || !popup.contains("SECRETPOP")
+    {
+        return Err(format!("{reply} replies to {target}; {note} pops up {popup}").into());
+    }
+    Ok(())
+}
+
 /// Fails unless `found` is `expected`.
 ///
 /// # Errors
@@ -1557,6 +1830,27 @@ fn source(
         objects.push(stream.clone());
     }
     opened(pdf::file("2.0", "\r\n", &objects))
+}
+
+/// A split refuses a part whose annotation names, by `IRT` or by `Popup`, an annotation of a page
+/// in another part (ISO 32000-2:2020, 12.5.6.2, 12.5.6.14).
+///
+/// # Errors
+///
+/// If a call fails or a part is not refused with `LossRefused`.
+#[test]
+fn split_refuses_a_reply_or_popup_into_another_part() -> Result<(), Box<dyn Error>> {
+    for (reply, pop) in [(true, false), (false, true)] {
+        let code = notes(reply, pop, 0)?
+            .split(&by_pages(1))
+            .and_then(|parts| parts.next())
+            .err()
+            .map(|error| error.code());
+        if code != Some(ErrorCode::LossRefused) {
+            return Err(format!("IRT {reply}, Popup {pop}: {code:?}, not LossRefused").into());
+        }
+    }
+    Ok(())
 }
 
 /// Splitting a flat page tree into one part or a part per page and saving every part reads the

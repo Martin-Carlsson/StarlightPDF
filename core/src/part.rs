@@ -11,7 +11,7 @@ use crate::limits::reserved;
 use crate::object_stream::Sequences;
 use crate::objects::ObjectId;
 use crate::overlay::{Dictionary, Object, Overlay, Reading, View, stored_generation};
-use crate::page::display::nearest;
+use crate::page::display::{nearest, node_entries};
 use crate::page::tree;
 use crate::store::{Held, Objects, Store, work_limit};
 use crate::syntax::{At, Token, Value};
@@ -68,6 +68,10 @@ struct Cursor {
     /// The kids left, the root's first.
     stack: Vec<Level>,
 }
+
+/// Attributes a page inherits, as written, and the node holding its `Resources` when a direct
+/// dictionary.
+type Inherited = (Dictionary, Option<ObjectId>);
 
 /// A document's pages in page tree order, its kids read a batch at a time (ISO 32000-2:2020,
 /// 7.7.3.2).
@@ -302,6 +306,9 @@ pub(crate) trait Links {
     /// The document's catalog.
     fn document_catalog(&self) -> &Object;
 
+    /// Whether object `number` is an annotation only pages not kept list.
+    fn foreign(&self, number: u32) -> bool;
+
     /// Whether object `number` is a page of the document.
     fn is_page(&self, number: u32) -> bool;
 
@@ -341,6 +348,10 @@ impl Named {
     }
 }
 
+/// The annotations pages list in `Annots`, each with the index of a page listing it, ascending,
+/// and what they take of the memory budget (ISO 32000-2:2020, 12.5.2).
+pub(crate) type Owners = Arc<(Vec<(u32, u32)>, Held)>;
+
 /// Where a document's pages are in its page tree: 4 bytes per object.
 pub(crate) struct Pages {
     /// Whether a page has annotations or actions.
@@ -357,8 +368,10 @@ pub(crate) struct Pages {
     /// Per object number: a page's index plus 1, [`NODE`] with the index of the first page
     /// under it for a page tree node, else 0; and what it takes of the memory budget.
     index: (Vec<u32>, Held),
-    /// The page tree node looked up last and the attributes it and its ancestors give.
-    inherited: Mutex<Option<(u32, Dictionary)>>,
+    /// The page tree node looked up last and [`Pages::ancestors`] of it.
+    inherited: Mutex<Option<(u32, Inherited)>>,
+    /// Once read, [`Pages::owners`].
+    owners: Mutex<Option<Owners>>,
     /// The root page tree node.
     top: ObjectId,
     /// Where the last walk stopped, which a walk from there or later goes on from, so parts
@@ -367,6 +380,46 @@ pub(crate) struct Pages {
 }
 
 impl Pages {
+    /// The attributes `parent`, a page's parent of the document of `objects` and `overlay`, and
+    /// its ancestors give the page, each from the nearest that has it (ISO 32000-2:2020, 7.7.3.4).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Malformed`] for a `Parent` neither null nor a dictionary or, in strict mode, an ancestor met again, [`ErrorCode::LimitExceeded`] in strict mode for ancestors deeper than the depth limit; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
+    fn ancestors(
+        &self,
+        objects: Objects<'_>,
+        overlay: &Overlay,
+        parent: &Object,
+    ) -> Result<Inherited, PdfError> {
+        let last = || {
+            self.inherited
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        };
+        let start = target(parent).map(|id| id.number);
+        let cached = last()
+            .as_ref()
+            .filter(|entry| Some(entry.0) == start)
+            .map(|entry| entry.1.clone());
+        if let Some(found) = cached {
+            return Ok(found);
+        }
+        let mut found = (Dictionary::new(), None);
+        for key in INHERITED {
+            if let Some((written, _, holder)) = nearest(objects, overlay, parent, key, true)? {
+                if key == b"Resources" && matches!(written, Object::Dictionary(_)) {
+                    found.1 = holder;
+                }
+                found.0.push((key.to_vec(), written));
+            }
+        }
+        if let Some(number) = start {
+            *last() = Some((number, found.clone()));
+        }
+        Ok(found)
+    }
+
     /// Whether a page has annotations or actions.
     pub(crate) const fn annotated(&self) -> bool {
         self.annotated
@@ -378,7 +431,8 @@ impl Pages {
     }
 
     /// As [`used::pruned`], sets on `page` of the document of `objects` and `overlay` its cut
-    /// `Resources`, within the work of a render shared by `pages` pages (ISO 32000-2:2020, 7.8.3).
+    /// `Resources`, within the work of a render shared by `pages` pages; whether it did
+    /// (ISO 32000-2:2020, 7.8.3).
     ///
     /// # Errors
     ///
@@ -389,7 +443,7 @@ impl Pages {
         overlay: &Overlay,
         page: &mut Object,
         pages: usize,
-    ) -> Result<(), PdfError> {
+    ) -> Result<bool, PdfError> {
         let last = || self.cut.lock().unwrap_or_else(PoisonError::into_inner);
         let work = work_limit(objects, 0)
             .checked_div(u64::try_from(pages).unwrap_or(u64::MAX))
@@ -412,10 +466,11 @@ impl Pages {
             *last() = Some((key, made.clone()));
             made
         };
+        let cut = found.is_some();
         if let Some(resources) = found {
             page.set(b"Resources", Some(resources));
         }
-        Ok(())
+        Ok(cut)
     }
 
     /// The pages at `indices`, sorted, by number: where among `indices` and the number.
@@ -451,6 +506,93 @@ impl Pages {
                     .is_err()
                     .then_some((number, false)),
             })
+    }
+
+    /// Page `all` of the document of `objects` and `overlay` without its parent and article beads,
+    /// the attributes it inherits its own, as written, and the node of a direct `Resources` it
+    /// took; a parent the document does not number, a part's new node, gives none
+    /// (ISO 32000-2:2020, 7.7.3.3, 7.7.3.4, 12.4.3).
+    ///
+    /// # Errors
+    ///
+    /// As [`Pages::ancestors`].
+    pub(crate) fn own(
+        &self,
+        objects: Objects<'_>,
+        overlay: &Overlay,
+        all: Dictionary,
+    ) -> Result<Inherited, PdfError> {
+        let parent = all
+            .iter()
+            .find(|entry| entry.0 == b"Parent")
+            .map_or(Object::Null, |entry| entry.1.clone());
+        let mut entries = Vec::with_capacity(all.len());
+        for entry in all {
+            if !(matches!(entry.0.as_slice(), b"B" | b"Parent")
+                || INHERITED.contains(&entry.0.as_slice()) && !present(objects, overlay, &entry.1)?)
+            {
+                entries.push(entry);
+            }
+        }
+        let mut holder = None;
+        if target(&parent).is_none_or(|up| up.number < overlay.next())
+            && INHERITED
+                .iter()
+                .any(|key| !entries.iter().any(|entry| entry.0 == *key))
+        {
+            let (given, node) = self.ancestors(objects, overlay, &parent)?;
+            for (key, value) in given {
+                if !entries.iter().any(|entry| entry.0 == key) {
+                    if key == b"Resources" {
+                        holder = node;
+                    }
+                    entries.push((key, value));
+                }
+            }
+        }
+        Ok((entries, holder))
+    }
+
+    /// [`Owners`] of the document of `objects` and `overlay`, read once, taken from the memory
+    /// budget of `store`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`] past the memory budget; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
+    pub(crate) fn owners(
+        &self,
+        objects: Objects<'_>,
+        overlay: &Overlay,
+        store: &Arc<Store>,
+    ) -> Result<Owners, PdfError> {
+        let cached = self
+            .owners
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(found) = cached {
+            return Ok(found);
+        }
+        let (mut charge, mut owners) = (objects.memory(), Vec::new());
+        for (&tag, number) in self.index.0.iter().zip(0..=u32::MAX) {
+            let Some(at) = (tag < NODE).then(|| tag.checked_sub(1)).flatten() else {
+                continue;
+            };
+            let Some(generation) = overlay.generation(objects, number)? else {
+                continue;
+            };
+            let page = overlay.resolve(objects, ObjectId { generation, number })?;
+            if let Object::Array(items) = overlay.entry(objects, &page, b"Annots")? {
+                charge.reserve(&mut owners, items.len(), objects.operation())?;
+                owners.extend(items.iter().filter_map(target).map(|id| (id.number, at)));
+            }
+        }
+        owners.sort_unstable();
+        let mut held = store.hold(0, objects.operation())?;
+        held.keep(&mut charge, reserved::<(u32, u32)>(owners.capacity()));
+        let made = Arc::new((owners, held));
+        *self.owners.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&made));
+        Ok(made)
     }
 
     /// The index of page `number`, when it is a page.
@@ -537,9 +679,52 @@ impl Pages {
             dests: Mutex::new(None),
             index: (index, held),
             inherited: Mutex::new(None),
+            owners: Mutex::new(None),
             top,
             walked: Mutex::new(None),
         })
+    }
+
+    /// The generation of page tree node `number` of the document of `objects` and `overlay` and
+    /// its `Resources` when a direct dictionary, else null, from [`Pages::ancestors`] when that
+    /// found it there last; none when free or missing (ISO 32000-2:2020, 7.7.3.4).
+    ///
+    /// # Errors
+    ///
+    /// As [`Pages::ancestors`].
+    fn resources(
+        &self,
+        objects: Objects<'_>,
+        overlay: &Overlay,
+        number: u32,
+    ) -> Result<Option<(u16, Object)>, PdfError> {
+        let cached = self
+            .inherited
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .and_then(|entry| {
+                let holder = entry.1.1.filter(|id| id.number == number)?;
+                let found = entry.1.0.iter().find(|key| key.0 == b"Resources")?;
+                Some((holder.generation, found.1.clone()))
+            });
+        if cached.is_some() {
+            return Ok(cached);
+        }
+        let Some(generation) = overlay.generation(objects, number)? else {
+            return Ok(None);
+        };
+        // Not followed: a reference is no shared dictionary.
+        let written = node_entries(
+            objects,
+            overlay,
+            ObjectId { generation, number },
+            b"Resources",
+        )?
+        .ok()
+        .and_then(|entries| entries.0)
+        .filter(|value| matches!(value, Object::Dictionary(_)));
+        Ok(Some((generation, written.unwrap_or(Object::Null))))
     }
 
     /// The index of page `number`, or of the first page under page tree node `number`.
@@ -641,6 +826,8 @@ pub(crate) struct Part {
     /// The part's pages, when [`Part::prepare`] has listed them, and what they take of the
     /// memory budget; shared by snapshots.
     listed: Option<Arc<(Vec<ObjectId>, Held)>>,
+    /// The document's [`Owners`], when [`Part::prepare`] has listed its pages.
+    owners: Option<Owners>,
     /// The document's pages.
     pages: Arc<Pages>,
     /// The destinations the strings its open action and its pages' links and actions name name,
@@ -655,39 +842,6 @@ pub(crate) struct Part {
 }
 
 impl Part {
-    /// The attributes `parent`, a page's parent, and its ancestors give the page, as written, each
-    /// from the nearest that has it (ISO 32000-2:2020, 7.7.3.4).
-    ///
-    /// # Errors
-    ///
-    /// [`ErrorCode::Malformed`] for a `Parent` neither null nor a dictionary or, in strict mode, an ancestor met again, [`ErrorCode::LimitExceeded`] in strict mode for ancestors deeper than the depth limit; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
-    fn ancestors(&self, objects: Objects<'_>, parent: &Object) -> Result<Dictionary, PdfError> {
-        let last = || {
-            self.pages
-                .inherited
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-        };
-        let start = target(parent).map(|id| id.number);
-        let cached = last()
-            .as_ref()
-            .filter(|entry| Some(entry.0) == start)
-            .map(|entry| entry.1.clone());
-        if let Some(found) = cached {
-            return Ok(found);
-        }
-        let mut found = Dictionary::new();
-        for key in INHERITED {
-            if let Some((written, _)) = nearest(objects, &self.source, parent, key, true)? {
-                found.push((key.to_vec(), written));
-            }
-        }
-        if let Some(number) = start {
-            *last() = Some((number, found.clone()));
-        }
-        Ok(found)
-    }
-
     /// The new catalog: the page tree, the carried entries, the page labels from the part's
     /// first page and an open action into the part, one leading elsewhere left out; `MarkInfo`
     /// goes with the structure tree (ISO 32000-2:2020, 7.7.2, 12.3.2, 12.4.2, 14.7.1).
@@ -851,6 +1005,7 @@ impl Part {
             first,
             levels,
             listed: None,
+            owners: None,
             pages: Arc::clone(pages),
             resolved: None,
             source: source.again(),
@@ -975,53 +1130,24 @@ impl Part {
         })
     }
 
-    /// `object`, page `at` of the part: its new parent, the attributes it inherited its own, its
-    /// article beads left out (ISO 32000-2:2020, 7.7.3.3, 7.7.3.4, 12.4.3).
+    /// `object`, page `at` of the part, as [`Pages::own`] with its new parent.
     ///
     /// # Errors
     ///
-    /// As [`Part::ancestors`].
-    fn page(&self, objects: Objects<'_>, object: Object, at: u32) -> Result<Object, PdfError> {
-        let all = match object {
-            Object::Dictionary(entries) => entries,
-            other @ (Object::Array(_)
-            | Object::Boolean(_)
-            | Object::Integer(_)
-            | Object::Name(_)
-            | Object::Null
-            | Object::Real(_)
-            | Object::Reference(_)
-            | Object::Stream(..)
-            | Object::String(_)) => return Ok(other),
+    /// As [`Pages::own`].
+    fn page(
+        &self,
+        objects: Objects<'_>,
+        object: Object,
+        at: u32,
+    ) -> Result<(Object, Option<ObjectId>), PdfError> {
+        let Object::Dictionary(all) = object else {
+            return Ok((object, None));
         };
-        let parent = all
-            .iter()
-            .find(|entry| entry.0 == b"Parent")
-            .map_or(Object::Null, |entry| entry.1.clone());
-        let mut entries = Vec::with_capacity(all.len());
-        for entry in all {
-            if !(matches!(entry.0.as_slice(), b"B" | b"Parent")
-                || INHERITED.contains(&entry.0.as_slice())
-                    && !present(objects, &self.source, &entry.1)?)
-            {
-                entries.push(entry);
-            }
-        }
-        // A new node is the parent of a page already rewritten, then edited.
-        if target(&parent).is_none_or(|up| self.locate(up.number).is_none())
-            && INHERITED
-                .iter()
-                .any(|key| !entries.iter().any(|entry| entry.0 == *key))
-        {
-            for (key, value) in self.ancestors(objects, &parent)? {
-                if !entries.iter().any(|entry| entry.0 == key) {
-                    entries.push((key, value));
-                }
-            }
-        }
+        let (mut entries, holder) = self.pages.own(objects, &self.source, all)?;
         let node = self.number(1, at.checked_div(FANOUT).unwrap_or_default());
         entries.push((b"Parent".to_vec(), reference(node)));
-        Ok(Object::Dictionary(entries))
+        Ok((Object::Dictionary(entries), holder))
     }
 
     /// The part's index of object `number` when it is one of its pages.
@@ -1036,7 +1162,8 @@ impl Part {
     /// the destinations the strings its open action and its pages' links and actions name name,
     /// in one pass over the name tree; then, unless `allow_loss`, fails with
     /// [`ErrorCode::LossRefused`] when a link or a `GoTo` action of a page or an annotation leads
-    /// to a page outside the part (ISO 32000-2:2020, 7.9.6, 12.3.2.4, 12.5.6.5, 12.6.3, 12.6.4.2).
+    /// to a page outside the part, or an `IRT` or `Popup` to its annotation (ISO 32000-2:2020,
+    /// 7.9.6, 12.3.2.4, 12.5.6.2, 12.5.6.5, 12.6.3, 12.6.4.2).
     ///
     /// # Errors
     ///
@@ -1081,6 +1208,7 @@ impl Part {
         let Some(charged) = held else {
             return Ok(());
         };
+        self.owners = Some(self.pages.owners(objects, &self.source, &self.store)?);
         if !allow_loss {
             seen.clear();
             for &id in &listed {
@@ -1131,6 +1259,21 @@ impl Links for Part {
 
     fn document_catalog(&self) -> &Object {
         &self.catalog
+    }
+
+    fn foreign(&self, number: u32) -> bool {
+        self.owners.as_deref().is_some_and(|owners| {
+            let from = owners.0.partition_point(|owner| owner.0 < number);
+            let mut listing = owners
+                .0
+                .get(from..)
+                .unwrap_or_default()
+                .iter()
+                .take_while(|owner| owner.0 == number)
+                .peekable();
+            listing.peek().is_some()
+                && !listing.any(|owner| self.first <= owner.1 && owner.1 < self.end)
+        })
     }
 
     fn is_page(&self, number: u32) -> bool {
@@ -1188,6 +1331,10 @@ impl View for Part {
                     drop(built);
                     Some((0, node))
                 }
+                // A node's direct `Resources`, which its pages here share.
+                None if self.pages.tag(number) >= NODE => {
+                    self.pages.resources(rebuilding, &self.source, number)?
+                }
                 None if self.outside(number) => self
                     .source
                     .generation(objects, number)?
@@ -1201,23 +1348,29 @@ impl View for Part {
         let Some((generation, read)) = found else {
             return Ok(None);
         };
-        let object = match self.position(number) {
-            Some(at) => {
-                let mut page = self.page(rebuilding, read, at)?;
-                if cut {
-                    let pages = usize::try_from(self.end.saturating_sub(self.first));
-                    self.pages.cut(
-                        objects,
-                        &self.source,
-                        &mut page,
-                        pages.unwrap_or(usize::MAX),
-                    )?;
-                }
-                page
-            }
-            None => read,
+        let Some(at) = self.position(number) else {
+            return Ok(Some((generation, clean(self, rebuilding, read)?)));
         };
-        Ok(Some((generation, clean(self, rebuilding, object)?)))
+        let (mut page, holder) = self.page(rebuilding, read, at)?;
+        let pages = usize::try_from(self.end.saturating_sub(self.first));
+        let pruned = cut
+            && self.pages.cut(
+                objects,
+                &self.source,
+                &mut page,
+                pages.unwrap_or(usize::MAX),
+            )?;
+        // Uncut, a node's direct `Resources` is served at its number, which `clean` leaves out.
+        let shared = holder
+            .filter(|_| !pruned)
+            .map(Object::Reference)
+            .or_else(|| page.get(b"Resources"))
+            .filter(|value| target(value).is_some_and(|id| self.pages.tag(id.number) >= NODE));
+        let mut cleaned = clean(self, rebuilding, page)?;
+        if shared.is_some() {
+            cleaned.set(b"Resources", shared);
+        }
+        Ok(Some((generation, cleaned)))
     }
 
     #[cfg(feature = "rendering")]
@@ -1268,6 +1421,7 @@ impl View for Part {
             first: self.first,
             levels: self.levels.clone(),
             listed: self.listed.as_ref().map(Arc::clone),
+            owners: self.owners.as_ref().map(Arc::clone),
             pages: Arc::clone(&self.pages),
             resolved: self.resolved.clone(),
             source: Reading::new(&source),
@@ -1406,9 +1560,11 @@ pub(crate) fn astray_goto(
     Ok(matches!(aim(links, objects, destination)?, Some((_, true))))
 }
 
-/// `object` without references to pages and page tree nodes not kept; a `GoTo` action
-/// to a page outside it is its next action, or null without one (ISO 32000-2:2020, 12.6.2,
-/// 12.6.4.2).
+/// `object` without references to pages and page tree nodes not kept, nor an `IRT` or `Popup` to
+/// their annotations.
+///
+/// A `GoTo` action to a page outside it is its next action, or null without one
+/// (ISO 32000-2:2020, 12.5.6.2, 12.6.2, 12.6.4.2).
 ///
 /// # Errors
 ///
@@ -1501,6 +1657,11 @@ pub(crate) fn dests(
     let made = Arc::new(Named::new(entries));
     *kept.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&made));
     Ok(made)
+}
+
+/// Whether `key` of `object` refers to an annotation only pages not kept list.
+fn foreign(links: &dyn Links, object: &Object, key: &[u8]) -> bool {
+    matches!(object.get(key), Some(Object::Reference(id)) if links.foreign(id.number))
 }
 
 /// Adds to `gathered` the strings by which `page` and its annotations name destinations, as
@@ -1682,8 +1843,10 @@ fn kind(objects: Objects<'_>, overlay: &Overlay, id: ObjectId) -> Result<(bool, 
 }
 
 /// `entries` with a destination named or to a page kept made explicit, a link to one
-/// outside it without `Dest` and `A`, a widget without its field (ISO 32000-2:2020, 12.3.2,
-/// 12.5.6.5, 12.6.4.2, 12.7.4.1).
+/// outside it without `Dest` and `A`, a widget without its field.
+///
+/// An `IRT` to an annotation of a page not kept goes with `RT`, a `Popup` to one alone
+/// (ISO 32000-2:2020, 12.3.2, 12.5.6.2, 12.5.6.5, 12.6.4.2, 12.7.4.1).
 ///
 /// # Errors
 ///
@@ -1712,6 +1875,13 @@ pub(crate) fn link(
     }
     if matches!(object.get(b"Subtype"), Some(Object::Name(kind)) if kind == b"Widget") {
         object.set(b"Parent", None);
+    }
+    if foreign(links, &object, b"IRT") {
+        object.set(b"IRT", None);
+        object.set(b"RT", None);
+    }
+    if foreign(links, &object, b"Popup") {
+        object.set(b"Popup", None);
     }
     let Object::Dictionary(kept) = object else {
         return Ok(Dictionary::new());
@@ -1914,9 +2084,11 @@ pub(crate) fn refuse(
 }
 
 /// Fails with [`ErrorCode::LossRefused`] when a `GoTo` action of `page` or a link or `GoTo`
-/// action of one of its annotations leads to a page not kept.
+/// action of one of its annotations leads to a page not kept, or its `IRT` or `Popup` to that
+/// page's annotation.
 ///
-/// Each action object is read once by `seen` (ISO 32000-2:2020, 12.5.6.5, 12.6.3, 12.6.4.2).
+/// Each action object is read once by `seen` (ISO 32000-2:2020, 12.5.6.2, 12.5.6.5, 12.6.3,
+/// 12.6.4.2).
 ///
 /// # Errors
 ///
@@ -1932,7 +2104,11 @@ pub(crate) fn refuse_links(
         return Err(refused());
     }
     annotations(objects, links.source(), page, &mut |annotation| {
-        if lost(links, objects, &annotation)? || astray(links, objects, &annotation, seen)? {
+        if foreign(links, &annotation, b"IRT")
+            || foreign(links, &annotation, b"Popup")
+            || lost(links, objects, &annotation)?
+            || astray(links, objects, &annotation, seen)?
+        {
             return Err(refused());
         }
         Ok(())

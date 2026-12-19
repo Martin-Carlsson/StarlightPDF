@@ -471,7 +471,6 @@ impl Held {
     }
 
     /// Holds `bytes` of `charge`, taken from this document's memory budget, while this lives.
-    #[cfg(feature = "rendering")]
     pub(crate) const fn keep(&mut self, charge: &mut Charge<'_>, bytes: u64) {
         self.bytes = self.bytes.saturating_add(charge.keep(bytes));
     }
