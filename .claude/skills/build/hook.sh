@@ -366,6 +366,7 @@ if [ "$1" = merge ]; then
       ':(glob,exclude)tests/corpus/**' ':(glob,exclude)tests/corpus-generators/**'
   } | LC_ALL=C awk '
       # k(V): V without closed strings (in .rs, without \047). g(D, V): D plus the brackets V opens, at least 0.
+      # b, d, w, y: the scan by brackets outside closed strings alone; a, c, e, o, p: by either.
       function k(v) { gsub(/"([^"\\]|\\.)*"|\047([^\047\\]|\\.)*\047/, "", v); if (f ~ /\.rs$/) gsub(/\047/, "", v); return v }
       function g(x, v) { x += gsub(/[([{]/, "&", v) - gsub(/[])}]/, "&", v); return x > 0 ? x : 0 }
       sub(/^>/, "") { gsub(/^[[:space:]]+|[[:space:]]+$/, ""); body[$0]; next }
@@ -374,19 +375,20 @@ if [ "$1" = merge ]; then
       { t = substr($0, 2); s = t; sub(/^[[:space:]]+/, "", s) }
       /^\+/ { back[f, s]++; next }
       {
+        b = d || w || y && s ~ /^\./
         a = c || d || e || o || p && s ~ /^\./
         r = t
-        if (!a && match(t, /(^|[^[:alnum:]_])(assert[[:alnum:]_.]*!?|expect)[[:space:]]*\(/)) r = substr(t, RSTART)
-        if (a || RSTART || s ~ /^(assert[[:alnum:]_]*|expect)[[:space:]]/) {
-          a = 1
-          d = g(d, k(r))
-          r = k(o r)
+        if (!b && match(t, /(^|[^[:alnum:]_])(assert[[:alnum:]_.]*!?|expect)[[:space:]]*\(/)) r = substr(t, RSTART)
+        if (b = b || RSTART || s ~ /^(assert[[:alnum:]_]*|expect)[[:space:]]/) d = g(d, k(r))
+        if (a || b) {
+          r = k(o (a ? t : r))
           c = g(c, match(r, /["\047]/) ? substr(r, 1, RSTART - 1) : r)
           r = k(o t)
           o = match(r, /["\047]/) ? substr(r, RSTART, 1) : ""
-        } else
-          a = f ~ /\.tsv$/ ? t !~ /^#/ && s != "" : s !~ /^#/ && t ~ /(^|[^[:alnum:]_])(good=0|failed=1)([^[:alnum:]_]|$)/
-        p = a
+        }
+        y = b || (f ~ /\.tsv$/ ? t !~ /^#/ && s != "" : s !~ /^#/ && t ~ /(^|[^[:alnum:]_])(good=0|failed=1)([^[:alnum:]_]|$)/)
+        w = y && t ~ /\\$/
+        p = a = a || y
         e = a && t ~ /\\$/
         if (a && /^-/) { n++; fl[n] = f; tx[n] = s }
       }
