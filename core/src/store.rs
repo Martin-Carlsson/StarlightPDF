@@ -433,10 +433,9 @@ pub(crate) struct Decoders<'store> {
     resumes: Vec<Resume<'store>>,
 }
 
-/// Where a page lookup stopped in each node it read, from the root: the node, its `Kids` array,
-/// where the kid it stopped at starts and the pages of the kids before it
+/// Per node a page lookup read, from the root: node, `Kids`, stop's start, pages before, index
 /// (ISO 32000-2:2020, 7.7.3.2).
-pub(crate) type Descent = Vec<(At, At, u64, u64)>;
+pub(crate) type Descent = Vec<(At, At, u64, u32, u32)>;
 
 /// Where an object stream is.
 #[derive(Clone, Copy, Debug)]
@@ -475,6 +474,25 @@ impl Held {
     #[cfg(feature = "rendering")]
     pub(crate) const fn keep(&mut self, charge: &mut Charge<'_>, bytes: u64) {
         self.bytes = self.bytes.saturating_add(charge.keep(bytes));
+    }
+
+    /// Makes room for `more` items in `items`, whose capacity this holds, as [`Charge::reserve`].
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`] where they do not fit or cannot be allocated.
+    pub(crate) fn reserve<T>(
+        &mut self,
+        items: &mut Vec<T>,
+        more: usize,
+        operation: &'static str,
+    ) -> Result<(), PdfError> {
+        let mut charge = self.store.policy.charge();
+        charge.reserve(items, more, operation)?;
+        self.bytes = self
+            .bytes
+            .saturating_add(charge.keep(reserved::<T>(items.capacity())));
+        Ok(())
     }
 
     /// Holds `bytes` more.
@@ -3049,23 +3067,35 @@ impl<'store> Objects<'store> {
         if self.store.is_rebuilt() {
             return Ok(());
         }
+        if held.1 {
+            return Err(PdfError::new(ErrorCode::LimitExceeded, self.operation));
+        }
         // Recorded before the scan, once, though a scan cut short is done again.
-        if !*held {
+        if !held.0 {
             self.deviation(
                 "7.5.4",
                 "cross-reference table damaged or missing",
                 cause.object_number(),
                 cause.offset(),
             )?;
-            *held = true;
+            held.0 = true;
         }
-        let mut found = repair::scan(
+        let found = repair::scan(
             objects,
             self.store.policy.charge(),
             self.store.policy.object_limit(),
-        )?;
-        let left = Cell::new(self.decoded_limit());
-        objects.with_members(&mut found, (&left, &mut BTreeMap::new()))?;
+        )
+        .and_then(|mut found| {
+            let left = Cell::new(self.decoded_limit());
+            objects.with_members(&mut found, (&left, &mut BTreeMap::new()))?;
+            Ok(found)
+        })
+        .inspect_err(|error| {
+            // Past a policy limit, not the operation's own work or room: fails again.
+            held.1 = error.code() == ErrorCode::LimitExceeded
+                && self.bounds.is_none()
+                && !self.work().is_some_and(Meter::exhausted);
+        })?;
         self.store.set_rebuilt(found);
         drop(held);
         Ok(())
@@ -3870,8 +3900,9 @@ pub(crate) struct Store {
     rebuilt: RwLock<Option<Vec<XrefEntry>>>,
     /// The entry looked up last, so reading it again needs no new lookup.
     recent: Mutex<Option<XrefEntry>>,
-    /// Held while [`Objects::repair`] runs; whether it recorded the table damaged.
-    repairing: Mutex<bool>,
+    /// Held while [`Objects::repair`] runs; whether it recorded the table damaged, and whether it
+    /// failed past a policy limit.
+    repairing: Mutex<(bool, bool)>,
     /// Cross-reference streams' sections held, as [`Objects::keep_section`] keeps them.
     sections: Mutex<Sections>,
     /// The security handler, when encrypted.

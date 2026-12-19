@@ -1,16 +1,22 @@
 //! Peak allocation of rebuilding the cross-reference table of a file full of `trailer` keywords,
-//! `/ObjStm` names or objects.
+//! `/ObjStm` names or objects, and a rebuild cut short by a render's work limit or room.
 
 extern crate alloc;
 
 use alloc::sync::Arc;
+use core::iter;
 use std::io;
 
 use starlightpdf::ErrorCode;
-use starlightpdf::document::{Document, OpenOptions};
-use starlightpdf::input::{ReadAt, ReadAtSourceOptions, Source};
+use starlightpdf::arrange::InsertPagesOptions;
+use starlightpdf::document::{CreateOptions, Document, OpenOptions, PageOptions};
+use starlightpdf::input::{BytesSourceOptions, ReadAt, ReadAtSourceOptions, Source};
 use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
-use starlightpdf_memory::peak;
+use starlightpdf::objects::ObjectOptions;
+use starlightpdf::output::{MemorySinkOptions, Sink};
+use starlightpdf::rendering::RenderOptions;
+use starlightpdf_memory::pdf::{laid, stream};
+use starlightpdf_memory::{Made, peak, policy, render_work, zlib};
 
 /// Most bytes opening and counting the pages may hold allocated at once.
 const BOUND: usize = 67_584;
@@ -31,6 +37,9 @@ const OBJECT: &[u8] = b"4 0 obj\nnull\nendobj\n";
 
 /// An object stream's type name, repeated.
 const OBJECT_STREAM: &[u8] = b"/ObjStm\n";
+
+/// Objects after the page's, so that a rebuild takes more work than a render.
+const PADDING: usize = 20_000;
 
 /// Times the bytes are repeated.
 const REPEATS: u64 = 1 << 20;
@@ -80,6 +89,219 @@ impl ReadAt for Repeated {
         let width = u64::try_from(self.unit.len()).map_err(io::Error::other)?;
         Ok(fixed.saturating_add(REPEATS.saturating_mul(width)))
     }
+}
+
+/// A rebuild cut short by a render's room is done again by a later `object`
+/// (ISO 32000-2:2020, 7.4.4.4, 7.5.4, 7.5.7).
+///
+/// Content stream 4's `Length` is object 5, whose table entry gives object 1's offset. Object
+/// stream 6's data, one short row, has a PNG predictor of 32 colours of 16 bits by 65,536 columns:
+/// rows of 4 MiB, more than a render under a decoded limit of 64 KiB may hold. Its render fails
+/// `LimitExceeded`, then object 5 reads `12`.
+///
+/// # Panics
+///
+/// If a call fails or an outcome differs.
+#[test]
+fn a_rebuild_cut_short_by_a_render_s_room_is_done_again() {
+    let content = "0 0 1 1 re f";
+    let found = (|| -> Made<_> {
+        let objects = [
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Contents 4 0 R >>".to_vec(),
+            format!("<< /Length 5 0 R >>\nstream\n{content}\nendstream").into_bytes(),
+            content.len().to_string().into_bytes(),
+            stream(
+                "/Type /ObjStm /N 1 /First 4 /Filter /FlateDecode /DecodeParms \
+                 << /Predictor 10 /Colors 32 /BitsPerComponent 16 /Columns 65536 >>",
+                &zlib(b"\x007 0 (seven)")?,
+            ),
+        ];
+        let (mut file, offsets) = laid("2.0", " \n", &objects);
+        let entry = |index: usize| {
+            offsets
+                .get(index)
+                .map(|offset| format!("{offset:010} 00000 n \n"))
+        };
+        let (misplaced, catalog) = entry(4).zip(entry(0)).ok_or("offsets")?;
+        let at = file
+            .windows(misplaced.len())
+            .position(|window| window == misplaced.as_bytes())
+            .ok_or("entry")?;
+        file.get_mut(at..at.saturating_add(misplaced.len()))
+            .ok_or("entry")?
+            .copy_from_slice(catalog.as_bytes());
+        let mut source = BytesSourceOptions::default();
+        source.bytes = Arc::new(file);
+        let document = Document::open(
+            &Source::from_bytes(&source)?,
+            Some(&policy(0x1_0000)?),
+            &OpenOptions::default(),
+        )?;
+        let sink = Sink::in_memory(&MemorySinkOptions::default())?;
+        let rendered = document
+            .page(&PageOptions::default())?
+            .render(&sink, None, &RenderOptions::default())
+            .map_err(|error| error.code());
+        let mut options = ObjectOptions::default();
+        options.id.number = 5;
+        Ok((
+            rendered,
+            document.object(&options).map_err(|error| error.code()),
+        ))
+    })()
+    .map_err(|error| error.to_string());
+    assert_eq!(
+        found,
+        Ok((Err(ErrorCode::LimitExceeded), Ok(String::from("12")))),
+        "render, then object 5"
+    );
+}
+
+/// A rebuild cut short by a render's work limit is done again by a later `object`
+/// (ISO 32000-2:2020, 7.3.8.2, 7.5.4).
+///
+/// Content stream 4's `Length` is object 5, whose table entry gives object 1's offset. Under a
+/// work limit of twice what rendering the file with a right entry takes, that file renders; this
+/// one opens, its render fails `LimitExceeded`, then object 5 reads `12`.
+///
+/// # Panics
+///
+/// If a call fails or an outcome differs.
+#[test]
+fn a_rebuild_cut_short_by_a_work_limit_is_done_again() {
+    let content = "0 0 1 1 re f";
+    let mut objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Contents 4 0 R >>".to_vec(),
+        format!("<< /Length 5 0 R >>\nstream\n{content}\nendstream").into_bytes(),
+        content.len().to_string().into_bytes(),
+    ];
+    objects.extend(iter::repeat_n(b"(padding)".to_vec(), PADDING));
+    let (right, offsets) = laid("2.0", " \n", &objects);
+    let entry = |index: usize| {
+        offsets
+            .get(index)
+            .map(|offset| format!("{offset:010} 00000 n \n"))
+    };
+    let found = (|| -> Made<_> {
+        let (five, one) = entry(4).zip(entry(0)).ok_or("offsets")?;
+        let wrong = String::from_utf8(right.clone())?
+            .replace(&five, &one)
+            .into_bytes();
+        let mut limits = ResourcePolicyOptions::default();
+        limits.work_limit = Some(render_work(right.clone())?.saturating_mul(2));
+        let policy = ResourcePolicy::new(&limits)?;
+        let outcome = |bytes: Vec<u8>| -> Made<_> {
+            let mut source = BytesSourceOptions::default();
+            source.bytes = Arc::new(bytes);
+            let document = Document::open(
+                &Source::from_bytes(&source)?,
+                Some(&policy),
+                &OpenOptions::default(),
+            )?;
+            let sink = Sink::in_memory(&MemorySinkOptions::default())?;
+            let rendered = document
+                .page(&PageOptions::default())?
+                .render(&sink, None, &RenderOptions::default())
+                .map_err(|error| error.code());
+            let mut options = ObjectOptions::default();
+            options.id.number = 5;
+            Ok((
+                rendered,
+                document.object(&options).map_err(|error| error.code()),
+            ))
+        };
+        Ok([outcome(right)?, outcome(wrong)?])
+    })()
+    .map_err(|error| error.to_string());
+    let twelve = Ok(String::from("12"));
+    assert_eq!(
+        found,
+        Ok([
+            (Ok(()), twelve.clone()),
+            (Err(ErrorCode::LimitExceeded), twelve)
+        ]),
+        "right entry, then wrong"
+    );
+}
+
+/// A rebuild cut short by the work limit of a render of a document its page was inserted into is
+/// done again by a later `object` (ISO 32000-2:2020, 7.3.8.2, 7.5.4).
+///
+/// Content stream 4's `Length` is object 5, whose table entry gives object 1's offset. Its page is
+/// inserted into a new document, under a work limit of twice what rendering it takes with a right
+/// entry; that render fails `LimitExceeded`, then object 5 reads `12`.
+///
+/// # Panics
+///
+/// If a call fails or an outcome differs.
+#[test]
+fn a_rebuild_cut_short_by_an_inserting_document_s_work_limit_is_done_again() {
+    let content = "0 0 1 1 re f";
+    let mut objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Contents 4 0 R >>".to_vec(),
+        format!("<< /Length 5 0 R >>\nstream\n{content}\nendstream").into_bytes(),
+        content.len().to_string().into_bytes(),
+    ];
+    objects.extend(iter::repeat_n(b"(padding)".to_vec(), PADDING));
+    let (right, offsets) = laid("2.0", " \n", &objects);
+    let entry = |index: usize| {
+        offsets
+            .get(index)
+            .map(|offset| format!("{offset:010} 00000 n \n"))
+    };
+    // The render, object 5, then the work the render took.
+    let outcome = |bytes: Vec<u8>, policy: Option<&ResourcePolicy>| -> Made<_> {
+        let mut source = BytesSourceOptions::default();
+        source.bytes = Arc::new(bytes);
+        let inserted =
+            Document::open(&Source::from_bytes(&source)?, None, &OpenOptions::default())?;
+        let document = Document::create(policy, &CreateOptions::default())?;
+        document.insert_pages(&inserted, &InsertPagesOptions::default())?;
+        let sink = Sink::in_memory(&MemorySinkOptions::default())?;
+        let start = starlightpdf::work_spent();
+        let rendered = document
+            .page(&PageOptions::default())?
+            .render(&sink, None, &RenderOptions::default())
+            .map_err(|error| error.code());
+        let work = starlightpdf::work_spent().saturating_sub(start);
+        let mut options = ObjectOptions::default();
+        options.id.number = 5;
+        Ok((
+            rendered,
+            inserted.object(&options).map_err(|error| error.code()),
+            work,
+        ))
+    };
+    let found = (|| -> Made<_> {
+        let (five, one) = entry(4).zip(entry(0)).ok_or("offsets")?;
+        let wrong = String::from_utf8(right.clone())?
+            .replace(&five, &one)
+            .into_bytes();
+        let mut limits = ResourcePolicyOptions::default();
+        limits.work_limit = Some(outcome(right.clone(), None)?.2.saturating_mul(2));
+        let policy = ResourcePolicy::new(&limits)?;
+        Ok([
+            outcome(right, Some(&policy))?,
+            outcome(wrong, Some(&policy))?,
+        ]
+        .map(|(rendered, read, _)| (rendered, read)))
+    })()
+    .map_err(|error| error.to_string());
+    let twelve = Ok(String::from("12"));
+    assert_eq!(
+        found,
+        Ok([
+            (Ok(()), twelve.clone()),
+            (Err(ErrorCode::LimitExceeded), twelve)
+        ]),
+        "right entry, then wrong"
+    );
 }
 
 /// A rebuild fails at the object limit, before holding the objects past it

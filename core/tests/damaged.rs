@@ -3,9 +3,12 @@
 
 extern crate alloc;
 
+use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 use core::error::Error;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::ops::RangeInclusive;
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::io::ErrorKind;
 use std::{fs, io};
 
 use starlightpdf::document::{Document, OpenOptions, PageOptions, SaveOptions};
@@ -15,6 +18,9 @@ use starlightpdf::objects::ObjectOptions;
 use starlightpdf::output::{MemorySinkOptions, Sink};
 use starlightpdf::rendering::RenderOptions;
 use starlightpdf::{ErrorCode, PdfError};
+
+/// The modulus of Adler-32 (RFC 1950, 8.2).
+const ADLER: u32 = 0xFFF1;
 
 /// The issue's bound: a header starting this many bytes in or later is not searched for.
 const BOUND: usize = 1024 * 1024;
@@ -28,11 +34,17 @@ const DECODED: usize = 1000;
 /// Where a header starts 10 bytes before a 64 KiB read ends.
 const EDGE: usize = 0x1_0000 - 10;
 
+/// Bytes of the string that a source fails to read during a rebuild: 4 MiB.
+const FILLER: usize = 0x40_0000;
+
 /// Where the last header within the bound starts.
 const INSIDE: usize = BOUND - 1;
 
 /// Bytes before the header of `late-header.pdf`.
 const LEAD: usize = 4000;
+
+/// The decoded limit that refuses a rebuild: 64 KiB.
+const REFUSED: u64 = 0x1_0000;
 
 /// Each repaired file.
 const REPAIRED: [&str; 5] = [
@@ -42,6 +54,12 @@ const REPAIRED: [&str; 5] = [
     "lost-xref-stream.pdf",
     "two-catalogs.pdf",
 ];
+
+/// Most bytes a read after a refused rebuild may serve: 64 KiB.
+const REREAD: u64 = 0x1_0000;
+
+/// The string objects of a file whose rebuild is refused.
+const STRINGS: RangeInclusive<u32> = 100..=2099;
 
 /// Unended object stream dictionaries in the smaller file of each linear-read test.
 const UNENDED: usize = 5_000;
@@ -76,6 +94,33 @@ impl ReadAt for Counting {
         u64::try_from(self.bytes.len()).map_err(io::Error::other)
     }
 }
+
+/// A [`Counting`] that fails a read covering offset `at` with `TimedOut` while `armed`.
+struct Failing {
+    /// Fails reads at `at`.
+    armed: AtomicBool,
+    /// Where a read fails.
+    at: u64,
+    /// The file.
+    file: Counting,
+}
+
+impl ReadAt for Failing {
+    fn read_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<usize> {
+        let end = offset.saturating_add(u64::try_from(buffer.len()).map_err(io::Error::other)?);
+        if self.armed.load(Ordering::Relaxed) && (offset..end).contains(&self.at) {
+            return Err(ErrorKind::TimedOut.into());
+        }
+        self.file.read_at(offset, buffer)
+    }
+
+    fn size(&self) -> io::Result<u64> {
+        self.file.size()
+    }
+}
+
+/// A read's result and the bytes it served.
+type Read = (Result<String, ErrorCode>, u64);
 
 /// A warning's clause, object number and offset.
 type Warning = (String, Option<u32>, Option<u64>);
@@ -178,6 +223,122 @@ fn a_rebuild_after_open_reads_unended_object_stream_dictionaries_linearly() {
     assert!(
         large.saturating_mul(2) <= small.saturating_mul(5),
         "{small} bytes, then {large}"
+    );
+}
+
+/// A rebuild refused past the decoded limit is not done again (ISO 32000-2:2020, 7.5.4, 7.5.7).
+///
+/// Object 4's entry gives object 1's offset; object stream 5 decodes to 256 KiB, past a decoded
+/// limit of 64 KiB. Each of three reads of object 4 fails `LimitExceeded`; the second and third
+/// serve at most 64 KiB each.
+///
+/// # Panics
+///
+/// If a read differs or serves more.
+#[test]
+fn a_rebuild_past_the_decoded_limit_is_not_done_again() {
+    let mut limits = ResourcePolicyOptions::default();
+    limits.decoded_limit = Some(REFUSED);
+    let found = reads(
+        refusing(STRINGS.end().saturating_add(1)),
+        &limits,
+        &[4, 4, 4],
+    );
+    assert!(refused_again(found.as_deref()), "{found:?}");
+}
+
+/// A rebuild refused past the object limit is not done again (ISO 32000-2:2020, 7.5.4).
+///
+/// The table lists objects 0 to 5 and opens under an object limit of 1,000; the rebuild finds the
+/// 2,000 string objects past it. Each of three reads of object 4 fails `LimitExceeded`; the second
+/// and third serve at most 64 KiB each.
+///
+/// # Panics
+///
+/// If a read differs or serves more.
+#[test]
+fn a_rebuild_past_the_object_limit_is_not_done_again() {
+    let mut limits = ResourcePolicyOptions::default();
+    limits.object_limit = Some(1000);
+    let found = reads(refusing(6), &limits, &[4, 4, 4]);
+    assert!(refused_again(found.as_deref()), "{found:?}");
+}
+
+/// A rebuild that failed `Io` is done again once the source reads (ISO 32000-2:2020, 7.5.4).
+///
+/// Object 4's entry gives object 1's offset; the source fails reads inside object 3 during the
+/// first read of object 4, which fails `Io`, then reads, and object 4 reads `(four)`.
+///
+/// # Panics
+///
+/// If a read differs.
+#[test]
+fn a_rebuild_that_failed_io_is_done_again() {
+    let filler = format!("({})", "x".repeat(FILLER)).into_bytes();
+    let bytes = misplaced(
+        &[
+            (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+            (2, b"<< /Type /Pages /Kids [] /Count 0 >>".to_vec()),
+            (3, filler),
+            (4, b"(four)".to_vec()),
+        ],
+        5,
+    );
+    let length = u64::try_from(bytes.len()).unwrap_or_default();
+    let failing = Arc::new(Failing {
+        armed: AtomicBool::new(false),
+        at: length.saturating_sub(length.checked_div(4).unwrap_or_default()),
+        file: Counting {
+            bytes,
+            served: AtomicU64::new(0),
+        },
+    });
+    let read_at: Arc<dyn ReadAt> = Arc::<Failing>::clone(&failing);
+    let found = through(&read_at, &ResourcePolicyOptions::default())
+        .map(|document| {
+            let mut options = ObjectOptions::default();
+            options.id.number = 4;
+            failing.armed.store(true, Ordering::Relaxed);
+            let first = document.object(&options).map_err(|error| error.code());
+            failing.armed.store(false, Ordering::Relaxed);
+            [
+                first,
+                document.object(&options).map_err(|error| error.code()),
+            ]
+        })
+        .map_err(|error| error.code());
+    assert_eq!(
+        found,
+        Ok([Err(ErrorCode::Io), Ok(String::from("(four)"))]),
+        "failing, then reading"
+    );
+}
+
+/// An object whose table entry is right reads after a refused rebuild (ISO 32000-2:2020, 7.5.4).
+///
+/// Object 4's entry is wrong and its rebuild fails past the decoded limit; string object 100 then
+/// reads.
+///
+/// # Panics
+///
+/// If a read differs.
+#[test]
+fn a_right_table_entry_reads_after_a_refused_rebuild() {
+    let mut limits = ResourcePolicyOptions::default();
+    limits.decoded_limit = Some(REFUSED);
+    let found = reads(
+        refusing(STRINGS.end().saturating_add(1)),
+        &limits,
+        &[4, 100],
+    )
+    .map(|reads| reads.into_iter().map(|(read, _)| read).collect::<Vec<_>>());
+    assert_eq!(
+        found,
+        Ok(vec![
+            Err(ErrorCode::LimitExceeded),
+            Ok(String::from("(string 100)"))
+        ]),
+        "object 4, then 100"
     );
 }
 
@@ -311,6 +472,35 @@ fn limited(bytes: Vec<u8>, limits: &ResourcePolicyOptions) -> Result<Document, P
     )
 }
 
+/// `%PDF-1.7`, then `objects` and a cross-reference table of `size` entries, each at its object's
+/// offset or free, but object 4 at object 1's (ISO 32000-2:2020, 7.5.4).
+fn misplaced(objects: &[(u32, Vec<u8>)], size: u32) -> Vec<u8> {
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = BTreeMap::new();
+    for &(number, ref body) in objects {
+        let _replaced = offsets.insert(number, out.len());
+        out.extend(format!("{number} 0 obj\n").bytes());
+        out.extend_from_slice(body);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let start = out.len();
+    out.extend(format!("xref\n0 {size}\n0000000000 65535 f \n").bytes());
+    for number in 1..size {
+        let at = offsets.get(&if number == 4 { 1 } else { number });
+        out.extend(
+            at.map_or_else(
+                || String::from("0000000000 00000 f \n"),
+                |offset| format!("{offset:010} 00000 n \n"),
+            )
+            .bytes(),
+        );
+    }
+    out.extend(
+        format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n").bytes(),
+    );
+    out
+}
+
 /// Objects in stream data that crosses a 64 KiB read are not read, one before the read's end nor
 /// one after: object 4 is the file's own (ISO 32000-2:2020, 7.3.8.1, 7.5.4).
 ///
@@ -421,6 +611,64 @@ fn read_and_render(name: &str, pages: u32) -> Result<(), Box<dyn Error>> {
     }
 }
 
+/// Each read of objects `numbers` in turn of `bytes`, opened leniently under `limits` through a
+/// counting source: its result and the bytes it served.
+///
+/// # Errors
+///
+/// If the open fails.
+fn reads(
+    bytes: Vec<u8>,
+    limits: &ResourcePolicyOptions,
+    numbers: &[u32],
+) -> Result<Vec<Read>, ErrorCode> {
+    let counting = Arc::new(Counting {
+        bytes,
+        served: AtomicU64::new(0),
+    });
+    let read_at: Arc<dyn ReadAt> = Arc::<Counting>::clone(&counting);
+    let document = through(&read_at, limits).map_err(|error| error.code())?;
+    Ok(numbers
+        .iter()
+        .map(|&number| {
+            let _before = counting.served.swap(0, Ordering::Relaxed);
+            let mut options = ObjectOptions::default();
+            options.id.number = number;
+            let read = document.object(&options).map_err(|error| error.code());
+            (read, counting.served.load(Ordering::Relaxed))
+        })
+        .collect())
+}
+
+/// Whether all reads failed `LimitExceeded`, the later ones serving at most [`REREAD`] bytes.
+fn refused_again(reads: Result<&[Read], &ErrorCode>) -> bool {
+    reads.is_ok_and(|all| {
+        all.iter()
+            .all(|read| read.0 == Err(ErrorCode::LimitExceeded))
+            && all.iter().skip(1).all(|read| read.1 <= REREAD)
+    })
+}
+
+/// The issue's file behind a table of `size` entries (ISO 32000-2:2020, 7.5.4, 7.5.7).
+///
+/// Catalog 1, an empty page tree 2, `(four)` as object 4 at object 1's offset, object stream 5
+/// decoding to 256 KiB of spaces and string objects [`STRINGS`].
+fn refusing(size: u32) -> Vec<u8> {
+    let data = stored(&vec![b' '; 0x4_0000]);
+    let head = format!(
+        "<< /Type /ObjStm /N 1 /First 0 /Filter /FlateDecode /Length {} >>\nstream\n",
+        data.len()
+    );
+    let mut objects = vec![
+        (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+        (2, b"<< /Type /Pages /Kids [] /Count 0 >>".to_vec()),
+        (4, b"(four)".to_vec()),
+        (5, [head.as_bytes(), &data, b"\nendstream"].concat()),
+    ];
+    objects.extend(STRINGS.map(|number| (number, format!("(string {number})").into_bytes())));
+    misplaced(&objects, size)
+}
+
 /// Each repaired file, opened leniently, saved and reopened strict, keeps its pages and has no
 /// warnings (ISO 32000-2:2020, 7.5).
 ///
@@ -468,6 +716,41 @@ fn served(bytes: Vec<u8>, then: impl FnOnce(&Document)) -> u64 {
         then(&document);
     }
     counting.served.load(Ordering::Relaxed)
+}
+
+/// A zlib stream of `data`, not empty, in stored blocks (RFC 1950, 2.2 and 8.2; RFC 1951,
+/// 3.2.4).
+fn stored(data: &[u8]) -> Vec<u8> {
+    let pair = |value: u16| {
+        [value.checked_rem(256), value.checked_div(256)].map(|byte| {
+            byte.and_then(|part| u8::try_from(part).ok())
+                .unwrap_or_default()
+        })
+    };
+    let mut out = vec![0x78, 0x01];
+    let mut blocks = data.chunks(usize::from(u16::MAX)).peekable();
+    while let Some(block) = blocks.next() {
+        out.push(u8::from(blocks.peek().is_none()));
+        let length = u16::try_from(block.len()).unwrap_or_default();
+        out.extend(pair(length));
+        out.extend(pair(!length));
+        out.extend_from_slice(block);
+    }
+    let sums = data.iter().fold((1_u32, 0_u32), |(low, high), &byte| {
+        let next = low
+            .saturating_add(u32::from(byte))
+            .checked_rem(ADLER)
+            .unwrap_or_default();
+        let total = high
+            .saturating_add(next)
+            .checked_rem(ADLER)
+            .unwrap_or_default();
+        (next, total)
+    });
+    for sum in [sums.1, sums.0] {
+        out.extend(pair(u16::try_from(sum).unwrap_or_default()).iter().rev());
+    }
+    out
 }
 
 /// A file of no trailer, an encryption dictionary if `encrypted`, and `count` object streams, each
@@ -636,6 +919,22 @@ fn the_catalog_search_skips_damaged_data() {
     }
     let pages = open(out, false).and_then(|document| document.page_count());
     assert_eq!(pages.map_err(|error| error.code()), Ok(1));
+}
+
+/// Opens `read_at` leniently under `limits`.
+///
+/// # Errors
+///
+/// If the open fails.
+fn through(
+    read_at: &Arc<dyn ReadAt>,
+    limits: &ResourcePolicyOptions,
+) -> Result<Document, PdfError> {
+    Document::open(
+        &Source::from_read_at(read_at, &ReadAtSourceOptions::default())?,
+        Some(&ResourcePolicy::new(limits)?),
+        &OpenOptions::default(),
+    )
 }
 
 /// `count` objects from `first` on, each an object stream dictionary whose string never ends
