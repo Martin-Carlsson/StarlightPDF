@@ -171,8 +171,13 @@ def page_file(streams: Sequence[bytes]) -> bytes:
     catalog, _, page = TREE
     last = len(streams) + 3
     tree = f"<< /Type /Pages /Kids [{last} 0 R] /Count 1 >>"
+    return version_17([catalog, tree, *streams, page])
+
+
+def version_17(bodies: Sequence[str | bytes]) -> bytes:
+    """Return a PDF 1.7 file of objects 1 on, each a body, with catalog 1."""
     return document(
-        [catalog, tree, *streams, page],
+        bodies,
         header=b"%PDF-1.7\n" + BINARY,
         eol=b" \n",
         trailer="<< /Size {size} /Root 1 0 R >>",
@@ -247,6 +252,82 @@ def damaged() -> bytes:
     )
 
 
+def pages_file(contents: Sequence[bytes], extra: Sequence[bytes] = ()) -> bytes:
+    """Return a file of 100 x 100 pages, objects 3 on, drawing `contents`, then `extra`.
+
+    Each page's content follows the pages, in their order.
+    """
+    catalog, _, _ = TREE
+    count = len(contents)
+    kids = " ".join(f"{3 + i} 0 R" for i in range(count))
+    tree = f"<< /Type /Pages /Kids [{kids}] /Count {count} /MediaBox [0 0 100 100] >>"
+    pages = [
+        f"<< /Type /Page /Parent 2 0 R /Contents {3 + count + i} 0 R >>"
+        for i in range(count)
+    ]
+    return version_17([catalog, tree, *pages, *contents, *extra])
+
+
+def spaced(after: bytes) -> bytes:
+    """Return a stream of a 10 x 10 square whose `stream` keyword `after` follows."""
+    return b"<< /Length 14 >>\nstream" + after + b"0 0 10 10 re f\nendstream"
+
+
+# 3 rows of 8 bytes: a black fill of the page, padded with spaces (7.8.2).
+FILL = b"0 g 0 0 100 100 re f".ljust(24)
+FILL_COLUMNS = 8
+
+
+def fill_rows() -> list[bytes]:
+    """Return FILL in rows of FILL_COLUMNS bytes."""
+    return [FILL[at : at + FILL_COLUMNS] for at in range(0, len(FILL), FILL_COLUMNS)]
+
+
+def png_none() -> bytes:
+    """Return FILL's rows, each of PNG filter type 0 (ISO/IEC 15948, 9.2)."""
+    return b"".join(b"\0" + row for row in fill_rows())
+
+
+def tiff_gray() -> bytes:
+    """Return FILL's rows differenced per byte (TIFF 6.0, 14), one 8-bit colour."""
+    return b"".join(
+        bytes((byte - (row[i - 1] if i else 0)) % 256 for i, byte in enumerate(row))
+        for row in fill_rows()
+    )
+
+
+def then_reserved(data: bytes) -> bytes:
+    """Return zlib data of a fixed block of `data`, not last, then a reserved block.
+
+    Block type 3 is an error (RFC 1951, 3.2.3); 4 zero bytes follow, so the data
+    does not end at it.
+    """
+    out = Bits()
+    out.field(0, 1)
+    out.field(1, 2)
+    for value in data:
+        out.literal(value)
+    out.literal(256)
+    if inflated(HEADER + out.data()) != data:
+        raise ValueError(data)
+    out.field(1, 1)
+    out.field(3, 2)
+    whole = HEADER + out.data() + bytes(4)
+    try:
+        inflated(whole)
+    except zlib.error:
+        return whole
+    raise ValueError(whole)
+
+
+def row_type() -> bytes:
+    """Return a page of FILL in PNG rows of type 0, then a row of type 9 (7.4.4.4)."""
+    rows = png_none() + b"\x09" + b" " * FILL_COLUMNS
+    return pages_file(
+        [flate(zlib.compress(rows, 9), f"/Predictor 12 /Columns {FILL_COLUMNS}")]
+    )
+
+
 def used(offset: int) -> bytes:
     """Return a /W [1 4 2] entry of an in-use object at `offset`."""
     return b"\1" + offset.to_bytes(4, "big") + b"\0\0"
@@ -281,6 +362,23 @@ def files() -> dict[str, bytes]:
             [flate(data, parms) for data, parms, _ in cut_streams()]
         ),
         "streams/flate-damaged.pdf": damaged(),
+        "streams/flate-empty.pdf": pages_file([flate(b"")]),
+        "streams/flate-header-cut.pdf": pages_file([flate(HEADER[:1])]),
+        # 7.3.8.1: spaces, a space or a tab, then an end-of-line marker.
+        "streams/stream-keyword-spaces.pdf": pages_file(
+            [spaced(b"  \n")], [spaced(b" \r\n"), spaced(b"\t\r\n")]
+        ),
+        "streams/predictor-row-type.pdf": row_type(),
+        "streams/predictor-flate-damaged.pdf": pages_file(
+            [
+                flate(
+                    then_reserved(png_none()), f"/Predictor 12 /Columns {FILL_COLUMNS}"
+                ),
+                flate(
+                    then_reserved(tiff_gray()), f"/Predictor 2 /Columns {FILL_COLUMNS}"
+                ),
+            ]
+        ),
         "page-count/flate-ends-at-adler-32.pdf": xref_file(None),
         # Entries 0 to 3 of 7 bytes at most, not entry 4.
         "page-count/flate-truncated-before-last-entry.pdf": xref_file(28),

@@ -103,6 +103,14 @@ warnings_bytes	tests/corpus/streams/flate-cut.pdf	id=8 0	decode	ISO 32000-2:2020
 warnings_file	tests/corpus/streams/flate-cut.pdf	id=8 0	decode	ISO 32000-2:2020, 7.4.4.4
 warnings_bytes	tests/corpus/streams/flate-cut.pdf	id=9 0	decode	ISO 32000-2:2020, 7.4.4.4
 warnings_file	tests/corpus/streams/flate-cut.pdf	id=9 0	decode	ISO 32000-2:2020, 7.4.4.4
+# 7.4.4.1 (RFC 1950, 2.2): decoding Flate data that is empty or ends inside its zlib header
+warnings_bytes	tests/corpus/streams/flate-empty.pdf	id=4 0	decode	ISO 32000-2:2020, 7.4.4.1
+warnings_file	tests/corpus/streams/flate-empty.pdf	id=4 0	decode	ISO 32000-2:2020, 7.4.4.1
+warnings_bytes	tests/corpus/streams/flate-header-cut.pdf	id=4 0	decode	ISO 32000-2:2020, 7.4.4.1
+warnings_file	tests/corpus/streams/flate-header-cut.pdf	id=4 0	decode	ISO 32000-2:2020, 7.4.4.1
+# 7.3.8.1: spaces between stream and its end-of-line marker
+warnings_bytes	tests/corpus/streams/stream-keyword-spaces.pdf	id=4 0	ISO 32000-2:2020, 7.3.8.1
+warnings_file	tests/corpus/streams/stream-keyword-spaces.pdf	id=4 0	ISO 32000-2:2020, 7.3.8.1
 # 7.4.4.4, 7.5.8: a cross-reference stream whose last PNG row is only its type byte is read without a rebuild
 warnings_bytes	tests/corpus/page-count/png-partial-row.pdf	ISO 32000-2:2020, 7.4.4.4
 warnings_file	tests/corpus/page-count/png-partial-row.pdf	ISO 32000-2:2020, 7.4.4.4

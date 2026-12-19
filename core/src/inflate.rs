@@ -780,9 +780,9 @@ impl<P: Pull> Pull for Inflate<'_, P> {
                 .unwrap_or_else(|| PdfError::new(code, OPERATION)));
         }
         let mut filled = 0_usize;
-        // The end met past the zlib header is that of data cut short, never another defect.
+        // The end met is that of data cut short, never another defect.
         let result = self.fill(buf, &mut filled).or_else(|error| {
-            if self.bits.ended && !matches!(self.state, State::Header) {
+            if self.bits.ended {
                 self.tolerate(error)
             } else {
                 Err(error)
