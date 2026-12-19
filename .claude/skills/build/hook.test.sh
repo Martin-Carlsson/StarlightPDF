@@ -2810,16 +2810,19 @@ if [ "${on}" -eq 1 ]; then
   expect -n "check: a clippy finding under any feature set or target of the area fails naming clippy and the crate" test "${good}" -eq 1
 fi
 
-# A branch changing no .rs file calls no cargo.
-want "check: no changed .rs file runs no Rust lint"
+# A branch changing no .rs file of a crate an area lints calls no cargo and passes.
+want "check: no changed .rs file of a linted crate runs no Rust lint"
 if [ "${on}" -eq 1 ]; then
   rust_base
   echo more >>"${proj}/README.md"
+  mkdir -p "${proj}/unlinted/src"
+  printf '[package]\nname = "unlinted"\n' >"${proj}/unlinted/Cargo.toml"
+  echo 'fn a() {}' >"${proj}/unlinted/src/a.rs"
   rust_check
   good=1
   [ "${code}" -eq 0 ] || good=0
   [ ! -e "${tmp}/cargo.log" ] || good=0
-  expect -n "check: no changed .rs file runs no Rust lint" test "${good}" -eq 1
+  expect -n "check: no changed .rs file of a linted crate runs no Rust lint" test "${good}" -eq 1
 fi
 
 # Check: a command still running after CHECK_LIMIT seconds is ended with every process it started, fails and is named on stderr.
