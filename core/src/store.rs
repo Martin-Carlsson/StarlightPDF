@@ -1278,7 +1278,12 @@ impl<'store> Objects<'store> {
         let size = self.source().size(self.operation)?;
         if let Some((end, endstream)) = self.length_end(self.source(), start, length, size)? {
             if !endstream {
-                self.deviation("7.3.8.1", "stream endstream missing", number, Some(start))?;
+                let (clause, message) = if self.strict() {
+                    ("7.3.8.2", "stream Length wrong or missing")
+                } else {
+                    ("7.3.8.1", "stream endstream missing")
+                };
+                self.deviation(clause, message, number, Some(start))?;
             }
             return Ok((start, end.saturating_sub(start)));
         }
@@ -1928,8 +1933,8 @@ impl<'store> Objects<'store> {
     }
 
     /// The end of `length` bytes of stream data from `start` when within `size` and `endstream`,
-    /// or with it missing `endobj` or `number generation obj`, follows in `input`, after
-    /// white-space, and whether `endstream` does (ISO 32000-2:2020, 7.3.8.2).
+    /// or, none from `start` before it, `endobj` or `number generation obj`, follows in `input`,
+    /// after white-space, and whether `endstream` does (ISO 32000-2:2020, 7.3.8.2).
     ///
     /// # Errors
     ///
@@ -1963,12 +1968,22 @@ impl<'store> Objects<'store> {
                 Some(_) | None => None,
             })
         };
-        match ended() {
-            Ok(found) => Ok(found.map(|endstream| (end, endstream))),
+        let found = match ended() {
+            Ok(found) => found,
             // Only damage means no `endstream`; the operation's end is not damage.
-            Err(error) if error.code() == ErrorCode::Malformed => Ok(None),
-            Err(error) => Err(error),
+            Err(error) if error.code() == ErrorCode::Malformed => None,
+            Err(error) => return Err(error),
+        };
+        if found == Some(false) && !self.strict() {
+            // An `endstream` before `end` ends the data there.
+            match self.find_endstream(start, size) {
+                Ok(at) if at < end => return Ok(None),
+                Ok(_) => {}
+                Err(error) if error.code() == ErrorCode::Malformed => {}
+                Err(error) => return Err(error),
+            }
         }
+        Ok(found.map(|endstream| (end, endstream)))
     }
 
     /// The members' places of the object stream at `extent` that `data` reads from its start,

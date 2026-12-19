@@ -251,6 +251,12 @@ def files() -> dict[str, bytes]:
             b"9 0 obj << /Length 3 >> stream\nabc\nendstream endobj\n"
         ),
         "repair/endstream-missing-with-table.pdf": endless_with_table(),
+        # Stream 5's Length ends right before endobj in 6's data, past its endstream.
+        "repair/endstream-before-length.pdf": emptied(
+            b"5 0 obj << /Length 55 >> stream\nXY\nendstream endobj\n"
+            b"6 0 obj << /Length 33 >> stream\nABC\nendobj\n7 0 obj (fake) endobj\n"
+            b"\nendstream endobj\n"
+        ),
         # Data of 25 bytes: 10 at 0, 11 at 7 (7.5.7).
         "repair/object-stream-dictionary-holds-header.pdf": emptied(
             b"5 0 obj << /Type /ObjStm /N 2 /First 10 /Note (see 3 0 obj) /Length 25 >>"

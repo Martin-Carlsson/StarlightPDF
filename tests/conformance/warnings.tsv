@@ -123,3 +123,7 @@ warnings_file	tests/corpus/repair/endstream-missing-with-table.pdf	id=3 0	ISO 32
 # 7.5.7 then 7.5.4: object stream 5, which the rebuild on open cannot read, then the rebuild, of no one object
 warnings_bytes	tests/corpus/repair/object-stream-unreadable.pdf	details	ISO 32000-2:2020, 7.5.7 object=5;ISO 32000-2:2020, 7.5.4
 warnings_file	tests/corpus/repair/object-stream-unreadable.pdf	details	ISO 32000-2:2020, 7.5.7 object=5;ISO 32000-2:2020, 7.5.4
+# 7.5.5 alone, the rebuild of a file without startxref: object 5 names /ObjStm but not as its
+#   Type, so is no object stream (7.5.7)
+warnings_bytes	tests/corpus/repair/scan-false-matches.pdf	details	ISO 32000-2:2020, 7.5.5
+warnings_file	tests/corpus/repair/scan-false-matches.pdf	details	ISO 32000-2:2020, 7.5.5

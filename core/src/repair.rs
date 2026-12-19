@@ -603,12 +603,14 @@ fn newest(mut entries: Vec<XrefEntry>) -> Vec<XrefEntry> {
 }
 
 /// The object numbers, at most `limit`, in the object stream `entries`, the objects found in file
-/// order, holds at `at`, read up to where the next starts; the bytes decoded past `furthest` are
-/// taken from `left`.
+/// order, holds at `at`, none if no object stream.
+///
+/// It is read up to where the next starts; the bytes decoded past `furthest` are taken from
+/// `left`.
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Malformed`] for a damaged object or data, one no object stream, a key the cipher does not take or, when strict, a crypt filter missing from `CF`, [`ErrorCode::Unsupported`] for an unknown filter, an object stream in an unknown filter or a crypt filter it cannot use, [`ErrorCode::LimitExceeded`] for more than `limit` objects, past `left`, a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget.
+/// [`ErrorCode::Malformed`] for a damaged object or data, a key the cipher does not take or, when strict, a crypt filter missing from `CF`, [`ErrorCode::Unsupported`] for an unknown filter, an object stream in an unknown filter or a crypt filter it cannot use, [`ErrorCode::LimitExceeded`] for more than `limit` objects, past `left`, a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget.
 fn numbers(
     objects: Objects<'_>,
     (entries, at): (&[XrefEntry], usize),
@@ -629,7 +631,7 @@ fn numbers(
         .get(dictionary, b"Type")?
         .is_some_and(|kind| kind.is_name(b"ObjStm"))
     {
-        return Err(objects.malformed());
+        return Ok(Vec::new());
     }
     let (start, length) =
         objects.extent(&mut reader, dictionary, Lengths::Body, Some(id.number))?;
