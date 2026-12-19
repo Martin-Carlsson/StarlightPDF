@@ -18,8 +18,13 @@ use crate::{ErrorCode, PdfError};
 const READ_WORK: u64 = 32;
 
 std::thread_local! {
-    /// The sources this thread is inside a read of, by [`Source::address`], innermost last.
-    static READING: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+    /// The sources this thread is inside a read of.
+    static READING: RefCell<Reading> = const {
+        RefCell::new(Reading {
+            nested: Vec::new(),
+            outermost: None,
+        })
+    };
 }
 
 /// Bytes in memory.
@@ -97,7 +102,7 @@ struct Inside;
 
 impl Drop for Inside {
     fn drop(&mut self) {
-        let _: Option<usize> = READING.with_borrow_mut(Vec::pop);
+        READING.with_borrow_mut(Reading::pop);
     }
 }
 
@@ -130,6 +135,37 @@ pub struct ReadAtSourceOptions {
 #[derive(Clone, Copy, Debug, Default)]
 #[non_exhaustive]
 pub struct ReaderSourceOptions;
+
+/// Sources by [`Source::address`], on the heap only when reads nest.
+struct Reading {
+    /// The rest, innermost last.
+    nested: Vec<usize>,
+    /// The outermost.
+    outermost: Option<usize>,
+}
+
+impl Reading {
+    /// Whether `address` is listed.
+    fn contains(&self, address: usize) -> bool {
+        self.outermost == Some(address) || self.nested.contains(&address)
+    }
+
+    /// Takes the innermost off.
+    fn pop(&mut self) {
+        if self.nested.pop().is_none() {
+            self.outermost = None;
+        }
+    }
+
+    /// Lists `address` innermost.
+    fn push(&mut self, address: usize) {
+        if self.outermost.is_none() {
+            self.outermost = Some(address);
+        } else {
+            self.nested.push(address);
+        }
+    }
+}
 
 /// A source as one operation reads it, each read taken from its work where that is bounded.
 #[derive(Clone, Copy)]
@@ -198,7 +234,7 @@ impl Source {
     /// [`ErrorCode::Busy`] inside one.
     pub(crate) fn ensure_free(&self, operation: &'static str) -> Result<(), PdfError> {
         let address = self.address();
-        if READING.with_borrow(|listed| listed.contains(&address)) {
+        if READING.with_borrow(|listed| listed.contains(address)) {
             Err(PdfError::new(ErrorCode::Busy, operation))
         } else {
             Ok(())
