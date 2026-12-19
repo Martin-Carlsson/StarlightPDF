@@ -7,8 +7,8 @@
 # subagent: refuse a subagent's stop while a running or pending shell it started runs; gives way once after 30 refusals of that subagent in a row.
 # tool: refuse tool calls while paused, Agent or SendMessage calls holding a Co-Authored-By: line, Bash commands running gh pr merge or hook.sh prompt,
 #       gh pr create or new until check all passed on the current files, or rm on a path not literal or after cd. gh and hook.sh text passes only quoted
-#       or in a heredoc of cat, echo, grep, printf, tee, git commit or log, or gh pr or issue, piped into readers at most, in plain shell syntax
-#       that substitutes no command and sets no shell state.
+#       or in a heredoc of cat, echo, grep, printf, tee, git commit or log, or gh pr or issue, with no expansion in its words, piped into readers
+#       at most, in plain shell syntax that substitutes no command and sets no shell state.
 # prompt: on a user prompt (UserPromptSubmit JSON on stdin; a task notification is not one), restart the clock and end a pause.
 # check [all]: refuse while another check runs; else fetch origin main, mark new files git does not ignore intent-to-add, run every check (with all, also each area ci/areas.sh selects), the mods type-check if mods changed and the changed files' lints as their areas run them (a .rs file's: its crate's cargo fmt and clippy lines); fail each file main also changed since the merge base; record the results. Only this mode runs the state file's commands.
 #       Without all, a check whose files after "# inputs: " (all if none) are unchanged since its last pass keeps it, unless another in its group reruns.
@@ -1584,8 +1584,8 @@ if [ "$1" = tool ]; then
     # ok: the command stays in the subset.
     my ($ok, $rm, $cd) = (1);
     sub flags { my $t = shift; return ($t =~ /hook\.sh["\x27]? prompt/ ? "prompt" : (), $t =~ /gh pr merge/ ? "merge" : (), $t =~ /gh pr (?:create|new)/ ? "create" : ()) }
-    # judge(WORDS, HEREDOCS): a simple command; returns its record. A word: value v, quoted ranges q, expands x
-    # (unquoted: u), unquoted glob g, brace or tilde e.
+    # judge(WORDS, HEREDOCS): a simple command; returns its record. A word: value v, quoted ranges q, expands x,
+    # unquoted glob g, brace or tilde e.
     sub judge {
       my ($w, $h) = @_;
       my @c = @$w;
@@ -1594,7 +1594,7 @@ if [ "$1" = tool ]; then
       shift @c while @c && $c[0]{v} =~ $set;
       my $n = @c ? $c[0]{v} : "";
       $ok = 0 if $odd{$n} || @c && ($c[0]{g} || $c[0]{e}) || $n eq "printf" && @c > 1 && $c[1]{v} =~ /^-v/;
-      my $k = grep({ $_->{u} } @c) ? 0 : $allow{$n} ? 1 : @c > 1 && $sub{$n} && $sub{$n}{ $c[1]{v} } ? 2 : 0;
+      my $k = grep({ $_->{x} } @c) ? 0 : $allow{$n} ? 1 : @c > 1 && $sub{$n}{ $c[1]{v} } ? 2 : 0;
       my $r = { allow => $k, read => $read{$n} && !($n eq "sort" && grep { $_->{v} =~ /^--c/ } @c),
         t => [map { @{ $_->{q} } } @c[$k .. $#c]] };
       $_->{c} = $r for @$h;
@@ -1641,7 +1641,7 @@ if [ "$1" = tool ]; then
           pos($s) = $e + 1;
         }
         elsif ($s =~ /\G"/gc) { dq(\%x) }
-        elsif ($s =~ /\G(?=[\$`])/gc) { $x{x} = $x{u} = 1 if expand(); $x{v} .= "\$" }
+        elsif ($s =~ /\G(?=[\$`])/gc) { $x{x} = 1 if expand(); $x{v} .= "\$" }
         else { return \%x }
       }
     }
@@ -1693,12 +1693,15 @@ if [ "$1" = tool ]; then
         elsif ($s =~ /\G\n/gc) { $cut->(); body(\@here); @here = () }
         elsif ($s =~ /\G[0-9]*(<<<|<<-?|[<>]&|<>|>>|>\||&>>?|[<>])[ \t]*/gc) {
           my ($op, $x) = ($1, word());
+          # dash and ksh read &> as & then >.
+          $ok = 0 if $op =~ /^&/;
           if ($op =~ /^<<-?$/) {
             my ($q) = substr($s, $x->{a}, pos($s) - $x->{a}) =~ /\A(["\x27]?)[\w.-]+\1\z/ or $ok = 0;
             push @h, { d => $x->{v}, quoted => $q, strip => $op eq "<<-" };
           }
         }
-        elsif ($s =~ /\G(&&|\|\||[;&|])/gc) { $cut->($1) }
+        # Any | joins: ksh runs &| as a pipe.
+        elsif ($s =~ /\G(&&|\|\||[;&|])/gc) { $cut->($1); $join ||= $1 eq "|" }
         elsif ($s =~ /\G\(/gc) { $ok = 0; $cut->(); $paren++ }
         elsif ($s =~ /\G\)/gc) {
           $cut->();
@@ -1714,7 +1717,7 @@ if [ "$1" = tool ]; then
     my $c = eval { decode_json(<STDIN>)->{tool_input}{command} };
     exit 1 if !defined $c || ref $c;
     my @f = flags($c);
-    if ((@f || $c =~ /\brm\b/) && length $c <= 65536) {
+    if (length $c <= 65536) {
       $s = $c;
       if (my $t = eval { script() }) {
         my $live = $s;
