@@ -387,7 +387,7 @@ fn stored(objects: Objects<'_>, overlay: &Overlay, id: ObjectId) -> Result<Objec
     let mut entries = objects.owned_entries(id, page, &own)?;
     for key in [&b"CropBox"[..], b"MediaBox", b"Resources", b"Rotate"] {
         // As written: a reference is read when used.
-        if let Some((written, _)) = nearest(objects, overlay, &Object::Reference(id), key, true)? {
+        if let Some((written, ..)) = nearest(objects, overlay, &Object::Reference(id), key, true)? {
             entries.push((key.to_vec(), written));
         }
     }
