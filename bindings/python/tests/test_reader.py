@@ -478,6 +478,17 @@ class Reader(unittest.TestCase):
                 with self.assertRaises((type(raised), starlightpdf.PdfError)) as caught:
                     starlightpdf.Document.open(source)
                 self.assertIs(caught.exception, raised)
+        # The library reads again past this failed read, and would succeed.
+        intents = CORPUS / "optimize" / "gray-intent-entries.pdf"
+        reader = FileObject(intents.read_bytes())
+        source = starlightpdf.Source.from_reader(reader)
+        raised = KeyboardInterrupt()
+        reader.error = raised
+        reader.at = reader.reads + 4
+        with self.assertRaises(KeyboardInterrupt) as interrupted:
+            starlightpdf.Document.open(source)
+        self.assertIs(interrupted.exception, raised)
+        self.assertGreater(starlightpdf.Document.open(source).page_count, 0)
 
     def test_file_object_holding_its_source_is_collected(self) -> None:
         """A file object holding its own source is collected."""
