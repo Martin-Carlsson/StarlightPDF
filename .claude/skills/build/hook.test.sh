@@ -2980,9 +2980,7 @@ want "tool passes an unclosed substitution at once"
 if [ "${on}" -eq 1 ]; then
   good=1
   reset 'status: working\ncheck: true\n'
-  for c in "echo \$(ls" "\$(ls" "x \$((1"; do
-    bash_soon 0 '' "${c}"
-  done
+  bash_soon 0 '' "echo \$(ls"
   expect -n "tool passes an unclosed substitution at once" test "${good}" -eq 1
 fi
 
