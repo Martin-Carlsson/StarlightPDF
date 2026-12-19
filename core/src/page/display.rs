@@ -66,6 +66,10 @@ pub(crate) struct Display {
 /// another reference, or null when free, missing or another generation (ISO 32000-2:2020, 7.3.10).
 type Entries = Result<(Option<Object>, Option<Object>), Object>;
 
+/// A value as written, what it resolves to when a reference, and the node holding it when reached
+/// by reference.
+type Found = (Object, Option<Object>, Option<ObjectId>);
+
 /// Page tree nodes met, the first [`NEAR`] in place: a walk up a tree of usual depth allocates
 /// nothing.
 #[derive(Default)]
@@ -113,8 +117,8 @@ pub(crate) fn attribute(
     inherit: bool,
 ) -> Result<Object, PdfError> {
     Ok(match nearest(objects, overlay, node, key, inherit)? {
-        Some((_, Some(resolved))) => resolved,
-        Some((written, None)) => written,
+        Some((_, Some(resolved), _)) => resolved,
+        Some((written, None, _)) => written,
         None => Object::Null,
     })
 }
@@ -263,10 +267,11 @@ pub(crate) fn inherited(
 /// The value of `key` in the page tree node `node`, a dictionary or a reference to one, or with
 /// `inherit` in the nearest ancestor that has it, as written and, when a reference, resolved.
 ///
-/// None when none has it other than null. Each node is read for `key` and `Parent` only, in place
-/// where the overlay does not hold it. A `Parent`, through references, neither null nor a
-/// dictionary is malformed; an ancestor met again ends the walk with a warning, as does one deeper
-/// than the depth limit, which strict refuses (ISO 32000-2:2020, 7.3.9, 7.3.10, 7.7.3.4).
+/// None when none has it other than null; with the node that has it when reached by reference.
+/// Each node is read for `key` and `Parent` only, in place where the overlay does not hold it. A
+/// `Parent`, through references, neither null nor a dictionary is malformed; an ancestor met again
+/// ends the walk with a warning, as does one deeper than the depth limit, which strict refuses
+/// (ISO 32000-2:2020, 7.3.9, 7.3.10, 7.7.3.4).
 ///
 /// # Errors
 ///
@@ -277,13 +282,13 @@ pub(crate) fn nearest(
     node: &Object,
     key: &[u8],
     inherit: bool,
-) -> Result<Option<(Object, Option<Object>)>, PdfError> {
+) -> Result<Option<Found>, PdfError> {
     let mut link = if let Object::Reference(id) = *node {
         Object::Reference(id)
     } else {
         let written = node.get(key).unwrap_or(Object::Null);
-        if let Some(found) = present(objects, overlay, written)? {
-            return Ok(Some(found));
+        if let Some((value, resolved)) = present(objects, overlay, written)? {
+            return Ok(Some((value, resolved, None)));
         }
         if !inherit {
             return Ok(None);
@@ -298,7 +303,7 @@ pub(crate) fn nearest(
         None => error,
     };
     for _ in 0..=objects.depth_limit() {
-        let (value, parent) = match link {
+        let (value, parent, holder) = match link {
             Object::Null => return Ok(None),
             Object::Reference(id) => {
                 // A tree has no cycle (7.7.3.4): an ancestor met again ends the walk.
@@ -308,7 +313,7 @@ pub(crate) fn nearest(
                 }
                 number = Some(id.number);
                 match node_entries(objects, overlay, id, key)? {
-                    Ok(entries) => entries,
+                    Ok(entries) => (entries.0, entries.1, Some(id)),
                     Err(next) => {
                         link = next;
                         continue;
@@ -317,7 +322,7 @@ pub(crate) fn nearest(
             }
             Object::Dictionary(entries) => {
                 let held = Object::Dictionary(entries);
-                (held.get(key), held.get(b"Parent"))
+                (held.get(key), held.get(b"Parent"), None)
             }
             Object::Array(_)
             | Object::Boolean(_)
@@ -328,10 +333,10 @@ pub(crate) fn nearest(
             | Object::String(_) => return Err(numbered(objects.malformed(), number)),
         };
         let written = value.unwrap_or(Object::Null);
-        if let Some(found) =
+        if let Some((found, resolved)) =
             present(objects, overlay, written).map_err(|error| numbered(error, number))?
         {
-            return Ok(Some(found));
+            return Ok(Some((found, resolved, holder)));
         }
         if !inherit {
             return Ok(None);
@@ -352,7 +357,7 @@ pub(crate) fn nearest(
 /// # Errors
 ///
 /// [`ErrorCode::Malformed`] for a node neither a dictionary, a reference nor null or a damaged object, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
-fn node_entries(
+pub(crate) fn node_entries(
     objects: Objects<'_>,
     overlay: &Overlay,
     id: ObjectId,

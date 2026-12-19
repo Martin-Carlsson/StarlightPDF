@@ -31,7 +31,8 @@
 #          Exiting 0, they print main's latest CI result on stderr unless it is success, and run ci/setup.sh, printing only a failure's
 #          log path and last 20 lines.
 # merge: label and squash-merge the PR if every condition holds; else name each failed one and exit 1.
-#        tests fails on a test line main has, changed or removed, whose file the body does not name; threads on an unresolved review thread;
+#        tests fails on a test line main has, changed or removed, whose file the body does not name or, an assertion line, whose text it
+#        does not quote; threads on an unresolved review thread;
 #        api and dependencies on a dependency, or an API line its labels disagree with; decisions only on no single Decisions line;
 #        up to date on a file main also changed since the merge base.
 # copy: print the path of a new directory outside the working tree holding its files git does not ignore, a .git listing the files git ls-files lists, and target/python and target/bin linked.
@@ -353,12 +354,62 @@ if [ "$1" = merge ]; then
       (*) echo "${f}" ;;
     esac
   done)
+  # Assertion lines main has that the diff removes and does not add again (leading whitespace aside): "q FILE: LINE" if a body
+  # line is LINE (outer whitespace aside), else "- FILE: LINE". Assertion: a line with a call or macro named assert* or expect,
+  # or whose first word is expect or starts with assert, and the lines after while its brackets outside closed strings or
+  # outside all strings, or a string (in .rs, "..."), stay open, a line ends in a backslash or the next starts with "."; a
+  # line, not a comment, setting good=0 or failed=1; a .tsv row, not blank or a comment.
+  asserts=$({
+    printf '%s\n' "${body}" | sed 's/^/>/'
+    git -c core.quotePath=false diff -U99999999 --no-color --no-ext-diff --no-textconv --no-renames --diff-filter=a \
+      --src-prefix=a/ --dst-prefix=b/ "${base}" -- "${t}" ':(glob)**/*.test.*' ':(glob)**/test_*' \
+      ':(glob,exclude)tests/corpus/**' ':(glob,exclude)tests/corpus-generators/**'
+  } | LC_ALL=C awk '
+      # k(V): V without closed strings (in .rs, without \047). g(D, V): D plus the brackets V opens, at least 0.
+      # b, d, w, y: the scan by brackets outside closed strings alone; a, c, e, o, p: by either.
+      function k(v) { gsub(/"([^"\\]|\\.)*"|\047([^\047\\]|\\.)*\047/, "", v); if (f ~ /\.rs$/) gsub(/\047/, "", v); return v }
+      function g(x, v) { x += gsub(/[([{]/, "&", v) - gsub(/[])}]/, "&", v); return x > 0 ? x : 0 }
+      sub(/^>/, "") { gsub(/^[[:space:]]+|[[:space:]]+$/, ""); body[$0]; next }
+      /^diff --git / { h = 1; c = d = 0; o = "" }
+      h { if (/^(--- a|\+\+\+ b)\//) { f = substr($0, 7); sub(/\t$/, "", f) }; h = !/^@@ /; next }
+      { t = substr($0, 2); s = t; sub(/^[[:space:]]+/, "", s) }
+      /^\+/ { back[f, s]++; next }
+      {
+        b = d || w || y && s ~ /^\./
+        a = c || d || e || o || p && s ~ /^\./
+        r = t
+        if (!b && match(t, /(^|[^[:alnum:]_])(assert[[:alnum:]_.]*!?|expect)[[:space:]]*\(/)) r = substr(t, RSTART)
+        if (b = b || RSTART || s ~ /^(assert[[:alnum:]_]*|expect)[[:space:]]/) d = g(d, k(r))
+        if (a || b) {
+          r = k(o (a ? t : r))
+          c = g(c, match(r, /["\047]/) ? substr(r, 1, RSTART - 1) : r)
+          r = k(o t)
+          o = match(r, /["\047]/) ? substr(r, RSTART, 1) : ""
+        }
+        y = b || (f ~ /\.tsv$/ ? t !~ /^#/ && s != "" : s !~ /^#/ && t ~ /(^|[^[:alnum:]_])(good=0|failed=1)([^[:alnum:]_]|$)/)
+        w = y && t ~ /\\$/
+        p = a = a || y
+        e = a && t ~ /\\$/
+        if (a && /^-/) { n++; fl[n] = f; tx[n] = s }
+      }
+      END {
+        for (i = 1; i <= n; i++) {
+          if (back[fl[i], tx[i]] > 0) { back[fl[i], tx[i]]--; continue }
+          q = tx[i]
+          sub(/[[:space:]]+$/, "", q)
+          if (q != "") print (q in body ? "q " : "- ") fl[i] ": " q
+        }
+      }')
+  unquoted=$(printf '%s\n' "${asserts}" | sed -n 's/^- //p')
+  quoted=$(printf '%s\n' "${asserts}" | sed -n 's/^q //p')
   if [ -n "${gone}" ]; then
     no tests "deleted or renamed: ${gone}"
   elif [ -n "${unnamed}" ]; then
     no tests "losing lines, unnamed in the body: ${unnamed}"
+  elif [ -n "${unquoted}" ]; then
+    no tests "assertion lines removed or changed, unquoted in the body: ${unquoted}"
   else
-    ok tests "no file under tests/ deleted or renamed${less:+; losing lines: ${less}}"
+    ok tests "no file under tests/ deleted or renamed${less:+; losing lines: ${less}}${quoted:+; quoted assertions: ${quoted}}"
   fi
 
   q="query(\$u: URI!, \$endCursor: String) { resource(url: \$u) { ... on PullRequest {
