@@ -3906,16 +3906,18 @@ waitfor() {
     w=$((w + 1))
   done
 }
-# u/napping PID: exit 0 if PID sleeps (ps state S, or I: macOS, over 20 s) or is gone, 1 if not. Where ps cannot run (setuid: not
-# under CI's macOS sandbox), on macOS if none of its threads runs (proc_info, PROC_PIDTASKINFO's pti_numrunning; the system perl, as
-# Homebrew's lacks syscall), elsewhere never; another exit if the probe fails.
+# u/napping PID: exit 0 if PID sleeps (ps state S, or I: macOS, over 20 s) or is gone, 1 if not, 2 if the probe fails. Where ps cannot
+# run (setuid: not under CI's macOS sandbox), on macOS if none of its threads runs (proc_info, PROC_PIDTASKINFO's pti_numrunning; the
+# system perl, as Homebrew's lacks syscall), gone on ESRCH; elsewhere the probe fails.
 cat >"${u}/napping" <<'END'
 s=$(ps -o stat= -p "$1" 2>/dev/null) && case ${s} in [SI]*) exit 0 ;; *) exit 1 ;; esac
-case $? in 126 | 127) [ "$(uname)" = Darwin ] || exit 1 ;; *) exit 0 ;; esac
-exec /usr/bin/perl -e '$b = "\0" x 96; exit(syscall(336, 2, $ARGV[0] + 0, 4, 0, $b, 96) >= 0 && unpack("L", substr($b, 88, 4)) ? 1 : 0)' "$1"
+case $? in 126 | 127) [ "$(uname)" = Darwin ] || exit 2 ;; *) exit 0 ;; esac
+exec /usr/bin/perl -e '$b = "\0" x 96; $r = syscall(336, 2, $ARGV[0] + 0, 4, 0, $b, 96);
+exit($r >= 0 ? (unpack("L", substr($b, 88, 4)) ? 1 : 0) : $! == 3 ? 0 : 2)' "$1"
 END
-# asleep PID: until PID sleeps or is gone; if the probe fails or at 60 s, the case fails.
+# asleep PID: until PID sleeps or is gone; if the probe fails or at 60 s, the case fails. Once the case has failed, returns at once.
 asleep() {
+  [ "${good}" -eq 1 ] || return 0
   w=0
   until sh "${u}/napping" "$1"; do
     if [ $? -ne 1 ] || [ "${w}" -ge 600 ]; then
