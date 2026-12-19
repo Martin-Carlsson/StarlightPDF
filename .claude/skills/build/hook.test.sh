@@ -221,15 +221,19 @@ root=$(git -C "${origin}" mktree </dev/null)
 first=$(git -C "${origin}" -c user.name=t -c user.email=t@example.test commit-tree -m init "${root}")
 git -C "${origin}" update-ref refs/heads/main "${first}"
 
-# reset STATE_TEXT: a fresh repository on that origin, and that state file if given.
+# A repository on that origin, made once; no case writes to the origin.
+mkdir -p "${dir}"
+git init -q -b main "${proj}"
+echo '.claude/build/' >"${proj}/.gitignore"
+git -C "${proj}" remote add origin "${origin}"
+git -C "${proj}" fetch -q origin main
+git -C "${proj}" update-ref refs/heads/main origin/main
+mv "${proj}" "${tmp}/fresh"
+
+# reset STATE_TEXT: a copy of that repository, and that state file if given.
 reset() {
   rm -rf "${proj}" "${tmp}"/gh.*
-  mkdir -p "${dir}"
-  git init -q -b main "${proj}"
-  echo '.claude/build/' >"${proj}/.gitignore"
-  git -C "${proj}" remote add origin "${origin}"
-  git -C "${proj}" fetch -q origin main
-  git -C "${proj}" update-ref refs/heads/main origin/main
+  cp -R "${tmp}/fresh" "${proj}"
   if [ $# -gt 0 ]; then printf %b "$1" >"${state}"; fi
 }
 
@@ -3414,7 +3418,14 @@ if [ "${on}" -eq 1 ]; then
   printf 'keep2\nextra2\n' >>"${proj}/lib.txt"
   echo extra >"${proj}/new.txt"
   rm -rf "${dir}"
-  unneeded "[ \"\${CARGO_TARGET_DIR}\" = \"\${PWD}/target\" ] && mkdir -p \"\${CARGO_TARGET_DIR}\" && test -d target && grep -qx keep1 lib.txt && grep -qx keep2 lib.txt"
+  # A mkdir succeeding on an existing directory (uutils can) must not let two workers judge one line.
+  mkdir -p "${u}/lax"
+  m=$(command -v mkdir)
+  printf '#!/bin/sh\nexec '\''%s'\'' -p "$@"\n' "${m}" >"${u}/lax/mkdir"
+  chmod +x "${u}/lax/mkdir"
+  code=0
+  PATH="${u}/lax:${PATH}" sh "${hook}" unneeded "[ \"\${CARGO_TARGET_DIR}\" = \"\${PWD}/target\" ] && mkdir -p \"\${CARGO_TARGET_DIR}\" && test -d target && grep -qx keep1 lib.txt && grep -qx keep2 lib.txt" \
+    </dev/null >"${tmp}/out" 2>"${tmp}/err" || code=$?
   good=1
   [ "${code}" -ne 0 ] || good=0
   printed 'lib.txt:2: extra1\nlib.txt:4: extra2\nnew.txt:1: extra\n'
@@ -3896,10 +3907,10 @@ waitfor() {
   done
 }
 # u/napping PID: exit 0 if PID sleeps (ps state S, or I: macOS, over 20 s) or is gone. Where ps cannot run (setuid: not under
-# CI's macOS sandbox), if none of its threads runs (macOS proc_info, PROC_PIDTASKINFO's pti_numrunning).
+# CI's macOS sandbox), on macOS if none of its threads runs (proc_info, PROC_PIDTASKINFO's pti_numrunning), elsewhere never.
 cat >"${u}/napping" <<'END'
 s=$(ps -o stat= -p "$1" 2>/dev/null) && case ${s} in [SI]*) exit 0 ;; *) exit 1 ;; esac
-case $? in 126 | 127) ;; *) exit 0 ;; esac
+case $? in 126 | 127) [ "$(uname)" = Darwin ] || exit 1 ;; *) exit 0 ;; esac
 exec perl -e '$b = "\0" x 96; exit(syscall(336, 2, $ARGV[0] + 0, 4, 0, $b, 96) >= 0 && unpack("L", substr($b, 88, 4)) ? 1 : 0)' "$1"
 END
 # asleep PID: until PID sleeps or is gone; at 60 s the case fails.
