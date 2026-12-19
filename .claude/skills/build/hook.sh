@@ -42,7 +42,7 @@
 #       in unneeded.pid (TERM it to stop) and each verdict in unneeded; reruns skip lines recorded needed and, while CMD and the code (merge base and
 #       changes but Markdown and comment lines) are the same, reprint lines recorded unneeded without trying them.
 # results FILE...: print each FILE's results from core/examples/results.rs built on the merge base's code; where the working tree's
-#       code gives others, a diff of both and exit 1. Exit 2 if a FILE is no file, 3 if a side won't build. Binaries and outputs are cached in target/results.
+#       code gives others, a diff of both and exit 1. Exit 2 if a FILE is no file, over 2 if it can't compare. Binaries and outputs are cached in target/results.
 set -eu -o pipefail
 
 root=${CLAUDE_PROJECT_DIR:-}
@@ -1031,11 +1031,15 @@ if [ "$1" = results ]; then
     if [ ! -f "${f}" ]; then printf 'build: no file: %s\n' "${f}" >&2; bad=1; fi
   done
   if [ -n "${bad}" ]; then exit 2; fi
+  t=
+  v=
+  # Only the comparison exits 0 or 1 (v); any other failure exits over 2.
+  trap 's=$?; rm -rf ${t:+"${t}"} || :; [ "${s}" = "${v}" ] || [ "${s}" -gt 2 ] || exit 3' EXIT
   m=$(git merge-base HEAD origin/main) || { echo 'build: no merge base with origin/main' >&2; exit 3; }
   w=$(tree)
   d=${PWD}/target/results
+  mkdir -p "${d}"
   t=$(mktemp -d)
-  trap 'rm -rf "${t}"' EXIT
   # build TREE: set k to the key of TREE's code with the working tree's driver; build its binary unless cached.
   build() {
     k=$({
@@ -1043,30 +1047,32 @@ if [ "$1" = results ]; then
     } | git hash-object --stdin)
     if [ -x "${d}/${k}" ]; then return; fi
     mkdir "${t}/${k}"
-    # Fresh times, so cargo rebuilds over the other side's library.
-    git archive "$1" | tar -xmf - -C "${t}/${k}"
+    git archive "$1" | tar -xf - -C "${t}/${k}"
     mkdir -p "${t}/${k}/core/examples"
-    # Named per key, so another key's build never overwrites the binary before it is copied.
-    cp core/examples/results.rs "${t}/${k}/core/examples/r${k}.rs"
-    if ! (cd "${t}/${k}" && CARGO_TARGET_DIR=${d}/target cargo build --release --locked --example "r${k}" -p starlightpdf) >"${t}/log" 2>&1; then
-      cat "${t}/log" >&2
-      exit 3
-    fi
-    cp "${d}/target/release/examples/r${k}" "${d}/${k}.$$"
+    cp core/examples/results.rs "${t}/${k}/core/examples/results.rs"
+    # A private target, so no other build's library is linked.
+    (cd "${t}/${k}" && CARGO_TARGET_DIR=${t}/${k}/target cargo build --quiet --release --locked --example results -p starlightpdf)
+    cp "${t}/${k}/target/release/examples/results" "${d}/${k}.$$"
     mv "${d}/${k}.$$" "${d}/${k}"
   }
-  # run FILE...: each file's path, then binary k's output and its status if not 0, cached per k and content.
+  # run FILE...: each file's path, then binary k's output and its status if not 0; cached per k and content where 0.
   run() {
     for f in "$@"; do
       echo "${f}"
       o=${d}/${k}-$(git hash-object "${f}")
-      if [ ! -f "${o}" ]; then
-        s=0
-        "${d}/${k}" "${f}" >"${o}.$$" || s=$?
-        if [ "${s}" -ne 0 ]; then echo "exit ${s}" >>"${o}.$$"; fi
-        mv "${o}.$$" "${o}"
+      if [ -f "${o}" ]; then
+        cat "${o}"
+        continue
       fi
-      cat "${o}"
+      s=0
+      "${d}/${k}" "${f}" >"${o}.$$" || s=$?
+      cat "${o}.$$"
+      if [ "${s}" -eq 0 ]; then
+        mv "${o}.$$" "${o}"
+      else
+        rm "${o}.$$"
+        echo "exit ${s}"
+      fi
     done
   }
   build "${m}"
@@ -1076,11 +1082,13 @@ if [ "$1" = results ]; then
   if [ "${k}" != "${b}" ]; then run "$@" >"${t}/tree"; fi
   if [ "${k}" = "${b}" ] || cmp -s "${t}/base" "${t}/tree"; then
     cat "${t}/base"
-    exit 0
+    v=0
+  else
+    l=$(cat "${t}/base" "${t}/tree" | wc -l)
+    diff -U "$((l))" --label "merge base ${m}" --label 'working tree' "${t}/base" "${t}/tree" || [ $? -eq 1 ] || exit 3
+    v=1
   fi
-  l=$(cat "${t}/base" "${t}/tree" | wc -l)
-  diff -U "$((l))" --label "merge base ${m}" --label 'working tree' "${t}/base" "${t}/tree" || true
-  exit 1
+  exit "${v}"
 fi
 
 [ -f "${state}" ] || exit 0

@@ -18,8 +18,8 @@ use starlightpdf::input::{BytesSourceOptions, Source};
 use starlightpdf::output::{MemorySinkOptions, Sink};
 use starlightpdf::rendering::{ColorSpace, RenderOptions};
 
-/// A size larger than any page.
-const BEYOND: f64 = 1e6;
+/// A mark's side, in displayed points: misses what lies past it, and overflows for a `UserUnit` below 0.006.
+const BEYOND: f64 = 1e12;
 
 /// Pages rendered and redacted.
 const PAGES: u32 = 10;
