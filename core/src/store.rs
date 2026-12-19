@@ -433,10 +433,9 @@ pub(crate) struct Decoders<'store> {
     resumes: Vec<Resume<'store>>,
 }
 
-/// Where a page lookup stopped in each node it read, from the root: the node, its `Kids` array,
-/// where the kid it stopped at starts and the pages of the kids before it
+/// Per node a page lookup read, from the root: node, `Kids`, stop's start, pages before, index
 /// (ISO 32000-2:2020, 7.7.3.2).
-pub(crate) type Descent = Vec<(At, At, u64, u64)>;
+pub(crate) type Descent = Vec<(At, At, u64, u32, u32)>;
 
 /// Where an object stream is.
 #[derive(Clone, Copy, Debug)]
@@ -475,6 +474,25 @@ impl Held {
     #[cfg(feature = "rendering")]
     pub(crate) const fn keep(&mut self, charge: &mut Charge<'_>, bytes: u64) {
         self.bytes = self.bytes.saturating_add(charge.keep(bytes));
+    }
+
+    /// Makes room for `more` items in `items`, whose capacity this holds, as [`Charge::reserve`].
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`] where they do not fit or cannot be allocated.
+    pub(crate) fn reserve<T>(
+        &mut self,
+        items: &mut Vec<T>,
+        more: usize,
+        operation: &'static str,
+    ) -> Result<(), PdfError> {
+        let mut charge = self.store.policy.charge();
+        charge.reserve(items, more, operation)?;
+        self.bytes = self
+            .bytes
+            .saturating_add(charge.keep(reserved::<T>(items.capacity())));
+        Ok(())
     }
 
     /// Holds `bytes` more.
