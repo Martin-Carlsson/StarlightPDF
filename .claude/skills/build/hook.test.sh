@@ -2467,5 +2467,121 @@ cmp -s "${tmp}/want" "${tmp}/got" || good=0
 [ -s "${u}/demo" ] && ! grep -qvx demo "${u}/demo" || good=0
 expect -n "unneeded: its copy lists the files git ls-files lists and installs the wheels" test "${good}" -eq 1
 
+# Results: a corpus file's results at the merge base and in the working tree.
+# Stub cargo: logs its args to cargo.log and its directory to cargo.dir and "builds" a binary that
+# logs each run to driver.log and prints "open: CORE FILE", CORE the library and FILE the content of
+# the file it is given. Like cargo, it rebuilds the library from core/src/lib.rs only where a file of
+# core/src is newer than the library it last wrote in that target dir; the library takes its source's time.
+cat >"${tmp}/bin/cargo" <<'END'
+#!/bin/sh
+t=$(dirname "$0")/..
+echo "$*" >>"$t/cargo.log"
+pwd >>"$t/cargo.dir"
+r=${CARGO_TARGET_DIR:-target}/release
+mkdir -p "$r/examples"
+if [ ! -f "$r/lib" ] || [ -n "$(find core/src -type f -newer "$r/lib")" ]; then
+  cp core/src/lib.rs "$r/lib"
+  touch -r core/src/lib.rs "$r/lib"
+fi
+while [ "$1" != --example ]; do shift; done
+printf '#!/bin/sh\necho run >>"%s/driver.log"\necho "open: %s $(cat "$1")"\n' "$t" "$(cat "$r/lib")" >"$r/examples/$2"
+chmod +x "$r/examples/$2"
+END
+chmod +x "${tmp}/bin/cargo"
+# commit_at DATE MESSAGE: commit everything with that commit time, which git archive gives each file.
+commit_at() {
+  git -C "${proj}" add -A
+  GIT_COMMITTER_DATE=$1 git -C "${proj}" -c user.name=t -c user.email=t@t commit -qm "$2"
+}
+# results_base: pr_base, main also holding a crate whose core/src/lib.rs is main and tests/corpus/a.pdf old,
+# committed in 2020; target/ ignored.
+results_base() {
+  pr_base
+  mkdir -p "${proj}/core/src" "${proj}/core/examples" "${proj}/tests/corpus"
+  echo target/ >>"${proj}/.gitignore"
+  for f in Cargo.toml Cargo.lock rust-toolchain.toml core/examples/results.rs; do echo "${f}" >"${proj}/${f}"; done
+  echo main >"${proj}/core/src/lib.rs"
+  echo old >"${proj}/tests/corpus/a.pdf"
+  commit_at 2020-01-01T00:00:00Z results
+  git -C "${proj}" push -q origin HEAD:main
+  git -C "${proj}" fetch -q origin main
+  rm -f "${tmp}/cargo.log" "${tmp}/cargo.dir" "${tmp}/driver.log"
+}
+# results_for FILE...: run results from the repository root; stdout in out, stderr in err; sets code.
+results_for() {
+  code=0
+  (cd "${proj}" && sh "${hook}" results "$@") </dev/null >"${tmp}/out" 2>"${tmp}/err" || code=$?
+}
+
+results_base
+echo branch >"${proj}/core/src/lib.rs"
+results_for tests/corpus/a.pdf
+good=1
+[ "${code}" -eq 1 ] || good=0
+grep -q 'main old' "${tmp}/out" || good=0
+grep -q 'branch old' "${tmp}/out" || good=0
+[ -s "${tmp}/cargo.dir" ] || good=0
+while read -r p; do [ ! -e "${p}" ] || good=0; done <"${tmp}/cargo.dir"
+expect -n "results prints both sides where the branch differs and exits 1" test "${good}" -eq 1
+
+# The working tree's side is built last; main then moves to a commit older than that build.
+results_base
+echo branch >"${proj}/core/src/lib.rs"
+results_for tests/corpus/a.pdf
+echo next >"${proj}/core/src/lib.rs"
+commit_at 2021-01-01T00:00:00Z next
+git -C "${proj}" push -q origin HEAD:main
+git -C "${proj}" fetch -q origin main
+echo branch >"${proj}/core/src/lib.rs"
+results_for tests/corpus/a.pdf
+good=1
+[ "${code}" -eq 1 ] || good=0
+grep -q 'next old' "${tmp}/out" || good=0
+expect -n "results builds the merge base from its own code after the working tree" test "${good}" -eq 1
+
+results_base
+echo branch >"${proj}/core/src/lib.rs"
+results_for tests/corpus/a.pdf
+cp "${tmp}/out" "${tmp}/first"
+first=${code}
+rm -f "${tmp}/driver.log"
+results_for tests/corpus/a.pdf
+good=1
+[ "${code}" -eq "${first}" ] || good=0
+cmp -s "${tmp}/first" "${tmp}/out" || good=0
+[ ! -e "${tmp}/driver.log" ] || good=0
+echo new >"${proj}/tests/corpus/a.pdf"
+results_for tests/corpus/a.pdf
+[ -s "${tmp}/driver.log" ] || good=0
+expect -n "results runs nothing again where no code or file changed" test "${good}" -eq 1
+
+results_base
+rm -rf "${dir}"
+git -C "${proj}" checkout -q -B main origin/main
+results_for tests/corpus/a.pdf
+good=1
+[ "${code}" -eq 0 ] || good=0
+grep -q 'main old' "${tmp}/out" || good=0
+expect -n "results exits 0 on main with no build in progress" test "${good}" -eq 1
+
+results_base
+echo branch >"${proj}/core/src/lib.rs"
+echo new >"${proj}/tests/corpus/a.pdf"
+results_for tests/corpus/a.pdf
+good=1
+grep -q 'main new' "${tmp}/out" || good=0
+grep -q 'branch new' "${tmp}/out" || good=0
+! grep -q -e 'main old' -e 'branch old' "${tmp}/out" || good=0
+expect -n "results reads a changed file on both sides" test "${good}" -eq 1
+
+results_base
+echo branch >"${proj}/core/src/lib.rs"
+results_for tests/corpus/a.pdf tests/corpus/none.pdf
+good=1
+[ "${code}" -eq 2 ] || good=0
+grep -q 'none\.pdf' "${tmp}/err" || good=0
+[ ! -e "${tmp}/cargo.log" ] || good=0
+expect -n "results names a path that is no file and builds nothing" test "${good}" -eq 1
+
 [ "${failed}" -eq 0 ] && echo PASS
 exit "${failed}"
