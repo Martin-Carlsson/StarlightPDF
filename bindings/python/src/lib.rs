@@ -1785,7 +1785,7 @@ fn capabilities() -> Vec<&'static str> {
         .collect()
 }
 
-/// `result`, unless a [`Reader`] or a callback raised.
+/// `result`, unless a callback raised or a [`Reader`] raised other than an `Exception`.
 ///
 /// # Errors
 ///
