@@ -3,6 +3,7 @@
 
 mod walk;
 
+use alloc::collections::btree_map::Entry;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::sync::Arc;
 use core::cell::{Cell, RefCell};
@@ -10,6 +11,7 @@ use core::cell::{Cell, RefCell};
 use crate::PdfError;
 use crate::font_program::Program;
 use crate::font_program::subset::smaller;
+use crate::limits::mapped;
 use crate::objects::ObjectId;
 use crate::overlay::{Data, Dictionary, Object, Overlay};
 use crate::progress::Progress;
@@ -20,7 +22,7 @@ use crate::render::optimize::resample::{Coding, Packed};
 use crate::render::optimize::walk::within;
 use crate::render::optimize::{counted, kept, readable};
 use crate::render::{OPERATION, allocate};
-use crate::store::{Bounds, Objects, Store};
+use crate::store::{Bounds, Held, Objects, Store};
 use crate::stream::{self, as_stored, staged};
 use crate::writer::{Body, CHUNK, Change, Rewrite, Written, digits, external, since, size};
 
@@ -41,6 +43,8 @@ type Naming = (usize, Vec<u8>, ObjectId);
 
 /// How fonts lose the glyphs not shown.
 pub(crate) struct Subset {
+    /// What its maps hold, taken from the memory budget.
+    held: RefCell<Held>,
     /// The program kept for each merged one, by number.
     kept: RefCell<BTreeMap<u32, u32>>,
     /// Whether each program kept, by number, loses glyphs, decided once: its names and data agree.
@@ -59,6 +63,15 @@ pub(crate) struct Subset {
 }
 
 impl Subset {
+    /// Takes `bytes` more from the memory budget, for its maps.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) where they do not fit.
+    fn charge(&self, bytes: u64) -> Result<(), PdfError> {
+        self.held.borrow_mut().take(bytes, OPERATION)
+    }
+
     /// The number of the program kept for the program `number`, merged or not.
     fn first(&self, number: u32) -> u32 {
         self.kept.borrow().get(&number).copied().unwrap_or(number)
@@ -87,23 +100,27 @@ impl Subset {
             false
         } else if let Object::Stream(entries, data) = run.overlay.resolve(run.objects, id)? {
             // Subset only where held, counted, until written: its names and data agree.
-            let found = self.written(run, (&entries, &data), first)?;
-            found.is_some_and(|(changed, bytes)| {
-                let length = size(bytes.len());
-                let fits = run.objects.fits_room(length).is_ok();
-                if fits {
-                    let holding = run.bounds.holding.get();
-                    run.bounds.set_holding(holding.saturating_add(length));
-                    let _before: Option<Made> = self
-                        .made
-                        .borrow_mut()
-                        .insert(first, (changed, Arc::from(bytes)));
+            match self.written(run, (&entries, &data), first)? {
+                Some((changed, bytes)) => {
+                    let length = size(bytes.len());
+                    let fits = run.objects.fits_room(length).is_ok();
+                    if fits {
+                        self.charge(mapped::<u32, Made>(1))?;
+                        let holding = run.bounds.holding.get();
+                        run.bounds.set_holding(holding.saturating_add(length));
+                        let _before: Option<Made> = self
+                            .made
+                            .borrow_mut()
+                            .insert(first, (changed, Arc::from(bytes)));
+                    }
+                    fits
                 }
-                fits
-            })
+                None => false,
+            }
         } else {
             false
         };
+        self.charge(mapped::<u32, bool>(1))?;
         let _before: Option<bool> = self.losing.borrow_mut().insert(first, decided);
         Ok(decided)
     }
@@ -153,7 +170,8 @@ impl Subset {
         progress: Option<&dyn Progress>,
     ) -> Result<Option<Self>, PdfError> {
         Ok(
-            walk::glyphs((store, bounds), overlay, progress)?.map(|(used, whole)| Self {
+            walk::glyphs((store, bounds), overlay, progress)?.map(|(used, whole, held)| Self {
+                held: RefCell::new(held),
                 kept: RefCell::default(),
                 losing: RefCell::default(),
                 made: RefCell::default(),
@@ -249,21 +267,34 @@ impl Subset {
     /// object that cannot be read is passed over.
     fn untagged(&self, run: &Rewrite<'_>, first: u32) -> Result<(u64, u32), PdfError> {
         if self.names.borrow().is_none() {
+            // What it reads only to tag them is held until it ends.
+            let mut temporary = self
+                .held
+                .borrow()
+                .hold(mapped::<u32, ()>(self.used.len()), OPERATION)?;
             let shown: BTreeSet<u32> = self.used.keys().map(|number| self.first(*number)).collect();
             let (mut names, mut taken) = (BTreeMap::new(), BTreeSet::new());
             let mut written = Written::default();
             for number in 1..run.past() {
                 // The writer fails on one it cannot read that it reaches, and writes no other.
                 let counted = written.read(run, number).and_then(|found| {
-                    self.untagged_in(run, &found, (&shown, &mut names, &mut taken))
+                    self.untagged_in(
+                        run,
+                        &found,
+                        (&shown, &mut names, &mut taken),
+                        &mut temporary,
+                    )
                 });
                 let _read: Option<()> = kept(counted)?;
             }
+            self.charge(mapped::<u32, (u64, u32)>(shown.len()))?;
             let (mut found, mut next) = (BTreeMap::new(), 0);
             for program in shown {
                 // Each from the program before it up to its tag is taken.
                 let mut tag = program.checked_rem(TAGS).unwrap_or_default().max(next);
                 counted(run.objects, taken.len())?;
+                // One tag more is taken.
+                temporary.take(mapped::<u32, ()>(1), OPERATION)?;
                 while !taken.insert(tag) {
                     tag = tag.saturating_add(1).checked_rem(TAGS).unwrap_or_default();
                 }
@@ -283,7 +314,8 @@ impl Subset {
     }
 
     /// Adds in `names`, by the program kept, the most bytes tagging the names in `object` of the
-    /// programs of `shown` adds, and puts in `taken` the tags of the others (7.3.10, 9.9.2).
+    /// programs of `shown` adds, and puts in `taken` the tags of the others, their entries held by
+    /// `temporary` (7.3.10, 9.9.2).
     ///
     /// # Errors
     ///
@@ -299,17 +331,22 @@ impl Subset {
         run: &Rewrite<'_>,
         object: &Object,
         (shown, names, taken): (&BTreeSet<u32>, &mut BTreeMap<u32, u64>, &mut BTreeSet<u32>),
+        temporary: &mut Held,
     ) -> Result<(), PdfError> {
         match *object {
             Object::Array(ref items) => {
                 for item in items {
-                    self.untagged_in(run, item, (shown, &mut *names, &mut *taken))?;
+                    self.untagged_in(run, item, (shown, &mut *names, &mut *taken), temporary)?;
                 }
             }
             Object::Dictionary(ref entries) | Object::Stream(ref entries, _) => {
                 if let Some(tag) = held(run.objects, run.overlay, entries)? {
                     counted(run.objects, taken.len())?;
-                    let _new: bool = taken.insert(tag);
+                    let mut charge = run.objects.memory();
+                    charge.take(mapped::<u32, ()>(1), OPERATION)?;
+                    if taken.insert(tag) {
+                        temporary.keep(&mut charge, mapped::<u32, ()>(1));
+                    }
                 }
                 let found = naming(run.objects, run.overlay, entries)?
                     .filter(|found| shown.contains(&self.first(found.2.number)));
@@ -326,11 +363,17 @@ impl Subset {
                         Object::Name(name).syntax(&mut text);
                         grown = grown.saturating_add(size(text.len()).saturating_sub(REFERENCE));
                     }
-                    let count = names.entry(self.first(id.number)).or_default();
+                    let count = match names.entry(self.first(id.number)) {
+                        Entry::Occupied(known) => known.into_mut(),
+                        Entry::Vacant(slot) => {
+                            temporary.take(mapped::<u32, u64>(1), OPERATION)?;
+                            slot.insert(0)
+                        }
+                    };
                     *count = count.saturating_add(grown);
                 }
                 for entry in entries {
-                    self.untagged_in(run, &entry.1, (shown, &mut *names, &mut *taken))?;
+                    self.untagged_in(run, &entry.1, (shown, &mut *names, &mut *taken), temporary)?;
                 }
             }
             Object::Boolean(_)
@@ -477,6 +520,7 @@ impl Change for Subset {
                     .written(run, (entries, data), first)?
                     .map(|(changed, bytes)| (changed, Arc::from(bytes)));
                 if known.is_none() {
+                    self.charge(mapped::<u32, bool>(1))?;
                     let _before: Option<bool> =
                         self.losing.borrow_mut().insert(first, found.is_some());
                 }
@@ -490,7 +534,15 @@ impl Change for Subset {
         let mut found = self.kept.borrow_mut();
         for number in self.used.keys().chain(&self.whole) {
             if let Some(first) = kept(*number) {
-                let _before: Option<u32> = found.insert(*number, first);
+                match found.entry(*number) {
+                    Entry::Occupied(mut known) => {
+                        let _before: u32 = known.insert(first);
+                    }
+                    Entry::Vacant(slot) => {
+                        self.charge(mapped::<u32, u32>(1))?;
+                        let _first: &mut u32 = slot.insert(first);
+                    }
+                }
             }
         }
         Ok(())

@@ -82,6 +82,12 @@ const INFO: &[&str] = &[
     "title", "author", "subject", "keywords", "creator", "producer", "created", "modified",
 ];
 
+/// Bytes a [`Reader`] asks for at least and keeps at once, so the core's many small reads seldom call into Python.
+const WINDOW: usize = 0x4000;
+
+/// Windows a [`Reader`] keeps.
+const WINDOWS: usize = 32;
+
 thread_local! {
     /// What a [`Reader`] raised on this thread, for the `PdfError` it causes.
     static RAISED: Cell<Option<PyErr>> = const { Cell::new(None) };
@@ -1339,28 +1345,58 @@ impl Page {
 
 /// A caller's binary file object.
 struct Reader {
-    /// The file object, held across each seek and read.
-    file: Mutex<Py<PyAny>>,
+    /// The file object.
+    file: Py<PyAny>,
     /// The size; `None` if it cannot seek.
     size: Option<u64>,
+    /// Parts of the file read, each [`WINDOW`]-aligned with its offset, the latest first; held across each seek and read.
+    windows: Mutex<Vec<(u64, Vec<u8>)>>,
 }
 
 impl ReadAt for Reader {
     fn read_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<usize> {
+        let wide = u64::try_from(WINDOW).unwrap_or(u64::MAX);
+        let start = offset.saturating_sub(offset.checked_rem(wide).unwrap_or_default());
         // Locks without the GIL, so the lock's holder can always take it.
         Python::attach(|py| {
             py.detach(|| {
-                let file = self.file.lock().unwrap_or_else(PoisonError::into_inner);
-                Python::attach(|held| {
-                    drop(file.call_method1(held, "seek", (offset,))?);
-                    let read = file.call_method1(held, "read", (buffer.len(),))?;
-                    let data = read.cast_bound::<PyBytes>(held)?.as_bytes();
-                    buffer
-                        .get_mut(..data.len())
-                        .ok_or_else(|| PyValueError::new_err("read gave more bytes than asked"))?
-                        .copy_from_slice(data);
-                    Ok(data.len())
-                })
+                let mut windows = self.windows.lock().unwrap_or_else(PoisonError::into_inner);
+                let window = if let Some(index) = windows.iter().position(|kept| kept.0 == start) {
+                    windows.remove(index)
+                } else {
+                    // Until full or the end, so a short window means the end.
+                    let mut bytes = Vec::with_capacity(WINDOW);
+                    Python::attach(|attached| {
+                        drop(self.file.call_method1(attached, "seek", (start,))?);
+                        while bytes.len() < WINDOW {
+                            let read = self.file.call_method1(attached, "read", (WINDOW,))?;
+                            let data = read.cast_bound::<PyBytes>(attached)?.as_bytes();
+                            if data.is_empty() {
+                                break;
+                            }
+                            if data.len() > WINDOW {
+                                return Err(PyValueError::new_err(
+                                    "read gave more bytes than asked",
+                                ));
+                            }
+                            let room = WINDOW.saturating_sub(bytes.len());
+                            bytes.extend_from_slice(data.get(..room).unwrap_or(data));
+                        }
+                        Ok::<_, PyErr>(())
+                    })?;
+                    windows.truncate(WINDOWS.saturating_sub(1));
+                    (start, bytes)
+                };
+                let from = usize::try_from(offset.saturating_sub(start)).unwrap_or(usize::MAX);
+                let available = window.1.get(from..).unwrap_or_default();
+                let count = available.len().min(buffer.len());
+                buffer
+                    .get_mut(..count)
+                    .unwrap_or_default()
+                    .copy_from_slice(available.get(..count).unwrap_or_default());
+                windows.insert(0, window);
+                drop(windows);
+                Ok(count)
             })
         })
         .map_err(|error: PyErr| {
@@ -1554,21 +1590,21 @@ impl Source {
             .map_err(|error| to_py(&error))
     }
 
-    /// A source over a binary file object, read by `seek` and `read` one call at a time; one that cannot seek fails
-    /// `Document.open` with `NotSeekable`.
+    /// A source over a binary file object, read by `seek` and `read` one call at a time in kept 16 KiB windows, up to
+    /// 512 KiB; a byte changed after being read may not be read again. One that cannot seek fails `Document.open` with
+    /// `NotSeekable`.
     ///
     /// # Errors
     ///
-    /// A `TypeError` unless `read(0)` gives `bytes` and `seek` an integer; an `OverflowError` if that is negative or
-    /// too large; what `read`, `seekable` or `seek` raises.
+    /// A `TypeError` unless `read` gives `bytes` and `seek` an integer; an `OverflowError` if that is negative or too
+    /// large; what `read`, `seekable` or `seek` raises.
     #[staticmethod]
     fn from_reader(reader: &Bound<'_, PyAny>) -> PyResult<Self> {
-        drop(
-            reader
-                .call_method1("read", (0_u8,))?
-                .cast_into::<PyBytes>()?,
-        );
-        let size = if reader.call_method0("seekable")?.is_truthy()? {
+        // Raised after the probe, so a `read` giving text raises `TypeError` first.
+        let seekable = reader
+            .call_method0("seekable")
+            .and_then(|answer| answer.is_truthy());
+        let size = if matches!(seekable, Ok(true)) {
             Some(
                 reader
                     .call_method1("seek", (0_u8, 2_u8))?
@@ -1577,9 +1613,18 @@ impl Source {
         } else {
             None
         };
+        // At the end if it seeks, so it reads nothing.
+        let probe = if size.is_some() { WINDOW } else { 0 };
+        drop(
+            reader
+                .call_method1("read", (probe,))?
+                .cast_into::<PyBytes>()?,
+        );
+        let _: bool = seekable?;
         let read_at: Arc<dyn ReadAt> = Arc::new(Reader {
-            file: Mutex::new(reader.clone().unbind()),
+            file: reader.clone().unbind(),
             size,
+            windows: Mutex::new(Vec::new()),
         });
         let options = record!(ReadAtSourceOptions {
             forward_only: size.is_none()

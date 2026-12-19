@@ -169,6 +169,11 @@ class AreasTest(unittest.TestCase):
                 "licenses",
                 "website",
             },
+            "bindings/javascript/tests/reporter.mts": {
+                *JAVASCRIPT,
+                "licenses",
+                "website",
+            },
             "ci/wasm-package.sh": {*JAVASCRIPT, "licenses", "shell", "website"},
             "ci/licenses.sh": {"licenses", "ruff", "shell"},
             "tests/ci/test_areas.py": {"licenses", "ruff"},
@@ -292,7 +297,12 @@ class AreasTest(unittest.TestCase):
                 "licenses",
                 "shell",
             }
+        cases["ci/check/corpus.sh"].add("ci-corpus")
         cases["ci/check/website-dependencies.sh"].add("ci-website-dependencies")
+        cases["ci/unit.py"] = {"licenses", "python", "ruff"} | {
+            f"ci-{test.stem.removeprefix('test_').replace('_', '-')}"
+            for test in (ROOT / "tests" / "ci").glob("test_*.py")
+        }
         for path, expected in cases.items():
             with self.subTest(path=path):
                 self.assertEqual(expected, areas(path))

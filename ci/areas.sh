@@ -14,12 +14,16 @@ selected=
 select_areas() {
   for a; do selected=${selected}${a}${nl}; done
 }
-# Selects every area.
-select_every() {
+# Saves the area list once.
+list_areas() {
   if ! [ -f "${tmp}/every" ]; then
     sh ci/check.sh --list >"${tmp}/list"
     awk '{ print $1 }' "${tmp}/list" >"${tmp}/every"
   fi
+}
+# Selects every area.
+select_every() {
+  list_areas
   selected=${selected}$(cat "${tmp}/every")${nl}
 }
 # Selects every fuzz area of ci/fuzz-areas.txt.
@@ -71,6 +75,7 @@ while IFS= read -r path || [ -n "${path}" ]; do
     ci/dependencies.sh) select_areas ci-dependencies dependencies ;;
     ci/python-dependencies.py) select_areas ci-python-dependencies dependencies ;;
     ci/website-dependencies.py) select_areas ci-website-dependencies website-dependencies ;;
+    ci/check/corpus.sh) select_areas ci-areas ci-corpus corpus ;;
     ci/check/website-dependencies.sh) select_areas ci-areas ci-website-dependencies website-dependencies ;;
     ci/wasm-package.sh)
       select_areas javascript javascript-join javascript-main-thread javascript-node javascript-worker website
@@ -84,6 +89,11 @@ while IFS= read -r path || [ -n "${path}" ]; do
       ;;
     ci/workflows.sh) select_areas ci-workflows workflows ;;
     ci/release.py) select_areas ci-release ;;
+    ci/unit.py)
+      select_areas python
+      list_areas
+      selected=${selected}$(grep '^ci-' "${tmp}/every")${nl}
+      ;;
     ci/pypi.py) select_areas ci-pypi ;;
     ci/mypy.sh) select_areas corpus python ;;
     ci/shellcheck.sh) select_areas shell workflows ;;
@@ -122,7 +132,7 @@ while IFS= read -r path || [ -n "${path}" ]; do
     deny.toml) select_areas advisories dependencies dependency-licenses tool-dependencies website-dependencies ;;
     ci/tools/*) select_areas tool-dependencies ;;
     supply-chain/*) select_areas audits ;;
-    bindings/javascript/Cargo.toml | bindings/javascript/package.json | bindings/javascript/tsconfig.json | bindings/javascript/lib/* | bindings/javascript/node.d.ts | bindings/javascript/src/* | bindings/javascript/tests/chrome.mts)
+    bindings/javascript/Cargo.toml | bindings/javascript/package.json | bindings/javascript/tsconfig.json | bindings/javascript/lib/* | bindings/javascript/node.d.ts | bindings/javascript/src/* | bindings/javascript/tests/chrome.mts | bindings/javascript/tests/reporter.mts)
       select_areas javascript javascript-join javascript-main-thread javascript-node javascript-worker website
       ;;
     bindings/javascript/*)

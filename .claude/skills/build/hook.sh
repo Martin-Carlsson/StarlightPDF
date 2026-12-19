@@ -1,5 +1,5 @@
 #!/bin/sh
-# Hooks for the build skill. Usage: hook.sh stop|tool|prompt|check|reviewed|tree|ci|ready|next|start N|merge|copy|unneeded CMD [PATH...]
+# Hooks for the build skill. Usage: hook.sh stop|tool|prompt|check|reviewed|tree|ci|ready|next|start N|merge|copy [done PATH]|unneeded CMD [PATH...]
 # stop: refuse until every check passes (an area may instead read also fails on main) on the current files, a clean review of them is recorded, a PR is recorded, its CI is green but for a code scanning alert, a comment is recorded and merge has run on the current head and, for the first three heads behind main, found it up to date.
 #       Gives way once after 30 refusals with no check run in between.
 #       Passes, uncounted, while its input lists a running or pending subagent, a subagent's running shell, or a running shell of hook.sh check while a live process holds the check lock, and while paused.
@@ -11,22 +11,29 @@
 #       With all, an area keeps its pass in an earlier check all, unrun and not set up, while ci/areas.sh selects it for no file changed since;
 #       so do lints that are its ci/check/AREA.sh or a line of it.
 #       A command still running after $CHECK_LIMIT seconds (default 600) is ended with its processes and fails, never also fails on main; a signal ending check ends them too.
+#       A copy a command makes is gone once check exits.
 #       With all, an area runs its ci/check/AREA.sh, if any, traced. One failing, not ended, runs on the merge base's files too and reads
 #       also fails on main if it fails there, not ended, every test it fails (named in cargo, TAP, unittest or hook.test.sh lines)
 #       failing there too or, none failing on either side, at the same script line; the line names them, a fail line its tests failing only here.
 # reviewed: record a clean review of the current files; after start or next, refuse until a check all fails nothing but areas also failing on main.
 # tree: print the current files' hash; git diff HASH shows what changed since.
 # ci: wait at most $CI_LIMIT seconds (default 510) for the PR's CI; print green (exit 0), failed or pending (exit 1); no checks at the limit count as green.
-#     Retries gh errors; pending names the last one.
+#     Retries gh errors; pending names the last one. After failed, a line per failed job: name, conclusion and a command printing its log.
+#     Reruns once, then waits, a completed first attempt of ci.yml whose only jobs not passing were cancelled.
 # ready: print the lowest open build-ready issue of mine not building and blocked by no open issue; exit 1 if none.
 # next: as ready, one at a time across worktrees; label it building.
 # start N: exit 1 naming N's open blockers; else 3 if N is building and the state does not name it.
-#          Start and next print main's latest CI result on stderr unless it is success; exiting 0, they first run ci/setup.sh, its failure ignored.
+#          Next, and start N unless the state names N, exit 1 naming tracked changes or N's local or origin branches N-*, or at
+#          origin/main's commit if the build skill differs from its; else switch to new branch N-<title slug>, at most 60 characters, there.
+#          Exiting 0, they print main's latest CI result on stderr unless it is success, and run ci/setup.sh, printing only a failure's
+#          log path and last 20 lines.
 # merge: label and squash-merge the PR if every condition holds; else name each failed one and exit 1.
 #        tests fails on a test line main has, changed or removed, whose file the body does not name; threads on an unresolved review thread;
 #        api and dependencies on a dependency, or an API line its labels disagree with; decisions only on no single Decisions line;
 #        up to date on a file main also changed since the merge base.
 # copy: print the path of a new directory outside the working tree holding its files git does not ignore, a .git listing the files git ls-files lists, and target/python and target/bin linked.
+#       copy done PATH removes a copy copy printed; exit 1 for any other path. The stop ending a build, next and start N with a state
+#       naming no build of N remove every copy copy printed.
 # unneeded CMD [PATH...]: in a copy, print each code line the branch adds (in PATHs if given), outside tests, Markdown, JSON, .pyi, Cargo.lock, core/data/,
 #       supply-chain/ and LICENSES/ and not moved unchanged, that sh -c CMD passes without; exit 1 if any, or if CMD fails on the unchanged files
 #       (run first, unlimited; not at all with no line to try). A line's run over $UNNEEDED_LIMIT seconds (default 300) is needed. Records its PID
@@ -50,6 +57,7 @@ ran=${dir}/ran
 areas=${dir}/areas
 unchecked=${dir}/unchecked
 behind=${dir}/behind
+copies=${dir}/copies
 cap=30
 limit=259200
 again='run: sh .claude/skills/build/hook.sh check'
@@ -97,33 +105,88 @@ blockers() {
   printf '%s\n' "${b}" | sed -n 's/^\([0-9]*\) open$/#\1/p'
 }
 
-# Print main's latest completed CI run on stderr unless it succeeded.
+# Print main's latest completed CI run on stderr unless it succeeded: conclusion, URL, origin/main's commits after
+# its commit and up to 10 failed jobs.
 main_ci() {
   r=$(gh api 'repos/{owner}/{repo}/actions/workflows/ci.yml/runs?branch=main&status=completed&per_page=1' \
-    --jq '.workflow_runs[] | "\(.conclusion) \(.html_url)"' 2>/dev/null) || r=
+    --jq '.workflow_runs[] | "\(.conclusion) \(.id) \(.head_sha) \(.html_url)"' 2>/dev/null) || r=
   case ${r} in
-    '' | 'success '*) ;;
-    *) echo "build: main's latest CI: ${r}" >&2 ;;
+    '' | 'success '*) return ;;
+    *) ;;
   esac
+  read -r c id sha url <<END
+${r}
+END
+  k=$(git rev-list --count "${sha}..origin/main" 2>/dev/null) || k=unknown
+  echo "build: main's latest CI: ${c} ${url}; origin/main has ${k} commits after its commit; the build goes on" >&2
+  gh api --paginate "repos/{owner}/{repo}/actions/runs/${id}/jobs?filter=latest&per_page=100" \
+    --jq '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped" and .conclusion != "neutral") | .name' 2>/dev/null |
+    awk 'NR <= 10 { print "build: failed: " $0 } END { if (NR > 10) print "build: and " NR - 10 " more" }' >&2 || true
 }
 
-# Set buckets to the CI buckets of PR $pr, a code scanning alert (a failing check named CodeQL in no workflow) left out.
+# Fetch origin's main; m is its commit.
+fetch_main() {
+  git fetch -q origin main </dev/null
+  m=$(git rev-parse --verify origin/main)
+}
+
+# Exit 1 naming tracked files changed.
+refuse_changes() {
+  t=$(git status --porcelain --untracked-files=no)
+  if [ -n "${t}" ]; then
+    printf 'build: tracked files changed:\n%s\n' "${t}" >&2
+    exit 1
+  fi
+}
+
+# Exit 1 naming issue $1's local and origin branches, those starting $1-.
+refuse_branches() {
+  t=$({ git for-each-ref --format='%(refname:lstrip=2)' refs/heads && git ls-remote --heads origin | cut -f 2 | sed 's|^refs/heads/|origin/|'; } |
+    P="$1-" awk 'index($0, ENVIRON["P"]) == 1 || index($0, "origin/" ENVIRON["P"]) == 1' | paste -sd ' ' -)
+  if [ -n "${t}" ]; then
+    echo "build: #$1 has branches: ${t}" >&2
+    exit 1
+  fi
+}
+
+# Exit 1 at origin/main's commit, detached, if the build skill differs from its.
+refuse_stale() {
+  s=.claude/skills/build/SKILL.md
+  a=$(git hash-object "${s}" 2>/dev/null) || a=
+  b=$(git rev-parse -q --verify "${m}:${s}") || b=
+  if [ "${a}" != "${b}" ]; then
+    echo "build: ${s} differs from origin/main's; switching to origin/main: run /build again there" >&2
+    git switch -q --no-overwrite-ignore --detach "${m}"
+    exit 1
+  fi
+}
+
+# Switch to a new branch for issue $1 at m: N-<slug of its title>, at most 60 characters.
+switch_to() {
+  t=$(gh issue view "$1" --json title --jq .title)
+  t=$(printf '%s\n' "$1-${t}" | LC_ALL=C tr '[:upper:]' '[:lower:]' | LC_ALL=C sed 's/[^a-z0-9][^a-z0-9]*/-/g' | cut -c 1-60 | sed 's/-$//')
+  git switch -q --no-overwrite-ignore -c "${t}" "${m}"
+}
+
+# Set rows to PR $pr's checks as BUCKET, WORKFLOW, NAME, STATE, LINK tab-separated lines and buckets to their buckets, a code
+# scanning alert (a failing check named CodeQL in no workflow) left out.
 # Sets gherr to the error if gh fails other than for no checks reported, else to nothing; nochecks to 1 if no checks are reported.
 ci_buckets() {
   err=$(mktemp "${dir}/gh.XXXXXX")
   code=0
-  buckets=$(gh pr checks "${pr}" --json bucket,workflow,name --jq '.[] | [.bucket, .workflow, .name] | @tsv' 2>"${err}") || code=$?
+  rows=$(gh pr checks "${pr}" --json bucket,workflow,name,state,link --jq '.[] | [.bucket, .workflow, .name, .state, .link] | @tsv' 2>"${err}") || code=$?
   msg=$(cat "${err}")
   rm -f "${err}"
   gherr=
   nochecks=
-  if [ "${code}" -ne 0 ] && [ -z "${buckets}" ]; then
+  if [ "${code}" -ne 0 ] && [ -z "${rows}" ]; then
     case ${msg} in
       *'no checks reported'*) nochecks=1 ;;
       *) gherr=${msg:-gh exited ${code}} ;;
     esac
   fi
-  buckets=$(printf '%s\n' "${buckets}" | awk -F '\t' '$0 != "fail\t\tCodeQL" { print $1 }')
+  rows=$(printf '%s\n' "${rows}" | awk -F '\t' '!($1 == "fail" && $2 == "" && $3 == "CodeQL")')
+  buckets=$(printf '%s\n' "${rows}" | cut -f 1)
 }
 
 # Take $lock, a link to the owner's PID; a dead owner's is taken over. Sets held to 1 unless a live process holds it.
@@ -143,13 +206,32 @@ hold() {
   take
 }
 
-# Run ci/setup.sh, if any, for every area; its stderr only, its failure ignored.
+# Run ci/setup.sh, if any, for every area, its output to setup.log; on failure print the log's path and last 20 lines.
 setup() {
-  if [ -f ci/setup.sh ]; then sh ci/setup.sh >/dev/null || true; fi
+  if [ -f ci/setup.sh ]; then
+    mkdir -p "${dir}"
+    l=${PWD}/${dir}/setup.log
+    if ! sh ci/setup.sh >"${l}" 2>&1; then
+      echo "build: ci/setup.sh failed; the last 20 lines of ${l}:" >&2
+      tail -n 20 "${l}" >&2
+    fi
+  fi
+}
+
+# Remove every copy recorded in $copies, then the record.
+drop_copies() {
+  if [ -f "${copies}" ]; then
+    while IFS= read -r c; do
+      if [ -d "${c}" ]; then rm -rf -- "${c}"; fi
+    done <"${copies}"
+    rm -f "${copies}"
+  fi
 }
 
 if [ "$1" = start ]; then
-  main_ci
+  resume=
+  if grep -q "^issue: $2 " "${state}" 2>/dev/null; then resume=1; else drop_copies; fi
+  fetch_main
   open=$(blockers "$2")
   if [ -n "${open}" ]; then
     names=$(echo "${open}" | paste -sd' ' -)
@@ -157,19 +239,27 @@ if [ "$1" = start ]; then
     exit 1
   fi
   building=$(gh issue view "$2" --json labels --jq 'any(.labels[]; .name == "building")')
-  if [ "${building}" = true ] && ! grep -q "^issue: $2 " "${state}" 2>/dev/null; then
+  if [ "${building}" = true ] && [ -z "${resume}" ]; then
     echo "build: #$2 is labelled building; another build may be working on it" >&2
     exit 3
+  fi
+  if [ -z "${resume}" ]; then
+    refuse_changes
+    refuse_branches "$2"
+    refuse_stale
+    switch_to "$2"
   fi
   rm -f "${behind}" "${dir}/unneeded" "${reviewed}"
   mkdir -p "${dir}"
   : >"${unchecked}"
+  main_ci
   setup
   exit 0
 fi
 
 if [ "$1" = ready ] || [ "$1" = next ]; then
   if [ "$1" = next ]; then
+    drop_copies
     lock=$(git rev-parse --git-common-dir)/build-next
     hold
     until [ -n "${held}" ]; do
@@ -177,6 +267,9 @@ if [ "$1" = ready ] || [ "$1" = next ]; then
       hold
     done
     trap 'rm -f "$lock"' EXIT
+    fetch_main
+    refuse_changes
+    refuse_stale
   fi
   list=$(gh issue list --label build-ready --author @me --limit 1000 --json number,labels \
     --jq '.[] | "\(.number) \(any(.labels[]; .name == "building"))"')
@@ -186,6 +279,8 @@ if [ "$1" = ready ] || [ "$1" = next ]; then
       if [ "$1" = next ]; then
         b=$(gh issue view "${n}" --json labels --jq 'any(.labels[]; .name == "building")')
         if [ "${b}" = true ]; then continue; fi
+        refuse_branches "${n}"
+        switch_to "${n}"
         gh issue edit "${n}" --add-label building >/dev/null
         rm -f "${behind}" "${dir}/unneeded" "${reviewed}"
         mkdir -p "${dir}"
@@ -370,7 +465,18 @@ copy() {
 }
 
 if [ "$1" = copy ]; then
-  c=$(mktemp -d)
+  if [ "${2:-}" = 'done' ]; then
+    if grep -qxF -- "${3:-}" "${copies}" 2>/dev/null && [ -d "$3" ]; then
+      rm -rf -- "$3"
+      exit 0
+    fi
+    echo "build: not a copy hook.sh copy printed: ${3:-}" >&2
+    exit 1
+  fi
+  # Without a template, macOS mktemp -d ignores TMPDIR.
+  c=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXX")
+  mkdir -p "${dir}"
+  echo "${c}" >>"${copies}"
   copy "${c}"
   echo "${c}"
   exit 0
@@ -398,22 +504,46 @@ if [ "$1" = ci ]; then
     exit 1
   fi
   end=$(($(date +%s) + ${CI_LIMIT:-510}))
+  rerun=
+  # Print failed and a line per row in bad: its name, conclusion and, for an Actions job, a command printing its log.
+  failed() {
+    echo failed
+    printf '%s\n' "${bad}" | awk -F '\t' '{ c = tolower($4); gsub(/_/, " ", c); j = $5; printf "%s: %s", $3, c
+      if (sub(/^.*\/actions\/runs\/[0-9]+\/job\//, "", j) && j ~ /^[0-9]+$/) printf ": gh api --allow-escape-sequences repos/{owner}/{repo}/actions/jobs/%s/logs", j
+      print "" }'
+    exit 1
+  }
   while :; do
     ci_buckets
     if [ -n "${gherr}" ]; then
       echo "build: gh failed, retrying: ${gherr}" >&2
     elif [ -z "${nochecks}" ]; then
-      case ${buckets} in
-        *fail* | *cancel*)
-          echo failed
-          exit 1
-          ;;
-        *pending*) ;;
-        *)
-          echo green
-          exit 0
-          ;;
-      esac
+      # Failed or cancelled rows but those of jobs just rerun, which are pending; the aggregator only if no other.
+      bad=$(printf '%s\n' "${rows}" | R=${rerun} awk -F '\t' 'BEGIN { split(ENVIRON["R"], r, "\n"); for (i in r) s[r[i]] }
+        $1 ~ /^(fail|cancel)$/ { if ($3 == "All checks pass") a = $0; else { n++; if (!($5 in s)) print } }
+        END { if (!n && a != "") print a }')
+      if [ -n "${bad}" ]; then
+        run=$(printf '%s\n' "${bad}" | awk -F '\t' '{ r = $5; if ($1 != "cancel" || !sub(/^.*\/actions\/runs\//, "", r) || !sub(/\/job\/[0-9]+$/, "", r)) x = 1; else s[r] }
+          END { for (k in s) n++; if (!x && n == 1) print r }')
+        a=
+        if [ -n "${run}" ]; then a=$(gh api "repos/{owner}/{repo}/actions/runs/${run}" --jq '"\(.run_attempt) \(.status) \(.path)"' 2>/dev/null) || gherr="gh api on run ${run} failed"; fi
+        case ${a} in
+          '1 completed .github/workflows/ci.yml')
+            if gh run rerun "${run}" --failed >/dev/null; then rerun=$(printf '%s\n' "${bad}" | cut -f 5); else gherr="gh run rerun ${run} failed"; fi
+            ;;
+          *' completed '*) failed ;;
+          *' .github/workflows/ci.yml') ;;
+          *) if [ -z "${gherr}" ]; then failed; fi ;;
+        esac
+      else
+        case ${buckets} in
+          *fail* | *cancel* | *pending*) ;;
+          *)
+            echo green
+            exit 0
+            ;;
+        esac
+      fi
     fi
     left=$((end - $(date +%s)))
     if [ "${left}" -le 0 ]; then
@@ -585,6 +715,11 @@ if [ "$1" = check ]; then
   fi
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"; rm -f "$lock"' EXIT
+  # Signals exit, so dash too runs the EXIT trap; a copy a check makes lands in tmp.
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  export TMPDIR="${tmp}"
   if ! git fetch -q origin main </dev/null; then
     echo 'build: git fetch origin main failed; no checks run' >&2
     exit 1
@@ -1060,3 +1195,4 @@ fi
 
 cp "${state}" "${done}"
 rm -f "${count}" "${clock}" "${merged}"
+drop_copies

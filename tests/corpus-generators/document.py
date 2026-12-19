@@ -5,11 +5,9 @@ ISO 32000-2:2020, 7.7.3.2, 7.7.3.3, 7.7.3.4, 12.7 and 14.3.3.
 
 from collections.abc import Sequence
 
-from pdf import document, objects, stream
+from pdf import TRAILER, V17, V20, document, objects, stream
 
-TRAILER = "<< /Size {size} /Root 1 0 R >>"
 NOTE = "<< /Type /Annot /Subtype /Text /Rect [10 20 30 40] >>"
-V17 = b"%PDF-1.7\n"
 
 
 def pages(*kids: str) -> list[str]:
@@ -171,9 +169,39 @@ def xfa_form() -> bytes:
     return write(bodies)
 
 
+def image_pages() -> bytes:
+    """Return pages rotated, cropped, of UserUnit 2 and -2, and one drawing an image.
+
+    Its cross-reference entries end in CR LF (7.5.4, 7.7.3.3).
+    """
+    crop = "/MediaBox [0 0 300 200] /CropBox [50 20 250 120]"
+    kids = " ".join(f"{number} 0 R" for number in (3, 4, 5, 6, 7, 8, 9, 12))
+    image = "/Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8"
+    page = "<< /Type /Page /Parent 2 0 R {} >>"
+    bodies: list[str | bytes] = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        (
+            f"<< /Type /Pages /Kids [{kids}] /Count 8 /MediaBox [0 0 200 100] "
+            "/Resources << /XObject << /Im1 10 0 R >> >> >>"
+        ),
+        page.format("/Rotate 90"),
+        page.format("/Rotate 180"),
+        page.format("/Rotate 270"),
+        page.format(crop),
+        page.format(f"{crop} /Rotate 90"),
+        page.format("/UserUnit 2"),
+        page.format("/Contents 11 0 R"),
+        stream(f"<< /Type /XObject /Subtype /Image {image} ", b"\0\x40\x80\xc0"),
+        stream("<< ", b"2 0 0 2 0 0 cm /Im1 Do"),
+        page.format("/UserUnit -2"),
+    ]
+    return document(bodies, header=V20, eol=b"\r\n", trailer=TRAILER)
+
+
 def files() -> dict[str, bytes]:
     """Return each file by its path under tests/corpus."""
     return {
+        "images/pages.pdf": image_pages(),
         "info/info-generation.pdf": info_generation(),
         "info/info-past-size.pdf": info_past_size(),
         "info/language-escape.pdf": language(),

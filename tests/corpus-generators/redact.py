@@ -1406,6 +1406,7 @@ FILES: dict[str, list[str | bytes]] = {
         content(b"1000 0 d0 /M sh"),
         stream(mesh_start(4), mesh_free()),
     ],
+    "redact/mesh-lattice.pdf": mesh_pages(5, mesh_lattice(), "/VerticesPerRow 5"),
     # A lattice, MIDDLE in place of SECRET, and a short last row, SHORTR, at 20, 190 and
     # 60, 190: the renderer draws its two triangles, then stops.
     "redact/mesh-lattice-short.pdf": [

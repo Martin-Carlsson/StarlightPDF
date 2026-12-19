@@ -2,11 +2,13 @@
 //! keeps (ISO 32000-2:2020, 7.7.3.3, 8.9.5.1, 12.5.5).
 
 use alloc::collections::BTreeMap;
+use alloc::collections::btree_map::Entry;
 use alloc::rc::Rc;
 use alloc::sync::Arc;
 use core::iter;
 
 use crate::PdfError;
+use crate::limits::mapped;
 use crate::objects::ObjectId;
 use crate::overlay::{Object, Overlay};
 use crate::progress::Progress;
@@ -23,13 +25,15 @@ use crate::render::optimize::walk::{
 };
 use crate::render::text::Font;
 use crate::render::text::font::Code;
-use crate::store::{Bounds, Store};
+use crate::store::{Bounds, Held, Store};
+use crate::writer::OPERATION;
 
 /// Where each image is drawn.
-#[derive(Default)]
 pub(crate) struct Survey {
     /// Content that could not be read may draw some image larger.
     doubt: bool,
+    /// What `uses` holds, taken from the memory budget.
+    held: Held,
     /// The patterns and fonts given directly.
     keys: Keys,
     /// JPEG is asked, so images drawn past doubt may still be coded again.
@@ -53,7 +57,8 @@ impl Survey {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the policy's objects.
+    /// [`ErrorCode::LimitExceeded`](crate::ErrorCode::LimitExceeded) past the policy's objects,
+    /// [`ErrorCode::BudgetExceeded`](crate::ErrorCode::BudgetExceeded) past the memory budget.
     fn add(
         &mut self,
         job: &Job<'_>,
@@ -65,7 +70,13 @@ impl Survey {
             return Ok(());
         };
         counted(job.objects, self.uses.len())?;
-        let entry = self.uses.entry(found.number).or_default();
+        let entry = match self.uses.entry(found.number) {
+            Entry::Occupied(known) => known.into_mut(),
+            Entry::Vacant(slot) => {
+                self.held.take(mapped::<u32, Use>(1), OPERATION)?;
+                slot.insert(Use::default())
+            }
+        };
         entry.across = entry.across.max(across);
         entry.down = entry.down.max(down);
         if mask {
@@ -241,9 +252,16 @@ pub(crate) fn survey(
     progress: Option<&dyn Progress>,
     quality: bool,
 ) -> Result<Survey, PdfError> {
+    let hold = || store.hold(0, OPERATION);
     let mut found = Survey {
+        doubt: false,
+        held: hold()?,
+        keys: Keys::new(hold()?),
         quality,
-        ..Survey::default()
+        scopes: Scopes::default(),
+        unit: Fixed::default(),
+        uses: BTreeMap::new(),
+        walked: Memo::new(hold()?),
     };
     walk::document((store, bounds), overlay, progress, &mut found)?;
     // What only the walk needs goes before the file is written.
