@@ -1,5 +1,5 @@
 #!/bin/sh
-# Hooks for the build skill. Usage: hook.sh stop|subagent|tool|prompt|check|reviewed|tree|ci|ready|next|start N|merge|copy [done PATH]|unneeded CMD [PATH...]
+# Hooks for the build skill. Usage: hook.sh stop|subagent|tool|prompt|check|reviewed|tree|ci|ready|next|start N|merge|copy [done PATH]|unneeded CMD [PATH...]|results FILE...
 # stop: refuse until every check passes (an area may instead read also fails on main) on the current files, a clean review of them is recorded, a PR is recorded, its CI is green but for a code scanning alert, a comment is recorded and merge has run on the current head and, for the first three heads behind main, found it up to date.
 #       Gives way once after 30 refusals with no check run in between.
 #       Passes, uncounted, while its input lists a running or pending subagent, a subagent's running shell, or a running shell of hook.sh check while a live process holds the check lock, and while paused.
@@ -43,6 +43,8 @@
 #       or if CMD fails on the unchanged files (run first, unlimited; not at all with no line to try). A run over $UNNEEDED_LIMIT seconds (default 300) is needed. Records
 #       its PID in unneeded.pid (TERM it to stop; it counts the lines left untried) and each verdict in unneeded; reruns skip what is recorded needed and,
 #       while CMD and the code (merge base and changes but Markdown and comment lines) are the same, reprint what is recorded unneeded without trying it.
+# results FILE...: print each FILE's results from core/examples/results.rs built on the merge base's code; where the working tree's
+#       code gives others, a diff of both and exit 1. Exit 2 if a FILE is no file, over 2 if it can't compare. Binaries and outputs are cached in target/results.
 set -eu -o pipefail
 
 root=${CLAUDE_PROJECT_DIR:-}
@@ -1428,6 +1430,73 @@ if [ "$1" = check ]; then
   mv "${results}.tmp" "${results}"
   [ -z "${failures}" ]
   exit
+fi
+
+if [ "$1" = results ]; then
+  shift
+  bad=
+  for f in "$@"; do
+    if [ ! -f "${f}" ]; then printf 'build: no file: %s\n' "${f}" >&2; bad=1; fi
+  done
+  if [ -n "${bad}" ]; then exit 2; fi
+  t=
+  v=
+  # Only the comparison exits 0 or 1 (v); any other failure exits over 2.
+  trap 's=$?; rm -rf ${t:+"${t}"} || :; [ "${s}" = "${v}" ] || [ "${s}" -gt 2 ] || exit 3' EXIT
+  m=$(git merge-base HEAD origin/main) || { echo 'build: no merge base with origin/main' >&2; exit 3; }
+  w=$(tree)
+  d=${PWD}/target/results
+  mkdir -p "${d}"
+  t=$(mktemp -d)
+  # build TREE: set k to the key of TREE's code with the working tree's driver; build its binary unless cached.
+  build() {
+    k=$({
+      git rev-parse "$1:core" "$1:Cargo.toml" "$1:Cargo.lock" "$1:rust-toolchain.toml" "${w}:core/examples/results.rs"
+    } | git hash-object --stdin)
+    if [ -x "${d}/${k}" ]; then return; fi
+    mkdir "${t}/${k}"
+    git archive "$1" | tar -xf - -C "${t}/${k}"
+    mkdir -p "${t}/${k}/core/examples"
+    cp core/examples/results.rs "${t}/${k}/core/examples/results.rs"
+    # A private target, so no other build's library is linked.
+    (cd "${t}/${k}" && CARGO_TARGET_DIR=${t}/${k}/target cargo build --quiet --release --locked --example results -p starlightpdf)
+    cp "${t}/${k}/target/release/examples/results" "${d}/${k}.$$"
+    mv "${d}/${k}.$$" "${d}/${k}"
+  }
+  # run FILE...: each file's path, then binary k's output and its status if not 0; cached per k and content where 0.
+  run() {
+    for f in "$@"; do
+      echo "${f}"
+      o=${d}/${k}-$(git hash-object "${f}")
+      if [ -f "${o}" ]; then
+        cat "${o}"
+        continue
+      fi
+      s=0
+      "${d}/${k}" "${f}" >"${o}.$$" || s=$?
+      cat "${o}.$$"
+      if [ "${s}" -eq 0 ]; then
+        mv "${o}.$$" "${o}"
+      else
+        rm "${o}.$$"
+        echo "exit ${s}"
+      fi
+    done
+  }
+  build "${m}"
+  b=${k}
+  run "$@" >"${t}/base"
+  build "${w}"
+  if [ "${k}" != "${b}" ]; then run "$@" >"${t}/tree"; fi
+  if [ "${k}" = "${b}" ] || cmp -s "${t}/base" "${t}/tree"; then
+    cat "${t}/base"
+    v=0
+  else
+    l=$(cat "${t}/base" "${t}/tree" | wc -l)
+    diff -U "$((l))" --label "merge base ${m}" --label 'working tree' "${t}/base" "${t}/tree" || [ $? -eq 1 ] || exit 3
+    v=1
+  fi
+  exit "${v}"
 fi
 
 [ -f "${state}" ] || exit 0

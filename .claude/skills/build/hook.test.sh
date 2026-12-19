@@ -4707,6 +4707,200 @@ if [ "${on}" -eq 1 ]; then
   expect -n "copies: none left once a build ends or the next starts" test "${good}" -eq 1
 fi
 
+# Results: a corpus file's results at the merge base and in the working tree.
+# Stub cargo: logs its args to cargo.log and its directory to cargo.dir and "builds" a binary that
+# logs each run's file to driver.log, prints "open: CORE FILE", CORE the library and FILE the content of
+# the file it is given, and exits 77 where FILE is crash. Like cargo, it fails where the example's source is
+# missing and rebuilds the library from core/src/lib.rs only where a file of core/src is newer than the
+# library it last wrote in that target dir; the library takes its source's time. With cargo.missing it exits 1,
+# as rustup's cargo does where the toolchain is missing. With cargo.stuck it leaves a read-only directory stuck
+# holding a file in its directory and exits 101.
+cat >"${tmp}/bin/cargo" <<'END'
+#!/bin/sh
+t=$(dirname "$0")/..
+echo "$*" >>"$t/cargo.log"
+pwd >>"$t/cargo.dir"
+[ ! -f "$t/cargo.missing" ] || { echo "error: toolchain is not installed" >&2; exit 1; }
+[ ! -f "$t/cargo.stuck" ] || { mkdir stuck && : >stuck/f && chmod a-w stuck; exit 101; }
+while [ "$1" != --example ]; do shift; done
+[ -f "core/examples/$2.rs" ] || { echo "error: no example target named $2" >&2; exit 101; }
+r=${CARGO_TARGET_DIR:-target}/release
+mkdir -p "$r/examples"
+if [ ! -f "$r/lib" ] || [ -n "$(find core/src -type f -newer "$r/lib")" ]; then
+  cp core/src/lib.rs "$r/lib"
+  touch -r core/src/lib.rs "$r/lib"
+fi
+printf '#!/bin/sh\necho "run $1" >>"%s/driver.log"\necho "open: %s $(cat "$1")"\n[ "$(cat "$1")" != crash ] || exit 77\n' "$t" "$(cat "$r/lib")" >"$r/examples/$2"
+chmod +x "$r/examples/$2"
+END
+chmod +x "${tmp}/bin/cargo"
+# commit_at DATE MESSAGE: commit everything with that commit time, which git archive gives each file.
+commit_at() {
+  git -C "${proj}" add -A
+  GIT_COMMITTER_DATE=$1 git -C "${proj}" -c user.name=t -c user.email=t@t commit -qm "$2"
+}
+# results_base [new]: pr_base, main also holding a crate whose core/src/lib.rs is main, the driver
+# core/examples/results.rs (with new, only the working tree has core/examples) and tests/corpus/a.pdf old,
+# committed in 2020; target/ ignored; no cargo.missing.
+results_base() {
+  pr_base
+  mkdir -p "${proj}/core/src" "${proj}/tests/corpus"
+  echo target/ >>"${proj}/.gitignore"
+  for f in Cargo.toml Cargo.lock rust-toolchain.toml; do echo "${f}" >"${proj}/${f}"; done
+  if [ "$#" -eq 0 ]; then results_driver; fi
+  echo main >"${proj}/core/src/lib.rs"
+  echo old >"${proj}/tests/corpus/a.pdf"
+  commit_at 2020-01-01T00:00:00Z results
+  git -C "${proj}" push -q origin HEAD:main
+  git -C "${proj}" fetch -q origin main
+  results_driver
+  rm -f "${tmp}/cargo.log" "${tmp}/cargo.dir" "${tmp}/driver.log" "${tmp}/cargo.missing"
+}
+results_driver() {
+  mkdir -p "${proj}/core/examples"
+  echo driver >"${proj}/core/examples/results.rs"
+}
+# results_for FILE...: run results from the repository root; stdout in out, stderr in err; sets code.
+results_for() {
+  code=0
+  (cd "${proj}" && sh "${hook}" results "$@") </dev/null >"${tmp}/out" 2>"${tmp}/err" || code=$?
+}
+
+want "results prints both sides where the branch differs and exits 1"
+if [ "${on}" -eq 1 ]; then
+  results_base new
+  echo branch >"${proj}/core/src/lib.rs"
+  results_for tests/corpus/a.pdf
+  good=1
+  [ "${code}" -eq 1 ] || good=0
+  grep -q 'main old' "${tmp}/out" || good=0
+  grep -q 'branch old' "${tmp}/out" || good=0
+  [ -s "${tmp}/cargo.dir" ] || good=0
+  while read -r p; do [ ! -e "${p}" ] || good=0; done <"${tmp}/cargo.dir"
+  # diff failing itself (stdout closed) is no difference.
+  code=0
+  (cd "${proj}" && sh "${hook}" results tests/corpus/a.pdf) </dev/null >&- 2>/dev/null || code=$?
+  [ "${code}" -gt 2 ] || good=0
+  expect -n "results prints both sides where the branch differs and exits 1" test "${good}" -eq 1
+fi
+
+# The working tree's side is built last; main then moves to a commit older than that build.
+want "results builds the merge base from its own code after the working tree"
+if [ "${on}" -eq 1 ]; then
+  results_base
+  echo branch >"${proj}/core/src/lib.rs"
+  results_for tests/corpus/a.pdf
+  echo next >"${proj}/core/src/lib.rs"
+  commit_at 2021-01-01T00:00:00Z next
+  git -C "${proj}" push -q origin HEAD:main
+  git -C "${proj}" fetch -q origin main
+  echo branch >"${proj}/core/src/lib.rs"
+  results_for tests/corpus/a.pdf
+  good=1
+  [ "${code}" -eq 1 ] || good=0
+  grep -q 'next old' "${tmp}/out" || good=0
+  expect -n "results builds the merge base from its own code after the working tree" test "${good}" -eq 1
+fi
+
+want "results runs nothing again where no code or file changed"
+if [ "${on}" -eq 1 ]; then
+  results_base
+  echo branch >"${proj}/core/src/lib.rs"
+  results_for tests/corpus/a.pdf
+  cp "${tmp}/out" "${tmp}/first"
+  first=${code}
+  rm -f "${tmp}/driver.log"
+  results_for tests/corpus/a.pdf
+  good=1
+  [ "${code}" -eq "${first}" ] || good=0
+  cmp -s "${tmp}/first" "${tmp}/out" || good=0
+  [ ! -e "${tmp}/driver.log" ] || good=0
+  echo new >"${proj}/tests/corpus/a.pdf"
+  results_for tests/corpus/a.pdf
+  [ -s "${tmp}/driver.log" ] || good=0
+  expect -n "results runs nothing again where no code or file changed" test "${good}" -eq 1
+fi
+
+want "results exits 0 on main with no build in progress"
+if [ "${on}" -eq 1 ]; then
+  results_base
+  rm -rf "${dir}"
+  git -C "${proj}" checkout -q -B main origin/main
+  echo two >"${proj}/tests/corpus/b.pdf"
+  results_for tests/corpus/a.pdf tests/corpus/b.pdf
+  good=1
+  [ "${code}" -eq 0 ] || good=0
+  # Each result follows its own file's path.
+  awk 'BEGIN { p = "-" } /a\.pdf/ { p = "main old" } /b\.pdf/ { p = "main two" } / (old|two)$/ { if (!index($0, p)) bad = 1; n++ }
+    END { exit bad || n != 2 }' "${tmp}/out" || good=0
+  expect -n "results exits 0 on main with no build in progress" test "${good}" -eq 1
+fi
+
+want "results reads a changed file on both sides"
+if [ "${on}" -eq 1 ]; then
+  results_base
+  echo branch >"${proj}/core/src/lib.rs"
+  echo new >"${proj}/tests/corpus/a.pdf"
+  results_for tests/corpus/a.pdf
+  good=1
+  grep -q 'main new' "${tmp}/out" || good=0
+  grep -q 'branch new' "${tmp}/out" || good=0
+  ! grep -q -e 'main old' -e 'branch old' "${tmp}/out" || good=0
+  expect -n "results reads a changed file on both sides" test "${good}" -eq 1
+fi
+
+want "results gives a failed driver's status and runs it again"
+if [ "${on}" -eq 1 ]; then
+  results_base
+  echo crash >"${proj}/tests/corpus/b.pdf"
+  results_for tests/corpus/a.pdf tests/corpus/b.pdf
+  good=1
+  awk '/b\.pdf/ { f = 1 } f && /77/ { s = 1 } END { exit !s }' "${tmp}/out" || good=0
+  rm -f "${tmp}/driver.log"
+  results_for tests/corpus/a.pdf tests/corpus/b.pdf
+  grep -qs 'b\.pdf' "${tmp}/driver.log" || good=0
+  ! grep -qs 'a\.pdf' "${tmp}/driver.log" || good=0
+  # Nothing of the failed run stays in the cache.
+  ! grep -qs 'main crash' "${proj}/target/results/"* || good=0
+  expect -n "results gives a failed driver's status and runs it again" test "${good}" -eq 1
+fi
+
+want "results names a path that is no file and builds nothing"
+if [ "${on}" -eq 1 ]; then
+  results_base
+  echo branch >"${proj}/core/src/lib.rs"
+  results_for tests/corpus/a.pdf tests/corpus/none.pdf
+  good=1
+  [ "${code}" -eq 2 ] || good=0
+  grep -q 'none\.pdf' "${tmp}/err" || good=0
+  [ ! -e "${tmp}/cargo.log" ] || good=0
+  expect -n "results names a path that is no file and builds nothing" test "${good}" -eq 1
+fi
+
+# 1 means the sides differ; any other failure exits over 2.
+want "results exits over 2 where a side fails with status 1"
+if [ "${on}" -eq 1 ]; then
+  results_base
+  : >"${tmp}/cargo.missing"
+  results_for tests/corpus/a.pdf
+  good=1
+  [ "${code}" -gt 2 ] || good=0
+  # The extraction's removal failing keeps the status.
+  rm "${tmp}/cargo.missing" "${tmp}/cargo.dir"
+  : >"${tmp}/cargo.stuck"
+  results_for tests/corpus/a.pdf
+  [ "${code}" -gt 2 ] || good=0
+  while read -r p; do chmod u+w "${p}/stuck" && rm -rf "${p%/*}"; done <"${tmp}/cargo.dir"
+  rm "${tmp}/cargo.stuck"
+  # With no merge base, a t from the environment is no extraction.
+  git -C "${proj}" checkout -q --orphan alone
+  mkdir "${tmp}/kept"
+  : >"${tmp}/kept/f"
+  (cd "${proj}" && t=${tmp}/kept sh "${hook}" results tests/corpus/a.pdf) </dev/null >/dev/null 2>&1 || true
+  [ -f "${tmp}/kept/f" ] || good=0
+  expect -n "results exits over 2 where a side fails with status 1" test "${good}" -eq 1
+fi
+
 if [ "${matched}" -eq 0 ]; then
   echo "no case matched: ${sel}" >&2
   exit 1
