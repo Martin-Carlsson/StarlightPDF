@@ -893,6 +893,111 @@ if [ "${on}" -eq 1 ]; then
   expect -n "stop: refuses a background shell that ran hook.sh check once the lock is free" test "${good}" -eq 1
 fi
 
+# SubagentStop: a subagent may not stop while a background command it started runs.
+# The main session started bg35qmd2e; subagent own started bkrevwlo3, subagent other bp4t7x2nq.
+subs="${tmp}/st/S/subagents"
+mkdir -p "${subs}"
+own=a4065bb979f3f92d1
+other=a03014c374824af22
+started bg35qmd2e >"${tmp}/st/S.jsonl"
+started bkrevwlo3 >"${subs}/agent-${own}.jsonl"
+started bp4t7x2nq >"${subs}/agent-${other}.jsonl"
+# task ID STATUS COMMAND: a shell entry of background_tasks.
+task() {
+  printf '{"id":"%s","type":"shell","status":"%s","description":"Sleep in background","command":"%s"}' "$1" "$2" "$3"
+}
+mine=$(task bkrevwlo3 running 'sleep 75')
+main_task=$(task bg35qmd2e running 'sleep 90')
+theirs=$(task bp4t7x2nq running 'sleep 60')
+# subagent_is WANT AGENT TASK...: good=0 unless the SubagentStop hook of subagent AGENT, with those tasks, exits WANT.
+# Stdout in out, stderr in err.
+subagent_is() {
+  want=$1
+  agent=$2
+  shift 2
+  list=
+  for e in "$@"; do list="${list:+${list},}${e}"; done
+  printf '{"session_id":"S","transcript_path":"%s","agent_id":"%s","agent_type":"general-purpose","hook_event_name":"SubagentStop","stop_hook_active":false,"agent_transcript_path":"%s","last_assistant_message":"STARTED","background_tasks":[%s],"session_crons":[]}' \
+    "${tmp}/st/S.jsonl" "${agent}" "${subs}/agent-${agent}.jsonl" "${list}" >"${tmp}/in"
+  code=0
+  sh "${hook}" subagent <"${tmp}/in" >"${tmp}/out" 2>"${tmp}/err" || code=$?
+  [ "${code}" -eq "${want}" ] || good=0
+}
+# edited_is WANT SED: as subagent_is, on the last input edited by SED.
+edited_is() {
+  sed "$2" "${tmp}/in" >"${tmp}/in2"
+  code=0
+  sh "${hook}" subagent <"${tmp}/in2" >/dev/null 2>&1 || code=$?
+  [ "${code}" -eq "$1" ] || good=0
+}
+
+want "subagent stop refused while its own command runs"
+if [ "${on}" -eq 1 ]; then
+  reset "${failing}"
+  good=1
+  subagent_is 2 "${own}" "${main_task}" "${mine}"
+  grep -qF 'sleep 75' "${tmp}/err" || good=0
+  e=$(task bkrevwlo3 pending 'sleep 75')
+  subagent_is 2 "${own}" "${e}"
+  expect -n "subagent stop refused while its own command runs" test "${good}" -eq 1
+fi
+
+want "subagent stop passes with no build"
+if [ "${on}" -eq 1 ]; then
+  good=1
+  reset
+  subagent_is 0 "${own}" "${mine}"
+  for s in blocked paused; do
+    reset "status: ${s}\ncheck: false\n"
+    subagent_is 0 "${own}" "${mine}"
+  done
+  reset "${failing}"
+  subagent_is 2 "${own}" "${mine}"
+  expect -n "subagent stop passes with no build" test "${good}" -eq 1
+fi
+
+want "subagent stop passes while only commands of others run"
+if [ "${on}" -eq 1 ]; then
+  reset "${failing}"
+  good=1
+  e=$(task bkrevwlo3 completed 'sleep 75')
+  subagent_is 0 "${own}" "${main_task}" "${theirs}" "${e}"
+  subagent_is 0 "${other}" "${main_task}" "${mine}"
+  subagent_is 2 "${own}" "${main_task}" "${theirs}" "${mine}"
+  edited_is 0 "s/agent-${own}\\.jsonl/agent-gone.jsonl/"
+  edited_is 0 's/"background_tasks":\[[^]]*\],//'
+  expect -n "subagent stop passes while only commands of others run" test "${good}" -eq 1
+fi
+
+want "subagent stop passes, uncounted, without a usable agent_id"
+if [ "${on}" -eq 1 ]; then
+  reset "${failing}"
+  good=1
+  subagent_is 2 "${own}" "${mine}"
+  for k in '' '"agent_id":"..\/x",'; do edited_is 0 "s/\"agent_id\":\"${own}\",/${k}/"; done
+  for f in "${dir}"/refusals*; do [ "${f}" = "${dir}/refusals.${own}" ] || good=0; done
+  expect -n "subagent stop passes, uncounted, without a usable agent_id" test "${good}" -eq 1
+fi
+
+# Cap: own's 31st refusal in a row passes; a passed stop ends the row, other's refusals do not; then enforcement resumes.
+want "subagent cap allows stop"
+if [ "${on}" -eq 1 ]; then
+  reset "${failing}"
+  good=1
+  for i in 1 2 3; do subagent_is 2 "${own}" "${mine}"; done
+  subagent_is 0 "${own}"
+  i=0
+  while [ "${i}" -lt 29 ]; do
+    subagent_is 2 "${own}" "${mine}"
+    i=$((i + 1))
+  done
+  for i in 1 2 3 4 5; do subagent_is 2 "${other}" "${theirs}"; done
+  subagent_is 2 "${own}" "${mine}"
+  subagent_is 0 "${own}" "${mine}"
+  subagent_is 2 "${own}" "${mine}"
+  expect -n "subagent cap allows stop" test "${good}" -eq 1
+fi
+
 # Check mode.
 want "check: records every result"
 if [ "${on}" -eq 1 ]; then
@@ -2522,6 +2627,29 @@ if [ "${on}" -eq 1 ]; then
   tool_says 2 'user prompt' Bash '"command":"sh \"/p/.claude/skills/build/hook.sh\" prompt"'
   tool_says 0 '' Bash '"command":"sh .claude/skills/build/hook.sh check"'
   expect -n "tool refuses hook.sh prompt" test "${good}" -eq 1
+fi
+
+# Tool: during a build, a brief or message holding a Co-Authored-By trailer, in any case, is refused naming its line.
+want "tool refuses a Co-Authored-By line to Agent"
+if [ "${on}" -eq 1 ]; then
+  good=1
+  reset 'status: working\ncheck: true\n'
+  trailer='Co-AUTHORED-by: Pat Doe <pat@example.test>'
+  # C:\new is no line break, \"x\" no string end; the message names the line alone.
+  tool_says 2 ": C:.new \"x\" ${trailer}\$" Agent "\"description\":\"Commit\",\"prompt\":\"Commit the change.\\n\\nC:\\\\new \\\"x\\\" ${trailer}\\nThen report.\",\"subagent_type\":\"implementer\""
+  tool_says 0 '' Agent '"description":"Commit","prompt":"Commit with no Co-Authored-By trailer.","subagent_type":"implementer"'
+  expect -n "tool refuses a Co-Authored-By line to Agent" test "${good}" -eq 1
+fi
+
+want "tool refuses a Co-Authored-By line to SendMessage"
+if [ "${on}" -eq 1 ]; then
+  good=1
+  reset 'status: working\ncheck: true\n'
+  trailer='CO-AUTHORED-BY: Pat Doe <pat@example.test>'
+  # Much text after the trailer.
+  big=$(head -c 400000 /dev/zero | tr '\0' x)
+  tool_says 2 ": ${trailer}\$" SendMessage "\"to\":\"implementer\",\"summary\":\"${trailer}\",\"message\":\"${big}\""
+  expect -n "tool refuses a Co-Authored-By line to SendMessage" test "${good}" -eq 1
 fi
 
 # Tool: opening the pull request waits for "hook.sh check all" on the current files; a cached check does not count.

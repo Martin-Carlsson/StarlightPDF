@@ -62,13 +62,35 @@ test("the conformance runner reports as the other runners do", async (context) =
   await context.test("a suite without cases fails", async () => {
     deepEqual(await check(["s.tsv", "# operation\targuments\texpected\n"]), ["no cases"]);
   });
-  await context.test("a filter runs only its case; one matching no case fails", async () => {
+  await context.test("a filter runs only its case or its path's; one matching none fails", async () => {
     const suite = [
       "s.tsv",
       "# c\nheader_version\ttests/corpus/header/version-2.9.pdf\t1.7\nheader_version\ttests/corpus/header/version-1.7.pdf\t1.7\n",
     ] as const;
     deepEqual(await run(api, node(api), [suite], "s.tsv:3"), []);
     deepEqual(await run(api, node(api), [suite], "s.tsv:1"), ["no case matches s.tsv:1"]);
+    const path = "tests/corpus/header/version-1.7.pdf";
+    const paths = [
+      "p.tsv",
+      [
+        "header_version\ttests/corpus/header/version-2.9.pdf\t1.7",
+        `open_bytes\t${path}\tok`,
+        `header_version\t${path}\t1.7`,
+        `draw_image\ttests/corpus/images/baseline-rgb.jpg\ton=${path}\tread=size\tNope`,
+        "",
+      ].join("\n"),
+    ] as const;
+    const announced: string[] = [];
+    const recording = {
+      ...node(api),
+      announce: async (position: string) => {
+        announced.push(position);
+      },
+    };
+    deepEqual(await run(api, recording, [paths], path), []);
+    deepEqual(announced, ["p.tsv:2", "p.tsv:3"]);
+    const none = "tests/corpus/header/empty.pdf";
+    deepEqual(await run(api, node(api), [paths], none), [`no case matches ${none}`]);
   });
   await context.test("a run names every failing case", async () => {
     const a = [
