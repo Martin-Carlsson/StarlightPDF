@@ -20,7 +20,7 @@ else
   venv=${tmp}/venv/Scripts/python.exe
 fi
 "${venv}" -m pip install --no-index ./bindings/python
-"${venv}" -W error -X dev -bb -m unittest discover -s bindings/python/tests
+"${venv}" -W error -X dev -bb ci/unit.py -s bindings/python/tests
 "${venv}" -m pip install --no-index -f target/python --require-hashes --only-binary :all: -r bindings/python/requirements-dev.txt
 # stubtest caches in the working directory.
 (cd "${tmp}" && "${venv}" -m mypy.stubtest --strict-type-check-only starlightpdf)

@@ -4,4 +4,4 @@
 set -eu -o pipefail
 cd "$(dirname "$0")/../.."
 sh ci/javascript-package.sh
-node --test --test-reporter=tap bindings/javascript/tests/conformance-main-thread.test.mts
+node --test --test-reporter=./bindings/javascript/tests/reporter.mts --test-reporter-destination=stdout --test-reporter=spec --test-reporter-destination=stderr bindings/javascript/tests/conformance-main-thread.test.mts
