@@ -3881,20 +3881,35 @@ if [ "${on}" -eq 1 ]; then
   expect -n "reviewed: fails until unneeded has finished on the current code" test "${good}" -eq 1
 fi
 
-# hold: wait until the hook stops it or u/ended exists, at most 60 s, however slow the hook is under load.
-hold="w=0; until [ -e '${u}/ended' ] || [ \$w -ge 600 ]; do sleep 0.1; w=\$((w + 1)); done"
-# waitfor FILE: until FILE exists, at most 60 s.
+# hold: wait until the hook stops it or u/ended exists, at most 60 s, however slow the hook is under load; at 60 s, u/capped.
+hold="w=0; until [ -e '${u}/ended' ] || [ \$w -ge 600 ]; do sleep 0.1; w=\$((w + 1)); done; [ -e '${u}/ended' ] || : >'${u}/capped'"
+# waitfor FILE: until FILE exists; at 60 s the case fails.
 waitfor() {
   w=0
-  until [ -e "$1" ] || [ "${w}" -ge 600 ]; do
+  until [ -e "$1" ]; do
+    if [ "${w}" -ge 600 ]; then
+      good=0
+      return
+    fi
     sleep 0.1
     w=$((w + 1))
   done
 }
-# asleep PID: until PID sleeps or is gone, at most 60 s.
+# u/napping PID: exit 0 if PID sleeps (ps state S, or I: macOS, over 20 s) or is gone. Where ps cannot run (setuid: not under
+# CI's macOS sandbox), if none of its threads runs (macOS proc_info, PROC_PIDTASKINFO's pti_numrunning).
+cat >"${u}/napping" <<'END'
+s=$(ps -o stat= -p "$1" 2>/dev/null) && case ${s} in [SI]*) exit 0 ;; *) exit 1 ;; esac
+case $? in 126 | 127) ;; *) exit 0 ;; esac
+exec perl -e '$b = "\0" x 96; exit(syscall(336, 2, $ARGV[0] + 0, 4, 0, $b, 96) >= 0 && unpack("L", substr($b, 88, 4)) ? 1 : 0)' "$1"
+END
+# asleep PID: until PID sleeps or is gone; at 60 s the case fails.
 asleep() {
   w=0
-  while s=$(ps -o stat= -p "$1") && [ "${s#S}" = "${s}" ] && [ "${w}" -lt 600 ]; do
+  until sh "${u}/napping" "$1"; do
+    if [ "${w}" -ge 600 ]; then
+      good=0
+      return
+    fi
     sleep 0.1
     w=$((w + 1))
   done
@@ -3905,7 +3920,7 @@ if [ "${on}" -eq 1 ]; then
   pr_base
   printf 'l1\nl2\nl3\nl4\nl5\nl6\nl7\n' >"${proj}/lib.txt"
   commit lib
-  rm -f "${u}/ended"
+  rm -f "${u}/ended" "${u}/capped"
   code=0
   perl -e "${dfl}" sh "${hook}" unneeded "[ \"\$(grep -c . lib.txt)\" -eq 7 ] || { kill -s TERM \"\$(cat '${dir}/unneeded.pid')\"; ${hold}; exit 1; }" \
     </dev/null >"${tmp}/out" 2>"${tmp}/err" || code=$?
@@ -3992,7 +4007,7 @@ END
   grep -Eq '(^|[^0-9])1([^0-9]|$)' "${tmp}/err" || good=0
   # A trial outlasts end's TERM; once its worker waits on it, a second TERM: stop kills it, and stderr holds only the count.
   rm -f "${u}/started" "${u}/termed"
-  perl -e "${dfl}" sh "${hook}" unneeded "grep -qx l1 lib.txt || { trap 'until ps -o stat= -p \$PPID | grep -q ^S; do sleep 0.1; done; \
+  perl -e "${dfl}" sh "${hook}" unneeded "grep -qx l1 lib.txt || { trap 'until sh \"${u}/napping\" \$PPID; do sleep 0.1; done; \
   : >\"${u}/termed\"' TERM; (trap '' TERM; exec sleep 30) & : >'${u}/started'; wait \$!; wait \$!; exit 1; }" </dev/null >"${tmp}/out" 2>"${tmp}/err" &
   h=$!
   waitfor "${u}/started"
@@ -4043,6 +4058,7 @@ END
   code=0
   PATH="${u}/sig:${PATH}" perl -e "${dfl}" sh "${hook}" unneeded 'grep -qx keep lib.txt' </dev/null >"${tmp}/out" 2>"${tmp}/err" || code=$?
   [ "${code}" -eq 0 ] && [ -d "${u}/sig.once" ] && [ ! -e "${dir}/unneeded.pid" ] && [ ! -s "${tmp}/err" ] || good=0
+  [ ! -e "${u}/capped" ] || good=0
   expect -n "unneeded: a run ended early does not count and prints the lines left untried" test "${good}" -eq 1
 fi
 
