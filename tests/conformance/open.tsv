@@ -154,3 +154,6 @@ open_file	tests/corpus/repair/object-streams-past-decoded-limit.pdf	decoded_limi
 # 7.4.4.4, 7.5.7: an empty object stream under TIFF predictor 2 decodes to no bytes, within decoded_limit 2
 open_bytes	tests/corpus/streams/predictor-empty.pdf	decoded_limit=2	ok
 open_file	tests/corpus/streams/predictor-empty.pdf	decoded_limit=2	ok
+# Repair, ISO 32000-2:2020, 7.5.6: 101 distinct objects exceed an object limit of 100
+open_bytes	tests/corpus/repair/objects-101.pdf	object_limit=100	LimitExceeded
+open_file	tests/corpus/repair/objects-101.pdf	object_limit=100	LimitExceeded

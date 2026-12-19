@@ -429,3 +429,17 @@ object_file	tests/corpus/pages/page-stream.pdf	rotate_by=0@90	id=3 0	Malformed o
 # 7.7.3.3: a turn writes its rotation modulo 360: 90 + 2147483610 is 180
 object_bytes	tests/corpus/pages/rotate-inherited.pdf	rotate_by=2@2147483610	saved	path=Pages/Kids/2	<< /Type /Page /Parent 2 0 R /Resources << >> /Rotate 180 >>
 object_file	tests/corpus/pages/rotate-inherited.pdf	rotate_by=2@2147483610	saved	path=Pages/Kids/2	<< /Type /Page /Parent 2 0 R /Resources << >> /Rotate 180 >>
+# Repair, ISO 32000-2:2020, 7.3.8.2 and 7.5.4: stream 5's Length ends it right before endobj, its endstream lost;
+#   objects 8 and 9 after it read as defined
+object_bytes	tests/corpus/repair/endstream-missing.pdf	id=8 0	(lost)
+object_file	tests/corpus/repair/endstream-missing.pdf	id=8 0	(lost)
+object_bytes	tests/corpus/repair/endstream-missing.pdf	id=9 0	<< /Length 3 >>
+object_file	tests/corpus/repair/endstream-missing.pdf	id=9 0	<< /Length 3 >>
+# 7.5.7: object stream 5, its dictionary holding the text 3 0 obj in a string, gives its members
+object_bytes	tests/corpus/repair/object-stream-dictionary-holds-header.pdf	id=10 0	(ten)
+object_file	tests/corpus/repair/object-stream-dictionary-holds-header.pdf	id=10 0	(ten)
+object_bytes	tests/corpus/repair/object-stream-dictionary-holds-header.pdf	id=11 0	(eleven)
+object_file	tests/corpus/repair/object-stream-dictionary-holds-header.pdf	id=11 0	(eleven)
+# 7.5.6: object 5 defined 200 times among 3 objects opens under an object limit of 100; the last definition reads
+object_bytes	tests/corpus/repair/object-redefined-200-times.pdf	object_limit=100	id=5 0	(200)
+object_file	tests/corpus/repair/object-redefined-200-times.pdf	object_limit=100	id=5 0	(200)

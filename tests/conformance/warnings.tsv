@@ -114,3 +114,12 @@ warnings_file	tests/corpus/page-count/flate-adler-32.pdf	ISO 32000-2:2020, 7.4.4
 # 7.4.4.1 then 7.5.4: one cut before its last entry is rebuilt
 warnings_bytes	tests/corpus/page-count/flate-truncated-before-last-entry.pdf	ISO 32000-2:2020, 7.4.4.1;ISO 32000-2:2020, 7.5.4
 warnings_file	tests/corpus/page-count/flate-truncated-before-last-entry.pdf	ISO 32000-2:2020, 7.4.4.1;ISO 32000-2:2020, 7.5.4
+# 7.5.4 then 7.3.8.1: the rebuild, then stream 5's endstream missing, seen when the stream is read
+warnings_bytes	tests/corpus/repair/endstream-missing.pdf	id=5 0	ISO 32000-2:2020, 7.5.4;ISO 32000-2:2020, 7.3.8.1
+warnings_file	tests/corpus/repair/endstream-missing.pdf	id=5 0	ISO 32000-2:2020, 7.5.4;ISO 32000-2:2020, 7.3.8.1
+# 7.3.8.1: so, in a file of a usable table
+warnings_bytes	tests/corpus/repair/endstream-missing-with-table.pdf	id=3 0	ISO 32000-2:2020, 7.3.8.1
+warnings_file	tests/corpus/repair/endstream-missing-with-table.pdf	id=3 0	ISO 32000-2:2020, 7.3.8.1
+# 7.5.7 then 7.5.4: object stream 5, which the rebuild on open cannot read, then the rebuild, of no one object
+warnings_bytes	tests/corpus/repair/object-stream-unreadable.pdf	details	ISO 32000-2:2020, 7.5.7 object=5;ISO 32000-2:2020, 7.5.4
+warnings_file	tests/corpus/repair/object-stream-unreadable.pdf	details	ISO 32000-2:2020, 7.5.7 object=5;ISO 32000-2:2020, 7.5.4
