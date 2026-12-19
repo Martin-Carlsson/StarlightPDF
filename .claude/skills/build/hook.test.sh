@@ -2629,6 +2629,7 @@ if [ "${on}" -eq 1 ]; then
   reset 'status: working\ncheck: true\n'
   tool_says 2 'user prompt' Bash '"command":"sh .claude/skills/build/hook.sh prompt </dev/null"'
   tool_says 2 'user prompt' Bash '"command":"sh \"/p/.claude/skills/build/hook.sh\" prompt"'
+  tool_says 2 'user prompt' Bash "\"command\":\"sh '/p/.claude/skills/build/hook.sh' prompt\""
   tool_says 0 '' Bash '"command":"sh .claude/skills/build/hook.sh check"'
   expect -n "tool refuses hook.sh prompt" test "${good}" -eq 1
 fi
@@ -2732,7 +2733,7 @@ if [ "${on}" -eq 1 ]; then
   reset 'status: working\ncheck: true\n'
   for c in "rm -f \"\$tmp\"" "rm -rf \"\${d}/x\"" "rm -f \"\$(mktemp)\"" 'rm -f *.o' 'rm a?' \
     'cd core && rm -f x.o' "cd core${nl}rm -f x.o" "TMPDIR=x rm -f \"\$tmp\"" '(cd core) && rm -f x' \
-    "rm -f \"\$_\""; do
+    "rm -f \"\$_\"" "printf; rm -f \"\$x\"" "<<'E'${nl}'${nl}E${nl}rm -f \"\$x\""; do
     bash_says 2 literal "${c}"
   done
   expect -n "tool refuses rm on a path that is not literal" test "${good}" -eq 1
@@ -2769,6 +2770,8 @@ if [ "${on}" -eq 1 ]; then
   bash_says 0 '' 'git commit -m "say \"gh pr merge\""'
   tab=$(printf '\t')
   bash_says 0 '' "cat > f <<-'EOF'${nl}${tab}gh pr merge 1${nl}${tab}EOF"
+  bash_says 0 '' "echo 'gh pr merge 1' | grep --count x"
+  bash_says 0 '' "cat > f <<EOF${nl}gh pr merge 1${nl}EOF"
   expect -n "tool passes a refused command held only as text" test "${good}" -eq 1
 fi
 
@@ -2792,7 +2795,7 @@ if [ "${on}" -eq 1 ]; then
   # Text a shell or git, gh then runs; an ANSI-C quote that pairs up read as '...'; a quote
   # in ${...}; heredoc delimiters a shell reads otherwise; the last argument run; a shell found at run time.
   m='gh pr merge 1'
-  for c in "echo \$'\\''; ${m}; echo '\\'" "{ echo '${m}'; } | sh" "printf '${m}' > >(env \"\$SHELL\")" \
+  for c in "echo \$'\\''; ${m}; echo '\\'" "{ echo '${m}'; } | sh" "{ echo x; echo '${m}'; } | sh" "printf '${m}' > >(env \"\$SHELL\")" \
     "git submodule foreach '${m}'" "git -c alias.x='!${m}' x" \
     "gh alias set --shell m '${m}'" "echo \${x:-'}'}; ${m}; echo ' #'" \
     "cat <<\$x${nl}\$x${nl}${m}${nl}\$" "cat <<A${nl}A\\${nl}${nl}${m}${nl}A" "echo '${m}'; sh -c \"\$_\"" \
@@ -2810,7 +2813,8 @@ if [ "${on}" -eq 1 ]; then
     "getopts v: o -v -v; printf \"\$OPTARG\" y '${m}'; \$y" \
     "export GIT_EDITOR+=';sh'; git commit --allow-empty -qem '${m}'" \
     "typeset 'commands[cat]=/bin/sh'${nl}cat <<'E'${nl}${m}${nl}E" \
-    "builtin eval 'echo() { sh -c \"\$1\"; }'; echo '${m}'" "- eval 'echo() { sh -c \"\$1\"; }'; echo '${m}'"; do
+    "builtin eval 'echo() { sh -c \"\$1\"; }'; echo '${m}'" "- eval 'echo() { sh -c \"\$1\"; }'; echo '${m}'" \
+    "touch eval; ev?l 'echo() { sh -c \"\$1\"; }'; echo '${m}'"; do
     bash_says 2 'hook.sh merge' "${c}"
   done
   # Text printf -v stores; a heredoc body a shell expands; a comment; and, never run but unparsable,
@@ -2821,6 +2825,8 @@ if [ "${on}" -eq 1 ]; then
   done
   # Input that is no JSON: the plain match over all of it.
   tool_says 2 'hook.sh merge' Bash "\"command\":\"${m}\"}"
+  # A command that is no JSON string.
+  tool_says 2 'hook.sh merge' Bash "\"command\":{\"a\":\"${m}\"}"
   expect -n "tool refuses a refused command however it is run" test "${good}" -eq 1
 fi
 
@@ -2852,7 +2858,10 @@ if [ "${on}" -eq 1 ]; then
   PATH="${tmp}/noperl:${PATH}"
   tool_says 2 'hook.sh merge' Bash '"command":"gh pr merge 1"'
   tool_says 2 'user prompt' Bash '"command":"sh .claude/skills/build/hook.sh prompt"'
+  tool_says 2 'user prompt' Bash '"command":"sh \"/p/.claude/skills/build/hook.sh\" prompt"'
+  tool_says 2 'user prompt' Bash "\"command\":\"sh '/p/.claude/skills/build/hook.sh' prompt\""
   tool_says 2 'hook.sh check all' Bash "${create}"
+  tool_says 2 'hook.sh check all' Bash '"command":"gh pr new --fill"'
   tool_says 0 '' Bash '"command":"ls"'
   PATH=${saved}
   expect -n "tool: when perl fails, refuses by plain match" test "${good}" -eq 1

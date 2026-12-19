@@ -241,6 +241,7 @@ class AreasTest(unittest.TestCase):
             "bindings/javascript/tests/api.test.mts": {*JAVASCRIPT, "licenses"},
             ".claude/skills/build/SKILL.md": {"licenses"},
             ".claude/skills/build/hook.sh": {"hook", "licenses", "shell"},
+            ".claude/skills/build/hook.test.sh": {"hook", "licenses", "shell"},
             ".claude/settings.json": {"hook", "licenses"},
             "core/src/lib.rs": {
                 "core",
