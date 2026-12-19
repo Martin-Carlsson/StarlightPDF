@@ -111,7 +111,7 @@ impl<'policy> Found<'policy> {
         let mut charge = objects.memory();
         let mut members = members(
             objects.through(&self.entries),
-            (&self.entries, streams),
+            streams,
             limit,
             (left, marks, &mut self.charge),
             &mut charge,
@@ -483,25 +483,33 @@ fn length(
     Ok(bytes)
 }
 
-/// The objects of object streams `streams` of `placed`, each placed where its stream is, at most
-/// `limit`; a stream that cannot be read is left out.
+/// The objects of object streams `streams`, each placed where its stream is, at most `limit`; a
+/// stream that cannot be read is left out, a deviation (ISO 32000-2:2020, 7.5.7).
 ///
-/// Each stream is read up to where the next of `placed` starts and decodes at most `left` in all,
-/// how far kept in `marks` by offset, charged to `kept`; the objects are charged to `charge`.
+/// Each stream is read up to where the next of `streams` starts, past headers in its dictionary,
+/// and decodes at most `left` in all, how far kept in `marks` by offset, charged to `kept`; the
+/// objects are charged to `charge`.
 ///
 /// # Errors
 ///
 /// [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget; other failures leave the stream out.
 fn members(
     objects: Objects<'_>,
-    (placed, streams): (&[XrefEntry], &[(u64, ObjectId)]),
+    streams: &[(u64, ObjectId)],
     limit: u64,
     (left, marks, kept): (&Cell<u64>, &mut BTreeMap<u64, u64>, &mut Charge<'_>),
     charge: &mut Charge<'_>,
 ) -> Result<Vec<(u64, XrefEntry)>, PdfError> {
     let (mut sorted, mut held) = (Vec::new(), objects.memory());
-    held.reserve(&mut sorted, placed.len(), objects.operation())?;
-    sorted.extend_from_slice(placed);
+    held.reserve(&mut sorted, streams.len(), objects.operation())?;
+    sorted.extend(streams.iter().map(|&(offset, id)| XrefEntry {
+        generation: id.generation,
+        index: 0,
+        kind: XrefKind::InUse,
+        number: id.number,
+        offset,
+        stream: 0,
+    }));
     sorted.sort_unstable_by_key(|entry| entry.offset);
     let mut entries = Vec::new();
     for &(offset, id) in streams {
@@ -512,7 +520,11 @@ fn members(
             Err(error) if matches!(error.code(), ErrorCode::Io | ErrorCode::LimitExceeded) => {
                 return Err(error);
             }
-            read => read.unwrap_or_default(),
+            Err(_) => {
+                objects.deviation("7.5.7", "object stream unreadable", Some(id.number), None)?;
+                Vec::new()
+            }
+            Ok(read) => read,
         };
         if !marks.contains_key(&offset) {
             kept.take(mapped::<u64, u64>(1), objects.operation())?;
