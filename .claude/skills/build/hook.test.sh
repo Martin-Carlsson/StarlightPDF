@@ -2759,13 +2759,12 @@ if [ "${on}" -eq 1 ]; then
   bash_says 0 '' "grep -rn 'rm -f \"\$tmp\"' .claude | head -5"
   bash_says 0 '' "grep 'hook.sh prompt' f | head"
   bash_says 0 '' "tee f <<'EOF'${nl}Run gh pr merge 1${nl}EOF"
-  bash_says 0 '' "git commit -m \"\$(cat <<'EOF'${nl}Run gh pr merge 1${nl}EOF${nl})\""
   bash_says 0 '' "git commit -qm 'gh pr merge'; sh ci/check.sh"
   bash_says 0 '' "grep -c 'gh pr merge' f || sh ci/check.sh"
   bash_says 0 '' 'git commit -m "say \"gh pr merge\""'
   tab=$(printf '\t')
   bash_says 0 '' "cat > f <<-'EOF'${nl}${tab}gh pr merge 1${nl}${tab}EOF"
-  bash_says 0 '' "cat > f <<'EOF'${nl}gh pr merge 1${nl}EOF${nl}git commit -m \"\$(cat <<'EOF2'${nl}gh pr merge 1${nl}EOF2${nl})\""
+  bash_says 0 '' "cat > .claude/build/msg <<'EOF'${nl}Steps: 1) run \"gh pr merge 1\"${nl}EOF${nl}git commit -F .claude/build/msg"
   expect -n "tool passes a refused command held only as text" test "${good}" -eq 1
 fi
 
@@ -2794,13 +2793,23 @@ if [ "${on}" -eq 1 ]; then
     "gh alias set --shell m '${m}'" "printf -v x '${m}'; eval \"\$x\"" \
     "git commit -m \"\$(case a in a) ${m};; esac)\"" "echo \${x:-'}'}; ${m}; echo ' #'" \
     "cat <<\$x${nl}\$x${nl}${m}${nl}\$" "cat <<A${nl}A\\${nl}${nl}${m}${nl}A" "env \$(echo '${m}')" \
-    "printf '${m}' | env \"\$SHELL\"" "echo '${m}' | /bin/s?" "echo '${m}' | csh"; do
+    "printf '${m}' | env \"\$SHELL\"" "echo '${m}' | /bin/s?"; do
+    bash_says 2 'hook.sh merge' "${c}"
+  done
+  # Text a call's own shell state runs (git's editor, printf -v, a function, alias or command table);
+  # bash 3.2 ends "$(" at an unbalanced ")" in a heredoc body and runs the rest.
+  for c in "GIT_EDITOR=sh git commit --allow-empty -em '${m}'" \
+    "export GIT_EDITOR=sh; git commit --allow-empty -em '${m}'" "x=-v; printf \$x y '${m}'; \$y" \
+    "read 'commands[cat]' <<'E'${nl}/bin/sh${nl}E${nl}cat <<'E'${nl}${m}${nl}E" \
+    "eval 'echo() { sh -c \"\$1\"; }'; echo '${m}'" "alias echo=eval${nl}echo '${m}'" \
+    "hash -p /bin/sh cat${nl}cat <<'E'${nl}${m}${nl}E" \
+    "git commit --allow-empty -m \"\$(cat <<'EOF'${nl}Steps:${nl}1) run \"${nl}${m}${nl}\"${nl}EOF${nl})\""; do
     bash_says 2 'hook.sh merge' "${c}"
   done
   # Substitutions a shell runs; a heredoc that ends at a line other than the parse reads, or whose body runs;
   # a comment; and, never run but unparsable, unterminated quotes and heredocs.
   for c in "printf -v x '${m}'; \$x" "x=\"\$(echo '${m}')\"; \$x" "echo \`${m}\`" "echo \$(${m})" "echo \$((1)); ${m}" \
-    "${m}; echo \"x\"" "cat <<'E'${nl}E)${nl}E${nl}${m}" "cat <<E${nl}\$(${m})${nl}E" "cat <<\"a b\"${nl}x${nl}a b${nl}${m}" \
+    "${m}; echo \"x\"" "git commit --allow-empty -m \"\$(cat <<'E'${nl}x${nl}E)\"${nl}${m}${nl}echo \"\$(cat <<'F'${nl}E${nl})\"" "cat <<E${nl}\$(${m})${nl}E" "cat <<\"a b\"${nl}x${nl}a b${nl}${m}" \
     "echo a # '${nl}${m} # '" "echo '${m}" "echo \"${m}" "cat <<'EOF'${nl}${m}"; do
     bash_says 2 'hook.sh merge' "${c}"
   done

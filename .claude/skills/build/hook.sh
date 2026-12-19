@@ -7,7 +7,8 @@
 # subagent: refuse a subagent's stop while a running or pending shell it started runs; gives way once after 30 refusals of that subagent in a row.
 # tool: refuse tool calls while paused, Agent or SendMessage calls holding a Co-Authored-By: line, Bash commands running gh pr merge or hook.sh prompt,
 #       gh pr create or new until check all passed on the current files, or rm on a path not literal or after cd. gh and hook.sh text passes only quoted
-#       or in a heredoc of cat, echo, grep, printf, tee, git commit or log, or gh pr or issue, piped into readers at most, in plain shell syntax.
+#       or in a heredoc of cat, echo, grep, printf, tee, git commit or log, or gh pr or issue, piped into readers at most, in plain shell syntax
+#       that substitutes no command and sets no shell state.
 # prompt: on a user prompt (UserPromptSubmit JSON on stdin; a task notification is not one), restart the clock and end a pause.
 # check [all]: refuse while another check runs; else fetch origin main, mark new files git does not ignore intent-to-add, run every check (with all, also each area ci/areas.sh selects), the mods type-check if mods changed and the changed files' lints as their areas run them (a .rs file's: its crate's cargo fmt and clippy lines); fail each file main also changed since the merge base; record the results. Only this mode runs the state file's commands.
 #       Without all, a check whose files after "# inputs: " (all if none) are unchanged since its last pass keeps it, unless another in its group reruns.
@@ -1168,48 +1169,43 @@ if [ "$1" = tool ]; then
     my %allow = map { $_ => 1 } qw(cat echo grep printf tee);
     my %sub = (git => { map { $_ => 1 } qw(commit log) }, gh => { map { $_ => 1 } qw(pr issue) });
     my %read = map { $_ => 1 } qw(head tail grep wc sort uniq cut cat tee);
-    # Keywords, and commands that redefine others.
+    # Keywords, and commands that set shell state or run another.
     my %odd = map { $_ => 1 } qw(! if then else elif fi do done while until for in case esac select function coproc time
-      repeat foreach end always nocorrect noglob eval alias hash trap);
+      repeat foreach end always nocorrect noglob - builtin command eval hash read trap);
     our ($s, $depth) = ("", 0);
-    # ok: the command stays in the subset; open: heredocs whose body is unread.
-    my ($ok, $open, $rm, $cd) = (1, 0);
+    # ok: the command stays in the subset.
+    my ($ok, $rm, $cd) = (1);
     sub flags { my $t = shift; return ($t =~ /hook\.sh["\x27]? prompt/ ? "prompt" : (), $t =~ /gh pr merge/ ? "merge" : (), $t =~ /gh pr (?:create|new)/ ? "create" : ()) }
-    # judge(WORDS, HEREDOCS): a simple command; returns its record. A word: value v, quoted ranges q, texts t of its
-    # substitutions, expands x, holds $( sub, unquoted glob g, brace or tilde e.
+    # judge(WORDS, HEREDOCS): a simple command; returns its record. A word: value v, quoted ranges q, expands x
+    # (unquoted: u), unquoted glob g, brace or tilde e.
     sub judge {
       my ($w, $h) = @_;
       my @c = @$w;
-      shift @c while @c && $c[0]{v} =~ /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
+      my $set = qr/^[A-Za-z_]\w*(?:\[.*\])?\+?=/s;
+      $ok = 0 if grep { $_->{v} =~ $set } @c;
+      shift @c while @c && $c[0]{v} =~ $set;
       my $n = @c ? $c[0]{v} : "";
-      $ok = 0 if $odd{$n} || @c && ($c[0]{g} || $c[0]{e});
-      my $k = $allow{$n} ? 1 : @c > 1 && $sub{$n} && $sub{$n}{ $c[1]{v} } ? 2 : 0;
-      $k = 0 if $n eq "printf" && @c > 1 && $c[1]{v} =~ /^-v/;
-      if ($k) { $_->{arg} = 1 for @c[$k .. $#c] }
-      $ok = 0 if grep { $_->{sub} && !$_->{arg} } @$w;
+      $ok = 0 if $odd{$n} || @c && ($c[0]{g} || $c[0]{e}) || $n eq "printf" && @c > 1 && $c[1]{v} =~ /^-v/;
+      my $k = grep({ $_->{u} } @c) ? 0 : $allow{$n} ? 1 : @c > 1 && $sub{$n} && $sub{$n}{ $c[1]{v} } ? 2 : 0;
       my $r = { allow => $k, read => $read{$n} && !($n eq "sort" && grep { $_->{v} =~ /^--c/ } @c),
-        t => [map { @{ $_->{q} }, @{ $_->{t} } } grep { $_->{arg} } @c] };
+        t => [map { @{ $_->{q} } } @c[$k .. $#c]] };
       $_->{c} = $r for @$h;
       $rm ||= $n eq "rm" && ($cd || grep { $_->{x} || $_->{g} } @c[1 .. $#c]);
       $cd ||= $n eq "cd";
       return $r;
     }
-    # expand(WORD, QUOTED): at $ or a backtick; true unless a plain $.
+    # expand(): at $ or a backtick; true unless a plain $. Only a plain name but _ (the last argument run) stays in the subset.
     sub expand {
-      my ($x, $inq) = @_;
+      my $name = qr/(?!_(?![A-Za-z0-9_]))[A-Za-z_][A-Za-z0-9_]*/;
       if ($s =~ /\G`/gc) { $ok = 0; $s =~ /\G(?:[^`\\]|\\.)*+`/sgc or die; return 1 }
       $s =~ /\G\$/gc;
-      if ($s =~ /\G\(/gc) {
-        $ok = 0 if !$inq || $open || $s =~ /\G\(/;
-        push @{ $x->{t} }, @{ script(")") };
-        $x->{sub} = 1;
-      }
-      elsif ($s =~ /\G\{/gc) { $ok = 0 if $s !~ /\G[A-Za-z_][A-Za-z0-9_]*\}/; $s =~ /\G[^}]*\}/gc or die }
-      elsif ($s =~ /\G[A-Za-z_][A-Za-z0-9_]*/gc) {}
-      else { $ok = 0; return $s =~ /\G[0-9\@*#?\$!-]/gc }
+      if ($s =~ /\G\(/gc) { $ok = 0; script(")") }
+      elsif ($s =~ /\G\{/gc) { $ok = 0 if $s !~ /\G$name\}/; $s =~ /\G[^}]*\}/gc or die }
+      elsif ($s =~ /\G$name/gc) {}
+      else { $ok = 0; return $s =~ /\G[0-9_\@*#?\$!-]/gc }
       return 1;
     }
-    # dq(WORD): the double-quoted text after its quote. Its ranges skip expansions.
+    # dq(WORD): the double-quoted text after its quote.
     sub dq {
       my ($x) = @_;
       my $a = pos($s) - 1;
@@ -1217,12 +1213,12 @@ if [ "$1" = tool ]; then
         if ($s =~ /\G([^"\\\$`]+)/gc) { $x->{v} .= $1 }
         elsif ($s =~ /\G\\(.)/sgc) { $x->{v} .= $1 =~ /^[\$`"\\]$/ ? $1 : $1 eq "\n" ? "" : "\\$1" }
         elsif ($s =~ /\G"/gc) { push @{ $x->{q} }, [$a, pos $s]; return }
-        elsif ($s =~ /\G(?=[\$`])/gc) { my $b = pos $s; if (expand($x, 1)) { push @{ $x->{q} }, [$a, $b]; $a = pos $s; $x->{x} = 1 } $x->{v} .= "\$" }
+        elsif ($s =~ /\G(?=[\$`])/gc) { $x->{x} = 1 if expand(); $x->{v} .= "\$" }
         else { die }
       }
     }
     sub word {
-      my %x = (v => "", q => [], t => [], a => pos $s);
+      my %x = (v => "", q => [], a => pos $s);
       while (1) {
         if ($s =~ /\G([^ \t\n;&|()<>\x27"\\\$`*?[{}~]+)/gc) { $x{v} .= $1 }
         elsif ($s =~ /\G([*?[])/gc) { $x{v} .= $1; $x{g} = 1 }
@@ -1237,7 +1233,7 @@ if [ "$1" = tool ]; then
           pos($s) = $e + 1;
         }
         elsif ($s =~ /\G"/gc) { dq(\%x) }
-        elsif ($s =~ /\G(?=[\$`])/gc) { $x{x} = 1 if expand(\%x, 0); $x{v} .= "\$" }
+        elsif ($s =~ /\G(?=[\$`])/gc) { $x{x} = $x{u} = 1 if expand(); $x{v} .= "\$" }
         else { return \%x }
       }
     }
@@ -1251,10 +1247,8 @@ if [ "$1" = tool ]; then
           $s =~ /\G([^\n]*)\n?/gc;
           my $l = $1;
           $l =~ s/^\t+// if $d->{strip};
-          if ($l eq $d->{d}) { $e = $b }
-          elsif (index($l, $d->{d}) == 0) { $ok = 0 }
+          $e = $b if $l eq $d->{d};
         }
-        $open--;
         $ok = 0 if !$d->{quoted} && substr($s, $a, $e - $a) =~ /[`\\]|\$(?![A-Za-z_]|\{[A-Za-z_][A-Za-z0-9_]*\})/;
         push @{ $d->{c}{t} }, [$a, $e];
       }
@@ -1263,11 +1257,12 @@ if [ "$1" = tool ]; then
     sub texts {
       my @t;
       for my $p (@{ $_[0] }) {
-        for my $i (0 .. $#$p) { push @t, @{ $p->[$i]{t} } if $p->[$i]{allow} && !grep { !$_->{read} } @$p[$i + 1 .. $#$p] }
+        my $r = 1;
+        for (reverse @$p) { push @t, @{ $_->{t} } if $r && $_->{allow}; $r &&= $_->{read} }
       }
       return \@t;
     }
-    # script(CLOSE): judge the commands up to an unmatched CLOSE, or the end; returns their texts.
+    # script(CLOSE): judge the commands up to an unmatched CLOSE, or to the end and return their texts.
     sub script {
       my ($close) = @_;
       local $depth = $depth + 1;
@@ -1290,20 +1285,17 @@ if [ "$1" = tool ]; then
         elsif ($s =~ /\G\n/gc) { $cut->(); body(\@here); @here = () }
         elsif ($s =~ /\G[0-9]*(<<<|<<-?|[<>]&|<>|>>|>\||&>>?|[<>])[ \t]*/gc) {
           my ($op, $x) = ($1, word());
-          $ok = 0 if $x->{v} eq "";
           if ($op =~ /^<<-?$/) {
-            my $raw = substr $s, $x->{a}, pos($s) - $x->{a};
-            $ok = 0 if $raw !~ /\A(["\x27]?)[\w.-]+\1\z/;
-            $open++;
-            push @h, { d => $x->{v}, quoted => scalar $raw =~ /["\x27\\]/, strip => $op eq "<<-" };
+            my ($q) = substr($s, $x->{a}, pos($s) - $x->{a}) =~ /\A(["\x27]?)[\w.-]+\1\z/ or $ok = 0;
+            push @h, { d => $x->{v}, quoted => $q, strip => $op eq "<<-" };
           }
         }
-        elsif ($s =~ /\G(&&|\|\||;;|\|&|[;&|])/gc) { $ok = 0 if $1 eq ";;" || $1 eq "|&"; $cut->($1) }
+        elsif ($s =~ /\G(&&|\|\||[;&|])/gc) { $cut->($1) }
         elsif ($s =~ /\G\(/gc) { $ok = 0; $cut->(); $paren++ }
         elsif ($s =~ /\G\)/gc) {
           $cut->();
           if ($paren) { $paren-- }
-          elsif (defined $close) { die if @here; return texts(\@pipes) }
+          elsif (defined $close) { return }
         }
         elsif ($s =~ /\G\z/gc) { last }
         else { push @w, word() }
