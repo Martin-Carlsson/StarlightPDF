@@ -76,8 +76,8 @@ impl Pull for Capped<'_> {
 pub(crate) struct Found<'policy> {
     /// The bytes it holds, and those of members added, taken from the memory budget.
     charge: Charge<'policy>,
-    /// Each object defined in the body, in file order, later ones newer; after [`scan`], the
-    /// newest of each number, sorted by number.
+    /// Each object defined in the body, in file order, later ones newer, those replaced dropped
+    /// at twice the object limit; after [`scan`], the newest of each number, sorted by number.
     entries: Vec<XrefEntry>,
     /// The objects that name `/ObjStm`: where and their ids.
     streams: Vec<(u64, ObjectId)>,
@@ -154,12 +154,12 @@ impl<'policy> Found<'policy> {
         (self.entries, self.charge)
     }
 
-    /// Keeps what starts at `at` of `bytes`, read from `base`: an object, at most `limit`, a
-    /// trailer, a table or a stream of objects or entries.
+    /// Keeps what starts at `at` of `bytes`, read from `base`: an object, of at most `limit`
+    /// numbers, a trailer, a table or a stream of objects or entries.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::LimitExceeded`] for an object past `limit`.
+    /// [`ErrorCode::LimitExceeded`] past `limit` numbers.
     fn judge(
         &mut self,
         (bytes, at, base, file_start): (&[u8], usize, u64, bool),
@@ -178,8 +178,19 @@ impl<'policy> Found<'policy> {
             && token_at(bytes, at, b"obj", file_start)
             && let Some((start, id)) = object_id(bytes, at, file_start)
         {
-            if u64::try_from(self.entries.len()).unwrap_or(u64::MAX) >= limit {
-                return Err(PdfError::new(ErrorCode::LimitExceeded, operation));
+            // At twice the limit, only the newest of each number is kept.
+            if u64::try_from(self.entries.len()).unwrap_or(u64::MAX) >= limit.saturating_mul(2) {
+                self.entries = newest(mem::take(&mut self.entries));
+                self.entries.sort_unstable_by_key(|entry| entry.offset);
+                let entries = &self.entries;
+                self.streams.retain(|&(place, _)| {
+                    entries
+                        .binary_search_by_key(&place, |entry| entry.offset)
+                        .is_ok()
+                });
+                if u64::try_from(self.entries.len()).unwrap_or(u64::MAX) > limit {
+                    return Err(PdfError::new(ErrorCode::LimitExceeded, operation));
+                }
             }
             self.charge.reserve(&mut self.entries, 1, operation)?;
             self.entries.push(XrefEntry {
@@ -214,7 +225,13 @@ impl<'policy> Found<'policy> {
             && let Some(entry) = last
         {
             self.xref = true;
-            self.trailer(Trailer::Stream(entry.offset, id_of(entry)));
+            let named = matches!(
+                self.trailers.back(),
+                Some(&Trailer::Stream(place, _)) if place == entry.offset
+            );
+            if !named {
+                self.trailer(Trailer::Stream(entry.offset, id_of(entry)));
+            }
         }
         Ok(())
     }
@@ -767,6 +784,9 @@ pub(crate) fn scan<'policy>(
     drop(first);
     let mut found = scan_outside(objects, charge, limit, &ranges)?;
     found.entries = newest(mem::take(&mut found.entries));
+    if u64::try_from(found.entries.len()).unwrap_or(u64::MAX) > limit {
+        return Err(PdfError::new(ErrorCode::LimitExceeded, objects.operation()));
+    }
     Ok(found)
 }
 
