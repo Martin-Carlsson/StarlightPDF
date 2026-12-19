@@ -443,3 +443,6 @@ object_file	tests/corpus/repair/object-stream-dictionary-holds-header.pdf	id=11 
 # 7.5.6: object 5 defined 200 times among 3 objects opens under an object limit of 100; the last definition reads
 object_bytes	tests/corpus/repair/object-redefined-200-times.pdf	object_limit=100	id=5 0	(200)
 object_file	tests/corpus/repair/object-redefined-200-times.pdf	object_limit=100	id=5 0	(200)
+# 7.5.7: object stream 10, before object 5's 200 definitions, gives its member under an object limit of 100
+object_bytes	tests/corpus/repair/object-stream-before-redefinitions.pdf	object_limit=100	id=11 0	(eleven)
+object_file	tests/corpus/repair/object-stream-before-redefinitions.pdf	object_limit=100	id=11 0	(eleven)

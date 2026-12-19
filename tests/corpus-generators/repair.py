@@ -265,6 +265,12 @@ def files() -> dict[str, bytes]:
         "repair/object-redefined-200-times.pdf": emptied(
             b"".join(f"5 0 obj ({n}) endobj\n".encode() for n in range(1, 201))
         ),
+        # Object stream 10, before the higher offsets of the lower number 5.
+        "repair/object-stream-before-redefinitions.pdf": emptied(
+            b"10 0 obj << /Type /ObjStm /N 1 /First 5 /Length 13 >>"
+            b" stream\n11 0 (eleven)\nendstream endobj\n"
+            + b"".join(f"5 0 obj ({n}) endobj\n".encode() for n in range(1, 201))
+        ),
         "repair/objects-101.pdf": emptied(
             b"".join(f"{n} 0 obj ({n}) endobj\n".encode() for n in range(3, 102))
         ),
@@ -286,6 +292,12 @@ def files() -> dict[str, bytes]:
         ),
         "repair/no-trailer-info-no-producer.pdf": scanned(
             b"4 0 obj << /Title (Plain) >> endobj\n", b""
+        ),
+        # A stream, so no encryption dictionary, though of a name Filter and U (7.6.1).
+        "repair/stream-like-encryption-no-trailer.pdf": scanned(
+            b"4 0 obj << /Filter /ASCIIHexDecode /U (x) /Length 3 >>"
+            b" stream\n41>\nendstream endobj\n",
+            b"",
         ),
         "repair/trailer-without-info.pdf": scanned(
             b"4 0 obj << /Title (Body) /Producer (Maker) >> endobj\n"

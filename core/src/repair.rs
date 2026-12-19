@@ -262,7 +262,6 @@ impl<'policy> Found<'policy> {
 }
 
 /// What a dictionary found by scanning is taken as.
-#[derive(Clone, Copy)]
 enum Kind {
     /// `Type` `Catalog`.
     Catalog,
