@@ -18,21 +18,45 @@ export CLAUDE_PROJECT_DIR="${proj}"
 # --add-label building claims N. With gh.issues ("NUMBER BUILDING" lines),
 # issue list prints it after a delay (search lags); issue view N, whether N is claimed.
 # api graphql: review threads' isResolved values, gh.threads.
-# main's latest run of the ci workflow (api on actions runs): gh.main, a "CONCLUSION URL" line (none if absent).
-# With gh.once, a call writes it to stderr, exits 1 and removes it: a transient error.
+# main's latest run of the ci workflow (api on actions runs): gh.main, a "CONCLUSION RUN_ID HEAD_SHA URL" line (none
+# if absent); its failed jobs (api on runs/ID/jobs): gh.jobs, a name per line; api on a run: gh.run ("ATTEMPT STATUS PATH").
+# issue view N --json title: gh.title (t).
+# With gh.once, a call (only one whose args hold gh.when, if any) writes it to stderr, exits 1 and removes it: a transient error.
 # Else prints gh.out (default pass), exits gh.code (default 0), writes gh.err to stderr; stop's
-# pr checks rows come from here: "BUCKET<TAB>WORKFLOW<TAB>NAME" lines, or the bucket alone.
+# pr checks rows come from here: "BUCKET<TAB>WORKFLOW<TAB>NAME<TAB>STATE<TAB>LINK" lines, or their first columns.
+# run rerun: exits 1 with gh.rerun.fail; else attempt 2 in progress; the next
+# pr checks still prints gh.out, then gh.rerun replaces it and the attempt completes.
 mkdir "${tmp}/bin"
 cat >"${tmp}/bin/gh" <<'END'
 #!/bin/sh
 t=$(dirname "$0")/..
 echo "$*" >>"$t/gh.log"
+w=$(cat "$t/gh.when" 2>/dev/null) || w=
 if [ -f "$t/gh.once" ]; then
-  cat "$t/gh.once" >&2
-  rm -f "$t/gh.once"
-  exit 1
+  case "$*" in
+    *"${w}"*)
+      cat "$t/gh.once" >&2
+      rm -f "$t/gh.once"
+      exit 1
+      ;;
+    *) ;;
+  esac
 fi
 case "$*" in
+  *actions/runs/[0-9]*)
+    case "$*" in */jobs*) cat "$t/gh.jobs" ;; *) cat "$t/gh.run" ;; esac 2>/dev/null
+    exit 0
+    ;;
+  'issue view '*' --json title '*)
+    cat "$t/gh.title" 2>/dev/null || echo t
+    exit 0
+    ;;
+  'run rerun '*)
+    if [ -f "$t/gh.rerun.fail" ]; then exit 1; fi
+    if [ -f "$t/gh.rerun" ]; then mv "$t/gh.rerun" "$t/gh.next"; fi
+    echo '2 in_progress .github/workflows/ci.yml' >"$t/gh.run"
+    exit 0
+    ;;
   *actions/*runs*)
     cat "$t/gh.main" 2>/dev/null
     exit 0
@@ -92,6 +116,10 @@ case "$*" in
 esac
 if [ -f "$t/gh.err" ]; then cat "$t/gh.err" >&2; fi
 if [ -f "$t/gh.out" ]; then cat "$t/gh.out"; else echo pass; fi
+if [ "$1" = pr ] && [ -f "$t/gh.next" ]; then
+  mv "$t/gh.next" "$t/gh.out"
+  echo '2 completed .github/workflows/ci.yml' >"$t/gh.run"
+fi
 if [ -f "$t/gh.code" ]; then exit "$(cat "$t/gh.code")"; fi
 END
 chmod +x "${tmp}/bin/gh"
@@ -129,8 +157,8 @@ want() {
   done
 }
 
-# passed NAME: reports "ok NAME" if TEXT selects it; a NAME its guard did not list fails.
-passed() {
+# report NAME: reports "ok NAME" if TEXT selects it; a NAME its guard did not list fails.
+report() {
   case ${listed} in
     *"${nl}$1${nl}"*) ;;
     *)
@@ -162,7 +190,7 @@ run() {
       *) ;;
     esac
   else
-    passed "$1"
+    report "$1"
   fi
 }
 
@@ -174,7 +202,7 @@ expect() {
     shift 2
   fi
   if "$@"; then
-    if [ -n "${label}" ]; then passed "${label}"; fi
+    if [ -n "${label}" ]; then report "${label}"; fi
   else
     echo "FAIL ${label:-$*}"
     failed=1
@@ -335,7 +363,7 @@ if [ "${on}" -eq 1 ]; then
   gh_says 'pass\npending\n' 8 ''
   run "pending CI check refuses" 2 'pending'
   expect test ! -e "${dir}/done"
-  expect grep -qxF 'pr checks https://example.test/1 --json bucket,workflow,name --jq .[] | [.bucket, .workflow, .name] | @tsv' "${tmp}/gh.log"
+  expect grep -qxF 'pr checks https://example.test/1 --json bucket,workflow,name,state,link --jq .[] | [.bucket, .workflow, .name, .state, .link] | @tsv' "${tmp}/gh.log"
   gh_says 'pass\nskipping\n' 0 ''
   run "skipping CI check counts as green" 2 'hook.sh merge'
   expect test ! -e "${dir}/done"
@@ -506,6 +534,157 @@ if [ "${on}" -eq 1 ]; then
   grep -qw pending "${tmp}/out" || good=0
   grep -q 'authentication required' "${tmp}/out" || good=0
   expect -n "ci: pending names the last gh error" test "${good}" -eq 1
+fi
+
+# row BUCKET STATE JOB NAME [WORKFLOW RUN]: a pr checks row of job JOB, by default of run 100 of Continuous integration.
+row() {
+  printf '%s\t%s\t%s\t%s\thttps://github.com/o/r/actions/runs/%s/job/%s\n' "$1" "${5:-Continuous integration}" "$4" "$2" "${6:-100}" "$3"
+}
+# job_line NAME CONCLUSION JOB: good=0 unless exactly one stdout line names NAME, with CONCLUSION and the command printing JOB's log.
+job_line() {
+  grep -F -- "$1" "${tmp}/out" >"${tmp}/line" || true
+  n=$(wc -l <"${tmp}/line")
+  [ "${n}" -eq 1 ] || good=0
+  grep -qw "$2" "${tmp}/line" || good=0
+  grep -qF "gh api --allow-escape-sequences repos/{owner}/{repo}/actions/jobs/$3/logs" "${tmp}/line" || good=0
+}
+# ci_ends LIMIT FIRST LINES: good=0 unless ci with limit LIMIT prints FIRST then LINES-1 lines, exiting 0 only on green.
+ci_ends() {
+  ci_runs "$1"
+  if [ "$2" = green ]; then [ "${code}" -eq 0 ] || good=0; else [ "${code}" -ne 0 ] || good=0; fi
+  IFS= read -r first <"${tmp}/out" || first=
+  n=$(wc -l <"${tmp}/out")
+  [ "${first}" = "$2" ] && [ "${n}" -eq "$3" ] || good=0
+}
+want "ci: failed names each failed job with its conclusion and log command"
+if [ "${on}" -eq 1 ]; then
+  good=1
+  reset "${pr_state}"
+  {
+    row pass SUCCESS 9200 Changes
+    row fail FAILURE 9201 'Check core on ubuntu-26.04'
+    row cancel CANCELLED 9202 'Check fuzz-structure on macos-26'
+    row fail TIMED_OUT 9203 'Check javascript-worker on windows-2025'
+    row pending IN_PROGRESS 9204 'Check python on ubuntu-26.04'
+    row fail FAILURE 9205 'All checks pass'
+    printf 'fail\t\tCodeQL\tFAILURE\thttps://github.com/o/r/security/code-scanning/3\n'
+  } >"${tmp}/gh.out"
+  echo 1 >"${tmp}/gh.code"
+  ci_ends 30 failed 4
+  job_line 'Check core on ubuntu-26.04' failure 9201
+  job_line 'Check fuzz-structure on macos-26' cancelled 9202
+  job_line 'Check javascript-worker on windows-2025' 'timed out' 9203
+  ! grep -qF -e 'All checks pass' -e CodeQL "${tmp}/out" || good=0
+  ! grep -q '^run rerun ' "${tmp}/gh.log" || good=0
+  # The aggregator failing alone is a failed job.
+  reset "${pr_state}"
+  {
+    row pass SUCCESS 9200 Changes
+    row fail FAILURE 9205 'All checks pass'
+  } >"${tmp}/gh.out"
+  echo 1 >"${tmp}/gh.code"
+  ci_ends 30 failed 2
+  job_line 'All checks pass' failure 9205
+  expect -n "ci: failed names each failed job with its conclusion and log command" test "${good}" -eq 1
+fi
+
+# A completed first attempt of ci.yml whose only jobs not passing were cancelled is rerun once; its rows still listing the
+# jobs rerun are pending. cancelled: such rows of run 100. reruns_are N: good=0 unless gh ran exactly N "run rerun 100 --failed".
+cancelled() {
+  row pass SUCCESS 9200 Changes
+  row cancel CANCELLED 9202 'Check fuzz-structure on macos-26'
+  row fail FAILURE 9205 'All checks pass'
+}
+reruns_are() {
+  n=$(grep -c '^run rerun ' "${tmp}/gh.log") || true
+  m=$(grep -cx 'run rerun 100 --failed' "${tmp}/gh.log") || true
+  [ "${n}" -eq "$1" ] && [ "${m}" -eq "$1" ] || good=0
+}
+want "ci: reruns cancelled jobs once"
+if [ "${on}" -eq 1 ]; then
+  good=1
+  for again in pass cancel; do
+    reset "${pr_state}"
+    cancelled >"${tmp}/gh.out"
+    echo 1 >"${tmp}/gh.code"
+    echo '1 completed .github/workflows/ci.yml' >"${tmp}/gh.run"
+    if [ "${again}" = pass ]; then
+      {
+        row pass SUCCESS 9300 Changes
+        row pass SUCCESS 9302 'Check fuzz-structure on macos-26'
+        row pass SUCCESS 9305 'All checks pass'
+      } >"${tmp}/gh.rerun"
+      ci_ends 300 green 1
+    else
+      {
+        row pass SUCCESS 9300 Changes
+        row cancel CANCELLED 9302 'Check fuzz-structure on macos-26'
+        row fail FAILURE 9305 'All checks pass'
+      } >"${tmp}/gh.rerun"
+      ci_ends 300 failed 2
+      job_line 'Check fuzz-structure on macos-26' cancelled 9302
+    fi
+    reruns_are 1
+  done
+  # A transient gh error on the run query, then on the rerun: retried on the next poll.
+  for when in 'actions/runs/100' 'run rerun'; do
+    reset "${pr_state}"
+    cancelled >"${tmp}/gh.out"
+    echo 1 >"${tmp}/gh.code"
+    echo '1 completed .github/workflows/ci.yml' >"${tmp}/gh.run"
+    {
+      row pass SUCCESS 9300 Changes
+      row pass SUCCESS 9302 'Check fuzz-structure on macos-26'
+      row pass SUCCESS 9305 'All checks pass'
+    } >"${tmp}/gh.rerun"
+    echo "${when}" >"${tmp}/gh.when"
+    echo 'HTTP 502: Bad Gateway' >"${tmp}/gh.once"
+    ci_ends 300 green 1
+    if [ "${when}" = 'run rerun' ]; then reruns_are 2; else reruns_are 1; fi
+  done
+  # A rerun failing until the limit: pending naming its run.
+  reset "${pr_state}"
+  cancelled >"${tmp}/gh.out"
+  echo 1 >"${tmp}/gh.code"
+  echo '1 completed .github/workflows/ci.yml' >"${tmp}/gh.run"
+  : >"${tmp}/gh.rerun.fail"
+  ci_runs 30
+  IFS= read -r first <"${tmp}/out" || first=
+  case ${first} in pending*100*) ;; *) good=0 ;; esac
+  [ "${code}" -eq 1 ] || good=0
+  # Rerun before, a failed job beside, another workflow: failed at once. A run not completed: waits.
+  for run in '2 completed .github/workflows/ci.yml' 'fail' '1 completed .github/workflows/codeql.yml' '1 in_progress .github/workflows/ci.yml'; do
+    reset "${pr_state}"
+    case ${run} in
+      fail)
+        run='1 completed .github/workflows/ci.yml'
+        {
+          cancelled
+          row fail FAILURE 9201 'Check core on ubuntu-26.04'
+        } >"${tmp}/gh.out"
+        ;;
+      *codeql*)
+        {
+          row pass SUCCESS 9200 Changes
+          row cancel CANCELLED 9702 'Analyze (rust)' CodeQL 700
+        } >"${tmp}/gh.out"
+        ;;
+      *) cancelled >"${tmp}/gh.out" ;;
+    esac
+    echo 1 >"${tmp}/gh.code"
+    echo "${run}" >"${tmp}/gh.run"
+    ci_runs 30
+    IFS= read -r first <"${tmp}/out" || first=
+    case ${run} in
+      *in_progress*)
+        case ${first} in pending*) ;; *) good=0 ;; esac
+        waited 30
+        ;;
+      *) [ "${first}" = failed ] && [ "${slept}" = 0 ] || good=0 ;;
+    esac
+    reruns_are 0
+  done
+  expect -n "ci: reruns cancelled jobs once" test "${good}" -eq 1
 fi
 
 # Stop: the ideas and retro comment must be recorded once CI is green.
@@ -1361,58 +1540,24 @@ if [ "${on}" -eq 1 ]; then
   reset
   gh_says 'false\n' 0 ''
   blocked 40 '11 closed' '12 closed'
-  start_is "start: closed blockers builds" 0 40 \
-    "grep -q issues/40/dependencies/blocked_by \"\${tmp}/gh.log\""
+  # The build files, once start has cleared these two, are as before them.
+  {
+    ls -A "${dir}"
+    cat "${dir}"/* 2>/dev/null || true
+  } >"${tmp}/before"
   echo a >"${dir}/unneeded"
   echo a >"${dir}/reviewed"
-  sh "${hook}" start 40 </dev/null >/dev/null 2>&1 || true
+  code=0
+  sh "${hook}" start 40 </dev/null >/dev/null 2>&1 || code=$?
+  {
+    ls -A "${dir}"
+    cat "${dir}"/* 2>/dev/null || true
+  } >"${tmp}/after"
+  expect -n "start: closed blockers builds" sh -c '[ "$1" -eq 0 ] && grep -q issues/40/dependencies/blocked_by "$2" &&
+  ! grep -Eqv "^((api|issue view) |$)" "$2" && ! grep -Eq -- " (-X|--method|-f|-F|--field|--raw-field|--input)( |=|$)" "$2" &&
+  cmp -s "$3" "$4"' _ "${code}" "${tmp}/gh.log" "${tmp}/before" "${tmp}/after"
   expect test ! -e "${dir}/unneeded"
   expect -n 'start clears the review record' test ! -e "${dir}/reviewed"
-fi
-
-# Start and next print main's latest CI result on stderr when it is not success; next's stdout stays the number.
-# start_main: start 40, unblocked, with main's latest run gh.main; stdout in out, stderr in err; good=0 unless it exits 0.
-start_main() {
-  code=0
-  sh "${hook}" start 40 </dev/null >"${tmp}/out" 2>"${tmp}/err" || code=$?
-  [ "${code}" -eq 0 ] || good=0
-}
-want "start prints the failing CI of main"
-if [ "${on}" -eq 1 ]; then
-  reset
-  gh_says 'false\n' 0 ''
-  echo 'failure https://example.test/runs/5' >"${tmp}/gh.main"
-  good=1
-  start_main
-  grep -q failure "${tmp}/err" || good=0
-  grep -qF https://example.test/runs/5 "${tmp}/err" || good=0
-  expect -n "start prints the failing CI of main" test "${good}" -eq 1
-fi
-
-want "start prints nothing when main is green"
-if [ "${on}" -eq 1 ]; then
-  reset
-  gh_says 'false\n' 0 ''
-  echo 'success https://example.test/runs/6' >"${tmp}/gh.main"
-  good=1
-  start_main
-  grep -q 'actions/.*runs' "${tmp}/gh.log" || good=0
-  [ ! -s "${tmp}/out" ] && [ ! -s "${tmp}/err" ] || good=0
-  expect -n "start prints nothing when main is green" test "${good}" -eq 1
-fi
-
-want "next prints the failing CI of main"
-if [ "${on}" -eq 1 ]; then
-  reset
-  gh_says '5 false\n' 0 ''
-  echo 'failure https://example.test/runs/5' >"${tmp}/gh.main"
-  code=0
-  sh "${hook}" next </dev/null >"${tmp}/out" 2>"${tmp}/err" || code=$?
-  good=1
-  [ "${code}" -eq 0 ] || good=0
-  printf '5\n' | cmp -s - "${tmp}/out" || good=0
-  grep -qF https://example.test/runs/5 "${tmp}/err" || good=0
-  expect -n "next prints the failing CI of main" test "${good}" -eq 1
 fi
 
 # Start and next, where they exit 0, run ci/setup.sh with no argument; its output and failure change neither stdout
@@ -1426,7 +1571,7 @@ setup_is() {
   rm -f "${tmp}/setup.log"
 }
 # start_next CODE: start 40 then next, each with setup_is CODE; good=0 unless each exits 0, start prints nothing and
-# next only 5 on stdout, each ran setup once with no argument, and next left setup's lock. Stderr of both in err.
+# next only 5 on stdout, each ran setup once with no argument, and next left setup's lock.
 start_next() {
   for m in start next; do
     reset
@@ -1435,32 +1580,359 @@ start_next() {
     setup_is "$1"
     code=0
     if [ "${m}" = start ]; then
-      sh "${hook}" start 40 </dev/null >"${tmp}/out" 2>"${tmp}/err.${m}" || code=$?
+      sh "${hook}" start 40 </dev/null >"${tmp}/out" 2>/dev/null || code=$?
       [ ! -s "${tmp}/out" ] || good=0
     else
-      sh "${hook}" next </dev/null >"${tmp}/out" 2>"${tmp}/err.${m}" || code=$?
+      sh "${hook}" next </dev/null >"${tmp}/out" 2>/dev/null || code=$?
       printf '5\n' | cmp -s - "${tmp}/out" || good=0
       [ -L "${proj}/.git/build-next" ] || good=0
     fi
     [ "${code}" -eq 0 ] || good=0
     printf '0 \n' | cmp -s - "${tmp}/setup.log" || good=0
   done
-  cat "${tmp}/err.start" "${tmp}/err.next" >"${tmp}/err"
 }
 want "start, next: run ci/setup.sh for every area and still exit 0"
 if [ "${on}" -eq 1 ]; then
   good=1
   start_next 0
+  start_next 3
   expect -n "start, next: run ci/setup.sh for every area and still exit 0" test "${good}" -eq 1
 fi
 
-want "start, next: relay the area ci/setup.sh names when it fails and exit as without it"
+# begin: reset for start 40 (n=40) or next (n=5, the one eligible issue), as m says.
+begin() {
+  reset
+  if [ "${m}" = start ]; then
+    n=40
+    gh_says 'false\n' 0 ''
+  else
+    n=5
+    gh_says '5 false\n' 0 ''
+  fi
+}
+# call: start 40 or next, as m says; exit code in code, stdout in out, stderr in err.
+call() {
+  code=0
+  if [ "${m}" = start ]; then set -- start 40; else set -- next; fi
+  sh "${hook}" "$@" </dev/null >"${tmp}/out" 2>"${tmp}/err" || code=$?
+}
+# passed: good=0 unless the call exited 0 and printed nothing (start) or 5 alone (next) on stdout.
+passed() {
+  [ "${code}" -eq 0 ] || good=0
+  if [ "${m}" = start ]; then
+    [ ! -s "${tmp}/out" ] || good=0
+  else
+    printf '5\n' | cmp -s - "${tmp}/out" || good=0
+  fi
+}
+pg() { git -C "${proj}" -c user.name=t -c user.email=t@t "$@"; }
+mg() { git -C "${tmp}/m" -c user.name=t -c user.email=t@t "$@"; }
+# moved [SKILL]: proj's origin is moved.git, fetched at its commit c1; then its main moves on four commits to c5,
+# which holds README and, if given, that text as .claude/skills/build/SKILL.md.
+moved() {
+  rm -rf "${tmp}/m" "${tmp}/moved.git"
+  git init -q -b main "${tmp}/m"
+  git init -q --bare -b main "${tmp}/moved.git"
+  mg commit -q --allow-empty -m 1
+  c1=$(mg rev-parse HEAD)
+  mg push -q "${tmp}/moved.git" HEAD:main
+  git -C "${proj}" remote set-url origin "${tmp}/moved.git"
+  git -C "${proj}" fetch -q origin main
+  for i in 2 3 4; do mg commit -q --allow-empty -m "${i}"; done
+  echo main >"${tmp}/m/README"
+  if [ $# -gt 0 ]; then
+    mkdir -p "${tmp}/m/.claude/skills/build"
+    echo "$1" >"${tmp}/m/.claude/skills/build/SKILL.md"
+  fi
+  mg add -A
+  mg commit -q -m 5
+  c5=$(mg rev-parse HEAD)
+  mg push -q "${tmp}/moved.git" HEAD:main
+}
+# look: what start and next leave as it was when they refuse or resume.
+look() {
+  git -C "${proj}" for-each-ref refs/heads
+  git -C "${proj}" symbolic-ref -q HEAD || true
+  git -C "${proj}" rev-parse -q --verify HEAD || true
+  ls -A "${dir}" || true
+  cat "${dir}"/* 2>/dev/null || true
+  git -C "${proj}" status --porcelain --ignored
+  git -C "${proj}" diff
+}
+
+# Main green, green with no .claude/build yet, then failed: stderr is empty, then main's CI alone.
+want "start, next: print none of a passing ci/setup.sh's output"
 if [ "${on}" -eq 1 ]; then
   good=1
-  start_next 3
-  n=$(grep -c 'area area-x failed' "${tmp}/err") || true
-  [ "${n}" -eq 2 ] || good=0
-  expect -n "start, next: relay the area ci/setup.sh names when it fails and exit as without it" test "${good}" -eq 1
+  for m in start next; do
+    for conclusion in success fresh failure; do
+      begin
+      setup_is 0
+      if [ "${conclusion}" = fresh ]; then
+        rm -rf "${dir}"
+        conclusion=success
+      fi
+      echo "${conclusion} 9 ${first} https://example.test/runs/9" >"${tmp}/gh.main"
+      call
+      passed
+      printf '0 \n' | cmp -s - "${tmp}/setup.log" || good=0
+      if grep -Eq 'set up|area-x' "${tmp}/err"; then good=0; fi
+      if [ "${conclusion}" = success ]; then
+        [ ! -s "${tmp}/err" ] || good=0
+      else
+        grep -qF https://example.test/runs/9 "${tmp}/err" || good=0
+      fi
+    done
+  done
+  expect -n "start, next: print none of a passing ci/setup.sh's output" test "${good}" -eq 1
+fi
+
+# A ci/setup.sh that prints line 1 to line 30, odd ones on stdout and even ones on stderr, then names area-x as
+# ci/setup.sh does and exits 3: stderr holds area-x and line 30 but none of line 1 to line 11, in at most 22 lines,
+# and a word that is the absolute path of a file holding all 31 lines.
+want "start, next: a failing ci/setup.sh prints its area, last 20 lines and log path and changes no exit"
+if [ "${on}" -eq 1 ]; then
+  good=1
+  for m in start next; do
+    begin
+    mkdir -p "${proj}/ci"
+    cat >"${proj}/ci/setup.sh" <<'END'
+i=1
+while [ "${i}" -le 30 ]; do
+  if [ $((i % 2)) -eq 1 ]; then echo "line ${i}"; else echo "line ${i}" >&2; fi
+  i=$((i + 1))
+done
+echo 'setup failed: area-x' >&2
+exit 3
+END
+    echo "success 9 ${first} https://example.test/runs/9" >"${tmp}/gh.main"
+    call
+    passed
+    grep -q area-x "${tmp}/err" || good=0
+    grep -qw 'line 30' "${tmp}/err" || good=0
+    k=$(wc -l <"${tmp}/err") || true
+    [ "${k}" -le 22 ] || good=0
+    i=1
+    while [ "${i}" -le 11 ]; do
+      if grep -qw "line ${i}" "${tmp}/err"; then good=0; fi
+      i=$((i + 1))
+    done
+    tr ' ' '\n' <"${tmp}/err" | sed -n "s/^[\"'(]*//; s/[\"'.,:;)]*\$//; /^\\//p" >"${tmp}/paths"
+    logged=0
+    while IFS= read -r p; do
+      if [ -f "${p}" ] && grep -qx 'setup failed: area-x' "${p}"; then
+        k=$(grep -c '^line [0-9]*$' "${p}") || true
+        [ "${k}" -ne 30 ] || logged=1
+      fi
+    done <"${tmp}/paths"
+    [ "${logged}" -eq 1 ] || good=0
+  done
+  expect -n "start, next: a failing ci/setup.sh prints its area, last 20 lines and log path and changes no exit" \
+    test "${good}" -eq 1
+fi
+
+# Main's latest run failed thirteen jobs at c1, four commits behind origin's main, which proj has not fetched: stderr
+# holds the conclusion, URL, ten of the jobs, the three more and the four commits, in at most 12 lines.
+want "start, next: main's failed CI in at most 12 lines"
+if [ "${on}" -eq 1 ]; then
+  good=1
+  for m in start next; do
+    begin
+    moved
+    echo "failure 77 ${c1} https://example.test/runs/77" >"${tmp}/gh.main"
+    printf 'Check %s\n' alpha bravo charlie delta echo foxtrot golf hotel india juliett kilo lima mike >"${tmp}/gh.jobs"
+    call
+    passed
+    k=$(wc -l <"${tmp}/err") || true
+    [ "${k}" -le 12 ] || good=0
+    grep -qw failure "${tmp}/err" || good=0
+    grep -qF https://example.test/runs/77 "${tmp}/err" || good=0
+    grep -qF actions/runs/77/jobs "${tmp}/gh.log" || good=0
+    grep -qw 3 "${tmp}/err" || good=0
+    grep -qw 4 "${tmp}/err" || good=0
+    k=0
+    while IFS= read -r j; do
+      if grep -qwF "${j}" "${tmp}/err"; then k=$((k + 1)); fi
+    done <"${tmp}/gh.jobs"
+    [ "${k}" -eq 10 ] || good=0
+  done
+  expect -n "start, next: main's failed CI in at most 12 lines" test "${good}" -eq 1
+fi
+
+# Origin's main moved; a title whose branch is cut mid-word (start) or just after a word (next); an untracked and an
+# ignored file.
+want "start, next: switch to a new branch at the fetched origin/main"
+if [ "${on}" -eq 1 ]; then
+  good=1
+  for m in start next; do
+    begin
+    moved
+    if [ "${m}" = start ]; then
+      echo "[Fix] the PDF/A-3 writer's \"XMP\" packet -- keep its metadata stream & dates!" >"${tmp}/gh.title"
+      want=40-fix-the-pdf-a-3-writer-s-xmp-packet-keep-its-metadata-str
+    else
+      echo 'Keep the outline when a document is split into several (as before)' >"${tmp}/gh.title"
+      want=5-keep-the-outline-when-a-document-is-split-into-several-as
+    fi
+    echo u >"${proj}/untracked"
+    mkdir -p "${proj}/scratch" "${proj}/.git/info"
+    echo i >"${proj}/scratch/ignored"
+    echo scratch/ >>"${proj}/.git/info/exclude"
+    call
+    passed
+    h=$(git -C "${proj}" symbolic-ref -q --short HEAD) || true
+    [ "${h}" = "${want}" ] || good=0
+    h=$(git -C "${proj}" rev-parse -q --verify HEAD) || true
+    [ "${h}" = "${c5}" ] || good=0
+    h=$(git -C "${proj}" for-each-ref --format='%(upstream)' "refs/heads/${want}") || true
+    [ -z "${h}" ] || good=0
+    grep -sqx main "${proj}/README" || good=0
+    grep -sqx u "${proj}/untracked" || good=0
+    grep -sqx i "${proj}/scratch/ignored" || good=0
+    git -C "${proj}" status --porcelain --ignored >"${tmp}/status" || true
+    grep -qxF '?? untracked' "${tmp}/status" || good=0
+    grep -qxF '!! scratch/' "${tmp}/status" || good=0
+  done
+  expect -n "start, next: switch to a new branch at the fetched origin/main" test "${good}" -eq 1
+fi
+
+# on_main: origin's main moved; proj's main holds t.txt and, as origin's main does, README.
+on_main() {
+  moved
+  echo a >"${proj}/t.txt"
+  echo main >"${proj}/README"
+  pg add t.txt README
+  pg commit -qm t
+}
+# refused WORD: good=0 unless the call exited non-zero naming WORD on stderr, labelled nothing, left next's lock free
+# and look as in before.
+refused() {
+  [ "${code}" -ne 0 ] || good=0
+  grep -qF -- "$1" "${tmp}/err" || good=0
+  if grep -qs -- --add-label "${tmp}/gh.log"; then good=0; fi
+  [ ! -L "${proj}/.git/build-next" ] || good=0
+  look >"${tmp}/after"
+  cmp -s "${tmp}/before" "${tmp}/after" || good=0
+}
+# A tracked change (git switch would carry over README's, unstaged or staged), a local or an origin branch of the issue
+# refuses; N1- and x/N- branches do not.
+want "start, next: tracked changes or an issue's branch refuse and change nothing"
+if [ "${on}" -eq 1 ]; then
+  good=1
+  for m in start next; do
+    begin
+    on_main
+    echo b >"${proj}/t.txt"
+    look >"${tmp}/before"
+    call
+    refused t.txt
+    for staged in no yes; do
+      begin
+      on_main
+      echo b >"${proj}/README"
+      if [ "${staged}" = yes ]; then pg add README; fi
+      look >"${tmp}/before"
+      call
+      refused README
+    done
+    begin
+    on_main
+    pg branch "${n}-old"
+    look >"${tmp}/before"
+    call
+    refused "${n}-old"
+    begin
+    on_main
+    mg push -q "${tmp}/moved.git" "HEAD:refs/heads/${n}-remote"
+    look >"${tmp}/before"
+    call
+    refused "${n}-remote"
+    begin
+    on_main
+    pg branch "${n}1-x"
+    pg branch "x/${n}-y"
+    mg push -q "${tmp}/moved.git" "HEAD:refs/heads/${n}1-z" "HEAD:refs/heads/x/${n}-w"
+    call
+    passed
+  done
+  expect -n "start, next: tracked changes or an issue's branch refuse and change nothing" test "${good}" -eq 1
+fi
+
+# Origin's main holds another build skill than proj: an older one committed (start) or none (next). The call refuses
+# on stderr, labels nothing, keeps the branches and leaves HEAD detached at c5, whose skill a second call runs on. An ignored
+# file at a path c5 tracks keeps its content; stderr still names the skill.
+want "start, next: a stale build skill refuses at origin/main's commit"
+if [ "${on}" -eq 1 ]; then
+  good=1
+  for m in start next; do
+    begin
+    moved 'main skill'
+    if [ "${m}" = start ]; then
+      mkdir -p "${proj}/.claude/skills/build"
+      echo 'old skill' >"${proj}/.claude/skills/build/SKILL.md"
+      pg add .claude/skills/build/SKILL.md
+      pg commit -qm old
+    fi
+    git -C "${proj}" for-each-ref refs/heads >"${tmp}/before"
+    call
+    [ "${code}" -ne 0 ] || good=0
+    [ -s "${tmp}/err" ] || good=0
+    if grep -qs -- --add-label "${tmp}/gh.log"; then good=0; fi
+    [ ! -L "${proj}/.git/build-next" ] || good=0
+    if git -C "${proj}" symbolic-ref -q HEAD >/dev/null; then good=0; fi
+    h=$(git -C "${proj}" rev-parse -q --verify HEAD) || true
+    [ "${h}" = "${c5}" ] || good=0
+    grep -sqx 'main skill' "${proj}/.claude/skills/build/SKILL.md" || good=0
+    git -C "${proj}" for-each-ref refs/heads >"${tmp}/after"
+    cmp -s "${tmp}/before" "${tmp}/after" || good=0
+    call
+    passed
+    begin
+    moved 'main skill'
+    mkdir -p "${proj}/.git/info"
+    echo i >"${proj}/README"
+    echo README >>"${proj}/.git/info/exclude"
+    call
+    [ "${code}" -ne 0 ] || good=0
+    grep -qF .claude/skills/build/SKILL.md "${tmp}/err" || good=0
+    grep -sqx i "${proj}/README" || good=0
+    if grep -qs -- --add-label "${tmp}/gh.log"; then good=0; fi
+  done
+  expect -n "start, next: a stale build skill refuses at origin/main's commit" test "${good}" -eq 1
+fi
+
+# resumable STATE LABEL: proj on issue 7's branch 7-x, a commit past its main, with a tracked change and an untracked
+# file; origin's main moved on and holds another build skill; that state; the label query prints LABEL. Then start 7:
+# its exit code in code; good=0 unless look is the same after it.
+resumable() {
+  reset "$1"
+  gh_says "$2" 0 ''
+  moved 'main skill'
+  mkdir -p "${proj}/.claude/skills/build"
+  echo 'old skill' >"${proj}/.claude/skills/build/SKILL.md"
+  echo a >"${proj}/f"
+  pg add f .claude/skills/build/SKILL.md
+  pg commit -qm a
+  pg switch -q -c 7-x
+  echo b >"${proj}/f"
+  pg commit -qam b
+  echo c >"${proj}/f"
+  echo u >"${proj}/u"
+  look >"${tmp}/before"
+  code=0
+  sh "${hook}" start 7 </dev/null >"${tmp}/out" 2>"${tmp}/err" || code=$?
+  look >"${tmp}/after"
+  cmp -s "${tmp}/before" "${tmp}/after" || good=0
+}
+# The same worktree under a state naming 77, not 7, is no resume: its branch and tracked change refuse.
+want "start: resuming a build leaves its branch and files"
+if [ "${on}" -eq 1 ]; then
+  good=1
+  resumable 'status: working\nissue: 7 t\n' 'true\n'
+  [ "${code}" -eq 0 ] || good=0
+  resumable 'status: working\nissue: 77 t\n' 'false\n'
+  [ "${code}" -ne 0 ] || good=0
+  expect -n "start: resuming a build leaves its branch and files" test "${good}" -eq 1
 fi
 
 # Merge: the build's pull request, on an origin of its own.
@@ -1916,6 +2388,7 @@ if [ "${on}" -eq 1 ]; then
   good=1
   pr_docs
   printf '%s\n' a b c >"${dir}/behind"
+  echo 'issue: 81 t' >>"${state}"
   sh "${hook}" start 81 >/dev/null 2>&1 || good=0
   reviewed
   unset_verdict
@@ -2959,6 +3432,111 @@ if [ "${on}" -eq 1 ]; then
   [ -s "${u}/pip" ] && ! grep -qvx 0 "${u}/pip" || good=0
   [ -s "${u}/demo" ] && ! grep -qvx demo "${u}/demo" || good=0
   expect -n "unneeded: its copy lists the files git ls-files lists and installs the wheels" test "${good}" -eq 1
+fi
+
+# copies: two new copies of proj in c1 and c2; good=0 unless both are directories.
+copies() {
+  c1=$(sh "${hook}" copy </dev/null 2>/dev/null) || c1=
+  c2=$(sh "${hook}" copy </dev/null 2>/dev/null) || c2=
+  [ -n "${c1}" ] && [ -d "${c1}" ] && [ -n "${c2}" ] && [ -d "${c2}" ] || good=0
+}
+# copies_are kept|gone: good=0 unless both copies still hold README.md, or neither nor their record exists.
+copies_are() {
+  if [ "$1" = kept ]; then
+    [ -f "${c1}/README.md" ] && [ -f "${c2}/README.md" ] || good=0
+  else
+    [ ! -e "${c1}" ] && [ ! -e "${c2}" ] && [ ! -e "${dir}/copies" ] || good=0
+  fi
+}
+
+# Copy done: removes a copy copy printed; refuses, removing nothing, any other path, the same copy spelled otherwise included.
+want "copy done: removes a printed copy and no other path"
+if [ "${on}" -eq 1 ]; then
+  good=1
+  pr_base
+  copies
+  other=$(mktemp -d)
+  git init -q "${other}"
+  for p in "${other}" "${c1}/" "${c1}/." "${proj}" ''; do
+    if sh "${hook}" copy 'done' ${p:+"${p}"} </dev/null >/dev/null 2>"${tmp}/err"; then good=0; fi
+    [ -s "${tmp}/err" ] || good=0
+  done
+  copies_are kept
+  [ -d "${other}/.git" ] && [ -f "${proj}/README.md" ] || good=0
+  sh "${hook}" copy 'done' "${c1}" </dev/null >/dev/null 2>&1 || good=0
+  [ ! -e "${c1}" ] && [ -f "${c2}/README.md" ] || good=0
+  # With no .claude/build yet.
+  rm -rf "${dir}"
+  c=$(sh "${hook}" copy </dev/null 2>/dev/null) || c=
+  [ -n "${c}" ] && [ -d "${c}" ] || good=0
+  sh "${hook}" copy 'done' "${c}" </dev/null >/dev/null 2>&1 || good=0
+  [ ! -e "${c}" ] || good=0
+  expect -n "copy done: removes a printed copy and no other path" test "${good}" -eq 1
+fi
+
+# Check: a copy a check's command makes is gone once check exits, and once a signal ends it (signals at their default
+# action in a process group of its own, as an outer limit sends them). The command records the copy's path in u/copy.WHY.
+want "check: a copy its command makes is gone when it exits"
+if [ "${on}" -eq 1 ]; then
+  good=1
+  for why in exit HUP INT TERM; do
+    made="sh ${hook} copy >${u}/copy.${why}.new && mv ${u}/copy.${why}.new ${u}/copy.${why}"
+    rest=' && sleep 30'
+    if [ "${why}" = exit ]; then rest=" && xargs test -d <${u}/copy.${why}"; fi
+    reset "status: working\ncheck: ${made}${rest}\n"
+    echo a >"${proj}/README.md"
+    commit a
+    if [ "${why}" = exit ]; then
+      sh "${hook}" check </dev/null >/dev/null 2>&1 || good=0
+    else
+      perl -e 'setpgrp(0, 0); @SIG{qw(HUP INT TERM)} = ("DEFAULT") x 3; exec @ARGV or die' sh "${hook}" check </dev/null >/dev/null 2>&1 &
+      k=$!
+      await test -s "${u}/copy.${why}"
+      kill -s "${why}" -- "-${k}" || good=0
+      wait "${k}" 2>/dev/null || true
+    fi
+    c=$(cat "${u}/copy.${why}" 2>/dev/null) || c=
+    [ -n "${c}" ] && [ ! -e "${c}" ] || good=0
+  done
+  expect -n "check: a copy its command makes is gone when it exits" test "${good}" -eq 1
+fi
+
+# Copies: made from this worktree, they are kept by a refusing stop and gone once the stop ending the build passes; gone once
+# next exits, 0 or not, or start N exits with the state naming another build; kept by start N with the state naming N.
+want "copies: none left once a build ends or the next starts"
+if [ "${on}" -eq 1 ]; then
+  good=1
+  pr_docs
+  copies
+  stop_says 2 'hook.sh merge'
+  copies_are kept
+  merges
+  stop_says 0 ''
+  cmp -s "${state}" "${dir}/done" || good=0
+  copies_are gone
+  for want in 0 1; do
+    reset
+    if [ "${want}" -eq 0 ]; then gh_says '5 false\n' 0 ''; else gh_says '2 true\n' 0 ''; fi
+    echo 'Copies go' >"${tmp}/gh.title"
+    echo a >"${proj}/README.md"
+    commit a
+    copies
+    code=0
+    sh "${hook}" next </dev/null >/dev/null 2>&1 || code=$?
+    [ "${code}" -eq "${want}" ] || good=0
+    copies_are gone
+  done
+  for s in 7 40; do
+    reset "status: working\nissue: ${s} t\n"
+    if [ "${s}" -eq 7 ]; then gh_says 'false\n' 0 ''; else gh_says 'true\n' 0 ''; fi
+    echo 'Copies go' >"${tmp}/gh.title"
+    echo a >"${proj}/README.md"
+    commit a
+    copies
+    sh "${hook}" start 40 </dev/null >/dev/null 2>&1 || good=0
+    if [ "${s}" -eq 7 ]; then copies_are gone; else copies_are kept; fi
+  done
+  expect -n "copies: none left once a build ends or the next starts" test "${good}" -eq 1
 fi
 
 if [ "${matched}" -eq 0 ]; then

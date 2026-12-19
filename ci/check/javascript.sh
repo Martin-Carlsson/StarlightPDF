@@ -21,4 +21,4 @@ for file in bindings/javascript/tests/*.test.mts; do
     *) set -- "$@" "${file}" ;;
   esac
 done
-node --test --test-reporter=tap "$@"
+node --test --test-reporter=./bindings/javascript/tests/reporter.mts --test-reporter-destination=stdout --test-reporter=spec --test-reporter-destination=stderr "$@"
