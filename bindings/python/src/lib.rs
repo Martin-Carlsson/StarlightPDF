@@ -1325,14 +1325,12 @@ impl Page {
             self.0
                 .draw_image(drawn, mask.map(|each| &each.0), None, &options)
         });
-        if result.is_ok() {
-            self.1
-                .get()
-                .kept
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(image.clone().into_any().unbind());
-        }
+        self.1
+            .get()
+            .kept
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(image.clone().into_any().unbind());
         result.into_py_result()
     }
 
@@ -1438,6 +1436,15 @@ impl ReadAt for Reader {
         let start = offset.saturating_sub(offset.checked_rem(wide).unwrap_or_default());
         // Locks without the GIL, so the lock's holder can always take it.
         Python::attach(|py| {
+            // No read after an interrupt.
+            let interrupted = RAISED.take();
+            let failed = interrupted
+                .as_ref()
+                .is_some_and(|base| !base.is_instance_of::<PyException>(py));
+            RAISED.set(interrupted);
+            if failed {
+                return Err(io::Error::other("the file object raised"));
+            }
             py.detach(|| {
                 let mut windows = self.windows.lock().unwrap_or_else(PoisonError::into_inner);
                 let window = if let Some(index) = windows.iter().position(|kept| kept.0 == start) {
@@ -1478,10 +1485,7 @@ impl ReadAt for Reader {
                 Ok(count)
             })
             .map_err(|error: PyErr| {
-                let kept = RAISED
-                    .take()
-                    .filter(|base| !base.is_instance_of::<PyException>(py));
-                RAISED.set(Some(kept.unwrap_or(error)));
+                RAISED.set(Some(error));
                 // `Other`, which no other failure reaching `into_py_result` has.
                 io::Error::other("the file object raised")
             })
@@ -1781,7 +1785,7 @@ fn capabilities() -> Vec<&'static str> {
         .collect()
 }
 
-/// `result`, unless a callback raised; then the first exception raised.
+/// `result`, unless a [`Reader`] or a callback raised.
 ///
 /// # Errors
 ///

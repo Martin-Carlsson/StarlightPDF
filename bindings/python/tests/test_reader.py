@@ -352,6 +352,31 @@ def saved_once() -> tuple[FileObject, starlightpdf.Document]:
     return reader, document
 
 
+# The stream `updated` adds.
+ADDED = 99999
+
+
+def updated(data: bytes) -> bytes:
+    """Return `data` updated with stream `ADDED`, longer than a reader source keeps."""
+    source = starlightpdf.Source.from_bytes(bytes=data)
+    root = starlightpdf.Document.open(source).catalog
+    prev = data[data.rindex(b"startxref") + 9 :].split()[0]
+    out = bytearray(data + b"\n")
+    offsets = [len(out)]
+    out += b"%d 0 obj\n%b\nendobj\n" % (ADDED, stream(bytes(KEPT + WINDOW)))
+    offsets.append(len(out))
+    # ISO 32000-2:2020, 7.5.6, 7.5.8: an update's cross-reference stream, rows of 1, 4
+    # and 2 bytes, for the stream and itself.
+    table = b"".join(
+        b"\x01" + offset.to_bytes(4, "big") + bytes(2) for offset in offsets
+    )
+    entries = b" /Type /XRef /Size %d /W [1 4 2] /Index [%d 2]" % (ADDED + 2, ADDED)
+    entries += b" /Root %d %d R /Prev %b" % (root.number, root.generation, prev)
+    out += b"%d 0 obj\n%b\nendobj\n" % (ADDED + 1, stream(table, entries))
+    out += b"startxref\n%d\n%%%%EOF\n" % offsets[1]
+    return bytes(out)
+
+
 def pages_of(source: starlightpdf.Source) -> tuple[int, list[bytes]]:
     """Return the page count and each page rendered of what `source` holds."""
     document = starlightpdf.Document.open(source)
@@ -683,7 +708,16 @@ class Reader(unittest.TestCase):
                     starlightpdf.Document.open(source)
                 self.assertIs(caught.exception, raised)
         with self.subTest("then progress raises"):
-            reader, document = saved_once()
+            fonts = CORPUS / "optimize" / "subset-progress.pdf"
+            reader = FileObject(updated(fonts.read_bytes()))
+            document = starlightpdf.Document.open(
+                starlightpdf.Source.from_reader(reader)
+            )
+            document.stream_data(
+                starlightpdf.Sink.in_memory(), starlightpdf.ObjectId(ADDED, 0)
+            )
+            # The save goes on past its first read failing.
+            reader.at = reader.reads + 1
             reader.error = raised = KeyboardInterrupt()
             failed = reader.at
             progressed: list[int] = []
