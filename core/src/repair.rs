@@ -77,7 +77,7 @@ pub(crate) struct Found<'policy> {
     /// The bytes it holds, and those of members added, taken from the memory budget.
     charge: Charge<'policy>,
     /// Each object defined in the body, in file order, later ones newer, those replaced dropped
-    /// at twice the object limit; after [`scan`], the newest of each number, sorted by number.
+    /// a quarter past the object limit; after [`scan`], the newest of each number, sorted by number.
     entries: Vec<XrefEntry>,
     /// The objects that name `/ObjStm`: where and their ids.
     streams: Vec<(u64, ObjectId)>,
@@ -178,8 +178,9 @@ impl<'policy> Found<'policy> {
             && token_at(bytes, at, b"obj", file_start)
             && let Some((start, id)) = object_id(bytes, at, file_start)
         {
-            // At twice the limit, only the newest of each number is kept.
-            if u64::try_from(self.entries.len()).unwrap_or(u64::MAX) >= limit.saturating_mul(2) {
+            // A quarter past the limit, only the newest of each number is kept.
+            let past = limit.saturating_add(limit.checked_div(4).unwrap_or(0));
+            if u64::try_from(self.entries.len()).unwrap_or(u64::MAX) >= past {
                 self.entries = newest(mem::take(&mut self.entries));
                 self.entries.sort_unstable_by_key(|entry| entry.offset);
                 let entries = &self.entries;

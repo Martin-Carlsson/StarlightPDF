@@ -29,7 +29,7 @@ const HEAD: &[u8] = b"%PDF-2.0\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendo
 /// The keyword, repeated.
 const KEYWORD: &[u8] = b"trailer\n";
 
-/// Most bytes failing to open past the object limit may hold allocated at once.
+/// Most bytes opening under an object limit of 100, or failing past it, may hold allocated at once.
 const LIMITED_BOUND: usize = 73_728;
 
 /// An object, repeated.
@@ -312,15 +312,21 @@ fn a_rebuild_cut_short_by_an_inserting_document_s_work_limit_is_done_again() {
 /// If the policy fails, or unless the open fails `LimitExceeded` within [`LIMITED_BOUND`].
 #[test]
 fn objects_past_the_limit_are_bounded() {
-    let read_at: Arc<dyn ReadAt> = Arc::new(Repeated { unit: OBJECT });
+    let mut file = HEAD.to_vec();
+    for number in 4..REPEATS.saturating_add(4) {
+        file.extend_from_slice(format!("{number} 0 obj\nnull\nendobj\n").as_bytes());
+    }
+    file.extend_from_slice(TAIL);
+    let mut source = BytesSourceOptions::default();
+    source.bytes = Arc::new(file);
     let mut options = ResourcePolicyOptions::default();
     options.object_limit = Some(100);
     let policy = ResourcePolicy::new(&options);
     assert!(policy.is_ok(), "policy");
     let (opened, bytes) = peak(|| {
-        Source::from_read_at(&read_at, &ReadAtSourceOptions::default())
-            .and_then(|source| {
-                Document::open(&source, policy.as_ref().ok(), &OpenOptions::default())
+        Source::from_bytes(&source)
+            .and_then(|opened| {
+                Document::open(&opened, policy.as_ref().ok(), &OpenOptions::default())
             })
             .map(drop)
             .map_err(|error| error.code())
@@ -348,6 +354,31 @@ fn objstm_names_are_bounded() {
     });
     assert_eq!(count, Ok(1), "page count");
     assert!((1..=BOUND).contains(&bytes), "peak {bytes} bytes");
+}
+
+/// A rebuild keeps the newest definition of an object defined more times than the object limit,
+/// holding no more than one failing at it (ISO 32000-2:2020, 7.5.4 and 7.5.6).
+///
+/// # Panics
+///
+/// If the policy fails, or unless the page count is 1 with a peak within [`LIMITED_BOUND`].
+#[test]
+fn redefinitions_past_the_limit_are_bounded() {
+    let read_at: Arc<dyn ReadAt> = Arc::new(Repeated { unit: OBJECT });
+    let mut options = ResourcePolicyOptions::default();
+    options.object_limit = Some(100);
+    let policy = ResourcePolicy::new(&options);
+    assert!(policy.is_ok(), "policy");
+    let (count, bytes) = peak(|| {
+        Source::from_read_at(&read_at, &ReadAtSourceOptions::default())
+            .and_then(|source| {
+                Document::open(&source, policy.as_ref().ok(), &OpenOptions::default())
+            })
+            .and_then(|document| document.page_count())
+            .map_err(|error| error.code())
+    });
+    assert_eq!(count, Ok(1), "page count");
+    assert!((1..=LIMITED_BOUND).contains(&bytes), "peak {bytes} bytes");
 }
 
 /// A rebuild keeps few trailer candidates, however many `trailer` keywords the file holds
