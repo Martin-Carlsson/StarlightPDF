@@ -8,13 +8,23 @@ use core::error::Error;
 use core::fmt::Write as _;
 use core::ops::Range;
 use core::sync::atomic::{AtomicU64, Ordering};
-use std::io;
+use std::io::{self, Write as _};
 
-use starlightpdf::ErrorCode;
 use starlightpdf::arrange::{InsertBlankPageOptions, SplitBy, SplitOptions};
 use starlightpdf::document::{Document, OpenOptions, PageOptions, SaveOptions};
 use starlightpdf::input::{ReadAt, ReadAtSourceOptions, Source};
+use starlightpdf::limits::{ResourcePolicy, ResourcePolicyOptions};
 use starlightpdf::output::{MemorySinkOptions, Sink};
+use starlightpdf::page::RotateByOptions;
+use starlightpdf::{ErrorCode, PdfError};
+use starlightpdf_memory::generated::{Records, Virtual, overflow};
+use starlightpdf_memory::peak;
+
+/// Memory budget of looking up [`MILLION`] pages: 16 MiB.
+const BUDGET: u64 = 1 << 24;
+
+/// Most bytes looking up [`MILLION`] pages under [`BUDGET`] may hold allocated at once: 17 MiB.
+const BUDGET_BOUND: usize = 17 << 20;
 
 /// Kids of each node of the balanced tree.
 const FANOUT: usize = 10;
@@ -31,8 +41,23 @@ const LARGE: usize = 2_000;
 /// Levels of nodes of the balanced tree.
 const LEVELS: u32 = 3;
 
+/// Pages of the one node whose every page is looked up under [`BUDGET`].
+const MILLION: u32 = 1_000_000;
+
 /// Kids of the root whose `Count` is negative, each over [`SHARED`].
 const NEGATIVE: usize = 200;
+
+/// Pages of the one-node documents whose lookups in order and in random order are compared.
+const ONE_NODE: [u32; 2] = [6_000, 12_000];
+
+/// Bytes of each page object of the [`MILLION`]-page file, padded with spaces.
+const PAGE: u64 = 64;
+
+/// Bytes of each reference in that file's `Kids`, padded with spaces.
+const REFERENCE: u64 = 12;
+
+/// The xorshift seed of [`shuffled`].
+const SEED: u32 = 0x2545_F491;
 
 /// Pages of the node every negative kid holds.
 const SHARED: usize = 2_000;
@@ -295,6 +320,43 @@ fn lookup(bytes: Vec<u8>, index: u32) -> Result<Found, Box<dyn Error>> {
     Ok((code, read <= walk.saturating_mul(WALKS), [read, walk]))
 }
 
+/// The work of looking up the pages of `file` at `order`, opened under `policy`, page `rotated`
+/// rotated by 90 degrees first.
+///
+/// # Errors
+///
+/// If a call fails, or as soon as the lookups spend more than `bound`.
+fn lookups(
+    file: &Arc<dyn ReadAt>,
+    policy: Option<&ResourcePolicy>,
+    rotated: Option<u32>,
+    order: &[u32],
+    bound: u64,
+) -> Result<u64, Box<dyn Error>> {
+    let document = Document::open(
+        &Source::from_read_at(file, &ReadAtSourceOptions::default())?,
+        policy,
+        &OpenOptions::default(),
+    )?;
+    let mut options = PageOptions::default();
+    if let Some(index) = rotated {
+        options.index = index;
+        let mut rotate = RotateByOptions::default();
+        rotate.degrees = 90_i32;
+        document.page(&options)?.rotate_by(&rotate)?;
+    }
+    let start = starlightpdf::work_spent();
+    let spent = || starlightpdf::work_spent().saturating_sub(start);
+    for (done, &index) in order.iter().enumerate() {
+        options.index = index;
+        drop(document.page(&options)?);
+        if spent() > bound {
+            return Err(format!("{} units after {done} lookups, over {bound}", spent()).into());
+        }
+    }
+    Ok(spent())
+}
+
 /// Every page from the last, once an insert before page 1 has made the `Count` of the node over
 /// it right: what the same reads on a tree whose `Count`s were right, and about one walk more.
 ///
@@ -358,6 +420,178 @@ fn lookups_after_an_edit_count_once() -> Result<(), Box<dyn Error>> {
         Ok(())
     } else {
         Err(format!("error {code:?}, bytes read {read} and a count's {walk}").into())
+    }
+}
+
+/// A catalog, then one node of [`MILLION`] pages, generated as read.
+fn million() -> Option<Virtual> {
+    let pages = u64::from(MILLION);
+    let mut file = Virtual::default();
+    let _: u64 = file.text(String::from("%PDF-1.7\n"))?;
+    let catalog = file.text(String::from(
+        "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+    ))?;
+    let root = file.text(format!(
+        "2 0 obj\n<< /Type /Pages /Count {MILLION} /MediaBox [0 0 612 792] /Kids [\n"
+    ))?;
+    let number = |index: u64| index.checked_add(3).ok_or_else(overflow);
+    let _: u64 = file.push(Box::new(Records::new(
+        pages,
+        REFERENCE,
+        Box::new(move |index, line| write!(line, "{} 0 R", number(index)?)),
+    )))?;
+    let _: u64 = file.text(String::from("] >>\nendobj\n"))?;
+    let first = file.push(Box::new(Records::new(
+        pages,
+        PAGE,
+        Box::new(move |index, line| {
+            write!(
+                line,
+                "{} 0 obj\n<< /Type /Page /Parent 2 0 R >>\nendobj\n",
+                number(index)?
+            )
+        }),
+    )))?;
+    let size = pages.checked_add(3)?;
+    let table = file.text(format!("xref\n0 {size}\n"))?;
+    let _: u64 = file.push(Box::new(Records::new(
+        size,
+        20,
+        Box::new(move |object, line| {
+            let offset = match object {
+                0 => return line.write_all(b"0000000000 65535 f \n"),
+                1 => catalog,
+                2 => root,
+                _ => object
+                    .checked_sub(3)
+                    .and_then(|index| index.checked_mul(PAGE))
+                    .and_then(|within| within.checked_add(first))
+                    .ok_or_else(overflow)?,
+            };
+            writeln!(line, "{offset:010} 00000 n ")
+        }),
+    )))?;
+    let _: u64 = file.text(format!(
+        "trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{table}\n%%EOF\n"
+    ))?;
+    Some(file)
+}
+
+/// A catalog, then one node of `pages` pages.
+///
+/// # Errors
+///
+/// Never: writing to a `String` does not fail.
+fn one_node(pages: u32) -> Result<Vec<String>, Box<dyn Error>> {
+    let end = usize::try_from(pages)?.saturating_add(3);
+    let mut bodies = vec![
+        String::from("<< /Type /Catalog /Pages 2 0 R >>"),
+        format!(
+            "<< /Type /Pages /Kids [{}] /Count {pages} /MediaBox [0 0 612 792] >>",
+            references(3..end)?
+        ),
+    ];
+    bodies.resize(
+        end.saturating_sub(1),
+        String::from("<< /Type /Page /Parent 2 0 R >>"),
+    );
+    Ok(bodies)
+}
+
+/// As [`random_order_lookups_cost_at_most_twice_in_order`], once a page is rotated
+/// (ISO 32000-2:2020, 7.7.3.2).
+///
+/// # Errors
+///
+/// If a call fails or random order spends more.
+#[test]
+fn random_order_lookups_after_a_rotation_cost_at_most_twice_in_order() -> Result<(), Box<dyn Error>>
+{
+    for pages in ONE_NODE {
+        let file: Arc<dyn ReadAt> = Arc::new(Counting::new(file(&one_node(pages)?)?));
+        let rotated = Some(pages >> 1_u32);
+        let in_order = lookups(
+            &file,
+            None,
+            rotated,
+            &(0..pages).collect::<Vec<_>>(),
+            u64::MAX,
+        )?;
+        let _: u64 = lookups(
+            &file,
+            None,
+            rotated,
+            &shuffled(pages)?,
+            in_order.saturating_mul(2),
+        )?;
+    }
+    Ok(())
+}
+
+/// Every page of one-node documents of [`ONE_NODE`] pages, looked up in random order, spends at
+/// most twice the work of looking them up in order (ISO 32000-2:2020, 7.7.3.2).
+///
+/// # Errors
+///
+/// If a call fails or random order spends more.
+#[test]
+fn random_order_lookups_cost_at_most_twice_in_order() -> Result<(), Box<dyn Error>> {
+    for pages in ONE_NODE {
+        let file: Arc<dyn ReadAt> = Arc::new(Counting::new(file(&one_node(pages)?)?));
+        let in_order = lookups(&file, None, None, &(0..pages).collect::<Vec<_>>(), u64::MAX)?;
+        let _: u64 = lookups(
+            &file,
+            None,
+            None,
+            &shuffled(pages)?,
+            in_order.saturating_mul(2),
+        )?;
+    }
+    Ok(())
+}
+
+/// Every page of one node of [`MILLION`] pages, looked up in random order under [`BUDGET`],
+/// succeeds or fails `BudgetExceeded`.
+///
+/// It holds at most [`BUDGET_BOUND`] bytes allocated at once and spends at most twice the work
+/// of in-order lookups (ISO 32000-2:2020, 7.7.3.2).
+///
+/// # Errors
+///
+/// If the file cannot be made, a lookup fails otherwise, or the work or peak is over its bound.
+#[test]
+fn random_order_lookups_of_a_million_pages_keep_within_the_budget() -> Result<(), Box<dyn Error>> {
+    let file: Arc<dyn ReadAt> = Arc::new(million().ok_or("no file")?);
+    let in_order = lookups(
+        &file,
+        None,
+        None,
+        &(0..MILLION).collect::<Vec<_>>(),
+        u64::MAX,
+    )?;
+    let order = shuffled(MILLION)?;
+    let mut limits = ResourcePolicyOptions::default();
+    limits.memory_budget = Some(BUDGET);
+    let policy = ResourcePolicy::new(&limits)?;
+    let (found, top) = peak(|| {
+        lookups(
+            &file,
+            Some(&policy),
+            None,
+            &order,
+            in_order.saturating_mul(2),
+        )
+    });
+    let refused = found
+        .as_ref()
+        .err()
+        .and_then(|error| error.downcast_ref::<PdfError>())
+        .map(PdfError::code)
+        == Some(ErrorCode::BudgetExceeded);
+    if (found.is_ok() || refused) && top <= BUDGET_BOUND {
+        Ok(())
+    } else {
+        Err(format!("{found:?}, peak {top} bytes").into())
     }
 }
 
@@ -436,6 +670,26 @@ fn shared_negative_counts_cost_one_walk() -> Result<(), Box<dyn Error>> {
     }
 }
 
+/// `0..count` shuffled by Fisher-Yates, driven by xorshift (G. Marsaglia, 2003) from [`SEED`].
+///
+/// # Errors
+///
+/// Never in practice: on a number out of range.
+fn shuffled(count: u32) -> Result<Vec<u32>, Box<dyn Error>> {
+    let mut order: Vec<u32> = (0..count).collect();
+    let mut state = SEED;
+    for last in (1..order.len()).rev() {
+        state ^= state.wrapping_shl(13);
+        state ^= state.wrapping_shr(17);
+        state ^= state.wrapping_shl(5);
+        let pick = usize::try_from(state)?
+            .checked_rem(last.saturating_add(1))
+            .ok_or("no pick")?;
+        order.swap(last, pick);
+    }
+    Ok(order)
+}
+
 /// A balanced tree whose `Count`s are right split in halves and saved: at most [`SPLITS`] times what
 /// counting its pages reads, as splitting walks the tree once.
 ///
@@ -458,7 +712,7 @@ fn split_and_save_walk_once() -> Result<(), Box<dyn Error>> {
     options.starts = vec![0, u32::try_from(pages >> 1_u32)?];
     let begun = calls();
     let (code, read) = reads(&counting, |document| {
-        let save = || -> Result<(), starlightpdf::PdfError> {
+        let save = || -> Result<(), PdfError> {
             let parts = document.split(&options)?;
             while let Some(part) = parts.next()? {
                 let sink = Sink::in_memory(&MemorySinkOptions::default())?;
