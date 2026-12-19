@@ -1042,7 +1042,7 @@ if [ "${on}" -eq 1 ]; then
   sh "${hook}" check >/dev/null 2>&1 || good=0
   runs_are "${k}/g1" 2
   runs_are "${k}/g2" 2
-  # A failed result kept is still a failure.
+  # A failed check stays a failure.
   f="test -f nope.txt # inputs: in.txt"
   echo "check: ${f}" >>"${state}"
   sh "${hook}" check >/dev/null 2>&1 && good=0
@@ -1173,6 +1173,41 @@ if [ "${on}" -eq 1 ]; then
   (cd "${proj}/sub" && unset CLAUDE_PROJECT_DIR && sh "${hook}" check >"${tmp}/out" 2>"${tmp}/err") || code=$?
   expect test "${code}" -eq 0
   expect grep -qx 'pass test -f marker' "${tmp}/out"
+fi
+
+# A file created since the last check is in git ls-files for the checks of the next one.
+want "check: git ls-files lists a new file that git does not ignore"
+if [ "${on}" -eq 1 ]; then
+  reset "status: working\ncheck: git ls-files >${tmp}/listed\n"
+  echo n >"${proj}/new.txt"
+  good=1
+  sh "${hook}" check </dev/null >/dev/null 2>&1 || good=0
+  grep -qx new.txt "${tmp}/listed" || good=0
+  expect -n "check: git ls-files lists a new file that git does not ignore" test "${good}" -eq 1
+fi
+
+# An ignored file stays untracked, and what is staged stays as it was, beside a new file, an unstaged change and an unstaged deletion.
+want "check: leaves ignored files untracked and git diff --cached unchanged"
+if [ "${on}" -eq 1 ]; then
+  reset 'status: working\ncheck: true\n'
+  echo ignored.txt >>"${proj}/.gitignore"
+  echo a >"${proj}/t.txt"
+  echo g >"${proj}/gone.txt"
+  git -C "${proj}" add -A
+  git -C "${proj}" -c user.name=t -c user.email=t@t commit -qm base
+  echo i >"${proj}/ignored.txt"
+  echo n >"${proj}/new.txt"
+  echo b >"${proj}/t.txt"
+  git -C "${proj}" add t.txt
+  echo c >"${proj}/t.txt"
+  rm "${proj}/gone.txt"
+  git -C "${proj}" diff --cached >"${tmp}/before"
+  good=1
+  sh "${hook}" check </dev/null >/dev/null 2>&1 || good=0
+  git -C "${proj}" diff --cached >"${tmp}/after"
+  cmp -s "${tmp}/before" "${tmp}/after" || good=0
+  ! git -C "${proj}" ls-files --error-unmatch ignored.txt >/dev/null 2>&1 || good=0
+  expect -n "check: leaves ignored files untracked and git diff --cached unchanged" test "${good}" -eq 1
 fi
 
 # mods_base: commit a failing type-check stub and make it origin/main, on an origin of its own that check can fetch.
@@ -1485,7 +1520,7 @@ snapshot() {
   ls -A "${dir}"
   cat "${dir}"/* 2>/dev/null || true
 }
-# start_is NAME WANT N [TEST...]: start N exits WANT, changes no build file,
+# start_is NAME WANT N [TEST...]: start N exits WANT, changes no build file but, exiting 0, adds unchecked,
 # branch or HEAD, makes only gh reads, and each TEST (shell code) holds.
 start_is() {
   name=$1
@@ -1496,6 +1531,7 @@ start_is() {
   shift 3
   good=1
   [ "${code}" -eq "${want}" ] || good=0
+  if [ "${want}" -eq 0 ]; then rm "${dir}/unchecked" || good=0; fi
   snapshot >"${tmp}/after"
   cmp -s "${tmp}/before" "${tmp}/after" || good=0
   if grep -Eqv '^((api|issue view) |$)' "${tmp}/gh.log" 2>/dev/null ||
@@ -1543,7 +1579,7 @@ if [ "${on}" -eq 1 ]; then
   reset
   gh_says 'false\n' 0 ''
   blocked 40 '11 closed' '12 closed'
-  # The build files, once start has cleared these two, are as before them.
+  # The build files, once start has cleared these two and added unchecked, are as before them.
   {
     ls -A "${dir}"
     cat "${dir}"/* 2>/dev/null || true
@@ -1552,6 +1588,7 @@ if [ "${on}" -eq 1 ]; then
   echo a >"${dir}/reviewed"
   code=0
   sh "${hook}" start 40 </dev/null >/dev/null 2>&1 || code=$?
+  rm "${dir}/unchecked" || code=1
   {
     ls -A "${dir}"
     cat "${dir}"/* 2>/dev/null || true
@@ -1906,7 +1943,7 @@ fi
 
 # resumable STATE LABEL: proj on issue 7's branch 7-x, a commit past its main, with a tracked change and an untracked
 # file; origin's main moved on and holds another build skill; that state; the label query prints LABEL. Then start 7:
-# its exit code in code; good=0 unless look is the same after it.
+# its exit code in code; good=0 unless look, unchecked aside, is the same after it.
 resumable() {
   reset "$1"
   gh_says "$2" 0 ''
@@ -1924,6 +1961,7 @@ resumable() {
   look >"${tmp}/before"
   code=0
   sh "${hook}" start 7 </dev/null >"${tmp}/out" 2>"${tmp}/err" || code=$?
+  if [ "${code}" -eq 0 ]; then rm "${dir}/unchecked" || good=0; fi
   look >"${tmp}/after"
   cmp -s "${tmp}/before" "${tmp}/after" || good=0
 }
@@ -2393,6 +2431,7 @@ if [ "${on}" -eq 1 ]; then
   printf '%s\n' a b c >"${dir}/behind"
   echo 'issue: 81 t' >>"${state}"
   sh "${hook}" start 81 >/dev/null 2>&1 || good=0
+  sh "${hook}" check all </dev/null >/dev/null 2>&1 || good=0
   reviewed
   unset_verdict
   echo "verdict: unsafe ${head} doubt" >>"${state}"
@@ -2697,6 +2736,92 @@ if [ "${on}" -eq 1 ]; then
   expect -n "check: names ruff and the Python of a changed ci/licenses.sh" test "${good}" -eq 1
 fi
 
+# Rust lints, with a stub cargo first on PATH for these cases only: it logs its args to cargo.log, and where each line of
+# cargo.fail is a word of them, prints "finding of SUBCOMMAND" and exits 1.
+mkdir "${tmp}/cargo"
+cat >"${tmp}/cargo/cargo" <<'END'
+#!/bin/sh
+t=$(dirname "$0")/..
+echo "$*" >>"$t/cargo.log"
+[ -f "$t/cargo.fail" ] || exit 0
+while IFS= read -r w; do
+  case " $* " in
+    *" $w "*) ;;
+    *) exit 0 ;;
+  esac
+done <"$t/cargo.fail"
+echo "finding of $1"
+exit 1
+END
+chmod +x "${tmp}/cargo/cargo"
+# rust_base: lint_base, main also holding a workspace with crates core (starlightpdf) and bindings/javascript
+# (starlightpdf-javascript); no cargo.log or cargo.fail.
+rust_base() {
+  lint_base
+  mkdir -p "${proj}/core/src" "${proj}/bindings/javascript/src"
+  printf '[workspace]\nmembers = ["core", "bindings/javascript"]\n' >"${proj}/Cargo.toml"
+  printf '[package]\nname = "starlightpdf"\n' >"${proj}/core/Cargo.toml"
+  printf '[package]\nname = "starlightpdf-javascript"\n' >"${proj}/bindings/javascript/Cargo.toml"
+  commit crates
+  git -C "${proj}" push -q origin HEAD:main
+  git -C "${proj}" fetch -q origin main
+  rm -f "${tmp}/cargo.log" "${tmp}/cargo.fail"
+}
+# rust_check: plain check with the stub cargo; stdout in out, stderr in err; sets code.
+rust_check() {
+  code=0
+  PATH="${tmp}/cargo:${PATH}" sh "${hook}" check </dev/null >"${tmp}/out" 2>"${tmp}/err" || code=$?
+}
+
+# A changed .rs file's crate cargo fmt would reformat: the area's fmt command and cargo's output on stderr.
+want "check: a crate cargo fmt would reformat fails with the command and output on stderr"
+if [ "${on}" -eq 1 ]; then
+  rust_base
+  echo 'fn a() {}' >"${proj}/core/src/x.rs"
+  echo fmt >"${tmp}/cargo.fail"
+  rust_check
+  good=1
+  [ "${code}" -ne 0 ] || good=0
+  grep -Eq 'cargo fmt .*-p starlightpdf( |$)' "${tmp}/err" || good=0
+  grep -qF 'finding of fmt' "${tmp}/err" || good=0
+  expect -n "check: a crate cargo fmt would reformat fails with the command and output on stderr" test "${good}" -eq 1
+fi
+
+# clippy_finds FILE WORD CRATE: good=0 unless, with FILE changed again and clippy failing only with WORD, check fails
+# naming clippy and CRATE.
+clippy_finds() {
+  echo "// $2" >>"${proj}/$1"
+  printf 'clippy\n%s\n' "$2" >"${tmp}/cargo.fail"
+  rust_check
+  [ "${code}" -ne 0 ] || good=0
+  grep -Eq "clippy.*$3([^-]|\$)" "${tmp}/out" "${tmp}/err" || good=0
+}
+# Each of core's feature sets and the binding's wasm target is linted; with no finding, check passes.
+want "check: a clippy finding under any feature set or target of the area fails naming clippy and the crate"
+if [ "${on}" -eq 1 ]; then
+  rust_base
+  echo 'fn a() {}' >"${proj}/core/src/x.rs"
+  good=1
+  rust_check
+  [ "${code}" -eq 0 ] || good=0
+  clippy_finds core/src/x.rs --no-default-features starlightpdf
+  clippy_finds core/src/x.rs work-count starlightpdf
+  clippy_finds bindings/javascript/src/x.rs wasm32-unknown-unknown starlightpdf-javascript
+  expect -n "check: a clippy finding under any feature set or target of the area fails naming clippy and the crate" test "${good}" -eq 1
+fi
+
+# A branch changing no .rs file calls no cargo.
+want "check: no changed .rs file runs no Rust lint"
+if [ "${on}" -eq 1 ]; then
+  rust_base
+  echo more >>"${proj}/README.md"
+  rust_check
+  good=1
+  [ "${code}" -eq 0 ] || good=0
+  [ ! -e "${tmp}/cargo.log" ] || good=0
+  expect -n "check: no changed .rs file runs no Rust lint" test "${good}" -eq 1
+fi
+
 # Check: a command still running after CHECK_LIMIT seconds is ended with every process it started, fails and is named on stderr.
 lim=${tmp}/lim
 mkdir "${lim}"
@@ -2898,6 +3023,231 @@ if [ "${on}" -eq 1 ]; then
   stop_says 2 'review the current files'
   ! grep -q 'not passing' "${tmp}/out" || good=0
   expect -n "tool, stop: an area that also fails on main blocks neither a pull request nor a stop" test "${good}" -eq 1
+fi
+
+# script_base AREA...: pr_base, main also holding ci/check/AREA.sh copied from scripts/AREA.sh for each AREA, an areas.sh
+# selecting each for any change, a check.sh listing them and running the script, a passing setup.sh and side.txt; the
+# build changes side.txt.
+scripts=${tmp}/scripts
+mkdir "${scripts}"
+script_base() {
+  pr_base
+  mkdir -p "${proj}/ci/check"
+  for a in "$@"; do cp "${scripts}/${a}.sh" "${proj}/ci/check/${a}.sh"; done
+  printf '%s\n' "grep -q . && printf '%s\\n' $*" >"${proj}/ci/areas.sh"
+  echo : >"${proj}/ci/setup.sh"
+  printf '%s\n' "if [ \"\$1\" = --list ]; then printf '%s linux\\n' $*; exit 0; fi" \
+    "exec sh \"ci/check/\$1.sh\"" >"${proj}/ci/check.sh"
+  echo main >"${proj}/side.txt"
+  commit areas
+  git -C "${proj}" push -q origin HEAD:main
+  git -C "${proj}" fetch -q origin main
+  echo build >"${proj}/side.txt"
+}
+
+# The same failing tests, one in each output format (hook.test.sh's with another reason), or with none the same failing line
+# (continued, starting with a variable), also fail on main; another line (in a loop, under an EXIT trap, with the same text)
+# fails, as does the same line where only main fails a test.
+cat >"${scripts}/same-tests.sh" <<'END'
+#!/bin/sh
+# os: linux macos
+set -eu
+echo 'test core::same_case ... FAILED'
+echo '    not ok 3 - node same case'
+echo 'FAIL: test_same (tests.test_x.T.test_same)' >&2
+echo "FAIL hook same case: exit 1, stderr: $(cat side.txt)"
+exit 1
+END
+cat >"${scripts}/same-step.sh" <<'END'
+#!/bin/sh
+# os: linux macos
+set -eu
+g=grep
+grep -q . side.txt
+"${g}" -q never \
+  side.txt
+END
+cat >"${scripts}/other-step.sh" <<'END'
+#!/bin/sh
+# os: linux macos
+set -eu
+trap : EXIT
+for f in side.txt; do
+  grep -q main "${f}"
+  grep -q build "${f}"
+done
+END
+cat >"${scripts}/base-tests.sh" <<'END'
+#!/bin/sh
+# os: linux macos
+set -eu
+if grep -q main side.txt; then echo 'test base_only ... FAILED'; fi
+grep -q never side.txt
+END
+cat >"${scripts}/same-text.sh" <<'END'
+#!/bin/sh
+# os: linux macos
+set -eu
+if grep -q build side.txt; then
+  echo build
+  exit 1
+fi
+if grep -q main side.txt; then
+  echo main
+  exit 1
+fi
+END
+want "check all: also fails on main only for the same tests or step, and names them"
+if [ "${on}" -eq 1 ]; then
+  script_base same-tests same-step other-step base-tests same-text
+  good=1
+  code=0
+  sh "${hook}" check all </dev/null >"${tmp}/out" 2>"${tmp}/err" || code=$?
+  [ "${code}" -ne 0 ] || good=0
+  line=$(grep -E '^also fails on main: sh ci/check\.sh same-tests(: |$)' "${results}") || good=0
+  for t in core::same_case 'node same case' test_same 'hook same case'; do
+    case ${line} in *"${t}"*) ;; *) good=0 ;; esac
+  done
+  line=$(grep -E '^also fails on main: sh ci/check\.sh same-step(: |$)' "${results}") || good=0
+  case ${line} in *'-q never side.txt'*) ;; *) good=0 ;; esac
+  for a in other-step base-tests same-text; do
+    grep -Eq "^fail sh ci/check\\.sh ${a}(: |\$)" "${results}" || good=0
+    ! grep -q "also fails on main: sh ci/check.sh ${a}" "${tmp}/out" "${results}" || good=0
+  done
+  expect -n "check all: also fails on main only for the same tests or step, and names them" test "${good}" -eq 1
+fi
+
+# A test the branch fails and the merge base does not fails the area, named, though the base fails other tests.
+cat >"${scripts}/new-test.sh" <<'END'
+#!/bin/sh
+# os: linux macos
+set -eu
+echo 'test case_x ... FAILED'
+if grep -q build side.txt; then echo 'test case_y ... FAILED'; else echo 'test case_z ... FAILED'; fi
+exit 1
+END
+want "check all: a test failing only on the branch fails the area and is named"
+if [ "${on}" -eq 1 ]; then
+  script_base new-test
+  good=1
+  code=0
+  sh "${hook}" check all </dev/null >"${tmp}/out" 2>"${tmp}/err" || code=$?
+  [ "${code}" -ne 0 ] || good=0
+  line=$(grep -E '^fail sh ci/check\.sh new-test(: |$)' "${results}") || good=0
+  case ${line} in *case_y*) ;; *) good=0 ;; esac
+  ! grep -q 'also fails on main' "${tmp}/out" "${results}" || good=0
+  expect -n "check all: a test failing only on the branch fails the area and is named" test "${good}" -eq 1
+fi
+
+# A failed check, with and without declared inputs, and a failed area run again once something outside the tree fixes them.
+want "check: a check or area that did not pass runs again with no file changed"
+if [ "${on}" -eq 1 ]; then
+  area_base 'grep -q . && echo again' "if [ \"\$1\" = --list ]; then echo 'again linux'; exit 0; fi
+${logs}
+[ -f '${tmp}/again.ok' ]"
+  c="test -f ${tmp}/again.flag"
+  printf 'check: %s\ncheck: %s # inputs: in.txt\n' "${c}" "${c}" >>"${state}"
+  echo a >"${proj}/in.txt"
+  good=1
+  sh "${hook}" check </dev/null >/dev/null 2>&1 && good=0
+  : >"${tmp}/again.flag"
+  sh "${hook}" check </dev/null >/dev/null 2>&1 || good=0
+  grep -qxF "pass ${c}" "${results}" || good=0
+  grep -qxF "pass ${c} # inputs: in.txt" "${results}" || good=0
+  sh "${hook}" check all </dev/null >/dev/null 2>&1 || true
+  ! grep -qx 'pass sh ci/check.sh again' "${results}" || good=0
+  : >"${tmp}/again.ok"
+  sh "${hook}" check all </dev/null >/dev/null 2>&1 || good=0
+  grep -qx 'pass sh ci/check.sh again' "${results}" || good=0
+  expect -n "check: a check or area that did not pass runs again with no file changed" test "${good}" -eq 1
+fi
+
+# An area that passed in check all is not run or set up again, nor its script as a lint,
+# while no file changed since selects it; its pass counts.
+want "check all: keeps the pass of an area no changed file selects and allows the pull request"
+if [ "${on}" -eq 1 ]; then
+  pr_base
+  mkdir -p "${proj}/ci/check" "${proj}/a" "${proj}/b"
+  cat >"${proj}/ci/areas.sh" <<'END'
+while IFS= read -r p; do
+  case ${p} in
+    a/*) echo a ;;
+    b/*) echo b ;;
+    *.sh) echo shell ;;
+    *) printf 'a\nb\n' ;;
+  esac
+done | sort -u
+END
+  echo "echo \"setup \$*\" >>'${tmp}/area.log'" >"${proj}/ci/setup.sh"
+  printf '%s\n' "if [ \"\$1\" = --list ]; then printf '%s linux\\n' a b shell; exit 0; fi" \
+    "echo \"\$1\" >>'${tmp}/area.log'" >"${proj}/ci/check.sh"
+  echo "echo shell >>'${tmp}/area.log'" >"${proj}/ci/check/shell.sh"
+  commit areas
+  git -C "${proj}" push -q origin HEAD:main
+  git -C "${proj}" fetch -q origin main
+  echo 1 >"${proj}/a/f"
+  echo 1 >"${proj}/b/f"
+  mkdir "${proj}/s"
+  echo : >"${proj}/s/x.sh"
+  rm -f "${tmp}/area.log"
+  good=1
+  sh "${hook}" check all </dev/null >/dev/null 2>&1 || good=0
+  grep -qx a "${tmp}/area.log" || good=0
+  grep -qx shell "${tmp}/area.log" || good=0
+  echo 2 >>"${proj}/b/f"
+  rm -f "${tmp}/area.log"
+  sh "${hook}" check all </dev/null >/dev/null 2>&1 || good=0
+  ! grep -qw a "${tmp}/area.log" || good=0
+  grep -qx b "${tmp}/area.log" || good=0
+  ! grep -qx shell "${tmp}/area.log" || good=0
+  grep -qx 'pass sh ci/check.sh a' "${results}" || good=0
+  grep -qx 'pass sh ci/check.sh b' "${results}" || good=0
+  grep -qx 'pass sh ci/check/shell.sh' "${results}" || good=0
+  tool_says 0 '' Bash "${create}"
+  expect -n "check all: keeps the pass of an area no changed file selects and allows the pull request" test "${good}" -eq 1
+fi
+
+# reviewed after start or next: refused, naming check all, until a check all fails nothing but an area failing on main.
+# review_refused: good=0 unless reviewed exits non-zero naming check all and records no review.
+review_refused() {
+  code=0
+  sh "${hook}" reviewed </dev/null >"${tmp}/out" 2>&1 || code=$?
+  [ "${code}" -ne 0 ] || good=0
+  grep -q 'check all' "${tmp}/out" || good=0
+  [ ! -e "${dir}/reviewed" ] || good=0
+}
+# review_taken: good=0 unless reviewed, after a finished unneeded run, exits 0 and records the current files.
+review_taken() {
+  sh "${hook}" unneeded true </dev/null >/dev/null 2>&1 || true
+  code=0
+  sh "${hook}" reviewed </dev/null >/dev/null 2>&1 || code=$?
+  [ "${code}" -eq 0 ] || good=0
+  sh "${hook}" tree </dev/null | cmp -s - "${dir}/reviewed" || good=0
+}
+# Start and next need no tracked change and switch to main's commit; the build then changes side.txt.
+want "reviewed: refuses naming check all after start or next until a check all passes"
+if [ "${on}" -eq 1 ]; then
+  main_fails
+  pg commit -qam build
+  printf 'check: test -f %s\n' "${tmp}/review.ok" >>"${state}"
+  gh_says 'false\n' 0 ''
+  good=1
+  sh "${hook}" start 82 </dev/null >/dev/null 2>&1 || good=0
+  echo build >"${proj}/side.txt"
+  review_refused
+  sh "${hook}" check all </dev/null >/dev/null 2>&1 && good=0
+  review_refused
+  : >"${tmp}/review.ok"
+  sh "${hook}" check all </dev/null >/dev/null 2>&1 || good=0
+  review_taken
+  gh_says '5 false\n' 0 ''
+  pg commit -qam build
+  sh "${hook}" next </dev/null >/dev/null 2>&1 || good=0
+  echo build >"${proj}/side.txt"
+  review_refused
+  sh "${hook}" check all </dev/null >/dev/null 2>&1 || good=0
+  review_taken
+  expect -n "reviewed: refuses naming check all after start or next until a check all passes" test "${good}" -eq 1
 fi
 
 # Unneeded: lines the branch adds that the tests pass without.
