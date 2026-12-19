@@ -2325,9 +2325,10 @@ pr_asserts() {
   printf '%s\n' 'test("g", () => {' '  expect(g()).toBe(3);' '  assert.equal(h(), 4);' '  expect(v)' '    .toBe(5);' \
     '  run(() => expect(w).toBe(0));' '  assert.equal(' "    f(\")\", ')')," '    3,' '  );' \
     "  assert.deepEqual(f(x), // it's" "    g(y, // y's" '      z),' '    30);' "  assert.ok(a, // it's" "    b) // b's" \
-    '}); assert.equal(x,' '  3);' >"${proj}/src/a.test.js"
+    '}); assert.equal(x,' '  3);' '  expect(y)' "    .not // it's (" "    // y's" '    7);' >"${proj}/src/a.test.js"
   printf '%s\n' 'class T(unittest.TestCase):' '    def test_x(self):' '        assert x == 5' \
-    '        self.assertEqual(y, 6)' "        assert z == \\" '            7' >"${proj}/src/test_x.py"
+    '        self.assertEqual(y, 6)' "        assert z == \\" '            7' \
+    "        assert y \\" "            or z  # it's (" "            # w's" '            9)' >"${proj}/src/test_x.py"
   printf '%s\n' 'good=1' 'grep -q seven out || good=0' '[ -s out ] || failed=1' \
     'expect -n "has out" test -s out' "expect -n \"runs\" sh -c '[ -s out ] &&" '  grep -q a out &&' \
     "  grep -q b out'" "sed 's/assert(x)/y/' in >out" 'wc -l out' 'rm out' >"${proj}/tests/run.sh"
@@ -2387,8 +2388,8 @@ if [ "${on}" -eq 1 ]; then
   good=1
   pr_asserts
   edit core/tests/a.rs 's/"old"/"new"/'
-  edit src/a.test.js 's/toBe(5)/toBe(6)/; s/^    3,/    4,/; s/30);/31);/; s/^  3);/  4);/'
-  edit src/test_x.py 's/^            7/            8/'
+  edit src/a.test.js 's/toBe(5)/toBe(6)/; s/^    3,/    4,/; s/30);/31);/; s/^  3);/  4);/; s/^    7);/    8);/'
+  edit src/test_x.py 's/^            7/            8/; s/^            9)/            0)/'
   edit core/tests/a.rs 's/^        3);/        4);/'
   edit tests/run.sh 's/q b out/q c out/'
   pr_ready
@@ -2396,8 +2397,8 @@ if [ "${on}" -eq 1 ]; then
   quotes 'Fixes #263, more'
   stops tests
   holds tests core/tests/a.rs src/a.test.js src/test_x.py tests/run.sh 'Some(Name("old")),' '.toBe(5);' '3,' '7' '3);' \
-    "grep -q b out'" '30);' 'src/a.test.js: 3);'
-  quotes 'Some(Name("old")),' '.toBe(5);' '3,' '7' '3);' "grep -q b out'" '30);'
+    "grep -q b out'" '30);' 'src/a.test.js: 3);' 'src/a.test.js: 7);' 'src/test_x.py: 9)'
+  quotes 'Some(Name("old")),' '.toBe(5);' '3,' '7' '3);' "grep -q b out'" '30);' '7);' '9)'
   merges
   expect -n "merge tests counts every line of an assertion spanning several lines" test "${good}" -eq 1
 fi
