@@ -659,7 +659,7 @@ fn range(
         .saturating_add(bytes.unwrap_or(0))
         .saturating_add(PAST);
     let data_end = match objects.length_end(Upto { end, reads }, start, bytes, size)? {
-        Some(found) => found,
+        Some((found, _)) => found,
         None => objects.find_endstream(start, size)?,
     };
     Ok(Some((start, data_end)))

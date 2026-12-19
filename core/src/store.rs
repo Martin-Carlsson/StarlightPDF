@@ -1248,7 +1248,7 @@ impl<'store> Objects<'store> {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::Malformed`] for damaged syntax, no `stream`, no end of line after it or no `endstream`, or when strict for a `Length` wrong or missing or `stream` ended by CR alone, [`ErrorCode::Unsupported`] for an object or cross-reference stream in a filter it cannot decode, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
+    /// [`ErrorCode::Malformed`] for damaged syntax, no `stream`, no end of line after it or no `endstream`, or when strict for a `Length` wrong or missing, `endstream` missing or `stream` ended by CR alone, [`ErrorCode::Unsupported`] for an object or cross-reference stream in a filter it cannot decode, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn extent<I>(
         self,
         reader: &mut Reader<I>,
@@ -1276,7 +1276,10 @@ impl<'store> Objects<'store> {
             Some(_) | None => None,
         };
         let size = self.source().size(self.operation)?;
-        if let Some(end) = self.length_end(self.source(), start, length, size)? {
+        if let Some((end, endstream)) = self.length_end(self.source(), start, length, size)? {
+            if !endstream {
+                self.deviation("7.3.8.1", "stream endstream missing", number, Some(start))?;
+            }
             return Ok((start, end.saturating_sub(start)));
         }
         self.deviation(
@@ -1924,8 +1927,9 @@ impl<'store> Objects<'store> {
         }
     }
 
-    /// The end of `length` bytes of stream data from `start` when within `size` and `endstream`
-    /// follows in `input`, after white-space (ISO 32000-2:2020, 7.3.8.2).
+    /// The end of `length` bytes of stream data from `start` when within `size` and `endstream`,
+    /// or with it missing `endobj` or `number generation obj`, follows in `input`, after
+    /// white-space, and whether `endstream` does (ISO 32000-2:2020, 7.3.8.2).
     ///
     /// # Errors
     ///
@@ -1936,7 +1940,7 @@ impl<'store> Objects<'store> {
         start: u64,
         length: Option<u64>,
         size: u64,
-    ) -> Result<Option<u64>, PdfError>
+    ) -> Result<Option<(u64, bool)>, PdfError>
     where
         I: Input,
     {
@@ -1947,8 +1951,20 @@ impl<'store> Objects<'store> {
             return Ok(None);
         };
         let mut reader = Reader::new(input, end, self.operation);
-        match reader.next_token() {
-            Ok(found) => Ok((found == Some(Token::Keyword(Keyword::EndStream))).then_some(end)),
+        let mut ended = || -> Result<Option<bool>, PdfError> {
+            Ok(match reader.next_token()? {
+                Some(Token::Keyword(Keyword::EndStream)) => Some(true),
+                Some(Token::Keyword(Keyword::EndObj)) => Some(false),
+                Some(Token::Integer(_)) => {
+                    (matches!(reader.next_token()?, Some(Token::Integer(_)))
+                        && reader.next_token()? == Some(Token::Keyword(Keyword::Obj)))
+                    .then_some(false)
+                }
+                Some(_) | None => None,
+            })
+        };
+        match ended() {
+            Ok(found) => Ok(found.map(|endstream| (end, endstream))),
             // Only damage means no `endstream`; the operation's end is not damage.
             Err(error) if error.code() == ErrorCode::Malformed => Ok(None),
             Err(error) => Err(error),
