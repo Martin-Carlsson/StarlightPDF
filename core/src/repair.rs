@@ -243,6 +243,18 @@ impl<'policy> Found<'policy> {
     }
 }
 
+/// What a dictionary found by scanning is taken as.
+#[derive(Clone, Copy)]
+enum Kind {
+    /// `Type` `Catalog`.
+    Catalog,
+    /// No `Type`, and `Producer` or `Creator`: the document information dictionary of a file
+    /// without a trailer (ISO 32000-2:2020, 14.3.3).
+    Info,
+    /// Neither.
+    Other,
+}
+
 /// Where a trailer dictionary may be.
 #[derive(Clone, Copy)]
 pub(crate) enum Trailer {
@@ -278,8 +290,8 @@ impl Input for Upto<'_> {
     }
 }
 
-/// Of `entries`, the catalog last in the file, none if an object is an encryption dictionary
-/// (ISO 32000-2:2020, 7.5.7, 7.6.1 and 7.7.2).
+/// Of `entries`, the catalog and the [`Kind::Info`] dictionary last in the file, none if an object
+/// is an encryption dictionary (ISO 32000-2:2020, 7.5.6, 7.5.7, 7.6.1 and 7.7.2).
 ///
 /// A member counts at its stream's offset, then its index; an object is read up to where the next
 /// starts; object streams decode at most `left` in all, each from where `marks`, by offset, has
@@ -292,7 +304,7 @@ pub(crate) fn catalog(
     objects: Objects<'_>,
     entries: &[XrefEntry],
     (left, marks): (&Cell<u64>, &BTreeMap<u64, u64>),
-) -> Result<Option<ObjectId>, PdfError> {
+) -> Result<(Option<ObjectId>, Option<ObjectId>), PdfError> {
     let (mut placed, mut members, mut charge) = (Vec::new(), Vec::new(), objects.memory());
     for entry in entries {
         match entry.kind {
@@ -308,7 +320,7 @@ pub(crate) fn catalog(
         }
     }
     placed.sort_unstable_by_key(|&(offset, _)| offset);
-    let mut last: Option<((u64, u32), ObjectId)> = None;
+    let (mut last, mut info): (Option<((u64, u32), ObjectId)>, _) = (None, None);
     let mut encrypted = false;
     let ends = placed
         .iter()
@@ -322,13 +334,15 @@ pub(crate) fn catalog(
             if header == Some((i64::from(id.number), i64::from(id.generation))) {
                 kinds(objects, &mut reader)
             } else {
-                Ok((false, false))
+                Ok((Kind::Other, false))
             }
         });
         match read {
-            Ok((catalog, encryption)) => {
-                if catalog {
-                    last = Some(((offset, 0), id));
+            Ok((kind, encryption)) => {
+                match kind {
+                    Kind::Catalog => last = Some(((offset, 0), id)),
+                    Kind::Info => info = Some(((offset, 0), id)),
+                    Kind::Other => {}
                 }
                 encrypted |= encryption;
             }
@@ -337,7 +351,7 @@ pub(crate) fn catalog(
         }
     }
     if encrypted {
-        return Ok(None);
+        return Ok((None, None));
     }
     members.sort_unstable();
     for group in members.chunk_by(|one, two| one.0 == two.0) {
@@ -354,15 +368,20 @@ pub(crate) fn catalog(
         };
         let furthest = Cell::new(marks.get(&stream.offset).copied().unwrap_or(0));
         match stream_catalog(objects, stream, group, (left, &furthest)) {
-            Ok(Some((index, id))) if last.is_none_or(|(at, _)| at < (stream.offset, index)) => {
-                last = Some(((stream.offset, index), id));
+            Ok(both) => {
+                for (found, kept) in both.into_iter().zip([&mut last, &mut info]) {
+                    if let Some((index, id)) = found
+                        && kept.is_none_or(|(at, _)| at < (stream.offset, index))
+                    {
+                        *kept = Some(((stream.offset, index), id));
+                    }
+                }
             }
-            Ok(_) => {}
             Err(error) if skipped(&error) => {}
             Err(error) => return Err(error),
         }
     }
-    Ok(last.map(|(_, id)| id))
+    Ok((last.map(|(_, id)| id), info.map(|(_, id)| id)))
 }
 
 /// The id of `entry`.
@@ -373,8 +392,8 @@ const fn id_of(entry: XrefEntry) -> ObjectId {
     }
 }
 
-/// Of the dictionary `reader` reads next, if one: whether `Type` is `Catalog`, whether it has a
-/// name `Filter`, and `U`, `Recipients` or `CF`, and its `Length`.
+/// Of the dictionary `reader` reads next, if one: its [`Kind`], whether it has a name `Filter`,
+/// and `U`, `Recipients` or `CF`, and its `Length`.
 ///
 /// # Errors
 ///
@@ -382,14 +401,15 @@ const fn id_of(entry: XrefEntry) -> ObjectId {
 fn keys<I>(
     objects: Objects<'_>,
     reader: &mut Reader<I>,
-) -> Result<Option<(bool, bool, Option<Value>)>, PdfError>
+) -> Result<Option<(Kind, bool, Option<Value>)>, PdfError>
 where
     I: Input,
 {
     if reader.token()? != Token::DictionaryStart {
         return Ok(None);
     }
-    let (mut catalog, mut filter, mut keys, mut length) = (false, false, false, None);
+    let (mut catalog, mut filter, mut keys, mut length) = (None, false, false, None);
+    let mut made = false;
     loop {
         let token = reader.token()?;
         if token == Token::DictionaryEnd {
@@ -400,32 +420,41 @@ where
         };
         let value = reader.value(objects.depth_limit())?;
         match key.as_slice() {
-            b"Type" => catalog = value.is_name(b"Catalog"),
+            b"Type" => catalog = Some(value.is_name(b"Catalog")),
             b"Filter" => filter = matches!(value, Value::Name(_)),
             b"U" | b"Recipients" | b"CF" => keys = true,
             b"Length" => length = Some(value),
+            b"Producer" | b"Creator" => made = true,
             _ => {}
         }
     }
-    Ok(Some((catalog, filter && keys, length)))
+    let kind = match catalog {
+        Some(true) => Kind::Catalog,
+        None if made => Kind::Info,
+        Some(false) | None => Kind::Other,
+    };
+    Ok(Some((kind, filter && keys, length)))
 }
 
-/// Whether the dictionary `reader` reads next, no stream, has `Type` `Catalog`, and whether it is
-/// an encryption dictionary: a name `Filter`, and `U`, `Recipients` or `CF`
+/// The [`Kind`] of the dictionary `reader` reads next, [`Kind::Other`] for a stream or none, and
+/// whether it is an encryption dictionary: a name `Filter`, and `U`, `Recipients` or `CF`
 /// (ISO 32000-2:2020, 7.6.1 and 7.7.2).
 ///
 /// # Errors
 ///
 /// [`ErrorCode::Malformed`] for damaged syntax; reading, as [`Reader::value`].
-fn kinds<I>(objects: Objects<'_>, reader: &mut Reader<I>) -> Result<(bool, bool), PdfError>
+fn kinds<I>(objects: Objects<'_>, reader: &mut Reader<I>) -> Result<(Kind, bool), PdfError>
 where
     I: Input,
 {
-    let Some((catalog, encryption, _)) = keys(objects, reader)? else {
-        return Ok((false, false));
+    let Some((kind, encryption, _)) = keys(objects, reader)? else {
+        return Ok((Kind::Other, false));
     };
     let stream = reader.next_token()? == Some(Token::Keyword(Keyword::Stream));
-    Ok((catalog && !stream, encryption && !stream))
+    Ok((
+        if stream { Kind::Other } else { kind },
+        encryption && !stream,
+    ))
 }
 
 /// The integer a stream's `Length` `value` is or refers to (ISO 32000-2:2020, 7.3.8.2).
@@ -843,8 +872,8 @@ const fn skipped(error: &PdfError) -> bool {
     matches!(error.code(), ErrorCode::Malformed | ErrorCode::Unsupported)
 }
 
-/// The last of `members` of object stream `stream` whose dictionary has `Type` `Catalog`: its
-/// index and id (ISO 32000-2:2020, 7.5.7).
+/// The last of `members` of object stream `stream` of [`Kind::Catalog`], and of [`Kind::Info`]:
+/// its index and id (ISO 32000-2:2020, 7.5.7).
 ///
 /// Each member is a stream number, index and object number, in index order; the bytes decoded past
 /// `furthest` are taken from `left`.
@@ -858,7 +887,7 @@ fn stream_catalog(
     stream: XrefEntry,
     members: &[(u32, u32, u32)],
     (left, furthest): (&Cell<u64>, &Cell<u64>),
-) -> Result<Option<(u32, ObjectId)>, PdfError> {
+) -> Result<[Option<(u32, ObjectId)>; 2], PdfError> {
     let id = id_of(stream);
     let mut reader = objects.direct(stream.offset, id)?;
     let dictionary = reader
@@ -877,27 +906,24 @@ fn stream_catalog(
         }))
     };
     let mut sequence = object_stream::sequence(objects, (data()?, data()?), dictionary, id.number)?;
-    let mut last = None;
+    let (mut last, mut info) = (None, None);
     for &(_, index, number) in members {
-        let read = sequence
-            .member(objects, number, index)
-            .and_then(|member| member.map_or(Ok((false, false)), |mut at| kinds(objects, &mut at)));
+        let read = sequence.member(objects, number, index).and_then(|member| {
+            member.map_or(Ok((Kind::Other, false)), |mut at| kinds(objects, &mut at))
+        });
+        let member = ObjectId {
+            generation: 0,
+            number,
+        };
         match read {
-            Ok((true, _)) => {
-                last = Some((
-                    index,
-                    ObjectId {
-                        generation: 0,
-                        number,
-                    },
-                ));
-            }
-            Ok(_) => {}
+            Ok((Kind::Catalog, _)) => last = Some((index, member)),
+            Ok((Kind::Info, _)) => info = Some((index, member)),
+            Ok((Kind::Other, _)) => {}
             Err(error) if skipped(&error) => {}
             Err(error) => return Err(error),
         }
     }
-    Ok(last)
+    Ok([last, info])
 }
 
 /// Whether `bytes` holds `word` at `at` as a whole token: delimited before (unless `word` starts

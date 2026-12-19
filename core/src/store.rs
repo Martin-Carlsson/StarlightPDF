@@ -2643,17 +2643,20 @@ impl<'store> Objects<'store> {
         self.owned(id)
     }
 
-    /// The trailer dictionary read into memory; an empty one without a source (ISO 32000-2:2020,
-    /// 7.5.5).
+    /// The trailer dictionary read into memory; without one, `Root` and `Info` found by scanning
+    /// (ISO 32000-2:2020, 7.5.5).
     ///
     /// # Errors
     ///
     /// [`ErrorCode::Malformed`] for a damaged trailer, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
     pub(crate) fn owned_trailer(self) -> Result<Object, PdfError> {
         let Some(at) = self.store.trailer else {
-            let root = self.store.catalog.map(Object::Reference);
+            let found = [(b"Root", self.store.catalog), (b"Info", self.store.info)];
             return Ok(Object::Dictionary(
-                root.map(|id| (b"Root".to_vec(), id)).into_iter().collect(),
+                found
+                    .into_iter()
+                    .filter_map(|(key, id)| Some((key.to_vec(), Object::Reference(id?))))
+                    .collect(),
             ));
         };
         let mut reader = self.reader(at)?;
@@ -3907,6 +3910,8 @@ pub(crate) struct Store {
     dictionary: Mutex<Option<Indexed>>,
     /// The last search for `endstream`: where it started and where it found the keyword.
     endstream: Mutex<Option<(u64, Option<u64>)>>,
+    /// The document information dictionary found by scanning a file with no trailer.
+    info: Option<ObjectId>,
     /// The offset of the newest cross-reference section, read on demand unless `rebuilt`.
     newest: u64,
     /// Its limits, and the memory budget reads outside bounds are charged to.
@@ -3980,6 +3985,7 @@ impl Store {
             descent: Mutex::default(),
             dictionary: Mutex::default(),
             endstream: Mutex::default(),
+            info: None,
             newest: 0,
             policy: limits,
             rebuilt: RwLock::new(Some(Vec::new())),
@@ -4142,6 +4148,7 @@ impl Store {
             descent: Mutex::default(),
             dictionary: Mutex::default(),
             endstream: Mutex::default(),
+            info: None,
             newest: 0,
             policy: limits,
             rebuilt: RwLock::default(),
@@ -4171,7 +4178,7 @@ impl Store {
     }
 
     /// Indexes the objects found by scanning the file, the newest of each number, and the last
-    /// trailer, else the last catalog unless encrypted, authenticating `password` when encrypted; records the
+    /// trailer, else the last catalog and information dictionary unless encrypted, authenticating `password` when encrypted; records the
     /// deviation, of `startxref` when `at_startxref` and the file has cross-reference data, else of
     /// the table, and the catalog taken (ISO 32000-2:2020, 7.5.4 and 7.5.5).
     ///
@@ -4204,7 +4211,7 @@ impl Store {
         self.objects(OPEN)
             .with_members(&mut found, (&left, &mut marks))?;
         if self.trailer.is_none() {
-            self.catalog = repair::catalog(
+            (self.catalog, self.info) = repair::catalog(
                 self.objects(OPEN).through(found.entries()),
                 found.entries(),
                 (&left, &marks),
