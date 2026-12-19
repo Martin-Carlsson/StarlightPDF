@@ -554,19 +554,23 @@ fn call(operation: &str, args: &[&str], expected: &str) -> Result<String, String
     }
 }
 
-/// The filter `STARLIGHTPDF_CASE` gives, `file:line`, if any.
+/// The filter `STARLIGHTPDF_CASE` gives, `file:line` or a case's path, if any.
 fn case_filter() -> Option<String> {
     env::var("STARLIGHTPDF_CASE").ok()
 }
 
-/// Each case line of `suites` without its CR, with its `file:line`, comments counted but skipped.
-fn cases<'text>(suites: &[(&str, &'text str)]) -> Vec<(String, &'text str)> {
+/// Each case line of `suites`, or only those `only` names by `file:line` or path, without its CR, with its
+/// `file:line`, comments counted but skipped.
+fn cases<'text>(suites: &[(&str, &'text str)], only: Option<&str>) -> Vec<(String, &'text str)> {
     let mut found = Vec::new();
     for &(name, text) in suites {
         for (raw, number) in text.split_terminator('\n').zip(1_u32..) {
             let line = raw.strip_suffix('\r').unwrap_or(raw);
-            if !line.starts_with('#') {
-                found.push((format!("{name}:{number}"), line));
+            let position = format!("{name}:{number}");
+            if !line.starts_with('#')
+                && only.is_none_or(|case| case == position || line.split('\t').nth(1) == Some(case))
+            {
+                found.push((position, line));
             }
         }
     }
@@ -856,7 +860,7 @@ fn expectations_agree_across_files() -> Result<(), String> {
         .iter()
         .map(|pair| (pair.0.as_str(), pair.1.as_str()))
         .collect();
-    let failures = disagreements(&cases(&pairs));
+    let failures = disagreements(&cases(&pairs, None));
     if failures.is_empty() {
         Ok(())
     } else {
@@ -903,30 +907,33 @@ fn filter(value: Option<Object>) -> Result<String, Failure> {
     }
 }
 
-/// A filter names a case of a suite file; one naming no file fails here, one naming no line of it in its file's test.
+/// A filter names a case; one naming none fails here, as each file's test passes a filter naming none of its cases.
 ///
 /// # Errors
 ///
-/// If the filter names no suite file.
+/// If a suite file cannot be read or the filter names no case.
 #[test]
-fn filter_names_a_suite_file() -> Result<(), String> {
-    match case_filter() {
-        Some(case)
-            if !case
-                .rsplit_once(':')
-                .is_some_and(|pair| suite::TESTS.iter().any(|test| suite_name(test) == pair.0)) =>
-        {
-            Err(format!("no case matches {case}"))
-        }
-        Some(_) | None => Ok(()),
+fn filter_names_a_case() -> Result<(), String> {
+    let Some(case) = case_filter() else {
+        return Ok(());
+    };
+    let suites = suites()?;
+    let pairs: Vec<(&str, &str)> = suites
+        .iter()
+        .map(|pair| (pair.0.as_str(), pair.1.as_str()))
+        .collect();
+    if cases(&pairs, Some(&case)).is_empty() {
+        Err(format!("no case matches {case}"))
+    } else {
+        Ok(())
     }
 }
 
-/// A filter runs only its case; one matching no case fails.
+/// A filter runs only its case, or every case of its path; one matching no case fails.
 ///
 /// # Errors
 ///
-/// If the filtered run fails, or one matching no case does not fail so.
+/// If the filtered run fails, a path runs other cases, or one matching no case does not fail so.
 #[test]
 fn filter_runs_only_its_case() -> Result<(), String> {
     let suite = [(
@@ -935,7 +942,28 @@ fn filter_runs_only_its_case() -> Result<(), String> {
     )];
     run(&suite, Some("s.tsv:3"))?;
     match run(&suite, Some("s.tsv:1")) {
-        Err(error) if error == "no case matches s.tsv:1" => Ok(()),
+        Err(error) if error == "no case matches s.tsv:1" => {}
+        other => return Err(format!("{other:?}")),
+    }
+    // Every case fails, so the failures name exactly the cases run.
+    let paths = [(
+        "p.tsv",
+        "header_version\ttests/corpus/header/version-2.9.pdf\t1.7\nopen_bytes\ttests/corpus/header/version-1.7.pdf\tInvalidHeader\nheader_version\ttests/corpus/header/version-1.7.pdf\t2.0\ndraw_image\ttests/corpus/images/baseline-rgb.jpg\ton=tests/corpus/header/version-1.7.pdf\tread=size\tNope\n",
+    )];
+    let ran: Vec<String> = run(&paths, Some("tests/corpus/header/version-1.7.pdf")).map_or_else(
+        |error| {
+            error
+                .lines()
+                .map(|line| String::from(line.split_once(": ").map_or(line, |pair| pair.0)))
+                .collect()
+        },
+        |()| Vec::new(),
+    );
+    if ran != ["p.tsv:2", "p.tsv:3"] {
+        return Err(format!("{ran:?}"));
+    }
+    match run(&paths, Some("tests/corpus/header/empty.pdf")) {
+        Err(error) if error == "no case matches tests/corpus/header/empty.pdf" => Ok(()),
         other => Err(format!("{other:?}")),
     }
 }
@@ -1956,17 +1984,14 @@ fn round(value: f64) -> String {
     }
 }
 
-/// Runs every case, or only the one at `only` (`file:line`), printing each position first;
+/// Runs every case, or only those `only` names by `file:line` or path, printing each position first;
 /// fails naming each bad case and each disagreeing pair by `file:line`.
 ///
 /// # Errors
 ///
 /// When no case is chosen, a case fails or panics, or two cases disagree.
 fn run(suites: &[(&str, &str)], only: Option<&str>) -> Result<(), String> {
-    let chosen: Vec<(String, &str)> = cases(suites)
-        .into_iter()
-        .filter(|pair| only.is_none_or(|case| case == pair.0))
-        .collect();
+    let chosen = cases(suites, only);
     if chosen.is_empty() {
         return Err(only.map_or_else(
             || String::from("no cases"),
@@ -2010,23 +2035,21 @@ fn run(suites: &[(&str, &str)], only: Option<&str>) -> Result<(), String> {
     }
 }
 
-/// Runs the suite file of the test `own`: every case, or the one the filter names; nothing when it names another file.
+/// Runs the suite file of the test `own`: every case, or those the filter names; nothing when it names none of them.
 ///
 /// # Errors
 ///
 /// If the suite file cannot be read, has no case to run, or a case fails or disagrees with another.
 fn run_file(own: &str) -> Result<(), String> {
     let name = suite_name(own);
-    let only = case_filter();
-    if only
-        .as_deref()
-        .is_some_and(|case| case.rsplit_once(':').is_none_or(|pair| pair.0 != name))
-    {
-        return Ok(());
-    }
     let file = format!("{ROOT}/tests/conformance/{name}");
     let text = fs::read_to_string(&file).map_err(|err| format!("{file}: {err}"))?;
-    run(&[(name.as_str(), &text)], only.as_deref())
+    let suite = [(name.as_str(), text.as_str())];
+    let only = case_filter();
+    if only.is_some() && cases(&suite, only.as_deref()).is_empty() {
+        return Ok(());
+    }
+    run(&suite, only.as_deref())
 }
 
 /// Saves `document` to memory with `options`, letting `cancel` progress calls through when given.

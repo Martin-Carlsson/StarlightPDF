@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import functools
+import io
 import os
 import re
 import sys
@@ -184,7 +186,9 @@ def check(operation: str, args: list[str], expected: str) -> str | None:
 
 
 def run(suites: list[tuple[str, str]], only: str | None = None) -> None:
-    """Run every case, or only the one at `only`, writing each position first.
+    """Run every case, or only those `only` names by `file:line` or path.
+
+    Write each position first.
 
     Fail naming each bad case and disagreeing pair by `file:line`.
     """
@@ -198,7 +202,9 @@ def run(suites: list[tuple[str, str]], only: str | None = None) -> None:
         for line_number, raw in enumerate(lines, 1):
             line = raw.removesuffix("\r")
             position = f"{name}:{line_number}"
-            if line.startswith("#") or (only is not None and only != position):
+            if line.startswith("#") or (
+                only is not None and only not in (position, *line.split("\t")[1:2])
+            ):
                 continue
             found = True
             sys.stderr.write(f"{position}\n")
@@ -277,7 +283,7 @@ class Conformance(unittest.TestCase):
             run([("s.tsv", "# operation\targuments\texpected\n")])
 
     def test_filter_runs_only_its_case(self) -> None:
-        """A filter runs only its case; one matching no case fails."""
+        """A filter runs only its case or its path's; one matching none fails."""
         text = (
             "# c\n"
             "header_version\ttests/corpus/header/version-2.9.pdf\t1.7\n"
@@ -287,6 +293,22 @@ class Conformance(unittest.TestCase):
         run(suite, "s.tsv:3")
         with self.assertRaisesRegex(SuiteError, r"\Ano case matches s\.tsv:1\Z"):
             run(suite, "s.tsv:1")
+        path = "tests/corpus/header/version-1.7.pdf"
+        text = (
+            "header_version\ttests/corpus/header/version-2.9.pdf\t1.7\n"
+            f"open_bytes\t{path}\tok\n"
+            f"header_version\t{path}\t1.7\n"
+            "draw_image\ttests/corpus/images/baseline-rgb.jpg\t"
+            f"on={path}\tread=size\tNope\n"
+        )
+        paths = [("p.tsv", text)]
+        with contextlib.redirect_stderr(io.StringIO()) as announced:
+            run(paths, path)
+        self.assertEqual(announced.getvalue(), "p.tsv:2\np.tsv:3\n")
+        with self.assertRaisesRegex(
+            SuiteError, r"\Ano case matches tests/corpus/header/empty\.pdf\Z"
+        ):
+            run(paths, "tests/corpus/header/empty.pdf")
 
     def test_names_every_failing_case(self) -> None:
         """A run names each failing case by file and line."""
