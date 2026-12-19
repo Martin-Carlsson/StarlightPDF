@@ -2840,6 +2840,30 @@ bash_says() {
   j=$(json "$3")
   tool_says "$1" "$2" Bash "\"command\":${j}"
 }
+# reap PID: PID and every process under it, killed.
+reap() {
+  for k in $(pgrep -P "$1"); do reap "${k}"; done
+  kill -9 "$1" 2>/dev/null || true
+}
+# bash_soon WANT PATTERN COMMAND: bash_says within 10 seconds; past them, good=0 and the hook is killed.
+bash_soon() {
+  rm -f "${tmp}/soon"
+  (
+    good=1
+    bash_says "$@"
+    echo "${good}" >"${tmp}/soon"
+  ) &
+  s=$!
+  await test -e "${tmp}/soon"
+  if [ ! -e "${tmp}/soon" ]; then
+    echo "over 10 s: $3"
+    reap "${s}"
+  fi
+  wait "${s}" 2>/dev/null || true
+  g=0
+  [ ! -e "${tmp}/soon" ] || read -r g <"${tmp}/soon"
+  [ "${g}" = 1 ] || good=0
+}
 
 # Tool: rm on a path a shell would expand or resolve elsewhere would prompt, so it is refused.
 want "tool refuses rm on a path that is not literal"
@@ -2914,7 +2938,7 @@ if [ "${on}" -eq 1 ]; then
     "git submodule foreach '${m}'" "git -c alias.x='!${m}' x" \
     "gh alias set --shell m '${m}'" "echo \${x:-'}'}; ${m}; echo ' #'" \
     "cat <<\$x${nl}\$x${nl}${m}${nl}\$" "cat <<A${nl}A\\${nl}${nl}${m}${nl}A" "echo '${m}'; sh -c \"\$_\"" \
-    "printf '${m}' | env \"\$SHELL\"" "echo '${m}' |& sh" \
+    "printf '${m}' | env \"\$SHELL\"" \
     "echo &>/dev/null sh -c '${m}'" "echo '${m}' &| sh"; do
     bash_says 2 'hook.sh merge' "${c}"
   done
@@ -2938,11 +2962,28 @@ if [ "${on}" -eq 1 ]; then
     "echo a # '${nl}${m} # '" "echo '${m}" "echo \"${m}" "cat <<'EOF'${nl}${m}"; do
     bash_says 2 'hook.sh merge' "${c}"
   done
+  # printf -v given by a brace or glob; text a ksh coprocess reads.
+  for c in "printf {-v,y} '${m}'; sh -c \"\$y\"" "touch ./-v; printf -? y '${m}'; sh -c \"\$y\"" \
+    "sh |&${nl}echo '${m}' >&p"; do
+    bash_says 2 'hook.sh merge' "${c}"
+  done
+  # bash 3.2 ends an unclosed "$(" at a ")" line in a heredoc body; the hook answers in time.
+  bash_soon 2 'hook.sh merge' "x=\$(cat <<'E'${nl})${nl}E${nl}${m}"
   # Input that is no JSON: the plain match over all of it.
   tool_says 2 'hook.sh merge' Bash "\"command\":\"${m}\"}"
   # A command that is no JSON string.
   tool_says 2 'hook.sh merge' Bash "\"command\":{\"a\":\"${m}\"}"
   expect -n "tool refuses a refused command however it is run" test "${good}" -eq 1
+fi
+
+want "tool passes an unclosed substitution at once"
+if [ "${on}" -eq 1 ]; then
+  good=1
+  reset 'status: working\ncheck: true\n'
+  for c in "echo \$(ls" "\$(ls" "x \$((1"; do
+    bash_soon 0 '' "${c}"
+  done
+  expect -n "tool passes an unclosed substitution at once" test "${good}" -eq 1
 fi
 
 # Tool: a call over 64 KB or nested too deep is judged by the plain match: text there is refused, rm not judged.
