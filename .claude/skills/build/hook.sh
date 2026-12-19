@@ -910,7 +910,8 @@ if [ "$1" = unneeded ]; then
     trap '[ -n "${ending}" ] || caught 1' HUP TERM
     export CARGO_TARGET_DIR="${c}/target"
     while IFS= read -r i; do
-      if mkdir "${tmp}/claim.${i}" 2>/dev/null; then
+      # Claimed by an exclusive create: uutils mkdir (Ubuntu) lets two racing callers succeed.
+      if (set -C && : >"${tmp}/claim.${i}") 2>/dev/null; then
         same=1
         line <"${tmp}/j.${i}"
         if [ -n "${same}" ]; then echo "${i}" >>"${tmp}/done"; fi
