@@ -17,7 +17,8 @@
 #       With all, an area runs its ci/check/AREA.sh, if any, traced. One failing, not ended, runs on the merge base's files too and reads
 #       also fails on main if it fails there, not ended, every test it fails (named in cargo, TAP, unittest or hook.test.sh lines)
 #       failing there too or, none failing on either side, at the same script line; the line names them, a fail line its tests failing only here.
-# reviewed: record a clean review of the current files; after start or next, refuse until a check all fails nothing but areas also failing on main.
+# reviewed: record a clean review of the current files; after start or next, refuse until a check all fails nothing but areas also failing on main;
+#           refuse unless unneeded would try no line in the diff or a run of it has finished on the current code.
 # tree: print the current files' hash; git diff HASH shows what changed since.
 # ci: wait at most $CI_LIMIT seconds (default 510) for the PR's CI; print green (exit 0), failed or pending (exit 1); no checks at the limit count as green.
 #     Retries gh errors; pending names the last one. After failed, a line per failed job: name, conclusion and a command printing its log.
@@ -36,11 +37,12 @@
 # copy: print the path of a new directory outside the working tree holding its files git does not ignore, a .git listing the files git ls-files lists, and target/python and target/bin linked.
 #       copy done PATH removes a copy copy printed; exit 1 for any other path. The stop ending a build, next and start N with a state
 #       naming no build of N remove every copy copy printed.
-# unneeded CMD [PATH...]: in a copy, print each code line the branch adds (in PATHs if given), outside tests, Markdown, JSON, .pyi, Cargo.lock, core/data/,
-#       supply-chain/ and LICENSES/ and not moved unchanged, that sh -c CMD passes without; exit 1 if any, or if CMD fails on the unchanged files
-#       (run first, unlimited; not at all with no line to try). A line's run over $UNNEEDED_LIMIT seconds (default 300) is needed. Records its PID
-#       in unneeded.pid (TERM it to stop) and each verdict in unneeded; reruns skip lines recorded needed and, while CMD and the code (merge base and
-#       changes but Markdown and comment lines) are the same, reprint lines recorded unneeded without trying them.
+# unneeded CMD [PATH...]: in copies, one a CPU, print each code line the branch adds, untracked files included (in PATHs if given), outside tests, Markdown, JSON, .pyi, Cargo.lock,
+#       core/data/, supply-chain/, LICENSES/ and Python docstrings and not moved unchanged, that sh -c CMD and its file's lints (Rust: ci/check/'s cargo clippy
+#       lines for its package) pass without, and, for each other, each && or || operand or | alternative they pass without; exit 1 if any, if it left a line untried
+#       or if CMD fails on the unchanged files (run first, unlimited; not at all with no line to try). A run over $UNNEEDED_LIMIT seconds (default 300) is needed. Records
+#       its PID in unneeded.pid (TERM it to stop; it counts the lines left untried) and each verdict in unneeded; reruns skip what is recorded needed and,
+#       while CMD and the code (merge base and changes but Markdown and comment lines) are the same, reprint what is recorded unneeded without trying it.
 # results FILE...: print each FILE's results from core/examples/results.rs built on the merge base's code; where the working tree's
 #       code gives others, a diff of both and exit 1. Exit 2 if a FILE is no file, over 2 if it can't compare. Binaries and outputs are cached in target/results.
 set -eu -o pipefail
@@ -67,13 +69,18 @@ limit=259200
 again='run: sh .claude/skills/build/hook.sh check'
 merge='sh .claude/skills/build/hook.sh merge'
 
-# A hash of the working tree: every file git does not ignore.
-tree() {
+# full: set index to a new index file holding every file git does not ignore.
+full() {
   index=$(mktemp)
   src=$(git rev-parse --git-path index 2>/dev/null) || true
   # -p keeps the index's mtime, by which git rehashes a file changed in the same second (racy git).
   cp -p "${src}" "${index}" 2>/dev/null || rm -f "${index}"
   GIT_INDEX_FILE="${index}" git add -A >/dev/null 2>&1 || true
+}
+
+# A hash of the working tree: every file git does not ignore.
+tree() {
+  full
   GIT_INDEX_FILE="${index}" git write-tree 2>/dev/null || true
   rm -f "${index}"
 }
@@ -459,7 +466,7 @@ copy() {
   rm -f "${a}"
   git init -q "$1"
   i=$(git rev-parse --git-path index)
-  cp "${i}" "$1/.git/index"
+  if [ -f "${i}" ]; then cp "${i}" "$1/.git/index"; fi
   for t in python bin; do
     if [ -e "target/${t}" ]; then
       mkdir -p "$1/target"
@@ -486,12 +493,175 @@ if [ "$1" = copy ]; then
   exit 0
 fi
 
+# lints LIST [fmt]: the lints, as their areas run them, of the files file LIST names; with fmt, also the formatters and ruff.sh, which holds one.
+lints() {
+  # lint REGEX CMD: CMD and the listed files REGEX matches, quoted for sh, if any.
+  lint() {
+    l=$(grep -E "$1" "${list}" | sed "s/'/'\\\\''/g; s/.*/'&'/" | paste -sd ' ' -) || l=
+    if [ -n "${l}" ]; then printf '%s %s\n' "$2" "${l}"; fi
+  }
+  # mypy REGEX PATHS: mypy on the group PATHS of an area, if a listed file REGEX matches is in it.
+  mypy() {
+    if grep -qE "$1" "${list}"; then printf 'sh ci/mypy.sh - %s\n' "$2"; fi
+  }
+  list=$1
+  lint '\.pyi?$' 'target/bin/ruff check --no-cache --config ruff.toml'
+  if [ -n "${2:-}" ]; then lint '\.pyi?$' 'target/bin/ruff format --no-cache --config ruff.toml --check'; fi
+  # Shell files and ci/licenses.sh's Python as their areas check them; shellcheck follows only sources it is given.
+  if grep -q '\.sh$' "${list}"; then echo 'sh ci/check/shell.sh'; fi
+  if [ -n "${2:-}" ] && grep -qx ci/licenses.sh "${list}"; then echo 'sh ci/check/ruff.sh'; fi
+  if [ -n "${2:-}" ]; then lint '^(bindings/javascript|\.claude/mods)/' 'npx --offline -y prettier@3.10.3 --check --ignore-unknown'; fi
+  mypy '^(ci/[^/]*\.py|tests/ci/.*\.pyi?)$' 'ci/*.py tests/ci'
+  mypy '^tests/corpus-generators/.*\.pyi?$' tests/corpus-generators
+  mypy '^bindings/python/(tests/.*\.pyi?|starlightpdf/__init__\.pyi|build_backend\.py)$' \
+    '--warn-incomplete-stub bindings/python/tests bindings/python/starlightpdf/__init__.pyi bindings/python/build_backend.py'
+  # A .rs file's crate is the [package] of the nearest Cargo.toml upward; its lines of ci/check/ running cargo clippy (with fmt, cargo fmt too).
+  sed -n '/\.rs$/p' "${list}" | while IFS= read -r f; do
+    d=$(dirname "${f}")
+    while [ "${d}" != . ] && [ ! -f "${d}/Cargo.toml" ]; do d=$(dirname "${d}"); done
+    n=$(awk '/^\[/ { p = $0 == "[package]" } p && sub(/^name *= *"/, "") { sub(/".*/, ""); print; exit }' "${d}/Cargo.toml" 2>/dev/null) || n=
+    if [ -n "${n}" ]; then grep -hE "^cargo (${2:+fmt --check|}clippy)( .*)? -p ${n}( .*)?\$" ci/check/*.sh || true; fi
+  done | awk '!s[$0]++'
+}
+
+tab=$(printf '\t')
+# udiff find|no [PATH...]: the working tree's diff, untracked files included, no context, against the merge base with origin/main;
+# renames found or not.
+udiff() {
+  ren=$1
+  shift
+  full
+  rc=0
+  GIT_INDEX_FILE="${index}" git -c core.quotePath=false diff -U0 --no-color --no-ext-diff --no-textconv --"${ren}"-renames \
+    --src-prefix=a/ --dst-prefix=b/ --merge-base origin/main -- "$@" || rc=$?
+  rm -f "${index}"
+  return "${rc}"
+}
+comment='function comment(t) { sub(/^[[:space:]]+/, "", t); return t ~ /^\/[\/*]/ || (t ~ /^#/ && t !~ /^#!?\[/) }'
+# fingerprint DIR: set fp to a hash of the merge base and the whole diff's code: its lines outside Markdown, each after its file's
+# diff --git line: mode and new or deleted file headers, a binary file's blob hashes, and added or removed code lines (no comment
+# but /// or //!); then each such file's code lines in order, which a move changes. A rename counts as a delete and an add.
+fingerprint() {
+  udiff no >"$1/no"
+  iscode="${comment}"' function code(t) { return !comment(t) || t ~ /^[[:space:]]*\/\/[\/!]/ }'
+  : >"$1/files"
+  LC_ALL=C awk -v files="$1/files" "${iscode}"'
+    /^diff --git / { m = /\.md$/; d = $0 "\n"; i = ""; f = ""; h = 1; next }
+    /^@@ / { h = 0; next }
+    m { next }
+    h && /^\+\+\+ b\// { f = substr($0, 7); sub(/\t$/, "", f) }
+    h && /^index / { i = $0 "\n" }
+    h && /^(old|new|(new|deleted) file) mode / || !h && /^[-+]/ && code(substr($0, 2)) {
+      printf "%s%s\n", d, $0
+      if (!h && f != "") print f >files
+    }
+    /^Binary files / { printf "%s%s%s\n", d, i, $0 }' "$1/no" >"$1/code"
+  LC_ALL=C uniq "$1/files" | while IFS= read -r f; do
+    if [ -f "${f}" ] && [ ! -L "${f}" ]; then
+      LC_ALL=C awk "${iscode}"'code($0) { print "\t" $0 }' "./${f}"
+    fi
+  done >>"$1/code"
+  fp=$({ git merge-base HEAD origin/main && cat "$1/code"; } | git hash-object --stdin)
+}
+# pick DIR RECORD [PATH...]: DIR/lines gets each code line the branch adds (in PATHs if given) to try, as VERDICT, FILE, LINE, M;
+# VERDICT is needed or unneeded for a line RECORD so records, else -; M counts the lines of that text in FILE so far. Left out: lines
+# moved unchanged (one added line per removed one), and those of tests, Markdown, JSON, .pyi, Cargo.lock,
+# core/data/, supply-chain/, LICENSES/, files no regular file, and Python docstrings (a module's, class's or function's first
+# statement, a string).
+pick() {
+  pd=$1
+  pr=$2
+  shift 2
+  udiff find "$@" >"${pd}/find"
+  LC_ALL=C awk -v rec="${pr}" "${comment}"'
+    BEGIN {
+      while ((getline r <rec) > 0) {
+        i = index(r, "\t")
+        v = substr(r, 1, i - 1)
+        if (v == "needed") need[substr(r, i + 1)]++
+        if (v == "unneeded") un[substr(r, i + 1)]++
+      }
+    }
+    /^diff --git / { h = 1; f = ""; next }
+    h && /^(--- a|\+\+\+ b)\// { f = substr($0, 7); sub(/\t$/, "", f); next }
+    /^@@ / { h = 0; split($3, a, ","); n = substr(a[1], 2); next }
+    h { next }
+    NR == FNR {
+      t = substr($0, 2)
+      if (/^-/) gone[t]++
+      next
+    }
+    /^\+/ {
+      t = substr($0, 2)
+      s = t
+      sub(/^[[:space:]]+/, "", s)
+      m = gone[t] > 0
+      if (m) gone[t]--
+      k = f "\t" t
+      d = !m && need[k] > 0
+      if (d) need[k]--
+      if (s != "" && !comment(t) && !m &&
+        f !~ /(^|\/)(tests\/|supply-chain\/|LICENSES\/|test_[^\/]*$|Cargo\.lock$)|^core\/data\/|\.test\.[^\/]*$|\.(md|json|pyi)$/) {
+        v = d ? "needed" : "-"
+        if (!d && un[k] > 0) { un[k]--; v = "unneeded" }
+        print v "\t" f "\t" n "\t" ++occ[k]
+      }
+      n++
+    }' "${pd}/find" "${pd}/find" | perl -e 'sub docs {
+      my %d;
+      open my $h, "<", $_[0] or return \%d;
+      local $/;
+      my $s = (<$h> // "") . "\n";
+      my ($ln, $dep, $want, $hdr, $colon, $toks, @str) = (1, 0, 1, 0, 0, 0);
+      # At the end of a logical line: a string alone as the first statement in a module or after a def or class header is a docstring.
+      my $end = sub {
+        return unless $toks;
+        if (@str) { $d{$_} = 1 for $str[0] .. $str[1] }
+        ($want, $hdr, $colon, $toks, @str) = ($colon, 0, 0, 0);
+      };
+      while ($s =~ /\G(?:([ \t\f]+|\\\r?\n|#[^\n]*)|(\n)|((?i)([rubf]{0,2})("""(?:\\.|[^\\])*?"""|\x27\x27\x27(?:\\.|[^\\])*?\x27\x27\x27|"(?:\\.|[^"\\\n])*"|\x27(?:\\.|[^\x27\\\n])*\x27))|([([{])|([)\]}])|(\w+)|(.))/gcs) {
+        if (defined $1) { $ln += $1 =~ tr/\n//; next }
+        if (defined $2) { $ln++; $end->() unless $dep; next }
+        my $first = !$toks++;
+        $colon = 0;
+        if (defined $3) {
+          my $a = $ln;
+          $ln += $3 =~ tr/\n//;
+          @str = $first && $want && $4 !~ /[bf]/i ? ($a, $ln) : ();
+          next;
+        }
+        @str = ();
+        if (defined $6) { $dep++ }
+        elsif (defined $7) { $dep-- if $dep }
+        elsif (defined $8) { $hdr = 1 if $first && $8 =~ /^(?:def|class|async)$/ }
+        elsif ($9 eq ":" && $hdr) { $colon = 1 }
+      }
+      \%d;
+    }
+    while (<STDIN>) {
+      my (undef, $f, $n) = split /\t/;
+      next unless -f $f && !-l $f;
+      next if $f =~ /\.py$/ && ($doc{$f} //= docs($f))->{$n};
+      print;
+    }' >"${pd}/lines"
+}
+
 if [ "$1" = reviewed ]; then
   if [ -f "${unchecked}" ]; then
     echo 'build: after start or next, a check all must pass first: sh .claude/skills/build/hook.sh check all' >&2
     exit 1
   fi
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
   w=$(tree)
+  pick "${tmp}" /dev/null
+  if [ -s "${tmp}/lines" ]; then
+    fingerprint "${tmp}"
+    if ! grep -qxF "done${tab}${fp}" "${dir}/unneeded" 2>/dev/null; then
+      echo 'build: first run sh .claude/skills/build/hook.sh unneeded to its end on the current code' >&2
+      exit 1
+    fi
+  fi
   echo "${w}" >"${reviewed}"
   exit 0
 fi
@@ -572,139 +742,404 @@ if [ "$1" = unneeded ]; then
   shift 2
   tmp=$(mktemp -d)
   pid=
+  k=0
+  workers=
+  todo=
+  ending=
+  starting=
+  held=
   record=${dir}/unneeded
-  # On exit: end the test command (before setpgrp too) and its process group, then drop the copy; a second signal may cut the wait.
-  trap 'if [ -n "${pid}" ]; then kill -s TERM -- "-${pid}" "${pid}" 2>/dev/null || true; wait "${pid}" || true
-    kill -s KILL -- "-${pid}" 2>/dev/null || true; fi
-    rm -rf "${tmp}" "${dir}/unneeded.pid"' EXIT
-  trap 'exit 129' HUP
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
-  trap 'exit 141' PIPE
-  mkdir -p "${dir}"
-  echo "$$" >"${dir}/unneeded.pid"
-  # Diffs against the merge base, to tmp/find for the selection and to tmp/no, a rename as a delete and an add, for the fingerprint.
-  for r in find no; do
-    git -c core.quotePath=false diff -U0 --no-color --no-ext-diff --no-textconv --"${r}"-renames --src-prefix=a/ --dst-prefix=b/ \
-      --merge-base origin/main -- "$@" >"${tmp}/${r}"
-  done
-  # Added code lines as VERDICT, FILE, LINE (VERDICT: unneeded if so recorded, else -); each matching a removed one (moved)
-  # or a needed record is left out, one per match.
-  comment='function comment(t) { sub(/^[[:space:]]+/, "", t); return t ~ /^\/[\/*]/ || (t ~ /^#/ && t !~ /^#!?\[/) }'
-  LC_ALL=C awk -v rec="${record}" "${comment}"'
-    BEGIN {
-      while ((getline r <rec) > 0) {
-        i = index(r, "\t")
-        v = substr(r, 1, i - 1)
-        if (v == "needed") need[substr(r, i + 1)]++
-        if (v == "unneeded") un[substr(r, i + 1)]++
-      }
-    }
-    /^diff --git / { h = 1; f = ""; next }
-    h && /^(--- a|\+\+\+ b)\// { f = substr($0, 7); sub(/\t$/, "", f); next }
-    /^@@ / { h = 0; split($3, a, ","); n = substr(a[1], 2); next }
-    h { next }
-    NR == FNR {
-      t = substr($0, 2)
-      if (/^-/) gone[t]++
-      next
-    }
-    /^\+/ {
-      t = substr($0, 2)
-      s = t
-      sub(/^[[:space:]]+/, "", s)
-      m = gone[t] > 0
-      if (m) gone[t]--
-      k = f "\t" t
-      d = !m && need[k] > 0
-      if (d) need[k]--
-      if (s != "" && !comment(t) && !m && !d &&
-        f !~ /(^|\/)(tests\/|supply-chain\/|LICENSES\/|test_[^\/]*$|Cargo\.lock$)|^core\/data\/|\.test\.[^\/]*$|\.(md|json|pyi)$/) {
-        v = "-"
-        if (un[k] > 0) { un[k]--; v = "unneeded" }
-        print v "\t" f "\t" n
-      }
-      n++
-    }' "${tmp}/find" "${tmp}/find" >"${tmp}/lines"
-  # The fingerprint's lines outside Markdown, each after its file's diff --git line: mode and new or deleted file headers,
-  # a binary file's blob hashes, and added or removed code lines (no comment but /// or //!); then each such file's code
-  # lines in order, which a move changes.
-  iscode="${comment}"' function code(t) { return !comment(t) || t ~ /^[[:space:]]*\/\/[\/!]/ }'
-  : >"${tmp}/files"
-  LC_ALL=C awk -v files="${tmp}/files" "${iscode}"'
-    /^diff --git / { m = /\.md$/; d = $0 "\n"; i = ""; f = ""; h = 1; next }
-    /^@@ / { h = 0; next }
-    m { next }
-    h && /^\+\+\+ b\// { f = substr($0, 7); sub(/\t$/, "", f) }
-    h && /^index / { i = $0 "\n" }
-    h && /^(old|new|(new|deleted) file) mode / || !h && /^[-+]/ && code(substr($0, 2)) {
-      printf "%s%s\n", d, $0
-      if (!h && f != "") print f >files
-    }
-    h && /^Binary files / { printf "%s%s%s\n", d, i, $0 }' "${tmp}/no" >"${tmp}/code"
-  LC_ALL=C uniq "${tmp}/files" | while IFS= read -r f; do
-    if [ -f "${f}" ] && [ ! -L "${f}" ]; then
-      LC_ALL=C awk "${iscode}"'code($0) { print "\t" $0 }' "./${f}"
+  # end: TERM the trial (before setpgrp too) and its process group, which stop then kills; a signal may cut the wait.
+  end() {
+    if [ -n "${pid}" ]; then
+      kill -s TERM -- "-${pid}" "${pid}" 2>/dev/null || true
+      wait "${pid}" 2>/dev/null || true
     fi
-  done >>"${tmp}/code"
-  # With the record's fingerprint, lines recorded unneeded are printed, not tried; else unneeded records are dropped.
-  sum=$({ git merge-base HEAD origin/main && printf '%s\n' "${cmd}" && cat "${tmp}/code"; } | git hash-object --stdin)
-  tab=$(printf '\t')
-  same=
-  if grep -qxF "code${tab}${sum}" "${record}" 2>/dev/null; then
-    same=1
-  else
-    { grep "^needed${tab}" "${record}" 2>/dev/null || true; } >"${tmp}/record"
+  }
+  # stop: kill every trial and its process group; a worker whose trial ends after this records nothing.
+  stop() {
+    : >"${tmp}/stopped"
+    for p in "${tmp}"/p.*; do
+      q=$(cat "${p}" 2>/dev/null) || q=
+      if [ -n "${q}" ]; then kill -s KILL -- "-${q}" "${q}" 2>/dev/null || true; fi
+    done
+  }
+  # caught STATUS: a first signal exits with STATUS, held while a worker or trial starts until it is listed; a further one runs stop.
+  caught() {
+    if [ -n "${ending}" ]; then
+      stop
+    elif [ -n "${starting}" ]; then
+      held=$1
+    else
+      ending=$1
+      exit "$1"
+    fi
+  }
+  # On exit: end the baseline, then the workers, each ending its trial, a further signal killing every trial until all have ended;
+  # then count the lines left untried and drop the copies.
+  finish() {
+    ending=${ending:-1}
+    trap - EXIT
+    end
+    for w in ${workers}; do kill -s TERM "${w}" 2>/dev/null || true; done
+    until wait; do :; done
+    stop
+    trap '' HUP INT TERM PIPE
+    if [ -n "${todo}" ]; then
+      left=$((todo - $(wc -l <"${tmp}/done")))
+      if [ "${left}" -gt 0 ]; then echo "build: ${left} lines left untried" >&2 || true; fi
+    fi
+    rm -rf "${tmp}" "${dir}/unneeded.pid"
+  }
+  mkdir -p "${dir}"
+  trap finish EXIT
+  trap 'caught 129' HUP
+  trap 'caught 130' INT
+  trap 'caught 143' TERM
+  trap 'caught 141' PIPE
+  echo "$$" >"${dir}/unneeded.pid"
+  # With the record's code and command, lines recorded unneeded are printed, not tried; else unneeded records are dropped.
+  fingerprint "${tmp}"
+  sum=$(printf '%s\n%s\n' "${fp}" "${cmd}" | git hash-object --stdin)
+  if ! grep -qxF "code${tab}${sum}" "${record}" 2>/dev/null; then
+    { grep -E "^(needed( [0-9.]+)?|done)${tab}" "${record}" 2>/dev/null || true; } >"${tmp}/record"
     echo "code${tab}${sum}" >>"${tmp}/record"
     cat "${tmp}/record" >"${record}"
   fi
-  if [ -s "${tmp}/lines" ]; then
-    mkdir "${tmp}/c"
-    copy "${tmp}/c"
-  fi
-  export CARGO_TARGET_DIR="${tmp}/c/target"
-  # trial LIMIT: run CMD in the copy, in its own process group, ended by SIGALRM after LIMIT seconds (0: never); r is its status.
+  pick "${tmp}" "${record}" "$@"
+  # trial LIMIT CMD: run sh -c CMD in copy c, in its own process group (its PID in tmp/p.k), ended by SIGALRM after LIMIT seconds
+  # (0: never); r is its status.
   trial() {
-    (cd "${tmp}/c" && exec perl -e 'setpgrp; alarm shift; exec @ARGV or die' "$1" sh -c "${cmd}") </dev/null >/dev/null 2>&1 &
+    starting=1
+    (cd "${c}" && exec perl -e 'setpgrp; alarm shift; exec @ARGV or die' "$1" sh -c "$2") </dev/null >/dev/null 2>&1 &
     pid=$!
+    echo "${pid}" >"${tmp}/p.${k}"
+    starting=
+    if [ -n "${held}" ]; then caught "${held}"; fi
     r=0
-    wait "${pid}" || r=$?
+    # Silent: bash reports a job SIGALRM ended.
+    wait "${pid}" 2>/dev/null || r=$?
     kill -s KILL -- "-${pid}" 2>/dev/null || true
     pid=
+    : >"${tmp}/p.${k}"
+    if [ -e "${tmp}/stopped" ]; then exit 1; fi
   }
-  found=
-  ready=
-  while IFS=${tab} read -r v f n; do
-    c=${tmp}/c/${f}
-    if [ ! -f "${c}" ] || [ -L "${c}" ]; then continue; fi
-    line=$(LC_ALL=C sed -n "${n}p" "${c}")
-    if [ -n "${same}" ] && [ "${v}" = unneeded ]; then
-      printf '%s:%s: %s\n' "${f}" "${n}" "${line}"
-      found=1
-      continue
-    fi
-    if [ -z "${ready}" ]; then
-      trial 0
+  # edit [TEXT]: with line n of f in copy c left out, or replaced by TEXT, run CMD, then while all pass each lint in tmp/l.k (one
+  # that fails with the line in place too counts as passing); r is 0 if all pass.
+  edit() {
+    cp "${c}/${f}" "${tmp}/b.${k}"
+    T=${1-} LC_ALL=C awk -v n="${n}" -v keep=$# 'NR == n { if (keep) print ENVIRON["T"]; next } 1' "${tmp}/b.${k}" >"${tmp}/e.${k}"
+    cat "${tmp}/e.${k}" >"${c}/${f}"
+    trial "${UNNEEDED_LIMIT:-300}" "${cmd}"
+    while [ "${r}" -eq 0 ] && IFS= read -r l; do
+      trial "${UNNEEDED_LIMIT:-300}" "${l}"
       if [ "${r}" -ne 0 ]; then
-        echo 'build: CMD fails on the unchanged files; nothing to compare' >&2
-        exit 1
+        cat "${tmp}/b.${k}" >"${c}/${f}"
+        trial "${UNNEEDED_LIMIT:-300}" "${l}"
+        r=$((!r))
+        cat "${tmp}/e.${k}" >"${c}/${f}"
       fi
-      ready=1
-    fi
-    cp "${c}" "${tmp}/b"
-    LC_ALL=C sed "${n}d" "${tmp}/b" >"${c}"
-    trial "${UNNEEDED_LIMIT:-300}"
-    v=needed
-    if [ "${r}" -eq 0 ]; then v=unneeded; fi
-    cat "${tmp}/b" >"${c}"
-    printf '%s\t%s\t%s\n' "${v}" "${f}" "${line}" >>"${record}"
+    done <"${tmp}/l.${k}"
+    cat "${tmp}/b.${k}" >"${c}/${f}"
+  }
+  # checks: write to tmp/l.k the lints of f, where areas are, formatters left out.
+  checks() {
+    : >"${tmp}/l.${k}"
+    if [ ! -d "${c}/ci/check" ]; then return; fi
+    printf '%s\n' "${f}" >"${tmp}/f.${k}"
+    lints "${tmp}/f.${k}" >"${tmp}/l.${k}"
+  }
+  # judge: print to o line i's (v, f, n, m, text t) verdicts recorded unneeded, its own or its operands' (read on, from stdin);
+  # in copy c, try each one not recorded and record its verdict; with no copy, set try instead. Operands: each of &&, || or an
+  # alternative | left out; their verdicts are keyed J.M, operand J of the M-th line of that text (.1 left out).
+  judge() {
     if [ "${v}" = unneeded ]; then
-      printf '%s:%s: %s\n' "${f}" "${n}" "${line}"
-      found=1
+      printf '%s:%s: %s\n' "${f}" "${n}" "${t}" >>"${o}"
+      return
+    fi
+    if [ "${v}" = - ]; then
+      if [ -z "${c}" ]; then
+        try=1
+        return
+      fi
+      edit
+      if [ "${r}" -eq 0 ]; then
+        printf 'unneeded\t%s\t%s\n' "${f}" "${t}" >>"${record}"
+        printf '%s:%s: %s\n' "${f}" "${n}" "${t}" >>"${o}"
+        return
+      fi
+      printf 'needed\t%s\t%s\n' "${f}" "${t}" >>"${record}"
+    fi
+    j=0
+    while IFS= read -r op && IFS= read -r x; do
+      id=${j}
+      if [ "${m}" -gt 1 ]; then id=${j}.${m}; fi
+      r=1
+      if LC_ALL=C grep -qxF "unneeded ${id}${tab}${f}${tab}${t}" "${record}"; then
+        r=0
+      elif ! LC_ALL=C grep -qxF "needed ${id}${tab}${f}${tab}${t}" "${record}"; then
+        if [ -z "${c}" ]; then
+          try=1
+          return
+        fi
+        edit "${x}"
+        w=needed
+        if [ "${r}" -eq 0 ]; then w=unneeded; fi
+        printf '%s %s\t%s\t%s\n' "${w}" "${id}" "${f}" "${t}" >>"${record}"
+      fi
+      if [ "${r}" -eq 0 ]; then printf '%s:%s: operand %s: %s\n' "${f}" "${n}" "${op}" "${t}" >>"${o}"; fi
+      j=$((j + 1))
+    done
+  }
+  # line: from stdin, read line i's v, f, n, m and t, then judge it; in copy c, first write its lints, or, if the copy no longer
+  # holds it, clear same and leave it untried.
+  line() {
+    IFS= read -r v && IFS= read -r f && IFS= read -r n && IFS= read -r m && IFS= read -r t
+    o=${tmp}/out.$(printf %06d "${i}")
+    if [ -n "${c}" ]; then
+      h=$(LC_ALL=C sed -n "${n}{p;q;}" "${c}/${f}" 2>/dev/null) || h=
+      if [ "${h}" != "${t}" ]; then
+        same=
+        return
+      fi
+      checks
+    fi
+    judge
+  }
+  # work: in copy c, judge each line to try no other worker has claimed. Ending, it leaves a further signal to the run.
+  work() {
+    trap 'trap "" HUP TERM; end' EXIT
+    trap '[ -n "${ending}" ] || caught 1' HUP TERM
+    export CARGO_TARGET_DIR="${c}/target"
+    while IFS= read -r i; do
+      # Claimed by an exclusive create: uutils mkdir (Ubuntu) lets two racing callers succeed.
+      if (set -C && : >"${tmp}/claim.${i}") 2>/dev/null; then
+        same=1
+        line <"${tmp}/j.${i}"
+        if [ -n "${same}" ]; then echo "${i}" >>"${tmp}/done"; fi
+      fi
+    done <"${tmp}/todo"
+  }
+  : >"${tmp}/todo"
+  : >"${tmp}/done"
+  # Lines to try: each picked, less each judged needing none.
+  todo=$(($(wc -l <"${tmp}/lines")))
+  c=
+  i=0
+  while IFS=${tab} read -r v f n m; do
+    i=$((i + 1))
+    t=$(LC_ALL=C sed -n "${n}{p;q;}" "./${f}")
+    printf '%s\n' "${v}" "${f}" "${n}" "${m}" "${t}" >"${tmp}/j.${i}"
+    # Its operands as pairs of lines, the operand and the line without it: chains of && and || (a group, a ; or, but in shell,
+    # a , = or => ends one), and alternatives split at | in a string's extended regular expression, a shell case pattern or a
+    # Rust match arm's patterns.
+    case ${t} in
+      *'&&'* | *'|'*)
+        perl -e 'my ($f, $l) = @ARGV;
+          my $rs = $f =~ /\.rs$/;
+          my $sh = $f =~ /\.sh$/;
+          # m: the line with string contents masked; e: where code ends, a comment begins; q: the quotes of each string.
+          my ($m, $e, @q, @st, %mate, %wall, %unm, %seen) = ($l, length $l);
+          for (my $p = 0; $p < $e; $p++) {
+            my $c = substr($l, $p, 1);
+            if ($f =~ /\.(?:rs|[cm]?[jt]sx?)$/ ? substr($l, $p, 2) eq "//" : $c eq "#" && substr(" $l", $p, 1) =~ /\s/) { $e = $p; last }
+            if ($rs && substr(" $l", $p, 1) !~ /\w/ && substr($l, $p) =~ /^(b?r(#*)")/) {
+              $o = $p + length($1) - 1;
+              $z = index($l, "\"$2", $o + 1);
+            } elsif ($c eq "\"" || $c eq "\x27" && !$rs) {
+              $o = $p;
+              for ($z = $p + 1; $z < length $l && substr($l, $z, 1) ne $c; $z++) { $z++ if substr($l, $z, 1) eq "\\" && !($sh && $c eq "\x27") }
+            } elsif (substr($l, $p) =~ /^\x27(?:\\.[^\x27]*|[^\x27\\])\x27/) {
+              $o = $p;
+              $z = $p + length($&) - 1;
+            } else { next }
+            $z = length $l if $z < 0;
+            push @q, [$o, $z] if $z < length $l;
+            substr($m, $o + 1, $z - $o - 1) = "x" x ($z - $o - 1);
+            $p = $z;
+          }
+          for my $p (0 .. $e - 1) {
+            my $c = substr($m, $p, 1);
+            if ($c =~ /[(\[{]/) { push @st, $p }
+            elsif ($c =~ /[)\]}]/) {
+              if (@st && substr($m, $st[-1], 1) eq {")" => "(", "]" => "[", "}" => "{"}->{$c}) { $mate{pop @st} = $p } else { $wall{$p} = 1 }
+            }
+          }
+          @unm{@st} = (1) x @st;
+          $mate{$_} = $e for @st;
+          # A Rust let chain, whose = ends no operand.
+          my $lc = $rs && $m =~ /(?:\bif|\bwhile|&&|\|\|)\s+let\b/;
+          sub out { my ($a, $b, $x) = @_; my $v = substr($l, 0, $a) . substr($l, $b); print "$x\n$v\n" if $v =~ /\S/ && $v ne $l && !$seen{$v}++ }
+          sub trim { my ($a, $b) = @_; $a++ while $a < $b && substr($m, $a, 1) =~ /\s/; $b-- while $b > $a && substr($m, $b - 1, 1) =~ /\s/; [$a, $b] }
+          # chain A B LEN OPS: the operands of [A, B) split at the operators of length LEN at OPS, each left out alone with its operator.
+          sub chain {
+            my ($a, $b, $n, @ops) = @_;
+            my @o = map { trim($_ ? $ops[$_ - 1] + $n : $a, $_ < @ops ? $ops[$_] : $b) } 0 .. @ops;
+            # Keywords before the first operand, or the pattern and if before a match guard.
+            my $h = substr($m, $o[0][0], $o[0][1] - $o[0][0]);
+            $o[0][0] += length $1 if $h =~ /^((?:(?:if|elif|while|until|then|do|else|return|match)\s+)+)/ or $rs && $h =~ /^(.*\sif\s+)/;
+            my @full = grep { $o[$_][0] < $o[$_][1] } 0 .. $#o;
+            # Outside shell, && binds tighter than ||: no cut in a chain of both.
+            my %kind = map { substr($m, $_, $n), 1 } @ops;
+            return if !$sh && keys %kind > 1 || @full < 2 || $full[-1] - $full[0] != $#full || $full[0] > 1 || $full[-1] < $#o - 1;
+            for my $i (@full) {
+              my $x = substr($l, $o[$i][0], $o[$i][1] - $o[$i][0]);
+              if ($i == 0) { out($o[0][0], $o[1][0], $x) }
+              else { out($o[$i - 1][1], $o[$i][1], $x) }
+            }
+          }
+          # level A B: the chains in [A, B) of the masked line, each nested group on its own.
+          sub level {
+            my ($a, $b) = @_;
+            my ($s, $o, @ops) = ($a, $a);
+            my $p = $a;
+            while ($p < $b) {
+              my $c = substr($m, $p, 1);
+              if (exists $mate{$p}) {
+                level($p + 1, $mate{$p});
+                if ($unm{$p} || $c eq "{" && substr($m, $p - 1, 1) =~ /\s/ && substr($m, $o, $p - $o) =~ /\S/) {
+                  # Not where an operand runs on past the line.
+                  chain($s, $p, 2, @ops) unless $unm{$p} && $c ne "{";
+                  @ops = ();
+                  $s = $o = $mate{$p} + 1;
+                }
+                $p = $mate{$p} + 1;
+                next;
+              }
+              my $d = $wall{$p} || $c eq ";" ? 1 : 0;
+              # Rust closure parameters, none included.
+              $d = index($m, "|", $p + 1) - $p + 1 if $rs && $c eq "|" && substr($m, $p + 1, 1) ne "|" && substr($m, 0, $p) =~ /(?:^|[(,=]|\bmove)\s*$/ && index($m, "|", $p + 1) > $p;
+              $d = 2 if $rs && substr($m, $p, 2) eq "||" && substr($m, 0, $p) =~ /(?:[(,=]|\bmove)\s*$/;
+              if (!$sh) {
+                $d = 1 if $c eq "," || $c eq "=" && !$lc && substr(" $m", $p, 1) !~ /[=!<>]/ && substr($m, $p + 1, 1) !~ /[=>~]/;
+                $d = 2 if substr($m, $p, 2) eq "=>";
+              }
+              if ($d) {
+                chain($s, $p, 2, @ops);
+                @ops = ();
+                $p = $s = $o = $p + $d;
+                next;
+              }
+              if (substr($m, $p, 2) =~ /^(?:&&|\|\|)$/ && substr($m, $p + 2, 1) !~ /[&|]/ &&
+                (substr($m, 0, $p) =~ /^\s*$/ || substr($m, 0, $p) =~ /[\w)\]}"\x27?#]\s*$/)) {
+                push @ops, $p;
+                $p = $o = $p + 2;
+                next;
+              }
+              $p++;
+            }
+            chain($s, $b, 2, @ops);
+          }
+          level(0, $e);
+          # bars A B: the alternatives in [A, B) of the masked line split at single |, for Rust in nested groups too.
+          sub bars {
+            my ($a, $b) = @_;
+            my @ops;
+            for (my $p = $a; $p < $b; $p++) {
+              if (exists $mate{$p}) {
+                bars($p + 1, $mate{$p}) if $rs;
+                $p = $mate{$p};
+              } elsif (substr($m, $p, 1) eq "|") {
+                return if substr($m, $p + 1, 1) eq "|" || $p && substr($m, $p - 1, 1) =~ /[|\\]/;
+                push @ops, $p;
+              }
+            }
+            chain($a, $b, 1, @ops);
+          }
+          if ($sh && $m =~ /^(\s*\(?)([^\s()|;&<>\\]+(?:\s*\|\s*[^\s()|;&<>\\]+)+)\)/) { bars(length $1, length($1) + length $2) }
+          if ($rs && $m =~ /^(\s*)(.*?)\s*=>/) {
+            my ($a, $b) = (length $1, length($1) + length $2);
+            $b = $a + $-[0] if substr($m, $a, $b - $a) =~ /\sif\s/;
+            bars($a, $b) unless grep { $_ < $b && $mate{$_} >= $b } keys %mate or grep { $_ < $b } keys %wall;
+          }
+          # alts A B G: the alternatives of a regular expression in [A, B) of a string split at a | with no space or | beside it,
+          # each group (G) and part between / on its own.
+          sub alts {
+            my ($a, $b, $g) = @_;
+            my $p = $a;
+            $p += length $& if $g && substr($l, $p, $b - $p) =~ /^\?(?:[:=!>]|<[=!]|P?<\w+>)/;
+            my ($s, $bad, @ops) = ($p, 0);
+            my $emit = sub { chain($s, $_[0], 1, @ops) if @ops && !$bad && !grep { substr($l, $_ - 1, 3) =~ /\s|\|\|/ } @ops };
+            while ($p < $b) {
+              my $c = substr($l, $p, 1);
+              if ($c eq "\\") { $p += 2 }
+              elsif ($c eq "[") {
+                $p++;
+                $p++ if substr($l, $p, 1) eq "^";
+                $p++ if substr($l, $p, 1) eq "]";
+                $p += substr($l, $p, 1) eq "\\" ? 2 : 1 while $p < $b && substr($l, $p, 1) ne "]";
+              } elsif ($c eq "(") { $p = alts($p + 1, $b, 1) + 1 }
+              elsif ($c eq ")") { last if $g; $bad = 1; $p++ }
+              elsif ($c eq "/" && !$g) { $emit->($p); ($s, $bad, @ops) = ($p + 1, 0); $p++ }
+              else { push @ops, $p if $c eq "|"; $p++ }
+            }
+            $p = $b if $p > $b;
+            $emit->($p);
+            $p;
+          }
+          if (substr($l, 0, $e) =~ /\bgrep\s+(?:-\S+\s+)*-[a-zA-Z]*[EP]|\begrep\b|\bsed\s+(?:-\S+\s+)*-[a-zA-Z]*[Er]|\b(?:awk|rg)\b|\bRegex(?:Builder)?::new\b|\bre\.\w+\(|\bRegExp\b/) {
+            alts($_->[0] + 1, $_->[1], 0) for grep { $_->[0] < $e } @q;
+          }' -- "${f}" "${t}" >>"${tmp}/j.${i}"
+        ;;
+      *) ;;
+    esac
+    try=
+    line <"${tmp}/j.${i}"
+    if [ -n "${try}" ]; then
+      rm -f "${o}"
+      echo "${i}" >>"${tmp}/todo"
+    else
+      todo=$((todo - 1))
     fi
   done <"${tmp}/lines"
-  if [ -z "${ready}${found}" ]; then echo 'build: no line to try' >&2; fi
-  exit "${found:-0}"
+  # One worker a CPU, at most one a line, each in its own copy: a clone, build products included, of the one the baseline ran in.
+  if [ "${todo}" -gt 0 ]; then
+    c=${tmp}/c1
+    mkdir "${c}"
+    copy "${c}"
+    export CARGO_TARGET_DIR="${c}/target"
+    trial 0 "${cmd}"
+    if [ "${r}" -ne 0 ]; then
+      echo 'build: CMD fails on the unchanged files; nothing to compare' >&2
+      exit 1
+    fi
+    n=$(getconf _NPROCESSORS_ONLN)
+    if [ "${n}" -gt "${todo}" ]; then n=${todo}; fi
+    case $(uname) in
+      Darwin) clone=-c ;;
+      *) clone= ;;
+    esac
+    k=2
+    while [ "${k}" -le "${n}" ]; do
+      cp -pR ${clone:+"${clone}"} "${c}" "${tmp}/c${k}"
+      k=$((k + 1))
+    done
+    k=1
+    while [ "${k}" -le "${n}" ]; do
+      c=${tmp}/c${k}
+      starting=1
+      work &
+      workers="${workers} $!"
+      starting=
+      if [ -n "${held}" ]; then caught "${held}"; fi
+      k=$((k + 1))
+    done
+    wait
+    workers=
+  fi
+  d=$(($(wc -l <"${tmp}/done")))
+  # Judged every line it picked, one at least: done.
+  if [ "${d}" -eq "${todo}" ] && [ -s "${tmp}/lines" ]; then
+    printf 'done\t%s\n' "${fp}" >>"${record}"
+  fi
+  for o in "${tmp}"/out.*; do
+    if [ -f "${o}" ]; then cat "${o}"; fi
+  done >"${tmp}/found"
+  cat "${tmp}/found"
+  s=0
+  if [ -s "${tmp}/found" ] || [ "${d}" -lt "${todo}" ]; then s=1; elif [ "${todo}" -eq 0 ]; then echo 'build: no line to try' >&2; fi
+  finish
+  exit "${s}"
 fi
 
 if [ "$1" = check ]; then
@@ -869,34 +1304,7 @@ if [ "$1" = check ]; then
     printf '%s\n' "${changed}" | while IFS= read -r f; do
       if [ -f "${f}" ]; then printf '%s\n' "${f}"; fi
     done >"${tmp}/changed"
-    # lint REGEX CMD: CMD and the changed files REGEX matches, quoted for sh, if any.
-    lint() {
-      f=$(grep -E "$1" "${tmp}/changed" | sed "s/'/'\\\\''/g; s/.*/'&'/" | paste -sd ' ' -) || f=
-      if [ -n "${f}" ]; then printf '%s %s\n' "$2" "${f}"; fi
-    }
-    # mypy REGEX PATHS: mypy on the group PATHS of an area, if a changed file REGEX matches is in it.
-    mypy() {
-      if grep -qE "$1" "${tmp}/changed"; then printf 'sh ci/mypy.sh - %s\n' "$2"; fi
-    }
-    {
-      lint '\.pyi?$' 'target/bin/ruff check --no-cache --config ruff.toml'
-      lint '\.pyi?$' 'target/bin/ruff format --no-cache --config ruff.toml --check'
-      # Shell files and ci/licenses.sh's Python as their areas check them; shellcheck follows only sources it is given.
-      if grep -q '\.sh$' "${tmp}/changed"; then echo 'sh ci/check/shell.sh'; fi
-      if grep -qx ci/licenses.sh "${tmp}/changed"; then echo 'sh ci/check/ruff.sh'; fi
-      lint '^(bindings/javascript|\.claude/mods)/' 'npx --offline -y prettier@3.10.3 --check --ignore-unknown'
-      mypy '^(ci/[^/]*\.py|tests/ci/.*\.pyi?)$' 'ci/*.py tests/ci'
-      mypy '^tests/corpus-generators/.*\.pyi?$' tests/corpus-generators
-      mypy '^bindings/python/(tests/.*\.pyi?|starlightpdf/__init__\.pyi|build_backend\.py)$' \
-        '--warn-incomplete-stub bindings/python/tests bindings/python/starlightpdf/__init__.pyi bindings/python/build_backend.py'
-      # A .rs file's crate is the [package] of the nearest Cargo.toml upward.
-      sed -n '/\.rs$/p' "${tmp}/changed" | while IFS= read -r f; do
-        d=$(dirname "${f}")
-        while [ "${d}" != . ] && [ ! -f "${d}/Cargo.toml" ]; do d=$(dirname "${d}"); done
-        n=$(awk '/^\[/ { p = $0 == "[package]" } p && sub(/^name *= *"/, "") { sub(/".*/, ""); print; exit }' "${d}/Cargo.toml" 2>/dev/null) || n=
-        if [ -n "${n}" ]; then grep -hE "^cargo (fmt --check|clippy)( .*)? -p ${n}( .*)?\$" ci/check/*.sh || true; fi
-      done | awk '!s[$0]++'
-    } >"${tmp}/lints"
+    lints "${tmp}/changed" fmt >"${tmp}/lints"
     cat "${tmp}/lints" >>"${tmp}/checks"
   fi
   # check all also runs each area ci/areas.sh selects for the build's diff, as CI does.
