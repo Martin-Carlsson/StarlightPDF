@@ -21,6 +21,16 @@
           }
         ]
       }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"$CLAUDE_PROJECT_DIR\"/.claude/skills/build/hook.sh subagent"
+          }
+        ]
+      }
     ]
   },
   "permissions": {
