@@ -1,6 +1,6 @@
 """Corpus files under repair/ of a damaged header, table, trailer or stream (7.5)."""
 
-from document import write
+from document import NOTE, write
 from malformed import HTTP
 from pdf import BINARY, TRAILER, V17, numbered, objects, packed, stream, table
 from xref import FREE, TREE, ending, member, used
@@ -188,6 +188,10 @@ def files() -> dict[str, bytes]:
     """Return each file by its path under tests/corpus."""
     lined = write(LINED)
     answer = write(ANSWER)
+    # Object 5 fills 48 KiB, so a rebuild reads what opening did not.
+    annotated = write(
+        [*TREE[:2], page(" /Annots [4 0 R]"), NOTE, stream("<< ", bytes(3 << 14))]
+    )
     return {
         # Offsets count from the first byte, 33 before %PDF- (7.5.2).
         "repair/leading-bytes.pdf": write(LINED, header=HTTP + V17),
@@ -206,6 +210,10 @@ def files() -> dict[str, bytes]:
         # Each the table's entry of object 4, mid-subsection (7.5.4).
         "repair/xref-entry-garbled.pdf": entry(answer, 4, b"garbled!!!"),
         "repair/xref-entry-wrong.pdf": entry(answer, 4, offset_of(answer, 3)),
+        # So, of annotation 4 on page 3.
+        "repair/xref-entry-wrong-annotation.pdf": entry(
+            annotated, 4, offset_of(annotated, 3)
+        ),
         "repair/trailer-long-keyword.pdf": long_keyword(),
         "repair/object-stream-length-wrong.pdf": length_wrong_object_stream(),
         "repair/object-stream-length-wrong-after-open.pdf": length_wrong_after_open(),

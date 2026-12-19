@@ -1,24 +1,31 @@
 """Sources over file objects."""
 
 import concurrent.futures
+import gc
 import io
 import itertools
 import pathlib
 import tempfile
 import threading
+import time
 import types
 import unittest
+import weakref
+from collections.abc import Callable
 from typing import IO, cast
 
 import starlightpdf
 
 CORPUS = pathlib.Path(__file__).resolve().parents[3] / "tests" / "corpus"
 PAGES = CORPUS / "images" / "pages.pdf"
+BOXES = CORPUS / "pages" / "box-elements.pdf"
 LARGE = 64 << 20
 THREADS = 4
 WINDOW = 16 << 10
 # What a source over a file object keeps: 32 windows.
 KEPT = 32 * WINDOW
+# Seconds before a call counts as hung.
+HANG_GUARD = 5
 
 
 class FileObject:
@@ -35,14 +42,19 @@ class FileObject:
         self.reads = 0
         self.sizes: list[int] = []
         self.at = 0
-        self.error: Exception = OSError()
+        self.error: BaseException = OSError()
+        # Called at the `at`-th read instead of raising.
+        self.hook: Callable[[], object] | None = None
+        self.held: object = None
 
     def read(self, size: int = -1, /) -> bytes:
-        """Read up to `size` bytes, raising `error` at the `at`-th read."""
+        """Read up to `size` bytes, raising `error` or calling `hook` at the `at`-th."""
         self.reads += 1
         self.sizes.append(size)
         if self.reads == self.at:
-            raise self.error
+            if self.hook is None:
+                raise self.error
+            self.hook()
         if self.most is not None:
             size = min(size, self.most)
         data = self.file.read(size)
@@ -382,3 +394,117 @@ class Reader(unittest.TestCase):
         self.assertEqual(caught.exception.code, "Io")
         self.assertIsNone(caught.exception.__cause__)
         self.assertFalse(caught.exception.__suppress_context__)
+
+    def assert_inner_busy(
+        self,
+        reader: FileObject,
+        outer: Callable[[], object],
+        inner: Callable[[], object],
+        expected: object,
+    ) -> None:
+        """`inner`, at `reader`'s next read during `outer`, fails `Busy` within 1 s.
+
+        `outer` then gives `expected`.
+        """
+        codes: list[str] = []
+        seconds: list[float] = []
+        results: list[object] = []
+
+        def hook() -> None:
+            start = time.monotonic()
+            try:
+                inner()
+                codes.append("none")
+            except starlightpdf.PdfError as error:
+                codes.append(error.code)
+            seconds.append(time.monotonic() - start)
+
+        def run() -> None:
+            try:
+                results.append(outer())
+            except starlightpdf.PdfError as error:
+                results.append(error.code)
+
+        reader.hook = hook
+        reader.at = reader.reads + 1
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        thread.join(HANG_GUARD)
+        self.assertFalse(thread.is_alive(), "hung")
+        busy, gave = ["Busy"], [expected]
+        self.assertEqual(codes, busy)
+        self.assertLess(seconds[0], 1)
+        self.assertEqual(results, gave)
+
+    def test_open_over_own_source_from_read_fails_busy(self) -> None:
+        """Opening a document over a source from its own read fails `Busy`."""
+        data = BOXES.read_bytes()
+        reader = FileObject(data)
+        source = starlightpdf.Source.from_reader(reader)
+
+        def count() -> int:
+            return starlightpdf.Document.open(source).page_count
+
+        expected = starlightpdf.Document.open(
+            starlightpdf.Source.from_bytes(bytes=data)
+        ).page_count
+        self.assert_inner_busy(reader, count, count, expected)
+
+    def test_call_on_document_from_its_own_read_fails_busy(self) -> None:
+        """A call on a document from a read it caused fails `Busy`."""
+        data = padded()
+        expected = rendered(
+            starlightpdf.Document.open(starlightpdf.Source.from_bytes(bytes=data)), 0
+        )
+        reader = FileObject(data)
+        document = starlightpdf.Document.open(starlightpdf.Source.from_reader(reader))
+        # The content lies in a window opening did not read.
+        self.assert_inner_busy(
+            reader,
+            lambda: rendered(document, 0),
+            lambda: rendered(document, 0),
+            expected,
+        )
+
+    def test_read_raising_base_exception_propagates(self) -> None:
+        """A read raising what `Exception` does not cover raises it unchanged."""
+        data = PAGES.read_bytes()
+        for raised in (KeyboardInterrupt(), SystemExit(3)):
+            with self.subTest(type(raised).__name__):
+                reader = FileObject(data)
+                source = starlightpdf.Source.from_reader(reader)
+                reader.error = raised
+                reader.at = reader.reads + 1
+                with self.assertRaises((type(raised), starlightpdf.PdfError)) as caught:
+                    starlightpdf.Document.open(source)
+                self.assertIs(caught.exception, raised)
+
+    def test_file_object_holding_its_source_is_collected(self) -> None:
+        """A file object holding its own source is collected."""
+        reader = FileObject(PAGES.read_bytes())
+        reader.held = starlightpdf.Source.from_reader(reader)
+        collected = weakref.ref(reader)
+        del reader
+        gc.collect()
+        self.assertIsNone(collected())
+
+    def test_file_object_holding_its_document_is_collected(self) -> None:
+        """A file object holding a document over its own source is collected."""
+        reader = FileObject(PAGES.read_bytes())
+        reader.held = starlightpdf.Document.open(
+            starlightpdf.Source.from_reader(reader)
+        )
+        collected = weakref.ref(reader)
+        del reader
+        gc.collect()
+        self.assertIsNone(collected())
+
+    def test_from_reader_leaves_position(self) -> None:
+        """Making a source leaves the file object where it was."""
+        data = BOXES.read_bytes()
+        for at in (0, 5):
+            with self.subTest(at=at):
+                file = io.BytesIO(data)
+                file.seek(at)
+                starlightpdf.Source.from_reader(file)
+                self.assertEqual(file.tell(), at)
