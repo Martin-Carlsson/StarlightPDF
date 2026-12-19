@@ -3906,18 +3906,19 @@ waitfor() {
     w=$((w + 1))
   done
 }
-# u/napping PID: exit 0 if PID sleeps (ps state S, or I: macOS, over 20 s) or is gone. Where ps cannot run (setuid: not under
-# CI's macOS sandbox), on macOS if none of its threads runs (proc_info, PROC_PIDTASKINFO's pti_numrunning), elsewhere never.
+# u/napping PID: exit 0 if PID sleeps (ps state S, or I: macOS, over 20 s) or is gone, 1 if not. Where ps cannot run (setuid: not
+# under CI's macOS sandbox), on macOS if none of its threads runs (proc_info, PROC_PIDTASKINFO's pti_numrunning; the system perl, as
+# Homebrew's lacks syscall), elsewhere never; another exit if the probe fails.
 cat >"${u}/napping" <<'END'
 s=$(ps -o stat= -p "$1" 2>/dev/null) && case ${s} in [SI]*) exit 0 ;; *) exit 1 ;; esac
 case $? in 126 | 127) [ "$(uname)" = Darwin ] || exit 1 ;; *) exit 0 ;; esac
-exec perl -e '$b = "\0" x 96; exit(syscall(336, 2, $ARGV[0] + 0, 4, 0, $b, 96) >= 0 && unpack("L", substr($b, 88, 4)) ? 1 : 0)' "$1"
+exec /usr/bin/perl -e '$b = "\0" x 96; exit(syscall(336, 2, $ARGV[0] + 0, 4, 0, $b, 96) >= 0 && unpack("L", substr($b, 88, 4)) ? 1 : 0)' "$1"
 END
-# asleep PID: until PID sleeps or is gone; at 60 s the case fails.
+# asleep PID: until PID sleeps or is gone; if the probe fails or at 60 s, the case fails.
 asleep() {
   w=0
   until sh "${u}/napping" "$1"; do
-    if [ "${w}" -ge 600 ]; then
+    if [ $? -ne 1 ] || [ "${w}" -ge 600 ]; then
       good=0
       return
     fi
@@ -4018,7 +4019,7 @@ END
   grep -Eq '(^|[^0-9])1([^0-9]|$)' "${tmp}/err" || good=0
   # A trial outlasts end's TERM; once its worker waits on it, a second TERM: stop kills it, and stderr holds only the count.
   rm -f "${u}/started" "${u}/termed"
-  perl -e "${dfl}" sh "${hook}" unneeded "grep -qx l1 lib.txt || { trap 'until sh \"${u}/napping\" \$PPID; do sleep 0.1; done; \
+  perl -e "${dfl}" sh "${hook}" unneeded "grep -qx l1 lib.txt || { trap 'until sh \"${u}/napping\" \$PPID; do [ \$? -eq 1 ] || { : >\"${u}/capped\"; break; }; sleep 0.1; done; \
   : >\"${u}/termed\"' TERM; (trap '' TERM; exec sleep 30) & : >'${u}/started'; wait \$!; wait \$!; exit 1; }" </dev/null >"${tmp}/out" 2>"${tmp}/err" &
   h=$!
   waitfor "${u}/started"
