@@ -44,6 +44,7 @@ use pyo3::prelude::{
     PyTupleMethods as _, Python, pyclass, pyfunction, pymethods, pymodule, wrap_pyfunction,
 };
 use pyo3::pybacked::PyBackedBytes;
+use pyo3::pyclass::{PyTraverseError, PyVisit};
 use pyo3::types::{PyBool, PyBytes, PyDict, PyList, PyNone, PyTuple};
 use starlightpdf::annotations::{AddAnnotationOptions, DeleteAnnotationOptions};
 use starlightpdf::arrange::{InsertBlankPageOptions, InsertPagesOptions, SplitOptions};
@@ -461,6 +462,8 @@ impl Deviations {
 struct Document {
     /// The open document.
     document: document::Document,
+    /// The source `open` was given, for the cycle collector.
+    source: Option<Py<Source>>,
 }
 
 #[pymethods]
@@ -596,7 +599,10 @@ impl Document {
                 .transpose()?,
         });
         py.detach(|| document::Document::create(policy.map(|given| &given.0), &options))
-            .map(|document| Self { document })
+            .map(|document| Self {
+                document,
+                source: None,
+            })
             .into_py_result()
     }
 
@@ -733,7 +739,7 @@ impl Document {
     #[pyo3(signature = (source, policy = None, *, strict = false, password = ""))]
     fn open(
         py: Python<'_>,
-        source: &Source,
+        source: &Bound<'_, Source>,
         policy: Option<&ResourcePolicy>,
         strict: bool,
         password: &str,
@@ -742,8 +748,12 @@ impl Document {
             password: password.to_owned(),
             strict: strict,
         });
-        py.detach(|| document::Document::open(&source.0, policy.map(|given| &given.0), &options))
-            .map(|document| Self { document })
+        let core = &source.get().0;
+        py.detach(|| document::Document::open(core, policy.map(|given| &given.0), &options))
+            .map(|document| Self {
+                document,
+                source: Some(source.clone().unbind()),
+            })
             .into_py_result()
     }
 
@@ -904,6 +914,16 @@ impl Document {
         )
     }
 
+    /// Visits the source `open` was given.
+    ///
+    /// # Errors
+    ///
+    /// What the visit gives.
+    #[pyo3(name = "__traverse__")]
+    fn traverse(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        visit.call(&self.source)
+    }
+
     /// The effective version, `(major, minor)`: the header's, or the catalog's when later.
     ///
     /// # Errors
@@ -947,7 +967,12 @@ impl Documents {
     /// A `PdfError` from [`document::Documents::next`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::LossRefused`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     fn __next__(&self, py: Python<'_>) -> PyResult<Option<Document>> {
         py.detach(|| self.0.next())
-            .map(|found| found.map(|document| Document { document }))
+            .map(|found| {
+                found.map(|document| Document {
+                    document,
+                    source: None,
+                })
+            })
             .into_py_result()
     }
 }
@@ -1586,7 +1611,7 @@ enum Sinking {
 
 /// Input with a size and reads at an offset.
 #[pyclass(frozen, module = "starlightpdf")]
-struct Source(input::Source);
+struct Source(input::Source, Option<Arc<Reader>>);
 
 #[pymethods]
 impl Source {
@@ -1599,7 +1624,7 @@ impl Source {
     fn from_bytes(bytes: Bound<'_, PyBytes>) -> PyResult<Self> {
         let read_at: Arc<dyn ReadAt> = Arc::new(Bytes(PyBackedBytes::from(bytes)));
         input::Source::from_read_at(&read_at, &ReadAtSourceOptions::default())
-            .map(Self)
+            .map(|source| Self(source, None))
             .into_py_result()
     }
 
@@ -1612,7 +1637,7 @@ impl Source {
     fn from_file(py: Python<'_>, file: PathBuf) -> PyResult<Self> {
         let options = record!(FileSourceOptions { file: file });
         py.detach(|| input::Source::from_file(&options))
-            .map(Self)
+            .map(|source| Self(source, None))
             .into_py_result()
     }
 
@@ -1653,17 +1678,28 @@ impl Source {
         if let Some((start, _)) = span {
             let _: u64 = seek(start, 0)?;
         }
-        let read_at: Arc<dyn ReadAt> = Arc::new(Reader {
+        let kept = Arc::new(Reader {
             file: reader.clone().unbind(),
             size,
             windows: Mutex::new(Vec::new()),
         });
+        let read_at: Arc<dyn ReadAt> = Arc::<Reader>::clone(&kept);
         let options = record!(ReadAtSourceOptions {
             forward_only: size.is_none()
         });
         input::Source::from_read_at(&read_at, &options)
-            .map(Self)
+            .map(|source| Self(source, Some(kept)))
             .into_py_result()
+    }
+
+    /// Visits the file object, which only this visits.
+    ///
+    /// # Errors
+    ///
+    /// What the visit gives.
+    #[pyo3(name = "__traverse__")]
+    fn traverse(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        visit.call(self.1.as_ref().map(|reader| &reader.file))
     }
 }
 
