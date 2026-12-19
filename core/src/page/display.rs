@@ -357,7 +357,7 @@ pub(crate) fn nearest(
 /// # Errors
 ///
 /// [`ErrorCode::Malformed`] for a node neither a dictionary, a reference nor null or a damaged object, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] out of memory, [`ErrorCode::Cancelled`] when cancelled, [`ErrorCode::StaleHandle`] once the document changed.
-fn node_entries(
+pub(crate) fn node_entries(
     objects: Objects<'_>,
     overlay: &Overlay,
     id: ObjectId,

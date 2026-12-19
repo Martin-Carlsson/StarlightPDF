@@ -11,7 +11,7 @@ use crate::limits::reserved;
 use crate::object_stream::Sequences;
 use crate::objects::ObjectId;
 use crate::overlay::{Dictionary, Object, Overlay, Reading, View, stored_generation};
-use crate::page::display::nearest;
+use crate::page::display::{nearest, node_entries};
 use crate::page::tree;
 use crate::store::{Held, Objects, Store, work_limit};
 use crate::syntax::{At, Token, Value};
@@ -68,10 +68,6 @@ struct Cursor {
     /// The kids left, the root's first.
     stack: Vec<Level>,
 }
-
-/// A page tree node's generation and its `Resources` when a direct dictionary, else null; none
-/// when free or missing.
-type Holding = Option<(u16, Object)>;
 
 /// Attributes a page inherits, as written, and the node holding its `Resources` when a direct
 /// dictionary.
@@ -376,8 +372,6 @@ pub(crate) struct Pages {
     inherited: Mutex<Option<(u32, Inherited)>>,
     /// Once read, [`Pages::owners`].
     owners: Mutex<Option<Owners>>,
-    /// The page tree node looked up last and [`Pages::resources`] of it.
-    resources: Mutex<Option<(u32, Holding)>>,
     /// The root page tree node.
     top: ObjectId,
     /// Where the last walk stopped, which a walk from there or later goes on from, so parts
@@ -686,15 +680,14 @@ impl Pages {
             index: (index, held),
             inherited: Mutex::new(None),
             owners: Mutex::new(None),
-            resources: Mutex::new(None),
             top,
             walked: Mutex::new(None),
         })
     }
 
     /// The generation of page tree node `number` of the document of `objects` and `overlay` and
-    /// its `Resources` when a direct dictionary, else null, read as [`Pages::ancestors`] reads it;
-    /// none when free or missing (ISO 32000-2:2020, 7.7.3.4).
+    /// its `Resources` when a direct dictionary, else null, from [`Pages::ancestors`] when that
+    /// found it there last; none when free or missing (ISO 32000-2:2020, 7.7.3.4).
     ///
     /// # Errors
     ///
@@ -704,30 +697,34 @@ impl Pages {
         objects: Objects<'_>,
         overlay: &Overlay,
         number: u32,
-    ) -> Result<Holding, PdfError> {
-        let last = || {
-            self.resources
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-        };
-        let cached = last()
+    ) -> Result<Option<(u16, Object)>, PdfError> {
+        let cached = self
+            .inherited
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
-            .filter(|entry| entry.0 == number)
-            .map(|entry| entry.1.clone());
-        if let Some(found) = cached {
-            return Ok(found);
+            .and_then(|entry| {
+                let holder = entry.1.1.filter(|id| id.number == number)?;
+                let found = entry.1.0.iter().find(|key| key.0 == b"Resources")?;
+                Some((holder.generation, found.1.clone()))
+            });
+        if cached.is_some() {
+            return Ok(cached);
         }
-        let found = if let Some(generation) = overlay.generation(objects, number)? {
-            let node = Object::Reference(ObjectId { generation, number });
-            let written = nearest(objects, overlay, &node, b"Resources", false)?
-                .map(|value| value.0)
-                .filter(|value| matches!(value, Object::Dictionary(_)));
-            Some((generation, written.unwrap_or(Object::Null)))
-        } else {
-            None
+        let Some(generation) = overlay.generation(objects, number)? else {
+            return Ok(None);
         };
-        *last() = Some((number, found.clone()));
-        Ok(found)
+        // Not followed: a reference is no shared dictionary.
+        let written = node_entries(
+            objects,
+            overlay,
+            ObjectId { generation, number },
+            b"Resources",
+        )?
+        .ok()
+        .and_then(|entries| entries.0)
+        .filter(|value| matches!(value, Object::Dictionary(_)));
+        Ok(Some((generation, written.unwrap_or(Object::Null))))
     }
 
     /// The index of page `number`, or of the first page under page tree node `number`.

@@ -630,11 +630,32 @@ fn a_parts_drawn_page_keeps_its_attributes() -> Result<(), Box<dyn Error>> {
 /// `object` gives a part's page the resources its saved part holds: the image it draws, not the
 /// one a page left behind draws (ISO 32000-2:2020, 7.7.3.4, 7.8.3).
 ///
+/// A page tree node's damaged indirect `Resources` does not fail its object; one without
+/// `Resources` gives null, not its parent's.
+///
 /// # Errors
 ///
-/// If a call fails or the page names other images.
+/// If a call fails, a node gives other than null or the page names other images.
 #[test]
 fn a_parts_object_gives_the_resources_it_saves() -> Result<(), Box<dyn Error>> {
+    let page = [("", pdf::stream("", b""))];
+    let damaged = source(true, "6 0 R", &page, &[b"<< /A".to_vec()])?;
+    let node = text(
+        &damaged.split(&by_pages(1))?.next()?.ok_or("no part")?,
+        id(2),
+    )?;
+    // Node 4 has no `Resources`; its parent 2 does.
+    let nested = corpus("split/pages.pdf")?
+        .split(&by_pages(3))?
+        .next()?
+        .ok_or("no part")?;
+    let mut third = PageOptions::default();
+    third.index = 2;
+    drop(nested.page(&third)?);
+    let child = text(&nested, id(4))?;
+    if node != "null" || child != "null" {
+        return Err(format!("nodes 2 and 4 of parts: {node}, {child}").into());
+    }
     let part = two(true)?.split(&by_pages(1))?.next()?.ok_or("no part")?;
     let before = images(
         &part,
