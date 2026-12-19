@@ -89,7 +89,7 @@ const WINDOW: usize = 0x4000;
 const WINDOWS: usize = 32;
 
 thread_local! {
-    /// What a [`Reader`] raised on this thread, for the `PdfError` it causes.
+    /// What a [`Reader`] raised on this thread, for the call it was in.
     static RAISED: Cell<Option<PyErr>> = const { Cell::new(None) };
 }
 
@@ -106,7 +106,7 @@ impl Annotation {
     /// A `PdfError` from [`annotations::Annotation::delete`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::InvalidArgument`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     fn delete(&self, py: Python<'_>) -> PyResult<()> {
         py.detach(|| self.0.delete(&DeleteAnnotationOptions::default()))
-            .map_err(|error| to_py(&error))
+            .into_py_result()
     }
 
     /// Its kind, place, colour and quadrilaterals.
@@ -116,7 +116,7 @@ impl Annotation {
     /// A `PdfError` from [`annotations::Annotation::info`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     #[getter]
     fn info(&self, py: Python<'_>) -> PyResult<AnnotationInfo> {
-        let found = py.detach(|| self.0.info()).map_err(|error| to_py(&error))?;
+        let found = py.detach(|| self.0.info()).into_py_result()?;
         Ok(AnnotationInfo {
             color: found.color,
             height: found.height,
@@ -188,11 +188,10 @@ impl Annotations {
     /// # Errors
     ///
     /// A `PdfError` from [`annotations::Annotations::next`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
-    fn __next__(&self) -> PyResult<Option<Annotation>> {
-        self.0
-            .next()
+    fn __next__(&self, py: Python<'_>) -> PyResult<Option<Annotation>> {
+        py.detach(|| self.0.next())
             .map(|found| found.map(Annotation))
-            .map_err(|error| to_py(&error))
+            .into_py_result()
     }
 }
 
@@ -211,7 +210,7 @@ impl Bookmark {
     fn children(&self, py: Python<'_>) -> PyResult<Bookmarks> {
         py.detach(|| self.0.children())
             .map(Bookmarks)
-            .map_err(|error| to_py(&error))
+            .into_py_result()
     }
 
     /// Its title, target, open state, style and colour.
@@ -221,7 +220,7 @@ impl Bookmark {
     /// A `PdfError` from [`navigation::Bookmark::info`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`].
     #[getter]
     fn info(&self, py: Python<'_>) -> PyResult<BookmarkInfo> {
-        let found = py.detach(|| self.0.info()).map_err(|error| to_py(&error))?;
+        let found = py.detach(|| self.0.info()).into_py_result()?;
         Ok(BookmarkInfo {
             bold: found.bold,
             color: found.color,
@@ -297,7 +296,7 @@ impl Bookmarks {
     fn __next__(&self, py: Python<'_>) -> PyResult<Option<Bookmark>> {
         py.detach(|| self.0.next())
             .map(|found| found.map(Bookmark))
-            .map_err(|error| to_py(&error))
+            .into_py_result()
     }
 }
 
@@ -453,7 +452,7 @@ impl Deviations {
                     page: deviation.page,
                 })
             })
-            .map_err(|error| to_py(&error))
+            .into_py_result()
     }
 }
 
@@ -514,7 +513,7 @@ impl Document {
                 .add_bookmark(parent.map(|each| &each.0), &options)
         })
         .map(Bookmark)
-        .map_err(|error| to_py(&error))
+        .into_py_result()
     }
 
     /// Removes the content under redaction marks, then the marks; `pages` `None` all, empty none;
@@ -554,7 +553,7 @@ impl Document {
     fn bookmarks(&self, py: Python<'_>) -> PyResult<Bookmarks> {
         py.detach(|| self.document.bookmarks())
             .map(Bookmarks)
-            .map_err(|error| to_py(&error))
+            .into_py_result()
     }
 
     /// The catalog's id.
@@ -566,7 +565,7 @@ impl Document {
     fn catalog(&self, py: Python<'_>) -> PyResult<ObjectId> {
         py.detach(|| self.document.catalog())
             .map(ObjectId)
-            .map_err(|error| to_py(&error))
+            .into_py_result()
     }
 
     /// Closes the document: later calls on it and its pages fail `DocumentClosed`.
@@ -576,7 +575,7 @@ impl Document {
     /// None: [`document::Document::close`] never fails.
     fn close(&self, py: Python<'_>) -> PyResult<()> {
         py.detach(|| self.document.close(&document::CloseOptions::default()))
-            .map_err(|error| to_py(&error))
+            .into_py_result()
     }
 
     /// An empty document; `version` is `(major, minor)`, `None` 2.0.
@@ -598,7 +597,7 @@ impl Document {
         });
         py.detach(|| document::Document::create(policy.map(|given| &given.0), &options))
             .map(|document| Self { document })
-            .map_err(|error| to_py(&error))
+            .into_py_result()
     }
 
     /// The number of warnings beyond the policy's limit, not kept.
@@ -609,7 +608,7 @@ impl Document {
     #[getter]
     fn dropped_warnings(&self, py: Python<'_>) -> PyResult<u64> {
         py.detach(|| self.document.dropped_warnings())
-            .map_err(|error| to_py(&error))
+            .into_py_result()
     }
 
     /// How the document is protected.
@@ -619,9 +618,7 @@ impl Document {
     /// A `PdfError` from [`document::Document::encryption`]: [`ErrorCode::DocumentClosed`].
     #[getter]
     fn encryption(&self, py: Python<'_>) -> PyResult<Encryption> {
-        let found = py
-            .detach(|| self.document.encryption())
-            .map_err(|error| to_py(&error))?;
+        let found = py.detach(|| self.document.encryption()).into_py_result()?;
         Ok(Encryption {
             certificate: found.certificate,
             cipher: found.cipher.name(),
@@ -640,8 +637,7 @@ impl Document {
     /// A `PdfError` from [`document::Document::has_changes`]: [`ErrorCode::DocumentClosed`].
     #[getter]
     fn has_changes(&self, py: Python<'_>) -> PyResult<bool> {
-        py.detach(|| self.document.has_changes())
-            .map_err(|error| to_py(&error))
+        py.detach(|| self.document.has_changes()).into_py_result()
     }
 
     /// The document information dictionary.
@@ -662,7 +658,7 @@ impl Document {
                 subject: found.subject,
                 title: found.title,
             })
-            .map_err(|error| to_py(&error))
+            .into_py_result()
     }
 
     /// Inserts a page of `width` by `height` points, `None` A4, at `index`, `None` the end.
@@ -685,7 +681,7 @@ impl Document {
         });
         py.detach(|| self.document.insert_blank_page(&options))
             .map(Page)
-            .map_err(|error| to_py(&error))
+            .into_py_result()
     }
 
     /// Inserts `source`'s `pages`, `None` all, in their order, at `index`, `None` the end; `source` may be this
@@ -713,7 +709,7 @@ impl Document {
                 .transpose()?,
         });
         py.detach(|| self.document.insert_pages(&source.document, &options))
-            .map_err(|error| to_py(&error))
+            .into_py_result()
     }
 
     /// The object `object_id` as PDF syntax; a stream's dictionary only.
@@ -725,7 +721,7 @@ impl Document {
     fn object(&self, py: Python<'_>, object_id: &ObjectId) -> PyResult<String> {
         let options = record!(ObjectOptions { id: object_id.0 });
         py.detach(|| self.document.object(&options))
-            .map_err(|error| to_py(&error))
+            .into_py_result()
     }
 
     /// Opens `source`.
@@ -748,7 +744,7 @@ impl Document {
         });
         py.detach(|| document::Document::open(&source.0, policy.map(|given| &given.0), &options))
             .map(|document| Self { document })
-            .map_err(|error| to_py(&error))
+            .into_py_result()
     }
 
     /// The page at `index`, from 0.
@@ -763,7 +759,7 @@ impl Document {
         });
         py.detach(|| self.document.page(&options))
             .map(Page)
-            .map_err(|error| to_py(&error))
+            .into_py_result()
     }
 
     /// The number of pages.
@@ -773,8 +769,7 @@ impl Document {
     /// A `PdfError` from [`document::Document::page_count`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     #[getter]
     fn page_count(&self, py: Python<'_>) -> PyResult<u32> {
-        py.detach(|| self.document.page_count())
-            .map_err(|error| to_py(&error))
+        py.detach(|| self.document.page_count()).into_py_result()
     }
 
     /// Writes the document to `sink`; `progress(done, total)` returns `True` to go on; anything
@@ -856,7 +851,7 @@ impl Document {
             title: given.get(key, None)?,
         });
         py.detach(|| self.document.set_info_dictionary(&options))
-            .map_err(|error| to_py(&error))
+            .into_py_result()
     }
 
     /// The parts: `by` `"Pages"`, `count` each, or `"Ranges"`, one from each of `starts`; after
@@ -881,7 +876,7 @@ impl Document {
         });
         py.detach(|| self.document.split(&options))
             .map(Documents)
-            .map_err(|error| to_py(&error))
+            .into_py_result()
     }
 
     /// Writes stream `object_id`'s stored bytes to `sink`, or with `decode` its decoded data.
@@ -918,7 +913,7 @@ impl Document {
     fn version(&self, py: Python<'_>) -> PyResult<(u8, u8)> {
         py.detach(|| self.document.version())
             .map(|found| (found.major, found.minor))
-            .map_err(|error| to_py(&error))
+            .into_py_result()
     }
 
     /// The warnings kept, at most the policy's limit.
@@ -930,7 +925,7 @@ impl Document {
     fn warnings(&self, py: Python<'_>) -> PyResult<Deviations> {
         py.detach(|| self.document.warnings())
             .map(Deviations)
-            .map_err(|error| to_py(&error))
+            .into_py_result()
     }
 }
 
@@ -953,7 +948,7 @@ impl Documents {
     fn __next__(&self, py: Python<'_>) -> PyResult<Option<Document>> {
         py.detach(|| self.0.next())
             .map(|found| found.map(|document| Document { document }))
-            .map_err(|error| to_py(&error))
+            .into_py_result()
     }
 }
 
@@ -1046,6 +1041,17 @@ impl InfoDictionary {
     fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
         shown(slf, "InfoDictionary", INFO)
     }
+}
+
+/// A core call's result for Python.
+trait IntoPyResult<T> {
+    /// The result, taking what a [`Reader`] raised during the call.
+    ///
+    /// # Errors
+    ///
+    /// What the [`Reader`] raised unless an `Exception`, even if the core went on; else the error as a `PdfError`
+    /// carrying its details, its operation spelled as in Python, an `Io` one caused by what the [`Reader`] raised.
+    fn into_py_result(self) -> PyResult<T>;
 }
 
 /// Keyword arguments a method takes as `**options`.
@@ -1183,7 +1189,7 @@ impl Page {
         });
         py.detach(|| self.0.add_annotation(data.map(|each| &each.0), &options))
             .map(Annotation)
-            .map_err(|error| to_py(&error))
+            .into_py_result()
     }
 
     /// The annotations, links included.
@@ -1195,7 +1201,7 @@ impl Page {
     fn annotations(&self, py: Python<'_>) -> PyResult<Annotations> {
         py.detach(|| self.0.annotations())
             .map(Annotations)
-            .map_err(|error| to_py(&error))
+            .into_py_result()
     }
 
     /// The boundary `kind`: `"Art"`, `"Bleed"`, `"Crop"`, `"Media"` or `"Trim"`.
@@ -1213,7 +1219,7 @@ impl Page {
                 x: rect.x,
                 y: rect.y,
             })
-            .map_err(|error| to_py(&error))
+            .into_py_result()
     }
 
     /// Draws `image`, `mask` its soft mask, in `layer`, of which none can exist yet; `x`, `y` in points from the
@@ -1249,7 +1255,7 @@ impl Page {
             self.0
                 .draw_image(&image.0, mask.map(|each| &each.0), None, &options)
         })
-        .map_err(|error| to_py(&error))
+        .into_py_result()
     }
 
     /// The page object's id.
@@ -1259,9 +1265,7 @@ impl Page {
     /// A `PdfError` from [`page::Page::id`]: [`ErrorCode::DocumentClosed`].
     #[getter]
     fn id(&self, py: Python<'_>) -> PyResult<ObjectId> {
-        py.detach(|| self.0.id())
-            .map(ObjectId)
-            .map_err(|error| to_py(&error))
+        py.detach(|| self.0.id()).map(ObjectId).into_py_result()
     }
 
     /// Writes the page as displayed to `sink` as an image; `progress(done, total)`, a `total` of 0
@@ -1313,8 +1317,7 @@ impl Page {
         let options = record!(RotateByOptions {
             degrees: whole(degrees, "Page.rotate_by", "degrees")?,
         });
-        py.detach(|| self.0.rotate_by(&options))
-            .map_err(|error| to_py(&error))
+        py.detach(|| self.0.rotate_by(&options)).into_py_result()
     }
 
     /// The rotation in degrees clockwise: 0, 90, 180 or 270.
@@ -1324,8 +1327,7 @@ impl Page {
     /// A `PdfError` from [`page::Page::rotation`]: [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     #[getter]
     fn rotation(&self, py: Python<'_>) -> PyResult<u16> {
-        py.detach(|| self.0.rotation())
-            .map_err(|error| to_py(&error))
+        py.detach(|| self.0.rotation()).into_py_result()
     }
 
     /// Sets the rotation clockwise to `degrees`: 0, 90, 180 or 270.
@@ -1338,8 +1340,7 @@ impl Page {
         let options = record!(SetRotationOptions {
             degrees: whole(degrees, "Page.set_rotation", "degrees")?,
         });
-        py.detach(|| self.0.set_rotation(&options))
-            .map_err(|error| to_py(&error))
+        py.detach(|| self.0.set_rotation(&options)).into_py_result()
     }
 }
 
@@ -1401,7 +1402,7 @@ impl ReadAt for Reader {
         })
         .map_err(|error: PyErr| {
             RAISED.set(Some(error));
-            // `Other`, which no other failure reaching `to_py` has.
+            // `Other`, which no other failure reaching `into_py_result` has.
             io::Error::other("the file object raised")
         })
     }
@@ -1471,7 +1472,32 @@ impl ResourcePolicy {
         });
         limits::ResourcePolicy::new(&options)
             .map(Self)
-            .map_err(|error| to_py(&error))
+            .into_py_result()
+    }
+}
+
+impl<T> IntoPyResult<T> for Result<T, starlightpdf::PdfError> {
+    fn into_py_result(self) -> PyResult<T> {
+        let raised = RAISED.take();
+        Python::attach(|py| match (self, raised) {
+            (_, Some(base)) if !base.is_instance_of::<PyException>(py) => Err(base),
+            (Ok(value), _) => Ok(value),
+            (Err(error), kept) => {
+                let made = pdf_error(
+                    error.code(),
+                    &error.operation().replace("::", "."),
+                    error.message(),
+                    error.offset(),
+                    error.object_number(),
+                    error.io_cause(),
+                );
+                if let Some(cause) = kept.filter(|_| error.io_cause() == Some(io::ErrorKind::Other))
+                {
+                    made.set_cause(py, Some(cause));
+                }
+                Err(made)
+            }
+        })
     }
 }
 
@@ -1521,7 +1547,7 @@ impl Sink {
         let options = record!(FileSinkOptions { file: file });
         output::Sink::from_file(&options)
             .map(|sink| Self(Sinking::Core(sink)))
-            .map_err(|error| to_py(&error))
+            .into_py_result()
     }
 
     /// A sink that holds its bytes in memory, for `take_bytes`.
@@ -1533,7 +1559,7 @@ impl Sink {
     fn in_memory() -> PyResult<Self> {
         output::Sink::in_memory(&MemorySinkOptions::default())
             .map(|sink| Self(Sinking::Core(sink)))
-            .map_err(|error| to_py(&error))
+            .into_py_result()
     }
 
     /// Takes the bytes appended so far, copied into `bytes`, leaving the sink empty.
@@ -1546,7 +1572,7 @@ impl Sink {
             .0
             .take_bytes()
             .map(|bytes| PyBytes::new(py, &bytes))
-            .map_err(|error| to_py(&error))
+            .into_py_result()
     }
 }
 
@@ -1574,7 +1600,7 @@ impl Source {
         let read_at: Arc<dyn ReadAt> = Arc::new(Bytes(PyBackedBytes::from(bytes)));
         input::Source::from_read_at(&read_at, &ReadAtSourceOptions::default())
             .map(Self)
-            .map_err(|error| to_py(&error))
+            .into_py_result()
     }
 
     /// A source over a file, opened now.
@@ -1587,7 +1613,7 @@ impl Source {
         let options = record!(FileSourceOptions { file: file });
         py.detach(|| input::Source::from_file(&options))
             .map(Self)
-            .map_err(|error| to_py(&error))
+            .into_py_result()
     }
 
     /// A source over a binary file object, read by `seek` and `read` one call at a time in kept 16 KiB windows, up to
@@ -1604,15 +1630,18 @@ impl Source {
         let seekable = reader
             .call_method0("seekable")
             .and_then(|answer| answer.is_truthy());
-        let size = if matches!(seekable, Ok(true)) {
-            Some(
-                reader
-                    .call_method1("seek", (0_u8, 2_u8))?
-                    .extract::<u64>()?,
-            )
+        let seek = |offset: u64, whence: u8| {
+            reader
+                .call_method1("seek", (offset, whence))?
+                .extract::<u64>()
+        };
+        // The position to return to, and the size.
+        let span = if matches!(seekable, Ok(true)) {
+            Some((seek(0, 1)?, seek(0, 2)?))
         } else {
             None
         };
+        let size = span.map(|(_, end)| end);
         // At the end if it seeks, so it reads nothing.
         let probe = if size.is_some() { WINDOW } else { 0 };
         drop(
@@ -1621,6 +1650,9 @@ impl Source {
                 .cast_into::<PyBytes>()?,
         );
         let _: bool = seekable?;
+        if let Some((start, _)) = span {
+            let _: u64 = seek(start, 0)?;
+        }
         let read_at: Arc<dyn ReadAt> = Arc::new(Reader {
             file: reader.clone().unbind(),
             size,
@@ -1631,7 +1663,7 @@ impl Source {
         });
         input::Source::from_read_at(&read_at, &options)
             .map(Self)
-            .map_err(|error| to_py(&error))
+            .into_py_result()
     }
 }
 
@@ -1645,7 +1677,7 @@ fn appending(callable: Py<PyAny>) -> PyResult<(output::Sink, Arc<Callback>)> {
     let shared: Arc<dyn Append> = Arc::<Callback>::clone(&callback);
     output::Sink::from_append(&shared, &AppendSinkOptions::default())
         .map(|sink| (sink, callback))
-        .map_err(|error| to_py(&error))
+        .into_py_result()
 }
 
 /// Calls `starlightpdf::capabilities`; each capability's name.
@@ -1666,6 +1698,7 @@ fn checked<T>(
     result: Result<T, starlightpdf::PdfError>,
     callbacks: &[Option<&Callback>],
 ) -> PyResult<T> {
+    let converted = result.into_py_result();
     callbacks
         .iter()
         .flatten()
@@ -1673,7 +1706,7 @@ fn checked<T>(
             let taken = callback.take();
             first.or(taken)
         })
-        .map_or_else(|| result.map_err(|error| to_py(&error)), Err)
+        .map_or(converted, Err)
 }
 
 /// The hash of the tuple of `slf`'s `fields`.
@@ -1698,7 +1731,7 @@ fn hashed<T>(slf: &Bound<'_, T>, fields: &[&str]) -> PyResult<isize> {
 fn header_version(data: &[u8]) -> PyResult<(u8, u8)> {
     starlightpdf::header_version(data)
         .map(|version| (version.major, version.minor))
-        .map_err(|error| to_py(&error))
+        .into_py_result()
 }
 
 /// The `starlightpdf` module.
@@ -1878,24 +1911,6 @@ fn target(py: Python<'_>, sink: &Sink) -> PyResult<(output::Sink, Option<Arc<Cal
         }
         Sinking::Core(ref core) => Ok((core.clone(), None)),
     }
-}
-
-/// A `PdfError` carrying `error`'s details, its operation spelled as in Python; an `Io` one caused by what a
-/// [`Reader`] raised.
-fn to_py(error: &starlightpdf::PdfError) -> PyErr {
-    let raised = RAISED.take();
-    let made = pdf_error(
-        error.code(),
-        &error.operation().replace("::", "."),
-        error.message(),
-        error.offset(),
-        error.object_number(),
-        error.io_cause(),
-    );
-    if let Some(cause) = raised.filter(|_| error.io_cause() == Some(io::ErrorKind::Other)) {
-        Python::attach(|py| made.set_cause(py, Some(cause)));
-    }
-    made
 }
 
 /// `(major, minor)` as a version; see [`whole`].
