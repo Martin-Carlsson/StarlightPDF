@@ -1159,6 +1159,16 @@ impl<'store> Objects<'store> {
         usize::try_from(most).unwrap_or(usize::MAX)
     }
 
+    /// Checks, before a lock held across reads, that this thread is not inside a read of the
+    /// source, where the lock may be held.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Busy`] inside one.
+    pub(crate) fn ensure_free(self) -> Result<(), PdfError> {
+        self.store.source.ensure_free(self.operation)
+    }
+
     /// The entry of object `number`, the newest; a malformed table rebuilds it
     /// (ISO 32000-2:2020, 7.5.4, 7.5.6 and 7.5.8).
     ///
@@ -3041,6 +3051,7 @@ impl<'store> Objects<'store> {
         // Reads charged to the operation, which repairs again if it ends first, the entries to
         // the store, whose they are; not paced, as the lock is held.
         let objects = Self { pace: None, ..self };
+        self.ensure_free()?;
         let mut held = self
             .store
             .repairing

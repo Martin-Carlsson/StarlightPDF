@@ -1177,6 +1177,7 @@ impl View for Part {
             Some(own) => Some(own),
             None => match self.locate(number) {
                 Some((level, index)) => {
+                    objects.ensure_free()?;
                     let mut built = self.built.lock().unwrap_or_else(PoisonError::into_inner);
                     let node = if let Some(last) = built.as_ref().filter(|last| last.0 == number) {
                         last.1.clone()

@@ -1653,6 +1653,7 @@ impl Document {
                 source: self.clone(),
                 starts,
             })),
+            store: Arc::clone(&self.store),
         })
     }
 
@@ -1869,6 +1870,8 @@ impl Document {
 pub struct Documents {
     /// The split giving them.
     parts: Arc<Mutex<Parts>>,
+    /// The state of the document split.
+    store: Arc<Store>,
 }
 
 impl Documents {
@@ -1879,6 +1882,7 @@ impl Documents {
     ///
     /// [`ErrorCode::BudgetExceeded`], [`ErrorCode::DocumentClosed`], [`ErrorCode::Io`], [`ErrorCode::LimitExceeded`], [`ErrorCode::LossRefused`], [`ErrorCode::Malformed`], [`ErrorCode::StaleHandle`], [`ErrorCode::Unsupported`].
     pub fn next(&self) -> Result<Option<Document>, PdfError> {
+        self.store.objects("Documents::next").ensure_free()?;
         // Held until the part is made, so a failed part is not skipped.
         let mut parts = self.parts.lock().unwrap_or_else(PoisonError::into_inner);
         parts.source.overlay.ensure_open("Documents::next")?;

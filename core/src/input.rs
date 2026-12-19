@@ -1,6 +1,7 @@
 //! Input: sources.
 
 use alloc::sync::Arc;
+use core::cell::RefCell;
 use core::fmt::{self, Debug, Formatter};
 use std::fs::File;
 use std::io::{self, ErrorKind, Read, Seek};
@@ -15,6 +16,11 @@ use crate::{ErrorCode, PdfError};
 
 /// Work of a read, besides a unit for each four bytes.
 const READ_WORK: u64 = 32;
+
+std::thread_local! {
+    /// The sources this thread is inside a read of, by [`Source::address`], innermost last.
+    static READING: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+}
 
 /// Bytes in memory.
 struct Bytes(BytesSourceOptions);
@@ -84,6 +90,15 @@ impl ReadAt for FileReadAt {
 pub struct FileSourceOptions {
     /// The file.
     pub file: PathBuf,
+}
+
+/// Takes the innermost source off [`READING`] when dropped, also in a panic.
+struct Inside;
+
+impl Drop for Inside {
+    fn drop(&mut self) {
+        let _: Option<usize> = READING.with_borrow_mut(Vec::pop);
+    }
 }
 
 /// Random-access input a caller implements.
@@ -170,6 +185,26 @@ pub struct Source {
 }
 
 impl Source {
+    /// What tells this source apart: the address of its input.
+    fn address(&self) -> usize {
+        Arc::as_ptr(&self.read_at).cast::<()>().addr()
+    }
+
+    /// Checks that this thread is not inside a read of this source, as a call from the source's
+    /// own read would wait for itself.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Busy`] inside one.
+    pub(crate) fn ensure_free(&self, operation: &'static str) -> Result<(), PdfError> {
+        let address = self.address();
+        if READING.with_borrow(|listed| listed.contains(&address)) {
+            Err(PdfError::new(ErrorCode::Busy, operation))
+        } else {
+            Ok(())
+        }
+    }
+
     /// Whether the source reads only forward.
     pub(crate) const fn forward_only(&self) -> bool {
         self.forward_only
@@ -239,13 +274,17 @@ impl Source {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::Io`] if the source fails.
+    /// [`ErrorCode::Io`] if the source fails, [`ErrorCode::Busy`] inside a read of it.
     pub(crate) fn read(
         &self,
         offset: u64,
         buffer: &mut [u8],
         operation: &'static str,
     ) -> Result<usize, PdfError> {
+        self.ensure_free(operation)?;
+        let address = self.address();
+        READING.with_borrow_mut(|listed| listed.push(address));
+        let _inside = Inside;
         let mut filled = 0;
         while let Some(rest) = buffer.get_mut(filled..).filter(|rest| !rest.is_empty())
             && let Some(position) = u64::try_from(filled)
