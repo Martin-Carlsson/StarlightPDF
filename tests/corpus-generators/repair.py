@@ -1,0 +1,216 @@
+"""Corpus files under repair/ of a damaged header, table, trailer or stream (7.5)."""
+
+from document import write
+from malformed import HTTP
+from pdf import BINARY, TRAILER, V17, numbered, objects, packed, stream, table
+from xref import FREE, TREE, ending, member, used
+
+CATALOG, PAGES = TREE[:2]
+LINE = b"0 0 m 100 100 l S"
+# Offset and generation of a table entry, garbled (7.5.4).
+GARBLE = b"00#!@x*&?% 0z0q0"
+
+
+def page(keys: str = "", box: str = "612 792") -> str:
+    """Return page 3 of page tree 2, of MediaBox [0 0 `box`] and `keys`."""
+    return f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {box}]{keys} >>"
+
+
+def misstated(body: bytes, length: str) -> bytes:
+    """Return stream object `body` with `length` for its /Length key (7.3.8.2)."""
+    at = body.index(b"/Length ")
+    return body[:at] + length.encode() + body[body.index(b">>\nstream\n", at) :]
+
+
+# A page of one line: catalog 1, page tree 2, page 3 and its contents 4.
+LINED: list[str | bytes] = [
+    CATALOG,
+    PAGES,
+    page(" /Contents 4 0 R"),
+    stream("<< ", LINE),
+]
+UNSIZED: list[str | bytes] = [*LINED[:3], misstated(stream("<< ", LINE), "")]
+# Object 4 to misplace, and object 5 after it.
+ANSWER = [*TREE[:2], page(), "<< /Answer 42 >>", "<< /Producer (StarlightPDF tests) >>"]
+
+
+def entry(data: bytes, number: int, text: bytes) -> bytes:
+    """Return `data` with `text` over the start of object `number`'s table entry."""
+    first = data.index(b"\n", data.index(b"\nxref\n") + len(b"\nxref\n")) + 1
+    at = first + 20 * number
+    return data[:at] + text + data[at + len(text) :]
+
+
+def offset_of(data: bytes, number: int) -> bytes:
+    """Return object `number`'s offset in `data` as a table entry gives it."""
+    header = f"\n{number} 0 obj\n".encode()
+    return f"{data.index(header) + 1:010d}".encode()
+
+
+def startxref(data: bytes, text: bytes) -> bytes:
+    """Return `data` with `text` for its last startxref and offset (7.5.5)."""
+    at = data.rindex(b"startxref\n")
+    return data[:at] + text + data[data.index(b"%%EOF", at) :]
+
+
+def tableless(data: bytes) -> bytes:
+    """Return `data` without its table; startxref then gives the trailer (7.5.4)."""
+    start = data.index(b"\nxref\n") + 1
+    return data[:start] + data[data.index(b"trailer\n", start) :]
+
+
+def endobj_missing() -> bytes:
+    """Return LINED of no endobj after page 3 (7.3.10)."""
+    out = bytearray(V17)
+    offsets = objects(out, LINED[:3])
+    del out[-len(b"endobj\n") :]
+    offsets += numbered(out, [(4, LINED[3])])
+    return table(out, offsets, eol=b" \n", trailer=TRAILER)
+
+
+def long_keyword() -> bytes:
+    """Return a file whose older trailer holds a 300-byte keyword (7.2.3, 7.5.6).
+
+    The update after it adds only a table of the free entry.
+    """
+    junk = "<< /Size {size} /Root 1 0 R /Junk " + "a" * 300 + " >>"
+    old = write([CATALOG, PAGES, page()], junk)
+    prev = old.index(b"\nxref\n") + 1
+    update = "xref\n0 1\n0000000000 65535 f \n"
+    update += f"trailer\n<< /Size 4 /Root 1 0 R /Prev {prev} >>\nstartxref\n"
+    return old + f"{update}{len(old)}\n%%EOF\n".encode()
+
+
+def length_wrong_after_open() -> bytes:
+    """Return a file whose object stream 4 states Length 29 for 22 bytes (7.3.8.2).
+
+    The table's entry of page 3 is 3 bytes past it (7.5.4).
+    """
+    bodies: list[str | bytes] = [
+        CATALOG,
+        PAGES,
+        page(box="10 10"),
+        misstated(packed([(5, "<< /K 1 >>")], level=9), "/Length 29 "),
+    ]
+    out = write(bodies, header=V17 + BINARY)
+    return entry(out, 3, f"{int(offset_of(out, 3)) + 3:010d}".encode())
+
+
+def length_wrong_object_stream() -> bytes:
+    """Return a file of no table whose object stream 6 states Length 15 for 26 bytes.
+
+    Its one member, object 5, is page 3's graphics state (7.3.8.2, 7.5.7).
+    """
+    resources = " /Contents 4 0 R /Resources << /ExtGState << /G 5 0 R >> >>"
+    out = bytearray(V17 + BINARY)
+    contents = stream("<< ", b"/G gs 0 0 10 10 re f")
+    objects(out, [CATALOG, PAGES, page(resources, "100 100"), contents])
+    state = packed([(5, "<< /CA 0.5 /ca 0.5 >>")])
+    numbered(out, [(6, misstated(state, "/Length 15 "))])
+    start = len(out)
+    out += f"trailer\n{TRAILER.format(size=7)}\nstartxref\n{start}\n%%EOF\n".encode()
+    return bytes(out)
+
+
+def catalog_stream(marker: str, number: int, other: str) -> bytes:
+    """Return an object stream of catalog 1, marked `marker`, and object `number`."""
+    catalog = f"<< /Type /Catalog /Pages 2 0 R /Marker ({marker}) >>"
+    return packed([(1, catalog), (number, other)], " ")
+
+
+def replaced() -> bytes:
+    """Return a file of object stream 5 defined twice, the later under (new) (7.5.7).
+
+    The cross-reference stream gives the first, object 3's offset for page tree 2 and
+    object 4 as free.
+    """
+    out = bytearray(V17)
+    first, _, misplaced, _ = numbered(
+        out,
+        [
+            (5, catalog_stream("old", 4, "(four)")),
+            (2, PAGES),
+            (3, page()),
+            (5, catalog_stream("new", 7, "(seven)")),
+        ],
+    )
+    deleted = b"\0" * 6 + b"\1"
+    rows = FREE + member(5, 0) + used(misplaced) * 2 + deleted + used(first)
+    return ending(out, rows, member(5, 1))
+
+
+def false_matches() -> bytes:
+    """Return a file of no table, its trailer before objects 6 and 7 (7.5.4).
+
+    Stream 5 names /ObjStm but not as its Type (7.5.7), object 6 /XRef (7.5.8.2), and
+    string 7 holds `4 0 objx`.
+    """
+    out = bytearray(b"%PDF-2.0\n")
+    data = stream("<< /Type /Data /Kind /ObjStm /N 1 /First 4 ", b"9 0 (x)")
+    objects(out, [CATALOG, PAGES, page(), "(real)", data])
+    out += b"trailer\n<< /Root 1 0 R >>\n"
+    numbered(out, [(6, "<< /Kind /XRef /Root 2 0 R >>"), (7, "( 4 0 objx )")])
+    out += b"%%EOF\n"
+    return bytes(out)
+
+
+def deep() -> bytes:
+    """Return a file whose cross-reference stream's /Deep nests 300 arrays (7.5.8).
+
+    A trailer follows it, and the objects before it are right.
+    """
+    out = bytearray(b"%PDF-2.0\n")
+    contents = stream("<< ", b"1 0 0 rg 0 0 100 100 re f")
+    tree: list[str | bytes] = [
+        CATALOG,
+        PAGES,
+        page(" /Contents 4 0 R", "100 100"),
+        contents,
+    ]
+    data = ending(out, FREE + b"".join(map(used, objects(out, tree))))
+    head, end, rows = data.rpartition(b" >>\nstream\n")
+    nested = f" /Deep {'[' * 300}{']' * 300}".encode()
+    trailer = b"\ntrailer\n<< /Root 1 0 R /Size 6 >>\nstartxref"
+    return (head + nested + end + rows).replace(b"\nstartxref", trailer)
+
+
+def stream_startxref_wrong() -> bytes:
+    """Return a file whose only cross-reference data is stream 4, and startxref 123.
+
+    123 is within page 3 (7.5.5).
+    """
+    out = bytearray(b"%PDF-2.0\n")
+    rows = FREE + b"".join(map(used, objects(out, [CATALOG, PAGES, page()])))
+    return startxref(ending(out, rows), b"startxref\n123\n")
+
+
+def files() -> dict[str, bytes]:
+    """Return each file by its path under tests/corpus."""
+    lined = write(LINED)
+    answer = write(ANSWER)
+    return {
+        # Offsets count from the first byte, 33 before %PDF- (7.5.2).
+        "repair/leading-bytes.pdf": write(LINED, header=HTTP + V17),
+        # So, and stream 4 has no Length (7.3.8.2).
+        "repair/two-faults.pdf": write(UNSIZED, header=HTTP + V17),
+        "repair/length-wrong.pdf": write(
+            [*LINED[:3], misstated(stream("<< ", LINE), "/Length 5 ")]
+        ),
+        "repair/length-missing.pdf": write(UNSIZED),
+        "repair/endobj-missing.pdf": endobj_missing(),
+        # 257 is within object 4.
+        "repair/startxref-wrong.pdf": startxref(lined, b"startxref\n257\n"),
+        "repair/startxref-missing.pdf": startxref(lined, b""),
+        "repair/xref-damaged.pdf": entry(entry(lined, 3, GARBLE), 4, GARBLE),
+        "repair/xref-missing.pdf": tableless(lined),
+        # Each the table's entry of object 4, mid-subsection (7.5.4).
+        "repair/xref-entry-garbled.pdf": entry(answer, 4, b"garbled!!!"),
+        "repair/xref-entry-wrong.pdf": entry(answer, 4, offset_of(answer, 3)),
+        "repair/trailer-long-keyword.pdf": long_keyword(),
+        "repair/object-stream-length-wrong.pdf": length_wrong_object_stream(),
+        "repair/object-stream-length-wrong-after-open.pdf": length_wrong_after_open(),
+        "repair/object-stream-replaced.pdf": replaced(),
+        "repair/scan-false-matches.pdf": false_matches(),
+        "repair/xref-stream-deep.pdf": deep(),
+        "repair/xref-stream-startxref-wrong.pdf": stream_startxref_wrong(),
+    }

@@ -2,6 +2,7 @@
 //! (ISO 32000-2:2020, 7.5.4 and 7.5.7).
 
 use crate::input::Reads;
+use crate::limits::{Charge, mapped};
 use crate::object_stream;
 use crate::objects::{ObjectId, XrefEntry, XrefKind};
 use crate::pull::Pull;
@@ -72,9 +73,12 @@ impl Pull for Capped<'_> {
 }
 
 /// What a scan of the file found.
-pub(crate) struct Found {
-    /// Each object defined in the body and where; later ones are newer.
-    entries: Vec<(u64, XrefEntry)>,
+pub(crate) struct Found<'policy> {
+    /// The bytes it holds, and those of members added, taken from the memory budget.
+    charge: Charge<'policy>,
+    /// Each object defined in the body, in file order, later ones newer; after [`scan`], the
+    /// newest of each number, sorted by number.
+    entries: Vec<XrefEntry>,
     /// The objects that name `/ObjStm`: where and their ids.
     streams: Vec<(u64, ObjectId)>,
     /// The last [`TRAILERS`] trailer dictionaries: after `trailer`, or objects that name `/XRef`,
@@ -84,7 +88,72 @@ pub(crate) struct Found {
     xref: bool,
 }
 
-impl Found {
+impl<'policy> Found<'policy> {
+    /// Adds to its entries, sorted by number, the objects of object streams `streams`, at most
+    /// `limit`, as [`members`], read through its entries, each where its stream is, unless an
+    /// object newer or as new has the number.
+    ///
+    /// # Errors
+    ///
+    /// As [`members`]: [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget.
+    pub(crate) fn add_members(
+        &mut self,
+        objects: Objects<'_>,
+        streams: &[(u64, ObjectId)],
+        limit: u64,
+        decoded: (&Cell<u64>, &mut BTreeMap<u64, u64>),
+    ) -> Result<(), PdfError> {
+        if streams.is_empty() {
+            return Ok(());
+        }
+        let (left, marks) = decoded;
+        // Held only until added.
+        let mut charge = objects.memory();
+        let mut members = members(
+            objects.through(&self.entries),
+            (&self.entries, streams),
+            limit,
+            (left, marks, &mut self.charge),
+            &mut charge,
+        )?;
+        // The newest of each number; of one stream, the first.
+        members
+            .sort_unstable_by_key(|&(offset, entry)| (entry.number, Reverse(offset), entry.index));
+        members.dedup_by_key(|&mut (_, entry)| entry.number);
+        let placed = self.entries.len();
+        self.charge
+            .reserve(&mut self.entries, members.len(), objects.operation())?;
+        for (offset, member) in members {
+            let found = self
+                .entries
+                .get(..placed)
+                .unwrap_or_default()
+                .binary_search_by_key(&member.number, |entry| entry.number);
+            match found {
+                Ok(at) => {
+                    if let Some(entry) = self.entries.get_mut(at)
+                        && entry.offset < offset
+                    {
+                        *entry = member;
+                    }
+                }
+                Err(_) => self.entries.push(member),
+            }
+        }
+        self.entries.sort_unstable_by_key(|entry| entry.number);
+        Ok(())
+    }
+
+    /// Its entries.
+    pub(crate) fn entries(&self) -> &[XrefEntry] {
+        &self.entries
+    }
+
+    /// Its entries, and the charge of what it held.
+    pub(crate) fn into_entries(self) -> (Vec<XrefEntry>, Charge<'policy>) {
+        (self.entries, self.charge)
+    }
+
     /// Keeps what starts at `at` of `bytes`, read from `base`: an object, at most `limit`, a
     /// trailer, a table or a stream of objects or entries.
     ///
@@ -112,18 +181,15 @@ impl Found {
             if u64::try_from(self.entries.len()).unwrap_or(u64::MAX) >= limit {
                 return Err(PdfError::new(ErrorCode::LimitExceeded, operation));
             }
-            let begin = base.saturating_add(u64::try_from(start).unwrap_or_default());
-            self.entries.push((
-                begin,
-                XrefEntry {
-                    generation: id.generation,
-                    index: 0,
-                    kind: XrefKind::InUse,
-                    number: id.number,
-                    offset: begin,
-                    stream: 0,
-                },
-            ));
+            self.charge.reserve(&mut self.entries, 1, operation)?;
+            self.entries.push(XrefEntry {
+                generation: id.generation,
+                index: 0,
+                kind: XrefKind::InUse,
+                number: id.number,
+                offset: base.saturating_add(u64::try_from(start).unwrap_or_default()),
+                stream: 0,
+            });
         }
         if first == b't' && token_at(bytes, at, b"trailer", file_start) {
             self.trailer(Trailer::Keyword(offset.saturating_add(7)));
@@ -134,17 +200,21 @@ impl Found {
         let last = self.entries.last().copied();
         if slashed
             && token_at(bytes, at, b"/ObjStm", file_start)
-            && let Some((begin, entry)) = last
-            && self.streams.last().is_none_or(|stream| stream.0 != begin)
+            && let Some(entry) = last
+            && self
+                .streams
+                .last()
+                .is_none_or(|stream| stream.0 != entry.offset)
         {
-            self.streams.push((begin, id_of(entry)));
+            self.charge.reserve(&mut self.streams, 1, operation)?;
+            self.streams.push((entry.offset, id_of(entry)));
         }
         if slashed
             && token_at(bytes, at, b"/XRef", file_start)
-            && let Some((begin, entry)) = last
+            && let Some(entry) = last
         {
             self.xref = true;
-            self.trailer(Trailer::Stream(begin, id_of(entry)));
+            self.trailer(Trailer::Stream(entry.offset, id_of(entry)));
         }
         Ok(())
     }
@@ -152,11 +222,6 @@ impl Found {
     /// The objects that name `/ObjStm`: where and their ids.
     pub(crate) fn streams(&self) -> &[(u64, ObjectId)] {
         &self.streams
-    }
-
-    /// Each object defined in the body and where, taken.
-    pub(crate) fn take_entries(&mut self) -> Vec<(u64, XrefEntry)> {
-        mem::take(&mut self.entries)
     }
 
     /// Keeps `candidate`, dropping the oldest past [`TRAILERS`].
@@ -228,11 +293,17 @@ pub(crate) fn catalog(
     entries: &[XrefEntry],
     (left, marks): (&Cell<u64>, &BTreeMap<u64, u64>),
 ) -> Result<Option<ObjectId>, PdfError> {
-    let (mut placed, mut members) = (Vec::new(), Vec::new());
+    let (mut placed, mut members, mut charge) = (Vec::new(), Vec::new(), objects.memory());
     for entry in entries {
         match entry.kind {
-            XrefKind::InUse => placed.push((entry.offset, id_of(*entry))),
-            XrefKind::Compressed => members.push((entry.stream, entry.index, entry.number)),
+            XrefKind::InUse => {
+                charge.reserve(&mut placed, 1, objects.operation())?;
+                placed.push((entry.offset, id_of(*entry)));
+            }
+            XrefKind::Compressed => {
+                charge.reserve(&mut members, 1, objects.operation())?;
+                members.push((entry.stream, entry.index, entry.number));
+            }
             XrefKind::Free => {}
         }
     }
@@ -359,28 +430,36 @@ where
 
 /// The integer a stream's `Length` `value` is or refers to (ISO 32000-2:2020, 7.3.8.2).
 ///
-/// A referred object is the newest of its number in `newest`, read in `entries`, the objects found
-/// in file order, once into `lengths`.
+/// A referred object is the newest of its number in `by_number`, made of `entries`, the objects
+/// found in file order, when first needed, read in `entries` once into `lengths`; both charged to
+/// `charge`.
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] out of work; damage is
-/// `None`.
+/// [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] out of work,
+/// [`ErrorCode::BudgetExceeded`] past the memory budget; damage is `None`.
 fn length(
     objects: Objects<'_>,
     value: Option<&Value>,
-    (entries, newest): (&[(u64, XrefEntry)], &[XrefEntry]),
-    lengths: &mut BTreeMap<u32, Option<u64>>,
+    (entries, by_number): (&[XrefEntry], &mut Option<Vec<XrefEntry>>),
+    (lengths, charge): (&mut BTreeMap<u32, Option<u64>>, &mut Charge<'_>),
 ) -> Result<Option<u64>, PdfError> {
     let id = match value {
         Some(&Value::Integer(bytes)) => return Ok(u64::try_from(bytes).ok()),
         Some(&Value::Reference(id)) => id,
         Some(_) | None => return Ok(None),
     };
-    let Some(defined) = newest
+    if by_number.is_none() {
+        let mut copy = Vec::new();
+        charge.reserve(&mut copy, entries.len(), objects.operation())?;
+        copy.extend_from_slice(entries);
+        *by_number = Some(newest(copy));
+    }
+    let sorted = by_number.as_deref().unwrap_or_default();
+    let Some(defined) = sorted
         .binary_search_by_key(&id.number, |entry| entry.number)
         .ok()
-        .and_then(|at| newest.get(at))
+        .and_then(|at| sorted.get(at))
         .filter(|entry| entry.generation == id.generation)
     else {
         return Ok(None);
@@ -388,7 +467,7 @@ fn length(
     if let Some(&known) = lengths.get(&id.number) {
         return Ok(known);
     }
-    let at = entries.partition_point(|&(offset, _)| offset < defined.offset);
+    let at = entries.partition_point(|entry| entry.offset < defined.offset);
     let read = upto(objects, entries, at).and_then(|reader| {
         reader.map_or(Ok(Value::Null), |mut found| {
             found.value(objects.depth_limit())
@@ -399,6 +478,7 @@ fn length(
         Err(error) if unreadable(objects, &error) => None,
         Err(error) => return Err(error),
     };
+    charge.take(mapped::<u32, Option<u64>>(1), objects.operation())?;
     let _old = lengths.insert(id.number, bytes);
     Ok(bytes)
 }
@@ -407,57 +487,61 @@ fn length(
 /// `limit`; a stream that cannot be read is left out.
 ///
 /// Each stream is read up to where the next of `placed` starts and decodes at most `left` in all,
-/// how far kept in `marks` by offset.
+/// how far kept in `marks` by offset, charged to `kept`; the objects are charged to `charge`.
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or out of work; other failures leave the stream out.
-pub(crate) fn members(
+/// [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget; other failures leave the stream out.
+fn members(
     objects: Objects<'_>,
     (placed, streams): (&[XrefEntry], &[(u64, ObjectId)]),
     limit: u64,
-    (left, marks): (&Cell<u64>, &mut BTreeMap<u64, u64>),
+    (left, marks, kept): (&Cell<u64>, &mut BTreeMap<u64, u64>, &mut Charge<'_>),
+    charge: &mut Charge<'_>,
 ) -> Result<Vec<(u64, XrefEntry)>, PdfError> {
-    let mut sorted: Vec<(u64, XrefEntry)> =
-        placed.iter().map(|entry| (entry.offset, *entry)).collect();
-    sorted.sort_unstable_by_key(|&(offset, _)| offset);
+    let (mut sorted, mut held) = (Vec::new(), objects.memory());
+    held.reserve(&mut sorted, placed.len(), objects.operation())?;
+    sorted.extend_from_slice(placed);
+    sorted.sort_unstable_by_key(|entry| entry.offset);
     let mut entries = Vec::new();
     for &(offset, id) in streams {
         let room = limit.saturating_sub(u64::try_from(entries.len()).unwrap_or(u64::MAX));
-        let at = sorted.partition_point(|&(begin, _)| begin < offset);
+        let at = sorted.partition_point(|entry| entry.offset < offset);
         let furthest = Cell::new(marks.get(&offset).copied().unwrap_or(0));
-        let read = numbers(objects, (&sorted, at), room, (left, &furthest));
-        let _old = marks.insert(offset, furthest.get());
-        match read {
-            Ok(numbers) => {
-                for (number, index) in numbers.into_iter().zip(0_u32..) {
-                    entries.push((
-                        offset,
-                        XrefEntry {
-                            generation: 0,
-                            index,
-                            kind: XrefKind::Compressed,
-                            number,
-                            offset: 0,
-                            stream: id.number,
-                        },
-                    ));
-                }
-            }
+        let read = match numbers(objects, (&sorted, at), room, (left, &furthest)) {
             Err(error) if matches!(error.code(), ErrorCode::Io | ErrorCode::LimitExceeded) => {
                 return Err(error);
             }
-            Err(_) => {}
+            read => read.unwrap_or_default(),
+        };
+        if !marks.contains_key(&offset) {
+            kept.take(mapped::<u64, u64>(1), objects.operation())?;
+        }
+        let _old = marks.insert(offset, furthest.get());
+        charge.reserve(&mut entries, read.len(), objects.operation())?;
+        for (number, index) in read.into_iter().zip(0_u32..) {
+            entries.push((
+                offset,
+                XrefEntry {
+                    generation: 0,
+                    index,
+                    kind: XrefKind::Compressed,
+                    number,
+                    offset: 0,
+                    stream: id.number,
+                },
+            ));
         }
     }
     Ok(entries)
 }
 
-/// The newest entry of each object number in `entries`, sorted by number.
-pub(crate) fn newest(mut entries: Vec<(u64, XrefEntry)>) -> Vec<XrefEntry> {
-    entries.sort_by_key(|&(offset, entry)| (entry.number, Reverse(offset)));
-    entries.dedup_by_key(|&mut (_, entry)| entry.number);
-    entries.into_iter().map(|(_, entry)| entry).collect()
+/// The newest entry of each object number in `entries`, objects found, sorted by number.
+fn newest(mut entries: Vec<XrefEntry>) -> Vec<XrefEntry> {
+    // No two objects found start at one offset, so no two keys are equal.
+    entries.sort_unstable_by_key(|entry| (entry.number, Reverse(entry.offset)));
+    entries.dedup_by_key(|entry| entry.number);
+    entries
 }
 
 /// The object numbers, at most `limit`, in the object stream `entries`, the objects found in file
@@ -469,7 +553,7 @@ pub(crate) fn newest(mut entries: Vec<(u64, XrefEntry)>) -> Vec<XrefEntry> {
 /// [`ErrorCode::Malformed`] for a damaged object or data, one no object stream, a key the cipher does not take or, when strict, a crypt filter missing from `CF`, [`ErrorCode::Unsupported`] for an unknown filter, an object stream in an unknown filter or a crypt filter it cannot use, [`ErrorCode::LimitExceeded`] for more than `limit` objects, past `left`, a limit or out of work, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] past the memory budget.
 fn numbers(
     objects: Objects<'_>,
-    (entries, at): (&[(u64, XrefEntry)], usize),
+    (entries, at): (&[XrefEntry], usize),
     limit: u64,
     (left, furthest): (&Cell<u64>, &Cell<u64>),
 ) -> Result<Vec<u32>, PdfError> {
@@ -477,7 +561,7 @@ fn numbers(
     objects.bound(&mut reader);
     let id = entries
         .get(at)
-        .map(|&(_, entry)| id_of(entry))
+        .map(|&entry| id_of(entry))
         .ok_or_else(|| objects.malformed())?;
     let dictionary = reader
         .value(objects.depth_limit())?
@@ -547,18 +631,19 @@ fn object_id(bytes: &[u8], end: usize, file_start: bool) -> Option<(usize, Objec
 /// Where the data of the stream `entries`, the objects found in file order, holds at `at` lies,
 /// as reading it gives it; none for no stream (ISO 32000-2:2020, 7.3.8).
 ///
-/// `Length` is resolved through `newest` into `lengths`, as [`length`]; `endstream` after it is
+/// `Length` is resolved through `by_number` into `lengths`, as [`length`]; `endstream` after it is
 /// looked for in [`PAST`] bytes.
 ///
 /// # Errors
 ///
 /// [`ErrorCode::Malformed`] for damaged syntax or no `endstream`, [`ErrorCode::Io`] if the source
-/// fails, [`ErrorCode::LimitExceeded`] out of work.
+/// fails, [`ErrorCode::LimitExceeded`] out of work, [`ErrorCode::BudgetExceeded`] past the memory
+/// budget.
 fn range(
     objects: Objects<'_>,
-    (entries, at): (&[(u64, XrefEntry)], usize),
-    newest: &[XrefEntry],
-    lengths: &mut BTreeMap<u32, Option<u64>>,
+    (entries, at): (&[XrefEntry], usize),
+    by_number: &mut Option<Vec<XrefEntry>>,
+    lengths: (&mut BTreeMap<u32, Option<u64>>, &mut Charge<'_>),
     size: u64,
 ) -> Result<Option<(u64, u64)>, PdfError> {
     let Some(mut reader) = upto(objects, entries, at)? else {
@@ -568,7 +653,7 @@ fn range(
         return Ok(None);
     };
     let (start, _) = reader.stream_start()?;
-    let bytes = length(objects, value.as_ref(), (entries, newest), lengths)?;
+    let bytes = length(objects, value.as_ref(), (entries, by_number), lengths)?;
     let reads = objects.source();
     let end = start
         .saturating_add(bytes.unwrap_or(0))
@@ -583,20 +668,35 @@ fn range(
 /// Where the data of each stream of `entries`, the objects found in file order, lies, as reading
 /// it gives it, in file order; an object inside data found is not read (ISO 32000-2:2020, 7.3.8).
 ///
+/// The result is charged to `charge`.
+///
 /// # Errors
 ///
-/// [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] out of work.
-fn ranges(objects: Objects<'_>, entries: &[(u64, XrefEntry)]) -> Result<Vec<(u64, u64)>, PdfError> {
+/// [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] out of work,
+/// [`ErrorCode::BudgetExceeded`] past the memory budget.
+fn ranges(
+    objects: Objects<'_>,
+    entries: &[XrefEntry],
+    charge: &mut Charge<'_>,
+) -> Result<Vec<(u64, u64)>, PdfError> {
     let size = objects.source().size(objects.operation())?;
-    let newest = newest(entries.to_vec());
-    let mut lengths = BTreeMap::new();
+    let (mut by_number, mut lengths, mut held) = (None, BTreeMap::new(), objects.memory());
     let mut ranges: Vec<(u64, u64)> = Vec::new();
-    for (at, &(offset, _)) in entries.iter().enumerate() {
-        if ranges.last().is_some_and(|&(_, end)| offset < end) {
+    for (at, entry) in entries.iter().enumerate() {
+        if ranges.last().is_some_and(|&(_, end)| entry.offset < end) {
             continue;
         }
-        match range(objects, (entries, at), &newest, &mut lengths, size) {
-            Ok(Some(found)) => ranges.push(found),
+        match range(
+            objects,
+            (entries, at),
+            &mut by_number,
+            (&mut lengths, &mut held),
+            size,
+        ) {
+            Ok(Some(found)) => {
+                charge.reserve(&mut ranges, 1, objects.operation())?;
+                ranges.push(found);
+            }
             Ok(None) => {}
             Err(error) if unreadable(objects, &error) => {}
             Err(error) => return Err(error),
@@ -609,28 +709,41 @@ fn ranges(objects: Objects<'_>, entries: &[(u64, XrefEntry)]) -> Result<Vec<(u64
 /// and `/XRef`, keeping at most `limit` objects (ISO 32000-2:2020, 7.3.8, 7.3.10, 7.5.4, 7.5.5,
 /// 7.5.7 and 7.5.8).
 ///
+/// The entries found are the newest of each number, sorted by number; what it holds is charged
+/// to `charge`.
+///
 /// # Errors
 ///
-/// [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past `limit` objects or out of work.
-pub(crate) fn scan(objects: Objects<'_>, limit: u64) -> Result<Found, PdfError> {
-    let found = scan_outside(objects, limit, &[])?;
-    let ranges = ranges(objects, &found.entries)?;
-    scan_outside(objects, limit, &ranges)
+/// [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past `limit` objects or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget.
+pub(crate) fn scan<'policy>(
+    objects: Objects<'_>,
+    charge: Charge<'policy>,
+    limit: u64,
+) -> Result<Found<'policy>, PdfError> {
+    let mut held = objects.memory();
+    let first = scan_outside(objects, objects.memory(), limit, &[])?;
+    let ranges = ranges(objects, &first.entries, &mut held)?;
+    drop(first);
+    let mut found = scan_outside(objects, charge, limit, &ranges)?;
+    found.entries = newest(mem::take(&mut found.entries));
+    Ok(found)
 }
 
-/// As [`scan`], outside `ranges`, sorted and disjoint.
+/// As [`scan`], outside `ranges`, sorted and disjoint, in file order.
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past `limit` objects or out of work.
-fn scan_outside(
+/// [`ErrorCode::Io`] if the source fails, [`ErrorCode::LimitExceeded`] past `limit` objects or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget.
+fn scan_outside<'policy>(
     objects: Objects<'_>,
+    charge: Charge<'policy>,
     limit: u64,
     mut ranges: &[(u64, u64)],
-) -> Result<Found, PdfError> {
+) -> Result<Found<'policy>, PdfError> {
     let source = objects.source();
     let size = source.size(objects.operation())?;
     let mut found = Found {
+        charge,
         entries: Vec::new(),
         streams: Vec::new(),
         trailers: VecDeque::new(),
@@ -847,17 +960,17 @@ fn unreadable(objects: Objects<'_>, error: &PdfError) -> bool {
 /// [`ErrorCode::LimitExceeded`] out of work.
 fn upto<'data>(
     objects: Objects<'data>,
-    entries: &[(u64, XrefEntry)],
+    entries: &[XrefEntry],
     at: usize,
 ) -> Result<Option<Reader<Upto<'data>>>, PdfError> {
-    let Some(&(offset, entry)) = entries.get(at) else {
+    let Some(&entry) = entries.get(at) else {
         return Ok(None);
     };
     let end = entries
         .get(at.saturating_add(1))
-        .map_or(u64::MAX, |&(next, _)| next);
+        .map_or(u64::MAX, |next| next.offset);
     let reads = objects.source();
-    let mut reader = Reader::new(Upto { end, reads }, offset, objects.operation());
+    let mut reader = Reader::new(Upto { end, reads }, entry.offset, objects.operation());
     let header = xref::object_header(&mut reader, objects)?;
     let id = (i64::from(entry.number), i64::from(entry.generation));
     Ok((header == Some(id)).then_some(reader))

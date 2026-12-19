@@ -5,9 +5,11 @@ use alloc::collections::BTreeSet;
 use core::{array, mem};
 
 use crate::crypto::sha2::sha256;
+use crate::limits::{Charge, mapped, reserved};
 use crate::objects::ObjectId;
 use crate::overlay::{Data, Object};
 use crate::pull::fill;
+use crate::store::Objects;
 use crate::stream::as_stored;
 use crate::writer::{CHUNK, OPERATION, Rewrite, Written};
 use crate::{ErrorCode, PdfError};
@@ -40,14 +42,16 @@ const TYPES: [&[u8]; 4] = [b"Encoding", b"ExtGState", b"Font", b"FontDescriptor"
 /// in the first free slot, from the one the key spreads to, of the table of [`PARTS`] it picks.
 ///
 /// 8 bytes a slot, a table grown by a quarter when seven eighths would be in use.
-struct Map {
+struct Map<'run> {
     /// Bits of a slot below the key's: the value's.
     low: u32,
+    /// The objects whose memory budget the tables are charged to.
+    objects: Objects<'run>,
     /// The tables.
-    parts: [Part; PARTS],
+    parts: [Part<'run>; PARTS],
 }
 
-impl Map {
+impl<'run> Map<'run> {
     /// The bits of a key kept.
     const fn above(&self) -> u64 {
         u64::MAX.wrapping_shl(self.low)
@@ -73,9 +77,10 @@ impl Map {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::LimitExceeded`] when its table cannot grow.
+    /// [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::LimitExceeded`] when its
+    /// table cannot grow.
     fn insert(&mut self, key: u64, value: u32) -> Result<(), PdfError> {
-        let above = self.above();
+        let (above, objects) = (self.above(), self.objects);
         let high = key & above;
         let Some(part) = self.parts.get_mut(spread(high).0) else {
             return Ok(());
@@ -83,6 +88,9 @@ impl Map {
         let length = part.slots.len();
         if part.count.saturating_add(1).saturating_mul(8) > length.saturating_mul(7) {
             let wanted = length.saturating_add(length.wrapping_shr(2)).max(8);
+            // Beside the old until it is freed.
+            let mut charge = objects.memory();
+            charge.take(reserved::<u64>(wanted), OPERATION)?;
             let mut grown = Vec::new();
             grown.try_reserve_exact(wanted).map_err(|_error| limit())?;
             grown.resize(wanted, 0);
@@ -90,17 +98,23 @@ impl Map {
                 place(&mut grown, slot, above);
             }
             part.slots = grown;
+            part.charge = charge;
         }
         place(&mut part.slots, high | u64::from(value), above);
         part.count = part.count.saturating_add(1);
         Ok(())
     }
 
-    /// None, values below 2^`low`.
-    fn new(low: u32) -> Self {
+    /// None, values below 2^`low`, charged to `objects`' memory budget.
+    fn new(low: u32, objects: Objects<'run>) -> Self {
         Self {
             low,
-            parts: array::from_fn(|_part| Part::default()),
+            objects,
+            parts: array::from_fn(|_part| Part {
+                charge: objects.memory(),
+                count: 0,
+                slots: Vec::new(),
+            }),
         }
     }
 }
@@ -121,16 +135,21 @@ impl Merged {
         self.by_old.get(at).map(|pair| pair.1)
     }
 
-    /// The pairs of `map`, merged by number above 32 bits, kept, each table freed once taken.
+    /// The pairs of `map`, merged by number above 32 bits, kept, each table freed once taken;
+    /// charged to `charge`.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::LimitExceeded`] when the pairs cannot be held.
-    fn new(map: Map) -> Result<Self, PdfError> {
+    /// [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::LimitExceeded`] when the
+    /// pairs cannot be held.
+    fn new(map: Map<'_>, charge: &mut Charge<'_>) -> Result<Self, PdfError> {
+        let count = map.parts.iter().map(|part| part.count).sum();
+        charge.take(
+            reserved::<(u32, u32)>(count).saturating_add(reserved::<u32>(count)),
+            OPERATION,
+        )?;
         let mut by_old = Vec::new();
-        by_old
-            .try_reserve_exact(map.parts.iter().map(|part| part.count).sum())
-            .map_err(|_error| limit())?;
+        by_old.try_reserve_exact(count).map_err(|_error| limit())?;
         for part in map.parts {
             by_old.extend(
                 part.slots
@@ -173,8 +192,9 @@ impl Merged {
 }
 
 /// A table of a [`Map`].
-#[derive(Default)]
-struct Part {
+struct Part<'run> {
+    /// What the slots are charged.
+    charge: Charge<'run>,
     /// Values held.
     count: usize,
     /// The slots, 0 when free.
@@ -183,8 +203,10 @@ struct Part {
 
 /// Reads objects, members of object streams read on, and merges those written alike.
 struct Reader<'run, 'call> {
+    /// What the sets are charged.
+    charge: Charge<'run>,
     /// Per object merged, by number above 32 bits, the one kept.
-    merged: Map,
+    merged: Map<'run>,
     /// The objects walked whose references are not all added.
     open: Set,
     /// The objects reached without passing one [`candidate`] names.
@@ -196,7 +218,7 @@ struct Reader<'run, 'call> {
     /// The numbers below which objects are written.
     size: u32,
     /// The objects kept, by the hash of their text and data.
-    table: Map,
+    table: Map<'run>,
     /// The objects read.
     written: Written<'run>,
 }
@@ -230,14 +252,20 @@ impl Reader<'_, '_> {
     }
 
     /// Appends the numbers of the objects `object` refers to that the writer follows and writes,
-    /// none in `skip`, the last first, so that those taken from the end come in order.
+    /// none in `skip`, the last first, so that those taken from the end come in order; `out`
+    /// charged to `charge`.
     ///
     /// # Errors
     ///
     /// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or when bookkeeping cannot grow, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once the document changed.
-    fn ahead(&self, object: &Object, skip: &Set, out: &mut Vec<u32>) -> Result<(), PdfError> {
+    fn ahead(
+        &self,
+        object: &Object,
+        skip: &Set,
+        (out, charge): (&mut Vec<u32>, &mut Charge<'_>),
+    ) -> Result<(), PdfError> {
         let start = out.len();
-        self.refer(object, skip, out)?;
+        self.refer(object, skip, (out, charge))?;
         if let Some(added) = out.get_mut(start..) {
             added.reverse();
         }
@@ -254,8 +282,8 @@ impl Reader<'_, '_> {
         // Per object walked whose references are not all added its number, then those of the
         // objects it refers to not walked; only the last one's object is held, the others read
         // again when added.
-        let mut stack = Vec::new();
-        let mut held = self.enter((number, object), &mut stack)?;
+        let (mut stack, mut charge) = (Vec::new(), self.run.objects.memory());
+        let mut held = self.enter((number, object), (&mut stack, &mut charge))?;
         while let Some(top) = stack.pop() {
             if self.open.remove(top) {
                 let found = match held.take() {
@@ -265,11 +293,11 @@ impl Reader<'_, '_> {
                 self.add(top, &found)?;
                 continue;
             }
-            if !self.seen.insert(top) {
+            if !self.seen.insert(top, &mut self.charge)? {
                 continue;
             }
             let found = self.read(top)?;
-            if let Some(entered) = self.enter((top, found), &mut stack)? {
+            if let Some(entered) = self.enter((top, found), (&mut stack, &mut charge))? {
                 held = Some(entered);
             }
         }
@@ -301,7 +329,7 @@ impl Reader<'_, '_> {
     }
 
     /// Adds object `number`, `object`, when it refers to none not walked, else gives it, its
-    /// number and theirs on `stack`, which stays within the decoded limit.
+    /// number and theirs on `stack`, which stays within the decoded limit, charged to `charge`.
     ///
     /// # Errors
     ///
@@ -309,18 +337,17 @@ impl Reader<'_, '_> {
     fn enter(
         &mut self,
         (number, object): (u32, Object),
-        stack: &mut Vec<u32>,
+        (stack, charge): (&mut Vec<u32>, &mut Charge<'_>),
     ) -> Result<Option<Object>, PdfError> {
         let start = stack.len();
-        push(stack, number)?;
-        self.ahead(&object, &self.seen, stack)?;
+        self.push(stack, number, charge)?;
+        self.ahead(&object, &self.seen, (stack, charge))?;
         if stack.len() <= start.saturating_add(1) {
             stack.truncate(start);
             self.add(number, &object)?;
             return Ok(None);
         }
-        let _new = self.open.insert(number);
-        self.hold(stack.capacity().saturating_mul(size_of::<u32>()))?;
+        let _new = self.open.insert(number, &mut self.charge)?;
         Ok(Some(object))
     }
 
@@ -366,16 +393,27 @@ impl Reader<'_, '_> {
             .unwrap_or(number)
     }
 
-    /// Fails with [`ErrorCode::LimitExceeded`] when bookkeeping of `bytes` passes the decoded
-    /// limit.
+    /// Appends `item` to `list`, its growth, to twice and at least 4 items, charged to `charge`.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::LimitExceeded`] past the decoded limit.
-    fn hold(&self, bytes: usize) -> Result<(), PdfError> {
-        if u64::try_from(bytes).unwrap_or(u64::MAX) > self.run.objects.decoded_limit() {
-            return Err(limit());
+    /// [`ErrorCode::LimitExceeded`] where grown it would pass the decoded limit or cannot grow,
+    /// [`ErrorCode::BudgetExceeded`] past the memory budget.
+    fn push(
+        &self,
+        list: &mut Vec<u32>,
+        item: u32,
+        charge: &mut Charge<'_>,
+    ) -> Result<(), PdfError> {
+        if list.len() == list.capacity() {
+            let grown = list.capacity().saturating_mul(2).max(4);
+            if reserved::<u32>(grown) > self.run.objects.decoded_limit() {
+                return Err(limit());
+            }
+            let more = grown.saturating_sub(list.len());
+            charge.reserve_or(list, more, (OPERATION, ErrorCode::LimitExceeded))?;
         }
+        list.push(item);
         Ok(())
     }
 
@@ -385,16 +423,19 @@ impl Reader<'_, '_> {
     /// # Errors
     ///
     /// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or when bookkeeping cannot grow, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
-    fn reach(&mut self, mut pending: Vec<u32>, tops: &[u32]) -> Result<(), PdfError> {
+    fn reach(
+        &mut self,
+        (mut pending, mut charge): (Vec<u32>, Charge<'_>),
+        tops: &[u32],
+    ) -> Result<(), PdfError> {
         while let Some(number) = pending.pop() {
-            if !self.reached.insert(number) {
+            if !self.reached.insert(number, &mut self.charge)? {
                 continue;
             }
             let object = self.read(number)?;
             if tops.contains(&number) || !candidate(&object) {
-                let _new = self.seen.insert(number);
-                self.ahead(&object, &self.reached, &mut pending)?;
-                self.hold(pending.capacity().saturating_mul(size_of::<u32>()))?;
+                let _new = self.seen.insert(number, &mut self.charge)?;
+                self.ahead(&object, &self.reached, (&mut pending, &mut charge))?;
             }
         }
         Ok(())
@@ -410,31 +451,36 @@ impl Reader<'_, '_> {
     }
 
     /// Appends the numbers of the objects `object` refers to that the writer follows, all but a
-    /// stream's `Length`, and writes, none in `skip`.
+    /// stream's `Length`, and writes, none in `skip`; `out` charged to `charge`.
     ///
     /// # Errors
     ///
     /// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or when bookkeeping cannot grow, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::StaleHandle`] once the document changed.
-    fn refer(&self, object: &Object, skip: &Set, out: &mut Vec<u32>) -> Result<(), PdfError> {
+    fn refer(
+        &self,
+        object: &Object,
+        skip: &Set,
+        (out, charge): (&mut Vec<u32>, &mut Charge<'_>),
+    ) -> Result<(), PdfError> {
         match *object {
             Object::Array(ref items) => {
                 for item in items {
-                    self.refer(item, skip, out)?;
+                    self.refer(item, skip, (out, charge))?;
                 }
             }
             Object::Dictionary(ref entries) => {
                 for entry in entries {
-                    self.refer(&entry.1, skip, out)?;
+                    self.refer(&entry.1, skip, (out, charge))?;
                 }
             }
             Object::Reference(id) => {
                 if self.valid(id)? && !skip.contains(id.number) {
-                    push(out, id.number)?;
+                    self.push(out, id.number, charge)?;
                 }
             }
             Object::Stream(ref entries, _) => {
                 for entry in entries.iter().filter(|entry| entry.0 != b"Length") {
-                    self.refer(&entry.1, skip, out)?;
+                    self.refer(&entry.1, skip, (out, charge))?;
                 }
             }
             Object::Boolean(_)
@@ -565,9 +611,13 @@ impl Set {
         }
     }
 
-    /// Adds `number`; whether it was not there.
-    fn insert(&mut self, number: u32) -> bool {
-        match *self {
+    /// Adds `number`, a sparse entry charged to `charge`; whether it was not there.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::BudgetExceeded`] past the memory budget.
+    fn insert(&mut self, number: u32, charge: &mut Charge<'_>) -> Result<bool, PdfError> {
+        Ok(match *self {
             Self::Dense(ref mut bits) => {
                 let bit = 1_u64.wrapping_shl(number & 63);
                 usize::try_from(number.wrapping_shr(6))
@@ -579,22 +629,31 @@ impl Set {
                         new
                     })
             }
-            Self::Sparse(ref mut numbers) => numbers.insert(number),
-        }
+            Self::Sparse(ref mut numbers) => {
+                if numbers.contains(&number) {
+                    return Ok(false);
+                }
+                charge.take(mapped::<u32, ()>(1), OPERATION)?;
+                numbers.insert(number)
+            }
+        })
     }
 
-    /// None of the numbers below `size`, held as those in it when `sparse`, else as a bit each.
+    /// None of the numbers below `size`, held as those in it when `sparse`, else as a bit each,
+    /// charged to `charge`.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::LimitExceeded`] when the bits cannot be held.
-    fn new(size: u32, sparse: bool) -> Result<Self, PdfError> {
+    /// [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::LimitExceeded`] when the
+    /// bits cannot be held.
+    fn new(size: u32, sparse: bool, charge: &mut Charge<'_>) -> Result<Self, PdfError> {
         if sparse {
             return Ok(Self::Sparse(BTreeSet::new()));
         }
         let words = usize::try_from(size.wrapping_shr(6))
             .map_err(|_error| limit())?
             .saturating_add(1);
+        charge.take(reserved::<u64>(words), OPERATION)?;
         let mut bits = Vec::new();
         bits.try_reserve_exact(words).map_err(|_error| limit())?;
         bits.resize(words, 0);
@@ -688,7 +747,8 @@ fn limit() -> PdfError {
 }
 
 /// Each object reached from `trailer`'s `Root` and `Info`, themselves never merged, below `size`,
-/// written alike to one kept, the first such added, with the number of that one.
+/// written alike to one kept, the first such added, with the number of that one; charged to
+/// `charge`.
 ///
 /// Merged are streams and the shared resources [`candidate`] names, and what is reached only
 /// through them, each added after those it refers to, so chains of any depth merge in one walk; a
@@ -697,39 +757,53 @@ fn limit() -> PdfError {
 /// # Errors
 ///
 /// [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::LimitExceeded`] past a limit or when bookkeeping cannot grow, [`ErrorCode::Io`] if the source fails, [`ErrorCode::BudgetExceeded`] when memory runs out, [`ErrorCode::Unsupported`] for an unknown filter, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
-pub(super) fn merged(run: &Rewrite<'_>, trailer: &Object, size: u32) -> Result<Merged, PdfError> {
+pub(super) fn merged(
+    run: &Rewrite<'_>,
+    trailer: &Object,
+    size: u32,
+    charge: &mut Charge<'_>,
+) -> Result<Merged, PdfError> {
     // A member read again is not decoded again from its stream's start.
-    let bounded = run.bounded();
+    let (bounded, objects) = (run.bounded(), run.objects);
+    let mut held = objects.memory();
+    let (open, reached, seen) = (
+        Set::new(size, run.sparse, &mut held)?,
+        Set::new(size, run.sparse, &mut held)?,
+        Set::new(size, run.sparse, &mut held)?,
+    );
     let mut reader = Reader {
-        merged: Map::new(32),
-        open: Set::new(size, run.sparse)?,
-        reached: Set::new(size, run.sparse)?,
+        charge: held,
+        merged: Map::new(32, objects),
+        open,
+        reached,
         run: &bounded,
-        seen: Set::new(size, run.sparse)?,
+        seen,
         size,
         // A number kept below `size` beside the hash's other bits.
         table: Map::new(
             u32::BITS
                 .saturating_sub(size.saturating_sub(1).leading_zeros())
                 .max(1),
+            objects,
         ),
         written: Written::default(),
     };
-    let (mut pending, mut tops) = (Vec::new(), Vec::new());
+    let (mut pending, mut tops, mut listed) = (Vec::new(), Vec::new(), objects.memory());
+    tops.try_reserve_exact(2).map_err(|_error| limit())?;
     for key in [b"Root".as_slice(), b"Info"] {
         if let Some(top) = trailer.get(key) {
             if let Object::Reference(id) = top {
-                push(&mut tops, id.number)?;
+                tops.push(id.number);
             }
-            reader.refer(&top, &reader.reached, &mut pending)?;
+            reader.refer(&top, &reader.reached, (&mut pending, &mut listed))?;
         }
     }
     pending.reverse();
-    reader.reach(pending, &tops)?;
+    reader.reach((pending, listed), &tops)?;
     // The candidates reached, each walked unless walked from one before.
     let mut from = 0;
     while let Some(number) = reader.reached.first_from(from) {
-        if reader.seen.insert(number) {
+        if reader.seen.insert(number, &mut reader.charge)? {
             let object = reader.read(number)?;
             reader.descend(number, object)?;
         }
@@ -738,9 +812,9 @@ pub(super) fn merged(run: &Rewrite<'_>, trailer: &Object, size: u32) -> Result<M
         };
         from = next;
     }
-    let map = mem::replace(&mut reader.merged, Map::new(32));
+    let map = mem::replace(&mut reader.merged, Map::new(32, objects));
     drop(reader);
-    Merged::new(map)
+    Merged::new(map, charge)
 }
 
 /// Puts `slot`, the bits `above` marks of a key and a value below, in the first free one of
@@ -762,17 +836,6 @@ fn probe(count: usize, bits: u64) -> impl Iterator<Item = usize> {
         let at = start.wrapping_add(step);
         at.checked_sub(count).unwrap_or(at)
     })
-}
-
-/// Appends `item` to `list`, failing when it cannot grow.
-///
-/// # Errors
-///
-/// [`ErrorCode::LimitExceeded`] when `list` cannot grow.
-fn push<T>(list: &mut Vec<T>, item: T) -> Result<(), PdfError> {
-    list.try_reserve(1).map_err(|_error| limit())?;
-    list.push(item);
-    Ok(())
 }
 
 /// The table of [`PARTS`] that `high`, the bits of a key kept, picks, and the bits that spread

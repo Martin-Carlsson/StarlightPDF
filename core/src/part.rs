@@ -1,18 +1,19 @@
 //! A part of a split: a run of a document's pages under a page tree of its own, its objects
 //! rewritten as read so that it reaches no other page (ISO 32000-2:2020, 7.7.3).
 
-use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
+use alloc::collections::{BTreeSet, VecDeque};
 use alloc::sync::Arc;
 use core::fmt::{self, Debug, Formatter};
 use core::mem;
 use std::sync::{Mutex, PoisonError};
 
+use crate::limits::reserved;
 use crate::object_stream::Sequences;
 use crate::objects::ObjectId;
 use crate::overlay::{Dictionary, Object, Overlay, Reading, View, stored_generation};
 use crate::page::display::nearest;
 use crate::page::tree;
-use crate::store::{Objects, Store, work_limit};
+use crate::store::{Held, Objects, Store, work_limit};
 use crate::syntax::{At, Token, Value};
 use crate::used;
 use crate::{ErrorCode, PdfError};
@@ -354,8 +355,8 @@ pub(crate) struct Pages {
     /// The catalog's `Dests`, once read.
     dests: Mutex<Option<Arc<Named>>>,
     /// Per object number: a page's index plus 1, [`NODE`] with the index of the first page
-    /// under it for a page tree node, else 0.
-    index: Vec<u32>,
+    /// under it for a page tree node, else 0; and what it takes of the memory budget.
+    index: (Vec<u32>, Held),
     /// The page tree node looked up last and the attributes it and its ancestors give.
     inherited: Mutex<Option<(u32, Dictionary)>>,
     /// The root page tree node.
@@ -417,33 +418,38 @@ impl Pages {
         Ok(())
     }
 
-    /// The numbers of the pages at `indices`, by index.
-    pub(crate) fn numbers(&self, indices: &BTreeSet<u32>) -> BTreeMap<u32, u32> {
-        let mut found = BTreeMap::new();
-        for (number, &tag) in self.index.iter().enumerate() {
-            if let Some(index) = (tag < NODE).then(|| tag.checked_sub(1)).flatten()
-                && indices.contains(&index)
-                && let Ok(held) = u32::try_from(number)
-            {
-                let _first: Option<u32> = found.insert(index, held);
-            }
-        }
-        found
+    /// The pages at `indices`, sorted, by number: where among `indices` and the number.
+    pub(crate) fn numbers<'pages>(
+        &'pages self,
+        indices: &'pages [u32],
+    ) -> impl Iterator<Item = (usize, u32)> + 'pages {
+        self.index
+            .0
+            .iter()
+            .zip(0..=u32::MAX)
+            .filter_map(|(&tag, number)| {
+                let index = (tag < NODE).then(|| tag.checked_sub(1)).flatten()?;
+                Some((indices.binary_search(&index).ok()?, number))
+            })
     }
 
-    /// The pages not at `indices` and the page tree nodes, by number, ascending, and whether
-    /// each is a node.
+    /// The pages not at `indices`, sorted, and the page tree nodes, by number, ascending, and
+    /// whether each is a node.
     pub(crate) fn others<'pages>(
         &'pages self,
-        indices: &'pages BTreeSet<u32>,
+        indices: &'pages [u32],
     ) -> impl Iterator<Item = (u32, bool)> + 'pages {
         self.index
+            .0
             .iter()
             .zip(0..=u32::MAX)
             .filter_map(|(&tag, number)| match tag {
                 0 => None,
                 _ if tag >= NODE => Some((number, true)),
-                _ => (!indices.contains(&tag.saturating_sub(1))).then_some((number, false)),
+                _ => indices
+                    .binary_search(&tag.saturating_sub(1))
+                    .is_err()
+                    .then_some((number, false)),
             })
     }
 
@@ -453,15 +459,20 @@ impl Pages {
         (tag < NODE).then(|| tag.checked_sub(1)).flatten()
     }
 
-    /// The pages of the document of `objects` and `overlay`, in page tree order; a node or page
-    /// reached twice is malformed. A `Count` other than the pages under its node's `Kids` records a
-    /// deviation, and the overlay keeps the pages and whether one was wrong, as a page count does
+    /// The pages of the document of `objects` and `overlay`, in page tree order, the index taken
+    /// from the memory budget of `store`, the document asking; a node or page reached twice is
+    /// malformed. A `Count` other than the pages under its node's `Kids` records a deviation, and
+    /// the overlay keeps the pages and whether one was wrong, as a page count does
     /// (ISO 32000-2:2020, 7.7.3.2).
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::Malformed`] for a catalog without a `Pages` reference, a node or page reached twice, a kid no dictionary, `Kids` not an array of references, or a `Count` wrong in strict mode, [`ErrorCode::LimitExceeded`] for more objects than the object limit, a tree deeper than the depth limit, too many pages or no memory for the index, [`ErrorCode::BudgetExceeded`] when memory for kids runs out; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::StaleHandle`] for a part of a document since changed.
-    pub(crate) fn read(objects: Objects<'_>, overlay: &Overlay) -> Result<Self, PdfError> {
+    /// [`ErrorCode::Malformed`] for a catalog without a `Pages` reference, a node or page reached twice, a kid no dictionary, `Kids` not an array of references, or a `Count` wrong in strict mode, [`ErrorCode::LimitExceeded`] for more objects than the object limit, a tree deeper than the depth limit, too many pages or no memory for the index, [`ErrorCode::BudgetExceeded`] past the memory budget or when memory for kids runs out; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::StaleHandle`] for a part of a document since changed.
+    pub(crate) fn read(
+        objects: Objects<'_>,
+        overlay: &Overlay,
+        store: &Arc<Store>,
+    ) -> Result<Self, PdfError> {
         let malformed = || objects.malformed();
         let limit = || PdfError::new(ErrorCode::LimitExceeded, objects.operation());
         let catalog = overlay.catalog(objects)?.1;
@@ -469,6 +480,7 @@ impl Pages {
             return Err(malformed());
         };
         let size = objects.slots(overlay.next().max(objects.size()))?;
+        let held = store.hold(reserved::<u32>(size), objects.operation())?;
         // Reserved whole, so no growth holds two copies.
         let mut index = Vec::new();
         index.try_reserve_exact(size).map_err(|_error| limit())?;
@@ -523,7 +535,7 @@ impl Pages {
             count,
             cut: Mutex::new(None),
             dests: Mutex::new(None),
-            index,
+            index: (index, held),
             inherited: Mutex::new(None),
             top,
             walked: Mutex::new(None),
@@ -543,7 +555,7 @@ impl Pages {
     fn tag(&self, number: u32) -> u32 {
         usize::try_from(number)
             .ok()
-            .and_then(|at| self.index.get(at))
+            .and_then(|at| self.index.0.get(at))
             .copied()
             .unwrap_or_default()
     }
@@ -626,8 +638,9 @@ pub(crate) struct Part {
     first: u32,
     /// New nodes per level, the pages' parents first, the root last.
     levels: Vec<u32>,
-    /// The part's pages, when [`Part::prepare`] has listed them.
-    listed: Option<Vec<ObjectId>>,
+    /// The part's pages, when [`Part::prepare`] has listed them, and what they take of the
+    /// memory budget; shared by snapshots.
+    listed: Option<Arc<(Vec<ObjectId>, Held)>>,
     /// The document's pages.
     pages: Arc<Pages>,
     /// The destinations the strings its open action and its pages' links and actions name name,
@@ -875,7 +888,12 @@ impl Part {
         let start = index.saturating_mul(FANOUT);
         let stop = start.saturating_add(FANOUT).min(below);
         let mut kids = Vec::new();
-        if let Some(listed) = self.listed.as_ref().filter(|_| level == 1) {
+        if let Some(listed) = self
+            .listed
+            .as_deref()
+            .map(|found| &found.0)
+            .filter(|_| level == 1)
+        {
             let range = usize::try_from(start).ok().zip(usize::try_from(stop).ok());
             kids.extend(
                 range
@@ -1034,8 +1052,14 @@ impl Part {
         }
         // Listed only where read again: a list held costs 8 bytes a page, and nodes built in order
         // walk the tree once, each from where the last walk stopped (7.7.3.2).
+        let mut held = None;
         let mut listed = Vec::new();
         if self.pages.annotated {
+            let count = usize::try_from(self.end.saturating_sub(self.first)).unwrap_or(usize::MAX);
+            held = Some(self.store.hold(reserved::<ObjectId>(count), OPERATION)?);
+            listed
+                .try_reserve_exact(count)
+                .map_err(|_error| PdfError::new(ErrorCode::BudgetExceeded, OPERATION))?;
             let mut walked = self
                 .pages
                 .walked
@@ -1046,9 +1070,6 @@ impl Part {
                 (self.first, self.end),
                 &mut walked,
                 &mut |id| {
-                    listed
-                        .try_reserve(1)
-                        .map_err(|_error| PdfError::new(ErrorCode::BudgetExceeded, OPERATION))?;
                     listed.push(id);
                     let page = self.source.resolve(objects, id)?;
                     gather(self, objects, &page, (&mut keys, &mut seen))
@@ -1057,9 +1078,9 @@ impl Part {
         }
         let resolved = resolve(self, objects, keys)?;
         self.resolved = Some(resolved);
-        if !self.pages.annotated {
+        let Some(charged) = held else {
             return Ok(());
-        }
+        };
         if !allow_loss {
             seen.clear();
             for &id in &listed {
@@ -1067,7 +1088,7 @@ impl Part {
                 refuse_links(self, objects, &page, &mut seen)?;
             }
         }
-        self.listed = Some(listed);
+        self.listed = Some(Arc::new((listed, charged)));
         Ok(())
     }
 
@@ -1232,9 +1253,13 @@ impl View for Part {
         })
     }
 
-    fn snapshot(&self, operation: &'static str) -> Result<Box<dyn View>, PdfError> {
+    fn snapshot(
+        &self,
+        store: &Arc<Store>,
+        operation: &'static str,
+    ) -> Result<Box<dyn View>, PdfError> {
         self.source.fresh(operation)?;
-        let source = Arc::new(self.source.snapshot(operation)?);
+        let source = Arc::new(self.source.snapshot(store, operation)?);
         Ok(Box::new(Self {
             base: self.base,
             built: Mutex::new(None),
@@ -1242,7 +1267,7 @@ impl View for Part {
             end: self.end,
             first: self.first,
             levels: self.levels.clone(),
-            listed: self.listed.clone(),
+            listed: self.listed.as_ref().map(Arc::clone),
             pages: Arc::clone(&self.pages),
             resolved: self.resolved.clone(),
             source: Reading::new(&source),
