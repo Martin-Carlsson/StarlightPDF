@@ -888,10 +888,10 @@ impl Document {
     /// them. `from` is read as it is now, and later changing or closing it changes nothing here
     /// (ISO 32000-2:2020, 7.7.3, 7.8.3, 12.3.2).
     ///
-    /// What [`Document::split`] refuses to lose, and a link to a page not inserted, fail with
-    /// [`ErrorCode::LossRefused`] unless `allow_loss`, which leaves them out as split does. A page
-    /// or `index` past the last fails with [`ErrorCode::InvalidArgument`]. A failure changes
-    /// nothing.
+    /// What [`Document::split`] refuses to lose, and a link, `IRT` or `Popup` to a page not
+    /// inserted or its annotation, fail with [`ErrorCode::LossRefused`] unless `allow_loss`,
+    /// which leaves them out as split does. A page or `index` past the last fails with
+    /// [`ErrorCode::InvalidArgument`]. A failure changes nothing.
     ///
     /// # Errors
     ///
@@ -1598,9 +1598,10 @@ impl Document {
     ///
     /// Encryption, form fields, an XFA form, a structure tree, bookmarks, attachments, document
     /// scripts, threads, associated files, any other catalog entry a part neither keeps nor
-    /// rewrites, and a link or a page's or annotation's `GoTo` action to a page in another part
-    /// fail with [`ErrorCode::LossRefused`] unless `allow_loss`, which leaves them out, such an
-    /// action giving way to its next one; such a link keeps its appearance. So does an open
+    /// rewrites, a link or a page's or annotation's `GoTo` action to a page in another part, and
+    /// an annotation's `IRT` or `Popup` to that page's annotation fail with
+    /// [`ErrorCode::LossRefused`] unless `allow_loss`, which leaves them out, such an action
+    /// giving way to its next one; such a link keeps its appearance. So does an open
     /// action other than a destination or a `GoTo` action without a next one; one to a page in
     /// another part is view state, left out. A `count` of 0 and `starts` empty, not
     /// ascending or past the last page fail with [`ErrorCode::InvalidArgument`];

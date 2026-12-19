@@ -10,10 +10,9 @@ use std::sync::Mutex;
 
 use crate::arrange::InsertPagesOptions;
 use crate::document::{Placed, place};
-use crate::limits::Charge;
+use crate::limits::{Charge, mapped};
 use crate::objects::ObjectId;
 use crate::overlay::{Data, Dictionary, Object, Overlay, Produce, Reading, stored_generation};
-use crate::page::display::nearest;
 use crate::page::tree;
 use crate::part::{
     self, FANOUT, INHERITED, Leaves, Links, Named, Pages, clean, gather, present, refuse_links,
@@ -230,6 +229,12 @@ impl Links for Inserted {
         &self.catalog
     }
 
+    fn foreign(&self, number: u32) -> bool {
+        self.kept
+            .as_ref()
+            .is_some_and(|kept| kept.foreign.binary_search(&number).is_ok())
+    }
+
     fn is_page(&self, number: u32) -> bool {
         self.kept.as_ref().is_none_or(|kept| {
             kept.inserted.binary_search(&number).is_ok() || kept.left.binary_search(&number).is_ok()
@@ -251,15 +256,19 @@ impl Links for Inserted {
     }
 }
 
-/// The page tree of a document some of whose pages are inserted, by object number: 4 bytes per
-/// page and node, none per other object (ISO 32000-2:2020, 7.7.3.2).
+/// The page tree of a document some of whose pages are inserted, by object number.
+///
+/// 4 bytes per page, node and annotation only pages not inserted list, none per other object
+/// (ISO 32000-2:2020, 7.7.3.2, 12.5.2).
 #[derive(Debug)]
 struct Kept {
+    /// The annotations only pages not inserted list, ascending.
+    foreign: Box<[u32]>,
     /// The pages inserted, ascending.
     inserted: Box<[u32]>,
     /// The pages not inserted, ascending.
     left: Box<[u32]>,
-    /// The page tree nodes, ascending, and what the three take of the budget of the document the
+    /// The page tree nodes, ascending, and what the four take of the budget of the document the
     /// pages are inserted into.
     nodes: (Box<[u32]>, Held),
 }
@@ -662,12 +671,13 @@ pub(crate) fn insert(
 /// The first of each is as numbered there, the others new, each with its annotations; their
 /// inheritable attributes are their own, those of `given`, which the target's nodes above give,
 /// neutral where they have none, their resources cut to those they use unless the source is a
-/// `part`, which did; links to pages not inserted are lost, refused unless `allow_loss`, and
-/// named destinations made explicit (ISO 32000-2:2020, 7.7.3.4, 7.8.3, 12.3.2, 12.5.2).
+/// `part`, which did; links to pages not inserted, and an `IRT` or `Popup` to their annotations,
+/// are lost, refused unless `allow_loss`, and named destinations made explicit
+/// (ISO 32000-2:2020, 7.7.3.4, 7.8.3, 12.3.2, 12.5.2, 12.5.6.2).
 ///
 /// # Errors
 ///
-/// [`ErrorCode::LossRefused`] as above, [`ErrorCode::LimitExceeded`] past the last object number, [`ErrorCode::BudgetExceeded`] where the pages not inserted do not fit the budget of `store`'s document or what grows with the pages inserted does not fit `charge`; as [`Pages::read`], [`Inserted::new`], [`own`], [`Pages::cut`] and [`Import::moved`].
+/// [`ErrorCode::LossRefused`] as above, [`ErrorCode::LimitExceeded`] past the last object number, [`ErrorCode::BudgetExceeded`] where the pages not inserted do not fit the budget of `store`'s document or what grows with the pages inserted does not fit `charge`; as [`Pages::read`], [`Inserted::new`], [`own`] and [`Import::moved`].
 fn inserted(
     (import, from, store): (&mut Import, Objects<'_>, &Arc<Store>),
     (indices, given, parent): (&[u32], &[&[u8]], Object),
@@ -680,20 +690,29 @@ fn inserted(
     let (wanted, ids) = wanted((from, &source), &pages, indices, charge)?;
     let all = pages.others(&wanted).count();
     let nodes = pages.others(&wanted).filter(|other| other.1).count();
+    let annotated = pages.annotated();
+    let owners = annotated
+        .then(|| pages.owners(from, &source, store))
+        .transpose()?;
+    let listed = owners.as_deref().map_or(&[][..], |found| &found.0);
+    let foreign = lone(listed, &wanted).count();
     let held = store.hold(
         u64::try_from(
             all.saturating_add(ids.len())
+                .saturating_add(foreign)
                 .saturating_mul(size_of::<u32>()),
         )
         .unwrap_or(u64::MAX),
         OPERATION,
     )?;
     // Reserved whole, so no growth holds more than `held` charges.
-    let (mut left, mut tree, mut inserted) = (
+    let (mut left, mut tree, mut inserted, mut alone) = (
         room(all.saturating_sub(nodes), OPERATION)?,
         room(nodes, OPERATION)?,
         room(ids.len(), OPERATION)?,
+        room(foreign, OPERATION)?,
     );
+    alone.extend(lone(listed, &wanted));
     for (number, node) in pages.others(&wanted) {
         if node {
             tree.push(number);
@@ -703,11 +722,11 @@ fn inserted(
     }
     inserted.extend(ids.iter().flatten().map(|id| id.number));
     inserted.sort_unstable();
-    let annotated = pages.annotated();
     let mut each = ids.iter().flatten().filter(|_| annotated);
     let links = Inserted::new(
         (from, &source, source.catalog(from)?.1),
         Some(Kept {
+            foreign: alone.into_boxed_slice(),
             inserted: inserted.into_boxed_slice(),
             left: left.into_boxed_slice(),
             nodes: (tree.into_boxed_slice(), held),
@@ -727,16 +746,18 @@ fn inserted(
     placed.resize(wanted.len(), false);
     charge.reserve(&mut added.0, indices.len(), OPERATION)?;
     charge.reserve(&mut added.1, indices.len(), OPERATION)?;
+    let mut copies = BTreeMap::new();
     for index in indices {
         let at = wanted.binary_search(index).ok();
         let id = at
             .and_then(|found| ids.get(found).copied().flatten())
             .ok_or_else(|| from.malformed())?;
-        let mut page = own(from, &source, source.resolve(from, id)?, given)?;
-        if !part {
-            pages.cut(from, &source, &mut page, indices.len())?;
-        }
-        let mut moved = import.moved(from, page.clone())?;
+        let (page, mut moved) = own(
+            (import, from, &pages),
+            (source.resolve(from, id)?, given, part),
+            (indices.len(), &mut copies, &mut next),
+            (&mut *added, &mut *charge),
+        )?;
         let first = at
             .and_then(|found| placed.get_mut(found))
             .is_some_and(|done| !mem::replace(done, true));
@@ -784,6 +805,21 @@ fn kids(objects: Objects<'_>, overlay: &Overlay, node: &Object) -> Result<Vec<Ob
         | Object::Stream(..)
         | Object::String(_) => Err(objects.malformed()),
     }
+}
+
+/// The annotations of `owners`, a [`part::Owners`], that only pages not at `wanted`, sorted, list.
+fn lone<'owners>(
+    owners: &'owners [(u32, u32)],
+    wanted: &'owners [u32],
+) -> impl Iterator<Item = u32> + 'owners {
+    owners
+        .chunk_by(|before, after| before.0 == after.0)
+        .filter(|listing| {
+            !listing
+                .iter()
+                .any(|owner| wanted.binary_search(&owner.1).is_ok())
+        })
+        .filter_map(|listing| listing.first().map(|owner| owner.0))
 }
 
 /// The kids changed moving the `CropBox` the nodes of `path` give down to their kids that have
@@ -851,50 +887,51 @@ const fn numbered(first: u32, at: u32) -> ObjectId {
     }
 }
 
-/// Page `object` of the document of `from` and `source` without its parent and article beads,
-/// the attributes it inherits its own.
+/// Page `object` of the source of `import`, whose pages are `pages`, and it moved.
 ///
-/// Those of `given` it has none of are neutral (ISO 32000-2:2020, 7.7.3.3, 7.7.3.4, 12.4.3).
+/// As [`Pages::own`] makes it, those of `given` it has none of neutral, its resources cut to those
+/// it uses within the work of a render shared by `count` pages unless the source is a `part`. A
+/// direct `Resources` it takes whole from a node is one object its pages share, numbered from
+/// `next` into `added` and kept in `copies`, its growth taken from `charge` (ISO 32000-2:2020,
+/// 7.7.3.3, 7.7.3.4, 7.8.3).
 ///
 /// # Errors
 ///
-/// [`ErrorCode::Malformed`] for a page no dictionary; as [`nearest`], [`ErrorCode::Malformed`] for a `Parent` neither null nor a dictionary; reading, [`ErrorCode::Io`] if the source fails, [`ErrorCode::Malformed`] for a damaged object, [`ErrorCode::Unsupported`] for an object stream in an unknown filter, [`ErrorCode::LimitExceeded`] past a limit or out of work, [`ErrorCode::BudgetExceeded`] past the memory budget, [`ErrorCode::Cancelled`] when the progress callback cancels, [`ErrorCode::StaleHandle`] once the document changed.
+/// [`ErrorCode::Malformed`] for a page no dictionary, [`ErrorCode::LimitExceeded`] past the last object number, [`ErrorCode::BudgetExceeded`] past the memory budget; as [`Pages::own`], [`Pages::cut`] and [`Import::moved`].
 fn own(
-    from: Objects<'_>,
-    source: &Overlay,
-    object: Object,
-    given: &[&[u8]],
-) -> Result<Object, PdfError> {
-    let Object::Dictionary(all) = object else {
+    (import, from, pages): (&Import, Objects<'_>, &Pages),
+    (object, given, part): (Object, &[&[u8]], bool),
+    (count, copies, next): (usize, &mut BTreeMap<u32, ObjectId>, &mut u32),
+    (added, charge): (&mut Added, &mut Charge<'_>),
+) -> Result<(Object, Object), PdfError> {
+    let Object::Dictionary(entries) = object else {
         return Err(from.malformed());
     };
-    let parent = all
-        .iter()
-        .find(|entry| entry.0 == b"Parent")
-        .map_or(Object::Null, |entry| entry.1.clone());
-    let mut entries = Vec::with_capacity(all.len());
-    for (key, value) in all {
-        if !(matches!(key.as_slice(), b"B" | b"Parent")
-            || INHERITED.contains(&key.as_slice()) && !present(from, source, &value)?)
-        {
-            entries.push((key, value));
-        }
-    }
-    let mut page = Object::Dictionary(entries);
-    for key in INHERITED {
-        if page.get(key).is_none()
-            && let Some((written, _)) = nearest(from, source, &parent, key, true)?
-        {
-            page.set(key, Some(written));
-        }
-    }
+    let (kept, holder) = pages.own(from, &import.source, entries)?;
+    let mut page = Object::Dictionary(kept);
     for &key in given {
         if page.get(key).is_none() {
             let value = neutral(key, &page);
             page.set(key, Some(value));
         }
     }
-    Ok(page)
+    let cut = !part && pages.cut(from, &import.source, &mut page, count)?;
+    let mut moved = import.moved(from, page.clone())?;
+    if let Some(node) = holder.filter(|_| !cut) {
+        let copy = if let Some(&made) = copies.get(&node.number) {
+            made
+        } else {
+            let made = fresh(next)?;
+            charge.take(mapped::<u32, ObjectId>(1), OPERATION)?;
+            let _new = copies.insert(node.number, made);
+            let resources = page.get(b"Resources").unwrap_or(Object::Null);
+            charge.reserve(&mut added.0, 1, OPERATION)?;
+            added.0.push((made, import.moved(from, resources)?));
+            made
+        };
+        moved.set(b"Resources", Some(Object::Reference(copy)));
+    }
+    Ok((page, moved))
 }
 
 /// Where pages inserted before the page at `index` of the document of `objects` and `overlay`
