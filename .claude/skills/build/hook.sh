@@ -356,32 +356,34 @@ if [ "$1" = merge ]; then
   done)
   # Assertion lines main has that the diff removes and does not add again (leading whitespace aside): "q FILE: LINE" if a body
   # line is LINE (outer whitespace aside), else "- FILE: LINE". Assertion: a line with a call or macro named assert* or expect,
-  # or whose first word is expect or starts with assert, and the lines after while its brackets or a string (in .rs, "...")
-  # stay open, a line ends in a backslash or the next starts with "."; a line, not a comment, setting good=0 or failed=1; a
-  # .tsv row, not blank or a comment.
+  # or whose first word is expect or starts with assert, and the lines after while its brackets outside closed strings or
+  # outside all strings, or a string (in .rs, "..."), stay open, a line ends in a backslash or the next starts with "."; a
+  # line, not a comment, setting good=0 or failed=1; a .tsv row, not blank or a comment.
   asserts=$({
     printf '%s\n' "${body}" | sed 's/^/>/'
     git -c core.quotePath=false diff -U99999999 --no-color --no-ext-diff --no-textconv --no-renames --diff-filter=a \
       --src-prefix=a/ --dst-prefix=b/ "${base}" -- "${t}" ':(glob)**/*.test.*' ':(glob)**/test_*' \
       ':(glob,exclude)tests/corpus/**' ':(glob,exclude)tests/corpus-generators/**'
   } | LC_ALL=C awk '
+      # k(V): V without closed strings (in .rs, without \047). g(D, V): D plus the brackets V opens, at least 0.
+      function k(v) { gsub(/"([^"\\]|\\.)*"|\047([^\047\\]|\\.)*\047/, "", v); if (f ~ /\.rs$/) gsub(/\047/, "", v); return v }
+      function g(x, v) { x += gsub(/[([{]/, "&", v) - gsub(/[])}]/, "&", v); return x > 0 ? x : 0 }
       sub(/^>/, "") { gsub(/^[[:space:]]+|[[:space:]]+$/, ""); body[$0]; next }
-      /^diff --git / { h = 1; d = 0; o = "" }
+      /^diff --git / { h = 1; c = d = 0; o = "" }
       h { if (/^(--- a|\+\+\+ b)\//) { f = substr($0, 7); sub(/\t$/, "", f) }; h = !/^@@ /; next }
       { t = substr($0, 2); s = t; sub(/^[[:space:]]+/, "", s) }
       /^\+/ { back[f, s]++; next }
       {
-        a = d > 0 || e || o || p && s ~ /^\./
-        r = o t
+        a = c || d || e || o || p && s ~ /^\./
+        r = t
         if (!a && match(t, /(^|[^[:alnum:]_])(assert[[:alnum:]_.]*!?|expect)[[:space:]]*\(/)) r = substr(t, RSTART)
         if (a || RSTART || s ~ /^(assert[[:alnum:]_]*|expect)[[:space:]]/) {
           a = 1
-          gsub(/"([^"\\]|\\.)*"|\047([^\047\\]|\\.)*\047/, "", r)
-          if (f ~ /\.rs$/) gsub(/\047/, "", r)
-          o = ""
-          if (match(r, /["\047]/)) { o = substr(r, RSTART, 1); r = substr(r, 1, RSTART - 1) }
-          d += gsub(/[([{]/, "&", r) - gsub(/[])}]/, "&", r)
-          if (d < 0) d = 0
+          d = g(d, k(r))
+          r = k(o r)
+          c = g(c, match(r, /["\047]/) ? substr(r, 1, RSTART - 1) : r)
+          r = k(o t)
+          o = match(r, /["\047]/) ? substr(r, RSTART, 1) : ""
         } else
           a = f ~ /\.tsv$/ ? t !~ /^#/ && s != "" : s !~ /^#/ && t ~ /(^|[^[:alnum:]_])(good=0|failed=1)([^[:alnum:]_]|$)/
         p = a

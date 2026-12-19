@@ -2323,12 +2323,13 @@ pr_asserts() {
     "    assert_eq!(kind::<'static>(), 1);" '    assert!(ok(' '        1)); assert!(t());' '    assert_eq!(' \
     '        out, "a)' 'b",' '        3);' '    drop(doc);' '}' >"${proj}/core/tests/a.rs"
   printf '%s\n' 'test("g", () => {' '  expect(g()).toBe(3);' '  assert.equal(h(), 4);' '  expect(v)' '    .toBe(5);' \
-    '  run(() => expect(w).toBe(0));' '  assert.equal(' "    f(\")\", ')')," '    3,' '  );' '});' >"${proj}/src/a.test.js"
+    '  run(() => expect(w).toBe(0));' '  assert.equal(' "    f(\")\", ')')," '    3,' '  );' \
+    "  assert.deepEqual(f(x), // it's" "    g(y, // y's" '      z),' '    30);' '});' >"${proj}/src/a.test.js"
   printf '%s\n' 'class T(unittest.TestCase):' '    def test_x(self):' '        assert x == 5' \
     '        self.assertEqual(y, 6)' "        assert z == \\" '            7' >"${proj}/src/test_x.py"
   printf '%s\n' 'good=1' 'grep -q seven out || good=0' '[ -s out ] || failed=1' \
     'expect -n "has out" test -s out' "expect -n \"runs\" sh -c '[ -s out ] &&" '  grep -q a out &&' \
-    "  grep -q b out'" >"${proj}/tests/run.sh"
+    "  grep -q b out'" "sed 's/assert(x)/y/' in >out" 'wc -l out' 'rm out' >"${proj}/tests/run.sh"
   printf 'case\twant\nr1\t8\n #r2\t1\n' >"${proj}/tests/conformance/c.tsv"
   commit asserts
   git -C "${proj}" push -q origin HEAD:main
@@ -2344,7 +2345,7 @@ asserted() {
   edit core/tests/a.rs '/page_count/d; /drop/d'
   edit src/a.test.js 's/toBe(3)/toBe(4)/; /h(), 4/d'
   edit src/test_x.py 's/x == 5/x != 5/; /assertEqual/d'
-  edit tests/run.sh '/seven/d; /failed=1/d; /has out/d'
+  edit tests/run.sh '/seven/d; /failed=1/d; /has out/d; /rm out/d'
   printf 'case\twant\nr1\t9\n' >"${proj}/tests/conformance/c.tsv"
   pr_ready
   for f in core/tests/a.rs src/a.test.js src/test_x.py tests/run.sh tests/conformance/c.tsv; do body_names "${f}"; done
@@ -2385,7 +2386,7 @@ if [ "${on}" -eq 1 ]; then
   good=1
   pr_asserts
   edit core/tests/a.rs 's/"old"/"new"/'
-  edit src/a.test.js 's/toBe(5)/toBe(6)/; s/^    3,/    4,/'
+  edit src/a.test.js 's/toBe(5)/toBe(6)/; s/^    3,/    4,/; s/30);/31);/'
   edit src/test_x.py 's/^            7/            8/'
   edit core/tests/a.rs 's/^        3);/        4);/'
   edit tests/run.sh 's/q b out/q c out/'
@@ -2394,8 +2395,8 @@ if [ "${on}" -eq 1 ]; then
   quotes 'Fixes #263, more'
   stops tests
   holds tests core/tests/a.rs src/a.test.js src/test_x.py tests/run.sh 'Some(Name("old")),' '.toBe(5);' '3,' '7' '3);' \
-    "grep -q b out'"
-  quotes 'Some(Name("old")),' '.toBe(5);' '3,' '7' '3);' "grep -q b out'"
+    "grep -q b out'" '30);'
+  quotes 'Some(Name("old")),' '.toBe(5);' '3,' '7' '3);' "grep -q b out'" '30);'
   merges
   expect -n "merge tests counts every line of an assertion spanning several lines" test "${good}" -eq 1
 fi
